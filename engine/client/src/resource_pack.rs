@@ -871,8 +871,9 @@ fn bake_direct_tiles<R: Read + Seek>(
         )?;
     }
     let melon = CropKind::Watermelon.cultivated_block(7);
-    bake(face_layer(melon, 1), "block/melon_top", [255; 4])?;
-    bake(face_layer(melon, -1), "block/melon_side", [255; 4])?;
+    let rind = [209, 227, 207, 255];
+    bake(face_layer(melon, 1), "block/melon_top", rind)?;
+    bake(face_layer(melon, -1), "block/melon_side", rind)?;
     Ok(())
 }
 

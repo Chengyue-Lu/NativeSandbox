@@ -391,6 +391,13 @@ pub fn default_crop_stage(state: BlockState) -> Option<u8> {
 
 pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f32; 3]; 2] {
     if let Some(stage) = crop_stage {
+        if matches!(
+            state,
+            WILD_WATERMELON | WATERMELON_CROP | YOUNG_WATERMELON | RIPE_WATERMELON
+        ) {
+            let height = if stage == 7 { 0.38 } else { 0.14 };
+            return [[0.02, 0.0, 0.02], [0.98, height, 0.98]];
+        }
         return [[0.0; 3], [1.0, (f32::from(stage) + 1.0) / 8.0, 1.0]];
     }
     match state {

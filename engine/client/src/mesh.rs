@@ -31,8 +31,8 @@ use engine_core::{
 use crate::{
     light::{Cell, EDGE, Halo, PADDING},
     materials::{
-        BIN_LATCH, TILE_EDGE, bin_layer, bin_tile_size, crop_layer, flow_layer, stack_sprite,
-        surface_layer,
+        BIN_LATCH, MELON_VINE, TILE_EDGE, bin_layer, bin_tile_size, crop_layer, flow_layer,
+        stack_sprite, surface_layer,
     },
     view::Interest,
 };
@@ -708,15 +708,24 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
                 surface_layer(visual_state, normal, job.lit_furnaces.contains(&position));
             let liquid = FluidKind::at(state);
             let partial_height = content::vertical_bounds(state)[1];
+            let mut liquid_floor = 0.0;
             let mut heights = [1.0; 4];
             if let Some(kind) = liquid {
                 heights = corners.map(|[x, _, z]| {
                     fluid_corner_height(&job.cells, [x as u32, quad.minimum[1], z as u32], kind)
                 });
                 if normal[1] == 0 {
+                    if cell_at(&job.cells, neighbor).0 == Some(FARMLAND) {
+                        liquid_floor = content::vertical_bounds(FARMLAND)[1];
+                        if heights.iter().all(|&height| height <= liquid_floor) {
+                            continue;
+                        }
+                        heights = heights.map(|height| height.max(liquid_floor));
+                    }
                     layer = flow_layer(kind);
                     for (index, corner) in corners.iter().enumerate() {
-                        let height = (corner[1] - quad.minimum[1] as f32) * heights[index];
+                        let relative = corner[1] - quad.minimum[1] as f32;
+                        let height = liquid_floor + relative * (heights[index] - liquid_floor);
                         uv[index] = [uv[index][0] * 0.5, (1.0 - height) * 0.5];
                     }
                 } else if normal[1] > 0 {
@@ -760,7 +769,8 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
                             };
                             base + shape_offset
                         } else if axis == 1 && liquid.is_some() {
-                            base + relative * heights[index as usize]
+                            base + liquid_floor
+                                + relative * (heights[index as usize] - liquid_floor)
                         } else if axis == 1 && partial_height < 1.0 {
                             base + relative * partial_height
                         } else {
@@ -947,11 +957,9 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                                 .copied()
                                 .unwrap_or([0, -1, 0]),
                         ),
+                        content::WILD_WATERMELON => melon_crop(vertices, base, 7),
                         _ if engine_core::is_wild_crop(special) => {
-                            crossed_quads(vertices, base, special);
-                            if special == content::WILD_WATERMELON {
-                                melon_fruit(vertices, base);
-                            }
+                            crossed_quads(vertices, base, special)
                         }
                         _ if crop_stage_for_block(special).is_some() => {
                             let farmland = cell_at(cells, offset_cell(minimum, [0, -1, 0])).0
@@ -982,7 +990,10 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                     }
                 }
                 let liquid = state.and_then(FluidKind::at);
-                if liquid.is_none() && !state.is_some_and(content::is_leaves) {
+                if liquid.is_none()
+                    && state != Some(FARMLAND)
+                    && !state.is_some_and(content::is_leaves)
+                {
                     continue;
                 }
                 // The generic mesher omits interfaces between all translucent cells.
@@ -997,6 +1008,8 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                     let visible = adjacent.get_visibility() == VoxelVisibility::Translucent
                         && if let Some(kind) = liquid {
                             adjacent.0.and_then(FluidKind::at) != Some(kind)
+                        } else if state == Some(FARMLAND) {
+                            normal[1] == 0 && adjacent.0.and_then(FluidKind::at).is_some()
                         } else {
                             leafy_interface(cells, minimum, neighbor, normal)
                         };
@@ -1254,6 +1267,10 @@ fn crop(
 ) {
     let y = y - if farmland { 1.0 / 16.0 } else { 0.0 };
     let layer = crop_layer(kind, stage);
+    if kind == CropKind::Watermelon {
+        melon_crop(vertices, [x, y, z], stage);
+        return;
+    }
     if kind == CropKind::WhiteMushroom {
         let height = 0.32 + 0.44 * f32::from(stage) / 7.0;
         for (start, end) in [(0.17, 0.83), (0.83, 0.17)] {
@@ -1276,22 +1293,38 @@ fn crop(
             plant_plane(vertices, start, end, y, 1.0, layer);
         }
     }
-    if kind == CropKind::Watermelon && stage == 7 {
-        melon_fruit(vertices, [x, y, z]);
-    }
 }
 
-fn melon_fruit(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3]) {
-    cuboid(
+fn melon_crop(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], stage: u8) {
+    let reach = 0.15 + f32::from(stage) * 0.047;
+    let end = z + 0.50 + reach;
+    let root = z + 0.50 - reach;
+    cutout_plane(
         vertices,
-        [x + 0.44, y, z + 0.39],
-        [x + 0.95, y + 0.40, z + 0.90],
-        |_| true,
-        |normal| {
-            let layer_face = if normal[1] == 0 { -1 } else { 1 };
-            surface_layer(content::RIPE_WATERMELON, [0, layer_face, 0], false)
-        },
+        [
+            [x + 0.50 - reach, y + 0.04, end],
+            [x + 0.50 + reach, y + 0.09, end],
+            [x + 0.50 - reach, y + 0.12, root],
+            [x + 0.50 + reach, y + 0.05, root],
+        ],
+        MELON_VINE,
     );
+    if stage < 7 {
+        return;
+    }
+    // Low shoulders and a narrower base give the fruit a stepped outline.
+    for (bottom, top, radius) in [(0.0, 0.08, 0.15), (0.08, 0.27, 0.22), (0.27, 0.36, 0.17)] {
+        cuboid(
+            vertices,
+            [x + 0.69 - radius, y + bottom, z + 0.67 - radius],
+            [x + 0.69 + radius, y + top, z + 0.67 + radius],
+            |normal| normal[1] >= 0,
+            |normal| {
+                let face = if normal[1] == 0 { -1 } else { 1 };
+                surface_layer(content::RIPE_WATERMELON, [0, face, 0], false)
+            },
+        );
+    }
 }
 
 fn plant_plane(
@@ -2000,6 +2033,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn farmland_keeps_its_wall_at_the_water_edge() {
+        let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
+        for (position, state) in [
+            ([2, 2, 2], FARMLAND),
+            ([3, 2, 2], content::SPRING),
+            ([3, 3, 2], content::SPRING),
+        ] {
+            cells[Halo::linearize(position.map(|axis| axis + PADDING)) as usize] =
+                Cell(Some(state));
+        }
+        let vertices = build_vertices(&Job {
+            queued: None,
+            lit_furnaces: BTreeSet::new(),
+            hopper_outlets: BTreeMap::new(),
+            crop_stages: BTreeMap::new(),
+            section: SectionPosition::new([0, 0, 0]).unwrap(),
+            version: Version {
+                section: 0,
+                resources: 0,
+            },
+            sky: vec![SkyColumn::UNKNOWN; (EDGE * EDGE) as usize],
+            world_bounds: None,
+            cells,
+        });
+        let shared_faces = |layer| {
+            vertices.chunks_exact(6).filter(move |face| {
+                face.iter()
+                    .all(|v| v.layer == layer && v.position[0] == 3.0)
+            })
+        };
+        let edge = 2.0 + 15.0 / 16.0;
+        let wall = shared_faces(surface_layer(FARMLAND, [1, 0, 0], false))
+            .next()
+            .unwrap();
+        assert!(wall.iter().any(|v| v.position[1] == 2.0));
+        assert!(wall.iter().any(|v| v.position[1] == edge));
+        let exposed_water = shared_faces(flow_layer(FluidKind::Water))
+            .find(|face| face.iter().any(|v| v.position[1] < 3.0))
+            .unwrap();
+        assert!(exposed_water.iter().all(|v| v.position[1] >= edge));
+        assert!(exposed_water.iter().any(|v| v.position[1] == edge));
     }
 
     #[test]

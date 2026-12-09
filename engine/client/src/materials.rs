@@ -166,7 +166,8 @@ const ANIMAL_COLORS: [[u8; 3]; 7] = [
     [224, 154, 55],
 ];
 const SEED_START: u32 = ANIMAL_TILES + ANIMAL_COLORS.len() as u32;
-pub const TILE_LAYERS: u32 = SEED_START + CropKind::ALL.len() as u32 - 1;
+pub(crate) const MELON_VINE: u32 = SEED_START + CropKind::ALL.len() as u32 - 1;
+pub const TILE_LAYERS: u32 = MELON_VINE + 1;
 
 pub fn animal_tile(shade: usize) -> u32 {
     ANIMAL_TILES + shade as u32
@@ -951,6 +952,29 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
     let wheat_seed = seed_layer(CropKind::Wheat) as usize * TILE_BYTES;
     for _ in &CropKind::ALL[1..] {
         pixels.extend_from_within(wheat_seed..wheat_seed + TILE_BYTES);
+    }
+    for y in 0..16_i32 {
+        for x in 0..16_i32 {
+            let stem_x = 10 - y / 3;
+            let vein = (x - stem_x).abs() <= 1;
+            let leaf_center = [(7, 3, 3), (12, 6, 3), (5, 9, 3), (10, 12, 3)]
+                .into_iter()
+                .find(|&(cx, cy, size)| (x - cx).abs() + (y - cy).abs() <= size);
+            let color = if let Some((cx, cy, _)) = leaf_center {
+                if vein || (y - cy).abs() == (x - cx).abs() {
+                    [103, 150, 61, 255]
+                } else if x < cx {
+                    [83, 132, 55, 255]
+                } else {
+                    [61, 106, 46, 255]
+                }
+            } else if vein {
+                [78, 117, 47, 255]
+            } else {
+                [0; 4]
+            };
+            pixels.extend(color);
+        }
     }
     pixels
 }

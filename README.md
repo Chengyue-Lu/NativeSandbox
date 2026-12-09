@@ -36,6 +36,8 @@ cargo build --locked --release -p engine-client
 
 重建时选用新存档名和新截图目录。展示程序会为各机位生成 SQLite 副本与 `positions.json`，可对副本使用 `--capture-frame`。
 
+展场的地表下统一铺土，稻田水槽可以透过水面看见土底和耕地侧壁。耕地比普通土地低 1/16 格，临水侧壁绘制到实际耕地高度，超过该高度的水面侧边单独绘制。西瓜沿地表铺藤，成熟后在藤边结出低矮的果实。展示程序另存 `irrigation.sqlite3` 和 `watermelon.sqlite3` 两个近景机位。
+
 后续开发按 [双版本长期目标计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#双版本长期目标计划) 推进，代码工作可参考项目级 [Ponytail](../.agents/skills/ponytail/SKILL.md)。
 
 最新阶段的[原版物品清单、筛选与背包计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#原版物品筛选与机制对齐)和[流体并发更新试验](../mc_native_plan_v0.2/architecture/06_simulation.md#流体的并发更新试验)在各自的权威文档维护。

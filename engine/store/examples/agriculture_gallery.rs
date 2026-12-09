@@ -83,6 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut samples = Vec::new();
     let mut drops = Vec::new();
     let mut coordinates = Vec::new();
+    let mut irrigation = Vec::new();
 
     for z in -4..100 {
         for x in 0..=20 {
@@ -91,6 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 GRASS
             };
+            put(&mut snapshot, BlockPosition([x, -1, z]), DIRT);
             put(&mut snapshot, BlockPosition([x, 0, z]), surface);
         }
     }
@@ -115,7 +117,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let root = BlockPosition([x, 0, z + offset]);
                 put(&mut snapshot, root, FARMLAND);
                 if crop == CropKind::Rice {
-                    put(&mut snapshot, BlockPosition([x + 1, 0, z + offset]), SPRING);
+                    let water = BlockPosition([x + 1, 0, z + offset]);
+                    put(&mut snapshot, water, SPRING);
+                    irrigation.push(water);
                 }
                 put(&mut snapshot, plant(z + offset), state);
                 let mature_age = if crop == CropKind::Wheat {
@@ -143,9 +147,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let original = WorldStore::open(world)?
         .load()?
         .ok_or("gallery save missing")?;
+    assert_eq!(irrigation.len(), 2);
+    for water in irrigation {
+        assert_eq!(original.world().block(water), Some(SPRING));
+        let bed = water.checked_offset([0, -1, 0]).unwrap();
+        assert_eq!(original.world().block(bed), Some(DIRT));
+    }
     for (name, y, z, pitch) in viewpoints {
         let mut sample = original.snapshot();
         camera(&mut sample, y, z, pitch);
+        save(sample, &frames.join(format!("{name}.sqlite3")))?;
+    }
+    for (name, x, y, z, pitch) in [
+        ("irrigation", 7.5, 1.0, 52.4, -0.86),
+        ("watermelon", 11.5, 1.2, 85.6, -0.59),
+    ] {
+        let mut sample = original.snapshot();
+        camera(&mut sample, y, z, pitch);
+        sample.player.feet[0] = x;
         save(sample, &frames.join(format!("{name}.sqlite3")))?;
     }
     fs::write(
