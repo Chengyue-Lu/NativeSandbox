@@ -37,7 +37,9 @@ cargo run --release --locked -p engine-client -- --runtime-lab --world worlds/di
 
 ### 背包右侧物品目录
 
-按 `E` 打开随身背包，目录在背包右侧从屏幕上沿排到底部。背包沿用居中坐标。目录图标直接显示在游戏背景上，搜索框和交互反馈使用半透明衬底。「全部」展示项目的完整物品目录，分类和子类可缩小范围。搜索接受中英文名称、别名、原生 ID、原版对照 ID 和用途标签。 [M12 侧栏方案](../mc_native_plan_v0.2/gameplay/M12_inventory_catalog_sidebar.md)
+按 `E` 打开随身背包，目录在背包右侧从屏幕上沿排到底部。背包沿用居中坐标。顶部的分类按钮用向下箭头提示可展开，底部固定搜索框，中间滚动物品网格。分类标题有细边框，图标直接显示在游戏背景上。浏览和搜索沿用同一套物品家族顺序，例如原木紧跟对应木板，铁矿石、铁锭和铁块相邻。 [M12 侧栏方案](../mc_native_plan_v0.2/gameplay/M12_inventory_catalog_sidebar.md)
+
+搜索接受中英文名称、别名、ID、用途标签及拼音。可用 `shigao`、`shi gao`、`sg` 或 `shi镐` 找石镐，`铁ingot` 可找铁锭。拼音匹配参考了 JustEnoughCharacters 的全拼、首字母及混合输入方式。 [参考模组](https://github.com/Towdium/JustEnoughCharacters) · [DX12 主线验收](artifacts/runs/catalog-pinyin-3eb81ed/verified.json)
 
 通过 `--runtime-lab` 或 `--debug` 启用本机调控后，可在物品详情里领取默认物品或自定义数量与剩余耐久。可编辑项随物品定义显示。无效参数或空间不足时，领取请求整体撤回。
 
@@ -197,6 +199,10 @@ python -X utf8 tools/visual-reference/geology_atlas.py target/terrain-atlas/floo
 本次对照 26.3，将 E 键背包收紧为 176×166 逻辑像素，格内区域 16×16、步距 18。游戏内快捷栏贴底居中，底板为 182×22、步距 20，正手选中框为 24×23。悬停时先提亮槽底，再在物品外绘制四角标记。滚轮沿用 130 毫秒滑动，数字键即时跳格。已在 DX12 窗口核对背包、悬停提示、数字键和滚轮切换，全工作区 174 项测试通过。 [背包实拍](artifacts/runs/inventory-style-2026-12-10/pack-hover.jpeg) · [快捷栏实拍](artifacts/runs/inventory-style-2026-12-10/hotbar.jpeg) · [差异与代码入口](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#背包快捷栏和容器材质)
 
 地面拾取进入空快捷格时，图标短暂上抬并伸缩。拾取并入已有堆叠时，数量轻跳后回到底部锚点。两种反馈都在 250 毫秒内收回。DX12 实机从空槽拾取 1 块木板，再拾取 3 块并成 4。全工作区 193 项测试通过。 [两种反馈实拍](artifacts/runs/hotbar-pickup-2026-12-10/pickup-review.png) · [拾取录像](artifacts/runs/hotbar-pickup-2026-12-10/pickup.mp4)
+
+随身背包与底部快捷栏的物品图标对齐 26.3 的 16×16 逻辑像素绘制框。平面物品与方块预览共用该绘制框，按各自图案和模型显示。快捷栏的图标与数量分别应用已有的拾取动画。 [原版图标与槽位依据](../mc_native_plan_v0.2/research/03_source_audit.md#原版物品栏界面与资源) · [项目绘制](engine/client/src/hud.rs)
+
+随身背包槽框在 16×16 内格四边各留 1 逻辑像素，外框与槽距均为 18。随身背包与底部快捷栏的数量按物品图标右下角对齐。已磨损物品的耐久条从图标左侧第 2、顶部第 13 逻辑像素开始，黑底为 13×2，顶行按余量着色。主线验收用剩余 30/131 耐久的石镐和 32 块煤做了 DX12 实拍复核。 [前后对照](artifacts/runs/inventory-decoration-26.3-4691e9f/slot-comparison.png) · [测量记录](artifacts/runs/inventory-decoration-26.3-4691e9f/verified.json)
 
 普通右键打开熔炉面板，输入和燃料槽可暂存任意物品，产物槽只供取出。面板读取实际火焰和加工进度。开工检查配方、可用燃料及产物容量，当前配方为铁矿到铁锭。背包面板四边各收进 5 逻辑像素。DX12 实机验证了普通右键保留手持物、无效材料与燃料保留、产物槽拒绝放入、铁矿加工、取锭及存档重开。全工作区 146 项测试通过。 [熔炉界面](artifacts/runs/furnace-screen-2026-12-10/processing-review.png) · [背包边距](artifacts/runs/furnace-screen-2026-12-10/player-pack-review.png) · [验收记录](artifacts/runs/furnace-screen-2026-12-10/verified.json)
 
