@@ -2,6 +2,8 @@
 
 开发入口为 `F:\Minecraft New\development`。本工作区从 [V0.2.1 实施计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md) 的 P0 / WP02 开始。
 
+新工作窗口先读 [开发指南](DEVELOPMENT.md) 和 [协作约定](AGENTS.md)，按同一套 worktree、命令行验收和字体流程开展工作。
+
 后续开发按 [双版本长期目标计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#双版本长期目标计划) 推进，代码工作可参考项目级 [Ponytail](../.agents/skills/ponytail/SKILL.md)。
 
 最新阶段的[原版物品清单、筛选与背包计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#原版物品筛选与机制对齐)和[流体并发更新试验](../mc_native_plan_v0.2/architecture/06_simulation.md#流体的并发更新试验)在各自的权威文档维护。
@@ -19,7 +21,7 @@
 
 ## 原版物品目录的复现
 
-在 `development/target/vanilla-catalog` 用 Java 25 运行本地 26.3 服务端的离线数据生成器，入口参数为 `-DbundlerMainClass=net.minecraft.data.Main -jar <26.3 server.jar> --reports --output 26.3`。随后从开发目录运行 `python -X utf8 tools/vanilla-catalog/export.py`。导出器读取本地报告、客户端物品定义、语言文件和 1.12.2 的注册源码。首次缺少中文缓存时，通过本地版本描述指向的官方资源索引获取并核验语言文件。 [两版目录与筛选规则](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#物品目录和候选顺序)
+在当前 worktree 的 `target/vanilla-catalog` 用 Java 25 运行本地 26.3 服务端的离线数据生成器，入口参数为 `-DbundlerMainClass=net.minecraft.data.Main -jar <26.3 server.jar> --reports --output 26.3`。随后运行 `python -X utf8 tools/vanilla-catalog/export.py`，默认导出到 `target/vanilla-catalog/export`。导出器读取本地报告、客户端物品定义、语言文件和 1.12.2 的注册源码。首次缺少中文缓存时，通过本地版本描述指向的官方资源索引获取并核验语言文件。 [两版目录与筛选规则](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#物品目录和候选顺序)
 
 ### 首批 60 项的实验场入口
 
@@ -32,6 +34,20 @@ cargo run --release --locked -p engine-client -- --runtime-lab --world worlds/di
 & .\target\release\engine-client.exe control catalog
 & .\target\release\engine-client.exe control give minecraft:water_bucket
 ```
+
+### 背包右侧物品目录
+
+按 `E` 打开随身背包，目录在背包右侧从屏幕上沿排到底部。背包沿用居中坐标。目录图标直接显示在游戏背景上，搜索框和交互反馈使用半透明衬底。「全部」展示项目的完整物品目录，分类和子类可缩小范围。搜索接受中英文名称、别名、原生 ID、原版对照 ID 和用途标签。 [M12 侧栏方案](../mc_native_plan_v0.2/gameplay/M12_inventory_catalog_sidebar.md)
+
+通过 `--runtime-lab` 或 `--debug` 启用本机调控后，可在物品详情里领取默认物品或自定义数量与剩余耐久。可编辑项随物品定义显示。无效参数或空间不足时，领取请求整体撤回。
+
+以 26.3 材质预览侧栏时，显式传入本地客户端档案。目录图标和背包使用同一套已加载材质。
+
+```powershell
+cargo run --locked -p engine-client -- --runtime-lab --world target/catalog-review.sqlite3 --resource-pack 26.3 ../references/minecraft-26.3/client.jar --render-radius 1
+```
+
+侧栏文字与背包采用同一套字号缩放，中文按实际屏幕像素字号栅格化，字形只绘制一层。嵌入字体由 Google Fonts 的 Noto Sans SC 常规字重生成子集，覆盖 GB2312 及常用全角标点，程序分发附带 OFL 许可。 [字体来源](https://github.com/google/fonts/tree/1179807583d55291a13604e30b6affd988d08bb4/ofl/notosanssc) · [许可](engine/client/assets/NOTO-SANS-SC-OFL.txt)
 
 ## Windows 便携试玩包
 
@@ -96,6 +112,12 @@ cargo run --release --locked -p p0-lab -- benchmark
 
 ## 地质世界原型
 
+`codex/vegetation` 从引擎共同基线 `6d686d7` 开始。地质生成版本 10 的植被批次包括橡树、白桦、云杉、杨树、苹果树、金合欢，以及蒲公英、虞美人、滨菊、矢车菊、鸢尾、龙胆。它们随现有草地、林地、河岸、灌丛和雪地分布，已生成的版本 8、9 存档继续用原生成规则。用 `control catalog` 可以查物品 ID。
+
+采树叶可取得相应树苗，花卉可采下并种回合适的土壤。树苗从栽种起至少经过两个游戏日（48,000 世界 Tick），到期后在下一次生长检查长成。遇到遮挡会等待空间腾出，栽种时间随 SQLite 存档保存。开局从野外成熟树取得木材，家种树木用于长期补给。设计上施肥影响品质和产量，生长加速留给后期技术。白桦木板沿用临时独立条目，其他新增树木目前提供通用原木。共用木材定义的材质属性和苹果树结果后续接入。
+
+207 项工作区测试通过。固定种子样本覆盖六种树冠和六种野生花。栽种与 SQLite 回归覆盖两个游戏日的下限、成长途中重开、解除遮挡和旧版树苗进度转换。
+
 启动器选择 **Create geology world**。从 `development` 目录运行时也可指定种子与独立存档，调试命令从第二个终端运行。
 
 ```powershell
@@ -103,7 +125,7 @@ cargo run --locked -p engine-client -- --geology --seed 1122 --debug --world wor
 .\target\debug\engine-client.exe control locate ore iron
 ```
 
-新建地质世界使用生成版本 8，水平范围为 8,192 × 8,192 方块。平原河段生成贴近水面的低岸台面，两岸宽度分别变化。宽河的河床沿横断面逐步加深，浅边以沙为主，深一些的河段出现连续的沙砾床和黏土斑块。水草在有水覆盖的沙底或黏土底稀疏成簇，采收后该处保持水体。高原河谷保留深切剖面。以前的流式和地质存档按各自生成版本读取。
+版本 8 的基础地质世界水平范围为 8,192 × 8,192 方块。平原河段生成贴近水面的低岸台面，两岸宽度分别变化。宽河的河床沿横断面逐步加深，浅边以沙为主，深一些的河段出现连续的沙砾床和黏土斑块。水草在有水覆盖的沙底或黏土底稀疏成簇，采收后该处保持水体。高原河谷保留深切剖面。以前的流式和地质存档按各自生成版本读取。
 
 种子 1122 的 Z=42 断面水道宽 14 格、最深 4 格，两侧岸顶均为 y=21。附近生成样本内核对了三种沉积物和 54 格水草。同机位比较中，采样范围内 991 个齐水沙砾格上的地被从 224 株减到 0。 [河岸、水草与断面实拍](artifacts/runs/riverbanks-aquatic-2026-12-10/river-review.png) · [生成断面](artifacts/runs/riverbanks-aquatic-2026-12-10/profile.csv) · [岸边地被对照](artifacts/runs/riverbanks-cover-2026-12-10/shore-cover-review.png)
 
@@ -202,7 +224,7 @@ DX12 实机在平直冰面上从静止前进 40 Tick，移动约 6.62 格，松�
 
 ### 方块、脚步、水声与背景音乐
 
-76 项已实装方块状态从 26.3 材质表读取脚步、落地、敲击、破坏和放置音。运行 `python tools/vanilla-reference/prepare-world-audio.py` 从官方资源索引准备并校验 251 段短音效和 32 首主世界音乐。客户端预解码短音效，通过默认输出设备播放。脚步按真实水平位移累计，跨材质时按当下的支撑方块选音。短跳落地只播放一次。 [音源准备脚本](tools/vanilla-reference/prepare-world-audio.py)
+方块状态从 26.3 材质表读取脚步、落地、敲击、破坏和放置音。运行 `python tools/vanilla-reference/prepare-world-audio.py` 在当前 worktree 准备音效和 32 首主世界音乐。本地音效映射写入 `target/reference-assets/world-audio`，短音效预解码后通过默认输出设备播放。脚步按真实水平位移累计，跨材质时按当下的支撑方块选音。短跳落地只播放一次。 [音源准备脚本](tools/vanilla-reference/prepare-world-audio.py)
 
 DX12 实机完成三种材质间的步行、疾跑和短跳，Windows 进程回环录音核对了音色切换与每种材质各一次的落地声。全工作区 194 项测试通过。 [实机试听](artifacts/runs/footsteps-2026-12-10/footsteps-review.mp4) · [触发记录](artifacts/runs/footsteps-2026-12-10/verified.json)
 
@@ -381,6 +403,40 @@ python -u tools/visual-reference/record.py artifacts/runs/replay-next
 31 秒的客户端录屏展示箱盖同步与错峰开合、漏斗供矿与熔炼、斜面水流、水和岩浆成岩、采集与掉落物、火势蔓延和水灭。录屏使用固定镜头，联动压测保留行走与快速转向。 [联动实录](artifacts/runs/world-actions-final-borders-2026-12-09/world-replay.mp4)
 
 独立圆石槽将水源放在 `(5,1,8)`，岩浆源放在 `(8,1,8)`。水在 `(6,0,8)` 下泄，圆石在 `(7,1,8)` 形成。用同一资源包可观看 [形成前](artifacts/runs/cobblestone-generator-2026-12-09/before.png)、[成岩](artifacts/runs/cobblestone-generator-2026-12-09/formed.png)、[挖开](artifacts/runs/cobblestone-generator-2026-12-09/harvested.png)和[再生](artifacts/runs/cobblestone-generator-2026-12-09/regrown.png)。四帧由真实模拟与采集命令分别生成。
+
+## 十万格流体队列复测
+
+两组使用同一片 100,489 格流域、各 1,000 个熔炉、漏斗、箱子和起始掉落物，DX12 下保留 256 格视野、512 格网格准备距离和 4 GiB 进程内存上限。每组预热 15 秒、采样 40 秒。停供组在采样第 20 秒开始撤除 4,390 个已布设的流体源，每 Tick 最多撤 64 个。测试保留箱盖和设备负载。
+
+| 工况 | 实际流体改格 | 求值无变化占已取候选 | 结束时就绪／未来到期 | 就绪最长等待 | 快转帧时间 P99 |
+|---|---:|---:|---:|---:|---:|
+| 持续供流 | 34,329 | 64.5% | 162,529／1,426 | 23.55 秒 | 6.91 ms |
+| 中途停供 | 34,493 | 64.2% | 84,496／1,784 | 21.80 秒 | 6.77 ms |
+
+停供全部完成后观察了 16.55 秒，采样结束时仍有 86,280 项。两组各取出 197,652 个候选，没有到期未处理项，等待主要发生在普通就绪队列。两组都未发生流体成岩，并通过读档和物料数量核对。 [持续供流](artifacts/runs/fluid-queue-2026-12-10/target-chests-1000-sync-40-fluid-100000/summary.json) · [停供](artifacts/runs/fluid-queue-2026-12-10/target-chests-1000-sync-40-fluid-100000-stop-20s/summary.json)
+
+移除大流域并保留相同圆石槽和设备负载后，15 秒对照组中发生 110 次成岩，普通就绪最长等待为 1.55 秒。含大流域的两组在同一时间窗均为 0 次成岩。下一项验收关注普通候选的区域公平性和无变化求值，重点核对大流域活跃时独立圆石槽能否恢复进度。 [圆石槽对照](artifacts/runs/fluid-queue-2026-12-10/control-chambers-15/summary.json)
+
+CSV 在每个 Tick 结束时记录普通就绪、等地形、未来到期和已到期四种状态。最长就绪等待取已处理和仍在排队任务的最大值，年龄从开启采样起计算。到期任务的等待从预约 Tick 起算。诊断时间戳只在运行压测时启用，保存世界时沿用原有队列格式。
+
+```powershell
+python -u tools/pressure/run.py artifacts/runs/flow-queue-next --group target --load chests --count 1000 --timing sync --seconds 40 --stress fluid --quantity 100000
+python -u tools/pressure/run.py artifacts/runs/flow-queue-next --group target --load chests --count 1000 --timing sync --seconds 40 --stress fluid --quantity 100000 --fluid-stop-after 20
+```
+
+## 流体通知筛选 A/B
+
+流体邻居通知在入队时跳过实心非流体格，以及上方和水平四邻均已知且没有流体的空气格和火格。未驻留邻域继续走等待与唤醒路径。更新预算为每 Tick 256 个候选，A/B 复用上一节的场景与硬件口径。单槽的成岩前、成岩、采集、再生四个阶段与基线 `0a86376` 的 Tick、地形和队列之外的玩法状态逐项相同。 [小场景对照](artifacts/runs/fluid-notice-2026-12-10/cobblestone-differential/summary.json)
+
+| 工况 | 结束积压 | 实际改格 | 成岩 | 模拟 Tick P99 |
+|---|---:|---:|---:|---:|
+| 圆石槽对照 | 3,073 → 767 | 6,088 → 8,954 | 110 → 280 | 2.10 → 3.16 ms |
+| 十万格持续供流 | 163,955 → 66,308 | 34,329 → 60,219 | 0 → 8 | 3.40 → 4.51 ms |
+| 十万格中途停供 | 86,280 → 46,682 | 34,493 → 68,501 | 0 → 8 | 3.64 → 5.60 ms |
+
+各工况各做一次 A/B 采样。持续供流拦下 470,570 次无效通知尝试，最长就绪等待从 23.55 秒缩短到 14.35 秒。两组十万格压力测试均约 164 FPS，快转帧时间 P99 分别为 6.78 和 7.07 ms，停供组峰值落后 1 Tick。筛选后的同一窗口内执行了更多实际流体更新，模拟 Tick 的尾部耗时也增加。 [圆石槽](artifacts/runs/fluid-notice-2026-12-10/control-chambers-15/summary.json) · [持续供流](artifacts/runs/fluid-notice-2026-12-10/target-chests-1000-sync-40-fluid-100000/summary.json) · [中途停供](artifacts/runs/fluid-notice-2026-12-10/target-chests-1000-sync-40-fluid-100000-stop-20s/summary.json)
+
+开源对照中，Lithium 对流体状态判断和计划 Tick 的容器采用更廉价的读取与比较，Paper 对每 Tick 的流体处理量单独设置预算。两点分别作为减少入队前的无效工作、保留可测量预算的参考。 [Lithium 实现说明](https://github.com/CaffeineMC/lithium/blob/develop/lithium-fabric-mixin-config.md) · [Paper 流体 Tick 补丁](https://github.com/PaperMC/Paper/blob/main/paper-server/patches/sources/net/minecraft/server/level/ServerLevel.java.patch)
 
 ## 本轮诊断样本
 

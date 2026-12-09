@@ -3,9 +3,11 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap, LightSource, Normalize, to_rgb
-from matplotlib.font_manager import fontManager
+from matplotlib.font_manager import FontProperties, fontManager
 from matplotlib.patches import Patch
 import numpy as np
+
+from compare import CJK_FONT
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,10 +45,8 @@ BIOMES = [("草地", "#adc16c"), ("林地", "#4d805b"), ("灌丛", "#d5ae72"),
 
 
 def plot(source: Path, seeds: list[int]) -> None:
-    font = Path("C:/Windows/Fonts/msyh.ttc")
-    if font.is_file():
-        fontManager.addfont(str(font))
-        plt.rcParams["font.family"] = fontManager.ttflist[-1].name
+    fontManager.addfont(str(CJK_FONT))
+    plt.rcParams["font.family"] = FontProperties(fname=str(CJK_FONT)).get_name()
     plt.rcParams["axes.unicode_minus"] = False
     figure, grid = plt.subplots(
         2, len(seeds), figsize=(5 * len(seeds), 7.1), squeeze=False,

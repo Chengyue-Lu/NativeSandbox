@@ -2,3 +2,5 @@
 /artifacts/runs/
 /worlds/
 /dist/
+/logs/
+__pycache__/

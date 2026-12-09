@@ -7,9 +7,11 @@ from pathlib import Path
 from urllib.request import urlopen
 
 
-ROOT = Path(__file__).resolve().parents[3]
-REFERENCE = ROOT / "references/minecraft-26.3"
-ASSETS = REFERENCE / "assets"
+DEVELOPMENT = Path(__file__).resolve().parents[2]
+PROJECT = DEVELOPMENT.parent
+REFERENCE = PROJECT / "references/minecraft-26.3"
+SHARED_ASSETS = REFERENCE / "assets"
+ASSETS = DEVELOPMENT / "target/reference-assets"
 OUTPUT = ASSETS / "world-audio"
 BLOCK_ROLES = ("step", "fall", "hit", "break", "place")
 EXTRA_EVENTS = (
@@ -35,10 +37,13 @@ BLOCK_ALIASES = {
     "module_smelter": "furnace", "frosted_glass": "glass", "lamp": "redstone_lamp",
     "output_bin": "chest", "signal_switch": "lever", "signal_switch_on": "lever",
     "actuator": "piston", "actuator_on": "piston",
+    "apple_sapling": "oak_sapling", "daisy": "oxeye_daisy",
+    "iris": "blue_orchid", "gentian": "allium",
+    "poplar_leaves": "birch_leaves", "apple_leaves": "oak_leaves",
 }
 
 
-def fetch(path, url, expected):
+def fetch(path, url, expected, cached):
     def valid(data):
         return len(data) == expected["size"] and hashlib.sha1(data).hexdigest() == expected["sha1"]
 
@@ -46,8 +51,10 @@ def fetch(path, url, expected):
         data = path.read_bytes()
         if valid(data):
             return data
-    with urlopen(url, timeout=20) as response:
-        data = response.read(expected["size"] + 1)
+    data = cached.read_bytes() if cached.is_file() else b""
+    if not valid(data):
+        with urlopen(url, timeout=20) as response:
+            data = response.read(expected["size"] + 1)
     if not valid(data):
         raise ValueError(f"Downloaded asset does not match the reference index: {path.name}")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -58,20 +65,22 @@ def fetch(path, url, expected):
 def main():
     version = json.loads((REFERENCE / "26.3.json").read_bytes())
     index = version["assetIndex"]
-    raw = fetch(ASSETS / "indexes" / f"{index['id']}.json", index["url"], index)
+    index_path = Path("indexes") / f"{index['id']}.json"
+    raw = fetch(ASSETS / index_path, index["url"], index, SHARED_ASSETS / index_path)
     objects = json.loads(raw)["objects"]
 
     def asset(key, path):
         info = objects[key]
         digest = info["hash"]
         url = f"https://resources.download.minecraft.net/{digest[:2]}/{digest}"
-        return fetch(path, url, {"size": info["size"], "sha1": digest})
+        return fetch(path, url, {"size": info["size"], "sha1": digest},
+                     SHARED_ASSETS / path.relative_to(ASSETS))
 
     sounds = json.loads(asset("minecraft/sounds.json", ASSETS / "footsteps-sounds.json"))
-    rows_path = ROOT / "mc_native_plan_v0.2/research/vanilla_sound_26.3/block_sound_roles.csv"
+    rows_path = PROJECT / "mc_native_plan_v0.2/research/vanilla_sound_26.3/block_sound_roles.csv"
     with rows_path.open(encoding="utf-8-sig", newline="") as stream:
         original_blocks = {row["block_id"].removeprefix("minecraft:"): row for row in csv.DictReader(stream)}
-    content = (ROOT / "development/engine/core/src/content.rs").read_text(encoding="utf-8")
+    content = (DEVELOPMENT / "engine/core/src/content.rs").read_text(encoding="utf-8")
     registry = content.split("const NAMES:", 1)[1].split("];", 1)[0]
     blocks = {}
     for block in re.findall(r'"sandbox:([a-z0-9_]+)"', registry):

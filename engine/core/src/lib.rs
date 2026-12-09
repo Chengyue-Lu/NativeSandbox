@@ -28,7 +28,8 @@ pub use inventory_port::{BinFacing, Hopper, OutputBin};
 pub use player::{Motion, Player, RayHit};
 pub use projectile::Projectile;
 pub use simulation::{
-    BlockEdit, BlockSample, EditError, Simulation, StepResult, TICK_INTERVAL, World, WorldBounds,
+    BlockEdit, BlockSample, EditError, Simulation, StepResult, TICK_INTERVAL, WORLD_DAY_TICKS,
+    World, WorldBounds,
 };
 pub use smelting::{Furnace, SmelterModule};
 pub use survival::{GroundDrop, HeldUse, HotbarPickup, Survival, SurvivalAction};

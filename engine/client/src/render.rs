@@ -8,7 +8,8 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use engine_core::{
-    BlockPosition, OutputBin, Player, RayHit, SectionPosition, Weather, lighting::LightLevel,
+    BlockPosition, OutputBin, Player, RayHit, SectionPosition, WORLD_DAY_TICKS, Weather,
+    lighting::LightLevel,
 };
 use glam::{Mat4, Vec3};
 use wgpu::{CurrentSurfaceTexture, util::DeviceExt};
@@ -121,6 +122,8 @@ pub struct Renderer {
     view: wgpu::Buffer,
     binding: wgpu::BindGroup,
     tiles: wgpu::Texture,
+    glyphs: wgpu::Texture,
+    glyph_upload: Option<usize>,
     held_items: HeldItemMeshes,
     material_revision: u64,
     surface_animations: Vec<(Vec<u32>, SurfaceAnimation, Option<usize>)>,
@@ -272,16 +275,8 @@ impl Renderer {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        queue.write_texture(
-            glyphs.as_image_copy(),
-            font::pixels(),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(font::ATLAS_EDGE),
-                rows_per_image: Some(font::ATLAS_EDGE),
-            },
-            glyph_extent,
-        );
+        let mut glyph_upload = None;
+        font::upload(&queue, &glyphs, &mut glyph_upload);
         let glyph_view = glyphs.create_view(&Default::default());
         let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -480,6 +475,8 @@ impl Renderer {
             view,
             binding,
             tiles,
+            glyphs,
+            glyph_upload,
             held_items,
             material_revision: 0,
             surface_animations: Vec::new(),
@@ -762,6 +759,9 @@ impl Renderer {
         if self.minimized {
             return Ok(false);
         }
+        if !hud_vertices.is_empty() {
+            font::upload(&self.queue, &self.glyphs, &mut self.glyph_upload);
+        }
         if capture.is_some() && !self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
             if !self.capture_supported {
                 return Err("this display surface cannot capture rendered frames".into());
@@ -842,7 +842,7 @@ impl Renderer {
                 if capture.is_some() { 0.0 } else { fraction },
             ],
             clock: [
-                (tick % 24_000) as f32 / 24_000.0,
+                (tick % WORLD_DAY_TICKS) as f32 / WORLD_DAY_TICKS as f32,
                 fog.start,
                 f32::from(self.flat_lighting),
                 f32::from(submerged),

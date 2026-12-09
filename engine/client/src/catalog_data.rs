@@ -1,0 +1,339 @@
+use std::sync::OnceLock;
+
+use engine_core::content::{Item, catalog_items};
+
+pub(crate) const SECTIONS: &[&str] = &[
+    "地形与自然",
+    "资源与材料",
+    "建材",
+    "工具与装备",
+    "农作与食物",
+    "容器",
+    "设施与信号",
+];
+
+pub(crate) struct Group {
+    pub section: usize,
+    pub label: &'static str,
+    items: &'static [(Item, &'static str, &'static str)],
+}
+
+pub(crate) const GROUPS: &[Group] = &[
+    Group {
+        section: 0,
+        label: "土壤与松散地表",
+        items: &[
+            (Item::Dirt, "泥土", "Dirt"),
+            (Item::GrassBlock, "草方块", "Grass Block"),
+            (Item::CoarseDirt, "砂土", "Coarse Dirt"),
+            (Item::Podzol, "灰化土", "Podzol"),
+            (Item::Mud, "泥巴", "Mud"),
+            (Item::Sand, "沙子", "Sand"),
+            (Item::Gravel, "沙砾", "Gravel"),
+            (Item::Clay, "黏土", "Clay"),
+            (Item::Farmland, "耕地", "Farmland"),
+        ],
+    },
+    Group {
+        section: 0,
+        label: "岩石与冰雪",
+        items: &[
+            (Item::Stone, "石头", "Stone"),
+            (Item::Bedrock, "基岩", "Bedrock"),
+            (Item::Obsidian, "黑曜石", "Obsidian"),
+            (Item::Snow, "雪", "Snow"),
+            (Item::SnowBlock, "雪块", "Snow Block"),
+            (Item::Ice, "冰", "Ice"),
+            (Item::Snowball, "雪球", "Snowball"),
+        ],
+    },
+    Group {
+        section: 0,
+        label: "植被与水生",
+        items: &[
+            (Item::Leaves, "橡树树叶", "Oak Leaves"),
+            (Item::ShortGrass, "矮草丛", "Short Grass"),
+            (Item::Fern, "蕨", "Fern"),
+            (Item::Bush, "灌木丛", "Bush"),
+            (Item::Seagrass, "海草", "Seagrass"),
+            (Item::SeaPickle, "海泡菜", "Sea Pickle"),
+            (Item::Sponge, "海绵", "Sponge"),
+            (Item::WetSponge, "湿海绵", "Wet Sponge"),
+        ],
+    },
+    Group {
+        section: 0,
+        label: "花卉",
+        items: &[
+            (Item::Dandelion, "蒲公英", "Dandelion"),
+            (Item::Poppy, "虞美人", "罂粟 Poppy"),
+            (Item::Daisy, "滨菊", "雏菊 Oxeye Daisy"),
+            (Item::Cornflower, "矢车菊", "Cornflower"),
+            (Item::Iris, "鸢尾", "Iris"),
+            (Item::Gentian, "龙胆", "Gentian"),
+        ],
+    },
+    Group {
+        section: 0,
+        label: "树苗",
+        items: &[
+            (Item::OakSapling, "橡树树苗", "Oak Sapling"),
+            (Item::BirchSapling, "白桦树苗", "Birch Sapling"),
+            (Item::SpruceSapling, "云杉树苗", "Spruce Sapling"),
+            (Item::PoplarSapling, "杨树树苗", "Poplar Sapling"),
+            (Item::AppleSapling, "苹果树苗", "Apple Sapling"),
+            (Item::AcaciaSapling, "金合欢树苗", "Acacia Sapling"),
+        ],
+    },
+    Group {
+        section: 1,
+        label: "木材",
+        items: &[
+            (Item::Log, "橡木原木", "Oak Log 原木"),
+            (Item::Planks, "橡木木板", "Oak Planks 木板"),
+            (Item::BirchLog, "白桦原木", "Birch Log"),
+            (Item::BirchPlanks, "白桦木板", "Birch Planks"),
+            (Item::Stick, "木棍", "Stick"),
+        ],
+    },
+    Group {
+        section: 1,
+        label: "矿物与燃料",
+        items: &[
+            (Item::Coal, "煤炭", "Coal"),
+            (Item::Charcoal, "木炭", "Charcoal"),
+            (Item::CoalBlock, "煤炭块", "Block of Coal"),
+            (Item::IronOre, "铁矿石", ""),
+            (Item::Iron, "铁锭", "Iron Ingot"),
+            (Item::CopperIngot, "铜锭", "Copper Ingot"),
+            (Item::GoldIngot, "金锭", "Gold Ingot"),
+            (Item::IronBlock, "铁块", "Block of Iron"),
+            (Item::CopperBlock, "铜块", "Block of Copper"),
+            (Item::GoldBlock, "金块", "Block of Gold"),
+            (Item::DiamondBlock, "钻石块", "Block of Diamond"),
+            (Item::Flint, "燧石", "Flint"),
+        ],
+    },
+    Group {
+        section: 1,
+        label: "其他材料",
+        items: &[
+            (Item::ClayBall, "黏土球", "Clay Ball"),
+            (Item::Paper, "纸", "Paper"),
+        ],
+    },
+    Group {
+        section: 2,
+        label: "砌块与构件",
+        items: &[
+            (Item::Cobblestone, "圆石", "Cobblestone"),
+            (Item::WoodSlab, "橡木台阶", "Oak Slab"),
+        ],
+    },
+    Group {
+        section: 2,
+        label: "玻璃",
+        items: &[
+            (Item::Glass, "玻璃", "Glass"),
+            (Item::TintedGlass, "遮光玻璃", "Tinted Glass"),
+            (Item::GlassPane, "玻璃板", "Glass Pane"),
+        ],
+    },
+    Group {
+        section: 3,
+        label: "采集与耕作",
+        items: &[
+            (Item::WoodPick, "木镐", ""),
+            (Item::StonePick, "石镐", "采矿 镐"),
+            (Item::WoodAxe, "木斧", ""),
+            (Item::StoneAxe, "石斧", ""),
+            (Item::WoodShovel, "木锹", ""),
+            (Item::StoneShovel, "石锹", ""),
+            (Item::Hoe, "石锄", ""),
+        ],
+    },
+    Group {
+        section: 3,
+        label: "防具",
+        items: &[
+            (Item::WorkHelmet, "工装头盔", "头盔 防具"),
+            (Item::WorkCoat, "工装上衣", "胸甲 防具"),
+            (Item::WorkLeggings, "工装护腿", "护腿 防具"),
+            (Item::WorkBoots, "工装靴", "靴子 防具"),
+        ],
+    },
+    Group {
+        section: 3,
+        label: "照明与随身用具",
+        items: &[
+            (Item::Torch, "火把", "Torch"),
+            (Item::Igniter, "点火器", ""),
+            (Item::Compass, "指南针", "Compass"),
+            (Item::Book, "书", "Book"),
+        ],
+    },
+    Group {
+        section: 4,
+        label: "种子与农产",
+        items: &[
+            (Item::Seeds, "小麦种子", ""),
+            (Item::Wheat, "小麦", "Wheat"),
+        ],
+    },
+    Group {
+        section: 4,
+        label: "食物与饮水",
+        items: &[
+            (Item::Bread, "面包", "Bread"),
+            (Item::Porridge, "麦粥", ""),
+            (Item::WaterCup, "水杯", ""),
+        ],
+    },
+    Group {
+        section: 5,
+        label: "器皿",
+        items: &[
+            (Item::Cup, "杯子", ""),
+            (Item::Bowl, "碗", "Bowl"),
+            (Item::GlassBottle, "玻璃瓶", "Glass Bottle"),
+        ],
+    },
+    Group {
+        section: 5,
+        label: "桶",
+        items: &[
+            (Item::Bucket, "铁桶", "Bucket"),
+            (Item::WaterBucket, "水桶", "Water Bucket"),
+            (Item::LavaBucket, "岩浆桶", "熔岩桶"),
+        ],
+    },
+    Group {
+        section: 6,
+        label: "工位与设备",
+        items: &[
+            (Item::CraftingTable, "工作台", "Crafting Table"),
+            (Item::Furnace, "熔炉", "Furnace"),
+        ],
+    },
+    Group {
+        section: 6,
+        label: "储存与物流",
+        items: &[
+            (Item::OutputBin, "出料箱", "箱子 Chest"),
+            (Item::Barrel, "木桶", "Barrel"),
+            (Item::Hopper, "漏斗", "Hopper"),
+        ],
+    },
+    Group {
+        section: 6,
+        label: "控制与执行",
+        items: &[
+            (Item::SignalSwitch, "信号开关", ""),
+            (Item::SignalWire, "信号线", ""),
+            (Item::Actuator, "执行器", ""),
+        ],
+    },
+];
+
+pub(crate) struct Entry {
+    pub item: Item,
+    pub name: &'static str,
+    pub group: usize,
+    pub id: String,
+    terms: String,
+}
+
+pub(crate) fn normalize(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(ch as u32 - 0xfee0).unwrap_or(ch),
+            _ if ch.is_whitespace() => ' ',
+            _ => ch,
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+pub(crate) fn entries() -> &'static [Entry] {
+    static ENTRIES: OnceLock<Vec<Entry>> = OnceLock::new();
+    ENTRIES.get_or_init(|| {
+        let mut catalog = Vec::with_capacity(Item::ALL.len());
+        for (index, group) in GROUPS.iter().enumerate() {
+            for &(item, name, aliases) in group.items {
+                let saved_id = serde_json::to_value(item).expect("item ID serializes");
+                let saved_id = saved_id.as_str().expect("item ID is a string");
+                let id = format!("sandbox:{saved_id}");
+                let vanilla = catalog_items()
+                    .find_map(|(name, entry)| (entry == Some(item)).then_some(name))
+                    .unwrap_or("");
+                let fuel = if item.fuel_ticks().is_some() {
+                    "燃料 fuel"
+                } else {
+                    ""
+                };
+                let english = item.label();
+                let section = SECTIONS[group.section];
+                let group_name = group.label;
+                let terms = normalize(&format!(
+                    "{name} {aliases} {english} {section} {group_name} {fuel} {id} {vanilla} {}",
+                    vanilla.replace('_', " ")
+                ));
+                catalog.push(Entry {
+                    item,
+                    name,
+                    group: index,
+                    id,
+                    terms,
+                });
+            }
+        }
+        catalog.sort_unstable_by(|a, b| (a.group, a.name, &a.id).cmp(&(b.group, b.name, &b.id)));
+        catalog
+    })
+}
+
+pub(crate) fn matching(
+    query: &str,
+    section: Option<usize>,
+    group: Option<usize>,
+) -> impl Iterator<Item = &'static Entry> {
+    let query = normalize(query);
+    entries().iter().filter(move |entry| {
+        section.is_none_or(|section| section == GROUPS[entry.group].section)
+            && group.is_none_or(|group| group == entry.group)
+            && query
+                .split_whitespace()
+                .all(|token| entry.terms.contains(token))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_covers_every_item_once_and_filters_names_ids_and_tags() {
+        assert_eq!(entries().len(), Item::ALL.len());
+        for item in Item::ALL {
+            assert_eq!(
+                entries().iter().filter(|entry| entry.item == *item).count(),
+                1
+            );
+        }
+        assert!(
+            matching("石镐 sandbox:stone_pick", None, None)
+                .any(|entry| entry.item == Item::StonePick)
+        );
+        assert!(
+            matching("ＭＩＮＥＣＲＡＦＴ：oak_log", None, None)
+                .any(|entry| entry.item == Item::Log)
+        );
+        assert!(matching("燃料 木", Some(1), None).any(|entry| entry.item == Item::Log));
+        assert!(matching("铁矿", Some(4), None).next().is_none());
+        assert!(
+            matching("minecraft:birch_sapling 树苗", Some(0), None)
+                .any(|entry| entry.item == Item::BirchSapling)
+        );
+        assert!(matching("鸢尾 sandbox:iris", Some(0), None).any(|entry| entry.item == Item::Iris));
+    }
+}

@@ -1,0 +1,44 @@
+# 开发与验收指南
+
+## 工作区与集成
+
+`development` 是 Git 仓库。共用的 26.3 参考资源和策划文档在它的父目录。新 worktree 放在 `development` 旁边，保持工具所用的相对路径。从主开发目录执行以下命令，把示例分支名换成自己的任务名。
+
+```powershell
+git status --short --branch
+git worktree add -b codex/example ..\development-codex-example main
+Set-Location -LiteralPath ..\development-codex-example
+git rev-parse --show-toplevel
+```
+
+只在自己的 worktree 开发。用 `git diff --stat` 和 `git status --short` 检查提交范围，交接时给出分支、提交和复现入口。集成在独立检出目录逐分支核对，完成全工作区测试后更新 `main`。已合入的干净 worktree 可用 `git merge --ff-only main` 同步基线。
+
+## 构建与测试
+
+从自己的 worktree 运行。Rust 版本由 `rust-toolchain.toml` 管理，Cargo 使用仓库的锁文件。小改动先跑对应包的测试，集成时跑全工作区。
+
+```powershell
+cargo test --locked -p engine-core
+cargo fmt -p engine-core -p engine-store -p engine-client -p p0-lab --check
+cargo test --workspace --release --locked
+cargo build --release --locked -p engine-client
+```
+
+正常入口是 `target/release/engine-client.exe`。指定世界时使用属于本 worktree 的文件。调试世界可用 `--runtime-lab --debug`，用 `control list` 确认会话，多个实例时用 `control --session <ID> status` 选择目标。
+
+## 画面和性能
+
+把状态验证交给自动测试、存档或 `control` 的读回。画面比较使用相同场景、机位、窗口和资源。固定画面走引擎截图入口，动态场景走 [回放录制](tools/visual-reference/record.py)，FPS、MSPT 和队列数据走 [压测脚本](tools/pressure/run.py)。
+
+```powershell
+& .\target\release\engine-client.exe --world worlds\review.sqlite3 --runtime-lab --capture-frame target\review.png
+python -X utf8 tools/pressure/run.py --help
+```
+
+用隔离的测试实例复现输入与动作，避免向桌面全局发送按键。新存档、回放和帧时间记录归入本 worktree 的 `worlds/`、`target/` 或 `artifacts/runs/`。单次压力测试记录视距、内存上限、采样时段以及帧时间和模拟 Tick 两类结果。
+
+## 字体和参考资源
+
+界面文本与数字由 [字形图集](engine/client/src/font.rs) 统一绘制。拉丁文字和数量用 DejaVu Sans 常规与粗体，中文用内嵌的 Sandbox Catalog Sans。验收图、图表和字幕也从 [项目字体目录](engine/client/assets) 取字。字体变更和许可一起评审。世界材质以 `--resource-pack 26.3` 加载固定的 26.3 参考档案或兼容 ZIP。外部字体资源包、机器上的系统字体和临时下载的字体不进入界面或验收流程。
+
+生成的原版参考衍生数据落在各自 worktree 的 `target/`。 [音效准备工具](tools/vanilla-reference/prepare-world-audio.py) 可复用共享对象缓存并核验 SHA-1，当前分支的音效映射写入本地。 [物品导出工具](tools/vanilla-catalog/export.py) 默认把结果写到 `target/vanilla-catalog/export`，以已有筛选表为选用状态来源。共享资料的发布使用显式输出路径。

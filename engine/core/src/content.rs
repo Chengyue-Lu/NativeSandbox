@@ -73,7 +73,26 @@ const WATER_LEVEL_2: BlockState = 88;
 const WATER_LEVEL_4: BlockState = 89;
 const WATER_LEVEL_6: BlockState = 90;
 const FALLING_WATER: BlockState = 91;
-pub const LAST_BLOCK: BlockState = FALLING_WATER;
+pub const BIRCH_LOG: BlockState = 92;
+pub const BIRCH_LEAVES: BlockState = 93;
+pub const BIRCH_PLANKS: BlockState = 94;
+pub const DANDELION: BlockState = 95;
+pub const BIRCH_SAPLING: BlockState = 96;
+pub const OAK_SAPLING: BlockState = 97;
+pub const SPRUCE_SAPLING: BlockState = 98;
+pub const POPLAR_SAPLING: BlockState = 99;
+pub const APPLE_SAPLING: BlockState = 100;
+pub const ACACIA_SAPLING: BlockState = 101;
+pub const POPPY: BlockState = 102;
+pub const DAISY: BlockState = 103;
+pub const CORNFLOWER: BlockState = 104;
+pub const IRIS: BlockState = 105;
+pub const GENTIAN: BlockState = 106;
+pub const SPRUCE_LEAVES: BlockState = 107;
+pub const POPLAR_LEAVES: BlockState = 108;
+pub const APPLE_LEAVES: BlockState = 109;
+pub const ACACIA_LEAVES: BlockState = 110;
+pub const LAST_BLOCK: BlockState = ACACIA_LEAVES;
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -179,6 +198,25 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:water_level_4",
     "sandbox:water_level_6",
     "sandbox:falling_water",
+    "sandbox:birch_log",
+    "sandbox:birch_leaves",
+    "sandbox:birch_planks",
+    "sandbox:dandelion",
+    "sandbox:birch_sapling",
+    "sandbox:oak_sapling",
+    "sandbox:spruce_sapling",
+    "sandbox:poplar_sapling",
+    "sandbox:apple_sapling",
+    "sandbox:acacia_sapling",
+    "sandbox:poppy",
+    "sandbox:daisy",
+    "sandbox:cornflower",
+    "sandbox:iris",
+    "sandbox:gentian",
+    "sandbox:spruce_leaves",
+    "sandbox:poplar_leaves",
+    "sandbox:apple_leaves",
+    "sandbox:acacia_leaves",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -192,11 +230,28 @@ pub fn block_state(name: &str) -> Option<BlockState> {
         .map(|state| state as BlockState)
 }
 
+pub fn is_leaves(state: BlockState) -> bool {
+    matches!(state, LEAVES | BIRCH_LEAVES | SPRUCE_LEAVES..=ACACIA_LEAVES)
+}
+
+pub fn is_flower(state: BlockState) -> bool {
+    matches!(state, DANDELION | POPPY..=GENTIAN)
+}
+
+pub fn is_sapling(state: BlockState) -> bool {
+    (BIRCH_SAPLING..=ACACIA_SAPLING).contains(&state)
+}
+
+pub(crate) fn plantable_soil(state: BlockState) -> bool {
+    matches!(state, DIRT | GRASS | COARSE_DIRT | PODZOL)
+}
+
 pub fn is_plant(state: BlockState) -> bool {
     matches!(
         state,
         WILD_GRASS | CROP | YOUNG_CROP | RIPE_CROP | FERN | BUSH | SEAGRASS | RIVER_GRASS
-    )
+    ) || is_flower(state)
+        || is_sapling(state)
 }
 
 pub fn is_solid(state: BlockState) -> bool {
@@ -229,6 +284,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
     }
     match state {
         WILD_GRASS | FERN | BUSH | SEAGRASS | RIVER_GRASS => [[0.1, 0.0, 0.1], [0.9, 0.8, 0.9]],
+        _ if is_flower(state) || is_sapling(state) => [[0.25, 0.0, 0.25], [0.75, 0.65, 0.75]],
         TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
         SEA_PICKLE => [[0.19, 0.0, 0.19], [0.81, 0.45, 0.81]],
         _ => {
@@ -239,7 +295,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
 }
 
 pub(crate) fn replaceable_vegetation(state: BlockState) -> bool {
-    matches!(state, WILD_GRASS | FERN | BUSH | SEAGRASS)
+    matches!(state, WILD_GRASS | FERN | BUSH | SEAGRASS) || is_flower(state)
 }
 
 pub fn is_flow(state: BlockState) -> bool {
@@ -350,20 +406,33 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         STONE | COBBLESTONE | ANDESITE | TUFF => 45_u16.div_ceil(pick_speed),
         IRON_ORE | COAL_ORE => 90_u16.div_ceil(pick_speed),
         FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
-        LOG => 60_u16.div_ceil(axe_speed),
-        PLANKS | WOOD_SLAB | CRAFTING_TABLE | BARREL => 45_u16.div_ceil(axe_speed),
+        LOG | BIRCH_LOG => 60_u16.div_ceil(axe_speed),
+        PLANKS | BIRCH_PLANKS | WOOD_SLAB | CRAFTING_TABLE | BARREL => 45_u16.div_ceil(axe_speed),
         DIRT | GRASS | FARMLAND | SAND | COARSE_DIRT | PODZOL | MUD | GRAVEL | CLAY
         | SNOW_BLOCK => 15_u16.div_ceil(shovel_speed),
-        LEAVES if item == Some(Item::Hoe) => 2,
-        LEAVES | FROSTED_GLASS => 6,
+        _ if is_leaves(state) && item == Some(Item::Hoe) => 2,
+        FROSTED_GLASS => 6,
+        _ if is_leaves(state) => 6,
         OUTPUT_BIN | HOPPER => 45,
         _ => 1,
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Item {
+macro_rules! items {
+    ($($(#[$attribute:meta])* $item:ident,)+) => {
+        #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum Item {
+            $($(#[$attribute])* $item,)+
+        }
+
+        impl Item {
+            pub const ALL: &'static [Self] = &[$(Self::$item,)+];
+        }
+    };
+}
+
+items! {
     Stone,
     Dirt,
     Log,
@@ -447,6 +516,20 @@ pub enum Item {
     Compass,
     Bedrock,
     Farmland,
+    BirchLog,
+    BirchPlanks,
+    BirchSapling,
+    Dandelion,
+    OakSapling,
+    SpruceSapling,
+    PoplarSapling,
+    AppleSapling,
+    AcaciaSapling,
+    Poppy,
+    Daisy,
+    Cornflower,
+    Iris,
+    Gentian,
 }
 
 impl Item {
@@ -462,6 +545,10 @@ impl Item {
                 | Self::Hoe
         )
     }
+    pub fn matches_material(self, expected: Self) -> bool {
+        self == expected || matches!((expected, self), (Self::Planks, Self::BirchPlanks))
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Stone => "Stone",
@@ -544,6 +631,20 @@ impl Item {
             Self::Compass => "Compass",
             Self::Bedrock => "Bedrock",
             Self::Farmland => "Farmland",
+            Self::BirchLog => "Birch log",
+            Self::BirchPlanks => "Birch planks",
+            Self::BirchSapling => "Birch sapling",
+            Self::Dandelion => "Dandelion",
+            Self::OakSapling => "Oak sapling",
+            Self::SpruceSapling => "Spruce sapling",
+            Self::PoplarSapling => "Poplar sapling",
+            Self::AppleSapling => "Apple sapling",
+            Self::AcaciaSapling => "Acacia sapling",
+            Self::Poppy => "Poppy",
+            Self::Daisy => "Oxeye daisy",
+            Self::Cornflower => "Cornflower",
+            Self::Iris => "Iris",
+            Self::Gentian => "Gentian",
         }
     }
 
@@ -594,6 +695,20 @@ impl Item {
             Self::Torch => Some(TORCH),
             Self::Bedrock => Some(FOUNDATION),
             Self::Farmland => Some(FARMLAND),
+            Self::BirchLog => Some(BIRCH_LOG),
+            Self::BirchPlanks => Some(BIRCH_PLANKS),
+            Self::BirchSapling => Some(BIRCH_SAPLING),
+            Self::Dandelion => Some(DANDELION),
+            Self::OakSapling => Some(OAK_SAPLING),
+            Self::SpruceSapling => Some(SPRUCE_SAPLING),
+            Self::PoplarSapling => Some(POPLAR_SAPLING),
+            Self::AppleSapling => Some(APPLE_SAPLING),
+            Self::AcaciaSapling => Some(ACACIA_SAPLING),
+            Self::Poppy => Some(POPPY),
+            Self::Daisy => Some(DAISY),
+            Self::Cornflower => Some(CORNFLOWER),
+            Self::Iris => Some(IRIS),
+            Self::Gentian => Some(GENTIAN),
             _ => None,
         }
     }
@@ -630,7 +745,7 @@ impl Item {
     pub fn fuel_ticks(self) -> Option<u16> {
         match self {
             Self::Coal | Self::Charcoal => Some(1600),
-            Self::Planks | Self::Log => Some(300),
+            Self::Planks | Self::Log | Self::BirchPlanks | Self::BirchLog => Some(300),
             Self::Stick => Some(100),
             _ => None,
         }
@@ -701,11 +816,31 @@ pub const DIRECT_ITEMS: [(&str, Option<Item>); 60] = [
     ("minecraft:compass", Some(Item::Compass)),
 ];
 
+const VEGETATION_ITEMS: &[(&str, Option<Item>)] = &[
+    ("minecraft:birch_log", Some(Item::BirchLog)),
+    ("minecraft:birch_planks", Some(Item::BirchPlanks)),
+    ("minecraft:birch_sapling", Some(Item::BirchSapling)),
+    ("minecraft:dandelion", Some(Item::Dandelion)),
+    ("minecraft:oak_sapling", Some(Item::OakSapling)),
+    ("minecraft:spruce_sapling", Some(Item::SpruceSapling)),
+    ("sandbox:poplar_sapling", Some(Item::PoplarSapling)),
+    ("sandbox:apple_sapling", Some(Item::AppleSapling)),
+    ("minecraft:acacia_sapling", Some(Item::AcaciaSapling)),
+    ("minecraft:poppy", Some(Item::Poppy)),
+    ("minecraft:oxeye_daisy", Some(Item::Daisy)),
+    ("minecraft:cornflower", Some(Item::Cornflower)),
+    ("sandbox:iris", Some(Item::Iris)),
+    ("sandbox:gentian", Some(Item::Gentian)),
+];
+
+pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
+    DIRECT_ITEMS.iter().chain(VEGETATION_ITEMS).copied()
+}
+
 pub fn direct_item(id: &str) -> Option<Item> {
-    DIRECT_ITEMS
-        .iter()
-        .find(|&&(name, _)| name == id)
-        .and_then(|&(_, item)| item)
+    catalog_items()
+        .find(|&(name, _)| name == id)
+        .and_then(|(_, item)| item)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -738,6 +873,19 @@ impl Stack {
         self.item
             .durability()
             .map(|limit| limit.saturating_sub(self.damage))
+    }
+
+    pub(crate) fn catalog_item(item: Item, remaining: Option<u16>) -> Option<Self> {
+        let damage = match remaining {
+            Some(value) => item.durability()?.checked_sub(value)?,
+            None => 0,
+        };
+        let stack = Self {
+            item,
+            count: 1,
+            damage,
+        };
+        stack.valid().then_some(stack)
     }
 
     pub(crate) fn single(self) -> Self {
@@ -801,6 +949,15 @@ impl Inventory {
             .sum()
     }
 
+    pub fn material_count(&self, expected: Item) -> u16 {
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|stack| stack.item.matches_material(expected))
+            .map(|stack| stack.count)
+            .sum()
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.slots.len() == BAG_SIZE && self.slots.iter().flatten().all(|stack| stack.valid())
     }
@@ -826,7 +983,7 @@ impl Inventory {
     }
 
     pub(crate) fn consume(&mut self, item: Item, count: u16) -> bool {
-        if self.count(item) < count {
+        if self.material_count(item) < count {
             return false;
         }
         let mut remaining = count;
@@ -834,7 +991,7 @@ impl Inventory {
             let Some(stack) = self.slots[slot] else {
                 continue;
             };
-            if stack.item == item {
+            if stack.item.matches_material(item) {
                 let moved = stack.count.min(remaining);
                 self.take(slot, moved);
                 remaining -= moved;
@@ -912,7 +1069,7 @@ pub struct Recipe {
 }
 
 const RETIRED_SPRING_RECIPE: usize = 8;
-const RECIPES: [Recipe; 15] = [
+const RECIPES: [Recipe; 16] = [
     Recipe {
         ingredients: &[Stack::new(Item::Log, 1)],
         result: Stack::new(Item::Planks, 4),
@@ -992,6 +1149,11 @@ const RECIPES: [Recipe; 15] = [
         result: Stack::new(Item::Igniter, 1),
         remainders: &[],
     },
+    Recipe {
+        ingredients: &[Stack::new(Item::BirchLog, 1)],
+        result: Stack::new(Item::BirchPlanks, 4),
+        remainders: &[],
+    },
 ];
 
 pub fn recipe_entries(item: Option<Item>) -> impl Iterator<Item = (usize, &'static Recipe)> {
@@ -1001,7 +1163,10 @@ pub fn recipe_entries(item: Option<Item>) -> impl Iterator<Item = (usize, &'stat
         .filter_map(move |(index, recipe)| {
             item.is_none_or(|item| {
                 recipe.result.item == item
-                    || recipe.ingredients.iter().any(|stack| stack.item == item)
+                    || recipe
+                        .ingredients
+                        .iter()
+                        .any(|stack| item.matches_material(stack.item))
                     || recipe.remainders.iter().any(|stack| stack.item == item)
             })
             .then_some((index + usize::from(index >= RETIRED_SPRING_RECIPE), recipe))

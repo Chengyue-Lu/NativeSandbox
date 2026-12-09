@@ -41,6 +41,180 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
+    use engine_core::{
+        WORLD_DAY_TICKS,
+        content::{SPRUCE_LEAVES, SPRUCE_SAPLING},
+    };
+
+    let root = BlockPosition([11, 1, 7]);
+    let ground = BlockPosition([11, 0, 7]);
+    let obstruction = BlockPosition([11, 4, 7]);
+    let mut snapshot = Game::runtime_lab().snapshot();
+    snapshot.player.feet = [11.5, 1.0, 10.5];
+    snapshot.player.pitch = -0.51;
+    let mut game = Game::restore(snapshot).unwrap();
+    let edit = |position, state| {
+        Action::Control(ControlAction::EditTerrain(TerrainEdit::Set(BlockEdit {
+            position,
+            state,
+        })))
+    };
+    game.step(Motion::default(), &[edit(ground, GRASS)]);
+    assert_eq!(game.aim().map(|hit| hit.block), Some(ground));
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveDirectItem {
+            item: Item::SpruceSapling,
+            count: 1,
+        })],
+    );
+    let slot = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(|stack| stack.is_some_and(|stack| stack.item == Item::SpruceSapling))
+        .unwrap();
+    let planted_at = game.tick();
+    let ready_at = planted_at + 2 * WORLD_DAY_TICKS;
+    game.step(
+        Motion::default(),
+        &[Action::Survival(SurvivalAction::Place(slot))],
+    );
+    assert_eq!(game.world().block(root), Some(SPRUCE_SAPLING));
+    while game.tick() < planted_at + WORLD_DAY_TICKS {
+        game.step(Motion::default(), &[]);
+    }
+
+    let path = Scratch::new();
+    let mut store = WorldStore::open(&path.0).unwrap();
+    store.save(&game).unwrap();
+    let mut reopened = store.load().unwrap().unwrap();
+    while reopened.tick() < ready_at {
+        reopened.step(Motion::default(), &[]);
+    }
+    assert_eq!(reopened.world().block(root), Some(SPRUCE_SAPLING));
+    reopened.step(Motion::default(), &[edit(obstruction, STONE)]);
+    for _ in 0..20 {
+        reopened.step(Motion::default(), &[]);
+    }
+    assert_eq!(reopened.world().block(root), Some(SPRUCE_SAPLING));
+    assert_eq!(reopened.world().block(obstruction), Some(STONE));
+    reopened.step(Motion::default(), &[edit(obstruction, AIR)]);
+    for _ in 0..20 {
+        reopened.step(Motion::default(), &[]);
+    }
+    assert_eq!(reopened.world().block(root), Some(LOG));
+    assert!(reopened.world().section_positions().any(|page| {
+        reopened
+            .world()
+            .section_states(page)
+            .unwrap()
+            .any(|state| state == SPRUCE_LEAVES)
+    }));
+    store.save(&reopened).unwrap();
+    assert_eq!(
+        store.load().unwrap().unwrap().snapshot(),
+        reopened.snapshot()
+    );
+}
+
+#[test]
+fn legacy_sqlite_sapling_age_restores_the_elapsed_time() {
+    use engine_core::content::SPRUCE_SAPLING;
+
+    let root = BlockPosition([11, 1, 7]);
+    let ground = BlockPosition([11, 0, 7]);
+    let mut snapshot = Game::runtime_lab().snapshot();
+    snapshot.tick = 750;
+    for (position, state) in [(root, SPRUCE_SAPLING), (ground, GRASS)] {
+        let (page, cell) = position.split();
+        snapshot.sections.get_mut(&page).unwrap()[cell.offset()] = state;
+    }
+    let path = Scratch::new();
+    let game = Game::restore(snapshot).unwrap();
+    WorldStore::open(&path.0).unwrap().save(&game).unwrap();
+    {
+        let db = rusqlite::Connection::open(&path.0).unwrap();
+        db.execute(
+            r#"UPDATE world SET metadata = json_set(metadata, '$.survival.saplings[0]',
+              json('{"position":[11,1,7],"age":600}'))"#,
+            [],
+        )
+        .unwrap();
+    }
+
+    let mut store = WorldStore::open(&path.0).unwrap();
+    let restored = store.load().unwrap().unwrap();
+    assert_eq!(restored.world().block(root), Some(SPRUCE_SAPLING));
+    store.save(&restored).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(&path.0).unwrap();
+    let planted_at: i64 = db
+        .query_row(
+            "SELECT json_extract(metadata, '$.survival.saplings[0].planted_at') FROM world",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(planted_at, 170);
+}
+
+#[test]
+fn catalog_grant_keeps_exact_durability_after_reopen_and_rejects_partial_deposits() {
+    let path = Scratch::new();
+    let mut store = WorldStore::open(&path.0).unwrap();
+    let mut game = Game::survival_world(1122);
+    let grant = |item, count, remaining_durability| {
+        Action::Control(ControlAction::GiveCatalogItem {
+            item,
+            count,
+            remaining_durability,
+        })
+    };
+    let actions = [
+        grant(Item::StonePick, 1, Some(7)),
+        grant(Item::StonePick, 1, Some(0)),
+        grant(Item::StonePick, 1, Some(132)),
+        grant(Item::Paper, 1, Some(7)),
+    ];
+    let outcomes = game.step(Motion::default(), &actions).outcomes;
+    assert!(matches!(outcomes[0], Outcome::Control(Ok(_))));
+    assert!(
+        outcomes[1..]
+            .iter()
+            .all(|o| matches!(o, Outcome::Control(Err("Invalid remaining durability"))))
+    );
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    let bag = game.survival().unwrap().inventory();
+    assert_eq!(bag.count(Item::StonePick), 1);
+    assert_eq!(bag.slots()[0].unwrap().remaining_durability(), Some(7));
+    assert_eq!(bag.count(Item::Paper), 0);
+
+    aim_at(&mut game, [3, 6, -2]);
+    action(
+        &mut game,
+        SurvivalAction::Mine(0),
+        "Block mined - move close to pick up",
+    );
+    let bag = game.survival().unwrap().inventory();
+    assert_eq!(bag.slots()[0].unwrap().remaining_durability(), Some(6));
+    let free = bag.slots().iter().filter(|slot| slot.is_none()).count();
+    let fill = vec![grant(Item::Stone, 64, None); free - 1];
+    game.step(Motion::default(), &fill);
+    let before = game.survival().unwrap().inventory().slots().to_vec();
+    assert_eq!(before.iter().filter(|slot| slot.is_none()).count(), 1);
+    let outcome = game
+        .step(Motion::default(), &[grant(Item::StonePick, 2, Some(8))])
+        .outcomes;
+    assert_eq!(outcome, [Outcome::Control(Err("Inventory is full"))]);
+    assert_eq!(game.survival().unwrap().inventory().slots(), before);
+}
+
+#[test]
 fn saving_after_leaving_ice_keeps_the_same_braking_trajectory() {
     let path = Scratch::new();
     let mut snapshot = Game::runtime_lab().snapshot();

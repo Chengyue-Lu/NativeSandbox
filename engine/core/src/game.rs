@@ -39,6 +39,11 @@ pub enum ControlAction {
         item: Item,
         count: u16,
     },
+    GiveCatalogItem {
+        item: Item,
+        count: u16,
+        remaining_durability: Option<u16>,
+    },
     SetBinLids {
         open: bool,
         shard: usize,
@@ -235,7 +240,9 @@ const FLOODPLAINS_GENERATOR_VERSION: u8 = 4;
 const VEGETATION_GENERATOR_VERSION: u8 = 5;
 const RIVERBANKS_GENERATOR_VERSION: u8 = 6;
 const RIVERBEDS_GENERATOR_VERSION: u8 = 7;
-const GEOLOGY_GENERATOR_VERSION: u8 = 8;
+const FORESTS_GENERATOR_VERSION: u8 = 8;
+const TEMPERATE_GENERATOR_VERSION: u8 = 9;
+const GEOLOGY_GENERATOR_VERSION: u8 = 10;
 
 impl StreamState {
     fn geology_profile(&self) -> Option<geology::Profile> {
@@ -246,7 +253,9 @@ impl StreamState {
             VEGETATION_GENERATOR_VERSION => Some(geology::Profile::Vegetation),
             RIVERBANKS_GENERATOR_VERSION => Some(geology::Profile::Riverbanks),
             RIVERBEDS_GENERATOR_VERSION => Some(geology::Profile::Riverbeds),
-            GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::Forests),
+            FORESTS_GENERATOR_VERSION => Some(geology::Profile::Forests),
+            TEMPERATE_GENERATOR_VERSION => Some(geology::Profile::Temperate),
+            GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::Flora),
             _ => None,
         }
     }
@@ -551,7 +560,7 @@ impl Game {
     }
 
     pub fn geology_world(seed: u64) -> Self {
-        let profile = geology::Profile::Forests;
+        let profile = geology::Profile::Flora;
         Self::new_streaming_world(
             seed,
             GEOLOGY_GENERATOR_VERSION,
@@ -730,6 +739,12 @@ impl Game {
             .water_target(&self.world, self.survival.as_ref())
     }
 
+    pub fn enable_fluid_profile(&mut self) {
+        if let Some(survival) = &mut self.survival {
+            survival.enable_fluid_profile(self.tick);
+        }
+    }
+
     pub fn step(&mut self, mut motion: Motion, actions: &[Action]) -> GameStep {
         let drops_before = self
             .survival
@@ -761,7 +776,7 @@ impl Game {
         let mut changed_sections = BTreeSet::new();
         let mut sounds = Vec::new();
         let mut fall_damage = None;
-        let (fluids, fire) = self
+        let (mut fluids, fire) = self
             .survival
             .as_mut()
             .map_or_else(Default::default, |survival| {
@@ -891,6 +906,9 @@ impl Game {
             if next_center != center {
                 removed_sections = stream.evict_sections(&mut self.world, survival, next_center);
             }
+        }
+        if let Some(survival) = &self.survival {
+            survival.observe_fluid_profile(&mut fluids);
         }
         self.tick = self.tick.saturating_add(1);
         GameStep {
@@ -1048,6 +1066,8 @@ impl Game {
                 VEGETATION_GENERATOR_VERSION,
                 RIVERBANKS_GENERATOR_VERSION,
                 RIVERBEDS_GENERATOR_VERSION,
+                FORESTS_GENERATOR_VERSION,
+                TEMPERATE_GENERATOR_VERSION,
                 GEOLOGY_GENERATOR_VERSION,
             ]
             .contains(&state.generator_version)
@@ -1083,6 +1103,7 @@ impl Game {
         let mut found_relays = BTreeSet::new();
         let mut furnace_blocks = BTreeSet::new();
         let mut crop_blocks = BTreeSet::new();
+        let mut sapling_blocks = BTreeSet::new();
         let mut bin_blocks = BTreeSet::new();
         let mut hopper_blocks = BTreeSet::new();
         for (section, states) in sections {
@@ -1119,6 +1140,9 @@ impl Game {
                     CROP | YOUNG_CROP | RIPE_CROP => {
                         crop_blocks.insert(position);
                     }
+                    state if crate::content::is_sapling(state) => {
+                        sapling_blocks.insert(position);
+                    }
                     OUTPUT_BIN => {
                         bin_blocks.insert(position);
                     }
@@ -1143,6 +1167,7 @@ impl Game {
             mode.init_spawn(player);
             mode.restore_devices()?;
             mode.restore_food()?;
+            mode.restore_saplings(&sapling_blocks, tick)?;
             if !mode.valid(
                 &world,
                 tick,
@@ -1155,6 +1180,7 @@ impl Game {
             }
         } else if !furnace_blocks.is_empty()
             || !crop_blocks.is_empty()
+            || !sapling_blocks.is_empty()
             || !bin_blocks.is_empty()
             || !hopper_blocks.is_empty()
         {

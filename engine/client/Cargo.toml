@@ -21,5 +21,8 @@ zip = { version = "=7.2.0", default-features = false, features = ["deflate-flate
 fontdue = { version = "=0.9.5", default-features = false, features = ["std"] }
 rodio = { version = "=0.23.0", default-features = false, features = ["playback", "vorbis"] }
 
+[target.'cfg(windows)'.dependencies]
+clipboard-win = { version = "=5.4.3", default-features = false }
+
 [lints]
 workspace = true

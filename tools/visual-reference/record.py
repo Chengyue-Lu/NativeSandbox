@@ -6,11 +6,13 @@ import ctypes as c
 from ctypes import wintypes
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 
-from compare import DEVELOPMENT, REFERENCES, run
+from compare import CJK_FONT, DEVELOPMENT, REFERENCES, run
 
 CAPTIONS = [
     ("00:00:01,000", "00:00:05,500", "箱盖开合，漏斗向熔炉供矿"),
@@ -126,7 +128,12 @@ def main():
     captions = "\n\n".join(f"{index}\n{start} --> {end}\n{text}"
                             for index, (start, end, text) in enumerate(CAPTIONS, 1))
     (output / "timeline.srt").write_text(captions + "\n", encoding="utf-8")
-    with (output / "client.log").open("w", encoding="utf-8") as log:
+    with (
+        TemporaryDirectory(prefix="subtitle-font-", dir=output) as font_dir,
+        (output / "client.log").open("w", encoding="utf-8") as log,
+    ):
+        fonts = Path(font_dir)
+        shutil.copyfile(CJK_FONT, fonts / CJK_FONT.name)
         with subprocess.Popen(
             [exe, "--world", save, "--resource-pack", "26.3", archive,
              "--render-radius", "1", "--frame-limit", "60", "--profile", samples, "20",
@@ -139,8 +146,8 @@ def main():
                     ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-f", "lavfi",
                      "-i", f"gfxcapture=hwnd={window}:capture_cursor=0:display_border=1:max_framerate=30,"
                            "hwdownload,format=bgra",
-                     "-t", "31", "-vf", "scale=1600:-2,fps=30,subtitles=timeline.srt:"
-                     "force_style='FontName=Microsoft YaHei,FontSize=19,Outline=1,Shadow=0,MarginV=18'",
+                     "-t", "31", "-vf", f"scale=1600:-2,fps=30,subtitles=timeline.srt:fontsdir={fonts.name}:"
+                     "force_style='FontName=Sandbox Catalog Sans,FontSize=19,Outline=1,Shadow=0,MarginV=18'",
                      "-c:v", "libx264",
                      "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
                      "-movflags", "+faststart", output / "world-replay.mp4"],

@@ -10,12 +10,15 @@ use block_mesh::{
     VoxelVisibility, ndshape::ConstShape, visible_block_faces,
 };
 use bytemuck::{Pod, Zeroable};
+#[cfg(test)]
+use engine_core::content::LEAVES;
+
 use engine_core::{
     AIR, BlockPosition, BlockState, DenseSection, FireShape, GroundDrop, Projectile, RayHit,
     SECTION_EDGE, SectionPosition, Survival, TerrainPreview, World, WorldBounds,
     content::{
         self, BUSH, CROP, FARMLAND, FERN, FIRE, FROSTED_GLASS, FluidKind, GLASS, GLASS_PANE,
-        HOPPER, ICE, LEAVES, OUTPUT_BIN, RIPE_CROP, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, STONE,
+        HOPPER, ICE, OUTPUT_BIN, RIPE_CROP, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, STONE,
         TINTED_GLASS, TORCH, WILD_GRASS, WOOD_SLAB, YOUNG_CROP,
     },
     lighting::{self, LightCell, LightLevel, SKY_COLUMN_COUNT, SkyColumn},
@@ -40,19 +43,16 @@ impl Voxel for Cell {
                 AIR | OUTPUT_BIN | FIRE | WILD_GRASS | FERN | BUSH | SEAGRASS | SEA_PICKLE | TORCH
                 | GLASS_PANE | HOPPER | CROP | YOUNG_CROP | RIPE_CROP,
             ) => VoxelVisibility::Empty,
+            Some(state) if content::is_flower(state) || content::is_sapling(state) => {
+                VoxelVisibility::Empty
+            }
             Some(state)
                 if content::is_plant(state)
+                    || content::is_leaves(state)
                     || FluidKind::at(state).is_some()
                     || matches!(
                         state,
-                        LEAVES
-                            | FROSTED_GLASS
-                            | GLASS
-                            | TINTED_GLASS
-                            | ICE
-                            | WOOD_SLAB
-                            | SNOW
-                            | FARMLAND
+                        FROSTED_GLASS | GLASS | TINTED_GLASS | ICE | WOOD_SLAB | SNOW | FARMLAND
                     ) =>
             {
                 VoxelVisibility::Translucent
@@ -732,49 +732,55 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
                 }
             }
             let emission = lighting::emission(state, job.lit_furnaces.contains(&position));
-            vertices.extend(face.quad_mesh_indices(0).map(|index| Vertex {
-                position: std::array::from_fn(|axis| {
-                    let value = corners[index as usize][axis];
-                    let base = quad.minimum[axis] as f32;
-                    let relative = value - base;
-                    let shaped = if liquid.is_none() && content::is_plant(state) {
-                        let extent = match state {
-                            CROP => 0.26,
-                            YOUNG_CROP => 0.48,
-                            RIPE_CROP => 0.78,
-                            _ => 0.42,
-                        };
-                        let shape_offset = if axis == 1 {
-                            relative * extent
+            vertices.extend(face.quad_mesh_indices(0).map(|index| {
+                Vertex {
+                    position: std::array::from_fn(|axis| {
+                        let value = corners[index as usize][axis];
+                        let base = quad.minimum[axis] as f32;
+                        let relative = value - base;
+                        let shaped = if liquid.is_none() && content::is_plant(state) {
+                            let extent = match state {
+                                CROP => 0.26,
+                                YOUNG_CROP => 0.48,
+                                RIPE_CROP => 0.78,
+                                _ => 0.42,
+                            };
+                            let shape_offset = if axis == 1 {
+                                relative * extent
+                            } else {
+                                0.24 + relative * 0.52
+                            };
+                            base + shape_offset
+                        } else if axis == 1 && liquid.is_some() {
+                            base + relative * heights[index as usize]
+                        } else if axis == 1 && partial_height < 1.0 {
+                            base + relative * partial_height
                         } else {
-                            0.24 + relative * 0.52
+                            value
                         };
-                        base + shape_offset
-                    } else if axis == 1 && liquid.is_some() {
-                        base + relative * heights[index as usize]
-                    } else if axis == 1 && partial_height < 1.0 {
-                        base + relative * partial_height
+                        shaped + origin[axis] as f32 - PADDING as f32
+                    }),
+                    light: if content::is_leaves(state)
+                        && cell_at(&job.cells, neighbor)
+                            .0
+                            .is_some_and(content::is_leaves)
+                    {
+                        light * 0.86
                     } else {
-                        value
-                    };
-                    shaped + origin[axis] as f32 - PADDING as f32
-                }),
-                light: if state == LEAVES && cell_at(&job.cells, neighbor).0 == Some(LEAVES) {
-                    light * 0.86
-                } else {
-                    light
-                },
-                uv: uv[index as usize],
-                layer,
-                light_levels: corner_light(
-                    &job.cells,
-                    &levels,
-                    quad.minimum,
-                    neighbor,
-                    normal,
-                    corners[index as usize],
-                    emission,
-                ),
+                        light
+                    },
+                    uv: uv[index as usize],
+                    layer,
+                    light_levels: corner_light(
+                        &job.cells,
+                        &levels,
+                        quad.minimum,
+                        neighbor,
+                        normal,
+                        corners[index as usize],
+                        emission,
+                    ),
+                }
             }));
         }
     }
@@ -885,12 +891,25 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
             for x in PADDING..end {
                 let minimum = [x, y, z];
                 let state = cell_at(cells, minimum).0;
-                if let Some(
-                    special @ (FIRE | WILD_GRASS | FERN | BUSH | SEAGRASS | RIVER_GRASS
-                    | SEA_PICKLE | TORCH | GLASS_PANE | HOPPER | CROP | YOUNG_CROP
-                    | RIPE_CROP),
-                ) = state
-                {
+                if let Some(special) = state.filter(|&block| {
+                    content::is_flower(block)
+                        || content::is_sapling(block)
+                        || matches!(
+                            block,
+                            FIRE | WILD_GRASS
+                                | FERN
+                                | BUSH
+                                | SEAGRASS
+                                | RIVER_GRASS
+                                | SEA_PICKLE
+                                | TORCH
+                                | GLASS_PANE
+                                | HOPPER
+                                | CROP
+                                | YOUNG_CROP
+                                | RIPE_CROP
+                        )
+                }) {
                     let position = BlockPosition(std::array::from_fn(|axis| {
                         origin[axis] + minimum[axis] as i32 - PADDING as i32
                     }));
@@ -927,7 +946,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                     }
                 }
                 let liquid = state.and_then(FluidKind::at);
-                if liquid.is_none() && state != Some(LEAVES) {
+                if liquid.is_none() && !state.is_some_and(content::is_leaves) {
                     continue;
                 }
                 // The generic mesher omits interfaces between all translucent cells.
@@ -955,7 +974,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
 }
 
 fn leafy_interface(cells: &[Cell], cell: [u32; 3], neighbor: [u32; 3], normal: [i32; 3]) -> bool {
-    if cell_at(cells, neighbor).0 != Some(LEAVES) {
+    if !cell_at(cells, neighbor).0.is_some_and(content::is_leaves) {
         return true;
     }
     // Keep inner cutout faces near an opening and cull faces fully buried in the canopy.
@@ -963,9 +982,11 @@ fn leafy_interface(cells: &[Cell], cell: [u32; 3], neighbor: [u32; 3], normal: [
         [-1, 1].into_iter().any(|sign| {
             let mut tangent = [0; 3];
             tangent[axis] = sign;
-            [cell, neighbor]
-                .into_iter()
-                .any(|p| cell_at(cells, offset_cell(p, tangent)).0 != Some(LEAVES))
+            [cell, neighbor].into_iter().any(|p| {
+                !cell_at(cells, offset_cell(p, tangent))
+                    .0
+                    .is_some_and(content::is_leaves)
+            })
         })
     })
 }
@@ -978,7 +999,8 @@ fn pane(vertices: &mut Vec<Vertex>, cells: &[Cell], cell: [u32; 3], base: [f32; 
                 state == GLASS_PANE
                     || (content::is_solid(state)
                         && FluidKind::at(state).is_none()
-                        && !matches!(state, HOPPER | OUTPUT_BIN | LEAVES)
+                        && !matches!(state, HOPPER | OUTPUT_BIN)
+                        && !content::is_leaves(state)
                         && content::vertical_bounds(state)[1] == 1.0)
             })
     };
@@ -1237,6 +1259,7 @@ fn crossed_quads(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], state: u32) {
     let height = match state {
         TORCH => 0.75,
         SEA_PICKLE => 0.45,
+        _ if content::is_flower(state) || content::is_sapling(state) => 0.65,
         _ => 0.8,
     };
     let layer = surface_layer(state, [0, 0, 1], false);

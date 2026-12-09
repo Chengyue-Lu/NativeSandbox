@@ -1,9 +1,9 @@
 use crate::{
     BlockPosition, BlockState, DenseSection, Game, SECTION_EDGE, SectionPosition, TerrainPreview,
-    Weather, World,
+    WORLD_DAY_TICKS, Weather, World,
     content::{
         self, FARMLAND, FIRE, FROSTED_GLASS, FURNACE, FluidKind, GLASS, GLASS_PANE, HOPPER, ICE,
-        LAMP, LEAVES, MODULE_SMELTER, OUTPUT_BIN, SNOW, TORCH, WOOD_SLAB,
+        LAMP, MODULE_SMELTER, OUTPUT_BIN, SNOW, TORCH, WOOD_SLAB,
     },
 };
 
@@ -46,7 +46,8 @@ pub fn emission(state: BlockState, lit_furnace: bool) -> u8 {
 fn opacity(state: BlockState) -> u8 {
     match state {
         GLASS | FROSTED_GLASS | GLASS_PANE | OUTPUT_BIN | HOPPER | WOOD_SLAB | SNOW | FARMLAND => 0,
-        LEAVES | ICE => 1,
+        ICE => 1,
+        state if content::is_leaves(state) => 1,
         state if FluidKind::at(state).is_some() => 1,
         state if content::is_solid(state) => MAX_LIGHT,
         _ => 0,
@@ -282,7 +283,7 @@ pub struct SolarIrradiance {
 }
 
 pub fn sun_vector(tick: u64) -> [f32; 3] {
-    let angle = ((tick % 24_000) as f32 / 24_000.0) * std::f32::consts::TAU;
+    let angle = ((tick % WORLD_DAY_TICKS) as f32 / WORLD_DAY_TICKS as f32) * std::f32::consts::TAU;
     let (x, y) = angle.sin_cos();
     let length = 1.0_f32.hypot(0.22);
     [x / length, y / length, -0.22 / length]

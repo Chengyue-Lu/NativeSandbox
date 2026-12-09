@@ -9,13 +9,20 @@ use std::{
 };
 
 use engine_core::{
-    Action, BlockEdit, BlockPosition, ControlAction, GameStep, Motion, Player, TICK_INTERVAL,
-    TerrainEdit, block_state,
+    AIR, Action, BlockEdit, BlockPosition, ControlAction, Game, GameStep, Motion, Player,
+    TICK_INTERVAL, TerrainEdit, block_state,
+    content::{LAVA_SOURCE, SPRING},
 };
 
 use crate::{mesh::MeshWorker, render::Renderer};
 
 pub const WARMUP: u64 = 15;
+const EMPTY_FLUID_COLUMNS: &str = ",,,,,,,,,";
+
+enum ReplayAction {
+    Apply(ControlAction),
+    RemoveSource(BlockPosition),
+}
 
 pub struct Profile {
     output: BufWriter<File>,
@@ -23,7 +30,7 @@ pub struct Profile {
     last_present: Instant,
     pub through_tick: u64,
     pub fixed_camera: bool,
-    terrain: BTreeMap<u64, Vec<Action>>,
+    terrain: BTreeMap<u64, Vec<ReplayAction>>,
 }
 
 impl Profile {
@@ -46,7 +53,7 @@ impl Profile {
             BufWriter::new(OpenOptions::new().write(true).create_new(true).open(path)?);
         writeln!(
             output,
-            "event,elapsed_us,tick,present_interval_us,tick_us,backlog,width,height,cached,visible,vertex_bytes,wanted,in_flight,queued,discarded,max_result_age_us,upload_us,hopper_moves,fluid_edits,blended_faces,redraw_us,acquire_us,submit_present_us,surface_misses,failed_acquire_us,terrain_placed,terrain_removed,water_edits,lava_edits,fluid_reactions,drops_spawned,drops_removed,drops_burned,drops_expired,bin_lids_opened,bin_lids_closed,fluid_pending,visible_bins,moving_lids,bin_upload_bytes,fires_spread,fires_extinguished,fires_expired"
+            "event,elapsed_us,tick,present_interval_us,tick_us,backlog,width,height,cached,visible,vertex_bytes,wanted,in_flight,queued,discarded,max_result_age_us,upload_us,hopper_moves,fluid_edits,blended_faces,redraw_us,acquire_us,submit_present_us,surface_misses,failed_acquire_us,terrain_placed,terrain_removed,water_edits,lava_edits,fluid_reactions,drops_spawned,drops_removed,drops_burned,drops_expired,bin_lids_opened,bin_lids_closed,fluid_pending,visible_bins,moving_lids,bin_upload_bytes,fires_spread,fires_extinguished,fires_expired,fluid_examined,fluid_unchanged,fluid_ready,fluid_missing_terrain,fluid_scheduled,fluid_due,fluid_max_ready_wait_ticks,fluid_max_overdue_ticks,fluid_skipped_notices"
         )?;
         let now = Instant::now();
         Ok(Self {
@@ -64,9 +71,23 @@ impl Profile {
         self.last_present = now;
     }
 
-    pub fn append_actions(&mut self, tick: u64, actions: &mut Vec<Action>) {
-        if let Some(entries) = self.terrain.remove(&tick) {
-            actions.extend(entries);
+    pub fn append_actions(&mut self, game: &Game, actions: &mut Vec<Action>) {
+        if let Some(entries) = self.terrain.remove(&game.tick()) {
+            actions.extend(entries.into_iter().filter_map(|entry| {
+                let action = match entry {
+                    ReplayAction::Apply(action) => action,
+                    ReplayAction::RemoveSource(position) => {
+                        if !matches!(game.world().block(position), Some(SPRING | LAVA_SOURCE)) {
+                            return None;
+                        }
+                        ControlAction::EditTerrain(TerrainEdit::Set(BlockEdit {
+                            position,
+                            state: AIR,
+                        }))
+                    }
+                };
+                Some(Action::Control(action))
+            }));
         }
     }
 
@@ -79,7 +100,7 @@ impl Profile {
     ) -> io::Result<()> {
         writeln!(
             self.output,
-            "tick,{},{tick},,{elapsed_us},{backlog},,,,,,,,,,,,{},{},,,,,,,{},{},{},{},{},{},{},{},{},{},{},{},,,,{},{},{}",
+            "tick,{},{tick},,{elapsed_us},{backlog},,,,,,,,,,,,{},{},,,,,,,{},{},{},{},{},{},{},{},{},{},{},{},,,,{},{},{},{},{},{},{},{},{},{},{},{}",
             self.start.elapsed().as_micros(),
             step.hopper_moves,
             step.fluid_edits,
@@ -98,6 +119,15 @@ impl Profile {
             step.fire.spread,
             step.fire.extinguished,
             step.fire.expired,
+            step.fluids.examined,
+            step.fluids.unchanged,
+            step.fluids.ready,
+            step.fluids.missing_terrain,
+            step.fluids.scheduled,
+            step.fluids.due,
+            step.fluids.max_ready_wait,
+            step.fluids.max_overdue_wait,
+            step.fluids.skipped_notices,
         )
     }
 
@@ -119,7 +149,7 @@ impl Profile {
         let (visible_bins, moving_lids, bin_upload_bytes) = renderer.bin_stats();
         writeln!(
             self.output,
-            "frame,{},{tick},{},,,{width},{height},{cached},{visible},{vertex_bytes},{wanted},{in_flight},{},{},{},{},,,{},{},{},{},{},{},,,,,,,,,,,,,{visible_bins},{moving_lids},{bin_upload_bytes},,,",
+            "frame,{},{tick},{},,,{width},{height},{cached},{visible},{vertex_bytes},{wanted},{in_flight},{},{},{},{},,,{},{},{},{},{},{},,,,,,,,,,,,,{visible_bins},{moving_lids},{bin_upload_bytes},,,{EMPTY_FLUID_COLUMNS}",
             (now - self.start).as_micros(),
             interval.as_micros(),
             work.queued,
@@ -142,7 +172,7 @@ impl Profile {
     pub fn visibility(&mut self, event: &str, tick: u64, state: bool) -> io::Result<()> {
         writeln!(
             self.output,
-            "{event},{},{tick},{}{}",
+            "{event},{},{tick},{}{}{EMPTY_FLUID_COLUMNS}",
             self.start.elapsed().as_micros(),
             u8::from(state),
             ",".repeat(39),
@@ -153,7 +183,7 @@ impl Profile {
 fn read_terrain(
     path: &Path,
     ticks: std::ops::Range<u64>,
-) -> io::Result<BTreeMap<u64, Vec<Action>>> {
+) -> io::Result<BTreeMap<u64, Vec<ReplayAction>>> {
     const MAX_BYTES: usize = 4 * 1024 * 1024;
     let mut bytes = Vec::new();
     File::open(path)?
@@ -163,7 +193,7 @@ fn read_terrain(
         return Err(io::Error::other("terrain replay exceeds 4 MiB"));
     }
     let records: Vec<(u64, Vec<i32>, String)> = serde_json::from_slice(&bytes)?;
-    let mut replay = BTreeMap::<u64, Vec<Action>>::new();
+    let mut replay = BTreeMap::<u64, Vec<ReplayAction>>::new();
     for (tick, coords, operation) in records {
         if !ticks.contains(&tick) {
             return Err(io::Error::other(
@@ -183,16 +213,23 @@ fn read_terrain(
             if shard >= shards.get() {
                 return Err(io::Error::other("bin replay shard must precede its count"));
             }
-            ControlAction::SetBinLids {
+            ReplayAction::Apply(ControlAction::SetBinLids {
                 open: operation == "bins-open",
                 shard,
                 shards,
-            }
+            })
         } else {
             let coords = coords
                 .try_into()
                 .map_err(|_| io::Error::other("terrain replay needs x/y/z"))?;
             let position = BlockPosition(coords);
+            if operation == "remove-fluid-source" {
+                replay
+                    .entry(tick)
+                    .or_default()
+                    .push(ReplayAction::RemoveSource(position));
+                continue;
+            }
             let edit = if operation == "harvest" {
                 TerrainEdit::Harvest(position)
             } else {
@@ -200,12 +237,9 @@ fn read_terrain(
                     .ok_or_else(|| io::Error::other("unknown terrain replay block"))?;
                 TerrainEdit::Set(BlockEdit { position, state })
             };
-            ControlAction::EditTerrain(edit)
+            ReplayAction::Apply(ControlAction::EditTerrain(edit))
         };
-        replay
-            .entry(tick)
-            .or_default()
-            .push(Action::Control(action));
+        replay.entry(tick).or_default().push(action);
     }
     Ok(replay)
 }

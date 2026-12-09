@@ -12,6 +12,8 @@ use engine_core::{
 use winit::{dpi::PhysicalPosition, keyboard::KeyCode};
 
 use crate::cartography::{Cartography, MapView, TILE_EDGE, player_xz};
+use crate::catalog::{self, Catalog, Placement, WidgetKind};
+use crate::catalog_data;
 use crate::font::{self, Glyph};
 
 #[repr(C)]
@@ -223,7 +225,11 @@ impl PackLayout {
             _ => [350.0, 302.0],
         };
         Self {
-            left: (window_width - width * scale) / 2.0,
+            left: if station == CraftingStation::Player {
+                Placement::new([window_width, window_height], scale * 2.0).pack_left
+            } else {
+                (window_width - width * scale) / 2.0
+            },
             top: (window_height - height * scale) / 2.0,
             width,
             height,
@@ -353,6 +359,11 @@ pub fn pack_slot_at(
 
 fn inventory_gui_scale([width, height]: [f32; 2]) -> f32 {
     (width / 320.0).min(height / 240.0).floor().max(1.0)
+}
+
+pub(crate) fn catalog_placement((width, height): (u32, u32)) -> Placement {
+    let size = [width as f32, height as f32];
+    Placement::new(size, inventory_gui_scale(size))
 }
 
 fn overlay_scale(width: f32) -> f32 {
@@ -964,6 +975,185 @@ impl Canvas {
         text.chars()
             .map(|letter| font::interface(self.scale, letter).advance)
             .sum::<f32>()
+    }
+
+    fn catalog_text(&mut self, [x, y, w, _]: catalog::Rect, text: &str, color: [f32; 4]) {
+        if self.text_width(text) <= w {
+            self.text(x, y, text, color);
+            return;
+        }
+        let available = (w - self.text_width("…")).max(0.0);
+        let mut width = 0.0;
+        let mut end = 0;
+        for (index, letter) in text.char_indices() {
+            width += font::interface(self.scale, letter).advance;
+            if width > available {
+                break;
+            }
+            end = index + letter.len_utf8();
+        }
+        self.text(x, y, &format!("{}…", &text[..end]), color);
+    }
+
+    fn catalog_field(
+        &mut self,
+        [x, y, w, h]: catalog::Rect,
+        text: &str,
+        caret: Option<usize>,
+        selected: bool,
+        s: f32,
+    ) {
+        let edge = if caret.is_some() {
+            [0.41, 0.69, 0.60, 1.0]
+        } else {
+            [0.13, 0.22, 0.21, 1.0]
+        };
+        self.soft_rect([x, y, w, h], 2.0 * s, edge);
+        self.soft_rect(
+            [x + s, y + s, w - 2.0 * s, h - 2.0 * s],
+            s,
+            [0.013, 0.026, 0.027, 1.0],
+        );
+        let left = x + 4.0 * s;
+        let width = (w - 8.0 * s).max(0.0);
+        let top = y + (h - 10.0 * self.scale) * 0.5;
+        let Some(caret) = caret else {
+            self.catalog_text([left, top, width, h], text, MUTED);
+            return;
+        };
+        let mut used = 0.0;
+        let mut start = caret;
+        for (index, letter) in text[..caret].char_indices().rev() {
+            used += font::interface(self.scale, letter).advance;
+            if used + s > width {
+                break;
+            }
+            start = index;
+        }
+        let caret_x = self.text_width(&text[start..caret]);
+        let mut visible = caret_x;
+        let mut end = caret;
+        for (index, letter) in text[caret..].char_indices() {
+            visible += font::interface(self.scale, letter).advance;
+            if visible > width {
+                break;
+            }
+            end = caret + index + letter.len_utf8();
+        }
+        if selected && end > start {
+            self.rect(
+                left,
+                y + 2.0 * s,
+                self.text_width(&text[start..end]),
+                h - 4.0 * s,
+                [0.17, 0.36, 0.33, 1.0],
+            );
+        }
+        self.text(left, top, &text[start..end], TEXT);
+        self.rect(left + caret_x, y + 4.0 * s, s, h - 8.0 * s, TEXT);
+    }
+
+    fn catalog(
+        &mut self,
+        state: &Catalog,
+        authorized: bool,
+        cursor: Option<PhysicalPosition<f64>>,
+    ) {
+        let placement = catalog_placement((self.size[0] as u32, self.size[1] as u32));
+        let view = state.view(placement, authorized);
+        let old_scale = self.scale;
+        let s = placement.scale;
+        self.scale = (s * 0.5).max(1.0);
+        let mut tooltip = None;
+        for widget in view.widgets {
+            let rect @ [x, y, w, h] = widget.rect;
+            let hovered = cursor.is_some_and(|pos| catalog::contains(rect, pos));
+            let focused = view.focus.is_some() && widget.target() == view.focus;
+            match widget.kind {
+                WidgetKind::Label(label) => {
+                    self.catalog_text(rect, &label, TEXT);
+                }
+                WidgetKind::Notice(label, success) => {
+                    let tint = if success {
+                        [0.57, 0.87, 0.68, 1.0]
+                    } else {
+                        [1.0, 0.56, 0.39, 1.0]
+                    };
+                    self.catalog_text(rect, label, tint);
+                }
+                WidgetKind::Button(_, label) => {
+                    let tint = if hovered || focused {
+                        [0.18, 0.36, 0.33, 0.9]
+                    } else {
+                        [0.025, 0.048, 0.048, 0.70]
+                    };
+                    self.soft_rect(rect, 2.0 * s, tint);
+                    self.catalog_text(
+                        [
+                            x + 3.0 * s,
+                            y + (h - 9.0 * self.scale) * 0.5,
+                            w - 6.0 * s,
+                            h,
+                        ],
+                        &label,
+                        TEXT,
+                    );
+                }
+                WidgetKind::Field(_, label, caret, selected) => {
+                    self.catalog_field(rect, &label, caret, selected, s);
+                }
+                WidgetKind::Tile(item) => {
+                    if hovered || focused {
+                        self.soft_rect(rect, 2.0 * s, [0.40, 0.71, 0.61, 0.95]);
+                        self.soft_rect(
+                            [x + s, y + s, w - 2.0 * s, h - 2.0 * s],
+                            s,
+                            [0.025, 0.045, 0.045, 0.88],
+                        );
+                    }
+                    self.catalog_icon(rect, item);
+                    if hovered {
+                        tooltip = Some(item);
+                    }
+                }
+                WidgetKind::Preview(item) => {
+                    self.soft_rect(rect, 2.0 * s, [0.025, 0.045, 0.045, 0.65]);
+                    self.catalog_icon(rect, item);
+                }
+            }
+        }
+        if let Some([x, y, w, h]) = view.thumb {
+            self.rect(x, y, w, h, [0.38, 0.58, 0.51, 0.9]);
+        }
+        if let Some((pos, item)) = cursor.zip(tooltip)
+            && let Some(entry) = catalog_data::entries()
+                .iter()
+                .find(|entry| entry.item == item)
+        {
+            let w = self.text_width(entry.name) + 8.0 * s;
+            let h = 14.0 * s;
+            let x = (pos.x as f32 + 9.0 * s).min(self.size[0] - w - s);
+            let y = (pos.y as f32 + 10.0 * s).min(self.size[1] - h - s);
+            self.soft_rect([x, y, w, h], 2.0 * s, [0.015, 0.041, 0.039, 0.98]);
+            self.text(x + 4.0 * s, y + 3.0 * s, entry.name, TEXT);
+        }
+        self.scale = old_scale;
+    }
+
+    fn catalog_icon(&mut self, [x, y, w, h]: catalog::Rect, item: Item) {
+        let size = h * 0.79;
+        let pos = [x + (w - size) * 0.5, y + (h - size) * 0.5];
+        if let Some(tile) = crate::materials::item_sprite(item) {
+            self.quad([pos[0], pos[1], size, size], [1.0; 4], tile);
+        } else if let Some(state) = item.block() {
+            self.block_icon([pos[0], pos[1], size], state);
+        } else {
+            self.catalog_text(
+                [x + 2.0 * self.scale, pos[1], w - 3.0 * self.scale, h],
+                item.label(),
+                TEXT,
+            );
+        }
     }
 
     fn probe(&mut self, probe: Probe, recipe_open: bool, corner_panel: bool, mining: Option<f32>) {
@@ -1671,6 +1861,7 @@ pub fn compose(
     debug: Option<DebugView>,
     return_to_launcher: bool,
     inventory: Option<(CraftingStation, Option<PhysicalPosition<f64>>)>,
+    catalog: (&Catalog, bool),
     mining: Option<f32>,
     damage_trail: f32,
     hurt: f32,
@@ -1699,7 +1890,34 @@ pub fn compose(
     if let Some((station, cursor)) = inventory
         && survival.is_alive()
     {
-        canvas.pack(game, station, slot, cursor, hurt);
+        if station == CraftingStation::Player {
+            let placement = catalog_placement((width as u32, height as u32));
+            let (state, authorized) = catalog;
+            let sidebar_cursor = cursor.filter(|&pos| placement.contains(pos));
+            canvas.pack(
+                game,
+                station,
+                slot,
+                cursor.filter(|_| sidebar_cursor.is_none()),
+                hurt,
+            );
+            canvas.catalog(state, authorized, cursor);
+            if let Some((pos, stack)) = sidebar_cursor.zip(survival.crafting().cursor()) {
+                let s = placement.scale * 0.5;
+                canvas.scale = s;
+                canvas.stack(
+                    [
+                        pos.x as f32 - 10.0 * s,
+                        pos.y as f32 - 12.0 * s,
+                        28.0 * s,
+                        28.0 * s,
+                    ],
+                    stack,
+                );
+            }
+        } else {
+            canvas.pack(game, station, slot, cursor, hurt);
+        }
         return canvas.vertices;
     }
     if let Some(view) = debug {
@@ -1861,7 +2079,7 @@ pub fn compose(
             let available = entry
                 .ingredients
                 .iter()
-                .all(|needed| survival.inventory().count(needed.item) >= needed.count);
+                .all(|needed| survival.inventory().material_count(needed.item) >= needed.count);
             let line_color = if index == recipe {
                 ACTIVE
             } else if available {
@@ -1889,7 +2107,7 @@ pub fn compose(
                     &format!(
                         "{} {}/{}",
                         needed.item.label(),
-                        survival.inventory().count(needed.item),
+                        survival.inventory().material_count(needed.item),
                         needed.count,
                     ),
                     TEXT,

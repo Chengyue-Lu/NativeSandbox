@@ -11,6 +11,9 @@ import tempfile
 
 DEVELOPMENT = Path(__file__).resolve().parents[2]
 REFERENCES = DEVELOPMENT.parent / "references"
+FONT_DIR = DEVELOPMENT / "engine/client/assets"
+CJK_FONT = FONT_DIR / "SandboxCatalogSans-Regular.ttf"
+LATIN_FONT = FONT_DIR / "DejaVuSans.ttf"
 
 
 def run(exe, *arguments, backend):

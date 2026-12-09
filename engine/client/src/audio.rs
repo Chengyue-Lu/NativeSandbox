@@ -160,11 +160,19 @@ pub struct WorldAudio {
 
 impl WorldAudio {
     pub fn open_reference() -> Option<Self> {
-        let reference = crate::resource_pack::PackSource::local_reference()?;
-        let path = reference.path.parent()?.join("assets/world-audio");
-        if !path.is_dir() {
-            return None;
-        }
+        let local = [std::env::current_exe().ok(), std::env::current_dir().ok()]
+            .into_iter()
+            .flatten()
+            .find_map(|root| {
+                root.ancestors()
+                    .map(|dir| dir.join("target/reference-assets/world-audio"))
+                    .find(|dir| dir.join("manifest.json").is_file())
+            });
+        let path = local.or_else(|| {
+            let reference = crate::resource_pack::PackSource::local_reference()?;
+            let shared = reference.path.parent()?.join("assets/world-audio");
+            shared.join("manifest.json").is_file().then_some(shared)
+        })?;
         match Self::open(&path) {
             Ok(audio) => Some(audio),
             Err(error) => {

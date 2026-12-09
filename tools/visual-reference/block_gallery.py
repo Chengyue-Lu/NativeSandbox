@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from compare import DEVELOPMENT, REFERENCES, run
+from compare import CJK_FONT, DEVELOPMENT, LATIN_FONT, REFERENCES, run
 
 
 FILES = {
@@ -56,10 +56,10 @@ def sample_tile(frame, card, row):
 
 
 def write_sheet(directory, group, rows, frames):
-    body_font = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 18)
-    label_font = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 19)
-    title_font = ImageFont.truetype("C:/Windows/Fonts/msyhbd.ttc", 30)
-    mono_font = ImageFont.truetype("C:/Windows/Fonts/consola.ttf", 15)
+    body_font = ImageFont.truetype(str(CJK_FONT), 18)
+    label_font = ImageFont.truetype(str(CJK_FONT), 19)
+    title_font = ImageFont.truetype(str(CJK_FONT), 30)
+    id_font = ImageFont.truetype(str(LATIN_FONT), 15)
     canvas = Image.new("RGB", (1368, 112 + 272 * len(rows)), "#f2f4ef")
     draw = ImageDraw.Draw(canvas)
     draw.text((28, 17), rows[0]["title"], fill="#193431", font=title_font)
@@ -71,7 +71,7 @@ def write_sheet(directory, group, rows, frames):
                 draw.rounded_rectangle((x, y, x + 211, y + 257), radius=6, fill="#fffefa")
                 canvas.paste(sample_tile(frame, card, row), (x + 3, y + 3))
                 draw.text((x + 8, y + 214), f"{card['code']}  {card['label']}", fill="#193431", font=label_font)
-                draw.text((x + 8, y + 239), card["id"].split(":")[1], fill="#57716d", font=mono_font)
+                draw.text((x + 8, y + 239), card["id"].split(":")[1], fill="#57716d", font=id_font)
     canvas.save(directory / FILES[group])
 
 

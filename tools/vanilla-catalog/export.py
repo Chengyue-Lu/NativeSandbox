@@ -146,7 +146,9 @@ def recommendation(name, group):
     return "03 按需选择"
 
 
-def current_state(name):
+def current_state(name, direct_items):
+    if name in direct_items:
+        return "已登记", direct_items[name]
     if name in ITEM_PROTOTYPES:
         return "已有同类物品原型", ITEM_PROTOTYPES[name]
     if name in RELATED_PROTOTYPES:
@@ -159,12 +161,14 @@ def current_state(name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, default=DEVELOPMENT / "target/vanilla-catalog")
+    parser.add_argument("--output", type=Path, help="CSV output directory, defaults to WORK/export")
     args = parser.parse_args()
-    out = PROJECT / "mc_native_plan_v0.2/research"
-    main_catalog = out / "vanilla_items_26.3.csv"
+    out = args.output or args.work / "export"
+    out.mkdir(parents=True, exist_ok=True)
+    selections_path = PROJECT / "mc_native_plan_v0.2/research/vanilla_items_26.3.csv"
     selections = {}
-    if main_catalog.is_file():
-        with main_catalog.open(newline="", encoding="utf-8-sig") as file:
+    if selections_path.is_file():
+        with selections_path.open(newline="", encoding="utf-8-sig") as file:
             selections = {row["物品ID"]: row["选用"] for row in csv.DictReader(file)}
     legacy = legacy_registry(PROJECT / "references/minecraft-1.12.2/sources/server/net/minecraft")
     legacy_ids = {name: number for number, name, _ in legacy}
@@ -182,8 +186,11 @@ def main():
     item_names = {key.removeprefix("minecraft:") for key in items}
     assert item_names == item_assets == {file.stem for file in component_files.glob("*.json")}
     core_items = (DEVELOPMENT / "engine/core/src/content.rs").read_text(encoding="utf-8")
-    native = set(re.findall(r"^\s*(\w+),", core_items.split("pub enum Item {", 1)[1].split("}", 1)[0], re.M))
-    assert native == set(ITEM_PROTOTYPES.values()) | set(RELATED_PROTOTYPES.values()) | {"Cup", "WaterCup", "Porridge"}
+    direct_items = {}
+    for table in ("DIRECT_ITEMS", "VEGETATION_ITEMS"):
+        entries = core_items.split(f"const {table}:", 1)[1].split("];", 1)[0]
+        direct_items.update(re.findall(r'\(\s*"minecraft:([\w]+)",\s*Some\(Item::(\w+)\)', entries))
+    assert direct_items.keys() <= item_names
     assert set(ITEM_PROTOTYPES) | set(RELATED_PROTOTYPES) | BLOCK_PROTOTYPES | FIRST | SECOND | AUTOMATION <= item_names
     rows = []
     summaries = Counter()
@@ -193,7 +200,7 @@ def main():
         language_key = components["minecraft:item_name"]["translate"]
         group = category(name, components, key in blocks)
         priority = recommendation(name, group)
-        state, native_item = current_state(name)
+        state, native_item = current_state(name, direct_items)
         summaries[priority] += 1
         rows.append((
             key, zh[language_key], en[language_key], group, priority, selections.get(key, ""), state, native_item,
@@ -201,7 +208,7 @@ def main():
             components.get("minecraft:max_damage", ""), components["minecraft:item_model"],
         ))
     assert len({row[8] for row in rows}) == len(rows)
-    export_csv(main_catalog, (
+    export_csv(out / "vanilla_items_26.3.csv", (
         "物品ID", "中文名", "英文名", "用途分类", "建议批次", "选用", "原型状态", "原型物品",
         "26.3 协议编号", "1.12.2 同名数字ID", "默认堆叠上限", "默认最大耐久", "客户端物品模型ID",
     ), rows)

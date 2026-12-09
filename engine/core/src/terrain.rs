@@ -5,6 +5,7 @@ use crate::{
 };
 
 pub(crate) mod geology;
+pub(crate) mod vegetation;
 
 pub(crate) fn generate(seed: u64) -> (World<DenseSection>, Player) {
     let sections =
