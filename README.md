@@ -202,6 +202,8 @@ python -X utf8 tools/visual-reference/geology_atlas.py target/terrain-atlas/floo
 
 随身背包与底部快捷栏的物品图标对齐 26.3 的 16×16 逻辑像素绘制框。平面物品与方块预览共用该绘制框，按各自图案和模型显示。快捷栏的图标与数量分别应用已有的拾取动画。 [原版图标与槽位依据](../mc_native_plan_v0.2/research/03_source_audit.md#原版物品栏界面与资源) · [项目绘制](engine/client/src/hud.rs)
 
+随身背包槽框在 16×16 内格四边各留 1 逻辑像素，外框与槽距均为 18。随身背包与底部快捷栏的数量按物品图标右下角对齐。已磨损物品的耐久条从图标左侧第 2、顶部第 13 逻辑像素开始，黑底为 13×2，顶行按余量着色。用剩余 30/131 耐久的石镐和 32 块煤做了 DX12 实拍复核。 [前后对照](artifacts/runs/inventory-decoration-26.3-27f17ed/slot-comparison.png) · [测量记录](artifacts/runs/inventory-decoration-26.3-27f17ed/verified.json)
+
 普通右键打开熔炉面板，输入和燃料槽可暂存任意物品，产物槽只供取出。面板读取实际火焰和加工进度。开工检查配方、可用燃料及产物容量，当前配方为铁矿到铁锭。背包面板四边各收进 5 逻辑像素。DX12 实机验证了普通右键保留手持物、无效材料与燃料保留、产物槽拒绝放入、铁矿加工、取锭及存档重开。全工作区 146 项测试通过。 [熔炉界面](artifacts/runs/furnace-screen-2026-12-10/processing-review.png) · [背包边距](artifacts/runs/furnace-screen-2026-12-10/player-pack-review.png) · [验收记录](artifacts/runs/furnace-screen-2026-12-10/verified.json)
 
 熔炉槽位用颜色和位置区分。火焰旁显示当前燃料剩余燃烧秒数，箭头下方显示当批进度百分比。实机核对了待机零值和加工时两项读数的变化。 [加工读数实拍](artifacts/runs/furnace-readouts-2026-12-10/burn-review-crop.png)
