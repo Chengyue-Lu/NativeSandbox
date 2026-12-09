@@ -6,14 +6,15 @@ use std::{
 };
 
 use engine_core::{
-    BlockState,
+    BlockState, CropKind, block_name,
     content::{
-        ANDESITE, BARREL, BUSH, CLAY, COAL_BLOCK, COARSE_DIRT, COBBLESTONE, COPPER_BLOCK,
-        CRAFTING_TABLE, CROP, DIAMOND_BLOCK, DIRT, FARMLAND, FERN, FIRE, FOUNDATION, FURNACE,
-        FluidKind, GLASS, GLASS_PANE, GOLD_BLOCK, GRASS, GRAVEL, HOPPER, ICE, IRON_BLOCK, IRON_ORE,
-        LEAVES, LOG, MUD, OBSIDIAN, PLANKS, PODZOL, RIPE_CROP, SAND, SEA_PICKLE, SEAGRASS, SNOW,
-        SNOW_BLOCK, SPONGE, STONE, TINTED_GLASS, TORCH, TUFF, WET_SPONGE, WILD_GRASS, WOOD_SLAB,
-        YOUNG_CROP,
+        ACACIA_SAPLING, ANDESITE, APPLE_SAPLING, BARREL, BIRCH_SAPLING, BUSH, CLAY, COAL_BLOCK,
+        COARSE_DIRT, COBBLESTONE, COPPER_BLOCK, CORNFLOWER, CRAFTING_TABLE, CROP, DAISY, DANDELION,
+        DIAMOND_BLOCK, DIRT, FARMLAND, FERN, FIRE, FOUNDATION, FURNACE, FluidKind, GENTIAN, GLASS,
+        GLASS_PANE, GOLD_BLOCK, GRASS, GRAVEL, HOPPER, ICE, IRIS, IRON_BLOCK, IRON_ORE, KELP,
+        LEAVES, LOG, MUD, OAK_SAPLING, OBSIDIAN, PLANKS, PODZOL, POPLAR_SAPLING, POPPY, RIPE_CROP,
+        SAND, SEA_PICKLE, SEAGRASS, SNOW, SNOW_BLOCK, SPONGE, SPRUCE_SAPLING, STONE, TINTED_GLASS,
+        TORCH, TUFF, WET_SPONGE, WILD_GRASS, WOOD_SLAB, YOUNG_CROP,
     },
 };
 use serde_json::Value;
@@ -22,7 +23,7 @@ use zip::{ZipArchive, result::ZipError};
 use crate::materials::{
     BIN_BODY_FACES, BIN_LATCH, BIN_LID_FACES, CRACK_STAGES, CRACK_START, CUBE_FACES, ITEM_TILES,
     TILE_BYTES, TILE_EDGE, bin_tile_size, default_pixels, face_layer, flow_layer, item_tile,
-    surface_layer, wheat_layer,
+    seed_layer, surface_layer, wheat_layer,
 };
 
 type PackResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -67,7 +68,17 @@ impl PackSource {
                     .map(|dir| dir.join("references/minecraft-26.3/client.jar"))
                     .find(|candidate| candidate.is_file())
             })?;
-        Some(Self { path, base: None })
+        let overlay = std::env::current_dir()
+            .ok()?
+            .join("target/agriculture-art.zip");
+        if overlay.is_file() {
+            Some(Self {
+                path: overlay,
+                base: Some(path),
+            })
+        } else {
+            Some(Self { path, base: None })
+        }
     }
 
     pub fn load(&self) -> PackResult<PackPixels> {
@@ -694,7 +705,7 @@ fn bake_direct_tiles<R: Read + Seek>(
     let grass_tint = tint(archives, false)?;
     let mut bake = |layer: u32, name: &str, color: [u8; 4]| -> PackResult<()> {
         if !cache.contains_key(name) {
-            let path = format!("assets/minecraft/textures/{name}.png");
+            let path = asset_path(name, "textures", "block/", "png")?;
             let image = entry(archives, &path)?
                 .map(|bytes| png(&bytes))
                 .transpose()?;
@@ -761,7 +772,108 @@ fn bake_direct_tiles<R: Read + Seek>(
     for &(item, name, _) in ITEM_TILES {
         let layer = item_tile(item).expect("listed items have a tile");
         bake(layer, &format!("item/{name}"), [255; 4])?;
+        bake(layer, &format!("sandbox:item/{name}"), [255; 4])?;
     }
+    for (state, name) in [
+        (DANDELION, "dandelion"),
+        (POPPY, "poppy"),
+        (DAISY, "oxeye_daisy"),
+        (CORNFLOWER, "cornflower"),
+        (IRIS, "blue_orchid"),
+        (GENTIAN, "allium"),
+        (OAK_SAPLING, "oak_sapling"),
+        (BIRCH_SAPLING, "birch_sapling"),
+        (SPRUCE_SAPLING, "spruce_sapling"),
+        (POPLAR_SAPLING, "poplar_sapling"),
+        (ACACIA_SAPLING, "acacia_sapling"),
+        (APPLE_SAPLING, "oak_sapling"),
+        (KELP, "kelp"),
+    ] {
+        let layer = face_layer(state, 0);
+        bake(layer, &format!("block/{name}"), [255; 4])?;
+        let id = block_name(state).unwrap().split_once(':').unwrap().1;
+        bake(layer, &format!("sandbox:block/{id}"), [255; 4])?;
+    }
+    for crop in CropKind::ALL {
+        let states = crop.blocks();
+        let name = block_name(states[0])
+            .unwrap()
+            .strip_prefix("sandbox:wild_")
+            .unwrap();
+        let vanilla = match crop {
+            CropKind::Wheat => Some((
+                [
+                    "wheat_stage7",
+                    "wheat_stage0",
+                    "wheat_stage4",
+                    "wheat_stage7",
+                ],
+                "wheat_seeds",
+            )),
+            CropKind::Potato => Some((
+                [
+                    "potatoes_stage3",
+                    "potatoes_stage0",
+                    "potatoes_stage1",
+                    "potatoes_stage3",
+                ],
+                "potato",
+            )),
+            CropKind::Carrot => Some((
+                [
+                    "carrots_stage3",
+                    "carrots_stage0",
+                    "carrots_stage1",
+                    "carrots_stage3",
+                ],
+                "carrot",
+            )),
+            CropKind::Watermelon => Some((
+                [
+                    "attached_melon_stem",
+                    "melon_stem",
+                    "melon_stem",
+                    "attached_melon_stem",
+                ],
+                "melon_seeds",
+            )),
+            CropKind::WhiteMushroom => Some((["brown_mushroom"; 4], "")),
+            _ => None,
+        };
+        if let Some((textures, seed)) = vanilla {
+            let tint = if crop == CropKind::Watermelon {
+                grass_tint
+            } else {
+                [255; 4]
+            };
+            for (state, texture) in states.into_iter().zip(textures) {
+                bake(face_layer(state, 0), &format!("block/{texture}"), tint)?;
+            }
+            let seed_texture = if seed.is_empty() {
+                "block/brown_mushroom".into()
+            } else {
+                format!("item/{seed}")
+            };
+            bake(seed_layer(crop), &seed_texture, [255; 4])?;
+        }
+        for state in states {
+            let id = block_name(state).unwrap().split_once(':').unwrap().1;
+            bake(
+                face_layer(state, 0),
+                &format!("sandbox:block/{id}"),
+                [255; 4],
+            )?;
+        }
+        bake(
+            seed_layer(crop),
+            &format!("sandbox:item/{name}_seeds"),
+            [255; 4],
+        )?;
+    }
+    let melon = CropKind::Watermelon.cultivated_block(7);
+    let rind = [209, 227, 207, 255];
+    bake(face_layer(melon, 1), "block/melon_top", rind)?;
+    bake(face_layer(melon, -1), "block/melon_side", rind)?;
     Ok(())
 }
 
@@ -792,6 +904,37 @@ mod tests {
             .write_image_data(&color.repeat(TILE_BYTES / 4))
             .unwrap();
         bytes
+    }
+
+    #[test]
+    fn agriculture_tiles_keep_vanilla_flowers_and_use_distinct_seed_and_crop_overlays() {
+        let flower = [210, 150, 30, 245];
+        let seed = [164, 79, 55, 143];
+        let wild = [31, 90, 44, 255];
+        let mut sources = [archive(&[
+            (
+                "assets/minecraft/textures/block/dandelion.png",
+                &image(flower),
+            ),
+            (
+                "assets/sandbox/textures/item/tomato_seeds.png",
+                &image(seed),
+            ),
+            (
+                "assets/sandbox/textures/block/wild_tomato.png",
+                &image(wild),
+            ),
+        ])];
+        let mut pixels = default_pixels();
+        bake_direct_tiles(&mut sources, &mut pixels).unwrap();
+        let pixel = |layer| {
+            let start = layer as usize * TILE_BYTES;
+            &pixels[start..start + 4]
+        };
+        assert_eq!(pixel(face_layer(DANDELION, 0)), flower);
+        assert_eq!(pixel(seed_layer(CropKind::Tomato)), seed);
+        assert_ne!(pixel(seed_layer(CropKind::Wheat)), seed);
+        assert_eq!(pixel(face_layer(CropKind::Tomato.blocks()[0], 0)), wild);
     }
 
     #[test]

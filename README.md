@@ -4,6 +4,54 @@
 
 新工作窗口先读 [开发指南](DEVELOPMENT.md) 和 [协作约定](AGENTS.md)，按同一套 worktree、命令行验收和字体流程开展工作。
 
+### 主世界农业与生态的统一验收
+
+在世界菜单选择 **Create geology world**，或用 `--geology --world <新存档>` 创建。生成版本 12 加入沙漠、低地雪原、寒地林、高山草甸及冷暖山峰，保留温带已有的六种树和六种花草。四季各八个游戏日，影响草木颜色、雨雪、地表薄雪、苹果采摘和作物周期。存档继续使用创建时的生成版本。
+
+首批共 24 项食材与饮水。14 种可栽培作物使用携带作物和品系的通用种子，水稻需要紧邻有水的地块。普通收获时保留原品系，用锄头在成熟植株上人工选种，至少经历三代后才有机会获得丰产品系。树苗自然生长至少两个游戏日。牛、羊、猪、鸡和淡水鱼随适生地区生成，支持对应的采集、捕获和陆生动物喂食繁殖。HUD 显示蛋白质、脂肪、维生素、微量元素、饱食度与水分。
+
+统一验收使用种子 `1122` 的单一 SQLite 世界，切换九处地貌与同机位四季，核对薄雪形成和消融、五类动物生成、取奶、剪毛、下蛋、捕获鱼、天然大豆取种和栽种收获，以及从河里装水、煮粥、进食和饮水。各阶段保存并重开世界。回放用相机定位及世界时间检查点，采集和进食等使用正常玩法动作。 [地形与植被规划](../mc_native_plan_v0.2/gameplay/M01_classic_world.md#开工与阶段验收) · [农业与食物规划](../mc_native_plan_v0.2/gameplay/M05_agriculture.md)
+
+```powershell
+cargo test --workspace --locked --quiet
+cargo run --locked --release -p engine-store --example world_ecology_replay -- artifacts/runs/ecology-review
+cargo build --locked --release -p engine-client
+.\target\release\engine-client.exe --world artifacts/runs/ecology-review/season_winter.sqlite3 --capture-frame artifacts/runs/ecology-review/season_winter.png --view-radius 2 --render-radius 2
+```
+
+回放使用新输出目录，生成 `verified.json` 和各检查点的截图存档。`peak_panorama.sqlite3` 和 `snow_peak_panorama.sqlite3` 可用视距 3 查看山脊。
+
+#### 版本 12 与原版的对照
+
+主线合并验收使用新建世界。种子 `1122` 覆盖九处地貌、四季、五类动物和农业闭环，冬季薄雪从 271 格消融到 34 格。本次实机复拍了冬季、牛和稻田水槽。分布和行为的对照以 1.12.2 源码与 26.3 数据为依据。
+
+| 项目 | 当前实现 | 原版差异 |
+|---|---|---|
+| 群系 | 九种地表群系，根据地形、海拔、温度、湿度与河道位置选择。四季影响植被颜色、降水和地表薄雪。 | 1.12.2 使用 `GenLayer`，26.3 使用多噪声气候采样及群系生成配置。群系边界、植被组合和季节属于项目的独立设计。 |
+| 动物生成 | 以 16×16 的空间格在玩家附近做一次调查。常见地貌从牛、羊、猪、鸡中选一种，尝试成对出现；寒地林、雪地和高山草甸的陆生动物候选为羊。湿处生成通用淡水鱼。 | 两个原版参考的常见温带群系按权重生成四只一群。26.3 针叶林仍有牛猪鸡等，雪原以兔和北极熊为出发点，河流有鲑鱼和鱿鱼的独立水生生成规则。 |
+| 喂食与繁殖 | 牛羊吃小麦，猪吃马铃薯，鸡吃通用种子。两只成体喂食后产幼体。 | 牛羊的食物一致。原版猪还吃胡萝卜和甜菜根，鸡的食物由具体种子类型决定，幼体可以喂食加速成长。 |
+| 奶、毛、蛋和鱼 | 用杯取奶，剪羊得到一份羊毛，取奶、再剪毛与母鸡下蛋都采用 3000 tick 的间隔。淡水鱼可击打取得食材。 | 原版用桶取奶，成年牛可连续取奶；剪毛得到 1–3 份羊毛，羊吃草后再生羊毛；鸡通常随机间隔 6000–12000 tick 下蛋。26.3 还可以用水桶收取活鱼。 |
+| 模型、材质与声音 | 动物使用程序化盒体和颜色图块，按格游走。 | 分物种的贴图与关节动作、幼体模型、环境声、受伤声和采集反馈仍有差距。26.3 的牛、猪、鸡还有气候外观变种。 |
+
+[1.12.2 服务端源码](../references/minecraft-1.12.2/sources/server/net/minecraft) · [26.3 本地原版档案](../references/minecraft-26.3/client.jar) · [26.3 发行说明](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-3)
+
+### 农业材质展示场
+
+展示场是独立 SQLite 世界。出生后沿木板路向前，依次经过六种花、六种树苗和地被，再到三组作物。每组从近到远摆种子台、野生植株、幼苗和成熟株。按 `E` 可查看背包内 14 种种子样品。种子图标根据作物品系选择，种子本身仍沿用通用物品定义。
+
+花卉和大部分树苗从本地 26.3 参考档案读取。鸢尾、龙胆和白蘑菇暂用原版蓝色兰花、绒球葱和棕色蘑菇作外观参照。贴图覆盖包使用 Farmer’s Delight 和 Croptopia 固定提交的 55 张作物、食材、种子与苹果苗 PNG，附两份 MIT 许可。生成包后，当前工作目录自动选用参考档案的地质世界也会加载覆盖包。 [Farmer’s Delight 许可](https://github.com/vectorwing/FarmersDelight/blob/dd8b9b0bfec916a2da88a6d64e3a37f4a02c3259/LICENSE) · [Croptopia 旧版许可](https://github.com/ExcessiveAmountsOfZombies/Croptopia/blob/bae8e837dbb1743fd6b73a93cc320f0c0800fc14/LICENSE)
+
+```powershell
+python -X utf8 tools/visual-reference/agriculture_art.py
+cargo run --locked --release -p engine-store --example agriculture_gallery -- worlds/agriculture-showcase.sqlite3 artifacts/runs/agriculture-showcase
+cargo build --locked --release -p engine-client
+.\target\release\engine-client.exe --world worlds/agriculture-showcase.sqlite3 --resource-pack 26.3 target/agriculture-art.zip --resource-base ../references/minecraft-26.3/client.jar
+```
+
+重建时选用新存档名和新截图目录。展示程序会为各机位生成 SQLite 副本与 `positions.json`，可对副本使用 `--capture-frame`。
+
+展场的地表下统一铺土，稻田水槽可以透过水面看见土底和耕地侧壁。耕地比普通土地低 1/16 格，临水侧壁绘制到实际耕地高度，超过该高度的水面侧边单独绘制。西瓜沿地表铺藤，成熟后在藤边结出低矮的果实。展示程序另存 `irrigation.sqlite3` 和 `watermelon.sqlite3` 两个近景机位。
+
 后续开发按 [双版本长期目标计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#双版本长期目标计划) 推进，代码工作可参考项目级 [Ponytail](../.agents/skills/ponytail/SKILL.md)。
 
 最新阶段的[原版物品清单、筛选与背包计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#原版物品筛选与机制对齐)和[流体并发更新试验](../mc_native_plan_v0.2/architecture/06_simulation.md#流体的并发更新试验)在各自的权威文档维护。

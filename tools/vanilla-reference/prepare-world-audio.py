@@ -41,6 +41,15 @@ BLOCK_ALIASES = {
     "iris": "blue_orchid", "gentian": "allium",
     "poplar_leaves": "birch_leaves", "apple_leaves": "oak_leaves",
 }
+CROP_SOUND_BLOCKS = {
+    "wheat": "wheat", "potato": "potatoes", "soybean": "wheat", "cabbage": "wheat",
+    "rice": "wheat", "bean": "wheat", "carrot": "carrots", "tomato": "wheat",
+    "cucumber": "wheat", "onion": "wheat", "strawberry": "sweet_berry_bush",
+    "watermelon": "melon_stem", "peanut": "wheat", "white_mushroom": "brown_mushroom",
+}
+for crop, original in CROP_SOUND_BLOCKS.items():
+    for state in (f"wild_{crop}", f"{crop}_crop", f"young_{crop}", f"ripe_{crop}"):
+        BLOCK_ALIASES[state] = original
 
 
 def fetch(path, url, expected, cached):

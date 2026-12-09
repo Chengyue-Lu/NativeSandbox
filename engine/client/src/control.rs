@@ -385,6 +385,11 @@ fn response(
         "ok": result.is_ok(),
         "tick": game.tick(),
         "weather": game.weather(),
+        "wildlife": mode.map(|mode| mode.animals()),
+        "nutrition": mode.map(|mode| json!({
+            "food": mode.food(), "hydration": mode.hydration(), "condition": mode.condition(),
+            "protein_fat_vitamins_trace": mode.nutrition(),
+        })),
         "terrain_trees": game.terrain_trees().map(|(sparse, revision)| json!({
             "sparse": sparse,
             "revision": revision,

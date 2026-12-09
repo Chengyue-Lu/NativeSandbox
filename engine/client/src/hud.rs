@@ -6,7 +6,7 @@ use engine_core::{
     TICK_INTERVAL, block_name,
     content::{
         DIRECT_ITEMS, FIRE, FURNACE, FluidKind, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, Stack,
-        default_crop_stage, is_plant, recipe_entries,
+        is_plant, recipe_entries,
     },
 };
 use winit::{dpi::PhysicalPosition, keyboard::KeyCode};
@@ -93,16 +93,21 @@ impl Probe {
         };
         let survival = game.survival();
         let details = game.player().crouched;
-        if let Some(stage) = default_crop_stage(state) {
+        if let Some((kind, stage)) = engine_core::crop_stage_for_block(state) {
             let stage = survival
                 .and_then(|mode| {
                     mode.crop_stages()
                         .find_map(|(position, stage)| (position == hit.block).then_some(stage))
                 })
                 .unwrap_or(stage);
-            probe.name = "Wheat".into();
-            probe.status = format!("Growth  {}/8", stage + 1);
-            probe.icon_tile = Some(crate::materials::wheat_layer(stage));
+            if engine_core::is_wild_crop(state) {
+                probe.name = format!("Wild {}", kind.label());
+                probe.status = "Seed source".into();
+            } else {
+                probe.name = kind.label().into();
+                probe.status = format!("Growth  {}/8", stage + 1);
+            }
+            probe.icon_tile = Some(crate::materials::crop_layer(kind, stage));
         } else if state == FIRE || is_plant(state) || FluidKind::at(state).is_some() {
             probe.icon_tile = Some(crate::materials::surface_layer(state, [0, 0, 1], false));
         } else if let Some(tile) = DIRECT_ITEMS
@@ -1550,7 +1555,7 @@ impl Canvas {
         let gui_slot = matches!(mode, ItemIconSize::GuiSlot);
         let gui_pixel = 2.0 * self.scale;
         let icon_start = self.vertices.len();
-        if let Some(tile) = crate::materials::item_sprite(stack.item) {
+        if let Some(tile) = crate::materials::stack_sprite(stack) {
             self.quad([left, top, size, size], [1.0; 4], tile);
         } else if let Some(state) = stack.item.block() {
             self.block_icon([left, top, size], state);
@@ -1929,8 +1934,8 @@ impl Canvas {
             if let Some(stack) = work.cursor() {
                 self.stack([cx - 10.0 * s, cy - 12.0 * s, 28.0 * s, 28.0 * s], stack);
             } else if let Some(stack) = hover {
-                let label = stack.item.label();
-                let width = self.text_width(label) + 10.0 * s;
+                let label = stack.label();
+                let width = self.text_width(&label) + 10.0 * s;
                 let height = 19.0 * s;
                 let x = (cx + 16.0 * s).min(self.size[0] - width - 2.0);
                 let y = (cy + 11.0 * s).min(self.size[1] - height - s);
@@ -1940,7 +1945,7 @@ impl Canvas {
                     s,
                     [0.021, 0.031, 0.035, 0.98],
                 );
-                self.text(x + 5.0 * s, y + 5.0 * s, label, TEXT);
+                self.text(x + 5.0 * s, y + 5.0 * s, &label, TEXT);
             }
         }
         self.scale = old_scale;
@@ -2097,15 +2102,29 @@ pub fn compose(
         fh,
         [1.0, 0.82, 0.47, 0.43],
     );
-    canvas.labeled_track(
+    let [cx, cy, cw, ch] = canvas.labeled_track(
         [start, y - 43.0 * scale, half, 7.0 * scale],
         "Condition",
         MUTED,
     );
-    canvas.labeled_track(
+    canvas.rect(
+        cx,
+        cy,
+        cw * survival.condition() / 20.0,
+        ch,
+        [0.37, 0.62, 0.35, 1.0],
+    );
+    let [wx, wy, ww, wh] = canvas.labeled_track(
         [right, y - 43.0 * scale, half, 7.0 * scale],
         "Hydration",
         MUTED,
+    );
+    canvas.rect(
+        wx,
+        wy,
+        ww * f32::from(survival.hydration()) / 20.0,
+        wh,
+        [0.23, 0.57, 0.79, 1.0],
     );
     if submerged || survival.air() < 300 {
         let seconds = f32::from(survival.air()) * TICK_INTERVAL.as_secs_f32();
@@ -2131,8 +2150,8 @@ pub fn compose(
         hotbar_pickups,
     );
     if let Some(stack) = survival.inventory().slots()[slot] {
-        let label = stack.item.label();
-        let text_width = canvas.text_width(label);
+        let label = stack.label();
+        let text_width = canvas.text_width(&label);
         let left = (width - text_width) / 2.0;
         canvas.rect(
             left - 5.0 * scale,
@@ -2141,7 +2160,7 @@ pub fn compose(
             12.0 * scale,
             PANEL,
         );
-        canvas.text(left, y - 16.0 * scale, label, TEXT);
+        canvas.text(left, y - 16.0 * scale, &label, TEXT);
     }
     if lab_controls {
         let [x, y] = world_actions_origin([width, height], scale);

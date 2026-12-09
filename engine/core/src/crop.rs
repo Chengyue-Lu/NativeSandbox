@@ -1,0 +1,267 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    BlockState, WORLD_DAY_TICKS,
+    content::{
+        BEAN_CROP, CABBAGE_CROP, CARROT_CROP, CROP, CUCUMBER_CROP, Item, ONION_CROP, PEANUT_CROP,
+        POTATO_CROP, RICE_CROP, RIPE_BEAN, RIPE_CABBAGE, RIPE_CARROT, RIPE_CROP, RIPE_CUCUMBER,
+        RIPE_ONION, RIPE_PEANUT, RIPE_POTATO, RIPE_RICE, RIPE_SOYBEAN, RIPE_STRAWBERRY,
+        RIPE_TOMATO, RIPE_WATERMELON, RIPE_WHITE_MUSHROOM, SOYBEAN_CROP, STRAWBERRY_CROP,
+        TOMATO_CROP, WATERMELON_CROP, WHITE_MUSHROOM_CROP, WILD_BEAN, WILD_CABBAGE, WILD_CARROT,
+        WILD_CUCUMBER, WILD_ONION, WILD_PEANUT, WILD_POTATO, WILD_RICE, WILD_SOYBEAN,
+        WILD_STRAWBERRY, WILD_TOMATO, WILD_WATERMELON, WILD_WHEAT, WILD_WHITE_MUSHROOM, YOUNG_BEAN,
+        YOUNG_CABBAGE, YOUNG_CARROT, YOUNG_CROP, YOUNG_CUCUMBER, YOUNG_ONION, YOUNG_PEANUT,
+        YOUNG_POTATO, YOUNG_RICE, YOUNG_SOYBEAN, YOUNG_STRAWBERRY, YOUNG_TOMATO, YOUNG_WATERMELON,
+        YOUNG_WHITE_MUSHROOM,
+    },
+};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum CropKind {
+    #[default]
+    Wheat,
+    Potato,
+    Soybean,
+    Cabbage,
+    Rice,
+    Bean,
+    Carrot,
+    Tomato,
+    Cucumber,
+    Onion,
+    Strawberry,
+    Watermelon,
+    Peanut,
+    WhiteMushroom,
+}
+
+impl CropKind {
+    pub const ALL: [Self; 14] = [
+        Self::Wheat,
+        Self::Potato,
+        Self::Soybean,
+        Self::Cabbage,
+        Self::Rice,
+        Self::Bean,
+        Self::Carrot,
+        Self::Tomato,
+        Self::Cucumber,
+        Self::Onion,
+        Self::Strawberry,
+        Self::Watermelon,
+        Self::Peanut,
+        Self::WhiteMushroom,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Wheat => "Wheat",
+            Self::Potato => "Potato",
+            Self::Soybean => "Soybean",
+            Self::Cabbage => "Cabbage",
+            Self::Rice => "Rice",
+            Self::Bean => "Bean",
+            Self::Carrot => "Carrot",
+            Self::Tomato => "Tomato",
+            Self::Cucumber => "Cucumber",
+            Self::Onion => "Onion",
+            Self::Strawberry => "Strawberry",
+            Self::Watermelon => "Watermelon",
+            Self::Peanut => "Peanut",
+            Self::WhiteMushroom => "White mushroom",
+        }
+    }
+
+    pub(crate) const fn grow_ticks(self) -> u16 {
+        match self {
+            Self::Wheat => 480,
+            _ => (WORLD_DAY_TICKS / 4) as u16,
+        }
+    }
+
+    pub(crate) const fn produce(self) -> Item {
+        match self {
+            Self::Wheat => Item::Wheat,
+            Self::Potato => Item::Potato,
+            Self::Soybean => Item::Soybean,
+            Self::Cabbage => Item::Cabbage,
+            Self::Rice => Item::Rice,
+            Self::Bean => Item::Bean,
+            Self::Carrot => Item::Carrot,
+            Self::Tomato => Item::Tomato,
+            Self::Cucumber => Item::Cucumber,
+            Self::Onion => Item::Onion,
+            Self::Strawberry => Item::Strawberry,
+            Self::Watermelon => Item::Watermelon,
+            Self::Peanut => Item::Peanut,
+            Self::WhiteMushroom => Item::WhiteMushroom,
+        }
+    }
+
+    pub const fn blocks(self) -> [BlockState; 4] {
+        match self {
+            Self::Wheat => [WILD_WHEAT, CROP, YOUNG_CROP, RIPE_CROP],
+            Self::Potato => [WILD_POTATO, POTATO_CROP, YOUNG_POTATO, RIPE_POTATO],
+            Self::Soybean => [WILD_SOYBEAN, SOYBEAN_CROP, YOUNG_SOYBEAN, RIPE_SOYBEAN],
+            Self::Cabbage => [WILD_CABBAGE, CABBAGE_CROP, YOUNG_CABBAGE, RIPE_CABBAGE],
+            Self::Rice => [WILD_RICE, RICE_CROP, YOUNG_RICE, RIPE_RICE],
+            Self::Bean => [WILD_BEAN, BEAN_CROP, YOUNG_BEAN, RIPE_BEAN],
+            Self::Carrot => [WILD_CARROT, CARROT_CROP, YOUNG_CARROT, RIPE_CARROT],
+            Self::Tomato => [WILD_TOMATO, TOMATO_CROP, YOUNG_TOMATO, RIPE_TOMATO],
+            Self::Cucumber => [WILD_CUCUMBER, CUCUMBER_CROP, YOUNG_CUCUMBER, RIPE_CUCUMBER],
+            Self::Onion => [WILD_ONION, ONION_CROP, YOUNG_ONION, RIPE_ONION],
+            Self::Strawberry => [
+                WILD_STRAWBERRY,
+                STRAWBERRY_CROP,
+                YOUNG_STRAWBERRY,
+                RIPE_STRAWBERRY,
+            ],
+            Self::Watermelon => [
+                WILD_WATERMELON,
+                WATERMELON_CROP,
+                YOUNG_WATERMELON,
+                RIPE_WATERMELON,
+            ],
+            Self::Peanut => [WILD_PEANUT, PEANUT_CROP, YOUNG_PEANUT, RIPE_PEANUT],
+            Self::WhiteMushroom => [
+                WILD_WHITE_MUSHROOM,
+                WHITE_MUSHROOM_CROP,
+                YOUNG_WHITE_MUSHROOM,
+                RIPE_WHITE_MUSHROOM,
+            ],
+        }
+    }
+
+    pub const fn cultivated_block(self, stage: u8) -> BlockState {
+        self.blocks()[match stage {
+            0..=3 => 1,
+            4..=6 => 2,
+            _ => 3,
+        }]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SeedLine {
+    pub crop: CropKind,
+    #[serde(default)]
+    selection: u8,
+    #[serde(default)]
+    pub abundant: bool,
+}
+
+impl SeedLine {
+    pub const fn standard(crop: CropKind) -> Self {
+        Self {
+            crop,
+            selection: 0,
+            abundant: false,
+        }
+    }
+
+    pub fn label(self) -> String {
+        if self.abundant {
+            format!("{} seeds · abundant", self.crop.label())
+        } else if self.selection > 0 {
+            format!("{} seeds · selection {}", self.crop.label(), self.selection)
+        } else {
+            format!("{} seeds", self.crop.label())
+        }
+    }
+
+    pub(crate) fn selected(mut self, roll: u64) -> Self {
+        self.selection = (self.selection + 1).min(3);
+        self.abundant |= self.selection == 3 && roll.is_multiple_of(4);
+        self
+    }
+
+    pub(crate) fn valid(self) -> bool {
+        self.selection <= 3 && (!self.abundant || self.selection == 3)
+    }
+}
+
+pub fn crop_stage_for_block(state: BlockState) -> Option<(CropKind, u8)> {
+    let crop = match state {
+        WILD_WHEAT | CROP | YOUNG_CROP | RIPE_CROP => CropKind::Wheat,
+        WILD_POTATO | POTATO_CROP..=RIPE_POTATO => CropKind::Potato,
+        WILD_SOYBEAN | SOYBEAN_CROP..=RIPE_SOYBEAN => CropKind::Soybean,
+        WILD_CABBAGE | CABBAGE_CROP..=RIPE_CABBAGE => CropKind::Cabbage,
+        WILD_RICE | RICE_CROP..=RIPE_RICE => CropKind::Rice,
+        WILD_BEAN | BEAN_CROP..=RIPE_BEAN => CropKind::Bean,
+        WILD_CARROT | CARROT_CROP..=RIPE_CARROT => CropKind::Carrot,
+        WILD_TOMATO | TOMATO_CROP..=RIPE_TOMATO => CropKind::Tomato,
+        WILD_CUCUMBER | CUCUMBER_CROP..=RIPE_CUCUMBER => CropKind::Cucumber,
+        WILD_ONION | ONION_CROP..=RIPE_ONION => CropKind::Onion,
+        WILD_STRAWBERRY | STRAWBERRY_CROP..=RIPE_STRAWBERRY => CropKind::Strawberry,
+        WILD_WATERMELON | WATERMELON_CROP..=RIPE_WATERMELON => CropKind::Watermelon,
+        WILD_PEANUT | PEANUT_CROP..=RIPE_PEANUT => CropKind::Peanut,
+        WILD_WHITE_MUSHROOM | WHITE_MUSHROOM_CROP..=RIPE_WHITE_MUSHROOM => CropKind::WhiteMushroom,
+        _ => return None,
+    };
+    let stage = match state {
+        CROP | POTATO_CROP | SOYBEAN_CROP | CABBAGE_CROP | RICE_CROP | BEAN_CROP | CARROT_CROP
+        | TOMATO_CROP | CUCUMBER_CROP | ONION_CROP | STRAWBERRY_CROP | WATERMELON_CROP
+        | PEANUT_CROP | WHITE_MUSHROOM_CROP => 0,
+        YOUNG_CROP | YOUNG_POTATO | YOUNG_SOYBEAN | YOUNG_CABBAGE | YOUNG_RICE | YOUNG_BEAN
+        | YOUNG_CARROT | YOUNG_TOMATO | YOUNG_CUCUMBER | YOUNG_ONION | YOUNG_STRAWBERRY
+        | YOUNG_WATERMELON | YOUNG_PEANUT | YOUNG_WHITE_MUSHROOM => 4,
+        _ => 7,
+    };
+    Some((crop, stage))
+}
+
+pub fn is_wild_crop(state: BlockState) -> bool {
+    matches!(state, WILD_WHEAT..=WILD_CABBAGE | WILD_RICE..=WILD_WHITE_MUSHROOM)
+}
+
+pub fn is_ripe_crop(state: BlockState) -> bool {
+    matches!(
+        state,
+        RIPE_CROP
+            | RIPE_POTATO
+            | RIPE_SOYBEAN
+            | RIPE_CABBAGE
+            | RIPE_RICE
+            | RIPE_BEAN
+            | RIPE_CARROT
+            | RIPE_TOMATO
+            | RIPE_CUCUMBER
+            | RIPE_ONION
+            | RIPE_STRAWBERRY
+            | RIPE_WATERMELON
+            | RIPE_PEANUT
+            | RIPE_WHITE_MUSHROOM
+    )
+}
+
+pub(crate) fn is_cultivated_crop(state: BlockState) -> bool {
+    matches!(
+        state,
+        CROP | YOUNG_CROP | RIPE_CROP | POTATO_CROP..=RIPE_CABBAGE | RICE_CROP..=RIPE_WHITE_MUSHROOM
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::content::Stack;
+
+    #[test]
+    fn selecting_a_line_takes_three_generations_and_preserves_crop_identity() {
+        let line = SeedLine::standard(CropKind::Soybean);
+        let first = line.selected(0);
+        let second = first.selected(0);
+        assert!(!first.abundant && !second.abundant);
+        assert!(!second.selected(1).abundant);
+        assert!(second.selected(0).abundant);
+        assert_eq!(second.selected(0).crop, CropKind::Soybean);
+        assert!(!Stack::seeds(first, 1).can_merge(Stack::seeds(line, 2)));
+        assert!(Stack::seeds(line, 1).can_merge(Stack::seeds(line, 2)));
+        assert_eq!(
+            Stack::new(Item::Seeds, 1).seed_line(),
+            Some(SeedLine::default())
+        );
+    }
+}

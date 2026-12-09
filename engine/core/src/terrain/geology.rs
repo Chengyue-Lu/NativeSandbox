@@ -31,6 +31,8 @@ pub(crate) enum Profile {
     Forests,
     Temperate,
     Flora,
+    Crops,
+    Climate,
 }
 
 impl Profile {
@@ -43,12 +45,20 @@ impl Profile {
     }
 
     fn has_forests(self) -> bool {
-        matches!(self, Self::Forests | Self::Temperate | Self::Flora)
+        matches!(
+            self,
+            Self::Forests | Self::Temperate | Self::Flora | Self::Crops | Self::Climate
+        )
+    }
+
+    fn has_flora(self) -> bool {
+        matches!(self, Self::Flora | Self::Crops | Self::Climate)
     }
 
     pub(crate) fn bounds(self) -> WorldBounds {
         let (radius, ceiling) = match self {
             Self::First => (2048, 79),
+            Self::Climate => (4096, 191),
             _ => (4096, 111),
         };
         WorldBounds::new(
@@ -61,6 +71,7 @@ impl Profile {
     pub(crate) fn surface_sections(self) -> std::ops::RangeInclusive<i32> {
         match self {
             Self::First => 1..=3,
+            Self::Climate => 1..=10,
             _ => 1..=5,
         }
     }
@@ -68,6 +79,7 @@ impl Profile {
     pub(crate) fn ceiling_section(self) -> i32 {
         match self {
             Self::First => 4,
+            Self::Climate => 11,
             _ => 6,
         }
     }
@@ -89,6 +101,7 @@ pub enum Landform {
     Plateau,
     Valley,
     Floodplain,
+    Mountain,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -99,6 +112,10 @@ pub enum SurfaceBiome {
     Scrub,
     Snowfield,
     Riverside,
+    Desert,
+    ColdForest,
+    AlpineMeadow,
+    RockPeak,
 }
 
 #[derive(Clone, Copy)]
@@ -236,7 +253,15 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
         + (smooth_noise(seed ^ 0x19e3, x, z, 210, 23) - 13).max(0);
     let highland_top =
         69 + smooth_noise(seed ^ 0xabfe, x, z, 296, 13) + smooth_noise(seed ^ 0xaf03, x, z, 76, 5);
-    let upland = (lowland * (20 - terrace) + highland_top * terrace) / 20;
+    let mountain_rise = if profile == Profile::Climate {
+        let strength = (highland - 64).clamp(0, 25);
+        let ridge = 27 - (smooth_noise(seed ^ 0xcb03, x, z, 154, 55) - 27).abs();
+        let local_peaks = smooth_noise(seed ^ 0x579c, x, z, 40, 14);
+        strength * (ridge + 12 + local_peaks) / 16
+    } else {
+        0
+    };
+    let upland = (lowland * (20 - terrace) + highland_top * terrace) / 20 + mountain_rise;
     let relief = (upland - bed) * shoulder * (2 * bank_width - shoulder) / bank_width.pow(2);
     let canyon_top = bed + relief;
     let shelves = !matches!(profile, Profile::First | Profile::Varied);
@@ -289,6 +314,8 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
         Landform::Floodplain
     } else if shoulder < bank_width * 3 / 4 && (!shelves || canyon_weight >= 5) {
         Landform::Valley
+    } else if mountain_rise > 0 && top >= 84 {
+        Landform::Mountain
     } else if terrace >= 15 {
         Landform::Plateau
     } else if hilliness >= 13 || terrace > 5 {
@@ -297,15 +324,27 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
         Landform::Plain
     };
 
-    let heat = smooth_noise(seed ^ 0x216c, x, z, 780, 67)
-        + smooth_noise(seed ^ 0x9fa1, x, z, 240, 15)
-        - (top - 46).max(0) / 2;
+    let base_heat =
+        smooth_noise(seed ^ 0x216c, x, z, 780, 67) + smooth_noise(seed ^ 0x9fa1, x, z, 240, 15);
+    let heat = base_heat - (top - 46).max(0) / 2;
     let moisture =
         smooth_noise(seed ^ 0xdb73, x, z, 345, 61) + smooth_noise(seed ^ 0x3a5b, x, z, 108, 19);
     let biome = if top <= RIVER_LEVEL + 5 && (floodplain || shoulder < bank_width * 3 / 4) {
         SurfaceBiome::Riverside
-    } else if heat < 21 && top > 45 {
+    } else if profile == Profile::Climate && top >= 112 {
+        if base_heat < 45 {
+            SurfaceBiome::Snowfield
+        } else {
+            SurfaceBiome::RockPeak
+        }
+    } else if profile == Profile::Climate && top >= 84 {
+        SurfaceBiome::AlpineMeadow
+    } else if profile == Profile::Climate && heat < 25 && moisture > 34 {
+        SurfaceBiome::ColdForest
+    } else if (profile == Profile::Climate && heat < 19) || (heat < 21 && top > 45) {
         SurfaceBiome::Snowfield
+    } else if profile == Profile::Climate && heat > 46 && moisture < 24 {
+        SurfaceBiome::Desert
     } else if moisture < 31 && heat > 35 {
         SurfaceBiome::Scrub
     } else if moisture > 43 {
@@ -346,7 +385,12 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
         (sediment, 1 + (silt + clay) % 3)
     } else if top <= sediment_line {
         (if silt < 7 { SAND } else { GRAVEL }, 1 + silt % 3)
-    } else if exposed {
+    } else if biome == SurfaceBiome::Desert {
+        (if soil <= 1 { GRAVEL } else { SAND }, 2 + soil)
+    } else if exposed
+        || biome == SurfaceBiome::RockPeak
+        || (top >= 112 && biome == SurfaceBiome::Snowfield)
+    {
         (STONE, 0)
     } else if biome == SurfaceBiome::Scrub && soil < 4 {
         (COARSE_DIRT, 2 + soil / 2)
@@ -575,10 +619,16 @@ pub(crate) fn section(
             let ground = rock_at(column, top, &caves);
             let roll = hash(seed ^ 0xc1e9, x, z);
             let biome = column.beds.map(|beds| beds.biome);
-            let plant = if let Some(flower) =
-                (profile == Profile::Flora && ground == GRASS && !column.wet())
-                    .then(|| flower_at(seed, x, z, column.top, biome.unwrap(), roll))
-                    .flatten()
+            let wild = (matches!(profile, Profile::Crops | Profile::Climate)
+                && ground == GRASS
+                && !column.wet())
+            .then(|| wild_crop_at(seed, x, z, biome.unwrap(), roll))
+            .flatten();
+            let plant = if let Some(crop) = wild {
+                crop
+            } else if let Some(flower) = (profile.has_flora() && ground == GRASS && !column.wet())
+                .then(|| flower_at(seed, x, z, column.top, biome.unwrap(), roll))
+                .flatten()
             {
                 flower
             } else if profile == Profile::Vegetation || profile.has_riverbanks() {
@@ -609,7 +659,15 @@ pub(crate) fn section(
                         < (smooth_noise(seed ^ 0x8ab4, x, z, 18, 20) - 9).max(0) as u64 * 3
             };
             if aquatic {
-                put(x, column.top + 1, z, RIVER_GRASS);
+                let plant = if profile == Profile::Climate
+                    && depth >= 3
+                    && (roll >> 19).is_multiple_of(3)
+                {
+                    crate::content::KELP
+                } else {
+                    RIVER_GRASS
+                };
+                put(x, column.top + 1, z, plant);
             } else if plant != AIR
                 && !column.wet()
                 && ground != AIR
@@ -638,6 +696,7 @@ pub(crate) fn section(
                         SurfaceBiome::Scrub => (grove - 26).max(0),
                         SurfaceBiome::Snowfield => (grove - 13).max(0),
                         SurfaceBiome::Riverside => 3 + grove / 2,
+                        _ => 0,
                     }
                 };
                 let ground = BlockPosition([x, local.top, z]);
@@ -666,7 +725,7 @@ pub(crate) fn section(
                         && matches!(biome, SurfaceBiome::Woodland | SurfaceBiome::Meadow)
                         && smooth_noise(seed ^ 0xb741, x, z, 72, 100) > 66
                         && (roll >> 17) % 5 != 0;
-                    if profile == Profile::Flora {
+                    if profile.has_flora() {
                         let root = BlockPosition([x, local.top + 1, z]);
                         wild_tree(seed, x, z, biome, roll).cells(root, roll, |pos, state| {
                             let [x, y, z] = pos.0;
@@ -694,6 +753,7 @@ pub(crate) fn section(
                         SurfaceBiome::Meadow | SurfaceBiome::Riverside => density / 4,
                         SurfaceBiome::Scrub => density / 6,
                         SurfaceBiome::Snowfield => 0,
+                        _ => 0,
                     };
                     column.block(column.top) == GRASS && tree_roll % 12 < density as u64
                 };
@@ -735,11 +795,12 @@ fn forest_density(seed: u64, x: i32, z: i32, biome: SurfaceBiome) -> i32 {
     let canopy = smooth_noise(seed ^ 0x81dc, x, z, 108, 100);
     let gaps = smooth_noise(seed ^ 0xe3f5, x, z, 35, 34) - 17;
     let affinity = match biome {
-        SurfaceBiome::Woodland => 14,
+        SurfaceBiome::Woodland | SurfaceBiome::ColdForest => 14,
         SurfaceBiome::Meadow => 0,
         SurfaceBiome::Scrub => -20,
         SurfaceBiome::Snowfield => -10,
         SurfaceBiome::Riverside => -9,
+        SurfaceBiome::AlpineMeadow | SurfaceBiome::Desert | SurfaceBiome::RockPeak => return 0,
     };
     (3 * (canopy + gaps + affinity - 43)).clamp(0, 100)
 }
@@ -767,13 +828,42 @@ fn river_grass_patch(seed: u64, x: i32, z: i32, top: i32) -> bool {
 fn wild_tree(seed: u64, x: i32, z: i32, biome: SurfaceBiome, roll: u64) -> Tree {
     let patch = smooth_noise(seed ^ 0xb741, x, z, 72, 100);
     match biome {
-        SurfaceBiome::Snowfield => vegetation::SPRUCE,
+        SurfaceBiome::Snowfield | SurfaceBiome::ColdForest => vegetation::SPRUCE,
         SurfaceBiome::Scrub => vegetation::ACACIA,
         SurfaceBiome::Riverside => vegetation::POPLAR,
         SurfaceBiome::Meadow if (roll >> 17).is_multiple_of(6) => vegetation::APPLE,
         SurfaceBiome::Woodland | SurfaceBiome::Meadow if patch > 60 => vegetation::BIRCH,
         _ => vegetation::OAK,
     }
+}
+
+fn wild_crop_at(seed: u64, x: i32, z: i32, biome: SurfaceBiome, roll: u64) -> Option<BlockState> {
+    use crate::CropKind;
+    if smooth_noise(seed ^ 0x7e56, x, z, 24, 100) <= 60 || !roll.is_multiple_of(6) {
+        return None;
+    }
+    let candidates: &[CropKind] = match biome {
+        SurfaceBiome::Meadow => &[
+            CropKind::Wheat,
+            CropKind::Cabbage,
+            CropKind::Bean,
+            CropKind::Carrot,
+            CropKind::Strawberry,
+        ],
+        SurfaceBiome::Scrub => &[CropKind::Wheat, CropKind::Tomato, CropKind::Peanut],
+        SurfaceBiome::Woodland => &[CropKind::Potato, CropKind::Onion, CropKind::WhiteMushroom],
+        SurfaceBiome::Riverside => &[
+            CropKind::Soybean,
+            CropKind::Rice,
+            CropKind::Cucumber,
+            CropKind::Watermelon,
+        ],
+        SurfaceBiome::ColdForest => &[CropKind::Potato, CropKind::Onion],
+        SurfaceBiome::AlpineMeadow => &[CropKind::Cabbage, CropKind::Carrot],
+        SurfaceBiome::Snowfield | SurfaceBiome::Desert | SurfaceBiome::RockPeak => return None,
+    };
+    let kind = candidates[((roll >> 16) % candidates.len() as u64) as usize];
+    Some(kind.blocks()[0])
 }
 
 fn flower_at(
@@ -790,6 +880,7 @@ fn flower_at(
     }
     match biome {
         SurfaceBiome::Riverside => Some(IRIS),
+        SurfaceBiome::AlpineMeadow => Some(GENTIAN),
         SurfaceBiome::Snowfield if patch > 83 => Some(GENTIAN),
         SurfaceBiome::Meadow | SurfaceBiome::Woodland if height >= 60 => Some(GENTIAN),
         SurfaceBiome::Woodland => Some(CORNFLOWER),
@@ -824,9 +915,12 @@ fn ground_cover(
     if profile.has_riverbanks() && biome != SurfaceBiome::Snowfield {
         let (density, plant) = match (biome, ground) {
             (SurfaceBiome::Riverside, GRASS) => (2 * (patch - 13), FERN),
-            (SurfaceBiome::Woodland, GRASS) => (2 * (patch - 9), FERN),
-            (SurfaceBiome::Meadow, GRASS) => (2 * (patch - 10), WILD_GRASS),
+            (SurfaceBiome::Woodland | SurfaceBiome::ColdForest, GRASS) => (2 * (patch - 9), FERN),
+            (SurfaceBiome::Meadow | SurfaceBiome::AlpineMeadow, GRASS) => {
+                (2 * (patch - 10), WILD_GRASS)
+            }
             (SurfaceBiome::Scrub, GRASS | COARSE_DIRT) => (patch - 11, BUSH),
+            (SurfaceBiome::Desert, SAND | GRAVEL) => ((patch - 15) / 2, BUSH),
             _ => (0, AIR),
         };
         return if roll % 100 < density.max(0) as u64 {

@@ -5,13 +5,12 @@ use engine_core::content::{
     BIRCH_LOG, BIRCH_PLANKS, BIRCH_SAPLING, BUSH, CLAY, COAL_BLOCK, COARSE_DIRT, COPPER_BLOCK,
     CORNFLOWER, CRAFTING_TABLE, DAISY, DANDELION, DIAMOND_BLOCK, FERN, GENTIAN, GLASS, GLASS_PANE,
     GOLD_BLOCK, GRAVEL, ICE, IRIS, IRON_BLOCK, LAST_BLOCK, MUD, OAK_SAPLING, PODZOL, POPLAR_LEAVES,
-    POPLAR_SAPLING, POPPY, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, SNOW_BLOCK, SPONGE,
-    SPRUCE_LEAVES, SPRUCE_SAPLING, TINTED_GLASS, TORCH, TUFF, WET_SPONGE, WOOD_SLAB, is_flower,
-    is_leaves, is_sapling,
+    POPLAR_SAPLING, POPPY, RIPE_WATERMELON, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, SNOW_BLOCK,
+    SPONGE, SPRUCE_LEAVES, SPRUCE_SAPLING, TINTED_GLASS, TORCH, TUFF, WET_SPONGE, WOOD_SLAB,
+    is_flower, is_leaves, is_sapling,
 };
 use engine_core::{
-    AIR, BlockState, InventorySlot, block_state,
-    content::Item,
+    AIR, BlockState, CropKind, InventorySlot, block_state,
     content::{
         ACTUATOR, ACTUATOR_ON, COAL_ORE, COBBLESTONE, CROP, DIRT, FARMLAND, FIRE, FOUNDATION,
         FROSTED_GLASS, FURNACE, FluidKind, GRASS, HOPPER, IRON_ORE, LAMP, LAVA_FLOW_MAX,
@@ -19,6 +18,8 @@ use engine_core::{
         RIPE_CROP, SAND, SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, STONE,
         WILD_GRASS, YOUNG_CROP,
     },
+    content::{Item, Stack},
+    crop_stage_for_block,
 };
 
 pub const TILE_EDGE: u32 = 16;
@@ -72,6 +73,32 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::Seeds, "wheat_seeds", [120, 154, 72]),
     (Item::Wheat, "wheat", [211, 173, 82]),
     (Item::Bread, "bread", [190, 137, 67]),
+    (Item::Potato, "potato", [181, 145, 77]),
+    (Item::Soybean, "soybean", [177, 161, 76]),
+    (Item::Cabbage, "cabbage", [94, 148, 78]),
+    (Item::SoyPorridge, "soy_porridge", [190, 174, 105]),
+    (Item::Rice, "rice", [116, 151, 64]),
+    (Item::Bean, "bean", [118, 151, 78]),
+    (Item::Carrot, "carrot", [120, 160, 75]),
+    (Item::Tomato, "tomato", [99, 151, 66]),
+    (Item::Cucumber, "cucumber", [86, 128, 78]),
+    (Item::Onion, "onion", [113, 149, 80]),
+    (Item::Strawberry, "strawberry", [102, 155, 85]),
+    (Item::Watermelon, "melon_slice", [85, 134, 68]),
+    (Item::Peanut, "peanut", [129, 144, 72]),
+    (Item::WhiteMushroom, "white_mushroom", [208, 196, 175]),
+    (Item::Kelp, "kelp", [62, 125, 67]),
+    (Item::Beef, "beef", [174, 70, 70]),
+    (Item::Mutton, "mutton", [177, 94, 85]),
+    (Item::Pork, "porkchop", [197, 125, 113]),
+    (Item::RawChicken, "chicken", [205, 162, 97]),
+    (Item::Fish, "freshwater_fish", [87, 147, 163]),
+    (Item::Egg, "egg", [219, 205, 174]),
+    (Item::MilkCup, "milk_cup", [233, 222, 196]),
+    (Item::Wool, "wool", [227, 223, 207]),
+    (Item::FishStew, "fish_stew", [139, 161, 112]),
+    (Item::Apple, "apple", [194, 66, 55]),
+    (Item::Shears, "shears", [155, 151, 141]),
     (Item::Charcoal, "charcoal", [73, 63, 60]),
     (Item::CopperIngot, "copper_ingot", [218, 123, 78]),
     (Item::GoldIngot, "gold_ingot", [251, 207, 74]),
@@ -102,6 +129,7 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::Cup, "sandbox_cup", [167, 119, 78]),
     (Item::WaterCup, "sandbox_water_cup", [100, 158, 185]),
     (Item::Porridge, "sandbox_porridge", [210, 170, 98]),
+    (Item::RicePorridge, "rice_porridge", [228, 205, 158]),
     (Item::Igniter, "flint_and_steel", [130, 135, 143]),
     (Item::Hopper, "hopper", [106, 111, 118]),
 ];
@@ -127,7 +155,23 @@ const IGNITER_PIXELS: [&[u8; 16]; 16] = [
 const SLOT_HINT_START: u32 = CROP_START + 8;
 pub const CRACK_START: u32 = SLOT_HINT_START + 5;
 pub const CRACK_STAGES: u32 = 10;
-pub const TILE_LAYERS: u32 = CRACK_START + CRACK_STAGES;
+const ANIMAL_TILES: u32 = CRACK_START + CRACK_STAGES;
+const ANIMAL_COLORS: [[u8; 3]; 7] = [
+    [126, 86, 64],
+    [218, 211, 185],
+    [211, 129, 132],
+    [231, 223, 194],
+    [65, 152, 172],
+    [68, 53, 46],
+    [224, 154, 55],
+];
+const SEED_START: u32 = ANIMAL_TILES + ANIMAL_COLORS.len() as u32;
+pub(crate) const MELON_VINE: u32 = SEED_START + CropKind::ALL.len() as u32 - 1;
+pub const TILE_LAYERS: u32 = MELON_VINE + 1;
+
+pub fn animal_tile(shade: usize) -> u32 {
+    ANIMAL_TILES + shade as u32
+}
 // Each digit marks the stage when that part of the fracture appears.
 const CRACK_PATTERN: [[u8; 16]; 16] = [
     *b"9...............",
@@ -251,6 +295,14 @@ pub fn slot_hint_tile(slot: InventorySlot) -> Option<u32> {
 pub fn wheat_layer(stage: u8) -> u32 {
     CROP_START + u32::from(stage)
 }
+pub fn crop_layer(kind: CropKind, stage: u8) -> u32 {
+    if kind == CropKind::Wheat {
+        wheat_layer(stage)
+    } else {
+        face_layer(kind.cultivated_block(stage), 0)
+    }
+}
+
 pub(crate) const MAX_FILE_BYTES: usize = 64 * 1024;
 pub const TILE_BYTES: usize = (TILE_EDGE * TILE_EDGE * 4) as usize;
 
@@ -305,6 +357,21 @@ pub fn item_sprite(item: Item) -> Option<u32> {
             })
             .map(|state| surface_layer(state, [0, 0, -1], false))
     })
+}
+
+pub fn seed_layer(crop: CropKind) -> u32 {
+    if crop == CropKind::Wheat {
+        item_tile(Item::Seeds).expect("wheat seed tile")
+    } else {
+        SEED_START + crop as u32 - 1
+    }
+}
+
+pub fn stack_sprite(stack: Stack) -> Option<u32> {
+    stack
+        .seed_line()
+        .map(|line| seed_layer(line.crop))
+        .or_else(|| item_sprite(stack.item))
 }
 
 pub fn flow_layer(kind: FluidKind) -> u32 {
@@ -439,6 +506,18 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             FURNACE => [104, 98, 95],
             MODULE_SMELTER => [86, 144, 174],
             WILD_GRASS => [145, 170, 60],
+            engine_core::content::KELP => [58, 124, 62],
+            _ if state >= engine_core::content::WILD_WHEAT => match crop_stage_for_block(state) {
+                Some((CropKind::Wheat, _)) => [207, 159, 63],
+                Some((CropKind::Potato, _)) => [94, 132, 62],
+                Some((CropKind::Soybean, _)) => [126, 153, 68],
+                Some((CropKind::Cabbage, _)) => [98, 152, 101],
+                Some((CropKind::Rice, _)) => [144, 162, 76],
+                Some((CropKind::Onion | CropKind::Carrot, _)) => [125, 166, 89],
+                Some((CropKind::WhiteMushroom, _)) => [208, 196, 175],
+                Some((_, _)) => [102, 151, 77],
+                _ => [216, 42, 152],
+            },
             FARMLAND => [100, 63, 43],
             CROP => [137, 168, 62],
             YOUNG_CROP => [155, 176, 67],
@@ -584,6 +663,14 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                         }
                         grain
                     }
+                    RIPE_WATERMELON if face != SIDE => {
+                        color = if (x + (y / 5)) % 6 < 2 {
+                            [72, 115, 45, 255]
+                        } else {
+                            [112, 156, 63, 255]
+                        };
+                        grain
+                    }
                     FROSTED_GLASS if x == 0 || y == 0 || x == 15 || y == 15 => grain + 26,
                     LAMP if x < 2 || y < 2 || x > 13 || y > 13 => grain - 48,
                     OUTPUT_BIN if x == 0 || y == 0 || x == 15 || y == 15 => {
@@ -620,6 +707,48 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                         if face == SIDE && (!(3..=12).contains(&x) || !(3..=12).contains(&y)) =>
                     {
                         grain - 33
+                    }
+                    engine_core::content::KELP => {
+                        let dx = (x - 8).abs();
+                        if dx > 2 && !(dx <= 5 && (x + y) % 5 < 2) {
+                            color[3] = 0;
+                        }
+                        grain
+                    }
+                    _ if state >= engine_core::content::WILD_WHEAT => {
+                        if let Some((kind, stage)) = crop_stage_for_block(state) {
+                            let dx = (x - 8).abs();
+                            let stem = dx <= 1 && y > 3;
+                            let leaf = match kind {
+                                CropKind::Wheat | CropKind::Rice => dx + (y - 4).abs() <= 3,
+                                CropKind::Potato | CropKind::Carrot => {
+                                    dx <= 6 && (y - 5 - dx / 2).abs() <= 2
+                                }
+                                CropKind::Soybean | CropKind::Bean | CropKind::Peanut => {
+                                    dx + (y - 5).abs() <= 5 && y % 4 != 0
+                                }
+                                CropKind::Cabbage | CropKind::Watermelon | CropKind::Strawberry => {
+                                    dx + (y - 8).abs() <= 6
+                                }
+                                CropKind::WhiteMushroom => 2 * (y - 5).abs() + dx <= 6,
+                                _ => dx + (y - 6).abs() <= 5,
+                            };
+                            if !stem && !leaf {
+                                color[3] = 0;
+                            } else if stage == 7
+                                && kind == CropKind::Soybean
+                                && (3..=5).contains(&dx)
+                            {
+                                color = [156, 165, 72, 255];
+                            } else if stage == 7
+                                && matches!(kind, CropKind::Tomato | CropKind::Strawberry)
+                                && (3..=4).contains(&dx)
+                                && (8..=9).contains(&y)
+                            {
+                                color = [193, 67, 55, 255];
+                            }
+                        }
+                        grain
                     }
                     _ => grain,
                 };
@@ -728,7 +857,7 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                             || inside(4, 10, 11, 13)
                             || inside(11, 14, 5, 10) && !inside(11, 13, 6, 9)
                     }
-                    Item::Porridge => {
+                    Item::Porridge | Item::RicePorridge | Item::SoyPorridge | Item::FishStew => {
                         inside(2, 14, 6, 9) || inside(3, 13, 9, 11) || inside(5, 11, 11, 13)
                     }
                     Item::Bucket | Item::WaterBucket | Item::LavaBucket => {
@@ -807,6 +936,46 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
             }
         }
     }
+    for [r, g, b] in ANIMAL_COLORS {
+        for y in 0..TILE_EDGE {
+            for x in 0..TILE_EDGE {
+                let grain = ((x * 7 + y * 11 + x * y) % 11) as i8 - 5;
+                pixels.extend([
+                    r.saturating_add_signed(grain),
+                    g.saturating_add_signed(grain),
+                    b.saturating_add_signed(grain),
+                    255,
+                ]);
+            }
+        }
+    }
+    let wheat_seed = seed_layer(CropKind::Wheat) as usize * TILE_BYTES;
+    for _ in &CropKind::ALL[1..] {
+        pixels.extend_from_within(wheat_seed..wheat_seed + TILE_BYTES);
+    }
+    for y in 0..16_i32 {
+        for x in 0..16_i32 {
+            let stem_x = 10 - y / 3;
+            let vein = (x - stem_x).abs() <= 1;
+            let leaf_center = [(7, 3, 3), (12, 6, 3), (5, 9, 3), (10, 12, 3)]
+                .into_iter()
+                .find(|&(cx, cy, size)| (x - cx).abs() + (y - cy).abs() <= size);
+            let color = if let Some((cx, cy, _)) = leaf_center {
+                if vein || (y - cy).abs() == (x - cx).abs() {
+                    [103, 150, 61, 255]
+                } else if x < cx {
+                    [83, 132, 55, 255]
+                } else {
+                    [61, 106, 46, 255]
+                }
+            } else if vein {
+                [78, 117, 47, 255]
+            } else {
+                [0; 4]
+            };
+            pixels.extend(color);
+        }
+    }
     pixels
 }
 
@@ -819,7 +988,10 @@ mod tests {
         let pixels = default_pixels();
         let start = CRACK_START as usize * TILE_BYTES;
         let mut previous = 0;
-        for stage in pixels[start..].chunks_exact(TILE_BYTES) {
+        for stage in pixels[start..]
+            .chunks_exact(TILE_BYTES)
+            .take(CRACK_STAGES as usize)
+        {
             let cracks = stage
                 .chunks_exact(4)
                 .filter(|pixel| pixel[3] == 202)

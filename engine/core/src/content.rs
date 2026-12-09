@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{AIR, BlockState};
+use crate::{AIR, BlockState, SeedLine, crop_stage_for_block};
 
 pub const RELAY: BlockState = 4;
 pub const SECTION_MATERIALS: [BlockState; 4] = [1, 2, 3, RELAY];
@@ -92,7 +92,61 @@ pub const SPRUCE_LEAVES: BlockState = 107;
 pub const POPLAR_LEAVES: BlockState = 108;
 pub const APPLE_LEAVES: BlockState = 109;
 pub const ACACIA_LEAVES: BlockState = 110;
-pub const LAST_BLOCK: BlockState = ACACIA_LEAVES;
+pub const WILD_WHEAT: BlockState = 111;
+pub const WILD_POTATO: BlockState = 112;
+pub const WILD_SOYBEAN: BlockState = 113;
+pub const WILD_CABBAGE: BlockState = 114;
+pub const POTATO_CROP: BlockState = 115;
+pub const YOUNG_POTATO: BlockState = 116;
+pub const RIPE_POTATO: BlockState = 117;
+pub const SOYBEAN_CROP: BlockState = 118;
+pub const YOUNG_SOYBEAN: BlockState = 119;
+pub const RIPE_SOYBEAN: BlockState = 120;
+pub const CABBAGE_CROP: BlockState = 121;
+pub const YOUNG_CABBAGE: BlockState = 122;
+pub const RIPE_CABBAGE: BlockState = 123;
+pub const WILD_RICE: BlockState = 124;
+pub const WILD_BEAN: BlockState = 125;
+pub const WILD_CARROT: BlockState = 126;
+pub const WILD_TOMATO: BlockState = 127;
+pub const WILD_CUCUMBER: BlockState = 128;
+pub const WILD_ONION: BlockState = 129;
+pub const WILD_STRAWBERRY: BlockState = 130;
+pub const WILD_WATERMELON: BlockState = 131;
+pub const WILD_PEANUT: BlockState = 132;
+pub const WILD_WHITE_MUSHROOM: BlockState = 133;
+pub const RICE_CROP: BlockState = 134;
+pub const YOUNG_RICE: BlockState = 135;
+pub const RIPE_RICE: BlockState = 136;
+pub const BEAN_CROP: BlockState = 137;
+pub const YOUNG_BEAN: BlockState = 138;
+pub const RIPE_BEAN: BlockState = 139;
+pub const CARROT_CROP: BlockState = 140;
+pub const YOUNG_CARROT: BlockState = 141;
+pub const RIPE_CARROT: BlockState = 142;
+pub const TOMATO_CROP: BlockState = 143;
+pub const YOUNG_TOMATO: BlockState = 144;
+pub const RIPE_TOMATO: BlockState = 145;
+pub const CUCUMBER_CROP: BlockState = 146;
+pub const YOUNG_CUCUMBER: BlockState = 147;
+pub const RIPE_CUCUMBER: BlockState = 148;
+pub const ONION_CROP: BlockState = 149;
+pub const YOUNG_ONION: BlockState = 150;
+pub const RIPE_ONION: BlockState = 151;
+pub const STRAWBERRY_CROP: BlockState = 152;
+pub const YOUNG_STRAWBERRY: BlockState = 153;
+pub const RIPE_STRAWBERRY: BlockState = 154;
+pub const WATERMELON_CROP: BlockState = 155;
+pub const YOUNG_WATERMELON: BlockState = 156;
+pub const RIPE_WATERMELON: BlockState = 157;
+pub const PEANUT_CROP: BlockState = 158;
+pub const YOUNG_PEANUT: BlockState = 159;
+pub const RIPE_PEANUT: BlockState = 160;
+pub const WHITE_MUSHROOM_CROP: BlockState = 161;
+pub const YOUNG_WHITE_MUSHROOM: BlockState = 162;
+pub const RIPE_WHITE_MUSHROOM: BlockState = 163;
+pub const KELP: BlockState = 164;
+pub const LAST_BLOCK: BlockState = KELP;
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -217,6 +271,60 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:poplar_leaves",
     "sandbox:apple_leaves",
     "sandbox:acacia_leaves",
+    "sandbox:wild_wheat",
+    "sandbox:wild_potato",
+    "sandbox:wild_soybean",
+    "sandbox:wild_cabbage",
+    "sandbox:potato_crop",
+    "sandbox:young_potato",
+    "sandbox:ripe_potato",
+    "sandbox:soybean_crop",
+    "sandbox:young_soybean",
+    "sandbox:ripe_soybean",
+    "sandbox:cabbage_crop",
+    "sandbox:young_cabbage",
+    "sandbox:ripe_cabbage",
+    "sandbox:wild_rice",
+    "sandbox:wild_bean",
+    "sandbox:wild_carrot",
+    "sandbox:wild_tomato",
+    "sandbox:wild_cucumber",
+    "sandbox:wild_onion",
+    "sandbox:wild_strawberry",
+    "sandbox:wild_watermelon",
+    "sandbox:wild_peanut",
+    "sandbox:wild_white_mushroom",
+    "sandbox:rice_crop",
+    "sandbox:young_rice",
+    "sandbox:ripe_rice",
+    "sandbox:bean_crop",
+    "sandbox:young_bean",
+    "sandbox:ripe_bean",
+    "sandbox:carrot_crop",
+    "sandbox:young_carrot",
+    "sandbox:ripe_carrot",
+    "sandbox:tomato_crop",
+    "sandbox:young_tomato",
+    "sandbox:ripe_tomato",
+    "sandbox:cucumber_crop",
+    "sandbox:young_cucumber",
+    "sandbox:ripe_cucumber",
+    "sandbox:onion_crop",
+    "sandbox:young_onion",
+    "sandbox:ripe_onion",
+    "sandbox:strawberry_crop",
+    "sandbox:young_strawberry",
+    "sandbox:ripe_strawberry",
+    "sandbox:watermelon_crop",
+    "sandbox:young_watermelon",
+    "sandbox:ripe_watermelon",
+    "sandbox:peanut_crop",
+    "sandbox:young_peanut",
+    "sandbox:ripe_peanut",
+    "sandbox:white_mushroom_crop",
+    "sandbox:young_white_mushroom",
+    "sandbox:ripe_white_mushroom",
+    "sandbox:kelp",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -249,7 +357,15 @@ pub(crate) fn plantable_soil(state: BlockState) -> bool {
 pub fn is_plant(state: BlockState) -> bool {
     matches!(
         state,
-        WILD_GRASS | CROP | YOUNG_CROP | RIPE_CROP | FERN | BUSH | SEAGRASS | RIVER_GRASS
+        WILD_GRASS
+            | CROP
+            | YOUNG_CROP
+            | RIPE_CROP
+            | FERN
+            | BUSH
+            | SEAGRASS
+            | RIVER_GRASS
+            | WILD_WHEAT..=KELP
     ) || is_flower(state)
         || is_sapling(state)
 }
@@ -270,21 +386,23 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
 }
 
 pub fn default_crop_stage(state: BlockState) -> Option<u8> {
-    match state {
-        CROP => Some(0),
-        YOUNG_CROP => Some(4),
-        RIPE_CROP => Some(7),
-        _ => None,
-    }
+    crop_stage_for_block(state).map(|(_, stage)| stage)
 }
 
 pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f32; 3]; 2] {
     if let Some(stage) = crop_stage {
+        if matches!(
+            state,
+            WILD_WATERMELON | WATERMELON_CROP | YOUNG_WATERMELON | RIPE_WATERMELON
+        ) {
+            let height = if stage == 7 { 0.38 } else { 0.14 };
+            return [[0.02, 0.0, 0.02], [0.98, height, 0.98]];
+        }
         return [[0.0; 3], [1.0, (f32::from(stage) + 1.0) / 8.0, 1.0]];
     }
     match state {
         WILD_GRASS | FERN | BUSH | SEAGRASS | RIVER_GRASS => [[0.1, 0.0, 0.1], [0.9, 0.8, 0.9]],
-        _ if is_flower(state) || is_sapling(state) => [[0.25, 0.0, 0.25], [0.75, 0.65, 0.75]],
+        _ if is_flower(state) || is_sapling(state) => [[0.1, 0.0, 0.1], [0.9, 0.85, 0.9]],
         TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
         SEA_PICKLE => [[0.19, 0.0, 0.19], [0.81, 0.45, 0.81]],
         _ => {
@@ -313,7 +431,7 @@ impl FluidKind {
 
     pub fn at(state: BlockState) -> Option<Self> {
         match state {
-            SPRING | RIVER_GRASS => Some(Self::Water),
+            SPRING | RIVER_GRASS | KELP => Some(Self::Water),
             LAVA_SOURCE => Some(Self::Lava),
             _ => Self::flowing(state),
         }
@@ -352,7 +470,7 @@ impl FluidKind {
     }
 
     pub fn is_source(self, state: BlockState) -> bool {
-        state == self.source() || (self == Self::Water && state == RIVER_GRASS)
+        state == self.source() || (self == Self::Water && matches!(state, RIVER_GRASS | KELP))
     }
 
     pub fn flow_state(self, strength: u32) -> BlockState {
@@ -530,6 +648,33 @@ items! {
     Cornflower,
     Iris,
     Gentian,
+    Potato,
+    Soybean,
+    Cabbage,
+    SoyPorridge,
+    Beef,
+    Mutton,
+    Pork,
+    RawChicken,
+    Fish,
+    Egg,
+    MilkCup,
+    Wool,
+    FishStew,
+    Apple,
+    Shears,
+    Rice,
+    Bean,
+    Carrot,
+    Tomato,
+    Cucumber,
+    Onion,
+    Strawberry,
+    Watermelon,
+    Peanut,
+    WhiteMushroom,
+    Kelp,
+    RicePorridge,
 }
 
 impl Item {
@@ -545,6 +690,10 @@ impl Item {
                 | Self::Hoe
         )
     }
+    pub fn is_food(self) -> bool {
+        crate::nutrition::profile(self).is_some()
+    }
+
     pub fn matches_material(self, expected: Self) -> bool {
         self == expected || matches!((expected, self), (Self::Planks, Self::BirchPlanks))
     }
@@ -645,6 +794,33 @@ impl Item {
             Self::Cornflower => "Cornflower",
             Self::Iris => "Iris",
             Self::Gentian => "Gentian",
+            Self::Potato => "Potato",
+            Self::Soybean => "Soybean",
+            Self::Cabbage => "Cabbage",
+            Self::SoyPorridge => "Soy porridge",
+            Self::Beef => "Beef",
+            Self::Mutton => "Mutton",
+            Self::Pork => "Pork",
+            Self::RawChicken => "Chicken meat",
+            Self::Fish => "Freshwater fish",
+            Self::Egg => "Egg",
+            Self::MilkCup => "Cup of milk",
+            Self::Wool => "Wool",
+            Self::FishStew => "Fish stew",
+            Self::Apple => "Apple",
+            Self::Shears => "Shears",
+            Self::Rice => "Rice",
+            Self::Bean => "Bean",
+            Self::Carrot => "Carrot",
+            Self::Tomato => "Tomato",
+            Self::Cucumber => "Cucumber",
+            Self::Onion => "Onion",
+            Self::Strawberry => "Strawberry",
+            Self::Watermelon => "Watermelon",
+            Self::Peanut => "Peanut",
+            Self::WhiteMushroom => "White mushroom",
+            Self::Kelp => "Kelp",
+            Self::RicePorridge => "Rice porridge",
         }
     }
 
@@ -737,6 +913,7 @@ impl Item {
         match self {
             Self::WoodPick | Self::WoodAxe | Self::WoodShovel => Some(59),
             Self::Igniter => Some(64),
+            Self::Shears => Some(238),
             Self::StonePick | Self::StoneAxe | Self::StoneShovel | Self::Hoe => Some(131),
             _ => None,
         }
@@ -831,6 +1008,31 @@ const VEGETATION_ITEMS: &[(&str, Option<Item>)] = &[
     ("minecraft:cornflower", Some(Item::Cornflower)),
     ("sandbox:iris", Some(Item::Iris)),
     ("sandbox:gentian", Some(Item::Gentian)),
+    ("minecraft:potato", Some(Item::Potato)),
+    ("sandbox:soybean", Some(Item::Soybean)),
+    ("sandbox:cabbage", Some(Item::Cabbage)),
+    ("minecraft:beef", Some(Item::Beef)),
+    ("minecraft:mutton", Some(Item::Mutton)),
+    ("minecraft:porkchop", Some(Item::Pork)),
+    ("minecraft:chicken", Some(Item::RawChicken)),
+    ("sandbox:freshwater_fish", Some(Item::Fish)),
+    ("minecraft:egg", Some(Item::Egg)),
+    ("sandbox:milk_cup", Some(Item::MilkCup)),
+    ("sandbox:wool", Some(Item::Wool)),
+    ("sandbox:fish_stew", Some(Item::FishStew)),
+    ("minecraft:apple", Some(Item::Apple)),
+    ("minecraft:shears", Some(Item::Shears)),
+    ("sandbox:rice", Some(Item::Rice)),
+    ("sandbox:bean", Some(Item::Bean)),
+    ("sandbox:carrot", Some(Item::Carrot)),
+    ("sandbox:tomato", Some(Item::Tomato)),
+    ("sandbox:cucumber", Some(Item::Cucumber)),
+    ("sandbox:onion", Some(Item::Onion)),
+    ("sandbox:strawberry", Some(Item::Strawberry)),
+    ("sandbox:watermelon", Some(Item::Watermelon)),
+    ("sandbox:peanut", Some(Item::Peanut)),
+    ("sandbox:white_mushroom", Some(Item::WhiteMushroom)),
+    ("sandbox:kelp", Some(Item::Kelp)),
 ];
 
 pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
@@ -849,6 +1051,8 @@ pub struct Stack {
     pub count: u16,
     #[serde(default)]
     damage: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seed_line: Option<SeedLine>,
 }
 
 impl Stack {
@@ -857,11 +1061,36 @@ impl Stack {
             item,
             count,
             damage: 0,
+            seed_line: None,
         }
     }
 
+    pub fn seeds(line: SeedLine, count: u16) -> Self {
+        Self {
+            seed_line: (line != SeedLine::default()).then_some(line),
+            ..Self::new(Item::Seeds, count)
+        }
+    }
+
+    pub fn seed_line(self) -> Option<SeedLine> {
+        (self.item == Item::Seeds).then(|| self.seed_line.unwrap_or_default())
+    }
+
+    pub fn can_merge(self, other: Self) -> bool {
+        self.item == other.item
+            && self.damage == other.damage
+            && self.seed_line() == other.seed_line()
+    }
+
+    pub fn label(self) -> String {
+        self.seed_line()
+            .map_or_else(|| self.item.label().to_owned(), SeedLine::label)
+    }
+
     pub(crate) fn valid(self) -> bool {
-        self.count > 0
+        self.seed_line
+            .is_none_or(|line| self.item == Item::Seeds && line.valid())
+            && self.count > 0
             && self.count <= self.item.capacity()
             && self
                 .item
@@ -884,6 +1113,7 @@ impl Stack {
             item,
             count: 1,
             damage,
+            seed_line: None,
         };
         stack.valid().then_some(stack)
     }
@@ -1025,7 +1255,7 @@ pub(crate) fn deposit_to(slots: &mut [Option<Stack>], stack: Stack) -> u16 {
     for slot in slots
         .iter_mut()
         .flatten()
-        .filter(|slot| slot.item == stack.item && slot.damage == stack.damage)
+        .filter(|slot| slot.can_merge(stack))
     {
         let moved = remaining.min(stack.item.capacity() - slot.count);
         slot.count += moved;
@@ -1069,7 +1299,7 @@ pub struct Recipe {
 }
 
 const RETIRED_SPRING_RECIPE: usize = 8;
-const RECIPES: [Recipe; 16] = [
+const RECIPES: [Recipe; 20] = [
     Recipe {
         ingredients: &[Stack::new(Item::Log, 1)],
         result: Stack::new(Item::Planks, 4),
@@ -1153,6 +1383,34 @@ const RECIPES: [Recipe; 16] = [
         ingredients: &[Stack::new(Item::BirchLog, 1)],
         result: Stack::new(Item::BirchPlanks, 4),
         remainders: &[],
+    },
+    Recipe {
+        ingredients: &[
+            Stack::new(Item::Soybean, 1),
+            Stack::new(Item::Wheat, 1),
+            Stack::new(Item::WaterCup, 1),
+        ],
+        result: Stack::new(Item::SoyPorridge, 1),
+        remainders: &[Stack::new(Item::Cup, 1)],
+    },
+    Recipe {
+        ingredients: &[
+            Stack::new(Item::Fish, 1),
+            Stack::new(Item::Cabbage, 1),
+            Stack::new(Item::WaterCup, 1),
+        ],
+        result: Stack::new(Item::FishStew, 1),
+        remainders: &[Stack::new(Item::Cup, 1)],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Iron, 2)],
+        result: Stack::new(Item::Shears, 1),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Rice, 1), Stack::new(Item::WaterCup, 1)],
+        result: Stack::new(Item::RicePorridge, 1),
+        remainders: &[Stack::new(Item::Cup, 1)],
     },
 ];
 

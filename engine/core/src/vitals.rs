@@ -105,9 +105,9 @@ impl TryFrom<f64> for FoodPoints {
     }
 }
 
-pub(crate) fn feed(food: &mut FoodPoints, saturation: &mut FoodPoints) {
-    food.0 = (food.0 + 5 * FOOD_POINT).min(FoodPoints::FULL.0);
-    saturation.0 = (saturation.0 + 6 * FOOD_POINT).min(food.0);
+pub(crate) fn feed(food: &mut FoodPoints, saturation: &mut FoodPoints, food_gain: u8, reserve: u8) {
+    food.0 = (food.0 + u32::from(food_gain) * FOOD_POINT).min(FoodPoints::FULL.0);
+    saturation.0 = (saturation.0 + u32::from(reserve) * FOOD_POINT).min(food.0);
 }
 
 pub(crate) fn spend_food(food: &mut FoodPoints, saturation: &mut FoodPoints, units: u32) {
@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(saturation, FoodPoints::default());
         spend_food(&mut food, &mut saturation, EXHAUSTION_POINT / 20);
         assert_eq!(f64::from(food), 13.2875);
-        feed(&mut food, &mut saturation);
+        feed(&mut food, &mut saturation, 5, 6);
         assert_eq!(f64::from(food), 18.2875);
         assert_eq!(f64::from(saturation), 6.0);
         assert!(Points::try_from(13.71).is_err());

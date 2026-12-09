@@ -170,7 +170,8 @@ impl WorldAudio {
             });
         let path = local.or_else(|| {
             let reference = crate::resource_pack::PackSource::local_reference()?;
-            let shared = reference.path.parent()?.join("assets/world-audio");
+            let archive = reference.base.as_ref().unwrap_or(&reference.path);
+            let shared = archive.parent()?.join("assets/world-audio");
             shared.join("manifest.json").is_file().then_some(shared)
         })?;
         match Self::open(&path) {

@@ -66,7 +66,7 @@ fn sky_color(ray: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn sky_fragment(pixel: SkyFragment) -> @location(0) vec4<f32> {
-    return vec4(sky_color(normalize(pixel.ray)), 1.0);
+    return vec4(precipitation(sky_color(normalize(pixel.ray)), pixel.position.xy, 1.0), 1.0);
 }
 
 struct Fragment {
@@ -89,7 +89,8 @@ fn terrain_vertex(
 ) -> Fragment {
     let corner_levels = vec2<f32>(f32((light_levels >> 6u) & 63u), f32(light_levels & 63u)) / 60.0;
     let illumination = select(corner_levels, unpack_light(light_levels >> 12u), view.clock.z > 0.0);
-    return Fragment(view.projection_view * vec4<f32>(position, 1.0), light, uv, layer, illumination, position, 1.0);
+    let seasonal_layer = layer | (((light_levels >> 20u) & 3u) << 30u);
+    return Fragment(view.projection_view * vec4<f32>(position, 1.0), light, uv, seasonal_layer, illumination, position, 1.0);
 }
 
 fn unpack_light(levels: u32) -> vec2<f32> {
@@ -176,6 +177,22 @@ fn brightness(level: f32) -> f32 {
     return level / (4.0 - 3.0 * level);
 }
 
+fn precipitation(color: vec3<f32>, pixel: vec2<f32>, exposure: f32) -> vec3<f32> {
+    if view.viewport.w == 0.0 || view.clock.w > 0.0 || exposure < 0.5 {
+        return color;
+    }
+    let snow = view.viewport.w > 1.0;
+    let t = view.clock.x * 1200.0;
+    let tile = select(vec2(38.0, 75.0), vec2(51.0, 42.0), snow);
+    let p = pixel - vec2(t * 10.0 + select(pixel.y * 0.15, 0.0, snow), t * select(80.0, 12.0, snow));
+    let cell = floor(p / tile);
+    let phase = fract(sin(dot(cell, vec2(11.73, 93.89))) * 1274.36);
+    let local = fract(p / tile + vec2(phase, phase * 0.73));
+    let flake = local.x < select(0.033, 0.065, snow) && local.y < select(0.23, 0.080, snow);
+    let tint = select(vec3(0.60, 0.76, 0.86), vec3(0.93, 0.96, 1.0), snow);
+    return mix(color, tint, select(0.0, 0.43 * exposure, flake));
+}
+
 fn world_color(pixel: Fragment, crack_normal: vec3<f32>) -> vec4<f32> {
     let ray = pixel.world - view.fog_camera.xyz;
     let range_sq = dot(ray.xz, ray.xz);
@@ -183,7 +200,7 @@ fn world_color(pixel: Fragment, crack_normal: vec3<f32>) -> vec4<f32> {
     if fog_end > 0.0 && range_sq >= fog_end * fog_end {
         discard;
     }
-    let texel = tile_pixel(pixel.uv, pixel.layer);
+    let texel = tile_pixel(pixel.uv, pixel.layer & 1073741823u);
     if texel.a == 0.0 {
         discard;
     }
@@ -191,6 +208,24 @@ fn world_color(pixel: Fragment, crack_normal: vec3<f32>) -> vec4<f32> {
     let sun = 0.97 * pixel.light * brightness(pixel.illumination.x) * view.lighting.x * sky_tint;
     let lamp = brightness(pixel.illumination.y) * vec3<f32>(0.94, 0.83, 0.68);
     var albedo = texel.rgb;
+    let surface = pixel.layer >> 30u;
+    if surface == 3u {
+        if view.viewport.z == 3.0 {
+            albedo = mix(albedo, vec3(0.49, 0.33, 0.18), 0.38);
+        } else if view.viewport.z == 4.0 {
+            albedo = mix(albedo, vec3(0.39, 0.33, 0.26), 0.80);
+        }
+    } else if surface > 0u {
+        if view.viewport.z == 1.0 {
+            albedo *= vec3(1.08, 1.12, 0.94);
+        } else if view.viewport.z == 2.0 {
+            albedo *= vec3(0.87, 1.04, 0.82);
+        } else if view.viewport.z == 3.0 {
+            albedo *= select(vec3(1.30, 0.95, 0.66), vec3(1.75, 0.82, 0.57), surface == 2u);
+        } else if view.viewport.z == 4.0 {
+            albedo = mix(albedo, vec3(0.78, 0.83, 0.86), select(0.65, 0.20, surface == 2u));
+        }
+    }
     if any(crack_normal > vec3(0.0)) {
         // Sample just inside the visible face to keep neighboring blocks out of the fracture.
         let cell = floor(pixel.world + clamp(ray, vec3(-1.0), vec3(1.0)) * 0.001);
@@ -219,7 +254,7 @@ fn world_color(pixel: Fragment, crack_normal: vec3<f32>) -> vec4<f32> {
         let fog = smoothstep(fog_start, fog_end, sqrt(range_sq));
         color = mix(color, sky_color(normalize(ray)), fog);
     }
-    return vec4<f32>(color, texel.a);
+    return vec4<f32>(precipitation(color, pixel.clip.xy, pixel.illumination.x), texel.a);
 }
 
 @fragment

@@ -672,7 +672,9 @@ impl App {
             submerged,
         );
         let mut drops = self.game.survival().map_or_else(Vec::new, |mode| {
-            mesh::entities(mode.drops(), mode.projectiles(), blend)
+            let mut instances = mesh::entities(mode.drops(), mode.projectiles(), blend);
+            instances.extend(mesh::animal_entities(mode.animals(), camera));
+            instances
         });
         drops.extend(
             self.mining_particles.iter().map(|particle| {
@@ -1295,6 +1297,13 @@ impl App {
 
     fn advance_mining(&mut self) -> Option<(engine_core::RayHit, BlockState, bool)> {
         let tapped = std::mem::take(&mut self.input.mine_tapped);
+        if tapped && let Some(animal) = self.game.target_animal() {
+            self.input
+                .push(Action::Survival(SurvivalAction::StrikeAnimal(animal.id)));
+            self.animation.swing_if_ready(Instant::now());
+            self.mining = None;
+            return None;
+        }
         let active = self.input.mine_held || tapped;
         let target = (|| {
             if !active {
@@ -1616,16 +1625,16 @@ impl App {
     }
 
     fn begin_eating(&mut self, hand: Hand, held_button: bool) {
-        let Some(item @ (Item::Bread | Item::Porridge)) = self.held_items()[hand as usize] else {
+        let Some(item) = self.held_items()[hand as usize].filter(|item| item.is_food()) else {
             self.set_message("Select food");
             return;
         };
         if !self
             .game
             .survival()
-            .is_some_and(|mode| mode.is_alive() && mode.food() < 20.0)
+            .is_some_and(|mode| mode.can_consume(item))
         {
-            self.set_message("Food meter is full");
+            self.set_message("Food or water meter is full");
             return;
         }
         if self.eating.is_none() {
@@ -1653,6 +1662,13 @@ impl App {
         if self.eating.is_some() {
             return;
         }
+        if let Some(animal) = self.game.target_animal() {
+            self.input.push(Action::Survival(SurvivalAction::UseAnimal {
+                id: animal.id,
+                slot: self.material,
+            }));
+            return;
+        }
         let target = self.game.aim().and_then(|hit| {
             self.game
                 .world()
@@ -1663,8 +1679,16 @@ impl App {
             || self.input.keys.contains(&KeyCode::ShiftRight);
         let [main, off] = self.held_items();
         let block = target.map(|(_, state)| state);
-        let hungry = self.game.survival().is_some_and(|mode| mode.food() < 20.0);
-        let (hand, kind) = choose_use(block, sneaking, hungry, [main, off]);
+        let usable = [main, off].map(|item| {
+            item.filter(|item| {
+                !item.is_food()
+                    || self
+                        .game
+                        .survival()
+                        .is_some_and(|mode| mode.can_consume(*item))
+            })
+        });
+        let (hand, kind) = choose_use(block, sneaking, true, usable);
         if kind == HeldUse::Interact && (!sneaking || (main.is_none() && off.is_none())) {
             match target {
                 Some((at, CRAFTING_TABLE)) => {
@@ -2382,7 +2406,12 @@ fn choose_use(
     if !bypass {
         match block {
             Some(
-                CRAFTING_TABLE | OUTPUT_BIN | FURNACE | MODULE_SMELTER | SIGNAL_SWITCH
+                CRAFTING_TABLE
+                | OUTPUT_BIN
+                | FURNACE
+                | MODULE_SMELTER
+                | SIGNAL_SWITCH
+                | engine_core::content::APPLE_LEAVES
                 | SIGNAL_SWITCH_ON,
             ) => {
                 return (Hand::Main, HeldUse::Interact);
@@ -2407,7 +2436,8 @@ fn choose_use(
                 HeldUse::Till
             }
             (Some(FARMLAND), Item::Seeds) => HeldUse::Sow,
-            (_, Item::Bread | Item::Porridge) if hungry => HeldUse::Eat,
+            (Some(state), Item::Hoe) if engine_core::is_ripe_crop(state) => HeldUse::Interact,
+            (_, item) if hungry && item.is_food() => HeldUse::Eat,
             (Some(_), _) if item.block().is_some() => HeldUse::Place,
             _ => continue,
         };

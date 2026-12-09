@@ -1,15 +1,42 @@
 use serde::Serialize;
 
-use crate::Game;
+use crate::{Game, SurfaceBiome, WORLD_DAY_TICKS};
 
 const WINDOW_TICKS: u64 = 6_000;
 const TRANSITION_TICKS: u64 = 200;
+const SEASON_TICKS: u64 = 8 * WORLD_DAY_TICKS;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Season {
+    Spring,
+    Summer,
+    Autumn,
+    Winter,
+}
+
+impl Season {
+    pub fn at(tick: u64) -> Self {
+        [Self::Spring, Self::Summer, Self::Autumn, Self::Winter][(tick / SEASON_TICKS % 4) as usize]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Spring => "Spring",
+            Self::Summer => "Summer",
+            Self::Autumn => "Autumn",
+            Self::Winter => "Winter",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WeatherKind {
     Clear,
     Overcast,
+    Rain,
+    Snow,
 }
 
 impl WeatherKind {
@@ -17,6 +44,8 @@ impl WeatherKind {
         match self {
             Self::Clear => "Clear",
             Self::Overcast => "Overcast",
+            Self::Rain => "Rain",
+            Self::Snow => "Snow",
         }
     }
 }
@@ -25,12 +54,14 @@ impl WeatherKind {
 pub struct Weather {
     pub kind: WeatherKind,
     pub cloud_cover: f32,
+    pub season: Option<Season>,
 }
 
 impl Weather {
     pub const CLEAR: Self = Self {
         kind: WeatherKind::Clear,
         cloud_cover: 0.0,
+        season: None,
     };
 
     pub fn at(seed: u64, tick: u64) -> Self {
@@ -50,14 +81,40 @@ impl Weather {
                 WeatherKind::Clear
             },
             cloud_cover,
+            season: None,
         }
+    }
+}
+
+pub(crate) fn precipitation_kind(biome: Option<SurfaceBiome>, season: Season) -> WeatherKind {
+    match biome {
+        Some(SurfaceBiome::Desert) => WeatherKind::Overcast,
+        Some(SurfaceBiome::Snowfield | SurfaceBiome::AlpineMeadow) => WeatherKind::Snow,
+        _ if season == Season::Winter => WeatherKind::Snow,
+        _ => WeatherKind::Rain,
     }
 }
 
 impl Game {
     pub fn weather(&self) -> Weather {
-        self.survival()
-            .map_or(Weather::CLEAR, |mode| Weather::at(mode.seed(), self.tick()))
+        let Some(mode) = self.survival() else {
+            return Weather::CLEAR;
+        };
+        let mut weather = Weather::at(mode.seed(), self.tick());
+        if !mode.climate_enabled() {
+            return weather;
+        }
+        let season = Season::at(self.tick());
+        weather.season = Some(season);
+        if weather.kind == WeatherKind::Overcast {
+            let [x, _, z] = self.player().feet.map(|value| value.floor() as i32);
+            let biome = self
+                .terrain_preview()
+                .and_then(|terrain| terrain.geology_surface(x, z))
+                .map(|surface| surface.biome);
+            weather.kind = precipitation_kind(biome, season);
+        }
+        weather
     }
 }
 
@@ -74,6 +131,26 @@ fn overcast(seed: u64, window: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_world_keeps_its_season_across_restore_and_cycles_into_spring() {
+        let game = Game::geology_world(1122);
+        for (index, season) in [
+            Season::Spring,
+            Season::Summer,
+            Season::Autumn,
+            Season::Winter,
+            Season::Spring,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut saved = game.snapshot();
+            saved.tick = index as u64 * SEASON_TICKS;
+            let restored = Game::restore(saved).unwrap();
+            assert_eq!(restored.weather().season, Some(season));
+        }
+    }
 
     #[test]
     fn weather_fades_between_seeded_windows() {
