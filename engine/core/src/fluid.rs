@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::Bound::{Excluded, Unbounded},
 };
 
@@ -23,6 +23,14 @@ pub struct FluidActivity {
     pub lava: usize,
     pub rock: usize,
     pub pending: usize,
+    pub examined: usize,
+    pub unchanged: usize,
+    pub ready: usize,
+    pub missing_terrain: usize,
+    pub scheduled: usize,
+    pub due: usize,
+    pub max_ready_wait: u64,
+    pub max_overdue_wait: u64,
 }
 
 impl FluidActivity {
@@ -31,7 +39,36 @@ impl FluidActivity {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Default, Eq, PartialEq)]
+struct FluidProfile {
+    tick: u64,
+    ready_since: HashMap<[i32; 3], u64>,
+    ready_at: BTreeMap<u64, usize>,
+}
+
+impl FluidProfile {
+    fn mark_ready(&mut self, position: BlockPosition) {
+        self.ready_since.insert(position.0, self.tick);
+        *self.ready_at.entry(self.tick).or_default() += 1;
+    }
+
+    fn take_ready(&mut self, position: BlockPosition) -> u64 {
+        let Some(since) = self.ready_since.remove(&position.0) else {
+            return 0;
+        };
+        let remaining = self
+            .ready_at
+            .get_mut(&since)
+            .expect("ready age was counted");
+        *remaining -= 1;
+        if *remaining == 0 {
+            self.ready_at.remove(&since);
+        }
+        self.tick.saturating_sub(since)
+    }
+}
+
+#[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct FluidTicks {
     queued: BTreeSet<BlockPosition>,
     waiting: BTreeSet<BlockPosition>,
@@ -49,9 +86,63 @@ pub(crate) struct FluidTicks {
     water_deferred: BTreeMap<u64, BTreeSet<BlockPosition>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ready_after: Option<BlockPosition>,
+    #[serde(skip)]
+    profile: Option<FluidProfile>,
+}
+
+impl Clone for FluidTicks {
+    fn clone(&self) -> Self {
+        Self {
+            queued: self.queued.clone(),
+            waiting: self.waiting.clone(),
+            deferred: self.deferred.clone(),
+            water_deferred: self.water_deferred.clone(),
+            ready_after: self.ready_after,
+            // World snapshots keep simulation state only.
+            profile: None,
+        }
+    }
 }
 
 impl FluidTicks {
+    pub(crate) fn enable_profile(&mut self, tick: u64) {
+        let mut profile = FluidProfile {
+            tick,
+            ..FluidProfile::default()
+        };
+        for &position in &self.queued {
+            profile.mark_ready(position);
+        }
+        self.profile = Some(profile);
+    }
+
+    pub(crate) fn begin_tick(&mut self, tick: u64) {
+        if let Some(profile) = &mut self.profile {
+            profile.tick = tick;
+        }
+    }
+
+    pub(crate) fn observe(&self, activity: &mut FluidActivity) {
+        let Some(profile) = &self.profile else { return };
+        activity.ready = self.queued.len();
+        activity.missing_terrain = self.waiting.len();
+        if let Some((&oldest, _)) = profile.ready_at.first_key_value() {
+            activity.max_ready_wait = activity.max_ready_wait.max(profile.tick - oldest);
+        }
+        for lane in [&self.deferred, &self.water_deferred] {
+            for (&due, tasks) in lane {
+                if due <= profile.tick {
+                    activity.due += tasks.len();
+                    activity.max_overdue_wait = activity.max_overdue_wait.max(profile.tick - due);
+                } else {
+                    activity.scheduled += tasks.len();
+                }
+            }
+        }
+        activity.pending =
+            activity.ready + activity.missing_terrain + activity.due + activity.scheduled;
+    }
+
     pub(crate) fn valid(&self, world: &World<DenseSection>) -> bool {
         self.queued
             .iter()
@@ -70,7 +161,11 @@ impl FluidTicks {
         for candidate in offsets.filter_map(|offset| position.checked_offset(offset)) {
             if world.sample(candidate) != BlockSample::Outside {
                 self.waiting.remove(&candidate);
-                self.queued.insert(candidate);
+                if self.queued.insert(candidate)
+                    && let Some(profile) = &mut self.profile
+                {
+                    profile.mark_ready(candidate);
+                }
             }
         }
     }
@@ -88,8 +183,11 @@ impl FluidTicks {
                     .zip(coordinates)
                     .all(|(a, b)| a.abs_diff(b) <= 1)
             });
-            if nearby {
-                self.queued.insert(position);
+            if nearby
+                && self.queued.insert(position)
+                && let Some(profile) = &mut self.profile
+            {
+                profile.mark_ready(position);
             }
             !nearby
         });
@@ -109,14 +207,19 @@ impl FluidTicks {
         for _ in 0..UPDATES_PER_TICK {
             let due = self.take_due(tick);
             let position = match due
-                .map(|(position, _)| position)
+                .map(|(position, _, _)| position)
                 .or_else(|| self.take_ready())
             {
                 Some(position) => position,
                 None => break,
             };
-            if due.is_some() {
+            if let Some((_, _, deadline)) = due {
                 self.queued.remove(&position);
+                activity.max_overdue_wait = activity.max_overdue_wait.max(tick - deadline);
+            }
+            activity.examined += 1;
+            if let Some(profile) = &mut self.profile {
+                activity.max_ready_wait = activity.max_ready_wait.max(profile.take_ready(position));
             }
             if edited.contains(&position) {
                 continue;
@@ -125,7 +228,7 @@ impl FluidTicks {
                 self.waiting.insert(position);
                 continue;
             };
-            let due_kind = due.map(|(_, kind)| kind);
+            let due_kind = due.map(|(_, kind, _)| kind);
             let next = match resolve(
                 world,
                 position,
@@ -155,7 +258,7 @@ impl FluidTicks {
                 continue;
             }
             match next {
-                Change::Keep => {}
+                Change::Keep => activity.unchanged += 1,
                 Change::Rock { state, .. } => {
                     if occupied(position) {
                         if due_kind == Some(FluidKind::Lava) {
@@ -182,7 +285,13 @@ impl FluidTicks {
                 }
             }
         }
-        self.queued.extend(retry);
+        for position in retry {
+            if self.queued.insert(position)
+                && let Some(profile) = &mut self.profile
+            {
+                profile.mark_ready(position);
+            }
+        }
         activity.pending = self.queued.len()
             + self.waiting.len()
             + self.deferred.values().map(BTreeSet::len).sum::<usize>()
@@ -209,7 +318,7 @@ impl FluidTicks {
         Some(next)
     }
 
-    fn take_due(&mut self, tick: u64) -> Option<(BlockPosition, FluidKind)> {
+    fn take_due(&mut self, tick: u64) -> Option<(BlockPosition, FluidKind, u64)> {
         let water_first = self
             .water_deferred
             .first_key_value()
@@ -224,14 +333,15 @@ impl FluidTicks {
             (&mut self.deferred, FluidKind::Lava)
         };
         let mut first = lane.first_entry()?;
-        if *first.key() > tick {
+        let deadline = *first.key();
+        if deadline > tick {
             return None;
         }
         let position = first.get_mut().pop_first();
         if first.get().is_empty() {
             first.remove();
         }
-        position.map(|position| (position, kind))
+        position.map(|position| (position, kind, deadline))
     }
 }
 
@@ -450,6 +560,34 @@ mod tests {
         WorldBounds,
         content::{LAVA_FLOW_MAX, LAVA_SOURCE, SHALLOW_FLOW_MAX, SPRING},
     };
+
+    #[test]
+    fn fluid_profile_counts_work_and_keeps_queue_age_out_of_snapshots() {
+        let at = BlockPosition([6, 6, 6]);
+        let future = BlockPosition([7, 7, 7]);
+        let mut fluid = FluidTicks::default();
+        let world = World::<DenseSection>::new([at.split().0]);
+        fluid.queued.insert(at);
+        fluid.water_deferred.insert(50, BTreeSet::from([future]));
+        fluid.enable_profile(10);
+        fluid.begin_tick(17);
+
+        let (edits, mut activity) = fluid.updates(&world, 17, |_| false);
+        fluid.observe(&mut activity);
+        assert!(edits.is_empty());
+        assert_eq!((activity.examined, activity.unchanged), (1, 1));
+        assert_eq!(activity.max_ready_wait, 7);
+        assert_eq!(
+            (
+                activity.ready,
+                activity.due,
+                activity.scheduled,
+                activity.pending
+            ),
+            (0, 0, 1, 1)
+        );
+        assert!(fluid.clone().profile.is_none());
+    }
 
     #[test]
     fn ready_water_updates_cannot_keep_later_positions_waiting_indefinitely() {

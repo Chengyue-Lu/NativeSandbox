@@ -1390,6 +1390,7 @@ impl Survival {
         added: &[SectionPosition],
         sounds: &mut Vec<WorldSound>,
     ) -> (FluidActivity, FireActivity) {
+        self.rules.fluid.begin_tick(tick);
         self.rules.fluid.sections_loaded(added);
         self.rules.signals.sections_loaded(added);
         for position in self.rules.sand.tick(player, world, changed) {
@@ -1447,6 +1448,14 @@ impl Survival {
             self.rules.terrain_changed(world, changed, position);
         }
         (activity, fire)
+    }
+
+    pub(crate) fn enable_fluid_profile(&mut self, tick: u64) {
+        self.rules.fluid.enable_profile(tick);
+    }
+
+    pub(crate) fn observe_fluid_profile(&self, activity: &mut FluidActivity) {
+        self.rules.fluid.observe(activity);
     }
 
     pub(crate) fn tick(

@@ -730,6 +730,12 @@ impl Game {
             .water_target(&self.world, self.survival.as_ref())
     }
 
+    pub fn enable_fluid_profile(&mut self) {
+        if let Some(survival) = &mut self.survival {
+            survival.enable_fluid_profile(self.tick);
+        }
+    }
+
     pub fn step(&mut self, mut motion: Motion, actions: &[Action]) -> GameStep {
         let drops_before = self
             .survival
@@ -761,7 +767,7 @@ impl Game {
         let mut changed_sections = BTreeSet::new();
         let mut sounds = Vec::new();
         let mut fall_damage = None;
-        let (fluids, fire) = self
+        let (mut fluids, fire) = self
             .survival
             .as_mut()
             .map_or_else(Default::default, |survival| {
@@ -891,6 +897,9 @@ impl Game {
             if next_center != center {
                 removed_sections = stream.evict_sections(&mut self.world, survival, next_center);
             }
+        }
+        if let Some(survival) = &self.survival {
+            survival.observe_fluid_profile(&mut fluids);
         }
         self.tick = self.tick.saturating_add(1);
         GameStep {

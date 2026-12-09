@@ -210,7 +210,14 @@ def world_state(path, expected_tick, machines):
     return hashlib.sha256(json.dumps([meta, sections]).encode()).hexdigest()
 
 
-def summarize(folder, seconds):
+FLUID_QUEUE_COLUMNS = ("fluid_ready", "fluid_missing_terrain", "fluid_scheduled", "fluid_due")
+
+
+def fluid_queue(row):
+    return {key.removeprefix("fluid_"): int(row[key]) for key in FLUID_QUEUE_COLUMNS}
+
+
+def summarize(folder, seconds, stop=None):
     with (folder / "profile.csv").open(newline="", encoding="utf-8") as raw:
         rows = list(csv.DictReader(raw))
     assert all(None not in row and None not in row.values() for row in rows)
@@ -249,7 +256,7 @@ def summarize(folder, seconds):
     lid_frames = [int(row["present_interval_us"]) for row in frames_in_window
                   if int(row.get("moving_lids") or 0) > 0]
     interval_seconds = (last / 1_000_000) - WARMUP
-    return {
+    result = {
         "size": sizes.pop(), "frames": len(frames_in_window), "wall_us": last,
         "fps": len(frames_in_window) / interval_seconds,
         "observed_tps": len(ticks_in_window) / interval_seconds,
@@ -292,10 +299,71 @@ def summarize(folder, seconds):
         "moving_lid_present_us": percentiles(lid_frames) if lid_frames else None,
         "peak_bytes": memory_summary, "dxgi_budget_bytes": None,
     }
+    if "fluid_examined" in ticks[0]:
+        assert all(sum(fluid_queue(row).values()) == int(row["fluid_pending"]) for row in ticks)
+        examined = sum(int(row["fluid_examined"]) for row in ticks_in_window)
+        unchanged = sum(int(row["fluid_unchanged"]) for row in ticks_in_window)
+        result["fluid_scheduler"] = {
+            "examined": examined,
+            "unchanged": unchanged,
+            "unchanged_share": unchanged / examined if examined else None,
+            "actual_edits": result["fluid_edits"],
+            "first": fluid_queue(ticks_in_window[0]),
+            "last": fluid_queue(ticks_in_window[-1]),
+            "peaks": {key.removeprefix("fluid_"): max(int(row[key]) for row in ticks_in_window)
+                      for key in FLUID_QUEUE_COLUMNS},
+            "max_ready_wait_ticks": max(int(row["fluid_max_ready_wait_ticks"]) for row in ticks_in_window),
+            "max_overdue_ticks": max(int(row["fluid_max_overdue_ticks"]) for row in ticks_in_window),
+        }
+        if stop:
+            after_stop = [row for row in ticks_in_window if int(row["tick"]) >= stop["last_removal_tick"]]
+            assert after_stop
+            last_busy = max((int(row["tick"]) for row in after_stop if int(row["fluid_pending"])), default=None)
+            empty_since = (last_busy + 1) if last_busy is not None else int(after_stop[0]["tick"])
+            last_tick = int(after_stop[-1]["tick"])
+            result["fluid_stop"] = {
+                **stop,
+                "actual_source_removals": sum(
+                    int(row["terrain_removed"]) for row in ticks_in_window
+                    if stop["stop_start_tick"] <= int(row["tick"]) <= stop["last_removal_tick"]
+                ),
+                "queue_at_stop": fluid_queue(after_stop[0]),
+                "drained_after_ticks": empty_since - stop["last_removal_tick"] if empty_since <= last_tick else None,
+                "observed_after_ticks": last_tick - stop["last_removal_tick"],
+                "after_stop_edits": sum(int(row["fluid_edits"]) for row in after_stop),
+            }
+    return result
 
 
-def target_run(root, load, count, timing, seconds, stress=None, quantity=0):
+def stop_fluid_feed(events, stop_tick):
+    active = set()
+    kept = []
+    for tick, coordinates, operation in sorted(events, key=lambda event: event[0]):
+        if operation in ("bins-open", "bins-close"):
+            kept.append((tick, coordinates, operation))
+        elif tick < stop_tick:
+            kept.append((tick, coordinates, operation))
+            position = tuple(coordinates)
+            if operation in ("sandbox:spring", "sandbox:lava_source"):
+                active.add(position)
+            else:
+                active.discard(position)
+    assert active, "the stop phase must have an active feed"
+    # Spread source removal across ticks to avoid an artificial bulk-edit spike.
+    removal_budget = 64
+    for index, position in enumerate(sorted(active)):
+        kept.append((stop_tick + index // removal_budget, position, "remove-fluid-source"))
+    return kept, {
+        "stop_start_tick": stop_tick + 1,
+        "last_removal_tick": stop_tick + (len(active) - 1) // removal_budget + 1,
+        "scheduled_source_removals": len(active),
+    }
+
+
+def target_run(root, load, count, timing, seconds, stress=None, quantity=0, fluid_stop_after=None):
     suffix = f"-{stress}-{quantity}" if stress else ""
+    if fluid_stop_after is not None:
+        suffix += f"-stop-{fluid_stop_after}s"
     folder = root / f"target-{load}-{count}-{timing}-{seconds}{suffix}"
     folder.mkdir()
     world = folder / "world.sqlite3"
@@ -306,11 +374,18 @@ def target_run(root, load, count, timing, seconds, stress=None, quantity=0):
         run_baseline("target-fixture", world, load, count, timing, *extra)
     print(f"{folder.name}: 4 GiB cap, 256 visible, 512 preparation", flush=True)
     replay = []
+    stop = None
     terrain = load in ("churn", "chests")
     if terrain:
         actions = folder / "terrain-actions.json"
         extra = ("chests", quantity if stress == "fluid" else 0) if load == "chests" else ()
-        actions.write_text(run_baseline("terrain-script", (seconds + WARMUP) * 20, count, *extra), encoding="utf-8")
+        events = run_baseline("terrain-script", (seconds + WARMUP) * 20, count, *extra)
+        if fluid_stop_after is not None:
+            events, stop = stop_fluid_feed(json.loads(events), (WARMUP + fluid_stop_after) * 20)
+            if stop["last_removal_tick"] >= (seconds + WARMUP) * 20:
+                raise ValueError("source removals must finish within the observation window")
+            events = json.dumps(events, separators=(",", ":"))
+        actions.write_text(events, encoding="utf-8")
         replay = ["--profile-actions", actions]
     peak = profile_process(
         [CLIENT, "--world", world, "--resource-pack", "26.3", PACK,
@@ -318,7 +393,13 @@ def target_run(root, load, count, timing, seconds, stress=None, quantity=0):
          "--vsync",
          "--profile", folder / "profile.csv", str(seconds), *replay], folder, seconds, cap=True,
     )
-    result = summarize(folder, seconds)
+    return target_summary(folder, load, count, seconds, stress, quantity, peak, stop)
+
+
+def target_summary(folder, load, count, seconds, stress, quantity, peak, stop):
+    world = folder / "world.sqlite3"
+    terrain = load in ("churn", "chests")
+    result = summarize(folder, seconds, stop)
     assert "Fifo" in (folder / "client.log").read_text(encoding="utf-8")
     with sqlite3.connect(world) as db:
         revision, metadata = db.execute("SELECT revision, metadata FROM world").fetchone()
@@ -326,11 +407,12 @@ def target_run(root, load, count, timing, seconds, stress=None, quantity=0):
         if stress == "fluid":
             finals = {"water": 0, "lava": 0}
             for (data,) in db.execute("SELECT data FROM section"):
-                if "sandbox:shallow_flow_" not in data and "sandbox:lava_flow_" not in data:
+                if not any(name in data for name in ("sandbox:shallow_flow_", "sandbox:water_level_",
+                                                      "sandbox:falling_water", "sandbox:lava_flow_")):
                     continue
                 section = json.loads(data)
                 for index, name in enumerate(section["palette"]):
-                    if name.startswith("sandbox:shallow_flow_"):
+                    if name.startswith(("sandbox:shallow_flow_", "sandbox:water_level_")) or name == "sandbox:falling_water":
                         finals["water"] += section["cells"].count(index)
                     elif name.startswith("sandbox:lava_flow_"):
                         finals["lava"] += section["cells"].count(index)
@@ -387,13 +469,13 @@ def target_run(root, load, count, timing, seconds, stress=None, quantity=0):
         result["stress"] = {"kind": stress, "quantity": quantity}
         if stress == "fluid":
             result["basin_footprint_cells"] = math.ceil(math.sqrt(quantity))**2
+    containers = [*mode.get("hoppers", []), *mode.get("bins", [])]
+    inventory = [slot for container in containers for slot in container.get("slots", []) if slot]
     ore = sum(f["input"] for f in mode.get("furnaces", []))
-    ore += sum(
-        slot["count"] for h in mode.get("hoppers", []) for slot in h["slots"]
-        if slot and slot["item"] == "iron_ore"
-    )
+    ore += sum(slot["count"] for slot in inventory if slot["item"] == "iron_ore")
     iron = sum(f["output"] for f in mode.get("furnaces", []))
-    iron += sum(b["ingots"] for b in mode.get("bins", []))
+    iron += sum(slot["count"] for slot in inventory if slot["item"] == "iron")
+    iron += sum(b.get("ingots", 0) for b in mode.get("bins", []) if "slots" not in b)
     assert iron + ore == result["final_counts"]["furnaces"] * 64
     stones = sum(slot["count"] for hopper in mode.get("hoppers", []) for slot in hopper["slots"]
                  if slot and slot["item"] == "stone")
@@ -413,12 +495,14 @@ def target_run(root, load, count, timing, seconds, stress=None, quantity=0):
             and result["present_interval_us"]["p99"] <= 8333
             and turn_intervals is not None and turn_intervals["p99"] <= 8333,
     )
-    assert peak and peak <= MEMORY_BUDGET
+    reported_peak = peak if peak is not None else result["peak_bytes"]["private_commit"]
+    assert reported_peak and reported_peak <= MEMORY_BUDGET
     result["passed_ticks"] = result["peak_tick_backlog"] == 0 and result["over_50ms_ticks"] == 0
     dump(folder / "summary.json", result)
     print(f"{folder.name}: {result['fps']:.1f} FPS, p99={result['present_interval_us']['p99']} us, "
           f"MSPT p99={result['tick_us']['p99'] / 1000:.2f}, queue={result['peak_fluid_pending']}, "
-          f"peak={peak / 1024**2:.1f} MiB, live={result['final_counts']}", flush=True)
+          f"peak={reported_peak / 1024**2:.1f} MiB, live={result['final_counts']}", flush=True)
+    return result
 
 
 def target_headless(root):
@@ -496,7 +580,13 @@ def main():
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--stress", choices=("boxes", "hoppers", "drops", "fluid"))
     parser.add_argument("--quantity", type=int)
+    parser.add_argument("--fluid-stop-after", type=int, metavar="SECONDS",
+                        help="stop feeding sources this many seconds into the target sample")
     args = parser.parse_args()
+    if args.fluid_stop_after is not None and (
+        args.group != "target" or args.stress != "fluid" or not 2 <= args.fluid_stop_after < args.seconds
+    ):
+        parser.error("--fluid-stop-after requires the target fluid workload and a point within the sample")
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=True)
     if args.group == "target-sim":
@@ -511,7 +601,8 @@ def main():
             parser.error("scale testing requires --load chests and a quantity between count and 100000")
         if args.load == "chests" and not args.count:
             parser.error("the chest workload requires a 500 or 1000 baseline")
-        target_run(root, args.load, args.count, args.timing, args.seconds, args.stress, args.quantity or 0)
+        target_run(root, args.load, args.count, args.timing, args.seconds, args.stress, args.quantity or 0,
+                   args.fluid_stop_after)
         return
     if args.group in ("headless", "all"):
         headless(root)

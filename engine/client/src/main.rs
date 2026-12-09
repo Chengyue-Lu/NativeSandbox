@@ -1043,7 +1043,7 @@ impl App {
         };
         actions.extend(control_action);
         if let Some(profile) = &mut self.profile {
-            profile.append_actions(self.game.tick(), &mut actions);
+            profile.append_actions(&self.game, &mut actions);
         }
         if self.profile.is_some()
             && self.view_radius.is_some()
@@ -2359,7 +2359,7 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         std::fs::create_dir_all(parent)?;
     }
     let mut store = WorldStore::open(&options.world)?;
-    let game = match store.load()? {
+    let mut game = match store.load()? {
         Some(game) => {
             if let Some(selected) = options.seed
                 && game.survival().map(|mode| mode.seed()) != Some(selected)
@@ -2418,6 +2418,9 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
             )
         })
         .transpose()?;
+    if profile.is_some() {
+        game.enable_fluid_profile();
+    }
     Ok(App {
         game,
         map: Cartography::new(store.load_map()?),

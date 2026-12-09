@@ -382,6 +382,26 @@ python -u tools/visual-reference/record.py artifacts/runs/replay-next
 
 独立圆石槽将水源放在 `(5,1,8)`，岩浆源放在 `(8,1,8)`。水在 `(6,0,8)` 下泄，圆石在 `(7,1,8)` 形成。用同一资源包可观看 [形成前](artifacts/runs/cobblestone-generator-2026-12-09/before.png)、[成岩](artifacts/runs/cobblestone-generator-2026-12-09/formed.png)、[挖开](artifacts/runs/cobblestone-generator-2026-12-09/harvested.png)和[再生](artifacts/runs/cobblestone-generator-2026-12-09/regrown.png)。四帧由真实模拟与采集命令分别生成。
 
+## 十万格流体队列复测
+
+两组使用同一片 100,489 格流域、各 1,000 个熔炉、漏斗、箱子和起始掉落物，DX12 下保留 256 格视野、512 格网格准备距离和 4 GiB 进程内存上限。每组预热 15 秒、采样 40 秒。停供组在采样第 20 秒开始撤除 4,390 个已布设的流体源，每 Tick 最多撤 64 个。测试保留箱盖和设备负载。
+
+| 工况 | 实际流体改格 | 求值无变化占已取候选 | 结束时就绪／未来到期 | 就绪最长等待 | 快转帧时间 P99 |
+|---|---:|---:|---:|---:|---:|
+| 持续供流 | 34,329 | 64.5% | 162,529／1,426 | 23.55 秒 | 6.91 ms |
+| 中途停供 | 34,493 | 64.2% | 84,496／1,784 | 21.80 秒 | 6.77 ms |
+
+停供全部完成后观察了 16.55 秒，采样结束时仍有 86,280 项。两组各取出 197,652 个候选，没有到期未处理项，等待主要发生在普通就绪队列。两组都未发生流体成岩，并通过读档和物料数量核对。 [持续供流](artifacts/runs/fluid-queue-2026-12-10/target-chests-1000-sync-40-fluid-100000/summary.json) · [停供](artifacts/runs/fluid-queue-2026-12-10/target-chests-1000-sync-40-fluid-100000-stop-20s/summary.json)
+
+移除大流域并保留相同圆石槽和设备负载后，15 秒对照组中发生 110 次成岩，普通就绪最长等待为 1.55 秒。含大流域的两组在同一时间窗均为 0 次成岩。下一项验收关注普通候选的区域公平性和无变化求值，重点核对大流域活跃时独立圆石槽能否恢复进度。 [圆石槽对照](artifacts/runs/fluid-queue-2026-12-10/control-chambers-15/summary.json)
+
+CSV 在每个 Tick 结束时记录普通就绪、等地形、未来到期和已到期四种状态。最长就绪等待取已处理和仍在排队任务的最大值，年龄从开启采样起计算。到期任务的等待从预约 Tick 起算。诊断时间戳只在运行压测时启用，保存世界时沿用原有队列格式。
+
+```powershell
+python -u tools/pressure/run.py artifacts/runs/flow-queue-next --group target --load chests --count 1000 --timing sync --seconds 40 --stress fluid --quantity 100000
+python -u tools/pressure/run.py artifacts/runs/flow-queue-next --group target --load chests --count 1000 --timing sync --seconds 40 --stress fluid --quantity 100000 --fluid-stop-after 20
+```
+
 ## 本轮诊断样本
 
 本轮六阶段基线的工作区 76 项测试、格式和严格 Clippy 均通过。窗口回归使用独立存档完成，并用同一存档在 DX12 与 Vulkan 呈现、缩放和重开。
