@@ -31,7 +31,7 @@ use engine_core::{
 use crate::{
     light::{Cell, EDGE, Halo, PADDING},
     materials::{
-        BIN_LATCH, TILE_EDGE, bin_layer, bin_tile_size, crop_layer, flow_layer, item_sprite,
+        BIN_LATCH, TILE_EDGE, bin_layer, bin_tile_size, crop_layer, flow_layer, stack_sprite,
         surface_layer,
     },
     view::Interest,
@@ -947,6 +947,12 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                                 .copied()
                                 .unwrap_or([0, -1, 0]),
                         ),
+                        _ if engine_core::is_wild_crop(special) => {
+                            crossed_quads(vertices, base, special);
+                            if special == content::WILD_WATERMELON {
+                                melon_fruit(vertices, base);
+                            }
+                        }
                         _ if crop_stage_for_block(special).is_some() => {
                             let farmland = cell_at(cells, offset_cell(minimum, [0, -1, 0])).0
                                 == Some(FARMLAND);
@@ -1248,6 +1254,20 @@ fn crop(
 ) {
     let y = y - if farmland { 1.0 / 16.0 } else { 0.0 };
     let layer = crop_layer(kind, stage);
+    if kind == CropKind::WhiteMushroom {
+        let height = 0.32 + 0.44 * f32::from(stage) / 7.0;
+        for (start, end) in [(0.17, 0.83), (0.83, 0.17)] {
+            plant_plane(
+                vertices,
+                [x + 0.17, z + start],
+                [x + 0.83, z + end],
+                y,
+                height,
+                layer,
+            );
+        }
+        return;
+    }
     for offset in [0.24, 0.74] {
         for (start, end) in [
             ([x, z + offset], [x + 1.0, z + offset]),
@@ -1256,6 +1276,22 @@ fn crop(
             plant_plane(vertices, start, end, y, 1.0, layer);
         }
     }
+    if kind == CropKind::Watermelon && stage == 7 {
+        melon_fruit(vertices, [x, y, z]);
+    }
+}
+
+fn melon_fruit(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3]) {
+    cuboid(
+        vertices,
+        [x + 0.44, y, z + 0.39],
+        [x + 0.95, y + 0.40, z + 0.90],
+        |_| true,
+        |normal| {
+            let layer_face = if normal[1] == 0 { -1 } else { 1 };
+            surface_layer(content::RIPE_WATERMELON, [0, layer_face, 0], false)
+        },
+    );
 }
 
 fn plant_plane(
@@ -1295,7 +1331,7 @@ fn crossed_quads(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], state: u32) {
     let height = match state {
         TORCH => 0.75,
         SEA_PICKLE => 0.45,
-        _ if content::is_flower(state) || content::is_sapling(state) => 0.65,
+        _ if content::is_flower(state) || content::is_sapling(state) => 0.85,
         _ => 0.8,
     };
     let layer = surface_layer(state, [0, 0, 1], false);
@@ -1525,7 +1561,7 @@ pub fn entities(
         let (sin, cos) = ((drop_phase + fraction * 0.1) * 0.52).sin_cos();
         let turn = [cos, sin];
         let mut phase = if flying.is_some() { -1.0 } else { drop_phase };
-        let sprite = item_sprite(item);
+        let sprite = stack_sprite(drop.stack);
         let edge = if sprite.is_some() { 0.36 } else { 0.26 } * DROP_SCALE;
         if flying.is_none() {
             center[1] += edge * 0.5 + 0.02 - 0.5;

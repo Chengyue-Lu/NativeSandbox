@@ -21,6 +21,21 @@ cargo build --locked --release -p engine-client
 
 回放使用新输出目录，生成 `verified.json` 和各检查点的截图存档。`peak_panorama.sqlite3` 和 `snow_peak_panorama.sqlite3` 可用视距 3 查看山脊。
 
+### 农业材质展示场
+
+展示场是独立 SQLite 世界。出生后沿木板路向前，依次经过六种花、六种树苗和地被，再到三组作物。每组从近到远摆种子台、野生植株、幼苗和成熟株。按 `E` 可查看背包内 14 种种子样品。种子图标根据作物品系选择，种子本身仍沿用通用物品定义。
+
+花卉和大部分树苗从本地 26.3 参考档案读取。鸢尾、龙胆和白蘑菇暂用原版蓝色兰花、绒球葱和棕色蘑菇作外观参照。贴图覆盖包使用 Farmer’s Delight 和 Croptopia 固定提交的 55 张作物、食材、种子与苹果苗 PNG，附两份 MIT 许可。生成包后，当前工作目录自动选用参考档案的地质世界也会加载覆盖包。 [Farmer’s Delight 许可](https://github.com/vectorwing/FarmersDelight/blob/dd8b9b0bfec916a2da88a6d64e3a37f4a02c3259/LICENSE) · [Croptopia 旧版许可](https://github.com/ExcessiveAmountsOfZombies/Croptopia/blob/bae8e837dbb1743fd6b73a93cc320f0c0800fc14/LICENSE)
+
+```powershell
+python -X utf8 tools/visual-reference/agriculture_art.py
+cargo run --locked --release -p engine-store --example agriculture_gallery -- worlds/agriculture-showcase.sqlite3 artifacts/runs/agriculture-showcase
+cargo build --locked --release -p engine-client
+.\target\release\engine-client.exe --world worlds/agriculture-showcase.sqlite3 --resource-pack 26.3 target/agriculture-art.zip --resource-base ../references/minecraft-26.3/client.jar
+```
+
+重建时选用新存档名和新截图目录。展示程序会为各机位生成 SQLite 副本与 `positions.json`，可对副本使用 `--capture-frame`。
+
 后续开发按 [双版本长期目标计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#双版本长期目标计划) 推进，代码工作可参考项目级 [Ponytail](../.agents/skills/ponytail/SKILL.md)。
 
 最新阶段的[原版物品清单、筛选与背包计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#原版物品筛选与机制对齐)和[流体并发更新试验](../mc_native_plan_v0.2/architecture/06_simulation.md#流体的并发更新试验)在各自的权威文档维护。

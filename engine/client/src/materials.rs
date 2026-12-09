@@ -5,13 +5,12 @@ use engine_core::content::{
     BIRCH_LOG, BIRCH_PLANKS, BIRCH_SAPLING, BUSH, CLAY, COAL_BLOCK, COARSE_DIRT, COPPER_BLOCK,
     CORNFLOWER, CRAFTING_TABLE, DAISY, DANDELION, DIAMOND_BLOCK, FERN, GENTIAN, GLASS, GLASS_PANE,
     GOLD_BLOCK, GRAVEL, ICE, IRIS, IRON_BLOCK, LAST_BLOCK, MUD, OAK_SAPLING, PODZOL, POPLAR_LEAVES,
-    POPLAR_SAPLING, POPPY, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, SNOW_BLOCK, SPONGE,
-    SPRUCE_LEAVES, SPRUCE_SAPLING, TINTED_GLASS, TORCH, TUFF, WET_SPONGE, WOOD_SLAB, is_flower,
-    is_leaves, is_sapling,
+    POPLAR_SAPLING, POPPY, RIPE_WATERMELON, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, SNOW_BLOCK,
+    SPONGE, SPRUCE_LEAVES, SPRUCE_SAPLING, TINTED_GLASS, TORCH, TUFF, WET_SPONGE, WOOD_SLAB,
+    is_flower, is_leaves, is_sapling,
 };
 use engine_core::{
     AIR, BlockState, CropKind, InventorySlot, block_state,
-    content::Item,
     content::{
         ACTUATOR, ACTUATOR_ON, COAL_ORE, COBBLESTONE, CROP, DIRT, FARMLAND, FIRE, FOUNDATION,
         FROSTED_GLASS, FURNACE, FluidKind, GRASS, HOPPER, IRON_ORE, LAMP, LAVA_FLOW_MAX,
@@ -19,6 +18,7 @@ use engine_core::{
         RIPE_CROP, SAND, SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, STONE,
         WILD_GRASS, YOUNG_CROP,
     },
+    content::{Item, Stack},
     crop_stage_for_block,
 };
 
@@ -84,7 +84,7 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::Cucumber, "cucumber", [86, 128, 78]),
     (Item::Onion, "onion", [113, 149, 80]),
     (Item::Strawberry, "strawberry", [102, 155, 85]),
-    (Item::Watermelon, "watermelon", [85, 134, 68]),
+    (Item::Watermelon, "melon_slice", [85, 134, 68]),
     (Item::Peanut, "peanut", [129, 144, 72]),
     (Item::WhiteMushroom, "white_mushroom", [208, 196, 175]),
     (Item::Kelp, "kelp", [62, 125, 67]),
@@ -165,7 +165,8 @@ const ANIMAL_COLORS: [[u8; 3]; 7] = [
     [68, 53, 46],
     [224, 154, 55],
 ];
-pub const TILE_LAYERS: u32 = ANIMAL_TILES + ANIMAL_COLORS.len() as u32;
+const SEED_START: u32 = ANIMAL_TILES + ANIMAL_COLORS.len() as u32;
+pub const TILE_LAYERS: u32 = SEED_START + CropKind::ALL.len() as u32 - 1;
 
 pub fn animal_tile(shade: usize) -> u32 {
     ANIMAL_TILES + shade as u32
@@ -355,6 +356,21 @@ pub fn item_sprite(item: Item) -> Option<u32> {
             })
             .map(|state| surface_layer(state, [0, 0, -1], false))
     })
+}
+
+pub fn seed_layer(crop: CropKind) -> u32 {
+    if crop == CropKind::Wheat {
+        item_tile(Item::Seeds).expect("wheat seed tile")
+    } else {
+        SEED_START + crop as u32 - 1
+    }
+}
+
+pub fn stack_sprite(stack: Stack) -> Option<u32> {
+    stack
+        .seed_line()
+        .map(|line| seed_layer(line.crop))
+        .or_else(|| item_sprite(stack.item))
 }
 
 pub fn flow_layer(kind: FluidKind) -> u32 {
@@ -646,6 +662,14 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                         }
                         grain
                     }
+                    RIPE_WATERMELON if face != SIDE => {
+                        color = if (x + (y / 5)) % 6 < 2 {
+                            [72, 115, 45, 255]
+                        } else {
+                            [112, 156, 63, 255]
+                        };
+                        grain
+                    }
                     FROSTED_GLASS if x == 0 || y == 0 || x == 15 || y == 15 => grain + 26,
                     LAMP if x < 2 || y < 2 || x > 13 || y > 13 => grain - 48,
                     OUTPUT_BIN if x == 0 || y == 0 || x == 15 || y == 15 => {
@@ -923,6 +947,10 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                 ]);
             }
         }
+    }
+    let wheat_seed = seed_layer(CropKind::Wheat) as usize * TILE_BYTES;
+    for _ in &CropKind::ALL[1..] {
+        pixels.extend_from_within(wheat_seed..wheat_seed + TILE_BYTES);
     }
     pixels
 }

@@ -1496,7 +1496,7 @@ impl Canvas {
             self.item_rect(rect, stack.item.equipment_slot().is_some())
         };
         let icon_start = self.vertices.len();
-        if let Some(tile) = crate::materials::item_sprite(stack.item) {
+        if let Some(tile) = crate::materials::stack_sprite(stack) {
             self.quad([left, top, size, size], [1.0; 4], tile);
         } else if let Some(state) = stack.item.block() {
             self.block_icon([left, top, size], state);

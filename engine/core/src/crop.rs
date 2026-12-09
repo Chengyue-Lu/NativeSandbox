@@ -100,7 +100,7 @@ impl CropKind {
         }
     }
 
-    pub(crate) const fn blocks(self) -> [BlockState; 4] {
+    pub const fn blocks(self) -> [BlockState; 4] {
         match self {
             Self::Wheat => [WILD_WHEAT, CROP, YOUNG_CROP, RIPE_CROP],
             Self::Potato => [WILD_POTATO, POTATO_CROP, YOUNG_POTATO, RIPE_POTATO],
