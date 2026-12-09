@@ -1,10 +1,10 @@
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use engine_core::content::{
-    ANDESITE, BARREL, BUSH, CLAY, COAL_BLOCK, COARSE_DIRT, COPPER_BLOCK, CRAFTING_TABLE,
-    DIAMOND_BLOCK, FERN, GLASS, GLASS_PANE, GOLD_BLOCK, GRAVEL, ICE, IRON_BLOCK, LAST_BLOCK, MUD,
-    PODZOL, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, SNOW_BLOCK, SPONGE, TINTED_GLASS, TORCH, TUFF,
-    WET_SPONGE, WOOD_SLAB,
+    ANDESITE, BARREL, BIRCH_LEAVES, BIRCH_LOG, BIRCH_PLANKS, BIRCH_SAPLING, BUSH, CLAY, COAL_BLOCK,
+    COARSE_DIRT, COPPER_BLOCK, CRAFTING_TABLE, DANDELION, DIAMOND_BLOCK, FERN, GLASS, GLASS_PANE,
+    GOLD_BLOCK, GRAVEL, ICE, IRON_BLOCK, LAST_BLOCK, MUD, PODZOL, RIVER_GRASS, SEA_PICKLE,
+    SEAGRASS, SNOW, SNOW_BLOCK, SPONGE, TINTED_GLASS, TORCH, TUFF, WET_SPONGE, WOOD_SLAB,
 };
 use engine_core::{
     AIR, BlockState, InventorySlot, block_state,
@@ -414,6 +414,12 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             LOG if face == SIDE => [120, 78, 44],
             LOG => [166, 115, 69],
             LEAVES => [77, 119, 59],
+            BIRCH_LOG if face == SIDE => [211, 207, 185],
+            BIRCH_LOG => [190, 159, 112],
+            BIRCH_LEAVES => [106, 149, 70],
+            BIRCH_PLANKS => [201, 168, 113],
+            BIRCH_SAPLING => [98, 153, 64],
+            DANDELION => [237, 188, 44],
             COAL_ORE => [63, 57, 58],
             IRON_ORE => [178, 114, 81],
             PLANKS => [178, 128, 71],
@@ -497,7 +503,13 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                         grain
                     }
                     LOG if face == SIDE => grain + (x % 5 - 2) * 8,
-                    LOG => {
+                    BIRCH_LOG if face == SIDE => {
+                        if (x / 3 * 7 + y / 2 * 5).rem_euclid(13) > 10 {
+                            color = [76, 71, 61, 255];
+                        }
+                        grain
+                    }
+                    LOG | BIRCH_LOG => {
                         let radius = (2 * x - 15).abs().max((2 * y - 15).abs());
                         grain
                             - match radius {
@@ -506,7 +518,7 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                                 _ => 0,
                             }
                     }
-                    PLANKS if y % 4 == 0 => grain - 28,
+                    PLANKS | BIRCH_PLANKS if y % 4 == 0 => grain - 28,
                     FARMLAND if face == TOP && x % 4 == 0 => grain - 21,
                     COAL_ORE | IRON_ORE if grain < 4 => {
                         color = palette[face_layer(STONE, 0) as usize];
@@ -517,11 +529,28 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                     {
                         grain - 46
                     }
-                    LEAVES => {
+                    LEAVES | BIRCH_LEAVES => {
                         if grain == -9 || (x + 2 * y) % 19 == 0 {
                             color[3] = 0;
                         }
                         grain * 2
+                    }
+                    DANDELION => {
+                        let flower = (x - 8).abs() + (y - 4).abs() <= 4;
+                        let stem = (7..=8).contains(&x) && y >= 6;
+                        let leaf = y >= 10 && (x - 8).abs() == 16 - y;
+                        if !flower {
+                            color = [81, 132, 54, if stem || leaf { 255 } else { 0 }];
+                        }
+                        grain
+                    }
+                    BIRCH_SAPLING => {
+                        let crown = (x - 8).abs() + (y - 6).abs() <= 5;
+                        if !crown {
+                            let trunk = (7..=8).contains(&x) && y >= 6;
+                            color = [142, 128, 90, if trunk { 255 } else { 0 }];
+                        }
+                        grain
                     }
                     FROSTED_GLASS if x == 0 || y == 0 || x == 15 || y == 15 => grain + 26,
                     LAMP if x < 2 || y < 2 || x > 13 || y > 13 => grain - 48,

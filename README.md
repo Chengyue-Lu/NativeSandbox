@@ -96,6 +96,8 @@ cargo run --release --locked -p p0-lab -- benchmark
 
 ## 地质世界原型
 
+`codex/vegetation` 从引擎共同基线 `6d686d7` 开始。植被试作在地质生成版本 9 增加白桦和蒲公英，沿用版本 8 的基础地形。白桦已有原木、木板和树苗入口。白桦木板目前以独立条目保存，后续按木材设计迁移到共用木板定义并携带材质属性。树苗生长留给下一段实现。
+
 启动器选择 **Create geology world**。从 `development` 目录运行时也可指定种子与独立存档，调试命令从第二个终端运行。
 
 ```powershell
@@ -103,7 +105,7 @@ cargo run --locked -p engine-client -- --geology --seed 1122 --debug --world wor
 .\target\debug\engine-client.exe control locate ore iron
 ```
 
-新建地质世界使用生成版本 8，水平范围为 8,192 × 8,192 方块。平原河段生成贴近水面的低岸台面，两岸宽度分别变化。宽河的河床沿横断面逐步加深，浅边以沙为主，深一些的河段出现连续的沙砾床和黏土斑块。水草在有水覆盖的沙底或黏土底稀疏成簇，采收后该处保持水体。高原河谷保留深切剖面。以前的流式和地质存档按各自生成版本读取。
+版本 8 的基础地质世界水平范围为 8,192 × 8,192 方块。平原河段生成贴近水面的低岸台面，两岸宽度分别变化。宽河的河床沿横断面逐步加深，浅边以沙为主，深一些的河段出现连续的沙砾床和黏土斑块。水草在有水覆盖的沙底或黏土底稀疏成簇，采收后该处保持水体。高原河谷保留深切剖面。以前的流式和地质存档按各自生成版本读取。
 
 种子 1122 的 Z=42 断面水道宽 14 格、最深 4 格，两侧岸顶均为 y=21。附近生成样本内核对了三种沉积物和 54 格水草。同机位比较中，采样范围内 991 个齐水沙砾格上的地被从 224 株减到 0。 [河岸、水草与断面实拍](artifacts/runs/riverbanks-aquatic-2026-12-10/river-review.png) · [生成断面](artifacts/runs/riverbanks-aquatic-2026-12-10/profile.csv) · [岸边地被对照](artifacts/runs/riverbanks-cover-2026-12-10/shore-cover-review.png)
 

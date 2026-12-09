@@ -1861,7 +1861,7 @@ pub fn compose(
             let available = entry
                 .ingredients
                 .iter()
-                .all(|needed| survival.inventory().count(needed.item) >= needed.count);
+                .all(|needed| survival.inventory().material_count(needed.item) >= needed.count);
             let line_color = if index == recipe {
                 ACTIVE
             } else if available {
@@ -1889,7 +1889,7 @@ pub fn compose(
                     &format!(
                         "{} {}/{}",
                         needed.item.label(),
-                        survival.inventory().count(needed.item),
+                        survival.inventory().material_count(needed.item),
                         needed.count,
                     ),
                     TEXT,

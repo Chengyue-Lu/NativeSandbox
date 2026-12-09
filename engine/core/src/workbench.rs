@@ -78,6 +78,7 @@ const fn sample(
 
 const DEMO_PATTERNS: &[GridRecipe] = &[
     sample(&[b"#"], Item::Log, Item::Planks, 4),
+    sample(&[b"#"], Item::BirchLog, Item::BirchPlanks, 4),
     sample(&[b"#", b"#"], Item::Planks, Item::Stick, 4),
     sample(&[b"##", b"##"], Item::Planks, Item::CraftingTable, 1),
     sample(&[b"###", b" | ", b" | "], Item::Planks, Item::WoodPick, 1),
@@ -187,10 +188,11 @@ impl CraftingInventory {
                                 let gx = if mirror { width - 1 - x } else { x };
                                 let item = self.grid[(min[1] + y) * 3 + min[0] + gx]
                                     .map(|stack| stack.item);
-                                item == match symbol {
-                                    b'#' => Some(recipe.material),
-                                    b'|' => Some(Item::Stick),
-                                    _ => None,
+                                match symbol {
+                                    b'#' => item
+                                        .is_some_and(|item| item.matches_material(recipe.material)),
+                                    b'|' => item == Some(Item::Stick),
+                                    _ => item.is_none(),
                                 }
                             })
                         })
@@ -506,6 +508,23 @@ mod tests {
         assert!(work.valid());
         assert_eq!(work.take_all().map(|stack| stack.count).sum::<u16>(), 7);
         assert!(work.is_empty());
+    }
+
+    #[test]
+    fn birch_logs_keep_their_material_and_birch_planks_work_in_common_recipes() {
+        let mut grid = CraftingInventory::default();
+        grid.grid[0] = Some(Stack::new(Item::BirchLog, 1));
+        assert_eq!(
+            grid.result(CraftingStation::Player),
+            Some(Stack::new(Item::BirchPlanks, 4))
+        );
+
+        grid.grid[0] = Some(Stack::new(Item::BirchPlanks, 1));
+        grid.grid[3] = Some(Stack::new(Item::Planks, 1));
+        assert_eq!(
+            grid.result(CraftingStation::Player),
+            Some(Stack::new(Item::Stick, 4))
+        );
     }
 
     #[test]

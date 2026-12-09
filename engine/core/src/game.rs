@@ -235,7 +235,8 @@ const FLOODPLAINS_GENERATOR_VERSION: u8 = 4;
 const VEGETATION_GENERATOR_VERSION: u8 = 5;
 const RIVERBANKS_GENERATOR_VERSION: u8 = 6;
 const RIVERBEDS_GENERATOR_VERSION: u8 = 7;
-const GEOLOGY_GENERATOR_VERSION: u8 = 8;
+const FORESTS_GENERATOR_VERSION: u8 = 8;
+const GEOLOGY_GENERATOR_VERSION: u8 = 9;
 
 impl StreamState {
     fn geology_profile(&self) -> Option<geology::Profile> {
@@ -246,7 +247,8 @@ impl StreamState {
             VEGETATION_GENERATOR_VERSION => Some(geology::Profile::Vegetation),
             RIVERBANKS_GENERATOR_VERSION => Some(geology::Profile::Riverbanks),
             RIVERBEDS_GENERATOR_VERSION => Some(geology::Profile::Riverbeds),
-            GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::Forests),
+            FORESTS_GENERATOR_VERSION => Some(geology::Profile::Forests),
+            GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::Temperate),
             _ => None,
         }
     }
@@ -551,7 +553,7 @@ impl Game {
     }
 
     pub fn geology_world(seed: u64) -> Self {
-        let profile = geology::Profile::Forests;
+        let profile = geology::Profile::Temperate;
         Self::new_streaming_world(
             seed,
             GEOLOGY_GENERATOR_VERSION,
@@ -1048,6 +1050,7 @@ impl Game {
                 VEGETATION_GENERATOR_VERSION,
                 RIVERBANKS_GENERATOR_VERSION,
                 RIVERBEDS_GENERATOR_VERSION,
+                FORESTS_GENERATOR_VERSION,
                 GEOLOGY_GENERATOR_VERSION,
             ]
             .contains(&state.generator_version)

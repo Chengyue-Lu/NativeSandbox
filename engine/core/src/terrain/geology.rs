@@ -2,8 +2,9 @@ use crate::{
     AIR, BlockPosition, BlockState, DenseSection, Player, SECTION_EDGE, SectionPosition,
     SectionStorage, WorldBounds,
     content::{
-        ANDESITE, BUSH, CLAY, COARSE_DIRT, DIRT, FERN, FOUNDATION, GRASS, GRAVEL, IRON_ORE,
-        RIVER_GRASS, SAND, SNOW, SPRING, STONE, TUFF, WILD_GRASS,
+        ANDESITE, BIRCH_LEAVES, BIRCH_LOG, BUSH, CLAY, COARSE_DIRT, DANDELION, DIRT, FERN,
+        FOUNDATION, GRASS, GRAVEL, IRON_ORE, LEAVES, LOG, RIVER_GRASS, SAND, SNOW, SPRING, STONE,
+        TUFF, WILD_GRASS, is_leaves,
     },
 };
 
@@ -25,15 +26,20 @@ pub(crate) enum Profile {
     Riverbanks,
     Riverbeds,
     Forests,
+    Temperate,
 }
 
 impl Profile {
     fn has_riverbanks(self) -> bool {
-        matches!(self, Self::Riverbanks | Self::Riverbeds | Self::Forests)
+        self == Self::Riverbanks || self.has_shaped_riverbeds()
     }
 
     fn has_shaped_riverbeds(self) -> bool {
-        matches!(self, Self::Riverbeds | Self::Forests)
+        self == Self::Riverbeds || self.has_forests()
+    }
+
+    fn has_forests(self) -> bool {
+        matches!(self, Self::Forests | Self::Temperate)
     }
 
     pub(crate) fn bounds(self) -> WorldBounds {
@@ -532,9 +538,10 @@ pub(crate) fn section(
     let mut put = |x, y, z, state| {
         let (target, index) = BlockPosition([x, y, z]).split();
         if target == pos
-            && (profile != Profile::Forests
-                || state != crate::content::LEAVES
-                || matches!(section.get(index), AIR | crate::content::LEAVES))
+            && (!profile.has_forests()
+                || !is_leaves(state)
+                || section.get(index) == AIR
+                || is_leaves(section.get(index)))
         {
             section.set(index, state);
         }
@@ -606,12 +613,12 @@ pub(crate) fn section(
     }
     if profile.surface_sections().contains(&pos.coordinates()[1]) {
         if profile == Profile::Vegetation || profile.has_riverbanks() {
-            let tree_cell = if profile == Profile::Forests { 6 } else { 7 };
+            let tree_cell = if profile.has_forests() { 6 } else { 7 };
             for [cell_x, cell_z] in cells([x0 - 2, z0 - 2], [x1 + 1, z1 + 1], tree_cell) {
                 let (x, z, roll) = vegetation_anchor(seed, cell_x, cell_z, tree_cell);
                 let local = column(seed, profile, x, z);
                 let biome = local.beds.unwrap().biome;
-                let density = if profile == Profile::Forests {
+                let density = if profile.has_forests() {
                     forest_density(seed, x, z, biome)
                 } else {
                     let grove = smooth_noise(seed ^ 0x81dc, x, z, 82, 37);
@@ -645,7 +652,15 @@ pub(crate) fn section(
                     )
                     .is_some_and(|pocket| pocket.ore_at(ground, local, local.block(local.top)))
                 {
-                    grown_tree(x, local.top + 1, z, biome, roll, &mut put);
+                    let birch = profile == Profile::Temperate
+                        && matches!(biome, SurfaceBiome::Woodland | SurfaceBiome::Meadow)
+                        && smooth_noise(seed ^ 0xb741, x, z, 72, 100) > 66
+                        && (roll >> 17) % 5 != 0;
+                    if birch {
+                        grown_birch(x, local.top + 1, z, roll, &mut put);
+                    } else {
+                        grown_tree(x, local.top + 1, z, biome, roll, &mut put);
+                    }
                 }
             }
             return section;
@@ -743,6 +758,14 @@ fn ground_cover(
     roll: u64,
 ) -> BlockState {
     let patch = smooth_noise(seed ^ 0xb10a, x, z, 27, 25);
+    if profile == Profile::Temperate
+        && biome == SurfaceBiome::Meadow
+        && ground == GRASS
+        && smooth_noise(seed ^ 0xda12, x, z, 15, 100) > 78
+        && roll % 10 < 3
+    {
+        return DANDELION;
+    }
     if profile.has_riverbanks() && biome != SurfaceBiome::Snowfield {
         let (density, plant) = match (biome, ground) {
             (SurfaceBiome::Riverside, GRASS) => (2 * (patch - 13), FERN),
@@ -809,13 +832,37 @@ fn grown_tree(
                     || (roll >> ((dx + dz + 4) as u32)) & 1 == 0
                     || radius < 2
                 {
-                    put(x + dx, y + height - layer, z + dz, crate::content::LEAVES);
+                    put(x + dx, y + height - layer, z + dz, LEAVES);
                 }
             }
         }
     }
     for dy in 0..height {
-        put(x, y + dy, z, crate::content::LOG);
+        put(x, y + dy, z, LOG);
+    }
+}
+
+pub(crate) fn grown_birch(
+    x: i32,
+    y: i32,
+    z: i32,
+    roll: u64,
+    put: &mut impl FnMut(i32, i32, i32, BlockState),
+) {
+    let top = y + 6 + (roll % 3) as i32;
+    for layer in 0..4 {
+        for dx in -2_i32..=2 {
+            for dz in -2_i32..=2 {
+                let distance = dx.abs() + dz.abs();
+                let crown = [1, 2, 3, 2][layer];
+                if distance <= crown && (distance != 0 || layer == 0) {
+                    put(x + dx, top - layer as i32, z + dz, BIRCH_LEAVES);
+                }
+            }
+        }
+    }
+    for trunk_y in y..top {
+        put(x, trunk_y, z, BIRCH_LOG);
     }
 }
 
@@ -1157,6 +1204,36 @@ mod tests {
                 .max()
                 > canopy(SurfaceBiome::Scrub).iter().map(|cell| cell.1).max()
         );
+    }
+
+    #[test]
+    fn temperate_profile_adds_vegetation_without_changing_version_eight() {
+        use crate::SectionIndex;
+
+        let mut birch = false;
+        let mut flowers = false;
+        'sample: for x in -12..=12 {
+            for z in -12..=15 {
+                for y in 2..=5 {
+                    let pos = SectionPosition::new([x, y, z]).unwrap();
+                    let old = section(1122, Profile::Forests, pos, false);
+                    let new = section(1122, Profile::Temperate, pos, false);
+                    for index in SectionIndex::all() {
+                        assert!(!matches!(
+                            old.get(index),
+                            BIRCH_LOG | BIRCH_LEAVES | DANDELION
+                        ));
+                        birch |= new.get(index) == BIRCH_LOG;
+                        flowers |= new.get(index) == DANDELION;
+                    }
+                    if birch && flowers {
+                        break 'sample;
+                    }
+                }
+            }
+        }
+        assert!(birch, "no birch logs in the temperate sample");
+        assert!(flowers, "no dandelions in the temperate sample");
     }
 
     #[test]
