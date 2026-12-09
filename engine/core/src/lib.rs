@@ -1,10 +1,12 @@
 pub mod content;
+mod crop;
 mod fire;
 mod fluid;
 mod game;
 mod gravity;
 mod inventory_port;
 pub mod lighting;
+mod nutrition;
 mod player;
 mod projectile;
 mod signals;
@@ -15,9 +17,11 @@ mod terrain;
 mod vitals;
 mod voxel;
 mod weather;
+mod wildlife;
 mod workbench;
 
 pub use content::{RELAY, SECTION_MATERIALS, block_name, block_state};
+pub use crop::{CropKind, SeedLine, crop_stage_for_block, is_ripe_crop, is_wild_crop};
 pub use fire::{FireActivity, FireShape, can_ignite};
 pub use fluid::FluidActivity;
 pub use game::{
@@ -39,5 +43,6 @@ pub use voxel::{
     AIR, BlockPosition, BlockState, DenseSection, SECTION_BLOCKS, SECTION_EDGE, SectionIndex,
     SectionPosition, SectionStorage,
 };
-pub use weather::{Weather, WeatherKind};
+pub use weather::{Season, Weather, WeatherKind};
+pub use wildlife::{Animal, AnimalKind};
 pub use workbench::{CraftingInventory, CraftingStation, InventorySlot, SlotAction};

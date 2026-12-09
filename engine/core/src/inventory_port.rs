@@ -272,7 +272,7 @@ impl Hopper {
             .slots
             .iter_mut()
             .flatten()
-            .filter(|slot| slot.item == stack.item)
+            .filter(|slot| slot.can_merge(stack))
         {
             let moved = remaining.min(slot.item.capacity() - slot.count);
             remaining -= moved;

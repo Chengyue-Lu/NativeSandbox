@@ -7,8 +7,8 @@ use crate::{
     RayHit, SECTION_BLOCKS, SECTION_MATERIALS, SectionIndex, SectionPosition, SectionStorage,
     SmelterModule, Survival, SurvivalAction, World, WorldBounds, block_name,
     content::{
-        CROP, FROSTED_GLASS, FURNACE, FluidKind, HOPPER, Item, LAMP, MODULE_SMELTER, OUTPUT_BIN,
-        RIPE_CROP, STONE, YOUNG_CROP, is_solid,
+        FROSTED_GLASS, FURNACE, FluidKind, HOPPER, Item, LAMP, MODULE_SMELTER, OUTPUT_BIN, STONE,
+        is_solid,
     },
     terrain::{self, geology},
 };
@@ -242,7 +242,9 @@ const RIVERBANKS_GENERATOR_VERSION: u8 = 6;
 const RIVERBEDS_GENERATOR_VERSION: u8 = 7;
 const FORESTS_GENERATOR_VERSION: u8 = 8;
 const TEMPERATE_GENERATOR_VERSION: u8 = 9;
-const GEOLOGY_GENERATOR_VERSION: u8 = 10;
+const FLORA_GENERATOR_VERSION: u8 = 10;
+const WILD_CROPS_GENERATOR_VERSION: u8 = 11;
+const GEOLOGY_GENERATOR_VERSION: u8 = 12;
 
 impl StreamState {
     fn geology_profile(&self) -> Option<geology::Profile> {
@@ -255,7 +257,9 @@ impl StreamState {
             RIVERBEDS_GENERATOR_VERSION => Some(geology::Profile::Riverbeds),
             FORESTS_GENERATOR_VERSION => Some(geology::Profile::Forests),
             TEMPERATE_GENERATOR_VERSION => Some(geology::Profile::Temperate),
-            GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::Flora),
+            FLORA_GENERATOR_VERSION => Some(geology::Profile::Flora),
+            WILD_CROPS_GENERATOR_VERSION => Some(geology::Profile::Crops),
+            GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::Climate),
             _ => None,
         }
     }
@@ -560,7 +564,7 @@ impl Game {
     }
 
     pub fn geology_world(seed: u64) -> Self {
-        let profile = geology::Profile::Flora;
+        let profile = geology::Profile::Climate;
         Self::new_streaming_world(
             seed,
             GEOLOGY_GENERATOR_VERSION,
@@ -591,6 +595,12 @@ impl Game {
         };
         world.track_edits();
         let mut survival = Survival::new(seed);
+        if generator_version >= WILD_CROPS_GENERATOR_VERSION {
+            survival.use_wild_seed_sources();
+        }
+        if generator_version >= GEOLOGY_GENERATOR_VERSION {
+            survival.enable_climate();
+        }
         survival.init_spawn(player);
         Self {
             world,
@@ -732,6 +742,59 @@ impl Game {
     }
     pub fn aim(&self) -> Option<RayHit> {
         self.player.aim(&self.world, self.survival.as_ref())
+    }
+
+    pub fn target_animal(&self) -> Option<crate::Animal> {
+        self.survival
+            .as_ref()?
+            .target_animal(self.player, &self.world)
+    }
+
+    /// Positions a camera in a streamed fixture and loads the pages needed for a replay frame.
+    pub fn review_pose(
+        &mut self,
+        feet: [f32; 3],
+        yaw: f32,
+        pitch: f32,
+    ) -> Result<(), &'static str> {
+        if feet.iter().any(|p| !p.is_finite() || p.abs() > 1_000_000.0)
+            || !yaw.is_finite()
+            || !(-1.55..=1.55).contains(&pitch)
+        {
+            return Err("Invalid review camera");
+        }
+        let stream = self
+            .stream
+            .as_mut()
+            .ok_or("Review camera needs a streamed world")?;
+        let seed = self
+            .survival
+            .as_ref()
+            .ok_or("Review camera needs a survival world")?
+            .seed();
+        let player = Player {
+            feet,
+            yaw,
+            pitch,
+            vertical_speed: 0.0,
+            horizontal_motion: [0.0; 2],
+            ice_inertia: false,
+            jump_cooldown: 0,
+            crouched: false,
+            swimming: false,
+        };
+        if !stream
+            .bounds
+            .contains(BlockPosition(feet.map(|coord| coord.floor() as i32)))
+        {
+            return Err("Review camera is outside the world");
+        }
+        stream.load_sections(&mut self.world, seed, stream_center(player), 1, usize::MAX);
+        if player.collides(&self.world) {
+            return Err("Review camera is inside terrain");
+        }
+        self.player = player;
+        Ok(())
     }
 
     pub fn water_target(&self) -> Option<BlockPosition> {
@@ -886,6 +949,26 @@ impl Game {
                     &mut changed_sections,
                 )
             });
+        if let Some(profile) = self.stream.as_ref().and_then(StreamState::geology_profile)
+            && let Some(mode) = &mut self.survival
+            && mode.climate_enabled()
+        {
+            let seed = mode.seed();
+            let bounds = profile.bounds();
+            let surface = |x, z| {
+                bounds
+                    .contains(BlockPosition([x, 0, z]))
+                    .then(|| geology::surface_sample(seed, profile, x, z))
+            };
+            mode.tick_wildlife(self.tick, self.player, &self.world, surface);
+            mode.tick_snow(
+                self.tick,
+                self.player,
+                &mut self.world,
+                &mut changed_sections,
+                surface,
+            );
+        }
         let drops_after = self
             .survival
             .as_ref()
@@ -1068,6 +1151,8 @@ impl Game {
                 RIVERBEDS_GENERATOR_VERSION,
                 FORESTS_GENERATOR_VERSION,
                 TEMPERATE_GENERATOR_VERSION,
+                FLORA_GENERATOR_VERSION,
+                WILD_CROPS_GENERATOR_VERSION,
                 GEOLOGY_GENERATOR_VERSION,
             ]
             .contains(&state.generator_version)
@@ -1137,7 +1222,7 @@ impl Game {
                     FURNACE | MODULE_SMELTER => {
                         furnace_blocks.insert(position);
                     }
-                    CROP | YOUNG_CROP | RIPE_CROP => {
+                    state if crate::crop::is_cultivated_crop(state) => {
                         crop_blocks.insert(position);
                     }
                     state if crate::content::is_sapling(state) => {
@@ -1264,6 +1349,23 @@ mod tests {
                 .unwrap()
                 .eq(SectionIndex::all().map(|index| preview.get(index)))
         );
+    }
+
+    #[test]
+    fn flora_world_keeps_its_original_generator_and_weather_after_restore() {
+        let profile = geology::Profile::Flora;
+        let seed = 1122;
+        let game = Game::new_streaming_world(
+            seed,
+            FLORA_GENERATOR_VERSION,
+            profile.bounds(),
+            geology::spawn(seed, profile),
+        );
+        let original_bounds = game.world().bounds();
+        let restored = Game::restore(game.snapshot()).unwrap();
+        assert_eq!(restored.world().bounds(), original_bounds);
+        assert_eq!(restored.weather().season, None);
+        assert_eq!(restored.snapshot(), game.snapshot());
     }
 
     #[test]

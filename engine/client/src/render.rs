@@ -8,8 +8,8 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use engine_core::{
-    BlockPosition, OutputBin, Player, RayHit, SectionPosition, WORLD_DAY_TICKS, Weather,
-    lighting::LightLevel,
+    BlockPosition, OutputBin, Player, RayHit, Season, SectionPosition, WORLD_DAY_TICKS, Weather,
+    WeatherKind, lighting::LightLevel,
 };
 use glam::{Mat4, Vec3};
 use wgpu::{CurrentSurfaceTexture, util::DeviceExt};
@@ -834,7 +834,22 @@ impl Renderer {
             sky_direction: sky_direction.to_cols_array_2d(),
             selection_min,
             selection_max,
-            viewport: [2.0 / width, 2.0 / height, 0.0, 0.0],
+            viewport: [
+                2.0 / width,
+                2.0 / height,
+                match self.weather.season {
+                    None => 0.0,
+                    Some(Season::Spring) => 1.0,
+                    Some(Season::Summer) => 2.0,
+                    Some(Season::Autumn) => 3.0,
+                    Some(Season::Winter) => 4.0,
+                },
+                match self.weather.kind {
+                    WeatherKind::Rain => 1.0,
+                    WeatherKind::Snow => 2.0,
+                    _ => 0.0,
+                },
+            ],
             lighting: [
                 daylight,
                 cloud_cover,

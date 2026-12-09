@@ -4,6 +4,23 @@
 
 新工作窗口先读 [开发指南](DEVELOPMENT.md) 和 [协作约定](AGENTS.md)，按同一套 worktree、命令行验收和字体流程开展工作。
 
+### 主世界农业与生态的统一验收
+
+在世界菜单选择 **Create geology world**，或用 `--geology --world <新存档>` 创建。生成版本 12 加入沙漠、低地雪原、寒地林、高山草甸及冷暖山峰，保留温带已有的六种树和六种花草。四季各八个游戏日，影响草木颜色、雨雪、地表薄雪、苹果采摘和作物周期。存档继续使用创建时的生成版本。
+
+首批共 24 项食材与饮水。14 种可栽培作物使用携带作物和品系的通用种子，水稻需要紧邻有水的地块。普通收获时保留原品系，用锄头在成熟植株上人工选种，至少经历三代后才有机会获得丰产品系。树苗自然生长至少两个游戏日。牛、羊、猪、鸡和淡水鱼随适生地区生成，支持对应的采集、捕获和陆生动物喂食繁殖。HUD 显示蛋白质、脂肪、维生素、微量元素、饱食度与水分。
+
+统一验收使用种子 `1122` 的单一 SQLite 世界，切换九处地貌与同机位四季，核对薄雪形成和消融、五类动物生成、取奶、剪毛、下蛋、捕获鱼、天然大豆取种和栽种收获，以及从河里装水、煮粥、进食和饮水。各阶段保存并重开世界。回放用相机定位及世界时间检查点，采集和进食等使用正常玩法动作。 [地形与植被规划](../mc_native_plan_v0.2/gameplay/M01_classic_world.md#开工与阶段验收) · [农业与食物规划](../mc_native_plan_v0.2/gameplay/M05_agriculture.md)
+
+```powershell
+cargo test --workspace --locked --quiet
+cargo run --locked --release -p engine-store --example world_ecology_replay -- artifacts/runs/ecology-review
+cargo build --locked --release -p engine-client
+.\target\release\engine-client.exe --world artifacts/runs/ecology-review/season_winter.sqlite3 --capture-frame artifacts/runs/ecology-review/season_winter.png --view-radius 2 --render-radius 2
+```
+
+回放使用新输出目录，生成 `verified.json` 和各检查点的截图存档。`peak_panorama.sqlite3` 和 `snow_peak_panorama.sqlite3` 可用视距 3 查看山脊。
+
 后续开发按 [双版本长期目标计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#双版本长期目标计划) 推进，代码工作可参考项目级 [Ponytail](../.agents/skills/ponytail/SKILL.md)。
 
 最新阶段的[原版物品清单、筛选与背包计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#原版物品筛选与机制对齐)和[流体并发更新试验](../mc_native_plan_v0.2/architecture/06_simulation.md#流体的并发更新试验)在各自的权威文档维护。

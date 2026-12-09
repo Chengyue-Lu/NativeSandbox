@@ -5,7 +5,7 @@ use engine_core::{BlockPosition, Game, SECTION_EDGE, SectionStorage};
 const HALF_WIDTH: i32 = 2048;
 const MAP_STEP: usize = 8;
 const BOTTOM: i32 = -48;
-const TOP: i32 = 96;
+const TOP: i32 = 192;
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);

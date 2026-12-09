@@ -646,7 +646,7 @@ impl Player {
     }
 }
 
-fn aim_at_shape(
+pub(crate) fn aim_at_shape(
     origin: [f32; 3],
     direction: [f32; 3],
     min: [f32; 3],

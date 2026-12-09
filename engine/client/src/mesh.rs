@@ -13,22 +13,26 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(test)]
 use engine_core::content::LEAVES;
 
+use engine_core::Player;
+
 use engine_core::{
-    AIR, BlockPosition, BlockState, DenseSection, FireShape, GroundDrop, Projectile, RayHit,
-    SECTION_EDGE, SectionPosition, Survival, TerrainPreview, World, WorldBounds,
+    AIR, Animal, AnimalKind, BlockPosition, BlockState, CropKind, DenseSection, FireShape,
+    GroundDrop, Projectile, RayHit, SECTION_EDGE, SectionPosition, Survival, TerrainPreview, World,
+    WorldBounds,
     content::{
         self, BUSH, CROP, FARMLAND, FERN, FIRE, FROSTED_GLASS, FluidKind, GLASS, GLASS_PANE,
         HOPPER, ICE, OUTPUT_BIN, RIPE_CROP, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, STONE,
         TINTED_GLASS, TORCH, WILD_GRASS, WOOD_SLAB, YOUNG_CROP,
     },
+    crop_stage_for_block,
     lighting::{self, LightCell, LightLevel, SKY_COLUMN_COUNT, SkyColumn},
 };
 
 use crate::{
     light::{Cell, EDGE, Halo, PADDING},
     materials::{
-        BIN_LATCH, TILE_EDGE, bin_layer, bin_tile_size, flow_layer, item_sprite, surface_layer,
-        wheat_layer,
+        BIN_LATCH, TILE_EDGE, bin_layer, bin_tile_size, crop_layer, flow_layer, item_sprite,
+        surface_layer,
     },
     view::Interest,
 };
@@ -43,7 +47,11 @@ impl Voxel for Cell {
                 AIR | OUTPUT_BIN | FIRE | WILD_GRASS | FERN | BUSH | SEAGRASS | SEA_PICKLE | TORCH
                 | GLASS_PANE | HOPPER | CROP | YOUNG_CROP | RIPE_CROP,
             ) => VoxelVisibility::Empty,
-            Some(state) if content::is_flower(state) || content::is_sapling(state) => {
+            Some(state)
+                if content::is_flower(state)
+                    || content::is_sapling(state)
+                    || crop_stage_for_block(state).is_some() =>
+            {
                 VoxelVisibility::Empty
             }
             Some(state)
@@ -671,7 +679,7 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
             (vertex.position[axis].floor() as i32 - origin[axis] + PADDING as i32) as u32
         });
         let flat = levels[Halo::linearize(sample) as usize];
-        vertex.light_levels =
+        vertex.light_levels |=
             pack_surface_light(flat, u32::from(flat.sky()) * 4, u32::from(flat.block()) * 4);
     }
     for (face, quads) in faces.iter().zip(output.groups) {
@@ -691,7 +699,7 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
             let position = BlockPosition(std::array::from_fn(|axis| {
                 origin[axis] + (quad.minimum[axis] as i32 - PADDING as i32)
             }));
-            let visual_state = if state == RIVER_GRASS {
+            let visual_state = if matches!(state, RIVER_GRASS | content::KELP) {
                 FluidKind::Water.source()
             } else {
                 state
@@ -779,7 +787,13 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
                         normal,
                         corners[index as usize],
                         emission,
-                    ),
+                    ) | if state == content::GRASS && normal[1] == 1 {
+                        1 << 20
+                    } else if content::is_leaves(state) && state != content::SPRUCE_LEAVES {
+                        1 << 21
+                    } else {
+                        0
+                    },
                 }
             }));
         }
@@ -894,6 +908,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                 if let Some(special) = state.filter(|&block| {
                     content::is_flower(block)
                         || content::is_sapling(block)
+                        || crop_stage_for_block(block).is_some()
                         || matches!(
                             block,
                             FIRE | WILD_GRASS
@@ -901,6 +916,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                                 | BUSH
                                 | SEAGRASS
                                 | RIVER_GRASS
+                                | content::KELP
                                 | SEA_PICKLE
                                 | TORCH
                                 | GLASS_PANE
@@ -931,7 +947,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                                 .copied()
                                 .unwrap_or([0, -1, 0]),
                         ),
-                        CROP | YOUNG_CROP | RIPE_CROP => {
+                        _ if crop_stage_for_block(special).is_some() => {
                             let farmland = cell_at(cells, offset_cell(minimum, [0, -1, 0])).0
                                 == Some(FARMLAND);
                             let stage = job
@@ -940,9 +956,23 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                                 .copied()
                                 .or_else(|| content::default_crop_stage(special))
                                 .expect("crop state has a stage");
-                            crop(vertices, base, stage, farmland);
+                            let (kind, _) = crop_stage_for_block(special).expect("crop block");
+                            crop(vertices, base, kind, stage, farmland);
                         }
-                        _ => crossed_quads(vertices, base, special),
+                        _ => {
+                            let start = vertices.len();
+                            crossed_quads(vertices, base, special);
+                            let season = if content::is_flower(special) {
+                                3 << 20
+                            } else if matches!(special, WILD_GRASS | FERN | BUSH) {
+                                1 << 20
+                            } else {
+                                0
+                            };
+                            for vertex in &mut vertices[start..] {
+                                vertex.light_levels |= season;
+                            }
+                        }
                     }
                 }
                 let liquid = state.and_then(FluidKind::at);
@@ -1209,9 +1239,15 @@ fn box_at(
     );
 }
 
-fn crop(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], stage: u8, farmland: bool) {
+fn crop(
+    vertices: &mut Vec<Vertex>,
+    [x, y, z]: [f32; 3],
+    kind: CropKind,
+    stage: u8,
+    farmland: bool,
+) {
     let y = y - if farmland { 1.0 / 16.0 } else { 0.0 };
-    let layer = wheat_layer(stage);
+    let layer = crop_layer(kind, stage);
     for offset in [0.24, 0.74] {
         for (start, end) in [
             ([x, z + offset], [x + 1.0, z + offset]),
@@ -1521,6 +1557,69 @@ pub fn entities(
     drops.chain(projectiles).collect()
 }
 
+pub fn animal_entities(animals: &[Animal], player: Player) -> Vec<EntityInstance> {
+    let mut instances = Vec::new();
+    for animal in animals {
+        let center = animal.center();
+        if (center[0] - player.feet[0]).abs() > 48.0 || (center[2] - player.feet[2]).abs() > 48.0 {
+            continue;
+        }
+        let y = animal.position.0[1] as f32;
+        let turn = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]][animal.direction as usize];
+        let scale = if animal.young() { 0.65 } else { 1.0 };
+        let mut part = |[x, dy, z]: [f32; 3], edge, shade| {
+            let tile = crate::materials::animal_tile(shade);
+            instances.push(EntityInstance {
+                center: [
+                    center[0] + (x * turn[0] + z * turn[1]) * scale,
+                    y + dy * scale,
+                    center[2] + (z * turn[0] - x * turn[1]) * scale,
+                ],
+                edge: edge * scale,
+                layers: [tile; 3],
+                phase: -1.0,
+                sprite: 0,
+                turn,
+            });
+        };
+        match animal.kind {
+            AnimalKind::Fish => {
+                part([0.10, 0.34, 0.0], 0.28, 4);
+                part([-0.13, 0.34, 0.0], 0.22, 4);
+                part([-0.30, 0.34, 0.0], 0.15, 1);
+            }
+            AnimalKind::Chicken => {
+                part([0.0, 0.30, 0.0], 0.40, 3);
+                part([0.19, 0.52, 0.0], 0.22, 3);
+                part([0.31, 0.50, 0.0], 0.098, 6);
+                for z in [-0.09, 0.09] {
+                    part([0.01, 0.075, z], 0.10, 6);
+                }
+            }
+            kind => {
+                let (height, shade, nose) = match kind {
+                    AnimalKind::Cow => (0.80, 0, 5),
+                    AnimalKind::Sheep => (0.70, 1, 5),
+                    _ => (0.57, 2, 2),
+                };
+                for x in [-0.23, 0.23] {
+                    part([x, height, 0.0], 0.60, shade);
+                    for z in [-0.17, 0.17] {
+                        part([x, 0.19, z], 0.34, nose);
+                    }
+                }
+                part([0.54, height + 0.13, 0.0], 0.37, nose);
+                if kind == AnimalKind::Cow {
+                    for z in [-0.15, 0.15] {
+                        part([0.54, height + 0.37, z], 0.11, 1);
+                    }
+                }
+            }
+        }
+    }
+    instances
+}
+
 pub fn entity_cube() -> Vec<Vertex> {
     let mut vertices = Vec::with_capacity(36);
     cuboid(
@@ -1787,9 +1886,13 @@ mod tests {
         let mut vertices = Vec::new();
         for stage in 0..8 {
             vertices.clear();
-            crop(&mut vertices, [0.0, 1.0, 0.0], stage, true);
+            crop(&mut vertices, [0.0, 1.0, 0.0], CropKind::Wheat, stage, true);
             assert_eq!(vertices.len(), 48);
-            assert!(vertices.iter().all(|v| v.layer == wheat_layer(stage)));
+            assert!(
+                vertices
+                    .iter()
+                    .all(|v| v.layer == crop_layer(CropKind::Wheat, stage))
+            );
             assert!(
                 vertices
                     .iter()

@@ -445,7 +445,7 @@ fn return_to_bag(entry: &mut Option<Stack>, bag: &mut Inventory) {
 }
 
 fn accepts(entry: Option<Stack>, held: Stack) -> bool {
-    entry.is_none_or(|stack| stack.item == held.item && stack.count < stack.item.capacity())
+    entry.is_none_or(|stack| stack.can_merge(held) && stack.count < stack.item.capacity())
 }
 
 fn click(entry: &mut Option<Stack>, cursor: &mut Option<Stack>, right: bool) {
@@ -461,7 +461,7 @@ fn click(entry: &mut Option<Stack>, cursor: &mut Option<Stack>, right: bool) {
             held.count -= moved;
             *cursor = (held.count != 0).then_some(held);
         } else if !right
-            && entry.is_some_and(|stack| stack.item != held.item || stack.item.capacity() == 1)
+            && entry.is_some_and(|stack| !stack.can_merge(held) || stack.item.capacity() == 1)
         {
             std::mem::swap(entry, cursor);
         }
