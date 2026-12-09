@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AIR, BinFacing, BlockEdit, BlockPosition, BlockState, ControlAction, CraftingInventory,
     CraftingStation, DamageKind, DenseSection, Furnace, Hopper, Outcome, OutputBin, Player,
-    Projectile, RayHit, SectionPosition, SlotAction, SmelterModule, SoundCue, TerrainEdit, World,
-    WorldSound,
+    Projectile, RayHit, SectionPosition, SlotAction, SmelterModule, SoundCue, TerrainEdit,
+    WORLD_DAY_TICKS, World, WorldSound,
     content::{
         ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, BIRCH_LOG, BIRCH_PLANKS, COAL_ORE, COBBLESTONE,
         CROP, DIRT, FARMLAND, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, HOPPER, IRON_ORE,
@@ -27,8 +27,9 @@ use crate::{
 };
 
 const GROW_TICKS: u16 = 480;
-const SAPLING_CHECK_TICKS: u16 = 20;
-const SAPLING_GROW_TICKS: u16 = 600;
+const SAPLING_CHECK_TICKS: u64 = 20;
+const SAPLING_GROW_TICKS: u64 = 2 * WORLD_DAY_TICKS;
+const LEGACY_SAPLING_AGE_LIMIT: u64 = 600;
 const DROP_LIFETIME: u16 = 6_000;
 const MAX_PROJECTILES: usize = 256;
 
@@ -115,7 +116,20 @@ struct Crop {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Sapling {
     position: BlockPosition,
-    age: u16,
+    #[serde(default)]
+    planted_at: Option<u64>,
+    #[serde(default, rename = "age", skip_serializing_if = "Option::is_none")]
+    legacy_age: Option<u64>,
+}
+
+impl Sapling {
+    fn new(position: BlockPosition, tick: u64) -> Self {
+        Self {
+            position,
+            planted_at: Some(tick),
+            legacy_age: None,
+        }
+    }
 }
 
 impl Crop {
@@ -389,6 +403,7 @@ impl Survival {
     pub(crate) fn restore_saplings(
         &mut self,
         blocks: &BTreeSet<BlockPosition>,
+        tick: u64,
     ) -> Result<(), &'static str> {
         self.saplings
             .retain(|sapling| blocks.contains(&sapling.position));
@@ -397,18 +412,26 @@ impl Survival {
             .iter()
             .map(|sapling| sapling.position)
             .collect();
-        if tracked.len() != self.saplings.len()
-            || self
-                .saplings
-                .iter()
-                .any(|sapling| sapling.age > SAPLING_GROW_TICKS)
-        {
+        if tracked.len() != self.saplings.len() {
             return Err("invalid sapling growth state");
+        }
+        for sapling in &mut self.saplings {
+            let legacy_age = sapling.legacy_age.take().unwrap_or_default();
+            if legacy_age > LEGACY_SAPLING_AGE_LIMIT
+                || sapling.planted_at.is_some_and(|start| start > tick)
+            {
+                return Err("invalid sapling growth state");
+            }
+            // The old sampled age could count part of the first interval before planting.
+            let elapsed = legacy_age.saturating_sub(SAPLING_CHECK_TICKS);
+            sapling
+                .planted_at
+                .get_or_insert(tick.saturating_sub(elapsed));
         }
         self.saplings.extend(
             blocks
                 .difference(&tracked)
-                .map(|&position| Sapling { position, age: 0 }),
+                .map(|&position| Sapling::new(position, tick)),
         );
         Ok(())
     }
@@ -548,7 +571,7 @@ impl Survival {
             } else if let Some(hit) = aim_player.aim(world, Some(self)) {
                 match kind {
                     HeldUse::Place => {
-                        return match self.place(slot, hit, player, world, changed) {
+                        return match self.place(slot, hit, player, tick, world, changed) {
                             Ok(edit) => {
                                 let label = if edit.state == LAVA_SOURCE {
                                     sounds.push(WorldSound {
@@ -1053,6 +1076,7 @@ impl Survival {
         slot: HeldSlot,
         hit: RayHit,
         player: Player,
+        tick: u64,
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<BlockEdit, &'static str> {
@@ -1088,7 +1112,7 @@ impl Survival {
         let edit = BlockEdit { position, state };
         self.rules.apply(world, changed, &[edit]);
         if is_sapling(state) {
-            self.saplings.push(Sapling { position, age: 0 });
+            self.saplings.push(Sapling::new(position, tick));
         }
         if held.item == Item::LavaBucket {
             let bucket = Stack::new(Item::Bucket, 1);
@@ -1505,11 +1529,11 @@ impl Survival {
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) {
-        if !tick.is_multiple_of(u64::from(SAPLING_CHECK_TICKS)) {
+        if !tick.is_multiple_of(SAPLING_CHECK_TICKS) {
             return;
         }
         let mut uprooted = Vec::new();
-        self.saplings.retain_mut(|sapling| {
+        self.saplings.retain(|sapling| {
             let root = sapling.position;
             let Some(tree) = world
                 .block(root)
@@ -1533,8 +1557,10 @@ impl Survival {
                 uprooted.push((root, tree.item));
                 return false;
             }
-            sapling.age = (sapling.age + SAPLING_CHECK_TICKS).min(SAPLING_GROW_TICKS);
-            if sapling.age < SAPLING_GROW_TICKS {
+            if sapling
+                .planted_at
+                .is_none_or(|start| tick.saturating_sub(start) < SAPLING_GROW_TICKS)
+            {
                 return true;
             }
             let [x, y, z] = root.0;
@@ -2077,7 +2103,7 @@ mod tests {
         };
         let mut changed = BTreeSet::new();
         assert_eq!(
-            survival.place(HeldSlot::Bag(0), hit, player, &mut world, &mut changed),
+            survival.place(HeldSlot::Bag(0), hit, player, 0, &mut world, &mut changed),
             Ok(BlockEdit {
                 position,
                 state: LAVA_SOURCE
@@ -2125,7 +2151,7 @@ mod tests {
             .unwrap();
         let mut changed = BTreeSet::new();
         assert_eq!(
-            survival.place(HeldSlot::Bag(0), hit, player, &mut world, &mut changed),
+            survival.place(HeldSlot::Bag(0), hit, player, 0, &mut world, &mut changed),
             Err("Placement blocked")
         );
         player.feet = [4.5, 1.0, 6.5];
@@ -2137,7 +2163,7 @@ mod tests {
                 }])
                 .unwrap();
             assert_eq!(
-                survival.place(HeldSlot::Bag(0), hit, player, &mut world, &mut changed),
+                survival.place(HeldSlot::Bag(0), hit, player, 0, &mut world, &mut changed),
                 Err("Placement blocked")
             );
             assert_eq!(world.block(target), Some(state));
@@ -2158,6 +2184,7 @@ mod tests {
                 HeldSlot::Bag(0),
                 grass_hit,
                 player,
+                0,
                 &mut world,
                 &mut changed,
             ),

@@ -8,7 +8,8 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use engine_core::{
-    BlockPosition, OutputBin, Player, RayHit, SectionPosition, Weather, lighting::LightLevel,
+    BlockPosition, OutputBin, Player, RayHit, SectionPosition, WORLD_DAY_TICKS, Weather,
+    lighting::LightLevel,
 };
 use glam::{Mat4, Vec3};
 use wgpu::{CurrentSurfaceTexture, util::DeviceExt};
@@ -842,7 +843,7 @@ impl Renderer {
                 if capture.is_some() { 0.0 } else { fraction },
             ],
             clock: [
-                (tick % 24_000) as f32 / 24_000.0,
+                (tick % WORLD_DAY_TICKS) as f32 / WORLD_DAY_TICKS as f32,
                 fog.start,
                 f32::from(self.flat_lighting),
                 f32::from(submerged),

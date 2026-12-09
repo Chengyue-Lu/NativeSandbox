@@ -42,7 +42,10 @@ impl Drop for Scratch {
 
 #[test]
 fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
-    use engine_core::content::{SPRUCE_LEAVES, SPRUCE_SAPLING};
+    use engine_core::{
+        WORLD_DAY_TICKS,
+        content::{SPRUCE_LEAVES, SPRUCE_SAPLING},
+    };
 
     let root = BlockPosition([11, 1, 7]);
     let ground = BlockPosition([11, 0, 7]);
@@ -57,10 +60,7 @@ fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
             state,
         })))
     };
-    game.step(
-        Motion::default(),
-        &[edit(ground, GRASS), edit(obstruction, STONE)],
-    );
+    game.step(Motion::default(), &[edit(ground, GRASS)]);
     assert_eq!(game.aim().map(|hit| hit.block), Some(ground));
     game.step(
         Motion::default(),
@@ -77,12 +77,14 @@ fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
         .iter()
         .position(|stack| stack.is_some_and(|stack| stack.item == Item::SpruceSapling))
         .unwrap();
+    let planted_at = game.tick();
+    let ready_at = planted_at + 2 * WORLD_DAY_TICKS;
     game.step(
         Motion::default(),
         &[Action::Survival(SurvivalAction::Place(slot))],
     );
     assert_eq!(game.world().block(root), Some(SPRUCE_SAPLING));
-    for _ in 0..360 {
+    while game.tick() < planted_at + WORLD_DAY_TICKS {
         game.step(Motion::default(), &[]);
     }
 
@@ -90,7 +92,12 @@ fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
     let mut store = WorldStore::open(&path.0).unwrap();
     store.save(&game).unwrap();
     let mut reopened = store.load().unwrap().unwrap();
-    for _ in 0..260 {
+    while reopened.tick() < ready_at {
+        reopened.step(Motion::default(), &[]);
+    }
+    assert_eq!(reopened.world().block(root), Some(SPRUCE_SAPLING));
+    reopened.step(Motion::default(), &[edit(obstruction, STONE)]);
+    for _ in 0..20 {
         reopened.step(Motion::default(), &[]);
     }
     assert_eq!(reopened.world().block(root), Some(SPRUCE_SAPLING));
@@ -112,6 +119,47 @@ fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
         store.load().unwrap().unwrap().snapshot(),
         reopened.snapshot()
     );
+}
+
+#[test]
+fn legacy_sqlite_sapling_age_restores_the_elapsed_time() {
+    use engine_core::content::SPRUCE_SAPLING;
+
+    let root = BlockPosition([11, 1, 7]);
+    let ground = BlockPosition([11, 0, 7]);
+    let mut snapshot = Game::runtime_lab().snapshot();
+    snapshot.tick = 750;
+    for (position, state) in [(root, SPRUCE_SAPLING), (ground, GRASS)] {
+        let (page, cell) = position.split();
+        snapshot.sections.get_mut(&page).unwrap()[cell.offset()] = state;
+    }
+    let path = Scratch::new();
+    let game = Game::restore(snapshot).unwrap();
+    WorldStore::open(&path.0).unwrap().save(&game).unwrap();
+    {
+        let db = rusqlite::Connection::open(&path.0).unwrap();
+        db.execute(
+            r#"UPDATE world SET metadata = json_set(metadata, '$.survival.saplings[0]',
+              json('{"position":[11,1,7],"age":600}'))"#,
+            [],
+        )
+        .unwrap();
+    }
+
+    let mut store = WorldStore::open(&path.0).unwrap();
+    let restored = store.load().unwrap().unwrap();
+    assert_eq!(restored.world().block(root), Some(SPRUCE_SAPLING));
+    store.save(&restored).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(&path.0).unwrap();
+    let planted_at: i64 = db
+        .query_row(
+            "SELECT json_extract(metadata, '$.survival.saplings[0].planted_at') FROM world",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(planted_at, 170);
 }
 
 #[test]

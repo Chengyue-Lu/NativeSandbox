@@ -1153,7 +1153,7 @@ impl Game {
             mode.init_spawn(player);
             mode.restore_devices()?;
             mode.restore_food()?;
-            mode.restore_saplings(&sapling_blocks)?;
+            mode.restore_saplings(&sapling_blocks, tick)?;
             if !mode.valid(
                 &world,
                 tick,

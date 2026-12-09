@@ -30,6 +30,7 @@ where
 }
 
 pub const TICK_INTERVAL: Duration = Duration::from_millis(50);
+pub const WORLD_DAY_TICKS: u64 = 24_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BlockEdit {
