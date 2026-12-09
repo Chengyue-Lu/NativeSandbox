@@ -37,7 +37,9 @@ cargo run --release --locked -p engine-client -- --runtime-lab --world worlds/di
 
 ### 背包右侧物品目录
 
-按 `E` 打开随身背包，目录在背包右侧从屏幕上沿排到底部。背包沿用居中坐标。顶部选择分类，底部固定搜索框，中间滚动物品网格。分类标题有细边框，图标直接显示在游戏背景上。浏览和搜索沿用同一套物品家族顺序，例如原木紧跟对应木板，铁矿石、铁锭和铁块相邻。搜索接受中英文名称、别名、原生 ID、原版对照 ID 和用途标签。 [M12 侧栏方案](../mc_native_plan_v0.2/gameplay/M12_inventory_catalog_sidebar.md)
+按 `E` 打开随身背包，目录在背包右侧从屏幕上沿排到底部。背包沿用居中坐标。顶部的分类按钮用向下箭头提示可展开，底部固定搜索框，中间滚动物品网格。分类标题有细边框，图标直接显示在游戏背景上。浏览和搜索沿用同一套物品家族顺序，例如原木紧跟对应木板，铁矿石、铁锭和铁块相邻。 [M12 侧栏方案](../mc_native_plan_v0.2/gameplay/M12_inventory_catalog_sidebar.md)
+
+搜索接受中英文名称、别名、ID、用途标签及拼音。可用 `shigao`、`shi gao`、`sg` 或 `shi镐` 找石镐，`铁ingot` 可找铁锭。拼音匹配参考了 JustEnoughCharacters 的全拼、首字母及混合输入方式。 [参考模组](https://github.com/Towdium/JustEnoughCharacters)
 
 通过 `--runtime-lab` 或 `--debug` 启用本机调控后，可在物品详情里领取默认物品或自定义数量与剩余耐久。可编辑项随物品定义显示。无效参数或空间不足时，领取请求整体撤回。
 

@@ -1104,7 +1104,19 @@ impl Canvas {
                         TEXT,
                     );
                     if opens_menu {
-                        self.text(x + w - 8.0 * s, text_y, ">", TEXT);
+                        let cx = x + w - 7.0 * s;
+                        let cy = y + h * 0.5;
+                        for side in [-1.0, 1.0] {
+                            self.polygon(
+                                &[
+                                    [cx + side * 3.0 * s, cy - s],
+                                    [cx + side * 2.2 * s, cy - 1.8 * s],
+                                    [cx, cy + 0.4 * s],
+                                    [cx, cy + 2.0 * s],
+                                ],
+                                TEXT,
+                            );
+                        }
                     }
                 }
                 WidgetKind::Notice(label, success) => {

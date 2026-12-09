@@ -1,6 +1,7 @@
 use std::sync::OnceLock;
 
 use engine_core::content::{Item, catalog_items};
+use pinyin::{PinyinMulti, ToPinyinMulti};
 
 pub(crate) const SECTIONS: &[&str] = &[
     "地形与自然",
@@ -241,6 +242,7 @@ pub(crate) struct Entry {
     pub group: usize,
     pub id: String,
     terms: String,
+    pinyin: Vec<Vec<PinyinMulti>>,
 }
 
 pub(crate) fn normalize(text: &str) -> String {
@@ -252,6 +254,71 @@ pub(crate) fn normalize(text: &str) -> String {
         })
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+fn pinyin_runs(text: &str) -> Vec<Vec<PinyinMulti>> {
+    let mut runs = Vec::new();
+    let mut run = Vec::new();
+    for letter in text.chars() {
+        if let Some(readings) = letter.to_pinyin_multi() {
+            run.push(readings);
+        } else if !run.is_empty() {
+            runs.push(std::mem::take(&mut run));
+        }
+    }
+    if !run.is_empty() {
+        runs.push(run);
+    }
+    runs
+}
+
+fn matches_pinyin(run: &[PinyinMulti], query: &str) -> bool {
+    // Track the query positions reached at each character boundary so aliases
+    // can mix full syllables and initials without enumerating every spelling.
+    let mut positions = vec![false; query.len() + 1];
+    let mut next = positions.clone();
+    for &readings in run {
+        positions[0] = true;
+        for (index, &reached) in positions.iter().enumerate() {
+            if !reached {
+                continue;
+            }
+            let rest = &query[index..];
+            for reading in readings {
+                let syllable = reading.plain();
+                if syllable.starts_with(rest) {
+                    return true;
+                }
+                for part in [syllable, reading.first_letter()] {
+                    if rest.starts_with(part) {
+                        next[index + part.len()] = true;
+                    }
+                }
+            }
+        }
+        std::mem::swap(&mut positions, &mut next);
+        next.fill(false);
+    }
+    false
+}
+
+fn query_terms(query: &str) -> Vec<String> {
+    let normalized = normalize(query);
+    let mut terms = Vec::new();
+    for word in normalized.split_whitespace() {
+        let mut start = 0;
+        let mut previous = None;
+        for (index, letter) in word.char_indices() {
+            let han = letter.to_pinyin_multi().is_some();
+            if previous.is_some_and(|was_han| was_han != han) {
+                terms.push(word[start..index].to_owned());
+                start = index;
+            }
+            previous = Some(han);
+        }
+        terms.push(word[start..].to_owned());
+    }
+    terms
 }
 
 pub(crate) fn entries() -> &'static [Entry] {
@@ -278,12 +345,14 @@ pub(crate) fn entries() -> &'static [Entry] {
                     "{name} {aliases} {english} {section} {group_name} {fuel} {id} {vanilla} {}",
                     vanilla.replace('_', " ")
                 ));
+                let pinyin = pinyin_runs(&terms);
                 catalog.push(Entry {
                     item,
                     name,
                     group: index,
                     id,
                     terms,
+                    pinyin,
                 });
             }
         }
@@ -296,19 +365,51 @@ pub(crate) fn matching(
     section: Option<usize>,
     group: Option<usize>,
 ) -> impl Iterator<Item = &'static Entry> {
-    let query = normalize(query);
+    let terms = query_terms(query);
     entries().iter().filter(move |entry| {
         section.is_none_or(|section| section == GROUPS[entry.group].section)
             && group.is_none_or(|group| group == entry.group)
-            && query
-                .split_whitespace()
-                .all(|token| entry.terms.contains(token))
+            && terms.iter().all(|token| {
+                entry.terms.contains(token)
+                    || (token.bytes().all(|letter| letter.is_ascii_lowercase())
+                        && entry.pinyin.iter().any(|run| matches_pinyin(run, token)))
+            })
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinyin_full_spaced_initials_and_mixed_forms_find_the_same_item() {
+        for query in ["shigao", "shi gao", "SG", "shig", "sgao", "石gao", "shi镐"] {
+            assert!(
+                matching(query, Some(3), None).any(|entry| entry.item == Item::StonePick),
+                "{query}"
+            );
+        }
+        for query in ["铁ingot", "tieding ingot", "ＴＩＥ ingot"] {
+            let items: Vec<_> = matching(query, Some(1), None)
+                .map(|entry| entry.item)
+                .collect();
+            assert_eq!(items, [Item::Iron], "{query}");
+        }
+        assert_eq!(
+            matching("td ingot", Some(1), None)
+                .map(|entry| entry.item)
+                .collect::<Vec<_>>(),
+            [Item::Iron, Item::CopperIngot],
+        );
+        assert_eq!(
+            matching("muban", Some(1), None)
+                .map(|entry| entry.item)
+                .collect::<Vec<_>>(),
+            [Item::Planks, Item::BirchPlanks],
+        );
+        assert!(matching("shigao", Some(1), None).next().is_none());
+        assert!(matching("zzqjx", None, None).next().is_none());
+    }
 
     #[test]
     fn browsing_and_search_keep_related_variants_in_catalog_order() {
