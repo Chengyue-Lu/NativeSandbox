@@ -1073,6 +1073,40 @@ impl Canvas {
                 WidgetKind::Label(label) => {
                     self.catalog_text(rect, &label, TEXT);
                 }
+                WidgetKind::Category(target, label) => {
+                    let active = target.is_some() && (hovered || focused);
+                    let border = if active {
+                        [0.46, 0.68, 0.62, 0.9]
+                    } else {
+                        [0.39, 0.48, 0.47, 0.68]
+                    };
+                    let fill = if active {
+                        [0.15, 0.27, 0.25, 0.82]
+                    } else {
+                        [0.03, 0.05, 0.05, 0.72]
+                    };
+                    let edge = (0.5 * s).max(1.0);
+                    self.soft_rect(rect, 1.5 * s, border);
+                    self.soft_rect(
+                        [x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge],
+                        s,
+                        fill,
+                    );
+                    let text_y = y + (h - 9.0 * self.scale) * 0.5;
+                    let opens_menu = matches!(
+                        target,
+                        Some(catalog::Target::Categories | catalog::Target::Section(_))
+                    );
+                    let trailing = if opens_menu { 11.0 * s } else { 4.0 * s };
+                    self.catalog_text(
+                        [x + 4.0 * s, text_y, w - 4.0 * s - trailing, h],
+                        &label,
+                        TEXT,
+                    );
+                    if opens_menu {
+                        self.text(x + w - 8.0 * s, text_y, ">", TEXT);
+                    }
+                }
                 WidgetKind::Notice(label, success) => {
                     let tint = if success {
                         [0.57, 0.87, 0.68, 1.0]

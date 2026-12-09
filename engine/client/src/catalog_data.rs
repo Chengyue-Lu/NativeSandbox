@@ -27,11 +27,11 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::GrassBlock, "草方块", "Grass Block"),
             (Item::CoarseDirt, "砂土", "Coarse Dirt"),
             (Item::Podzol, "灰化土", "Podzol"),
+            (Item::Farmland, "耕地", "Farmland"),
             (Item::Mud, "泥巴", "Mud"),
+            (Item::Clay, "黏土", "Clay"),
             (Item::Sand, "沙子", "Sand"),
             (Item::Gravel, "沙砾", "Gravel"),
-            (Item::Clay, "黏土", "Clay"),
-            (Item::Farmland, "耕地", "Farmland"),
         ],
     },
     Group {
@@ -39,12 +39,12 @@ pub(crate) const GROUPS: &[Group] = &[
         label: "岩石与冰雪",
         items: &[
             (Item::Stone, "石头", "Stone"),
-            (Item::Bedrock, "基岩", "Bedrock"),
             (Item::Obsidian, "黑曜石", "Obsidian"),
+            (Item::Bedrock, "基岩", "Bedrock"),
             (Item::Snow, "雪", "Snow"),
             (Item::SnowBlock, "雪块", "Snow Block"),
-            (Item::Ice, "冰", "Ice"),
             (Item::Snowball, "雪球", "Snowball"),
+            (Item::Ice, "冰", "Ice"),
         ],
     },
     Group {
@@ -101,14 +101,14 @@ pub(crate) const GROUPS: &[Group] = &[
         label: "矿物与燃料",
         items: &[
             (Item::Coal, "煤炭", "Coal"),
-            (Item::Charcoal, "木炭", "Charcoal"),
             (Item::CoalBlock, "煤炭块", "Block of Coal"),
+            (Item::Charcoal, "木炭", "Charcoal"),
             (Item::IronOre, "铁矿石", ""),
             (Item::Iron, "铁锭", "Iron Ingot"),
-            (Item::CopperIngot, "铜锭", "Copper Ingot"),
-            (Item::GoldIngot, "金锭", "Gold Ingot"),
             (Item::IronBlock, "铁块", "Block of Iron"),
+            (Item::CopperIngot, "铜锭", "Copper Ingot"),
             (Item::CopperBlock, "铜块", "Block of Copper"),
+            (Item::GoldIngot, "金锭", "Gold Ingot"),
             (Item::GoldBlock, "金块", "Block of Gold"),
             (Item::DiamondBlock, "钻石块", "Block of Diamond"),
             (Item::Flint, "燧石", "Flint"),
@@ -135,8 +135,8 @@ pub(crate) const GROUPS: &[Group] = &[
         label: "玻璃",
         items: &[
             (Item::Glass, "玻璃", "Glass"),
-            (Item::TintedGlass, "遮光玻璃", "Tinted Glass"),
             (Item::GlassPane, "玻璃板", "Glass Pane"),
+            (Item::TintedGlass, "遮光玻璃", "Tinted Glass"),
         ],
     },
     Group {
@@ -287,7 +287,6 @@ pub(crate) fn entries() -> &'static [Entry] {
                 });
             }
         }
-        catalog.sort_unstable_by(|a, b| (a.group, a.name, &a.id).cmp(&(b.group, b.name, &b.id)));
         catalog
     })
 }
@@ -310,6 +309,38 @@ pub(crate) fn matching(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browsing_and_search_keep_related_variants_in_catalog_order() {
+        assert_eq!(
+            matching(
+                "",
+                Some(1),
+                GROUPS.iter().position(|group| group.label == "木材")
+            )
+            .map(|entry| entry.item)
+            .collect::<Vec<_>>(),
+            [
+                Item::Log,
+                Item::Planks,
+                Item::BirchLog,
+                Item::BirchPlanks,
+                Item::Stick
+            ],
+        );
+        assert_eq!(
+            matching("木板", Some(1), None)
+                .map(|entry| entry.item)
+                .collect::<Vec<_>>(),
+            [Item::Planks, Item::BirchPlanks],
+        );
+        assert_eq!(
+            matching("iron", Some(1), None)
+                .map(|entry| entry.item)
+                .collect::<Vec<_>>(),
+            [Item::IronOre, Item::Iron, Item::IronBlock],
+        );
+    }
 
     #[test]
     fn catalog_covers_every_item_once_and_filters_names_ids_and_tags() {

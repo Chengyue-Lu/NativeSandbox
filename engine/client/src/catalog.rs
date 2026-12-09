@@ -7,8 +7,12 @@ use winit::{
 
 use crate::catalog_data::{self as data, GROUPS, SECTIONS};
 
-const PITCH: f32 = 18.0;
-const LIST_TOP: f32 = 39.0;
+const PITCH: f32 = 15.0;
+const TILE_SIZE: f32 = 14.0;
+const LIST_TOP: f32 = 20.0;
+const SEARCH_HEIGHT: f32 = 15.0;
+const FOOTER_INSET: f32 = 4.0;
+const FOOTER_GAP: f32 = 4.0;
 
 pub(crate) type Rect = [f32; 4];
 
@@ -59,12 +63,20 @@ impl Placement {
         (((self.width() - 12.0) / PITCH).floor() as usize).max(1)
     }
 
+    fn search_top(self) -> f32 {
+        self.height() - FOOTER_INSET - SEARCH_HEIGHT
+    }
+
+    fn list_height(self) -> f32 {
+        (self.search_top() - FOOTER_GAP - LIST_TOP).max(0.0)
+    }
+
     fn rows_visible(self) -> usize {
-        (((self.height() - LIST_TOP - 6.0) / PITCH).floor() as usize).max(1)
+        (self.list_height() / PITCH).floor() as usize
     }
 
     fn visible(self) -> bool {
-        self.width() >= 52.0 && self.height() >= LIST_TOP + PITCH
+        self.width() >= 52.0 && self.rows_visible() > 0
     }
 
     pub(crate) fn contains(self, cursor: PhysicalPosition<f64>) -> bool {
@@ -98,6 +110,7 @@ impl Target {
 
 pub(crate) enum WidgetKind {
     Label(String),
+    Category(Option<Target>, String),
     Notice(&'static str, bool),
     Button(Target, String),
     Field(Target, String, Option<usize>, bool),
@@ -114,6 +127,7 @@ impl Widget {
     pub(crate) fn target(&self) -> Option<Target> {
         match self.kind {
             WidgetKind::Button(target, _) | WidgetKind::Field(target, ..) => Some(target),
+            WidgetKind::Category(target, _) => target,
             WidgetKind::Tile(item) => Some(Target::Item(item)),
             WidgetKind::Label(_) | WidgetKind::Notice(_, _) | WidgetKind::Preview(_) => None,
         }
@@ -334,20 +348,21 @@ impl Catalog {
             Page::Browse => {
                 let clear = !self.search.text.is_empty();
                 let search_right = w - 5.0;
+                let search_top = p.search_top();
                 view.add(
                     p,
                     [
                         5.0,
-                        5.0,
+                        search_top,
                         search_right - 5.0 - if clear { 16.0 } else { 0.0 },
-                        15.0,
+                        SEARCH_HEIGHT,
                     ],
                     self.field(Target::Search, &self.search, "搜索物品"),
                 );
                 if clear {
                     view.button(
                         p,
-                        [search_right - 16.0, 5.0, 16.0, 15.0],
+                        [search_right - 16.0, search_top, 16.0, SEARCH_HEIGHT],
                         Target::Clear,
                         "×",
                     );
@@ -357,14 +372,17 @@ impl Catalog {
                     .map(|i| GROUPS[i].label)
                     .or_else(|| self.section.map(|i| SECTIONS[i]))
                     .unwrap_or("全部物品");
-                view.button(p, [5.0, 23.0, 30.0, 13.0], Target::Categories, "分类");
-                view.label(p, [40.0, 24.0, w - 46.0, 12.0], name);
+                view.add(
+                    p,
+                    [5.0, 3.0, w - 12.0, 13.0],
+                    WidgetKind::Category(Some(Target::Categories), name.into()),
+                );
                 let rows = self.rows(p.columns());
                 let visible = p.rows_visible();
                 let limit = rows.len().saturating_sub(visible);
                 let scroll = self.scroll.min(limit);
                 if rows.is_empty() {
-                    view.label(p, [8.0, 50.0, w - 16.0, 13.0], "没有找到物品");
+                    view.label(p, [8.0, LIST_TOP + 4.0, w - 16.0, 13.0], "没有找到物品");
                 }
                 for (i, row) in rows.iter().skip(scroll).take(visible).enumerate() {
                     let y = LIST_TOP + i as f32 * PITCH;
@@ -376,13 +394,17 @@ impl Catalog {
                             } else {
                                 group.label.into()
                             };
-                            view.label(p, [6.0, y + 4.0, w - 13.0, 12.0], label);
+                            view.add(
+                                p,
+                                [5.0, y + 1.0, w - 12.0, 12.0],
+                                WidgetKind::Category(None, label),
+                            );
                         }
                         Row::Items(items) => {
                             for (col, &item) in items.iter().enumerate() {
                                 view.add(
                                     p,
-                                    [5.0 + col as f32 * PITCH, y, 16.0, 16.0],
+                                    [5.0 + col as f32 * PITCH, y, TILE_SIZE, TILE_SIZE],
                                     WidgetKind::Tile(item),
                                 );
                             }
@@ -421,11 +443,10 @@ impl Catalog {
                         .collect()
                 };
                 for (row, (target, label)) in choices.into_iter().enumerate() {
-                    view.button(
+                    view.add(
                         p,
-                        [6.0, 25.0 + 17.0 * row as f32, w - 12.0, 15.0],
-                        target,
-                        label,
+                        [5.0, LIST_TOP + PITCH * row as f32, w - 12.0, 13.0],
+                        WidgetKind::Category(Some(target), label.into()),
                     );
                 }
             }
@@ -574,10 +595,7 @@ impl Catalog {
     pub(crate) fn scroll(&mut self, p: Placement, cursor: PhysicalPosition<f64>, lines: f32) {
         if matches!(self.page, Page::Browse)
             && p.visible()
-            && contains(
-                p.rect([0.0, LIST_TOP, p.width(), p.height() - LIST_TOP]),
-                cursor,
-            )
+            && contains(p.rect([0.0, LIST_TOP, p.width(), p.list_height()]), cursor)
             && lines.is_finite()
         {
             let total = self.wheel_remainder + lines;
@@ -1024,6 +1042,52 @@ mod tests {
         assert_eq!(state.search.text, "石镐");
         state.close();
         assert_eq!(state.search.text, "石镐");
+    }
+
+    #[test]
+    fn the_bottom_search_stays_outside_the_scrolling_grid() {
+        for placement in [
+            Placement::new([640.0, 480.0], 2.0),
+            Placement::new([1855.0, 1190.0], 4.0),
+        ] {
+            let mut state = Catalog::default();
+            let view = state.view(placement, false);
+            let [x, y, w, h] = view
+                .widgets
+                .iter()
+                .find(|widget| widget.target() == Some(Target::Search))
+                .unwrap()
+                .rect;
+            assert_eq!(
+                y + h,
+                placement.panel[1] + placement.panel[3] - FOOTER_INSET * placement.scale
+            );
+            assert!(
+                view.widgets
+                    .iter()
+                    .any(|widget| matches!(widget.kind, WidgetKind::Category(None, _)))
+            );
+            assert!(
+                view.widgets
+                    .iter()
+                    .filter(|widget| matches!(
+                        widget.kind,
+                        WidgetKind::Tile(_) | WidgetKind::Category(None, _)
+                    ))
+                    .all(|widget| widget.rect[1] + widget.rect[3]
+                        <= y - FOOTER_GAP * placement.scale)
+            );
+
+            state.scroll(
+                placement,
+                PhysicalPosition::new((x + w * 0.5).into(), (y + h * 0.5).into()),
+                2.0,
+            );
+            assert_eq!(state.scroll, 0);
+            let [x, y, ..] = placement.rect([10.0, LIST_TOP + 4.0, 2.0, 2.0]);
+            state.scroll(placement, PhysicalPosition::new(x.into(), y.into()), 2.0);
+            assert_eq!(state.scroll, 2);
+        }
     }
 
     #[test]
