@@ -306,6 +306,7 @@ def summarize(folder, seconds, stop=None):
         result["fluid_scheduler"] = {
             "examined": examined,
             "unchanged": unchanged,
+            "skipped_notices": sum(int(row.get("fluid_skipped_notices") or 0) for row in ticks_in_window),
             "unchanged_share": unchanged / examined if examined else None,
             "actual_edits": result["fluid_edits"],
             "first": fluid_queue(ticks_in_window[0]),

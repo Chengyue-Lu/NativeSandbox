@@ -402,6 +402,20 @@ python -u tools/pressure/run.py artifacts/runs/flow-queue-next --group target --
 python -u tools/pressure/run.py artifacts/runs/flow-queue-next --group target --load chests --count 1000 --timing sync --seconds 40 --stress fluid --quantity 100000 --fluid-stop-after 20
 ```
 
+## 流体通知筛选 A/B
+
+流体邻居通知在入队时跳过实心非流体格，以及上方和水平四邻均已知且没有流体的空气格和火格。未驻留邻域继续走等待与唤醒路径。更新预算为每 Tick 256 个候选，A/B 复用上一节的场景与硬件口径。单槽的成岩前、成岩、采集、再生四个阶段与基线 `0a86376` 的 Tick、地形和队列之外的玩法状态逐项相同。 [小场景对照](artifacts/runs/fluid-notice-2026-12-10/cobblestone-differential/summary.json)
+
+| 工况 | 结束积压 | 实际改格 | 成岩 | 模拟 Tick P99 |
+|---|---:|---:|---:|---:|
+| 圆石槽对照 | 3,073 → 767 | 6,088 → 8,954 | 110 → 280 | 2.10 → 3.16 ms |
+| 十万格持续供流 | 163,955 → 66,308 | 34,329 → 60,219 | 0 → 8 | 3.40 → 4.51 ms |
+| 十万格中途停供 | 86,280 → 46,682 | 34,493 → 68,501 | 0 → 8 | 3.64 → 5.60 ms |
+
+各工况各做一次 A/B 采样。持续供流拦下 470,570 次无效通知尝试，最长就绪等待从 23.55 秒缩短到 14.35 秒。两组十万格压力测试均约 164 FPS，快转帧时间 P99 分别为 6.78 和 7.07 ms，停供组峰值落后 1 Tick。筛选后的同一窗口内执行了更多实际流体更新，模拟 Tick 的尾部耗时也增加。 [圆石槽](artifacts/runs/fluid-notice-2026-12-10/control-chambers-15/summary.json) · [持续供流](artifacts/runs/fluid-notice-2026-12-10/target-chests-1000-sync-40-fluid-100000/summary.json) · [中途停供](artifacts/runs/fluid-notice-2026-12-10/target-chests-1000-sync-40-fluid-100000-stop-20s/summary.json)
+
+开源对照中，Lithium 对流体状态判断和计划 Tick 的容器采用更廉价的读取与比较，Paper 对每 Tick 的流体处理量单独设置预算。两点分别作为减少入队前的无效工作、保留可测量预算的参考。 [Lithium 实现说明](https://github.com/CaffeineMC/lithium/blob/develop/lithium-fabric-mixin-config.md) · [Paper 流体 Tick 补丁](https://github.com/PaperMC/Paper/blob/main/paper-server/patches/sources/net/minecraft/server/level/ServerLevel.java.patch)
+
 ## 本轮诊断样本
 
 本轮六阶段基线的工作区 76 项测试、格式和严格 Clippy 均通过。窗口回归使用独立存档完成，并用同一存档在 DX12 与 Vulkan 呈现、缩放和重开。

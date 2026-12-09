@@ -17,7 +17,7 @@ use engine_core::{
 use crate::{mesh::MeshWorker, render::Renderer};
 
 pub const WARMUP: u64 = 15;
-const EMPTY_FLUID_COLUMNS: &str = ",,,,,,,,";
+const EMPTY_FLUID_COLUMNS: &str = ",,,,,,,,,";
 
 enum ReplayAction {
     Apply(ControlAction),
@@ -53,7 +53,7 @@ impl Profile {
             BufWriter::new(OpenOptions::new().write(true).create_new(true).open(path)?);
         writeln!(
             output,
-            "event,elapsed_us,tick,present_interval_us,tick_us,backlog,width,height,cached,visible,vertex_bytes,wanted,in_flight,queued,discarded,max_result_age_us,upload_us,hopper_moves,fluid_edits,blended_faces,redraw_us,acquire_us,submit_present_us,surface_misses,failed_acquire_us,terrain_placed,terrain_removed,water_edits,lava_edits,fluid_reactions,drops_spawned,drops_removed,drops_burned,drops_expired,bin_lids_opened,bin_lids_closed,fluid_pending,visible_bins,moving_lids,bin_upload_bytes,fires_spread,fires_extinguished,fires_expired,fluid_examined,fluid_unchanged,fluid_ready,fluid_missing_terrain,fluid_scheduled,fluid_due,fluid_max_ready_wait_ticks,fluid_max_overdue_ticks"
+            "event,elapsed_us,tick,present_interval_us,tick_us,backlog,width,height,cached,visible,vertex_bytes,wanted,in_flight,queued,discarded,max_result_age_us,upload_us,hopper_moves,fluid_edits,blended_faces,redraw_us,acquire_us,submit_present_us,surface_misses,failed_acquire_us,terrain_placed,terrain_removed,water_edits,lava_edits,fluid_reactions,drops_spawned,drops_removed,drops_burned,drops_expired,bin_lids_opened,bin_lids_closed,fluid_pending,visible_bins,moving_lids,bin_upload_bytes,fires_spread,fires_extinguished,fires_expired,fluid_examined,fluid_unchanged,fluid_ready,fluid_missing_terrain,fluid_scheduled,fluid_due,fluid_max_ready_wait_ticks,fluid_max_overdue_ticks,fluid_skipped_notices"
         )?;
         let now = Instant::now();
         Ok(Self {
@@ -100,7 +100,7 @@ impl Profile {
     ) -> io::Result<()> {
         writeln!(
             self.output,
-            "tick,{},{tick},,{elapsed_us},{backlog},,,,,,,,,,,,{},{},,,,,,,{},{},{},{},{},{},{},{},{},{},{},{},,,,{},{},{},{},{},{},{},{},{},{},{}",
+            "tick,{},{tick},,{elapsed_us},{backlog},,,,,,,,,,,,{},{},,,,,,,{},{},{},{},{},{},{},{},{},{},{},{},,,,{},{},{},{},{},{},{},{},{},{},{},{}",
             self.start.elapsed().as_micros(),
             step.hopper_moves,
             step.fluid_edits,
@@ -127,6 +127,7 @@ impl Profile {
             step.fluids.due,
             step.fluids.max_ready_wait,
             step.fluids.max_overdue_wait,
+            step.fluids.skipped_notices,
         )
     }
 

@@ -31,6 +31,7 @@ pub struct FluidActivity {
     pub due: usize,
     pub max_ready_wait: u64,
     pub max_overdue_wait: u64,
+    pub skipped_notices: usize,
 }
 
 impl FluidActivity {
@@ -44,6 +45,7 @@ struct FluidProfile {
     tick: u64,
     ready_since: HashMap<[i32; 3], u64>,
     ready_at: BTreeMap<u64, usize>,
+    skipped_notices: usize,
 }
 
 impl FluidProfile {
@@ -119,6 +121,7 @@ impl FluidTicks {
     pub(crate) fn begin_tick(&mut self, tick: u64) {
         if let Some(profile) = &mut self.profile {
             profile.tick = tick;
+            profile.skipped_notices = 0;
         }
     }
 
@@ -126,6 +129,7 @@ impl FluidTicks {
         let Some(profile) = &self.profile else { return };
         activity.ready = self.queued.len();
         activity.missing_terrain = self.waiting.len();
+        activity.skipped_notices = profile.skipped_notices;
         if let Some((&oldest, _)) = profile.ready_at.first_key_value() {
             activity.max_ready_wait = activity.max_ready_wait.max(profile.tick - oldest);
         }
@@ -159,13 +163,35 @@ impl FluidTicks {
             .chain(HORIZONTAL)
             .chain(HORIZONTAL.map(|[x, _, z]| [x, 1, z]));
         for candidate in offsets.filter_map(|offset| position.checked_offset(offset)) {
-            if world.sample(candidate) != BlockSample::Outside {
-                self.waiting.remove(&candidate);
-                if self.queued.insert(candidate)
-                    && let Some(profile) = &mut self.profile
-                {
-                    profile.mark_ready(candidate);
+            let current = world.sample(candidate);
+            if current == BlockSample::Outside {
+                continue;
+            }
+            self.waiting.remove(&candidate);
+            if let BlockSample::Resident(state) = current
+                && FluidKind::at(state).is_none()
+            {
+                if matches!(state, AIR | FIRE) && self.queued.contains(&candidate) {
+                    continue;
                 }
+                // Empty cells can only gain fluid from above or a horizontal neighbor.
+                // Missing terrain might still contain a supply.
+                if !matches!(state, AIR | FIRE)
+                    || !std::iter::once(UP).chain(HORIZONTAL).any(|offset| {
+                        sample(world, candidate, offset)
+                            .is_none_or(|neighbor| FluidKind::at(neighbor).is_some())
+                    })
+                {
+                    if let Some(profile) = &mut self.profile {
+                        profile.skipped_notices += 1;
+                    }
+                    continue;
+                }
+            }
+            if self.queued.insert(candidate)
+                && let Some(profile) = &mut self.profile
+            {
+                profile.mark_ready(candidate);
             }
         }
     }
@@ -587,6 +613,37 @@ mod tests {
             (0, 0, 1, 1)
         );
         assert!(fluid.clone().profile.is_none());
+    }
+
+    #[test]
+    fn notices_skip_dry_cells_but_keep_dependencies_on_unloaded_terrain() {
+        let dry = BlockPosition([4, 4, 4]);
+        let edge = BlockPosition([15, 4, 4]);
+        let bounds =
+            WorldBounds::new(BlockPosition([0, 0, 0]), BlockPosition([31, 15, 15])).unwrap();
+        let mut world = World::<DenseSection>::with_bounds(bounds, [dry.split().0]).unwrap();
+        world
+            .apply(&[BlockEdit {
+                position: dry,
+                state: STONE,
+            }])
+            .unwrap();
+        let mut fluid = FluidTicks::default();
+        fluid.enable_profile(0);
+        fluid.notice(dry, &world);
+        let mut activity = FluidActivity::default();
+        fluid.observe(&mut activity);
+        assert!(fluid.queued.is_empty());
+        assert_eq!(activity.skipped_notices, 11);
+
+        fluid.notice(edge, &world);
+        assert!(fluid.queued.contains(&edge));
+        fluid.updates(&world, 0, |_| false);
+        assert!(fluid.waiting.contains(&edge));
+        let east = BlockPosition([16, 4, 4]).split().0;
+        assert!(world.insert_section(east, DenseSection::default()));
+        fluid.sections_loaded(&[east]);
+        assert!(fluid.queued.contains(&edge));
     }
 
     #[test]
