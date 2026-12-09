@@ -8,12 +8,12 @@ use crate::{
     Projectile, RayHit, SectionPosition, SlotAction, SmelterModule, SoundCue, TerrainEdit, World,
     WorldSound,
     content::{
-        ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, BIRCH_LEAVES, BIRCH_LOG, BIRCH_PLANKS,
-        BIRCH_SAPLING, COAL_ORE, COBBLESTONE, CROP, DANDELION, DIRT, FARMLAND, FIRE, FOUNDATION,
-        FURNACE, FluidKind, GRASS, HOPPER, IRON_ORE, Inventory, Item, LAVA_SOURCE, LEAVES, LOG,
-        MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS, RIPE_CROP, SAND, SIGNAL_SWITCH,
-        SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SPRING, STONE, Stack, TUFF, WILD_GRASS,
-        YOUNG_CROP, is_flow, is_solid, recipe_by_id, replaceable_vegetation,
+        ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, BIRCH_LOG, BIRCH_PLANKS, COAL_ORE, COBBLESTONE,
+        CROP, DIRT, FARMLAND, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, HOPPER, IRON_ORE,
+        Inventory, Item, LAVA_SOURCE, LOG, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS, RIPE_CROP,
+        SAND, SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SPRING, STONE, Stack,
+        TUFF, WILD_GRASS, YOUNG_CROP, catalog_items, is_flow, is_flower, is_sapling, is_solid,
+        plantable_soil, recipe_by_id, replaceable_vegetation,
     },
     fire::{self, FireActivity, FireTicks},
     fluid::{FluidActivity, FluidTicks},
@@ -22,10 +22,13 @@ use crate::{
     player::Movement,
     projectile::{self, Flight},
     signals::{SignalTicks, toggle_switch},
+    terrain::{hash, vegetation::tree_for},
     vitals::{EXHAUSTION_POINT, FoodPoints, Points, Vitals, feed, spend_food},
 };
 
 const GROW_TICKS: u16 = 480;
+const SAPLING_CHECK_TICKS: u16 = 20;
+const SAPLING_GROW_TICKS: u16 = 600;
 const DROP_LIFETIME: u16 = 6_000;
 const MAX_PROJECTILES: usize = 256;
 
@@ -109,6 +112,12 @@ struct Crop {
     age: u16,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct Sapling {
+    position: BlockPosition,
+    age: u16,
+}
+
 impl Crop {
     fn visual_stage(&self) -> u8 {
         (self.age * 8 / GROW_TICKS).min(7) as u8
@@ -185,6 +194,8 @@ pub struct Survival {
     crafting: CraftingInventory,
     furnaces: Vec<Furnace>,
     crops: Vec<Crop>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    saplings: Vec<Sapling>,
     drops: Vec<GroundDrop>,
     #[serde(default)]
     drop_sequence: u64,
@@ -215,6 +226,7 @@ impl Survival {
             crafting: CraftingInventory::default(),
             furnaces: Vec::new(),
             crops: Vec::new(),
+            saplings: Vec::new(),
             drops: Vec::new(),
             drop_sequence: 0,
             projectiles: Vec::new(),
@@ -372,6 +384,33 @@ impl Survival {
 
     pub fn smelter_module(&self) -> Option<SmelterModule> {
         self.smelter_module
+    }
+
+    pub(crate) fn restore_saplings(
+        &mut self,
+        blocks: &BTreeSet<BlockPosition>,
+    ) -> Result<(), &'static str> {
+        self.saplings
+            .retain(|sapling| blocks.contains(&sapling.position));
+        let tracked: BTreeSet<_> = self
+            .saplings
+            .iter()
+            .map(|sapling| sapling.position)
+            .collect();
+        if tracked.len() != self.saplings.len()
+            || self
+                .saplings
+                .iter()
+                .any(|sapling| sapling.age > SAPLING_GROW_TICKS)
+        {
+            return Err("invalid sapling growth state");
+        }
+        self.saplings.extend(
+            blocks
+                .difference(&tracked)
+                .map(|&position| Sapling { position, age: 0 }),
+        );
+        Ok(())
     }
 
     pub(crate) fn valid(
@@ -692,9 +731,7 @@ impl Survival {
             ControlAction::EditTerrain(edit) => self.edit_terrain(edit, player, world, changed),
             ControlAction::GiveDirectItem { item, count } => {
                 if !(1..=64).contains(&count)
-                    || !crate::content::DIRECT_ITEMS
-                        .iter()
-                        .any(|&(_, entry)| entry == Some(item))
+                    || !catalog_items().any(|(_, entry)| entry == Some(item))
                 {
                     return Err("Invalid direct item or quantity");
                 }
@@ -883,6 +920,7 @@ impl Survival {
         }
         self.rules.apply(world, changed, &edits);
         self.crops.retain(|crop| crop.position != block);
+        self.saplings.retain(|sapling| sapling.position != block);
         if let Some(index) = self.furnaces.iter().position(|f| f.position == block) {
             let furnace = self.furnaces.remove(index);
             produce.extend(furnace.fuel);
@@ -1040,8 +1078,18 @@ impl Survival {
         {
             return Err("Placement blocked");
         }
+        if (is_sapling(state) || is_flower(state))
+            && !offset(position, -1)
+                .and_then(|below| world.block(below))
+                .is_some_and(plantable_soil)
+        {
+            return Err("Plant needs soil");
+        }
         let edit = BlockEdit { position, state };
         self.rules.apply(world, changed, &[edit]);
+        if is_sapling(state) {
+            self.saplings.push(Sapling { position, age: 0 });
+        }
         if held.item == Item::LavaBucket {
             let bucket = Stack::new(Item::Bucket, 1);
             if held.count == 1 {
@@ -1450,6 +1498,66 @@ impl Survival {
         (activity, fire)
     }
 
+    fn grow_saplings(
+        &mut self,
+        tick: u64,
+        player: Player,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) {
+        if !tick.is_multiple_of(u64::from(SAPLING_CHECK_TICKS)) {
+            return;
+        }
+        let mut uprooted = Vec::new();
+        self.saplings.retain_mut(|sapling| {
+            let root = sapling.position;
+            let Some(tree) = world
+                .block(root)
+                .filter(|&state| is_sapling(state))
+                .and_then(tree_for)
+            else {
+                return false;
+            };
+            let Some(soil) = offset(root, -1).and_then(|below| world.block(below)) else {
+                return true;
+            };
+            if !plantable_soil(soil) {
+                self.rules.apply(
+                    world,
+                    changed,
+                    &[BlockEdit {
+                        position: root,
+                        state: AIR,
+                    }],
+                );
+                uprooted.push((root, tree.item));
+                return false;
+            }
+            sapling.age = (sapling.age + SAPLING_CHECK_TICKS).min(SAPLING_GROW_TICKS);
+            if sapling.age < SAPLING_GROW_TICKS {
+                return true;
+            }
+            let [x, y, z] = root.0;
+            let shape = hash(self.seed ^ y as u64, x, z);
+            let mut edits = Vec::new();
+            let mut blocked = false;
+            tree.cells(root, shape, |position, state| {
+                blocked |= world.block(position).is_none_or(|existing| {
+                    existing != AIR && position != root && !replaceable_vegetation(existing)
+                }) || player.overlaps(position);
+                edits.push(BlockEdit { position, state });
+            });
+            if blocked {
+                return true;
+            }
+            self.rules.apply(world, changed, &edits);
+            false
+        });
+        for (position, item) in uprooted {
+            self.spawn_drop(position, Stack::new(item, 1), 10);
+        }
+    }
+
     pub(crate) fn tick(
         &mut self,
         tick: u64,
@@ -1492,6 +1600,7 @@ impl Survival {
                 changed.insert(crop.position.split().0);
             }
         }
+        self.grow_saplings(tick, player, world, changed);
         let alive = self.is_alive();
         let hotbar_before: [_; 9] = std::array::from_fn(|slot| self.inventory.held(slot));
         self.drops.retain_mut(|drop| {
@@ -1678,6 +1787,9 @@ impl WorldRules {
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
+    if let Some(tree) = tree_for(state) {
+        return Ok(vec![Stack::new(tree.item, 1)]);
+    }
     let item = match state {
         STONE | ANDESITE | TUFF => Item::Stone,
         COBBLESTONE => Item::Cobblestone,
@@ -1686,8 +1798,6 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         LOG => Item::Log,
         BIRCH_LOG => Item::BirchLog,
         BIRCH_PLANKS => Item::BirchPlanks,
-        BIRCH_LEAVES | BIRCH_SAPLING => Item::BirchSapling,
-        DANDELION => Item::Dandelion,
         COAL_ORE => Item::Coal,
         IRON_ORE => Item::IronOre,
         PLANKS => Item::Planks,
@@ -1701,12 +1811,11 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         ACTUATOR | ACTUATOR_ON => Item::Actuator,
         WILD_GRASS | CROP | YOUNG_CROP => Item::Seeds,
         crate::content::RIVER_GRASS => Item::Seagrass,
-        LEAVES | MODULE_SMELTER => return Ok(Vec::new()),
+        MODULE_SMELTER => return Ok(Vec::new()),
         RIPE_CROP => return Ok(vec![Stack::new(Item::Wheat, 1), Stack::new(Item::Seeds, 2)]),
         FOUNDATION => return Err("Foundation cannot be mined"),
-        _ => crate::content::DIRECT_ITEMS
-            .iter()
-            .filter_map(|&(_, item)| item)
+        _ => catalog_items()
+            .filter_map(|(_, item)| item)
             .find(|&item| item.block() == Some(state))
             .ok_or("No harvestable block")?,
     };

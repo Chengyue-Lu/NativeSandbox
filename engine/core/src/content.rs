@@ -78,7 +78,21 @@ pub const BIRCH_LEAVES: BlockState = 93;
 pub const BIRCH_PLANKS: BlockState = 94;
 pub const DANDELION: BlockState = 95;
 pub const BIRCH_SAPLING: BlockState = 96;
-pub const LAST_BLOCK: BlockState = BIRCH_SAPLING;
+pub const OAK_SAPLING: BlockState = 97;
+pub const SPRUCE_SAPLING: BlockState = 98;
+pub const POPLAR_SAPLING: BlockState = 99;
+pub const APPLE_SAPLING: BlockState = 100;
+pub const ACACIA_SAPLING: BlockState = 101;
+pub const POPPY: BlockState = 102;
+pub const DAISY: BlockState = 103;
+pub const CORNFLOWER: BlockState = 104;
+pub const IRIS: BlockState = 105;
+pub const GENTIAN: BlockState = 106;
+pub const SPRUCE_LEAVES: BlockState = 107;
+pub const POPLAR_LEAVES: BlockState = 108;
+pub const APPLE_LEAVES: BlockState = 109;
+pub const ACACIA_LEAVES: BlockState = 110;
+pub const LAST_BLOCK: BlockState = ACACIA_LEAVES;
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -189,6 +203,20 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:birch_planks",
     "sandbox:dandelion",
     "sandbox:birch_sapling",
+    "sandbox:oak_sapling",
+    "sandbox:spruce_sapling",
+    "sandbox:poplar_sapling",
+    "sandbox:apple_sapling",
+    "sandbox:acacia_sapling",
+    "sandbox:poppy",
+    "sandbox:daisy",
+    "sandbox:cornflower",
+    "sandbox:iris",
+    "sandbox:gentian",
+    "sandbox:spruce_leaves",
+    "sandbox:poplar_leaves",
+    "sandbox:apple_leaves",
+    "sandbox:acacia_leaves",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -203,23 +231,27 @@ pub fn block_state(name: &str) -> Option<BlockState> {
 }
 
 pub fn is_leaves(state: BlockState) -> bool {
-    matches!(state, LEAVES | BIRCH_LEAVES)
+    matches!(state, LEAVES | BIRCH_LEAVES | SPRUCE_LEAVES..=ACACIA_LEAVES)
+}
+
+pub fn is_flower(state: BlockState) -> bool {
+    matches!(state, DANDELION | POPPY..=GENTIAN)
+}
+
+pub fn is_sapling(state: BlockState) -> bool {
+    (BIRCH_SAPLING..=ACACIA_SAPLING).contains(&state)
+}
+
+pub(crate) fn plantable_soil(state: BlockState) -> bool {
+    matches!(state, DIRT | GRASS | COARSE_DIRT | PODZOL)
 }
 
 pub fn is_plant(state: BlockState) -> bool {
     matches!(
         state,
-        WILD_GRASS
-            | CROP
-            | YOUNG_CROP
-            | RIPE_CROP
-            | FERN
-            | BUSH
-            | SEAGRASS
-            | RIVER_GRASS
-            | DANDELION
-            | BIRCH_SAPLING
-    )
+        WILD_GRASS | CROP | YOUNG_CROP | RIPE_CROP | FERN | BUSH | SEAGRASS | RIVER_GRASS
+    ) || is_flower(state)
+        || is_sapling(state)
 }
 
 pub fn is_solid(state: BlockState) -> bool {
@@ -252,7 +284,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
     }
     match state {
         WILD_GRASS | FERN | BUSH | SEAGRASS | RIVER_GRASS => [[0.1, 0.0, 0.1], [0.9, 0.8, 0.9]],
-        DANDELION | BIRCH_SAPLING => [[0.25, 0.0, 0.25], [0.75, 0.65, 0.75]],
+        _ if is_flower(state) || is_sapling(state) => [[0.25, 0.0, 0.25], [0.75, 0.65, 0.75]],
         TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
         SEA_PICKLE => [[0.19, 0.0, 0.19], [0.81, 0.45, 0.81]],
         _ => {
@@ -263,7 +295,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
 }
 
 pub(crate) fn replaceable_vegetation(state: BlockState) -> bool {
-    matches!(state, WILD_GRASS | FERN | BUSH | SEAGRASS | DANDELION)
+    matches!(state, WILD_GRASS | FERN | BUSH | SEAGRASS) || is_flower(state)
 }
 
 pub fn is_flow(state: BlockState) -> bool {
@@ -378,8 +410,9 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         PLANKS | BIRCH_PLANKS | WOOD_SLAB | CRAFTING_TABLE | BARREL => 45_u16.div_ceil(axe_speed),
         DIRT | GRASS | FARMLAND | SAND | COARSE_DIRT | PODZOL | MUD | GRAVEL | CLAY
         | SNOW_BLOCK => 15_u16.div_ceil(shovel_speed),
-        LEAVES | BIRCH_LEAVES if item == Some(Item::Hoe) => 2,
-        LEAVES | BIRCH_LEAVES | FROSTED_GLASS => 6,
+        _ if is_leaves(state) && item == Some(Item::Hoe) => 2,
+        FROSTED_GLASS => 6,
+        _ if is_leaves(state) => 6,
         OUTPUT_BIN | HOPPER => 45,
         _ => 1,
     }
@@ -475,6 +508,16 @@ pub enum Item {
     BirchPlanks,
     BirchSapling,
     Dandelion,
+    OakSapling,
+    SpruceSapling,
+    PoplarSapling,
+    AppleSapling,
+    AcaciaSapling,
+    Poppy,
+    Daisy,
+    Cornflower,
+    Iris,
+    Gentian,
 }
 
 impl Item {
@@ -580,6 +623,16 @@ impl Item {
             Self::BirchPlanks => "Birch planks",
             Self::BirchSapling => "Birch sapling",
             Self::Dandelion => "Dandelion",
+            Self::OakSapling => "Oak sapling",
+            Self::SpruceSapling => "Spruce sapling",
+            Self::PoplarSapling => "Poplar sapling",
+            Self::AppleSapling => "Apple sapling",
+            Self::AcaciaSapling => "Acacia sapling",
+            Self::Poppy => "Poppy",
+            Self::Daisy => "Oxeye daisy",
+            Self::Cornflower => "Cornflower",
+            Self::Iris => "Iris",
+            Self::Gentian => "Gentian",
         }
     }
 
@@ -634,6 +687,16 @@ impl Item {
             Self::BirchPlanks => Some(BIRCH_PLANKS),
             Self::BirchSapling => Some(BIRCH_SAPLING),
             Self::Dandelion => Some(DANDELION),
+            Self::OakSapling => Some(OAK_SAPLING),
+            Self::SpruceSapling => Some(SPRUCE_SAPLING),
+            Self::PoplarSapling => Some(POPLAR_SAPLING),
+            Self::AppleSapling => Some(APPLE_SAPLING),
+            Self::AcaciaSapling => Some(ACACIA_SAPLING),
+            Self::Poppy => Some(POPPY),
+            Self::Daisy => Some(DAISY),
+            Self::Cornflower => Some(CORNFLOWER),
+            Self::Iris => Some(IRIS),
+            Self::Gentian => Some(GENTIAN),
             _ => None,
         }
     }
@@ -741,18 +804,31 @@ pub const DIRECT_ITEMS: [(&str, Option<Item>); 60] = [
     ("minecraft:compass", Some(Item::Compass)),
 ];
 
+const VEGETATION_ITEMS: &[(&str, Option<Item>)] = &[
+    ("minecraft:birch_log", Some(Item::BirchLog)),
+    ("minecraft:birch_planks", Some(Item::BirchPlanks)),
+    ("minecraft:birch_sapling", Some(Item::BirchSapling)),
+    ("minecraft:dandelion", Some(Item::Dandelion)),
+    ("minecraft:oak_sapling", Some(Item::OakSapling)),
+    ("minecraft:spruce_sapling", Some(Item::SpruceSapling)),
+    ("sandbox:poplar_sapling", Some(Item::PoplarSapling)),
+    ("sandbox:apple_sapling", Some(Item::AppleSapling)),
+    ("minecraft:acacia_sapling", Some(Item::AcaciaSapling)),
+    ("minecraft:poppy", Some(Item::Poppy)),
+    ("minecraft:oxeye_daisy", Some(Item::Daisy)),
+    ("minecraft:cornflower", Some(Item::Cornflower)),
+    ("sandbox:iris", Some(Item::Iris)),
+    ("sandbox:gentian", Some(Item::Gentian)),
+];
+
+pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
+    DIRECT_ITEMS.iter().chain(VEGETATION_ITEMS).copied()
+}
+
 pub fn direct_item(id: &str) -> Option<Item> {
-    DIRECT_ITEMS
-        .iter()
-        .find(|&&(name, _)| name == id)
-        .and_then(|&(_, item)| item)
-        .or(match id {
-            "minecraft:birch_log" => Some(Item::BirchLog),
-            "minecraft:birch_planks" => Some(Item::BirchPlanks),
-            "minecraft:birch_sapling" => Some(Item::BirchSapling),
-            "minecraft:dandelion" => Some(Item::Dandelion),
-            _ => None,
-        })
+    catalog_items()
+        .find(|&(name, _)| name == id)
+        .and_then(|(_, item)| item)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use engine_core::content::{DIRECT_ITEMS, direct_item};
+use engine_core::content::{catalog_items, direct_item};
 use engine_core::{BlockPosition, BlockState, ControlAction, Game, SECTION_BLOCKS, SmelterModule};
 use serde_json::{Value, json};
 
@@ -542,9 +542,8 @@ fn send_request(session: &Path, document: &Value) -> io::Result<Value> {
 pub(crate) fn run_cli(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     let arguments: Vec<_> = arguments.collect();
     if arguments.as_slice() == ["catalog"] {
-        let items: Vec<_> = DIRECT_ITEMS
-            .iter()
-            .map(|&(id, item)| {
+        let items: Vec<_> = catalog_items()
+            .map(|(id, item)| {
                 json!({
                     "id": id,
                     "name": item.map_or("Air", |item| item.label()),

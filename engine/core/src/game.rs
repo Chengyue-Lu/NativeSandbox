@@ -236,7 +236,8 @@ const VEGETATION_GENERATOR_VERSION: u8 = 5;
 const RIVERBANKS_GENERATOR_VERSION: u8 = 6;
 const RIVERBEDS_GENERATOR_VERSION: u8 = 7;
 const FORESTS_GENERATOR_VERSION: u8 = 8;
-const GEOLOGY_GENERATOR_VERSION: u8 = 9;
+const TEMPERATE_GENERATOR_VERSION: u8 = 9;
+const GEOLOGY_GENERATOR_VERSION: u8 = 10;
 
 impl StreamState {
     fn geology_profile(&self) -> Option<geology::Profile> {
@@ -248,7 +249,8 @@ impl StreamState {
             RIVERBANKS_GENERATOR_VERSION => Some(geology::Profile::Riverbanks),
             RIVERBEDS_GENERATOR_VERSION => Some(geology::Profile::Riverbeds),
             FORESTS_GENERATOR_VERSION => Some(geology::Profile::Forests),
-            GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::Temperate),
+            TEMPERATE_GENERATOR_VERSION => Some(geology::Profile::Temperate),
+            GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::Flora),
             _ => None,
         }
     }
@@ -553,7 +555,7 @@ impl Game {
     }
 
     pub fn geology_world(seed: u64) -> Self {
-        let profile = geology::Profile::Temperate;
+        let profile = geology::Profile::Flora;
         Self::new_streaming_world(
             seed,
             GEOLOGY_GENERATOR_VERSION,
@@ -1051,6 +1053,7 @@ impl Game {
                 RIVERBANKS_GENERATOR_VERSION,
                 RIVERBEDS_GENERATOR_VERSION,
                 FORESTS_GENERATOR_VERSION,
+                TEMPERATE_GENERATOR_VERSION,
                 GEOLOGY_GENERATOR_VERSION,
             ]
             .contains(&state.generator_version)
@@ -1086,6 +1089,7 @@ impl Game {
         let mut found_relays = BTreeSet::new();
         let mut furnace_blocks = BTreeSet::new();
         let mut crop_blocks = BTreeSet::new();
+        let mut sapling_blocks = BTreeSet::new();
         let mut bin_blocks = BTreeSet::new();
         let mut hopper_blocks = BTreeSet::new();
         for (section, states) in sections {
@@ -1122,6 +1126,9 @@ impl Game {
                     CROP | YOUNG_CROP | RIPE_CROP => {
                         crop_blocks.insert(position);
                     }
+                    state if crate::content::is_sapling(state) => {
+                        sapling_blocks.insert(position);
+                    }
                     OUTPUT_BIN => {
                         bin_blocks.insert(position);
                     }
@@ -1146,6 +1153,7 @@ impl Game {
             mode.init_spawn(player);
             mode.restore_devices()?;
             mode.restore_food()?;
+            mode.restore_saplings(&sapling_blocks)?;
             if !mode.valid(
                 &world,
                 tick,
@@ -1158,6 +1166,7 @@ impl Game {
             }
         } else if !furnace_blocks.is_empty()
             || !crop_blocks.is_empty()
+            || !sapling_blocks.is_empty()
             || !bin_blocks.is_empty()
             || !hopper_blocks.is_empty()
         {

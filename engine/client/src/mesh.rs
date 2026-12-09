@@ -17,9 +17,9 @@ use engine_core::{
     AIR, BlockPosition, BlockState, DenseSection, FireShape, GroundDrop, Projectile, RayHit,
     SECTION_EDGE, SectionPosition, Survival, TerrainPreview, World, WorldBounds,
     content::{
-        self, BIRCH_SAPLING, BUSH, CROP, DANDELION, FARMLAND, FERN, FIRE, FROSTED_GLASS, FluidKind,
-        GLASS, GLASS_PANE, HOPPER, ICE, OUTPUT_BIN, RIPE_CROP, RIVER_GRASS, SEA_PICKLE, SEAGRASS,
-        SNOW, STONE, TINTED_GLASS, TORCH, WILD_GRASS, WOOD_SLAB, YOUNG_CROP,
+        self, BUSH, CROP, FARMLAND, FERN, FIRE, FROSTED_GLASS, FluidKind, GLASS, GLASS_PANE,
+        HOPPER, ICE, OUTPUT_BIN, RIPE_CROP, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, STONE,
+        TINTED_GLASS, TORCH, WILD_GRASS, WOOD_SLAB, YOUNG_CROP,
     },
     lighting::{self, LightCell, LightLevel, SKY_COLUMN_COUNT, SkyColumn},
 };
@@ -40,10 +40,12 @@ impl Voxel for Cell {
         match self.0 {
             None
             | Some(
-                AIR | OUTPUT_BIN | FIRE | WILD_GRASS | FERN | BUSH | DANDELION | BIRCH_SAPLING
-                | SEAGRASS | SEA_PICKLE | TORCH | GLASS_PANE | HOPPER | CROP | YOUNG_CROP
-                | RIPE_CROP,
+                AIR | OUTPUT_BIN | FIRE | WILD_GRASS | FERN | BUSH | SEAGRASS | SEA_PICKLE | TORCH
+                | GLASS_PANE | HOPPER | CROP | YOUNG_CROP | RIPE_CROP,
             ) => VoxelVisibility::Empty,
+            Some(state) if content::is_flower(state) || content::is_sapling(state) => {
+                VoxelVisibility::Empty
+            }
             Some(state)
                 if content::is_plant(state)
                     || content::is_leaves(state)
@@ -889,12 +891,25 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
             for x in PADDING..end {
                 let minimum = [x, y, z];
                 let state = cell_at(cells, minimum).0;
-                if let Some(
-                    special @ (FIRE | WILD_GRASS | FERN | BUSH | DANDELION | BIRCH_SAPLING
-                    | SEAGRASS | RIVER_GRASS | SEA_PICKLE | TORCH | GLASS_PANE | HOPPER
-                    | CROP | YOUNG_CROP | RIPE_CROP),
-                ) = state
-                {
+                if let Some(special) = state.filter(|&block| {
+                    content::is_flower(block)
+                        || content::is_sapling(block)
+                        || matches!(
+                            block,
+                            FIRE | WILD_GRASS
+                                | FERN
+                                | BUSH
+                                | SEAGRASS
+                                | RIVER_GRASS
+                                | SEA_PICKLE
+                                | TORCH
+                                | GLASS_PANE
+                                | HOPPER
+                                | CROP
+                                | YOUNG_CROP
+                                | RIPE_CROP
+                        )
+                }) {
                     let position = BlockPosition(std::array::from_fn(|axis| {
                         origin[axis] + minimum[axis] as i32 - PADDING as i32
                     }));
@@ -1244,7 +1259,7 @@ fn crossed_quads(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], state: u32) {
     let height = match state {
         TORCH => 0.75,
         SEA_PICKLE => 0.45,
-        DANDELION | BIRCH_SAPLING => 0.65,
+        _ if content::is_flower(state) || content::is_sapling(state) => 0.65,
         _ => 0.8,
     };
     let layer = surface_layer(state, [0, 0, 1], false);

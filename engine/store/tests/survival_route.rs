@@ -41,6 +41,80 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
+    use engine_core::content::{SPRUCE_LEAVES, SPRUCE_SAPLING};
+
+    let root = BlockPosition([11, 1, 7]);
+    let ground = BlockPosition([11, 0, 7]);
+    let obstruction = BlockPosition([11, 4, 7]);
+    let mut snapshot = Game::runtime_lab().snapshot();
+    snapshot.player.feet = [11.5, 1.0, 10.5];
+    snapshot.player.pitch = -0.51;
+    let mut game = Game::restore(snapshot).unwrap();
+    let edit = |position, state| {
+        Action::Control(ControlAction::EditTerrain(TerrainEdit::Set(BlockEdit {
+            position,
+            state,
+        })))
+    };
+    game.step(
+        Motion::default(),
+        &[edit(ground, GRASS), edit(obstruction, STONE)],
+    );
+    assert_eq!(game.aim().map(|hit| hit.block), Some(ground));
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveDirectItem {
+            item: Item::SpruceSapling,
+            count: 1,
+        })],
+    );
+    let slot = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(|stack| stack.is_some_and(|stack| stack.item == Item::SpruceSapling))
+        .unwrap();
+    game.step(
+        Motion::default(),
+        &[Action::Survival(SurvivalAction::Place(slot))],
+    );
+    assert_eq!(game.world().block(root), Some(SPRUCE_SAPLING));
+    for _ in 0..360 {
+        game.step(Motion::default(), &[]);
+    }
+
+    let path = Scratch::new();
+    let mut store = WorldStore::open(&path.0).unwrap();
+    store.save(&game).unwrap();
+    let mut reopened = store.load().unwrap().unwrap();
+    for _ in 0..260 {
+        reopened.step(Motion::default(), &[]);
+    }
+    assert_eq!(reopened.world().block(root), Some(SPRUCE_SAPLING));
+    assert_eq!(reopened.world().block(obstruction), Some(STONE));
+    reopened.step(Motion::default(), &[edit(obstruction, AIR)]);
+    for _ in 0..20 {
+        reopened.step(Motion::default(), &[]);
+    }
+    assert_eq!(reopened.world().block(root), Some(LOG));
+    assert!(reopened.world().section_positions().any(|page| {
+        reopened
+            .world()
+            .section_states(page)
+            .unwrap()
+            .any(|state| state == SPRUCE_LEAVES)
+    }));
+    store.save(&reopened).unwrap();
+    assert_eq!(
+        store.load().unwrap().unwrap().snapshot(),
+        reopened.snapshot()
+    );
+}
+
+#[test]
 fn saving_after_leaving_ice_keeps_the_same_braking_trajectory() {
     let path = Scratch::new();
     let mut snapshot = Game::runtime_lab().snapshot();

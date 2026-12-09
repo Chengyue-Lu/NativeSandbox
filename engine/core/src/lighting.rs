@@ -2,8 +2,8 @@ use crate::{
     BlockPosition, BlockState, DenseSection, Game, SECTION_EDGE, SectionPosition, TerrainPreview,
     Weather, World,
     content::{
-        self, BIRCH_LEAVES, FARMLAND, FIRE, FROSTED_GLASS, FURNACE, FluidKind, GLASS, GLASS_PANE,
-        HOPPER, ICE, LAMP, LEAVES, MODULE_SMELTER, OUTPUT_BIN, SNOW, TORCH, WOOD_SLAB,
+        self, FARMLAND, FIRE, FROSTED_GLASS, FURNACE, FluidKind, GLASS, GLASS_PANE, HOPPER, ICE,
+        LAMP, MODULE_SMELTER, OUTPUT_BIN, SNOW, TORCH, WOOD_SLAB,
     },
 };
 
@@ -46,7 +46,8 @@ pub fn emission(state: BlockState, lit_furnace: bool) -> u8 {
 fn opacity(state: BlockState) -> u8 {
     match state {
         GLASS | FROSTED_GLASS | GLASS_PANE | OUTPUT_BIN | HOPPER | WOOD_SLAB | SNOW | FARMLAND => 0,
-        LEAVES | BIRCH_LEAVES | ICE => 1,
+        ICE => 1,
+        state if content::is_leaves(state) => 1,
         state if FluidKind::at(state).is_some() => 1,
         state if content::is_solid(state) => MAX_LIGHT,
         _ => 0,
