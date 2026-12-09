@@ -708,6 +708,13 @@ struct Canvas {
     scale: f32,
 }
 
+#[derive(Clone, Copy)]
+enum ItemIconSize {
+    Regular,
+    GuiSlot,
+    Compact,
+}
+
 impl Canvas {
     fn polygon(&mut self, points: &[[f32; 2]], color: [f32; 4]) {
         for pair in points[1..].windows(2) {
@@ -834,7 +841,7 @@ impl Canvas {
         self.hotbar_selection([x + (position * 20.0 - 1.0) * s, y - s, 24.0 * s, 23.0 * s]);
         for (i, (stack, pickup)) in slots.iter().zip(pickups).enumerate() {
             if let Some(stack) = stack {
-                self.stack_with_size(slot_rect(i), *stack, false, pickup);
+                self.stack_with_size(slot_rect(i), *stack, ItemIconSize::GuiSlot, pickup);
             }
         }
         self.scale = old_scale;
@@ -886,10 +893,10 @@ impl Canvas {
         );
     }
 
-    fn slot_hint(&mut self, rect: [f32; 4], slot: InventorySlot) {
+    fn slot_hint(&mut self, rect: [f32; 4], slot: InventorySlot, size: ItemIconSize) {
         if let Some(tile) = crate::materials::slot_hint_tile(slot) {
             self.quad(
-                self.item_rect(rect, matches!(slot, InventorySlot::Equipment(_))),
+                self.item_rect(rect, matches!(slot, InventorySlot::Equipment(_)), size),
                 [1.0; 4],
                 tile,
             );
@@ -1266,7 +1273,7 @@ impl Canvas {
                 self.well(rect, false);
             }
             if let Some(stack) = stack {
-                self.stack_with_size(rect, stack, true, None);
+                self.stack_with_size(rect, stack, ItemIconSize::Compact, None);
             }
         }
         if let Some(progress) = mining {
@@ -1507,35 +1514,40 @@ impl Canvas {
         self.status_track([x, y, text_x - x - 6.0 * self.scale, h])
     }
 
-    fn item_rect(&self, [x, y, w, h]: [f32; 4], equipment: bool) -> [f32; 4] {
-        let size = (h * if equipment { 0.81 } else { 0.69 }).min(w - 5.0);
+    fn item_rect(&self, [x, y, w, h]: [f32; 4], equipment: bool, mode: ItemIconSize) -> [f32; 4] {
+        if matches!(mode, ItemIconSize::GuiSlot) {
+            // The pack and HUD use two canvas units per GUI pixel.
+            let size = (16.0 * 2.0 * self.scale).min(w).min(h);
+            let left = (x + (w - size) * 0.5).round();
+            let top = (y + (h - size) * 0.5).round();
+            return [left, top, size, size];
+        }
+        let (size, lift) = if matches!(mode, ItemIconSize::Compact) {
+            (h * 0.86, self.scale)
+        } else {
+            (
+                (h * if equipment { 0.81 } else { 0.69 }).min(w - 5.0),
+                1.7 * self.scale,
+            )
+        };
         let left = x + (w - size) / 2.0;
-        let top = y + (h - size) / 2.0 - 1.7 * self.scale;
+        let top = y + (h - size) / 2.0 - lift;
         [left, top, size, size]
     }
 
     fn stack(&mut self, rect: [f32; 4], stack: Stack) {
-        self.stack_with_size(rect, stack, false, None);
+        self.stack_with_size(rect, stack, ItemIconSize::Regular, None);
     }
 
     fn stack_with_size(
         &mut self,
         rect @ [x, y, w, h]: [f32; 4],
         stack: Stack,
-        compact: bool,
+        mode: ItemIconSize,
         pickup: Option<(HotbarPickup, f32)>,
     ) {
-        let [left, top, size, _] = if compact {
-            let size = 0.86 * h;
-            [
-                x + (w - size) / 2.0,
-                y + (h - size) / 2.0 - self.scale,
-                size,
-                size,
-            ]
-        } else {
-            self.item_rect(rect, stack.item.equipment_slot().is_some())
-        };
+        let [left, top, size, _] =
+            self.item_rect(rect, stack.item.equipment_slot().is_some(), mode);
         let icon_start = self.vertices.len();
         if let Some(tile) = crate::materials::item_sprite(stack.item) {
             self.quad([left, top, size, size], [1.0; 4], tile);
@@ -1580,6 +1592,7 @@ impl Canvas {
                 [0.44, 0.8, 0.39, 1.0],
             );
         } else if stack.count > 1 {
+            let compact = matches!(mode, ItemIconSize::Compact);
             let inset = if compact { [2.3, 2.4] } else { [4.6, 4.3] };
             let lift = match pickup {
                 Some((HotbarPickup::StackIncreased, amount)) => 3.0 * amount,
@@ -1848,6 +1861,11 @@ impl Canvas {
             self.slot_hover_back(rect);
         }
         let mut hover = None;
+        let icon_size = if player_pack {
+            ItemIconSize::GuiSlot
+        } else {
+            ItemIconSize::Regular
+        };
         for slot in PackLayout::slots(station) {
             let rect = layout.slot(station, slot);
             let stack = match slot {
@@ -1860,12 +1878,12 @@ impl Canvas {
                 InventorySlot::Result => result,
             };
             if let Some(stack) = stack {
-                self.stack(rect, stack);
+                self.stack_with_size(rect, stack, icon_size, None);
                 if hovered_slot == Some(slot) {
                     hover = Some(stack);
                 }
             } else {
-                self.slot_hint(rect, slot);
+                self.slot_hint(rect, slot, icon_size);
             }
         }
         if let Some(rect) = highlight {
@@ -2446,8 +2464,13 @@ mod icon_tests {
             &rect[2..],
             &layout.slot(CraftingStation::Player, InventorySlot::Bag(9))[2..]
         );
-        hint.slot_hint(rect, slot);
-        gear.stack(rect, Stack::new(Item::WorkHelmet, 1));
+        hint.slot_hint(rect, slot, ItemIconSize::GuiSlot);
+        gear.stack_with_size(
+            rect,
+            Stack::new(Item::WorkHelmet, 1),
+            ItemIconSize::GuiSlot,
+            None,
+        );
         assert_eq!(hint.vertices.len(), 6);
         assert!(
             hint.vertices
@@ -2456,6 +2479,59 @@ mod icon_tests {
                 .eq(gear.vertices.iter().map(|v| v.position))
         );
         assert_ne!(hint.vertices[0].tile, gear.vertices[0].tile);
+    }
+
+    #[test]
+    fn personal_inventory_and_world_hotbar_use_sixteen_gui_pixel_item_quads() {
+        let station = CraftingStation::Player;
+        let mut game = Game::runtime_lab();
+        let tile = crate::materials::item_sprite(Item::StonePick).unwrap();
+        let scale = inventory_gui_scale(canvas().size);
+
+        let mut bar = canvas();
+        bar.hotbar(
+            &game.survival().unwrap().inventory().slots()[..9],
+            0.0,
+            scale,
+            [None; 9],
+        );
+        let bar_left = ((bar.size[0] - 182.0 * scale) * 0.5).floor();
+        let bar_icon = [bar_left + 43.0 * scale, bar.size[1] - 19.0 * scale];
+
+        game.step(
+            engine_core::Motion::default(),
+            &[engine_core::Action::Survival(
+                engine_core::SurvivalAction::Inventory {
+                    station,
+                    action: engine_core::SlotAction::Swap(InventorySlot::Bag(9), 2),
+                },
+            )],
+        );
+        let mut pack = canvas();
+        pack.pack(&game, station, 0, None, 0.0);
+        let [pack_x, pack_y, _, _] =
+            PackLayout::new(pack.size, station).slot(station, InventorySlot::Bag(9));
+
+        for (layer, [x, y]) in [(bar, bar_icon), (pack, [pack_x.round(), pack_y.round()])] {
+            let pixels: Vec<_> = layer
+                .vertices
+                .iter()
+                .filter(|v| v.tile == tile)
+                .map(|v| {
+                    [
+                        (v.position[0] + 1.0) * layer.size[0] * 0.5,
+                        (1.0 - v.position[1]) * layer.size[1] * 0.5,
+                    ]
+                })
+                .collect();
+            assert_eq!(pixels.len(), 6);
+            for (axis, start) in [x, y].into_iter().enumerate() {
+                let low = pixels.iter().map(|p| p[axis]).reduce(f32::min).unwrap();
+                let high = pixels.iter().map(|p| p[axis]).reduce(f32::max).unwrap();
+                assert!((low - start).abs() < 0.001);
+                assert!((high - start - 16.0 * scale).abs() < 0.001);
+            }
+        }
     }
 
     #[test]
@@ -2495,7 +2571,7 @@ mod icon_tests {
             hud.stack_with_size(
                 [4.0, 4.0, 40.0, 40.0],
                 Stack::new(Item::Stone, count),
-                false,
+                ItemIconSize::Regular,
                 pickup,
             );
             hud.vertices
