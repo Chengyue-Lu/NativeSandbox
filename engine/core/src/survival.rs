@@ -697,16 +697,32 @@ impl Survival {
                 {
                     return Err("Invalid direct item or quantity");
                 }
-                let mut trial = self.inventory.clone();
-                if trial.deposit(Stack::new(item, count)) != 0 {
-                    return Err("Inventory is full");
+                self.receive_items(Stack::new(item, count))
+            }
+            ControlAction::GiveCatalogItem {
+                item,
+                count,
+                remaining_durability,
+            } => {
+                if !self.is_alive() || !(1..=64).contains(&count) {
+                    return Err("Invalid player or quantity");
                 }
-                self.inventory = trial;
-                Ok(item.label())
+                let unit = Stack::catalog_item(item, remaining_durability)
+                    .ok_or("Invalid remaining durability")?;
+                self.receive_items(unit.with_count(count))
             }
             ControlAction::SetSparseTrees(_) => Err("Terrain command requires the world host"),
             ControlAction::SetBinLids { .. } => Err("Bin command requires the world host"),
         }
+    }
+
+    fn receive_items(&mut self, stack: Stack) -> Result<&'static str, &'static str> {
+        let mut trial = self.inventory.clone();
+        if trial.deposit(stack) != 0 {
+            return Err("Inventory is full");
+        }
+        self.inventory = trial;
+        Ok(stack.item.label())
     }
 
     fn edit_terrain(

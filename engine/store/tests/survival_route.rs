@@ -41,6 +41,58 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn catalog_grant_keeps_exact_durability_after_reopen_and_rejects_partial_deposits() {
+    let path = Scratch::new();
+    let mut store = WorldStore::open(&path.0).unwrap();
+    let mut game = Game::survival_world(1122);
+    let grant = |item, count, remaining_durability| {
+        Action::Control(ControlAction::GiveCatalogItem {
+            item,
+            count,
+            remaining_durability,
+        })
+    };
+    let actions = [
+        grant(Item::StonePick, 1, Some(7)),
+        grant(Item::StonePick, 1, Some(0)),
+        grant(Item::StonePick, 1, Some(132)),
+        grant(Item::Paper, 1, Some(7)),
+    ];
+    let outcomes = game.step(Motion::default(), &actions).outcomes;
+    assert!(matches!(outcomes[0], Outcome::Control(Ok(_))));
+    assert!(
+        outcomes[1..]
+            .iter()
+            .all(|o| matches!(o, Outcome::Control(Err("Invalid remaining durability"))))
+    );
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    let bag = game.survival().unwrap().inventory();
+    assert_eq!(bag.count(Item::StonePick), 1);
+    assert_eq!(bag.slots()[0].unwrap().remaining_durability(), Some(7));
+    assert_eq!(bag.count(Item::Paper), 0);
+
+    aim_at(&mut game, [3, 6, -2]);
+    action(
+        &mut game,
+        SurvivalAction::Mine(0),
+        "Block mined - move close to pick up",
+    );
+    let bag = game.survival().unwrap().inventory();
+    assert_eq!(bag.slots()[0].unwrap().remaining_durability(), Some(6));
+    let free = bag.slots().iter().filter(|slot| slot.is_none()).count();
+    let fill = vec![grant(Item::Stone, 64, None); free - 1];
+    game.step(Motion::default(), &fill);
+    let before = game.survival().unwrap().inventory().slots().to_vec();
+    assert_eq!(before.iter().filter(|slot| slot.is_none()).count(), 1);
+    let outcome = game
+        .step(Motion::default(), &[grant(Item::StonePick, 2, Some(8))])
+        .outcomes;
+    assert_eq!(outcome, [Outcome::Control(Err("Inventory is full"))]);
+    assert_eq!(game.survival().unwrap().inventory().slots(), before);
+}
+
+#[test]
 fn saving_after_leaving_ice_keeps_the_same_braking_trajectory() {
     let path = Scratch::new();
     let mut snapshot = Game::runtime_lab().snapshot();

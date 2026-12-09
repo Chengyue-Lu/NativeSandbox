@@ -1,8 +1,11 @@
-use std::sync::OnceLock;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+};
 
 use fontdue::{Font, FontSettings};
 
-pub(crate) const ATLAS_EDGE: u32 = 1024;
+pub(crate) const ATLAS_EDGE: u32 = 2048;
 pub(crate) const GLYPH_TILE: u32 = u32::MAX - 1;
 const MIN_SIZE: usize = 7;
 const MAX_SIZE: usize = 29;
@@ -17,9 +20,32 @@ pub(crate) struct Glyph {
 }
 
 struct Atlas {
-    pixels: Vec<u8>,
     interface: Vec<[Glyph; 95]>,
     digits: Vec<[Glyph; 10]>,
+    cjk: Mutex<CjkAtlas>,
+}
+
+struct CjkAtlas {
+    builder: AtlasBuilder,
+    face: Font,
+    glyphs: HashMap<(char, usize), Option<Glyph>>,
+    glyph_rows: Vec<(usize, usize)>,
+}
+
+impl CjkAtlas {
+    fn glyph(&mut self, letter: char, size: usize) -> Option<Glyph> {
+        *self.glyphs.entry((letter, size)).or_insert_with(|| {
+            if self.face.lookup_glyph_index(letter) == 0 {
+                return None;
+            }
+            let glyph = self.builder.glyph(&self.face, letter, size)?;
+            if glyph.size[1] > 0.0 && glyph.size[0] > 0.0 {
+                let top = glyph.atlas[1] as usize;
+                self.glyph_rows.push((top, top + glyph.size[1] as usize));
+            }
+            Some(glyph)
+        })
+    }
 }
 
 struct AtlasBuilder {
@@ -30,25 +56,28 @@ struct AtlasBuilder {
 }
 
 impl AtlasBuilder {
-    fn glyph(&mut self, face: &Font, letter: char, size: usize) -> Glyph {
+    fn glyph(&mut self, face: &Font, letter: char, size: usize) -> Option<Glyph> {
         let (metrics, coverage) = face.rasterize(letter, size as f32);
         let edge = ATLAS_EDGE as usize;
-        if metrics.width + self.x + 1 >= edge {
-            self.x = 1;
-            self.y += self.row_height + 1;
-            self.row_height = 0;
-        }
-        let atlas = [self.x as f32, self.y as f32];
+        let (x, y, height) = if metrics.width + self.x + 1 >= edge {
+            (1, self.y + self.row_height + 1, 0)
+        } else {
+            (self.x, self.y, self.row_height)
+        };
+        let atlas = [x as f32, y as f32];
         if metrics.width != 0 && metrics.height != 0 {
-            assert!(self.y + metrics.height < edge, "UI font atlas is too small");
+            if y + metrics.height >= edge {
+                return None;
+            }
             for (i, row) in coverage.chunks_exact(metrics.width).enumerate() {
-                let start = (self.y + i) * edge + self.x;
+                let start = (y + i) * edge + x;
                 self.pixels[start..start + row.len()].copy_from_slice(row);
             }
-            self.x += metrics.width + 1;
-            self.row_height = self.row_height.max(metrics.height);
+            self.x = x + metrics.width + 1;
+            self.y = y;
+            self.row_height = height.max(metrics.height);
         }
-        Glyph {
+        Some(Glyph {
             atlas,
             size: [metrics.width as f32, metrics.height as f32],
             bearing: [
@@ -56,7 +85,7 @@ impl AtlasBuilder {
                 -(metrics.ymin as f32 + metrics.height as f32),
             ],
             advance: metrics.advance_width,
-        }
+        })
     }
 }
 
@@ -81,18 +110,36 @@ fn atlas() -> &'static Atlas {
         };
         let interface = (MIN_SIZE..=MAX_SIZE)
             .map(|size| {
-                std::array::from_fn(|i| builder.glyph(&regular, char::from(b' ' + i as u8), size))
+                std::array::from_fn(|i| {
+                    builder
+                        .glyph(&regular, char::from(b' ' + i as u8), size)
+                        .expect("interface glyphs fit in the atlas")
+                })
             })
             .collect();
         let digits = (MIN_SIZE..=MAX_SIZE)
             .map(|size| {
-                std::array::from_fn(|i| builder.glyph(&bold, char::from(b'0' + i as u8), size))
+                std::array::from_fn(|i| {
+                    builder
+                        .glyph(&bold, char::from(b'0' + i as u8), size)
+                        .expect("quantity glyphs fit in the atlas")
+                })
             })
             .collect();
+        let catalog_font = Font::from_bytes(
+            include_bytes!("../assets/SandboxCatalogSans-Regular.ttf").as_slice(),
+            FontSettings::default(),
+        )
+        .expect("embedded Chinese catalog font");
         Atlas {
-            pixels: builder.pixels,
             interface,
             digits,
+            cjk: Mutex::new(CjkAtlas {
+                builder,
+                face: catalog_font,
+                glyphs: HashMap::new(),
+                glyph_rows: Vec::new(),
+            }),
         }
     })
 }
@@ -102,18 +149,74 @@ fn size_index(pixels: f32) -> usize {
 }
 
 pub(crate) fn interface(scale: f32, letter: char) -> Glyph {
+    let index = size_index(UI_SIZE * scale);
+    if !letter.is_ascii()
+        && let Some(glyph) = atlas().cjk.lock().unwrap().glyph(letter, index + MIN_SIZE)
+    {
+        return glyph;
+    }
     let letter = if (' '..='~').contains(&letter) {
         letter
     } else {
         '?'
     };
-    atlas().interface[size_index(UI_SIZE * scale)][letter as usize - b' ' as usize]
+    atlas().interface[index][letter as usize - b' ' as usize]
 }
 
 pub(crate) fn digit(pixels: f32, digit: u8) -> Glyph {
     atlas().digits[size_index(pixels)][usize::from(digit - b'0')]
 }
 
-pub(crate) fn pixels() -> &'static [u8] {
-    &atlas().pixels
+pub(crate) fn upload(queue: &wgpu::Queue, texture: &wgpu::Texture, uploaded: &mut Option<usize>) {
+    let atlas = atlas().cjk.lock().unwrap();
+    let (top, bottom) = if let Some(previous) = *uploaded {
+        if previous == atlas.glyph_rows.len() {
+            return;
+        }
+        let rows = &atlas.glyph_rows[previous..];
+        (
+            rows.iter().map(|&(top, _)| top).min().unwrap(),
+            rows.iter().map(|&(_, bottom)| bottom).max().unwrap(),
+        )
+    } else {
+        (0, ATLAS_EDGE as usize)
+    };
+    let edge = ATLAS_EDGE as usize;
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: top as u32,
+                z: 0,
+            },
+            ..texture.as_image_copy()
+        },
+        &atlas.builder.pixels[top * edge..bottom * edge],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(ATLAS_EDGE),
+            rows_per_image: None,
+        },
+        wgpu::Extent3d {
+            width: ATLAS_EDGE,
+            height: (bottom - top) as u32,
+            depth_or_array_layers: 1,
+        },
+    );
+    *uploaded = Some(atlas.glyph_rows.len());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_glyphs_are_rasterized_at_the_same_pixel_size_as_interface_text() {
+        let small = interface(1.0, '镐');
+        let large = interface(2.0, '镐');
+        assert_ne!(small.atlas, large.atlas);
+        assert!(large.size[1] > small.size[1]);
+        assert_eq!(large.atlas, interface(2.0, '镐').atlas);
+        assert_ne!(small.atlas, interface(1.0, '?').atlas);
+    }
 }

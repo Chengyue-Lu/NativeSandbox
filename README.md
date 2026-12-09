@@ -33,6 +33,20 @@ cargo run --release --locked -p engine-client -- --runtime-lab --world worlds/di
 & .\target\release\engine-client.exe control give minecraft:water_bucket
 ```
 
+### 背包右侧物品目录
+
+按 `E` 打开随身背包，目录在背包右侧从屏幕上沿排到底部。背包沿用居中坐标。目录图标直接显示在游戏背景上，搜索框和交互反馈使用半透明衬底。「全部」展示项目的完整物品目录，分类和子类可缩小范围。搜索接受中英文名称、别名、原生 ID、原版对照 ID 和用途标签。 [M12 侧栏方案](../mc_native_plan_v0.2/gameplay/M12_inventory_catalog_sidebar.md)
+
+通过 `--runtime-lab` 或 `--debug` 启用本机调控后，可在物品详情里领取默认物品或自定义数量与剩余耐久。可编辑项随物品定义显示。无效参数或空间不足时，领取请求整体撤回。
+
+以 26.3 材质预览侧栏时，显式传入本地客户端档案。目录图标和背包使用同一套已加载材质。
+
+```powershell
+cargo run --locked -p engine-client -- --runtime-lab --world target/catalog-review.sqlite3 --resource-pack 26.3 ../references/minecraft-26.3/client.jar --render-radius 1
+```
+
+侧栏文字与背包采用同一套字号缩放，中文按实际屏幕像素字号栅格化，字形只绘制一层。嵌入字体由 Google Fonts 的 Noto Sans SC 常规字重生成子集，覆盖 GB2312 及常用全角标点，程序分发附带 OFL 许可。 [字体来源](https://github.com/google/fonts/tree/1179807583d55291a13604e30b6affd988d08bb4/ofl/notosanssc) · [许可](engine/client/assets/NOTO-SANS-SC-OFL.txt)
+
 ## Windows 便携试玩包
 
 [NativeSandbox-P2-win-x64.zip](dist/NativeSandbox-P2-win-x64.zip) 是 P2 的 Windows x64 Release 包。完整解压后双击 `Start.cmd`。种子 1122 的默认试玩存档写在解压目录的 `worlds/survival-p2.sqlite3`。客户端内置场景和着色器，运行环境需有可用的 DX12 或 Vulkan 显卡驱动。

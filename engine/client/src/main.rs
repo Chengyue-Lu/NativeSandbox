@@ -1,6 +1,8 @@
 mod actor;
 mod audio;
 mod cartography;
+mod catalog;
+mod catalog_data;
 mod control;
 mod font;
 mod hud;
@@ -472,6 +474,8 @@ struct App {
     recipe: usize,
     recipes_open: bool,
     inventory: Option<CraftingStation>,
+    catalog: catalog::Catalog,
+    catalog_ime: bool,
     map: Cartography,
     map_view: Option<MapView>,
     pack_press: Option<PackPress>,
@@ -592,6 +596,7 @@ impl App {
             now,
             self.inventory.is_some() || self.capture.is_some(),
         );
+        let catalog_grants = self.can_grant_catalog();
         let Some(loaded) = &mut self.window else {
             return Ok(());
         };
@@ -660,6 +665,7 @@ impl App {
             debug,
             self.return_to_launcher,
             self.inventory.map(|station| (station, self.cursor)),
+            (&self.catalog, catalog_grants),
             mining.map(|work| work.fraction(blend)),
             damage_trail,
             self.animation.hurt_tint(now),
@@ -1002,6 +1008,21 @@ impl App {
 
     fn tick(&mut self, control_action: Option<Action>) {
         let mut actions = std::mem::take(&mut self.input.actions);
+        let catalog_action = self.catalog.pending.take().and_then(|grant| {
+            if !self.can_grant_catalog() {
+                self.catalog.finish(Err("Not authorized"));
+                return None;
+            }
+            let index = actions.len();
+            actions.push(Action::Control(
+                engine_core::ControlAction::GiveCatalogItem {
+                    item: grant.item,
+                    count: grant.count,
+                    remaining_durability: grant.remaining,
+                },
+            ));
+            Some(index)
+        });
         let mut chewing = false;
         self.mining_particles
             .retain_mut(|particle| particle.tick(self.game.world()));
@@ -1067,6 +1088,13 @@ impl App {
         let start = (self.show_debug || self.controller.is_some() || self.profile.is_some())
             .then(Instant::now);
         let step = self.game.step(motion, &actions);
+        if let Some(index) = catalog_action {
+            let result = match step.outcomes.get(index) {
+                Some(Outcome::Control(result)) => result.map(|_| ()),
+                _ => Err("Catalog grant not executed"),
+            };
+            self.catalog.finish(result);
+        }
         self.last_step_us =
             start.map(|instant| u64::try_from(instant.elapsed().as_micros()).unwrap_or(u64::MAX));
         if let Some(mode) = self.game.survival() {
@@ -1204,6 +1232,8 @@ impl App {
                 self.close_inventory();
             } else {
                 self.inventory = None;
+                self.catalog.close();
+                self.sync_catalog_ime();
                 self.pack_press = None;
             }
             if self.input.captured {
@@ -1496,7 +1526,39 @@ impl App {
 
     fn hovered_slot(&self, station: CraftingStation) -> Option<InventorySlot> {
         let (cursor, loaded) = self.cursor.zip(self.window.as_ref())?;
-        hud::pack_slot_at(loaded.renderer.size(), station, cursor)
+        let size = loaded.renderer.size();
+        if station == CraftingStation::Player && hud::catalog_placement(size).contains(cursor) {
+            return None;
+        }
+        hud::pack_slot_at(size, station, cursor)
+    }
+
+    fn can_grant_catalog(&self) -> bool {
+        self.controller.is_some()
+            && !self.paused
+            && self.game.survival().is_some_and(|mode| mode.is_alive())
+    }
+
+    fn sync_catalog_ime(&mut self) {
+        let Some(loaded) = &self.window else { return };
+        let rect = (self.inventory == Some(CraftingStation::Player))
+            .then(|| {
+                self.catalog.editable_rect(
+                    hud::catalog_placement(loaded.renderer.size()),
+                    self.can_grant_catalog(),
+                )
+            })
+            .flatten();
+        if self.catalog_ime != rect.is_some() {
+            self.catalog_ime = rect.is_some();
+            loaded.window.set_ime_allowed(self.catalog_ime);
+        }
+        if let Some([x, y, w, h]) = rect {
+            loaded.window.set_ime_cursor_area(
+                PhysicalPosition::new(x.round() as i32, y.round() as i32),
+                PhysicalSize::new(w.round() as u32, h.round() as u32),
+            );
+        }
     }
 
     fn open_inventory(&mut self, station: CraftingStation) {
@@ -1504,6 +1566,7 @@ impl App {
         self.set_capture(false);
         self.inventory = Some(station);
         self.recipes_open = false;
+        self.sync_catalog_ime();
     }
 
     fn close_inventory(&mut self) {
@@ -1512,6 +1575,8 @@ impl App {
             _ => SurvivalAction::CloseInventory,
         };
         self.pack_press = None;
+        self.catalog.close();
+        self.sync_catalog_ime();
         self.input.push(Action::Survival(action));
         if std::mem::take(&mut self.return_to_capture) {
             self.set_capture(true);
@@ -1809,6 +1874,8 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => {
                 self.modifiers = ModifiersState::empty();
                 self.pack_press = None;
+                self.catalog.blur();
+                self.sync_catalog_ime();
                 if let Some(view) = &mut self.map_view {
                     view.dragging = false;
                 }
@@ -1849,8 +1916,13 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Resized(PhysicalSize { width, height }) => {
                 if let Some(loaded) = &mut self.window {
+                    self.catalog.reflow(
+                        hud::catalog_placement(loaded.renderer.size()),
+                        hud::catalog_placement((width, height)),
+                    );
                     loaded.renderer.resize(width, height);
                 }
+                self.sync_catalog_ime();
             }
             WindowEvent::RedrawRequested => {
                 if let Err(error) = self.redraw(event_loop) {
@@ -1868,6 +1940,31 @@ impl ApplicationHandler for App {
                         self.input.sprint = false;
                     }
                     return;
+                }
+                if self.inventory == Some(CraftingStation::Player)
+                    && !matches!(key, KeyCode::F1 | KeyCode::F2 | KeyCode::F5)
+                    && let Some(loaded) = &self.window
+                {
+                    if event.repeat
+                        && matches!(
+                            key,
+                            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape | KeyCode::Tab
+                        )
+                    {
+                        return;
+                    }
+                    let placement = hud::catalog_placement(loaded.renderer.size());
+                    let authorized = self.can_grant_catalog();
+                    if self.catalog.key(
+                        placement,
+                        authorized,
+                        key,
+                        event.text.as_deref(),
+                        self.modifiers,
+                    ) {
+                        self.sync_catalog_ime();
+                        return;
+                    }
                 }
                 let sprint_control = self.input.captured
                     && !self.modifiers.alt_key()
@@ -1902,6 +1999,24 @@ impl ApplicationHandler for App {
                     self.input.forward_at = Some(now);
                 }
                 self.press(key);
+            }
+            WindowEvent::Ime(event) if self.inventory == Some(CraftingStation::Player) => {
+                self.catalog.ime(event);
+            }
+            WindowEvent::MouseWheel { delta, .. }
+                if self.inventory == Some(CraftingStation::Player) =>
+            {
+                if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref()) {
+                    let lines = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => -y,
+                        MouseScrollDelta::PixelDelta(p) => (-p.y / 30.0) as f32,
+                    };
+                    self.catalog.scroll(
+                        hud::catalog_placement(loaded.renderer.size()),
+                        cursor,
+                        lines,
+                    );
+                }
             }
             WindowEvent::MouseWheel { delta, .. } if self.map_view.is_some() => {
                 if let Some(view) = &mut self.map_view
@@ -1962,11 +2077,26 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } if self.inventory.is_some() => {
-                if !matches!(button, MouseButton::Left | MouseButton::Right) || self.paused {
+                if !matches!(button, MouseButton::Left | MouseButton::Right) {
                     return;
                 }
                 let station = self.inventory.unwrap();
                 let right = button == MouseButton::Right;
+                if station == CraftingStation::Player
+                    && state == ElementState::Pressed
+                    && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
+                {
+                    let placement = hud::catalog_placement(loaded.renderer.size());
+                    let authorized = self.can_grant_catalog();
+                    let consumed = self.catalog.click(placement, authorized, cursor, !right);
+                    self.sync_catalog_ime();
+                    if consumed {
+                        return;
+                    }
+                }
+                if self.paused {
+                    return;
+                }
                 if state == ElementState::Pressed {
                     if let Some(slot) = self.hovered_slot(station) {
                         let mut press = PackPress {
@@ -2444,6 +2574,8 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         recipe: 0,
         recipes_open: false,
         inventory: None,
+        catalog: catalog::Catalog::default(),
+        catalog_ime: false,
         pack_press: None,
         return_to_capture: false,
         recipe_item: None,

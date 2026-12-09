@@ -39,6 +39,11 @@ pub enum ControlAction {
         item: Item,
         count: u16,
     },
+    GiveCatalogItem {
+        item: Item,
+        count: u16,
+        remaining_durability: Option<u16>,
+    },
     SetBinLids {
         open: bool,
         shard: usize,

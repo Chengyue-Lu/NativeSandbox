@@ -1,0 +1,1055 @@
+use engine_core::content::Item;
+use winit::{
+    dpi::PhysicalPosition,
+    event::Ime,
+    keyboard::{KeyCode, ModifiersState},
+};
+
+use crate::catalog_data::{self as data, GROUPS, SECTIONS};
+
+const PITCH: f32 = 18.0;
+const LIST_TOP: f32 = 39.0;
+
+pub(crate) type Rect = [f32; 4];
+
+pub(crate) fn contains([x, y, w, h]: Rect, cursor: PhysicalPosition<f64>) -> bool {
+    (x..x + w).contains(&(cursor.x as f32)) && (y..y + h).contains(&(cursor.y as f32))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Placement {
+    pub pack_left: f32,
+    pub panel: Rect,
+    pub scale: f32,
+}
+
+impl Placement {
+    pub(crate) fn new([width, height]: [f32; 2], scale: f32) -> Self {
+        let pack_left = (width - 176.0 * scale) * 0.5;
+        let right = (width - 8.0 * scale).max(0.0);
+        let left = pack_left + 184.0 * scale;
+        let top = 6.0 * scale;
+        Self {
+            pack_left,
+            panel: [
+                left,
+                top,
+                (right - left).max(0.0),
+                (height - 2.0 * top).max(0.0),
+            ],
+            scale,
+        }
+    }
+
+    fn rect(self, [x, y, w, h]: Rect) -> Rect {
+        let [left, top, _, _] = self.panel;
+        let s = self.scale;
+        [left + x * s, top + y * s, w * s, h * s]
+    }
+
+    fn width(self) -> f32 {
+        self.panel[2] / self.scale
+    }
+
+    fn height(self) -> f32 {
+        self.panel[3] / self.scale
+    }
+
+    fn columns(self) -> usize {
+        (((self.width() - 12.0) / PITCH).floor() as usize).max(1)
+    }
+
+    fn rows_visible(self) -> usize {
+        (((self.height() - LIST_TOP - 6.0) / PITCH).floor() as usize).max(1)
+    }
+
+    fn visible(self) -> bool {
+        self.width() >= 52.0 && self.height() >= LIST_TOP + PITCH
+    }
+
+    pub(crate) fn contains(self, cursor: PhysicalPosition<f64>) -> bool {
+        self.visible() && contains(self.panel, cursor)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Target {
+    Search,
+    Clear,
+    Categories,
+    All,
+    Section(usize),
+    WholeSection(usize),
+    Group(usize),
+    Item(Item),
+    Back,
+    Give,
+    Customize,
+    Count,
+    Durability,
+    Confirm,
+}
+
+impl Target {
+    fn editable(self) -> bool {
+        matches!(self, Self::Search | Self::Count | Self::Durability)
+    }
+}
+
+pub(crate) enum WidgetKind {
+    Label(String),
+    Notice(&'static str, bool),
+    Button(Target, String),
+    Field(Target, String, Option<usize>, bool),
+    Tile(Item),
+    Preview(Item),
+}
+
+pub(crate) struct Widget {
+    pub rect: Rect,
+    pub kind: WidgetKind,
+}
+
+impl Widget {
+    pub(crate) fn target(&self) -> Option<Target> {
+        match self.kind {
+            WidgetKind::Button(target, _) | WidgetKind::Field(target, ..) => Some(target),
+            WidgetKind::Tile(item) => Some(Target::Item(item)),
+            WidgetKind::Label(_) | WidgetKind::Notice(_, _) | WidgetKind::Preview(_) => None,
+        }
+    }
+}
+
+pub(crate) struct View {
+    pub panel: Option<Rect>,
+    pub widgets: Vec<Widget>,
+    pub thumb: Option<Rect>,
+    pub focus: Option<Target>,
+}
+
+impl View {
+    fn add(&mut self, placement: Placement, rect: Rect, kind: WidgetKind) {
+        self.widgets.push(Widget {
+            rect: placement.rect(rect),
+            kind,
+        });
+    }
+
+    fn button(&mut self, placement: Placement, rect: Rect, target: Target, label: &str) {
+        self.add(placement, rect, WidgetKind::Button(target, label.into()));
+    }
+
+    fn label(&mut self, placement: Placement, rect: Rect, label: impl Into<String>) {
+        self.add(placement, rect, WidgetKind::Label(label.into()));
+    }
+
+    fn covers(&self, cursor: PhysicalPosition<f64>) -> bool {
+        self.panel.is_some_and(|rect| contains(rect, cursor))
+            || self
+                .widgets
+                .iter()
+                .any(|widget| contains(widget.rect, cursor))
+    }
+
+    fn target_at(&self, cursor: PhysicalPosition<f64>) -> Option<Target> {
+        self.widgets
+            .iter()
+            .find(|widget| contains(widget.rect, cursor))
+            .and_then(Widget::target)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum Page {
+    #[default]
+    Browse,
+    Categories(Option<usize>),
+    Details(Item),
+    Customize(Item),
+}
+
+enum Row {
+    Heading(usize),
+    Items(Vec<Item>),
+}
+
+#[derive(Default)]
+struct Edit {
+    text: String,
+    caret: usize,
+    all_selected: bool,
+}
+
+impl Edit {
+    fn set(&mut self, text: String) {
+        self.caret = text.len();
+        self.text = text;
+        self.all_selected = false;
+    }
+
+    fn previous(&self) -> usize {
+        self.text[..self.caret]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i)
+    }
+
+    fn next(&self) -> usize {
+        self.text[self.caret..]
+            .chars()
+            .next()
+            .map_or(self.caret, |letter| self.caret + letter.len_utf8())
+    }
+
+    fn insert(&mut self, input: &str, digits: bool) -> bool {
+        let mut inserted: String = input
+            .chars()
+            .take(128)
+            .filter(|ch| !ch.is_control())
+            .collect();
+        if digits {
+            inserted = data::normalize(&inserted)
+                .chars()
+                .filter(char::is_ascii_digit)
+                .collect();
+        }
+        if inserted.is_empty() {
+            return false;
+        }
+        if self.all_selected {
+            self.set(String::new());
+        }
+        let limit: usize = if digits { 5 } else { 96 };
+        let available = limit.saturating_sub(self.text.chars().count());
+        let inserted: String = inserted.chars().take(available).collect();
+        self.text.insert_str(self.caret, &inserted);
+        self.caret += inserted.len();
+        !inserted.is_empty()
+    }
+
+    fn key(&mut self, key: KeyCode) -> bool {
+        if matches!(key, KeyCode::Backspace | KeyCode::Delete) && self.all_selected {
+            self.set(String::new());
+            return true;
+        }
+        self.all_selected = false;
+        match key {
+            KeyCode::ArrowLeft => self.caret = self.previous(),
+            KeyCode::ArrowRight => self.caret = self.next(),
+            KeyCode::Home => self.caret = 0,
+            KeyCode::End => self.caret = self.text.len(),
+            KeyCode::Backspace => {
+                let previous = self.previous();
+                self.text.replace_range(previous..self.caret, "");
+                self.caret = previous;
+                return true;
+            }
+            KeyCode::Delete => {
+                self.text.replace_range(self.caret..self.next(), "");
+                return true;
+            }
+            _ => (),
+        }
+        false
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Grant {
+    pub item: Item,
+    pub count: u16,
+    pub remaining: Option<u16>,
+}
+
+#[derive(Default)]
+pub(crate) struct Catalog {
+    page: Page,
+    search: Edit,
+    count: Edit,
+    remaining: Edit,
+    composition: String,
+    focus: Option<Target>,
+    section: Option<usize>,
+    group: Option<usize>,
+    scroll: usize,
+    wheel_remainder: f32,
+    pub pending: Option<Grant>,
+    feedback: Option<(&'static str, bool)>,
+}
+
+impl Catalog {
+    fn rows(&self, columns: usize) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let mut current_group = None;
+        for entry in data::matching(&self.search.text, self.section, self.group) {
+            if current_group != Some(entry.group) {
+                rows.push(Row::Heading(entry.group));
+                current_group = Some(entry.group);
+            }
+            if let Some(Row::Items(line)) = rows.last_mut()
+                && line.len() < columns
+            {
+                line.push(entry.item);
+            } else {
+                rows.push(Row::Items(vec![entry.item]));
+            }
+        }
+        rows
+    }
+
+    fn edit_mut(&mut self, target: Target) -> &mut Edit {
+        match target {
+            Target::Search => &mut self.search,
+            Target::Count => &mut self.count,
+            Target::Durability => &mut self.remaining,
+            _ => unreachable!("only text fields have edit state"),
+        }
+    }
+
+    fn field(&self, target: Target, edit: &Edit, placeholder: &str) -> WidgetKind {
+        let active = self.focus == Some(target);
+        let mut text = edit.text.clone();
+        if active {
+            text.insert_str(edit.caret, &self.composition);
+        }
+        let caret = active.then_some(edit.caret + self.composition.len());
+        if text.is_empty() && !active {
+            text = placeholder.into();
+        }
+        WidgetKind::Field(target, text, caret, active && edit.all_selected)
+    }
+
+    pub(crate) fn view(&self, p: Placement, authorized: bool) -> View {
+        let mut view = View {
+            panel: p.visible().then_some(p.panel),
+            widgets: Vec::new(),
+            thumb: None,
+            focus: self.focus,
+        };
+        if view.panel.is_none() {
+            return view;
+        }
+        let w = p.width();
+        match self.page {
+            Page::Browse => {
+                let clear = !self.search.text.is_empty();
+                let search_right = w - 5.0;
+                view.add(
+                    p,
+                    [
+                        5.0,
+                        5.0,
+                        search_right - 5.0 - if clear { 16.0 } else { 0.0 },
+                        15.0,
+                    ],
+                    self.field(Target::Search, &self.search, "搜索物品"),
+                );
+                if clear {
+                    view.button(
+                        p,
+                        [search_right - 16.0, 5.0, 16.0, 15.0],
+                        Target::Clear,
+                        "×",
+                    );
+                }
+                let name = self
+                    .group
+                    .map(|i| GROUPS[i].label)
+                    .or_else(|| self.section.map(|i| SECTIONS[i]))
+                    .unwrap_or("全部物品");
+                view.button(p, [5.0, 23.0, 30.0, 13.0], Target::Categories, "分类");
+                view.label(p, [40.0, 24.0, w - 46.0, 12.0], name);
+                let rows = self.rows(p.columns());
+                let visible = p.rows_visible();
+                let limit = rows.len().saturating_sub(visible);
+                let scroll = self.scroll.min(limit);
+                if rows.is_empty() {
+                    view.label(p, [8.0, 50.0, w - 16.0, 13.0], "没有找到物品");
+                }
+                for (i, row) in rows.iter().skip(scroll).take(visible).enumerate() {
+                    let y = LIST_TOP + i as f32 * PITCH;
+                    match row {
+                        Row::Heading(group) => {
+                            let group = &GROUPS[*group];
+                            let label = if w >= 127.0 && self.section.is_none() {
+                                format!("{} / {}", SECTIONS[group.section], group.label)
+                            } else {
+                                group.label.into()
+                            };
+                            view.label(p, [6.0, y + 4.0, w - 13.0, 12.0], label);
+                        }
+                        Row::Items(items) => {
+                            for (col, &item) in items.iter().enumerate() {
+                                view.add(
+                                    p,
+                                    [5.0 + col as f32 * PITCH, y, 16.0, 16.0],
+                                    WidgetKind::Tile(item),
+                                );
+                            }
+                        }
+                    }
+                }
+                if limit > 0 {
+                    let track = visible as f32 * PITCH;
+                    let handle = (track * visible as f32 / rows.len() as f32).max(8.0);
+                    let at = LIST_TOP + (track - handle) * scroll as f32 / limit as f32;
+                    view.thumb = Some(p.rect([w - 5.0, at, 2.0, handle]));
+                }
+            }
+            Page::Categories(section) => {
+                view.button(p, [5.0, 5.0, 30.0, 14.0], Target::Back, "返回");
+                view.label(
+                    p,
+                    [41.0, 7.0, w - 47.0, 12.0],
+                    section.map_or("物品分类", |i| SECTIONS[i]),
+                );
+                let choices: Vec<_> = if let Some(section) = section {
+                    std::iter::once((Target::WholeSection(section), "本分类全部"))
+                        .chain(GROUPS.iter().enumerate().filter_map(|(index, group)| {
+                            (group.section == section)
+                                .then_some((Target::Group(index), group.label))
+                        }))
+                        .collect()
+                } else {
+                    std::iter::once((Target::All, "全部物品"))
+                        .chain(
+                            SECTIONS
+                                .iter()
+                                .enumerate()
+                                .map(|(index, &name)| (Target::Section(index), name)),
+                        )
+                        .collect()
+                };
+                for (row, (target, label)) in choices.into_iter().enumerate() {
+                    view.button(
+                        p,
+                        [6.0, 25.0 + 17.0 * row as f32, w - 12.0, 15.0],
+                        target,
+                        label,
+                    );
+                }
+            }
+            Page::Details(item) | Page::Customize(item) => {
+                let entry = data::entries()
+                    .iter()
+                    .find(|entry| entry.item == item)
+                    .expect("catalog item");
+                let group = &GROUPS[entry.group];
+                let custom = matches!(self.page, Page::Customize(_)) && authorized;
+                let compact = w < 95.0;
+                view.button(p, [5.0, 5.0, 30.0, 14.0], Target::Back, "返回");
+                if compact {
+                    view.label(p, [5.0, 25.0, w - 10.0, 13.0], entry.name);
+                    view.add(p, [5.0, 42.0, 26.0, 26.0], WidgetKind::Preview(item));
+                    if custom {
+                        view.label(p, [5.0, 74.0, w - 10.0, 13.0], "数量");
+                        view.add(
+                            p,
+                            [5.0, 87.0, w - 10.0, 16.0],
+                            self.field(Target::Count, &self.count, "1"),
+                        );
+                        if let Some(max) = item.durability() {
+                            view.label(p, [5.0, 109.0, w - 10.0, 13.0], "剩余耐久");
+                            view.add(
+                                p,
+                                [5.0, 122.0, w - 10.0, 16.0],
+                                self.field(Target::Durability, &self.remaining, ""),
+                            );
+                            view.label(p, [5.0, 143.0, w - 10.0, 13.0], format!("上限 {max}"));
+                        }
+                        view.button(p, [5.0, 162.0, w - 10.0, 17.0], Target::Confirm, "确认领取");
+                    } else {
+                        view.label(p, [5.0, 73.0, w - 10.0, 13.0], SECTIONS[group.section]);
+                        view.label(p, [5.0, 87.0, w - 10.0, 13.0], group.label);
+                        let (namespace, name) = entry.id.split_once(':').unwrap_or(("", &entry.id));
+                        view.label(p, [5.0, 103.0, w - 10.0, 13.0], namespace);
+                        view.label(p, [5.0, 115.0, w - 10.0, 13.0], name);
+                        view.label(
+                            p,
+                            [5.0, 130.0, w - 10.0, 13.0],
+                            format!("堆叠 {}", item.capacity()),
+                        );
+                        if let Some(max) = item.durability() {
+                            view.label(p, [5.0, 144.0, w - 10.0, 13.0], format!("耐久 {max}"));
+                        }
+                        if authorized {
+                            view.button(p, [5.0, 161.0, w - 10.0, 16.0], Target::Give, "领取");
+                            view.button(
+                                p,
+                                [5.0, 181.0, w - 10.0, 16.0],
+                                Target::Customize,
+                                "自定义",
+                            );
+                        }
+                    }
+                } else {
+                    view.label(
+                        p,
+                        [41.0, 7.0, w - 47.0, 13.0],
+                        if custom {
+                            "自定义领取"
+                        } else {
+                            "物品详情"
+                        },
+                    );
+                    view.add(p, [7.0, 25.0, 26.0, 26.0], WidgetKind::Preview(item));
+                    view.label(p, [38.0, 28.0, w - 44.0, 13.0], entry.name);
+                }
+                if !compact && custom {
+                    view.label(p, [7.0, 61.0, 38.0, 13.0], "数量");
+                    view.add(
+                        p,
+                        [57.0, 57.0, w - 64.0, 17.0],
+                        self.field(Target::Count, &self.count, "1"),
+                    );
+                    if let Some(max) = item.durability() {
+                        view.label(p, [7.0, 84.0, 48.0, 13.0], "剩余耐久");
+                        view.add(
+                            p,
+                            [57.0, 80.0, w - 64.0, 17.0],
+                            self.field(Target::Durability, &self.remaining, ""),
+                        );
+                        view.label(p, [7.0, 103.0, w - 14.0, 13.0], format!("最大耐久 {max}"));
+                    }
+                    view.button(p, [6.0, 120.0, w - 12.0, 17.0], Target::Confirm, "确认领取");
+                } else if !compact {
+                    view.label(p, [7.0, 56.0, w - 14.0, 13.0], SECTIONS[group.section]);
+                    view.label(p, [7.0, 70.0, w - 14.0, 13.0], group.label);
+                    view.label(p, [7.0, 87.0, w - 14.0, 13.0], &entry.id);
+                    view.label(
+                        p,
+                        [7.0, 104.0, w - 14.0, 13.0],
+                        format!("堆叠上限 {}", item.capacity()),
+                    );
+                    if let Some(max) = item.durability() {
+                        view.label(p, [7.0, 118.0, w - 14.0, 13.0], format!("最大耐久 {max}"));
+                    }
+                    if authorized {
+                        view.button(p, [6.0, 139.0, 39.0, 17.0], Target::Give, "领取");
+                        view.button(
+                            p,
+                            [48.0, 139.0, w - 54.0, 17.0],
+                            Target::Customize,
+                            "自定义领取",
+                        );
+                    }
+                }
+            }
+        }
+        if let Some((label, success)) = self.feedback {
+            let y = if w < 95.0 {
+                202.0
+            } else if matches!(self.page, Page::Customize(_)) {
+                146.0
+            } else {
+                156.0
+            };
+            view.add(
+                p,
+                [7.0, y, w - 14.0, 10.0],
+                WidgetKind::Notice(label, success),
+            );
+        }
+        view
+    }
+
+    pub(crate) fn click(
+        &mut self,
+        p: Placement,
+        authorized: bool,
+        cursor: PhysicalPosition<f64>,
+        activate: bool,
+    ) -> bool {
+        let view = self.view(p, authorized);
+        if !view.covers(cursor) {
+            self.blur();
+            return false;
+        }
+        if activate && let Some(target) = view.target_at(cursor) {
+            self.activate(target);
+        }
+        true
+    }
+
+    pub(crate) fn scroll(&mut self, p: Placement, cursor: PhysicalPosition<f64>, lines: f32) {
+        if matches!(self.page, Page::Browse)
+            && p.visible()
+            && contains(
+                p.rect([0.0, LIST_TOP, p.width(), p.height() - LIST_TOP]),
+                cursor,
+            )
+            && lines.is_finite()
+        {
+            let total = self.wheel_remainder + lines;
+            self.wheel_remainder = total.fract();
+            let limit = self
+                .rows(p.columns())
+                .len()
+                .saturating_sub(p.rows_visible());
+            self.scroll = self
+                .scroll
+                .min(limit)
+                .saturating_add_signed(total as isize)
+                .min(limit);
+            if matches!(self.focus, Some(Target::Item(_))) {
+                self.focus = None;
+            }
+        }
+    }
+
+    pub(crate) fn reflow(&mut self, before: Placement, after: Placement) {
+        if before.columns() == after.columns() && before.rows_visible() == after.rows_visible() {
+            return;
+        }
+        let rows = self.rows(before.columns());
+        let scroll = self
+            .scroll
+            .min(rows.len().saturating_sub(before.rows_visible()));
+        let Some(anchor) = rows.get(scroll) else {
+            return;
+        };
+        let updated = self.rows(after.columns());
+        let index = updated.iter().position(|row| match (anchor, row) {
+            (Row::Heading(a), Row::Heading(b)) => a == b,
+            (Row::Items(a), Row::Items(b)) => b.contains(&a[0]),
+            _ => false,
+        });
+        self.scroll = index
+            .unwrap_or(0)
+            .min(updated.len().saturating_sub(after.rows_visible()));
+    }
+
+    fn activate(&mut self, target: Target) {
+        self.focus = Some(target);
+        self.composition.clear();
+        if matches!(target, Target::Count | Target::Durability) {
+            self.edit_mut(target).all_selected = true;
+        }
+        match target {
+            Target::Search | Target::Count | Target::Durability => (),
+            Target::Clear => {
+                self.search.set(String::new());
+                self.scroll = 0;
+                self.focus = Some(Target::Search);
+            }
+            Target::Back => self.back(),
+            Target::Categories => {
+                self.page = Page::Categories(None);
+                self.focus = Some(Target::All);
+            }
+            Target::Section(index) => {
+                self.page = Page::Categories(Some(index));
+                self.focus = Some(Target::WholeSection(index));
+            }
+            Target::All | Target::WholeSection(_) | Target::Group(_) => {
+                (self.section, self.group) = match target {
+                    Target::WholeSection(index) => (Some(index), None),
+                    Target::Group(index) => (Some(GROUPS[index].section), Some(index)),
+                    _ => (None, None),
+                };
+                self.page = Page::Browse;
+                self.scroll = 0;
+                self.focus = Some(Target::Categories);
+            }
+            Target::Item(item) => {
+                self.page = Page::Details(item);
+                self.focus = Some(Target::Back);
+                self.feedback = None;
+            }
+            Target::Customize => {
+                if let Page::Details(item) = self.page {
+                    self.page = Page::Customize(item);
+                    self.count.set("1".into());
+                    self.count.all_selected = true;
+                    self.remaining.set(
+                        item.durability()
+                            .map_or_else(String::new, |max| max.to_string()),
+                    );
+                    self.focus = Some(Target::Count);
+                    self.feedback = None;
+                }
+            }
+            Target::Give => {
+                if let Page::Details(item) = self.page {
+                    self.queue(Grant {
+                        item,
+                        count: 1,
+                        remaining: None,
+                    });
+                }
+            }
+            Target::Confirm => {
+                if let Page::Customize(item) = self.page {
+                    self.confirm(item);
+                }
+            }
+        }
+    }
+
+    fn confirm(&mut self, item: Item) {
+        let Ok(count) = self.count.text.parse::<u16>() else {
+            self.feedback = Some(("请输入领取数量", false));
+            return;
+        };
+        if !(1..=64).contains(&count) {
+            self.feedback = Some(("数量应为 1 到 64", false));
+            return;
+        }
+        let remaining = if let Some(max) = item.durability()
+            && !self.remaining.text.is_empty()
+        {
+            let valid = self
+                .remaining
+                .text
+                .parse::<u16>()
+                .ok()
+                .filter(|value| (1..=max).contains(value));
+            if valid.is_none() {
+                self.feedback = Some(("剩余耐久超出范围", false));
+                return;
+            }
+            valid
+        } else {
+            None
+        };
+        self.queue(Grant {
+            item,
+            count,
+            remaining,
+        });
+    }
+
+    fn queue(&mut self, grant: Grant) {
+        if self.pending.is_none() {
+            self.pending = Some(grant);
+            self.feedback = Some(("正在领取", true));
+        }
+    }
+
+    pub(crate) fn finish(&mut self, result: Result<(), &'static str>) {
+        self.feedback = Some(match result {
+            Ok(()) => ("已放入背包", true),
+            Err("Inventory is full") => ("背包空间不足", false),
+            Err("Invalid remaining durability") => ("剩余耐久超出范围", false),
+            Err(_) => ("当前无法领取物品", false),
+        });
+    }
+
+    fn back(&mut self) {
+        self.feedback = None;
+        self.page = match self.page {
+            Page::Categories(Some(_)) => Page::Categories(None),
+            Page::Customize(item) => Page::Details(item),
+            Page::Details(item) => {
+                self.focus = Some(Target::Item(item));
+                self.page = Page::Browse;
+                return;
+            }
+            _ => Page::Browse,
+        };
+        self.focus = Some(match self.page {
+            Page::Categories(_) => Target::All,
+            Page::Details(_) => Target::Customize,
+            _ => Target::Categories,
+        });
+    }
+
+    pub(crate) fn blur(&mut self) {
+        self.focus = None;
+        self.composition.clear();
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.page = Page::Browse;
+        self.feedback = None;
+        self.pending = None;
+        self.blur();
+    }
+
+    pub(crate) fn editable_rect(&self, p: Placement, authorized: bool) -> Option<Rect> {
+        let focus = self.focus.filter(|target| target.editable())?;
+        self.view(p, authorized)
+            .widgets
+            .iter()
+            .find(|widget| widget.target() == Some(focus))
+            .map(|widget| widget.rect)
+    }
+
+    fn edit_text(&mut self, target: Target, text: &str) {
+        if self.edit_mut(target).insert(text, target != Target::Search) {
+            if target == Target::Search {
+                self.scroll = 0;
+            } else {
+                self.feedback = None;
+            }
+        }
+    }
+
+    pub(crate) fn ime(&mut self, event: Ime) {
+        let Some(target) = self.focus.filter(|target| target.editable()) else {
+            return;
+        };
+        match event {
+            Ime::Preedit(text, _) => self.composition = text.chars().take(96).collect(),
+            Ime::Commit(text) => {
+                self.composition.clear();
+                self.edit_text(target, &text);
+            }
+            Ime::Disabled => self.composition.clear(),
+            Ime::Enabled => (),
+        }
+    }
+
+    pub(crate) fn key(
+        &mut self,
+        p: Placement,
+        authorized: bool,
+        key: KeyCode,
+        text: Option<&str>,
+        modifiers: ModifiersState,
+    ) -> bool {
+        let view = self.view(p, authorized);
+        if key == KeyCode::Escape {
+            if !self.composition.is_empty() {
+                self.composition.clear();
+            } else if self.focus.is_some_and(Target::editable) {
+                self.blur();
+            } else if !matches!(self.page, Page::Browse) {
+                self.back();
+            } else {
+                return false;
+            }
+            return true;
+        }
+        if modifiers.alt_key() || modifiers.super_key() {
+            return false;
+        }
+        if key == KeyCode::Tab && !modifiers.control_key() {
+            let targets: Vec<_> = view.widgets.iter().filter_map(Widget::target).collect();
+            if let Some(new) = next_focus(&targets, self.focus, modifiers.shift_key()) {
+                self.focus = Some(new);
+                self.composition.clear();
+            }
+            return true;
+        }
+        if let Some(target) = self.focus.filter(|target| target.editable()) {
+            if modifiers.control_key() {
+                match key {
+                    KeyCode::KeyA => self.edit_mut(target).all_selected = true,
+                    KeyCode::KeyV => {
+                        #[cfg(windows)]
+                        if let Ok(content) = clipboard_win::get_clipboard::<String, _>(
+                            clipboard_win::formats::Unicode,
+                        ) {
+                            self.edit_text(target, &content);
+                        }
+                    }
+                    _ => (),
+                }
+                return true;
+            }
+            if !self.composition.is_empty() {
+                return true;
+            }
+            match key {
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    if target == Target::Search {
+                        self.focus = view.widgets.iter().find_map(|widget| {
+                            widget.target().filter(|id| matches!(id, Target::Item(_)))
+                        });
+                    } else if authorized && let Page::Customize(item) = self.page {
+                        self.confirm(item);
+                    }
+                }
+                KeyCode::Backspace
+                | KeyCode::Delete
+                | KeyCode::ArrowLeft
+                | KeyCode::ArrowRight
+                | KeyCode::Home
+                | KeyCode::End => {
+                    if self.edit_mut(target).key(key) && target == Target::Search {
+                        self.scroll = 0;
+                    }
+                }
+                _ => {
+                    if let Some(text) = text {
+                        self.edit_text(target, text);
+                    }
+                }
+            }
+            return true;
+        }
+        if !modifiers.control_key()
+            && matches!(key, KeyCode::Enter | KeyCode::NumpadEnter)
+            && let Some(target) = self.focus
+            && view
+                .widgets
+                .iter()
+                .any(|widget| widget.target() == Some(target))
+        {
+            self.activate(target);
+            return true;
+        }
+        if !modifiers.control_key()
+            && matches!(
+                key,
+                KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::ArrowUp | KeyCode::ArrowDown
+            )
+            && view.panel.is_some()
+            && matches!(self.page, Page::Browse)
+        {
+            self.move_grid_focus(p, key);
+            return true;
+        }
+        false
+    }
+
+    fn move_grid_focus(&mut self, p: Placement, key: KeyCode) {
+        let rows = self.rows(p.columns());
+        let visible = p.rows_visible();
+        let mut cells = Vec::new();
+        for (row, line) in rows.iter().enumerate() {
+            if let Row::Items(items) = line {
+                cells.extend(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(col, &item)| (row, col, item)),
+                );
+            }
+        }
+        let selected = self
+            .focus
+            .and_then(|target| cells.iter().position(|cell| target == Target::Item(cell.2)));
+        let next = if let Some(index) = selected {
+            let (row, col, _) = cells[index];
+            match key {
+                KeyCode::ArrowLeft => index.checked_sub(1).and_then(|i| cells.get(i)),
+                KeyCode::ArrowRight => cells.get(index + 1),
+                KeyCode::ArrowUp => cells
+                    .iter()
+                    .rev()
+                    .find(|(candidate, _, _)| *candidate < row)
+                    .and_then(|entry| {
+                        cells
+                            .iter()
+                            .filter(|cell| cell.0 == entry.0)
+                            .min_by_key(|cell| cell.1.abs_diff(col))
+                    }),
+                _ => cells
+                    .iter()
+                    .find(|(candidate, _, _)| *candidate > row)
+                    .and_then(|entry| {
+                        cells
+                            .iter()
+                            .filter(|cell| cell.0 == entry.0)
+                            .min_by_key(|cell| cell.1.abs_diff(col))
+                    }),
+            }
+        } else {
+            cells
+                .iter()
+                .find(|(row, _, _)| *row >= self.scroll)
+                .or(cells.first())
+        };
+        if let Some(&(row, _, item)) = next {
+            self.focus = Some(Target::Item(item));
+            self.scroll = self
+                .scroll
+                .clamp(row.saturating_add(1).saturating_sub(visible), row)
+                .min(rows.len().saturating_sub(visible));
+        }
+    }
+}
+
+fn next_focus(targets: &[Target], focus: Option<Target>, backwards: bool) -> Option<Target> {
+    if targets.is_empty() {
+        return None;
+    }
+    let current = focus.and_then(|current| targets.iter().position(|target| *target == current));
+    let next = if backwards {
+        current.map_or(targets.len() - 1, |i| {
+            (i + targets.len() - 1) % targets.len()
+        })
+    } else {
+        current.map_or(0, |i| (i + 1) % targets.len())
+    };
+    Some(targets[next])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn click(state: &mut Catalog, placement: Placement, authorized: bool, target: Target) {
+        let [x, y, w, h] = state
+            .view(placement, authorized)
+            .widgets
+            .iter()
+            .find(|widget| widget.target() == Some(target))
+            .unwrap()
+            .rect;
+        assert!(state.click(
+            placement,
+            authorized,
+            PhysicalPosition::new((x + w / 2.0).into(), (y + h / 2.0).into()),
+            true
+        ));
+    }
+
+    #[test]
+    fn ime_search_and_details_restore_the_browse_view() {
+        let layout = Placement::new([640.0, 480.0], 2.0);
+        assert_eq!(layout.pack_left, (640.0 - 176.0 * 2.0) * 0.5);
+        assert!(layout.pack_left + 176.0 * layout.scale < layout.panel[0]);
+        assert!(layout.panel[0] + layout.panel[2] <= 640.0);
+        assert_eq!((layout.panel[1], layout.panel[3]), (12.0, 456.0));
+        assert!(layout.rows_visible() >= 10);
+        let mut state = Catalog::default();
+        click(&mut state, layout, false, Target::Search);
+        state.ime(Ime::Preedit("shigao".into(), Some((6, 6))));
+        assert!(state.search.text.is_empty());
+        state.ime(Ime::Commit("石镐".into()));
+        assert_eq!(state.search.text, "石镐");
+        click(&mut state, layout, false, Target::Item(Item::StonePick));
+        assert!(
+            state
+                .view(layout, false)
+                .widgets
+                .iter()
+                .all(|widget| !matches!(widget.target(), Some(Target::Give | Target::Customize)))
+        );
+        click(&mut state, layout, false, Target::Back);
+        assert!(matches!(state.page, Page::Browse));
+        assert_eq!(state.search.text, "石镐");
+        state.close();
+        assert_eq!(state.search.text, "石镐");
+    }
+
+    #[test]
+    fn detail_form_queues_once_and_only_while_authorized() {
+        let layout = Placement::new([640.0, 480.0], 2.0);
+        let mut state = Catalog::default();
+        state.activate(Target::Item(Item::StonePick));
+        click(&mut state, layout, true, Target::Customize);
+        state.remaining.set("0".into());
+        click(&mut state, layout, true, Target::Confirm);
+        assert!(state.pending.is_none());
+        state.remaining.set("7".into());
+        assert!(
+            state
+                .view(layout, false)
+                .widgets
+                .iter()
+                .all(|widget| widget.target() != Some(Target::Confirm))
+        );
+        click(&mut state, layout, true, Target::Confirm);
+        state.remaining.set("8".into());
+        click(&mut state, layout, true, Target::Confirm);
+        let request = state.pending.take().unwrap();
+        assert_eq!(
+            (request.item, request.count, request.remaining),
+            (Item::StonePick, 1, Some(7))
+        );
+    }
+}

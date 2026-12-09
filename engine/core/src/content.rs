@@ -361,9 +361,21 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Item {
+macro_rules! items {
+    ($($(#[$attribute:meta])* $item:ident,)+) => {
+        #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum Item {
+            $($(#[$attribute])* $item,)+
+        }
+
+        impl Item {
+            pub const ALL: &'static [Self] = &[$(Self::$item,)+];
+        }
+    };
+}
+
+items! {
     Stone,
     Dirt,
     Log,
@@ -738,6 +750,19 @@ impl Stack {
         self.item
             .durability()
             .map(|limit| limit.saturating_sub(self.damage))
+    }
+
+    pub(crate) fn catalog_item(item: Item, remaining: Option<u16>) -> Option<Self> {
+        let damage = match remaining {
+            Some(value) => item.durability()?.checked_sub(value)?,
+            None => 0,
+        };
+        let stack = Self {
+            item,
+            count: 1,
+            damage,
+        };
+        stack.valid().then_some(stack)
     }
 
     pub(crate) fn single(self) -> Self {
