@@ -1,0 +1,2704 @@
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AIR, BinFacing, BlockEdit, BlockPosition, BlockState, ControlAction, CraftingInventory,
+    CraftingStation, DamageKind, DenseSection, Furnace, Hopper, Outcome, OutputBin, Player,
+    Projectile, RayHit, SectionPosition, SlotAction, SmelterModule, SoundCue, TerrainEdit, World,
+    WorldSound,
+    content::{
+        ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, COAL_ORE, COBBLESTONE, CROP, DIRT, FARMLAND,
+        FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, HOPPER, IRON_ORE, Inventory, Item,
+        LAVA_SOURCE, LEAVES, LOG, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS, RIPE_CROP, SAND,
+        SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SPRING, STONE, Stack, TUFF,
+        WILD_GRASS, YOUNG_CROP, is_flow, is_solid, recipe_by_id, replaceable_vegetation,
+    },
+    fire::{self, FireActivity, FireTicks},
+    fluid::{FluidActivity, FluidTicks},
+    gravity::SandTicks,
+    inventory_port::step_hoppers,
+    player::Movement,
+    projectile::{self, Flight},
+    signals::{SignalTicks, toggle_switch},
+    vitals::{EXHAUSTION_POINT, FoodPoints, Points, Vitals, feed, spend_food},
+};
+
+const GROW_TICKS: u16 = 480;
+const DROP_LIFETIME: u16 = 6_000;
+const MAX_PROJECTILES: usize = 256;
+
+#[derive(Default)]
+pub(crate) struct ObjectActivity {
+    pub hopper_moves: u32,
+    pub drops_burned: usize,
+    pub drops_expired: usize,
+    pub hotbar_pickups: [Option<HotbarPickup>; 9],
+    pub picked_up_item: bool,
+    pub damage: Option<DamageKind>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HotbarPickup {
+    NewStack,
+    StackIncreased,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+struct WorldRules {
+    #[serde(default)]
+    sand: SandTicks,
+    #[serde(default)]
+    fluid: FluidTicks,
+    #[serde(default)]
+    signals: SignalTicks,
+    #[serde(default, skip_serializing_if = "FireTicks::is_empty")]
+    fire: FireTicks,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SurvivalAction {
+    Respawn,
+    Inventory {
+        station: CraftingStation,
+        action: SlotAction,
+    },
+    CloseInventory,
+    OpenChest(BlockPosition),
+    CloseChest(BlockPosition),
+    Mine(usize),
+    MineTarget {
+        slot: usize,
+        position: BlockPosition,
+        state: BlockState,
+    },
+    Place(usize),
+    Craft(usize),
+    Load(usize),
+    Collect,
+    Till(usize),
+    Sow(usize),
+    Eat(usize),
+    UseOffhand(HeldUse),
+    Drop(usize),
+    ThrowStone(usize),
+    ToggleFurnaceStrategy,
+    SetSmelterModule(Option<SmelterModule>),
+    DeployModuleSmelter,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HeldUse {
+    Place,
+    Interact,
+    Till,
+    Sow,
+    Eat,
+}
+
+#[derive(Clone, Copy)]
+enum HeldSlot {
+    Bag(usize),
+    Offhand,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct Crop {
+    position: BlockPosition,
+    age: u16,
+}
+
+impl Crop {
+    fn visual_stage(&self) -> u8 {
+        (self.age * 8 / GROW_TICKS).min(7) as u8
+    }
+
+    fn state(&self) -> BlockState {
+        if self.age == GROW_TICKS {
+            RIPE_CROP
+        } else if self.age >= GROW_TICKS / 2 {
+            YOUNG_CROP
+        } else {
+            CROP
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GroundDrop {
+    pub position: BlockPosition,
+    pub stack: Stack,
+    lockout: u8,
+    #[serde(default)]
+    age: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scatter: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    flight: Option<Projectile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    landing_from: Option<[i64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    animation_seed: Option<u16>,
+}
+
+impl GroundDrop {
+    pub fn center(self) -> [f32; 3] {
+        if let Some(flight) = self.flight {
+            return flight.position();
+        }
+        let mut center = self.position.0.map(|coordinate| coordinate as f32 + 0.5);
+        if let Some(scatter) = self.scatter {
+            let [x, z] = scatter.to_le_bytes();
+            center[0] = self.position.0[0] as f32 + (f32::from(x) + 0.5) / 256.0;
+            center[2] = self.position.0[2] as f32 + (f32::from(z) + 0.5) / 256.0;
+        }
+        center
+    }
+
+    pub fn flying_center(self, fraction: f32) -> Option<[f32; 3]> {
+        self.flight.map(|flight| flight.drawn_position(fraction))
+    }
+
+    pub fn landing_from(&self) -> Option<[f32; 3]> {
+        self.landing_from.map(projectile::position_in_blocks)
+    }
+
+    pub fn animation_phase(self) -> f32 {
+        f32::from(self.phase_seed()) * (std::f32::consts::TAU / 65_536.0)
+            + f32::from(self.age) * 0.1
+    }
+
+    fn phase_seed(&self) -> u16 {
+        self.animation_seed.or(self.scatter).unwrap_or_else(|| {
+            let [x, _, z] = self.position.0;
+            (x.wrapping_mul(79) ^ z.wrapping_mul(283)) as u16
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Survival {
+    seed: u64,
+    inventory: Inventory,
+    #[serde(default, skip_serializing_if = "CraftingInventory::is_empty")]
+    crafting: CraftingInventory,
+    furnaces: Vec<Furnace>,
+    crops: Vec<Crop>,
+    drops: Vec<GroundDrop>,
+    #[serde(default)]
+    drop_sequence: u64,
+    #[serde(default)]
+    projectiles: Vec<Projectile>,
+    food: FoodPoints,
+    #[serde(default)]
+    saturation: FoodPoints,
+    #[serde(default, rename = "walked", skip_serializing_if = "Option::is_none")]
+    legacy_walked: Option<u8>,
+    #[serde(default)]
+    smelter_module: Option<SmelterModule>,
+    #[serde(flatten)]
+    rules: WorldRules,
+    #[serde(default)]
+    bins: Vec<OutputBin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hoppers: Vec<Hopper>,
+    #[serde(default)]
+    vitals: Vitals,
+}
+
+impl Survival {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            seed,
+            inventory: Inventory::default(),
+            crafting: CraftingInventory::default(),
+            furnaces: Vec::new(),
+            crops: Vec::new(),
+            drops: Vec::new(),
+            drop_sequence: 0,
+            projectiles: Vec::new(),
+            food: FoodPoints::FULL,
+            saturation: FoodPoints::whole(5),
+            legacy_walked: None,
+            smelter_module: None,
+            rules: WorldRules::default(),
+            bins: Vec::new(),
+            hoppers: Vec::new(),
+            vitals: Vitals::default(),
+        }
+    }
+
+    pub(crate) fn runtime_lab(stations: [BlockPosition; 2]) -> Self {
+        let mut survival = Self::new(1122);
+        for position in stations {
+            let mut furnace = Furnace::new(position, false);
+            furnace.input = Some(Stack::new(Item::IronOre, 12));
+            furnace.fuel = Some(Stack::new(Item::Coal, 2));
+            survival.insert_furnace(furnace);
+        }
+        survival.inventory.deposit(Stack::new(Item::IronOre, 16));
+        survival.inventory.deposit(Stack::new(Item::Coal, 2));
+        survival.inventory.deposit(Stack::new(Item::StonePick, 1));
+        survival.inventory.deposit(Stack::new(Item::Stone, 8));
+        survival.inventory.deposit(Stack::new(Item::Planks, 2));
+        survival.inventory.deposit(Stack::new(Item::LavaBucket, 1));
+        survival.inventory.deposit(Stack::new(Item::Igniter, 1));
+        survival
+    }
+
+    pub fn inventory(&self) -> &Inventory {
+        &self.inventory
+    }
+
+    pub fn crafting(&self) -> &CraftingInventory {
+        &self.crafting
+    }
+    pub fn food(&self) -> f32 {
+        self.food.into()
+    }
+    pub fn saturation(&self) -> f32 {
+        self.saturation.into()
+    }
+    pub fn health(&self) -> f32 {
+        self.vitals.health.into()
+    }
+    pub fn air(&self) -> u16 {
+        self.vitals.air
+    }
+    pub fn burning(&self) -> bool {
+        self.vitals.burning()
+    }
+    pub fn is_alive(&self) -> bool {
+        self.vitals.health != Points::default()
+    }
+    pub(crate) fn spawn(&self) -> Option<BlockPosition> {
+        self.vitals.spawn
+    }
+    pub(crate) fn init_spawn(&mut self, player: Player) {
+        self.vitals.spawn.get_or_insert_with(|| {
+            BlockPosition(player.feet.map(|coordinate| coordinate.floor() as i32))
+        });
+    }
+    pub(crate) fn respawn(&mut self) {
+        self.vitals.reset();
+        self.food = FoodPoints::FULL;
+        self.saturation = FoodPoints::whole(5);
+        self.legacy_walked = None;
+    }
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+    pub fn drops(&self) -> &[GroundDrop] {
+        &self.drops
+    }
+    pub(crate) fn drop_state(&self) -> (u64, usize) {
+        (self.drop_sequence, self.drops.len())
+    }
+    pub fn projectiles(&self) -> &[Projectile] {
+        &self.projectiles
+    }
+    pub fn furnace(&self, target: BlockPosition) -> Option<&Furnace> {
+        self.furnaces.iter().find(|f| f.position == target)
+    }
+    pub fn lit_furnaces(&self) -> impl Iterator<Item = BlockPosition> + '_ {
+        self.furnaces
+            .iter()
+            .filter(|furnace| !furnace.is_module_owned() && furnace.heat_left > 0)
+            .map(|furnace| furnace.position)
+    }
+    pub fn output_bin(&self, target: BlockPosition) -> Option<&OutputBin> {
+        self.bins
+            .binary_search_by_key(&target, |bin| bin.position)
+            .ok()
+            .map(|index| &self.bins[index])
+    }
+
+    pub fn output_bins(&self) -> &[OutputBin] {
+        &self.bins
+    }
+
+    pub(crate) fn set_bin_lids(
+        &mut self,
+        open: bool,
+        shard: usize,
+        shards: usize,
+        tick: u64,
+        world: &World<DenseSection>,
+    ) -> usize {
+        if shard >= shards {
+            return 0;
+        }
+        self.bins
+            .iter_mut()
+            .skip(shard)
+            .step_by(shards)
+            .map(|bin| usize::from(bin.set_lid(open, tick, world) == Ok(true)))
+            .sum()
+    }
+
+    pub fn hoppers(&self) -> &[Hopper] {
+        &self.hoppers
+    }
+
+    pub fn crop_stages(&self) -> impl Iterator<Item = (BlockPosition, u8)> + '_ {
+        self.crops
+            .iter()
+            .map(|crop| (crop.position, crop.visual_stage()))
+    }
+
+    pub(crate) fn crop_stage(&self, at: BlockPosition) -> Option<u8> {
+        self.crop_stages()
+            .find_map(|(position, stage)| (position == at).then_some(stage))
+    }
+
+    fn insert_furnace(&mut self, furnace: Furnace) {
+        let at = self
+            .furnaces
+            .partition_point(|entry| entry.position < furnace.position);
+        self.furnaces.insert(at, furnace);
+    }
+
+    pub(crate) fn restore_devices(&mut self) -> Result<(), &'static str> {
+        self.furnaces
+            .sort_unstable_by_key(|furnace| furnace.position);
+        self.bins.sort_unstable_by_key(|bin| bin.position);
+        for bin in &mut self.bins {
+            bin.restore_contents()?;
+        }
+        self.hoppers.sort_unstable_by_key(|hopper| hopper.position);
+        Ok(())
+    }
+
+    pub fn smelter_module(&self) -> Option<SmelterModule> {
+        self.smelter_module
+    }
+
+    pub(crate) fn valid(
+        &self,
+        world: &World<DenseSection>,
+        tick: u64,
+        furnace_blocks: &BTreeSet<BlockPosition>,
+        crop_blocks: &BTreeSet<BlockPosition>,
+        bin_blocks: &BTreeSet<BlockPosition>,
+        hopper_blocks: &BTreeSet<BlockPosition>,
+    ) -> bool {
+        let furnaces: BTreeSet<_> = self.furnaces.iter().map(|f| f.position).collect();
+        let crops: BTreeSet<_> = self.crops.iter().map(|c| c.position).collect();
+        let bins: BTreeSet<_> = self.bins.iter().map(|bin| bin.position).collect();
+        self.inventory.valid()
+            && self.crafting.valid()
+            && self.saturation <= self.food
+            && &furnaces == furnace_blocks
+            && furnaces.len() == self.furnaces.len()
+            && &crops == crop_blocks
+            && crops.len() == self.crops.len()
+            && &bins == bin_blocks
+            && bins.len() == self.bins.len()
+            && self.bins.iter().all(|bin| bin.valid(tick))
+            && self.hoppers.len() == hopper_blocks.len()
+            && self
+                .hoppers
+                .iter()
+                .map(|hopper| hopper.position)
+                .eq(hopper_blocks.iter().copied())
+            && self.hoppers.iter().all(Hopper::valid)
+            && self
+                .smelter_module
+                .is_none_or(|module| module.validate().is_ok())
+            && self
+                .furnaces
+                .iter()
+                .all(|f| world.block(f.position) == Some(f.block_state()) && f.valid())
+            && self.crops.iter().all(|crop| {
+                crop.age <= GROW_TICKS
+                    && world.block(crop.position) == Some(crop.state())
+                    && offset(crop.position, -1).and_then(|below| world.block(below))
+                        == Some(FARMLAND)
+            })
+            && self.drops.iter().all(|drop| {
+                drop.stack.valid()
+                    && drop.flight.is_none_or(|flight| {
+                        flight.valid(world) && flight.cell() == Some(drop.position)
+                    })
+                    && drop.landing_from.is_none_or(|point| {
+                        drop.flight.is_none()
+                            && projectile::valid_landing_origin(point, drop.position)
+                    })
+                    && world.block(drop.position).is_some()
+                    && drop.lockout <= 40
+                    && drop.age < DROP_LIFETIME
+            })
+            && self.projectiles.len() <= MAX_PROJECTILES
+            && self
+                .projectiles
+                .iter()
+                .all(|projectile| projectile.valid(world))
+            && self.rules.sand.valid(world)
+            && self.rules.signals.valid(world)
+            && self.rules.fluid.valid(world)
+            && self.rules.fire.valid(world)
+            && self.vitals.valid(world)
+            && (self.is_alive()
+                || (self.crafting.is_empty() && self.inventory.slots().iter().all(Option::is_none)))
+    }
+
+    pub(crate) fn execute(
+        &mut self,
+        action: SurvivalAction,
+        tick: u64,
+        player: Player,
+        aim_player: Player,
+        world: &mut World<DenseSection>,
+        (changed, sounds): (&mut BTreeSet<SectionPosition>, &mut Vec<WorldSound>),
+    ) -> (Outcome, Option<BlockEdit>) {
+        if !self.is_alive() && !matches!(action, SurvivalAction::CloseChest(_)) {
+            return (Outcome::SurvivalMessage("Respawn before acting"), None);
+        }
+        if let SurvivalAction::OpenChest(at) = action {
+            if aim_player
+                .aim(world, Some(self))
+                .is_none_or(|hit| hit.block != at)
+            {
+                return (Outcome::SurvivalMessage("Chest is outside reach"), None);
+            }
+            let Ok(index) = self.bins.binary_search_by_key(&at, |bin| bin.position) else {
+                return (Outcome::SurvivalMessage("Chest is unavailable"), None);
+            };
+            let outcome = match self.bins[index].set_lid(true, tick, world) {
+                Ok(changed) => {
+                    if changed {
+                        sounds.push(WorldSound {
+                            position: at,
+                            cue: SoundCue::Chest { open: true },
+                        });
+                    }
+                    Outcome::ChestOpened(at)
+                }
+                Err(label) => Outcome::SurvivalMessage(label),
+            };
+            return (outcome, None);
+        }
+        let held = match action {
+            SurvivalAction::Place(slot) => Some((HeldSlot::Bag(slot), HeldUse::Place)),
+            SurvivalAction::Load(slot) => Some((HeldSlot::Bag(slot), HeldUse::Interact)),
+            SurvivalAction::Till(slot) => Some((HeldSlot::Bag(slot), HeldUse::Till)),
+            SurvivalAction::Sow(slot) => Some((HeldSlot::Bag(slot), HeldUse::Sow)),
+            SurvivalAction::Eat(slot) => Some((HeldSlot::Bag(slot), HeldUse::Eat)),
+            SurvivalAction::UseOffhand(kind) => Some((HeldSlot::Offhand, kind)),
+            _ => None,
+        };
+        if let Some((slot, kind)) = held {
+            let result = if kind == HeldUse::Eat {
+                self.eat(slot).inspect(|_| {
+                    sounds.push(WorldSound {
+                        position: BlockPosition(player.feet.map(|x| x.floor() as i32)),
+                        cue: SoundCue::Burp,
+                    })
+                })
+            } else if kind == HeldUse::Interact
+                && self.held(slot).is_some_and(|stack| stack.item == Item::Cup)
+                && let Some(position) = aim_player.water_target(world, Some(self))
+            {
+                self.fill_cup(slot).inspect(|_| {
+                    sounds.push(WorldSound {
+                        position,
+                        cue: SoundCue::FillCup,
+                    })
+                })
+            } else if let Some(hit) = aim_player.aim(world, Some(self)) {
+                match kind {
+                    HeldUse::Place => {
+                        return match self.place(slot, hit, player, world, changed) {
+                            Ok(edit) => {
+                                let label = if edit.state == LAVA_SOURCE {
+                                    sounds.push(WorldSound {
+                                        position: edit.position,
+                                        cue: SoundCue::PourLava,
+                                    });
+                                    "Lava poured"
+                                } else {
+                                    "Block placed"
+                                };
+                                (Outcome::SurvivalMessage(label), Some(edit))
+                            }
+                            Err(label) => (Outcome::SurvivalMessage(label), None),
+                        };
+                    }
+                    HeldUse::Interact => self.interact(slot, hit, tick, world, changed, sounds),
+                    HeldUse::Till => self.till(slot, hit.block, world, changed).inspect(|_| {
+                        sounds.push(WorldSound {
+                            position: hit.block,
+                            cue: SoundCue::Till,
+                        });
+                    }),
+                    HeldUse::Sow => {
+                        return match self.sow(slot, hit.block, world, changed) {
+                            Ok(edit) => (Outcome::SurvivalMessage("Seeds planted"), Some(edit)),
+                            Err(label) => (Outcome::SurvivalMessage(label), None),
+                        };
+                    }
+                    HeldUse::Eat => unreachable!(),
+                }
+            } else {
+                Err("No target within reach")
+            };
+            return (
+                Outcome::SurvivalMessage(result.unwrap_or_else(|label| label)),
+                None,
+            );
+        }
+        let result =
+            match action {
+                SurvivalAction::Inventory { station, action } => {
+                    if let CraftingStation::Table(at) = station
+                        && (world.block(at) != Some(crate::content::CRAFTING_TABLE)
+                            || player
+                                .aim(world, Some(self))
+                                .is_none_or(|hit| hit.block != at))
+                    {
+                        Err("Crafting table is outside reach")
+                    } else if let CraftingStation::Chest(at) = station {
+                        let chest = self.bins.binary_search_by_key(&at, |bin| bin.position).ok();
+                        if let Some(index) = chest
+                            && self.bins[index].lid_is_open()
+                            && player
+                                .eye()
+                                .into_iter()
+                                .zip(at.0)
+                                .map(|(eye, cell)| {
+                                    let start = cell as f32;
+                                    (eye - eye.clamp(start, start + 1.0)).powi(2)
+                                })
+                                .sum::<f32>()
+                                <= 36.0
+                        {
+                            self.crafting
+                                .apply(
+                                    &mut self.inventory,
+                                    Some(self.bins[index].slots_mut()),
+                                    station,
+                                    action,
+                                )
+                                .map(|()| "")
+                        } else {
+                            Err("Chest is outside reach or closed")
+                        }
+                    } else if let CraftingStation::Furnace(at) = station {
+                        if player
+                            .aim(world, Some(self))
+                            .is_none_or(|hit| hit.block != at)
+                        {
+                            Err("Furnace is outside reach")
+                        } else if let Ok(index) = self
+                            .furnaces
+                            .binary_search_by_key(&at, |furnace| furnace.position)
+                        {
+                            let furnace = &mut self.furnaces[index];
+                            let mut slots = furnace.slots();
+                            self.crafting
+                                .apply(&mut self.inventory, Some(&mut slots), station, action)
+                                .map(|()| {
+                                    furnace.update_slots(slots);
+                                    ""
+                                })
+                        } else {
+                            Err("Furnace is unavailable")
+                        }
+                    } else {
+                        self.crafting
+                            .apply(&mut self.inventory, None, station, action)
+                            .map(|()| "")
+                    }
+                }
+                SurvivalAction::CloseInventory | SurvivalAction::CloseChest(_) => {
+                    if let SurvivalAction::CloseChest(at) = action
+                        && let Ok(index) = self.bins.binary_search_by_key(&at, |bin| bin.position)
+                        && self.bins[index].set_lid(false, tick, world) == Ok(true)
+                    {
+                        sounds.push(WorldSound {
+                            position: at,
+                            cue: SoundCue::Chest { open: false },
+                        });
+                    }
+                    let at = BlockPosition(player.feet.map(|value| value.floor() as i32));
+                    for mut stack in self.crafting.take_inputs() {
+                        stack.count = self.inventory.deposit(stack);
+                        if stack.count != 0 {
+                            self.spawn_drop(at, stack, 20);
+                        }
+                    }
+                    Ok("")
+                }
+                SurvivalAction::Craft(index) => recipe_by_id(index)
+                    .ok_or("No such recipe")
+                    .and_then(|recipe| {
+                        self.inventory.craft(recipe)?;
+                        Ok(recipe.result.item.label())
+                    }),
+                SurvivalAction::Drop(slot) => self.drop_selected(slot, player, world),
+                SurvivalAction::ThrowStone(slot) => self.throw_stone(slot, player, world),
+                SurvivalAction::SetSmelterModule(module) => self.set_smelter_module(module),
+                SurvivalAction::MineTarget {
+                    slot,
+                    position,
+                    state,
+                } => {
+                    if aim_player
+                        .aim(world, Some(self))
+                        .is_some_and(|hit| hit.block == position)
+                        && world.block(position) == Some(state)
+                    {
+                        self.mine(slot, position, world, changed)
+                    } else {
+                        Err("Mining target changed")
+                    }
+                }
+                _ => match aim_player.aim(world, Some(self)) {
+                    Some(hit) => match action {
+                        SurvivalAction::Mine(slot) => self.mine(slot, hit.block, world, changed),
+                        SurvivalAction::Collect => self.collect(hit.block),
+                        SurvivalAction::ToggleFurnaceStrategy => self.toggle_furnace(hit.block),
+                        SurvivalAction::DeployModuleSmelter => self.deploy_smelter(
+                            hit.block.checked_offset(hit.face),
+                            player,
+                            world,
+                            changed,
+                        ),
+                        _ => unreachable!(),
+                    },
+                    None => Err("No target within reach"),
+                },
+            };
+        (
+            Outcome::SurvivalMessage(result.unwrap_or_else(|label| label)),
+            None,
+        )
+    }
+
+    pub(crate) fn control(
+        &mut self,
+        action: ControlAction,
+        player: Player,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        match action {
+            ControlAction::ToggleFurnaceStrategy(position) => self.toggle_furnace(position),
+            ControlAction::SetSmelterModule(module) => self.set_smelter_module(module),
+            ControlAction::DeployModuleSmelter(position) => {
+                self.deploy_smelter(Some(position), player, world, changed)
+            }
+            ControlAction::EditTerrain(edit) => self.edit_terrain(edit, player, world, changed),
+            ControlAction::GiveDirectItem { item, count } => {
+                if !(1..=64).contains(&count)
+                    || !crate::content::DIRECT_ITEMS
+                        .iter()
+                        .any(|&(_, entry)| entry == Some(item))
+                {
+                    return Err("Invalid direct item or quantity");
+                }
+                let mut trial = self.inventory.clone();
+                if trial.deposit(Stack::new(item, count)) != 0 {
+                    return Err("Inventory is full");
+                }
+                self.inventory = trial;
+                Ok(item.label())
+            }
+            ControlAction::SetSparseTrees(_) => Err("Terrain command requires the world host"),
+            ControlAction::SetBinLids { .. } => Err("Bin command requires the world host"),
+        }
+    }
+
+    fn edit_terrain(
+        &mut self,
+        edit: TerrainEdit,
+        player: Player,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        let position = match edit {
+            TerrainEdit::Set(edit) => edit.position,
+            TerrainEdit::Harvest(position) => position,
+        };
+        let state = world
+            .block(position)
+            .ok_or("Terrain target is outside resident terrain")?;
+        let terrain = |block| {
+            matches!(
+                block,
+                AIR | STONE
+                    | COBBLESTONE
+                    | OBSIDIAN
+                    | DIRT
+                    | GRASS
+                    | SAND
+                    | SPRING
+                    | LAVA_SOURCE
+                    | FIRE
+                    | PLANKS
+            )
+        };
+        if !terrain(state) && !is_flow(state) {
+            return Err("Terrain edits require an unmanaged block");
+        }
+        match edit {
+            TerrainEdit::Set(edit)
+                if terrain(edit.state)
+                    && edit.state != state
+                    && !(is_solid(edit.state) && player.overlaps(position)) =>
+            {
+                self.rules.apply(world, changed, &[edit]);
+                Ok("Terrain edited")
+            }
+            TerrainEdit::Set(_) => Err("Terrain placement rejected"),
+            TerrainEdit::Harvest(_) => self.harvest(position, state, world, changed),
+        }
+    }
+
+    fn toggle_furnace(&mut self, position: BlockPosition) -> Result<&'static str, &'static str> {
+        self.furnaces
+            .iter_mut()
+            .find(|furnace| furnace.position == position)
+            .ok_or("No native furnace at target")
+            .and_then(Furnace::toggle_strategy)
+    }
+
+    fn set_smelter_module(
+        &mut self,
+        module: Option<SmelterModule>,
+    ) -> Result<&'static str, &'static str> {
+        if let Some(definition) = module {
+            definition.validate()?;
+        }
+        self.smelter_module = module;
+        Ok(if module.is_some() {
+            "Smelter module active"
+        } else {
+            "Smelter module unloaded"
+        })
+    }
+
+    fn deploy_smelter(
+        &mut self,
+        target: Option<BlockPosition>,
+        player: Player,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        if self.smelter_module.is_none() {
+            return Err("Load the smelter module first");
+        }
+        let position = target.ok_or("World boundary")?;
+        if player.overlaps(position) || world.block(position) != Some(AIR) {
+            return Err("Placement blocked");
+        }
+        let furnace = Furnace::new(position, true);
+        self.rules.apply(
+            world,
+            changed,
+            &[BlockEdit {
+                position,
+                state: furnace.block_state(),
+            }],
+        );
+        self.insert_furnace(furnace);
+        Ok("Module smelter placed")
+    }
+
+    fn mine(
+        &mut self,
+        slot: usize,
+        block: BlockPosition,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        let state = world.block(block).ok_or("No target within reach")?;
+        let held = self.inventory.held(slot).map(|stack| stack.item);
+        if matches!(
+            state,
+            STONE
+                | COBBLESTONE
+                | ANDESITE
+                | TUFF
+                | COAL_ORE
+                | FURNACE
+                | MODULE_SMELTER
+                | OUTPUT_BIN
+                | HOPPER
+        ) && !matches!(held, Some(Item::WoodPick | Item::StonePick))
+        {
+            return Err("Select a pickaxe");
+        }
+        if state == IRON_ORE && held != Some(Item::StonePick) {
+            return Err("Select a stone pickaxe");
+        }
+        let outcome = self.harvest(block, state, world, changed)?;
+        if state != FIRE {
+            spend_food(&mut self.food, &mut self.saturation, EXHAUSTION_POINT / 200);
+            if held.is_some_and(Item::is_mining_tool) {
+                self.inventory.wear(slot);
+            }
+        }
+        Ok(outcome)
+    }
+
+    fn harvest(
+        &mut self,
+        block: BlockPosition,
+        state: BlockState,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        if state == FIRE {
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: block,
+                    state: AIR,
+                }],
+            );
+            return Ok("Fire extinguished");
+        }
+        let mut produce: Vec<Stack> = drops_for(state)?;
+        let mut edits = vec![BlockEdit {
+            position: block,
+            state: if state == crate::content::RIVER_GRASS {
+                SPRING
+            } else {
+                AIR
+            },
+        }];
+        if state == FARMLAND
+            && let Some(above) = offset(block, 1)
+            && let Some(index) = self.crops.iter().position(|crop| crop.position == above)
+        {
+            let crop = self.crops.remove(index);
+            produce.extend(drops_for(crop.state())?);
+            edits.push(BlockEdit {
+                position: above,
+                state: AIR,
+            });
+        }
+        self.rules.apply(world, changed, &edits);
+        self.crops.retain(|crop| crop.position != block);
+        if let Some(index) = self.furnaces.iter().position(|f| f.position == block) {
+            let furnace = self.furnaces.remove(index);
+            produce.extend(furnace.fuel);
+            produce.extend(furnace.input);
+            if furnace.output != 0 {
+                produce.push(Stack::new(Item::Iron, furnace.output));
+            }
+        }
+        if let Some(index) = self.bins.iter().position(|bin| bin.position == block) {
+            let bin = self.bins.remove(index);
+            produce.extend(bin.slots().iter().flatten().copied());
+        }
+        if let Ok(index) = self
+            .hoppers
+            .binary_search_by_key(&block, |hopper| hopper.position)
+        {
+            produce.extend(self.hoppers.remove(index).slots().iter().flatten().copied());
+        }
+        let has_drops = !produce.is_empty();
+        for stack in produce {
+            let [x, y, z] = block.0;
+            let random = crate::terrain::hash(self.seed ^ self.drop_sequence ^ y as u64, x, z);
+            self.spawn_drop(block, stack, 10).flight =
+                Some(Projectile::from_mined_block(block, random));
+        }
+        Ok(if has_drops {
+            "Block mined - move close to pick up"
+        } else {
+            "Block mined"
+        })
+    }
+
+    fn held(&self, slot: HeldSlot) -> Option<Stack> {
+        match slot {
+            HeldSlot::Bag(index) => self.inventory.held(index),
+            HeldSlot::Offhand => self.crafting.offhand(),
+        }
+    }
+
+    fn held_mut(&mut self, slot: HeldSlot) -> &mut Option<Stack> {
+        match slot {
+            HeldSlot::Bag(index) => self
+                .inventory
+                .slot_mut(index)
+                .expect("caller checked the slot"),
+            HeldSlot::Offhand => self.crafting.offhand_mut(),
+        }
+    }
+
+    fn interact(
+        &mut self,
+        slot: HeldSlot,
+        hit: RayHit,
+        tick: u64,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+        sounds: &mut Vec<WorldSound>,
+    ) -> Result<&'static str, &'static str> {
+        if let Ok(index) = self
+            .bins
+            .binary_search_by_key(&hit.block, |bin| bin.position)
+        {
+            let bin = &mut self.bins[index];
+            let open = !bin.lid_is_open();
+            if bin.set_lid(open, tick, world)? {
+                sounds.push(WorldSound {
+                    position: hit.block,
+                    cue: SoundCue::Chest { open },
+                });
+            }
+            return Ok(if open {
+                "Output bin opened"
+            } else {
+                "Output bin closed"
+            });
+        }
+        let block = world.block(hit.block);
+        if let Some(state) = block.and_then(toggle_switch) {
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: hit.block,
+                    state,
+                }],
+            );
+            sounds.push(WorldSound {
+                position: hit.block,
+                cue: SoundCue::Lever {
+                    powered: state == SIGNAL_SWITCH_ON,
+                },
+            });
+            return Ok(if state == SIGNAL_SWITCH_ON {
+                "Signal enabled"
+            } else {
+                "Signal disabled"
+            });
+        }
+        match self.held(slot).map(|stack| stack.item) {
+            Some(Item::Igniter) => {
+                let position = hit
+                    .block
+                    .checked_offset(hit.face)
+                    .filter(|&position| world.block(position) == Some(AIR))
+                    .ok_or("Fire needs free space")?;
+                if !fire::can_ignite(world, position) {
+                    return Err("Fire needs support or adjacent fuel");
+                }
+                self.rules.apply(
+                    world,
+                    changed,
+                    &[BlockEdit {
+                        position,
+                        state: FIRE,
+                    }],
+                );
+                Stack::wear_entry(self.held_mut(slot));
+                sounds.push(WorldSound {
+                    position,
+                    cue: SoundCue::Ignite,
+                });
+                Ok("Fire ignited")
+            }
+            _ => self.load(slot, hit.block),
+        }
+    }
+
+    fn place(
+        &mut self,
+        slot: HeldSlot,
+        hit: RayHit,
+        player: Player,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<BlockEdit, &'static str> {
+        let held = self.held(slot).ok_or("Selected slot is empty")?;
+        let state = if held.item == Item::LavaBucket {
+            LAVA_SOURCE
+        } else {
+            held.item.block().ok_or("Selected item is not placeable")?
+        };
+        let position = if world
+            .block(hit.block)
+            .is_some_and(|state| state == FIRE || replaceable_vegetation(state))
+        {
+            Some(hit.block)
+        } else {
+            hit.block.checked_offset(hit.face)
+        }
+        .ok_or("Placement is outside the world")?;
+        if player.overlaps(position)
+            || world.block(position).is_none_or(|state| {
+                !matches!(state, AIR | FIRE) && !is_flow(state) && !replaceable_vegetation(state)
+            })
+        {
+            return Err("Placement blocked");
+        }
+        let edit = BlockEdit { position, state };
+        self.rules.apply(world, changed, &[edit]);
+        if held.item == Item::LavaBucket {
+            let bucket = Stack::new(Item::Bucket, 1);
+            if held.count == 1 {
+                *self.held_mut(slot) = Some(bucket);
+            } else {
+                Stack::take_from(self.held_mut(slot), 1);
+                if self.inventory.deposit(bucket) != 0 {
+                    self.spawn_drop(hit.block, bucket, 10);
+                }
+            }
+            return Ok(edit);
+        }
+        Stack::take_from(self.held_mut(slot), 1);
+        match state {
+            FURNACE => self.insert_furnace(Furnace::new(position, false)),
+            OUTPUT_BIN => {
+                let at = self.bins.partition_point(|entry| entry.position < position);
+                self.bins.insert(
+                    at,
+                    OutputBin::new(position, BinFacing::toward_player(player.direction())),
+                );
+            }
+            HOPPER => {
+                let at = self
+                    .hoppers
+                    .partition_point(|entry| entry.position < position);
+                self.hoppers.insert(at, Hopper::new(position, hit.face));
+            }
+            _ => {}
+        }
+        Ok(edit)
+    }
+
+    fn load(&mut self, slot: HeldSlot, block: BlockPosition) -> Result<&'static str, &'static str> {
+        let held = self.held(slot);
+        if let Ok(index) = self
+            .hoppers
+            .binary_search_by_key(&block, |hopper| hopper.position)
+        {
+            let held = held.ok_or("Selected slot is empty")?;
+            let moved = held.count - self.hoppers[index].deposit(held);
+            if moved == 0 {
+                return Err("Hopper slots are full");
+            }
+            Stack::take_from(self.held_mut(slot), moved);
+            return Ok("Hopper loaded");
+        }
+        let furnace = self
+            .furnaces
+            .iter_mut()
+            .find(|f| f.position == block)
+            .ok_or("Aim at a furnace")?;
+        if furnace.next_cycle_ticks(self.smelter_module).is_none() {
+            return Err("Smelter module is unloaded");
+        }
+        let held = held.ok_or("Selected slot is empty")?;
+        let moved = if held.item == Item::IronOre {
+            held.count - crate::content::deposit_to(std::slice::from_mut(&mut furnace.input), held)
+        } else if held.item.fuel_ticks().is_some() {
+            let mut fuel = furnace.fuel.unwrap_or(Stack::new(held.item, 0));
+            if fuel.item != held.item {
+                return Err("Furnace has a different fuel");
+            }
+            let moved = held.count.min(64 - fuel.count);
+            fuel.count += moved;
+            furnace.fuel = Some(fuel);
+            moved
+        } else {
+            return Err("Select iron ore or a fuel stack");
+        };
+        if moved == 0 {
+            return Err("Furnace slot is full");
+        }
+        Stack::take_from(self.held_mut(slot), moved);
+        Ok("Furnace loaded")
+    }
+
+    fn collect(&mut self, block: BlockPosition) -> Result<&'static str, &'static str> {
+        if let Ok(index) = self
+            .hoppers
+            .binary_search_by_key(&block, |hopper| hopper.position)
+        {
+            return self.hoppers[index].collect(&mut self.inventory);
+        }
+        if let Some(bin) = self.bins.iter_mut().find(|bin| bin.position == block) {
+            return bin.collect(&mut self.inventory);
+        }
+        let furnace = self
+            .furnaces
+            .iter_mut()
+            .find(|f| f.position == block)
+            .ok_or("Aim at a furnace")?;
+        if furnace.next_cycle_ticks(self.smelter_module).is_none() {
+            return Err("Smelter module is unloaded");
+        }
+        if furnace.output == 0 {
+            return Err("Furnace has no output");
+        }
+        let left = self
+            .inventory
+            .deposit(Stack::new(Item::Iron, furnace.output));
+        if left == furnace.output {
+            return Err("Inventory is full");
+        }
+        furnace.output = left;
+        Ok("Iron collected")
+    }
+
+    fn till(
+        &mut self,
+        slot: HeldSlot,
+        block: BlockPosition,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        if self.held(slot).map(|s| s.item) != Some(Item::Hoe) {
+            return Err("Select a hoe");
+        }
+        if !matches!(world.block(block), Some(DIRT | GRASS))
+            || offset(block, 1).and_then(|above| world.block(above)) != Some(AIR)
+        {
+            return Err("Aim at soil with free space above");
+        }
+        self.rules.apply(
+            world,
+            changed,
+            &[BlockEdit {
+                position: block,
+                state: FARMLAND,
+            }],
+        );
+        Stack::wear_entry(self.held_mut(slot));
+        Ok("Soil tilled")
+    }
+
+    fn sow(
+        &mut self,
+        slot: HeldSlot,
+        block: BlockPosition,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<BlockEdit, &'static str> {
+        if self.held(slot).map(|s| s.item) != Some(Item::Seeds) {
+            return Err("Select seeds");
+        }
+        let position = offset(block, 1).ok_or("World boundary")?;
+        if world.block(block) != Some(FARMLAND) || world.block(position) != Some(AIR) {
+            return Err("Aim at empty farmland");
+        }
+        let edit = BlockEdit {
+            position,
+            state: CROP,
+        };
+        self.rules.apply(world, changed, &[edit]);
+        Stack::take_from(self.held_mut(slot), 1);
+        self.crops.push(Crop { position, age: 0 });
+        Ok(edit)
+    }
+
+    fn eat(&mut self, slot: HeldSlot) -> Result<&'static str, &'static str> {
+        let message = match self.held(slot).map(|stack| stack.item) {
+            Some(Item::Bread) => "Bread eaten",
+            Some(Item::Porridge) => "Porridge eaten",
+            _ => return Err("Select food"),
+        };
+        if self.food == FoodPoints::FULL {
+            return Err("Food meter is full");
+        }
+        Stack::take_from(self.held_mut(slot), 1);
+        feed(&mut self.food, &mut self.saturation);
+        Ok(message)
+    }
+
+    fn fill_cup(&mut self, slot: HeldSlot) -> Result<&'static str, &'static str> {
+        let water = Stack::new(Item::WaterCup, 1);
+        match slot {
+            HeldSlot::Bag(index) => {
+                let mut trial = self.inventory.clone();
+                trial.take(index, 1);
+                if trial.deposit(water) != 0 {
+                    return Err("Inventory is full");
+                }
+                self.inventory = trial;
+            }
+            HeldSlot::Offhand
+                if self
+                    .crafting
+                    .offhand()
+                    .is_some_and(|stack| stack.count == 1) =>
+            {
+                *self.crafting.offhand_mut() = Some(water);
+            }
+            HeldSlot::Offhand => {
+                if self.inventory.deposit(water) != 0 {
+                    return Err("Inventory is full");
+                }
+                Stack::take_from(self.crafting.offhand_mut(), 1);
+            }
+        }
+        Ok("Cup filled")
+    }
+
+    fn drop_selected(
+        &mut self,
+        slot: usize,
+        player: Player,
+        world: &World<DenseSection>,
+    ) -> Result<&'static str, &'static str> {
+        let stack = self.inventory.held(slot).ok_or("Selected slot is empty")?;
+        let flight = Projectile::discard(player);
+        let at = flight
+            .cell()
+            .filter(|_| flight.valid(world))
+            .ok_or("Cannot drop beyond the world boundary")?;
+        self.spawn_drop(at, stack.single(), 40).flight = Some(flight);
+        self.inventory.take(slot, 1);
+        Ok("Item dropped")
+    }
+
+    fn drop_death_inventory(&mut self, player: Player) {
+        let position = BlockPosition(player.feet.map(|coordinate| coordinate.floor() as i32));
+        let inventory = std::mem::take(&mut self.inventory);
+        for &stack in inventory.slots().iter().flatten() {
+            self.spawn_drop(position, stack, 40);
+        }
+        for stack in self.crafting.take_all() {
+            self.spawn_drop(position, stack, 40);
+        }
+    }
+
+    fn spawn_drop(
+        &mut self,
+        position: BlockPosition,
+        stack: Stack,
+        lockout: u8,
+    ) -> &mut GroundDrop {
+        self.drop_sequence = self.drop_sequence.wrapping_add(1);
+        let [x, _, z] = position.0;
+        let scatter =
+            (crate::terrain::hash(self.seed ^ self.drop_sequence, x, z) as u16 & 0x7f7f) + 0x4040;
+        self.drops.push(GroundDrop {
+            position,
+            stack,
+            lockout,
+            age: 0,
+            scatter: Some(scatter),
+            flight: None,
+            landing_from: None,
+            animation_seed: None,
+        });
+        self.drops.last_mut().expect("drop was just inserted")
+    }
+
+    pub(crate) fn after_motion(
+        &mut self,
+        before_y: f32,
+        player: Player,
+        world: &World<DenseSection>,
+    ) -> Option<DamageKind> {
+        if !self.is_alive() {
+            return None;
+        }
+        if player.feet_fluid(world).is_some() {
+            self.vitals.stop_fall();
+        }
+        let damage = self.vitals.fall(
+            before_y,
+            player.feet[1],
+            player.grounded(world) && player.vertical_speed == 0.0,
+        );
+        if !self.is_alive() {
+            self.drop_death_inventory(player);
+        }
+        damage
+    }
+
+    pub(crate) fn restore_food(&mut self) -> Result<(), &'static str> {
+        let mut units = self.vitals.take_legacy_exhaustion()?;
+        if let Some(walked) = self.legacy_walked.take() {
+            if walked >= 160 {
+                return Err("invalid saved food movement counter");
+            }
+            units += u32::from(walked) * EXHAUSTION_POINT / 40;
+        }
+        spend_food(&mut self.food, &mut self.saturation, units);
+        Ok(())
+    }
+
+    pub(crate) fn exert_movement(
+        &mut self,
+        previous: Player,
+        player: Player,
+        movement: &Movement,
+        world: &World<DenseSection>,
+    ) {
+        if !self.is_alive() {
+            return;
+        }
+        let [dx, dy, dz] = std::array::from_fn(|axis| player.feet[axis] - previous.feet[axis]);
+        let horizontal = dx.hypot(dz);
+        let centimeters = |distance: f32| (distance * 100.0).round() as u32;
+        // One unit is 0.0001 exhaustion, the vanilla cost of swimming one centimeter.
+        let travel = if player.swimming || player.submerged(world) {
+            centimeters(horizontal.hypot(dy))
+        } else if player.feet_fluid(world) == Some(FluidKind::Water) {
+            centimeters(horizontal)
+        } else if movement.sprinting && player.vertical_speed == 0.0 && player.grounded(world) {
+            10 * centimeters(horizontal)
+        } else {
+            0
+        };
+        let jump = if movement.jumped {
+            EXHAUSTION_POINT / if movement.sprinting { 5 } else { 20 }
+        } else {
+            0
+        };
+        spend_food(&mut self.food, &mut self.saturation, travel + jump);
+    }
+
+    fn throw_stone(
+        &mut self,
+        slot: usize,
+        player: Player,
+        world: &World<DenseSection>,
+    ) -> Result<&'static str, &'static str> {
+        if self.inventory.held(slot).map(|stack| stack.item) != Some(Item::Stone) {
+            return Err("Select a stone to throw");
+        }
+        if self.projectiles.len() >= MAX_PROJECTILES {
+            return Err("Projectile limit reached");
+        }
+        let projectile = Projectile::launch(player);
+        if !projectile.valid(world) {
+            return Err("Cannot throw beyond the world boundary");
+        }
+        self.inventory.take(slot, 1);
+        self.projectiles.push(projectile);
+        Ok("Stone thrown")
+    }
+
+    pub(crate) fn tick_world_rules(
+        &mut self,
+        tick: u64,
+        player: Player,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+        added: &[SectionPosition],
+        sounds: &mut Vec<WorldSound>,
+    ) -> (FluidActivity, FireActivity) {
+        self.rules.fluid.sections_loaded(added);
+        self.rules.signals.sections_loaded(added);
+        for position in self.rules.sand.tick(player, world, changed) {
+            self.rules.terrain_changed(world, changed, position);
+        }
+        let (edits, activity) = self
+            .rules
+            .fluid
+            .updates(world, tick, |position| player.overlaps(position));
+        let mut closest = [None; 2];
+        for edit in &edits {
+            let (index, cue) = if matches!(edit.state, COBBLESTONE | OBSIDIAN | STONE) {
+                (0, SoundCue::Fizz)
+            } else if !self.rules.fire.is_empty()
+                && FluidKind::at(edit.state) == Some(FluidKind::Water)
+                && world.block(edit.position) == Some(FIRE)
+            {
+                (1, SoundCue::Quench)
+            } else {
+                continue;
+            };
+            let distance = edit
+                .position
+                .0
+                .into_iter()
+                .zip(player.feet)
+                .map(|(cell, feet)| (cell as f32 + 0.5 - feet).powi(2))
+                .sum::<f32>();
+            if distance < 16.0 * 16.0 && closest[index].is_none_or(|(old, _)| distance < old) {
+                closest[index] = Some((
+                    distance,
+                    WorldSound {
+                        position: edit.position,
+                        cue,
+                    },
+                ));
+            }
+        }
+        sounds.extend(closest.into_iter().flatten().map(|(_, sound)| sound));
+        let quenched = self.rules.apply(world, changed, &edits);
+        let (edits, mut fire) = self.rules.fire.updates(world, tick, self.seed);
+        self.rules.apply_edits(world, changed, &edits);
+        fire.spread -= edits
+            .iter()
+            .filter(|edit| edit.state == FIRE && world.block(edit.position) != Some(FIRE))
+            .count();
+        fire.extinguished += quenched;
+        for position in self.rules.signals.tick(player, world, changed, sounds) {
+            self.rules.sand.notice(position, world);
+            if !self.rules.fire.is_empty() {
+                self.rules
+                    .fire
+                    .replace(position, world.block(position) == Some(FIRE));
+            }
+            self.rules.terrain_changed(world, changed, position);
+        }
+        (activity, fire)
+    }
+
+    pub(crate) fn tick(
+        &mut self,
+        tick: u64,
+        player: Player,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> ObjectActivity {
+        for furnace in &mut self.furnaces {
+            furnace.tick(self.smelter_module);
+        }
+        for bin in &mut self.bins {
+            bin.tick(&mut self.furnaces, self.smelter_module);
+        }
+        let hopper_moves = step_hoppers(
+            &mut self.hoppers,
+            &mut self.furnaces,
+            &mut self.bins,
+            &mut self.drops,
+            world,
+            self.smelter_module,
+        );
+        let mut activity = ObjectActivity {
+            hopper_moves,
+            ..Default::default()
+        };
+        for crop in &mut self.crops {
+            let before = crop.state();
+            let visual_before = crop.visual_stage();
+            crop.age = (crop.age + crop_growth(self.seed, crop.position, tick)).min(GROW_TICKS);
+            if before != crop.state() {
+                self.rules.apply(
+                    world,
+                    changed,
+                    &[BlockEdit {
+                        position: crop.position,
+                        state: crop.state(),
+                    }],
+                );
+            } else if visual_before != crop.visual_stage() {
+                changed.insert(crop.position.split().0);
+            }
+        }
+        let alive = self.is_alive();
+        let hotbar_before: [_; 9] = std::array::from_fn(|slot| self.inventory.held(slot));
+        self.drops.retain_mut(|drop| {
+            drop.landing_from = None;
+            if drop.stack.count == 0 {
+                return false;
+            }
+            drop.age += 1;
+            if drop.age >= DROP_LIFETIME {
+                activity.drops_expired += 1;
+                return false;
+            }
+            drop.lockout = drop.lockout.saturating_sub(1);
+            if let Some(flight) = &mut drop.flight {
+                match flight.tick(world) {
+                    Flight::Moving => {
+                        drop.position = flight.cell().expect("moving drop stays in the world")
+                    }
+                    Flight::Dropped(position, scatter) => {
+                        let from = flight.interpolation_origin();
+                        drop.animation_seed = Some(drop.phase_seed());
+                        drop.position = position;
+                        drop.scatter = Some(scatter);
+                        drop.landing_from = Some(from);
+                        drop.flight = None;
+                    }
+                    Flight::Gone => {
+                        drop.landing_from = Some(flight.interpolation_origin());
+                        drop.flight = None;
+                    }
+                }
+            } else if let Some(below) = offset(drop.position, -1)
+                && world.block(below).is_some_and(|state| {
+                    !is_solid(state) || FluidKind::at(state) == Some(FluidKind::Lava)
+                })
+            {
+                drop.position = below;
+            }
+            if world
+                .block(drop.position)
+                .is_some_and(|state| state == FIRE || FluidKind::at(state) == Some(FluidKind::Lava))
+            {
+                activity.drops_burned += 1;
+                return false;
+            }
+            if alive
+                && drop.lockout == 0
+                && player
+                    .feet
+                    .into_iter()
+                    .zip(drop.center())
+                    .map(|(feet, center)| (feet - center).powi(2))
+                    .sum::<f32>()
+                    < 2.25
+            {
+                let count = drop.stack.count;
+                drop.stack.count = self.inventory.deposit(drop.stack);
+                activity.picked_up_item |= drop.stack.count < count;
+            }
+            drop.stack.count != 0
+        });
+        activity.hotbar_pickups = std::array::from_fn(|slot| {
+            let after = self.inventory.held(slot)?;
+            match hotbar_before[slot] {
+                None => Some(HotbarPickup::NewStack),
+                Some(before) if after.count > before.count => Some(HotbarPickup::StackIncreased),
+                _ => None,
+            }
+        });
+        let mut impacts = Vec::new();
+        self.projectiles
+            .retain_mut(|projectile| match projectile.tick(world) {
+                Flight::Moving => true,
+                Flight::Dropped(position, scatter) => {
+                    let previous = projectile
+                        .lodged_in()
+                        .is_none()
+                        .then(|| projectile.interpolation_origin());
+                    impacts.push((position, scatter, previous));
+                    false
+                }
+                Flight::Gone => false,
+            });
+        for (position, scatter, previous) in impacts {
+            let drop = self.spawn_drop(position, Stack::new(Item::Stone, 1), 5);
+            drop.scatter = Some(scatter);
+            drop.landing_from = previous;
+        }
+        if alive {
+            let mut wet = false;
+            let mut touching_fire = false;
+            for block in player.body_blocks() {
+                if let Some(state) = world.block(block) {
+                    wet |= FluidKind::at(state) == Some(FluidKind::Water);
+                    touching_fire |= state == FIRE || FluidKind::at(state) == Some(FluidKind::Lava);
+                }
+            }
+            let burn = self.vitals.tick_fire(wet, touching_fire);
+            let drown = self.vitals.breathe(player.submerged(world));
+            let food = self.vitals.tick_food(&mut self.food, &mut self.saturation);
+            activity.damage = food.or(drown).or(burn);
+            if !self.is_alive() {
+                self.drop_death_inventory(player);
+            }
+        }
+        activity
+    }
+}
+
+fn crop_growth(seed: u64, position: BlockPosition, tick: u64) -> u16 {
+    // One seeded sample per two ticks keeps the nominal duration consistent across boundaries.
+    let [x, y, z] = position.0;
+    let sample = crate::terrain::hash(
+        seed ^ (y as u64).rotate_left(17) ^ (tick / 2).wrapping_mul(0x9e3779b97f4a7c15),
+        x,
+        z,
+    );
+    if sample & 1 == tick & 1 { 2 } else { 0 }
+}
+
+fn offset(block: BlockPosition, y: i32) -> Option<BlockPosition> {
+    block.checked_offset([0, y, 0])
+}
+
+impl WorldRules {
+    fn apply(
+        &mut self,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+        edits: &[BlockEdit],
+    ) -> usize {
+        let mut quenched = 0;
+        for edit in edits {
+            if edit.state == FIRE {
+                self.fire.replace(edit.position, true);
+            } else if !self.fire.is_empty() && world.block(edit.position) == Some(FIRE) {
+                self.fire.replace(edit.position, false);
+                quenched += usize::from(FluidKind::at(edit.state) == Some(FluidKind::Water));
+            }
+        }
+        self.apply_edits(world, changed, edits);
+        quenched
+    }
+
+    fn apply_edits(
+        &mut self,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+        edits: &[BlockEdit],
+    ) {
+        self.sand.apply(world, changed, edits);
+        for edit in edits {
+            self.terrain_changed(world, changed, edit.position);
+        }
+    }
+
+    fn terrain_changed(
+        &mut self,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+        position: BlockPosition,
+    ) {
+        self.fluid.notice(position, world);
+        self.signals.notice(position, world);
+        if self.fire.is_empty() {
+            return;
+        }
+        for fire in std::iter::once(position).chain(fire::neighbors_of(position)) {
+            if world.block(fire) == Some(FIRE) && fire::lost_support(world, fire) {
+                self.fire.replace(fire, false);
+                self.sand.apply(
+                    world,
+                    changed,
+                    &[BlockEdit {
+                        position: fire,
+                        state: AIR,
+                    }],
+                );
+                self.fluid.notice(fire, world);
+                self.signals.notice(fire, world);
+            }
+        }
+    }
+}
+
+fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
+    let item = match state {
+        STONE | ANDESITE | TUFF => Item::Stone,
+        COBBLESTONE => Item::Cobblestone,
+        DIRT | GRASS | FARMLAND => Item::Dirt,
+        SAND => Item::Sand,
+        LOG => Item::Log,
+        COAL_ORE => Item::Coal,
+        IRON_ORE => Item::IronOre,
+        PLANKS => Item::Planks,
+        FURNACE => Item::Furnace,
+        OUTPUT_BIN => Item::OutputBin,
+        HOPPER => Item::Hopper,
+        SPRING => return Err("Water requires a container"),
+        LAVA_SOURCE => return Err("Lava requires a container"),
+        SIGNAL_SWITCH | SIGNAL_SWITCH_ON => Item::SignalSwitch,
+        SIGNAL_WIRE..=SIGNAL_WIRE_MAX => Item::SignalWire,
+        ACTUATOR | ACTUATOR_ON => Item::Actuator,
+        WILD_GRASS | CROP | YOUNG_CROP => Item::Seeds,
+        crate::content::RIVER_GRASS => Item::Seagrass,
+        LEAVES | MODULE_SMELTER => return Ok(Vec::new()),
+        RIPE_CROP => return Ok(vec![Stack::new(Item::Wheat, 1), Stack::new(Item::Seeds, 2)]),
+        FOUNDATION => return Err("Foundation cannot be mined"),
+        _ => crate::content::DIRECT_ITEMS
+            .iter()
+            .filter_map(|&(_, item)| item)
+            .find(|&item| item.block() == Some(state))
+            .ok_or("No harvestable block")?,
+    };
+    Ok(vec![Stack::new(item, 1)])
+}
+
+const _: () = assert!(BAG_SIZE <= u16::MAX as usize / 64);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hunger_uses_distance_for_sprinting_and_swimming() {
+        let game = Game::runtime_lab();
+        let mut world = World::new(game.world().section_positions());
+        world
+            .apply(&[BlockEdit {
+                position: BlockPosition([6, 0, 12]),
+                state: STONE,
+            }])
+            .unwrap();
+        let mut before = game.player();
+        before.feet = [5.5, 1.0, 12.5];
+        let mut after = before;
+        after.feet[0] += 1.0;
+        let mut mode = Survival::new(0);
+        let exert = |mode: &mut Survival, motion: &Movement, world: &World<DenseSection>| {
+            mode.exert_movement(before, after, motion, world);
+            mode.vitals.tick_food(&mut mode.food, &mut mode.saturation);
+        };
+        for _ in 0..80 {
+            exert(&mut mode, &Movement::default(), &world);
+        }
+        assert_eq!(mode.saturation(), 5.0);
+        let sprinting = Movement {
+            sprinting: true,
+            ..Movement::default()
+        };
+        for _ in 0..40 {
+            exert(&mut mode, &sprinting, &world);
+        }
+        assert_eq!(mode.saturation(), 4.0);
+        exert(&mut mode, &sprinting, &world);
+        assert_eq!(mode.saturation(), 3.975);
+
+        world
+            .apply(&[BlockEdit {
+                position: BlockPosition([6, 1, 12]),
+                state: SPRING,
+            }])
+            .unwrap();
+        assert_eq!(after.feet_fluid(&world), Some(FluidKind::Water));
+        let mut swimmer = Survival::new(0);
+        for _ in 0..400 {
+            exert(&mut swimmer, &sprinting, &world);
+        }
+        assert_eq!(swimmer.saturation(), 4.0);
+        exert(&mut swimmer, &sprinting, &world);
+        assert_eq!(swimmer.saturation(), 3.9975);
+    }
+
+    #[test]
+    fn jumping_debits_fractional_food_on_takeoff_only() {
+        for (sprint, expected) in [(false, 4.9875), (true, 4.95)] {
+            let mut fixture = Game::runtime_lab().snapshot();
+            fixture.player.feet = [5.5, 1.0, 13.5];
+            let mut game = Game::restore(fixture).unwrap();
+            game.step(
+                Motion {
+                    forward: f32::from(sprint as u8),
+                    sprint,
+                    jump: true,
+                    ..Default::default()
+                },
+                &[],
+            );
+            assert!(game.player().feet[1] > 1.4);
+            assert_eq!(game.survival().unwrap().saturation(), expected);
+            for _ in 0..6 {
+                game.step(Motion::default(), &[]);
+            }
+            assert_eq!(game.survival().unwrap().saturation(), expected);
+        }
+    }
+
+    #[test]
+    fn ground_pickup_reports_new_hotbar_slots_and_increased_stacks() {
+        let mut fixture = Game::runtime_lab().snapshot();
+        let near_player = BlockPosition([6, 1, 9]);
+        let mode = fixture.survival.as_mut().unwrap();
+        mode.spawn_drop(near_player, Stack::new(Item::Paper, 1), 0);
+        mode.spawn_drop(near_player, Stack::new(Item::Stone, 2), 0);
+        let mut game = Game::restore(fixture).unwrap();
+
+        let pickup = game.step(Motion::default(), &[]);
+        assert!(pickup.picked_up_item);
+        let mut expected = [None; 9];
+        expected[3] = Some(HotbarPickup::StackIncreased);
+        expected[7] = Some(HotbarPickup::NewStack);
+        assert_eq!(pickup.hotbar_pickups, expected);
+        assert_eq!(
+            game.survival().unwrap().inventory.held(3),
+            Some(Stack::new(Item::Stone, 10))
+        );
+        assert_eq!(
+            game.survival().unwrap().inventory.held(7),
+            Some(Stack::new(Item::Paper, 1))
+        );
+
+        let give = Action::Control(ControlAction::GiveDirectItem {
+            item: Item::Paper,
+            count: 1,
+        });
+        let grant = game.step(Motion::default(), &[give]);
+        assert_eq!(grant.hotbar_pickups, [None; 9]);
+        assert!(!grant.picked_up_item);
+        assert_eq!(
+            game.survival().unwrap().inventory.held(7),
+            Some(Stack::new(Item::Paper, 2))
+        );
+    }
+
+    #[test]
+    fn pickup_reports_main_bag_and_checks_actual_capacity() {
+        for main_bag_has_room in [false, true] {
+            let mut fixture = Game::runtime_lab().snapshot();
+            let mode = fixture.survival.as_mut().unwrap();
+            for slot in 0..BAG_SIZE {
+                *mode.inventory.slot_mut(slot).unwrap() = Some(Stack::new(Item::Stone, 64));
+            }
+            if main_bag_has_room {
+                *mode.inventory.slot_mut(9).unwrap() = Some(Stack::new(Item::Stone, 63));
+            }
+            mode.spawn_drop(BlockPosition([6, 1, 9]), Stack::new(Item::Stone, 2), 0);
+            let mut game = Game::restore(fixture).unwrap();
+            let first = game.step(Motion::default(), &[]);
+            assert_eq!(first.picked_up_item, main_bag_has_room);
+            assert_eq!(first.hotbar_pickups, [None; 9]);
+            let remaining = game.survival().unwrap().drops()[0].stack.count;
+            assert_eq!(remaining, 2 - u16::from(main_bag_has_room));
+            assert!(!game.step(Motion::default(), &[]).picked_up_item);
+        }
+    }
+    use crate::content::recipe_entries;
+    use crate::{Action, Game, Motion, SECTION_BLOCKS, SectionIndex, content::SHALLOW_FLOW_MAX};
+
+    #[test]
+    fn harvesting_river_grass_keeps_the_water_source() {
+        let mut survival = Survival::new(0);
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let position = BlockPosition([4, 2, 4]);
+        let state = crate::content::RIVER_GRASS;
+        world.apply(&[BlockEdit { position, state }]).unwrap();
+        assert!(FluidKind::Water.is_source(state));
+        survival
+            .harvest(position, state, &mut world, &mut BTreeSet::new())
+            .unwrap();
+        assert_eq!(world.block(position), Some(SPRING));
+        assert_eq!(survival.drops()[0].stack.item, Item::Seagrass);
+    }
+
+    #[test]
+    fn furnace_screen_stores_any_input_and_only_processes_a_recipe_with_fuel() {
+        use crate::InventorySlot::{Bag, Furnace as FurnaceSlot};
+        let mut fixture = Game::runtime_lab().snapshot();
+        let at = BlockPosition([5, 1, 5]);
+        fixture.player.feet = [5.5, 1.0, 8.5];
+        fixture.player.pitch = -0.35;
+        let survival = fixture.survival.as_mut().unwrap();
+        let furnace = &mut survival.furnaces[0];
+        furnace.progress = 25;
+        furnace.fuel = None;
+        furnace.output = 5;
+        *survival.inventory.slot_mut(0).unwrap() = Some(Stack::new(Item::Stone, 8));
+        *survival.inventory.slot_mut(1).unwrap() = Some(Stack::new(Item::IronOre, 16));
+        *survival.inventory.slot_mut(2).unwrap() = Some(Stack::new(Item::Coal, 2));
+        let mut game = Game::restore(fixture).unwrap();
+        let at_furnace = |action| {
+            Action::Survival(SurvivalAction::Inventory {
+                station: CraftingStation::Furnace(at),
+                action,
+            })
+        };
+        let click = |slot| at_furnace(SlotAction::Click(slot, false));
+
+        let actions = [
+            click(FurnaceSlot(0)),
+            click(Bag(1)),
+            click(Bag(0)),
+            click(FurnaceSlot(2)),
+            click(FurnaceSlot(0)),
+            at_furnace(SlotAction::Quick(Bag(2))),
+        ];
+        game.step(Motion::default(), &actions);
+        let furnace = game.survival().unwrap().furnace(at).unwrap();
+        assert_eq!(
+            furnace.slots(),
+            [
+                Some(Stack::new(Item::Stone, 8)),
+                Some(Stack::new(Item::Coal, 2)),
+                Some(Stack::new(Item::Iron, 5))
+            ]
+        );
+        assert_eq!((furnace.heat_left, furnace.progress), (0, 0));
+
+        let actions = [
+            click(FurnaceSlot(0)),
+            click(FurnaceSlot(1)),
+            click(Bag(2)),
+            at_furnace(SlotAction::Quick(Bag(1))),
+        ];
+        game.step(Motion::default(), &actions);
+        let furnace = game.survival().unwrap().furnace(at).unwrap();
+        assert_eq!(furnace.fuel, Some(Stack::new(Item::Stone, 8)));
+        assert_eq!(furnace.input_count(), 28);
+        assert_eq!((furnace.heat_left, furnace.progress), (0, 0));
+
+        let mut game = Game::restore(game.snapshot()).unwrap();
+        let actions = [
+            click(FurnaceSlot(1)),
+            click(Bag(5)),
+            at_furnace(SlotAction::Quick(Bag(2))),
+            at_furnace(SlotAction::Quick(FurnaceSlot(2))),
+        ];
+        game.step(Motion::default(), &actions);
+        let survival = game.survival().unwrap();
+        let furnace = survival.furnace(at).unwrap();
+        assert_eq!(furnace.progress, 1);
+        assert_eq!(furnace.output, 0);
+        assert_eq!(survival.inventory().count(Item::Iron), 5);
+    }
+
+    #[test]
+    fn legacy_lava_items_pour_from_a_bucket_and_lava_cannot_be_mined() {
+        let player = Game::runtime_lab().player();
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let mut survival = Survival::new(0);
+        let item = Item::deserialize(
+            serde::de::value::StrDeserializer::<serde::de::value::Error>::new("lava_source"),
+        )
+        .unwrap();
+        let legacy = Stack::new(item, 2);
+        assert_eq!(legacy, Stack::new(Item::LavaBucket, 2));
+        assert_eq!(legacy.item.block(), None);
+        survival.inventory.deposit(legacy);
+        let block = BlockPosition([13, 0, 13]);
+        let position = BlockPosition([13, 1, 13]);
+        world
+            .apply(&[BlockEdit {
+                position: block,
+                state: STONE,
+            }])
+            .unwrap();
+        let hit = RayHit {
+            block,
+            face: [0, 1, 0],
+            selection: [[0.0; 3], [1.0; 3]],
+        };
+        let mut changed = BTreeSet::new();
+        assert_eq!(
+            survival.place(HeldSlot::Bag(0), hit, player, &mut world, &mut changed),
+            Ok(BlockEdit {
+                position,
+                state: LAVA_SOURCE
+            })
+        );
+        assert_eq!(world.block(position), Some(LAVA_SOURCE));
+        assert_eq!(survival.inventory.count(Item::LavaBucket), 1);
+        assert_eq!(survival.inventory.count(Item::Bucket), 1);
+        assert_eq!(
+            survival.mine(0, position, &mut world, &mut changed),
+            Err("Lava requires a container")
+        );
+        assert_eq!(world.block(position), Some(LAVA_SOURCE));
+        assert!(survival.drops.is_empty());
+    }
+
+    #[test]
+    fn placement_replaces_grass_but_preserves_wheat_solid_blocks_and_player_space() {
+        let mut survival = Survival::new(0);
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        survival.inventory.deposit(Stack::new(Item::Hopper, 2));
+        let target = BlockPosition([4, 1, 4]);
+        let support = BlockPosition([4, 0, 4]);
+        let mut player = Player {
+            feet: [4.5, 1.0, 4.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            vertical_speed: 0.0,
+            horizontal_motion: [0.0; 2],
+            ice_inertia: false,
+            jump_cooldown: 0,
+            crouched: false,
+            swimming: false,
+        };
+        let hit = RayHit {
+            block: support,
+            face: [0, 1, 0],
+            selection: [[0.0; 3], [1.0; 3]],
+        };
+        world
+            .apply(&[BlockEdit {
+                position: support,
+                state: STONE,
+            }])
+            .unwrap();
+        let mut changed = BTreeSet::new();
+        assert_eq!(
+            survival.place(HeldSlot::Bag(0), hit, player, &mut world, &mut changed),
+            Err("Placement blocked")
+        );
+        player.feet = [4.5, 1.0, 6.5];
+        for state in [CROP, RIPE_CROP, STONE] {
+            world
+                .apply(&[BlockEdit {
+                    position: target,
+                    state,
+                }])
+                .unwrap();
+            assert_eq!(
+                survival.place(HeldSlot::Bag(0), hit, player, &mut world, &mut changed),
+                Err("Placement blocked")
+            );
+            assert_eq!(world.block(target), Some(state));
+        }
+        assert_eq!(survival.inventory.count(Item::Hopper), 2);
+        world
+            .apply(&[BlockEdit {
+                position: target,
+                state: WILD_GRASS,
+            }])
+            .unwrap();
+        let grass_hit = RayHit {
+            block: target,
+            ..hit
+        };
+        assert_eq!(
+            survival.place(
+                HeldSlot::Bag(0),
+                grass_hit,
+                player,
+                &mut world,
+                &mut changed,
+            ),
+            Ok(BlockEdit {
+                position: target,
+                state: HOPPER
+            })
+        );
+        assert_eq!(world.block(target), Some(HOPPER));
+        assert_eq!(survival.inventory.count(Item::Hopper), 1);
+    }
+
+    #[test]
+    fn a_spring_fills_the_selected_cup_and_crafting_returns_it() {
+        let mut survival = Survival::new(0);
+        survival.inventory.deposit(Stack::new(Item::Planks, 2));
+        survival.inventory.deposit(Stack::new(Item::Wheat, 1));
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let spring = BlockPosition([6, 1, 6]);
+        world
+            .apply(&[BlockEdit {
+                position: spring,
+                state: SPRING,
+            }])
+            .unwrap();
+        let player = Player {
+            feet: [6.5, 1.0, 9.5],
+            yaw: 0.0,
+            pitch: -0.34,
+            vertical_speed: 0.0,
+            horizontal_motion: [0.0; 2],
+            ice_inertia: false,
+            jump_cooldown: 0,
+            crouched: false,
+            swimming: false,
+        };
+        assert!(player.aim(&world, Some(&survival)).is_none());
+        assert_eq!(player.water_target(&world, Some(&survival)), Some(spring));
+        let mut changed = BTreeSet::new();
+        let cup_recipe = recipe_entries(Some(Item::Cup))
+            .find_map(|(id, recipe)| (recipe.result.item == Item::Cup).then_some(id))
+            .unwrap();
+        let porridge_recipe = recipe_entries(Some(Item::Porridge))
+            .find_map(|(id, recipe)| (recipe.result.item == Item::Porridge).then_some(id))
+            .unwrap();
+        assert_eq!(
+            survival.execute(
+                SurvivalAction::Craft(cup_recipe),
+                0,
+                player,
+                player,
+                &mut world,
+                (&mut changed, &mut Vec::new()),
+            ),
+            (Outcome::SurvivalMessage("Cup"), None)
+        );
+        let slot = survival
+            .inventory
+            .slots()
+            .iter()
+            .position(|entry| entry.is_some_and(|stack| stack.item == Item::Cup))
+            .unwrap();
+        assert_eq!(
+            survival.execute(
+                SurvivalAction::Load(slot),
+                0,
+                player,
+                player,
+                &mut world,
+                (&mut changed, &mut Vec::new()),
+            ),
+            (Outcome::SurvivalMessage("Cup filled"), None)
+        );
+        assert_eq!(survival.inventory.count(Item::Cup), 0);
+        assert_eq!(
+            survival.execute(
+                SurvivalAction::Craft(porridge_recipe),
+                0,
+                player,
+                player,
+                &mut world,
+                (&mut changed, &mut Vec::new()),
+            ),
+            (Outcome::SurvivalMessage("Porridge"), None)
+        );
+        assert_eq!(survival.inventory.count(Item::WaterCup), 0);
+        assert_eq!(survival.inventory.count(Item::Porridge), 1);
+        assert_eq!(survival.inventory.count(Item::Cup), 1);
+    }
+
+    #[test]
+    fn starvation_timer_restores_at_the_next_damage_tick() {
+        let mut fixture = Game::runtime_lab().snapshot();
+        fixture.survival.as_mut().unwrap().food = FoodPoints::default();
+        fixture.survival.as_mut().unwrap().saturation = FoodPoints::default();
+        let mut game = Game::restore(fixture).unwrap();
+        for _ in 0..79 {
+            game.step(Motion::default(), &[]);
+        }
+        assert_eq!(game.survival().unwrap().health(), 20.0);
+        let mut saved = Game::restore(game.snapshot()).unwrap();
+        saved.step(Motion::default(), &[]);
+        assert_eq!(saved.survival().unwrap().health(), 19.0);
+    }
+
+    #[test]
+    fn ageing_a_drop_does_not_consume_or_duplicate_inventory() {
+        let section = SectionPosition::new([0, 0, 0]).unwrap();
+        let mut world = World::new([section]);
+        let player = Player {
+            feet: [14.5, 1.0, 14.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            vertical_speed: 0.0,
+            horizontal_motion: [0.0; 2],
+            ice_inertia: false,
+            jump_cooldown: 0,
+            crouched: false,
+            swimming: false,
+        };
+        let mut survival = Survival::new(0);
+        survival.drops.push(GroundDrop {
+            position: BlockPosition([0, 2, 0]),
+            stack: Stack::new(Item::Stone, 1),
+            lockout: 1,
+            age: DROP_LIFETIME - 2,
+            scatter: None,
+            flight: None,
+            landing_from: None,
+            animation_seed: None,
+        });
+        let mut changed = BTreeSet::new();
+        survival.tick(0, player, &mut world, &mut changed);
+        assert_eq!(survival.drops[0].position, BlockPosition([0, 1, 0]));
+        assert_eq!(survival.drops[0].lockout, 0);
+        survival.tick(1, player, &mut world, &mut changed);
+        assert!(survival.drops.is_empty());
+        assert_eq!(survival.inventory.count(Item::Stone), 0);
+    }
+
+    #[test]
+    fn drops_from_one_block_keep_distinct_offsets_when_falling() {
+        let origin = BlockPosition([2, 3, -4]);
+        let mut survival = Survival::new(1122);
+        for _ in 0..2 {
+            survival.spawn_drop(origin, Stack::new(Item::Stone, 1), 0);
+        }
+        let first = survival.drops[0];
+        let second = survival.drops[1];
+        assert_ne!(first.center(), second.center());
+        let mut lower = first;
+        lower.position.0[1] -= 1;
+        assert_eq!(first.center()[0], lower.center()[0]);
+        assert_eq!(first.center()[2], lower.center()[2]);
+    }
+
+    #[test]
+    fn crop_growth_keeps_its_seeded_duration_on_both_sides_of_a_section() {
+        for x in [-1, 0, 15, 16] {
+            let position = BlockPosition([x, 2, 7]);
+            let growth: u16 = (0..u64::from(GROW_TICKS))
+                .map(|tick| crop_growth(1122, position, tick))
+                .sum();
+            assert_eq!(growth, GROW_TICKS);
+        }
+    }
+
+    #[test]
+    fn normal_interaction_drives_a_signal_and_pushes_one_block_across_a_section() {
+        let mut survival = Survival::new(0);
+        let mut world = World::new([-1, 0].map(|x| SectionPosition::new([x, 0, 0]).unwrap()));
+        let switch = BlockPosition([-1, 1, 5]);
+        let wire = BlockPosition([0, 1, 5]);
+        let actuator = BlockPosition([1, 1, 5]);
+        let source = BlockPosition([2, 1, 5]);
+        let destination = BlockPosition([3, 1, 5]);
+        world
+            .apply(&[
+                BlockEdit {
+                    position: switch,
+                    state: SIGNAL_SWITCH,
+                },
+                BlockEdit {
+                    position: wire,
+                    state: SIGNAL_WIRE,
+                },
+                BlockEdit {
+                    position: actuator,
+                    state: ACTUATOR,
+                },
+                BlockEdit {
+                    position: source,
+                    state: STONE,
+                },
+            ])
+            .unwrap();
+        let player = Player {
+            feet: [-0.5, 1.0, 8.5],
+            yaw: 0.0,
+            pitch: -0.34,
+            vertical_speed: 0.0,
+            horizontal_motion: [0.0; 2],
+            ice_inertia: false,
+            jump_cooldown: 0,
+            crouched: false,
+            swimming: false,
+        };
+        assert_eq!(player.aim(&world, Some(&survival)).unwrap().block, switch);
+        let mut changed = BTreeSet::new();
+        assert_eq!(
+            survival.execute(
+                SurvivalAction::Load(0),
+                0,
+                player,
+                player,
+                &mut world,
+                (&mut changed, &mut Vec::new()),
+            ),
+            (Outcome::SurvivalMessage("Signal enabled"), None)
+        );
+        for _ in 0..6 {
+            survival.tick_world_rules(0, player, &mut world, &mut changed, &[], &mut Vec::new());
+        }
+        assert_eq!(world.block(wire), Some(SIGNAL_WIRE_MAX));
+        assert_eq!(world.block(actuator), Some(ACTUATOR_ON));
+        assert_eq!(world.block(source), Some(AIR));
+        assert_eq!(world.block(destination), Some(STONE));
+        assert_eq!(
+            survival.execute(
+                SurvivalAction::Load(0),
+                0,
+                player,
+                player,
+                &mut world,
+                (&mut changed, &mut Vec::new()),
+            ),
+            (Outcome::SurvivalMessage("Signal disabled"), None)
+        );
+        for _ in 0..6 {
+            survival.tick_world_rules(0, player, &mut world, &mut changed, &[], &mut Vec::new());
+        }
+        assert_eq!(world.block(wire), Some(SIGNAL_WIRE));
+        assert_eq!(world.block(actuator), Some(ACTUATOR));
+        assert_eq!(world.block(destination), Some(STONE));
+    }
+
+    #[test]
+    fn crafted_bin_transfers_across_zero_and_restores_its_cooldown() {
+        let source = BlockPosition([-1, 1, 5]);
+        let bin = BlockPosition([0, 1, 5]);
+        let mut fixture = Game::runtime_lab().snapshot();
+        let furnace = &mut fixture.survival.as_mut().unwrap().furnaces[0];
+        let (old_section, old_index) = furnace.position.split();
+        fixture.sections.get_mut(&old_section).unwrap()[old_index.offset()] = AIR;
+        furnace.position = source;
+        furnace.output = 3;
+        let (section, index) = source.split();
+        let mut left = vec![AIR; SECTION_BLOCKS];
+        left[index.offset()] = FURNACE;
+        fixture.sections.insert(section, left);
+        fixture.player.feet = [0.5, 1.0, 8.5];
+        fixture.player.pitch = (-1.7_f32).atan2(3.0);
+        let mut game = Game::restore(fixture).unwrap();
+
+        let recipe = recipe_entries(Some(Item::OutputBin))
+            .find_map(|(id, recipe)| (recipe.result.item == Item::OutputBin).then_some(id))
+            .unwrap();
+        let report = game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::Craft(recipe))],
+        );
+        assert_eq!(report.outcomes, [Outcome::SurvivalMessage("Output bin")]);
+        let slot = game
+            .survival()
+            .unwrap()
+            .inventory
+            .slots()
+            .iter()
+            .position(|slot| slot.is_some_and(|stack| stack.item == Item::OutputBin))
+            .unwrap();
+        assert_eq!(game.aim().unwrap().block, BlockPosition([0, 0, 5]));
+        let report = game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::Place(slot))],
+        );
+        assert_eq!(report.outcomes, [Outcome::SurvivalMessage("Block placed")]);
+        assert_eq!(
+            report.placed_blocks,
+            [BlockEdit {
+                position: bin,
+                state: OUTPUT_BIN
+            }]
+        );
+        assert_eq!(game.world().block(bin), Some(OUTPUT_BIN));
+        let mode = game.survival().unwrap();
+        assert_eq!(mode.furnace(source).unwrap().output, 2);
+        assert_eq!(mode.output_bin(bin).unwrap().ingots(), 1);
+        assert_eq!(mode.output_bin(bin).unwrap().cooldown_ticks(), 8);
+
+        for _ in 0..3 {
+            game.step(Motion::default(), &[]);
+        }
+        let mut reopened = Game::restore(game.snapshot()).unwrap();
+        assert_eq!(
+            reopened
+                .survival()
+                .unwrap()
+                .output_bin(bin)
+                .unwrap()
+                .cooldown_ticks(),
+            5
+        );
+        for _ in 0..4 {
+            game.step(Motion::default(), &[]);
+            reopened.step(Motion::default(), &[]);
+            assert_eq!(
+                reopened
+                    .survival()
+                    .unwrap()
+                    .output_bin(bin)
+                    .unwrap()
+                    .ingots(),
+                1
+            );
+        }
+        game.step(Motion::default(), &[]);
+        reopened.step(Motion::default(), &[]);
+        assert_eq!(game.snapshot(), reopened.snapshot());
+        let mode = reopened.survival().unwrap();
+        assert_eq!(mode.furnace(source).unwrap().output, 1);
+        assert_eq!(mode.output_bin(bin).unwrap().ingots(), 2);
+
+        let mut face_bin = reopened.snapshot();
+        face_bin.player.pitch = (-1.04_f32).atan2(3.0);
+        let mut reopened = Game::restore(face_bin).unwrap();
+        assert_eq!(reopened.aim().unwrap().block, bin);
+        let collected = reopened.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::Collect)],
+        );
+        assert_eq!(
+            collected.outcomes,
+            [Outcome::SurvivalMessage("Bin ingots collected")]
+        );
+        let mode = reopened.survival().unwrap();
+        assert_eq!(mode.inventory.count(Item::Iron), 2);
+        assert_eq!(mode.furnace(source).unwrap().output, 1);
+        assert_eq!(mode.output_bin(bin).unwrap().ingots(), 0);
+    }
+
+    #[test]
+    fn target_mining_rechecks_current_block_before_consuming_tool() {
+        let mut game = Game::runtime_lab();
+        let position = game.aim().unwrap().block;
+        let state = game.world().block(position).unwrap();
+        let initial = game.survival().unwrap().inventory.held(2).unwrap();
+        let report = game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::MineTarget {
+                slot: 2,
+                position,
+                state: AIR,
+            })],
+        );
+        assert_eq!(
+            report.outcomes,
+            [Outcome::SurvivalMessage("Mining target changed")]
+        );
+        assert_eq!(game.survival().unwrap().inventory.held(2), Some(initial));
+        assert_eq!(game.world().block(position), Some(state));
+        game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::MineTarget {
+                slot: 2,
+                position,
+                state,
+            })],
+        );
+        assert_eq!(game.world().block(position), Some(AIR));
+        assert_eq!(
+            game.survival()
+                .unwrap()
+                .inventory
+                .held(2)
+                .unwrap()
+                .remaining_durability(),
+            initial.remaining_durability().map(|value| value - 1)
+        );
+    }
+
+    #[test]
+    fn wheat_selection_uses_each_live_growth_stage() {
+        let mut survival = Survival::new(0);
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let position = BlockPosition([6, 1, 8]);
+        let player = Player {
+            feet: [6.5, 1.0, 10.5],
+            yaw: 0.0,
+            pitch: -0.64,
+            vertical_speed: 0.0,
+            horizontal_motion: [0.0; 2],
+            ice_inertia: false,
+            jump_cooldown: 0,
+            crouched: false,
+            swimming: false,
+        };
+        for stage in 0_u16..8 {
+            let age = stage * GROW_TICKS / 8;
+            let crop = Crop { position, age };
+            let state = crop.state();
+            survival.crops = vec![crop];
+            world.apply(&[BlockEdit { position, state }]).unwrap();
+            let hit = player.aim(&world, Some(&survival)).unwrap();
+            assert_eq!(hit.block, position);
+            assert_eq!(hit.selection[1], [1.0, f32::from(stage + 1) / 8.0, 1.0]);
+        }
+        survival.crops[0].age = 0;
+        world
+            .apply(&[BlockEdit {
+                position,
+                state: CROP,
+            }])
+            .unwrap();
+        let above = Player {
+            pitch: -0.40,
+            ..player
+        };
+        assert!(above.aim(&world, Some(&survival)).is_none());
+    }
+
+    #[test]
+    fn clicking_the_thin_fire_selection_extinguishes_without_wearing_the_tool() {
+        let mut survival = Survival::new(0);
+        survival.inventory.deposit(Stack::new(Item::StonePick, 1));
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let mut changed = BTreeSet::new();
+        let position = BlockPosition([6, 1, 8]);
+        survival.rules.apply(
+            &mut world,
+            &mut changed,
+            &[
+                BlockEdit {
+                    position: position.checked_offset([0, -1, 0]).unwrap(),
+                    state: STONE,
+                },
+                BlockEdit {
+                    position,
+                    state: FIRE,
+                },
+            ],
+        );
+        let player = Player {
+            feet: [6.5, 1.0, 10.5],
+            yaw: 0.0,
+            pitch: -0.64,
+            vertical_speed: 0.0,
+            horizontal_motion: [0.0; 2],
+            ice_inertia: false,
+            jump_cooldown: 0,
+            crouched: false,
+            swimming: false,
+        };
+        let above = Player {
+            pitch: -0.40,
+            ..player
+        };
+        assert!(above.aim(&world, Some(&survival)).is_none());
+        let hit = player.aim(&world, Some(&survival)).unwrap();
+        assert_eq!(hit.block, position);
+        assert_eq!(hit.selection, [[0.0; 3], [1.0, 0.0625, 1.0]]);
+        let stack = survival.inventory.held(0);
+        let action = SurvivalAction::MineTarget {
+            slot: 0,
+            position,
+            state: FIRE,
+        };
+        assert_eq!(
+            survival.execute(
+                action,
+                0,
+                player,
+                player,
+                &mut world,
+                (&mut changed, &mut Vec::new())
+            ),
+            (Outcome::SurvivalMessage("Fire extinguished"), None)
+        );
+        assert_eq!(world.block(position), Some(AIR));
+        assert_eq!(survival.inventory.held(0), stack);
+        assert!(survival.drops().is_empty() && survival.rules.fire.is_empty());
+    }
+
+    #[test]
+    fn fire_uses_the_supported_face_for_ignition_selection_and_removal() {
+        let at = BlockPosition([15, 4, 8]);
+        for (attachment, expected) in [
+            ([0, -1, 0], [[0.0, 0.0, 0.0], [1.0, 1.0 / 16.0, 1.0]]),
+            ([1, 0, 0], [[15.0 / 16.0, 0.0, 0.0], [1.0, 1.0, 1.0]]),
+            ([0, 1, 0], [[0.0, 15.0 / 16.0, 0.0], [1.0, 1.0, 1.0]]),
+        ] {
+            let support = at.checked_offset(attachment).unwrap();
+            let mut world = World::new([at.split().0, SectionPosition::new([1, 0, 0]).unwrap()]);
+            let mut survival = Survival::new(0);
+            survival.inventory.deposit(Stack::new(Item::Igniter, 1));
+            let toward_support = attachment.map(|component| component as f32);
+            let position: [f32; 3] =
+                std::array::from_fn(|axis| at.0[axis] as f32 + 0.5 - 1.75 * toward_support[axis]);
+            let player = Player {
+                feet: [position[0], position[1] - 1.54, position[2]],
+                yaw: toward_support[0].atan2(-toward_support[2]),
+                pitch: toward_support[1].asin(),
+                ..Game::runtime_lab().player()
+            };
+            let click = RayHit {
+                block: support,
+                face: attachment.map(|component| -component),
+                selection: [[0.0; 3], [1.0; 3]],
+            };
+            let mut changed = BTreeSet::new();
+            let edit = |survival: &mut Survival, world: &mut World<DenseSection>, state| {
+                survival.rules.apply(
+                    world,
+                    &mut BTreeSet::new(),
+                    &[BlockEdit {
+                        position: support,
+                        state,
+                    }],
+                )
+            };
+            edit(&mut survival, &mut world, STONE);
+            if attachment[1] != -1 {
+                assert_eq!(
+                    survival.interact(
+                        HeldSlot::Bag(0),
+                        click,
+                        0,
+                        &mut world,
+                        &mut changed,
+                        &mut Vec::new()
+                    ),
+                    Err("Fire needs support or adjacent fuel")
+                );
+                assert_eq!(
+                    survival.inventory.held(0),
+                    Some(Stack::new(Item::Igniter, 1))
+                );
+                edit(&mut survival, &mut world, PLANKS);
+            }
+            assert_eq!(
+                survival.interact(
+                    HeldSlot::Bag(0),
+                    click,
+                    0,
+                    &mut world,
+                    &mut changed,
+                    &mut Vec::new()
+                ),
+                Ok("Fire ignited")
+            );
+            let hit = player.aim(&world, Some(&survival)).unwrap();
+            assert_eq!((hit.block, hit.selection), (at, expected));
+            edit(&mut survival, &mut world, AIR);
+            assert_eq!(world.block(at), Some(AIR));
+            assert!(survival.rules.fire.is_empty());
+        }
+    }
+
+    #[test]
+    fn water_flows_across_zero_and_drains_after_control_removes_source() {
+        let source = BlockPosition([-1, 1, 9]);
+        let across = BlockPosition([0, 1, 9]);
+        let far_edge = BlockPosition([6, 1, 9]);
+        let dry = BlockPosition([7, 1, 9]);
+        let mut fixture = Game::runtime_lab().snapshot();
+        let mut left = vec![AIR; SECTION_BLOCKS];
+        for index in SectionIndex::all().filter(|index| index.coordinates()[1] == 0) {
+            left[index.offset()] = STONE;
+        }
+        fixture.sections.insert(source.split().0, left);
+        fixture.player.feet = [-0.5, 1.0, 12.5];
+        fixture.player.pitch = (-1.7_f32).atan2(3.0);
+        let mut game = Game::restore(fixture).unwrap();
+        let placed = game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::EditTerrain(
+                TerrainEdit::Set(BlockEdit {
+                    position: source,
+                    state: SPRING,
+                }),
+            ))],
+        );
+        assert_eq!(placed.outcomes, [Outcome::Control(Ok("Terrain edited"))]);
+        assert_eq!(game.world().block(source), Some(SPRING));
+        assert_eq!(game.world().block(across), Some(AIR));
+
+        let mut resumed = Game::restore(game.snapshot()).unwrap();
+        for _ in 0..46 {
+            game.step(Motion::default(), &[]);
+            resumed.step(Motion::default(), &[]);
+        }
+        assert_eq!(game.snapshot(), resumed.snapshot());
+        assert_eq!(game.world().block(across), Some(SHALLOW_FLOW_MAX));
+        assert_eq!(
+            game.world().block(far_edge),
+            Some(crate::content::SHALLOW_FLOW_MIN)
+        );
+        assert_eq!(game.world().block(dry), Some(AIR));
+
+        let mut target = game.snapshot();
+        target.player.pitch = (-1.04_f32).atan2(3.0);
+        let mut game = Game::restore(target).unwrap();
+        assert_ne!(game.aim().map(|hit| hit.block), Some(source));
+        assert_eq!(game.water_target(), Some(source));
+        let mine = game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::MineTarget {
+                slot: 2,
+                position: source,
+                state: SPRING,
+            })],
+        );
+        assert_eq!(
+            mine.outcomes,
+            [Outcome::SurvivalMessage("Mining target changed")]
+        );
+        assert_eq!(game.world().block(source), Some(SPRING));
+        let harvest = game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::EditTerrain(
+                TerrainEdit::Harvest(source),
+            ))],
+        );
+        assert_eq!(
+            harvest.outcomes,
+            [Outcome::Control(Err("Water requires a container"))]
+        );
+        let removed = game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::EditTerrain(
+                TerrainEdit::Set(BlockEdit {
+                    position: source,
+                    state: AIR,
+                }),
+            ))],
+        );
+        assert_eq!(removed.outcomes, [Outcome::Control(Ok("Terrain edited"))]);
+        assert_eq!(game.world().block(source), Some(AIR));
+        assert_eq!(game.world().block(across), Some(SHALLOW_FLOW_MAX));
+        let mut resumed = Game::restore(game.snapshot()).unwrap();
+        for _ in 0..60 {
+            game.step(Motion::default(), &[]);
+            resumed.step(Motion::default(), &[]);
+        }
+        assert_eq!(game.snapshot(), resumed.snapshot());
+        assert_eq!(game.world().block(across), Some(AIR));
+        assert_eq!(game.world().block(far_edge), Some(AIR));
+    }
+}

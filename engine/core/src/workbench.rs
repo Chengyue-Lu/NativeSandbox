@@ -1,0 +1,623 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    BlockPosition,
+    content::{Inventory, Item, Stack, deposit_to},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CraftingStation {
+    Player,
+    Table(BlockPosition),
+    Chest(BlockPosition),
+    Furnace(BlockPosition),
+}
+
+impl CraftingStation {
+    pub fn edge(self) -> usize {
+        match self {
+            Self::Player => 2,
+            Self::Table(_) => 3,
+            Self::Chest(_) | Self::Furnace(_) => 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InventorySlot {
+    Bag(usize),
+    Grid(usize),
+    Chest(usize),
+    Furnace(usize),
+    Equipment(usize),
+    Offhand,
+    Result,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SlotAction {
+    Click(InventorySlot, bool),
+    Quick(InventorySlot),
+    Swap(InventorySlot, usize),
+    Drag {
+        bag: u64,
+        grid: u16,
+        container: u32,
+        one_each: bool,
+    },
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CraftingInventory {
+    grid: [Option<Stack>; 9],
+    cursor: Option<Stack>,
+    #[serde(default)]
+    equipment: [Option<Stack>; 4],
+    #[serde(default)]
+    offhand: Option<Stack>,
+}
+
+struct GridRecipe {
+    rows: &'static [&'static [u8]],
+    material: Item,
+    output: Stack,
+}
+
+const fn sample(
+    rows: &'static [&'static [u8]],
+    material: Item,
+    output: Item,
+    count: u16,
+) -> GridRecipe {
+    GridRecipe {
+        rows,
+        material,
+        output: Stack::new(output, count),
+    }
+}
+
+const DEMO_PATTERNS: &[GridRecipe] = &[
+    sample(&[b"#"], Item::Log, Item::Planks, 4),
+    sample(&[b"#", b"#"], Item::Planks, Item::Stick, 4),
+    sample(&[b"##", b"##"], Item::Planks, Item::CraftingTable, 1),
+    sample(&[b"###", b" | ", b" | "], Item::Planks, Item::WoodPick, 1),
+    sample(&[b"###", b" | ", b" | "], Item::Stone, Item::StonePick, 1),
+    sample(&[b"##", b"#|", b" |"], Item::Planks, Item::WoodAxe, 1),
+    sample(&[b"##", b"#|", b" |"], Item::Stone, Item::StoneAxe, 1),
+    sample(&[b"#", b"|", b"|"], Item::Planks, Item::WoodShovel, 1),
+    sample(&[b"#", b"|", b"|"], Item::Stone, Item::StoneShovel, 1),
+    sample(&[b"##", b" |", b" |"], Item::Stone, Item::Hoe, 1),
+    sample(&[b"###", b"# #", b"###"], Item::Stone, Item::Furnace, 1),
+    sample(&[b"###"], Item::Wheat, Item::Bread, 1),
+    sample(&[b"###", b"# #"], Item::Iron, Item::WorkHelmet, 1),
+    sample(&[b"# #", b"###", b"###"], Item::Iron, Item::WorkCoat, 1),
+    sample(&[b"###", b"# #", b"# #"], Item::Iron, Item::WorkLeggings, 1),
+    sample(&[b"# #", b"# #"], Item::Iron, Item::WorkBoots, 1),
+];
+
+impl CraftingInventory {
+    pub fn grid(&self) -> &[Option<Stack>; 9] {
+        &self.grid
+    }
+    pub fn cursor(&self) -> Option<Stack> {
+        self.cursor
+    }
+
+    pub fn equipment(&self) -> &[Option<Stack>; 4] {
+        &self.equipment
+    }
+    pub fn offhand(&self) -> Option<Stack> {
+        self.offhand
+    }
+
+    pub(crate) fn offhand_mut(&mut self) -> &mut Option<Stack> {
+        &mut self.offhand
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cursor.is_none()
+            && self.grid.iter().all(Option::is_none)
+            && self.equipment.iter().all(Option::is_none)
+            && self.offhand.is_none()
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.grid
+            .iter()
+            .copied()
+            .chain([self.cursor, self.offhand])
+            .flatten()
+            .all(Stack::valid)
+            && self.equipment.iter().enumerate().all(|(i, entry)| {
+                entry.is_none_or(|s| s.valid() && s.item.equipment_slot() == Some(i))
+            })
+    }
+
+    pub(crate) fn take_inputs(&mut self) -> impl Iterator<Item = Stack> + use<> {
+        [self.cursor.take()]
+            .into_iter()
+            .chain(std::mem::take(&mut self.grid))
+            .flatten()
+    }
+
+    pub(crate) fn take_all(&mut self) -> impl Iterator<Item = Stack> + use<> {
+        let stored = std::mem::take(self);
+        [stored.cursor, stored.offhand]
+            .into_iter()
+            .chain(stored.grid)
+            .chain(stored.equipment)
+            .flatten()
+    }
+
+    fn active(index: usize, edge: usize) -> bool {
+        index % 3 < edge && index / 3 < edge
+    }
+
+    pub fn result(&self, station: CraftingStation) -> Option<Stack> {
+        let edge = station.edge();
+        let mut min = [3; 2];
+        let mut max = [0; 2];
+        for (i, _) in self
+            .grid
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.is_some())
+        {
+            if !Self::active(i, edge) {
+                return None;
+            }
+            for (axis, coordinate) in [i % 3, i / 3].into_iter().enumerate() {
+                min[axis] = min[axis].min(coordinate);
+                max[axis] = max[axis].max(coordinate);
+            }
+        }
+        if min[0] == 3 {
+            return None;
+        }
+        let width = max[0] - min[0] + 1;
+        let height = max[1] - min[1] + 1;
+        DEMO_PATTERNS
+            .iter()
+            .find(|recipe| {
+                recipe.rows.len() == height
+                    && recipe.rows[0].len() == width
+                    && [false, true].into_iter().any(|mirror| {
+                        recipe.rows.iter().enumerate().all(|(y, row)| {
+                            row.iter().enumerate().all(|(x, symbol)| {
+                                let gx = if mirror { width - 1 - x } else { x };
+                                let item = self.grid[(min[1] + y) * 3 + min[0] + gx]
+                                    .map(|stack| stack.item);
+                                item == match symbol {
+                                    b'#' => Some(recipe.material),
+                                    b'|' => Some(Item::Stick),
+                                    _ => None,
+                                }
+                            })
+                        })
+                    })
+            })
+            .map(|recipe| recipe.output)
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        bag: &mut Inventory,
+        mut container: Option<&mut [Option<Stack>]>,
+        station: CraftingStation,
+        action: SlotAction,
+    ) -> Result<(), &'static str> {
+        let edge = station.edge();
+        let furnace = matches!(station, CraftingStation::Furnace(_));
+        let accepts_insert = |i| !furnace || i < 2;
+        let index = |slot| match (station, slot) {
+            (CraftingStation::Chest(_), InventorySlot::Chest(i))
+            | (CraftingStation::Furnace(_), InventorySlot::Furnace(i)) => Some(i),
+            _ => None,
+        };
+        match action {
+            SlotAction::Click(InventorySlot::Result, _) => {
+                let result = self
+                    .result(station)
+                    .ok_or("The grid has no matching recipe")?;
+                let mut cursor = [self.cursor];
+                if deposit_to(&mut cursor, result) != 0 {
+                    return Err("Cursor cannot hold the result");
+                }
+                self.cursor = cursor[0];
+                self.consume();
+            }
+            SlotAction::Quick(InventorySlot::Result) => {
+                let mut crafted = false;
+                while let Some(result) = self.result(station) {
+                    let mut trial = bag.clone();
+                    if trial.deposit(result) != 0 {
+                        break;
+                    }
+                    *bag = trial;
+                    self.consume();
+                    crafted = true;
+                }
+                if !crafted {
+                    return Err("No result can fit in the inventory");
+                }
+            }
+            SlotAction::Quick(InventorySlot::Bag(i)) => {
+                if let Some(slots) = container {
+                    if let Some(entry) = bag.slot_mut(i)
+                        && let Some(stack) = *entry
+                    {
+                        let target = if furnace {
+                            let i = usize::from(stack.item.fuel_ticks().is_some());
+                            &mut slots[i..=i]
+                        } else {
+                            slots
+                        };
+                        let left = deposit_to(target, stack);
+                        *entry = (left != 0).then(|| stack.with_count(left));
+                    }
+                } else if let Some(gear) = bag.held(i).and_then(|s| s.item.equipment_slot())
+                    && self.equipment[gear].is_none()
+                {
+                    self.equipment[gear] = bag.slot_mut(i).unwrap().take();
+                } else {
+                    bag.move_to_other_section(i);
+                }
+            }
+            SlotAction::Quick(slot @ (InventorySlot::Chest(_) | InventorySlot::Furnace(_))) => {
+                let entry = index(slot)
+                    .and_then(|i| container.and_then(|slots| slots.get_mut(i)))
+                    .ok_or("Container slot unavailable")?;
+                return_to_bag(entry, bag);
+            }
+            SlotAction::Quick(InventorySlot::Equipment(i)) => {
+                let entry = self
+                    .equipment
+                    .get_mut(i)
+                    .ok_or("Equipment slot unavailable")?;
+                return_to_bag(entry, bag);
+            }
+            SlotAction::Quick(InventorySlot::Offhand) => return_to_bag(&mut self.offhand, bag),
+            SlotAction::Quick(InventorySlot::Grid(i)) if Self::active(i, edge) => {
+                if let Some(stack) = &mut self.grid[i] {
+                    stack.count = bag.deposit(*stack);
+                    if stack.count == 0 {
+                        self.grid[i] = None;
+                    }
+                }
+            }
+            SlotAction::Click(InventorySlot::Furnace(2), right) if furnace => {
+                let output = container
+                    .and_then(|slots| slots.get_mut(2))
+                    .ok_or("Furnace output unavailable")?;
+                if self.cursor.is_none() {
+                    click(output, &mut self.cursor, right);
+                } else if let Some(stack) = *output {
+                    let offered = if right { stack.single() } else { stack };
+                    let left = deposit_to(std::slice::from_mut(&mut self.cursor), offered);
+                    Stack::take_from(output, offered.count - left);
+                }
+            }
+            SlotAction::Click(slot, right) => {
+                let entry = match slot {
+                    InventorySlot::Bag(i) => bag.slot_mut(i),
+                    InventorySlot::Grid(i) if Self::active(i, edge) => self.grid.get_mut(i),
+                    InventorySlot::Chest(_) | InventorySlot::Furnace(_) => {
+                        index(slot).and_then(|i| container.and_then(|slots| slots.get_mut(i)))
+                    }
+                    InventorySlot::Offhand => Some(&mut self.offhand),
+                    InventorySlot::Equipment(i)
+                        if self
+                            .cursor
+                            .is_none_or(|s| s.item.equipment_slot() == Some(i)) =>
+                    {
+                        self.equipment.get_mut(i)
+                    }
+                    _ => None,
+                }
+                .ok_or("Inventory slot unavailable")?;
+                click(entry, &mut self.cursor, right);
+            }
+            SlotAction::Swap(slot, selected) if selected < 9 => match slot {
+                InventorySlot::Bag(i) => {
+                    if let Some(entry) = bag.slot_mut(i) {
+                        let stack = entry.take();
+                        let selected = bag.slot_mut(selected).unwrap();
+                        let exchanged = std::mem::replace(selected, stack);
+                        *bag.slot_mut(i).unwrap() = exchanged;
+                    }
+                }
+                InventorySlot::Grid(i) if Self::active(i, edge) => {
+                    std::mem::swap(&mut self.grid[i], bag.slot_mut(selected).unwrap());
+                }
+                InventorySlot::Chest(_) | InventorySlot::Furnace(_) => {
+                    let entry = index(slot)
+                        .filter(|&i| accepts_insert(i) || bag.held(selected).is_none())
+                        .and_then(|i| container.and_then(|slots| slots.get_mut(i)))
+                        .ok_or("Container slot unavailable")?;
+                    std::mem::swap(entry, bag.slot_mut(selected).unwrap());
+                }
+                InventorySlot::Offhand => {
+                    std::mem::swap(&mut self.offhand, bag.slot_mut(selected).unwrap())
+                }
+                InventorySlot::Equipment(i)
+                    if i < 4
+                        && bag
+                            .held(selected)
+                            .is_none_or(|s| s.item.equipment_slot() == Some(i)) =>
+                {
+                    std::mem::swap(&mut self.equipment[i], bag.slot_mut(selected).unwrap());
+                }
+                _ => return Err("Inventory slot unavailable"),
+            },
+            SlotAction::Drag {
+                bag: bag_mask,
+                grid: grid_mask,
+                container: container_mask,
+                one_each,
+            } => {
+                let Some(mut held) = self.cursor else {
+                    return Ok(());
+                };
+                let mut targets: Vec<_> = (0..bag.slots().len())
+                    .filter(|i| bag_mask & (1_u64 << i) != 0 && accepts(bag.slots()[*i], held))
+                    .map(InventorySlot::Bag)
+                    .collect();
+                targets.extend(
+                    (0..9)
+                        .filter(|&i| {
+                            Self::active(i, edge)
+                                && grid_mask & (1_u16 << i) != 0
+                                && accepts(self.grid[i], held)
+                        })
+                        .map(InventorySlot::Grid),
+                );
+                if let Some(slots) = container.as_deref() {
+                    let slot = if furnace {
+                        InventorySlot::Furnace
+                    } else {
+                        InventorySlot::Chest
+                    };
+                    targets.extend(
+                        (0..slots.len())
+                            .filter(|&i| {
+                                container_mask & (1_u32 << i) != 0
+                                    && accepts_insert(i)
+                                    && accepts(slots[i], held)
+                            })
+                            .map(slot),
+                    );
+                }
+                if targets.is_empty() {
+                    return Ok(());
+                }
+                let per_slot = if one_each {
+                    1
+                } else {
+                    held.count / targets.len() as u16
+                };
+                for target in targets {
+                    let entry = match target {
+                        InventorySlot::Bag(i) => bag.slot_mut(i).unwrap(),
+                        InventorySlot::Grid(i) => &mut self.grid[i],
+                        InventorySlot::Chest(i) | InventorySlot::Furnace(i) => {
+                            &mut container.as_deref_mut().unwrap()[i]
+                        }
+                        _ => unreachable!(),
+                    };
+                    let occupied = entry.map_or(0, |stack| stack.count);
+                    let moved = held
+                        .count
+                        .min(per_slot)
+                        .min(held.item.capacity() - occupied);
+                    if moved != 0 {
+                        *entry = Some(held.with_count(occupied + moved));
+                        held.count -= moved;
+                    }
+                }
+                self.cursor = (held.count != 0).then_some(held);
+            }
+            _ => return Err("Inventory slot unavailable"),
+        }
+        Ok(())
+    }
+
+    fn consume(&mut self) {
+        for slot in &mut self.grid {
+            if let Some(stack) = slot {
+                stack.count -= 1;
+                if stack.count == 0 {
+                    *slot = None;
+                }
+            }
+        }
+    }
+}
+
+fn return_to_bag(entry: &mut Option<Stack>, bag: &mut Inventory) {
+    if let Some(stack) = entry {
+        stack.count = bag.deposit(*stack);
+        if stack.count == 0 {
+            *entry = None;
+        }
+    }
+}
+
+fn accepts(entry: Option<Stack>, held: Stack) -> bool {
+    entry.is_none_or(|stack| stack.item == held.item && stack.count < stack.item.capacity())
+}
+
+fn click(entry: &mut Option<Stack>, cursor: &mut Option<Stack>, right: bool) {
+    if let Some(mut held) = *cursor {
+        if accepts(*entry, held) {
+            let occupied = entry.map_or(0, |stack| stack.count);
+            let moved = held.count.min(if right {
+                1
+            } else {
+                held.item.capacity() - occupied
+            });
+            *entry = Some(held.with_count(occupied + moved));
+            held.count -= moved;
+            *cursor = (held.count != 0).then_some(held);
+        } else if !right
+            && entry.is_some_and(|stack| stack.item != held.item || stack.item.capacity() == 1)
+        {
+            std::mem::swap(entry, cursor);
+        }
+    } else if let Some(mut stack) = *entry {
+        let moved = if right {
+            stack.count.div_ceil(2)
+        } else {
+            stack.count
+        };
+        *cursor = Some(stack.with_count(moved));
+        stack.count -= moved;
+        *entry = (stack.count != 0).then_some(stack);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equipment_and_offhand_stay_equipped_when_the_grid_is_closed() {
+        let mut work = CraftingInventory::default();
+        let mut bag = Inventory::default();
+        bag.deposit(Stack::new(Item::WorkHelmet, 1));
+        bag.deposit(Stack::new(Item::Cobblestone, 6));
+        let station = CraftingStation::Player;
+        work.apply(
+            &mut bag,
+            None,
+            station,
+            SlotAction::Quick(InventorySlot::Bag(0)),
+        )
+        .unwrap();
+        work.apply(
+            &mut bag,
+            None,
+            station,
+            SlotAction::Swap(InventorySlot::Offhand, 1),
+        )
+        .unwrap();
+        assert!(work.take_inputs().next().is_none());
+        assert_eq!(work.equipment()[0], Some(Stack::new(Item::WorkHelmet, 1)));
+        assert_eq!(work.offhand(), Some(Stack::new(Item::Cobblestone, 6)));
+        assert!(work.valid());
+        assert_eq!(work.take_all().map(|stack| stack.count).sum::<u16>(), 7);
+        assert!(work.is_empty());
+    }
+
+    #[test]
+    fn matching_normalizes_offsets_and_does_not_consume_a_blocked_result() {
+        let mut grid = CraftingInventory::default();
+        let mut bag = Inventory::default();
+        grid.grid[4] = Some(Stack::new(Item::Log, 3));
+        grid.cursor = Some(Stack::new(Item::Stick, 1));
+        assert_eq!(
+            grid.result(CraftingStation::Player),
+            Some(Stack::new(Item::Planks, 4))
+        );
+        assert!(
+            grid.apply(
+                &mut bag,
+                None,
+                CraftingStation::Player,
+                SlotAction::Click(InventorySlot::Result, false)
+            )
+            .is_err()
+        );
+        assert_eq!(grid.grid[4].unwrap().count, 3);
+        grid.cursor = None;
+        grid.apply(
+            &mut bag,
+            None,
+            CraftingStation::Player,
+            SlotAction::Quick(InventorySlot::Result),
+        )
+        .unwrap();
+        assert_eq!(bag.count(Item::Planks), 12);
+        assert!(grid.is_empty());
+    }
+
+    #[test]
+    fn layout_checks_table_size_and_distributes_whole_stacks() {
+        let station = CraftingStation::Table(BlockPosition([5, 1, 5]));
+        let mut grid = CraftingInventory::default();
+        let mut bag = Inventory::default();
+        grid.cursor = Some(Stack::new(Item::Stone, 9));
+        grid.apply(
+            &mut bag,
+            None,
+            station,
+            SlotAction::Drag {
+                bag: 1,
+                grid: 0b111,
+                container: 0,
+                one_each: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(grid.cursor().unwrap().count, 1);
+        assert_eq!(bag.slots()[0].unwrap().count, 2);
+        for i in 0..3 {
+            assert_eq!(grid.grid[i].unwrap().count, 2);
+        }
+        grid.cursor = None;
+        grid.grid[4] = Some(Stack::new(Item::Stick, 1));
+        grid.grid[7] = Some(Stack::new(Item::Stick, 1));
+        assert!(grid.result(CraftingStation::Player).is_none());
+        assert_eq!(grid.result(station), Some(Stack::new(Item::StonePick, 1)));
+    }
+
+    #[test]
+    fn chest_quick_transfer_and_drag_preserve_item_counts() {
+        let station = CraftingStation::Chest(BlockPosition([5, 1, 5]));
+        let mut work = CraftingInventory::default();
+        let mut bag = Inventory::default();
+        let mut chest = [None; 27];
+        bag.deposit(Stack::new(Item::Coal, 6));
+        work.apply(
+            &mut bag,
+            Some(&mut chest),
+            station,
+            SlotAction::Quick(InventorySlot::Bag(0)),
+        )
+        .unwrap();
+        assert_eq!(bag.count(Item::Coal), 0);
+        assert_eq!(chest[0], Some(Stack::new(Item::Coal, 6)));
+        work.apply(
+            &mut bag,
+            Some(&mut chest),
+            station,
+            SlotAction::Click(InventorySlot::Chest(0), false),
+        )
+        .unwrap();
+        work.apply(
+            &mut bag,
+            Some(&mut chest),
+            station,
+            SlotAction::Drag {
+                bag: 0,
+                grid: 0,
+                container: (1 << 25) | (1 << 26),
+                one_each: false,
+            },
+        )
+        .unwrap();
+        assert!(work.cursor().is_none());
+        assert_eq!(chest[26], Some(Stack::new(Item::Coal, 3)));
+        work.apply(
+            &mut bag,
+            Some(&mut chest),
+            station,
+            SlotAction::Quick(InventorySlot::Chest(26)),
+        )
+        .unwrap();
+        assert_eq!(bag.count(Item::Coal), 3);
+        assert_eq!(
+            chest.iter().flatten().map(|stack| stack.count).sum::<u16>(),
+            3
+        );
+    }
+}

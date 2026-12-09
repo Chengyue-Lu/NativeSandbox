@@ -1,0 +1,1126 @@
+use bytemuck::{Pod, Zeroable};
+use engine_core::{
+    Player, TICK_INTERVAL,
+    content::{Item, OUTPUT_BIN, Stack, vertical_bounds},
+};
+use glam::{Mat4, Quat, Vec3};
+use std::{
+    f32::consts::{PI, TAU},
+    time::Instant,
+};
+
+use crate::materials;
+
+const SKIN: [f32; 3] = [0.62, 0.38, 0.23];
+const CANVAS: [f32; 3] = [0.09, 0.22, 0.23];
+const CUFF: [f32; 3] = [0.65, 0.29, 0.08];
+const BOOTS: [f32; 3] = [0.061, 0.075, 0.086];
+const STEEL: [f32; 3] = [0.39, 0.47, 0.52];
+const HELMET: [f32; 3] = [0.58, 0.68, 0.72];
+const HELMET_EDGE: [f32; 3] = [0.075, 0.105, 0.12];
+const UPPER_ARM: f32 = 0.25;
+const FOREARM_TO_GRIP: f32 = 0.294;
+const SOLID: u32 = u32::MAX;
+const UV: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]];
+pub const TRIANGLES: [usize; 6] = [0, 1, 2, 2, 1, 3];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hand {
+    Main = 0,
+    Off = 1,
+}
+
+impl Hand {
+    const BOTH: [Self; 2] = [Self::Main, Self::Off];
+
+    fn side(self) -> f32 {
+        if self == Self::Main { 1.0 } else { -1.0 }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Gesture {
+    Swing,
+    Use,
+    Eat,
+}
+
+impl Gesture {
+    pub fn seconds(self) -> f32 {
+        match self {
+            Self::Swing => 0.30,
+            Self::Use => 0.22,
+            Self::Eat => 32.0 * TICK_INTERVAL.as_secs_f32(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Travel {
+    phase: f32,
+    stride: f32,
+    crouch: f32,
+    swim: f32,
+    air: f32,
+    landing: f32,
+    sprint: f32,
+}
+
+#[derive(Clone, Copy)]
+struct EquipChange {
+    old: Option<Item>,
+    depth: f32,
+    since: Instant,
+}
+
+#[derive(Default)]
+struct Grip {
+    item: Option<Item>,
+    change: Option<EquipChange>,
+    action: Option<(Gesture, Instant)>,
+    interrupted_eat: Option<(f32, Instant)>,
+}
+
+#[derive(Default)]
+struct GesturePose {
+    windup: f32,
+    strike: f32,
+    use_item: f32,
+    eat: f32,
+    bite: f32,
+}
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl Grip {
+    fn update(&mut self, item: Option<Item>, now: Instant, snap: bool) {
+        if snap {
+            self.item = item;
+            self.change = None;
+        } else if self.item != item {
+            let (visible, depth) = self.model(now);
+            self.item = item;
+            self.change = Some(EquipChange {
+                old: visible,
+                depth,
+                since: now,
+            });
+        }
+    }
+
+    fn model(&self, now: Instant) -> (Option<Item>, f32) {
+        let Some(change) = self.change else {
+            return (self.item, 0.0);
+        };
+        let elapsed = now.saturating_duration_since(change.since).as_secs_f32();
+        let lower = 0.125;
+        let raise = 0.14;
+        if change.old == self.item {
+            return (self.item, (change.depth - elapsed / raise).max(0.0));
+        }
+        let switch = (1.0 - change.depth) * lower;
+        if elapsed < switch {
+            (change.old, (change.depth + elapsed / lower).min(1.0))
+        } else {
+            (self.item, (1.0 - (elapsed - switch) / raise).max(0.0))
+        }
+    }
+
+    fn gesture(&self, now: Instant) -> GesturePose {
+        if let Some((amplitude, from)) = self.interrupted_eat {
+            let t = now.saturating_duration_since(from).as_secs_f32() / 0.17;
+            return GesturePose {
+                eat: amplitude * (1.0 - ease(t)),
+                ..Default::default()
+            };
+        }
+        let Some((action, from)) = self.action else {
+            return GesturePose::default();
+        };
+        let elapsed = now.saturating_duration_since(from).as_secs_f32();
+        let t = elapsed / action.seconds();
+        if t >= 1.0 {
+            return GesturePose::default();
+        }
+        match action {
+            Gesture::Swing => GesturePose {
+                windup: ease(t / 0.15) * ease((0.31 - t) / 0.16),
+                strike: ease((t - 0.10) / 0.28) * ease((1.0 - t) / 0.62),
+                ..Default::default()
+            },
+            Gesture::Use => GesturePose {
+                use_item: ease(t / 0.34) * ease((1.0 - t) / 0.66),
+                ..Default::default()
+            },
+            Gesture::Eat => {
+                let eat = ease(t / 0.09) * ease((1.0 - t) / 0.12);
+                GesturePose {
+                    eat,
+                    bite: eat
+                        * ease((t - 0.20) / 0.07)
+                        * (0.5 - 0.5 * (elapsed * TAU / 0.20).cos()),
+                    ..Default::default()
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Animation {
+    hands: [Grip; 2],
+    travel: Travel,
+    previous: Travel,
+    last_look: Option<([f32; 2], Instant)>,
+    sway: [f32; 2],
+    hurt_at: Option<Instant>,
+}
+
+impl Animation {
+    pub fn hurt(&mut self, now: Instant) {
+        self.hurt_at = Some(now);
+    }
+
+    pub fn clear_hurt(&mut self) {
+        self.hurt_at = None;
+    }
+
+    pub fn hurt_tint(&self, now: Instant) -> f32 {
+        self.hurt_at.map_or(0.0, |at| {
+            let elapsed = now.saturating_duration_since(at).as_secs_f32();
+            0.66 * (1.0 - (elapsed - 0.11).max(0.0) / 0.26).max(0.0)
+        })
+    }
+
+    pub fn look(&mut self, player: Player, now: Instant) {
+        let current = [player.yaw, player.pitch];
+        if let Some((before, at)) = self.last_look.replace((current, now)) {
+            let seconds = now.saturating_duration_since(at).as_secs_f32();
+            let follow = 1.0 - (-seconds * 14.0).exp();
+            for axis in 0..2 {
+                let delta = (current[axis] - before[axis] + PI).rem_euclid(TAU) - PI;
+                let target = (-delta / seconds.max(0.001) * 0.007).clamp(-0.052, 0.052);
+                self.sway[axis] += (target - self.sway[axis]) * follow;
+            }
+        }
+    }
+
+    pub fn update_items(&mut self, items: [Option<Item>; 2], now: Instant, snap: bool) {
+        for (grip, item) in self.hands.iter_mut().zip(items) {
+            grip.update(item, now, snap);
+        }
+    }
+
+    pub fn play(&mut self, hand: Hand, action: Gesture, now: Instant) {
+        let grip = &mut self.hands[hand as usize];
+        grip.interrupted_eat = None;
+        grip.action = Some((action, now));
+    }
+
+    pub fn swing_if_ready(&mut self, now: Instant) {
+        let grip = &self.hands[Hand::Main as usize];
+        if grip.action.is_none_or(|(action, from)| {
+            let repeat_after = match action {
+                Gesture::Swing => (TICK_INTERVAL * 4).as_secs_f32(),
+                _ => action.seconds(),
+            };
+            now.saturating_duration_since(from).as_secs_f32() >= repeat_after
+        }) {
+            self.play(Hand::Main, Gesture::Swing, now);
+        }
+    }
+
+    pub fn cancel(&mut self, hand: Hand, now: Instant) {
+        let grip = &mut self.hands[hand as usize];
+        if matches!(grip.action, Some((Gesture::Eat, _))) {
+            // Settle from the interrupted pose instead of snapping the arm down.
+            let eat = grip.gesture(now).eat;
+            grip.action = None;
+            grip.interrupted_eat = Some((eat, now));
+        }
+    }
+
+    pub fn travel(&mut self, before: Player, after: Player, wet: bool) {
+        self.previous = self.travel;
+        let distance = (after.feet[0] - before.feet[0]).hypot(after.feet[2] - before.feet[2]);
+        if distance > 0.9 || (before.feet[1] - after.feet[1]).abs() > 1.0 {
+            self.travel = Travel::default();
+            self.previous = self.travel;
+            return;
+        }
+        let t = &mut self.travel;
+        let on_ground = after.vertical_speed == 0.0 && !wet;
+        let stride = if on_ground || wet {
+            (distance / 0.23).min(1.2)
+        } else {
+            0.0
+        };
+        t.phase += distance * if after.swimming { 1.65 } else { 0.6 * PI };
+        if t.phase > TAU {
+            t.phase -= TAU;
+            self.previous.phase -= TAU;
+        }
+        t.stride += (stride - t.stride) * 0.35;
+        t.crouch += (f32::from(after.crouched) - t.crouch) * 0.44;
+        t.swim += (f32::from(after.swimming && wet) - t.swim) * 0.35;
+        let sprint = if wet || after.crouched {
+            0.0
+        } else {
+            ((distance / TICK_INTERVAL.as_secs_f32() - 4.2) / 1.3).clamp(0.0, 1.0)
+        };
+        t.sprint += (sprint - t.sprint) * 0.26;
+        let air = if wet {
+            0.0
+        } else {
+            (after.vertical_speed / 8.0).clamp(-0.9, 0.8)
+        };
+        t.air += (air - t.air) * 0.40;
+        t.landing = if on_ground && before.vertical_speed < -1.6 {
+            (-before.vertical_speed / 10.0).min(0.8)
+        } else {
+            t.landing * 0.52
+        };
+    }
+
+    pub fn sprint_fov(&self, fraction: f32) -> f32 {
+        6.0 * (self.previous.sprint + (self.travel.sprint - self.previous.sprint) * fraction)
+    }
+
+    pub fn view_mesh(
+        &self,
+        aspect: f32,
+        now: Instant,
+        tick_fraction: f32,
+        equipment: &[Option<Stack>; 4],
+        light: f32,
+        items: &HeldItemMeshes,
+    ) -> Vec<ActorVertex> {
+        let a = self.previous;
+        let b = self.travel;
+        let sample = |from, to| from + (to - from) * tick_fraction;
+        let phase = sample(a.phase, b.phase);
+        let stride = sample(a.stride, b.stride);
+        let crouch = sample(a.crouch, b.crouch);
+        let swim = sample(a.swim, b.swim);
+        let air = sample(a.air, b.air);
+        let landing = sample(a.landing, b.landing);
+        let sway = phase.sin() * stride;
+        let step = phase.cos().abs() * stride;
+        let mut faces = Vec::with_capacity(60);
+        for hand in Hand::BOTH {
+            let side = hand.side();
+            let grip = &self.hands[hand as usize];
+            let (item, depth) = grip.model(now);
+            if let Some(mesh) = item.and_then(|item| items.get(item)) {
+                let swing = match grip.action {
+                    Some((Gesture::Swing, started)) => {
+                        (now.saturating_duration_since(started).as_secs_f32()
+                            / Gesture::Swing.seconds())
+                        .clamp(0.0, 1.0)
+                    }
+                    _ => 0.0,
+                };
+                let pose = first_person_item(side, ease(depth), swing, self.sway, aspect);
+                faces.extend(mesh.iter().map(|face| Face {
+                    points: face.points.map(|point| pose.transform_point3(point)),
+                    normal: pose.transform_vector3(face.normal).normalize(),
+                    tint: face.tint,
+                    uv: face.uv,
+                    tile: face.tile,
+                }));
+                continue;
+            }
+            let GesturePose {
+                windup,
+                strike,
+                use_item,
+                eat,
+                bite,
+            } = grip.gesture(now);
+            if hand == Hand::Off && item.is_none() && use_item == 0.0 && eat == 0.0 && swim < 0.08 {
+                continue;
+            }
+            let dip = ease(depth);
+            let row = 0.5 * (1.0 + phase.sin() * side) * stride * swim;
+            let off = if hand == Hand::Off { 0.036 } else { 0.0 };
+            let position = Vec3::new(
+                side * (0.55 + 0.022 * windup - 0.145 * strike - 0.046 * use_item)
+                    + 0.031 * sway
+                    + self.sway[0],
+                -0.635
+                    - off
+                    - 0.43 * dip
+                    - 0.028 * crouch
+                    - 0.036 * landing
+                    - 0.040 * step
+                    - 0.025 * air
+                    + 0.065 * row
+                    + 0.052 * windup
+                    + 0.064 * strike
+                    + 0.028 * use_item
+                    + self.sway[1],
+                -0.53 - 0.13 * row + 0.028 * windup - 0.16 * strike - 0.09 * use_item,
+            );
+            let rotation = Mat4::from_rotation_y(side * (0.18 + strike * 0.44 + use_item * 0.14))
+                * Mat4::from_rotation_x(
+                    1.91 + windup * 0.42 - strike * 0.31 + use_item * 0.12 + row * 0.42
+                        - dip * 0.24
+                        - 0.035 * air,
+                )
+                * Mat4::from_rotation_z(-side * (0.14 + strike * 0.32 - windup * 0.17));
+            let mut shoulder = Mat4::from_translation(position) * rotation;
+            let mut elbow = elbow_joint(
+                shoulder,
+                -0.06 + strike * 0.24 + use_item * 0.16 - row * 0.14,
+            );
+            let held = item.map(|item| {
+                let sprite = materials::item_sprite(item).is_some();
+                let mount = if sprite {
+                    Vec3::new(0.0, -0.022, -0.044)
+                } else {
+                    Vec3::new(0.0, 0.017, 0.039)
+                };
+                let mut grip = wrist_joint(elbow)
+                    * Mat4::from_translation(mount)
+                    * Mat4::from_rotation_x(-1.78)
+                    * Mat4::from_rotation_y(side * 0.17)
+                    * Mat4::from_rotation_z(-side * 0.14);
+                let size = if sprite { 0.223 } else { 0.179 };
+                if sprite && eat > 0.0 {
+                    grip = food_at_mouth(grip, side, size, eat, bite);
+                    (shoulder, elbow) =
+                        eating_joints(shoulder, elbow, grip.w_axis.truncate(), side, eat);
+                }
+                (item, grip, size)
+            });
+            arm_parts(&mut faces, shoulder, elbow, equipment[1].is_some());
+            if let Some((item, grip, size)) = held {
+                item_faces(&mut faces, grip, item, size);
+            }
+        }
+        // Camera-local geometry has its own depth range and never clips against nearby terrain.
+        let projection = Mat4::perspective_rh(56.0_f32.to_radians(), aspect.max(0.65), 0.06, 6.0);
+        let hurt = self.hurt_tint(now);
+        faces
+            .into_iter()
+            .flat_map(|face| {
+                let color = face.color(0.45 + light * 0.55, hurt);
+                TRIANGLES.map(|i| ActorVertex {
+                    position: (projection * face.points[i].extend(1.0)).to_array(),
+                    color,
+                    uv: face.uv[i],
+                    tile: face.tile,
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn hurt_tints_the_arm_mesh_without_moving_it() {
+    let mut animation = Animation::default();
+    let at = Instant::now();
+    let mesh = |animation: &Animation, now| {
+        animation.view_mesh(1.56, now, 0.0, &[None; 4], 1.0, &HeldItemMeshes::default())
+    };
+    let normal = mesh(&animation, at);
+    animation.hurt(at);
+    let tinted = mesh(&animation, at);
+    assert!(!normal.is_empty());
+    assert_eq!(normal.len(), tinted.len());
+    assert!(
+        normal
+            .iter()
+            .zip(&tinted)
+            .all(|(a, b)| a.position == b.position)
+    );
+    assert!(
+        normal
+            .iter()
+            .zip(&tinted)
+            .any(|(a, b)| a.color[0] < b.color[0] && a.color[1] > b.color[1])
+    );
+    assert_eq!(
+        animation.hurt_tint(at + std::time::Duration::from_millis(380)),
+        0.0
+    );
+}
+
+fn first_person_item(side: f32, equip: f32, swing: f32, sway: [f32; 2], aspect: f32) -> Mat4 {
+    let swing_arc = PI * swing.sqrt();
+    let attack = swing_arc.sin();
+    let yaw = side * (45.0 - 20.0 * (PI * swing * swing).sin());
+    let translation = Vec3::new(
+        side * (0.42 - 0.4 * attack) + sway[0],
+        -0.52 - 0.6 * equip + 0.2 * (2.0 * swing_arc).sin() + sway[1],
+        -0.86 - 0.2 * (PI * swing).sin(),
+    );
+    // Use the held-item field of view without changing the arm pipeline's projection.
+    let framing = (28.0_f32.to_radians().tan()) / (35.0_f32.to_radians().tan());
+    let horizontal = (aspect / 1.45).clamp(0.45, 1.0);
+    Mat4::from_scale(Vec3::new(framing * horizontal, framing, 1.0))
+        * Mat4::from_translation(translation)
+        * Mat4::from_rotation_y(yaw.to_radians())
+        * Mat4::from_rotation_z((-20.0 * side * attack).to_radians())
+        * Mat4::from_rotation_x((-80.0 * attack).to_radians())
+        * Mat4::from_rotation_y((-45.0 * side).to_radians())
+        * Mat4::from_translation(Vec3::new(side * 1.13, 3.2, 1.13) / 16.0)
+        * Mat4::from_rotation_y(-side * PI * 0.5)
+        * Mat4::from_rotation_z((side * 25.0).to_radians())
+        * Mat4::from_scale(Vec3::splat(0.60))
+}
+
+fn food_at_mouth(grip: Mat4, side: f32, size: f32, eat: f32, bite: f32) -> Mat4 {
+    let (_, rotation, anchor) = grip.to_scale_rotation_translation();
+    let toward_mouth = Quat::from_rotation_y(side * 0.18)
+        * Quat::from_rotation_x(-0.10 + 0.12 * bite)
+        * Quat::from_rotation_z(-side * 0.22);
+    let rotation = rotation.slerp(toward_mouth, eat);
+    let item_center = anchor + rotation * (Vec3::Y * (0.49 * size));
+    let mouth = Vec3::new(0.0, -0.02 + 0.025 * bite, -0.51 + 0.021 * bite);
+    Mat4::from_rotation_translation(rotation, anchor + (mouth - item_center) * eat)
+}
+
+fn eating_joints(shoulder: Mat4, elbow: Mat4, grip: Vec3, side: f32, eat: f32) -> (Mat4, Mat4) {
+    let shoulder_point = shoulder
+        .w_axis
+        .truncate()
+        .lerp(Vec3::new(side * 0.365, -0.28, -0.31), eat);
+    let elbow_pole = elbow
+        .w_axis
+        .truncate()
+        .lerp(Vec3::new(side * 0.73, -0.31, -0.61), eat);
+    let hand = grip - shoulder_point;
+    let axis = hand.normalize();
+    let reach = hand
+        .length()
+        .clamp(0.05, UPPER_ARM + FOREARM_TO_GRIP - 0.001);
+    let along = (UPPER_ARM.powi(2) - FOREARM_TO_GRIP.powi(2) + reach.powi(2)) / (2.0 * reach);
+    let outward = elbow_pole - shoulder_point;
+    let perpendicular = (outward - axis * outward.dot(axis)).normalize();
+    let elbow_point = shoulder_point
+        + axis * along
+        + perpendicular * (UPPER_ARM.powi(2) - along.powi(2)).max(0.0).sqrt();
+    let hand_point = shoulder_point + axis * reach;
+    (
+        point_bone(shoulder, shoulder_point, elbow_point),
+        point_bone(elbow, elbow_point, hand_point),
+    )
+}
+
+fn point_bone(rest: Mat4, from: Vec3, to: Vec3) -> Mat4 {
+    let (_, rotation, _) = rest.to_scale_rotation_translation();
+    let adjust = Quat::from_rotation_arc(rotation * -Vec3::Y, (to - from).normalize());
+    Mat4::from_rotation_translation(adjust * rotation, from)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct ActorVertex {
+    pub position: [f32; 4],
+    pub color: [f32; 4],
+    pub uv: [f32; 2],
+    pub tile: u32,
+}
+
+pub struct Face {
+    pub points: [Vec3; 4],
+    pub normal: Vec3,
+    tint: [f32; 3],
+    pub uv: [[f32; 2]; 4],
+    pub tile: u32,
+}
+
+#[derive(Default)]
+pub(crate) struct HeldItemMeshes {
+    wood: Vec<Face>,
+    stone: Vec<Face>,
+    igniter: Vec<Face>,
+}
+
+impl HeldItemMeshes {
+    pub(crate) fn from_pixels(pixels: &[u8]) -> Self {
+        let build = |item| {
+            let tile = materials::item_sprite(item).expect("registered held sprite");
+            let start = tile as usize * materials::TILE_BYTES;
+            extrude_sprite(tile, &pixels[start..start + materials::TILE_BYTES])
+        };
+        Self {
+            wood: build(Item::WoodPick),
+            stone: build(Item::StonePick),
+            igniter: build(Item::Igniter),
+        }
+    }
+
+    fn get(&self, item: Item) -> Option<&[Face]> {
+        let faces = match item {
+            Item::WoodPick => &self.wood,
+            Item::StonePick => &self.stone,
+            Item::Igniter => &self.igniter,
+            _ => return None,
+        };
+        (!faces.is_empty()).then_some(faces)
+    }
+}
+
+fn extrude_sprite(tile: u32, pixels: &[u8]) -> Vec<Face> {
+    const EDGE: i32 = materials::TILE_EDGE as i32;
+    const HALF_DEPTH: f32 = 0.5 / EDGE as f32;
+    let opaque = |x, y| {
+        (0..EDGE).contains(&x)
+            && (0..EDGE).contains(&y)
+            && pixels[((y * EDGE + x) * 4 + 3) as usize] != 0
+    };
+    let point = |x: i32, y: i32, z| {
+        Vec3::new(
+            x as f32 / EDGE as f32 - 0.5,
+            0.5 - y as f32 / EDGE as f32,
+            z,
+        )
+    };
+    let mut faces = [-HALF_DEPTH, HALF_DEPTH]
+        .map(|z| Face {
+            points: [
+                point(0, EDGE, z),
+                point(EDGE, EDGE, z),
+                point(0, 0, z),
+                point(EDGE, 0, z),
+            ],
+            normal: Vec3::Z * z.signum(),
+            tint: [1.0; 3],
+            uv: UV,
+            tile,
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    for y in 0..EDGE {
+        for x in 0..EDGE {
+            if !opaque(x, y) {
+                continue;
+            }
+            let pixel_uv = [
+                (x as f32 + 0.5) / EDGE as f32,
+                (y as f32 + 0.5) / EDGE as f32,
+            ];
+            for (dx, dy, from, to, normal) in [
+                (-1, 0, [x, y], [x, y + 1], -Vec3::X),
+                (1, 0, [x + 1, y], [x + 1, y + 1], Vec3::X),
+                (0, -1, [x, y], [x + 1, y], Vec3::Y),
+                (0, 1, [x, y + 1], [x + 1, y + 1], -Vec3::Y),
+            ] {
+                if !opaque(x + dx, y + dy) {
+                    faces.push(Face {
+                        points: [
+                            point(from[0], from[1], -HALF_DEPTH),
+                            point(to[0], to[1], -HALF_DEPTH),
+                            point(from[0], from[1], HALF_DEPTH),
+                            point(to[0], to[1], HALF_DEPTH),
+                        ],
+                        normal,
+                        tint: [1.0; 3],
+                        uv: [pixel_uv; 4],
+                        tile,
+                    });
+                }
+            }
+        }
+    }
+    faces
+}
+
+impl Face {
+    pub fn color(&self, light: f32, hurt: f32) -> [f32; 4] {
+        let shade = light * (0.64 + 0.34 * self.normal.dot(Vec3::new(-0.36, 0.79, 0.47)).max(0.0));
+        let mut tint = self.tint;
+        if self.tile == SOLID && hurt > 0.0 {
+            tint = std::array::from_fn(|i| tint[i] + ([1.0, 0.035, 0.03][i] - tint[i]) * hurt);
+        }
+        [tint[0] * shade, tint[1] * shade, tint[2] * shade, 1.0]
+    }
+}
+
+fn box_faces(
+    faces: &mut Vec<Face>,
+    joint: Mat4,
+    min: [f32; 3],
+    max: [f32; 3],
+    tint: [f32; 3],
+    tile: impl Fn([i32; 3]) -> (u32, [f32; 2]),
+) {
+    use block_mesh::{RIGHT_HANDED_Y_UP_CONFIG as QUADS, UnorientedQuad};
+    let quad = UnorientedQuad {
+        minimum: [0; 3],
+        width: 1,
+        height: 1,
+    };
+    for face in QUADS.faces {
+        let normal = face.signed_normal().to_array();
+        let (tile, scale) = tile(normal);
+        faces.push(Face {
+            points: face.quad_mesh_positions(&quad, 1.0).map(|point| {
+                joint.transform_point3(Vec3::from_slice(&std::array::from_fn::<_, 3, _>(|axis| {
+                    min[axis] + (max[axis] - min[axis]) * point[axis]
+                })))
+            }),
+            normal: joint
+                .transform_vector3(Vec3::from_slice(&normal.map(|v| v as f32)))
+                .normalize(),
+            tint,
+            uv: face
+                .tex_coords(QUADS.u_flip_face, true, &quad)
+                .map(|uv| [uv[0] * scale[0], uv[1] * scale[1]]),
+            tile,
+        });
+    }
+}
+
+fn part(faces: &mut Vec<Face>, joint: Mat4, min: [f32; 3], max: [f32; 3], tint: [f32; 3]) {
+    box_faces(faces, joint, min, max, tint, |_| (SOLID, [1.0; 2]));
+}
+
+fn arm(faces: &mut Vec<Face>, shoulder: Mat4, bend: f32, armored: bool) -> Mat4 {
+    let elbow = elbow_joint(shoulder, bend);
+    arm_parts(faces, shoulder, elbow, armored);
+    wrist_joint(elbow)
+}
+
+fn elbow_joint(shoulder: Mat4, bend: f32) -> Mat4 {
+    shoulder * Mat4::from_translation(-Vec3::Y * UPPER_ARM) * Mat4::from_rotation_x(bend)
+}
+
+fn wrist_joint(elbow: Mat4) -> Mat4 {
+    elbow * Mat4::from_translation(Vec3::new(0.0, -0.272, 0.036))
+}
+
+fn arm_parts(faces: &mut Vec<Face>, shoulder: Mat4, elbow: Mat4, armored: bool) {
+    let cloth = if armored { STEEL } else { CANVAS };
+    part(
+        faces,
+        shoulder,
+        [-0.086, -0.262, -0.086],
+        [0.086, 0.018, 0.086],
+        cloth,
+    );
+    part(
+        faces,
+        elbow,
+        [-0.077, -0.202, -0.075],
+        [0.077, 0.012, 0.075],
+        cloth,
+    );
+    part(
+        faces,
+        elbow,
+        [-0.080, -0.212, -0.078],
+        [0.080, -0.171, 0.078],
+        CUFF,
+    );
+    part(
+        faces,
+        elbow,
+        [-0.066, -0.302, -0.068],
+        [0.066, -0.206, 0.068],
+        SKIN,
+    );
+}
+
+pub fn preview(
+    look: [f32; 2],
+    equipment: &[Option<Stack>; 4],
+    held: [Option<Item>; 2],
+) -> Vec<Face> {
+    let [turn, tilt] = look;
+    let mut faces = Vec::with_capacity(145);
+    let root = Mat4::from_rotation_x(tilt * 0.16)
+        * Mat4::from_rotation_y(turn * 0.52)
+        * Mat4::from_translation(-Vec3::Y * 0.86);
+    let jacket = if equipment[1].is_some() {
+        STEEL
+    } else {
+        CANVAS
+    };
+    let trousers = if equipment[2].is_some() {
+        STEEL
+    } else {
+        [0.14, 0.16, 0.19]
+    };
+    let feet = if equipment[3].is_some() { STEEL } else { BOOTS };
+    part(
+        &mut faces,
+        root,
+        [-0.234, 0.61, -0.122],
+        [0.234, 1.26, 0.122],
+        jacket,
+    );
+    part(
+        &mut faces,
+        root,
+        [-0.236, 0.65, -0.124],
+        [0.236, 0.73, 0.124],
+        BOOTS,
+    );
+    part(
+        &mut faces,
+        root,
+        [-0.05, 0.653, 0.124],
+        [0.05, 0.725, 0.137],
+        CUFF,
+    );
+    part(
+        &mut faces,
+        root,
+        [-0.175, 1.10, 0.12],
+        [-0.083, 1.151, 0.13],
+        CUFF,
+    );
+    part(
+        &mut faces,
+        root,
+        [-0.088, 1.22, -0.078],
+        [0.088, 1.34, 0.078],
+        SKIN,
+    );
+    let head = root
+        * Mat4::from_translation(Vec3::new(0.0, 1.30, 0.0))
+        * Mat4::from_rotation_y(turn * 0.55)
+        * Mat4::from_rotation_x(tilt * 0.55);
+    part(
+        &mut faces,
+        head,
+        [-0.196, 0.0, -0.169],
+        [0.196, 0.35, 0.169],
+        SKIN,
+    );
+    if equipment[0].is_some() {
+        part(
+            &mut faces,
+            head,
+            [-0.220, 0.249, -0.189],
+            [0.220, 0.391, 0.190],
+            HELMET,
+        );
+        part(
+            &mut faces,
+            head,
+            [-0.237, 0.222, -0.197],
+            [0.237, 0.252, 0.238],
+            HELMET_EDGE,
+        );
+        part(
+            &mut faces,
+            head,
+            [-0.226, 0.249, 0.174],
+            [0.226, 0.278, 0.198],
+            CUFF,
+        );
+        part(
+            &mut faces,
+            head,
+            [-0.126, 0.386, -0.155],
+            [0.126, 0.411, 0.158],
+            HELMET,
+        );
+    } else {
+        let hair = [0.11, 0.072, 0.043];
+        part(
+            &mut faces,
+            head,
+            [-0.199, 0.264, -0.173],
+            [0.199, 0.364, 0.173],
+            hair,
+        );
+        part(
+            &mut faces,
+            head,
+            [-0.200, 0.104, -0.175],
+            [0.200, 0.27, -0.075],
+            hair,
+        );
+    }
+    for hand in Hand::BOTH {
+        let side = -hand.side();
+        let item = held[hand as usize];
+        let eye = side * 0.086;
+        part(
+            &mut faces,
+            head,
+            [eye - 0.032, 0.168, 0.168],
+            [eye + 0.032, 0.207, 0.174],
+            BOOTS,
+        );
+        let hip = root
+            * Mat4::from_translation(Vec3::new(side * 0.122, 0.63, 0.0))
+            * Mat4::from_rotation_x(side * 0.04);
+        part(
+            &mut faces,
+            hip,
+            [-0.105, -0.51, -0.10],
+            [0.105, 0.0, 0.10],
+            trousers,
+        );
+        part(
+            &mut faces,
+            hip,
+            [-0.111, -0.63, -0.106],
+            [0.111, -0.50, 0.132],
+            feet,
+        );
+        let shoulder = root
+            * Mat4::from_translation(Vec3::new(side * 0.338, 1.211, 0.0))
+            * Mat4::from_rotation_z(side * 0.09)
+            * Mat4::from_rotation_x(if item.is_some() { -0.29 } else { -0.04 });
+        let wrist = arm(
+            &mut faces,
+            shoulder,
+            if item.is_some() { -0.49 } else { -0.07 },
+            equipment[1].is_some(),
+        );
+        if let Some(item) = item {
+            item_faces(
+                &mut faces,
+                wrist * Mat4::from_rotation_x(0.70) * Mat4::from_rotation_z(side * 0.22),
+                item,
+                0.20,
+            );
+        }
+    }
+    faces
+}
+
+fn item_faces(faces: &mut Vec<Face>, grip: Mat4, item: Item, size: f32) {
+    let joint = grip * Mat4::from_rotation_y(0.45);
+    let block = item.block();
+    if let Some(tile) = materials::item_sprite(item) {
+        let span = size * 0.68;
+        let points = [
+            [-span, -size * 0.20, 0.0],
+            [span, -size * 0.20, 0.0],
+            [-span, size * 1.18, 0.0],
+            [span, size * 1.18, 0.0],
+        ];
+        let normal = grip.transform_vector3(Vec3::Z);
+        faces.push(Face {
+            points: points.map(|p| grip.transform_point3(Vec3::from_slice(&p))),
+            normal: if normal.z < 0.0 { -normal } else { normal },
+            tint: [1.0; 3],
+            uv: UV,
+            tile,
+        });
+    } else if let Some(state) = block {
+        let edge = size * 0.50;
+        let bin = state == OUTPUT_BIN;
+        let height = if bin {
+            0.875
+        } else {
+            vertical_bounds(state)[1]
+        };
+        box_faces(
+            faces,
+            joint,
+            [-edge, size * 0.14, -edge],
+            [edge, size * (height + 0.14), edge],
+            [1.0; 3],
+            |normal| {
+                if bin {
+                    let tile = materials::bin_layer(normal, normal[1] > 0);
+                    (
+                        tile,
+                        materials::bin_tile_size(tile).map(|size| (size as f32 - 0.001) / 16.0),
+                    )
+                } else {
+                    (materials::surface_layer(state, normal, false), [1.0; 2])
+                }
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_items_have_front_back_and_only_exposed_texel_edges() {
+        let mut pixels = vec![0; materials::TILE_BYTES];
+        let size = materials::TILE_EDGE as usize;
+        for x in [4, 5] {
+            pixels[(12 * size + x) * 4 + 3] = 255;
+        }
+        let faces = extrude_sprite(1, &pixels);
+        assert_eq!(faces.len(), 8);
+        assert_eq!(faces.iter().filter(|face| face.normal.z == 0.0).count(), 6);
+        assert_eq!(faces[1].points[0].z - faces[0].points[0].z, 1.0 / 16.0);
+        let meshes = HeldItemMeshes::from_pixels(&materials::default_pixels());
+        for item in [Item::StonePick, Item::Igniter] {
+            assert!(meshes.get(item).unwrap().len() > 8);
+        }
+    }
+
+    #[test]
+    fn first_person_pick_uses_its_own_full_size_pose() {
+        let now = Instant::now();
+        let mut animation = Animation::default();
+        animation.update_items([Some(Item::StonePick), None], now, true);
+        let picks = HeldItemMeshes::from_pixels(&materials::default_pixels());
+        let tile = materials::item_sprite(Item::StonePick).unwrap();
+        for aspect in [0.80, 1.56] {
+            let view = animation.view_mesh(aspect, now, 0.0, &[None; 4], 1.0, &picks);
+            assert!(!view.is_empty() && view.iter().all(|v| v.tile == tile));
+            let blade: Vec<_> = view
+                .iter()
+                .filter(|v| v.uv[1] > 0.0 && v.uv[1] < 0.48)
+                .collect();
+            assert!(!blade.is_empty());
+            assert!(blade.iter().all(|v| {
+                let [x, y, _, w] = v.position;
+                w > 0.0 && x.abs() < w && y.abs() < w
+            }));
+        }
+        assert_ne!(
+            first_person_item(1.0, 0.0, 0.0, [0.0; 2], 1.56),
+            first_person_item(1.0, 0.0, 0.4, [0.0; 2], 1.56)
+        );
+    }
+
+    #[test]
+    fn igniter_is_a_separate_held_mesh_that_swings() {
+        let now = Instant::now();
+        let mut animation = Animation::default();
+        animation.update_items([Some(Item::Igniter), None], now, true);
+        let meshes = HeldItemMeshes::from_pixels(&materials::default_pixels());
+        let view = |animation: &Animation, time| {
+            animation.view_mesh(1.56, time, 0.0, &[None; 4], 1.0, &meshes)
+        };
+        let rest = view(&animation, now);
+        let tile = materials::item_sprite(Item::Igniter).unwrap();
+        assert!(!rest.is_empty() && rest.iter().all(|v| v.tile == tile));
+        animation.play(Hand::Main, Gesture::Swing, now);
+        let moving = view(&animation, now + Duration::from_millis(100));
+        assert_ne!(rest[0].position, moving[0].position);
+    }
+
+    #[test]
+    fn inventory_head_turns_toward_all_four_cursor_quadrants() {
+        let eyes = |look| {
+            preview(look, &[None; 4], [None; 2])
+                .into_iter()
+                .filter(|face| face.tint == BOOTS && face.points.iter().all(|point| point.y > 0.4))
+                .max_by(|a, b| a.normal.z.total_cmp(&b.normal.z))
+                .unwrap()
+                .normal
+        };
+        assert_eq!(eyes([0.0, 0.0]), Vec3::Z);
+        for x in [-0.45, 0.45] {
+            for y in [-0.45, 0.45] {
+                let gaze = eyes([x, y]);
+                assert!(gaze.x * x > 0.0 && -gaze.y * y > 0.0, "{gaze:?}");
+            }
+        }
+    }
+    use std::time::Duration;
+
+    #[test]
+    fn changing_one_hand_preserves_the_other_and_swaps_at_the_dip() {
+        let now = Instant::now();
+        let mut animation = Animation::default();
+        animation.update_items([Some(Item::Stone), Some(Item::Bread)], now, true);
+        animation.update_items([None, Some(Item::Bread)], now, false);
+        assert_eq!(animation.hands[0].model(now).0, Some(Item::Stone));
+        let middle = now + Duration::from_millis(125);
+        assert_eq!(animation.hands[0].model(middle), (None, 1.0));
+        assert_eq!(animation.hands[1].model(middle), (Some(Item::Bread), 0.0));
+        animation.play(Hand::Off, Gesture::Eat, middle);
+        assert!(
+            animation.hands[1]
+                .gesture(now + Duration::from_millis(650))
+                .eat
+                > 0.7
+        );
+        assert_eq!(animation.hands[0].gesture(middle).eat, 0.0);
+    }
+
+    #[test]
+    fn reselecting_during_a_switch_keeps_the_visible_pose_continuous() {
+        let now = Instant::now();
+        let mut grip = Grip::default();
+        grip.update(Some(Item::Stone), now, true);
+        grip.update(Some(Item::Bread), now, false);
+        let halfway = now + Duration::from_millis(67);
+        let pose = grip.model(halfway);
+        grip.update(Some(Item::StonePick), halfway, false);
+        assert_eq!(grip.model(halfway), pose);
+        assert_eq!(
+            grip.model(now + Duration::from_millis(400)),
+            (Some(Item::StonePick), 0.0)
+        );
+    }
+
+    #[test]
+    fn first_person_shows_the_offhand_when_it_holds_an_item() {
+        let now = Instant::now();
+        let mut animation = Animation::default();
+        let hands = animation.view_mesh(1.6, now, 0.0, &[None; 4], 1.0, &HeldItemMeshes::default());
+        assert!(hands.iter().all(|v| v.position[0] > 0.0));
+        animation.update_items([None, Some(Item::Bread)], now, true);
+        let hands = animation.view_mesh(1.6, now, 0.0, &[None; 4], 1.0, &HeldItemMeshes::default());
+        assert!(hands.iter().any(|v| v.position[0] < 0.0));
+    }
+
+    #[test]
+    fn food_reaches_the_center_from_either_hand() {
+        let now = Instant::now();
+        for hand in Hand::BOTH {
+            let mut animation = Animation::default();
+            let mut held = [None; 2];
+            held[hand as usize] = Some(Item::Bread);
+            animation.update_items(held, now, true);
+            animation.play(hand, Gesture::Eat, now);
+            let mesh = animation.view_mesh(
+                1.6,
+                now + Duration::from_millis(750),
+                0.0,
+                &[None; 4],
+                1.0,
+                &HeldItemMeshes::default(),
+            );
+            let tile = materials::item_sprite(Item::Bread).unwrap();
+            let vertices: Vec<_> = mesh.iter().filter(|v| v.tile == tile).collect();
+            assert_eq!(vertices.len(), 6);
+            let center = |axis| {
+                vertices
+                    .iter()
+                    .map(|v| v.position[axis] / v.position[3])
+                    .sum::<f32>()
+                    / 6.0
+            };
+            let [x, y] = [center(0), center(1)];
+            assert!(
+                x.abs() < 0.025 && y.abs() < 0.065,
+                "projected center: {x}, {y}"
+            );
+        }
+    }
+
+    #[test]
+    fn eating_holds_the_food_close_and_folds_the_forearm_inward() {
+        for hand in Hand::BOTH {
+            let side = hand.side();
+            let rest = Mat4::from_translation(Vec3::new(side * 0.55, -0.635, -0.53))
+                * Mat4::from_rotation_x(1.91);
+            let rest_elbow = elbow_joint(rest, -0.06);
+            let grip = food_at_mouth(wrist_joint(rest_elbow), side, 0.223, 1.0, 0.5);
+            let anchor = grip.w_axis.truncate();
+            let (shoulder, elbow) = eating_joints(rest, rest_elbow, anchor, side, 1.0);
+            let elbow_point = elbow.w_axis.truncate();
+            let tip = elbow.transform_point3(-Vec3::Y * FOREARM_TO_GRIP);
+            assert!((anchor - tip).length() < 0.003);
+            assert!(side * (elbow_point.x - anchor.x) > 0.20);
+            assert!(elbow_point.y < anchor.y && anchor.z > -0.55);
+            assert!((elbow_point.distance(shoulder.w_axis.truncate()) - UPPER_ARM).abs() < 0.002);
+        }
+    }
+}

@@ -1,0 +1,405 @@
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use engine_core::{
+    BlockPosition, BlockState, Game, GameSnapshot, Player, SectionPosition, StreamState, Survival,
+    block_name, block_state,
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+
+type StoreResult<T> = Result<T, Box<dyn std::error::Error>>;
+const SCHEMA_VERSION: i64 = 1;
+const CURRENT_REVISION: &str = "SELECT revision FROM world WHERE singleton=1";
+
+#[derive(Serialize, Deserialize)]
+struct Metadata {
+    tick: u64,
+    feet: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+    vertical_speed: f32,
+    #[serde(default)]
+    horizontal_motion: [f32; 2],
+    #[serde(default)]
+    ice_inertia: bool,
+    #[serde(default)]
+    jump_cooldown: u8,
+    #[serde(default)]
+    crouched: bool,
+    #[serde(default)]
+    swimming: bool,
+    relay_enabled: bool,
+    relays: Vec<([i32; 3], u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    survival: Option<Survival>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stream: Option<StreamState>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SectionData {
+    palette: Vec<String>,
+    cells: Vec<u8>,
+}
+
+pub const MAP_TILE_BYTES: usize = 16 * 16 * 4;
+pub type MapTile = [u8; MAP_TILE_BYTES];
+
+#[derive(Default)]
+pub struct MapArchive {
+    pub tiles: BTreeMap<[i32; 2], MapTile>,
+    pub pin: Option<[i32; 2]>,
+}
+
+pub struct WorldStore {
+    connection: Connection,
+    revision: Option<i64>,
+    last_save: Option<SaveStats>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct SaveStats {
+    pub encoded_sections: usize,
+    pub encoded_section_bytes: usize,
+    pub changed_section_rows: usize,
+    pub deleted_section_rows: usize,
+    pub snapshot_us: u64,
+    pub encode_us: u64,
+    pub commit_us: u64,
+    pub elapsed_us: u64,
+}
+
+impl WorldStore {
+    pub fn open(path: &Path) -> StoreResult<Self> {
+        let mut connection = Connection::open(path)?;
+        connection.busy_timeout(Duration::from_secs(3))?;
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == 0 {
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let objects: i64 = transaction.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
+                [],
+                |row| row.get(0),
+            )?;
+            let current: i64 =
+                transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if current == 0 && objects == 0 {
+                transaction.execute_batch(
+                    "CREATE TABLE world (
+                        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                        revision INTEGER NOT NULL,
+                        metadata TEXT NOT NULL
+                    );
+                    CREATE TABLE section (
+                        x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL, data TEXT NOT NULL,
+                        PRIMARY KEY (x, y, z)
+                    );
+                    PRAGMA user_version=1;",
+                )?;
+            } else if current != SCHEMA_VERSION {
+                return Err("file is not a supported Native Sandbox world".into());
+            }
+            transaction.commit()?;
+        } else if version != SCHEMA_VERSION {
+            return Err(format!("unsupported world schema {version}").into());
+        }
+        let journal: String =
+            connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        if journal != "wal" {
+            return Err(format!("SQLite did not activate WAL: {journal}").into());
+        }
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS map_tile (
+                x INTEGER NOT NULL, z INTEGER NOT NULL, rgba BLOB NOT NULL CHECK (length(rgba) = 1024),
+                PRIMARY KEY (x, z)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS map_pin (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1), x INTEGER NOT NULL, z INTEGER NOT NULL
+            );",
+        )?;
+        let revision = connection
+            .query_row(CURRENT_REVISION, [], |row| row.get(0))
+            .optional()?;
+        Ok(Self {
+            connection,
+            revision,
+            last_save: None,
+        })
+    }
+
+    pub fn load(&mut self) -> StoreResult<Option<Game>> {
+        let tx = self.connection.transaction()?;
+        let metadata = tx
+            .query_row(
+                "SELECT revision, metadata FROM world WHERE singleton=1",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((revision, document)) = metadata else {
+            tx.commit()?;
+            self.revision = None;
+            return Ok(None);
+        };
+        let data: Metadata = serde_json::from_str(&document)?;
+        let mut sections = BTreeMap::new();
+        {
+            let mut statement = tx.prepare("SELECT x, y, z, data FROM section ORDER BY x, y, z")?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let position = SectionPosition::new([row.get(0)?, row.get(1)?, row.get(2)?])
+                    .ok_or("section outside coordinate bounds")?;
+                sections.insert(position, decode_section(&row.get::<_, String>(3)?)?);
+            }
+        }
+        let mut relays = BTreeMap::new();
+        for (position, count) in data.relays {
+            if relays.insert(BlockPosition(position), count).is_some() {
+                return Err("duplicate saved relay position".into());
+            }
+        }
+        let game = Game::restore(GameSnapshot {
+            tick: data.tick,
+            relay_enabled: data.relay_enabled,
+            survival: data.survival,
+            stream: data.stream,
+            sections,
+            relays,
+            player: Player {
+                feet: data.feet,
+                yaw: data.yaw,
+                pitch: data.pitch,
+                vertical_speed: data.vertical_speed,
+                horizontal_motion: data.horizontal_motion,
+                ice_inertia: data.ice_inertia,
+                jump_cooldown: data.jump_cooldown,
+                crouched: data.crouched,
+                swimming: data.swimming,
+            },
+        })?;
+        tx.commit()?;
+        self.revision = Some(revision);
+        Ok(Some(game))
+    }
+
+    pub fn save(&mut self, game: &Game) -> StoreResult<i64> {
+        self.save_transaction(game, std::iter::empty(), None, || {})
+    }
+
+    pub fn load_map(&self) -> StoreResult<MapArchive> {
+        let mut archive = MapArchive::default();
+        let mut statement = self.connection.prepare("SELECT x, z, rgba FROM map_tile")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let [x, z] = [row.get(0)?, row.get(1)?];
+            let data: Vec<u8> = row.get(2)?;
+            let tile = data.try_into().map_err(|_| "invalid world map tile size")?;
+            if SectionPosition::new([x, 0, z]).is_none() {
+                return Err("invalid world map tile coordinates".into());
+            }
+            archive.tiles.insert([x, z], tile);
+        }
+        archive.pin = self
+            .connection
+            .query_row("SELECT x, z FROM map_pin WHERE singleton=1", [], |row| {
+                Ok([row.get(0)?, row.get(1)?])
+            })
+            .optional()?;
+        Ok(archive)
+    }
+
+    pub fn save_with_map<'a>(
+        &mut self,
+        game: &Game,
+        tiles: impl Iterator<Item = ([i32; 2], &'a MapTile)>,
+        pin_change: Option<Option<[i32; 2]>>,
+    ) -> StoreResult<i64> {
+        self.save_transaction(game, tiles, pin_change, || {})
+    }
+
+    pub fn last_save(&self) -> Option<SaveStats> {
+        self.last_save
+    }
+
+    #[cfg(test)]
+    fn save_before_commit(
+        &mut self,
+        game: &Game,
+        before_commit: impl FnOnce(),
+    ) -> StoreResult<i64> {
+        self.save_transaction(game, std::iter::empty(), None, before_commit)
+    }
+
+    fn save_transaction<'a>(
+        &mut self,
+        game: &Game,
+        mut tiles: impl Iterator<Item = ([i32; 2], &'a MapTile)>,
+        pin_change: Option<Option<[i32; 2]>>,
+        before_commit: impl FnOnce(),
+    ) -> StoreResult<i64> {
+        let start = Instant::now();
+        let snapshot = game.snapshot();
+        let snapshot_us = start.elapsed().as_micros() as u64;
+        let metadata_start = Instant::now();
+        let metadata = serde_json::to_string(&Metadata {
+            tick: snapshot.tick,
+            feet: snapshot.player.feet,
+            yaw: snapshot.player.yaw,
+            pitch: snapshot.player.pitch,
+            vertical_speed: snapshot.player.vertical_speed,
+            horizontal_motion: snapshot.player.horizontal_motion,
+            ice_inertia: snapshot.player.ice_inertia,
+            jump_cooldown: snapshot.player.jump_cooldown,
+            crouched: snapshot.player.crouched,
+            swimming: snapshot.player.swimming,
+            relay_enabled: snapshot.relay_enabled,
+            survival: snapshot.survival,
+            stream: snapshot.stream,
+            relays: snapshot
+                .relays
+                .into_iter()
+                .map(|(position, count)| (position.0, count))
+                .collect(),
+        })?;
+        let mut encode = metadata_start.elapsed();
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: Option<i64> = tx
+            .query_row(CURRENT_REVISION, [], |row| row.get(0))
+            .optional()?;
+        if current != self.revision {
+            return Err("world was saved by another session; reload before writing".into());
+        }
+        let revision = current
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("save revision exhausted")?;
+        tx.execute(
+            "INSERT INTO world VALUES (1, ?1, ?2) ON CONFLICT (singleton)
+             DO UPDATE SET revision=excluded.revision, metadata=excluded.metadata",
+            params![revision, metadata],
+        )?;
+        let removed = {
+            let mut existing = tx.prepare("SELECT x, y, z FROM section")?;
+            let rows = existing.query_map([], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]))?;
+            let mut removed = Vec::new();
+            // The snapshot includes the complete set of sections in the save.
+            for row in rows {
+                let coordinates = row?;
+                if SectionPosition::new(coordinates)
+                    .is_none_or(|position| !snapshot.sections.contains_key(&position))
+                {
+                    removed.push(coordinates);
+                }
+            }
+            removed
+        };
+        let mut stats = SaveStats {
+            encoded_sections: snapshot.sections.len(),
+            encoded_section_bytes: 0,
+            changed_section_rows: 0,
+            deleted_section_rows: 0,
+            snapshot_us,
+            encode_us: 0,
+            commit_us: 0,
+            elapsed_us: 0,
+        };
+        {
+            let mut delete = tx.prepare("DELETE FROM section WHERE x=?1 AND y=?2 AND z=?3")?;
+            for [x, y, z] in removed {
+                stats.deleted_section_rows += delete.execute(params![x, y, z])?;
+            }
+            let mut upsert = tx.prepare(
+                "INSERT INTO section VALUES (?1, ?2, ?3, ?4) ON CONFLICT (x, y, z)
+                 DO UPDATE SET data=excluded.data WHERE section.data <> excluded.data",
+            )?;
+            for (position, states) in &snapshot.sections {
+                let [x, y, z] = position.coordinates();
+                let encode_start = Instant::now();
+                let encoded = encode_section(states)?;
+                encode += encode_start.elapsed();
+                stats.encoded_section_bytes += encoded.len();
+                stats.changed_section_rows += upsert.execute(params![x, y, z, encoded])?;
+            }
+        }
+        if let Some(first) = tiles.next() {
+            let mut upsert = tx.prepare(
+                "INSERT INTO map_tile VALUES (?1, ?2, ?3) ON CONFLICT(x, z)
+                 DO UPDATE SET rgba=excluded.rgba WHERE map_tile.rgba <> excluded.rgba",
+            )?;
+            for ([x, z], tile) in std::iter::once(first).chain(tiles) {
+                upsert.execute(params![x, z, tile.as_slice()])?;
+            }
+        }
+        if let Some(pin) = pin_change {
+            match pin {
+                Some([x, z]) => tx.execute(
+                    "INSERT INTO map_pin VALUES (1, ?1, ?2) ON CONFLICT(singleton)
+                     DO UPDATE SET x=excluded.x, z=excluded.z",
+                    params![x, z],
+                )?,
+                None => tx.execute("DELETE FROM map_pin WHERE singleton=1", [])?,
+            };
+        }
+        before_commit();
+        let commit_start = Instant::now();
+        tx.commit()?;
+        stats.commit_us = commit_start.elapsed().as_micros() as u64;
+        stats.encode_us = encode.as_micros() as u64;
+        self.revision = Some(revision);
+        stats.elapsed_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
+        self.last_save = Some(stats);
+        Ok(revision)
+    }
+}
+
+fn encode_section(states: &[BlockState]) -> StoreResult<String> {
+    let mut palette = Vec::new();
+    let mut indices = BTreeMap::new();
+    let mut cells = Vec::with_capacity(states.len());
+    for &state in states {
+        let index = if let Some(&index) = indices.get(&state) {
+            index
+        } else {
+            let index = u8::try_from(palette.len())?;
+            palette.push(
+                block_name(state)
+                    .ok_or("unknown state when saving")?
+                    .to_owned(),
+            );
+            indices.insert(state, index);
+            index
+        };
+        cells.push(index);
+    }
+    Ok(serde_json::to_string(&SectionData { palette, cells })?)
+}
+
+fn decode_section(data: &str) -> StoreResult<Vec<BlockState>> {
+    let section: SectionData = serde_json::from_str(data)?;
+    let palette = section
+        .palette
+        .iter()
+        .map(|name| block_state(name).ok_or("unknown saved block ID"))
+        .collect::<Result<Vec<_>, _>>()?;
+    section
+        .cells
+        .into_iter()
+        .map(|cell| {
+            palette
+                .get(usize::from(cell))
+                .copied()
+                .ok_or_else(|| "invalid saved palette index".into())
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,359 @@
+struct View {
+    projection_view: mat4x4<f32>,
+    sky_direction: mat4x4<f32>,
+    selection_min: vec4<f32>,
+    selection_max: vec4<f32>,
+    viewport: vec4<f32>,
+    lighting: vec4<f32>,
+    clock: vec4<f32>, // day fraction, start of distance fog, flat lighting, submerged camera
+    fog_camera: vec4<f32>, // camera position and end of distance fog
+    mining: vec4<f32>, // target block position and crack tile
+}
+
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var tiles: texture_2d_array<f32>;
+@group(0) @binding(2) var tile_sampler: sampler;
+@group(0) @binding(3) var glyphs: texture_2d<f32>;
+
+fn water_fog() -> vec3<f32> {
+    return vec3<f32>(0.023, 0.122, 0.208) * (0.38 + 0.62 * view.lighting.x);
+}
+
+struct SkyFragment {
+    @builtin(position) position: vec4<f32>,
+    @location(0) ray: vec3<f32>,
+}
+
+@vertex
+fn sky_vertex(@builtin(vertex_index) index: u32) -> SkyFragment {
+    let points = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    let point = points[index];
+    let ray = view.sky_direction * vec4(point, 1.0, 1.0);
+    return SkyFragment(vec4(point, 1.0, 1.0), ray.xyz);
+}
+
+fn sky_color(ray: vec3<f32>) -> vec3<f32> {
+    if view.clock.w > 0.0 {
+        let light_from_surface = 0.68 + 0.48 * smoothstep(-0.2, 0.78, ray.y);
+        return water_fog() * light_from_surface;
+    }
+    let angle = view.clock.x * 6.2831853;
+    let sun = normalize(vec3(sin(angle), cos(angle), -0.22));
+    let day = smoothstep(-0.22, 0.30, sun.y);
+    let high = pow(max(0.0, ray.y), 0.52);
+    let clouds = view.lighting.y;
+    let twilight = 1.0 - smoothstep(0.02, 0.38, abs(sun.y));
+    let on_sun_side = max(dot(ray, sun), 0.0);
+    let horizon = mix(vec3(0.026, 0.039, 0.082), vec3(0.49, 0.72, 0.86), day);
+    let zenith = mix(vec3(0.005, 0.010, 0.027), vec3(0.088, 0.285, 0.59), day);
+    var color = mix(horizon, zenith, high);
+    color += vec3(0.49, 0.13, 0.035) * (1.0 - high) * twilight * (0.28 + 0.72 * on_sun_side);
+    let overcast = vec3(0.29, 0.36, 0.43) * (0.20 + 0.80 * day)
+        + vec3(0.05, 0.07, 0.09) * day;
+    color = mix(color, overcast, clouds * 0.67);
+    let azimuth = atan2(ray.x, ray.z) / 6.2831853;
+    let band = asin(clamp(ray.y, -1.0, 1.0)) / 3.1415927;
+    let star_uv = vec2(azimuth * 190.0, band * 112.0);
+    let star = fract(sin(dot(floor(star_uv), vec2(31.685, 87.237))) * 18273.723);
+    let point = 1.0 - smoothstep(0.045, 0.14, length(fract(star_uv) - 0.5));
+    color += vec3(0.74, 0.80, 0.96) * point * step(0.978, star) * (1.0 - day)
+        * (1.0 - clouds) * smoothstep(0.0, 0.22, ray.y);
+    let sun_disc = smoothstep(0.9981, 0.9991, dot(ray, sun)) * smoothstep(-0.06, 0.01, sun.y);
+    let moon_disc = smoothstep(0.9982, 0.9992, dot(ray, -sun)) * smoothstep(-0.04, 0.06, -sun.y);
+    color += (vec3(1.0, 0.79, 0.39) * sun_disc + vec3(0.44, 0.55, 0.79) * moon_disc) * (1.0 - clouds * 0.80);
+    return color;
+}
+
+@fragment
+fn sky_fragment(pixel: SkyFragment) -> @location(0) vec4<f32> {
+    return vec4(sky_color(normalize(pixel.ray)), 1.0);
+}
+
+struct Fragment {
+    @builtin(position) clip: vec4<f32>,
+    @location(1) light: f32,
+    @location(2) uv: vec2<f32>,
+    @location(3) @interpolate(flat) layer: u32,
+    @location(4) illumination: vec2<f32>,
+    @location(5) world: vec3<f32>,
+    @location(6) tint: f32,
+}
+
+@vertex
+fn terrain_vertex(
+    @location(0) position: vec3<f32>,
+    @location(1) light: f32,
+    @location(2) uv: vec2<f32>,
+    @location(3) layer: u32,
+    @location(4) light_levels: u32,
+) -> Fragment {
+    let corner_levels = vec2<f32>(f32((light_levels >> 6u) & 63u), f32(light_levels & 63u)) / 60.0;
+    let illumination = select(corner_levels, unpack_light(light_levels >> 12u), view.clock.z > 0.0);
+    return Fragment(view.projection_view * vec4<f32>(position, 1.0), light, uv, layer, illumination, position, 1.0);
+}
+
+fn unpack_light(levels: u32) -> vec2<f32> {
+    return vec2<f32>(f32((levels >> 4u) & 15u), f32(levels & 15u)) / 15.0;
+}
+
+@vertex
+fn entity_vertex(
+    @location(0) position: vec3<f32>,
+    @location(1) light: f32,
+    @location(2) uv: vec2<f32>,
+    @location(3) face: u32,
+    @location(5) center: vec3<f32>,
+    @location(6) edge: f32,
+    @location(7) layers: vec3<u32>,
+    @location(8) phase: f32,
+    @location(9) sprite: u32,
+    @location(10) turn: vec2<f32>,
+) -> Fragment {
+    if sprite == 2u {
+        let pv = view.projection_view;
+        let right = normalize(vec3(pv[0].x, pv[1].x, pv[2].x));
+        let up = normalize(vec3(pv[0].y, pv[1].y, pv[2].y));
+        let world = center + (right * position.x + up * position.y) * edge;
+        let sample_uv = turn + vec2(1.0 - uv.x, uv.y) * 0.25;
+        return Fragment(pv * vec4<f32>(world, 1.0), 1.0, sample_uv, layers.x, unpack_light(layers.y), world, 0.6);
+    }
+    let bob = select(0.0, 0.10 + 0.10 * sin(view.lighting.z + phase), phase >= 0.0);
+    let z = select(position.z, 0.0, sprite != 0u);
+    let point = vec3<f32>(position.x * turn.x + z * turn.y, position.y,
+                          z * turn.x - position.x * turn.y);
+    if sprite != 0u {
+        let world = center + point * edge + vec3<f32>(0.0, bob * 0.55, 0.0);
+        return Fragment(view.projection_view * vec4<f32>(world, 1.0), 1.0, uv, layers.x, vec2(1.0, 0.0), world, 1.0);
+    }
+    let world = center + point * edge + vec3<f32>(0.0, bob, 0.0);
+    return Fragment(view.projection_view * vec4<f32>(world, 1.0), light, uv, layers[face], vec2(1.0, 0.0), world, 1.0);
+}
+
+@vertex
+fn bin_vertex(
+    @location(0) position: vec3<f32>,
+    @location(1) light: f32,
+    @location(2) uv: vec2<f32>,
+    @location(3) layer: u32,
+    @location(4) flags: u32,
+    @location(5) origin: vec3<f32>,
+    @location(6) progress: vec2<f32>,
+    @location(7) facing: u32,
+    @location(8) light_levels: u32,
+) -> Fragment {
+    var point = position;
+    if (flags & 1048576u) != 0u {
+        let t = mix(progress.x, progress.y, view.lighting.w);
+        let remaining = 1.0 - t;
+        let angle = (1.0 - remaining * remaining * remaining) * 1.5707963;
+        let arm = position.yz - vec2<f32>(0.625, 0.9375);
+        let c = cos(angle);
+        let s = sin(angle);
+        point.y = 0.625 + c * arm.x - s * arm.y;
+        point.z = 0.9375 + s * arm.x + c * arm.y;
+    }
+    let offset = point.xz - vec2<f32>(0.5);
+    var rotated = offset;
+    switch facing {
+        case 1u: { rotated = vec2<f32>(-offset.y, offset.x); }
+        case 2u: { rotated = -offset; }
+        case 3u: { rotated = vec2<f32>(offset.y, -offset.x); }
+        default: {}
+    }
+    point.x = rotated.x + 0.5;
+    point.z = rotated.y + 0.5;
+    let world = origin + point;
+    return Fragment(view.projection_view * vec4<f32>(world, 1.0), light, uv, layer, unpack_light(light_levels), world, 1.0);
+}
+
+fn tile_pixel(uv: vec2<f32>, tile: u32) -> vec4<f32> {
+    let texel = vec2<i32>(clamp(uv * 16.0, vec2<f32>(0.0), vec2<f32>(15.0)));
+    let offset = vec2<i32>(i32(tile % 4u) * 16, 0);
+    return textureLoad(tiles, texel + offset, i32(tile / 4u), 0);
+}
+
+fn brightness(level: f32) -> f32 {
+    return level / (4.0 - 3.0 * level);
+}
+
+fn world_color(pixel: Fragment, crack_normal: vec3<f32>) -> vec4<f32> {
+    let ray = pixel.world - view.fog_camera.xyz;
+    let range_sq = dot(ray.xz, ray.xz);
+    let fog_end = view.fog_camera.w;
+    if fog_end > 0.0 && range_sq >= fog_end * fog_end {
+        discard;
+    }
+    let texel = tile_pixel(pixel.uv, pixel.layer);
+    if texel.a == 0.0 {
+        discard;
+    }
+    let sky_tint = mix(vec3<f32>(1.0), vec3<f32>(0.67, 0.73, 0.82), view.lighting.y);
+    let sun = 0.97 * pixel.light * brightness(pixel.illumination.x) * view.lighting.x * sky_tint;
+    let lamp = brightness(pixel.illumination.y) * vec3<f32>(0.94, 0.83, 0.68);
+    var albedo = texel.rgb;
+    if any(crack_normal > vec3(0.0)) {
+        // Sample just inside the visible face to keep neighboring blocks out of the fracture.
+        let cell = floor(pixel.world + clamp(ray, vec3(-1.0), vec3(1.0)) * 0.001);
+        if all(cell == view.mining.xyz) {
+            let local = clamp(pixel.world - cell, vec3(0.0), vec3(1.0));
+            var uv = vec2(local.x, 1.0 - local.y);
+            if crack_normal.y >= max(crack_normal.x, crack_normal.z) {
+                uv = local.xz;
+            } else if crack_normal.x > crack_normal.z {
+                uv.x = local.z;
+            }
+            let crack = tile_pixel(uv, u32(view.mining.w));
+            if crack.a >= 0.1 {
+                albedo *= 2.0 * crack.rgb;
+            }
+        }
+    }
+    var color = pixel.tint * albedo * min(vec3(1.0), vec3(0.028, 0.030, 0.036) + sun + lamp);
+    if view.clock.w > 0.0 {
+        let depth = 1.0 / max(pixel.clip.w, 0.0001);
+        let transmission = 0.82 * exp(-depth * 0.15);
+        color = mix(water_fog(), color * vec3<f32>(0.43, 0.77, 0.88), transmission);
+    }
+    let fog_start = view.clock.y;
+    if fog_end > 0.0 && range_sq > fog_start * fog_start {
+        let fog = smoothstep(fog_start, fog_end, sqrt(range_sq));
+        color = mix(color, sky_color(normalize(ray)), fog);
+    }
+    return vec4<f32>(color, texel.a);
+}
+
+@fragment
+fn terrain_fragment(pixel: Fragment) -> @location(0) vec4<f32> {
+    var crack_normal = vec3(0.0);
+    if view.mining.w > 0.0 {
+        crack_normal = abs(cross(dpdx(pixel.world), dpdy(pixel.world)));
+    }
+    return world_color(pixel, crack_normal);
+}
+
+@fragment
+fn entity_fragment(pixel: Fragment) -> @location(0) vec4<f32> {
+    return world_color(pixel, vec3(0.0));
+}
+
+struct OutlineFragment {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(linear) edge: f32,
+}
+
+@vertex
+fn outline_vertex(@builtin(vertex_index) index: u32) -> OutlineFragment {
+    let edge = index / 6u;
+    let axis = edge / 4u;
+    let a = (axis + 1u) % 3u;
+    let b = (axis + 2u) % 3u;
+    var start = view.selection_min.xyz - vec3<f32>(0.002);
+    let high = view.selection_max.xyz + vec3<f32>(0.002);
+    start[a] = select(start[a], high[a], (edge & 1u) != 0u);
+    start[b] = select(start[b], high[b], (edge & 2u) != 0u);
+    var end = start;
+    end[axis] = high[axis];
+    var pa = view.projection_view * vec4<f32>(start, 1.0);
+    var pb = view.projection_view * vec4<f32>(end, 1.0);
+    if pa.z < 0.0 && pb.z < 0.0 {
+        return OutlineFragment(vec4<f32>(2.0, 2.0, 2.0, 1.0), 1.0);
+    }
+    if pa.z < 0.0 {
+        pa = mix(pa, pb, -pa.z / (pb.z - pa.z));
+    }
+    if pb.z < 0.0 {
+        pb = mix(pb, pa, -pb.z / (pa.z - pb.z));
+    }
+    let delta = (pb.xy / pb.w - pa.xy / pa.w) / view.viewport.xy;
+    let perpendicular = vec2<f32>(-delta.y, delta.x) / max(length(delta), 0.001);
+    let corner = index % 6u;
+    var clip = select(pa, pb, corner == 1u || corner == 4u || corner == 5u);
+    let side = select(-1.0, 1.0, corner == 2u || corner == 3u || corner == 5u);
+    clip = vec4<f32>(clip.xy + side * 0.9 * perpendicular * view.viewport.xy * clip.w,
+                    max(clip.z - 0.00006 * clip.w, 0.0), clip.w);
+    return OutlineFragment(clip, side);
+}
+
+@fragment
+fn outline_fragment(pixel: OutlineFragment) -> @location(0) vec4<f32> {
+    let coverage = 1.0 - smoothstep(0.32, 1.0, abs(pixel.edge));
+    return vec4<f32>(0.033, 0.049, 0.040, 0.52 * coverage);
+}
+
+@vertex
+fn crosshair_vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1, -1), vec2<f32>(1, -1), vec2<f32>(-1, 1),
+        vec2<f32>(-1, 1), vec2<f32>(1, -1), vec2<f32>(1, 1)
+    );
+    let size = select(vec2<f32>(1.0, 8.0), vec2<f32>(8.0, 1.0), index < 6u);
+    return vec4<f32>(corners[index % 6u] * size * view.viewport.xy, 0.0, 1.0);
+}
+
+@fragment
+fn crosshair_fragment() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.97, 0.97, 0.89, 1.0);
+}
+
+struct HudFragment {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) tile: u32,
+}
+
+@vertex
+fn hud_vertex(
+    @location(0) position: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) tile: u32,
+) -> HudFragment {
+    return HudFragment(vec4<f32>(position, 0.0, 1.0), color, uv, tile);
+}
+
+@fragment
+fn hud_fragment(pixel: HudFragment) -> @location(0) vec4<f32> {
+    if pixel.tile == 0xfffffffdu {
+        let offset = abs(pixel.uv * 2.0 - vec2(1.0));
+        let radius = length(offset * vec2(1.05, 0.94));
+        let edge = smoothstep(0.48, 1.19, radius);
+        return vec4(pixel.color.rgb, pixel.color.a * edge);
+    }
+    if pixel.tile == 0xfffffffeu {
+        let coverage = textureLoad(glyphs, vec2<i32>(pixel.uv), 0).r;
+        return vec4(pixel.color.rgb, pixel.color.a * coverage);
+    }
+    if pixel.tile != 0xffffffffu {
+        return pixel.color * tile_pixel(pixel.uv, pixel.tile);
+    }
+    return pixel.color;
+}
+
+@vertex
+fn hand_vertex(
+    @location(0) position: vec4<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) tile: u32,
+) -> HudFragment {
+    return HudFragment(position, color, uv, tile);
+}
+
+@fragment
+fn hand_fragment(pixel: HudFragment) -> @location(0) vec4<f32> {
+    var color = pixel.color;
+    if pixel.tile != 0xffffffffu {
+        color *= tile_pixel(pixel.uv, pixel.tile);
+    }
+    if color.a < 0.12 {
+        discard;
+    }
+    if view.clock.w > 0.0 {
+        color = vec4<f32>(
+            mix(water_fog(), color.rgb * vec3<f32>(0.53, 0.80, 0.93), 0.83),
+            color.a,
+        );
+    }
+    return color;
+}

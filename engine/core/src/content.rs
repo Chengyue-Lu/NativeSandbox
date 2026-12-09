@@ -1,0 +1,1099 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{AIR, BlockState};
+
+pub const RELAY: BlockState = 4;
+pub const SECTION_MATERIALS: [BlockState; 4] = [1, 2, 3, RELAY];
+pub const FOUNDATION: BlockState = 5;
+pub const STONE: BlockState = 6;
+pub const DIRT: BlockState = 7;
+pub const GRASS: BlockState = 8;
+pub const LOG: BlockState = 9;
+pub const LEAVES: BlockState = 10;
+pub const COAL_ORE: BlockState = 11;
+pub const IRON_ORE: BlockState = 12;
+pub const PLANKS: BlockState = 13;
+pub const FURNACE: BlockState = 14;
+pub const WILD_GRASS: BlockState = 15;
+pub const FARMLAND: BlockState = 16;
+pub const CROP: BlockState = 17;
+pub const YOUNG_CROP: BlockState = 18;
+pub const RIPE_CROP: BlockState = 19;
+pub const SAND: BlockState = 20;
+pub const MODULE_SMELTER: BlockState = 21;
+pub const FROSTED_GLASS: BlockState = 22;
+pub const LAMP: BlockState = 23;
+pub const OUTPUT_BIN: BlockState = 24;
+pub const SPRING: BlockState = 25;
+pub const SHALLOW_FLOW_MIN: BlockState = 26;
+pub const SHALLOW_FLOW_MAX: BlockState = 29;
+pub const SIGNAL_SWITCH: BlockState = 30;
+pub const SIGNAL_SWITCH_ON: BlockState = 31;
+pub const SIGNAL_WIRE: BlockState = 32;
+pub const SIGNAL_WIRE_MAX: BlockState = 47;
+pub const ACTUATOR: BlockState = 48;
+pub const ACTUATOR_ON: BlockState = 49;
+pub const HOPPER: BlockState = 50;
+pub const LAVA_SOURCE: BlockState = 51;
+pub const LAVA_FLOW_MIN: BlockState = 52;
+pub const LAVA_FLOW_MAX: BlockState = 55;
+pub const COBBLESTONE: BlockState = 56;
+pub const OBSIDIAN: BlockState = 57;
+pub const FIRE: BlockState = 58;
+pub const COARSE_DIRT: BlockState = 59;
+pub const PODZOL: BlockState = 60;
+pub const MUD: BlockState = 61;
+pub const GRAVEL: BlockState = 62;
+pub const FERN: BlockState = 63;
+pub const BUSH: BlockState = 64;
+pub const WOOD_SLAB: BlockState = 65;
+pub const COAL_BLOCK: BlockState = 66;
+pub const IRON_BLOCK: BlockState = 67;
+pub const COPPER_BLOCK: BlockState = 68;
+pub const GOLD_BLOCK: BlockState = 69;
+pub const DIAMOND_BLOCK: BlockState = 70;
+pub const GLASS: BlockState = 71;
+pub const TINTED_GLASS: BlockState = 72;
+pub const CLAY: BlockState = 73;
+pub const GLASS_PANE: BlockState = 74;
+pub const CRAFTING_TABLE: BlockState = 75;
+pub const BARREL: BlockState = 76;
+pub const SPONGE: BlockState = 77;
+pub const WET_SPONGE: BlockState = 78;
+pub const SEAGRASS: BlockState = 79;
+pub const SEA_PICKLE: BlockState = 80;
+pub const SNOW: BlockState = 81;
+pub const ICE: BlockState = 82;
+pub const SNOW_BLOCK: BlockState = 83;
+pub const TORCH: BlockState = 84;
+pub const ANDESITE: BlockState = 85;
+pub const TUFF: BlockState = 86;
+pub const RIVER_GRASS: BlockState = 87;
+const WATER_LEVEL_2: BlockState = 88;
+const WATER_LEVEL_4: BlockState = 89;
+const WATER_LEVEL_6: BlockState = 90;
+const FALLING_WATER: BlockState = 91;
+pub const LAST_BLOCK: BlockState = FALLING_WATER;
+
+const WATER_FLOW_STATES: [BlockState; 8] = [
+    SHALLOW_FLOW_MIN,
+    WATER_LEVEL_2,
+    SHALLOW_FLOW_MIN + 1,
+    WATER_LEVEL_4,
+    SHALLOW_FLOW_MIN + 2,
+    WATER_LEVEL_6,
+    SHALLOW_FLOW_MAX,
+    FALLING_WATER,
+];
+
+const NAMES: [&str; LAST_BLOCK as usize + 1] = [
+    "sandbox:air",
+    "sandbox:slate",
+    "sandbox:chalk",
+    "sandbox:copper",
+    "sandbox:relay",
+    "sandbox:foundation",
+    "sandbox:stone",
+    "sandbox:dirt",
+    "sandbox:grass",
+    "sandbox:log",
+    "sandbox:leaves",
+    "sandbox:coal_ore",
+    "sandbox:iron_ore",
+    "sandbox:planks",
+    "sandbox:furnace",
+    "sandbox:wild_grass",
+    "sandbox:farmland",
+    "sandbox:crop",
+    "sandbox:young_crop",
+    "sandbox:ripe_crop",
+    "sandbox:sand",
+    "sandbox:module_smelter",
+    "sandbox:frosted_glass",
+    "sandbox:lamp",
+    "sandbox:output_bin",
+    "sandbox:spring",
+    "sandbox:shallow_flow_1",
+    "sandbox:shallow_flow_2",
+    "sandbox:shallow_flow_3",
+    "sandbox:shallow_flow_4",
+    "sandbox:signal_switch",
+    "sandbox:signal_switch_on",
+    "sandbox:signal_wire",
+    "sandbox:signal_wire_1",
+    "sandbox:signal_wire_2",
+    "sandbox:signal_wire_3",
+    "sandbox:signal_wire_4",
+    "sandbox:signal_wire_5",
+    "sandbox:signal_wire_6",
+    "sandbox:signal_wire_7",
+    "sandbox:signal_wire_8",
+    "sandbox:signal_wire_9",
+    "sandbox:signal_wire_10",
+    "sandbox:signal_wire_11",
+    "sandbox:signal_wire_12",
+    "sandbox:signal_wire_13",
+    "sandbox:signal_wire_14",
+    "sandbox:signal_wire_15",
+    "sandbox:actuator",
+    "sandbox:actuator_on",
+    "sandbox:hopper",
+    "sandbox:lava_source",
+    "sandbox:lava_flow_1",
+    "sandbox:lava_flow_2",
+    "sandbox:lava_flow_3",
+    "sandbox:lava_flow_4",
+    "sandbox:cobblestone",
+    "sandbox:obsidian",
+    "sandbox:fire",
+    "sandbox:coarse_dirt",
+    "sandbox:podzol",
+    "sandbox:mud",
+    "sandbox:gravel",
+    "sandbox:fern",
+    "sandbox:bush",
+    "sandbox:wood_slab",
+    "sandbox:coal_block",
+    "sandbox:iron_block",
+    "sandbox:copper_block",
+    "sandbox:gold_block",
+    "sandbox:diamond_block",
+    "sandbox:glass",
+    "sandbox:tinted_glass",
+    "sandbox:clay",
+    "sandbox:glass_pane",
+    "sandbox:crafting_table",
+    "sandbox:barrel",
+    "sandbox:sponge",
+    "sandbox:wet_sponge",
+    "sandbox:seagrass",
+    "sandbox:sea_pickle",
+    "sandbox:snow",
+    "sandbox:ice",
+    "sandbox:snow_block",
+    "sandbox:torch",
+    "sandbox:andesite",
+    "sandbox:tuff",
+    "sandbox:river_grass",
+    "sandbox:water_level_2",
+    "sandbox:water_level_4",
+    "sandbox:water_level_6",
+    "sandbox:falling_water",
+];
+
+pub fn block_name(state: BlockState) -> Option<&'static str> {
+    NAMES.get(state as usize).copied()
+}
+
+pub fn block_state(name: &str) -> Option<BlockState> {
+    NAMES
+        .iter()
+        .position(|&value| value == name)
+        .map(|state| state as BlockState)
+}
+
+pub fn is_plant(state: BlockState) -> bool {
+    matches!(
+        state,
+        WILD_GRASS | CROP | YOUNG_CROP | RIPE_CROP | FERN | BUSH | SEAGRASS | RIVER_GRASS
+    )
+}
+
+pub fn is_solid(state: BlockState) -> bool {
+    !matches!(state, AIR | FIRE | SEA_PICKLE | TORCH)
+        && !is_plant(state)
+        && FluidKind::at(state).is_none()
+}
+
+pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
+    match state {
+        WOOD_SLAB => [0.0, 0.5],
+        SNOW => [0.0, 0.125],
+        FARMLAND => [0.0, 0.9375],
+        _ => [0.0, 1.0],
+    }
+}
+
+pub fn default_crop_stage(state: BlockState) -> Option<u8> {
+    match state {
+        CROP => Some(0),
+        YOUNG_CROP => Some(4),
+        RIPE_CROP => Some(7),
+        _ => None,
+    }
+}
+
+pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f32; 3]; 2] {
+    if let Some(stage) = crop_stage {
+        return [[0.0; 3], [1.0, (f32::from(stage) + 1.0) / 8.0, 1.0]];
+    }
+    match state {
+        WILD_GRASS | FERN | BUSH | SEAGRASS | RIVER_GRASS => [[0.1, 0.0, 0.1], [0.9, 0.8, 0.9]],
+        TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
+        SEA_PICKLE => [[0.19, 0.0, 0.19], [0.81, 0.45, 0.81]],
+        _ => {
+            let [bottom, top] = vertical_bounds(state);
+            [[0.0, bottom, 0.0], [1.0, top, 1.0]]
+        }
+    }
+}
+
+pub(crate) fn replaceable_vegetation(state: BlockState) -> bool {
+    matches!(state, WILD_GRASS | FERN | BUSH | SEAGRASS)
+}
+
+pub fn is_flow(state: BlockState) -> bool {
+    FluidKind::flowing(state).is_some()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FluidKind {
+    Water,
+    Lava,
+}
+
+impl FluidKind {
+    pub const FULL: u32 = 8;
+
+    pub fn at(state: BlockState) -> Option<Self> {
+        match state {
+            SPRING | RIVER_GRASS => Some(Self::Water),
+            LAVA_SOURCE => Some(Self::Lava),
+            _ => Self::flowing(state),
+        }
+    }
+
+    pub fn flowing(state: BlockState) -> Option<Self> {
+        match state {
+            SHALLOW_FLOW_MIN..=SHALLOW_FLOW_MAX | WATER_LEVEL_2..=FALLING_WATER => {
+                Some(Self::Water)
+            }
+            LAVA_FLOW_MIN..=LAVA_FLOW_MAX => Some(Self::Lava),
+            _ => None,
+        }
+    }
+
+    pub fn source(self) -> BlockState {
+        match self {
+            Self::Water => SPRING,
+            Self::Lava => LAVA_SOURCE,
+        }
+    }
+
+    pub fn strength(self, state: BlockState) -> u32 {
+        if self.is_source(state) {
+            return Self::FULL;
+        }
+        match (self, state) {
+            (Self::Water, SHALLOW_FLOW_MIN..=SHALLOW_FLOW_MAX) => {
+                2 * (state - SHALLOW_FLOW_MIN) + 1
+            }
+            (Self::Water, WATER_LEVEL_2..=WATER_LEVEL_6) => 2 * (state - WATER_LEVEL_2 + 1),
+            (Self::Water, FALLING_WATER) => Self::FULL,
+            (Self::Lava, LAVA_FLOW_MIN..=LAVA_FLOW_MAX) => 2 * (state - LAVA_FLOW_MIN + 1),
+            _ => 0,
+        }
+    }
+
+    pub fn is_source(self, state: BlockState) -> bool {
+        state == self.source() || (self == Self::Water && state == RIVER_GRASS)
+    }
+
+    pub fn flow_state(self, strength: u32) -> BlockState {
+        debug_assert!((1..=Self::FULL).contains(&strength));
+        match self {
+            Self::Water => WATER_FLOW_STATES[strength as usize - 1],
+            Self::Lava => LAVA_FLOW_MIN + strength.div_ceil(2) - 1,
+        }
+    }
+
+    pub fn flow_states(self) -> &'static [BlockState] {
+        match self {
+            Self::Water => &WATER_FLOW_STATES,
+            Self::Lava => &[
+                LAVA_FLOW_MIN,
+                LAVA_FLOW_MIN + 1,
+                LAVA_FLOW_MIN + 2,
+                LAVA_FLOW_MAX,
+            ],
+        }
+    }
+}
+
+pub fn is_signal_wire(state: BlockState) -> bool {
+    (SIGNAL_WIRE..=SIGNAL_WIRE_MAX).contains(&state)
+}
+
+pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
+    let pick_speed = match item {
+        Some(Item::WoodPick) => 2,
+        Some(Item::StonePick) => 4,
+        _ => 0,
+    };
+    let axe_speed = match item {
+        Some(Item::WoodAxe) => 2,
+        Some(Item::StoneAxe) => 4,
+        _ => 1,
+    };
+    let shovel_speed = match item {
+        Some(Item::WoodShovel) => 2,
+        Some(Item::StoneShovel) => 4,
+        _ => 1,
+    };
+    match state {
+        STONE | COBBLESTONE | ANDESITE | TUFF | COAL_ORE | FURNACE | MODULE_SMELTER
+            if pick_speed == 0 =>
+        {
+            1
+        }
+        IRON_ORE if item != Some(Item::StonePick) => 1,
+        STONE | COBBLESTONE | ANDESITE | TUFF => 45_u16.div_ceil(pick_speed),
+        IRON_ORE | COAL_ORE => 90_u16.div_ceil(pick_speed),
+        FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
+        LOG => 60_u16.div_ceil(axe_speed),
+        PLANKS | WOOD_SLAB | CRAFTING_TABLE | BARREL => 45_u16.div_ceil(axe_speed),
+        DIRT | GRASS | FARMLAND | SAND | COARSE_DIRT | PODZOL | MUD | GRAVEL | CLAY
+        | SNOW_BLOCK => 15_u16.div_ceil(shovel_speed),
+        LEAVES if item == Some(Item::Hoe) => 2,
+        LEAVES | FROSTED_GLASS => 6,
+        OUTPUT_BIN | HOPPER => 45,
+        _ => 1,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Item {
+    Stone,
+    Dirt,
+    Log,
+    Planks,
+    Stick,
+    Coal,
+    IronOre,
+    // Recover the iron ingredient from retired water-source stacks in old saves.
+    #[serde(alias = "spring")]
+    Iron,
+    Furnace,
+    WoodPick,
+    StonePick,
+    WoodAxe,
+    StoneAxe,
+    WoodShovel,
+    StoneShovel,
+    WorkHelmet,
+    WorkCoat,
+    WorkLeggings,
+    WorkBoots,
+    Hoe,
+    Seeds,
+    Wheat,
+    Bread,
+    Sand,
+    OutputBin,
+    SignalSwitch,
+    SignalWire,
+    Actuator,
+    Cup,
+    WaterCup,
+    Porridge,
+    Hopper,
+    #[serde(alias = "lava_source")]
+    LavaBucket,
+    Cobblestone,
+    Igniter,
+    GrassBlock,
+    Leaves,
+    Obsidian,
+    CoarseDirt,
+    Podzol,
+    Mud,
+    Gravel,
+    ShortGrass,
+    Fern,
+    Bush,
+    WoodSlab,
+    CoalBlock,
+    IronBlock,
+    CopperBlock,
+    GoldBlock,
+    DiamondBlock,
+    Glass,
+    TintedGlass,
+    Clay,
+    GlassPane,
+    CraftingTable,
+    Barrel,
+    Sponge,
+    WetSponge,
+    Seagrass,
+    SeaPickle,
+    Snow,
+    Ice,
+    SnowBlock,
+    Torch,
+    Charcoal,
+    CopperIngot,
+    GoldIngot,
+    Flint,
+    ClayBall,
+    Paper,
+    Book,
+    Bowl,
+    GlassBottle,
+    Bucket,
+    WaterBucket,
+    Snowball,
+    Compass,
+    Bedrock,
+    Farmland,
+}
+
+impl Item {
+    pub(crate) fn is_mining_tool(self) -> bool {
+        matches!(
+            self,
+            Self::WoodPick
+                | Self::StonePick
+                | Self::WoodAxe
+                | Self::StoneAxe
+                | Self::WoodShovel
+                | Self::StoneShovel
+                | Self::Hoe
+        )
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stone => "Stone",
+            Self::Dirt => "Dirt",
+            Self::Log => "Log",
+            Self::Planks => "Planks",
+            Self::Coal => "Coal",
+            Self::IronOre => "Iron ore",
+            Self::Iron => "Iron ingot",
+            Self::Furnace => "Furnace",
+            Self::Hoe => "Hoe",
+            Self::Seeds => "Seeds",
+            Self::Wheat => "Wheat",
+            Self::Bread => "Bread",
+            Self::Sand => "Sand",
+            Self::OutputBin => "Output bin",
+            Self::SignalSwitch => "Signal switch",
+            Self::SignalWire => "Signal wire",
+            Self::Actuator => "Actuator",
+            Self::Cup => "Cup",
+            Self::WaterCup => "Water cup",
+            Self::Porridge => "Porridge",
+            Self::Hopper => "Hopper",
+            Self::LavaBucket => "Lava bucket",
+            Self::Cobblestone => "Cobblestone",
+            Self::Igniter => "Igniter",
+            Self::Stick => "Stick",
+            Self::WoodPick => "Wood pickaxe",
+            Self::StonePick => "Stone pickaxe",
+            Self::WoodAxe => "Wood axe",
+            Self::StoneAxe => "Stone axe",
+            Self::WoodShovel => "Wood shovel",
+            Self::StoneShovel => "Stone shovel",
+            Self::WorkHelmet => "Work helmet",
+            Self::WorkCoat => "Work coat",
+            Self::WorkLeggings => "Work leggings",
+            Self::WorkBoots => "Work boots",
+            Self::GrassBlock => "Grass block",
+            Self::Leaves => "Leaves",
+            Self::Obsidian => "Obsidian",
+            Self::CoarseDirt => "Coarse dirt",
+            Self::Podzol => "Podzol",
+            Self::Mud => "Mud",
+            Self::Gravel => "Gravel",
+            Self::ShortGrass => "Short grass",
+            Self::Fern => "Fern",
+            Self::Bush => "Bush",
+            Self::WoodSlab => "Wooden slab",
+            Self::CoalBlock => "Block of coal",
+            Self::IronBlock => "Block of iron",
+            Self::CopperBlock => "Block of copper",
+            Self::GoldBlock => "Block of gold",
+            Self::DiamondBlock => "Block of diamond",
+            Self::Glass => "Glass",
+            Self::TintedGlass => "Tinted glass",
+            Self::Clay => "Clay",
+            Self::GlassPane => "Glass pane",
+            Self::CraftingTable => "Crafting table",
+            Self::Barrel => "Barrel",
+            Self::Sponge => "Sponge",
+            Self::WetSponge => "Wet sponge",
+            Self::Seagrass => "Seagrass",
+            Self::SeaPickle => "Sea pickle",
+            Self::Snow => "Snow",
+            Self::Ice => "Ice",
+            Self::SnowBlock => "Snow block",
+            Self::Torch => "Torch",
+            Self::Charcoal => "Charcoal",
+            Self::CopperIngot => "Copper ingot",
+            Self::GoldIngot => "Gold ingot",
+            Self::Flint => "Flint",
+            Self::ClayBall => "Clay ball",
+            Self::Paper => "Paper",
+            Self::Book => "Book",
+            Self::Bowl => "Bowl",
+            Self::GlassBottle => "Glass bottle",
+            Self::Bucket => "Bucket",
+            Self::WaterBucket => "Water bucket",
+            Self::Snowball => "Snowball",
+            Self::Compass => "Compass",
+            Self::Bedrock => "Bedrock",
+            Self::Farmland => "Farmland",
+        }
+    }
+
+    pub fn block(self) -> Option<BlockState> {
+        match self {
+            Self::Stone => Some(STONE),
+            Self::Dirt => Some(DIRT),
+            Self::Log => Some(LOG),
+            Self::Planks => Some(PLANKS),
+            Self::IronOre => Some(IRON_ORE),
+            Self::Furnace => Some(FURNACE),
+            Self::Sand => Some(SAND),
+            Self::OutputBin => Some(OUTPUT_BIN),
+            Self::SignalSwitch => Some(SIGNAL_SWITCH),
+            Self::SignalWire => Some(SIGNAL_WIRE),
+            Self::Actuator => Some(ACTUATOR),
+            Self::Hopper => Some(HOPPER),
+            Self::Cobblestone => Some(COBBLESTONE),
+            Self::GrassBlock => Some(GRASS),
+            Self::Leaves => Some(LEAVES),
+            Self::Obsidian => Some(OBSIDIAN),
+            Self::CoarseDirt => Some(COARSE_DIRT),
+            Self::Podzol => Some(PODZOL),
+            Self::Mud => Some(MUD),
+            Self::Gravel => Some(GRAVEL),
+            Self::ShortGrass => Some(WILD_GRASS),
+            Self::Fern => Some(FERN),
+            Self::Bush => Some(BUSH),
+            Self::WoodSlab => Some(WOOD_SLAB),
+            Self::CoalBlock => Some(COAL_BLOCK),
+            Self::IronBlock => Some(IRON_BLOCK),
+            Self::CopperBlock => Some(COPPER_BLOCK),
+            Self::GoldBlock => Some(GOLD_BLOCK),
+            Self::DiamondBlock => Some(DIAMOND_BLOCK),
+            Self::Glass => Some(GLASS),
+            Self::TintedGlass => Some(TINTED_GLASS),
+            Self::Clay => Some(CLAY),
+            Self::GlassPane => Some(GLASS_PANE),
+            Self::CraftingTable => Some(CRAFTING_TABLE),
+            Self::Barrel => Some(BARREL),
+            Self::Sponge => Some(SPONGE),
+            Self::WetSponge => Some(WET_SPONGE),
+            Self::Seagrass => Some(SEAGRASS),
+            Self::SeaPickle => Some(SEA_PICKLE),
+            Self::Snow => Some(SNOW),
+            Self::Ice => Some(ICE),
+            Self::SnowBlock => Some(SNOW_BLOCK),
+            Self::Torch => Some(TORCH),
+            Self::Bedrock => Some(FOUNDATION),
+            Self::Farmland => Some(FARMLAND),
+            _ => None,
+        }
+    }
+
+    pub fn capacity(self) -> u16 {
+        match self {
+            Self::Bucket | Self::Snowball => 16,
+            Self::WaterBucket => 1,
+            _ if self.equipment_slot().is_some() => 1,
+            _ if self.durability().is_some() => 1,
+            _ => 64,
+        }
+    }
+
+    pub fn equipment_slot(self) -> Option<usize> {
+        match self {
+            Self::WorkHelmet => Some(0),
+            Self::WorkCoat => Some(1),
+            Self::WorkLeggings => Some(2),
+            Self::WorkBoots => Some(3),
+            _ => None,
+        }
+    }
+
+    pub fn durability(self) -> Option<u16> {
+        match self {
+            Self::WoodPick | Self::WoodAxe | Self::WoodShovel => Some(59),
+            Self::Igniter => Some(64),
+            Self::StonePick | Self::StoneAxe | Self::StoneShovel | Self::Hoe => Some(131),
+            _ => None,
+        }
+    }
+
+    pub fn fuel_ticks(self) -> Option<u16> {
+        match self {
+            Self::Coal | Self::Charcoal => Some(1600),
+            Self::Planks | Self::Log => Some(300),
+            Self::Stick => Some(100),
+            _ => None,
+        }
+    }
+}
+
+/// The first group uses the reference names at the catalog boundary and native IDs in saves.
+pub const DIRECT_ITEMS: [(&str, Option<Item>); 60] = [
+    ("minecraft:air", None),
+    ("minecraft:stone", Some(Item::Stone)),
+    ("minecraft:grass_block", Some(Item::GrassBlock)),
+    ("minecraft:dirt", Some(Item::Dirt)),
+    ("minecraft:coarse_dirt", Some(Item::CoarseDirt)),
+    ("minecraft:podzol", Some(Item::Podzol)),
+    ("minecraft:mud", Some(Item::Mud)),
+    ("minecraft:cobblestone", Some(Item::Cobblestone)),
+    ("minecraft:bedrock", Some(Item::Bedrock)),
+    ("minecraft:sand", Some(Item::Sand)),
+    ("minecraft:gravel", Some(Item::Gravel)),
+    ("minecraft:obsidian", Some(Item::Obsidian)),
+    ("minecraft:oak_log", Some(Item::Log)),
+    ("minecraft:oak_planks", Some(Item::Planks)),
+    ("minecraft:oak_leaves", Some(Item::Leaves)),
+    ("minecraft:short_grass", Some(Item::ShortGrass)),
+    ("minecraft:fern", Some(Item::Fern)),
+    ("minecraft:bush", Some(Item::Bush)),
+    ("minecraft:oak_slab", Some(Item::WoodSlab)),
+    ("minecraft:stick", Some(Item::Stick)),
+    ("minecraft:coal_block", Some(Item::CoalBlock)),
+    ("minecraft:iron_block", Some(Item::IronBlock)),
+    ("minecraft:copper_block", Some(Item::CopperBlock)),
+    ("minecraft:gold_block", Some(Item::GoldBlock)),
+    ("minecraft:diamond_block", Some(Item::DiamondBlock)),
+    ("minecraft:glass", Some(Item::Glass)),
+    ("minecraft:tinted_glass", Some(Item::TintedGlass)),
+    ("minecraft:clay", Some(Item::Clay)),
+    ("minecraft:glass_pane", Some(Item::GlassPane)),
+    ("minecraft:coal", Some(Item::Coal)),
+    ("minecraft:charcoal", Some(Item::Charcoal)),
+    ("minecraft:iron_ingot", Some(Item::Iron)),
+    ("minecraft:copper_ingot", Some(Item::CopperIngot)),
+    ("minecraft:gold_ingot", Some(Item::GoldIngot)),
+    ("minecraft:flint", Some(Item::Flint)),
+    ("minecraft:clay_ball", Some(Item::ClayBall)),
+    ("minecraft:paper", Some(Item::Paper)),
+    ("minecraft:book", Some(Item::Book)),
+    ("minecraft:chest", Some(Item::OutputBin)),
+    ("minecraft:crafting_table", Some(Item::CraftingTable)),
+    ("minecraft:furnace", Some(Item::Furnace)),
+    ("minecraft:hopper", Some(Item::Hopper)),
+    ("minecraft:bowl", Some(Item::Bowl)),
+    ("minecraft:glass_bottle", Some(Item::GlassBottle)),
+    ("minecraft:barrel", Some(Item::Barrel)),
+    ("minecraft:sponge", Some(Item::Sponge)),
+    ("minecraft:wet_sponge", Some(Item::WetSponge)),
+    ("minecraft:seagrass", Some(Item::Seagrass)),
+    ("minecraft:sea_pickle", Some(Item::SeaPickle)),
+    ("minecraft:snow", Some(Item::Snow)),
+    ("minecraft:ice", Some(Item::Ice)),
+    ("minecraft:snow_block", Some(Item::SnowBlock)),
+    ("minecraft:bucket", Some(Item::Bucket)),
+    ("minecraft:water_bucket", Some(Item::WaterBucket)),
+    ("minecraft:snowball", Some(Item::Snowball)),
+    ("minecraft:farmland", Some(Item::Farmland)),
+    ("minecraft:wheat", Some(Item::Wheat)),
+    ("minecraft:bread", Some(Item::Bread)),
+    ("minecraft:torch", Some(Item::Torch)),
+    ("minecraft:compass", Some(Item::Compass)),
+];
+
+pub fn direct_item(id: &str) -> Option<Item> {
+    DIRECT_ITEMS
+        .iter()
+        .find(|&&(name, _)| name == id)
+        .and_then(|&(_, item)| item)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Stack {
+    pub item: Item,
+    pub count: u16,
+    #[serde(default)]
+    damage: u16,
+}
+
+impl Stack {
+    pub const fn new(item: Item, count: u16) -> Self {
+        Self {
+            item,
+            count,
+            damage: 0,
+        }
+    }
+
+    pub(crate) fn valid(self) -> bool {
+        self.count > 0
+            && self.count <= self.item.capacity()
+            && self
+                .item
+                .durability()
+                .map_or(self.damage == 0, |limit| self.damage < limit)
+    }
+
+    pub fn remaining_durability(self) -> Option<u16> {
+        self.item
+            .durability()
+            .map(|limit| limit.saturating_sub(self.damage))
+    }
+
+    pub(crate) fn single(self) -> Self {
+        self.with_count(1)
+    }
+
+    pub(crate) fn with_count(self, count: u16) -> Self {
+        Self { count, ..self }
+    }
+
+    pub(crate) fn take_from(entry: &mut Option<Self>, count: u16) {
+        let stack = entry.as_mut().expect("caller checked the slot");
+        stack.count -= count;
+        if stack.count == 0 {
+            *entry = None;
+        }
+    }
+
+    pub(crate) fn wear_entry(entry: &mut Option<Self>) {
+        if let Some(stack) = entry
+            && let Some(limit) = stack.item.durability()
+        {
+            stack.damage += 1;
+            if stack.damage >= limit {
+                *entry = None;
+            }
+        }
+    }
+}
+
+pub const BAG_SIZE: usize = 36;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Inventory {
+    slots: Vec<Option<Stack>>,
+}
+
+impl Default for Inventory {
+    fn default() -> Self {
+        Self {
+            slots: vec![None; BAG_SIZE],
+        }
+    }
+}
+
+impl Inventory {
+    pub fn slots(&self) -> &[Option<Stack>] {
+        &self.slots
+    }
+
+    pub(crate) fn slot_mut(&mut self, index: usize) -> Option<&mut Option<Stack>> {
+        self.slots.get_mut(index)
+    }
+
+    pub fn count(&self, item: Item) -> u16 {
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|stack| stack.item == item)
+            .map(|stack| stack.count)
+            .sum()
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.slots.len() == BAG_SIZE && self.slots.iter().flatten().all(|stack| stack.valid())
+    }
+
+    /// Deposits available units and returns the amount still held by the caller.
+    pub(crate) fn deposit(&mut self, stack: Stack) -> u16 {
+        deposit_to(&mut self.slots, stack)
+    }
+
+    pub(crate) fn held(&self, slot: usize) -> Option<Stack> {
+        self.slots.get(slot).copied().flatten()
+    }
+
+    pub(crate) fn take(&mut self, slot: usize, count: u16) {
+        Stack::take_from(&mut self.slots[slot], count);
+    }
+
+    pub(crate) fn wear(&mut self, slot: usize) {
+        let Some(entry) = self.slots.get_mut(slot) else {
+            return;
+        };
+        Stack::wear_entry(entry);
+    }
+
+    pub(crate) fn consume(&mut self, item: Item, count: u16) -> bool {
+        if self.count(item) < count {
+            return false;
+        }
+        let mut remaining = count;
+        for slot in 0..self.slots.len() {
+            let Some(stack) = self.slots[slot] else {
+                continue;
+            };
+            if stack.item == item {
+                let moved = stack.count.min(remaining);
+                self.take(slot, moved);
+                remaining -= moved;
+                if remaining == 0 {
+                    break;
+                }
+            }
+        }
+        true
+    }
+
+    pub(crate) fn craft(&mut self, recipe: &Recipe) -> Result<(), &'static str> {
+        let mut trial = self.clone();
+        for needed in recipe.ingredients {
+            if !trial.consume(needed.item, needed.count) {
+                return Err("Missing materials");
+            }
+        }
+        for output in std::iter::once(recipe.result).chain(recipe.remainders.iter().copied()) {
+            if trial.deposit(output) != 0 {
+                return Err("Inventory is full");
+            }
+        }
+        *self = trial;
+        Ok(())
+    }
+}
+
+pub(crate) fn deposit_to(slots: &mut [Option<Stack>], stack: Stack) -> u16 {
+    let mut remaining = stack.count;
+    for slot in slots
+        .iter_mut()
+        .flatten()
+        .filter(|slot| slot.item == stack.item && slot.damage == stack.damage)
+    {
+        let moved = remaining.min(stack.item.capacity() - slot.count);
+        slot.count += moved;
+        remaining -= moved;
+    }
+    for empty in slots.iter_mut().filter(|slot| slot.is_none()) {
+        if remaining == 0 {
+            break;
+        }
+        let moved = remaining.min(stack.item.capacity());
+        *empty = Some(Stack {
+            count: moved,
+            ..stack
+        });
+        remaining -= moved;
+    }
+    remaining
+}
+
+impl Inventory {
+    pub(crate) fn move_to_other_section(&mut self, index: usize) {
+        let Some(mut stack) = self.slots.get_mut(index).and_then(Option::take) else {
+            return;
+        };
+        let target = if index < 9 {
+            &mut self.slots[9..]
+        } else {
+            &mut self.slots[..9]
+        };
+        stack.count = deposit_to(target, stack);
+        if stack.count != 0 {
+            self.slots[index] = Some(stack);
+        }
+    }
+}
+
+pub struct Recipe {
+    pub ingredients: &'static [Stack],
+    pub result: Stack,
+    pub remainders: &'static [Stack],
+}
+
+const RETIRED_SPRING_RECIPE: usize = 8;
+const RECIPES: [Recipe; 15] = [
+    Recipe {
+        ingredients: &[Stack::new(Item::Log, 1)],
+        result: Stack::new(Item::Planks, 4),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Planks, 2)],
+        result: Stack::new(Item::Stick, 4),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Planks, 3), Stack::new(Item::Stick, 2)],
+        result: Stack::new(Item::WoodPick, 1),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Stone, 3), Stack::new(Item::Stick, 2)],
+        result: Stack::new(Item::StonePick, 1),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Stone, 8)],
+        result: Stack::new(Item::Furnace, 1),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Stone, 2), Stack::new(Item::Stick, 2)],
+        result: Stack::new(Item::Hoe, 1),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Wheat, 3)],
+        result: Stack::new(Item::Bread, 1),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Stone, 4), Stack::new(Item::Planks, 2)],
+        result: Stack::new(Item::OutputBin, 1),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Stone, 1), Stack::new(Item::Planks, 1)],
+        result: Stack::new(Item::SignalSwitch, 1),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Iron, 1)],
+        result: Stack::new(Item::SignalWire, 4),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[
+            Stack::new(Item::Stone, 4),
+            Stack::new(Item::Iron, 1),
+            Stack::new(Item::Planks, 2),
+        ],
+        result: Stack::new(Item::Actuator, 1),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Planks, 2)],
+        result: Stack::new(Item::Cup, 1),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::WaterCup, 1), Stack::new(Item::Wheat, 1)],
+        result: Stack::new(Item::Porridge, 1),
+        remainders: &[Stack::new(Item::Cup, 1)],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Iron, 5), Stack::new(Item::OutputBin, 1)],
+        result: Stack::new(Item::Hopper, 1),
+        remainders: &[],
+    },
+    Recipe {
+        ingredients: &[Stack::new(Item::Iron, 1), Stack::new(Item::Coal, 1)],
+        result: Stack::new(Item::Igniter, 1),
+        remainders: &[],
+    },
+];
+
+pub fn recipe_entries(item: Option<Item>) -> impl Iterator<Item = (usize, &'static Recipe)> {
+    RECIPES
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, recipe)| {
+            item.is_none_or(|item| {
+                recipe.result.item == item
+                    || recipe.ingredients.iter().any(|stack| stack.item == item)
+                    || recipe.remainders.iter().any(|stack| stack.item == item)
+            })
+            .then_some((index + usize::from(index >= RETIRED_SPRING_RECIPE), recipe))
+        })
+}
+
+pub(crate) fn recipe_by_id(id: usize) -> Option<&'static Recipe> {
+    if id == RETIRED_SPRING_RECIPE {
+        return None;
+    }
+    RECIPES.get(id - usize::from(id > RETIRED_SPRING_RECIPE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_bag_keeps_inputs_when_output_cannot_fit() {
+        let mut bag = Inventory {
+            slots: vec![Some(Stack::new(Item::Dirt, 64)); BAG_SIZE],
+        };
+        bag.slots[0] = Some(Stack::new(Item::Log, 2));
+        let before = bag.clone();
+        assert_eq!(bag.craft(&RECIPES[0]), Err("Inventory is full"));
+        assert_eq!(bag, before);
+    }
+
+    #[test]
+    fn pickup_uses_available_space_and_returns_the_rest() {
+        let mut bag = Inventory {
+            slots: vec![Some(Stack::new(Item::Stone, 64)); BAG_SIZE],
+        };
+        bag.slots[0] = Some(Stack::new(Item::Stone, 63));
+        assert_eq!(bag.deposit(Stack::new(Item::Stone, 3)), 2);
+        assert_eq!(bag.slots[0].unwrap().count, 64);
+    }
+
+    #[test]
+    fn recipe_query_keeps_crafting_ids_and_finds_inputs_and_outputs() {
+        let related: Vec<_> = recipe_entries(Some(Item::Planks))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(related, [0, 1, 2, 7, 9, 11, 12]);
+        assert_eq!(recipe_entries(Some(Item::Sand)).count(), 0);
+        assert!(recipe_by_id(RETIRED_SPRING_RECIPE).is_none());
+        assert!(
+            recipe_entries(None)
+                .all(|(id, recipe)| std::ptr::eq(recipe_by_id(id).unwrap(), recipe))
+        );
+    }
+
+    #[test]
+    fn a_worn_tool_keeps_its_damage_when_removed_and_reinserted() {
+        let mut bag = Inventory::default();
+        assert_eq!(bag.deposit(Stack::new(Item::WoodPick, 1)), 0);
+        for _ in 0..58 {
+            bag.wear(0);
+        }
+        let tool = bag.held(0).unwrap().single();
+        assert_eq!(tool.remaining_durability(), Some(1));
+        bag.take(0, 1);
+        assert_eq!(bag.deposit(tool), 0);
+        assert_eq!(bag.held(0).unwrap().remaining_durability(), Some(1));
+        bag.wear(0);
+        assert_eq!(bag.held(0), None);
+    }
+
+    #[test]
+    fn better_tools_reduce_the_time_on_hard_blocks() {
+        assert_eq!(mining_ticks(STONE, Some(Item::WoodPick)), 23);
+        assert_eq!(mining_ticks(STONE, Some(Item::StonePick)), 12);
+        assert_eq!(mining_ticks(WILD_GRASS, None), 1);
+        assert_eq!(mining_ticks(IRON_ORE, Some(Item::WoodPick)), 1);
+    }
+
+    #[test]
+    fn crafting_commits_product_and_remainder_together() {
+        let mut bag = Inventory {
+            slots: vec![Some(Stack::new(Item::Stone, 64)); BAG_SIZE],
+        };
+        bag.slots[0] = Some(Stack::new(Item::WaterCup, 1));
+        bag.slots[1] = Some(Stack::new(Item::Wheat, 2));
+        let (_, recipe) = recipe_entries(Some(Item::Porridge)).next().unwrap();
+        let before = bag.clone();
+        assert_eq!(bag.craft(recipe), Err("Inventory is full"));
+        assert_eq!(bag, before);
+        bag.slots[2] = None;
+        assert_eq!(bag.craft(recipe), Ok(()));
+        assert_eq!(bag.count(Item::Cup), 1);
+        assert_eq!(bag.count(Item::Porridge), 1);
+        assert_eq!(bag.count(Item::Wheat), 1);
+        assert_eq!(bag.count(Item::WaterCup), 0);
+    }
+}

@@ -1,0 +1,941 @@
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{BufReader, Cursor, Read, Seek},
+    path::{Path, PathBuf},
+};
+
+use engine_core::{
+    BlockState,
+    content::{
+        ANDESITE, BARREL, BUSH, CLAY, COAL_BLOCK, COARSE_DIRT, COBBLESTONE, COPPER_BLOCK,
+        CRAFTING_TABLE, CROP, DIAMOND_BLOCK, DIRT, FARMLAND, FERN, FIRE, FOUNDATION, FURNACE,
+        FluidKind, GLASS, GLASS_PANE, GOLD_BLOCK, GRASS, GRAVEL, HOPPER, ICE, IRON_BLOCK, IRON_ORE,
+        LEAVES, LOG, MUD, OBSIDIAN, PLANKS, PODZOL, RIPE_CROP, SAND, SEA_PICKLE, SEAGRASS, SNOW,
+        SNOW_BLOCK, SPONGE, STONE, TINTED_GLASS, TORCH, TUFF, WET_SPONGE, WILD_GRASS, WOOD_SLAB,
+        YOUNG_CROP,
+    },
+};
+use serde_json::Value;
+use zip::{ZipArchive, result::ZipError};
+
+use crate::materials::{
+    BIN_BODY_FACES, BIN_LATCH, BIN_LID_FACES, CRACK_STAGES, CRACK_START, CUBE_FACES, ITEM_TILES,
+    TILE_BYTES, TILE_EDGE, bin_tile_size, default_pixels, face_layer, flow_layer, item_tile,
+    surface_layer, wheat_layer,
+};
+
+type PackResult<T> = Result<T, Box<dyn std::error::Error>>;
+const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ENTRY_BYTES: u64 = 1024 * 1024;
+const MAX_MODEL_DEPTH: usize = 16;
+const MAX_PNG_EDGE: u32 = 256;
+
+pub struct PackSource {
+    pub path: PathBuf,
+    pub base: Option<PathBuf>,
+}
+
+pub struct PackPixels {
+    pub pixels: Vec<u8>,
+    pub models: usize,
+    pub surface_animations: Vec<(Vec<u32>, SurfaceAnimation)>,
+}
+
+pub struct SurfaceAnimation {
+    frames: Vec<[u8; TILE_BYTES]>,
+    timeline: Vec<(u64, usize)>,
+    duration: u64,
+}
+
+impl SurfaceAnimation {
+    pub fn at(&self, tick: u64) -> (usize, &[u8; TILE_BYTES]) {
+        let offset = tick % self.duration;
+        let step = self.timeline.partition_point(|&(end, _)| end <= offset);
+        let index = self.timeline[step].1;
+        (index, &self.frames[index])
+    }
+}
+
+impl PackSource {
+    pub fn local_reference() -> Option<Self> {
+        let path = [std::env::current_dir().ok(), std::env::current_exe().ok()]
+            .into_iter()
+            .flatten()
+            .find_map(|root| {
+                root.ancestors()
+                    .map(|dir| dir.join("references/minecraft-26.3/client.jar"))
+                    .find(|candidate| candidate.is_file())
+            })?;
+        Some(Self { path, base: None })
+    }
+
+    pub fn load(&self) -> PackResult<PackPixels> {
+        let mut archives = vec![open(&self.path)?];
+        if let Some(base) = &self.base {
+            archives.push(open(base)?);
+        }
+        bake_pack(&mut archives)
+    }
+}
+
+fn open(path: &Path) -> PackResult<ZipArchive<BufReader<File>>> {
+    let file = File::open(path)?;
+    if file.metadata()?.len() > MAX_ARCHIVE_BYTES {
+        return Err("resource archive exceeds 256 MiB".into());
+    }
+    Ok(ZipArchive::new(BufReader::new(file))?)
+}
+
+fn entry<R: Read + Seek>(
+    archives: &mut [ZipArchive<R>],
+    path: &str,
+) -> PackResult<Option<Vec<u8>>> {
+    for archive in archives {
+        match archive.by_name(path) {
+            Ok(file) if file.is_file() && file.size() <= MAX_ENTRY_BYTES => {
+                let mut data = Vec::new();
+                file.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut data)?;
+                if data.len() as u64 > MAX_ENTRY_BYTES {
+                    return Err(format!("resource entry too large: {path}").into());
+                }
+                return Ok(Some(data));
+            }
+            Ok(_) => return Err(format!("unsupported resource entry: {path}").into()),
+            Err(ZipError::FileNotFound) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(None)
+}
+
+fn required<R: Read + Seek>(archives: &mut [ZipArchive<R>], path: &str) -> PackResult<Vec<u8>> {
+    entry(archives, path)?.ok_or_else(|| format!("missing resource: {path}").into())
+}
+
+fn asset_path(location: &str, kind: &str, default: &str, extension: &str) -> PackResult<String> {
+    let (namespace, name) = location.split_once(':').unwrap_or(("minecraft", location));
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part != ".."
+            && part != "."
+            && part
+                .bytes()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || b"._-".contains(&ch))
+    };
+    if !valid(namespace) || !name.split('/').all(valid) {
+        return Err(format!("invalid resource location: {location}").into());
+    }
+    let prefix = if name.contains('/') { "" } else { default };
+    Ok(format!(
+        "assets/{namespace}/{kind}/{prefix}{name}.{extension}"
+    ))
+}
+
+#[derive(Default)]
+struct Model {
+    textures: BTreeMap<String, String>,
+    elements: Vec<Value>,
+}
+
+fn model<R: Read + Seek>(
+    archives: &mut [ZipArchive<R>],
+    location: &str,
+    depth: usize,
+) -> PackResult<Model> {
+    if depth == MAX_MODEL_DEPTH {
+        return Err("resource model inheritance exceeds 16 levels".into());
+    }
+    let path = asset_path(location, "models", "block/", "json")?;
+    let json: Value = serde_json::from_slice(&required(archives, &path)?)?;
+    let mut inherited = match json["parent"].as_str() {
+        Some(parent) => model(archives, parent, depth + 1)?,
+        None => Model::default(),
+    };
+    if let Some(textures) = json["textures"].as_object() {
+        for (name, value) in textures {
+            let name_value = value.as_str().ok_or("invalid model texture reference")?;
+            inherited.textures.insert(name.clone(), name_value.into());
+        }
+    }
+    if let Some(elements) = json["elements"].as_array() {
+        inherited.elements.clone_from(elements);
+    }
+    Ok(inherited)
+}
+
+fn texture_name<'a>(mut location: &'a str, model: &'a Model) -> PackResult<&'a str> {
+    for _ in 0..MAX_MODEL_DEPTH {
+        let Some(name) = location.strip_prefix('#') else {
+            return Ok(location);
+        };
+        location = model
+            .textures
+            .get(name)
+            .ok_or_else(|| format!("undefined model texture {name}"))?;
+    }
+    Err("resource texture references exceed 16 levels".into())
+}
+
+struct Png {
+    width: usize,
+    height: usize,
+    pixels: Vec<[u8; 4]>,
+}
+
+fn png(bytes: &[u8]) -> PackResult<Png> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_limits(png::Limits {
+        bytes: 4 * 1024 * 1024,
+    });
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info()?;
+    let size = reader.info().size();
+    if size.0 == 0
+        || size.0 > MAX_PNG_EDGE
+        || size.1 == 0
+        || size.1 > TILE_EDGE * 64
+        || u64::from(size.0) * u64::from(size.1) > u64::from(MAX_PNG_EDGE).pow(2)
+    {
+        return Err("resource PNG exceeds the sample dimensions".into());
+    }
+    let mut bytes = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .ok_or("PNG output size overflow")?
+    ];
+    let frame = reader.next_frame(&mut bytes)?;
+    let pixels = bytes[..frame.buffer_size()]
+        .chunks_exact(frame.color_type.samples())
+        .map(|chunk| match *chunk {
+            [r, g, b, a] => [r, g, b, a],
+            [r, g, b] => [r, g, b, 255],
+            [gray, a] => [gray, gray, gray, a],
+            [gray] => [gray, gray, gray, 255],
+            _ => unreachable!("PNG decoder expands indexed colors"),
+        })
+        .collect();
+    Ok(Png {
+        width: size.0 as usize,
+        height: size.1 as usize,
+        pixels,
+    })
+}
+
+fn tint<R: Read + Seek>(archives: &mut [ZipArchive<R>], foliage: bool) -> PackResult<[u8; 4]> {
+    let name = if foliage { "foliage" } else { "grass" };
+    let path = format!("assets/minecraft/textures/colormap/{name}.png");
+    let Some(bytes) = entry(archives, &path)? else {
+        return Ok([255; 4]);
+    };
+    let colors = png(&bytes)?;
+    // Fixed temperate sample. The simulation has no per-position climate lookup.
+    let x = colors.width * 50 / 256;
+    let y = colors.height * 173 / 256;
+    Ok(colors.pixels[y * colors.width + x])
+}
+
+fn fluid_surface<R: Read + Seek>(
+    archives: &mut [ZipArchive<R>],
+    kind: FluidKind,
+) -> PackResult<Option<SurfaceAnimation>> {
+    let (path, tint) = match kind {
+        FluidKind::Water => (
+            "assets/minecraft/textures/block/water_still.png",
+            [63, 118, 228],
+        ),
+        FluidKind::Lava => (
+            "assets/minecraft/textures/block/lava_still.png",
+            [255, 255, 255],
+        ),
+    };
+    surface_animation(archives, path, tint)
+}
+
+fn surface_animation<R: Read + Seek>(
+    archives: &mut [ZipArchive<R>],
+    path: &str,
+    tint: [u16; 3],
+) -> PackResult<Option<SurfaceAnimation>> {
+    let Some(bytes) = entry(archives, path)? else {
+        return Ok(None);
+    };
+    let strip = png(&bytes)?;
+    let edge = TILE_EDGE as usize;
+    if !matches!(strip.width, 16 | 32) || !strip.height.is_multiple_of(strip.width) {
+        return Err(format!(
+            "animated texture requires a vertical strip of 16×16 or 32×32 frames: {path}"
+        )
+        .into());
+    }
+    let meta: Value = entry(archives, &format!("{path}.mcmeta"))?
+        .map(|bytes| serde_json::from_slice(&bytes))
+        .transpose()?
+        .unwrap_or(Value::Null);
+    let animation = &meta["animation"];
+    if animation["interpolate"].as_bool() == Some(true) {
+        return Err(
+            format!("interpolated texture animation is outside this profile: {path}").into(),
+        );
+    }
+    let default_time = animation["frametime"].as_u64().unwrap_or(1);
+    let frames: Vec<[u8; TILE_BYTES]> = strip
+        .pixels
+        .chunks_exact(strip.width * strip.width)
+        .map(|tile| {
+            let mut bytes = [0; TILE_BYTES];
+            for (pixel, out) in bytes.chunks_exact_mut(4).enumerate() {
+                let x = pixel % edge * strip.width / edge;
+                let y = pixel / edge * strip.width / edge;
+                let [r, g, b, a] = tile[y * strip.width + x];
+                for (dst, (channel, tint)) in out.iter_mut().zip([r, g, b].into_iter().zip(tint)) {
+                    *dst = (u16::from(channel) * tint / 255) as u8;
+                }
+                out[3] = a;
+            }
+            bytes
+        })
+        .collect();
+    let mut duration = 0;
+    let mut timeline = Vec::new();
+    let mut append = |index: u64, time: u64| -> PackResult<()> {
+        if index >= frames.len() as u64 || !(1..=1_000).contains(&time) || timeline.len() >= 256 {
+            return Err(format!(
+                "invalid texture animation frame index, duration or count: {path}"
+            )
+            .into());
+        }
+        duration += time;
+        timeline.push((duration, index as usize));
+        Ok(())
+    };
+    if let Some(sequence) = animation["frames"].as_array() {
+        for frame in sequence {
+            let index = frame
+                .as_u64()
+                .or_else(|| frame["index"].as_u64())
+                .ok_or("invalid animated fluid frame")?;
+            append(index, frame["time"].as_u64().unwrap_or(default_time))?;
+        }
+    } else {
+        for index in 0..frames.len() {
+            append(index as u64, default_time)?;
+        }
+    }
+    if timeline.is_empty() {
+        return Err(format!("fluid animation has no frames: {path}").into());
+    }
+    Ok(Some(SurfaceAnimation {
+        frames,
+        timeline,
+        duration,
+    }))
+}
+
+fn composite(under: &mut [u8; 4], over: [u8; 4]) {
+    let alpha = u32::from(over[3]) * 255;
+    let behind = u32::from(under[3]) * (255 - u32::from(over[3]));
+    let total = alpha + behind;
+    for channel in 0..3 {
+        under[channel] = ((u32::from(over[channel]) * alpha + u32::from(under[channel]) * behind)
+            / total.max(1)) as u8;
+    }
+    under[3] = (total / 255) as u8;
+}
+
+fn cube<R: Read + Seek>(
+    archives: &mut [ZipArchive<R>],
+    model: &Model,
+    foliage: bool,
+) -> PackResult<[[[u8; 4]; TILE_BYTES / 4]; 6]> {
+    let mut tiles = [[[0; 4]; TILE_BYTES / 4]; 6];
+    let mut covered = [false; 6];
+    let mut decoded = BTreeMap::new();
+    let mut color = None;
+    for element in &model.elements {
+        if element["from"] != serde_json::json!([0, 0, 0])
+            || element["to"] != serde_json::json!([16, 16, 16])
+            || !element["rotation"].is_null()
+        {
+            return Err("resource model must use full cube elements in this profile".into());
+        }
+        for (index, &(name, _)) in CUBE_FACES.iter().enumerate() {
+            let face = &element["faces"][name];
+            if face.is_null() {
+                continue;
+            }
+            if face["rotation"].as_u64().unwrap_or(0) != 0
+                || (!face["uv"].is_null() && face["uv"] != serde_json::json!([0, 0, 16, 16]))
+            {
+                return Err("rotated or cropped model UV is outside this profile".into());
+            }
+            let reference = face["texture"]
+                .as_str()
+                .ok_or("missing cube face texture")?;
+            let texture = texture_name(reference, model)?;
+            if !decoded.contains_key(texture) {
+                let path = asset_path(texture, "textures", "block/", "png")?;
+                let image = png(&required(archives, &path)?)?;
+                if image.width != TILE_EDGE as usize || image.height != TILE_EDGE as usize {
+                    return Err(format!("profile needs a 16×16 static texture: {path}").into());
+                }
+                decoded.insert(texture, image.pixels);
+            }
+            let multiplier = if face["tintindex"].as_u64() == Some(0) {
+                match color {
+                    Some(color) => color,
+                    None => *color.insert(tint(archives, foliage)?),
+                }
+            } else {
+                [255; 4]
+            };
+            for (pixel, &texel) in tiles[index].iter_mut().zip(&decoded[texture]) {
+                let mut texel = texel;
+                for channel in 0..3 {
+                    texel[channel] =
+                        (u16::from(texel[channel]) * u16::from(multiplier[channel]) / 255) as u8;
+                }
+                composite(pixel, texel);
+            }
+            covered[index] = true;
+        }
+    }
+    if covered.into_iter().all(std::convert::identity) {
+        Ok(tiles)
+    } else {
+        Err("resource model must define all six cube faces".into())
+    }
+}
+
+fn bake_bin_atlas<R: Read + Seek>(
+    archives: &mut [ZipArchive<R>],
+    pixels: &mut [u8],
+) -> PackResult<()> {
+    let path = "assets/minecraft/textures/entity/chest/normal.png";
+    let Some(bytes) = entry(archives, path)? else {
+        return Ok(());
+    };
+    let image = png(&bytes)?;
+    if image.width != image.height || !image.width.is_multiple_of(64) {
+        return Err(
+            format!("chest texture requires a square multiple of 64 pixels: {path}").into(),
+        );
+    }
+    let scale = image.width / 64;
+    let faces = |top_y, side_y, side_height| {
+        [
+            ([14, top_y, 14, 14], false),
+            ([28, top_y, 14, 14], false),
+            ([42, side_y, 14, side_height], true),
+            ([14, side_y, 14, side_height], true),
+            ([28, side_y, 14, side_height], true),
+            ([0, side_y, 14, side_height], true),
+        ]
+    };
+    let regions = BIN_BODY_FACES
+        .into_iter()
+        .zip(faces(19, 33, 10))
+        .chain(BIN_LID_FACES.into_iter().zip(faces(0, 14, 5)))
+        .chain([(BIN_LATCH, ([4, 1, 2, 4], true))]);
+    for (layer, ([u, v, width, height], flip_y)) in regions {
+        let edge = TILE_EDGE as usize;
+        debug_assert_eq!(bin_tile_size(layer), [width, height]);
+        let offset = layer as usize * TILE_BYTES;
+        for y in 0..height {
+            let row = if flip_y { height - 1 - y } else { y };
+            for x in 0..width {
+                let sx = (u + x) * scale + scale / 2;
+                let sy = (v + row) * scale + scale / 2;
+                let target = offset + (y * edge + x) * 4;
+                pixels[target..target + 4].copy_from_slice(&image.pixels[sy * image.width + sx]);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn bake_pack<R: Read + Seek>(archives: &mut [ZipArchive<R>]) -> PackResult<PackPixels> {
+    let mut pixels = default_pixels();
+    let mut models = 0;
+    for (state, name, variant, lit) in [
+        (STONE, "stone", "", false),
+        (ANDESITE, "andesite", "", false),
+        (TUFF, "tuff", "", false),
+        (COBBLESTONE, "cobblestone", "", false),
+        (OBSIDIAN, "obsidian", "", false),
+        (IRON_ORE, "iron_ore", "", false),
+        (DIRT, "dirt", "", false),
+        (GRASS, "grass_block", "snowy=false", false),
+        (LOG, "oak_log", "axis=y", false),
+        (LEAVES, "oak_leaves", "", false),
+        (PLANKS, "oak_planks", "", false),
+        (SAND, "sand", "", false),
+        (FURNACE, "furnace", "facing=north,lit=false", false),
+        (FURNACE, "furnace", "facing=north,lit=true", true),
+    ] {
+        let path = format!("assets/minecraft/blockstates/{name}.json");
+        let Some(bytes) = entry(archives, &path)? else {
+            continue;
+        };
+        let state_file: Value = serde_json::from_slice(&bytes)?;
+        let variant = state_file["variants"]
+            .get(variant)
+            .ok_or_else(|| format!("missing blockstate variant in {path}: {variant:?}"))?;
+        let variant = variant
+            .as_array()
+            .map_or(Some(variant), |variants| variants.first())
+            .ok_or("empty blockstate variant list")?;
+        if ["x", "y"]
+            .into_iter()
+            .any(|axis| variant[axis].as_i64().unwrap_or(0) != 0)
+        {
+            return Err(format!("rotated model in canonical resource sample: {path}").into());
+        }
+        let location = variant["model"]
+            .as_str()
+            .ok_or("missing blockstate model")?;
+        let model = model(archives, location, 0)?;
+        let tiles = cube(archives, &model, state == LEAVES)?;
+        for (&(_, normal), tile) in CUBE_FACES.iter().zip(tiles) {
+            if lit && normal != [0, 0, -1] {
+                continue;
+            }
+            let start = surface_layer(state, normal, lit) as usize * TILE_BYTES;
+            pixels[start..start + TILE_BYTES].copy_from_slice(tile.as_flattened());
+        }
+        models += 1;
+    }
+    if models == 0 {
+        return Err("resource archive has no supported cube models; add a base archive for texture-only packs".into());
+    }
+    bake_bin_atlas(archives, &mut pixels)?;
+    bake_direct_tiles(archives, &mut pixels)?;
+    let mut surface_animations = Vec::new();
+    for kind in [FluidKind::Water, FluidKind::Lava] {
+        if let Some(animation) = fluid_surface(archives, kind)? {
+            let layers = kind
+                .flow_states()
+                .iter()
+                .copied()
+                .chain([kind.source()])
+                .flat_map(|state| [0, 1, -1].map(|normal_y| face_layer(state, normal_y)))
+                .collect();
+            surface_animations.push((layers, animation));
+        }
+        let (path, tint) = match kind {
+            FluidKind::Water => (
+                "assets/minecraft/textures/block/water_flow.png",
+                [63, 118, 228],
+            ),
+            FluidKind::Lava => ("assets/minecraft/textures/block/lava_flow.png", [255; 3]),
+        };
+        if let Some(animation) = surface_animation(archives, path, tint)? {
+            surface_animations.push((vec![flow_layer(kind)], animation));
+        }
+    }
+    if let Some(animation) = surface_animation(
+        archives,
+        "assets/minecraft/textures/block/fire_0.png",
+        [255; 3],
+    )? {
+        surface_animations.push((vec![face_layer(FIRE, 0)], animation));
+    }
+    Ok(PackPixels {
+        pixels,
+        models,
+        surface_animations,
+    })
+}
+
+fn bake_direct_tiles<R: Read + Seek>(
+    archives: &mut [ZipArchive<R>],
+    pixels: &mut [u8],
+) -> PackResult<()> {
+    const TEXTURES: &[(BlockState, [&str; 3])] = &[
+        (
+            HOPPER,
+            [
+                "block/hopper_outside",
+                "block/hopper_top",
+                "block/hopper_inside",
+            ],
+        ),
+        (
+            FOUNDATION,
+            ["block/bedrock", "block/bedrock", "block/bedrock"],
+        ),
+        (
+            COARSE_DIRT,
+            [
+                "block/coarse_dirt",
+                "block/coarse_dirt",
+                "block/coarse_dirt",
+            ],
+        ),
+        (
+            PODZOL,
+            ["block/podzol_side", "block/podzol_top", "block/dirt"],
+        ),
+        (MUD, ["block/mud", "block/mud", "block/mud"]),
+        (GRAVEL, ["block/gravel", "block/gravel", "block/gravel"]),
+        (
+            WILD_GRASS,
+            [
+                "block/short_grass",
+                "block/short_grass",
+                "block/short_grass",
+            ],
+        ),
+        (FERN, ["block/fern", "block/fern", "block/fern"]),
+        (BUSH, ["block/bush", "block/bush", "block/bush"]),
+        (
+            WOOD_SLAB,
+            ["block/oak_planks", "block/oak_planks", "block/oak_planks"],
+        ),
+        (
+            COAL_BLOCK,
+            ["block/coal_block", "block/coal_block", "block/coal_block"],
+        ),
+        (
+            IRON_BLOCK,
+            ["block/iron_block", "block/iron_block", "block/iron_block"],
+        ),
+        (
+            COPPER_BLOCK,
+            [
+                "block/copper_block",
+                "block/copper_block",
+                "block/copper_block",
+            ],
+        ),
+        (
+            GOLD_BLOCK,
+            ["block/gold_block", "block/gold_block", "block/gold_block"],
+        ),
+        (
+            DIAMOND_BLOCK,
+            [
+                "block/diamond_block",
+                "block/diamond_block",
+                "block/diamond_block",
+            ],
+        ),
+        (GLASS, ["block/glass", "block/glass", "block/glass"]),
+        (
+            TINTED_GLASS,
+            [
+                "block/tinted_glass",
+                "block/tinted_glass",
+                "block/tinted_glass",
+            ],
+        ),
+        (CLAY, ["block/clay", "block/clay", "block/clay"]),
+        (
+            GLASS_PANE,
+            [
+                "block/glass",
+                "block/glass_pane_top",
+                "block/glass_pane_top",
+            ],
+        ),
+        (
+            BARREL,
+            [
+                "block/barrel_side",
+                "block/barrel_top",
+                "block/barrel_bottom",
+            ],
+        ),
+        (SPONGE, ["block/sponge", "block/sponge", "block/sponge"]),
+        (
+            WET_SPONGE,
+            ["block/wet_sponge", "block/wet_sponge", "block/wet_sponge"],
+        ),
+        (
+            SEAGRASS,
+            ["block/seagrass", "block/seagrass", "block/seagrass"],
+        ),
+        (
+            SEA_PICKLE,
+            ["item/sea_pickle", "item/sea_pickle", "item/sea_pickle"],
+        ),
+        (SNOW, ["block/snow", "block/snow", "block/snow"]),
+        (SNOW_BLOCK, ["block/snow", "block/snow", "block/snow"]),
+        (ICE, ["block/ice", "block/ice", "block/ice"]),
+        (TORCH, ["block/torch", "block/torch", "block/torch"]),
+        (FARMLAND, ["block/dirt", "block/farmland", "block/dirt"]),
+        (
+            CROP,
+            [
+                "block/wheat_stage0",
+                "block/wheat_stage0",
+                "block/wheat_stage0",
+            ],
+        ),
+        (
+            YOUNG_CROP,
+            [
+                "block/wheat_stage4",
+                "block/wheat_stage4",
+                "block/wheat_stage4",
+            ],
+        ),
+        (
+            RIPE_CROP,
+            [
+                "block/wheat_stage7",
+                "block/wheat_stage7",
+                "block/wheat_stage7",
+            ],
+        ),
+    ];
+    let mut cache = BTreeMap::new();
+    let grass_tint = tint(archives, false)?;
+    let mut bake = |layer: u32, name: &str, color: [u8; 4]| -> PackResult<()> {
+        if !cache.contains_key(name) {
+            let path = format!("assets/minecraft/textures/{name}.png");
+            let image = entry(archives, &path)?
+                .map(|bytes| png(&bytes))
+                .transpose()?;
+            cache.insert(name.to_owned(), image);
+        }
+        let Some(image) = &cache[name] else {
+            return Ok(());
+        };
+        if image.height < image.width {
+            return Err(format!("texture has no square frame: {name}").into());
+        }
+        let edge = TILE_EDGE as usize;
+        let start = layer as usize * TILE_BYTES;
+        for (index, output) in pixels[start..start + TILE_BYTES]
+            .chunks_exact_mut(4)
+            .enumerate()
+        {
+            let x = (index % edge) * image.width / edge;
+            let y = (index / edge) * image.width / edge;
+            let rgba = image.pixels[y * image.width + x];
+            for (channel, target) in output.iter_mut().enumerate() {
+                *target = (u16::from(rgba[channel]) * u16::from(color[channel]) / 255) as u8;
+            }
+        }
+        Ok(())
+    };
+    for stage in 0..CRACK_STAGES {
+        bake(
+            CRACK_START + stage,
+            &format!("block/destroy_stage_{stage}"),
+            [255; 4],
+        )?;
+    }
+    for stage in 0..8 {
+        bake(
+            wheat_layer(stage),
+            &format!("block/wheat_stage{stage}"),
+            [255; 4],
+        )?;
+    }
+    for &(state, textures) in TEXTURES {
+        let color = if matches!(state, WILD_GRASS | FERN | BUSH | SEAGRASS) {
+            grass_tint
+        } else {
+            [255; 4]
+        };
+        for (normal_y, texture) in [0, 1, -1].into_iter().zip(textures) {
+            bake(face_layer(state, normal_y), texture, color)?;
+        }
+    }
+    for (_, normal) in CUBE_FACES {
+        let texture = match normal {
+            [0, 1, 0] => "block/crafting_table_top",
+            [0, -1, 0] => "block/oak_planks",
+            [0, 0, -1] | [1, 0, 0] => "block/crafting_table_front",
+            _ => "block/crafting_table_side",
+        };
+        bake(
+            surface_layer(CRAFTING_TABLE, normal, false),
+            texture,
+            [255; 4],
+        )?;
+    }
+    for &(item, name, _) in ITEM_TILES {
+        let layer = item_tile(item).expect("listed items have a tile");
+        bake(layer, &format!("item/{name}"), [255; 4])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    fn archive(entries: &[(&str, &[u8])]) -> ZipArchive<Cursor<Vec<u8>>> {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for &(path, bytes) in entries {
+            writer
+                .start_file(path, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        ZipArchive::new(writer.finish().unwrap()).unwrap()
+    }
+
+    fn image(color: [u8; 4]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, TILE_EDGE, TILE_EDGE);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&color.repeat(TILE_BYTES / 4))
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn model_inheritance_keeps_stone_cobblestone_and_iron_ore_distinct_after_an_override() {
+        let base = image([11, 22, 33, 255]);
+        let override_color = [79, 104, 39, 255];
+        let overlay = image(override_color);
+        let faces: serde_json::Map<_, _> = CUBE_FACES
+            .iter()
+            .map(|&(name, _)| (name.to_string(), serde_json::json!({"texture": "#face"})))
+            .collect();
+        let parent = serde_json::to_vec(&serde_json::json!({
+            "elements": [{"from":[0,0,0], "to":[16,16,16], "faces":faces}]
+        }))
+        .unwrap();
+        let state = br#"{"variants":{"":{"model":"minecraft:block/cube_color"}}}"#;
+        let child = br#"{"parent":"block/cube_fixture","textures":{"face":"block/color"}}"#;
+        let cobble_state = br#"{"variants":{"":{"model":"minecraft:block/cobble_fixture"}}}"#;
+        let cobble_model =
+            br#"{"parent":"block/cube_fixture","textures":{"face":"block/cobblestone"}}"#;
+        let cobble_color = [82, 71, 54, 255];
+        let cobble = image(cobble_color);
+        let ore_state = br#"{"variants":{"":{"model":"minecraft:block/iron_fixture"}}}"#;
+        let ore_model = br#"{"parent":"block/cube_fixture","textures":{"face":"block/iron_ore"}}"#;
+        let ore_color = [154, 111, 93, 255];
+        let ore = image(ore_color);
+        let texture_path = "assets/minecraft/textures/block/color.png";
+        let mut sources = [
+            archive(&[
+                (texture_path, &overlay),
+                (
+                    "assets/minecraft/textures/block/destroy_stage_0.png",
+                    &overlay,
+                ),
+            ]),
+            archive(&[
+                ("assets/minecraft/blockstates/stone.json", state),
+                ("assets/minecraft/models/block/cube_color.json", child),
+                ("assets/minecraft/models/block/cube_fixture.json", &parent),
+                (texture_path, &base),
+                (
+                    "assets/minecraft/blockstates/cobblestone.json",
+                    cobble_state,
+                ),
+                (
+                    "assets/minecraft/models/block/cobble_fixture.json",
+                    cobble_model,
+                ),
+                ("assets/minecraft/textures/block/cobblestone.png", &cobble),
+                ("assets/minecraft/blockstates/iron_ore.json", ore_state),
+                ("assets/minecraft/models/block/iron_fixture.json", ore_model),
+                ("assets/minecraft/textures/block/iron_ore.png", &ore),
+            ]),
+        ];
+        let baked = bake_pack(&mut sources).unwrap();
+        assert_eq!(baked.models, 3);
+        let crack = CRACK_START as usize * TILE_BYTES;
+        assert_eq!(&baked.pixels[crack..crack + 4], &override_color);
+        for &(_, normal) in &CUBE_FACES {
+            let layer = surface_layer(STONE, normal, false) as usize;
+            assert_eq!(
+                &baked.pixels[layer * TILE_BYTES..layer * TILE_BYTES + 4],
+                &override_color
+            );
+            let cobble_layer = surface_layer(COBBLESTONE, normal, false) as usize;
+            assert_ne!(layer, cobble_layer);
+            assert_eq!(
+                &baked.pixels[cobble_layer * TILE_BYTES..cobble_layer * TILE_BYTES + 4],
+                &cobble_color
+            );
+            let ore_layer = surface_layer(IRON_ORE, normal, false) as usize;
+            assert_eq!(
+                &baked.pixels[ore_layer * TILE_BYTES..ore_layer * TILE_BYTES + 4],
+                &ore_color
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_resource_names_and_unmapped_archives() {
+        assert!(asset_path("../outside", "textures", "block/", "png").is_err());
+        assert!(bake_pack(&mut [archive(&[])]).is_err());
+    }
+
+    #[test]
+    fn chest_atlas_keeps_lid_top_underside_and_interior_separate() {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 64, 64);
+        encoder.set_color(png::ColorType::Rgba);
+        let coordinates: Vec<_> = (0_u8..64)
+            .flat_map(|y| (0_u8..64).flat_map(move |x| [x, y, 0, 255]))
+            .collect();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&coordinates)
+            .unwrap();
+        let mut files = [archive(&[(
+            "assets/minecraft/textures/entity/chest/normal.png",
+            &bytes,
+        )])];
+        let mut baked = default_pixels();
+        bake_bin_atlas(&mut files, &mut baked).unwrap();
+        for (layer, x, y) in [
+            (BIN_LID_FACES[0], 14, 0),
+            (BIN_LID_FACES[1], 28, 0),
+            (BIN_BODY_FACES[1], 28, 19),
+            (BIN_LID_FACES[2], 42, 18),
+            (BIN_BODY_FACES[2], 42, 42),
+            (BIN_LATCH, 4, 4),
+        ] {
+            let offset = layer as usize * TILE_BYTES;
+            assert_eq!(&baked[offset..offset + 4], &[x, y, 0, 255]);
+            let [width, _] = bin_tile_size(layer);
+            for column in 0..width {
+                assert_eq!(baked[offset + column * 4], x + column as u8);
+            }
+        }
+    }
+
+    #[test]
+    fn water_surface_uses_explicit_frames_and_tick_durations() {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, TILE_EDGE, 2 * TILE_EDGE);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut pixels = [10, 20, 30, 190].repeat(TILE_BYTES / 4);
+        pixels.extend([40, 50, 60, 170].repeat(TILE_BYTES / 4));
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
+        let mut files = [archive(&[
+            ("assets/minecraft/textures/block/water_still.png", &bytes),
+            (
+                "assets/minecraft/textures/block/water_still.png.mcmeta",
+                br#"{"animation":{"frametime":2,"frames":[1,{"index":0,"time":3}]}}"#,
+            ),
+        ])];
+        let animation = fluid_surface(&mut files, FluidKind::Water)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&animation.at(1).1[..4], &[9, 23, 53, 170]);
+        assert_eq!(&animation.at(2).1[..4], &[2, 9, 26, 190]);
+        assert_eq!(animation.at(5).0, 1);
+    }
+}

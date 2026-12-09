@@ -1,0 +1,1227 @@
+use std::{
+    collections::BTreeMap,
+    fs::OpenOptions,
+    path::Path,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+
+use bytemuck::{Pod, Zeroable};
+use engine_core::{
+    BlockPosition, OutputBin, Player, RayHit, SectionPosition, Weather, lighting::LightLevel,
+};
+use glam::{Mat4, Vec3};
+use wgpu::{CurrentSurfaceTexture, util::DeviceExt};
+use winit::window::Window;
+
+use crate::{
+    actor::{ActorVertex, HeldItemMeshes},
+    font,
+    hud::HudVertex,
+    light,
+    materials::{self, TILE_BYTES, TILE_EDGE, TILE_LAYERS},
+    mesh::{EntityInstance, Vertex, bin_model, entity_cube},
+    resource_pack::{PackPixels, SurfaceAnimation},
+    view::{DEFAULT_RADIUS, DistanceFog, Frustum, Interest},
+};
+
+type GraphicResult<T> = Result<T, Box<dyn std::error::Error>>;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
+const TILES_PER_SLICE: u32 = 4;
+const MATERIAL_EXTENT: wgpu::Extent3d = wgpu::Extent3d {
+    width: TILE_EDGE * TILES_PER_SLICE,
+    height: TILE_EDGE,
+    depth_or_array_layers: TILE_LAYERS.div_ceil(TILES_PER_SLICE),
+};
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct View {
+    projection_view: [[f32; 4]; 4],
+    sky_direction: [[f32; 4]; 4],
+    selection_min: [f32; 4],
+    selection_max: [f32; 4],
+    viewport: [f32; 4],
+    lighting: [f32; 4],
+    clock: [f32; 4],
+    fog_camera: [f32; 4],
+    mining: [f32; 4],
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PassDepth {
+    Write,
+    ReadOnly,
+    Overlay,
+    Hands,
+    Outline,
+}
+
+struct SectionGeometry {
+    solid: Option<(wgpu::Buffer, u32)>,
+    blended: Option<(Vec<Vertex>, Vec<Vec3>)>,
+    light: Vec<LightLevel>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct PresentTiming {
+    pub acquire_us: u64,
+    pub submit_present_us: u64,
+    pub surface_misses: u64,
+    pub failed_acquire_us: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct BinInstance {
+    origin: [f32; 3],
+    progress: [f32; 2],
+    facing: u32,
+    light: u32,
+}
+
+impl SectionGeometry {
+    fn bytes(&self) -> u64 {
+        self.solid.as_ref().map_or(0, |(buffer, _)| buffer.size())
+            + self.blended.as_ref().map_or(0, |(vertices, _)| {
+                std::mem::size_of_val(vertices.as_slice()) as u64
+            })
+    }
+}
+
+pub struct Renderer {
+    instance: wgpu::Instance,
+    surface: wgpu::Surface<'static>,
+    window: Arc<Window>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    depth: wgpu::TextureView,
+    terrain: wgpu::RenderPipeline,
+    sky: wgpu::RenderPipeline,
+    entity_pipeline: wgpu::RenderPipeline,
+    entity_cube: wgpu::Buffer,
+    bin_pipeline: wgpu::RenderPipeline,
+    bin_geometry: wgpu::Buffer,
+    bin_vertices: u32,
+    translucent: wgpu::RenderPipeline,
+    crosshair: wgpu::RenderPipeline,
+    outline: wgpu::RenderPipeline,
+    hud: wgpu::RenderPipeline,
+    hands: wgpu::RenderPipeline,
+    hud_buffer: DynamicBuffer,
+    hand_buffer: DynamicBuffer,
+    drop_buffer: DynamicBuffer,
+    bin_buffer: DynamicBuffer,
+    bin_instances: Vec<BinInstance>,
+    moving_lids: usize,
+    blend_buffer: DynamicBuffer,
+    blend_vertices: Vec<Vertex>,
+    blended_faces: usize,
+    view: wgpu::Buffer,
+    binding: wgpu::BindGroup,
+    tiles: wgpu::Texture,
+    held_items: HeldItemMeshes,
+    material_revision: u64,
+    surface_animations: Vec<(Vec<u32>, SurfaceAnimation, Option<usize>)>,
+    sections: BTreeMap<SectionPosition, SectionGeometry>,
+    section_bytes: u64,
+    render_radius: u32,
+    visible_sections: usize,
+    daylight: f32,
+    flat_lighting: bool,
+    animation_tick: (u64, f32),
+    weather: Weather,
+    minimized: bool,
+    capture_supported: bool,
+    measure_present: bool,
+    present_timing: PresentTiming,
+    missed_surfaces: (u64, u64),
+}
+
+impl Renderer {
+    pub fn new(window: Arc<Window>, vsync: bool) -> GraphicResult<Self> {
+        if let Some(requested) = wgpu::Backends::from_env() {
+            let available = requested & (wgpu::Backends::DX12 | wgpu::Backends::VULKAN);
+            if available.is_empty() {
+                return Err("WGPU_BACKEND must select dx12 or vulkan for this client".into());
+            }
+            return Self::with_backend(window, available, vsync);
+        }
+        match Self::with_backend(window.clone(), wgpu::Backends::DX12, vsync) {
+            Ok(renderer) => Ok(renderer),
+            Err(dx12) => Self::with_backend(window, wgpu::Backends::VULKAN, vsync)
+                .map_err(|vulkan| format!("DX12: {dx12}; Vulkan: {vulkan}").into()),
+        }
+    }
+
+    fn with_backend(
+        window: Arc<Window>,
+        backends: wgpu::Backends,
+        vsync: bool,
+    ) -> GraphicResult<Self> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let surface = instance.create_surface(window.clone())?;
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        }))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+        let size = window.inner_size();
+        let capture_supported = surface
+            .get_capabilities(&adapter)
+            .usages
+            .contains(wgpu::TextureUsages::COPY_SRC);
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .ok_or("display surface has no compatible configuration")?;
+        if vsync {
+            config.present_mode = wgpu::PresentMode::Fifo;
+            config.desired_maximum_frame_latency = 1;
+        }
+        surface.configure(&device, &config);
+        let depth = depth_texture(&device, config.width, config.height);
+        let view = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("camera and selection"),
+            size: size_of::<View>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    count: None,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    count: None,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    count: None,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    count: None,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                },
+            ],
+        });
+        let tiles = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("block material tiles"),
+            size: MATERIAL_EXTENT,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let tile_view = tiles.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let tile_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let default_tiles = materials::default_pixels();
+        upload_tiles(&queue, &tiles, &default_tiles);
+        let held_items = HeldItemMeshes::from_pixels(&default_tiles);
+        let glyph_extent = wgpu::Extent3d {
+            width: font::ATLAS_EDGE,
+            height: font::ATLAS_EDGE,
+            depth_or_array_layers: 1,
+        };
+        let glyphs = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("UI glyph coverage"),
+            size: glyph_extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            glyphs.as_image_copy(),
+            font::pixels(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(font::ATLAS_EDGE),
+                rows_per_image: Some(font::ATLAS_EDGE),
+            },
+            glyph_extent,
+        );
+        let glyph_view = glyphs.create_view(&Default::default());
+        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: view.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&tile_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&tile_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&glyph_view),
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
+        let vertex_layout = [wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2, 3 => Uint32, 4 => Uint32],
+        }];
+        let hud_layout = [wgpu::VertexBufferLayout {
+            array_stride: size_of::<HudVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4, 2 => Float32x2, 3 => Uint32],
+        }];
+        let hand_layout = [wgpu::VertexBufferLayout {
+            array_stride: size_of::<ActorVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x2, 3 => Uint32],
+        }];
+        let target = [Some(wgpu::ColorTargetState {
+            format: config.format,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let pipeline = |vertex, fragment, buffers, depth: PassDepth| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(vertex),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vertex),
+                    buffers,
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    targets: &target,
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: matches!(depth, PassDepth::Write | PassDepth::ReadOnly)
+                        .then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(matches!(depth, PassDepth::Write | PassDepth::Hands)),
+                    depth_compare: Some(if depth == PassDepth::Overlay {
+                        wgpu::CompareFunction::Always
+                    } else {
+                        wgpu::CompareFunction::Less
+                    }),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let terrain = pipeline(
+            "terrain_vertex",
+            "terrain_fragment",
+            &vertex_layout,
+            PassDepth::Write,
+        );
+        let sky = pipeline("sky_vertex", "sky_fragment", &[], PassDepth::Overlay);
+        let instance_layout = wgpu::VertexBufferLayout {
+            array_stride: size_of::<EntityInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![5 => Float32x3, 6 => Float32, 7 => Uint32x3, 8 => Float32, 9 => Uint32, 10 => Float32x2],
+        };
+        let entity_layout = [vertex_layout[0].clone(), instance_layout];
+        let entity_pipeline = pipeline(
+            "entity_vertex",
+            "entity_fragment",
+            &entity_layout,
+            PassDepth::Write,
+        );
+        let entity_cube = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("shared entity cube"),
+            contents: bytemuck::cast_slice(&entity_cube()),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let bin_layout = [
+            vertex_layout[0].clone(),
+            wgpu::VertexBufferLayout {
+                array_stride: size_of::<BinInstance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![5 => Float32x3, 6 => Float32x2, 7 => Uint32, 8 => Uint32],
+            },
+        ];
+        let bin_pipeline = pipeline(
+            "bin_vertex",
+            "terrain_fragment",
+            &bin_layout,
+            PassDepth::Write,
+        );
+        let model = bin_model();
+        let bin_vertices = model.len() as u32;
+        let bin_geometry = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("shared output bin and lid"),
+            contents: bytemuck::cast_slice(&model),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let translucent = pipeline(
+            "terrain_vertex",
+            "terrain_fragment",
+            &vertex_layout,
+            PassDepth::ReadOnly,
+        );
+        let crosshair = pipeline(
+            "crosshair_vertex",
+            "crosshair_fragment",
+            &[],
+            PassDepth::Overlay,
+        );
+        let outline = pipeline(
+            "outline_vertex",
+            "outline_fragment",
+            &[],
+            PassDepth::Outline,
+        );
+        let hud = pipeline(
+            "hud_vertex",
+            "hud_fragment",
+            &hud_layout,
+            PassDepth::Overlay,
+        );
+        let hands = pipeline(
+            "hand_vertex",
+            "hand_fragment",
+            &hand_layout,
+            PassDepth::Hands,
+        );
+        let info = adapter.get_info();
+        println!(
+            "Graphics: {} ({:?}), {:?}",
+            info.name, info.backend, config.present_mode
+        );
+        Ok(Self {
+            instance,
+            surface,
+            window,
+            device,
+            queue,
+            config,
+            depth,
+            terrain,
+            sky,
+            entity_pipeline,
+            entity_cube,
+            bin_pipeline,
+            bin_geometry,
+            bin_vertices,
+            translucent,
+            crosshair,
+            outline,
+            hud,
+            hands,
+            hud_buffer: DynamicBuffer::default(),
+            hand_buffer: DynamicBuffer::default(),
+            drop_buffer: DynamicBuffer::default(),
+            bin_buffer: DynamicBuffer::default(),
+            bin_instances: Vec::new(),
+            moving_lids: 0,
+            blend_buffer: DynamicBuffer::default(),
+            blend_vertices: Vec::new(),
+            blended_faces: 0,
+            view,
+            binding,
+            tiles,
+            held_items,
+            material_revision: 0,
+            surface_animations: Vec::new(),
+            sections: BTreeMap::new(),
+            section_bytes: 0,
+            render_radius: DEFAULT_RADIUS,
+            visible_sections: 0,
+            daylight: light::daylight(0),
+            flat_lighting: false,
+            animation_tick: (0, 0.0),
+            weather: Weather::CLEAR,
+            minimized: size.width == 0 || size.height == 0,
+            capture_supported,
+            measure_present: false,
+            present_timing: PresentTiming::default(),
+            missed_surfaces: (0, 0),
+        })
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.minimized = width == 0 || height == 0;
+        if self.minimized {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+        self.depth = depth_texture(&self.device, width, height);
+    }
+
+    pub fn upload(
+        &mut self,
+        section: SectionPosition,
+        vertices: Vec<Vertex>,
+        light: Vec<LightLevel>,
+    ) {
+        if vertices.is_empty() {
+            self.unload_section(section);
+            return;
+        }
+        let (solid, blended): (Vec<_>, Vec<_>) = if vertices
+            .iter()
+            .any(|vertex| materials::is_blended_layer(vertex.layer))
+        {
+            vertices
+                .into_iter()
+                .partition(|vertex| !materials::is_blended_layer(vertex.layer))
+        } else {
+            (vertices, Vec::new())
+        };
+        let upload = |data: &[Vertex]| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("section geometry"),
+                    contents: bytemuck::cast_slice(data),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        };
+        let solid = (!solid.is_empty()).then(|| (upload(&solid), solid.len() as u32));
+        let blended = (!blended.is_empty()).then(|| {
+            let centers = blended
+                .chunks_exact(6)
+                .map(|face| {
+                    face.iter().fold(Vec3::ZERO, |sum, vertex| {
+                        sum + Vec3::from_slice(&vertex.position)
+                    }) / 6.0
+                })
+                .collect();
+            (blended, centers)
+        });
+        let geometry = SectionGeometry {
+            solid,
+            blended,
+            light,
+        };
+        self.section_bytes += geometry.bytes();
+        if let Some(previous) = self.sections.insert(section, geometry) {
+            self.section_bytes -= previous.bytes();
+        }
+    }
+
+    fn light_at(
+        sections: &BTreeMap<SectionPosition, SectionGeometry>,
+        position: BlockPosition,
+    ) -> Option<LightLevel> {
+        let (page, index) = position.split();
+        sections.get(&page)?.light.get(index.offset()).copied()
+    }
+
+    pub fn point_light(&self, point: [f32; 3]) -> LightLevel {
+        let at = BlockPosition(point.map(|axis| axis.floor() as i32));
+        Self::light_at(&self.sections, at).unwrap_or(LightLevel::SKY)
+    }
+
+    pub fn hand_light(&self, eye: [f32; 3]) -> f32 {
+        let level = self.point_light(eye);
+        let brightness = |n: u8| {
+            let level = f32::from(n) / 15.0;
+            level / (4.0 - 3.0 * level)
+        };
+        (0.06 + 0.94 * self.daylight * brightness(level.sky()) + 0.83 * brightness(level.block()))
+            .min(1.0)
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+    pub fn has_geometry(&self) -> bool {
+        !self.sections.is_empty() || !self.bin_instances.is_empty()
+    }
+
+    pub fn clear_world(&mut self) {
+        self.sections.clear();
+        self.section_bytes = 0;
+        self.drop_buffer = DynamicBuffer::default();
+        self.bin_buffer = DynamicBuffer::default();
+        self.bin_instances = Vec::new();
+        self.moving_lids = 0;
+        self.blend_buffer = DynamicBuffer::default();
+        self.blend_vertices = Vec::new();
+        self.blended_faces = 0;
+        self.animation_tick = (0, 0.0);
+    }
+
+    pub fn unload_section(&mut self, section: SectionPosition) {
+        if let Some(geometry) = self.sections.remove(&section) {
+            self.section_bytes -= geometry.bytes();
+        }
+    }
+
+    pub fn set_render_radius(&mut self, radius: u32) {
+        self.render_radius = radius;
+    }
+
+    pub fn set_flat_lighting(&mut self, flat: bool) {
+        self.flat_lighting = flat;
+    }
+
+    pub fn blended_faces(&self) -> usize {
+        self.blended_faces
+    }
+
+    pub fn bin_stats(&self) -> (usize, usize, usize) {
+        (
+            self.bin_instances.len(),
+            self.moving_lids,
+            std::mem::size_of_val(self.bin_instances.as_slice()),
+        )
+    }
+
+    pub fn measure_present(&mut self) {
+        self.measure_present = true;
+    }
+
+    pub fn present_timing(&self) -> PresentTiming {
+        self.present_timing
+    }
+
+    pub fn view_stats(&self) -> (usize, usize, u64) {
+        (
+            self.sections.len(),
+            self.visible_sections,
+            self.section_bytes,
+        )
+    }
+
+    pub fn set_world_tick(&mut self, tick: u64, fraction: f32) {
+        self.daylight = light::daylight(tick);
+        self.animation_tick = (tick, fraction);
+        for (layers, animation, last) in &mut self.surface_animations {
+            let (index, frame) = animation.at(tick);
+            if *last != Some(index) {
+                *last = Some(index);
+                for &tile in layers.iter() {
+                    upload_tile(&self.queue, &self.tiles, tile, frame);
+                }
+            }
+        }
+    }
+
+    pub fn set_weather(&mut self, weather: Weather) {
+        self.weather = weather;
+    }
+
+    pub fn reload_materials(&mut self, path: &Path) -> GraphicResult<()> {
+        let pixels = materials::load_pixels(path)?;
+        self.replace_materials(&pixels);
+        Ok(())
+    }
+
+    pub fn reload_material_json(&mut self, source: &[u8]) -> GraphicResult<()> {
+        let pixels = materials::parse_pixels(source)?;
+        self.replace_materials(&pixels);
+        Ok(())
+    }
+
+    pub fn apply_pack(&mut self, pack: PackPixels) {
+        self.replace_materials(&pack.pixels);
+        self.surface_animations = pack
+            .surface_animations
+            .into_iter()
+            .map(|(layers, animation)| (layers, animation, None))
+            .collect();
+    }
+
+    pub fn material_revision(&self) -> u64 {
+        self.material_revision
+    }
+
+    fn replace_materials(&mut self, pixels: &[u8]) {
+        upload_tiles(&self.queue, &self.tiles, pixels);
+        self.held_items = HeldItemMeshes::from_pixels(pixels);
+        self.surface_animations.clear();
+        self.material_revision = self.material_revision.saturating_add(1);
+    }
+
+    pub(crate) fn held_item_meshes(&self) -> &HeldItemMeshes {
+        &self.held_items
+    }
+
+    pub fn draw_menu(&mut self, hud_vertices: &[HudVertex]) -> GraphicResult<bool> {
+        self.draw_frame(
+            None,
+            false,
+            0.0,
+            None,
+            None,
+            hud_vertices,
+            &[],
+            &[],
+            &[],
+            None,
+            false,
+        )
+    }
+
+    pub fn draw(
+        &mut self,
+        player: Player,
+        submerged: bool,
+        sprint_fov: f32,
+        selected: Option<RayHit>,
+        mining: Option<(BlockPosition, u32)>,
+        hud_vertices: &[HudVertex],
+        hand_vertices: &[ActorVertex],
+        drops: &[EntityInstance],
+        bins: &[OutputBin],
+        capture: Option<&Path>,
+        crosshair: bool,
+    ) -> GraphicResult<bool> {
+        self.draw_frame(
+            Some(player),
+            submerged,
+            sprint_fov,
+            selected,
+            mining,
+            hud_vertices,
+            hand_vertices,
+            drops,
+            bins,
+            capture,
+            crosshair,
+        )
+    }
+
+    fn draw_frame(
+        &mut self,
+        player: Option<Player>,
+        submerged: bool,
+        sprint_fov: f32,
+        selected: Option<RayHit>,
+        mining: Option<(BlockPosition, u32)>,
+        hud_vertices: &[HudVertex],
+        hand_vertices: &[ActorVertex],
+        drops: &[EntityInstance],
+        bins: &[OutputBin],
+        capture: Option<&Path>,
+        crosshair: bool,
+    ) -> GraphicResult<bool> {
+        if self.minimized {
+            return Ok(false);
+        }
+        if capture.is_some() && !self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+            if !self.capture_supported {
+                return Err("this display surface cannot capture rendered frames".into());
+            }
+            self.config.usage |= wgpu::TextureUsages::COPY_SRC;
+            self.surface.configure(&self.device, &self.config);
+        }
+        let acquire_start = self.measure_present.then(Instant::now);
+        let texture = self.surface.get_current_texture();
+        let acquire_us = acquire_start.map_or(0, |start| start.elapsed().as_micros() as u64);
+        if self.measure_present && !matches!(&texture, CurrentSurfaceTexture::Success(_)) {
+            self.missed_surfaces.0 += 1;
+            self.missed_surfaces.1 += acquire_us;
+        }
+        let frame = match texture {
+            CurrentSurfaceTexture::Success(frame) => frame,
+            CurrentSurfaceTexture::Suboptimal(frame) => {
+                drop(frame);
+                self.surface.configure(&self.device, &self.config);
+                return Ok(false);
+            }
+            CurrentSurfaceTexture::Outdated => {
+                self.surface.configure(&self.device, &self.config);
+                return Ok(false);
+            }
+            CurrentSurfaceTexture::Lost => {
+                self.surface = self.instance.create_surface(self.window.clone())?;
+                self.surface.configure(&self.device, &self.config);
+                return Ok(false);
+            }
+            CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(false),
+            CurrentSurfaceTexture::Validation => {
+                return Err("render surface validation failed".into());
+            }
+        };
+        let width = self.config.width as f32;
+        let height = self.config.height as f32;
+        let (projection_view, sky_direction) =
+            player.map_or((Mat4::IDENTITY, Mat4::IDENTITY), |player| {
+                let eye = Vec3::from_slice(&player.eye());
+                let direction = Vec3::from_slice(&player.direction());
+                let far = (24.0 * (self.render_radius + 1) as f32).max(256.0);
+                let projection = Mat4::perspective_rh(
+                    (67.0 + sprint_fov).to_radians(),
+                    width / height,
+                    0.06,
+                    far,
+                );
+                (
+                    projection * Mat4::look_at_rh(eye, eye + direction, Vec3::Y),
+                    (projection * Mat4::look_at_rh(Vec3::ZERO, direction, Vec3::Y)).inverse(),
+                )
+            });
+        let [selection_min, selection_max] = selected.map_or([[0.0; 4]; 2], |hit| {
+            let coordinates = hit.block.0.map(|coordinate| coordinate as f32);
+            hit.selection.map(|bounds| {
+                let [x, y, z] = std::array::from_fn(|axis| coordinates[axis] + bounds[axis]);
+                [x, y, z, 0.0]
+            })
+        });
+        let daylight = if player.is_some() { self.daylight } else { 1.0 };
+        let cloud_cover = player.map_or(0.0, |_| self.weather.cloud_cover);
+        let daylight_color = f64::from(daylight);
+        let clouds = f64::from(cloud_cover);
+        let (tick, fraction) = self.animation_tick;
+        let fog = DistanceFog::new(player.map_or([0.0; 3], Player::eye), self.render_radius);
+        let [x, y, z] = fog.eye;
+        let uniforms = View {
+            projection_view: projection_view.to_cols_array_2d(),
+            sky_direction: sky_direction.to_cols_array_2d(),
+            selection_min,
+            selection_max,
+            viewport: [2.0 / width, 2.0 / height, 0.0, 0.0],
+            lighting: [
+                daylight,
+                cloud_cover,
+                fraction * 0.1,
+                if capture.is_some() { 0.0 } else { fraction },
+            ],
+            clock: [
+                (tick % 24_000) as f32 / 24_000.0,
+                fog.start,
+                f32::from(self.flat_lighting),
+                f32::from(submerged),
+            ],
+            fog_camera: [x, y, z, fog.end],
+            mining: mining.map_or([0.0; 4], |(position, stage)| {
+                let [x, y, z] = position.0.map(|axis| axis as f32);
+                [x, y, z, (materials::CRACK_START + stage) as f32]
+            }),
+        };
+        self.queue
+            .write_buffer(&self.view, 0, bytemuck::bytes_of(&uniforms));
+        let color = frame.texture.create_view(&Default::default());
+        let hud = self
+            .hud_buffer
+            .write(&self.device, &self.queue, hud_vertices);
+        let hands = self
+            .hand_buffer
+            .write(&self.device, &self.queue, hand_vertices);
+        let drops = self.drop_buffer.write(&self.device, &self.queue, drops);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let interest = player.map(|player| Interest::around(player, self.render_radius));
+        let frustum = Frustum::new(projection_view);
+        self.bin_instances.clear();
+        self.moving_lids = 0;
+        let lid_tick = if capture.is_some() {
+            tick
+        } else {
+            tick.saturating_sub(1)
+        };
+        if let Some(interest) = interest {
+            for bin in bins {
+                if !interest.includes(bin.position.split().0) {
+                    continue;
+                }
+                let origin = bin.position.0.map(|v| v as f32);
+                let [x, y, z] = origin;
+                if frustum.includes_bounds([x - 0.2, y, z - 0.2], [x + 1.2, y + 2.0, z + 1.2]) {
+                    let progress = bin.lid_progress(lid_tick);
+                    self.moving_lids += usize::from(progress[0] != progress[1]);
+                    self.bin_instances.push(BinInstance {
+                        origin,
+                        progress,
+                        facing: bin.facing as u32,
+                        light: bin
+                            .position
+                            .checked_offset([0, 1, 0])
+                            .and_then(|position| Self::light_at(&self.sections, position))
+                            .or_else(|| Self::light_at(&self.sections, bin.position))
+                            .unwrap_or(LightLevel::SKY)
+                            .packed(),
+                    });
+                }
+            }
+        }
+        let bins = self
+            .bin_buffer
+            .write(&self.device, &self.queue, &self.bin_instances);
+        let visible: Vec<_> = self
+            .sections
+            .iter()
+            .filter_map(|(&position, geometry)| {
+                (interest.is_some_and(|view| view.includes(position))
+                    && fog.includes(position)
+                    && frustum.includes(position))
+                .then_some(geometry)
+            })
+            .collect();
+        self.visible_sections = visible.len();
+        self.blend_vertices.clear();
+        if let Some(player) = player {
+            let eye = Vec3::from_slice(&player.eye());
+            let view_axis = Vec3::from_slice(&player.direction());
+            let mut surfaces = Vec::new();
+            for (vertices, centers) in visible
+                .iter()
+                .filter_map(|section| section.blended.as_ref())
+            {
+                surfaces.extend(
+                    centers
+                        .iter()
+                        .zip(vertices.chunks_exact(6))
+                        .map(|(center, face)| ((*center - eye).dot(view_axis), face)),
+                );
+            }
+            // Preserve face order for alpha blending, then submit the sorted faces together.
+            surfaces.sort_by(|left, right| right.0.total_cmp(&left.0));
+            for (_, face) in surfaces {
+                self.blend_vertices.extend_from_slice(face);
+            }
+        }
+        self.blended_faces = self.blend_vertices.len() / 6;
+        let blend = self
+            .blend_buffer
+            .write(&self.device, &self.queue, &self.blend_vertices);
+        let draw_overlay = |pass: &mut wgpu::RenderPass<'_>| {
+            if let Some((buffer, count)) = hud {
+                pass.set_pipeline(&self.hud);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..count, 0..1);
+            }
+            if crosshair && capture.is_none() {
+                pass.set_pipeline(&self.crosshair);
+                pass.draw(0..12, 0..1);
+            }
+        };
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.015 + (0.165 - 0.022 * clouds) * daylight_color,
+                            g: 0.025 + (0.305 - 0.118 * clouds) * daylight_color,
+                            b: 0.06 + (0.32 - 0.105 * clouds) * daylight_color,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    stencil_ops: None,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &self.binding, &[]);
+            if player.is_some() {
+                pass.set_pipeline(&self.sky);
+                pass.draw(0..3, 0..1);
+                pass.set_pipeline(&self.terrain);
+                for (buffer, count) in visible.iter().filter_map(|section| section.solid.as_ref()) {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..*count, 0..1);
+                }
+                if let Some((buffer, count)) = drops {
+                    pass.set_pipeline(&self.entity_pipeline);
+                    pass.set_vertex_buffer(0, self.entity_cube.slice(..));
+                    pass.set_vertex_buffer(1, buffer.slice(..));
+                    pass.draw(0..36, 0..count);
+                }
+                if let Some((buffer, count)) = bins {
+                    pass.set_pipeline(&self.bin_pipeline);
+                    pass.set_vertex_buffer(0, self.bin_geometry.slice(..));
+                    pass.set_vertex_buffer(1, buffer.slice(..));
+                    pass.draw(0..self.bin_vertices, 0..count);
+                }
+
+                if let Some((buffer, count)) = blend {
+                    pass.set_pipeline(&self.translucent);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..count, 0..1);
+                }
+                if selected.is_some() {
+                    pass.set_pipeline(&self.outline);
+                    pass.draw(0..72, 0..1);
+                }
+            }
+            if hands.is_none() {
+                draw_overlay(&mut pass);
+            }
+        }
+        if let Some((buffer, count)) = hands {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("first-person model"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    stencil_ops: None,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &self.binding, &[]);
+            pass.set_pipeline(&self.hands);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..count, 0..1);
+            draw_overlay(&mut pass);
+        }
+        let readback = capture
+            .map(|_| self.copy_frame(&mut encoder, &frame.texture))
+            .transpose()?;
+        let submit_start = self.measure_present.then(Instant::now);
+        let submitted = self.queue.submit([encoder.finish()]);
+        self.window.pre_present_notify();
+        frame.present();
+        if let Some(start) = submit_start {
+            let (surface_misses, failed_acquire_us) = std::mem::take(&mut self.missed_surfaces);
+            self.present_timing = PresentTiming {
+                acquire_us,
+                submit_present_us: start.elapsed().as_micros() as u64,
+                surface_misses,
+                failed_acquire_us,
+            };
+        }
+        if let Some((path, (buffer, stride))) = capture.zip(readback) {
+            self.save_frame(path, &buffer, stride, submitted)?;
+        }
+        Ok(true)
+    }
+
+    fn copy_frame(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Texture,
+    ) -> GraphicResult<(wgpu::Buffer, u32)> {
+        let [width, height] = [self.config.width, self.config.height];
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let stride = (width * 4).div_ceil(align) * align;
+        let size = u64::from(stride) * u64::from(height);
+        if size > 64 * 1024 * 1024 {
+            return Err("capture exceeds the 64 MiB readback limit".into());
+        }
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("reference frame"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            source.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        Ok((buffer, stride))
+    }
+
+    fn save_frame(
+        &self,
+        path: &Path,
+        buffer: &wgpu::Buffer,
+        stride: u32,
+        submitted: wgpu::SubmissionIndex,
+    ) -> GraphicResult<()> {
+        let bgra = match self.config.format {
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => true,
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => false,
+            _ => return Err("capture needs an 8-bit RGBA or BGRA display surface".into()),
+        };
+        let (ready, mapped) = mpsc::sync_channel(1);
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = ready.send(result);
+        });
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submitted),
+            timeout: Some(Duration::from_secs(10)),
+        })?;
+        mapped.recv_timeout(Duration::from_secs(1))??;
+        let data = slice.get_mapped_range();
+        let width_bytes = self.config.width as usize * 4;
+        let mut pixels = Vec::with_capacity(width_bytes * self.config.height as usize);
+        for row in data.chunks_exact(stride as usize) {
+            pixels.extend_from_slice(&row[..width_bytes]);
+        }
+        drop(data);
+        buffer.unmap();
+        if bgra {
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+        }
+        let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let mut encoder = png::Encoder::new(file, self.config.width, self.config.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.write_header()?.write_image_data(&pixels)?;
+        Ok(())
+    }
+}
+
+fn upload_tiles(queue: &wgpu::Queue, texture: &wgpu::Texture, pixels: &[u8]) {
+    debug_assert_eq!(pixels.len(), TILE_LAYERS as usize * TILE_BYTES);
+    for (tile, image) in pixels.chunks_exact(TILE_BYTES).enumerate() {
+        upload_tile(queue, texture, tile as u32, image);
+    }
+}
+
+fn upload_tile(queue: &wgpu::Queue, texture: &wgpu::Texture, tile: u32, pixels: &[u8]) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: (tile % TILES_PER_SLICE) * TILE_EDGE,
+                y: 0,
+                z: tile / TILES_PER_SLICE,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(TILE_EDGE * 4),
+            rows_per_image: Some(TILE_EDGE),
+        },
+        wgpu::Extent3d {
+            width: TILE_EDGE,
+            height: TILE_EDGE,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+#[derive(Default)]
+struct DynamicBuffer {
+    buffer: Option<wgpu::Buffer>,
+    capacity: u64,
+}
+
+impl DynamicBuffer {
+    fn write<T: Pod>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertices: &[T],
+    ) -> Option<(&wgpu::Buffer, u32)> {
+        if vertices.is_empty() {
+            return None;
+        }
+        let data = bytemuck::cast_slice(vertices);
+        let length = data.len() as u64;
+        if self.capacity < length {
+            self.capacity = length.next_power_of_two();
+            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("dynamic vertices"),
+                size: self.capacity,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let buffer = self.buffer.as_ref().expect("vertex storage was allocated");
+        queue.write_buffer(buffer, 0, data);
+        Some((buffer, vertices.len() as u32))
+    }
+}
+
+fn depth_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("depth"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}

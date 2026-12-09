@@ -1,0 +1,2249 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::mpsc::{self, Receiver, SyncSender, TrySendError},
+    thread,
+    time::{Duration, Instant},
+};
+
+use block_mesh::{
+    RIGHT_HANDED_Y_UP_CONFIG, UnitQuadBuffer, UnorientedQuad, UnorientedUnitQuad, Voxel,
+    VoxelVisibility, ndshape::ConstShape, visible_block_faces,
+};
+use bytemuck::{Pod, Zeroable};
+use engine_core::{
+    AIR, BlockPosition, BlockState, DenseSection, FireShape, GroundDrop, Projectile, RayHit,
+    SECTION_EDGE, SectionPosition, Survival, TerrainPreview, World, WorldBounds,
+    content::{
+        self, BUSH, CROP, FARMLAND, FERN, FIRE, FROSTED_GLASS, FluidKind, GLASS, GLASS_PANE,
+        HOPPER, ICE, LEAVES, OUTPUT_BIN, RIPE_CROP, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, STONE,
+        TINTED_GLASS, TORCH, WILD_GRASS, WOOD_SLAB, YOUNG_CROP,
+    },
+    lighting::{self, LightCell, LightLevel, SKY_COLUMN_COUNT, SkyColumn},
+};
+
+use crate::{
+    light::{Cell, EDGE, Halo, PADDING},
+    materials::{
+        BIN_LATCH, TILE_EDGE, bin_layer, bin_tile_size, flow_layer, item_sprite, surface_layer,
+        wheat_layer,
+    },
+    view::Interest,
+};
+
+const CACHE_GRACE: Duration = Duration::from_millis(250);
+
+impl Voxel for Cell {
+    fn get_visibility(&self) -> VoxelVisibility {
+        match self.0 {
+            None
+            | Some(
+                AIR | OUTPUT_BIN | FIRE | WILD_GRASS | FERN | BUSH | SEAGRASS | SEA_PICKLE | TORCH
+                | GLASS_PANE | HOPPER | CROP | YOUNG_CROP | RIPE_CROP,
+            ) => VoxelVisibility::Empty,
+            Some(state)
+                if content::is_plant(state)
+                    || FluidKind::at(state).is_some()
+                    || matches!(
+                        state,
+                        LEAVES
+                            | FROSTED_GLASS
+                            | GLASS
+                            | TINTED_GLASS
+                            | ICE
+                            | WOOD_SLAB
+                            | SNOW
+                            | FARMLAND
+                    ) =>
+            {
+                VoxelVisibility::Translucent
+            }
+            Some(_) => VoxelVisibility::Opaque,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Vertex {
+    pub position: [f32; 3],
+    pub light: f32,
+    pub uv: [f32; 2],
+    pub layer: u32,
+    pub light_levels: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Version {
+    section: u64,
+    resources: u64,
+}
+
+struct Job {
+    section: SectionPosition,
+    version: Version,
+    cells: Vec<Cell>,
+    sky: Vec<SkyColumn>,
+    world_bounds: Option<WorldBounds>,
+    queued: Option<Instant>,
+    lit_furnaces: BTreeSet<BlockPosition>,
+    hopper_outlets: BTreeMap<BlockPosition, [i32; 3]>,
+    crop_stages: BTreeMap<BlockPosition, u8>,
+}
+
+struct Mesh {
+    section: SectionPosition,
+    version: Version,
+    vertices: Vec<Vertex>,
+    light: Vec<LightLevel>,
+    queued: Option<Instant>,
+}
+
+pub struct MeshWorker {
+    jobs: SyncSender<Job>,
+    completed: Receiver<Mesh>,
+    pending: BTreeSet<SectionPosition>,
+    versions: BTreeMap<SectionPosition, Version>,
+    section_version: u64,
+    resource_version: u64,
+    outstanding: usize,
+    lit_furnaces: BTreeSet<BlockPosition>,
+    interest: Option<Interest>,
+    cached: BTreeSet<SectionPosition>,
+    outside_since: BTreeMap<SectionPosition, Instant>,
+    measure_timing: bool,
+    preview_key: Option<(Interest, u64)>,
+    preview_targets: BTreeSet<SectionPosition>,
+    preview_pages: BTreeMap<SectionPosition, DenseSection>,
+    sky_columns: BTreeMap<[i32; 2], [SkyColumn; SKY_COLUMN_COUNT]>,
+    dirty_sky_columns: BTreeSet<[i32; 2]>,
+}
+
+#[derive(Default)]
+pub struct PollStats {
+    pub stale: usize,
+    pub queued: usize,
+    pub max_result_age_us: u64,
+}
+
+impl MeshWorker {
+    pub fn new(sections: impl IntoIterator<Item = SectionPosition>) -> std::io::Result<Self> {
+        let pending: BTreeSet<_> = sections.into_iter().collect();
+        let versions = pending
+            .iter()
+            .map(|&pos| {
+                (
+                    pos,
+                    Version {
+                        section: 0,
+                        resources: 0,
+                    },
+                )
+            })
+            .collect();
+        let (jobs, waiting) = mpsc::sync_channel::<Job>(2);
+        let (finished, completed) = mpsc::channel();
+        thread::Builder::new()
+            .name("section-mesh".to_owned())
+            .spawn(move || {
+                while let Ok(job) = waiting.recv() {
+                    let (vertices, light) = build(&job);
+                    let mesh = Mesh {
+                        section: job.section,
+                        version: job.version,
+                        vertices,
+                        light,
+                        queued: job.queued,
+                    };
+                    if finished.send(mesh).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            jobs,
+            completed,
+            pending,
+            versions,
+            section_version: 0,
+            resource_version: 0,
+            outstanding: 0,
+            lit_furnaces: BTreeSet::new(),
+            interest: None,
+            cached: BTreeSet::new(),
+            outside_since: BTreeMap::new(),
+            measure_timing: false,
+            preview_key: None,
+            preview_targets: BTreeSet::new(),
+            preview_pages: BTreeMap::new(),
+            sky_columns: BTreeMap::new(),
+            dirty_sky_columns: BTreeSet::new(),
+        })
+    }
+
+    pub fn set_lit_furnaces(&mut self, lit: BTreeSet<BlockPosition>) {
+        if self.lit_furnaces == lit {
+            return;
+        }
+        self.invalidate_neighborhoods(
+            self.lit_furnaces
+                .symmetric_difference(&lit)
+                .map(|position| position.split().0)
+                .collect(),
+        );
+        self.lit_furnaces = lit;
+    }
+
+    pub fn invalidate(&mut self, sections: BTreeSet<SectionPosition>) {
+        for section in &sections {
+            let [x, _, z] = section.coordinates();
+            if self.sky_columns.contains_key(&[x, z]) {
+                self.dirty_sky_columns.insert([x, z]);
+            }
+        }
+        self.invalidate_neighborhoods(sections);
+    }
+
+    fn invalidate_neighborhoods(&mut self, sections: BTreeSet<SectionPosition>) {
+        if sections.is_empty() {
+            return;
+        }
+        self.section_version += 1;
+        for section in sections {
+            let [sx, sy, sz] = section.coordinates();
+            for x in sx - 1..=sx + 1 {
+                for y in sy - 1..=sy + 1 {
+                    for z in sz - 1..=sz + 1 {
+                        self.mark_dirty([x, y, z]);
+                    }
+                }
+            }
+        }
+    }
+
+    fn mark_dirty(&mut self, coordinates: [i32; 3]) {
+        if let Some(pos) = SectionPosition::new(coordinates)
+            && let Some(version) = self.versions.get_mut(&pos)
+        {
+            version.section = self.section_version;
+            self.pending.insert(pos);
+        }
+    }
+
+    fn refresh_sky_columns(
+        &mut self,
+        world: &World<DenseSection>,
+        preview: Option<TerrainPreview<'_>>,
+    ) {
+        for [x, z] in std::mem::take(&mut self.dirty_sky_columns) {
+            let Some(previous) = self.sky_columns.get_mut(&[x, z]) else {
+                continue;
+            };
+            let current = lighting::sky_columns(world, preview, [x, z]);
+            let changed = previous
+                .iter()
+                .zip(current)
+                .filter_map(|(before, after)| {
+                    let [a, b] = [before.first_clear(), after.first_clear()];
+                    (a != b).then_some((a.min(b), a.max(b)))
+                })
+                .fold(None, |range: Option<(i32, i32)>, (lo, hi)| {
+                    Some(range.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))))
+                });
+            *previous = current;
+            if let Some((lo, hi)) = changed {
+                // Direct sky changed on this vertical interval. Spread can reach its neighbors.
+                let Some(bounds) = world.bounds() else {
+                    continue;
+                };
+                let [bottom, top] = bounds.vertical_range();
+                let margin = i32::from(lighting::MAX_LIGHT);
+                let first = lo
+                    .saturating_sub(margin)
+                    .max(bottom)
+                    .div_euclid(SECTION_EDGE);
+                let last = hi.saturating_add(margin).min(top).div_euclid(SECTION_EDGE);
+                self.section_version += 1;
+                for sx in x - 1..=x + 1 {
+                    for sz in z - 1..=z + 1 {
+                        for sy in first..=last {
+                            self.mark_dirty([sx, sy, sz]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn refresh_resources(&mut self) {
+        self.resource_version += 1;
+        for (&pos, version) in &mut self.versions {
+            version.resources = self.resource_version;
+            self.pending.insert(pos);
+        }
+    }
+
+    pub fn update_residency(&mut self, added: &[SectionPosition], removed: &[SectionPosition]) {
+        for pos in removed {
+            if self.preview_targets.contains(pos) {
+                continue;
+            }
+            self.pending.remove(pos);
+            self.versions.remove(pos);
+            self.cached.remove(pos);
+            self.outside_since.remove(pos);
+        }
+
+        for &pos in added {
+            self.versions.entry(pos).or_insert(Version {
+                section: self.section_version,
+                resources: self.resource_version,
+            });
+        }
+
+        self.invalidate(added.iter().chain(removed).copied().collect());
+    }
+
+    pub fn set_view(&mut self, view: Interest) -> Vec<SectionPosition> {
+        self.update_view(view, Instant::now())
+    }
+
+    pub fn keeps_preview(&self, section: SectionPosition) -> bool {
+        self.preview_targets.contains(&section)
+    }
+
+    pub fn update_preview(
+        &mut self,
+        world: &World<DenseSection>,
+        preview: TerrainPreview<'_>,
+        view: Interest,
+    ) -> Vec<SectionPosition> {
+        let key = (view, preview.revision());
+        if self.preview_key == Some(key) {
+            return Vec::new();
+        }
+        if self.preview_key.is_some_and(|(_, old)| old != key.1) {
+            self.preview_pages.clear();
+            self.sky_columns.clear();
+            self.section_version += 1;
+            for &section in &self.preview_targets {
+                if let Some(version) = self.versions.get_mut(&section) {
+                    version.section = self.section_version;
+                    self.pending.insert(section);
+                }
+            }
+        }
+        self.preview_key = Some(key);
+        self.preview_pages
+            .retain(|&section, _| view.priority(section).0 <= view.radius + 2);
+        self.sky_columns.retain(|&[x, z], _| {
+            x.abs_diff(view.center[0]).max(z.abs_diff(view.center[1])) <= view.radius + 2
+        });
+        let radius = view.radius as i32 + 1;
+        let [cx, cz] = view.center;
+        let targets: BTreeSet<_> = (cx - radius..=cx + radius)
+            .flat_map(|x| {
+                (cz - radius..=cz + radius).flat_map(move |z| {
+                    preview
+                        .surface_sections()
+                        .filter_map(move |y| SectionPosition::new([x, y, z]))
+                })
+            })
+            .filter(|&section| preview.contains(section))
+            .collect();
+        let mut evicted = Vec::new();
+        for &section in self.preview_targets.difference(&targets) {
+            if world.section(section).is_none() {
+                self.versions.remove(&section);
+                self.pending.remove(&section);
+                self.outside_since.remove(&section);
+                if self.cached.remove(&section) {
+                    evicted.push(section);
+                }
+            }
+        }
+        for &section in targets.difference(&self.preview_targets) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.versions.entry(section)
+            {
+                entry.insert(Version {
+                    section: self.section_version,
+                    resources: self.resource_version,
+                });
+                self.pending.insert(section);
+            }
+        }
+        self.preview_targets = targets;
+        evicted
+    }
+
+    fn update_view(&mut self, view: Interest, now: Instant) -> Vec<SectionPosition> {
+        if self.interest != Some(view) {
+            self.interest = Some(view);
+            self.outside_since
+                .retain(|&section, _| !view.keeps(section));
+            for &section in &self.cached {
+                if !view.keeps(section) {
+                    self.outside_since.entry(section).or_insert(now);
+                }
+            }
+        }
+        let evicted: Vec<_> = self
+            .outside_since
+            .extract_if(.., |_, since| {
+                now.saturating_duration_since(*since) >= CACHE_GRACE
+            })
+            .map(|(section, _)| section)
+            .collect();
+        for section in &evicted {
+            self.cached.remove(section);
+        }
+        self.pending.extend(evicted.iter().copied());
+        evicted
+    }
+
+    fn next_section(&self) -> Option<SectionPosition> {
+        if let Some(view) = self.interest {
+            self.pending
+                .iter()
+                .copied()
+                .filter(|&section| view.includes(section))
+                .min_by_key(|&section| view.priority(section))
+        } else {
+            self.pending.first().copied()
+        }
+    }
+
+    pub fn view_ready(&self) -> bool {
+        self.outstanding == 0 && self.next_section().is_none()
+    }
+
+    pub fn queue_sizes(&self) -> (usize, usize) {
+        let wanted = self
+            .pending
+            .iter()
+            .filter(|&&section| self.interest.is_none_or(|view| view.includes(section)))
+            .count();
+        (wanted, self.outstanding)
+    }
+
+    pub fn measure_timing(&mut self) {
+        self.measure_timing = true;
+    }
+
+    pub fn poll(
+        &mut self,
+        world: &World<DenseSection>,
+        preview: Option<TerrainPreview<'_>>,
+        survival: Option<&Survival>,
+        mut publish: impl FnMut(SectionPosition, Vec<Vertex>, Vec<LightLevel>),
+    ) -> PollStats {
+        self.refresh_sky_columns(world, preview);
+        let mut stats = PollStats::default();
+        while let Ok(mesh) = self.completed.try_recv() {
+            self.outstanding -= 1;
+            if self.is_current(&mesh) {
+                if self.interest.is_none_or(|view| view.keeps(mesh.section)) {
+                    self.cached.insert(mesh.section);
+                    if let Some(queued) = mesh.queued {
+                        stats.max_result_age_us = stats
+                            .max_result_age_us
+                            .max(queued.elapsed().as_micros() as u64);
+                    }
+                    publish(mesh.section, mesh.vertices, mesh.light);
+                } else {
+                    self.pending.insert(mesh.section);
+                    stats.stale += 1;
+                }
+            } else {
+                stats.stale += 1;
+            }
+        }
+        while self.outstanding < 2
+            && let Some(section) = self.next_section()
+        {
+            if let Some(preview) = preview {
+                let [x, y, z] = section.coordinates();
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            if let Some(pos) = SectionPosition::new([x + dx, y + dy, z + dz])
+                                && world.section(pos).is_none()
+                                && let std::collections::btree_map::Entry::Vacant(slot) =
+                                    self.preview_pages.entry(pos)
+                                && let Some(page) = preview.section(pos)
+                            {
+                                slot.insert(page);
+                            }
+                        }
+                    }
+                }
+            }
+            let job = Job {
+                section,
+                version: self.versions[&section],
+                cells: capture_cells(world, &self.preview_pages, section),
+                sky: self.capture_sky(world, preview, section),
+                world_bounds: world.bounds(),
+                queued: self.measure_timing.then(Instant::now),
+                lit_furnaces: self
+                    .lit_furnaces
+                    .iter()
+                    .copied()
+                    .filter(|position| {
+                        let near = position.split().0.coordinates();
+                        let origin = section.coordinates();
+                        (0..3).all(|axis| near[axis].abs_diff(origin[axis]) <= 1)
+                    })
+                    .collect(),
+                hopper_outlets: survival.map_or_else(BTreeMap::new, |survival| {
+                    let hoppers = survival.hoppers();
+                    let x0 = section.origin().0[0];
+                    let at = hoppers.partition_point(|hopper| hopper.position.0[0] < x0);
+                    hoppers[at..]
+                        .iter()
+                        .take_while(|hopper| hopper.position.0[0] < x0 + SECTION_EDGE)
+                        .filter(|hopper| hopper.position.split().0 == section)
+                        .map(|hopper| (hopper.position, hopper.outlet()))
+                        .collect()
+                }),
+                crop_stages: survival
+                    .into_iter()
+                    .flat_map(Survival::crop_stages)
+                    .filter(|(position, _)| position.split().0 == section)
+                    .collect(),
+            };
+            match self.jobs.try_send(job) {
+                Ok(()) => {
+                    self.outstanding += 1;
+                    self.pending.remove(&section);
+                    stats.queued += 1;
+                }
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => break,
+            }
+        }
+        stats
+    }
+
+    fn is_current(&self, mesh: &Mesh) -> bool {
+        self.versions.get(&mesh.section) == Some(&mesh.version)
+    }
+
+    fn capture_sky(
+        &mut self,
+        world: &World<DenseSection>,
+        preview: Option<TerrainPreview<'_>>,
+        section: SectionPosition,
+    ) -> Vec<SkyColumn> {
+        let mut sky = vec![SkyColumn::UNKNOWN; (EDGE * EDGE) as usize];
+        let [sx, _, sz] = section.coordinates();
+        let edge = EDGE as i32;
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let key = [sx + dx, sz + dz];
+                let column = self
+                    .sky_columns
+                    .entry(key)
+                    .or_insert_with(|| lighting::sky_columns(world, preview, key));
+                let x0 = dx * SECTION_EDGE + PADDING as i32;
+                let z0 = dz * SECTION_EDGE + PADDING as i32;
+                let start = x0.max(0);
+                let end = (x0 + SECTION_EDGE).min(edge);
+                for z in z0.max(0)..(z0 + SECTION_EDGE).min(edge) {
+                    let dest = (z * edge + start) as usize;
+                    let source = ((z - z0) * SECTION_EDGE + start - x0) as usize;
+                    let length = (end - start) as usize;
+                    sky[dest..dest + length].copy_from_slice(&column[source..source + length]);
+                }
+            }
+        }
+        sky
+    }
+}
+
+fn capture_cells(
+    world: &World<DenseSection>,
+    preview_pages: &BTreeMap<SectionPosition, DenseSection>,
+    section: SectionPosition,
+) -> Vec<Cell> {
+    let mut cells = vec![Cell(None); Halo::SIZE as usize];
+    let [sx, sy, sz] = section.coordinates();
+    let edge = SECTION_EDGE as usize;
+    let padding = PADDING as i32;
+    let extent = SECTION_EDGE + 2 * padding;
+    let range = |offset| {
+        let start: i32 = offset * SECTION_EDGE + padding;
+        (start, start.max(0)..(start + SECTION_EDGE).min(extent))
+    };
+    let bounds = world.bounds();
+    for dx in -1..=1 {
+        let (ox, xs) = range(dx);
+        for dy in -1..=1 {
+            let (oy, ys) = range(dy);
+            for dz in -1..=1 {
+                let Some(pos) = SectionPosition::new([sx + dx, sy + dy, sz + dz]) else {
+                    continue;
+                };
+                let Some(neighbor) = world.section(pos).or_else(|| preview_pages.get(&pos)) else {
+                    continue;
+                };
+                let origin = pos.origin();
+                let full = bounds.is_some_and(|bounds| {
+                    bounds.contains(origin)
+                        && origin
+                            .checked_offset([SECTION_EDGE - 1; 3])
+                            .is_some_and(|last| bounds.contains(last))
+                });
+                let (oz, zs) = range(dz);
+                for y in ys.clone() {
+                    for z in zs.clone() {
+                        let start = Halo::linearize([xs.start as u32, y as u32, z as u32]) as usize;
+                        let src = (xs.start - ox) as usize
+                            + edge * (z - oz) as usize
+                            + edge * edge * (y - oy) as usize;
+                        let len = xs.len();
+                        for (index, (cell, &state)) in cells[start..start + len]
+                            .iter_mut()
+                            .zip(&neighbor.states()[src..src + len])
+                            .enumerate()
+                        {
+                            if full
+                                || origin
+                                    .checked_offset([xs.start - ox + index as i32, y - oy, z - oz])
+                                    .is_some_and(|block| {
+                                        bounds.is_some_and(|bounds| bounds.contains(block))
+                                    })
+                            {
+                                *cell = Cell(Some(state));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cells
+}
+
+fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
+    let faces = RIGHT_HANDED_Y_UP_CONFIG.faces;
+    let mut output = UnitQuadBuffer::new();
+    visible_block_faces(
+        &job.cells,
+        &Halo {},
+        [PADDING - 1; 3],
+        [PADDING + SECTION_EDGE as u32; 3],
+        &faces,
+        &mut output,
+    );
+    let mut vertices = Vec::with_capacity(output.num_quads() * 6);
+    let origin = job.section.origin().0;
+    add_special_geometry(job, &mut output, &mut vertices);
+    if vertices.is_empty() && output.num_quads() == 0 {
+        return (vertices, Vec::new());
+    }
+    let levels = lighting::propagate(EDGE as usize, |index| {
+        let [x, y, z] = Halo::delinearize(index as u32);
+        let y_world = origin[1] + y as i32 - PADDING as i32;
+        let position = BlockPosition([
+            origin[0] + x as i32 - PADDING as i32,
+            y_world,
+            origin[2] + z as i32 - PADDING as i32,
+        ]);
+        let state = job.cells[index].0;
+        let outside = state.is_none()
+            && job.world_bounds.is_some_and(|bounds| {
+                y_world >= bounds.vertical_range()[0] && !bounds.contains(position)
+            });
+        let block = state.or(outside.then_some(AIR));
+        let open = outside || job.sky[(x + z * EDGE) as usize].exposed(y_world) == Some(true);
+        let emission = block.map_or(0, |state| {
+            let lit = matches!(state, content::FURNACE | content::MODULE_SMELTER)
+                && job.lit_furnaces.contains(&position);
+            lighting::emission(state, lit)
+        });
+        LightCell {
+            block,
+            direct_sky: open,
+            emission,
+        }
+    });
+    for vertex in &mut vertices {
+        let sample = std::array::from_fn(|axis| {
+            (vertex.position[axis].floor() as i32 - origin[axis] + PADDING as i32) as u32
+        });
+        let flat = levels[Halo::linearize(sample) as usize];
+        vertex.light_levels =
+            pack_surface_light(flat, u32::from(flat.sky()) * 4, u32::from(flat.block()) * 4);
+    }
+    for (face, quads) in faces.iter().zip(output.groups) {
+        let normal = face.signed_normal().to_array();
+        let light = match normal {
+            [0, 1, 0] => 1.0,
+            [0, -1, 0] => 0.44,
+            [1, 0, 0] | [0, 0, -1] => 0.71,
+            _ => 0.84,
+        };
+        for quad in quads {
+            let state = cell_at(&job.cells, quad.minimum).0.unwrap_or(AIR);
+            let neighbor = offset_cell(quad.minimum, normal);
+            let quad_shape = quad.into();
+            let corners = face.quad_mesh_positions(&quad_shape, 1.0);
+            let mut uv = face.tex_coords(RIGHT_HANDED_Y_UP_CONFIG.u_flip_face, true, &quad_shape);
+            let position = BlockPosition(std::array::from_fn(|axis| {
+                origin[axis] + (quad.minimum[axis] as i32 - PADDING as i32)
+            }));
+            let visual_state = if state == RIVER_GRASS {
+                FluidKind::Water.source()
+            } else {
+                state
+            };
+            let mut layer =
+                surface_layer(visual_state, normal, job.lit_furnaces.contains(&position));
+            let liquid = FluidKind::at(state);
+            let partial_height = content::vertical_bounds(state)[1];
+            let mut heights = [1.0; 4];
+            if let Some(kind) = liquid {
+                heights = corners.map(|[x, _, z]| {
+                    fluid_corner_height(&job.cells, [x as u32, quad.minimum[1], z as u32], kind)
+                });
+                if normal[1] == 0 {
+                    layer = flow_layer(kind);
+                    for (index, corner) in corners.iter().enumerate() {
+                        let height = (corner[1] - quad.minimum[1] as f32) * heights[index];
+                        uv[index] = [uv[index][0] * 0.5, (1.0 - height) * 0.5];
+                    }
+                } else if normal[1] > 0 {
+                    let [x, _, z] = quad.minimum.map(|coordinate| coordinate as f32);
+                    let offsets = corners.map(|corner| [corner[0] - x - 0.5, corner[2] - z - 0.5]);
+                    let downhill = offsets
+                        .iter()
+                        .zip(heights)
+                        .fold(glam::Vec2::ZERO, |sum, (&offset, height)| {
+                            sum - glam::Vec2::from(offset) * height
+                        });
+                    if downhill.length_squared() > 0.000001 {
+                        let down = downhill.normalize();
+                        let across = glam::Vec2::new(down.y, -down.x);
+                        uv = offsets.map(|offset| {
+                            let offset = glam::Vec2::from(offset);
+                            [0.5 + 0.5 * offset.dot(across), 0.5 + 0.5 * offset.dot(down)]
+                        });
+                        layer = flow_layer(kind);
+                    }
+                }
+            }
+            let emission = lighting::emission(state, job.lit_furnaces.contains(&position));
+            vertices.extend(face.quad_mesh_indices(0).map(|index| Vertex {
+                position: std::array::from_fn(|axis| {
+                    let value = corners[index as usize][axis];
+                    let base = quad.minimum[axis] as f32;
+                    let relative = value - base;
+                    let shaped = if liquid.is_none() && content::is_plant(state) {
+                        let extent = match state {
+                            CROP => 0.26,
+                            YOUNG_CROP => 0.48,
+                            RIPE_CROP => 0.78,
+                            _ => 0.42,
+                        };
+                        let shape_offset = if axis == 1 {
+                            relative * extent
+                        } else {
+                            0.24 + relative * 0.52
+                        };
+                        base + shape_offset
+                    } else if axis == 1 && liquid.is_some() {
+                        base + relative * heights[index as usize]
+                    } else if axis == 1 && partial_height < 1.0 {
+                        base + relative * partial_height
+                    } else {
+                        value
+                    };
+                    shaped + origin[axis] as f32 - PADDING as f32
+                }),
+                light: if state == LEAVES && cell_at(&job.cells, neighbor).0 == Some(LEAVES) {
+                    light * 0.86
+                } else {
+                    light
+                },
+                uv: uv[index as usize],
+                layer,
+                light_levels: corner_light(
+                    &job.cells,
+                    &levels,
+                    quad.minimum,
+                    neighbor,
+                    normal,
+                    corners[index as usize],
+                    emission,
+                ),
+            }));
+        }
+    }
+    let mut section_light = Vec::with_capacity(engine_core::SECTION_BLOCKS);
+    for y in PADDING..PADDING + SECTION_EDGE as u32 {
+        for z in PADDING..PADDING + SECTION_EDGE as u32 {
+            let start = Halo::linearize([PADDING, y, z]) as usize;
+            section_light.extend_from_slice(&levels[start..start + SECTION_EDGE as usize]);
+        }
+    }
+    (vertices, section_light)
+}
+
+fn corner_light(
+    cells: &[Cell],
+    levels: &[LightLevel],
+    block: [u32; 3],
+    face: [u32; 3],
+    normal: [i32; 3],
+    corner: [f32; 3],
+    emission: u8,
+) -> u32 {
+    let axis = normal.iter().position(|&v| v != 0).unwrap();
+    let a = (axis + 1) % 3;
+    let b = (axis + 2) % 3;
+    let mut side_a = face;
+    let mut side_b = face;
+    let offset_a = if corner[a] > block[a] as f32 { 1 } else { -1 };
+    let offset_b = if corner[b] > block[b] as f32 { 1 } else { -1 };
+    side_a[a] = (face[a] as i32 + offset_a) as u32;
+    side_b[b] = (face[b] as i32 + offset_b) as u32;
+    let mut diagonal = side_a;
+    diagonal[b] = side_b[b];
+    let solid = |pos| cell_at(cells, pos).0.is_some_and(lighting::blocks_light);
+    if solid(side_a) && solid(side_b) {
+        diagonal = face;
+    }
+    let center = levels[Halo::linearize(face) as usize];
+    let (sky, block) =
+        [face, side_a, side_b, diagonal]
+            .into_iter()
+            .fold((0u32, 0u32), |(sky, block), pos| {
+                let level = levels[Halo::linearize(pos) as usize];
+                // A missing page provides no corner sample. A known exterior already has skylight.
+                let level = if level == LightLevel::DARK && cell_at(cells, pos).0.is_none() {
+                    center
+                } else {
+                    level
+                };
+                (
+                    sky + u32::from(level.sky()),
+                    block + u32::from(level.block()),
+                )
+            });
+    let flat = LightLevel::new(center.sky(), center.block().max(emission));
+    pack_surface_light(flat, sky, block.max(u32::from(emission) * 4))
+}
+
+fn pack_surface_light(flat: LightLevel, sky: u32, block: u32) -> u32 {
+    // Six bits retain the quarter-level precision of four samples.
+    (flat.packed() << 12) | (sky << 6) | block
+}
+
+fn cell_at(cells: &[Cell], position: [u32; 3]) -> Cell {
+    cells[Halo::linearize(position) as usize]
+}
+
+fn offset_cell(position: [u32; 3], normal: [i32; 3]) -> [u32; 3] {
+    std::array::from_fn(|axis| (position[axis] as i32 + normal[axis]) as u32)
+}
+
+fn fluid_corner_height(cells: &[Cell], [x, y, z]: [u32; 3], kind: FluidKind) -> f32 {
+    let mut total = 0.0;
+    let mut weight_sum = 0.0;
+    for dx in [x - 1, x] {
+        for dz in [z - 1, z] {
+            if cell_at(cells, [dx, y + 1, dz]).0.and_then(FluidKind::at) == Some(kind) {
+                return 1.0;
+            }
+            if let Some(state) = cell_at(cells, [dx, y, dz]).0 {
+                let strength = kind.strength(state);
+                if strength > 0 {
+                    let height = strength as f32 / 9.0;
+                    let weight = if height >= 0.8 { 10.0 } else { 1.0 };
+                    total += height * weight;
+                    weight_sum += weight;
+                } else if !content::is_solid(state) {
+                    weight_sum += 1.0;
+                }
+            }
+        }
+    }
+    if weight_sum > 0.0 {
+        total / weight_sum
+    } else {
+        0.0
+    }
+}
+
+const HORIZONTAL_FACES: [[i32; 3]; 4] = [[-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]];
+
+fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut Vec<Vertex>) {
+    let cells = &job.cells;
+    let origin = job.section.origin().0;
+    let end = PADDING + SECTION_EDGE as u32;
+    for z in PADDING..end {
+        for y in PADDING..end {
+            for x in PADDING..end {
+                let minimum = [x, y, z];
+                let state = cell_at(cells, minimum).0;
+                if let Some(
+                    special @ (FIRE | WILD_GRASS | FERN | BUSH | SEAGRASS | RIVER_GRASS
+                    | SEA_PICKLE | TORCH | GLASS_PANE | HOPPER | CROP | YOUNG_CROP
+                    | RIPE_CROP),
+                ) = state
+                {
+                    let position = BlockPosition(std::array::from_fn(|axis| {
+                        origin[axis] + minimum[axis] as i32 - PADDING as i32
+                    }));
+                    let base = position.0.map(|coordinate| coordinate as f32);
+                    match special {
+                        FIRE => {
+                            if let Some(shape) = FireShape::from_neighbors(|side| {
+                                cell_at(cells, offset_cell(minimum, side)).0
+                            }) {
+                                fire_geometry(vertices, base, shape);
+                            }
+                        }
+                        GLASS_PANE => pane(vertices, cells, minimum, base),
+                        HOPPER => hopper(
+                            vertices,
+                            base,
+                            job.hopper_outlets
+                                .get(&position)
+                                .copied()
+                                .unwrap_or([0, -1, 0]),
+                        ),
+                        CROP | YOUNG_CROP | RIPE_CROP => {
+                            let farmland = cell_at(cells, offset_cell(minimum, [0, -1, 0])).0
+                                == Some(FARMLAND);
+                            let stage = job
+                                .crop_stages
+                                .get(&position)
+                                .copied()
+                                .or_else(|| content::default_crop_stage(special))
+                                .expect("crop state has a stage");
+                            crop(vertices, base, stage, farmland);
+                        }
+                        _ => crossed_quads(vertices, base, special),
+                    }
+                }
+                let liquid = state.and_then(FluidKind::at);
+                if liquid.is_none() && state != Some(LEAVES) {
+                    continue;
+                }
+                // The generic mesher omits interfaces between all translucent cells.
+                for (face, group) in RIGHT_HANDED_Y_UP_CONFIG
+                    .faces
+                    .iter()
+                    .zip(&mut output.groups)
+                {
+                    let normal = face.signed_normal().to_array();
+                    let neighbor = offset_cell(minimum, normal);
+                    let adjacent = cell_at(cells, neighbor);
+                    let visible = adjacent.get_visibility() == VoxelVisibility::Translucent
+                        && if let Some(kind) = liquid {
+                            adjacent.0.and_then(FluidKind::at) != Some(kind)
+                        } else {
+                            leafy_interface(cells, minimum, neighbor, normal)
+                        };
+                    if visible {
+                        group.push(UnorientedUnitQuad { minimum });
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn leafy_interface(cells: &[Cell], cell: [u32; 3], neighbor: [u32; 3], normal: [i32; 3]) -> bool {
+    if cell_at(cells, neighbor).0 != Some(LEAVES) {
+        return true;
+    }
+    // Keep inner cutout faces near an opening and cull faces fully buried in the canopy.
+    (0..3).filter(|&axis| normal[axis] == 0).any(|axis| {
+        [-1, 1].into_iter().any(|sign| {
+            let mut tangent = [0; 3];
+            tangent[axis] = sign;
+            [cell, neighbor]
+                .into_iter()
+                .any(|p| cell_at(cells, offset_cell(p, tangent)).0 != Some(LEAVES))
+        })
+    })
+}
+
+fn pane(vertices: &mut Vec<Vertex>, cells: &[Cell], cell: [u32; 3], base: [f32; 3]) {
+    let connects = |cell, side| {
+        cell_at(cells, offset_cell(cell, side))
+            .0
+            .is_some_and(|state| {
+                state == GLASS_PANE
+                    || (content::is_solid(state)
+                        && FluidKind::at(state).is_none()
+                        && !matches!(state, HOPPER | OUTPUT_BIN | LEAVES)
+                        && content::vertical_bounds(state)[1] == 1.0)
+            })
+    };
+    let join = HORIZONTAL_FACES.map(|side| connects(cell, side));
+    let vertical = |side, arm: Option<usize>| {
+        let other = offset_cell(cell, side);
+        cell_at(cells, other).0 == Some(GLASS_PANE)
+            && arm.is_none_or(|index: usize| connects(other, HORIZONTAL_FACES[index]))
+    };
+    let layer = |normal| surface_layer(GLASS_PANE, normal, false);
+    let lo = 0.43;
+    let hi = 0.57;
+    let core_min = [lo, 0.0, lo];
+    let core_max = [hi, 1.0, hi];
+    let first = vertices.len();
+    box_at(
+        vertices,
+        base,
+        core_min,
+        core_max,
+        |normal| {
+            if normal[1] != 0 {
+                !vertical(normal, None)
+            } else {
+                !join[HORIZONTAL_FACES
+                    .iter()
+                    .position(|side| *side == normal)
+                    .unwrap()]
+            }
+        },
+        layer,
+    );
+    for (index, side) in HORIZONTAL_FACES.into_iter().enumerate() {
+        if !join[index] {
+            continue;
+        }
+        let axis = if side[0] != 0 { 0 } else { 2 };
+        let mut min = core_min;
+        let mut max = core_max;
+        if side[axis] < 0 {
+            min[axis] = 0.0;
+            max[axis] = lo;
+        } else {
+            min[axis] = hi;
+            max[axis] = 1.0;
+        }
+        box_at(
+            vertices,
+            base,
+            min,
+            max,
+            |normal| normal[axis] == 0 && (normal[1] == 0 || !vertical(normal, Some(index))),
+            layer,
+        );
+    }
+    // Every arm samples from the block coordinate frame, so borders do not repeat at the post.
+    for face in vertices[first..].chunks_exact_mut(6) {
+        let axis = (0..3)
+            .find(|&axis| {
+                face.iter()
+                    .all(|v| v.position[axis] == face[0].position[axis])
+            })
+            .unwrap();
+        for vertex in face {
+            let [x, y, z] = std::array::from_fn(|index| vertex.position[index] - base[index]);
+            vertex.uv = match axis {
+                0 => [z, 1.0 - y],
+                1 => [x, z],
+                _ => [x, 1.0 - y],
+            };
+        }
+    }
+}
+
+fn hopper(vertices: &mut Vec<Vertex>, base: [f32; 3], outlet: [i32; 3]) {
+    let first = vertices.len();
+    let top = surface_layer(HOPPER, [0, 1, 0], false);
+    let side = surface_layer(HOPPER, [0, 0, 1], false);
+    let interior = surface_layer(HOPPER, [0, -1, 0], false);
+    let quarter_turn = outlet[0] != 0;
+    const NORMALS: [[i32; 3]; 6] = [
+        [-1, 0, 0],
+        [1, 0, 0],
+        [0, -1, 0],
+        [0, 1, 0],
+        [0, 0, -1],
+        [0, 0, 1],
+    ];
+    let (outlet_min, outlet_max, attachment) = if outlet[1] == 0 {
+        ([6, 4, 0], [10, 8, 4], [0, 0, 1])
+    } else {
+        ([6, 0, 6], [10, 4, 10], [0, 1, 0])
+    };
+    let parts = [
+        (
+            [0, 10, 0],
+            [16, 11, 16],
+            [true; 6],
+            [side, side, interior, interior, side, side],
+        ),
+        (
+            [0, 11, 0],
+            [2, 16, 16],
+            [true, true, false, true, true, true],
+            [side, side, side, top, side, side],
+        ),
+        (
+            [14, 11, 0],
+            [16, 16, 16],
+            [true, true, false, true, true, true],
+            [side, side, side, top, side, side],
+        ),
+        (
+            [2, 11, 0],
+            [14, 16, 2],
+            [false, false, false, true, true, true],
+            [side, side, side, top, side, side],
+        ),
+        (
+            [2, 11, 14],
+            [14, 16, 16],
+            [false, false, false, true, true, true],
+            [side, side, side, top, side, side],
+        ),
+        (
+            [4, 4, 4],
+            [12, 10, 12],
+            [true, true, true, false, true, true],
+            [side, side, interior, side, side, side],
+        ),
+        (
+            outlet_min,
+            outlet_max,
+            NORMALS.map(|normal| normal != attachment),
+            [side, side, interior, side, side, side],
+        ),
+    ];
+    for (min, max, visible, tiles) in parts {
+        let index = |normal| {
+            NORMALS
+                .iter()
+                .position(|&v| v == normal)
+                .expect("a cuboid face")
+        };
+        let part = vertices.len();
+        cuboid(
+            vertices,
+            min.map(|pixel| pixel as f32 / 16.0),
+            max.map(|pixel| pixel as f32 / 16.0),
+            |normal| visible[index(normal)],
+            |normal| tiles[index(normal)],
+        );
+        let normals = RIGHT_HANDED_Y_UP_CONFIG
+            .faces
+            .iter()
+            .map(|face| face.signed_normal().to_array())
+            .filter(|&normal| visible[index(normal)]);
+        for (face, normal) in vertices[part..].chunks_exact_mut(6).zip(normals) {
+            // Brightness follows the world-facing normal after the model is turned.
+            let light = match normal[1] {
+                1 => 1.0,
+                -1 => 0.5,
+                _ if (normal[0] != 0) ^ quarter_turn => 0.6,
+                _ => 0.8,
+            };
+            for vertex in face {
+                let [x, y, z] = vertex.position;
+                vertex.light = light;
+                vertex.uv = match normal {
+                    [-1, 0, 0] => [z, 1.0 - y],
+                    [1, 0, 0] => [1.0 - z, 1.0 - y],
+                    [0, -1, 0] => [x, 1.0 - z],
+                    [0, 1, 0] => [x, z],
+                    [0, 0, -1] => [1.0 - x, 1.0 - y],
+                    _ => [x, 1.0 - y],
+                };
+            }
+        }
+    }
+    for vertex in &mut vertices[first..] {
+        let [x, y, z] = vertex.position;
+        let turned = match outlet {
+            [1, 0, 0] => [1.0 - z, y, x],
+            [0, 0, 1] => [1.0 - x, y, 1.0 - z],
+            [-1, 0, 0] => [z, y, 1.0 - x],
+            _ => vertex.position,
+        };
+        vertex.position = std::array::from_fn(|i| turned[i] + base[i]);
+    }
+}
+
+fn box_at(
+    vertices: &mut Vec<Vertex>,
+    base: [f32; 3],
+    min: [f32; 3],
+    max: [f32; 3],
+    mask: impl Fn([i32; 3]) -> bool,
+    layer: impl Fn([i32; 3]) -> u32,
+) {
+    cuboid(
+        vertices,
+        std::array::from_fn(|axis| base[axis] + min[axis]),
+        std::array::from_fn(|axis| base[axis] + max[axis]),
+        mask,
+        layer,
+    );
+}
+
+fn crop(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], stage: u8, farmland: bool) {
+    let y = y - if farmland { 1.0 / 16.0 } else { 0.0 };
+    let layer = wheat_layer(stage);
+    for offset in [0.24, 0.74] {
+        for (start, end) in [
+            ([x, z + offset], [x + 1.0, z + offset]),
+            ([x + offset, z], [x + offset, z + 1.0]),
+        ] {
+            plant_plane(vertices, start, end, y, 1.0, layer);
+        }
+    }
+}
+
+fn plant_plane(
+    vertices: &mut Vec<Vertex>,
+    [x, z]: [f32; 2],
+    [ex, ez]: [f32; 2],
+    y: f32,
+    height: f32,
+    layer: u32,
+) {
+    cutout_plane(
+        vertices,
+        [
+            [x, y, z],
+            [ex, y, ez],
+            [x, y + height, z],
+            [ex, y + height, ez],
+        ],
+        layer,
+    );
+}
+
+fn cutout_plane(vertices: &mut Vec<Vertex>, positions: [[f32; 3]; 4], layer: u32) {
+    let uv = [[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]];
+    for index in [0, 1, 2, 2, 1, 3, 0, 2, 1, 2, 3, 1] {
+        vertices.push(Vertex {
+            position: positions[index],
+            light: 1.0,
+            uv: uv[index],
+            layer,
+            light_levels: 0,
+        });
+    }
+}
+
+fn crossed_quads(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], state: u32) {
+    let height = match state {
+        TORCH => 0.75,
+        SEA_PICKLE => 0.45,
+        _ => 0.8,
+    };
+    let layer = surface_layer(state, [0, 0, 1], false);
+    for (start, end) in [(0.1, 0.9), (0.9, 0.1)] {
+        plant_plane(
+            vertices,
+            [x + 0.1, z + start],
+            [x + 0.9, z + end],
+            y,
+            height,
+            layer,
+        );
+    }
+}
+
+fn fire_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], shape: FireShape) {
+    use glam::Vec3;
+
+    let center = Vec3::from(base) + Vec3::new(0.5, 0.0, 0.5);
+    let layer = surface_layer(FIRE, [0, 0, 1], false);
+    let mut panel = |[nx, _, nz]: [i32; 3], root: [f32; 2], tip: [f32; 2]| {
+        let normal = Vec3::new(nx as f32, 0.0, nz as f32);
+        let span = Vec3::new(-nz as f32, 0.0, nx as f32) * 0.5;
+        let root = center + normal * root[0] + Vec3::Y * root[1];
+        let tip = center + normal * tip[0] + Vec3::Y * tip[1];
+        cutout_plane(
+            vertices,
+            [root - span, root + span, tip - span, tip + span].map(|point| point.to_array()),
+            layer,
+        );
+    };
+    for face in shape.attached_faces() {
+        match face[1] {
+            0 => panel(face, [0.499, 0.0], [0.499, 1.4]),
+            -1 => {
+                for side in HORIZONTAL_FACES {
+                    panel(side, [0.39, 0.0], [0.12, 1.4]);
+                }
+            }
+            _ => {
+                for side in HORIZONTAL_FACES {
+                    panel(side, [0.499, 0.999], [-0.499, 0.586]);
+                }
+            }
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct EntityInstance {
+    center: [f32; 3],
+    edge: f32,
+    layers: [u32; 3],
+    phase: f32,
+    sprite: u32,
+    turn: [f32; 2],
+}
+
+pub struct MiningParticle {
+    center: glam::Vec3,
+    previous: glam::Vec3,
+    velocity: glam::Vec3,
+    remaining: u8,
+    edge: f32,
+    layer: u32,
+    texture_origin: [f32; 2],
+}
+
+impl MiningParticle {
+    pub const LIMIT: usize = 1_024;
+
+    pub fn emit(
+        particles: &mut Vec<Self>,
+        hit: RayHit,
+        state: BlockState,
+        tick: u64,
+        broken: bool,
+    ) {
+        use glam::Vec3;
+
+        if state == FIRE || particles.len() >= Self::LIMIT {
+            return;
+        }
+        let [x, y, z] = hit.block.0;
+        let mut seed = (tick as u32
+            ^ (x as u32).wrapping_mul(0x9e37_79b9)
+            ^ (y as u32).wrapping_mul(0x85eb_ca6b)
+            ^ (z as u32).wrapping_mul(0xc2b2_ae35))
+        .max(1);
+        let origin = Vec3::new(x as f32, y as f32, z as f32);
+        let [min, max] = hit.selection.map(Vec3::from);
+        let extent = max - min;
+        let layer = surface_layer(state, [0, 0, 1], false);
+        let mut spawn = |offset: Vec3, outward: Vec3, hit_only: bool, seed: &mut u32| {
+            if particles.len() == Self::LIMIT {
+                return;
+            }
+            let noise = Vec3::from([(); 3].map(|_| particle_random(seed) * 0.8 - 0.4));
+            let speed = (1.0 + particle_random(seed) + particle_random(seed)) * 0.06;
+            let mut velocity = (outward + noise).normalize_or_zero() * speed + Vec3::Y * 0.1;
+            let mut edge = 0.1 * (1.0 + particle_random(seed));
+            if hit_only {
+                velocity = (velocity - Vec3::Y * 0.1) * 0.2 + Vec3::Y * 0.1;
+                edge *= 0.6;
+            }
+            let center = origin + offset;
+            particles.push(Self {
+                center,
+                previous: center,
+                velocity,
+                remaining: (4.0 / (0.1 + 0.9 * particle_random(seed))) as u8,
+                edge,
+                layer,
+                texture_origin: [(); 2].map(|_| particle_random(seed) * 0.75),
+            });
+        };
+        if broken {
+            let divisions = extent
+                .to_array()
+                .map(|edge| (edge.min(1.0) * 4.0).ceil().max(2.0) as u8);
+            for x in 0..divisions[0] {
+                for y in 0..divisions[1] {
+                    for z in 0..divisions[2] {
+                        let unit = Vec3::from(std::array::from_fn(|axis| {
+                            (f32::from([x, y, z][axis]) + 0.5) / f32::from(divisions[axis])
+                        }));
+                        spawn(
+                            min + extent * unit,
+                            unit - Vec3::splat(0.5),
+                            false,
+                            &mut seed,
+                        );
+                    }
+                }
+            }
+        } else if let Some(axis) = hit.face.iter().position(|&side| side != 0) {
+            let mut offset = min
+                + Vec3::splat(0.1)
+                + (extent - Vec3::splat(0.2))
+                    * Vec3::from([(); 3].map(|_| particle_random(&mut seed)));
+            offset[axis] = if hit.face[axis] > 0 {
+                max[axis] + 0.1
+            } else {
+                min[axis] - 0.1
+            };
+            spawn(offset, Vec3::ZERO, true, &mut seed);
+        }
+    }
+
+    pub fn tick(&mut self, world: &World<DenseSection>) -> bool {
+        self.remaining -= 1;
+        if self.remaining == 0 {
+            return false;
+        }
+        self.previous = self.center;
+        self.velocity.y -= 0.04;
+        for axis in [1, 0, 2] {
+            let mut next = self.center;
+            next[axis] += self.velocity[axis];
+            let block = BlockPosition(next.to_array().map(|v| v.floor() as i32));
+            let blocked = world.block(block).is_some_and(|state| {
+                content::is_solid(state)
+                    && next.y - (block.0[1] as f32) < content::vertical_bounds(state)[1]
+            });
+            if blocked {
+                if axis == 1 && self.velocity.y < 0.0 {
+                    self.velocity.x *= 0.7;
+                    self.velocity.z *= 0.7;
+                }
+                self.velocity[axis] = 0.0;
+            } else {
+                self.center = next;
+            }
+        }
+        self.velocity *= 0.98;
+        true
+    }
+
+    pub fn instance(
+        &self,
+        fraction: f32,
+        light: impl FnOnce([f32; 3]) -> LightLevel,
+    ) -> EntityInstance {
+        let center = self.previous.lerp(self.center, fraction).to_array();
+        EntityInstance {
+            center,
+            edge: self.edge,
+            layers: [self.layer, light(center).packed(), 0],
+            phase: -1.0,
+            sprite: 2,
+            turn: self.texture_origin,
+        }
+    }
+}
+
+fn particle_random(seed: &mut u32) -> f32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 17;
+    *seed ^= *seed << 5;
+    (*seed >> 8) as f32 / 16_777_216.0
+}
+
+fn entity_layers(state: BlockState) -> [u32; 3] {
+    [[0, 1, 0], [0, -1, 0], [0, 0, 1]].map(|normal| surface_layer(state, normal, false))
+}
+
+pub fn entities(
+    drops: &[GroundDrop],
+    projectiles: &[Projectile],
+    fraction: f32,
+) -> Vec<EntityInstance> {
+    const DROP_SCALE: f32 = 0.8;
+    let cube = |center, edge, state, phase, turn| EntityInstance {
+        center,
+        edge,
+        layers: entity_layers(state),
+        phase,
+        sprite: 0,
+        turn,
+    };
+    let drops = drops.iter().filter_map(|drop| {
+        let item = drop.stack.item;
+        let flying = drop.flying_center(fraction);
+        let mut center = flying.unwrap_or_else(|| drop.center());
+        let drop_phase = drop.animation_phase();
+        let (sin, cos) = ((drop_phase + fraction * 0.1) * 0.52).sin_cos();
+        let turn = [cos, sin];
+        let mut phase = if flying.is_some() { -1.0 } else { drop_phase };
+        let sprite = item_sprite(item);
+        let edge = if sprite.is_some() { 0.36 } else { 0.26 } * DROP_SCALE;
+        if flying.is_none() {
+            center[1] += edge * 0.5 + 0.02 - 0.5;
+            if let Some(from) = drop.landing_from() {
+                let bob = 0.10 + 0.10 * (drop_phase + fraction * 0.1).sin();
+                center[1] += if sprite.is_some() { bob * 0.55 } else { bob };
+                center =
+                    std::array::from_fn(|axis| from[axis] + (center[axis] - from[axis]) * fraction);
+                phase = -1.0;
+            }
+        }
+        if let Some(tile) = sprite {
+            Some(EntityInstance {
+                center,
+                edge,
+                layers: [tile; 3],
+                phase,
+                sprite: 1,
+                turn,
+            })
+        } else {
+            Some(cube(center, edge, item.block()?, phase, turn))
+        }
+    });
+    let projectiles = projectiles
+        .iter()
+        .filter(|p| p.lodged_in().is_none())
+        .map(|p| cube(p.drawn_position(fraction), 0.17, STONE, -1.0, [1.0, 0.0]));
+    drops.chain(projectiles).collect()
+}
+
+pub fn entity_cube() -> Vec<Vertex> {
+    let mut vertices = Vec::with_capacity(36);
+    cuboid(
+        &mut vertices,
+        [-0.5; 3],
+        [0.5; 3],
+        |_| true,
+        |normal| match normal[1] {
+            1 => 0,
+            -1 => 1,
+            _ => 2,
+        },
+    );
+    vertices
+}
+
+pub fn bin_model() -> Vec<Vertex> {
+    let mut vertices = Vec::new();
+    let lo = 1.0 / 16.0;
+    let hi = 15.0 / 16.0;
+    let joint = 10.0 / 16.0;
+    // The top tile contains the continuous rim and the dark interior of the open box.
+    cuboid(
+        &mut vertices,
+        [lo, 0.002, lo],
+        [hi, joint - 0.0005, hi],
+        |_| true,
+        |normal| bin_layer(normal, false),
+    );
+    let moving = vertices.len();
+    cuboid(
+        &mut vertices,
+        [lo, joint, lo],
+        [hi, 0.875, hi],
+        |_| true,
+        |normal| bin_layer(normal, true),
+    );
+    cuboid(
+        &mut vertices,
+        [7.0 / 16.0, 7.0 / 16.0, 0.005],
+        [9.0 / 16.0, 11.0 / 16.0, lo],
+        |n| n[2] != 1,
+        |_| BIN_LATCH,
+    );
+    for vertex in &mut vertices[moving..] {
+        // The bin pipeline uses this attribute to select hinged pieces.
+        vertex.light_levels = 1 << 20;
+    }
+    for vertex in &mut vertices {
+        for (uv, size) in vertex.uv.iter_mut().zip(bin_tile_size(vertex.layer)) {
+            // Stay inside the active rectangle when sampling the outer edge.
+            *uv *= (size as f32 - 0.0001) / TILE_EDGE as f32;
+        }
+    }
+    vertices
+}
+
+fn cuboid(
+    vertices: &mut Vec<Vertex>,
+    min: [f32; 3],
+    max: [f32; 3],
+    face_mask: impl Fn([i32; 3]) -> bool,
+    layer: impl Fn([i32; 3]) -> u32,
+) {
+    let quad = UnorientedQuad {
+        minimum: [0; 3],
+        width: 1,
+        height: 1,
+    };
+    for face in RIGHT_HANDED_Y_UP_CONFIG.faces {
+        let normal = face.signed_normal().to_array();
+        if !face_mask(normal) {
+            continue;
+        }
+        let corners = face.quad_mesh_positions(&quad, 1.0);
+        let uv = face.tex_coords(RIGHT_HANDED_Y_UP_CONFIG.u_flip_face, true, &quad);
+        let light = if normal[1] > 0 { 1.0 } else { 0.75 };
+        for index in face.quad_mesh_indices(0) {
+            vertices.push(Vertex {
+                position: std::array::from_fn(|axis| {
+                    min[axis] + corners[index as usize][axis] * (max[axis] - min[axis])
+                }),
+                light,
+                uv: uv[index as usize],
+                layer: layer(normal),
+                light_levels: 0,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn build_vertices(job: &Job) -> Vec<Vertex> {
+        build(job).0
+    }
+    use super::*;
+    use engine_core::{
+        BlockEdit, BlockPosition, Simulation,
+        content::{GRASS, LAMP, SHALLOW_FLOW_MAX, SHALLOW_FLOW_MIN},
+    };
+
+    #[test]
+    fn mining_chips_start_on_the_aimed_face_and_bursts_fill_the_broken_shape() {
+        let hit = RayHit {
+            block: BlockPosition([4, 5, 6]),
+            face: [0, 0, -1],
+            selection: [[0.0; 3], [1.0, 0.5, 1.0]],
+        };
+        let mut particles = Vec::new();
+        MiningParticle::emit(&mut particles, hit, WOOD_SLAB, 23, false);
+        assert_eq!(particles.len(), 1);
+        assert_eq!(particles[0].center.z, 5.9);
+        particles.clear();
+        MiningParticle::emit(&mut particles, hit, WOOD_SLAB, 23, true);
+        assert_eq!(particles.len(), 32);
+        assert!(
+            particles
+                .iter()
+                .all(|particle| (5.0..5.5).contains(&particle.center.y))
+        );
+        particles.clear();
+        MiningParticle::emit(
+            &mut particles,
+            RayHit {
+                selection: [[0.0; 3], [1.0; 3]],
+                ..hit
+            },
+            STONE,
+            23,
+            true,
+        );
+        assert_eq!(particles.len(), 64);
+    }
+
+    #[test]
+    fn lateral_fluid_heights_change_gradually_and_vertical_supply_still_fills_the_corner() {
+        for kind in [FluidKind::Water, FluidKind::Lava] {
+            let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
+            let mark = |cells: &mut [Cell], x, y, z, state| {
+                cells[Halo::linearize([x, y, z]) as usize] = Cell(Some(state));
+            };
+            let (levels, max_step): (&[u32], _) = match kind {
+                FluidKind::Water => (&[8, 7, 6, 5, 4, 3, 2, 1], 0.16),
+                FluidKind::Lava => (&[8, 6, 4, 2], 0.35),
+            };
+            for (offset, &level) in levels.iter().enumerate() {
+                let state = if level == FluidKind::FULL {
+                    kind.source()
+                } else {
+                    kind.flow_state(level)
+                };
+                for z in 5..=6 {
+                    mark(&mut cells, 5 + offset as u32, 5, z, state);
+                }
+            }
+            let heights: Vec<_> = (6..=5 + levels.len() as u32)
+                .map(|x| fluid_corner_height(&cells, [x, 5, 6], kind))
+                .collect();
+            for pair in heights.windows(2) {
+                assert!((0.0..=max_step).contains(&(pair[0] - pair[1])));
+            }
+            assert!((0.0..0.15).contains(heights.last().unwrap()));
+            mark(&mut cells, 5, 6, 5, kind.source());
+            assert_eq!(fluid_corner_height(&cells, [6, 5, 6], kind), 1.0);
+        }
+    }
+
+    #[test]
+    fn leaves_keep_open_interfaces_and_cull_fully_buried_canopy_faces() {
+        let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
+        let a = [5, 5, 5];
+        let b = [6, 5, 5];
+        for pos in [a, b] {
+            cells[Halo::linearize(pos) as usize] = Cell(Some(LEAVES));
+        }
+        assert!(leafy_interface(&cells, a, b, [1, 0, 0]));
+        for pos in [a, b] {
+            for normal in [[0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] {
+                cells[Halo::linearize(offset_cell(pos, normal)) as usize] = Cell(Some(LEAVES));
+            }
+        }
+        assert!(!leafy_interface(&cells, a, b, [1, 0, 0]));
+        cells[Halo::linearize(b) as usize] = Cell(Some(GLASS));
+        assert!(leafy_interface(&cells, a, b, [1, 0, 0]));
+    }
+
+    #[test]
+    fn pane_arms_and_hopper_outlet_only_extend_in_their_selected_directions() {
+        let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
+        let cell = [5, 5, 5];
+        cells[Halo::linearize([6, 5, 5]) as usize] = Cell(Some(GLASS_PANE));
+        cells[Halo::linearize([5, 5, 4]) as usize] = Cell(Some(LEAVES));
+        let mut vertices = Vec::new();
+        pane(&mut vertices, &cells, cell, [0.0; 3]);
+        assert!(vertices.iter().any(|v| v.position[0] == 1.0));
+        assert!(
+            vertices
+                .iter()
+                .all(|v| v.position[0] >= 0.4 && v.position[2] >= 0.4)
+        );
+        assert!(
+            vertices
+                .chunks_exact(6)
+                .all(|face| face.iter().any(|v| v.position[0] < 1.0))
+        );
+        vertices.clear();
+        hopper(&mut vertices, [0.0; 3], [1, 0, 0]);
+        assert!(
+            vertices
+                .iter()
+                .any(|v| v.position[0] == 1.0 && v.position[1] < 0.5)
+        );
+        assert!(vertices.iter().all(|v| v.position[1] > 0.0));
+        vertices.clear();
+        hopper(&mut vertices, [0.0; 3], [0, -1, 0]);
+        assert!(vertices.iter().any(|v| v.position[1] == 0.0));
+    }
+
+    #[test]
+    fn hopper_rim_and_body_sample_their_regions_at_block_scale() {
+        let mut vertices = Vec::new();
+        hopper(&mut vertices, [0.0; 3], [0, -1, 0]);
+        let side = surface_layer(HOPPER, [0, 0, 1], false);
+        let mut south = vertices
+            .iter()
+            .filter(|v| v.layer == side && v.position[2] == 1.0);
+        assert!(south.clone().any(|v| v.position[1] == 10.0 / 16.0));
+        assert!(south.clone().any(|v| v.position[1] == 1.0));
+        assert!(south.all(|v| v.uv[1] == 1.0 - v.position[1]));
+        let inside = surface_layer(HOPPER, [0, -1, 0], false);
+        assert!(
+            vertices
+                .iter()
+                .any(|v| v.layer == inside && v.position[1] == 11.0 / 16.0)
+        );
+    }
+
+    #[test]
+    fn side_outlet_rotates_with_its_texture_and_shades_in_world_space() {
+        for outlet in [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]] {
+            let mut vertices = Vec::new();
+            hopper(&mut vertices, [0.0; 3], outlet);
+            let axis = outlet.iter().position(|&value| value != 0).unwrap();
+            let boundary = if outlet[axis] > 0 { 1.0 } else { 0.0 };
+            let cap = vertices
+                .chunks_exact(6)
+                .find(|face| {
+                    face.iter()
+                        .all(|v| v.position[axis] == boundary && v.position[1] <= 8.0 / 16.0)
+                })
+                .expect("outlet cap at the adjacent block");
+            let shade = if axis == 0 { 0.6 } else { 0.8 };
+            for v in cap {
+                assert_eq!(v.light, shade);
+                assert_eq!(v.uv[1], 1.0 - v.position[1]);
+                assert!((6.0 / 16.0..=10.0 / 16.0).contains(&v.uv[0]));
+            }
+        }
+    }
+
+    #[test]
+    fn wheat_uses_distinct_stage_tiles_and_sits_at_farmland_height() {
+        let mut vertices = Vec::new();
+        for stage in 0..8 {
+            vertices.clear();
+            crop(&mut vertices, [0.0, 1.0, 0.0], stage, true);
+            assert_eq!(vertices.len(), 48);
+            assert!(vertices.iter().all(|v| v.layer == wheat_layer(stage)));
+            assert!(
+                vertices
+                    .iter()
+                    .any(|v| v.position[1] == content::vertical_bounds(FARMLAND)[1])
+            );
+        }
+    }
+
+    #[test]
+    fn bin_body_has_four_unsplit_outer_faces_and_a_matching_lid_footprint() {
+        let model = bin_model();
+        let low = 1.0 / 16.0;
+        let high = 15.0 / 16.0;
+        for (fixed, across) in [(0, 2), (2, 0)] {
+            for side in [low, high] {
+                assert!(model.chunks_exact(6).any(|face| {
+                    face.iter()
+                        .all(|v| v.light_levels == 0 && v.position[fixed] == side)
+                        && face.iter().any(|v| v.position[across] == low)
+                        && face.iter().any(|v| v.position[across] == high)
+                }));
+            }
+        }
+        assert!(
+            model
+                .iter()
+                .all(|v| v.position.iter().all(|p| (0.0..1.0).contains(p)))
+        );
+        assert!(
+            model
+                .iter()
+                .any(|v| v.light_levels == 1 << 20 && v.position == [low, 0.875, low])
+        );
+    }
+
+    #[test]
+    fn grass_faces_use_distinct_tiles_and_full_face_uvs() {
+        let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
+        cells[Halo::linearize([PADDING + 2; 3]) as usize] = Cell(Some(GRASS));
+        let vertices = build_vertices(&Job {
+            queued: None,
+            lit_furnaces: BTreeSet::new(),
+            hopper_outlets: BTreeMap::new(),
+            crop_stages: BTreeMap::new(),
+            section: SectionPosition::new([0, 0, 0]).unwrap(),
+            version: Version {
+                section: 0,
+                resources: 0,
+            },
+            sky: vec![SkyColumn::UNKNOWN; (EDGE * EDGE) as usize],
+            world_bounds: None,
+            cells,
+        });
+        assert_eq!(vertices.len(), 36);
+        for &(_, normal) in &crate::materials::CUBE_FACES {
+            let layer = surface_layer(GRASS, normal, false);
+            assert_eq!(
+                vertices
+                    .iter()
+                    .filter(|vertex| vertex.layer == layer)
+                    .count(),
+                6
+            );
+            for uv in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
+                assert!(
+                    vertices
+                        .iter()
+                        .any(|vertex| vertex.layer == layer && vertex.uv == uv)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn river_grass_mesh_keeps_both_the_plant_and_full_width_water_layer() {
+        let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
+        cells[Halo::linearize([PADDING + 2; 3]) as usize] = Cell(Some(RIVER_GRASS));
+        let vertices = build_vertices(&Job {
+            queued: None,
+            lit_furnaces: BTreeSet::new(),
+            hopper_outlets: BTreeMap::new(),
+            crop_stages: BTreeMap::new(),
+            section: SectionPosition::new([0, 0, 0]).unwrap(),
+            version: Version {
+                section: 0,
+                resources: 0,
+            },
+            sky: vec![SkyColumn::UNKNOWN; (EDGE * EDGE) as usize],
+            world_bounds: None,
+            cells,
+        });
+        let grass = surface_layer(SEAGRASS, [0, 0, 1], false);
+        assert!(vertices.iter().any(|v| v.layer == grass));
+        let water = vertices
+            .iter()
+            .filter(|v| crate::materials::is_blended_layer(v.layer));
+        assert!(water.clone().any(|v| v.position[0] == 2.0));
+        assert!(water.clone().any(|v| v.position[0] == 3.0));
+    }
+
+    #[test]
+    fn glass_mesh_leaves_opaque_faces_behind_it_and_culls_internal_glass_faces() {
+        let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
+        let adjacent =
+            |offset| Halo::linearize([PADDING + offset, PADDING + 2, PADDING + 2]) as usize;
+        cells[adjacent(2)] = Cell(Some(FROSTED_GLASS));
+        cells[adjacent(3)] = Cell(Some(FROSTED_GLASS));
+        cells[adjacent(4)] = Cell(Some(STONE));
+        let vertices = build_vertices(&Job {
+            queued: None,
+            lit_furnaces: BTreeSet::new(),
+            hopper_outlets: BTreeMap::new(),
+            crop_stages: BTreeMap::new(),
+            section: SectionPosition::new([0, 0, 0]).unwrap(),
+            version: Version {
+                section: 0,
+                resources: 0,
+            },
+            sky: vec![SkyColumn::UNKNOWN; (EDGE * EDGE) as usize],
+            world_bounds: None,
+            cells,
+        });
+        let glass = vertices
+            .iter()
+            .filter(|vertex| crate::materials::is_blended_layer(vertex.layer))
+            .count();
+        assert_eq!(glass, 9 * 6);
+        assert_eq!(vertices.len() - glass, 6 * 6);
+    }
+
+    #[test]
+    fn neighboring_fluid_meshes_use_identical_heights_at_the_section_edge() {
+        let left = SectionPosition::new([0, 0, 0]).unwrap();
+        let right = SectionPosition::new([1, 0, 0]).unwrap();
+        let mut simulation = Simulation::new(World::<DenseSection>::new([left, right]));
+        simulation
+            .step(&[
+                BlockEdit {
+                    position: BlockPosition([14, 2, 2]),
+                    state: SHALLOW_FLOW_MAX,
+                },
+                BlockEdit {
+                    position: BlockPosition([15, 2, 2]),
+                    state: SHALLOW_FLOW_MAX,
+                },
+                BlockEdit {
+                    position: BlockPosition([16, 2, 2]),
+                    state: SHALLOW_FLOW_MIN,
+                },
+                BlockEdit {
+                    position: BlockPosition([17, 2, 2]),
+                    state: SHALLOW_FLOW_MIN,
+                },
+            ])
+            .unwrap();
+        for section in [left, right] {
+            let vertices = build_vertices(&Job {
+                queued: None,
+                lit_furnaces: BTreeSet::new(),
+                hopper_outlets: BTreeMap::new(),
+                crop_stages: BTreeMap::new(),
+                section,
+                version: Version {
+                    section: 0,
+                    resources: 0,
+                },
+                sky: vec![SkyColumn::UNKNOWN; (EDGE * EDGE) as usize],
+                world_bounds: None,
+                cells: capture_cells(simulation.world(), &BTreeMap::new(), section),
+            });
+            let layer = flow_layer(FluidKind::Water);
+            let seam: Vec<_> = vertices
+                .iter()
+                .filter(|v| v.layer == layer && v.position[0] == 16.0 && v.position[1] > 2.0)
+                .collect();
+            assert!(!seam.is_empty());
+            assert!(
+                seam.iter()
+                    .all(|v| (v.position[1] - 2.0 - 2.0 / 9.0).abs() < 0.001)
+            );
+            let edge = if section == left { 15.0 } else { 17.0 };
+            let downhill = if section == left { 1.0 } else { -1.0 };
+            assert!(vertices.iter().any(|v| {
+                v.layer == layer
+                    && v.position[0] == edge
+                    && v.position[1] > 2.0
+                    && downhill * (v.position[1] - seam[0].position[1]) > 0.05
+            }));
+            assert!(
+                !vertices
+                    .chunks_exact(6)
+                    .any(|face| face.iter().all(|v| v.position[0] == 16.0))
+            );
+        }
+    }
+
+    #[test]
+    fn lava_side_uv_uses_height_instead_of_squeezing_a_tile_into_each_face() {
+        let section = SectionPosition::new([0, 0, 0]).unwrap();
+        let mut simulation = Simulation::new(World::<DenseSection>::new([section]));
+        let kind = FluidKind::Lava;
+        simulation
+            .step(&[
+                BlockEdit {
+                    position: BlockPosition([5, 2, 5]),
+                    state: kind.source(),
+                },
+                BlockEdit {
+                    position: BlockPosition([6, 2, 5]),
+                    state: kind.flow_state(6),
+                },
+                BlockEdit {
+                    position: BlockPosition([7, 2, 5]),
+                    state: kind.flow_state(4),
+                },
+            ])
+            .unwrap();
+        let vertices = build_vertices(&Job {
+            queued: None,
+            lit_furnaces: BTreeSet::new(),
+            hopper_outlets: BTreeMap::new(),
+            crop_stages: BTreeMap::new(),
+            section,
+            version: Version {
+                section: 0,
+                resources: 0,
+            },
+            sky: vec![SkyColumn::UNKNOWN; (EDGE * EDGE) as usize],
+            world_bounds: None,
+            cells: capture_cells(simulation.world(), &BTreeMap::new(), section),
+        });
+        let sides: Vec<_> = vertices
+            .chunks_exact(6)
+            .filter(|face| {
+                face.iter()
+                    .all(|v| v.layer == flow_layer(kind) && v.position[2] == 5.0)
+            })
+            .collect();
+        assert_eq!(sides.len(), 3);
+        for vertex in sides.into_iter().flatten() {
+            let expected = (3.0 - vertex.position[1]) * 0.5;
+            assert!((vertex.uv[1] - expected).abs() < 0.001);
+            assert!((0.0..=0.5).contains(&vertex.uv[0]));
+        }
+    }
+
+    #[test]
+    fn exterior_platform_corner_matches_its_open_faces() {
+        let section = SectionPosition::new([0, 0, 0]).unwrap();
+        let mut simulation = Simulation::new(World::<DenseSection>::new([section]));
+        simulation
+            .step(&[
+                BlockEdit {
+                    position: BlockPosition([14, 3, 8]),
+                    state: STONE,
+                },
+                BlockEdit {
+                    position: BlockPosition([15, 3, 8]),
+                    state: STONE,
+                },
+            ])
+            .unwrap();
+        let world = simulation.world();
+        let vertices = build_vertices(&Job {
+            queued: None,
+            lit_furnaces: BTreeSet::new(),
+            hopper_outlets: BTreeMap::new(),
+            crop_stages: BTreeMap::new(),
+            section,
+            version: Version {
+                section: 0,
+                resources: 0,
+            },
+            sky: MeshWorker::new([section])
+                .unwrap()
+                .capture_sky(world, None, section),
+            world_bounds: world.bounds(),
+            cells: capture_cells(world, &BTreeMap::new(), section),
+        });
+        let exterior: Vec<_> = vertices
+            .iter()
+            .filter(|vertex| vertex.position[0] == 16.0 && vertex.light > 0.44)
+            .collect();
+        assert!(!exterior.is_empty());
+        assert!(
+            exterior
+                .iter()
+                .all(|vertex| { (vertex.light_levels >> 6) & 63 == 60 })
+        );
+        assert!(vertices.chunks_exact(6).any(|face| {
+            face.iter()
+                .all(|vertex| vertex.position[0] == 16.0 && (vertex.light_levels >> 16) == 15)
+        }));
+    }
+
+    #[test]
+    fn mesh_samples_lamp_light_across_seam_and_rebuilds_after_removal() {
+        let left = SectionPosition::new([-1, 0, 0]).unwrap();
+        let right = SectionPosition::new([0, 0, 0]).unwrap();
+        let mut world = Simulation::new(World::<DenseSection>::new([left, right]));
+        let lamp = BlockPosition([-1, 7, 8]);
+        world
+            .step(&[
+                BlockEdit {
+                    position: lamp,
+                    state: LAMP,
+                },
+                BlockEdit {
+                    position: BlockPosition([2, 7, 8]),
+                    state: STONE,
+                },
+            ])
+            .unwrap();
+        let brightest = |world: &World<DenseSection>| {
+            build_vertices(&Job {
+                queued: None,
+                lit_furnaces: BTreeSet::new(),
+                hopper_outlets: BTreeMap::new(),
+                crop_stages: BTreeMap::new(),
+                section: right,
+                version: Version {
+                    section: 0,
+                    resources: 0,
+                },
+                sky: vec![SkyColumn::UNKNOWN; (EDGE * EDGE) as usize],
+                world_bounds: None,
+                cells: capture_cells(world, &BTreeMap::new(), right),
+            })
+            .into_iter()
+            .filter(|vertex| vertex.position[0] >= 2.0)
+            .map(|vertex| (vertex.light_levels & 63) as f32 / 60.0)
+            .fold(0.0, f32::max)
+        };
+        let before = brightest(world.world());
+        assert!(before > 0.5);
+        world
+            .step(&[BlockEdit {
+                position: BlockPosition([0, 7, 8]),
+                state: STONE,
+            }])
+            .unwrap();
+        assert!(brightest(world.world()) < before);
+        world
+            .step(&[BlockEdit {
+                position: lamp,
+                state: AIR,
+            }])
+            .unwrap();
+        assert_eq!(brightest(world.world()), 0.0);
+    }
+
+    #[test]
+    fn late_meshes_are_rejected_after_boundary_or_resource_invalidation() {
+        let left = SectionPosition::new([-1, 0, 0]).unwrap();
+        let right = SectionPosition::new([0, 0, 0]).unwrap();
+        let mut worker = MeshWorker::new([left, right]).unwrap();
+        let stale = Mesh {
+            queued: None,
+            section: left,
+            version: worker.versions[&left],
+            vertices: Vec::new(),
+            light: Vec::new(),
+        };
+        assert!(worker.is_current(&stale));
+        worker.invalidate(BTreeSet::from([left, right]));
+        assert!(!worker.is_current(&stale));
+        let latest = Mesh {
+            version: worker.versions[&left],
+            ..stale
+        };
+        assert!(worker.is_current(&latest));
+        worker.refresh_resources();
+        assert!(!worker.is_current(&latest));
+    }
+
+    #[test]
+    fn removing_and_readding_a_section_never_accepts_its_old_mesh() {
+        let left = SectionPosition::new([-1, 0, 0]).unwrap();
+        let right = SectionPosition::new([0, 0, 0]).unwrap();
+        let far = SectionPosition::new([3, 0, 0]).unwrap();
+        let diagonal = SectionPosition::new([0, 1, 1]).unwrap();
+        let mut worker = MeshWorker::new([left, right, diagonal, far]).unwrap();
+        let old_left = Mesh {
+            queued: None,
+            section: left,
+            version: worker.versions[&left],
+            vertices: Vec::new(),
+            light: Vec::new(),
+        };
+        let old_right = Mesh {
+            queued: None,
+            section: right,
+            version: worker.versions[&right],
+            vertices: Vec::new(),
+            light: Vec::new(),
+        };
+        let far_version = worker.versions[&far];
+        worker.pending.clear();
+
+        worker.update_residency(&[], &[left]);
+        assert_eq!(worker.pending, BTreeSet::from([right, diagonal]));
+        assert!(!worker.is_current(&old_left));
+        assert!(!worker.is_current(&old_right));
+
+        worker.refresh_resources();
+        worker.pending.clear();
+        worker.update_residency(&[left], &[]);
+        assert_eq!(worker.pending, BTreeSet::from([left, right, diagonal]));
+        assert_ne!(worker.versions[&left].section, old_left.version.section);
+        assert_eq!(
+            worker.versions[&left].resources,
+            worker.versions[&right].resources
+        );
+        assert_eq!(worker.versions[&far].section, far_version.section);
+        assert!(!worker.is_current(&old_left));
+    }
+    #[test]
+    fn independent_observers_move_and_evict_meshes_without_changing_simulation() {
+        use engine_core::{Game, Motion};
+
+        let [left, middle, right] = [-3, 0, 3].map(|x| SectionPosition::new([x, 0, 0]).unwrap());
+        let mut observer_a = MeshWorker::new([left, middle, right]).unwrap();
+        let mut observer_b = MeshWorker::new([left, middle, right]).unwrap();
+        let mut world = Game::runtime_lab();
+        let mut authority_only = Game::runtime_lab();
+        for tick in 0..250 {
+            let x = if tick % 2 == 0 { -3 } else { 3 };
+            observer_a.set_view(Interest {
+                center: [x, 0],
+                radius: 0,
+            });
+            observer_b.set_view(Interest {
+                center: [-x, 0],
+                radius: 0,
+            });
+            assert_eq!(
+                observer_a.next_section(),
+                Some(if x < 0 { left } else { right })
+            );
+            assert_eq!(
+                observer_b.next_section(),
+                Some(if x < 0 { right } else { left })
+            );
+            world.step(Motion::default(), &[]);
+            authority_only.step(Motion::default(), &[]);
+        }
+        observer_a.cached.extend([left, middle, right]);
+        let now = Instant::now();
+        let center = Interest {
+            center: [0, 0],
+            radius: 0,
+        };
+        assert!(observer_a.update_view(center, now).is_empty());
+        let returned = Interest {
+            center: [-3, 0],
+            radius: 0,
+        };
+        assert!(
+            observer_a
+                .update_view(returned, now + Duration::from_millis(100))
+                .is_empty()
+        );
+        assert_eq!(observer_a.update_view(returned, now + CACHE_GRACE), [right]);
+        assert_eq!(
+            observer_a.update_view(returned, now + CACHE_GRACE + Duration::from_millis(100)),
+            [middle]
+        );
+        assert!(observer_a.cached.contains(&left));
+        assert_eq!(world.snapshot(), authority_only.snapshot());
+        assert_eq!(
+            world
+                .survival()
+                .unwrap()
+                .furnace(BlockPosition([5, 1, 5]))
+                .unwrap()
+                .output,
+            1
+        );
+    }
+}

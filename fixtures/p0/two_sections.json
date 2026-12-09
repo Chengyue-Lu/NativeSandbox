@@ -1,0 +1,33 @@
+{
+  "sections": [[-1, 0, 0], [0, 0, 0]],
+  "steps": [
+    {
+      "edits": [{"position": [-1, 4, 4], "state": 1}],
+      "expected_faces": 6,
+      "expected_dirty_sections": 2
+    },
+    {
+      "edits": [{"position": [0, 4, 4], "state": 2}],
+      "expected_faces": 10,
+      "expected_dirty_sections": 2
+    },
+    {
+      "edits": [{"position": [-1, 4, 4], "state": 0}],
+      "expected_faces": 6,
+      "expected_dirty_sections": 2
+    },
+    {
+      "edits": [
+        {"position": [0, 4, 4], "state": 5},
+        {"position": [1, 4, 4], "state": 5}
+      ],
+      "expected_faces": 10,
+      "expected_dirty_sections": 2
+    },
+    {
+      "edits": [{"position": [0, 4, 4], "state": 5}],
+      "expected_faces": 10,
+      "expected_dirty_sections": 0
+    }
+  ]
+}

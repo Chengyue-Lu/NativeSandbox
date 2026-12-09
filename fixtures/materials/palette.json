@@ -1,0 +1,12 @@
+{
+  "sandbox:grass": {
+    "top": [113, 176, 74],
+    "side": [106, 65, 36]
+  },
+  "sandbox:log": {
+    "top": [164, 109, 56]
+  },
+  "sandbox:module_smelter": {
+    "side": [57, 123, 170]
+  }
+}

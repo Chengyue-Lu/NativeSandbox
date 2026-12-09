@@ -1,0 +1,16 @@
+[package]
+name = "p0-lab"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+block-mesh = "=0.2.0"
+engine-core = { path = "../../engine/core" }
+rc-world = { path = "../../third_party/rc-world" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[lints]
+workspace = true

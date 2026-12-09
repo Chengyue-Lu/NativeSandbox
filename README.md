@@ -1,0 +1,475 @@
+# 原生引擎开发与测试
+
+开发入口为 `F:\Minecraft New\development`。本工作区从 [V0.2.1 实施计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md) 的 P0 / WP02 开始。
+
+后续开发按 [双版本长期目标计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#双版本长期目标计划) 推进，代码工作可参考项目级 [Ponytail](../.agents/skills/ponytail/SKILL.md)。
+
+最新阶段的[原版物品清单、筛选与背包计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#原版物品筛选与机制对齐)和[流体并发更新试验](../mc_native_plan_v0.2/architecture/06_simulation.md#流体的并发更新试验)在各自的权威文档维护。
+
+| 目录 | 用途 |
+|---|---|
+| [engine/core](engine/core/src/lib.rs) | 自研体素状态、坐标、密集分段、世界写入与无界面逻辑步 |
+| [engine/client](engine/client/src/main.rs) | 原型窗口、操作、HUD、后台网格和图形呈现 |
+| [engine/store](engine/store/src/lib.rs) | SQLite 世界存档、检查点和中断恢复测试 |
+| [tools/p0](tools/p0/src/main.rs) | 回放、存储 A/B 对照、CPU 网格验证和微基准 |
+| [fixtures/p0](fixtures/p0/two_sections.json) | 自制的两个相邻区块及每步预期结果 |
+| [third_party/rc-world](third_party/rc-world/README.md) | 供 P0 对照工具使用的固定 Rustcraft 快照和许可 |
+| [artifacts/p0](artifacts/p0/2026-12-08-wp02.csv) | P0 Release 基准原始数据 |
+| `target/` | Cargo 生成的构建和测试产物 |
+
+## 原版物品目录的复现
+
+在 `development/target/vanilla-catalog` 用 Java 25 运行本地 26.3 服务端的离线数据生成器，入口参数为 `-DbundlerMainClass=net.minecraft.data.Main -jar <26.3 server.jar> --reports --output 26.3`。随后从开发目录运行 `python -X utf8 tools/vanilla-catalog/export.py`。导出器读取本地报告、客户端物品定义、语言文件和 1.12.2 的注册源码。首次缺少中文缓存时，通过本地版本描述指向的官方资源索引获取并核验语言文件。 [两版目录与筛选规则](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#物品目录和候选顺序)
+
+### 首批 60 项的实验场入口
+
+60 个批准的 ID 均可在客户端目录中查询，包含 59 个可持有条目和空气世界状态。41 个方块物品经摆放和 SQLite 重开回归。目录与实验场使用 26.3 的物品 ID，存档依旧保存原生注册名。快捷栏显示物品图标，选中时显示物品名。新方块材质从配置的 26.3 资源档案读取，采集来源、配方和加工路径随玩法方案决定。 [60 项清单](../mc_native_plan_v0.2/delivery/vanilla_items_26.3_direct.csv)
+
+在开发目录的一个 PowerShell 窗口启动实验场，再在另一个窗口查询或领取目录物品。最后一个命令会把水桶放进实验场背包。给定数量时允许 1–64，空间不足的领取请求整体撤回。
+
+```powershell
+cargo run --release --locked -p engine-client -- --runtime-lab --world worlds/direct-catalog.sqlite3 --resource-pack 26.3 ../references/minecraft-26.3/client.jar
+& .\target\release\engine-client.exe control catalog
+& .\target\release\engine-client.exe control give minecraft:water_bucket
+```
+
+## Windows 便携试玩包
+
+[NativeSandbox-P2-win-x64.zip](dist/NativeSandbox-P2-win-x64.zip) 是 P2 的 Windows x64 Release 包。完整解压后双击 `Start.cmd`。种子 1122 的默认试玩存档写在解压目录的 `worlds/survival-p2.sqlite3`。客户端内置场景和着色器，运行环境需有可用的 DX12 或 Vulkan 显卡驱动。
+
+包内附中文试玩说明和第三方许可。已从含中文和空格的新解压路径启动，同一包内存档先用 DX12 保存、再用 Vulkan 重开并继续保存。需要重新出包时，在开发目录执行 `pwsh -File .\tools\package-p2.ps1`，输出到 `dist/`。[打包脚本](tools/package-p2.ps1)
+
+## 从 PowerShell 运行
+
+```powershell
+Set-Location -LiteralPath 'F:\Minecraft New\development'
+cargo run --locked -p engine-client
+cargo fmt -p engine-core -p engine-store -p engine-client -p p0-lab --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo run --locked -p p0-lab -- replay
+cargo run --release --locked -p p0-lab -- benchmark
+```
+
+`replay` 默认读取内置测试场景，也接受一个 JSON 文件路径。格式化检查覆盖自研包。固定的第三方源码使用上游原有格式。
+
+## 统一入口与本机调控
+
+在开发目录运行 `cargo run --locked -p engine-client` 打开世界菜单。可选择现有存档、以调试模式进入、创建流式生存世界、打开实验场或进入庭院。游戏内释放鼠标后可点 **Worlds** 保存并回到同一个窗口的菜单。直接指定 `--world <文件>` 仍可用于自动化测试，`--streaming` 选择流式生存世界，`--debug` 打开指定生存世界的本机调控。
+
+调试面板可点击切换炉策略、装卸试验机器、暂停、单步及重载材质。应用只处理其窗口收到的单键操作，Ctrl、Alt 和 Windows 键组合保留给系统。普通生存中，Tab 可浏览配方，F4 查选中物品的配方及用途。世界菜单也支持鼠标选择。
+
+```powershell
+& .\target\debug\engine-client.exe control list
+& .\target\debug\engine-client.exe control status
+& .\target\debug\engine-client.exe control pause
+& .\target\debug\engine-client.exe control step
+& .\target\debug\engine-client.exe control resume
+& .\target\debug\engine-client.exe control material-reload fixtures/materials/palette.json
+& .\target\debug\engine-client.exe control terrain-trees sparse
+& .\target\debug\engine-client.exe control furnace 5 1 5
+& .\target\debug\engine-client.exe control toggle-furnace 5 1 5
+& .\target\debug\engine-client.exe control module-load fixtures/runtime-lab/smelter.json
+& .\target\debug\engine-client.exe control deploy-smelter 6 1 6
+& .\target\debug\engine-client.exe control module-unload
+```
+
+多个调试会话并行时，在子命令前指定 `--session <ID>`。变更请求在目标会话的模拟步执行，返回应用 Tick、有效模块修订和对象状态。暂停时可读取对象，变更会提示先继续运行。界面和本机命令使用同一宿主逻辑。 [命令实现](engine/client/src/control.rs)
+
+## 流式世界与原生材质
+
+新流式世界从玩家附近分段开始，按固定种子在移动时加载邻域，驱逐可复原的未编辑分段，保留有编辑或活动实体的区域。世界坐标读取区分已加载、未驻留和越界。SQLite schema 1 以可选元数据记录流式状态，事务内只写变化的分段。旧实验场和 P2 场景继续用各自现存的世界范围。
+
+有生成历史的流式调试世界支持 `control terrain-trees normal|sparse`。应用后首次生成的新区域使用新密度，已生成区域记录原密度，卸载再生成时也按原有规则。DX12 实测在同一会话的 Tick 5 从正常修订 1 切到稀疏修订 2，读档保留修订 2。固定场景和缺生成历史的旧流式存档会拒绝调节并保持原规则。
+
+方块使用自有分面纹理。修改 [材质样例](fixtures/materials/palette.json) 后用调试面板重载，新纹理通过校验才提交，旧网格结果按版本失效。实验场有磨砂玻璃和投石样品。选中第 4 格石头并按 X，可检查投射物扫掠、首次命中和落地回收。石头命中后进入撞击面外的格子，转为普通掉落物。普通掉落物会在主动模拟中老化并过期。
+
+本轮在 Windows DX12 实际验证同一个窗口从新建生存世界返回菜单、进入实验场、按坐标调炉、冻结和单步、材质变更及失败回退。另一次验收全程向目标窗口发送鼠标事件，暂停停在 Tick 11、单步恰好到 12，点击 Worlds 保存返回，调试会话注销。流式存档在 DX12 创建，经 Vulkan 显示和继续保存。旧 P2 存档的副本也通过读取和保存。
+
+### 天光、方块光与太阳能查询
+
+天光和方块光各用 0–15 级，分别传播。天光按列缓存直达高度，编辑只刷新受影响的列和邻域。默认平滑光照使用顶点采样，启动时可用 `--flat-lighting` 切换为按面采样。两种显示模式共用计算光级。核心的 `Game::solar_irradiance` 根据见天状态、面板朝向和天气提供归一化直射及散射因子，当前按垂直见天判断遮挡。
+
+以 26.3 原版光照引擎为基准核对封顶、开孔、玻璃、火把与撤光源的传播。在 Windows DX12 实测了同机位房间对照、平滑与平面采样切换，以及破坏分段边界方块后室内随即变亮。 [计算与显示设计](../mc_native_plan_v0.2/architecture/07_render_animation.md#光照计算与显示) · [房间实拍](artifacts/runs/lighting-room-2026-12-10/room-lighting.png) · [实机记录](artifacts/runs/lighting-room-2026-12-10/verified.json)
+
+有限场景的外侧按空旷天空取样，未驻留分段保持未知。平滑采样时，缺失的角点样本使用当前面的亮度，避免实验平台外沿出现黑线。 [同机位对照](artifacts/runs/fire-and-platform-light-2026-12-10/platform-light-comparison.png)
+
+## 地质世界原型
+
+启动器选择 **Create geology world**。从 `development` 目录运行时也可指定种子与独立存档，调试命令从第二个终端运行。
+
+```powershell
+cargo run --locked -p engine-client -- --geology --seed 1122 --debug --world worlds/geology-v8-review.sqlite3
+.\target\debug\engine-client.exe control locate ore iron
+```
+
+新建地质世界使用生成版本 8，水平范围为 8,192 × 8,192 方块。平原河段生成贴近水面的低岸台面，两岸宽度分别变化。宽河的河床沿横断面逐步加深，浅边以沙为主，深一些的河段出现连续的沙砾床和黏土斑块。水草在有水覆盖的沙底或黏土底稀疏成簇，采收后该处保持水体。高原河谷保留深切剖面。以前的流式和地质存档按各自生成版本读取。
+
+种子 1122 的 Z=42 断面水道宽 14 格、最深 4 格，两侧岸顶均为 y=21。附近生成样本内核对了三种沉积物和 54 格水草。同机位比较中，采样范围内 991 个齐水沙砾格上的地被从 224 株减到 0。 [河岸、水草与断面实拍](artifacts/runs/riverbanks-aquatic-2026-12-10/river-review.png) · [生成断面](artifacts/runs/riverbanks-aquatic-2026-12-10/profile.csv) · [岸边地被对照](artifacts/runs/riverbanks-cover-2026-12-10/shore-cover-review.png)
+
+生成版本 7 在相同的 15 个水下数据页里把水草从 56 格减到 14 格。种子 1122 的 Z=42 断面保持 14 格宽、最深 4 格，附近仍有沙、沙砾和黏土。 [同机位河床对照](artifacts/runs/river-swim-2026-12-10/riverbed-comparison.png) · [新生成断面](artifacts/runs/river-swim-2026-12-10/profile.csv)
+
+生成版本 8 依据群系和两个尺度的连续噪声生成密林、散生树和开阔地，树冠保留交叠处的树干与地形。种子 1122 的 53 个可植地为主的 32×32 格样本中，有 10 个样本只有 0–1 棵树、11 个有 4–10 棵、23 个有至少 18 棵。两版的河道、地面高度和群系在采样区一致。 [树木分布对照](artifacts/runs/sky-forest-2026-12-10/forest-comparison.png) · [样本统计](artifacts/runs/sky-forest-2026-12-10/forest-density.csv)
+
+已用版本 8 对三个种子的中心区域重采地表群系与高度。沙漠、低地雪原、高山、季节和各区域的植被方案见 M01。 [群系过渡与季节候选](../mc_native_plan_v0.2/gameplay/M01_classic_world.md#群系过渡与季节候选) · [树种、地被与花卉规划](../mc_native_plan_v0.2/gameplay/M01_classic_world.md#树种地被与花卉规划)
+
+植被开工的第一条对照是种子 1122 的 `z=224` 草地至河道样线。当前工作区 200 项测试通过。新植被、群系过渡、高山、季节及早期食物供给的阶段验收在 M01 维护。 [开工与阶段验收](../mc_native_plan_v0.2/gameplay/M01_classic_world.md#开工与阶段验收)
+
+定位指令从当前位置在 512 方块内查询铁矿床并返回坐标和距离，可以定位尚未加载的地形。安山岩和凝灰岩用于本轮剖面，挖掘时共用石材产物。
+
+地质世界优先读取项目的 `references/minecraft-26.3/client.jar`，地表与铁矿露头用 26.3 资源。也可用 `--resource-pack 26.3 ZIP` 显式指定。DX12 使用种子 `1122` 复核了河谷、河水、沙砾、草地和铁矿露头。同一种子已在运行中的调试会话完成铁矿查询和保存。 [地质生成与矿床](engine/core/src/terrain/geology.rs) · [原版与地形模组参考](../mc_native_plan_v0.2/gameplay/M01_classic_world.md#地形与矿床的联合原型)
+
+同尺度地形对照采样三个种子各 4,096 × 4,096 方块，鸟瞰按 8 方块间隔采样，剖面从实际生成的方块逐格读取。当前输出在 `target/terrain-atlas/floodplains`。已有版本 3 剖面时，可加 `--compare-with target/terrain-atlas` 生成同坐标对比 `river-sections.png`。
+
+```powershell
+cargo run --locked --release -p engine-core --example geology_atlas -- target/terrain-atlas/floodplains 1122 263 20261209
+python -X utf8 tools/visual-reference/geology_atlas.py target/terrain-atlas/floodplains
+```
+
+## 方块检查场
+
+打开 `worlds/block-gallery-review-2026-12-09.sqlite3`，沿出生点正前方的长廊检查各排方块。 [方块编号、坐标和图卡索引](artifacts/runs/block-gallery-review-2026-12-09/index.md)
+
+```powershell
+.\target\release\engine-client.exe --world worlds/block-gallery-review-2026-12-09.sqlite3 --resource-pack 26.3 ../references/minecraft-26.3/client.jar
+```
+
+编号 `00` 到 `86` 覆盖所有已注册方块状态，含空气。`V01` 到 `V12` 用于核对朝向、开合与相邻连接，`W0` 到 `W7` 展示小麦八阶段。图卡取自固定 Tick 的 DX12 帧。可玩存档里的作物和开合状态会随时间推进。
+
+本轮检查后对齐漏斗的凹口和出口朝向、树叶边缘与密集树冠的面剔除、玻璃板按邻格连接，以及小麦八阶段和耕地高度。水与岩浆的横向液面高度重新映射为较小的渐进落差，垂直落差仍按流体堆叠处理。 [首次检查图卡](artifacts/runs/block-gallery-2026-12-09/index.md) · [同机位复拍](artifacts/runs/block-gallery-review-2026-12-09/index.md)
+
+## 双版本行为与原生玩法回归
+
+运行 `python tools/vanilla-reference/compare.py` 可重测官方 1.12.2 和 26.3 服务端 JAR 的三个几何样本。两版均得到负坐标向下取整、接触边界及命中南面的相同结果。26.3 的官方原件和清单在 [本地参考目录](../references/minecraft-26.3/26.3.json)，探针直接调用两版数学与碰撞类。
+
+原生玩法支持按住左键挖掘，并在完成时核对命中位置和方块状态。采集工具在动作成功后磨损，掉落再捡回时保留耐久。跌落和饥饿可扣生命，死亡一次性掉落背包内容。点击 **Respawn** 会寻找有支撑且空间足够的重生位置，机器继续运行。
+
+- **出料箱。** 把箱放在炉子东侧，每 8 Tick 最多接收一枚铁锭。对准箱后点击 Collect 或按 R 收取。箱满或源机器卸载时保留物料。SQLite 重开继续按原冷却转移。
+- **沙与水。** 支撑移除后，沙块按持久化定时任务下落。制作并放置泉源可产生有限浅水，移除泉源则排空。浅水可通行并减慢步速，跨分段传播使用同一套邻居规则。
+- **信号。** 制作信号开关、信号线和执行器。对准开关点击 Interact 或按 E 切换。信号逐 Tick 传播、衰减，执行器仅在通电上升沿向东推动一格，目标被玩家或物体挡住时保持状态。等待中的信号可存档恢复，执行器只动作一次。
+- **昼夜和天气。** 世界种子与 Tick 决定晴朗或阴天和光照变化，重开后状态可复现。当前效果作用于天空和日光。作物用绑定世界种子和位置的定时抽样更新，名义成熟时长保持 P2 的 480 Tick。
+- **合成余料。** 原生杯可从泉源接水，制作麦粥会返还空杯。产物和余料一起放得下才消耗材料，可在配方面板查看返还物及数量。
+
+[生存与存档回归](engine/store/tests/survival_route.rs) · [双版本对照工具](tools/vanilla-reference/compare.py)
+
+现行对齐盘点记录了采集距离、复杂方块碰撞、通用容器、已登记物品用途和大流体任务队列。世界原型的覆盖口径以正常游戏入口和实测行为为准。 [原版机制对齐盘点](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#待对齐的原版机制)
+
+## 基础操作与背包复核
+
+准星命中方块时，屏幕上方显示该方块的图标和名称。箱盖开合时标题始终为 `Chest`。瞄准箱子或漏斗时按住 Shift，可按背包样式查看当前库存。熔炉始终显示蓝、褐、绿三种底色的槽位，依次对应输入、燃料和产物，空槽留空。加工时显示进度。箱子小图标与世界箱体共用网格，漏斗小图标读取资源包的物品贴图。
+
+漏斗网格按 26.3 模型核对了上沿、内腔和出料管比例，侧壁按方块坐标取贴图。漏斗转向后按各面的实际朝向计算明暗，区分侧向管口与斗身。已在 DX12 客户端实拍向下和侧向出料、朝向箱子的管口、箱盖开合与库存、熔炉空产物槽。全工作区 138 项测试通过。 [侧向漏斗对照](artifacts/runs/target-probe-revision-2026-12-09/hopper-side-review.png) · [瞄准提示验收图](artifacts/runs/target-probe-revision-2026-12-09/probe-review.png) · [The One Probe](https://github.com/McJtyMods/TheOneProbe) · [WTHIT](https://github.com/badasintended/wthit)
+
+### 方块放置与单箱库存
+
+右键箱子打开 27 格库存，按 `Esc` 或 `E` 关盖。库存和玩家背包共用点取、拆分、快捷转移和拖动分配规则。旧存档的铁锭迁入第一格，漏斗与熔炉自动入箱沿用同一份库存。按住 `Shift` 并持可放置物右键，直接走相邻格的放置检查。漏斗贴方块上表面或底面时都向下出料，贴侧面时出口朝向被点的方块。
+
+放置可替换短草。玩家身体、成熟或未成熟的小麦以及已占位的非替换方块会阻挡放置，失败保留手中数量。DX12 中通过实际按键及鼠标操作检查了放置、箱子存取与拆分、关闭界面时清理光标库存。上方瞄准提示采用更大的物品图标和更小的数量字。全工作区 142 项测试通过。 [箱子界面](artifacts/runs/chest-gameplay-2026-12-09/chest-inventory-review.png) · [上方提示](artifacts/runs/chest-gameplay-2026-12-09/chest-probe-review.png) · [实机结果](artifacts/runs/chest-gameplay-2026-12-09/verified.json)
+
+箱子上方提示按非空堆叠紧凑排列。打开箱子时，27 格库存和随附的背包、快捷栏都使用方角。组内格距为 3 逻辑像素，箱子库存与背包之间留 5 像素并在中央画分隔线，背包与快捷栏之间留 6 像素。实机检查了稀疏库存、格缝点击、分组缝点击与物品存取。全工作区 143 项测试通过。 [间距与分隔线实拍](artifacts/runs/chest-spacing-2026-12-09/chest-spacing-review.png) · [空箱提示实拍](artifacts/runs/chest-layout-2026-12-09/chest-layout-review.png)
+
+个人背包和工作台的装备栏与下方物品格的左边缘对齐，合成结果格与右边缘对齐。人物以眼睛高度为基准跟随光标的左右和上下方向。DX12 实机在调整后的槽位穿上头盔、放入原木并取出四块木板。 [背包布局实拍](artifacts/runs/inventory-distance-2026-12-10/inventory-panel.png) · [视线跟随对照](artifacts/runs/inventory-distance-2026-12-10/gaze-comparison.png)
+
+正手选中框只在游戏画面底部的快捷栏绘制。立体边沿独立叠在槽位和物品之间，数字键直接跳到对应槽位，滚轮立即切换手持物并让框在 130 毫秒内滑到目标。实机逐帧核对了滚轮的中间位置、数字键跳转以及背包和箱子内的槽位。全工作区 145 项测试通过。 [快捷栏绘制参照](../references/minecraft-1.12.2/sources/client/net/minecraft/client/gui/GuiIngame.java#L430) · [画面对照](artifacts/runs/hotbar-selection-2026-12-10/hotbar-review.png) · [滚轮与数字键实拍](artifacts/runs/hotbar-selection-2026-12-10/hotbar-live.mp4)
+
+本次对照 26.3，将 E 键背包收紧为 176×166 逻辑像素，格内区域 16×16、步距 18。游戏内快捷栏贴底居中，底板为 182×22、步距 20，正手选中框为 24×23。悬停时先提亮槽底，再在物品外绘制四角标记。滚轮沿用 130 毫秒滑动，数字键即时跳格。已在 DX12 窗口核对背包、悬停提示、数字键和滚轮切换，全工作区 174 项测试通过。 [背包实拍](artifacts/runs/inventory-style-2026-12-10/pack-hover.jpeg) · [快捷栏实拍](artifacts/runs/inventory-style-2026-12-10/hotbar.jpeg) · [差异与代码入口](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md#背包快捷栏和容器材质)
+
+地面拾取进入空快捷格时，图标短暂上抬并伸缩。拾取并入已有堆叠时，数量轻跳后回到底部锚点。两种反馈都在 250 毫秒内收回。DX12 实机从空槽拾取 1 块木板，再拾取 3 块并成 4。全工作区 193 项测试通过。 [两种反馈实拍](artifacts/runs/hotbar-pickup-2026-12-10/pickup-review.png) · [拾取录像](artifacts/runs/hotbar-pickup-2026-12-10/pickup.mp4)
+
+普通右键打开熔炉面板，输入和燃料槽可暂存任意物品，产物槽只供取出。面板读取实际火焰和加工进度。开工检查配方、可用燃料及产物容量，当前配方为铁矿到铁锭。背包面板四边各收进 5 逻辑像素。DX12 实机验证了普通右键保留手持物、无效材料与燃料保留、产物槽拒绝放入、铁矿加工、取锭及存档重开。全工作区 146 项测试通过。 [熔炉界面](artifacts/runs/furnace-screen-2026-12-10/processing-review.png) · [背包边距](artifacts/runs/furnace-screen-2026-12-10/player-pack-review.png) · [验收记录](artifacts/runs/furnace-screen-2026-12-10/verified.json)
+
+熔炉槽位用颜色和位置区分。火焰旁显示当前燃料剩余燃烧秒数，箭头下方显示当批进度百分比。实机核对了待机零值和加工时两项读数的变化。 [加工读数实拍](artifacts/runs/furnace-readouts-2026-12-10/burn-review-crop.png)
+
+### 跳跃与 F3 调试信息
+
+以普通干地同高度起落为样本，起跳首 Tick 位移由 0.29 格改为 0.42 格，最高点从 1.20 格改为约 1.25 格，滞空由 16 Tick 缩到 12 Tick。1.12.2 的抬升、重力和阻尼可在 `EntityLivingBase` 核对，26.3 客户端的 `Attributes` 和 `LivingEntity` 字节码给出同样的对应基准。冲刺跳带前冲，空中松键后保留逐渐衰减的惯性。存档可接续半空中的运动。 [1.12.2 起跳](../references/minecraft-1.12.2/sources/client/net/minecraft/entity/EntityLivingBase.java#L1393) · [1.12.2 空中移动](../references/minecraft-1.12.2/sources/client/net/minecraft/entity/EntityLivingBase.java#L1486) · [逐 Tick 实拍数据](artifacts/runs/jump-debug-2026-12-10/verified.json)
+
+普通生存窗口默认收起监视面板，F3 开关坐标、朝向、帧时间、FPS、世界 Tick 和单步耗时。游戏操作反馈在底部短暂显示。显式开启的实验场默认显示诊断，暂停时 F3 保持单步。DX12 实测同一窗口开关以及 12 次暂停逐 Tick 跳跃，全工作区 149 项测试通过。 [调试界面对照](artifacts/runs/jump-debug-2026-12-10/debug-review.png) · [暂停在跳跃最高处](artifacts/runs/jump-debug-2026-12-10/paused-frame.png)
+
+鼠标采掘和放置使用该 Tick 开始时的瞄准姿态，对当前世界重做命中检查。放置用移动后的玩家包围盒判断占位。实机覆盖了空中 A/D 横移，以及起跳前后鼠标左键采掘和右键放置。 [跳跃输入回归](artifacts/runs/airborne-input-2026-12-10/verified.json)
+
+### 冰面惯性
+
+普通冰的摩擦系数为 0.98，普通地面为 0.60。乘以 0.91 的基础水平阻尼后，每 Tick 保留的速度分别为 89.18% 和 54.6%。冰上的输入推力按摩擦系数的立方反比计算，离开冰面后按普通地面阻尼消退。26.3 按脚下半格的位置查摩擦，薄雪覆盖的冰沿用冰面的摩擦。保存重开可延续滑行。 [1.12.2 冰块参数](../references/minecraft-1.12.2/sources/client/net/minecraft/block/BlockIce.java#L24) · [1.12.2 移动公式](../references/minecraft-1.12.2/sources/client/net/minecraft/client/entity/EntityLivingBase.java#L1478) · [26.3 本地客户端](../references/minecraft-26.3/client.jar)
+
+DX12 实机在平直冰面上从静止前进 40 Tick，移动约 6.62 格，松开后再滑约 1.67 格。原版公式给出相同的滑行距离，按反向键后第 7 Tick 开始往回移动。实机核对了冰面接普通地面后的减速。全工作区 172 项测试通过。 [跑道录像](artifacts/runs/ice-inertia-2026-12-10/ice-runway.mp4) · [实测记录](artifacts/runs/ice-inertia-2026-12-10/verified.json)
+
+### 台阶
+
+自动迈步上限按 1.12.2 和 26.3 取 0.6 格。水平移动遇阻时，按碰撞面的实际高度尝试抬步，并采用能走得更远、有实际落脚点的路径。半砖可以在步行、斜向疾跑和潜行时自动迈上。上台阶的第一人称视点用约 100 毫秒过渡，下台阶沿重力落下。 [1.12.2 迈步上限](../references/minecraft-1.12.2/sources/client/net/minecraft/entity/EntityLivingBase.java#L169) · [1.12.2 碰撞路径](../references/minecraft-1.12.2/sources/client/net/minecraft/entity/Entity.java#L608) · [26.3 本地客户端](../references/minecraft-26.3/client.jar)
+
+台阶回归覆盖斜向疾跑、短坎下的头部空间、整格阻挡、潜行边缘和半格下落。DX12 跑道分别验收水平位移、高度和连续上下台阶。全工作区 178 项测试通过。 [跑道录像](artifacts/runs/step-course-2026-12-10/step-course.mp4) · [实测记录](artifacts/runs/step-course-2026-12-10/verified.json)
+
+### 方块、脚步、水声与背景音乐
+
+76 项已实装方块状态从 26.3 材质表读取脚步、落地、敲击、破坏和放置音。运行 `python tools/vanilla-reference/prepare-world-audio.py` 从官方资源索引准备并校验 251 段短音效和 32 首主世界音乐。客户端预解码短音效，通过默认输出设备播放。脚步按真实水平位移累计，跨材质时按当下的支撑方块选音。短跳落地只播放一次。 [音源准备脚本](tools/vanilla-reference/prepare-world-audio.py)
+
+DX12 实机完成三种材质间的步行、疾跑和短跳，Windows 进程回环录音核对了音色切换与每种材质各一次的落地声。全工作区 194 项测试通过。 [实机试听](artifacts/runs/footsteps-2026-12-10/footsteps-review.mp4) · [触发记录](artifacts/runs/footsteps-2026-12-10/verified.json)
+
+原版音效资源、触发入口及动态条件的核对状态可查 [26.3 音效目录](../mc_native_plan_v0.2/research/vanilla_sounds_26.3.md)。
+
+敲击从开始挖掘起每 4 Tick 播放，破坏与放置在实际提交后播放。水声根据真实入水、水平游动和眼睛浸没状态触发，出水时淡出水下背景。附近有流动水时会抽样播放有距离衰减的水声。 [方块敲击与挖放实录](artifacts/runs/world-audio-2026-12-10/blocks-review.mp4) · [多材质和水声实录](artifacts/runs/world-audio-2026-12-10/water-review.mp4)
+
+同一段原木采掘的进程级录音识别出 15 次敲击、一次破坏与随后的一次玻璃放置。水路录音核对了沙地、沙砾、潜入和出水。全工作区 197 项测试通过。 [实机记录](artifacts/runs/world-audio-2026-12-10/verified.json)
+
+方块状态表包含 17 组放置采样和 18 组破坏采样。玻璃放置使用石质音，破坏使用独立碎裂声。手动扑灭火焰走 26.3 的灭火事件。播种成功后按刚写入的作物状态播放种植声。DX12 回环录音复核了玻璃、木板、沙、铁块、铜块、土和草的放置，以及玻璃碎裂、手动灭火、播种和作物破坏。 [实机记录](artifacts/runs/placement-break-music-2026-12-10/verified.json)
+
+生存世界按 26.3 `music.game` 的权重抽曲，进世界后约三秒开始第一首，曲间留 10–20 分钟，连续两首选不同曲目。音乐使用单独的音量并按需流式解码，随世界退出停止。首曲已在进程音频中与原版采样对照核验。 [首曲实测](artifacts/runs/placement-break-music-2026-12-10/verified.json)
+
+### 日常交互音效与受伤反馈
+
+掉落物确实进入背包后播放拾取声，适用于快捷栏和主背包，也覆盖部分拾取。箱盖状态切换才播放开合声。进食期间播放咀嚼，吃完播放完成声。打火石、锄地、杯子取水、倒岩浆、开关和活塞使用 26.3 的对应采样，杯子取水借用水桶取水声。
+
+附近点燃的熔炉、明火和岩浆按距离播放，各类环境声同时保留一个声部。水接触岩浆和扑灭火焰按实际流体反应发声，每类反应设短间隔，避免成片更新同时堆音。菜单和可点击控制按钮播放确认声。伤害按跌落、灼烧、溺水、饥饿和死亡选择音效。
+
+受伤时镜头保持原姿态。屏幕暗角随生命值降低而加深，生命低于 4/20 时边缘逐渐泛红。第一人称手臂和背包中的人物模型在实际扣血时短暂变红，状态条保留受伤损失段。 [实机验证](artifacts/runs/everyday-audio-damage-2026-12-10/verified.json) · [血量对照](artifacts/runs/everyday-audio-damage-2026-12-10/health-comparison.png)
+
+### 大地图与地表记录
+
+按 `M` 打开北朝上的大地图，白色箭头表示玩家位置和朝向。左键拖动，滚轮以鼠标位置为中心缩放，`R` 回到玩家位置。右键设置一个标记点，`Delete` 清除，`M` 或 `Esc` 返回游戏。
+
+地图采样玩家约 48 格半径内已驻留的地表，按方块类型和高差着色。拖动和缩放读取已记录的地表，世界继续按原有规则加载。地表图块与单点标记跟随 SQLite 世界一起保存。地质世界实走 16.94 格后，记录的地表从 5,762 列增至 7,907 列。实机核对了拖动位移、缩放锚点和标记重开，工作区 152 项测试通过。 [地图实拍](artifacts/runs/world-map-2026-12-10/map-review.png) · [实机数据](artifacts/runs/world-map-2026-12-10/verified.json) · [Xaero's World Map](https://www.curseforge.com/minecraft/mc-mods/xaeros-world-map) · [JourneyMap 大地图](https://teamjm.github.io/journeymap-docs/latest/client/full-screen-map/)
+
+地图、游戏 HUD 和物品数量采用 DejaVu Sans 矢量字形。正文和粗体数字按实际像素大小栅格化后进入独立字形图集，绘制位置对齐屏幕像素。DX12 实机核对了 1855 × 1190 与 992 × 622 两种窗口尺寸。 [字体实机对照](artifacts/runs/vector-font-2026-12-10/font-review.png) · [字体许可](engine/client/assets/DEJAVU-LICENSE.txt)
+
+按 `E` 打开背包。面板包括可随光标转头和转身的三维人物、装备、副手、2×2 合成、27 格主背包和 9 格快捷栏。打开背包后快捷栏在面板内显示。背包采用浅灰面板、灰色凹槽和深色人物预览区，世界快捷栏用深灰底与浅色选中框。配色对照了本地 1.12.2 和 26.3 的界面资源。装备、副手和背包格使用同尺寸。空槽占位与实物共享项目自绘的 16×16 像素轮廓与图标锚点。四件工装采用左右镜像的正视图，体积用成块的亮面、暗面和厚度边缘表达。两只靴子各自有靴筒、鞋头与鞋底。合成格、产出格与物品格同宽，同类图标大小和位置与数量无关。堆叠数字使用 DejaVu Sans 的 32×32 字形与阴影。 [新版装备图标](artifacts/runs/equipment-and-item-scale-2026-12-09/equipment-comparison.png) · [26.3 本地资源](../references/minecraft-26.3/client.jar) · [1.12.2 物品 GUI 渲染与计数](../references/minecraft-1.12.2/sources/client/net/minecraft/client/renderer/RenderItem.java#L258)
+
+左键拿取和放置，右键拆半或放一件，Shift 点击快速转移，键盘 `1–9` 交换指向格与快捷栏。用左键拖过多个槽可均分，右键拖动可逐格放一件。退出面板返还光标与合成格物料，满包时将余量掉在玩家脚边。`F` 交换主副手。装备槽使用测试工装验证归属和存读。
+
+右键工作台打开 3×3 合成。测试配方覆盖原木转木板、木棍、工作台、木石采集工具、熔炉与工装。配料随取出结果提交，旧存档的 36 格顺序保留。普通游玩时滚轮与数字键固定在前 9 格。另有 Tab 与 F4 用于已有配方和用途查询。
+
+按住 `Ctrl + W` 或双击 `W` 可冲刺。全身没入水后用同样的操作切换到潜泳，朝视角上浮或下潜。潜泳碰撞高度为 0.6 格，视点距碰撞底部 0.4 格，第一视角加入交替划水。水中按 Space 上浮、Shift 下沉。水源和流水跳过普通方块瞄准，杯子用专用射线取水。旧存档里的测试水源物品按每个一枚铁锭读取，新世界的河水仍按存档生成版本处理。 [原版水域更新](https://feedback.minecraft.net/hc/en-us/articles/360007323492-Minecraft-Java-Edition-1-13-Update-Aquatic) · [存档回归](engine/store/tests/survival_route.rs)
+
+DX12 实机长按左键后核对了水体、掉落物和库存。测试池中直立游和潜泳的近稳态速度分别约为 2.5 和 3.85 格/秒，松开冲刺后恢复直立。全工作区 162 项测试通过。 [潜泳实拍](artifacts/runs/river-swim-2026-12-10/swimming-in-water.png) · [实测记录](artifacts/runs/river-swim-2026-12-10/verified.json)
+
+潜泳手臂的完整划水周期在约 3.85 格/秒时从 0.63 秒延长到约 0.99 秒，移动仍由玩家游泳逻辑驱动。
+
+两种镐、斧、锹依材料和用途区分采集速度，手中工具可显示耐久。HUD 显示生命、饥饿和空气，水下消耗空气。世界时钟控制昼夜天空、日月位置及星光。 [日夜对照](artifacts/runs/core-alignment-2026-12-09/day-cycle.png)
+
+### 人物与第一视角动作
+
+背包模型和第一视角共用上臂、肘、前臂、手和持物模型。第一视角按手腕关节定位持物，两只手独立处理姿态和换物。待机时空副手收起。走跑节奏由实际位移驱动，冲刺视野平滑增宽，潜行、跳落、液体内的浮动和转视角分别使用实际运行状态。采集挥动有收臂、挥出、回位三个阶段，放置和投掷使用短促的伸手动作。换物在手落到最低时交接，快速切换会从当前姿态衔接。右键先处理可交互的目标，再按主手、副手顺序找适用物品。进食用抬手、连续进食和收手对应 32 Tick，提前松开右键、切换所选物品或打开面板会中止。 [人物模型](engine/client/src/actor.rs) · [第一视角复核图](artifacts/runs/hand-and-equipment-2026-12-09/first-person.png)
+
+1.12.2 对照了背包实体随鼠标转向、基础人物关节、独立主副手换物和挥手时长。26.3 核对了 `InventoryScreen`、`HumanoidModel`、`FirstPersonHandsAndItems` 与对应渲染类中的状态结构。人物外形和动作曲线由本项目实现，参考动作增强模组跨视角共用动作状态的做法。 [1.12.2 背包实体](../references/minecraft-1.12.2/sources/client/net/minecraft/client/gui/inventory/GuiInventory.java#L92) · [1.12.2 持物渲染](../references/minecraft-1.12.2/sources/client/net/minecraft/client/renderer/ItemRenderer.java#L260) · [Not Enough Animations](https://github.com/tr7zw/NotEnoughAnimations) · [First Person Model](https://github.com/tr7zw/FirstPersonModel)
+
+第一人称持石镐、木镐和打火石走独立的物品绘制。网格按贴图轮廓生成正面、背面和侧边。取 26.3 `handheld` 和 `generated` 的持物旋转作基准，保留原版挥击的位移与转动顺序，并按本项目的视口调整比例和位置。已在 Windows DX12 核对石镐的待机、挥动和回位，以及打火石挥动点火。 [原版持物分支](../references/minecraft-1.12.2/sources/client/net/minecraft/client/renderer/ItemRenderer.java#L297) · [挥镐录像](artifacts/runs/held-pick-2026-12-10/pick-framed-swing.mp4) · [打火石录像](artifacts/runs/fire-faces-2026-12-10/igniter-use.mp4)
+
+Windows DX12 实机跑通了合成四块木板、打开 3×3 工作台、主手持镐时用副手放置、采集、交换主副手、走跑蹲跳。进食测试的饥饿值从 13 出发，提前松开后仍为 13，完成后变为 18。全工作区 121 项测试通过。 [动作录屏](artifacts/runs/player-alignment-2026-12-09/actions.mp4) · [3×3 工作台](artifacts/runs/player-alignment-2026-12-09/workbench.png) · [实机记录](artifacts/runs/player-alignment-2026-12-09/verified.json)
+
+本轮在实际窗口中重新穿戴四件工装，另回放主副手放置、采集、换物、进食、投掷、丢弃、潜行、跳跃、冲刺和水中上浮。Windows DX12 实机核对了装备、库存与位置，全工作区 128 项测试通过。 [第一视角动作复拍](artifacts/runs/hand-and-equipment-2026-12-09/first-person-actions.mp4) · [实机记录](artifacts/runs/hand-and-equipment-2026-12-09/verified.json)
+
+水面以渲染相机的眼睛位置切换视效。眼睛浸水时，世界、近处手部和远景改用水下光色及距离雾，呼吸条在满值时也显示，旁边只标剩余秒数。出水后的恢复阶段仍保留呼吸条。血量与饱食数值在各自条旁显示，健康度和水分度在上方预留空轨道。进食对照原版的抬手、转动和连续起伏，在咬食阶段把食物移到视角中央，手臂跟随握点。 [水下与出水录像](artifacts/runs/water-equipment-impact-2026-12-09/submerge-and-surface.mp4) · [进食与投石录像](artifacts/runs/water-equipment-impact-2026-12-09/impact-and-eat.mp4) · [1.12.2 水下雾](../references/minecraft-1.12.2/sources/client/net/minecraft/client/renderer/EntityRenderer.java#L1683) · [1.12.2 进食路径](../references/minecraft-1.12.2/sources/client/net/minecraft/client/renderer/ItemRenderer.java#L229)
+
+1.12.2 的 `transformEatFirstPerson` 和 26.3 的 `applyEatTransform` 都用剩余使用时间驱动物品的快速位移、转动和咬合起伏。常见食物走物品渲染分支。原生实现先把食物定位到靠近镜头中央的嘴边，再从肩部与握点求解肘点，使肘保持在外侧、前臂折向嘴边。 [主副手进食复拍](artifacts/runs/eating-arm-fold-2026-12-09/eating-both-hands.mp4) · [1.12.2 进食变换](../references/minecraft-1.12.2/sources/client/net/minecraft/client/renderer/ItemRenderer.java#L229) · [26.3 本地客户端](../references/minecraft-26.3/client.jar)
+
+普通掉落物和刚离手的丢弃物按前一版尺寸的 80% 渲染，落地模型从底边对齐到地面上方的间距。 [掉落物实拍](artifacts/runs/equipment-and-item-scale-2026-12-09/impact-and-eat.mp4)
+
+采掘掉落物于方块内部随机起点生成，带小幅向上和水平速度，受重力落下并在地面减速，前 10 Tick 为拾取等待期。飞行位置和插值起点跟随存档。已在 DX12 录下从 y=2 方块破坏到 y=1 落地的过程，并核对空中存档恢复及掉落物遇到岩浆。全工作区 158 项测试通过。 [1.12.2 掉落物初速度](../references/minecraft-1.12.2/sources/server/net/minecraft/entity/item/EntityItem.java#L39) · [采掘掉落实拍](artifacts/runs/riverbanks-drop-2026-12-10/mined-drop.mp4)
+
+通用采掘按 26.3 的阈值切换十级裂纹，使用资源包中的 `destroy_stage_0–9`。敲击时在命中面产生细碎屑，完成时按方块形状播出破坏碎屑，完整方块产生 64 片。持续按住时，完成一次计时采掘后等待 5 Tick 再开始下一格。顶部提示在采掘时扩展一行，蓝条沿同一份实际进度从左到右填充。松手或切换目标时旧裂纹和旧进度一起撤下。DX12 对比了空闲提示内的像素，实测原木挖碎后仅产生一个掉落物，邻格原木保留。全工作区 190 项测试通过。 [顶部进度实拍](artifacts/runs/mining-probe-2026-12-10/progress-strip.png) · [完整采掘录像](artifacts/runs/mining-probe-2026-12-10/mining-progress.mp4)
+
+上一轮投掷录像约 8.4 秒的半嵌石块是扫掠命中后停在接触面上的投射物。新的命中结果在接触面外生成掉落物，石块落地后可拾取。旧存档里嵌住的投射物也会就近移到可用的外侧格。 [投石前后对照](artifacts/runs/water-equipment-impact-2026-12-09/impact-comparison.png)
+
+按 `Q` 从视线下方丢出一件物品，初速度沿准星，垂直方向补一个上抛分量。飞行记录随掉落物存档，触地后接回原有的拾取、老化和过期规则。落地物贴近底面浮动，约 6 秒绕竖直轴转一圈。装备图标在等宽槽内稍大一档，并参考原版钻石装备的层次做亮边、暗边和局部高光。DX12 实测以上仰约 18° 丢弃一枚石头，依次经过上升、最高点、下落和落地，沿地面的距离约 5.13 格。全工作区 132 项测试通过。 [斜向上丢弃录像](artifacts/runs/water-equipment-impact-2026-12-09/upward-drop.mp4) · [实机位置记录](artifacts/runs/water-equipment-impact-2026-12-09/verified.json) · [1.12.2 丢弃初速度](../references/minecraft-1.12.2/sources/client/net/minecraft/entity/player/EntityPlayer.java#L577) · [1.12.2 物品旋转](../references/minecraft-1.12.2/sources/client/net/minecraft/client/renderer/entity/RenderEntityItem.java#L36)
+
+丢弃物和投射物现在在相邻两个模拟位置之间插值。触地或命中生成落地物时，用上一位置接上地面姿态。相机、投掷和浮动共用模拟余量计算出的帧间进度。同机位斜抛的四个采样 Tick 中，旧版倒推的上一位置在竖直方向偏移约 0.028–0.032 格。修复前后的模拟位置、速度与落点一致。全工作区 193 项测试通过。 [前后慢放对照](artifacts/runs/throw-interpolation-2026-12-10/throw-comparison.mp4) · [位置核对](artifacts/runs/throw-interpolation-2026-12-10/verified.json)
+
+### 饱食度消耗
+
+饱和度和饱食度现在按动作直接扣除，扣费优先使用饱和度。成本取 26.3 相应耗竭量的四分之一。冲刺每格约 0.025 点，游泳与涉水每格约 0.0025 点，步行与潜行的距离成本为零。普通跳起时扣 0.0125 点，冲刺跳起时扣 0.05 点，成功采掘每次扣 0.00125 点，自然回血也即时计费。存档可保存 0.000025 点的变化，旧存档中尚待结算的耗竭量在读取时折算一次。 [原版比例](../references/minecraft-1.12.2/sources/server/net/minecraft/util/FoodStats.java#L29)
+
+### 状态条、草与掉落物复核
+
+生命和饱食条各有独立外框，数值显示到小数点后一位。饱和度半透明叠在饱食条上，和底层等高。冲刺、涉水消耗和自然回复优先消耗这层储备。受伤时生命条立即更新，浅色损失段短暂停留后收回。首轮视频里偏大的持物和落地起伏已收小，小麦与种子掉落用对应的物品纹理。 [状态条新截图](artifacts/runs/target-outline-2026-12-09/grass.png) · [损血与动作录屏](artifacts/runs/player-feedback-2026-12-09/hud-and-actions.mp4) · [AppleSkin 的饱和度提示](https://github.com/squeek502/AppleSkin) · [Animated health bar](https://modrinth.com/mod/animated-health-bar/)
+
+原录像约 11.2 秒走下工作台，脚下高度从 37 降到 36。约 11.7 秒在草前停留，对应录制脚本松开 W。DX12 新旧版本都从同一张工作台持续按 W，连续穿过 X=6 和 X=7 两格野草，到 X=8.80 时仍在 Y=36。放置方块可就地替换野草。 [原版草的选择范围与通行](../references/minecraft-1.12.2/sources/client/net/minecraft/block/BlockTallGrass.java#L26) · [原版植物的碰撞接口](../references/minecraft-1.12.2/sources/client/net/minecraft/block/BlockBush.java#L73) · [穿草录像](artifacts/runs/player-feedback-2026-12-09/after-grass.mp4) · [位置记录](artifacts/runs/player-feedback-2026-12-09/after-grass-positions.json)
+
+世界描边使用采集射线返回的选择范围，以细暗线标记。草、蕨和灌木用内缩范围，小麦按实际生长阶段选择 1/8 至 1 格高度。26.3 本地服务端实测地面火的范围高 1/16 格，左键命中这层可直接扑灭并清除火的定时任务。实机复拍了野草、地面火和三个小麦阶段，并验证扑灭后存档。全工作区 126 项测试通过。 [DX12 选择范围对照图](artifacts/runs/target-outline-2026-12-09/selection-review.png) · [1.12.2 小麦选择范围](../references/minecraft-1.12.2/sources/client/net/minecraft/block/BlockCrops.java#L19) · [26.3 本地服务端](../references/minecraft-26.3/server.jar)
+
+## 原版资源和视距的首批验证
+
+2026-12-09。在开发目录运行下列命令，可用本地 26.3 参考资源复现固定场景。脚本在 `target/appearance-*` 中创建独立存档，按相同机位、光照和 Tick 0 捕获，截图省去 HUD、准星和选择框。
+
+```powershell
+cargo build --locked -p engine-client
+python tools/visual-reference/compare.py --vulkan
+python tools/vanilla-reference/compare.py --suite hopper
+```
+
+客户端唯一支持的外部材质规范为 `--resource-pack 26.3 ZIP`，ZIP 可叠加在显式指定的 `--resource-base ARCHIVE` 上。首批读取八个方块的九个立方体模型变体，覆盖父模型、六面贴图、草侧面叠层、固定气候样本的染色、树叶镂空、熔炉固定朝向的亮灭正面和浅水顶面的动画。当前立方体样本以 16×16 纹理和标准 UV 为范围。项目的默认场景使用自有贴图。项目也可通过 `--capture-frame PNG --world FILE` 捕获指定参考帧。
+
+在调试会话中用 `control resource-reload` 可重新读入配置的 ZIP。实测有效的覆盖包将材质修订由 1 更新至 2，随后坏档案被拒绝并保留修订 2。收敛到 26.3 后重新捕获，DX12 和 Vulkan 输出的 1855×1190 PNG 字节一致。与原版客户端截图的同场景比较仍待测。 [截图脚本](tools/visual-reference/compare.py)
+
+`--render-radius N` 和调试命令 `control render-radius N` 只改变客户端。网格按近处优先生成，视锥外不提交地形绘制。超出视距与一圈保留区后，网格缓存保留 250 ms 供快速返回，并可在重新观察时由当前世界数据重建。两个观察者执行不同视距轨迹后得到同一份模拟快照。
+
+默认水平视距为 12 个分段，即 192 格半径，与 Java 版 26.3 和 1.12.2 的 64 位默认值对齐。1.12.2 的 32 位默认值为 8 个区块，即 128 格半径。26.3 的本地客户端 `Options` 构造器将渲染距离初始化为 12。项目的启动器和命令行共用同一默认值。 [1.12.2 默认值](../references/minecraft-1.12.2/sources/client/net/minecraft/client/settings/GameSettings.java#L207) · [26.3 本地客户端](../references/minecraft-26.3/client.jar) · [DX12 实测记录](artifacts/runs/vanilla-distance-2026-12-10/verified.json)
+
+远景按相机到地形的水平距离渐入同方向的天空色，雾带位于视距末端，宽度介于 8 与 64 格。整段几何进入雾带之外才裁掉。80 格视距样本在约 66 格处保留 54% 的原有天空色差，在约 76 格处保留约 5%，在裁剪范围外与天空像素一致。 [河谷同机位对照](artifacts/runs/distance-mining-2026-12-10/distance-comparison.png) · [DX12 像素采样](artifacts/runs/distance-mining-2026-12-10/verified.json)
+
+白天的晴天与阴天天空色小幅提亮，视距雾使用同一份天空色，夜间和水下仍使用各自的颜色。 [同天气天空对照](artifacts/runs/sky-forest-2026-12-10/sky-comparison.png) · [DX12 像素采样](artifacts/runs/sky-forest-2026-12-10/verified.json)
+
+| 当前实测样本 | 结果 |
+|---|---|
+| DX12，同一静止调试世界将视距由 4 改为 0 | 网格缓存 25 → 9，画面地形分段 11 → 1，对应顶点缓冲载荷 5,919,936 → 1,820,928 字节。权威地形驻留保持 50 个分段。 |
+| 在该世界保存两次，第二次无新编辑 | 首次写 50 个分段。二次写 0 个分段，仍编码 50 个共 416,434 字节。本次同步保存样本约 29 ms。 |
+| 两版官方 JAR 的脱离世界漏斗插入 | 空容器、仅末格可合并和满容器分别访问 1、5、5 个槽位，转移与剩余数量守恒。完整漏斗 Tick、捡拾掉落物及 AE2／Create 的同场性能对照留在后续测量。 |
+
+## 26.3 首轮压力测试
+
+在开发目录编译 Release 客户端和测试存档工具，再把结果写入新目录。脚本为每次运行准备独立存档，使用固定 Tick 驱动的视角和移动轨迹。图形测试退出前在该副本保存终态，用于验证视距是否影响模拟。
+
+```powershell
+cargo build --release --locked -p engine-client
+cargo build --release --locked -p engine-store --example baseline
+python -u tools/pressure/run.py artifacts/runs/pressure-next
+```
+
+可用 `--group headless|render|combined|long` 单跑一组。本轮已通过 81 项工作区测试、格式检查、严格 Clippy 和两版漏斗探针对照。各场景的实测与原始数据见 [首轮压力测试结果](../mc_native_plan_v0.2/delivery/13_benchmarks.md#2026-12-09-首轮实测)。
+
+## 256／512 方块与 4 GiB 压测
+
+在开发目录使用 Release 客户端和测试存档工具。视距参数采用 16 方块分段为单位，`--view-radius 16 --render-radius 32` 分别配置提交画面与准备网格的水平范围。`--frame-limit 0 --vsync` 使用 FIFO 呈现与显示器刷新节奏。流式世界的远景由独立地形预览提供，未进入模拟邻域的分段可形成客户端网格。旧流式存档使用原有世界边界，新建流式世界的水平范围为 −2048 至 2047。
+
+```powershell
+cargo build --release --locked -p engine-client
+cargo build --release --locked -p engine-store --example baseline
+python -u tools/pressure/run.py artifacts/runs/target-next --group target-sim
+python -u tools/pressure/run.py artifacts/runs/target-next --group target --load mixed --count 1000 --seconds 60
+python -u tools/pressure/run.py artifacts/runs/target-next --group target --load pile --count 1000 --seconds 240
+```
+
+`target` 组对测试进程施加 4 GiB 提交量限制，并用独立存档复测。可选 `animated` 组加入流体，`stream` 组验证远景预览。掉落物以独立存档对象保存水平小数位置，画面由共享实例网格计算浮动。 [验收口径与数据](../mc_native_plan_v0.2/delivery/13_benchmarks.md#256512-方块与-4-gib-联合目标)
+
+4 分钟堆积复测包含各 1,000 个漏斗、熔炉和带独立偏移的浮动掉落物，平均 **165.0 FPS**，快转 P99 **6.52 ms**，提交峰值 **1.26 GiB**。工作区 **86 项测试**、严格 Clippy 与 DX12/Vulkan 固定截图对照均通过。 [堆积复测](artifacts/runs/target-120-2026-12-09-present/target-pile-1000-sync-240/summary.json) · [各组实测](../mc_native_plan_v0.2/delivery/13_benchmarks.md#联合目标阶段实测)
+
+## 方块、掉落物与流体联动
+
+新建实验场提供水源和岩浆源。两种流体共用流动层级、邻居通知和存档队列，岩浆的扩展和退流由延迟队列驱动。水从侧面或上方碰到已有岩浆时，流动岩浆生成圆石，岩浆源生成黑曜石。岩浆在扩散 Tick 向下进入已被水占据的格子时，该格生成石头。两种流体都能进入的空格先接收流体，成岩取决于后续实际接触。圆石有独立的方块、掉落物、模型和贴图映射，可直接采集。岩浆焚毁和自然过期均走掉落物生命周期。
+
+在开发目录编译 Release 客户端与测试工具，再运行联动组。脚本在预热完成后通过原生地形命令反复放置和拆除闸门、注入两种流体、采集产物与清场。正式采样包含单独统计的更新帧、物品产生、焚毁与过期，以及保存重开核对。
+
+```powershell
+cargo build --release --locked -p engine-client
+cargo build --release --locked -p engine-store --example baseline
+python -u tools/pressure/run.py artifacts/runs/churn-next --group target --load churn --count 1000 --seconds 120
+```
+
+修正成岩判定后，128 槽与各 1,000 个熔炉、漏斗、起始掉落物同场测了 120 秒。平均 165.0 FPS，更新帧 P99 为 6.51 ms，保存和复开通过。91 项工作区测试、严格 Clippy 和 DX12/Vulkan 材质对照均通过。 [压测口径与数据](../mc_native_plan_v0.2/delivery/13_benchmarks.md#方块与流体的联动压测)
+
+## 箱盖与数量阶梯
+
+对准现有出料箱按 **E** 切换箱盖，按 **R** 收取铁锭。箱体宽度和合盖高度均为 14/16 格。箱盖用 10 Tick 绕箱体后缘开合，帧间插值，中途反向时从当前角度继续。SQLite 保存朝向和开合进度。客户端用共享箱体模型绘制可见实例。加载 26.3 资源包时，闭合顶面为金棕色，箱盖底面为深棕色，开盖后箱口露出黑色内腔。锁扣阴影与箱盖接缝对齐。
+
+箱体和箱盖的 14 像素宽面保留原始像素间距，消除了图集拉伸造成的单侧黑边加宽。正视截图中，在箱盖和箱体共取三条水平扫描线，左右宽度分别为 21/21、21/21 和 20/20 屏幕像素。 [正视核对帧](target/appearance-_uo5bb2p/26.3-dx12.png)
+
+水按 5 Tick 传播。空旷平地最多扩散七格，遇落口时先向下，并优先流向搜索范围内较近的落口。普通岩浆在平地扩散三格，沿用 30 Tick 调度。相邻分段共用液面交界高度。岩浆和水的侧面流水纹理均按实际液面裁切，避免在浅流侧壁上压缩整张纹理。岩浆仍通过岩浆桶放置，水和岩浆源均拒绝徒手采掘。 [流体实现](engine/core/src/fluid.rs) · [DX12 回放](artifacts/runs/fluid-26.3-spread-2026-12-10/water-and-lava.mp4) · [传播记录](artifacts/runs/fluid-26.3-spread-2026-12-10/verified.json)
+
+打火石可点燃空格，调试命令也可置火。启用 26.3 资源时使用其 `flint_and_steel` 贴图。火焰每 30–39 Tick 检查一次蔓延，直接烧毁与在邻近空格引燃各自按材质与火龄计算。火会照亮周围、烧毁掉落物并使玩家着火。水可以扑灭火，年龄和到期队列随存档保存。 [火焰规则](../mc_native_plan_v0.2/architecture/06_simulation.md#火焰更新)
+
+同一片木板的 DX12 回放中，首次蔓延由点火后 8 Tick 延至 138 Tick。前 5 秒新增火格由 55 格降到 0，之后出现蔓延并验证了水灭。另在实机用打火石点燃首格，核对旧存档中的岩浆桶显示。全工作区 185 项测试通过。 [蔓延计数](artifacts/runs/fire-and-platform-light-2026-12-10/fire-timing.json) · [点火实拍](artifacts/runs/fire-and-platform-light-2026-12-10/ignited-platform.png)
+
+普通火的附着面由邻格计算。下方有实顶面或燃料时向上起火。其余火焰沿可燃侧面或底面显示，选取框随实际附着面变化。最后一个支撑消失时即熄灭。DX12 逐面测试右键点燃和左键扑灭，全工作区 187 项测试通过。 [三种火焰实拍](artifacts/runs/fire-faces-2026-12-10/fire-faces.png) · [操作记录](artifacts/runs/fire-faces-2026-12-10/verified.json)
+
+```powershell
+python -u tools/pressure/run.py artifacts/runs/chests-next --group target --load chests --count 1000 --seconds 40
+python -u tools/pressure/run.py artifacts/runs/chests-next --group target --load chests --count 1000 --seconds 20 --stress boxes --quantity 100000
+python -u tools/visual-reference/record.py artifacts/runs/replay-next
+```
+
+数量阶梯用 `--stress boxes|hoppers|drops|fluid` 单独增加一种负载，保留其他联动负载。`fluid` 的 `--quantity` 表示阶梯水域与岩浆区的目标地形面积，报告同时记录实际流体更新量、队列峰值和收尾时的流动格数。 [数量阶梯验收口径](../mc_native_plan_v0.2/delivery/13_benchmarks.md#箱盖联动与数量阶梯)
+
+31 秒的客户端录屏展示箱盖同步与错峰开合、漏斗供矿与熔炼、斜面水流、水和岩浆成岩、采集与掉落物、火势蔓延和水灭。录屏使用固定镜头，联动压测保留行走与快速转向。 [联动实录](artifacts/runs/world-actions-final-borders-2026-12-09/world-replay.mp4)
+
+独立圆石槽将水源放在 `(5,1,8)`，岩浆源放在 `(8,1,8)`。水在 `(6,0,8)` 下泄，圆石在 `(7,1,8)` 形成。用同一资源包可观看 [形成前](artifacts/runs/cobblestone-generator-2026-12-09/before.png)、[成岩](artifacts/runs/cobblestone-generator-2026-12-09/formed.png)、[挖开](artifacts/runs/cobblestone-generator-2026-12-09/harvested.png)和[再生](artifacts/runs/cobblestone-generator-2026-12-09/regrown.png)。四帧由真实模拟与采集命令分别生成。
+
+## 本轮诊断样本
+
+本轮六阶段基线的工作区 76 项测试、格式和严格 Clippy 均通过。窗口回归使用独立存档完成，并用同一存档在 DX12 与 Vulkan 呈现、缩放和重开。
+
+| 场景 | 实测 |
+|---|---|
+| DX12 实验场远程部署试验熔炉 | Tick 12 生效，1 个驻留分段、16,384 字节稠密体素载荷；暂停时积压 0 Tick。编辑到相应网格提交呈现的单次样本为 21.291 ms。 |
+| DX12 流式世界在线切换生成规则 | Tick 17 查询时有 50 个驻留分段、819,200 字节稠密体素载荷，待推进 1 Tick。 |
+| SQLite 增量保存 | 无编辑时仅更新世界元数据 1 行。编辑一个分段时更新 1 行世界元数据和 1 行分段。故障注入后可重开旧修订并重试。 |
+
+体素载荷仅含稠密状态数组。呈现样本记到 CPU 提交呈现的时点。这些结果对应本机测试场景，可用 `control status` 重采，回退与旧存档兼容由自动测试核对。 [SQLite 写入用例](engine/store/src/tests.rs)
+
+## 实时调试实验场
+
+[Windows x64 便携实验包](dist/NativeSandbox-RuntimeLab-win-x64.zip) 解压后用 `Start.cmd` 启动。也可在开发目录运行 `cargo run --locked -p engine-client -- --runtime-lab`。默认使用独立的 `worlds/runtime-lab.sqlite3`，用 `--world worlds/review.sqlite3` 开一份新的对照。
+
+1. 两台原生熔炉从相同的矿石和燃料开始加工。点击捕获鼠标，准星对准其中一台按 **F7**。HUD 显示操作 Tick、当前批次进度和下一批时长。当前批次使用已锁定的时长，新批次使用 200 Tick 原版策略或 100 Tick 实验策略。
+2. **F8** 装入试验熔炉模块，对准空地按 **F10** 放置蓝色机器。对准机器，按 **1 → E** 放入矿石，按 **2 → E** 放入煤，按 **R** 取产物。
+3. 加工中按 **F9**，试验机器会进入休眠，暂停加工、燃料消耗和输入输出。已有位置、碰撞、库存和批次留在世界里，HUD 仍可查看。按 **F8** 激活，也可先按 F5 保存，重开后再装入。
+4. 在窗口运行时修改 [模块样例](fixtures/runtime-lab/smelter.json) 的 `cycle_ticks` 和 `revision`，保存后按 F8。装载只接受 `state_schema` 为 1、正修订号和 1–1200 Tick 的加工时长。参数无效时保留上一有效定义。源码启动也支持 `--module <文件>` 指定另一份配置。
+
+试验模块是一份数据定义，由宿主同步执行。模块定义和机器批次分别保存，卸载请求在下一模拟步移除活动定义，该步即停止加工。实例恢复时，已有批次按原时长走完。方块外观由宿主保留。外部执行代码、跨模块依赖和任务或渲染资源回收留待后续原型。
+
+工作区 20 个测试项、格式与 Clippy 均通过。[集成用例](engine/store/tests/survival_route.rs)核对了两台原生炉在第 200 Tick 均出 1 件、第 300 Tick 为 2 对 1。试验炉在第二批加工中卸载，等待、SQLite 重开、拒绝不兼容定义和装回后结果一致。便携包从含中文及空格的路径通过 DX12 窗口呈现和缩放，Vulkan 重新读写同一实验存档。另用旧 P2 存档的副本完成窗口打开与保存。
+
+复现打包使用 `pwsh -File .\tools\package-p2.ps1 -RuntimeLab`。
+
+## P2 原版基础玩法世界原型
+
+从统一菜单选择 `survival-p2`，或在 PowerShell 的开发目录运行 `cargo run --locked -p engine-client -- --world worlds/survival-p2.sqlite3`。新建此场景使用种子 `1122` 的 64×64 方块原型世界。点击窗口捕获鼠标。另开一份试玩存档时，可用 `cargo run --locked -p engine-client -- --world worlds/review.sqlite3 --seed 1122`。已有存档按自身内容打开，`--seed` 用于指定新世界种子。
+
+| 操作 | 按键 |
+|---|---|
+| 移动、跳跃、视角 | WASD、Space、鼠标，Esc 释放鼠标 |
+| 挖掘、放置 | 按住鼠标左键挖掘，右键放置。挖掘后走近掉落物拾取 |
+| 背包与快捷栏 | E 打开背包，滚轮或 1–9 选择固定快捷栏 |
+| 配方与制作 | Tab 显示配方，`[` 和 `]` 切换，`C` 确认制作 |
+| 熔炉输入与出料 | 准星对准熔炉，`E` 放入选中槽的矿石或燃料，`R` 取出产物 |
+| 种植与食用 | 选锄用 `H` 耕地，选种子用 `G` 播种，选面包用 `Z` 食用 |
+| 丢弃与存档 | `Q` 丢弃选中槽的一件物品，`F5` 保存，关闭窗口也会保存 |
+
+### 试玩路径
+
+1. 出生时背包为空。HUD 上可看坐标。种子 1122 的出生点附近，`x=-6, z=1` 有树，`x=-3, z=2` 和 `x=-6, z=-5` 有外露石头。先采两个原木，制作木板、木棍、木镐，再用木镐采石。
+2. 制作石镐和熔炉。`x=4, z=2` 可采煤，`x=3, z=-2` 用石镐采铁矿。把熔炉放下，分别选铁矿与煤按 `E`，待产物栏出现铁锭后按 `R`。也可在加工中按 `F5` 并重开，检查库存、燃料与进度。
+3. 出生点周围的野草可获得种子。用石头与木棍做锄，选中它对草地或泥土按 `H`，再选种子对耕地按 `G`。约 24 秒后成熟，收获三份小麦可制作面包。
+
+### 当前对照口径
+
+| 领域 | 这版可核对的行为及简化 |
+|---|---|
+| 世界与挖放 | 固定范围的种子地形，出生点附近安排可重复寻找的原料。持鼠标挖掘时按状态和工具计时，石头、煤和熔炉检查镐，铁矿检查石镐。掉落物采用简化下落、近身拾取和到期清理。放置成功后扣除一份库存。 |
+| 库存与配方 | 36 个可选堆栈槽，常见物品上限 64。用列表预览配方并确认，确认时一起结算材料和输出。容量不足时留存原料或剩余掉落物。 |
+| 熔炉与种植 | 铁矿熔炼 200 Tick，煤 1,600 Tick、木材 300 Tick 的基础数值取自原版源码。熔炉持久化输入、燃料、输出及进度，堵塞时保留未完成进度。种植使用确定的简化生长周期，食物表先用于行走消耗及进食恢复。 [原版熔炉计时与燃料](../references/minecraft-1.12.2/sources/server/net/minecraft/tileentity/TileEntityFurnace.java#L198) |
+
+已用从空背包开始的[集成用例](engine/store/tests/survival_route.rs)，跑通采集、合成两级镐、放置熔炉、熔炼中途 SQLite 重开、一次性取铁锭以及作物成熟收获。同一 seed 可复现，另一 seed 会改变地形。DX12 与 Vulkan 均完成新场景呈现、缩放及存档重开。行为差异与下一步取舍由后续试玩确认。SQLite 保持原表结构，P2 生存状态作为可选存档数据保存，原有 P1 存档可继续载入。
+
+## P1 可玩原型 · 2026-12-08
+
+在开发目录运行 `cargo run --locked -p engine-client -- --courtyard`，打开自制的 Mineral Courtyard 双区块场景。首次点击捕获鼠标，Esc 释放。
+
+| 操作 | 按键 |
+|---|---|
+| 移动、跳跃、转视角 | WASD、Space、鼠标 |
+| 挖掉或放置对准的方块 | 左键或右键，1–4 选择材料 |
+| 切换世界的中继器行为 | F |
+| 查询或发送中继器脉冲 | E 或 R，准星对准金色中继器 |
+| 刷新渲染配色 | F6 |
+| 保存 | F5 或关闭窗口。标题显示提交修订号或失败原因 |
+
+默认使用 `worlds/courtyard.sqlite3`。`--world <文件>`可创建或打开另一份存档。`artifacts/runs/` 可放独立测试存档。
+
+- 实际窗口在本机 RTX 5060 Laptop 的 DX12 和 Vulkan 均完成网格呈现与缩放，物理表面从 1855×1190 调整到 1391×892。Vulkan 重新打开了 DX12 保存的同一存档，并写入修订 2。可用 `--world <测试文件> --smoke` 做快速验证。`WGPU_BACKEND=dx12` 或 `vulkan` 可单独验证后端。
+- SQLite 使用自有 schema 1、WAL 和单写入事务。P1 提交整份小世界快照，保存命名方块 ID、玩家位置/朝向、Tick、开关和中继器计数。用真实项目存档通过提交前后终止进程、插入失败回滚并重试、旧会话写入拒绝和重开测试。
+- 中继器关闭时保留原方块、占位与基础挖放。自动计数、专项交互及脉冲停用，保存重进后仍保持。拆除中继器后恢复该功能，原对象不会重建。区块编辑及配色变化使已排队的旧网格结果失效。
+- 从未修改的 [1.12.2 服务端 JAR](../references/minecraft-1.12.2/server.jar) 运行三项几何样本，核对负坐标取整、包围盒障碍接触位置及射线命中南面。相同输入已加入 [Rust 功能测试](engine/core/tests/courtyard.rs)。对照覆盖基础几何，完整原版玩家运动、联网和世界生成另有专项。
+- 工作区 15 个测试项（含进程中断测试的子进程入口）、格式、Clippy 均通过。性能验证按用户安排后续分批做，场景与采集口径见 [性能清单](../mc_native_plan_v0.2/delivery/13_benchmarks.md#p1-后续性能验证)。
+
+## P0 / WP02 首轮结果 · 2026-12-08
+
+5 项项目测试通过，覆盖负坐标和极值坐标、跨区块变更、无效命令整步拒绝、调色板转直接索引、重复回放和网格面。两种存储在每个回放逻辑步的全部 8,192 个体素一致。单方块得到 6 个外露面，跨区块相接方块得到 10 个，同材质相邻方块在同分段内合为 6 个四边形。网格还逐项核对了覆盖位置、方向和材质。BTreeMap 按分段坐标组织数据，逻辑步固定为 50 ms 的游戏时间，可以用无界面工具连续推进。
+
+Release 微基准用 Windows 11 build 26200、Core Ultra 7 255H、Rust 1.96.1。在两个分段中分别以 1、17、257 种非空气状态起始，按固定种子 1122 运行 16,384 条写命令。每种条件做单条和 32 条两种每步批量，各 3 轮，调换后端先后。每组写入负载完成后核对两后端的全部状态。每组另计 100 次分段的输入采样、可见面和贪心合并时间。下表编辑耗时为 3 轮中位数，包含命令验证和脏分段计算。
+
+| 初始状态种数 | 密集数组 B/分段 | Rustcraft B/分段 | 32 条/步的密集数组 ns/条 | 32 条/步的 Rustcraft ns/条 |
+|---|---:|---:|---:|---:|
+| 1 | 16,392 | 2,144 | 23.9 | 31.4 |
+| 17 | 16,392 | 2,896 | 22.8 | 47.2 |
+| 257 | 16,392 | 16,472 | 23.4 | 31.9 |
+
+空间指标包括分段对象和所属状态缓冲，不含分配器或世界索引开销。这是所测两种实现的 CPU 微基准，Rustcraft 逐格通过其 `set_blocks` 接入。第一阶段保留密集数组作核心基线，Rustcraft 暂留实验对照。低种类内容的内存收益值得在真实地图上再测。按 [实施计划](../mc_native_plan_v0.2/delivery/implementation_plan_v0.2.1.md) 的顺序，P1 验证窗口、保存重进和本体功能开关。

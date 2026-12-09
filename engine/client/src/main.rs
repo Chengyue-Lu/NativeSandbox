@@ -1,0 +1,2520 @@
+mod actor;
+mod audio;
+mod cartography;
+mod control;
+mod font;
+mod hud;
+mod launcher;
+mod light;
+mod materials;
+mod mesh;
+mod profile;
+mod render;
+mod resource_pack;
+mod view;
+
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use engine_core::{
+    Action, BlockPosition, BlockState, CraftingStation, Game, HeldUse, HotbarPickup, InventorySlot,
+    Motion, Outcome, Player, SECTION_MATERIALS, SectionPosition, SlotAction, SurvivalAction,
+    TICK_INTERVAL, block_name,
+    content::{
+        CRAFTING_TABLE, FARMLAND, FURNACE, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, SIGNAL_SWITCH,
+        SIGNAL_SWITCH_ON, Stack, mining_ticks, recipe_entries,
+    },
+};
+use engine_store::WorldStore;
+use winit::{
+    application::ApplicationHandler,
+    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
+    event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    keyboard::{KeyCode, ModifiersState, PhysicalKey},
+    window::{CursorGrabMode, Window, WindowId},
+};
+
+use crate::{
+    actor::{Animation, Gesture, Hand},
+    cartography::{Cartography, MapView},
+    mesh::MeshWorker,
+    render::Renderer,
+    resource_pack::{PackPixels, PackSource},
+};
+
+const TITLE: &str = "Native Sandbox · Mineral Courtyard";
+const SURVIVAL_TITLE: &str = "Native Sandbox · Survival prototype";
+const DEFAULT_SEED: u64 = 1122;
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+struct Options {
+    world: PathBuf,
+    smoke: bool,
+    courtyard: bool,
+    seed: Option<u64>,
+    runtime_lab: bool,
+    streaming: bool,
+    geology: bool,
+    debug: bool,
+    module_manifest: Option<PathBuf>,
+    resource_pack: Option<PackSource>,
+    render_radius: u32,
+    view_radius: Option<u32>,
+    frame_interval: Duration,
+    vsync: bool,
+    flat_lighting: bool,
+    capture_path: Option<PathBuf>,
+    profile: Option<(PathBuf, u64)>,
+    profile_actions: Option<PathBuf>,
+    profile_fixed_camera: bool,
+}
+
+impl Options {
+    fn parse() -> Result<Self, &'static str> {
+        let mut arguments = std::env::args_os().skip(1);
+        let mut world = None;
+        let mut smoke = false;
+        let mut courtyard = false;
+        let mut seed = None;
+        let mut runtime_lab = false;
+        let mut streaming = false;
+        let mut geology = false;
+        let mut debug = false;
+        let mut module_manifest = None;
+        let mut resource_pack = None;
+        let mut resource_base = None;
+        let mut render_radius = view::DEFAULT_RADIUS;
+        let mut view_radius = None;
+        let mut frame_interval = FRAME_INTERVAL;
+        let mut vsync = false;
+        let mut flat_lighting = false;
+        let mut capture_path = None;
+        let mut profile = None;
+        let mut profile_actions = None;
+        let mut profile_fixed_camera = false;
+        while let Some(argument) = arguments.next() {
+            match argument.to_str() {
+                Some("--world") if world.is_none() => {
+                    world = Some(PathBuf::from(
+                        arguments.next().ok_or("--world needs a path")?,
+                    ));
+                }
+                Some("--smoke") => smoke = true,
+                Some("--capture-frame") if capture_path.is_none() => {
+                    capture_path = Some(PathBuf::from(
+                        arguments
+                            .next()
+                            .ok_or("--capture-frame needs an output PNG path")?,
+                    ));
+                }
+                Some("--profile") if profile.is_none() => {
+                    let path = arguments.next().ok_or("--profile needs a new CSV path")?;
+                    let seconds = arguments
+                        .next()
+                        .and_then(|value| value.to_str()?.parse::<u64>().ok())
+                        .filter(|seconds| (1..=600).contains(seconds))
+                        .ok_or("--profile needs a CSV path and 1 to 600 measurement seconds")?;
+                    profile = Some((PathBuf::from(path), seconds));
+                }
+                Some("--profile-actions") if profile_actions.is_none() => {
+                    profile_actions = Some(PathBuf::from(
+                        arguments
+                            .next()
+                            .ok_or("--profile-actions needs a terrain replay file")?,
+                    ));
+                }
+                Some("--profile-fixed-camera") => profile_fixed_camera = true,
+                Some("--courtyard") => courtyard = true,
+                Some("--runtime-lab") => runtime_lab = true,
+                Some("--streaming") => streaming = true,
+                Some("--geology") => geology = true,
+                Some("--flat-lighting") => flat_lighting = true,
+                Some("--debug") => debug = true,
+                Some("--render-radius") => {
+                    render_radius = arguments
+                        .next()
+                        .and_then(|value| view::parse_radius(value.to_str()?))
+                        .ok_or("--render-radius needs a section radius from 0 to 32")?;
+                }
+                Some("--view-radius") if view_radius.is_none() => {
+                    view_radius = Some(
+                        arguments
+                            .next()
+                            .and_then(|value| view::parse_radius(value.to_str()?))
+                            .ok_or("--view-radius needs a section radius from 0 to 32")?,
+                    );
+                }
+                Some("--frame-limit") => {
+                    let fps = arguments
+                        .next()
+                        .and_then(|value| value.to_str()?.parse::<u32>().ok())
+                        .filter(|limit| *limit <= 1000)
+                        .ok_or("--frame-limit needs a rate from 0 to 1000 FPS")?;
+                    frame_interval = if fps == 0 {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_secs(1) / fps
+                    };
+                }
+                Some("--vsync") => vsync = true,
+                Some("--resource-pack") if resource_pack.is_none() => {
+                    if arguments.next().as_deref() != Some(std::ffi::OsStr::new("26.3")) {
+                        return Err("--resource-pack requires 26.3 followed by an archive path");
+                    }
+                    let path = PathBuf::from(
+                        arguments
+                            .next()
+                            .ok_or("--resource-pack needs an archive path")?,
+                    );
+                    resource_pack = Some(PackSource { path, base: None });
+                }
+                Some("--resource-base") if resource_base.is_none() => {
+                    resource_base = Some(PathBuf::from(
+                        arguments
+                            .next()
+                            .ok_or("--resource-base needs an archive path")?,
+                    ));
+                }
+                Some("--module") if module_manifest.is_none() => {
+                    module_manifest = Some(PathBuf::from(
+                        arguments.next().ok_or("--module needs a path")?,
+                    ));
+                }
+                Some("--seed") if seed.is_none() => {
+                    seed = Some(
+                        arguments
+                            .next()
+                            .and_then(|value| value.to_str()?.parse().ok())
+                            .ok_or("--seed needs an unsigned 64-bit number")?,
+                    );
+                }
+                _ => {
+                    return Err(
+                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--smoke | --capture-frame PNG | --profile CSV SECONDS]",
+                    );
+                }
+            }
+        }
+        if smoke && world.is_none() {
+            return Err("--smoke needs an explicit scratch --world path");
+        }
+        if view_radius.is_some_and(|radius| radius > render_radius) {
+            return Err("--view-radius must not exceed --render-radius");
+        }
+        if capture_path.is_some() && (world.is_none() || smoke) {
+            return Err("--capture-frame requires --world and runs separately from --smoke");
+        }
+        if profile.is_some()
+            && (world.as_ref().is_none_or(|path| !path.is_file())
+                || smoke
+                || capture_path.is_some()
+                || debug
+                || runtime_lab)
+        {
+            return Err(
+                "--profile needs an existing scratch --world and runs separately from debug, smoke and frame capture",
+            );
+        }
+        if profile_actions.is_some() && profile.is_none() {
+            return Err("--profile-actions requires --profile");
+        }
+        if profile_fixed_camera && profile.is_none() {
+            return Err("--profile-fixed-camera requires --profile");
+        }
+        if courtyard && seed.is_some() {
+            return Err("--seed is for survival worlds");
+        }
+        if runtime_lab && (courtyard || seed.is_some()) {
+            return Err("--runtime-lab uses a dedicated scene");
+        }
+        if streaming && (courtyard || runtime_lab) {
+            return Err("--streaming requires a survival world");
+        }
+        if geology && (courtyard || runtime_lab || streaming) {
+            return Err("--geology is a separate survival preset");
+        }
+        if module_manifest.is_some() && !(runtime_lab || debug) {
+            return Err("--module requires --runtime-lab or --debug");
+        }
+        if let Some(pack) = &mut resource_pack {
+            pack.base = resource_base;
+        } else if resource_base.is_some() {
+            return Err("--resource-base requires --resource-pack");
+        }
+        Ok(Self {
+            world: world.unwrap_or_else(|| {
+                PathBuf::from(if courtyard {
+                    "worlds/courtyard.sqlite3"
+                } else if runtime_lab {
+                    "worlds/runtime-lab.sqlite3"
+                } else if geology {
+                    "worlds/geology.sqlite3"
+                } else if streaming {
+                    "worlds/streaming.sqlite3"
+                } else {
+                    "worlds/survival-p2.sqlite3"
+                })
+            }),
+            smoke,
+            courtyard,
+            seed,
+            runtime_lab,
+            streaming,
+            geology,
+            debug: debug || runtime_lab,
+            module_manifest,
+            resource_pack,
+            render_radius,
+            view_radius,
+            frame_interval,
+            vsync,
+            flat_lighting,
+            capture_path,
+            profile,
+            profile_actions,
+            profile_fixed_camera,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Input {
+    keys: std::collections::BTreeSet<KeyCode>,
+    look: [f32; 2],
+    actions: Vec<Action>,
+    captured: bool,
+    mine_held: bool,
+    mine_tapped: bool,
+    forward_at: Option<Instant>,
+    sprint: bool,
+}
+
+struct PackPress {
+    slot: InventorySlot,
+    right: bool,
+    quick: bool,
+    dragging_stack: bool,
+    bag: u64,
+    grid: u16,
+    container: u32,
+}
+
+impl PackPress {
+    fn visit(&mut self, slot: InventorySlot) {
+        match slot {
+            InventorySlot::Bag(i) => self.bag |= 1_u64 << i,
+            InventorySlot::Grid(i) => self.grid |= 1_u16 << i,
+            InventorySlot::Chest(i) | InventorySlot::Furnace(i) => self.container |= 1_u32 << i,
+            InventorySlot::Result | InventorySlot::Equipment(_) | InventorySlot::Offhand => {}
+        }
+    }
+
+    fn finish(self) -> SlotAction {
+        if self.quick {
+            SlotAction::Quick(self.slot)
+        } else if self.dragging_stack
+            && (self.bag.count_ones() + self.grid.count_ones() + self.container.count_ones()) > 1
+        {
+            SlotAction::Drag {
+                bag: self.bag,
+                grid: self.grid,
+                container: self.container,
+                one_each: self.right,
+            }
+        } else {
+            SlotAction::Click(self.slot, self.right)
+        }
+    }
+}
+
+struct Mining {
+    target: (BlockPosition, BlockState, usize, Option<Item>),
+    total: u16,
+    elapsed: u16,
+}
+
+impl Mining {
+    fn stage(&self) -> Option<u32> {
+        (self.elapsed > 0 && self.elapsed < self.total)
+            .then(|| u32::from(self.elapsed) * materials::CRACK_STAGES / u32::from(self.total))
+    }
+
+    fn fraction(&self, frame: f32) -> f32 {
+        ((f32::from(self.elapsed) + frame) / f32::from(self.total)).min(1.0)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HotbarSlide {
+    from: f32,
+    started: Instant,
+}
+
+impl HotbarSlide {
+    const DURATION: Duration = Duration::from_millis(130);
+
+    fn position(self, slot: usize, now: Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.started);
+        if elapsed >= Self::DURATION {
+            return slot as f32;
+        }
+        let t = elapsed.as_secs_f32() / Self::DURATION.as_secs_f32();
+        self.from + (slot as f32 - self.from) * (1.0 - (1.0 - t).powi(3))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PickupPop {
+    stack: Stack,
+    kind: HotbarPickup,
+    started: Instant,
+}
+
+impl PickupPop {
+    const DURATION: Duration = Duration::from_millis(250);
+
+    fn amount(self, now: Instant) -> Option<(HotbarPickup, f32)> {
+        let phase = now.saturating_duration_since(self.started).as_secs_f32()
+            / Self::DURATION.as_secs_f32();
+        (phase < 1.0).then(|| (self.kind, (1.0 - phase).powi(2)))
+    }
+}
+
+struct Eating {
+    hand: Hand,
+    slot: usize,
+    item: Item,
+    through: u64,
+    held_button: bool,
+}
+
+impl Input {
+    fn motion(&mut self) -> Motion {
+        let axis = |positive, negative| {
+            f32::from(
+                i8::from(self.keys.contains(&positive)) - i8::from(self.keys.contains(&negative)),
+            )
+        };
+        Motion {
+            forward: axis(KeyCode::KeyW, KeyCode::KeyS),
+            right: axis(KeyCode::KeyD, KeyCode::KeyA),
+            look: std::mem::take(&mut self.look),
+            jump: self.keys.contains(&KeyCode::Space),
+            sprint: self.sprint
+                || self.keys.contains(&KeyCode::ControlLeft)
+                || self.keys.contains(&KeyCode::ControlRight),
+            sneak: self.keys.contains(&KeyCode::ShiftLeft)
+                || self.keys.contains(&KeyCode::ShiftRight),
+        }
+    }
+
+    fn push(&mut self, action: Action) {
+        if self.actions.len() < 64 {
+            self.actions.push(action);
+        }
+    }
+}
+
+struct WindowState {
+    window: Arc<Window>,
+    renderer: Renderer,
+}
+
+impl WindowState {
+    fn open(
+        event_loop: &ActiveEventLoop,
+        title: &str,
+        vsync: bool,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let attributes = Window::default_attributes()
+            .with_title(title)
+            .with_inner_size(LogicalSize::new(1060.0, 680.0))
+            .with_min_inner_size(LogicalSize::new(480.0, 300.0));
+        let window = Arc::new(event_loop.create_window(attributes)?);
+        let renderer = Renderer::new(window.clone(), vsync)?;
+        Ok(Self { window, renderer })
+    }
+}
+
+struct MeshProbe {
+    section: SectionPosition,
+    edit_tick: u64,
+    started: Instant,
+}
+
+struct App {
+    game: Game,
+    store: WorldStore,
+    mesh: MeshWorker,
+    resource_pack: Option<PackSource>,
+    pending_pack: Option<PackPixels>,
+    render_radius: u32,
+    view_radius: Option<u32>,
+    frame_interval: Duration,
+    vsync: bool,
+    flat_lighting: bool,
+    capture: Option<(PathBuf, Instant)>,
+    profile: Option<profile::Profile>,
+    window: Option<WindowState>,
+    cursor: Option<PhysicalPosition<f64>>,
+    modifiers: ModifiersState,
+    return_to_launcher: bool,
+    return_requested: bool,
+    input: Input,
+    material: usize,
+    hotbar_slide: Option<HotbarSlide>,
+    pickup_pops: [Option<PickupPop>; 9],
+    audio: Option<audio::WorldAudio>,
+    recipe: usize,
+    recipes_open: bool,
+    inventory: Option<CraftingStation>,
+    map: Cartography,
+    map_view: Option<MapView>,
+    pack_press: Option<PackPress>,
+    return_to_capture: bool,
+    recipe_item: Option<Item>,
+    module_manifest: Option<PathBuf>,
+    controller: Option<control::Control>,
+    mesh_probe: Option<MeshProbe>,
+    last_mesh_latency: Option<control::MeshLatency>,
+    last_step_us: Option<u64>,
+    show_debug: bool,
+    last_present: Option<Instant>,
+    frame_interval_ms: Option<f32>,
+    paused: bool,
+    single_step: bool,
+    mining: Option<Mining>,
+    mining_delay: u8,
+    mining_particles: Vec<mesh::MiningParticle>,
+    animation: Animation,
+    damage_trail: hud::DamageTrail,
+    eating: Option<Eating>,
+    message: String,
+    message_at: Instant,
+    frame_due: Instant,
+    last_update: Instant,
+    previous_camera: (Player, Instant),
+    step_camera: Option<view::StepCamera>,
+    accumulated: Duration,
+    save_requested: bool,
+    close_requested: bool,
+    smoke: Option<smoke::Check>,
+    failure: Option<String>,
+}
+
+impl App {
+    fn set_message(&mut self, message: impl Into<String>) {
+        self.message = message.into();
+        self.message_at = Instant::now();
+    }
+
+    fn hotbar_position(&self, now: Instant) -> f32 {
+        self.hotbar_slide.map_or(self.material as f32, |slide| {
+            slide.position(self.material, now)
+        })
+    }
+
+    fn title(&self) -> &str {
+        if self.module_manifest.is_some() {
+            "Native Sandbox · Debug world"
+        } else if self.game.survival().is_some() {
+            SURVIVAL_TITLE
+        } else {
+            TITLE
+        }
+    }
+
+    fn attach(&mut self, mut loaded: WindowState) {
+        loaded.window.set_title(self.title());
+        loaded.renderer.set_render_radius(self.visible_radius());
+        loaded.renderer.set_flat_lighting(self.flat_lighting);
+        if let Some(pack) = self.pending_pack.take() {
+            loaded.renderer.apply_pack(pack);
+        }
+        if self.profile.is_some() {
+            loaded.renderer.measure_present();
+        }
+        self.window = Some(loaded);
+        self.last_update = Instant::now();
+        self.previous_camera = (self.game.player(), self.last_update);
+        self.step_camera = None;
+        self.frame_due = self.last_update;
+        self.last_present = None;
+        self.frame_interval_ms = None;
+        if let Some(profile) = &mut self.profile {
+            self.mesh.measure_timing();
+            profile.start(self.last_update);
+        }
+        if let Some(check) = &mut self.smoke {
+            check.deadline = self.last_update + Duration::from_secs(15);
+        }
+        if let Some((_, deadline)) = &mut self.capture {
+            *deadline = self.last_update + Duration::from_secs(15);
+        }
+    }
+
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(view) = &mut self.map_view {
+            if let Some(loaded) = &mut self.window {
+                let vertices = view.vertices(loaded.renderer.size(), &self.map, self.game.player());
+                loaded.renderer.draw_menu(vertices)?;
+            }
+            return Ok(());
+        }
+        let now = Instant::now();
+        let hotbar_position = self.hotbar_position(now);
+        let blend = if self.paused || self.capture.is_some() {
+            1.0
+        } else {
+            ((self.accumulated + now.saturating_duration_since(self.last_update)).as_secs_f32()
+                / TICK_INTERVAL.as_secs_f32())
+            .min(1.0)
+        };
+        let camera = self.render_camera(now, blend);
+        let debug = self.show_debug.then_some(hud::DebugView {
+            frame_ms: self.frame_interval_ms,
+            step_us: self.last_step_us,
+            paused: self.paused,
+        });
+        let submerged = camera.submerged(self.game.world());
+        let damage_trail = self
+            .game
+            .survival()
+            .map_or(0.0, |mode| self.damage_trail.update(mode.health(), now));
+        self.animation.look(camera, now);
+        let held = self.held_items();
+        self.animation.update_items(
+            held,
+            now,
+            self.inventory.is_some() || self.capture.is_some(),
+        );
+        let Some(loaded) = &mut self.window else {
+            return Ok(());
+        };
+        if self
+            .capture
+            .as_ref()
+            .is_some_and(|(_, deadline)| now >= *deadline)
+        {
+            return Err("reference frame not ready before timeout".into());
+        }
+        let view = view::Interest::around(self.game.player(), self.render_radius);
+        let preview = self.game.terrain_preview();
+        if let Some(preview) = preview {
+            for section in self.mesh.update_preview(self.game.world(), preview, view) {
+                loaded.renderer.unload_section(section);
+            }
+        }
+        for section in self.mesh.set_view(view) {
+            loaded.renderer.unload_section(section);
+        }
+        let mut accepted_probe = false;
+        let mut upload = Duration::ZERO;
+        let work = self.mesh.poll(
+            self.game.world(),
+            preview,
+            self.game.survival(),
+            |section, vertices, light| {
+                let start = self.profile.as_ref().map(|_| Instant::now());
+                loaded.renderer.upload(section, vertices, light);
+                if let Some(start) = start {
+                    upload += start.elapsed();
+                }
+                accepted_probe |= self
+                    .mesh_probe
+                    .as_ref()
+                    .is_some_and(|probe| probe.section == section);
+            },
+        );
+        let hit = self.game.aim();
+        let mining = self.mining.as_ref().filter(|work| {
+            self.input.mine_held
+                && hit.is_some_and(|hit| hit.block == work.target.0)
+                && self.game.world().block(work.target.0) == Some(work.target.1)
+                && self.material == work.target.2
+                && held[0] == work.target.3
+        });
+        let notice = if self.show_debug
+            || self.paused
+            || now.saturating_duration_since(self.message_at) < Duration::from_secs(2)
+        {
+            self.message.as_str()
+        } else {
+            ""
+        };
+        let overlay = hud::compose(
+            loaded.renderer.size(),
+            &self.game,
+            hit,
+            self.material,
+            hotbar_position,
+            self.pickup_pops
+                .map(|pop| pop.and_then(|pop| pop.amount(now))),
+            self.recipes_open.then_some((self.recipe, self.recipe_item)),
+            notice,
+            self.module_manifest.is_some(),
+            debug,
+            self.return_to_launcher,
+            self.inventory.map(|station| (station, self.cursor)),
+            mining.map(|work| work.fraction(blend)),
+            damage_trail,
+            self.animation.hurt_tint(now),
+            submerged,
+        );
+        let mut drops = self.game.survival().map_or_else(Vec::new, |mode| {
+            mesh::entities(mode.drops(), mode.projectiles(), blend)
+        });
+        drops.extend(
+            self.mining_particles.iter().map(|particle| {
+                particle.instance(blend, |point| loaded.renderer.point_light(point))
+            }),
+        );
+        loaded.renderer.set_world_tick(self.game.tick(), blend);
+        loaded.renderer.set_weather(self.game.weather());
+        let capture_path = self
+            .capture
+            .as_ref()
+            .filter(|_| self.mesh.view_ready() && loaded.renderer.has_geometry())
+            .map(|(path, _)| path.as_path());
+        let capture_ready = capture_path.is_some();
+        let clean_view =
+            self.capture.is_some() || self.profile.as_ref().is_some_and(|p| p.fixed_camera);
+        let hands = if !clean_view && self.inventory.is_none() {
+            self.game
+                .survival()
+                .filter(|mode| mode.is_alive())
+                .map_or_else(Vec::new, |mode| {
+                    let (width, height) = loaded.renderer.size();
+                    self.animation.view_mesh(
+                        width as f32 / height.max(1) as f32,
+                        now,
+                        blend,
+                        mode.crafting().equipment(),
+                        loaded.renderer.hand_light(camera.eye()),
+                        loaded.renderer.held_item_meshes(),
+                    )
+                })
+        } else {
+            Vec::new()
+        };
+        let shown = loaded.renderer.draw(
+            camera,
+            submerged,
+            if hands.is_empty() {
+                0.0
+            } else {
+                self.animation.sprint_fov(blend)
+            },
+            hit.filter(|_| !clean_view && self.inventory.is_none()),
+            mining
+                .filter(|_| !clean_view && self.inventory.is_none())
+                .and_then(|work| work.stage().map(|stage| (work.target.0, stage))),
+            if clean_view { &[] } else { &overlay },
+            &hands,
+            &drops,
+            self.game.survival().map_or(&[], |mode| mode.output_bins()),
+            capture_path,
+            self.inventory.is_none(),
+        )?;
+        if shown && self.show_debug {
+            let presented = Instant::now();
+            self.frame_interval_ms = self
+                .last_present
+                .replace(presented)
+                .map(|previous| (presented - previous).as_secs_f32() * 1000.0);
+        }
+        if shown && let Some(profile) = &mut self.profile {
+            profile.frame(
+                self.game.tick(),
+                &loaded.renderer,
+                &self.mesh,
+                work,
+                upload,
+                now,
+            )?;
+        }
+        if shown && capture_ready {
+            if let Some((path, _)) = self.capture.take() {
+                println!(
+                    "Captured reference frame at tick {} in {}",
+                    self.game.tick(),
+                    path.display()
+                );
+            }
+            event_loop.exit();
+            return Ok(());
+        }
+        if accepted_probe {
+            // Scope the sample to an accepted upload submitted with this presented frame.
+            let probe = self.mesh_probe.take().expect("accepted probe is tracked");
+            if shown {
+                self.last_mesh_latency = Some(control::MeshLatency {
+                    section: probe.section.coordinates(),
+                    edit_tick: probe.edit_tick,
+                    elapsed_us: u64::try_from(probe.started.elapsed().as_micros())
+                        .unwrap_or(u64::MAX),
+                });
+            }
+        }
+        if self.game.survival().is_none() {
+            let selection = hit
+                .and_then(|target| self.game.relay_count(target.block))
+                .map_or(String::new(), |count| format!(" · relay {count}"));
+            let state = if self.game.relay_enabled() {
+                "on"
+            } else {
+                "off"
+            };
+            let material = block_name(SECTION_MATERIALS[self.material])
+                .unwrap()
+                .trim_start_matches("sandbox:");
+            let controls = if self.input.captured {
+                "WASD · Space · L/R edit · F relay · E/R inspect/pulse · F5 save"
+            } else {
+                "Click to capture · F relay · F5 save"
+            };
+            loaded.window.set_title(&format!(
+                "{TITLE} | {material} | relay {state}{selection} | {} | {controls}",
+                self.message
+            ));
+        }
+
+        if let Some(check) = &mut self.smoke {
+            if now >= check.deadline {
+                return Err("window smoke did not present and resize before timeout".into());
+            }
+            if shown && loaded.renderer.has_geometry() && check.test(loaded) {
+                let revision = self.store.save(&self.game)?;
+                println!(
+                    "Window smoke: geometry presented before and after resize; saved revision {revision}"
+                );
+                self.smoke = None;
+                event_loop.exit();
+            }
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, now: Instant, event_loop: &ActiveEventLoop) {
+        if self.profile.is_none()
+            && self.game.survival().is_some()
+            && let Some(audio) = &mut self.audio
+        {
+            audio.advance_music(now);
+        }
+        if self.capture.is_some() {
+            return;
+        }
+        let elapsed = now - self.last_update;
+        self.last_update = now;
+        if self.paused {
+            if std::mem::take(&mut self.single_step) {
+                self.step_paused();
+            }
+        } else {
+            self.accumulated += elapsed;
+        }
+        let mut control_action = if self.paused || self.accumulated >= TICK_INTERVAL {
+            self.poll_control(now)
+        } else {
+            None
+        };
+        if !self.paused {
+            for _ in 0..8 {
+                if self.accumulated < TICK_INTERVAL {
+                    break;
+                }
+                self.accumulated -= TICK_INTERVAL;
+                self.tick(control_action.take());
+                if let Some(profile) = &self.profile
+                    && (self.game.tick() >= profile.through_tick || self.failure.is_some())
+                {
+                    if self.failure.is_none()
+                        && self.save()
+                        && let Err(error) = self.profile.take().expect("active profile").finish()
+                    {
+                        self.failure = Some(error.to_string());
+                    }
+                    event_loop.exit();
+                    return;
+                }
+            }
+        }
+        if self.save_requested && self.input.actions.is_empty() {
+            self.save_requested = false;
+            let closing = std::mem::take(&mut self.close_requested);
+            if self.save() && closing {
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn material_revision(&self) -> u64 {
+        self.window
+            .as_ref()
+            .map_or(0, |window| window.renderer.material_revision())
+    }
+
+    fn render_camera(&self, now: Instant, fraction: f32) -> Player {
+        let mut player = self.game.player();
+        if self.capture.is_some() {
+            return player;
+        }
+        let (previous, stepped) = self.previous_camera;
+        let shift = std::array::from_fn::<_, 3, _>(|axis| player.feet[axis] - previous.feet[axis]);
+        if shift.iter().all(|delta| delta.abs() < 1.0) {
+            player.feet = std::array::from_fn(|axis| previous.feet[axis] + shift[axis] * fraction);
+            if let Some(step) = self.step_camera {
+                player.feet[1] += step.height_offset(now, stepped, fraction);
+            }
+            if previous.crouched != player.crouched || previous.swimming != player.swimming {
+                let previous_height = previous.eye()[1] - previous.feet[1];
+                let height = player.eye()[1] - player.feet[1];
+                player.feet[1] += (previous_height - height) * (1.0 - fraction);
+            }
+        }
+        if self.profile.is_some() {
+            player.yaw = view::interpolate_yaw(previous.yaw, player.yaw, fraction);
+            player.pitch = previous.pitch + (player.pitch - previous.pitch) * fraction;
+        } else if !self.paused {
+            player.yaw += self.input.look[0];
+            player.pitch = (player.pitch + self.input.look[1]).clamp(-1.55, 1.55);
+        }
+        player
+    }
+
+    fn visible_radius(&self) -> u32 {
+        self.view_radius
+            .unwrap_or(self.render_radius)
+            .min(self.render_radius)
+    }
+
+    fn diagnostics(&self) -> control::Diagnostics {
+        let (cached_mesh_sections, visible_mesh_sections, mesh_vertex_bytes) = self
+            .window
+            .as_ref()
+            .map_or((0, 0, 0), |window| window.renderer.view_stats());
+        control::Diagnostics {
+            pending_ticks: u64::try_from(self.accumulated.as_nanos() / TICK_INTERVAL.as_nanos())
+                .unwrap_or(u64::MAX),
+            last_mesh: self.last_mesh_latency,
+            cached_mesh_sections,
+            visible_mesh_sections,
+            render_radius: self.render_radius,
+            view_radius: self.visible_radius(),
+            mesh_vertex_bytes,
+            last_step_us: self.last_step_us,
+            last_save: self.store.last_save(),
+        }
+    }
+
+    fn complete_control(&mut self, result: Result<&str, &str>) {
+        let revision = self.material_revision();
+        let diagnostics = self.diagnostics();
+        if let Some(controller) = &mut self.controller {
+            controller.complete(&self.game, self.paused, revision, diagnostics, result);
+        }
+    }
+
+    fn poll_control(&mut self, now: Instant) -> Option<Action> {
+        use control::Command;
+
+        let revision = self.material_revision();
+        let diagnostics = self.diagnostics();
+        let command = self.controller.as_mut()?.next_command(
+            &self.game,
+            self.paused,
+            revision,
+            diagnostics,
+        )?;
+        match command {
+            Command::World(action) if !self.paused => return Some(Action::Control(action)),
+            Command::World(_) => self.complete_control(Err("Simulation is paused")),
+            Command::SetPaused(paused) => {
+                let result = self.set_paused(paused, now);
+                self.complete_control(result);
+            }
+            Command::Step if self.paused => {
+                self.step_paused();
+                self.complete_control(Ok("Stepped"));
+            }
+            Command::Step => self.complete_control(Err("Pause the simulation before stepping")),
+            Command::ReloadMaterials(source) => {
+                let result = self.reload_materials(Some(&source));
+                self.complete_control(result.as_ref().copied().map_err(String::as_str));
+            }
+            Command::ReloadPack => {
+                let result = if self.resource_pack.is_some() {
+                    self.reload_materials(None)
+                } else {
+                    Err("No resource pack is configured for this session".into())
+                };
+                self.complete_control(result.as_ref().copied().map_err(String::as_str));
+            }
+            Command::RenderRadius(radius) => {
+                self.render_radius = radius;
+                let visible_radius = self.visible_radius();
+                if let Some(loaded) = &mut self.window {
+                    loaded.renderer.set_render_radius(visible_radius);
+                }
+                self.complete_control(Ok("Client render radius applied"));
+            }
+            Command::Save => {
+                if self.save() {
+                    self.complete_control(Ok("World saved"));
+                } else {
+                    let message = self.message.clone();
+                    self.complete_control(Err(&message));
+                }
+            }
+        }
+        None
+    }
+
+    fn set_paused(&mut self, paused: bool, now: Instant) -> Result<&'static str, &'static str> {
+        if self.paused != paused {
+            if paused && !self.input.actions.is_empty() {
+                self.set_message("Apply pending input before pausing");
+                return Err("Apply pending input before pausing");
+            }
+            self.paused = paused;
+            self.accumulated = Duration::ZERO;
+            self.last_update = now;
+            self.single_step = false;
+            self.input.mine_held = false;
+            self.input.mine_tapped = false;
+            self.mining = None;
+            self.cancel_eating();
+        }
+        let label = if paused { "Paused" } else { "Running" };
+        self.set_message(label);
+        Ok(label)
+    }
+
+    fn step_paused(&mut self) {
+        self.tick(None);
+        self.set_message(format!("Paused @ tick {}", self.game.tick()));
+    }
+
+    fn tick(&mut self, control_action: Option<Action>) {
+        let mut actions = std::mem::take(&mut self.input.actions);
+        let mut chewing = false;
+        self.mining_particles
+            .retain_mut(|particle| particle.tick(self.game.world()));
+        if let Some(eating) = &self.eating {
+            if self.material != eating.slot
+                || self.held_items()[eating.hand as usize] != Some(eating.item)
+            {
+                self.cancel_eating();
+            } else if self.game.tick() >= eating.through {
+                let eating = self.eating.take().expect("currently eating");
+                actions.push(Action::Survival(held_action(
+                    eating.hand,
+                    eating.slot,
+                    HeldUse::Eat,
+                )));
+            } else {
+                let remaining = eating.through - self.game.tick();
+                chewing = remaining <= 24 && remaining.is_multiple_of(4);
+            }
+        }
+        let breaking = if let Some((hit, state, timed)) = self.advance_mining() {
+            let action_index = actions.len();
+            actions.push(Action::Survival(SurvivalAction::MineTarget {
+                slot: self.material,
+                position: hit.block,
+                state,
+            }));
+            Some((hit, state, timed, action_index))
+        } else if let Some(action_index) = actions.iter().position(|action| *action == Action::Mine)
+        {
+            self.game.aim().and_then(|hit| {
+                self.game
+                    .world()
+                    .block(hit.block)
+                    .map(|state| (hit, state, false, action_index))
+            })
+        } else {
+            None
+        };
+        actions.extend(control_action);
+        if let Some(profile) = &mut self.profile {
+            profile.append_actions(self.game.tick(), &mut actions);
+        }
+        if self.profile.is_some()
+            && self.view_radius.is_some()
+            && self.game.survival().is_some_and(|mode| {
+                mode.food() < 12.0
+                    && mode.inventory().slots()[0].is_some_and(|stack| stack.item == Item::Bread)
+            })
+        {
+            actions.push(Action::Survival(SurvivalAction::Eat(0)));
+        }
+        let previous = self.game.player();
+        let motion = if let Some(profile) = &self.profile {
+            if profile.fixed_camera {
+                Motion::default()
+            } else {
+                profile::motion(self.game.tick(), previous, self.view_radius.is_some())
+            }
+        } else {
+            self.input.motion()
+        };
+        let start = (self.show_debug || self.controller.is_some() || self.profile.is_some())
+            .then(Instant::now);
+        let step = self.game.step(motion, &actions);
+        self.last_step_us =
+            start.map(|instant| u64::try_from(instant.elapsed().as_micros()).unwrap_or(u64::MAX));
+        if let Some(mode) = self.game.survival() {
+            let now = Instant::now();
+            for (slot, pop) in self.pickup_pops.iter_mut().enumerate() {
+                let stack = mode.inventory().slots()[slot];
+                if let (Some(stack), Some(kind)) = (stack, step.hotbar_pickups[slot]) {
+                    *pop = Some(PickupPop {
+                        stack,
+                        kind,
+                        started: now,
+                    });
+                } else if pop.is_some_and(|active| {
+                    stack != Some(active.stack)
+                        || now.saturating_duration_since(active.started) >= PickupPop::DURATION
+                }) {
+                    *pop = None;
+                }
+            }
+        }
+        if let Some((hit, state, timed, action_index)) = breaking
+            && matches!(
+                step.outcomes[action_index],
+                Outcome::Edited
+                    | Outcome::SurvivalMessage(
+                        "Block mined" | "Block mined - move close to pick up" | "Fire extinguished"
+                    )
+            )
+        {
+            if let Some(audio) = &mut self.audio {
+                if state == engine_core::content::FIRE {
+                    audio.extinguish_fire();
+                } else {
+                    audio.block(audio::BlockCue::Break, state);
+                }
+            }
+            mesh::MiningParticle::emit(
+                &mut self.mining_particles,
+                hit,
+                state,
+                self.game.tick(),
+                true,
+            );
+            if timed {
+                self.mining_delay = 5;
+            }
+        }
+        if self.profile.is_none() && self.game.survival().is_some() {
+            self.map.observe(
+                &self.game,
+                !step.changed_sections.is_empty() || !step.added_sections.is_empty(),
+            );
+        }
+        let player = self.game.player();
+        let stepped_at = Instant::now();
+        self.previous_camera = (previous, stepped_at);
+        let respawned = step
+            .outcomes
+            .contains(&Outcome::SurvivalMessage("Respawned"));
+        let alive = self.game.survival().is_some_and(|mode| mode.is_alive());
+        if respawned {
+            self.animation.clear_hurt();
+            self.damage_trail = hud::DamageTrail::default();
+        } else if step.damage.is_some() {
+            self.animation.hurt(stepped_at);
+        }
+        if let Some(audio) = &mut self.audio {
+            if let Some(kind) = step.damage
+                && !respawned
+            {
+                audio.damage(kind, !alive);
+            }
+            if chewing && alive {
+                audio.chew();
+            }
+            if step.picked_up_item {
+                audio.pickup();
+            }
+            audio.world_sounds(&step.sounds, player, stepped_at);
+            for placed in &step.placed_blocks {
+                audio.block(audio::BlockCue::Place, placed.state);
+            }
+            if !respawned && let Some(mode) = self.game.survival().filter(|_| alive) {
+                audio.advance(previous, player, self.game.world(), mode);
+            } else {
+                audio.reset();
+            }
+        }
+        if respawned {
+            self.step_camera = None;
+        } else if step.step_up > 0.0 && player.feet[1] > previous.feet[1] {
+            let rise = player.feet[1] - previous.feet[1];
+            self.step_camera = Some(view::StepCamera::start(stepped_at, rise, self.step_camera));
+        }
+        self.animation.travel(
+            previous,
+            player,
+            player.feet_fluid(self.game.world()).is_some(),
+        );
+        if let Some(profile) = &mut self.profile
+            && let Some(elapsed) = self.last_step_us
+            && let Err(error) = profile.tick(
+                self.game.tick(),
+                elapsed,
+                self.accumulated.as_nanos() / TICK_INTERVAL.as_nanos(),
+                &step,
+            )
+        {
+            self.failure = Some(error.to_string());
+        }
+        if self.controller.is_some() {
+            if self
+                .mesh_probe
+                .as_ref()
+                .is_some_and(|probe| step.removed_sections.contains(&probe.section))
+            {
+                self.mesh_probe = None;
+            }
+            if !step.changed_sections.is_empty() {
+                self.mesh_probe = step
+                    .changed_sections
+                    .iter()
+                    .copied()
+                    .find(|section| self.game.world().section_states(*section).is_some())
+                    .map(|section| MeshProbe {
+                        section,
+                        edit_tick: self.game.tick(),
+                        started: Instant::now(),
+                    });
+            }
+        }
+        if self.game.survival().is_some_and(|mode| !mode.is_alive()) {
+            self.cancel_eating();
+            if matches!(self.inventory, Some(CraftingStation::Chest(_))) {
+                self.close_inventory();
+            } else {
+                self.inventory = None;
+                self.pack_press = None;
+            }
+            if self.input.captured {
+                self.set_capture(false);
+            }
+        } else if let Some(CraftingStation::Chest(at)) = self.inventory
+            && !self
+                .game
+                .survival()
+                .and_then(|mode| mode.output_bin(at))
+                .is_some_and(|bin| bin.lid_is_open())
+        {
+            self.close_inventory();
+        } else if let Some(CraftingStation::Furnace(at)) = self.inventory
+            && self
+                .game
+                .survival()
+                .and_then(|mode| mode.furnace(at))
+                .is_none()
+        {
+            self.close_inventory();
+        }
+        if control_action.is_some() {
+            let result = match step.outcomes.last() {
+                Some(Outcome::Control(result)) => *result,
+                _ => Err("No control outcome returned by the game"),
+            };
+            self.complete_control(result);
+        }
+        self.mesh
+            .update_residency(&step.added_sections, &step.removed_sections);
+        if let Some(loaded) = &mut self.window {
+            for section in step.removed_sections {
+                if !self.mesh.keeps_preview(section) {
+                    loaded.renderer.unload_section(section);
+                }
+            }
+        }
+        self.mesh.invalidate(step.changed_sections);
+        self.sync_furnace_materials();
+        for outcome in step.outcomes {
+            if let Outcome::ChestOpened(at) = outcome {
+                if self.game.survival().is_some_and(|mode| mode.is_alive()) {
+                    if self.inventory.is_none() {
+                        self.open_inventory(CraftingStation::Chest(at));
+                    }
+                } else {
+                    self.input
+                        .push(Action::Survival(SurvivalAction::CloseChest(at)));
+                }
+            }
+            let mut text = message(outcome);
+            if !text.is_empty() && self.module_manifest.is_some() {
+                text = format!("{text} @ tick {}", self.game.tick());
+            }
+            self.set_message(text);
+        }
+    }
+
+    fn advance_mining(&mut self) -> Option<(engine_core::RayHit, BlockState, bool)> {
+        let tapped = std::mem::take(&mut self.input.mine_tapped);
+        let active = self.input.mine_held || tapped;
+        let target = (|| {
+            if !active {
+                return None;
+            }
+            let survival = self.game.survival().filter(|mode| mode.is_alive())?;
+            let hit = self.game.aim()?;
+            let state = self.game.world().block(hit.block)?;
+            let slot = self.material;
+            let item = survival.inventory().slots()[slot].map(|stack| stack.item);
+            Some((hit, (hit.block, state, slot, item)))
+        })();
+        let Some((hit, target)) = target else {
+            self.mining = None;
+            return None;
+        };
+        self.animation.swing_if_ready(Instant::now());
+        if self.mining_delay > 0 {
+            self.mining_delay -= 1;
+            return None;
+        }
+        let total = mining_ticks(target.1, target.3);
+        if total == 1 {
+            self.mining = None;
+            return Some((hit, target.1, false));
+        }
+        if let Some(work) = self.mining.as_mut().filter(|work| work.target == target) {
+            work.elapsed += 1;
+            if work.elapsed >= work.total {
+                self.mining = None;
+                return Some((hit, target.1, true));
+            }
+        } else {
+            self.mining = Some(Mining {
+                target,
+                total,
+                elapsed: 0,
+            });
+        }
+        if self
+            .mining
+            .as_ref()
+            .is_some_and(|work| work.elapsed.is_multiple_of(4))
+            && let Some(audio) = &mut self.audio
+        {
+            audio.block(audio::BlockCue::Hit, target.1);
+        }
+        mesh::MiningParticle::emit(
+            &mut self.mining_particles,
+            hit,
+            target.1,
+            self.game.tick(),
+            false,
+        );
+        None
+    }
+
+    fn press(&mut self, key: KeyCode) {
+        if key == KeyCode::F1 && self.return_to_launcher {
+            self.set_capture(false);
+            self.return_requested = true;
+            return;
+        }
+        if key == KeyCode::F2 && self.controller.is_some() {
+            let _ = self.set_paused(!self.paused, Instant::now());
+            return;
+        }
+        if let Some(view) = &mut self.map_view {
+            match key {
+                KeyCode::KeyM | KeyCode::Escape => {
+                    let capture = view.return_to_capture;
+                    self.map_view = None;
+                    self.set_capture(capture);
+                }
+                KeyCode::KeyR => view.recenter(self.game.player()),
+                KeyCode::Delete => self.map.set_pin(None),
+                KeyCode::F5 => self.save_requested = true,
+                _ => {}
+            }
+            return;
+        }
+        if key == KeyCode::KeyM
+            && self.inventory.is_none()
+            && self.game.survival().is_some_and(|mode| mode.is_alive())
+        {
+            self.map.observe(&self.game, false);
+            self.map_view = Some(MapView::new(self.game.player(), self.input.captured));
+            self.set_capture(false);
+            return;
+        }
+        if self.paused
+            && !matches!(
+                key,
+                KeyCode::Escape | KeyCode::F3 | KeyCode::F5 | KeyCode::F6
+            )
+        {
+            return;
+        }
+        let number = match key {
+            KeyCode::Digit1 => Some(0),
+            KeyCode::Digit2 => Some(1),
+            KeyCode::Digit3 => Some(2),
+            KeyCode::Digit4 => Some(3),
+            KeyCode::Digit5 => Some(4),
+            KeyCode::Digit6 => Some(5),
+            KeyCode::Digit7 => Some(6),
+            KeyCode::Digit8 => Some(7),
+            KeyCode::Digit9 => Some(8),
+            _ => None,
+        };
+        let survival = self.game.survival().is_some();
+        if key == KeyCode::KeyP && self.game.survival().is_some_and(|mode| !mode.is_alive()) {
+            self.input.push(Action::Survival(SurvivalAction::Respawn));
+            return;
+        }
+        if let Some(station) = self.inventory {
+            match key {
+                KeyCode::Escape | KeyCode::KeyE => self.close_inventory(),
+                KeyCode::F5 => self.save_requested = true,
+                _ => {
+                    if let (Some(number), Some(slot)) = (number, self.hovered_slot(station)) {
+                        self.input.push(Action::Survival(SurvivalAction::Inventory {
+                            station,
+                            action: SlotAction::Swap(slot, number),
+                        }));
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(number) = number {
+            if survival || number < SECTION_MATERIALS.len() {
+                self.material = number;
+                self.hotbar_slide = None;
+            }
+            return;
+        }
+        let slot = self.material;
+        match key {
+            KeyCode::Escape => self.set_capture(false),
+            KeyCode::F3 if self.paused => self.single_step = true,
+            KeyCode::F3 if survival => {
+                self.show_debug = !self.show_debug;
+                self.last_present = None;
+                self.frame_interval_ms = None;
+            }
+            KeyCode::F5 => self.save_requested = true,
+            KeyCode::F6 => {
+                let _ = self.reload_materials(None);
+            }
+            KeyCode::F7 if self.module_manifest.is_some() => self
+                .input
+                .push(Action::Survival(SurvivalAction::ToggleFurnaceStrategy)),
+            KeyCode::F8 if self.module_manifest.is_some() => self.load_module_manifest(),
+            KeyCode::F9 if self.module_manifest.is_some() => self
+                .input
+                .push(Action::Survival(SurvivalAction::SetSmelterModule(None))),
+            KeyCode::F10 if self.module_manifest.is_some() => self
+                .input
+                .push(Action::Survival(SurvivalAction::DeployModuleSmelter)),
+            KeyCode::Tab if survival => {
+                self.recipes_open = !self.recipes_open || self.recipe_item.is_some();
+                self.recipe_item = None;
+            }
+            KeyCode::F4 if survival => {
+                let inventory = self.game.survival().expect("survival mode").inventory();
+                if let Some(stack) = inventory.slots()[slot] {
+                    self.recipe_item = Some(stack.item);
+                    self.recipes_open = true;
+                    if let Some((index, _)) = recipe_entries(self.recipe_item).next() {
+                        self.recipe = index;
+                    }
+                } else {
+                    self.set_message("Select an item to show its recipes");
+                }
+            }
+            KeyCode::BracketLeft if self.recipes_open => self.cycle_recipe(false),
+            KeyCode::BracketRight if self.recipes_open => self.cycle_recipe(true),
+            KeyCode::KeyC
+                if self.recipes_open
+                    && recipe_entries(self.recipe_item).any(|(index, _)| index == self.recipe) =>
+            {
+                self.input
+                    .push(Action::Survival(SurvivalAction::Craft(self.recipe)))
+            }
+            KeyCode::KeyE if self.game.survival().is_some_and(|mode| mode.is_alive()) => {
+                self.open_inventory(CraftingStation::Player)
+            }
+            KeyCode::KeyR if survival => {
+                self.animation
+                    .play(Hand::Main, Gesture::Use, Instant::now());
+                self.input.push(Action::Survival(SurvivalAction::Collect));
+            }
+            KeyCode::KeyH if survival => self.queue_held(Hand::Main, HeldUse::Till),
+            KeyCode::KeyG if survival => {
+                self.queue_held(Hand::Main, HeldUse::Sow);
+            }
+            KeyCode::KeyZ if survival => {
+                self.begin_eating(Hand::Main, false);
+            }
+            KeyCode::KeyQ if survival => self
+                .input
+                .push(Action::Survival(SurvivalAction::Drop(slot))),
+            KeyCode::KeyX if survival => {
+                self.animation
+                    .play(Hand::Main, Gesture::Use, Instant::now());
+                self.input
+                    .push(Action::Survival(SurvivalAction::ThrowStone(slot)));
+            }
+            KeyCode::KeyF if !survival => self.input.push(Action::ToggleRelay),
+            KeyCode::KeyF if survival => {
+                self.cancel_eating();
+                self.input.push(Action::Survival(SurvivalAction::Inventory {
+                    station: CraftingStation::Player,
+                    action: SlotAction::Swap(InventorySlot::Offhand, slot),
+                }))
+            }
+            KeyCode::KeyE if !survival => self.input.push(Action::Interact),
+            KeyCode::KeyR if !survival => self.input.push(Action::Pulse),
+            _ => {}
+        }
+    }
+
+    fn button_sound(&mut self) {
+        if let Some(audio) = &mut self.audio {
+            audio.button();
+        }
+    }
+
+    fn hovered_slot(&self, station: CraftingStation) -> Option<InventorySlot> {
+        let (cursor, loaded) = self.cursor.zip(self.window.as_ref())?;
+        hud::pack_slot_at(loaded.renderer.size(), station, cursor)
+    }
+
+    fn open_inventory(&mut self, station: CraftingStation) {
+        self.return_to_capture = self.input.captured;
+        self.set_capture(false);
+        self.inventory = Some(station);
+        self.recipes_open = false;
+    }
+
+    fn close_inventory(&mut self) {
+        let action = match self.inventory.take() {
+            Some(CraftingStation::Chest(at)) => SurvivalAction::CloseChest(at),
+            _ => SurvivalAction::CloseInventory,
+        };
+        self.pack_press = None;
+        self.input.push(Action::Survival(action));
+        if std::mem::take(&mut self.return_to_capture) {
+            self.set_capture(true);
+        }
+    }
+
+    fn held_items(&self) -> [Option<Item>; 2] {
+        self.game.survival().map_or([None; 2], |mode| {
+            [
+                mode.inventory().slots()[self.material],
+                mode.crafting().offhand(),
+            ]
+            .map(|stack| stack.map(|s| s.item))
+        })
+    }
+
+    fn queue_held(&mut self, hand: Hand, kind: HeldUse) {
+        let item = self.held_items()[hand as usize];
+        let target = self.game.aim();
+        if kind == HeldUse::Interact && item == Some(Item::Igniter) {
+            if target
+                .and_then(|hit| hit.block.checked_offset(hit.face))
+                .is_some_and(|position| engine_core::can_ignite(self.game.world(), position))
+            {
+                self.animation.play(hand, Gesture::Swing, Instant::now());
+            }
+        } else if (target.is_some()
+            && (kind != HeldUse::Place || item.and_then(Item::block).is_some()))
+            || (kind == HeldUse::Interact
+                && item == Some(Item::Cup)
+                && self.game.water_target().is_some())
+        {
+            self.animation.play(hand, Gesture::Use, Instant::now());
+        }
+        self.input
+            .push(Action::Survival(held_action(hand, self.material, kind)));
+    }
+
+    fn begin_eating(&mut self, hand: Hand, held_button: bool) {
+        let Some(item @ (Item::Bread | Item::Porridge)) = self.held_items()[hand as usize] else {
+            self.set_message("Select food");
+            return;
+        };
+        if !self
+            .game
+            .survival()
+            .is_some_and(|mode| mode.is_alive() && mode.food() < 20.0)
+        {
+            self.set_message("Food meter is full");
+            return;
+        }
+        if self.eating.is_none() {
+            self.input.mine_held = false;
+            self.input.mine_tapped = false;
+            self.mining = None;
+            self.animation.play(hand, Gesture::Eat, Instant::now());
+            self.eating = Some(Eating {
+                hand,
+                slot: self.material,
+                item,
+                through: self.game.tick() + 32,
+                held_button,
+            });
+        }
+    }
+
+    fn cancel_eating(&mut self) {
+        if let Some(eating) = self.eating.take() {
+            self.animation.cancel(eating.hand, Instant::now());
+        }
+    }
+
+    fn use_held(&mut self) {
+        if self.eating.is_some() {
+            return;
+        }
+        let target = self.game.aim().and_then(|hit| {
+            self.game
+                .world()
+                .block(hit.block)
+                .map(|state| (hit.block, state))
+        });
+        let sneaking = self.input.keys.contains(&KeyCode::ShiftLeft)
+            || self.input.keys.contains(&KeyCode::ShiftRight);
+        let [main, off] = self.held_items();
+        let block = target.map(|(_, state)| state);
+        let hungry = self.game.survival().is_some_and(|mode| mode.food() < 20.0);
+        let (hand, kind) = choose_use(block, sneaking, hungry, [main, off]);
+        if kind == HeldUse::Interact && (!sneaking || (main.is_none() && off.is_none())) {
+            match target {
+                Some((at, CRAFTING_TABLE)) => {
+                    self.open_inventory(CraftingStation::Table(at));
+                    return;
+                }
+                Some((at, OUTPUT_BIN)) => {
+                    self.input
+                        .push(Action::Survival(SurvivalAction::OpenChest(at)));
+                    return;
+                }
+                Some((at, FURNACE | MODULE_SMELTER)) => {
+                    self.open_inventory(CraftingStation::Furnace(at));
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if let Some(hand) = [Hand::Main, Hand::Off]
+            .into_iter()
+            .zip([main, off])
+            .find_map(|(hand, item)| (item == Some(Item::Cup)).then_some(hand))
+            && self.game.water_target().is_some()
+        {
+            self.queue_held(hand, HeldUse::Interact);
+            return;
+        }
+        if kind == HeldUse::Eat {
+            self.begin_eating(hand, true);
+        } else {
+            self.queue_held(hand, kind);
+        }
+    }
+
+    fn cycle_recipe(&mut self, forward: bool) {
+        let indices: Vec<_> = recipe_entries(self.recipe_item)
+            .map(|(index, _)| index)
+            .collect();
+        if let Some(current) = indices.iter().position(|&index| index == self.recipe) {
+            let delta = if forward { 1 } else { indices.len() - 1 };
+            self.recipe = indices[(current + delta) % indices.len()];
+        }
+    }
+
+    fn sync_furnace_materials(&mut self) {
+        self.mesh.set_lit_furnaces(
+            self.game
+                .survival()
+                .into_iter()
+                .flat_map(|mode| mode.lit_furnaces())
+                .collect(),
+        );
+    }
+
+    fn reload_materials(&mut self, source: Option<&[u8]>) -> Result<&'static str, String> {
+        let Some(loaded) = &mut self.window else {
+            return Err("No active renderer".into());
+        };
+        let path = std::path::Path::new("fixtures/materials/palette.json");
+        let result = match (source, &self.resource_pack) {
+            (Some(_), Some(_)) => {
+                Err("Palette overrides require the native materials session".into())
+            }
+            (None, Some(pack)) => pack
+                .load()
+                .map(|materials| loaded.renderer.apply_pack(materials)),
+            (Some(source), None) => loaded.renderer.reload_material_json(source),
+            (None, None) => loaded.renderer.reload_materials(path),
+        };
+        match result {
+            Ok(()) => {
+                self.mesh.refresh_resources();
+                self.set_message(format!("Materials reloaded @ tick {}", self.game.tick()));
+                Ok("Materials reloaded")
+            }
+            Err(error) => {
+                self.set_message(format!("Material reload failed: {error}"));
+                eprintln!("{}", self.message);
+                Err(self.message.clone())
+            }
+        }
+    }
+
+    fn load_module_manifest(&mut self) {
+        let path = self.module_manifest.as_ref().expect("lab mode is active");
+        let result = std::fs::read(path)
+            .map_err(|error| error.to_string())
+            .and_then(|contents| {
+                serde_json::from_slice(&contents).map_err(|error| error.to_string())
+            });
+        match result {
+            Ok(definition) => self
+                .input
+                .push(Action::Survival(SurvivalAction::SetSmelterModule(Some(
+                    definition,
+                )))),
+            Err(error) => {
+                let message = format!("Module file error: {error}");
+                eprintln!("{}: {message}", path.display());
+                self.set_message(message);
+            }
+        }
+    }
+
+    fn set_capture(&mut self, captured: bool) {
+        if !captured {
+            self.cancel_eating();
+        }
+        if let Some(loaded) = &self.window {
+            let window = &loaded.window;
+            self.input.captured = if captured {
+                window
+                    .set_cursor_grab(CursorGrabMode::Locked)
+                    .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+                    .is_ok()
+            } else {
+                let _ = window.set_cursor_grab(CursorGrabMode::None);
+                self.input.keys.clear();
+                self.input.look = [0.0; 2];
+                self.input.sprint = false;
+                self.input.forward_at = None;
+                self.input.mine_held = false;
+                self.input.mine_tapped = false;
+                self.mining = None;
+                false
+            };
+            window.set_cursor_visible(!self.input.captured);
+        }
+    }
+
+    fn save(&mut self) -> bool {
+        match self
+            .store
+            .save_with_map(&self.game, self.map.dirty_tiles(), self.map.pin_update())
+        {
+            Ok(revision) => {
+                self.map.mark_saved();
+                self.set_message(format!("saved #{revision} at tick {}", self.game.tick()));
+                println!("{}", self.message);
+                true
+            }
+            Err(error) => {
+                self.set_message(format!("save failed: {error}"));
+                eprintln!("{}", self.message);
+                false
+            }
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        match WindowState::open(event_loop, self.title(), self.vsync) {
+            Ok(loaded) => self.attach(loaded),
+            Err(error) => {
+                self.failure = Some(error.to_string());
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(profile) = &mut self.profile {
+            let signal = match &event {
+                WindowEvent::Focused(focused) => Some(("focus", *focused)),
+                WindowEvent::Occluded(occluded) => Some(("occluded", *occluded)),
+                _ => None,
+            };
+            if let Some((name, state)) = signal
+                && let Err(error) = profile.visibility(name, self.game.tick(), state)
+            {
+                self.failure = Some(error.to_string());
+                event_loop.exit();
+                return;
+            }
+        }
+        if self.profile.is_some()
+            && !matches!(
+                event,
+                WindowEvent::CloseRequested
+                    | WindowEvent::Resized(_)
+                    | WindowEvent::RedrawRequested
+            )
+        {
+            return;
+        }
+        match event {
+            WindowEvent::CloseRequested => {
+                if self.capture.is_some() || self.profile.is_some() {
+                    event_loop.exit();
+                    return;
+                }
+                if matches!(
+                    self.inventory,
+                    Some(CraftingStation::Chest(_) | CraftingStation::Furnace(_))
+                ) && !self.paused
+                {
+                    self.close_inventory();
+                }
+                self.set_capture(false);
+                self.close_requested = true;
+                self.save_requested = true;
+            }
+            WindowEvent::Focused(false) => {
+                self.modifiers = ModifiersState::empty();
+                self.pack_press = None;
+                if let Some(view) = &mut self.map_view {
+                    view.dragging = false;
+                }
+                self.set_capture(false);
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+                if self.modifiers.alt_key()
+                    || self.modifiers.super_key()
+                    || (self.modifiers.control_key() && !self.input.captured)
+                {
+                    self.input.keys.clear();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(view) = &mut self.map_view
+                    && view.dragging
+                    && let Some(previous) = self.cursor
+                {
+                    view.pan(
+                        (position.x - previous.x) as f32,
+                        (position.y - previous.y) as f32,
+                    );
+                }
+                self.cursor = Some(position);
+                if let Some(station) = self.inventory
+                    && let Some(slot) = self.hovered_slot(station)
+                    && let Some(press) = &mut self.pack_press
+                {
+                    press.visit(slot);
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor = None;
+                if let Some(view) = &mut self.map_view {
+                    view.dragging = false;
+                }
+            }
+            WindowEvent::Resized(PhysicalSize { width, height }) => {
+                if let Some(loaded) = &mut self.window {
+                    loaded.renderer.resize(width, height);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                if let Err(error) = self.redraw(event_loop) {
+                    self.failure = Some(error.to_string());
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(key) = event.physical_key else {
+                    return;
+                };
+                if event.state == ElementState::Released {
+                    self.input.keys.remove(&key);
+                    if key == KeyCode::KeyW {
+                        self.input.sprint = false;
+                    }
+                    return;
+                }
+                let sprint_control = self.input.captured
+                    && !self.modifiers.alt_key()
+                    && !self.modifiers.super_key()
+                    && matches!(
+                        key,
+                        KeyCode::ControlLeft
+                            | KeyCode::ControlRight
+                            | KeyCode::KeyW
+                            | KeyCode::KeyA
+                            | KeyCode::KeyS
+                            | KeyCode::KeyD
+                            | KeyCode::Space
+                            | KeyCode::ShiftLeft
+                            | KeyCode::ShiftRight
+                    );
+                if system_modifier(self.modifiers) && !sprint_control {
+                    return;
+                }
+                if self.input.captured {
+                    self.input.keys.insert(key);
+                }
+                if event.repeat {
+                    return;
+                }
+                if key == KeyCode::KeyW && self.input.captured {
+                    let now = Instant::now();
+                    self.input.sprint = self
+                        .input
+                        .forward_at
+                        .is_some_and(|previous| now - previous < Duration::from_millis(320));
+                    self.input.forward_at = Some(now);
+                }
+                self.press(key);
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.map_view.is_some() => {
+                if let Some(view) = &mut self.map_view
+                    && let Some(window) = &self.window
+                {
+                    let size = window.renderer.size();
+                    let viewport = [size.0 as f32, size.1 as f32];
+                    let anchor = self
+                        .cursor
+                        .filter(|&cursor| hud::map_contains(size, cursor))
+                        .map_or_else(
+                            || viewport.map(|value| value * 0.5),
+                            |cursor| [cursor.x as f32, cursor.y as f32],
+                        );
+                    let steps = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        MouseScrollDelta::PixelDelta(position) => position.y as f32 / 50.0,
+                    };
+                    view.zoom(steps, anchor, viewport);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. }
+                if self.game.survival().is_some() && self.inventory.is_none() =>
+            {
+                let amount = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+                    MouseScrollDelta::PixelDelta(position) => position.y,
+                };
+                if amount != 0.0 {
+                    let now = Instant::now();
+                    let from = self.hotbar_position(now);
+                    let step = if amount > 0.0 { 8 } else { 1 };
+                    self.material = (self.material + step) % 9;
+                    self.hotbar_slide = Some(HotbarSlide { from, started: now });
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } if self.map_view.is_some() => {
+                if let Some(view) = &mut self.map_view
+                    && let Some(window) = &self.window
+                {
+                    let size = window.renderer.size();
+                    let cursor = self
+                        .cursor
+                        .filter(|&cursor| hud::map_contains(size, cursor));
+                    if button == MouseButton::Left {
+                        view.dragging = state == ElementState::Pressed && cursor.is_some();
+                    } else if button == MouseButton::Right
+                        && state == ElementState::Pressed
+                        && let Some(cursor) = cursor
+                    {
+                        let position = view.unproject(
+                            [cursor.x as f32, cursor.y as f32],
+                            [size.0 as f32, size.1 as f32],
+                        );
+                        self.map
+                            .set_pin(Some(position.map(|value| value.floor() as i32)));
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } if self.inventory.is_some() => {
+                if !matches!(button, MouseButton::Left | MouseButton::Right) || self.paused {
+                    return;
+                }
+                let station = self.inventory.unwrap();
+                let right = button == MouseButton::Right;
+                if state == ElementState::Pressed {
+                    if let Some(slot) = self.hovered_slot(station) {
+                        let mut press = PackPress {
+                            slot,
+                            right,
+                            quick: self.modifiers.shift_key(),
+                            dragging_stack: slot != InventorySlot::Result
+                                && self
+                                    .game
+                                    .survival()
+                                    .is_some_and(|mode| mode.crafting().cursor().is_some()),
+                            bag: 0,
+                            grid: 0,
+                            container: 0,
+                        };
+                        press.visit(slot);
+                        self.pack_press = Some(press);
+                    }
+                } else if self
+                    .pack_press
+                    .as_ref()
+                    .is_some_and(|press| press.right == right)
+                {
+                    let press = self.pack_press.take().unwrap();
+                    self.input.push(Action::Survival(SurvivalAction::Inventory {
+                        station,
+                        action: press.finish(),
+                    }));
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Right,
+                ..
+            } => {
+                if self
+                    .eating
+                    .as_ref()
+                    .is_some_and(|eating| eating.held_button)
+                {
+                    self.cancel_eating();
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.input.mine_held = false;
+                self.mining = None;
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button,
+                ..
+            } => {
+                if !self.input.captured && button == MouseButton::Left {
+                    if self.game.survival().is_some_and(|mode| !mode.is_alive())
+                        && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
+                        && hud::respawn_at(loaded.renderer.size(), cursor)
+                    {
+                        self.button_sound();
+                        self.press(KeyCode::KeyP);
+                        return;
+                    }
+                    if self.recipes_open
+                        && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
+                        && let Some(recipe) = hud::recipe_at(
+                            loaded.renderer.size(),
+                            cursor,
+                            self.recipe,
+                            self.recipe_item,
+                        )
+                    {
+                        if !matches!(recipe, hud::RecipeClick::Inside) {
+                            self.button_sound();
+                        }
+                        match recipe {
+                            hud::RecipeClick::Select(index) => self.recipe = index,
+                            hud::RecipeClick::Key(key) => self.press(key),
+                            hud::RecipeClick::Inside => {}
+                        }
+                        return;
+                    }
+                    let control =
+                        self.cursor
+                            .zip(self.window.as_ref())
+                            .and_then(|(cursor, loaded)| {
+                                hud::control_at(
+                                    loaded.renderer.size(),
+                                    cursor,
+                                    self.return_to_launcher,
+                                    self.show_debug
+                                        && self.controller.is_some()
+                                        && !self.recipes_open,
+                                    self.game.survival().is_some(),
+                                )
+                            });
+                    if let Some(key) = control {
+                        self.button_sound();
+                        self.press(key);
+                    } else {
+                        self.set_capture(true);
+                    }
+                } else if self.input.captured && !self.paused {
+                    match button {
+                        MouseButton::Left if self.game.survival().is_some() => {
+                            if self.eating.is_some() {
+                                return;
+                            }
+                            self.animation.swing_if_ready(Instant::now());
+                            self.input.mine_held = true;
+                            self.input.mine_tapped = true;
+                        }
+                        MouseButton::Right
+                            if self.game.survival().is_some_and(|mode| mode.is_alive()) =>
+                        {
+                            self.use_held()
+                        }
+                        MouseButton::Left => self.input.push(Action::Mine),
+                        MouseButton::Right => self
+                            .input
+                            .push(Action::Place(SECTION_MATERIALS[self.material])),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if self.input.captured
+            && let DeviceEvent::MouseMotion { delta: (x, y) } = event
+        {
+            self.input.look[0] += (x * 0.0025) as f32;
+            self.input.look[1] -= (y * 0.0025) as f32;
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        if self.window.is_some() {
+            self.update(now, event_loop);
+        }
+        if now >= self.frame_due {
+            if let Some(loaded) = &self.window {
+                loaded.window.request_redraw();
+            }
+            self.frame_due = now + self.frame_interval;
+        }
+        event_loop.set_control_flow(if self.frame_interval.is_zero() {
+            ControlFlow::Poll
+        } else {
+            ControlFlow::WaitUntil(self.frame_due)
+        });
+    }
+}
+
+fn system_modifier(state: ModifiersState) -> bool {
+    state.alt_key() || state.control_key() || state.super_key()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mining_crack_thresholds_follow_the_simulation_progress() {
+        let mut work = Mining {
+            target: (BlockPosition([0; 3]), engine_core::content::LOG, 0, None),
+            total: 60,
+            elapsed: 0,
+        };
+        for (elapsed, stage) in [
+            (0, None),
+            (1, Some(0)),
+            (29, Some(4)),
+            (30, Some(5)),
+            (59, Some(9)),
+            (60, None),
+        ] {
+            work.elapsed = elapsed;
+            assert_eq!(work.stage(), stage);
+            assert_eq!(work.fraction(0.0), f32::from(elapsed) / 60.0);
+        }
+    }
+
+    #[test]
+    fn hotbar_wheel_slide_continues_from_its_visible_position() {
+        let start = Instant::now();
+        let slide = HotbarSlide {
+            from: 1.0,
+            started: start,
+        };
+        let interrupt = start + HotbarSlide::DURATION / 2;
+        let visible = slide.position(2, interrupt);
+        assert!((1.0..2.0).contains(&visible));
+        let next = HotbarSlide {
+            from: visible,
+            started: interrupt,
+        };
+        assert_eq!(next.position(3, interrupt), visible);
+        assert_eq!(next.position(3, interrupt + HotbarSlide::DURATION), 3.0);
+    }
+
+    #[test]
+    fn right_click_prefers_the_block_then_the_first_applicable_hand() {
+        let stone = Some(Item::Stone);
+        let pick = Some(Item::StonePick);
+        let bread = Some(Item::Bread);
+        let ground = Some(engine_core::content::STONE);
+        assert_eq!(
+            choose_use(Some(OUTPUT_BIN), false, true, [bread, stone]),
+            (Hand::Main, HeldUse::Interact)
+        );
+        assert_eq!(
+            choose_use(Some(OUTPUT_BIN), true, true, [stone, bread]),
+            (Hand::Main, HeldUse::Place)
+        );
+        assert_eq!(
+            choose_use(ground, false, true, [pick, stone]),
+            (Hand::Off, HeldUse::Place)
+        );
+        assert_eq!(
+            choose_use(ground, false, false, [bread, stone]),
+            (Hand::Off, HeldUse::Place)
+        );
+        assert_eq!(
+            choose_use(None, false, true, [pick, bread]),
+            (Hand::Off, HeldUse::Eat)
+        );
+    }
+
+    #[test]
+    fn sneak_placement_with_a_hopper_bypasses_container_interaction() {
+        for block in [OUTPUT_BIN, HOPPER, FURNACE, MODULE_SMELTER] {
+            let hopper = Some(Item::Hopper);
+            assert_eq!(
+                choose_use(Some(block), false, false, [hopper, None]),
+                (Hand::Main, HeldUse::Interact)
+            );
+            assert_eq!(
+                choose_use(Some(block), true, false, [hopper, None]),
+                (Hand::Main, HeldUse::Place)
+            );
+            assert_eq!(
+                choose_use(Some(block), true, false, [None, hopper]),
+                (Hand::Off, HeldUse::Place)
+            );
+        }
+    }
+
+    #[test]
+    fn application_shortcuts_leave_system_modifier_combinations_alone() {
+        assert!(system_modifier(ModifiersState::ALT | ModifiersState::SHIFT));
+        assert!(system_modifier(ModifiersState::CONTROL));
+        assert!(system_modifier(ModifiersState::SUPER));
+        assert!(!system_modifier(ModifiersState::empty()));
+    }
+}
+
+fn held_action(hand: Hand, slot: usize, kind: HeldUse) -> SurvivalAction {
+    if hand == Hand::Off {
+        return SurvivalAction::UseOffhand(kind);
+    }
+    match kind {
+        HeldUse::Place => SurvivalAction::Place(slot),
+        HeldUse::Interact => SurvivalAction::Load(slot),
+        HeldUse::Till => SurvivalAction::Till(slot),
+        HeldUse::Sow => SurvivalAction::Sow(slot),
+        HeldUse::Eat => SurvivalAction::Eat(slot),
+    }
+}
+
+fn choose_use(
+    block: Option<BlockState>,
+    sneak: bool,
+    hungry: bool,
+    held: [Option<Item>; 2],
+) -> (Hand, HeldUse) {
+    let bypass = sneak && held.iter().any(Option::is_some);
+    if !bypass {
+        match block {
+            Some(
+                CRAFTING_TABLE | OUTPUT_BIN | FURNACE | MODULE_SMELTER | SIGNAL_SWITCH
+                | SIGNAL_SWITCH_ON,
+            ) => {
+                return (Hand::Main, HeldUse::Interact);
+            }
+            Some(HOPPER) => {
+                let hand = if held[0].is_none() && held[1].is_some() {
+                    Hand::Off
+                } else {
+                    Hand::Main
+                };
+                return (hand, HeldUse::Interact);
+            }
+            _ => {}
+        }
+    }
+    for (hand, item) in [Hand::Main, Hand::Off].into_iter().zip(held) {
+        let Some(item) = item else { continue };
+        let kind = match (block, item) {
+            (Some(_), Item::Igniter) => HeldUse::Interact,
+            (Some(_), Item::LavaBucket) => HeldUse::Place,
+            (Some(engine_core::content::DIRT | engine_core::content::GRASS), Item::Hoe) => {
+                HeldUse::Till
+            }
+            (Some(FARMLAND), Item::Seeds) => HeldUse::Sow,
+            (_, Item::Bread | Item::Porridge) if hungry => HeldUse::Eat,
+            (Some(_), _) if item.block().is_some() => HeldUse::Place,
+            _ => continue,
+        };
+        return (hand, kind);
+    }
+    (Hand::Main, HeldUse::Place)
+}
+
+fn message(outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Edited => "world edited".into(),
+        Outcome::NoTarget => "no valid target".into(),
+        Outcome::BlockedPlacement => "placement blocked".into(),
+        Outcome::RelayDisabled => "specialized relay interaction disabled".into(),
+        Outcome::RelayEnabled(enabled) => if enabled {
+            "relay behavior resumed"
+        } else {
+            "relay behavior paused"
+        }
+        .into(),
+        Outcome::RelayCount(count) => format!("relay count {count}"),
+        Outcome::SurvivalMessage(label) => label.into(),
+        Outcome::ChestOpened(_) => "Chest opened".into(),
+        Outcome::Control(Ok(label) | Err(label)) => label.into(),
+        Outcome::BinLids { open, changed } => format!(
+            "{changed} output bins {}",
+            if open { "opening" } else { "closing" }
+        ),
+    }
+}
+
+mod smoke {
+    use super::*;
+
+    pub struct Check {
+        pub deadline: Instant,
+        requested_size: Option<(u32, u32)>,
+    }
+
+    impl Check {
+        pub fn new() -> Self {
+            Self {
+                deadline: Instant::now(),
+                requested_size: None,
+            }
+        }
+
+        pub fn test(&mut self, loaded: &mut WindowState) -> bool {
+            if let Some(size) = self.requested_size {
+                return loaded.renderer.size() == size;
+            }
+            let (width, height) = loaded.renderer.size();
+            let size = PhysicalSize::new(width * 3 / 4, height * 3 / 4);
+            self.requested_size = Some((size.width, size.height));
+            println!(
+                "Window smoke: presented geometry at {width}x{height}; requesting {}x{}",
+                size.width, size.height
+            );
+            if let Some(actual) = loaded.window.request_inner_size(size) {
+                loaded.renderer.resize(actual.width, actual.height);
+                self.requested_size = Some((actual.width, actual.height));
+            }
+            false
+        }
+    }
+}
+
+fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std::error::Error>> {
+    let mut pending_pack = options
+        .resource_pack
+        .as_ref()
+        .map(PackSource::load)
+        .transpose()?;
+    if let Some(parent) = options
+        .world
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut store = WorldStore::open(&options.world)?;
+    let game = match store.load()? {
+        Some(game) => {
+            if let Some(selected) = options.seed
+                && game.survival().map(|mode| mode.seed()) != Some(selected)
+            {
+                return Err("use an empty --world path for a new seed".into());
+            }
+            game
+        }
+        None if options.courtyard => Game::courtyard(),
+        None if options.runtime_lab => Game::runtime_lab(),
+        None if options.geology => Game::geology_world(options.seed.unwrap_or(DEFAULT_SEED)),
+        None if options.streaming => Game::streaming_world(options.seed.unwrap_or(DEFAULT_SEED)),
+        None => Game::survival_world(options.seed.unwrap_or(DEFAULT_SEED)),
+    };
+    if options.debug && game.survival().is_none() {
+        return Err("debug controls require a survival world".into());
+    }
+    let audio = (standalone && options.capture_path.is_none() && game.survival().is_some())
+        .then(audio::WorldAudio::open_reference)
+        .flatten();
+    if options.streaming && !game.is_streaming() {
+        return Err("use a new or existing streaming world for --streaming".into());
+    }
+    if options.geology && !game.is_geology() {
+        return Err("use a new or existing geology world for --geology".into());
+    }
+    if game.is_geology() && options.resource_pack.is_none() {
+        options.resource_pack = PackSource::local_reference();
+        pending_pack = options
+            .resource_pack
+            .as_ref()
+            .map(PackSource::load)
+            .transpose()?;
+    }
+    if let Some(pack) = &pending_pack {
+        println!("Resource profile 26.3: {} cube models", pack.models);
+    }
+    let mut mesh = MeshWorker::new(game.world().section_positions())?;
+    mesh.set_lit_furnaces(
+        game.survival()
+            .into_iter()
+            .flat_map(|mode| mode.lit_furnaces())
+            .collect(),
+    );
+    let is_survival = game.survival().is_some();
+    let previous_camera = (game.player(), Instant::now());
+    let profile = options
+        .profile
+        .map(|(path, seconds)| {
+            profile::Profile::open(
+                &path,
+                seconds,
+                game.tick(),
+                options.profile_actions.as_deref(),
+                options.profile_fixed_camera,
+            )
+        })
+        .transpose()?;
+    Ok(App {
+        game,
+        map: Cartography::new(store.load_map()?),
+        map_view: None,
+        store,
+        mesh,
+        resource_pack: options.resource_pack,
+        pending_pack,
+        render_radius: options.render_radius,
+        view_radius: options.view_radius,
+        frame_interval: options.frame_interval,
+        vsync: options.vsync,
+        flat_lighting: options.flat_lighting,
+        window: None,
+        cursor: None,
+        modifiers: ModifiersState::empty(),
+        return_to_launcher: false,
+        return_requested: false,
+        input: Input::default(),
+        material: 0,
+        hotbar_slide: None,
+        pickup_pops: [None; 9],
+        audio,
+        recipe: 0,
+        recipes_open: false,
+        inventory: None,
+        pack_press: None,
+        return_to_capture: false,
+        recipe_item: None,
+        module_manifest: options.debug.then(|| {
+            options
+                .module_manifest
+                .unwrap_or_else(|| PathBuf::from("fixtures/runtime-lab/smelter.json"))
+        }),
+        controller: if options.debug && options.capture_path.is_none() {
+            Some(control::Control::open(&options.world)?)
+        } else {
+            None
+        },
+        mesh_probe: None,
+        last_mesh_latency: None,
+        last_step_us: None,
+        show_debug: options.debug,
+        last_present: None,
+        frame_interval_ms: None,
+        paused: false,
+        single_step: false,
+        mining: None,
+        mining_delay: 0,
+        mining_particles: Vec::new(),
+        animation: Animation::default(),
+        damage_trail: hud::DamageTrail::default(),
+        eating: None,
+        message: if is_survival {
+            "Click to capture. Start with a log."
+        } else {
+            "ready"
+        }
+        .into(),
+        message_at: Instant::now(),
+        frame_due: Instant::now(),
+        last_update: Instant::now(),
+        previous_camera,
+        step_camera: None,
+        accumulated: Duration::ZERO,
+        save_requested: false,
+        close_requested: false,
+        smoke: options.smoke.then(smoke::Check::new),
+        capture: options.capture_path.map(|path| (path, Instant::now())),
+        profile,
+        failure: None,
+    })
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == "control")
+    {
+        return control::run_cli(std::env::args_os().skip(2)).map_err(Into::into);
+    }
+    if std::env::args_os().len() == 1 {
+        return launcher::run();
+    }
+    let mut app = open_world(Options::parse()?, true)?;
+    EventLoop::new()?.run_app(&mut app)?;
+    if let Some(error) = app.failure {
+        return Err(error.into());
+    }
+    if app.smoke.is_some() {
+        return Err("window closed before smoke completed".into());
+    }
+    if app.capture.is_some() {
+        return Err("window closed before reference capture completed".into());
+    }
+    if app.profile.is_some() {
+        return Err("profile did not finish or save its final state".into());
+    }
+    Ok(())
+}

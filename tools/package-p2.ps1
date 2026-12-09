@@ -1,0 +1,154 @@
+param(
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9-]*$')]
+    [string]$BuildName,
+    [switch]$RuntimeLab
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $BuildName) {
+    $BuildName = if ($RuntimeLab) { 'NativeSandbox-RuntimeLab-win-x64' } else { 'NativeSandbox-P2-win-x64' }
+}
+$launchArguments = if ($RuntimeLab) { '--runtime-lab %*' } else { '%*' }
+$workspace = Split-Path -Parent $PSScriptRoot
+$architecture = 'x86_64-pc-windows-msvc'
+$staging = Join-Path $workspace ('target\package-' + [guid]::NewGuid().ToString('N'))
+$package = Join-Path $staging $BuildName
+$destination = Join-Path $workspace 'dist'
+$notices = Join-Path $package 'licenses'
+
+Push-Location -LiteralPath $workspace
+try {
+    cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --release --locked --target $architecture -p engine-client
+    if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed' }
+
+    $dependencyTree = @(cargo tree --locked --target $architecture -p engine-client -e normal,build --prefix none --format '{p}')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not resolve Windows dependency notices' }
+    $packageNames = $dependencyTree | ForEach-Object {
+        if ($_ -match '^([\w.-]+) v([^ ]+)' -and $Matches[1] -notin @('engine-client', 'engine-core', 'engine-store')) {
+            $Matches[1] + '-' + $Matches[2]
+        }
+    } | Sort-Object -Unique
+
+    $null = New-Item -ItemType Directory -Path $notices, $destination -Force
+    Copy-Item -LiteralPath (Join-Path $workspace "target\$architecture\release\engine-client.exe") -Destination $package
+
+    @"
+@echo off
+setlocal
+pushd "%~dp0" || exit /b 1
+"%~dp0engine-client.exe" $launchArguments
+set "NativeSandboxExit=%ERRORLEVEL%"
+popd
+if not "%NativeSandboxExit%"=="0" (
+    echo Native Sandbox exited with error %NativeSandboxExit%.
+    pause
+)
+exit /b %NativeSandboxExit%
+"@ | Set-Content -LiteralPath (Join-Path $package 'Start.cmd') -Encoding ascii
+
+    $guide = if ($RuntimeLab) {
+        $fixtures = Join-Path $package 'fixtures\runtime-lab'
+        $null = New-Item -ItemType Directory -Path $fixtures
+        Copy-Item -LiteralPath 'fixtures/runtime-lab/smelter.json' -Destination $fixtures
+        @"
+# Native Sandbox 实时调试实验场 · Windows x64
+
+将完整文件夹解压到可写目录，双击 Start.cmd。独立存档写在 worlds\runtime-lab.sqlite3。
+点击窗口捕获鼠标，WASD 移动，Esc 释放。F5 或关窗保存。
+
+1. 两台原生熔炉带有相同矿石和燃料。准星对准其中一台按 F7，在 200/100 Tick 的策略间切换。当前批次按原时长完成。
+2. F8 装入试验熔炉。对准空地按 F10 放置。对准新机器，按 1 再按 E 投入矿石，按 2 再按 E 投入煤。R 取出成品。
+3. 加工中按 F9 卸载。机器显示休眠，库存、进度和剩余燃料留在世界。按 F8 恢复，或保存重开后再按 F8。
+4. 可在运行中编辑 fixtures\runtime-lab\smelter.json，调整 revision 和 cycle_ticks，保存后按 F8。state_schema 使用 1。新批次采用新时长，失败时继续使用上一份有效定义。
+
+另开实验存档可运行 Start.cmd --world worlds\review.sqlite3。
+"@
+    } else {
+        @"
+# Native Sandbox P2 · Windows x64
+
+将整个文件夹解压到可写的本地目录，双击 Start.cmd。
+默认种子为 1122，试玩存档会写在本目录的 worlds\survival-p2.sqlite3。
+系统需要支持 DX12 或 Vulkan 的显卡驱动。
+
+首次点击捕获鼠标，Esc 释放。WASD 移动、空格跳跃。
+左键挖掘、右键放置，走近掉落物拾取。
+滚轮遍历背包，数字 1–9 选择当前页。Tab 打开配方，方括号切换，C 制作。
+对准熔炉按 E 投入选中矿石或燃料，按 R 取出产物。
+选锄按 H 耕地，选种子按 G 播种，选面包按 Z 食用。Q 丢一件选中物品。
+F5 或关闭窗口保存。
+
+建议路线
+1. 出生后去 x=-6, z=1 采木。用木板和木棍制木镐。
+2. x=-3, z=2 附近可采石制石镐与熔炉。x=4, z=2 可采煤，x=3, z=-2 有铁矿。
+3. 放置熔炉，投入铁矿和煤。可以在加工途中保存重进，核对进度。
+4. 出生点周围的野草可采种子，用锄准备地块后播种。
+
+另开对照存档
+Start.cmd --world worlds\review.sqlite3 --seed 1122
+"@
+    }
+    $guide | Set-Content -LiteralPath (Join-Path $package '试玩说明.txt') -Encoding utf8BOM
+
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+    $registryCaches = @(Get-ChildItem -LiteralPath (Join-Path $cargoHome 'registry\src') -Directory)
+    # These published crates omit some of their notice files. The URLs use their release commits.
+    $missingNotices = @{
+        'gpu-descriptor-0.3.2' = @('https://raw.githubusercontent.com/zakarumych/gpu-descriptor/bb28b4e55b742e0ea3e7a0968e7ee6287ba0e06a/COPYING', 'https://raw.githubusercontent.com/zakarumych/gpu-descriptor/bb28b4e55b742e0ea3e7a0968e7ee6287ba0e06a/license/MIT', 'https://raw.githubusercontent.com/zakarumych/gpu-descriptor/bb28b4e55b742e0ea3e7a0968e7ee6287ba0e06a/license/APACHE')
+        'gpu-descriptor-types-0.2.0' = @('https://raw.githubusercontent.com/zakarumych/gpu-descriptor/9f2fb9546591322e7b77ee1e79385e01effd85e4/COPYING', 'https://raw.githubusercontent.com/zakarumych/gpu-descriptor/9f2fb9546591322e7b77ee1e79385e01effd85e4/license/MIT', 'https://raw.githubusercontent.com/zakarumych/gpu-descriptor/9f2fb9546591322e7b77ee1e79385e01effd85e4/license/APACHE')
+        'hexf-parse-0.2.1' = @('https://raw.githubusercontent.com/lifthrasiir/hexf/4225763d744183d720f575ae96d04161b4d08ea0/README.md')
+        'profiling-1.0.18' = @('https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT', 'https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE')
+        'spirv-0.4.0+sdk-1.4.341.0' = @('https://raw.githubusercontent.com/gfx-rs/rspirv/8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4/LICENSE')
+    }
+
+    $noticeIndex = foreach ($dependency in $packageNames) {
+        $crate = $registryCaches | ForEach-Object { Join-Path $_.FullName $dependency } |
+            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if (-not $crate) { throw "No registry source directory found for $dependency" }
+
+        $output = Join-Path $notices $dependency
+        $null = New-Item -ItemType Directory -Path $output
+        $licenseFiles = @(Get-ChildItem -LiteralPath $crate -File -Force |
+            Where-Object Name -match '^(LICENSE|LICENCE|COPYING|COPYRIGHT|NOTICE|THIRD.PARTY)')
+        foreach ($license in $licenseFiles) {
+            Copy-Item -LiteralPath $license.FullName -Destination $output
+        }
+        if ($missingNotices.ContainsKey($dependency)) {
+            foreach ($url in $missingNotices[$dependency]) {
+                $file = ($url -split '/')[-1]
+                Invoke-WebRequest -Uri $url -OutFile (Join-Path $output $file) -TimeoutSec 20
+            }
+        } elseif ($licenseFiles.Count -eq 0) {
+            throw "Missing license notices for $dependency"
+        }
+
+        if ($dependency.StartsWith('libsqlite3-sys-')) {
+            Get-Content -LiteralPath (Join-Path $crate 'sqlite3\sqlite3.h') -TotalCount 11 |
+                Set-Content -LiteralPath (Join-Path $output 'SQLite-public-domain.txt') -Encoding utf8NoBOM
+        }
+        $licenseText = Select-String -LiteralPath (Join-Path $crate 'Cargo.toml') -Pattern '^license(?:-file)?\s*=' |
+            Select-Object -First 1 -ExpandProperty Line
+        "- $dependency   $licenseText"
+    }
+
+    $systemRoot = rustc --print sysroot
+    if ($LASTEXITCODE -ne 0) { throw 'Could not find the Rust toolchain notices' }
+    Copy-Item -LiteralPath (Join-Path $systemRoot 'share\doc\rust\COPYRIGHT-library.html') -Destination $notices
+    Copy-Item -LiteralPath (Join-Path $workspace 'engine\client\assets\DEJAVU-LICENSE.txt') -Destination $notices
+    @(
+        '# Third-party notices'
+        ''
+        'This index covers the Windows x64 client dependency tree, including build dependencies.'
+        'License texts are under licenses/<package-version>. The Rust standard library notice is COPYRIGHT-library.html.'
+        'DejaVu Sans and DejaVu Sans Bold are covered by licenses/DEJAVU-LICENSE.txt.'
+        ''
+        $noticeIndex
+    ) | Set-Content -LiteralPath (Join-Path $package 'THIRD-PARTY.txt') -Encoding utf8NoBOM
+
+    $zip = Join-Path $staging "$BuildName.zip"
+    Compress-Archive -LiteralPath $package -DestinationPath $zip -CompressionLevel Optimal
+    Move-Item -LiteralPath $zip -Destination (Join-Path $destination "$BuildName.zip") -Force
+    Get-Item -LiteralPath (Join-Path $destination "$BuildName.zip")
+} finally {
+    Pop-Location
+}

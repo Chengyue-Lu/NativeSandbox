@@ -1,0 +1,136 @@
+import csv
+import hashlib
+import json
+import re
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.request import urlopen
+
+
+ROOT = Path(__file__).resolve().parents[3]
+REFERENCE = ROOT / "references/minecraft-26.3"
+ASSETS = REFERENCE / "assets"
+OUTPUT = ASSETS / "world-audio"
+BLOCK_ROLES = ("step", "fall", "hit", "break", "place")
+EXTRA_EVENTS = (
+    "block.fire.extinguish",
+    "entity.item.pickup", "entity.generic.eat", "entity.player.burp",
+    "block.chest.open", "block.chest.close",
+    "item.flintandsteel.use", "item.hoe.till", "item.bucket.fill", "item.bucket.empty_lava",
+    "block.lever.click", "block.piston.extend", "block.piston.contract",
+    "block.furnace.fire_crackle", "block.fire.ambient", "block.lava.ambient",
+    "block.lava.pop", "block.lava.extinguish",
+    "entity.player.hurt", "entity.player.hurt_on_fire", "entity.player.hurt_drown",
+    "entity.player.small_fall", "entity.player.big_fall", "entity.player.death",
+    "ui.button.click",
+    "entity.player.splash", "entity.player.splash.high_speed", "entity.player.swim",
+    "ambient.underwater.enter", "ambient.underwater.exit", "ambient.underwater.loop",
+    "block.water.ambient",
+)
+BLOCK_ALIASES = {
+    "slate": "deepslate", "chalk": "calcite", "copper": "copper_block", "relay": "redstone_lamp",
+    "foundation": "bedrock", "grass": "grass_block", "log": "oak_log", "leaves": "oak_leaves",
+    "planks": "oak_planks", "wood_slab": "oak_slab", "wild_grass": "short_grass",
+    "crop": "wheat", "young_crop": "wheat", "ripe_crop": "wheat", "river_grass": "seagrass",
+    "module_smelter": "furnace", "frosted_glass": "glass", "lamp": "redstone_lamp",
+    "output_bin": "chest", "signal_switch": "lever", "signal_switch_on": "lever",
+    "actuator": "piston", "actuator_on": "piston",
+}
+
+
+def fetch(path, url, expected):
+    def valid(data):
+        return len(data) == expected["size"] and hashlib.sha1(data).hexdigest() == expected["sha1"]
+
+    if path.is_file():
+        data = path.read_bytes()
+        if valid(data):
+            return data
+    with urlopen(url, timeout=20) as response:
+        data = response.read(expected["size"] + 1)
+    if not valid(data):
+        raise ValueError(f"Downloaded asset does not match the reference index: {path.name}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return data
+
+
+def main():
+    version = json.loads((REFERENCE / "26.3.json").read_bytes())
+    index = version["assetIndex"]
+    raw = fetch(ASSETS / "indexes" / f"{index['id']}.json", index["url"], index)
+    objects = json.loads(raw)["objects"]
+
+    def asset(key, path):
+        info = objects[key]
+        digest = info["hash"]
+        url = f"https://resources.download.minecraft.net/{digest[:2]}/{digest}"
+        return fetch(path, url, {"size": info["size"], "sha1": digest})
+
+    sounds = json.loads(asset("minecraft/sounds.json", ASSETS / "footsteps-sounds.json"))
+    rows_path = ROOT / "mc_native_plan_v0.2/research/vanilla_sound_26.3/block_sound_roles.csv"
+    with rows_path.open(encoding="utf-8-sig", newline="") as stream:
+        original_blocks = {row["block_id"].removeprefix("minecraft:"): row for row in csv.DictReader(stream)}
+    content = (ROOT / "development/engine/core/src/content.rs").read_text(encoding="utf-8")
+    registry = content.split("const NAMES:", 1)[1].split("];", 1)[0]
+    blocks = {}
+    for block in re.findall(r'"sandbox:([a-z0-9_]+)"', registry):
+        if block in {"air", "spring", "lava_source", "fire", "falling_water"} or block.startswith(
+            ("shallow_flow_", "water_level_", "lava_flow_")
+        ):
+            continue
+        original = "redstone_wire" if block.startswith("signal_wire") else BLOCK_ALIASES.get(block, block)
+        row = original_blocks[original]
+        assert row["variants_of_mapping_in_block"] == "1"
+        blocks[f"sandbox:{block}"] = {
+            "volume": float(row["sound_type_volume"]), "pitch": float(row["sound_type_pitch"]),
+            **{role: row[role].removeprefix("minecraft:") for role in BLOCK_ROLES},
+        }
+
+    clip_indices = {}
+
+    def variants(event, chain=(), volume=1.0, pitch=1.0):
+        if event in chain:
+            raise ValueError(f"Recursive sound event: {event}")
+        if event == "intentionally_empty":
+            return
+        for entry in sounds[event]["sounds"]:
+            if isinstance(entry, str):
+                entry = {"name": entry}
+            name = entry["name"].removeprefix("minecraft:")
+            gain = volume * entry.get("volume", 1.0)
+            speed = pitch * entry.get("pitch", 1.0)
+            if entry.get("type") == "event":
+                yield from variants(name, (*chain, event), gain, speed)
+            else:
+                key = f"minecraft/sounds/{name}.ogg"
+                index = clip_indices.setdefault(key, len(clip_indices))
+                yield {"sample": index, "weight": entry.get("weight", 1), "volume": gain, "pitch": speed}
+
+    selected = set(EXTRA_EVENTS)
+    selected.update(block[role] for block in blocks.values() for role in BLOCK_ROLES)
+    events = {event: list(variants(event)) for event in sorted(selected)}
+    files = [f'{objects[key]["hash"]}.ogg' for key in clip_indices]
+    effect_files = dict(zip(clip_indices, files))
+    clip_indices.clear()
+    music_variants = list(variants("music.game"))
+    track_files = {key: f'{objects[key]["hash"]}.ogg' for key in clip_indices}
+    music_files = list(track_files.values())
+    tracks = [{"file": music_files[variant["sample"]], "weight": variant["weight"],
+               "volume": variant["volume"]} for variant in music_variants]
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    jobs = [*effect_files.items(), *track_files.items()]
+    with ThreadPoolExecutor(max_workers=10) as workers:
+        list(workers.map(lambda job: asset(job[0], OUTPUT / job[1]), jobs))
+    manifest = OUTPUT / "manifest.json"
+    pending = manifest.with_suffix(".tmp")
+    pending.write_text(json.dumps({"samples": files, "events": events, "blocks": blocks,
+                                   "music": tracks}, indent=2) + "\n",
+                       encoding="utf-8")
+    pending.replace(manifest)
+    print(f"Verified {len(files)} clips for {len(events)} events and {len(blocks)} blocks,"
+          f" plus {len(tracks)} music tracks in {OUTPUT}")
+
+
+if __name__ == "__main__":
+    main()

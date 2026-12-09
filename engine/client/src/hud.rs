@@ -1,0 +1,2337 @@
+use std::{sync::OnceLock, time::Instant};
+
+use bytemuck::{Pod, Zeroable};
+use engine_core::{
+    BlockState, CraftingStation, Game, HotbarPickup, InventorySlot, RayHit, SmelterModule,
+    TICK_INTERVAL, block_name,
+    content::{
+        DIRECT_ITEMS, FIRE, FURNACE, FluidKind, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, Stack,
+        default_crop_stage, is_plant, recipe_entries,
+    },
+};
+use winit::{dpi::PhysicalPosition, keyboard::KeyCode};
+
+use crate::cartography::{Cartography, MapView, TILE_EDGE, player_xz};
+use crate::font::{self, Glyph};
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct HudVertex {
+    pub position: [f32; 2],
+    pub color: [f32; 4],
+    pub uv: [f32; 2],
+    pub tile: u32,
+}
+
+const PANEL: [f32; 4] = [0.021, 0.027, 0.037, 0.9];
+const TEXT: [f32; 4] = [0.92, 0.95, 0.98, 1.0];
+const MUTED: [f32; 4] = [0.59, 0.65, 0.73, 1.0];
+const ACTIVE: [f32; 4] = [0.49, 0.77, 0.96, 1.0];
+const MINING_BLUE: [f32; 4] = [0.20, 0.59, 1.0, 1.0];
+const VIGNETTE_TILE: u32 = u32::MAX - 2;
+const FURNACE_SLOT_COLORS: [[f32; 4]; 3] = [
+    [0.19, 0.30, 0.42, 1.0],
+    [0.42, 0.27, 0.13, 1.0],
+    [0.16, 0.37, 0.29, 1.0],
+];
+const DEBUG_ACTIONS: [(KeyCode, &str); 7] = [
+    (KeyCode::F7, "F7  Switch aimed policy"),
+    (KeyCode::F8, "F8  Load smelter file"),
+    (KeyCode::F9, "F9  Unload smelter"),
+    (KeyCode::F10, "F10 Place smelter"),
+    (KeyCode::F2, "F2  Pause / run"),
+    (KeyCode::F3, "F3  Step paused world"),
+    (KeyCode::F6, "F6  Reload materials"),
+];
+const WORLD_ACTIONS: [(KeyCode, &str); 5] = [
+    (KeyCode::Tab, "Recipes"),
+    (KeyCode::F4, "Uses"),
+    (KeyCode::F5, "Save"),
+    (KeyCode::KeyE, "Pack"),
+    (KeyCode::KeyR, "Collect"),
+];
+const RECIPE_ROWS: usize = 8;
+
+#[derive(Clone, Copy)]
+pub(crate) struct DebugView {
+    pub frame_ms: Option<f32>,
+    pub step_us: Option<u64>,
+    pub paused: bool,
+}
+
+struct Probe {
+    state: BlockState,
+    name: String,
+    status: String,
+    icon_tile: Option<u32>,
+    progress: Option<f32>,
+    slots: Vec<Option<Stack>>,
+}
+
+impl Probe {
+    fn read(game: &Game, hit: RayHit) -> Option<Self> {
+        let state = game.world().block(hit.block)?;
+        if state == engine_core::AIR {
+            return None;
+        }
+        let name = block_name(state)?.trim_start_matches("sandbox:");
+        let mut name = name.replace('_', " ");
+        name.get_mut(..1)?.make_ascii_uppercase();
+        let mut probe = Self {
+            state,
+            name: if state == OUTPUT_BIN {
+                "Chest".into()
+            } else {
+                name
+            },
+            status: String::new(),
+            icon_tile: None,
+            progress: None,
+            slots: Vec::new(),
+        };
+        let survival = game.survival();
+        let details = game.player().crouched;
+        if let Some(stage) = default_crop_stage(state) {
+            let stage = survival
+                .and_then(|mode| {
+                    mode.crop_stages()
+                        .find_map(|(position, stage)| (position == hit.block).then_some(stage))
+                })
+                .unwrap_or(stage);
+            probe.name = "Wheat".into();
+            probe.status = format!("Growth  {}/8", stage + 1);
+            probe.icon_tile = Some(crate::materials::wheat_layer(stage));
+        } else if state == FIRE || is_plant(state) || FluidKind::at(state).is_some() {
+            probe.icon_tile = Some(crate::materials::surface_layer(state, [0, 0, 1], false));
+        } else if let Some(tile) = DIRECT_ITEMS
+            .iter()
+            .filter_map(|&(_, item)| item)
+            .find(|item| item.block() == Some(state))
+            .and_then(crate::materials::item_sprite)
+        {
+            probe.icon_tile = Some(tile);
+        }
+        if let Some(mode) = survival {
+            if let Some(furnace) = mode.furnace(hit.block) {
+                let module = mode.smelter_module();
+                probe.status = furnace.condition(module).into();
+                probe.progress = furnace.progress_fraction(module);
+                probe.slots.extend(furnace.slots());
+            } else if let Some(bin) = mode.output_bin(hit.block) {
+                if details {
+                    probe
+                        .slots
+                        .extend(bin.slots().iter().copied().flatten().map(Some));
+                }
+            } else if details
+                && state == HOPPER
+                && let Ok(index) = mode
+                    .hoppers()
+                    .binary_search_by_key(&hit.block, |hopper| hopper.position)
+            {
+                probe.slots.extend_from_slice(mode.hoppers()[index].slots());
+            }
+        }
+        Some(probe)
+    }
+}
+
+#[derive(Default)]
+pub struct DamageTrail {
+    health: f32,
+    loss: Option<(f32, Instant)>,
+}
+
+fn wound_vignette(health: f32) -> [f32; 4] {
+    let missing = (1.0 - health / 20.0).clamp(0.0, 1.0);
+    let critical = ((4.0 - health) / 4.0).clamp(0.0, 1.0);
+    [0.35 * critical, 0.0, 0.0, 0.74 * missing.powf(1.35)]
+}
+
+impl DamageTrail {
+    fn amount(&self, now: Instant) -> f32 {
+        self.loss.map_or(self.health, |(before, at)| {
+            let time = now.saturating_duration_since(at).as_secs_f32();
+            let remaining = (1.0 - (time - 0.16).max(0.0) / 0.45).max(0.0);
+            self.health + (before - self.health) * remaining.powi(2)
+        })
+    }
+
+    pub fn update(&mut self, health: f32, now: Instant) -> f32 {
+        if health < self.health {
+            self.loss = Some((self.amount(now), now));
+        } else if health > self.health {
+            self.loss = None;
+        }
+        self.health = health;
+        self.amount(now)
+    }
+}
+
+pub enum RecipeClick {
+    Select(usize),
+    Key(KeyCode),
+    Inside,
+}
+
+struct PackLayout {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    scale: f32,
+}
+
+impl PackLayout {
+    const SLOT: usize = 30;
+    const PITCH: usize = Self::SLOT + 3;
+    const GRID_WIDTH: usize = 8 * Self::PITCH + Self::SLOT;
+    const GRID_HEIGHT: usize = 2 * Self::PITCH + Self::SLOT;
+    // The player panel uses two layout units per GUI pixel to share the existing HUD drawing code.
+    const PLAYER_SLOT: usize = 32;
+    const PLAYER_PITCH: usize = 36;
+    const PREVIEW_WIDTH: usize = 83;
+    const PREVIEW_GAP: usize = 4;
+    const CHEST_TOP: usize = 28;
+    const CHEST_BAG_GAP: usize = 5;
+    const CHEST_HOTBAR_GAP: usize = 6;
+    const CHEST_BAG_TOP: usize = Self::CHEST_TOP + Self::GRID_HEIGHT + Self::CHEST_BAG_GAP;
+    const CHEST_HOTBAR_TOP: usize =
+        Self::CHEST_BAG_TOP + Self::GRID_HEIGHT + Self::CHEST_HOTBAR_GAP;
+    const FURNACE_BAG_TOP: usize = 141;
+    const FURNACE_HOTBAR_TOP: usize =
+        Self::FURNACE_BAG_TOP + Self::GRID_HEIGHT + Self::CHEST_HOTBAR_GAP;
+
+    fn new([window_width, window_height]: [f32; 2], station: CraftingStation) -> Self {
+        let scale = if station == CraftingStation::Player {
+            inventory_gui_scale([window_width, window_height]) / 2.0
+        } else {
+            (window_width / 488.0)
+                .min(window_height / 365.0)
+                .clamp(0.7, 2.15)
+        };
+        let [width, height] = match station {
+            CraftingStation::Player => [352.0, 332.0],
+            CraftingStation::Chest(_) => [
+                (Self::GRID_WIDTH + 24) as f32,
+                (Self::CHEST_HOTBAR_TOP + Self::SLOT + 12) as f32,
+            ],
+            CraftingStation::Furnace(_) => [
+                (Self::GRID_WIDTH + 24) as f32,
+                (Self::FURNACE_HOTBAR_TOP + Self::SLOT + 12) as f32,
+            ],
+            _ => [350.0, 302.0],
+        };
+        Self {
+            left: (window_width - width * scale) / 2.0,
+            top: (window_height - height * scale) / 2.0,
+            width,
+            height,
+            scale,
+        }
+    }
+
+    fn slot(&self, station: CraftingStation, slot: InventorySlot) -> [f32; 4] {
+        if station == CraftingStation::Player {
+            let pitch = Self::PLAYER_PITCH;
+            let (x, y) = match slot {
+                InventorySlot::Bag(i) if i < 9 => (16 + i * pitch, 284),
+                InventorySlot::Bag(i) => (16 + (i - 9) % 9 * pitch, 168 + (i - 9) / 9 * pitch),
+                InventorySlot::Grid(i) => (196 + i % 3 * pitch, 36 + i / 3 * pitch),
+                InventorySlot::Equipment(i) => (16, 16 + i * pitch),
+                InventorySlot::Offhand => (154, 124),
+                InventorySlot::Result => (308, 56),
+                _ => unreachable!("Only player inventory slots belong to the player panel"),
+            };
+            let size = Self::PLAYER_SLOT as f32 * self.scale;
+            return [
+                self.left + x as f32 * self.scale,
+                self.top + y as f32 * self.scale,
+                size,
+                size,
+            ];
+        }
+
+        let left = (self.width as usize - Self::GRID_WIDTH) / 2;
+        let (bag_top, hotbar_y) = match station {
+            CraftingStation::Chest(_) => (Self::CHEST_BAG_TOP, Self::CHEST_HOTBAR_TOP),
+            CraftingStation::Furnace(_) => (Self::FURNACE_BAG_TOP, Self::FURNACE_HOTBAR_TOP),
+            _ => (145, 255),
+        };
+        let result_x = left + Self::GRID_WIDTH - Self::SLOT;
+        let (arrow_gap, craft_y) = (14, 29);
+        let last_column = station.edge().saturating_sub(1);
+        let craft_x = result_x - arrow_gap - (last_column * Self::PITCH + Self::SLOT);
+        let (x, y) = match slot {
+            InventorySlot::Bag(index) if index < 9 => (left + index * Self::PITCH, hotbar_y),
+            InventorySlot::Bag(index) => (
+                left + (index - 9) % 9 * Self::PITCH,
+                bag_top + (index - 9) / 9 * Self::PITCH,
+            ),
+            InventorySlot::Chest(index) => (
+                left + index % 9 * Self::PITCH,
+                Self::CHEST_TOP + index / 9 * Self::PITCH,
+            ),
+            InventorySlot::Furnace(index) => [(92, 33), (92, 97), (208, 65)][index],
+            InventorySlot::Grid(index) => (
+                craft_x + index % 3 * Self::PITCH,
+                craft_y + index / 3 * Self::PITCH,
+            ),
+            InventorySlot::Equipment(index) => (left, 13 + index * 31),
+            InventorySlot::Offhand => (
+                left + Self::SLOT + Self::PREVIEW_WIDTH + 2 * Self::PREVIEW_GAP,
+                105,
+            ),
+            InventorySlot::Result => (result_x, craft_y + last_column * Self::PITCH / 2),
+        };
+        [
+            self.left + x as f32 * self.scale,
+            self.top + y as f32 * self.scale,
+            Self::SLOT as f32 * self.scale,
+            Self::SLOT as f32 * self.scale,
+        ]
+    }
+
+    fn slots(station: CraftingStation) -> impl Iterator<Item = InventorySlot> {
+        let edge = station.edge();
+        let chest = matches!(station, CraftingStation::Chest(_));
+        let furnace = matches!(station, CraftingStation::Furnace(_));
+        let container = chest || furnace;
+        (0..36)
+            .map(InventorySlot::Bag)
+            .chain((0..if chest { 27 } else { 0 }).map(InventorySlot::Chest))
+            .chain((0..if furnace { 3 } else { 0 }).map(InventorySlot::Furnace))
+            .chain(
+                (0..9)
+                    .filter(move |i| i / 3 < edge && i % 3 < edge)
+                    .map(InventorySlot::Grid),
+            )
+            .chain((0..if container { 0 } else { 4 }).map(InventorySlot::Equipment))
+            .chain(
+                [InventorySlot::Offhand, InventorySlot::Result]
+                    .into_iter()
+                    .filter(move |_| !container),
+            )
+    }
+
+    fn slot_at(
+        &self,
+        station: CraftingStation,
+        cursor: PhysicalPosition<f64>,
+    ) -> Option<InventorySlot> {
+        let padding = if station == CraftingStation::Player {
+            2.0 * self.scale
+        } else {
+            0.0
+        };
+        Self::slots(station).find(|&slot| {
+            let [x, y, w, h] = self.slot(station, slot);
+            inside(
+                [
+                    x - padding,
+                    y - padding,
+                    w + 2.0 * padding,
+                    h + 2.0 * padding,
+                ],
+                cursor,
+            )
+        })
+    }
+}
+
+fn inside([x, y, w, h]: [f32; 4], cursor: PhysicalPosition<f64>) -> bool {
+    (x..x + w).contains(&(cursor.x as f32)) && (y..y + h).contains(&(cursor.y as f32))
+}
+
+pub fn pack_slot_at(
+    size: (u32, u32),
+    station: CraftingStation,
+    cursor: PhysicalPosition<f64>,
+) -> Option<InventorySlot> {
+    PackLayout::new([size.0 as f32, size.1 as f32], station).slot_at(station, cursor)
+}
+
+fn inventory_gui_scale([width, height]: [f32; 2]) -> f32 {
+    (width / 320.0).min(height / 240.0).floor().max(1.0)
+}
+
+fn overlay_scale(width: f32) -> f32 {
+    (width / 535.0).floor().clamp(1.0, 2.0)
+}
+
+pub(crate) fn map_area(size: (u32, u32)) -> [f32; 4] {
+    let width = size.0 as f32;
+    let bar = 27.0 * overlay_scale(width);
+    [0.0, bar, width, (size.1 as f32 - 2.0 * bar).max(0.0)]
+}
+
+pub(crate) fn map_contains(size: (u32, u32), cursor: PhysicalPosition<f64>) -> bool {
+    inside(map_area(size), cursor)
+}
+
+pub(crate) fn map_frame(
+    size: (u32, u32),
+    view: &MapView,
+    map: &Cartography,
+    player: engine_core::Player,
+) -> Vec<HudVertex> {
+    let viewport = [size.0 as f32, size.1 as f32];
+    let [width, height] = viewport;
+    let [_, top, _, field_height] = map_area(size);
+    let bottom = top + field_height;
+    let s = overlay_scale(width);
+    let mut canvas = Canvas {
+        size: viewport,
+        vertices: Vec::new(),
+        scale: s,
+    };
+    canvas.rect(0.0, 0.0, width, height, [0.013, 0.024, 0.033, 1.0]);
+
+    let min = view.unproject([0.0, top], viewport);
+    let max = view.unproject([width, bottom], viewport);
+    let step = if view.scale >= 2.0 { 32 } else { 128 };
+    let grid = [0.026, 0.045, 0.055, 1.0];
+    for axis in 0..2 {
+        let first = (min[axis].ceil() as i32).div_euclid(step) * step;
+        for coordinate in (first..=max[axis] as i32).step_by(step as usize) {
+            let mut point = [0.0; 2];
+            point[axis] = coordinate as f32;
+            let projected = view.project(point, viewport)[axis];
+            if axis == 0 {
+                canvas.rect(projected, top, 1.0, field_height, grid);
+            } else if projected >= top {
+                canvas.rect(0.0, projected, width, 1.0, grid);
+            }
+        }
+    }
+
+    let [min_x, min_z] = min.map(|coordinate| (coordinate.floor() as i32).div_euclid(TILE_EDGE));
+    let [max_x, max_z] = max.map(|coordinate| (coordinate.floor() as i32).div_euclid(TILE_EDGE));
+    for (&[tile_x, tile_z], tile) in map.tiles.range([min_x, i32::MIN]..=[max_x, i32::MAX]) {
+        if !(min_z..=max_z).contains(&tile_z) {
+            continue;
+        }
+        let [x, y] = view.project(
+            [(tile_x * TILE_EDGE) as f32, (tile_z * TILE_EDGE) as f32],
+            viewport,
+        );
+        for (row, pixels) in tile.chunks_exact(TILE_EDGE as usize * 4).enumerate() {
+            let y1 = (y + row as f32 * view.scale).round().max(top);
+            let y2 = (y + (row + 1) as f32 * view.scale).round().min(bottom);
+            if y1 >= y2 {
+                continue;
+            }
+            let mut column = 0;
+            while column < TILE_EDGE as usize {
+                let start = column;
+                let pixel = &pixels[start * 4..start * 4 + 4];
+                column += 1;
+                while column < TILE_EDGE as usize && &pixels[column * 4..column * 4 + 4] == pixel {
+                    column += 1;
+                }
+                if pixel[3] == 0 {
+                    continue;
+                }
+                let x1 = (x + start as f32 * view.scale).round().max(0.0);
+                let x2 = (x + column as f32 * view.scale).round().min(width);
+                if x1 < x2 {
+                    let [r, g, b] = [pixel[0], pixel[1], pixel[2]]
+                        .map(|value| (f32::from(value) / 255.0).powi(2));
+                    canvas.rect(x1, y1, x2 - x1, y2 - y1, [r, g, b, 1.0]);
+                }
+            }
+        }
+    }
+
+    if let Some(pin) = map.pin {
+        let [x, y] = view.project(pin.map(|value| value as f32 + 0.5), viewport);
+        if map_contains(size, PhysicalPosition::new(f64::from(x), f64::from(y))) {
+            canvas.polygon(
+                &[
+                    [x, y - 8.0 * s],
+                    [x + 7.0 * s, y],
+                    [x, y + 8.0 * s],
+                    [x - 7.0 * s, y],
+                ],
+                [0.94, 0.62, 0.23, 1.0],
+            );
+            canvas.rect(x - s, y - s, 2.0 * s, 2.0 * s, [0.23, 0.11, 0.03, 1.0]);
+        }
+    }
+    let [x, y] = view.project(player_xz(player), viewport);
+    if map_contains(size, PhysicalPosition::new(f64::from(x), f64::from(y))) {
+        let (sin, cos) = player.yaw.sin_cos();
+        let arrow = |scale: f32| {
+            [[0.0, -7.0], [5.0, 5.0], [0.0, 3.0], [-5.0, 5.0]].map(|[dx, dy]| {
+                [
+                    x + (dx * cos - dy * sin) * scale,
+                    y + (dx * sin + dy * cos) * scale,
+                ]
+            })
+        };
+        canvas.polygon(&arrow(s * 1.26), [0.028, 0.045, 0.061, 1.0]);
+        canvas.polygon(&arrow(s), [0.75, 0.95, 1.0, 1.0]);
+    }
+
+    let chrome = [0.019, 0.033, 0.045, 1.0];
+    canvas.rect(0.0, 0.0, width, top, chrome);
+    canvas.rect(0.0, bottom, width, height - bottom, chrome);
+    canvas.rect(0.0, top - 1.0, width, 1.0, grid);
+    canvas.rect(0.0, bottom, width, 1.0, grid);
+    canvas.text(11.0 * s, 9.0 * s, "World map", TEXT);
+    let close = "M / Esc  Close";
+    canvas.text(
+        width - canvas.text_width(close) - 11.0 * s,
+        9.0 * s,
+        close,
+        TEXT,
+    );
+    let [x, z] = player_xz(player).map(|value| value.floor() as i32);
+    if width >= 325.0 * s {
+        let position = format!("X {x}   Z {z}");
+        canvas.text(
+            (width - canvas.text_width(&position)) * 0.5,
+            9.0 * s,
+            &position,
+            MUTED,
+        );
+    }
+    canvas.text(width - 19.0 * s, top + 10.0 * s, "N", ACTIVE);
+    let help = "Drag  Pan   Wheel  Zoom   R  Center   Right click  Pin   Del  Clear";
+    canvas.text(11.0 * s, bottom + 9.0 * s, help, TEXT);
+    if width >= 500.0 * s {
+        let blocks = if view.scale >= 5.0 { 16.0 } else { 32.0 };
+        let span = blocks * view.scale;
+        let end = width - 11.0 * s;
+        canvas.rect(end - span, bottom + 21.0 * s, span, s, ACTIVE);
+        let label = format!("{blocks:.0} blocks");
+        canvas.text(
+            end - canvas.text_width(&label),
+            bottom + 5.0 * s,
+            &label,
+            MUTED,
+        );
+    }
+    canvas.vertices
+}
+
+fn respawn_panel([width, height]: [f32; 2], scale: f32) -> [f32; 2] {
+    [width / 2.0 - 92.0 * scale, height / 2.0 - 27.0 * scale]
+}
+
+pub fn respawn_at(size: (u32, u32), cursor: PhysicalPosition<f64>) -> bool {
+    let scale = overlay_scale(size.0 as f32);
+    let [left, top] = respawn_panel([size.0 as f32, size.1 as f32], scale);
+    (left + 14.0 * scale..left + 170.0 * scale).contains(&(cursor.x as f32))
+        && (top + 27.0 * scale..top + 46.0 * scale).contains(&(cursor.y as f32))
+}
+
+pub fn control_at(
+    size: (u32, u32),
+    cursor: PhysicalPosition<f64>,
+    worlds: bool,
+    debug: bool,
+    survival: bool,
+) -> Option<KeyCode> {
+    let scale = overlay_scale(size.0 as f32);
+    let x = cursor.x as f32;
+    let y = cursor.y as f32;
+    if worlds
+        && (12.0 + 140.0 * scale..12.0 + 211.0 * scale).contains(&x)
+        && (15.0..15.0 + 17.0 * scale).contains(&y)
+    {
+        return Some(KeyCode::F1);
+    }
+    if debug && (size.0 as f32 - 222.0 * scale - 12.0..size.0 as f32 - 12.0).contains(&x) {
+        let line = 11.0 * scale;
+        let offset = y - (20.0 + line);
+        if offset >= 0.0
+            && let Some(&(key, _)) = DEBUG_ACTIONS.get((offset / line) as usize)
+        {
+            return Some(key);
+        }
+    }
+    if survival && debug {
+        let [left, top] = world_actions_origin([size.0 as f32, size.1 as f32], scale);
+        if (top..top + 14.0 * scale).contains(&y) && x >= left {
+            let row = (x - left) / (79.0 * scale);
+            return WORLD_ACTIONS.get(row as usize).map(|&(key, _)| key);
+        }
+    }
+    None
+}
+
+fn world_actions_origin([width, height]: [f32; 2], scale: f32) -> [f32; 2] {
+    [
+        (width - WORLD_ACTIONS.len() as f32 * 79.0 * scale) / 2.0,
+        status_hud_base(height, scale, inventory_gui_scale([width, height])) - 94.0 * scale,
+    ]
+}
+
+fn status_hud_base(height: f32, scale: f32, hotbar_scale: f32) -> f32 {
+    height - (48.0 * scale).max(22.0 * hotbar_scale)
+}
+
+fn recipe_panel(width: f32, scale: f32) -> [f32; 2] {
+    let panel_width = (268.0 * scale).min(width - 24.0);
+    [width - panel_width - 12.0, panel_width]
+}
+
+fn recipe_page(recipe: usize, item: Option<Item>) -> usize {
+    recipe_entries(item)
+        .position(|(index, _)| index == recipe)
+        .unwrap_or_default()
+        / RECIPE_ROWS
+        * RECIPE_ROWS
+}
+
+pub fn recipe_at(
+    size: (u32, u32),
+    cursor: PhysicalPosition<f64>,
+    recipe: usize,
+    item: Option<Item>,
+) -> Option<RecipeClick> {
+    let scale = overlay_scale(size.0 as f32);
+    let [left, width] = recipe_panel(size.0 as f32, scale);
+    let x = (cursor.x as f32 - left) / scale;
+    let y = (cursor.y as f32 - 12.0) / scale;
+    if !(0.0..width / scale).contains(&x) || !(0.0..208.0).contains(&y) {
+        return None;
+    }
+    if (24.0..24.0 + 11.0 * RECIPE_ROWS as f32).contains(&y) {
+        let row = ((y - 24.0) / 11.0) as usize;
+        if let Some((index, _)) = recipe_entries(item).nth(recipe_page(recipe, item) + row) {
+            return Some(RecipeClick::Select(index));
+        }
+    }
+    if (177.0..196.0).contains(&y) && (10.0..205.0).contains(&x) {
+        return Some(RecipeClick::Key(match x {
+            x if x < 68.0 => KeyCode::BracketLeft,
+            x if x < 126.0 => KeyCode::BracketRight,
+            _ => KeyCode::KeyC,
+        }));
+    }
+    Some(RecipeClick::Inside)
+}
+
+fn launcher_panel((width, height): (u32, u32)) -> [f32; 4] {
+    let width = width as f32;
+    let height = height as f32;
+    let panel_height = 104.0 + 29.0 * crate::launcher::LABELS.len() as f32;
+    let scale = (width / 480.0)
+        .min(height / (panel_height + 12.0))
+        .clamp(1.0, 2.5);
+    let x = ((width - 432.0 * scale) / 2.0).max(12.0);
+    let y = ((height - panel_height * scale) / 2.0).max(4.0);
+    [x, y, 432.0 * scale, scale]
+}
+
+pub fn launcher(size: (u32, u32), world: &str, selected: usize, notice: &str) -> Vec<HudVertex> {
+    let [x, y, panel_width, scale] = launcher_panel(size);
+    let mut canvas = Canvas {
+        size: [size.0 as f32, size.1 as f32],
+        vertices: Vec::new(),
+        scale,
+    };
+    let after_rows = 29.0 * crate::launcher::LABELS.len() as f32;
+    canvas.rect(
+        x,
+        y,
+        panel_width,
+        (104.0 + after_rows) * scale,
+        [0.029, 0.042, 0.053, 1.0],
+    );
+    canvas.text(x + 16.0 * scale, y + 13.0 * scale, "NATIVE SANDBOX", ACTIVE);
+    let world: String = world.chars().take(41).collect();
+    canvas.text(
+        x + 16.0 * scale,
+        y + 31.0 * scale,
+        &format!("World  {world}"),
+        TEXT,
+    );
+    for (index, &label) in crate::launcher::LABELS.iter().enumerate() {
+        let row = y + (53.0 + index as f32 * 29.0) * scale;
+        let fill = if index == selected {
+            [0.16, 0.21, 0.23, 1.0]
+        } else {
+            [0.076, 0.11, 0.13, 1.0]
+        };
+        canvas.rect(
+            x + 12.0 * scale,
+            row,
+            panel_width - 24.0 * scale,
+            25.0 * scale,
+            fill,
+        );
+        canvas.text(x + 21.0 * scale, row + 9.0 * scale, label, TEXT);
+    }
+    canvas.text(
+        x + 16.0 * scale,
+        y + (65.0 + after_rows) * scale,
+        "Arrows / Enter    F1 in game returns here",
+        MUTED,
+    );
+    canvas.text(
+        x + 16.0 * scale,
+        y + (82.0 + after_rows) * scale,
+        notice,
+        ACTIVE,
+    );
+    canvas.vertices
+}
+
+pub fn launcher_hit(size: (u32, u32), cursor_x: f64, cursor_y: f64) -> Option<usize> {
+    let [x, y, panel_width, scale] = launcher_panel(size);
+    let x = (cursor_x as f32 - x) / scale;
+    let y = (cursor_y as f32 - y) / scale - 53.0;
+    if !(12.0..panel_width / scale - 12.0).contains(&x) || y < 0.0 {
+        return None;
+    }
+    let index = (y / 29.0).floor() as usize;
+    (index < crate::launcher::LABELS.len() && y % 29.0 < 25.0).then_some(index)
+}
+
+struct Canvas {
+    size: [f32; 2],
+    vertices: Vec<HudVertex>,
+    scale: f32,
+}
+
+impl Canvas {
+    fn polygon(&mut self, points: &[[f32; 2]], color: [f32; 4]) {
+        for pair in points[1..].windows(2) {
+            self.vertices
+                .extend([points[0], pair[0], pair[1]].map(|[x, y]| HudVertex {
+                    position: [2.0 * x / self.size[0] - 1.0, 1.0 - 2.0 * y / self.size[1]],
+                    color,
+                    uv: [0.0; 2],
+                    tile: u32::MAX,
+                }));
+        }
+    }
+
+    fn soft_rect(&mut self, [x, y, w, h]: [f32; 4], radius: f32, color: [f32; 4]) {
+        if radius == 0.0 {
+            self.rect(x, y, w, h, color);
+            return;
+        }
+        let centers = [
+            [x + w - radius, y + radius],
+            [x + w - radius, y + h - radius],
+            [x + radius, y + h - radius],
+            [x + radius, y + radius],
+        ];
+        let mut points = [[0.0; 2]; 20];
+        for (index, [cx, cy]) in centers.into_iter().enumerate() {
+            for step in 0..5 {
+                let angle = (index as f32 - 1.0 + step as f32 * 0.25) * std::f32::consts::FRAC_PI_2;
+                points[index * 5 + step] = [cx + radius * angle.cos(), cy + radius * angle.sin()];
+            }
+        }
+        self.polygon(&points, color);
+    }
+
+    fn well(&mut self, [x, y, w, h]: [f32; 4], ready: bool) {
+        let s = self.scale;
+        let border = if ready {
+            [0.49, 0.44, 0.32, 1.0]
+        } else {
+            [0.16, 0.16, 0.15, 1.0]
+        };
+        self.rect(x, y, w, h, border);
+        self.rect(
+            x + s,
+            y + s,
+            w - 2.0 * s,
+            h - 2.0 * s,
+            [0.27, 0.266, 0.257, 1.0],
+        );
+        let highlight = [0.77, 0.76, 0.72, 0.97];
+        self.rect(x + s, y + h - s, w - s, s, highlight);
+        self.rect(x + w - s, y + s, s, h - 2.0 * s, highlight);
+    }
+
+    fn hotbar_selection(&mut self, [x, y, w, h]: [f32; 4]) {
+        let s = self.scale;
+        let [l, t, r, b] = [x, y, x + w, y + h];
+        let edge = 4.0 * s;
+        let shadow = [0.025, 0.030, 0.026, 1.0];
+        let outer = [[l, t], [r, t], [r, b], [l, b]];
+        let inner = [
+            [l + edge, t + edge],
+            [r - edge, t + edge],
+            [r - edge, b - edge],
+            [l + edge, b - edge],
+        ];
+        let faces = [
+            [0.87, 0.92, 0.88, 1.0],
+            [0.29, 0.39, 0.35, 1.0],
+            [0.36, 0.49, 0.42, 1.0],
+            [0.64, 0.77, 0.70, 1.0],
+        ];
+        for (i, color) in faces.into_iter().enumerate() {
+            let next = (i + 1) % outer.len();
+            self.polygon(&[outer[i], outer[next], inner[next], inner[i]], color);
+        }
+        self.rect(l + edge, t + edge, r - l - 2.0 * edge, s * 0.7, shadow);
+        self.rect(
+            l + edge,
+            t + edge + s * 0.7,
+            s * 0.7,
+            b - t - 2.0 * edge - s * 0.7,
+            shadow,
+        );
+    }
+
+    fn hotbar(
+        &mut self,
+        slots: &[Option<Stack>],
+        position: f32,
+        gui_scale: f32,
+        pickups: [Option<(HotbarPickup, f32)>; 9],
+    ) {
+        let s = gui_scale;
+        let x = ((self.size[0] - 182.0 * s) * 0.5).floor();
+        let y = self.size[1] - 22.0 * s;
+        self.soft_rect(
+            [x, y, 182.0 * s, 22.0 * s],
+            2.0 * s,
+            [0.023, 0.033, 0.031, 0.92],
+        );
+        self.rect(x + 2.0 * s, y + s, 178.0 * s, s, [0.23, 0.29, 0.27, 0.87]);
+        self.rect(
+            x + 2.0 * s,
+            y + 21.0 * s,
+            178.0 * s,
+            s,
+            [0.10, 0.14, 0.13, 0.90],
+        );
+        let slot_rect = |i: usize| {
+            [
+                x + (2.0 + i as f32 * 20.0) * s,
+                y + 2.0 * s,
+                18.0 * s,
+                18.0 * s,
+            ]
+        };
+        for i in 0..9 {
+            self.soft_rect(slot_rect(i), s, [0.057, 0.068, 0.063, 0.83]);
+        }
+
+        let old_scale = self.scale;
+        self.scale = s * 0.5;
+        self.hotbar_selection([x + (position * 20.0 - 1.0) * s, y - s, 24.0 * s, 23.0 * s]);
+        for (i, (stack, pickup)) in slots.iter().zip(pickups).enumerate() {
+            if let Some(stack) = stack {
+                self.stack_with_size(slot_rect(i), *stack, false, pickup);
+            }
+        }
+        self.scale = old_scale;
+    }
+
+    fn slot_hover_back(&mut self, [x, y, w, h]: [f32; 4]) {
+        let s = self.scale;
+        self.rect(
+            x - 2.0 * s,
+            y - 2.0 * s,
+            w + 4.0 * s,
+            h + 4.0 * s,
+            [0.06, 0.19, 0.17, 0.52],
+        );
+        self.rect(
+            x + s,
+            y + s,
+            w - 2.0 * s,
+            h - 2.0 * s,
+            [0.64, 0.85, 0.77, 0.35],
+        );
+    }
+
+    fn slot_hover_front(&mut self, [x, y, w, h]: [f32; 4]) {
+        let s = self.scale;
+        let x = x - 2.0 * s;
+        let y = y - 2.0 * s;
+        let right = x + w + 4.0 * s;
+        let bottom = y + h + 4.0 * s;
+        let arm = 7.0 * s;
+        let tint = [0.68, 0.91, 0.83, 1.0];
+        for [corner_x, edge_x] in [[x, x], [right - arm, right - s]] {
+            self.rect(corner_x, y, arm, s, tint);
+            self.rect(corner_x, bottom - s, arm, s, tint);
+            self.rect(edge_x, y + s, s, arm - s, tint);
+            self.rect(edge_x, bottom - arm, s, arm - s, tint);
+        }
+    }
+
+    fn furnace_well(&mut self, rect @ [x, y, w, h]: [f32; 4], index: usize) {
+        self.well(rect, false);
+        let s = self.scale;
+        self.rect(
+            x + s,
+            y + s,
+            w - 2.0 * s,
+            h - 2.0 * s,
+            FURNACE_SLOT_COLORS[index],
+        );
+    }
+
+    fn slot_hint(&mut self, rect: [f32; 4], slot: InventorySlot) {
+        if let Some(tile) = crate::materials::slot_hint_tile(slot) {
+            self.quad(
+                self.item_rect(rect, matches!(slot, InventorySlot::Equipment(_))),
+                [1.0; 4],
+                tile,
+            );
+        }
+    }
+
+    fn worlds_button(&mut self) {
+        let x = 12.0 + 140.0 * self.scale;
+        self.rect(
+            x,
+            15.0,
+            71.0 * self.scale,
+            17.0 * self.scale,
+            [0.16, 0.21, 0.23, 1.0],
+        );
+        self.text(x + 6.0 * self.scale, 19.0, "Worlds", TEXT);
+    }
+
+    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
+        self.quad([x, y, w, h], color, u32::MAX);
+    }
+
+    fn quad(&mut self, rect: [f32; 4], color: [f32; 4], tile: u32) {
+        self.quad_uv(rect, color, tile, [0.0; 2], [1.0; 2]);
+    }
+
+    fn quad_uv(
+        &mut self,
+        [x, y, w, h]: [f32; 4],
+        color: [f32; 4],
+        tile: u32,
+        [atlas_x, atlas_y]: [f32; 2],
+        [atlas_w, atlas_h]: [f32; 2],
+    ) {
+        self.vertices.extend(
+            [
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [0.0, 1.0],
+                [0.0, 1.0],
+                [1.0, 0.0],
+                [1.0, 1.0],
+            ]
+            .map(|[u, v]| HudVertex {
+                position: [
+                    2.0 * (x + u * w) / self.size[0] - 1.0,
+                    1.0 - 2.0 * (y + v * h) / self.size[1],
+                ],
+                color,
+                uv: [atlas_x + u * atlas_w, atlas_y + v * atlas_h],
+                tile,
+            }),
+        );
+    }
+
+    fn glyph(&mut self, x: f32, baseline: f32, glyph: Glyph, color: [f32; 4]) {
+        let [w, h] = glyph.size;
+        if w != 0.0 && h != 0.0 {
+            let [left, top] = glyph.bearing;
+            self.quad_uv(
+                [(x + left).round(), (baseline + top).round(), w, h],
+                color,
+                font::GLYPH_TILE,
+                glyph.atlas,
+                glyph.size,
+            );
+        }
+    }
+
+    fn text(&mut self, mut x: f32, y: f32, text: &str, color: [f32; 4]) {
+        let baseline = y + 9.0 * self.scale;
+        for letter in text.chars() {
+            let glyph = font::interface(self.scale, letter);
+            if x + glyph.advance > self.size[0] - 4.0 {
+                break;
+            }
+            self.glyph(x, baseline, glyph, color);
+            x += glyph.advance;
+        }
+    }
+
+    fn text_width(&self, text: &str) -> f32 {
+        text.chars()
+            .map(|letter| font::interface(self.scale, letter).advance)
+            .sum::<f32>()
+    }
+
+    fn probe(&mut self, probe: Probe, recipe_open: bool, corner_panel: bool, mining: Option<f32>) {
+        let s = self.scale;
+        let text = self
+            .text_width(&probe.name)
+            .max(self.text_width(&probe.status));
+        let columns = probe.slots.len().min(9);
+        let rows = probe.slots.len().div_ceil(9);
+        let width = (text + 42.0 * s)
+            .max((18.0 + 24.0 * columns as f32) * s)
+            .min(self.size[0] - 24.0);
+        let content_height =
+            (32.0 + if probe.progress.is_some() { 5.0 } else { 0.0 } + 26.0 * rows as f32) * s;
+        let height = content_height + if mining.is_some() { 7.0 * s } else { 0.0 };
+        let x = (self.size[0] - width) / 2.0;
+        let y = if x > 234.0 * s || (!recipe_open && !corner_panel) {
+            12.0
+        } else if recipe_open {
+            222.0 * s
+        } else {
+            134.0 * s
+        };
+        self.soft_rect([x, y, width, height], 4.0 * s, [0.23, 0.27, 0.28, 0.92]);
+        self.soft_rect(
+            [x + s, y + s, width - 2.0 * s, height - 2.0 * s],
+            3.0 * s,
+            [0.026, 0.035, 0.040, 0.97],
+        );
+        if let Some(tile) = probe.icon_tile {
+            self.quad(
+                [x + 4.0 * s, y + 3.0 * s, 26.0 * s, 26.0 * s],
+                [1.0; 4],
+                tile,
+            );
+        } else {
+            self.block_icon([x + 4.0 * s, y + 3.0 * s, 26.0 * s], probe.state);
+        }
+        let has_status = !probe.status.is_empty();
+        self.text(
+            x + 33.0 * s,
+            y + if has_status { 6.0 } else { 11.0 } * s,
+            &probe.name,
+            TEXT,
+        );
+        if has_status {
+            self.text(x + 33.0 * s, y + 18.0 * s, &probe.status, MUTED);
+        }
+        if let Some(progress) = probe.progress {
+            let width = width - 14.0 * s;
+            self.rect(x + 7.0 * s, y + 30.0 * s, width, 2.0 * s, PANEL);
+            self.rect(x + 7.0 * s, y + 30.0 * s, width * progress, 2.0 * s, ACTIVE);
+        }
+        for (i, stack) in probe.slots.into_iter().enumerate() {
+            let rect = [
+                x + (8.0 + 24.0 * (i % 9) as f32) * s,
+                y + content_height - (26.0 * (rows - i / 9) as f32 - 1.0) * s,
+                22.0 * s,
+                21.0 * s,
+            ];
+            if matches!(probe.state, FURNACE | MODULE_SMELTER) {
+                self.furnace_well(rect, i);
+            } else {
+                self.well(rect, false);
+            }
+            if let Some(stack) = stack {
+                self.stack_with_size(rect, stack, true, None);
+            }
+        }
+        if let Some(progress) = mining {
+            let [left, top, track_width, track_height] =
+                [x + 4.0 * s, y + content_height, width - 8.0 * s, 3.0 * s];
+            self.rect(left, top, track_width, track_height, PANEL);
+            if progress > 0.0 {
+                self.rect(left, top, track_width * progress, track_height, MINING_BLUE);
+            }
+        }
+    }
+
+    fn runtime_lab(&mut self, module: Option<SmelterModule>) {
+        let line = 11.0 * self.scale;
+        let width = 222.0 * self.scale;
+        let x = self.size[0] - width - 12.0;
+        self.rect(x, 12.0, width, 104.0 * self.scale, PANEL);
+        let label = module.map_or_else(
+            || "Smelter module unloaded".into(),
+            |module| format!("Smelter r{} / {} t", module.revision, module.cycle_ticks),
+        );
+        self.text(x + 8.0, 21.0, &label, ACTIVE);
+        for (index, &(_, text)) in DEBUG_ACTIONS.iter().enumerate() {
+            let y = 20.0 + (index + 1) as f32 * line;
+            self.rect(
+                x + 4.0,
+                y,
+                width - 8.0,
+                line - 1.0,
+                [0.078, 0.114, 0.135, 1.0],
+            );
+            self.text(x + 8.0, y + 1.0, text, TEXT);
+        }
+    }
+
+    fn debug_panel(&mut self, game: &Game, view: DebugView) {
+        let player = game.player();
+        let [x, y, z] = player.feet;
+        let yaw = player.yaw.to_degrees().rem_euclid(360.0);
+        let pitch = player.pitch.to_degrees();
+        let facing = ["North", "East", "South", "West"][((yaw + 45.0) / 90.0) as usize % 4];
+        let frame = view.frame_ms.filter(|time| *time > 0.0).map_or_else(
+            || "Frame --".into(),
+            |time| format!("Frame {time:.2} ms  ({:.0} FPS)", 1000.0 / time),
+        );
+        let step = view
+            .step_us
+            .map_or_else(|| "--".into(), |us| format!("{:.3} ms", us as f64 / 1000.0));
+        let lines = [
+            format!("XYZ  {x:.2}  {y:.2}  {z:.2}"),
+            format!("{facing}  Yaw {yaw:.1}  Pitch {pitch:.1}"),
+            frame,
+            format!("Tick {}  ({step})", game.tick()),
+        ];
+        let s = self.scale;
+        let width = (222.0 * s).min(self.size[0] - 24.0);
+        let water_pose = if player.swimming {
+            Some("Swim")
+        } else if player.feet_fluid(game.world()) == Some(FluidKind::Water) {
+            Some("Upright in water")
+        } else {
+            None
+        };
+        self.rect(
+            12.0,
+            12.0,
+            width,
+            (65.0 + 11.0 * f32::from(water_pose.is_some())) * s,
+            PANEL,
+        );
+        self.text(
+            22.0,
+            21.0,
+            if view.paused {
+                "DEBUG  PAUSED"
+            } else {
+                "DEBUG"
+            },
+            ACTIVE,
+        );
+        for (row, line) in lines.iter().enumerate() {
+            self.text(22.0, 21.0 + (row + 1) as f32 * 11.0 * s, line, TEXT);
+        }
+        if let Some(pose) = water_pose {
+            self.text(22.0, 21.0 + 5.0 * 11.0 * s, pose, TEXT);
+        }
+    }
+}
+
+impl Canvas {
+    fn icon_rotation() -> glam::Mat3 {
+        // Orthographic GUI transform from the base-block display settings.
+        glam::Mat3::from_rotation_x(30.0_f32.to_radians())
+            * glam::Mat3::from_rotation_y(225.0_f32.to_radians())
+    }
+
+    fn chest_icon(&mut self, [x, y, size]: [f32; 3]) {
+        use glam::Vec3;
+        static ICON: OnceLock<Vec<HudVertex>> = OnceLock::new();
+        let vertices = ICON.get_or_init(|| {
+            let rotation = Self::icon_rotation();
+            let mut faces = Vec::new();
+            for face in crate::mesh::bin_model().chunks_exact(6) {
+                let face: &[crate::mesh::Vertex; 6] = face.try_into().expect("a quad");
+                let points = face.map(|v| {
+                    rotation * (Vec3::from_slice(&v.position) - Vec3::new(0.5, 0.4375, 0.5))
+                });
+                let normal = (points[1] - points[0]).cross(points[2] - points[0]);
+                if normal.z <= 0.0 {
+                    continue;
+                }
+                let depth = points.iter().map(|p| p.z).sum::<f32>() / 6.0;
+                let tint = 0.69
+                    + 0.31
+                        * normal
+                            .normalize()
+                            .dot(Vec3::new(-0.42, 0.85, 0.32))
+                            .max(0.0);
+                let vertices: [HudVertex; 6] = std::array::from_fn(|i| HudVertex {
+                    position: [0.5 + points[i].x * 0.625, 0.5 - points[i].y * 0.625],
+                    color: [tint, tint, tint, 1.0],
+                    uv: face[i].uv,
+                    tile: face[i].layer,
+                });
+                faces.push((depth, vertices));
+            }
+            faces.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+            faces
+                .into_iter()
+                .flat_map(|(_, vertices)| vertices)
+                .collect()
+        });
+        self.vertices.extend(vertices.iter().map(|v| {
+            let [u, w] = v.position;
+            HudVertex {
+                position: [
+                    2.0 * (x + size * u) / self.size[0] - 1.0,
+                    1.0 - 2.0 * (y + size * w) / self.size[1],
+                ],
+                ..*v
+            }
+        }));
+    }
+
+    fn model_face(
+        &mut self,
+        points: [[f32; 2]; 4],
+        uvs: [[f32; 2]; 4],
+        color: [f32; 4],
+        tile: u32,
+        uv_scale: [f32; 2],
+    ) {
+        self.vertices.extend([0, 1, 2, 2, 1, 3].map(|i| {
+            let [x, y] = points[i];
+            HudVertex {
+                position: [2.0 * x / self.size[0] - 1.0, 1.0 - 2.0 * y / self.size[1]],
+                color,
+                uv: [uvs[i][0] * uv_scale[0], uvs[i][1] * uv_scale[1]],
+                tile,
+            }
+        }));
+    }
+
+    fn block_icon(&mut self, [x, y, size]: [f32; 3], state: engine_core::BlockState) {
+        use block_mesh::{RIGHT_HANDED_Y_UP_CONFIG, UnorientedQuad};
+        use glam::Vec3;
+        if state == OUTPUT_BIN {
+            self.chest_icon([x, y, size]);
+            return;
+        }
+        let rotation = Self::icon_rotation();
+        let height = engine_core::content::vertical_bounds(state)[1];
+        let quad = UnorientedQuad {
+            minimum: [0; 3],
+            width: 1,
+            height: 1,
+        };
+        for face in RIGHT_HANDED_Y_UP_CONFIG.faces {
+            let normal = face.signed_normal().to_array();
+            let view_normal =
+                rotation * Vec3::new(normal[0] as f32, normal[1] as f32, normal[2] as f32);
+            if view_normal.z <= 0.0 {
+                continue;
+            }
+            let vertices = face.quad_mesh_positions(&quad, 1.0).map(|[px, py, pz]| {
+                let point = rotation * Vec3::new(px - 0.5, py * height - 0.5, pz - 0.5);
+                [
+                    x + size * (0.5 + point.x * 0.625),
+                    y + size * (0.5 - point.y * 0.625),
+                ]
+            });
+            let uvs = face.tex_coords(RIGHT_HANDED_Y_UP_CONFIG.u_flip_face, true, &quad);
+            let tint = 0.67
+                + 0.29 * view_normal.dot(Vec3::new(-0.42, 0.85, 0.32)).max(0.0)
+                + 0.08 * view_normal.dot(Vec3::new(0.55, 0.72, 0.42)).max(0.0);
+            let tile = crate::materials::surface_layer(state, normal, false);
+            let tint = tint.min(1.0);
+            self.model_face(vertices, uvs, [tint, tint, tint, 1.0], tile, [1.0; 2]);
+        }
+    }
+
+    fn quantity(&mut self, [right, bottom]: [f32; 2], count: u16, digit_size: f32) {
+        let text = count.to_string();
+        let size = digit_size * self.scale;
+        let advances = text
+            .bytes()
+            .map(|digit| font::digit(size, digit).advance)
+            .sum::<f32>();
+        for (offset, color) in [
+            (0.55 * self.scale, [0.008, 0.012, 0.019, 0.95]),
+            (0.0, TEXT),
+        ] {
+            let mut x = right - advances + offset;
+            for digit in text.bytes() {
+                let glyph = font::digit(size, digit);
+                self.glyph(x, bottom + offset, glyph, color);
+                x += glyph.advance;
+            }
+        }
+    }
+
+    fn status_track(&mut self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        let s = self.scale;
+        self.soft_rect([x, y, w, h], 1.9 * s, [0.23, 0.28, 0.32, 0.96]);
+        self.rect(
+            x + s,
+            y + s,
+            w - 2.0 * s,
+            h - 2.0 * s,
+            [0.043, 0.055, 0.071, 0.96],
+        );
+        [x + s, y + s, w - 2.0 * s, h - 2.0 * s]
+    }
+
+    fn labeled_track(&mut self, [x, y, w, h]: [f32; 4], label: &str, color: [f32; 4]) -> [f32; 4] {
+        let text_x = x + w - self.text_width(label);
+        self.text(text_x, y + (h - 9.0 * self.scale) * 0.5, label, color);
+        self.status_track([x, y, text_x - x - 6.0 * self.scale, h])
+    }
+
+    fn item_rect(&self, [x, y, w, h]: [f32; 4], equipment: bool) -> [f32; 4] {
+        let size = (h * if equipment { 0.81 } else { 0.69 }).min(w - 5.0);
+        let left = x + (w - size) / 2.0;
+        let top = y + (h - size) / 2.0 - 1.7 * self.scale;
+        [left, top, size, size]
+    }
+
+    fn stack(&mut self, rect: [f32; 4], stack: Stack) {
+        self.stack_with_size(rect, stack, false, None);
+    }
+
+    fn stack_with_size(
+        &mut self,
+        rect @ [x, y, w, h]: [f32; 4],
+        stack: Stack,
+        compact: bool,
+        pickup: Option<(HotbarPickup, f32)>,
+    ) {
+        let [left, top, size, _] = if compact {
+            let size = 0.86 * h;
+            [
+                x + (w - size) / 2.0,
+                y + (h - size) / 2.0 - self.scale,
+                size,
+                size,
+            ]
+        } else {
+            self.item_rect(rect, stack.item.equipment_slot().is_some())
+        };
+        let icon_start = self.vertices.len();
+        if let Some(tile) = crate::materials::item_sprite(stack.item) {
+            self.quad([left, top, size, size], [1.0; 4], tile);
+        } else if let Some(state) = stack.item.block() {
+            self.block_icon([left, top, size], state);
+        } else {
+            let count = ((w - 3.0) / (8.0 * self.scale)) as usize;
+            self.text(
+                x + 3.0,
+                y + h * 0.35,
+                &stack.item.label().chars().take(count).collect::<String>(),
+                TEXT,
+            );
+        }
+        if let Some((HotbarPickup::NewStack, amount)) = pickup {
+            let pivot_x = 2.0 * (left + size * 0.5) / self.size[0] - 1.0;
+            let pivot_y = 1.0 - 2.0 * (top + size * 0.75) / self.size[1];
+            let stretch = 1.0 + 0.26 * amount;
+            let lift = 3.4 * self.scale * amount / self.size[1];
+            for vertex in &mut self.vertices[icon_start..] {
+                vertex.position[0] = pivot_x + (vertex.position[0] - pivot_x) / stretch;
+                vertex.position[1] =
+                    pivot_y + (vertex.position[1] - pivot_y) * (stretch + 1.0) * 0.5 + lift;
+            }
+        }
+        if let (Some(remaining), Some(maximum)) =
+            (stack.remaining_durability(), stack.item.durability())
+            && remaining < maximum
+        {
+            self.rect(
+                x + 3.0,
+                y + h - 4.0 * self.scale,
+                w - 6.0,
+                2.0 * self.scale,
+                PANEL,
+            );
+            self.rect(
+                x + 3.0,
+                y + h - 4.0 * self.scale,
+                (w - 6.0) * f32::from(remaining) / f32::from(maximum),
+                2.0 * self.scale,
+                [0.44, 0.8, 0.39, 1.0],
+            );
+        } else if stack.count > 1 {
+            let inset = if compact { [2.3, 2.4] } else { [4.6, 4.3] };
+            let lift = match pickup {
+                Some((HotbarPickup::StackIncreased, amount)) => 3.0 * amount,
+                _ => 0.0,
+            };
+            self.quantity(
+                [
+                    x + w - inset[0] * self.scale,
+                    y + h - (inset[1] + lift) * self.scale,
+                ],
+                stack.count,
+                if compact { 9.5 } else { 13.0 },
+            );
+        }
+    }
+
+    fn pack(
+        &mut self,
+        game: &Game,
+        station: CraftingStation,
+        selected: usize,
+        cursor: Option<PhysicalPosition<f64>>,
+        hurt: f32,
+    ) {
+        let Some(player) = game.survival() else {
+            return;
+        };
+        let work = player.crafting();
+        let chest = match station {
+            CraftingStation::Chest(at) => player.output_bin(at),
+            _ => None,
+        };
+        let furnace = match station {
+            CraftingStation::Furnace(at) => player.furnace(at),
+            _ => None,
+        };
+        let furnace_slots = furnace.map_or([None; 3], engine_core::Furnace::slots);
+        let layout = PackLayout::new(self.size, station);
+        let old_scale = self.scale;
+        self.scale = layout.scale;
+        let [x, y, width, height, s] = [
+            layout.left,
+            layout.top,
+            layout.width,
+            layout.height,
+            layout.scale,
+        ];
+        let player_pack = station == CraftingStation::Player;
+        self.rect(
+            0.0,
+            0.0,
+            self.size[0],
+            self.size[1],
+            [0.012, 0.018, 0.021, 0.50],
+        );
+        let radius = if player_pack { 5.0 * s } else { 0.0 };
+        self.soft_rect(
+            [
+                x - 2.0 * s,
+                y + 4.0 * s,
+                (width + 4.0) * s,
+                (height + 4.0) * s,
+            ],
+            radius,
+            [0.004, 0.008, 0.017, 0.34],
+        );
+        self.soft_rect(
+            [x, y, width * s, height * s],
+            radius,
+            [0.06, 0.061, 0.057, 0.99],
+        );
+        self.soft_rect(
+            [x + s, y + s, (width - 2.0) * s, (height - 2.0) * s],
+            (radius - s).max(0.0),
+            [0.80, 0.80, 0.77, 1.0],
+        );
+        self.soft_rect(
+            [
+                x + 2.0 * s,
+                y + 2.0 * s,
+                (width - 4.0) * s,
+                (height - 4.0) * s,
+            ],
+            (radius - 2.0 * s).max(0.0),
+            [0.565, 0.558, 0.541, 1.0],
+        );
+        let grid_width = PackLayout::GRID_WIDTH as f32;
+        let grid_x = x + (width - grid_width) * 0.5 * s;
+        let box_inventory = matches!(station, CraftingStation::Chest(_));
+        let dividers: &[f32] = if player_pack {
+            &[]
+        } else if box_inventory {
+            &[
+                PackLayout::CHEST_BAG_TOP as f32 - (PackLayout::CHEST_BAG_GAP as f32 + 1.0) / 2.0,
+                PackLayout::CHEST_HOTBAR_TOP as f32
+                    - (PackLayout::CHEST_HOTBAR_GAP as f32 + 1.0) / 2.0,
+            ]
+        } else if matches!(station, CraftingStation::Furnace(_)) {
+            &[
+                134.0,
+                PackLayout::FURNACE_HOTBAR_TOP as f32
+                    - (PackLayout::CHEST_HOTBAR_GAP as f32 + 1.0) / 2.0,
+            ]
+        } else {
+            &[137.0, 246.0]
+        };
+        for (i, &offset) in dividers.iter().enumerate() {
+            let color = if box_inventory && i == 0 {
+                [0.24, 0.24, 0.22, 1.0]
+            } else {
+                [0.32, 0.32, 0.30, 0.82]
+            };
+            self.rect(grid_x, y + offset * s, grid_width * s, s, color);
+        }
+        if box_inventory {
+            self.text(grid_x, y + 12.0 * s, "Chest", [0.10, 0.10, 0.09, 1.0]);
+        } else if let Some(furnace) = furnace {
+            let label = [0.10, 0.10, 0.09, 1.0];
+            let module = player.smelter_module();
+            self.text(grid_x, y + 12.0 * s, "Furnace", label);
+            let status = furnace.condition(module);
+            self.text(
+                x + (width - 12.0) * s - self.text_width(status),
+                y + 12.0 * s,
+                status,
+                label,
+            );
+            let flame = crate::materials::surface_layer(FIRE, [0, 0, 1], false);
+            let tint = if furnace.heat_left != 0 {
+                [1.0; 4]
+            } else {
+                [0.26, 0.25, 0.23, 0.55]
+            };
+            self.quad(
+                [x + 98.0 * s, y + 70.0 * s, 18.0 * s, 18.0 * s],
+                tint,
+                flame,
+            );
+            let seconds = f32::from(furnace.heat_left) * TICK_INTERVAL.as_secs_f32();
+            let remaining = format!("{seconds:.1}s");
+            self.text(
+                x + 91.0 * s - self.text_width(&remaining),
+                y + 75.0 * s,
+                &remaining,
+                label,
+            );
+
+            let [ax, ay] = [x + 139.0 * s, y + 80.0 * s];
+            let progress = furnace.progress_fraction(module).unwrap_or(0.0);
+            let percentage = format!("{:.0}%", (progress * 100.0).min(99.0));
+            self.text(
+                ax + 26.0 * s - self.text_width(&percentage) * 0.5,
+                ay + 11.0 * s,
+                &percentage,
+                label,
+            );
+            self.rect(ax, ay - 3.0 * s, 43.0 * s, 6.0 * s, [0.25, 0.27, 0.26, 1.0]);
+            self.rect(ax, ay - 3.0 * s, 43.0 * s * progress, 6.0 * s, ACTIVE);
+            self.polygon(
+                &[
+                    [ax + 43.0 * s, ay - 6.0 * s],
+                    [ax + 52.0 * s, ay],
+                    [ax + 43.0 * s, ay + 6.0 * s],
+                ],
+                label,
+            );
+        } else if station.edge() > 0 {
+            let [equipment_x, preview_y, slot_width, _] =
+                layout.slot(station, InventorySlot::Equipment(0));
+            let preview_x = equipment_x + slot_width + PackLayout::PREVIEW_GAP as f32 * s;
+            let [preview_width, preview_height] = if player_pack {
+                [94.0 * s, 140.0 * s]
+            } else {
+                [PackLayout::PREVIEW_WIDTH as f32 * s, 122.0 * s]
+            };
+            self.soft_rect(
+                [preview_x, preview_y, preview_width, preview_height],
+                3.0 * s,
+                [0.21, 0.21, 0.19, 1.0],
+            );
+            self.soft_rect(
+                [
+                    preview_x + s,
+                    preview_y + s,
+                    preview_width - 2.0 * s,
+                    preview_height - 2.0 * s,
+                ],
+                2.0 * s,
+                [0.008, 0.011, 0.014, 1.0],
+            );
+            let [result_x, result_y, _, result_h] = layout.slot(station, InventorySlot::Result);
+            if player_pack {
+                let [craft_x, craft_y, _, _] = layout.slot(station, InventorySlot::Grid(0));
+                self.text(
+                    craft_x,
+                    craft_y - 18.0 * s,
+                    "Crafting",
+                    [0.10, 0.10, 0.09, 1.0],
+                );
+            }
+            let [input_x, _, input_w, _] =
+                layout.slot(station, InventorySlot::Grid(station.edge() - 1));
+            let input_edge = input_x + input_w;
+            let arrow_y = result_y + result_h * 0.5;
+            let arrow_center = (input_edge + result_x) * 0.5;
+            let half_arrow = ((result_x - input_edge) * 0.5 - 2.0 * s).min(8.5 * s);
+            let arrow_tip = arrow_center + half_arrow;
+            let arrow_head = arrow_tip - 5.0 * s;
+            let arrow = [0.205, 0.202, 0.190, 1.0];
+            let arrow_start = arrow_center - half_arrow;
+            self.rect(
+                arrow_start,
+                arrow_y - s,
+                arrow_head - arrow_start,
+                2.0 * s,
+                arrow,
+            );
+            self.polygon(
+                &[
+                    [arrow_head, arrow_y - 4.0 * s],
+                    [arrow_tip, arrow_y],
+                    [arrow_head, arrow_y + 4.0 * s],
+                ],
+                arrow,
+            );
+            let [cx, cy] = [
+                preview_x + preview_width * 0.5,
+                preview_y + preview_height * 0.5,
+            ];
+            let eye_y = cy - 32.0 * s;
+            let look = cursor.map_or([0.18, 0.0], |pos| {
+                [
+                    ((pos.x as f32 - cx) / (115.0 * s)).atan(),
+                    ((pos.y as f32 - eye_y) / (88.0 * s)).atan(),
+                ]
+            });
+            let held = [player.inventory().slots()[selected], work.offhand()]
+                .map(|stack| stack.map(|s| s.item));
+            let mut faces = crate::actor::preview(look, work.equipment(), held);
+            faces.retain(|face| face.normal.z > 0.0);
+            let depth = |face: &crate::actor::Face| face.points.iter().map(|p| p.z).sum::<f32>();
+            faces.sort_by(|a, b| depth(a).total_cmp(&depth(b)));
+            for face in faces {
+                self.model_face(
+                    face.points
+                        .map(|p| [cx + p.x * 51.0 * s, cy - p.y * 51.0 * s]),
+                    face.uv,
+                    face.color(1.0, hurt),
+                    face.tile,
+                    [1.0; 2],
+                );
+            }
+        }
+        let result = work.result(station);
+        let hovered_slot = cursor.and_then(|pos| layout.slot_at(station, pos));
+        let highlight = hovered_slot.map(|slot| layout.slot(station, slot));
+        for slot in PackLayout::slots(station) {
+            let rect = layout.slot(station, slot);
+            if let InventorySlot::Furnace(i) = slot {
+                self.furnace_well(rect, i);
+            } else {
+                self.well(rect, slot == InventorySlot::Result && result.is_some());
+            }
+        }
+        if let Some(rect) = highlight {
+            self.slot_hover_back(rect);
+        }
+        let mut hover = None;
+        for slot in PackLayout::slots(station) {
+            let rect = layout.slot(station, slot);
+            let stack = match slot {
+                InventorySlot::Bag(i) => player.inventory().slots()[i],
+                InventorySlot::Grid(i) => work.grid()[i],
+                InventorySlot::Chest(i) => chest.and_then(|bin| bin.slots()[i]),
+                InventorySlot::Furnace(i) => furnace_slots[i],
+                InventorySlot::Equipment(i) => work.equipment()[i],
+                InventorySlot::Offhand => work.offhand(),
+                InventorySlot::Result => result,
+            };
+            if let Some(stack) = stack {
+                self.stack(rect, stack);
+                if hovered_slot == Some(slot) {
+                    hover = Some(stack);
+                }
+            } else {
+                self.slot_hint(rect, slot);
+            }
+        }
+        if let Some(rect) = highlight {
+            self.slot_hover_front(rect);
+        }
+        if let Some(pos) = cursor {
+            let [cx, cy] = [pos.x as f32, pos.y as f32];
+            if let Some(stack) = work.cursor() {
+                self.stack([cx - 10.0 * s, cy - 12.0 * s, 28.0 * s, 28.0 * s], stack);
+            } else if let Some(stack) = hover {
+                let label = stack.item.label();
+                let width = self.text_width(label) + 10.0 * s;
+                let height = 19.0 * s;
+                let x = (cx + 16.0 * s).min(self.size[0] - width - 2.0);
+                let y = (cy + 11.0 * s).min(self.size[1] - height - s);
+                self.soft_rect([x, y, width, height], 2.0 * s, [0.17, 0.30, 0.26, 1.0]);
+                self.soft_rect(
+                    [x + s, y + s, width - 2.0 * s, height - 2.0 * s],
+                    s,
+                    [0.021, 0.031, 0.035, 0.98],
+                );
+                self.text(x + 5.0 * s, y + 5.0 * s, label, TEXT);
+            }
+        }
+        self.scale = old_scale;
+    }
+}
+
+pub fn compose(
+    (width, height): (u32, u32),
+    game: &Game,
+    hit: Option<RayHit>,
+    slot: usize,
+    hotbar_position: f32,
+    hotbar_pickups: [Option<(HotbarPickup, f32)>; 9],
+    recipes: Option<(usize, Option<Item>)>,
+    notice: &str,
+    runtime_lab: bool,
+    debug: Option<DebugView>,
+    return_to_launcher: bool,
+    inventory: Option<(CraftingStation, Option<PhysicalPosition<f64>>)>,
+    mining: Option<f32>,
+    damage_trail: f32,
+    hurt: f32,
+    submerged: bool,
+) -> Vec<HudVertex> {
+    let [width, height] = [width as f32, height as f32];
+    let scale = overlay_scale(width);
+    let mut canvas = Canvas {
+        size: [width, height],
+        vertices: Vec::new(),
+        scale,
+    };
+    let Some(survival) = game.survival() else {
+        if return_to_launcher {
+            canvas.worlds_button();
+        }
+        return canvas.vertices;
+    };
+    if survival.health() < 20.0 {
+        canvas.quad(
+            [0.0, 0.0, width, height],
+            wound_vignette(survival.health()),
+            VIGNETTE_TILE,
+        );
+    }
+    if let Some((station, cursor)) = inventory
+        && survival.is_alive()
+    {
+        canvas.pack(game, station, slot, cursor, hurt);
+        return canvas.vertices;
+    }
+    if let Some(view) = debug {
+        canvas.debug_panel(game, view);
+    }
+    if return_to_launcher {
+        canvas.worlds_button();
+    }
+    let lab_controls = runtime_lab && debug.is_some() && recipes.is_none();
+    if lab_controls {
+        canvas.runtime_lab(survival.smelter_module());
+    }
+    if survival.is_alive()
+        && let Some(probe) = hit.and_then(|target| Probe::read(game, target))
+    {
+        canvas.probe(
+            probe,
+            recipes.is_some(),
+            debug.is_some() || return_to_launcher,
+            mining,
+        );
+    }
+
+    let width_per_slot = ((width - 32.0) / 9.0).min(30.0 * scale);
+    let start = (width - width_per_slot * 9.0) / 2.0;
+    let hotbar_scale = inventory_gui_scale([width, height]);
+    let y = status_hud_base(height, scale, hotbar_scale);
+    if !notice.is_empty() && survival.is_alive() {
+        let text_width = canvas.text_width(notice).min(width - 32.0);
+        let left = (width - text_width) / 2.0;
+        canvas.rect(
+            left - 5.0 * scale,
+            y - 75.0 * scale,
+            text_width + 10.0 * scale,
+            13.0 * scale,
+            PANEL,
+        );
+        canvas.text(left, y - 73.0 * scale, notice, TEXT);
+    }
+    let half = width_per_slot * 4.5 - 6.0;
+    let right = start + half + 12.0;
+    let meters_y = y - 31.0 * scale;
+    let [hx, hy, hw, hh] = canvas.labeled_track(
+        [start, meters_y, half, 10.0 * scale],
+        &format!("{:.1}", survival.health()),
+        [1.0, 0.77, 0.80, 1.0],
+    );
+    canvas.rect(
+        hx,
+        hy,
+        hw * damage_trail / 20.0,
+        hh,
+        [0.97, 0.65, 0.52, 1.0],
+    );
+    canvas.rect(
+        hx,
+        hy,
+        hw * survival.health() / 20.0,
+        hh,
+        [0.84, 0.20, 0.30, 1.0],
+    );
+    let [fx, fy, fw, fh] = canvas.labeled_track(
+        [right, meters_y, half, 10.0 * scale],
+        &format!("{:.1}", survival.food()),
+        [1.0, 0.86, 0.65, 1.0],
+    );
+    canvas.rect(
+        fx,
+        fy,
+        fw * survival.food() / 20.0,
+        fh,
+        [0.78, 0.39, 0.15, 1.0],
+    );
+    canvas.rect(
+        fx,
+        fy,
+        fw * survival.saturation() / 20.0,
+        fh,
+        [1.0, 0.82, 0.47, 0.43],
+    );
+    canvas.labeled_track(
+        [start, y - 43.0 * scale, half, 7.0 * scale],
+        "Condition",
+        MUTED,
+    );
+    canvas.labeled_track(
+        [right, y - 43.0 * scale, half, 7.0 * scale],
+        "Hydration",
+        MUTED,
+    );
+    if submerged || survival.air() < 300 {
+        let seconds = f32::from(survival.air()) * TICK_INTERVAL.as_secs_f32();
+        let [ax, ay, aw, ah] = canvas.labeled_track(
+            [start, y - 55.0 * scale, half, 8.0 * scale],
+            &format!("{seconds:.1}s"),
+            TEXT,
+        );
+        let tint = if survival.air() < 60 {
+            [1.0, 0.49, 0.27, 1.0]
+        } else {
+            [0.20, 0.68, 1.0, 1.0]
+        };
+        canvas.rect(ax, ay, aw * f32::from(survival.air()) / 300.0, ah, tint);
+    }
+    if survival.burning() {
+        canvas.text(right, y - 55.0 * scale, "Burning", [1.0, 0.48, 0.25, 1.0]);
+    }
+    canvas.hotbar(
+        &survival.inventory().slots()[..9],
+        hotbar_position,
+        hotbar_scale,
+        hotbar_pickups,
+    );
+    if let Some(stack) = survival.inventory().slots()[slot] {
+        let label = stack.item.label();
+        let text_width = canvas.text_width(label);
+        let left = (width - text_width) / 2.0;
+        canvas.rect(
+            left - 5.0 * scale,
+            y - 17.0 * scale,
+            text_width + 10.0 * scale,
+            12.0 * scale,
+            PANEL,
+        );
+        canvas.text(left, y - 16.0 * scale, label, TEXT);
+    }
+    if lab_controls {
+        let [x, y] = world_actions_origin([width, height], scale);
+        for (index, &(_, label)) in WORLD_ACTIONS.iter().enumerate() {
+            let x = x + index as f32 * 79.0 * scale;
+            canvas.rect(x, y, 77.0 * scale, 14.0 * scale, PANEL);
+            canvas.text(x + 8.0 * scale, y + 3.0 * scale, label, TEXT);
+        }
+    }
+
+    if let Some((recipe, item)) = recipes {
+        let line = 11.0 * scale;
+        let [x, panel_width] = recipe_panel(width, scale);
+        let y = 12.0;
+        canvas.rect(x, y, panel_width, (208.0 * scale).min(height - 24.0), PANEL);
+        let x = x + 10.0;
+        let heading = item.map_or_else(
+            || "RECIPES".into(),
+            |item| format!("RECIPES: {}", item.label()),
+        );
+        canvas.text(x, y + 9.0, &heading, ACTIVE);
+        let mut last_row = 1;
+        let mut active = None;
+        let start = recipe_page(recipe, item);
+        for (row, (index, entry)) in recipe_entries(item)
+            .skip(start)
+            .take(RECIPE_ROWS)
+            .enumerate()
+        {
+            last_row = row + 1;
+            if index == recipe {
+                active = Some(entry);
+            }
+            let available = entry
+                .ingredients
+                .iter()
+                .all(|needed| survival.inventory().count(needed.item) >= needed.count);
+            let line_color = if index == recipe {
+                ACTIVE
+            } else if available {
+                TEXT
+            } else {
+                MUTED
+            };
+            canvas.text(
+                x,
+                y + 15.0 + last_row as f32 * line,
+                &format!(
+                    "{} {} x{}",
+                    if recipe == index { ">" } else { " " },
+                    entry.result.item.label(),
+                    entry.result.count,
+                ),
+                line_color,
+            );
+        }
+        if let Some(entry) = active {
+            for (index, needed) in entry.ingredients.iter().enumerate() {
+                canvas.text(
+                    x,
+                    y + 20.0 + (last_row + index + 1) as f32 * line,
+                    &format!(
+                        "{} {}/{}",
+                        needed.item.label(),
+                        survival.inventory().count(needed.item),
+                        needed.count,
+                    ),
+                    TEXT,
+                );
+            }
+        } else {
+            canvas.text(x, y + 15.0 + line, "No crafting recipes", MUTED);
+        }
+        for (offset, label, width) in [
+            (0.0, "Prev", 55.0),
+            (58.0, "Next", 55.0),
+            (116.0, "Craft", 79.0),
+        ] {
+            canvas.rect(
+                x + offset * scale,
+                y + 177.0 * scale,
+                width * scale,
+                19.0 * scale,
+                [0.078, 0.114, 0.135, 1.0],
+            );
+            canvas.text(x + (offset + 7.0) * scale, y + 183.0 * scale, label, TEXT);
+        }
+    }
+
+    if !survival.is_alive() {
+        let [x, y] = respawn_panel(canvas.size, scale);
+        canvas.rect(x, y, 184.0 * scale, 55.0 * scale, PANEL);
+        canvas.text(x + 14.0 * scale, y + 12.0 * scale, "Player down", ACTIVE);
+        canvas.rect(
+            x + 14.0 * scale,
+            y + 27.0 * scale,
+            156.0 * scale,
+            19.0 * scale,
+            [0.16, 0.21, 0.23, 1.0],
+        );
+        canvas.text(x + 21.0 * scale, y + 32.0 * scale, "Respawn", TEXT);
+    }
+    canvas.vertices
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+    use engine_core::content::{FURNACE, STONE};
+
+    fn canvas() -> Canvas {
+        Canvas {
+            size: [480.0, 300.0],
+            vertices: Vec::new(),
+            scale: 2.0,
+        }
+    }
+
+    #[test]
+    fn probe_appends_a_single_blue_row_without_moving_the_icon_or_title() {
+        let render = |mining| {
+            let mut canvas = canvas();
+            canvas.probe(
+                Probe {
+                    state: STONE,
+                    name: "Stone".into(),
+                    status: String::new(),
+                    icon_tile: None,
+                    progress: None,
+                    slots: Vec::new(),
+                },
+                false,
+                false,
+                mining,
+            );
+            canvas.vertices
+        };
+        let idle = render(None);
+        let working = render(Some(0.4));
+        let finished = render(Some(1.0));
+        assert!(!idle.iter().any(|vertex| vertex.color == MINING_BLUE));
+        assert_eq!(working.len(), idle.len() + 12);
+        let fill_width = |vertices: &[HudVertex]| {
+            let fill = &vertices[vertices.len() - 6..];
+            assert!(fill.iter().all(|vertex| vertex.color == MINING_BLUE));
+            [
+                fill[0].position[0],
+                fill[1].position[0] - fill[0].position[0],
+            ]
+        };
+        let [left, partial] = fill_width(&working);
+        let [full_left, full] = fill_width(&finished);
+        assert_eq!(left, full_left);
+        assert!((partial - full * 0.4).abs() < 0.0001);
+        let icon_and_text = idle.iter().filter(|v| v.tile != u32::MAX);
+        assert!(
+            icon_and_text
+                .zip(working.iter().filter(|v| v.tile != u32::MAX))
+                .all(|(a, b)| a.position == b.position && a.tile == b.tile)
+        );
+    }
+
+    #[test]
+    fn probe_shows_furnace_slots_and_keeps_empty_output_blank() {
+        let mut snapshot = Game::runtime_lab().snapshot();
+        let furnace = engine_core::BlockPosition([5, 1, 5]);
+        let target = |block| RayHit {
+            block,
+            face: [0, 0, 1],
+            selection: [[0.0; 3], [1.0; 3]],
+        };
+        let running = Game::runtime_lab();
+        let probe = Probe::read(&running, target(furnace)).unwrap();
+        assert_eq!(probe.name, "Furnace");
+        assert!(probe.status.contains("Processing"));
+        assert_eq!(probe.slots.len(), 3);
+        assert_eq!(probe.slots[0].unwrap().item, Item::IronOre);
+        assert_eq!(probe.slots[1].unwrap().item, Item::Coal);
+        assert!(probe.slots[2].is_none());
+        assert!(!probe.status.contains("Output"));
+
+        snapshot.player.crouched = true;
+        let mut viewing = Game::restore(snapshot).unwrap();
+        viewing.step(
+            engine_core::Motion {
+                sneak: true,
+                ..Default::default()
+            },
+            &[],
+        );
+        let probe = Probe::read(&viewing, target(furnace)).unwrap();
+        assert!(probe.progress.unwrap() > 0.0);
+        assert_eq!(probe.slots[0].unwrap().item, Item::IronOre);
+        assert_eq!(probe.slots[1].unwrap().item, Item::Coal);
+        assert_eq!(
+            Probe::read(&viewing, target(engine_core::BlockPosition([0, 0, 0])))
+                .unwrap()
+                .name,
+            "Stone"
+        );
+        assert!(Probe::read(&viewing, target(engine_core::BlockPosition([0, 1, 0]))).is_none());
+    }
+
+    #[test]
+    fn chest_grid_has_uniform_slots_with_larger_group_gaps_and_shared_hit_bounds() {
+        let station = CraftingStation::Chest(engine_core::BlockPosition([0, 0, 0]));
+        let layout = PackLayout::new([976.0, 730.0], station);
+        let [x, y, w, h] = layout.slot(station, InventorySlot::Chest(0));
+        let columns = layout.slot(station, InventorySlot::Chest(1));
+        let gap = columns[0] - x - w;
+        assert_eq!(gap, 3.0 * layout.scale);
+        let rows = [
+            InventorySlot::Chest(0),
+            InventorySlot::Chest(9),
+            InventorySlot::Chest(18),
+            InventorySlot::Bag(9),
+            InventorySlot::Bag(18),
+            InventorySlot::Bag(27),
+            InventorySlot::Bag(0),
+        ];
+        for (pair, expected_gap) in rows.windows(2).zip([3.0, 3.0, 5.0, 3.0, 3.0, 6.0]) {
+            assert_eq!(
+                layout.slot(station, pair[1])[1] - layout.slot(station, pair[0])[1] - h,
+                expected_gap * layout.scale
+            );
+        }
+        assert_eq!(
+            pack_slot_at(
+                (976, 730),
+                station,
+                PhysicalPosition::new(f64::from(x + w + gap / 2.0), f64::from(y + h / 2.0))
+            ),
+            None
+        );
+        let [x, y, w, h] = layout.slot(station, InventorySlot::Chest(26));
+        assert_eq!(
+            pack_slot_at(
+                (976, 730),
+                station,
+                PhysicalPosition::new(f64::from(x + w / 2.0), f64::from(y + h / 2.0))
+            ),
+            Some(InventorySlot::Chest(26))
+        );
+    }
+
+    #[test]
+    fn open_inventories_draw_the_same_slots_when_the_active_hotbar_index_changes() {
+        let game = Game::survival_world(1122);
+        assert!(
+            game.survival().unwrap().inventory().slots()[7..9]
+                .iter()
+                .all(Option::is_none)
+        );
+        for station in [
+            CraftingStation::Player,
+            CraftingStation::Chest(engine_core::BlockPosition([0, 0, 0])),
+        ] {
+            let mut first = canvas();
+            let mut last = canvas();
+            first.pack(&game, station, 7, None, 0.0);
+            last.pack(&game, station, 8, None, 0.0);
+            assert_eq!(
+                bytemuck::cast_slice::<HudVertex, u8>(&first.vertices),
+                bytemuck::cast_slice::<HudVertex, u8>(&last.vertices)
+            );
+        }
+    }
+
+    #[test]
+    fn pack_slots_and_hit_testing_follow_each_layout() {
+        let size = (976, 730);
+        for station in [
+            CraftingStation::Player,
+            CraftingStation::Table(engine_core::BlockPosition([0, 0, 0])),
+        ] {
+            let layout = PackLayout::new([976.0, 730.0], station);
+            let equipment = layout.slot(station, InventorySlot::Equipment(0));
+            let result = layout.slot(station, InventorySlot::Result);
+            let offhand = layout.slot(station, InventorySlot::Offhand);
+            let first_input = layout.slot(station, InventorySlot::Grid(0));
+            assert_eq!(equipment[0], layout.slot(station, InventorySlot::Bag(9))[0]);
+            let result_offset = if station == CraftingStation::Player {
+                4.0 * layout.scale
+            } else {
+                0.0
+            };
+            assert_eq!(
+                result[0] - layout.slot(station, InventorySlot::Bag(17))[0],
+                result_offset
+            );
+            assert!(offhand[0] + offhand[2] + 3.0 * layout.scale <= first_input[0]);
+            for slot in PackLayout::slots(station) {
+                let [x, y, w, h] = layout.slot(station, slot);
+                let pointer = PhysicalPosition::new(f64::from(x + w / 2.0), f64::from(y + h / 2.0));
+                assert_eq!(pack_slot_at(size, station, pointer), Some(slot));
+            }
+        }
+    }
+
+    #[test]
+    fn player_panel_uses_gui_units_at_both_window_scales() {
+        let station = CraftingStation::Player;
+        for (size, gui_scale) in [((480, 300), 1.0), ((976, 730), 3.0)] {
+            let layout = PackLayout::new([size.0 as f32, size.1 as f32], station);
+            assert_eq!(layout.width * layout.scale, 176.0 * gui_scale);
+            assert_eq!(layout.height * layout.scale, 166.0 * gui_scale);
+            let [x, y, w, h] = layout.slot(station, InventorySlot::Bag(9));
+            assert_eq!([w, h], [16.0 * gui_scale; 2]);
+            assert_eq!(
+                layout.slot(station, InventorySlot::Bag(10))[0] - x,
+                18.0 * gui_scale
+            );
+            assert_eq!(
+                layout.slot(station, InventorySlot::Bag(0))[1] - y,
+                58.0 * gui_scale
+            );
+            let point = |dx| PhysicalPosition::new(f64::from(x + w + dx), f64::from(y + h / 2.0));
+            assert_eq!(
+                pack_slot_at(size, station, point(0.0)),
+                Some(InventorySlot::Bag(9))
+            );
+            assert_eq!(
+                pack_slot_at(size, station, point(gui_scale)),
+                Some(InventorySlot::Bag(10))
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_actions_remain_clickable_above_the_hotbar() {
+        for size in [(480, 300), (976, 730), (1920, 1080)] {
+            let viewport = [size.0 as f32, size.1 as f32];
+            let scale = overlay_scale(viewport[0]);
+            let [x, y] = world_actions_origin(viewport, scale);
+            let base = status_hud_base(viewport[1], scale, inventory_gui_scale(viewport));
+            assert!(y + 14.0 * scale < base - 75.0 * scale);
+            for (index, &(key, _)) in WORLD_ACTIONS.iter().enumerate() {
+                let pointer = PhysicalPosition::new(
+                    f64::from(x + (index as f32 * 79.0 + 38.0) * scale),
+                    f64::from(y + 7.0 * scale),
+                );
+                assert_eq!(control_at(size, pointer, false, true, true), Some(key));
+            }
+        }
+    }
+
+    #[test]
+    fn armor_and_its_placeholder_share_the_item_quad() {
+        let mut hint = canvas();
+        let mut gear = canvas();
+        let layout = PackLayout::new(hint.size, CraftingStation::Player);
+        let slot = InventorySlot::Equipment(0);
+        let rect = layout.slot(CraftingStation::Player, slot);
+        assert_eq!(
+            &rect[2..],
+            &layout.slot(CraftingStation::Player, InventorySlot::Bag(9))[2..]
+        );
+        hint.slot_hint(rect, slot);
+        gear.stack(rect, Stack::new(Item::WorkHelmet, 1));
+        assert_eq!(hint.vertices.len(), 6);
+        assert!(
+            hint.vertices
+                .iter()
+                .map(|v| v.position)
+                .eq(gear.vertices.iter().map(|v| v.position))
+        );
+        assert_ne!(hint.vertices[0].tile, gear.vertices[0].tile);
+    }
+
+    #[test]
+    fn block_icon_projects_front_east_and_top_faces() {
+        let mut hud = canvas();
+        hud.block_icon([5.0, 5.0, 24.0], FURNACE);
+        let front = crate::materials::surface_layer(FURNACE, [0, 0, -1], false);
+        let east = crate::materials::surface_layer(FURNACE, [1, 0, 0], false);
+        let top = crate::materials::surface_layer(FURNACE, [0, 1, 0], false);
+        let average_x = |layer| {
+            hud.vertices
+                .iter()
+                .filter(|v| v.tile == layer)
+                .map(|v| v.position[0])
+                .sum::<f32>()
+                / 6.0
+        };
+        assert_eq!(hud.vertices.len(), 18);
+        assert_eq!(hud.vertices.iter().filter(|v| v.tile == top).count(), 6);
+        assert!(average_x(east) < average_x(front));
+    }
+
+    #[test]
+    fn chest_icon_shows_the_latch_and_body() {
+        let mut hud = canvas();
+        hud.block_icon([5.0, 5.0, 24.0], OUTPUT_BIN);
+        let latch = crate::materials::BIN_LATCH;
+        let front = crate::materials::bin_layer([0, 0, -1], false);
+        assert!(hud.vertices.iter().any(|v| v.tile == latch));
+        assert!(hud.vertices.iter().any(|v| v.tile == front));
+    }
+
+    #[test]
+    fn pickup_bounces_the_icon_or_the_count_for_the_matching_slot_change() {
+        let render = |count, pickup| {
+            let mut hud = canvas();
+            hud.stack_with_size(
+                [4.0, 4.0, 40.0, 40.0],
+                Stack::new(Item::Stone, count),
+                false,
+                pickup,
+            );
+            hud.vertices
+        };
+        let idle_single = render(1, None);
+        let new = render(1, Some((HotbarPickup::NewStack, 1.0)));
+        assert_eq!(new.len(), idle_single.len());
+        assert_ne!(new[0].position, idle_single[0].position);
+        assert!(new.iter().all(|v| v.tile != font::GLYPH_TILE));
+
+        let idle_stack = render(12, None);
+        let split = idle_single.len();
+        let grown = render(12, Some((HotbarPickup::StackIncreased, 1.0)));
+        assert!(
+            grown[..split]
+                .iter()
+                .zip(&idle_stack[..split])
+                .all(|(a, b)| a.position == b.position)
+        );
+        assert!(
+            grown[split..]
+                .iter()
+                .zip(&idle_stack[split..])
+                .all(|(a, b)| { a.position[0] == b.position[0] && a.position[1] > b.position[1] })
+        );
+
+        let new_stack = render(12, Some((HotbarPickup::NewStack, 1.0)));
+        assert!(
+            new_stack[split..]
+                .iter()
+                .zip(&idle_stack[split..])
+                .all(|(a, b)| a.position == b.position)
+        );
+    }
+
+    #[test]
+    fn stack_count_draws_two_native_size_digits_and_their_shadows() {
+        let mut hud = canvas();
+        let rect = [4.0, 4.0, 40.0, 40.0];
+        hud.stack(rect, Stack::new(Item::Stone, 64));
+        let mut single = canvas();
+        single.stack(rect, Stack::new(Item::Stone, 1));
+        let coordinates = |v: &HudVertex| (v.position, v.tile);
+        assert!(
+            single.vertices.iter().map(coordinates).eq(hud
+                .vertices
+                .iter()
+                .take(single.vertices.len())
+                .map(coordinates))
+        );
+        assert_eq!(
+            hud.vertices
+                .iter()
+                .filter(|v| v.tile == font::GLYPH_TILE)
+                .count(),
+            24
+        );
+        assert!(
+            hud.vertices
+                .iter()
+                .any(|v| v.tile == crate::materials::surface_layer(STONE, [0, 1, 0], false))
+        );
+    }
+
+    #[test]
+    fn text_glyph_uses_one_screen_pixel_per_atlas_texel() {
+        let mut hud = canvas();
+        hud.text(12.4, 7.3, "A", TEXT);
+        let [first, right, bottom, ..] = hud.vertices.as_slice() else {
+            panic!("a glyph quad")
+        };
+        assert_eq!(first.tile, font::GLYPH_TILE);
+        let screen_width = (right.position[0] - first.position[0]) * hud.size[0] / 2.0;
+        let screen_height = (first.position[1] - bottom.position[1]) * hud.size[1] / 2.0;
+        assert!((screen_width - (right.uv[0] - first.uv[0])).abs() < 0.001);
+        assert!((screen_height - (bottom.uv[1] - first.uv[1])).abs() < 0.001);
+    }
+
+    #[test]
+    fn health_loss_holds_then_retracts_and_healing_resets_the_trail() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let mut trail = DamageTrail::default();
+        assert_eq!(trail.update(19.5, start), 19.5);
+        assert_eq!(trail.update(17.3, start + Duration::from_millis(10)), 19.5);
+        let mid = trail.update(17.3, start + Duration::from_millis(350));
+        assert!((17.3..19.5).contains(&mid));
+        assert_eq!(trail.update(17.3, start + Duration::from_secs(1)), 17.3);
+        assert_eq!(trail.update(19.1, start + Duration::from_secs(1)), 19.1);
+    }
+
+    #[test]
+    fn wound_vignette_darkens_with_loss_and_reddens_below_four_health() {
+        let full = wound_vignette(20.0);
+        let half = wound_vignette(10.0);
+        let boundary = wound_vignette(4.0);
+        let critical = wound_vignette(1.0);
+        assert_eq!(full, [0.0; 4]);
+        assert!(0.0 < half[3] && half[3] < boundary[3] && boundary[3] < critical[3]);
+        assert_eq!(boundary[0], 0.0);
+        assert!(critical[0] > 0.0);
+    }
+}

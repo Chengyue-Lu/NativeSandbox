@@ -1,0 +1,329 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{BlockPosition, BlockSample, DenseSection, World};
+
+pub(crate) const MAX_AIR: u16 = 300;
+const fn full_air() -> u16 {
+    MAX_AIR
+}
+const FOOD_INTERVAL: u8 = 80;
+const FAST_HEAL_INTERVAL: u8 = 10;
+pub(crate) const EXHAUSTION_POINT: u32 = 10_000;
+const FOOD_POINT: u32 = 4 * EXHAUSTION_POINT;
+const BURN_INTERVAL: u8 = 20;
+const BURN_DURATION: u8 = 80;
+const UNITS_PER_BLOCK: i32 = 256;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DamageKind {
+    Fall { large: bool },
+    Burn,
+    Drown,
+    Starve,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(try_from = "f32", into = "f32")]
+pub(crate) struct Points(u8);
+
+impl Points {
+    pub(crate) const FULL: Self = Self::whole(20);
+
+    pub(crate) const fn whole(value: u8) -> Self {
+        Self(value * 10)
+    }
+
+    fn gain(&mut self, value: Self) {
+        self.0 = self.0.saturating_add(value.0).min(Self::FULL.0);
+    }
+
+    fn drain(&mut self, value: Self) -> Self {
+        let remaining = value.0.saturating_sub(self.0);
+        self.0 = self.0.saturating_sub(value.0);
+        Self(remaining)
+    }
+}
+
+impl From<Points> for f32 {
+    fn from(value: Points) -> Self {
+        f32::from(value.0) / 10.0
+    }
+}
+
+impl TryFrom<f32> for Points {
+    type Error = &'static str;
+
+    fn try_from(value: f32) -> Result<Self, Self::Error> {
+        let scaled = value * 10.0;
+        if (0.0..=20.0).contains(&value) && (scaled - scaled.round()).abs() < 0.001 {
+            Ok(Self(scaled.round() as u8))
+        } else {
+            Err("expected a vital value from 0 to 20 in tenths")
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub(crate) struct FoodPoints(u32);
+
+impl FoodPoints {
+    pub(crate) const FULL: Self = Self::whole(20);
+
+    pub(crate) const fn whole(value: u8) -> Self {
+        Self(value as u32 * FOOD_POINT)
+    }
+
+    fn drain(&mut self, units: u32) -> u32 {
+        let remainder = units.saturating_sub(self.0);
+        self.0 = self.0.saturating_sub(units);
+        remainder
+    }
+}
+
+impl From<FoodPoints> for f64 {
+    fn from(value: FoodPoints) -> Self {
+        f64::from(value.0) / f64::from(FOOD_POINT)
+    }
+}
+
+impl From<FoodPoints> for f32 {
+    fn from(value: FoodPoints) -> Self {
+        f64::from(value) as f32
+    }
+}
+
+impl TryFrom<f64> for FoodPoints {
+    type Error = &'static str;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        if (0.0..=20.0).contains(&value) {
+            Ok(Self((value * f64::from(FOOD_POINT)).round() as u32))
+        } else {
+            Err("expected a food value from 0 to 20")
+        }
+    }
+}
+
+pub(crate) fn feed(food: &mut FoodPoints, saturation: &mut FoodPoints) {
+    food.0 = (food.0 + 5 * FOOD_POINT).min(FoodPoints::FULL.0);
+    saturation.0 = (saturation.0 + 6 * FOOD_POINT).min(food.0);
+}
+
+pub(crate) fn spend_food(food: &mut FoodPoints, saturation: &mut FoodPoints, units: u32) {
+    food.drain(saturation.drain(units));
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct Vitals {
+    pub(crate) health: Points,
+    pub(crate) spawn: Option<BlockPosition>,
+    food_timer: u8,
+    #[serde(
+        default,
+        rename = "exhaustion",
+        skip_serializing_if = "Option::is_none"
+    )]
+    legacy_exhaustion: Option<u32>,
+    fall_origin: Option<i32>,
+    #[serde(default)]
+    burn_left: u8,
+    #[serde(default)]
+    burn_wait: u8,
+    #[serde(default = "full_air")]
+    pub(crate) air: u16,
+    #[serde(default)]
+    drown_ticks: u8,
+}
+
+impl Default for Vitals {
+    fn default() -> Self {
+        Self {
+            health: Points::FULL,
+            spawn: None,
+            food_timer: 0,
+            legacy_exhaustion: None,
+            fall_origin: None,
+            burn_left: 0,
+            burn_wait: 0,
+            air: full_air(),
+            drown_ticks: 0,
+        }
+    }
+}
+
+impl Vitals {
+    pub(crate) fn valid(&self, world: &World<DenseSection>) -> bool {
+        self.food_timer < FOOD_INTERVAL
+            && self.burn_left <= BURN_DURATION
+            && self.burn_wait < BURN_INTERVAL
+            && self.air <= MAX_AIR
+            && self.drown_ticks < 20
+            && self
+                .spawn
+                .is_none_or(|position| world.sample(position) != BlockSample::Outside)
+    }
+
+    pub(crate) fn reset(&mut self) {
+        *self = Self {
+            spawn: self.spawn,
+            ..Self::default()
+        };
+    }
+
+    pub(crate) fn fall(&mut self, before: f32, after: f32, landed: bool) -> Option<DamageKind> {
+        let units = |y: f32| (y * UNITS_PER_BLOCK as f32).round() as i32;
+        if after > before {
+            self.fall_origin = None;
+        } else if after < before {
+            self.fall_origin.get_or_insert(units(before));
+        }
+        if landed && let Some(origin) = self.fall_origin.take() {
+            let excess =
+                i64::from(origin) - i64::from(units(after)) - 3 * i64::from(UNITS_PER_BLOCK);
+            if excess > 0 {
+                let scale = i64::from(UNITS_PER_BLOCK);
+                let damage = ((excess + scale - 1) / scale).min(20) as u8;
+                return self.damage(
+                    Points::whole(damage),
+                    DamageKind::Fall { large: damage > 4 },
+                );
+            }
+        }
+        None
+    }
+
+    fn damage(&mut self, amount: Points, kind: DamageKind) -> Option<DamageKind> {
+        let before = self.health;
+        self.health.drain(amount);
+        (self.health < before).then_some(kind)
+    }
+
+    pub(crate) fn take_legacy_exhaustion(&mut self) -> Result<u32, &'static str> {
+        let units = self.legacy_exhaustion.take().unwrap_or_default();
+        if units <= 40 * EXHAUSTION_POINT {
+            Ok(units)
+        } else {
+            Err("invalid saved exhaustion")
+        }
+    }
+
+    pub(crate) fn tick_food(
+        &mut self,
+        food: &mut FoodPoints,
+        saturation: &mut FoodPoints,
+    ) -> Option<DamageKind> {
+        let starving = *food == FoodPoints::default();
+        let healing = *food >= FoodPoints::whole(18) && self.health < Points::FULL;
+        if !starving && !healing {
+            self.food_timer = 0;
+            return None;
+        }
+        let fast_healing =
+            healing && *food == FoodPoints::FULL && *saturation > FoodPoints::default();
+        let interval = if fast_healing {
+            FAST_HEAL_INTERVAL
+        } else {
+            FOOD_INTERVAL
+        };
+        self.food_timer += 1;
+        if self.food_timer >= interval {
+            self.food_timer = 0;
+            if starving {
+                return self.damage(Points::whole(1), DamageKind::Starve);
+            } else if fast_healing {
+                let reserved = (*saturation).min(FoodPoints::whole(6));
+                let healing = (f64::from(reserved) * 10.0 / 6.0).round() as u8;
+                self.health.gain(Points(healing));
+                spend_food(food, saturation, reserved.0 / 4);
+            } else {
+                self.health.gain(Points::whole(1));
+                spend_food(food, saturation, 6 * EXHAUSTION_POINT);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn tick_fire(&mut self, wet: bool, touching: bool) -> Option<DamageKind> {
+        if wet {
+            self.burn_left = 0;
+            self.burn_wait = 0;
+            return None;
+        }
+        if touching {
+            self.burn_left = BURN_DURATION;
+        }
+        if self.burn_left == 0 {
+            self.burn_wait = 0;
+            return None;
+        }
+        let damage = if self.burn_wait == 0 {
+            self.burn_wait = BURN_INTERVAL;
+            self.damage(Points::whole(1), DamageKind::Burn)
+        } else {
+            None
+        };
+        self.burn_left -= 1;
+        self.burn_wait -= 1;
+        damage
+    }
+
+    pub(crate) fn breathe(&mut self, submerged: bool) -> Option<DamageKind> {
+        if !submerged {
+            self.air = (self.air + 4).min(MAX_AIR);
+            self.drown_ticks = 0;
+        } else if self.air > 0 {
+            self.air -= 1;
+        } else {
+            self.drown_ticks += 1;
+            if self.drown_ticks == 20 {
+                self.drown_ticks = 0;
+                return self.damage(Points::whole(2), DamageKind::Drown);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn stop_fall(&mut self) {
+        self.fall_origin = None;
+    }
+    pub(crate) fn burning(&self) -> bool {
+        self.burn_left > 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn food_uses_reserve_and_immediately_debits_fractional_costs() {
+        let mut food = FoodPoints::try_from(13.7).unwrap();
+        let mut saturation = FoodPoints::try_from(0.6).unwrap();
+        spend_food(&mut food, &mut saturation, FOOD_POINT);
+        assert_eq!(f64::from(food), 13.3);
+        assert_eq!(saturation, FoodPoints::default());
+        spend_food(&mut food, &mut saturation, EXHAUSTION_POINT / 20);
+        assert_eq!(f64::from(food), 13.2875);
+        feed(&mut food, &mut saturation);
+        assert_eq!(f64::from(food), 18.2875);
+        assert_eq!(f64::from(saturation), 6.0);
+        assert!(Points::try_from(13.71).is_err());
+    }
+
+    #[test]
+    fn full_food_recovery_charges_exhaustion_before_using_saturation() {
+        let mut vitals = Vitals {
+            health: Points::whole(18),
+            ..Vitals::default()
+        };
+        let mut food = FoodPoints::FULL;
+        let mut saturation = FoodPoints::whole(5);
+        for _ in 0..FAST_HEAL_INTERVAL {
+            vitals.tick_food(&mut food, &mut saturation);
+        }
+        assert_eq!(f32::from(vitals.health), 18.8);
+        assert_eq!(f32::from(saturation), 3.75);
+        assert_eq!(food, FoodPoints::FULL);
+    }
+}

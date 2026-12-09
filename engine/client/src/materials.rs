@@ -1,0 +1,873 @@
+use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+
+use engine_core::content::{
+    ANDESITE, BARREL, BUSH, CLAY, COAL_BLOCK, COARSE_DIRT, COPPER_BLOCK, CRAFTING_TABLE,
+    DIAMOND_BLOCK, FERN, GLASS, GLASS_PANE, GOLD_BLOCK, GRAVEL, ICE, IRON_BLOCK, LAST_BLOCK, MUD,
+    PODZOL, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, SNOW_BLOCK, SPONGE, TINTED_GLASS, TORCH, TUFF,
+    WET_SPONGE, WOOD_SLAB,
+};
+use engine_core::{
+    AIR, BlockState, InventorySlot, block_state,
+    content::Item,
+    content::{
+        ACTUATOR, ACTUATOR_ON, COAL_ORE, COBBLESTONE, CROP, DIRT, FARMLAND, FIRE, FOUNDATION,
+        FROSTED_GLASS, FURNACE, FluidKind, GRASS, HOPPER, IRON_ORE, LAMP, LAVA_FLOW_MAX,
+        LAVA_FLOW_MIN, LAVA_SOURCE, LEAVES, LOG, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS,
+        RIPE_CROP, SAND, SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, STONE,
+        WILD_GRASS, YOUNG_CROP,
+    },
+};
+
+pub const TILE_EDGE: u32 = 16;
+const SIDE: u32 = 0;
+const TOP: u32 = 1;
+const BOTTOM: u32 = 2;
+const FACES: u32 = 3;
+const MAX_MATERIAL_STATE: BlockState = LAST_BLOCK;
+const PALETTE_LAYERS: u32 = (MAX_MATERIAL_STATE + 1) * FACES;
+const CUBE_STATES: [BlockState; 11] = [
+    STONE,
+    DIRT,
+    GRASS,
+    LOG,
+    LEAVES,
+    PLANKS,
+    SAND,
+    FURNACE,
+    COBBLESTONE,
+    OBSIDIAN,
+    CRAFTING_TABLE,
+];
+const LIT_FRONT: u32 = PALETTE_LAYERS + CUBE_STATES.len() as u32 * 6;
+pub const BIN_LID_SIDE: u32 = LIT_FRONT + 1;
+pub const BIN_LID_FACE: u32 = LIT_FRONT + 2;
+pub const BIN_LATCH: u32 = LIT_FRONT + 3;
+const BIN_LID_UNDER: u32 = BIN_LATCH + 7;
+pub const BIN_BODY_FACES: [u32; 6] = [
+    OUTPUT_BIN * FACES + BOTTOM,
+    OUTPUT_BIN * FACES + TOP,
+    OUTPUT_BIN * FACES + SIDE,
+    BIN_LATCH + 1,
+    BIN_LATCH + 2,
+    BIN_LATCH + 3,
+];
+pub const BIN_LID_FACES: [u32; 6] = [
+    BIN_LID_UNDER,
+    BIN_LID_FACE,
+    BIN_LID_SIDE,
+    BIN_LATCH + 4,
+    BIN_LATCH + 5,
+    BIN_LATCH + 6,
+];
+const WATER_FLOW: u32 = BIN_LID_UNDER + 1;
+const LAVA_FLOW: u32 = WATER_FLOW + 1;
+const ITEM_START: u32 = LAVA_FLOW + 1;
+pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
+    (Item::Stick, "stick", [175, 130, 78]),
+    (Item::Coal, "coal", [63, 60, 64]),
+    (Item::Iron, "iron_ingot", [207, 209, 207]),
+    (Item::Seeds, "wheat_seeds", [120, 154, 72]),
+    (Item::Wheat, "wheat", [211, 173, 82]),
+    (Item::Bread, "bread", [190, 137, 67]),
+    (Item::Charcoal, "charcoal", [73, 63, 60]),
+    (Item::CopperIngot, "copper_ingot", [218, 123, 78]),
+    (Item::GoldIngot, "gold_ingot", [251, 207, 74]),
+    (Item::Flint, "flint", [72, 76, 83]),
+    (Item::ClayBall, "clay_ball", [156, 166, 176]),
+    (Item::Paper, "paper", [238, 232, 207]),
+    (Item::Book, "book", [158, 102, 54]),
+    (Item::Bowl, "bowl", [142, 91, 52]),
+    (Item::GlassBottle, "glass_bottle", [180, 211, 223]),
+    (Item::Bucket, "bucket", [171, 182, 192]),
+    (Item::WaterBucket, "water_bucket", [69, 136, 200]),
+    (Item::LavaBucket, "lava_bucket", [217, 89, 25]),
+    (Item::Snowball, "snowball", [237, 245, 251]),
+    (Item::Compass, "compass_16", [176, 64, 55]),
+    (Item::Seagrass, "seagrass", [82, 153, 70]),
+    (Item::SeaPickle, "sea_pickle", [154, 169, 61]),
+    (Item::WoodPick, "wooden_pickaxe", [143, 99, 60]),
+    (Item::StonePick, "stone_pickaxe", [137, 142, 143]),
+    (Item::WoodAxe, "wooden_axe", [143, 99, 60]),
+    (Item::StoneAxe, "stone_axe", [137, 142, 143]),
+    (Item::WoodShovel, "wooden_shovel", [143, 99, 60]),
+    (Item::StoneShovel, "stone_shovel", [137, 142, 143]),
+    (Item::Hoe, "stone_hoe", [137, 142, 143]),
+    (Item::WorkHelmet, "sandbox_work_helmet", [177, 192, 199]),
+    (Item::WorkCoat, "sandbox_work_coat", [147, 163, 168]),
+    (Item::WorkLeggings, "sandbox_work_leggings", [132, 150, 160]),
+    (Item::WorkBoots, "sandbox_work_boots", [120, 141, 153]),
+    (Item::Cup, "sandbox_cup", [167, 119, 78]),
+    (Item::WaterCup, "sandbox_water_cup", [100, 158, 185]),
+    (Item::Porridge, "sandbox_porridge", [210, 170, 98]),
+    (Item::Igniter, "flint_and_steel", [130, 135, 143]),
+    (Item::Hopper, "hopper", [106, 111, 118]),
+];
+const CROP_START: u32 = ITEM_START + ITEM_TILES.len() as u32;
+const IGNITER_PIXELS: [&[u8; 16]; 16] = [
+    b"................",
+    b"....##..........",
+    b"...#SS#.........",
+    b"..#SS#s#........",
+    b"..#S#.##........",
+    b"..#S#...........",
+    b"..#S#...........",
+    b"..#s#.#....#....",
+    b"..#sS#S#..#G#...",
+    b"...#sS#..##G##..",
+    b"....##..#gGG##..",
+    b".......#gGg##G#.",
+    b".......#GGg###..",
+    b".......##g###...",
+    b"........####....",
+    b"................",
+];
+const SLOT_HINT_START: u32 = CROP_START + 8;
+pub const CRACK_START: u32 = SLOT_HINT_START + 5;
+pub const CRACK_STAGES: u32 = 10;
+pub const TILE_LAYERS: u32 = CRACK_START + CRACK_STAGES;
+// Each digit marks the stage when that part of the fracture appears.
+const CRACK_PATTERN: [[u8; 16]; 16] = [
+    *b"9...............",
+    *b"99....3.........",
+    *b"..9...3.........",
+    *b"..9...3.........",
+    *b"...1..3.........",
+    *b"....1.3.......4.",
+    *b".....11......4..",
+    *b".......0..444...",
+    *b"...6666.04...8..",
+    *b"...6....0....888",
+    *b"666......22.....",
+    *b".........5.2....",
+    *b"........5...277.",
+    *b"........5......7",
+    *b"........5.......",
+    *b".......5........",
+];
+// Draw one half so equipment sprites and their slot hints have matching, symmetric silhouettes.
+const GEAR_PIXELS: [[[u8; 8]; 16]; 4] = [
+    [
+        *b"........",
+        *b"........",
+        *b".....ooo",
+        *b"...oolll",
+        *b"..olhhll",
+        *b"..ollmmm",
+        *b"..olmmss",
+        *b"..omssdd",
+        *b"..olaaav",
+        *b".odlsmmm",
+        *b".odssddd",
+        *b"..oooooo",
+        *b"........",
+        *b"........",
+        *b"........",
+        *b"........",
+    ],
+    [
+        *b"........",
+        *b"........",
+        *b"...oo...",
+        *b"..olso..",
+        *b".olhlsoo",
+        *b".ohllmsm",
+        *b".ollmssm",
+        *b".odsmsmm",
+        *b"..o.lmss",
+        *b"....olmm",
+        *b"....olma",
+        *b"....olms",
+        *b"....omsd",
+        *b"....oddd",
+        *b"....oooo",
+        *b"........",
+    ],
+    [
+        *b"........",
+        *b"........",
+        *b"...ooooo",
+        *b"..olhlll",
+        *b"..ovaaav",
+        *b"..ollmmm",
+        *b"..olmso.",
+        *b"..olmso.",
+        *b"..olmso.",
+        *b"..olmdo.",
+        *b"..olmdo.",
+        *b"..omsdo.",
+        *b"..odddo.",
+        *b"..ooooo.",
+        *b"........",
+        *b"........",
+    ],
+    [
+        *b"........",
+        *b"........",
+        *b"........",
+        *b"...oooo.",
+        *b"...olho.",
+        *b"...ollo.",
+        *b"...olmo.",
+        *b"...olmo.",
+        *b"..ollmo.",
+        *b".olhlmo.",
+        *b".ollmdo.",
+        *b".odssdo.",
+        *b"..ooooo.",
+        *b"........",
+        *b"........",
+        *b"........",
+    ],
+];
+
+fn gear_color(ink: u8) -> [u8; 4] {
+    match ink {
+        b'.' => [0; 4],
+        b'o' => [44, 48, 51, 255],
+        b'd' => [75, 84, 89, 255],
+        b's' => [111, 125, 133, 255],
+        b'm' => [152, 165, 171, 255],
+        b'l' => [194, 207, 210, 255],
+        b'h' => [232, 239, 239, 255],
+        b'a' => [206, 153, 83, 255],
+        b'v' => [125, 90, 50, 255],
+        _ => unreachable!("unknown gear pixel"),
+    }
+}
+
+pub fn slot_hint_tile(slot: InventorySlot) -> Option<u32> {
+    match slot {
+        InventorySlot::Equipment(index) if index < GEAR_PIXELS.len() => {
+            Some(SLOT_HINT_START + index as u32)
+        }
+        InventorySlot::Offhand => Some(SLOT_HINT_START + GEAR_PIXELS.len() as u32),
+        _ => None,
+    }
+}
+
+pub fn wheat_layer(stage: u8) -> u32 {
+    CROP_START + u32::from(stage)
+}
+pub(crate) const MAX_FILE_BYTES: usize = 64 * 1024;
+pub const TILE_BYTES: usize = (TILE_EDGE * TILE_EDGE * 4) as usize;
+
+pub const CUBE_FACES: [(&str, [i32; 3]); 6] = [
+    ("down", [0, -1, 0]),
+    ("up", [0, 1, 0]),
+    ("north", [0, 0, -1]),
+    ("south", [0, 0, 1]),
+    ("west", [-1, 0, 0]),
+    ("east", [1, 0, 0]),
+];
+
+type Rgba = [u8; 4];
+
+pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
+    let state = if state <= MAX_MATERIAL_STATE {
+        state
+    } else {
+        AIR
+    };
+    state * FACES
+        + match normal_y {
+            1 => TOP,
+            -1 => BOTTOM,
+            _ => SIDE,
+        }
+}
+
+pub fn is_blended_layer(layer: u32) -> bool {
+    if layer >= PALETTE_LAYERS {
+        return layer == WATER_FLOW;
+    }
+    let state = layer / FACES;
+    matches!(
+        state,
+        FROSTED_GLASS | GLASS | GLASS_PANE | TINTED_GLASS | ICE
+    ) || FluidKind::at(state) == Some(FluidKind::Water)
+}
+
+pub fn item_tile(item: Item) -> Option<u32> {
+    ITEM_TILES
+        .iter()
+        .position(|&(entry, _, _)| item == entry)
+        .map(|index| ITEM_START + index as u32)
+}
+
+pub fn item_sprite(item: Item) -> Option<u32> {
+    item_tile(item).or_else(|| {
+        item.block()
+            .filter(|&state| {
+                engine_core::content::is_plant(state) || matches!(state, TORCH | GLASS_PANE)
+            })
+            .map(|state| surface_layer(state, [0, 0, -1], false))
+    })
+}
+
+pub fn flow_layer(kind: FluidKind) -> u32 {
+    match kind {
+        FluidKind::Water => WATER_FLOW,
+        FluidKind::Lava => LAVA_FLOW,
+    }
+}
+
+pub fn surface_layer(state: BlockState, normal: [i32; 3], lit: bool) -> u32 {
+    let state = if state == RIVER_GRASS {
+        SEAGRASS
+    } else {
+        state
+    };
+    if state == FURNACE && lit && normal == [0, 0, -1] {
+        return LIT_FRONT;
+    }
+    if let Some(index) = CUBE_STATES.iter().position(|&entry| entry == state)
+        && let Some(face) = CUBE_FACES.iter().position(|&(_, vector)| vector == normal)
+    {
+        return PALETTE_LAYERS + index as u32 * 6 + face as u32;
+    }
+    face_layer(state, normal[1])
+}
+
+pub fn bin_layer(normal: [i32; 3], lid: bool) -> u32 {
+    let face = CUBE_FACES
+        .iter()
+        .position(|&(_, direction)| direction == normal)
+        .expect("bin model uses axis-aligned faces");
+    if lid {
+        BIN_LID_FACES[face]
+    } else {
+        BIN_BODY_FACES[face]
+    }
+}
+
+pub(crate) fn bin_tile_size(layer: u32) -> [usize; 2] {
+    if layer == BIN_LATCH {
+        [2, 4]
+    } else if BIN_BODY_FACES[..2].contains(&layer) || BIN_LID_FACES[..2].contains(&layer) {
+        [14, 14]
+    } else if BIN_BODY_FACES[2..].contains(&layer) {
+        [14, 10]
+    } else {
+        debug_assert!(BIN_LID_FACES[2..].contains(&layer));
+        [14, 5]
+    }
+}
+
+pub fn default_pixels() -> Vec<u8> {
+    bake(&default_palette())
+}
+
+pub fn load_pixels(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut source = Vec::new();
+    File::open(path)?
+        .take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut source)?;
+    parse_pixels(&source)
+}
+
+pub(crate) fn parse_pixels(source: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if source.len() > MAX_FILE_BYTES {
+        return Err("material definition exceeds 64 KiB".into());
+    }
+    let edits: BTreeMap<String, BTreeMap<String, Vec<u8>>> = serde_json::from_slice(source)?;
+    let mut palette = default_palette();
+    for (name, faces) in edits {
+        let state = block_state(&name)
+            .filter(|&state| state != AIR && state <= MAX_MATERIAL_STATE)
+            .ok_or_else(|| format!("unknown render material {name}"))?;
+        for (face, color) in faces {
+            let normal_y = match face.as_str() {
+                "side" => 0,
+                "top" => 1,
+                "bottom" => -1,
+                _ => return Err(format!("unknown material face {name}/{face}").into()),
+            };
+            let layer = face_layer(state, normal_y);
+            let tile = &mut palette[layer as usize];
+            *tile = match *color.as_slice() {
+                [r, g, b] => [r, g, b, tile[3]],
+                [r, g, b, alpha] if is_blended_layer(layer) => [r, g, b, alpha],
+                _ => {
+                    return Err(
+                        format!("invalid RGB or blended RGBA color at {name}/{face}").into(),
+                    );
+                }
+            };
+        }
+    }
+    Ok(bake(&palette))
+}
+
+fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
+    std::array::from_fn(|index| {
+        let state = index as u32 / FACES;
+        let face = index as u32 % FACES;
+        let [r, g, b] = match state {
+            1 => [83, 112, 123],
+            2 => [208, 193, 161],
+            3 => [169, 95, 63],
+            4 => [231, 163, 76],
+            FOUNDATION => [91, 94, 100],
+            STONE => [136, 136, 144],
+            GRASS if face == TOP => [121, 156, 68],
+            GRASS | DIRT => [120, 83, 58],
+            LOG if face == SIDE => [120, 78, 44],
+            LOG => [166, 115, 69],
+            LEAVES => [77, 119, 59],
+            COAL_ORE => [63, 57, 58],
+            IRON_ORE => [178, 114, 81],
+            PLANKS => [178, 128, 71],
+            FURNACE => [104, 98, 95],
+            MODULE_SMELTER => [86, 144, 174],
+            WILD_GRASS => [145, 170, 60],
+            FARMLAND => [100, 63, 43],
+            CROP => [137, 168, 62],
+            YOUNG_CROP => [155, 176, 67],
+            RIPE_CROP => [231, 172, 73],
+            SAND => [205, 175, 124],
+            FROSTED_GLASS => [172, 209, 204],
+            LAMP => [234, 177, 96],
+            OUTPUT_BIN => [163, 114, 43],
+            _ if FluidKind::at(state) == Some(FluidKind::Water) => [66, 143, 174],
+            SIGNAL_SWITCH => [107, 102, 128],
+            SIGNAL_SWITCH_ON => [170, 132, 75],
+            SIGNAL_WIRE..=SIGNAL_WIRE_MAX => {
+                let strength = (state - SIGNAL_WIRE) as u8;
+                [77 + strength * 10, 55 + strength * 5, 52 + strength]
+            }
+            ACTUATOR => [81, 99, 108],
+            ACTUATOR_ON => [125, 136, 91],
+            HOPPER if face == TOP => [60, 70, 77],
+            HOPPER => [90, 104, 112],
+            COBBLESTONE => [111, 113, 124],
+            OBSIDIAN => [35, 25, 56],
+            FIRE => [246, 101, 27],
+            COARSE_DIRT => [118, 88, 65],
+            PODZOL if face == TOP => [83, 64, 38],
+            PODZOL => [113, 78, 54],
+            MUD => [59, 57, 60],
+            GRAVEL => [132, 127, 126],
+            ANDESITE => [127, 125, 124],
+            TUFF => [105, 108, 97],
+            FERN | BUSH => [81, 126, 52],
+            WOOD_SLAB => [178, 128, 71],
+            COAL_BLOCK => [33, 32, 38],
+            IRON_BLOCK => [216, 218, 221],
+            COPPER_BLOCK => [190, 106, 65],
+            GOLD_BLOCK => [248, 201, 46],
+            DIAMOND_BLOCK => [93, 215, 207],
+            GLASS | GLASS_PANE => [194, 222, 224],
+            TINTED_GLASS => [83, 61, 83],
+            CLAY => [152, 158, 176],
+            CRAFTING_TABLE | BARREL => [152, 103, 48],
+            SPONGE => [180, 177, 51],
+            WET_SPONGE => [128, 145, 47],
+            SEAGRASS => [55, 125, 63],
+            SEA_PICKLE => [134, 163, 64],
+            SNOW | SNOW_BLOCK => [237, 246, 251],
+            ICE => [145, 175, 232],
+            TORCH => [231, 163, 76],
+            LAVA_SOURCE | LAVA_FLOW_MIN..=LAVA_FLOW_MAX => [224, 84, 16],
+            _ => [216, 42, 152],
+        };
+        let alpha = match state {
+            FROSTED_GLASS | ICE => 112,
+            GLASS | GLASS_PANE => 54,
+            TINTED_GLASS => 155,
+            _ if FluidKind::at(state) == Some(FluidKind::Water) => 146,
+            _ => 255,
+        };
+        [r, g, b, alpha]
+    })
+}
+
+fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity((TILE_EDGE * TILE_EDGE * TILE_LAYERS * 4) as usize);
+    for (layer, &base) in palette.iter().enumerate() {
+        let state = layer as u32 / FACES;
+        let face = layer as u32 % FACES;
+        for y in 0..TILE_EDGE as i32 {
+            for x in 0..TILE_EDGE as i32 {
+                let grain = ((x * 29 + y * 43 + x * y * 17) % 19) - 9;
+                let mut color = base;
+                let light = match state {
+                    GLASS | GLASS_PANE if x == 0 || x == 15 || y == 0 || y == 15 => grain + 34,
+                    GRASS if face == SIDE && y < 3 + grain.rem_euclid(3) => {
+                        color = palette[face_layer(GRASS, 1) as usize];
+                        grain
+                    }
+                    LOG if face == SIDE => grain + (x % 5 - 2) * 8,
+                    LOG => {
+                        let radius = (2 * x - 15).abs().max((2 * y - 15).abs());
+                        grain
+                            - match radius {
+                                15 => 38,
+                                11 | 5 => 25,
+                                _ => 0,
+                            }
+                    }
+                    PLANKS if y % 4 == 0 => grain - 28,
+                    FARMLAND if face == TOP && x % 4 == 0 => grain - 21,
+                    COAL_ORE | IRON_ORE if grain < 4 => {
+                        color = palette[face_layer(STONE, 0) as usize];
+                        grain
+                    }
+                    FURNACE | MODULE_SMELTER
+                        if face == SIDE && (4..12).contains(&x) && (5..11).contains(&y) =>
+                    {
+                        grain - 46
+                    }
+                    LEAVES => {
+                        if grain == -9 || (x + 2 * y) % 19 == 0 {
+                            color[3] = 0;
+                        }
+                        grain * 2
+                    }
+                    FROSTED_GLASS if x == 0 || y == 0 || x == 15 || y == 15 => grain + 26,
+                    LAMP if x < 2 || y < 2 || x > 13 || y > 13 => grain - 48,
+                    OUTPUT_BIN if x == 0 || y == 0 || x == 15 || y == 15 => {
+                        color = [42, 34, 24, 255];
+                        grain
+                    }
+                    OUTPUT_BIN if face == SIDE && y % 5 == 0 => grain - 16,
+                    _ if FluidKind::at(state) == Some(FluidKind::Water)
+                        && (x + y * 3) % 11 == 0 =>
+                    {
+                        grain + 18
+                    }
+                    FIRE => {
+                        let height = 15 - y;
+                        let tip = (x * 17 + x * x * 3).rem_euclid(11) + 4;
+                        if height > tip || (x - 8).abs() > 7 - height / 4 {
+                            color[3] = 0;
+                        } else if height <= tip / 2 {
+                            color = [255, 194, 60, 255];
+                        }
+                        grain
+                    }
+                    SIGNAL_WIRE..=SIGNAL_WIRE_MAX
+                        if face == TOP && ((6..10).contains(&x) || (6..10).contains(&y)) =>
+                    {
+                        grain + 23
+                    }
+                    SIGNAL_SWITCH | SIGNAL_SWITCH_ON
+                        if face == TOP && (6..10).contains(&x) && (3..13).contains(&y) =>
+                    {
+                        grain + 46
+                    }
+                    ACTUATOR | ACTUATOR_ON
+                        if face == SIDE && (!(3..=12).contains(&x) || !(3..=12).contains(&y)) =>
+                    {
+                        grain - 33
+                    }
+                    _ => grain,
+                };
+                let [r, g, b, alpha] = color;
+                pixels.extend([r, g, b].map(|channel| channel.saturating_add_signed(light as i8)));
+                pixels.push(alpha);
+            }
+        }
+    }
+    for state in CUBE_STATES {
+        for (_, normal) in CUBE_FACES {
+            let start = face_layer(state, normal[1]) as usize * TILE_BYTES;
+            pixels.extend_from_within(start..start + TILE_BYTES);
+        }
+    }
+    let front = face_layer(FURNACE, 0) as usize * TILE_BYTES;
+    pixels.extend_from_within(front..front + TILE_BYTES);
+    for normal_y in [0, 1] {
+        let face = face_layer(OUTPUT_BIN, normal_y) as usize * TILE_BYTES;
+        pixels.extend_from_within(face..face + TILE_BYTES);
+    }
+    for _ in 0..TILE_BYTES / 4 {
+        pixels.extend([154, 154, 154, 255]);
+    }
+    let side = face_layer(OUTPUT_BIN, 0) as usize * TILE_BYTES;
+    for _ in 0..6 {
+        pixels.extend_from_within(side..side + TILE_BYTES);
+    }
+    let under = face_layer(OUTPUT_BIN, -1) as usize * TILE_BYTES;
+    pixels.extend_from_within(under..under + TILE_BYTES);
+    for (layer, shade) in [(face_layer(OUTPUT_BIN, 1), 0), (BIN_LID_UNDER, 72)] {
+        for y in 2..14 {
+            for x in 2..14 {
+                let pixel = (layer as usize * TILE_BYTES) + (y * TILE_EDGE as usize + x) * 4;
+                pixels[pixel..pixel + 4].copy_from_slice(&[shade, shade * 2 / 3, shade / 3, 255]);
+            }
+        }
+    }
+    let edge = TILE_EDGE as usize;
+    for layer in BIN_BODY_FACES
+        .into_iter()
+        .chain(BIN_LID_FACES)
+        .chain([BIN_LATCH])
+    {
+        let [width, height] = bin_tile_size(layer);
+        let start = layer as usize * TILE_BYTES;
+        let original: [u8; TILE_BYTES] = pixels[start..start + TILE_BYTES].try_into().unwrap();
+        let fit = |index, extent| (index * (edge - 1) + (extent - 1) / 2) / (extent - 1);
+        for y in 0..height {
+            for x in 0..width {
+                let from = (fit(y, height) * edge + fit(x, width)) * 4;
+                let to = start + (y * edge + x) * 4;
+                pixels[to..to + 4].copy_from_slice(&original[from..from + 4]);
+            }
+        }
+    }
+    for kind in [FluidKind::Water, FluidKind::Lava] {
+        let start = face_layer(kind.source(), 0) as usize * TILE_BYTES;
+        pixels.extend_from_within(start..start + TILE_BYTES);
+    }
+    for &(item, _, [r, g, b]) in ITEM_TILES {
+        if item == Item::Igniter {
+            pixels.extend(
+                IGNITER_PIXELS
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|mark| match mark {
+                        b'#' => [43, 43, 47, 255],
+                        b'S' => [198, 199, 208, 255],
+                        b's' => [126, 126, 136, 255],
+                        b'G' => [118, 109, 105, 255],
+                        b'g' => [79, 76, 76, 255],
+                        _ => [0; 4],
+                    }),
+            );
+            continue;
+        }
+        if let Some(sprite) = item
+            .equipment_slot()
+            .and_then(|index| GEAR_PIXELS.get(index))
+        {
+            for row in sprite {
+                pixels.extend(
+                    row.iter()
+                        .chain(row.iter().rev())
+                        .copied()
+                        .flat_map(gear_color),
+                );
+            }
+            continue;
+        }
+        for y in 0..TILE_EDGE {
+            for x in 0..TILE_EDGE {
+                let inside = |left, right, top, bottom| {
+                    (left..right).contains(&x) && (top..bottom).contains(&y)
+                };
+                let shaft = (6..15).contains(&y) && (14..=16).contains(&(x + y));
+                let pick_head = (2..6).contains(&y) && (5..13).contains(&x)
+                    || (11..14).contains(&x) && (4..9).contains(&y)
+                    || (4..7).contains(&x) && (4..7).contains(&y);
+                let pick = matches!(item, Item::WoodPick | Item::StonePick);
+                let visible = match item {
+                    Item::WoodPick | Item::StonePick => shaft || pick_head,
+                    Item::Cup | Item::WaterCup => {
+                        inside(3, 11, 4, 11)
+                            || inside(4, 10, 11, 13)
+                            || inside(11, 14, 5, 10) && !inside(11, 13, 6, 9)
+                    }
+                    Item::Porridge => {
+                        inside(2, 14, 6, 9) || inside(3, 13, 9, 11) || inside(5, 11, 11, 13)
+                    }
+                    Item::Bucket | Item::WaterBucket | Item::LavaBucket => {
+                        inside(3, 13, 3, 6) || inside(4, 12, 6, 10) || inside(5, 11, 10, 13)
+                    }
+                    Item::Hopper => {
+                        inside(2, 14, 3, 8) || inside(4, 12, 8, 11) || inside(6, 10, 11, 14)
+                    }
+                    _ => inside(3, 13, 3, 13),
+                };
+                let [r, g, b] = if pick && shaft && !pick_head {
+                    [132, 90, 51]
+                } else if matches!(item, Item::WaterBucket | Item::LavaBucket)
+                    && !inside(5, 11, 4, 7)
+                {
+                    [154, 159, 170]
+                } else {
+                    [r, g, b]
+                };
+                let highlight = if y < 7 || x == 4 { 16 } else { 0 };
+                let [r, g, b] = [r, g, b].map(|channel| channel.saturating_add(highlight));
+                pixels.extend([r, g, b, if visible { 255 } else { 0 }]);
+            }
+        }
+    }
+    for stage in 0..8 {
+        let state = match stage {
+            0..=3 => CROP,
+            4..=6 => YOUNG_CROP,
+            _ => RIPE_CROP,
+        };
+        let start = face_layer(state, 0) as usize * TILE_BYTES;
+        pixels.extend_from_within(start..start + TILE_BYTES);
+    }
+    for kind in 0..5 {
+        let shape = |x: i32, y: i32| {
+            GEAR_PIXELS.get(kind).map_or_else(
+                || match y {
+                    3..=8 => (3..=12).contains(&x),
+                    9 => (4..=11).contains(&x),
+                    10 => (5..=10).contains(&x),
+                    11..=12 => (y - 5..=20 - y).contains(&x),
+                    _ => false,
+                },
+                |sprite| {
+                    (0..16).contains(&x)
+                        && (0..16).contains(&y)
+                        && sprite[y as usize][x.min(15 - x) as usize] != b'.'
+                },
+            )
+        };
+        for y in 0..TILE_EDGE as i32 {
+            for x in 0..TILE_EDGE as i32 {
+                let edge = shape(x, y)
+                    && [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                        .into_iter()
+                        .any(|(dx, dy)| !shape(x + dx, y + dy));
+                pixels.extend([43, 44, 42, if edge { 198 } else { 0 }]);
+            }
+        }
+    }
+    for stage in 0..CRACK_STAGES as u8 {
+        for row in CRACK_PATTERN {
+            let mut previous = false;
+            for pixel in row {
+                let cracked = (b'0'..=b'0' + stage).contains(&pixel);
+                let tint = if cracked {
+                    [22, 20, 25, 202]
+                } else if previous {
+                    [232, 229, 219, 84]
+                } else {
+                    [0; 4]
+                };
+                pixels.extend(tint);
+                previous = cracked;
+            }
+        }
+    }
+    pixels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mining_tiles_grow_the_fracture_without_filling_the_face() {
+        let pixels = default_pixels();
+        let start = CRACK_START as usize * TILE_BYTES;
+        let mut previous = 0;
+        for stage in pixels[start..].chunks_exact(TILE_BYTES) {
+            let cracks = stage
+                .chunks_exact(4)
+                .filter(|pixel| pixel[3] == 202)
+                .count();
+            assert!(cracks > previous && cracks < 100);
+            previous = cracks;
+        }
+    }
+
+    #[test]
+    fn equipment_and_slot_outlines_are_symmetric() {
+        let pixels = default_pixels();
+        let equipment = [
+            Item::WorkHelmet,
+            Item::WorkCoat,
+            Item::WorkLeggings,
+            Item::WorkBoots,
+        ];
+        for (slot, item) in equipment.into_iter().enumerate() {
+            for layer in [
+                item_tile(item).unwrap(),
+                slot_hint_tile(InventorySlot::Equipment(slot)).unwrap(),
+            ] {
+                let tile = &pixels[layer as usize * TILE_BYTES..(layer as usize + 1) * TILE_BYTES];
+                assert!(tile.chunks_exact(4).any(|pixel| pixel[3] > 0));
+                for row in tile.chunks_exact(16 * 4) {
+                    assert!(row.chunks_exact(4).eq(row.chunks_exact(4).rev()));
+                }
+            }
+        }
+    }
+
+    fn tile(pixels: &[u8], state: BlockState, normal_y: i32) -> &[u8] {
+        let stride = (TILE_EDGE * TILE_EDGE * 4) as usize;
+        let offset = face_layer(state, normal_y) as usize * stride;
+        &pixels[offset..offset + stride]
+    }
+
+    #[test]
+    fn all_registered_materials_use_visible_tiles_and_only_liquid_or_glass_blends() {
+        let pixels = default_pixels();
+        for state in (1..).take_while(|state| engine_core::block_name(*state).is_some()) {
+            for normal in [-1, 0, 1] {
+                let layer = face_layer(state, normal);
+                assert_ne!(layer, face_layer(AIR, normal));
+                assert_ne!(tile(&pixels, state, normal), tile(&pixels, AIR, normal));
+                let blended = is_blended_layer(face_layer(state, 0));
+                assert_eq!(is_blended_layer(layer), blended);
+                assert!(
+                    tile(&pixels, state, normal)
+                        .chunks_exact(4)
+                        .any(|texel| texel[3] > 0)
+                );
+                if blended {
+                    assert!(
+                        tile(&pixels, state, normal)
+                            .chunks_exact(4)
+                            .all(|texel| texel[3] < 255)
+                    );
+                }
+            }
+        }
+        assert_ne!(tile(&pixels, OUTPUT_BIN, 1), tile(&pixels, OUTPUT_BIN, 0));
+        assert_ne!(tile(&pixels, OUTPUT_BIN, 0), tile(&pixels, PLANKS, 0));
+    }
+
+    #[test]
+    fn signal_wire_strength_and_powered_actuator_have_distinct_materials() {
+        let pixels = default_pixels();
+        for state in SIGNAL_WIRE..SIGNAL_WIRE_MAX {
+            assert!(tile(&pixels, state, 1)[0] < tile(&pixels, state + 1, 1)[0]);
+        }
+        assert_ne!(tile(&pixels, ACTUATOR, 0), tile(&pixels, ACTUATOR_ON, 0));
+        assert_ne!(
+            tile(&pixels, SIGNAL_SWITCH, 1),
+            tile(&pixels, SIGNAL_SWITCH_ON, 1)
+        );
+    }
+
+    #[test]
+    fn face_tiles_and_native_overrides_have_stable_layers() {
+        let original = default_pixels();
+        let edited = parse_pixels(br#"{"sandbox:log":{"top":[220,10,20]}}"#).unwrap();
+        assert_ne!(tile(&original, GRASS, 0), tile(&original, GRASS, 1));
+        assert_ne!(tile(&original, LOG, 0), tile(&original, LOG, 1));
+        assert_ne!(tile(&original, LOG, 1), tile(&edited, LOG, 1));
+        assert_eq!(tile(&original, LOG, 0), tile(&edited, LOG, 0));
+        assert_eq!(tile(&original, LOG, -1), tile(&edited, LOG, -1));
+        assert!(tile(&edited, LEAVES, 0).chunks_exact(4).any(|p| p[3] == 0));
+        assert!(parse_pixels(br#"{"sandbox:log":{"left":[1,2,3]}}"#).is_err());
+        assert!(parse_pixels(br#"{"sandbox:unknown":{"top":[1,2,3]}}"#).is_err());
+    }
+
+    #[test]
+    fn only_blended_materials_accept_fractional_alpha() {
+        let edited =
+            parse_pixels(br#"{"sandbox:frosted_glass":{"side":[200,220,240,76]}}"#).unwrap();
+        assert!(is_blended_layer(face_layer(FROSTED_GLASS, 0)));
+        assert!(!is_blended_layer(face_layer(LEAVES, 0)));
+        assert!(
+            tile(&edited, FROSTED_GLASS, 0)
+                .chunks_exact(4)
+                .all(|p| p[3] == 76)
+        );
+        assert!(
+            tile(&edited, FROSTED_GLASS, 1)
+                .chunks_exact(4)
+                .all(|p| p[3] == 112)
+        );
+        assert!(parse_pixels(br#"{"sandbox:stone":{"top":[1,2,3,100]}}"#).is_err());
+    }
+}

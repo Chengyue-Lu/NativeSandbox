@@ -1,0 +1,785 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Bound::{Excluded, Unbounded},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AIR, BlockEdit, BlockPosition, BlockSample, BlockState, DenseSection, SectionPosition, World,
+    content::{COBBLESTONE, FIRE, FluidKind, OBSIDIAN, STONE, is_flow},
+};
+
+const UPDATES_PER_TICK: usize = 256;
+const WATER_DELAY: u64 = 5;
+const LAVA_DELAY: u64 = 30;
+const HORIZONTAL: [[i32; 3]; 4] = [[-1, 0, 0], [0, 0, -1], [0, 0, 1], [1, 0, 0]];
+const UP: [i32; 3] = [0, 1, 0];
+const DOWN: [i32; 3] = [0, -1, 0];
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FluidActivity {
+    pub water: usize,
+    pub lava: usize,
+    pub rock: usize,
+    pub pending: usize,
+}
+
+impl FluidActivity {
+    pub fn total(self) -> usize {
+        self.water + self.lava + self.rock
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct FluidTicks {
+    queued: BTreeSet<BlockPosition>,
+    waiting: BTreeSet<BlockPosition>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::simulation::deserialize_tick_buckets"
+    )]
+    deferred: BTreeMap<u64, BTreeSet<BlockPosition>>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::simulation::deserialize_tick_buckets"
+    )]
+    water_deferred: BTreeMap<u64, BTreeSet<BlockPosition>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ready_after: Option<BlockPosition>,
+}
+
+impl FluidTicks {
+    pub(crate) fn valid(&self, world: &World<DenseSection>) -> bool {
+        self.queued
+            .iter()
+            .chain(&self.waiting)
+            .chain(self.deferred.values().flatten())
+            .chain(self.water_deferred.values().flatten())
+            .all(|&position| world.sample(position) != BlockSample::Outside)
+    }
+
+    pub(crate) fn notice(&mut self, position: BlockPosition, world: &World<DenseSection>) {
+        // Changing a cell can also change the sideways flow from the cell above it.
+        let offsets = [[0, 0, 0], [0, -1, 0], [0, 1, 0]]
+            .into_iter()
+            .chain(HORIZONTAL)
+            .chain(HORIZONTAL.map(|[x, _, z]| [x, 1, z]));
+        for candidate in offsets.filter_map(|offset| position.checked_offset(offset)) {
+            if world.sample(candidate) != BlockSample::Outside {
+                self.waiting.remove(&candidate);
+                self.queued.insert(candidate);
+            }
+        }
+    }
+
+    pub(crate) fn sections_loaded(&mut self, added: &[SectionPosition]) {
+        if added.is_empty() {
+            return;
+        }
+        self.waiting.retain(|&position| {
+            let coordinates = position.split().0.coordinates();
+            let nearby = added.iter().any(|section| {
+                section
+                    .coordinates()
+                    .into_iter()
+                    .zip(coordinates)
+                    .all(|(a, b)| a.abs_diff(b) <= 1)
+            });
+            if nearby {
+                self.queued.insert(position);
+            }
+            !nearby
+        });
+    }
+
+    pub(crate) fn updates(
+        &mut self,
+        world: &World<DenseSection>,
+        tick: u64,
+        occupied: impl Fn(BlockPosition) -> bool,
+    ) -> (Vec<BlockEdit>, FluidActivity) {
+        let mut edits = Vec::new();
+        let mut activity = FluidActivity::default();
+        let mut retry = Vec::new();
+        let mut spread = BTreeMap::new();
+        let mut edited = BTreeSet::new();
+        for _ in 0..UPDATES_PER_TICK {
+            let due = self.take_due(tick);
+            let position = match due
+                .map(|(position, _)| position)
+                .or_else(|| self.take_ready())
+            {
+                Some(position) => position,
+                None => break,
+            };
+            if due.is_some() {
+                self.queued.remove(&position);
+            }
+            if edited.contains(&position) {
+                continue;
+            }
+            let Some(current) = sample(world, position, [0; 3]) else {
+                self.waiting.insert(position);
+                continue;
+            };
+            let due_kind = due.map(|(_, kind)| kind);
+            let next = match resolve(
+                world,
+                position,
+                current,
+                due_kind == Some(FluidKind::Lava),
+                &mut spread,
+            ) {
+                Some(change) => change,
+                None => {
+                    self.waiting.insert(position);
+                    continue;
+                }
+            };
+            if let Some(kind) = next.delay_kind()
+                && due_kind != Some(kind)
+            {
+                let (lane, delay) = match kind {
+                    // Neighbor edits become visible to this resolver on the next tick.
+                    FluidKind::Water => (&mut self.water_deferred, WATER_DELAY - 1),
+                    FluidKind::Lava => (&mut self.deferred, LAVA_DELAY),
+                };
+                if !lane.values().any(|positions| positions.contains(&position)) {
+                    lane.entry(tick.saturating_add(delay))
+                        .or_default()
+                        .insert(position);
+                }
+                continue;
+            }
+            match next {
+                Change::Keep => {}
+                Change::Rock { state, .. } => {
+                    if occupied(position) {
+                        if due_kind == Some(FluidKind::Lava) {
+                            self.deferred
+                                .entry(tick.saturating_add(1))
+                                .or_default()
+                                .insert(position);
+                        } else {
+                            retry.push(position);
+                        }
+                        continue;
+                    }
+                    activity.rock += 1;
+                    edited.insert(position);
+                    edits.push(BlockEdit { position, state });
+                }
+                Change::Flow(kind, state) => {
+                    match kind {
+                        FluidKind::Water => activity.water += 1,
+                        FluidKind::Lava => activity.lava += 1,
+                    }
+                    edited.insert(position);
+                    edits.push(BlockEdit { position, state });
+                }
+            }
+        }
+        self.queued.extend(retry);
+        activity.pending = self.queued.len()
+            + self.waiting.len()
+            + self.deferred.values().map(BTreeSet::len).sum::<usize>()
+            + self
+                .water_deferred
+                .values()
+                .map(BTreeSet::len)
+                .sum::<usize>();
+        (edits, activity)
+    }
+
+    fn take_ready(&mut self) -> Option<BlockPosition> {
+        let next = self
+            .ready_after
+            .and_then(|last| {
+                self.queued
+                    .range((Excluded(last), Unbounded))
+                    .next()
+                    .copied()
+            })
+            .or_else(|| self.queued.first().copied())?;
+        self.queued.remove(&next);
+        self.ready_after = Some(next);
+        Some(next)
+    }
+
+    fn take_due(&mut self, tick: u64) -> Option<(BlockPosition, FluidKind)> {
+        let water_first = self
+            .water_deferred
+            .first_key_value()
+            .is_some_and(|(water, _)| {
+                self.deferred
+                    .first_key_value()
+                    .is_none_or(|(lava, _)| water < lava)
+            });
+        let (lane, kind) = if water_first {
+            (&mut self.water_deferred, FluidKind::Water)
+        } else {
+            (&mut self.deferred, FluidKind::Lava)
+        };
+        let mut first = lane.first_entry()?;
+        if *first.key() > tick {
+            return None;
+        }
+        let position = first.get_mut().pop_first();
+        if first.get().is_empty() {
+            first.remove();
+        }
+        position.map(|position| (position, kind))
+    }
+}
+
+fn passable(state: BlockState) -> bool {
+    matches!(state, AIR | FIRE) || is_flow(state)
+}
+
+fn sample(
+    world: &World<DenseSection>,
+    position: BlockPosition,
+    offset: [i32; 3],
+) -> Option<BlockState> {
+    match position
+        .checked_offset(offset)
+        .map_or(BlockSample::Outside, |target| world.sample(target))
+    {
+        BlockSample::Resident(state) => Some(state),
+        BlockSample::Outside => Some(AIR),
+        BlockSample::Unresident => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    Keep,
+    Flow(FluidKind, BlockState),
+    Rock { state: BlockState, downward: bool },
+}
+
+impl Change {
+    fn delay_kind(self) -> Option<FluidKind> {
+        match self {
+            Self::Flow(kind, _) => Some(kind),
+            Self::Rock { downward: true, .. } => Some(FluidKind::Lava),
+            _ => None,
+        }
+    }
+}
+
+fn touches_water(world: &World<DenseSection>, lava: BlockPosition) -> Option<bool> {
+    let mut unknown = false;
+    for offset in HORIZONTAL.into_iter().chain([UP]) {
+        match sample(world, lava, offset) {
+            Some(state) if FluidKind::at(state) == Some(FluidKind::Water) => return Some(true),
+            None => unknown = true,
+            _ => {}
+        }
+    }
+    (!unknown).then_some(false)
+}
+
+fn resolve(
+    world: &World<DenseSection>,
+    position: BlockPosition,
+    current: BlockState,
+    lava_due: bool,
+    spread: &mut BTreeMap<BlockPosition, u8>,
+) -> Option<Change> {
+    let current_kind = FluidKind::at(current);
+    if current_kind == Some(FluidKind::Lava) && touches_water(world, position)? {
+        let state = if current == FluidKind::Lava.source() {
+            OBSIDIAN
+        } else {
+            COBBLESTONE
+        };
+        return Some(Change::Rock {
+            state,
+            downward: false,
+        });
+    }
+    if current_kind == Some(FluidKind::Water)
+        && FluidKind::at(sample(world, position, UP)?) == Some(FluidKind::Lava)
+        && let Some(above) = position.checked_offset(UP)
+        && !touches_water(world, above)?
+    {
+        return Some(Change::Rock {
+            state: STONE,
+            downward: true,
+        });
+    }
+    if !passable(current) {
+        return Some(Change::Keep);
+    }
+    let (kind, level) = if let Some(kind) = current_kind {
+        (kind, supply(world, position, kind, spread)?)
+    } else {
+        let (first, second) = if lava_due {
+            (FluidKind::Lava, FluidKind::Water)
+        } else {
+            (FluidKind::Water, FluidKind::Lava)
+        };
+        let level = supply(world, position, first, spread)?;
+        if level > 0 {
+            (first, level)
+        } else {
+            (second, supply(world, position, second, spread)?)
+        }
+    };
+    let state = if level == 0 {
+        if current == FIRE { FIRE } else { AIR }
+    } else {
+        kind.flow_state(level)
+    };
+    Some(if state == current {
+        Change::Keep
+    } else {
+        Change::Flow(kind, state)
+    })
+}
+
+fn supply(
+    world: &World<DenseSection>,
+    position: BlockPosition,
+    kind: FluidKind,
+    spread: &mut BTreeMap<BlockPosition, u8>,
+) -> Option<u32> {
+    if FluidKind::at(sample(world, position, UP)?) == Some(kind) {
+        return Some(FluidKind::FULL);
+    }
+    let mut level = 0;
+    let loss = if kind == FluidKind::Lava { 2 } else { 1 };
+    for [x, _, z] in HORIZONTAL {
+        let neighbor = sample(world, position, [x, 0, z])?;
+        let lateral = kind.strength(neighbor).saturating_sub(loss);
+        if lateral > level {
+            let from = position.checked_offset([x, 0, z])?;
+            let below = sample(world, from, DOWN)?;
+            let same_below = FluidKind::at(below) == Some(kind);
+            let can_spread_sideways = if same_below {
+                kind.is_source(neighbor)
+            } else {
+                !passable(below) && FluidKind::at(below).is_none()
+            };
+            if can_spread_sideways {
+                let directions = *spread
+                    .entry(from)
+                    .or_insert_with(|| spread_directions(world, from, kind));
+                let direction = HORIZONTAL
+                    .iter()
+                    .position(|&offset| offset == [-x, 0, -z])
+                    .unwrap();
+                if directions & (1 << direction) != 0 {
+                    level = lateral;
+                }
+            }
+        }
+    }
+    Some(level)
+}
+
+fn flow_path_cell(state: BlockState, kind: FluidKind) -> bool {
+    matches!(state, AIR | FIRE) || FluidKind::flowing(state) == Some(kind)
+}
+
+fn spread_directions(world: &World<DenseSection>, from: BlockPosition, kind: FluidKind) -> u8 {
+    let distance = if kind == FluidKind::Water { 4 } else { 2 };
+    let mut best = u8::MAX;
+    let mut directions = 0;
+    for (index, offset) in HORIZONTAL.into_iter().enumerate() {
+        if !sample(world, from, offset).is_some_and(|state| flow_path_cell(state, kind)) {
+            continue;
+        }
+        let Some(target) = from.checked_offset(offset) else {
+            continue;
+        };
+        let cost = drop_distance(world, target, from, kind, distance);
+        if cost < best {
+            directions = 0;
+            best = cost;
+        }
+        if cost == best {
+            directions |= 1 << index;
+        }
+    }
+    directions
+}
+
+fn drop_distance(
+    world: &World<DenseSection>,
+    position: BlockPosition,
+    previous: BlockPosition,
+    kind: FluidKind,
+    remaining: u8,
+) -> u8 {
+    let below = position
+        .checked_offset(DOWN)
+        .map_or(BlockSample::Outside, |p| world.sample(p));
+    if matches!(below, BlockSample::Resident(state) if
+        matches!(state, AIR | FIRE) || FluidKind::at(state) == Some(kind))
+    {
+        return 0;
+    }
+    if remaining == 0 {
+        return u8::MAX;
+    }
+    let mut nearest = u8::MAX;
+    for offset in HORIZONTAL {
+        if let Some(next) = position.checked_offset(offset)
+            && next != previous
+            && sample(world, position, offset).is_some_and(|state| flow_path_cell(state, kind))
+        {
+            nearest = nearest
+                .min(drop_distance(world, next, position, kind, remaining - 1).saturating_add(1));
+            if nearest == 1 {
+                break;
+            }
+        }
+    }
+    nearest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        WorldBounds,
+        content::{LAVA_FLOW_MAX, LAVA_SOURCE, SHALLOW_FLOW_MAX, SPRING},
+    };
+
+    #[test]
+    fn ready_water_updates_cannot_keep_later_positions_waiting_indefinitely() {
+        let low = BlockPosition([0, 0, 0]);
+        let high = BlockPosition([5, 0, 0]);
+        let mut fluid = FluidTicks::default();
+        fluid.queued.extend([low, high]);
+        assert_eq!(fluid.take_ready(), Some(low));
+        for _ in 0..10 {
+            fluid.queued.insert(low);
+            assert_eq!(fluid.take_ready(), Some(high));
+            fluid.queued.insert(high);
+            assert_eq!(fluid.take_ready(), Some(low));
+        }
+    }
+
+    #[test]
+    fn water_contact_uses_flow_direction_and_lava_source_state() {
+        let lava = BlockPosition([5, 3, 5]);
+        let side = BlockPosition([6, 3, 5]);
+        let below = BlockPosition([5, 2, 5]);
+        let mut world = World::<DenseSection>::new([lava.split().0]);
+        world
+            .apply(&[
+                BlockEdit {
+                    position: lava,
+                    state: LAVA_SOURCE,
+                },
+                BlockEdit {
+                    position: side,
+                    state: SPRING,
+                },
+                BlockEdit {
+                    position: below,
+                    state: SHALLOW_FLOW_MAX,
+                },
+            ])
+            .unwrap();
+        assert!(matches!(
+            resolve(&world, lava, LAVA_SOURCE, false, &mut BTreeMap::new()),
+            Some(Change::Rock {
+                state: OBSIDIAN,
+                downward: false
+            })
+        ));
+        assert!(!matches!(
+            resolve(&world, below, SHALLOW_FLOW_MAX, false, &mut BTreeMap::new()),
+            Some(Change::Rock { .. })
+        ));
+        world
+            .apply(&[BlockEdit {
+                position: lava,
+                state: LAVA_FLOW_MAX,
+            }])
+            .unwrap();
+        assert!(matches!(
+            resolve(&world, lava, LAVA_FLOW_MAX, false, &mut BTreeMap::new()),
+            Some(Change::Rock {
+                state: COBBLESTONE,
+                downward: false
+            })
+        ));
+        world
+            .apply(&[BlockEdit {
+                position: side,
+                state: AIR,
+            }])
+            .unwrap();
+        assert!(matches!(
+            resolve(&world, below, SHALLOW_FLOW_MAX, false, &mut BTreeMap::new()),
+            Some(Change::Rock {
+                state: STONE,
+                downward: true
+            })
+        ));
+    }
+
+    #[test]
+    fn an_empty_cell_cannot_make_rock_before_the_fluids_touch() {
+        let water = BlockPosition([3, 1, 4]);
+        let meeting = BlockPosition([4, 1, 4]);
+        let lava = BlockPosition([5, 1, 4]);
+        let mut world = World::<DenseSection>::new([water.split().0]);
+        world
+            .apply(&[
+                BlockEdit {
+                    position: water,
+                    state: SPRING,
+                },
+                BlockEdit {
+                    position: water.checked_offset([0, -1, 0]).unwrap(),
+                    state: STONE,
+                },
+                BlockEdit {
+                    position: lava,
+                    state: LAVA_FLOW_MAX,
+                },
+                BlockEdit {
+                    position: lava.checked_offset([0, -1, 0]).unwrap(),
+                    state: STONE,
+                },
+            ])
+            .unwrap();
+        assert!(matches!(
+            resolve(&world, meeting, AIR, false, &mut BTreeMap::new()),
+            Some(Change::Flow(FluidKind::Water, SHALLOW_FLOW_MAX))
+        ));
+        world
+            .apply(&[BlockEdit {
+                position: meeting,
+                state: SHALLOW_FLOW_MAX,
+            }])
+            .unwrap();
+        assert!(matches!(
+            resolve(&world, lava, LAVA_FLOW_MAX, false, &mut BTreeMap::new()),
+            Some(Change::Rock {
+                state: COBBLESTONE,
+                downward: false
+            })
+        ));
+    }
+
+    #[test]
+    fn downward_stone_waits_for_lava_to_spread_into_actual_water() {
+        let lava = BlockPosition([5, 3, 5]);
+        let water = BlockPosition([5, 2, 5]);
+        let mut world = World::<DenseSection>::new([lava.split().0]);
+        world
+            .apply(&[
+                BlockEdit {
+                    position: lava,
+                    state: LAVA_SOURCE,
+                },
+                BlockEdit {
+                    position: water,
+                    state: SPRING,
+                },
+            ])
+            .unwrap();
+        let mut fluid = FluidTicks::default();
+        fluid.notice(lava, &world);
+        assert!(
+            fluid
+                .updates(&world, 0, |_| false)
+                .0
+                .iter()
+                .all(|edit| edit.position != water)
+        );
+        assert!(
+            fluid
+                .updates(&world, LAVA_DELAY - 1, |_| false)
+                .0
+                .iter()
+                .all(|edit| edit.position != water)
+        );
+        let (edits, activity) = fluid.updates(&world, LAVA_DELAY, |_| false);
+        assert_eq!(activity.rock, 1);
+        assert!(edits.contains(&BlockEdit {
+            position: water,
+            state: STONE
+        }));
+    }
+
+    #[test]
+    fn lava_moves_and_recedes_on_the_same_delayed_queue() {
+        let lava = BlockPosition([5, 3, 5]);
+        let below = BlockPosition([5, 2, 5]);
+        let mut world = World::<DenseSection>::new([lava.split().0]);
+        world
+            .apply(&[BlockEdit {
+                position: lava,
+                state: LAVA_SOURCE,
+            }])
+            .unwrap();
+        let mut fluid = FluidTicks::default();
+        fluid.notice(lava, &world);
+        assert!(fluid.updates(&world, 1, |_| false).0.is_empty());
+        assert!(fluid.updates(&world, LAVA_DELAY, |_| false).0.is_empty());
+        let (edits, activity) = fluid.updates(&world, LAVA_DELAY + 1, |_| false);
+        assert_eq!(activity.lava, 1);
+        assert_eq!(
+            edits,
+            [BlockEdit {
+                position: below,
+                state: LAVA_FLOW_MAX
+            }]
+        );
+        world.apply(&edits).unwrap();
+        world
+            .apply(&[BlockEdit {
+                position: lava,
+                state: AIR,
+            }])
+            .unwrap();
+        fluid.notice(lava, &world);
+        let later = LAVA_DELAY + 2;
+        assert!(fluid.updates(&world, later, |_| false).0.is_empty());
+        assert!(
+            fluid
+                .updates(&world, later + LAVA_DELAY, |_| false)
+                .0
+                .contains(&BlockEdit {
+                    position: below,
+                    state: AIR
+                })
+        );
+    }
+
+    #[test]
+    fn downward_precedence_and_floor_support_control_side_flow() {
+        let source = BlockPosition([5, 2, 5]);
+        let below = BlockPosition([5, 1, 5]);
+        let side = BlockPosition([6, 2, 5]);
+        let mut world = World::<DenseSection>::new([source.split().0]);
+        world
+            .apply(&[BlockEdit {
+                position: source,
+                state: SPRING,
+            }])
+            .unwrap();
+        assert_eq!(
+            supply(&world, below, FluidKind::Water, &mut BTreeMap::new()),
+            Some(FluidKind::FULL)
+        );
+        assert_eq!(
+            supply(&world, side, FluidKind::Water, &mut BTreeMap::new()),
+            Some(0)
+        );
+
+        world
+            .apply(&[BlockEdit {
+                position: below,
+                state: STONE,
+            }])
+            .unwrap();
+        assert_eq!(
+            supply(&world, side, FluidKind::Water, &mut BTreeMap::new()),
+            Some(FluidKind::FULL - 1)
+        );
+    }
+
+    #[test]
+    fn water_waits_five_ticks_and_prefers_the_closest_drop() {
+        let source = BlockPosition([6, 2, 6]);
+        let east = BlockPosition([7, 2, 6]);
+        let drop = BlockPosition([8, 1, 6]);
+        let mut world = World::<DenseSection>::new([source.split().0]);
+        let mut floor: Vec<_> = (2..=11)
+            .flat_map(|x| (2..=11).map(move |z| BlockPosition([x, 1, z])))
+            .filter(|&position| position != drop)
+            .map(|position| BlockEdit {
+                position,
+                state: STONE,
+            })
+            .collect();
+        floor.push(BlockEdit {
+            position: source,
+            state: SPRING,
+        });
+        world.apply(&floor).unwrap();
+        let mut fluid = FluidTicks::default();
+        fluid.notice(source, &world);
+        for tick in 1..WATER_DELAY {
+            assert!(fluid.updates(&world, tick, |_| false).0.is_empty());
+        }
+        let (edits, _) = fluid.updates(&world, WATER_DELAY, |_| false);
+        assert_eq!(
+            edits,
+            [BlockEdit {
+                position: east,
+                state: SHALLOW_FLOW_MAX
+            }]
+        );
+        world.apply(&edits).unwrap();
+        fluid.notice(east, &world);
+        for tick in WATER_DELAY + 1..=3 * (WATER_DELAY + 1) {
+            let (edits, _) = fluid.updates(&world, tick, |_| false);
+            world.apply(&edits).unwrap();
+            for edit in edits {
+                fluid.notice(edit.position, &world);
+            }
+        }
+        assert_eq!(
+            world.block(drop),
+            Some(FluidKind::Water.flow_state(FluidKind::FULL))
+        );
+        assert_eq!(world.block(BlockPosition([5, 2, 6])), Some(AIR));
+    }
+
+    #[test]
+    fn a_pending_edge_retries_when_neighbor_data_arrives() {
+        let source = BlockPosition([-1, 1, 4]);
+        let support = BlockPosition([-1, 0, 4]);
+        let target = BlockPosition([0, 1, 4]);
+        let bounds =
+            WorldBounds::new(BlockPosition([-16, 0, 0]), BlockPosition([15, 15, 15])).unwrap();
+        let mut world = World::with_bounds(bounds, [source.split().0]).unwrap();
+        world
+            .apply(&[
+                BlockEdit {
+                    position: source,
+                    state: SPRING,
+                },
+                BlockEdit {
+                    position: support,
+                    state: STONE,
+                },
+            ])
+            .unwrap();
+        let mut fluid = FluidTicks::default();
+        fluid.notice(source, &world);
+        assert!(
+            !fluid
+                .updates(&world, 0, |_| false)
+                .0
+                .iter()
+                .any(|edit| edit.position == target)
+        );
+        assert!(fluid.waiting.contains(&target));
+        assert!(world.insert_section(target.split().0, DenseSection::default()));
+        fluid.sections_loaded(&[target.split().0]);
+        assert!(fluid.updates(&world, 1, |_| false).0.is_empty());
+        assert!(
+            fluid
+                .updates(&world, WATER_DELAY, |_| false)
+                .0
+                .contains(&BlockEdit {
+                    position: target,
+                    state: SHALLOW_FLOW_MAX
+                })
+        );
+    }
+}

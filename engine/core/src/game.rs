@@ -1,0 +1,1396 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AIR, BlockEdit, BlockPosition, BlockState, DamageKind, DenseSection, Motion, Player, RELAY,
+    RayHit, SECTION_BLOCKS, SECTION_MATERIALS, SectionIndex, SectionPosition, SectionStorage,
+    SmelterModule, Survival, SurvivalAction, World, WorldBounds, block_name,
+    content::{
+        CROP, FROSTED_GLASS, FURNACE, FluidKind, HOPPER, Item, LAMP, MODULE_SMELTER, OUTPUT_BIN,
+        RIPE_CROP, STONE, YOUNG_CROP, is_solid,
+    },
+    terrain::{self, geology},
+};
+
+const STREAM_LOAD_RADIUS: i32 = 2;
+const STREAM_KEEP_RADIUS: u32 = 3;
+const STREAM_LOADS_PER_TICK: usize = 2;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Action {
+    Mine,
+    Place(BlockState),
+    Interact,
+    Pulse,
+    ToggleRelay,
+    Survival(SurvivalAction),
+    Control(ControlAction),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlAction {
+    ToggleFurnaceStrategy(BlockPosition),
+    SetSmelterModule(Option<SmelterModule>),
+    DeployModuleSmelter(BlockPosition),
+    SetSparseTrees(bool),
+    EditTerrain(TerrainEdit),
+    GiveDirectItem {
+        item: Item,
+        count: u16,
+    },
+    SetBinLids {
+        open: bool,
+        shard: usize,
+        shards: std::num::NonZeroUsize,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerrainEdit {
+    Set(BlockEdit),
+    Harvest(BlockPosition),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Outcome {
+    Edited,
+    NoTarget,
+    BlockedPlacement,
+    RelayEnabled(bool),
+    RelayDisabled,
+    RelayCount(u64),
+    SurvivalMessage(&'static str),
+    ChestOpened(BlockPosition),
+    Control(Result<&'static str, &'static str>),
+    BinLids { open: bool, changed: usize },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SoundCue {
+    Chest { open: bool },
+    Lever { powered: bool },
+    Actuator { extended: bool },
+    Ignite,
+    Till,
+    FillCup,
+    PourLava,
+    Burp,
+    Fizz,
+    Quench,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorldSound {
+    pub position: BlockPosition,
+    pub cue: SoundCue,
+}
+
+pub struct GameStep {
+    pub changed_sections: BTreeSet<SectionPosition>,
+    pub added_sections: Vec<SectionPosition>,
+    pub removed_sections: Vec<SectionPosition>,
+    pub outcomes: Vec<Outcome>,
+    /// Vertical rise from auto-stepping during horizontal movement.
+    pub step_up: f32,
+    pub hopper_moves: u32,
+    pub fluid_edits: usize,
+    pub fluids: crate::fluid::FluidActivity,
+    pub fire: crate::fire::FireActivity,
+    pub terrain_placed: usize,
+    pub terrain_removed: usize,
+    pub placed_blocks: Vec<BlockEdit>,
+    pub drops_spawned: usize,
+    pub drops_removed: usize,
+    pub drops_burned: usize,
+    pub drops_expired: usize,
+    pub hotbar_pickups: [Option<crate::HotbarPickup>; 9],
+    pub picked_up_item: bool,
+    pub damage: Option<DamageKind>,
+    pub sounds: Vec<WorldSound>,
+    pub bin_lids_opened: usize,
+    pub bin_lids_closed: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct StreamState {
+    #[serde(default = "stream_generator_version")]
+    generator_version: u8,
+    bounds: WorldBounds,
+    retained: BTreeSet<[i32; 3]>,
+    #[serde(default)]
+    terrain_rules: Option<TerrainRules>,
+}
+
+#[derive(Clone, Copy)]
+pub struct TerrainPreview<'a> {
+    stream: &'a StreamState,
+    seed: u64,
+}
+
+impl TerrainPreview<'_> {
+    pub fn revision(self) -> u64 {
+        self.stream
+            .terrain_rules
+            .as_ref()
+            .map_or(0, |rules| rules.revision)
+    }
+
+    pub fn contains(self, position: SectionPosition) -> bool {
+        (self.stream.is_geology() || position.coordinates()[1] == 0)
+            && self.stream.bounds.contains(position.origin())
+    }
+
+    pub fn surface_sections(self) -> std::ops::RangeInclusive<i32> {
+        self.stream.surface_sections()
+    }
+
+    pub fn geology_surface(self, x: i32, z: i32) -> Option<geology::TerrainSurface> {
+        let profile = self.stream.geology_profile()?;
+        self.stream
+            .bounds
+            .contains(BlockPosition([x, 0, z]))
+            .then(|| geology::surface_sample(self.seed, profile, x, z))
+    }
+
+    pub fn section(self, position: SectionPosition) -> Option<DenseSection> {
+        self.contains(position)
+            .then(|| self.stream.section(self.seed, position))
+    }
+
+    pub(crate) fn is_empty_above_ground(self, position: SectionPosition) -> bool {
+        position.coordinates()[1] > *self.surface_sections().end()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct TerrainRules {
+    sparse: bool,
+    revision: u64,
+    regular_pages: BTreeSet<[i32; 2]>,
+    sparse_pages: BTreeSet<[i32; 2]>,
+}
+
+impl TerrainRules {
+    fn new() -> Self {
+        Self {
+            sparse: false,
+            revision: 1,
+            regular_pages: BTreeSet::new(),
+            sparse_pages: BTreeSet::new(),
+        }
+    }
+
+    fn profile(&self, [x, z]: [i32; 2]) -> Option<bool> {
+        if self.sparse_pages.contains(&[x, z]) {
+            Some(true)
+        } else if self.regular_pages.contains(&[x, z]) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    fn record_profile(&mut self, column: [i32; 2]) {
+        if self.profile(column).is_some() {
+            return;
+        }
+        if self.sparse {
+            self.sparse_pages.insert(column);
+        } else {
+            self.regular_pages.insert(column);
+        }
+    }
+
+    fn valid(
+        &self,
+        bounds: WorldBounds,
+        sections: &BTreeMap<SectionPosition, Vec<BlockState>>,
+        geology: bool,
+    ) -> bool {
+        self.revision > 0
+            && self.regular_pages.is_disjoint(&self.sparse_pages)
+            && self
+                .regular_pages
+                .iter()
+                .chain(&self.sparse_pages)
+                .all(|&[x, z]| {
+                    SectionPosition::new([x, 0, z])
+                        .is_some_and(|section| bounds.contains(section.origin()))
+                })
+            && sections.keys().all(|position| {
+                let [x, y, z] = position.coordinates();
+                (!geology && y != 0) || self.profile([x, z]).is_some()
+            })
+    }
+}
+
+const fn stream_generator_version() -> u8 {
+    1
+}
+
+const FIRST_GEOLOGY_GENERATOR_VERSION: u8 = 2;
+const VARIED_GEOLOGY_GENERATOR_VERSION: u8 = 3;
+const FLOODPLAINS_GENERATOR_VERSION: u8 = 4;
+const VEGETATION_GENERATOR_VERSION: u8 = 5;
+const RIVERBANKS_GENERATOR_VERSION: u8 = 6;
+const RIVERBEDS_GENERATOR_VERSION: u8 = 7;
+const GEOLOGY_GENERATOR_VERSION: u8 = 8;
+
+impl StreamState {
+    fn geology_profile(&self) -> Option<geology::Profile> {
+        match self.generator_version {
+            FIRST_GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::First),
+            VARIED_GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::Varied),
+            FLOODPLAINS_GENERATOR_VERSION => Some(geology::Profile::Floodplains),
+            VEGETATION_GENERATOR_VERSION => Some(geology::Profile::Vegetation),
+            RIVERBANKS_GENERATOR_VERSION => Some(geology::Profile::Riverbanks),
+            RIVERBEDS_GENERATOR_VERSION => Some(geology::Profile::Riverbeds),
+            GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::Forests),
+            _ => None,
+        }
+    }
+
+    fn is_geology(&self) -> bool {
+        self.geology_profile().is_some()
+    }
+
+    fn surface_sections(&self) -> std::ops::RangeInclusive<i32> {
+        self.geology_profile()
+            .map_or(0..=0, geology::Profile::surface_sections)
+    }
+
+    fn section(&self, seed: u64, position: SectionPosition) -> DenseSection {
+        let [x, _, z] = position.coordinates();
+        let sparse = self
+            .terrain_rules
+            .as_ref()
+            .is_some_and(|rules| rules.profile([x, z]).unwrap_or(rules.sparse));
+        if let Some(profile) = self.geology_profile() {
+            geology::section(seed, profile, position, sparse)
+        } else {
+            terrain::stream_section(seed, position, sparse, self.bounds)
+        }
+    }
+
+    fn load_sections(
+        &mut self,
+        world: &mut World<DenseSection>,
+        seed: u64,
+        [cx, cy, cz]: [i32; 3],
+        radius: i32,
+        budget: usize,
+    ) -> Vec<SectionPosition> {
+        let geology = self.is_geology();
+        let heights = self
+            .geology_profile()
+            .map_or(0..=1, |profile| -3..=profile.ceiling_section());
+        let surface = self.surface_sections();
+        let mut missing = Vec::new();
+        for x in cx - radius..=cx + radius {
+            for z in cz - radius..=cz + radius {
+                for y in heights.clone() {
+                    if geology && !surface.contains(&y) && y.abs_diff(cy) > 1 {
+                        continue;
+                    }
+                    let position =
+                        SectionPosition::new([x, y, z]).expect("stream bounds are finite");
+                    if self.bounds.contains(position.origin())
+                        && world.section_states(position).is_none()
+                    {
+                        missing.push(position);
+                    }
+                }
+            }
+        }
+        missing.sort_unstable_by_key(|position| {
+            let [x, y, z] = position.coordinates();
+            let dx = x.abs_diff(cx);
+            let dz = z.abs_diff(cz);
+            let dy = if geology { y.abs_diff(cy) } else { 0 };
+            (dx.max(dz).max(dy), dx + dz + dy, y, x, z)
+        });
+        missing.truncate(budget);
+        for &position in &missing {
+            let [x, y, z] = position.coordinates();
+            if (geology || y == 0)
+                && let Some(rules) = &mut self.terrain_rules
+            {
+                rules.record_profile([x, z]);
+            }
+            let storage = self.section(seed, position);
+            assert!(
+                world.insert_section(position, storage),
+                "stream requested an invalid section"
+            );
+        }
+        missing
+    }
+
+    fn evict_sections(
+        &self,
+        world: &mut World<DenseSection>,
+        survival: &Survival,
+        [cx, cy, cz]: [i32; 3],
+    ) -> Vec<SectionPosition> {
+        let protected: BTreeSet<_> = survival
+            .drops()
+            .iter()
+            .map(|drop| drop.position.split().0)
+            .chain(survival.projectiles().iter().map(|projectile| {
+                BlockPosition(projectile.position().map(|axis| axis.floor() as i32))
+                    .split()
+                    .0
+            }))
+            .chain(survival.spawn().into_iter().flat_map(|position| {
+                [-1, 0, 1]
+                    .into_iter()
+                    .filter_map(move |dy| position.checked_offset([0, dy, 0]))
+                    .map(|position| position.split().0)
+            }))
+            .collect();
+        let surface = self.surface_sections();
+        let removed: Vec<_> = world
+            .section_positions()
+            .filter(|position| {
+                let [x, y, z] = position.coordinates();
+                let outside = x.abs_diff(cx).max(z.abs_diff(cz)) > STREAM_KEEP_RADIUS;
+                let far_below_surface =
+                    self.is_geology() && !surface.contains(&y) && y.abs_diff(cy) > 2;
+                (outside || far_below_surface)
+                    && !self.retained.contains(&position.coordinates())
+                    && !protected.contains(position)
+            })
+            .collect();
+        for &section in &removed {
+            world.remove_section(section);
+        }
+        removed
+    }
+}
+
+fn feet_block(player: Player) -> BlockPosition {
+    BlockPosition(player.feet.map(|axis| axis.floor() as i32))
+}
+
+fn stream_center(player: Player) -> [i32; 3] {
+    feet_block(player).split().0.coordinates()
+}
+
+fn safe_player_at(world: &World<DenseSection>, feet: BlockPosition) -> Option<Player> {
+    let head = feet.checked_offset([0, 1, 0])?;
+    let support = feet.checked_offset([0, -1, 0])?;
+    let clear = |position| {
+        world
+            .block(position)
+            .is_some_and(|state| !is_solid(state) && FluidKind::at(state).is_none())
+    };
+    if feet
+        .0
+        .iter()
+        .any(|coordinate| coordinate.unsigned_abs() >= 1_000_000)
+        || !clear(feet)
+        || !clear(head)
+        || !world.block(support).is_some_and(is_solid)
+    {
+        return None;
+    }
+    let [x, y, z] = feet.0;
+    Some(Player {
+        feet: [x as f32 + 0.5, y as f32, z as f32 + 0.5],
+        yaw: 0.0,
+        pitch: 0.0,
+        vertical_speed: 0.0,
+        horizontal_motion: [0.0; 2],
+        ice_inertia: false,
+        jump_cooldown: 0,
+        crouched: false,
+        swimming: false,
+    })
+}
+
+fn find_respawn(
+    world: &World<DenseSection>,
+    preferred: BlockPosition,
+    current: BlockPosition,
+) -> Option<Player> {
+    let nearby = [
+        [0, 0],
+        [-1, 0],
+        [0, -1],
+        [0, 1],
+        [1, 0],
+        [-1, -1],
+        [-1, 1],
+        [1, -1],
+        [1, 1],
+    ];
+    for anchor in [preferred, current] {
+        for dy in [0, 1, -1, 2, -2, 3, -3] {
+            for [dx, dz] in nearby {
+                if let Some(cell) = anchor.checked_offset([dx, dy, dz])
+                    && let Some(player) = safe_player_at(world, cell)
+                {
+                    return Some(player);
+                }
+            }
+        }
+    }
+    // Searching further is only necessary after both nearby spawn areas are obstructed.
+    world.section_positions().find_map(|section| {
+        let origin = section.origin();
+        SectionIndex::all().find_map(|index| {
+            origin
+                .checked_offset(index.coordinates())
+                .and_then(|cell| safe_player_at(world, cell))
+        })
+    })
+}
+
+#[derive(Debug, PartialEq)]
+pub struct GameSnapshot {
+    pub tick: u64,
+    pub player: Player,
+    pub relay_enabled: bool,
+    pub relays: BTreeMap<BlockPosition, u64>,
+    pub sections: BTreeMap<SectionPosition, Vec<BlockState>>,
+    pub survival: Option<Survival>,
+    pub stream: Option<StreamState>,
+}
+
+pub struct Game {
+    world: World<DenseSection>,
+    tick: u64,
+    player: Player,
+    relay_enabled: bool,
+    relays: BTreeMap<BlockPosition, u64>,
+    survival: Option<Survival>,
+    stream: Option<StreamState>,
+}
+
+impl Game {
+    pub fn courtyard() -> Self {
+        let mut world = World::new([-1, 0].map(|x| SectionPosition::new([x, 0, 0]).unwrap()));
+        let mut edits = Vec::new();
+        for x in -16..16 {
+            for z in 0..16 {
+                let state = if z == 8 || x == -1 || x == 0 { 3 } else { 1 };
+                edits.push(BlockEdit {
+                    position: BlockPosition([x, 0, z]),
+                    state,
+                });
+            }
+        }
+        for x in [-9, 5] {
+            for z in [3, 12] {
+                for y in 1..=4 {
+                    edits.push(BlockEdit {
+                        position: BlockPosition([x, y, z]),
+                        state: if y == 4 { 3 } else { 2 },
+                    });
+                }
+            }
+        }
+        let relay = BlockPosition([-4, 2, 4]);
+        edits.extend([
+            BlockEdit {
+                position: BlockPosition([-4, 1, 4]),
+                state: 2,
+            },
+            BlockEdit {
+                position: relay,
+                state: RELAY,
+            },
+        ]);
+        world
+            .apply(&edits)
+            .expect("courtyard edits are in loaded sections");
+        Self {
+            world,
+            tick: 0,
+            player: Player {
+                feet: [-3.5, 1.0, 9.0],
+                yaw: 0.0,
+                pitch: 0.0,
+                vertical_speed: 0.0,
+                horizontal_motion: [0.0; 2],
+                ice_inertia: false,
+                jump_cooldown: 0,
+                crouched: false,
+                swimming: false,
+            },
+            relay_enabled: true,
+            relays: BTreeMap::from([(relay, 0)]),
+            survival: None,
+            stream: None,
+        }
+    }
+
+    pub fn survival_world(seed: u64) -> Self {
+        let (world, player) = terrain::generate(seed);
+        let mut survival = Survival::new(seed);
+        survival.init_spawn(player);
+        Self {
+            world,
+            player,
+            tick: 0,
+            relay_enabled: false,
+            relays: BTreeMap::new(),
+            survival: Some(survival),
+            stream: None,
+        }
+    }
+
+    pub fn streaming_world(seed: u64) -> Self {
+        Self::new_streaming_world(
+            seed,
+            stream_generator_version(),
+            terrain::stream_bounds(),
+            terrain::spawn(seed),
+        )
+    }
+
+    pub fn geology_world(seed: u64) -> Self {
+        let profile = geology::Profile::Forests;
+        Self::new_streaming_world(
+            seed,
+            GEOLOGY_GENERATOR_VERSION,
+            profile.bounds(),
+            geology::spawn(seed, profile),
+        )
+    }
+
+    fn new_streaming_world(
+        seed: u64,
+        generator_version: u8,
+        bounds: WorldBounds,
+        player: Player,
+    ) -> Self {
+        let mut stream = StreamState {
+            generator_version,
+            bounds,
+            retained: BTreeSet::new(),
+            terrain_rules: Some(TerrainRules::new()),
+        };
+        let mut world = World::with_bounds(stream.bounds, []).expect("stream bounds are valid");
+        stream.load_sections(&mut world, seed, stream_center(player), 1, usize::MAX);
+        let player = if player.collides(&world) {
+            let current = feet_block(player);
+            find_respawn(&world, current, current).unwrap_or(player)
+        } else {
+            player
+        };
+        world.track_edits();
+        let mut survival = Survival::new(seed);
+        survival.init_spawn(player);
+        Self {
+            world,
+            player,
+            tick: 0,
+            relay_enabled: false,
+            relays: BTreeMap::new(),
+            survival: Some(survival),
+            stream: Some(stream),
+        }
+    }
+
+    pub fn runtime_lab() -> Self {
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let stations = [[5, 1, 5], [7, 1, 5]].map(BlockPosition);
+        let mut edits = Vec::new();
+        for x in 0..16 {
+            for z in 0..16 {
+                edits.push(BlockEdit {
+                    position: BlockPosition([x, 0, z]),
+                    state: STONE,
+                });
+            }
+        }
+        edits.extend(stations.map(|position| BlockEdit {
+            position,
+            state: FURNACE,
+        }));
+        edits.extend([[4, 1, 5], [4, 2, 5]].map(|position| BlockEdit {
+            position: BlockPosition(position),
+            state: FROSTED_GLASS,
+        }));
+        edits.push(BlockEdit {
+            position: BlockPosition([6, 1, 4]),
+            state: LAMP,
+        });
+        world
+            .apply(&edits)
+            .expect("lab edits are in the loaded section");
+        let player = Player {
+            feet: [6.5, 1.0, 9.25],
+            yaw: 0.0,
+            pitch: -0.35,
+            vertical_speed: 0.0,
+            horizontal_motion: [0.0; 2],
+            ice_inertia: false,
+            jump_cooldown: 0,
+            crouched: false,
+            swimming: false,
+        };
+        let mut survival = Survival::runtime_lab(stations);
+        survival.init_spawn(player);
+        Self {
+            world,
+            tick: 0,
+            player,
+            relay_enabled: false,
+            relays: BTreeMap::new(),
+            survival: Some(survival),
+            stream: None,
+        }
+    }
+
+    pub fn survival(&self) -> Option<&Survival> {
+        self.survival.as_ref()
+    }
+
+    pub fn is_streaming(&self) -> bool {
+        self.stream.is_some()
+    }
+
+    pub fn is_geology(&self) -> bool {
+        self.stream.as_ref().is_some_and(StreamState::is_geology)
+    }
+
+    pub fn locate_iron(&self) -> Result<Option<BlockPosition>, &'static str> {
+        let profile = self
+            .stream
+            .as_ref()
+            .and_then(StreamState::geology_profile)
+            .ok_or("Ore location is available in geology worlds")?;
+        let survival = self.survival.as_ref().expect("geology worlds have a seed");
+        Ok(geology::locate_iron(
+            survival.seed(),
+            profile,
+            feet_block(self.player),
+        ))
+    }
+
+    pub fn terrain_preview(&self) -> Option<TerrainPreview<'_>> {
+        Some(TerrainPreview {
+            stream: self.stream.as_ref()?,
+            seed: self.survival.as_ref()?.seed(),
+        })
+    }
+
+    pub fn terrain_trees(&self) -> Option<(bool, u64)> {
+        let rules = self.stream.as_ref()?.terrain_rules.as_ref()?;
+        Some((rules.sparse, rules.revision))
+    }
+
+    fn set_sparse_trees(&mut self, sparse: bool) -> Result<&'static str, &'static str> {
+        let rules = self
+            .stream
+            .as_mut()
+            .ok_or("Terrain profiles require a streaming world")?
+            .terrain_rules
+            .as_mut()
+            .ok_or("Legacy stream has no terrain history")?;
+        if rules.sparse == sparse {
+            return Ok("Terrain tree profile unchanged");
+        }
+        rules.revision = rules
+            .revision
+            .checked_add(1)
+            .ok_or("Terrain profile revision exhausted")?;
+        rules.sparse = sparse;
+        Ok(if sparse {
+            "New terrain uses sparse trees"
+        } else {
+            "New terrain uses regular trees"
+        })
+    }
+
+    pub fn world(&self) -> &World<DenseSection> {
+        &self.world
+    }
+    pub fn player(&self) -> Player {
+        self.player
+    }
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+    pub fn relay_enabled(&self) -> bool {
+        self.relay_enabled
+    }
+    pub fn relay_count(&self, block: BlockPosition) -> Option<u64> {
+        self.relays.get(&block).copied()
+    }
+    pub fn aim(&self) -> Option<RayHit> {
+        self.player.aim(&self.world, self.survival.as_ref())
+    }
+
+    pub fn water_target(&self) -> Option<BlockPosition> {
+        self.player
+            .water_target(&self.world, self.survival.as_ref())
+    }
+
+    pub fn step(&mut self, mut motion: Motion, actions: &[Action]) -> GameStep {
+        let drops_before = self
+            .survival
+            .as_ref()
+            .map(Survival::drop_state)
+            .unwrap_or_default();
+        // Mouse actions use the aim displayed before this tick moves the player.
+        let aim_player = self.player;
+        let before = aim_player.feet;
+        let center = self.stream.as_ref().map(|_| stream_center(self.player));
+        let mut added_sections = Vec::new();
+        if let (Some(stream), Some(survival), Some(center)) =
+            (&mut self.stream, &self.survival, center)
+        {
+            added_sections = stream.load_sections(
+                &mut self.world,
+                survival.seed(),
+                center,
+                STREAM_LOAD_RADIUS,
+                STREAM_LOADS_PER_TICK,
+            );
+        }
+        let movement = if self.survival.as_ref().is_none_or(Survival::is_alive) {
+            motion.sprint &= self.survival.as_ref().is_none_or(|mode| mode.food() > 6.0);
+            self.player.advance(motion, &self.world)
+        } else {
+            crate::player::Movement::default()
+        };
+        let mut changed_sections = BTreeSet::new();
+        let mut sounds = Vec::new();
+        let mut fall_damage = None;
+        let (fluids, fire) = self
+            .survival
+            .as_mut()
+            .map_or_else(Default::default, |survival| {
+                survival.exert_movement(aim_player, self.player, &movement, &self.world);
+                fall_damage = survival.after_motion(before[1], self.player, &self.world);
+                survival.tick_world_rules(
+                    self.tick,
+                    self.player,
+                    &mut self.world,
+                    &mut changed_sections,
+                    &added_sections,
+                    &mut sounds,
+                )
+            });
+        let mut outcomes = Vec::with_capacity(actions.len());
+        let mut placed_blocks = Vec::new();
+        let mut terrain_placed = 0;
+        let mut terrain_removed = 0;
+        let mut bin_lids_opened = 0;
+        let mut bin_lids_closed = 0;
+        for action in actions {
+            let outcome = match *action {
+                Action::ToggleRelay => {
+                    self.relay_enabled = !self.relay_enabled;
+                    Outcome::RelayEnabled(self.relay_enabled)
+                }
+                Action::Survival(SurvivalAction::Respawn) => self.respawn(),
+                Action::Survival(action) => match &mut self.survival {
+                    Some(mode) => {
+                        let (outcome, placed) = mode.execute(
+                            action,
+                            self.tick,
+                            self.player,
+                            aim_player,
+                            &mut self.world,
+                            (&mut changed_sections, &mut sounds),
+                        );
+                        placed_blocks.extend(placed);
+                        outcome
+                    }
+                    None => Outcome::SurvivalMessage("Open a survival world"),
+                },
+                Action::Control(ControlAction::SetSparseTrees(sparse)) => {
+                    Outcome::Control(self.set_sparse_trees(sparse))
+                }
+                Action::Control(ControlAction::SetBinLids {
+                    open,
+                    shard,
+                    shards,
+                }) => {
+                    let changed = self.survival.as_mut().map_or(0, |mode| {
+                        mode.set_bin_lids(open, shard, shards.get(), self.tick, &self.world)
+                    });
+                    if open {
+                        bin_lids_opened += changed;
+                    } else {
+                        bin_lids_closed += changed;
+                    }
+                    Outcome::BinLids { open, changed }
+                }
+                Action::Control(action) => Outcome::Control(
+                    self.survival
+                        .as_mut()
+                        .ok_or("Open a survival world")
+                        .and_then(|mode| {
+                            mode.control(
+                                action,
+                                self.player,
+                                &mut self.world,
+                                &mut changed_sections,
+                            )
+                        }),
+                ),
+                Action::Mine | Action::Place(_) if self.survival.is_some() => {
+                    Outcome::SurvivalMessage("Use survival actions for harvesting and placement")
+                }
+                Action::Mine | Action::Place(_) => {
+                    self.edit(*action, aim_player, &mut changed_sections)
+                }
+                Action::Interact | Action::Pulse => self.use_relay(*action),
+            };
+            if let Action::Control(ControlAction::EditTerrain(edit)) = action
+                && matches!(outcome, Outcome::Control(Ok(_)))
+            {
+                match edit {
+                    TerrainEdit::Set(BlockEdit { state: AIR, .. }) | TerrainEdit::Harvest(_) => {
+                        terrain_removed += 1
+                    }
+                    TerrainEdit::Set(_) => terrain_placed += 1,
+                }
+            }
+            outcomes.push(outcome);
+        }
+        if self.relay_enabled {
+            for count in self.relays.values_mut() {
+                *count = count.saturating_add(1);
+            }
+        }
+        let objects = self
+            .survival
+            .as_mut()
+            .map_or_else(Default::default, |survival| {
+                survival.tick(
+                    self.tick,
+                    self.player,
+                    &mut self.world,
+                    &mut changed_sections,
+                )
+            });
+        let drops_after = self
+            .survival
+            .as_ref()
+            .map(Survival::drop_state)
+            .unwrap_or_default();
+        let drops_spawned = drops_after.0.wrapping_sub(drops_before.0) as usize;
+        let mut removed_sections = Vec::new();
+        if let (Some(stream), Some(survival), Some(center)) =
+            (&mut self.stream, &self.survival, center)
+        {
+            stream.retained.extend(
+                self.world
+                    .take_edits()
+                    .into_iter()
+                    .map(SectionPosition::coordinates),
+            );
+            let next_center = stream_center(self.player);
+            if next_center != center {
+                removed_sections = stream.evict_sections(&mut self.world, survival, next_center);
+            }
+        }
+        self.tick = self.tick.saturating_add(1);
+        GameStep {
+            changed_sections,
+            added_sections,
+            removed_sections,
+            outcomes,
+            step_up: movement.step_up,
+            hopper_moves: objects.hopper_moves,
+            fluid_edits: fluids.total(),
+            fluids,
+            fire,
+            terrain_placed,
+            terrain_removed,
+            placed_blocks,
+            drops_spawned,
+            drops_removed: drops_before.1 + drops_spawned - drops_after.1,
+            drops_burned: objects.drops_burned,
+            drops_expired: objects.drops_expired,
+            hotbar_pickups: objects.hotbar_pickups,
+            picked_up_item: objects.picked_up_item,
+            damage: objects.damage.or(fall_damage),
+            sounds,
+            bin_lids_opened,
+            bin_lids_closed,
+        }
+    }
+
+    fn respawn(&mut self) -> Outcome {
+        let Some(survival) = &mut self.survival else {
+            return Outcome::SurvivalMessage("Open a survival world");
+        };
+        if survival.is_alive() {
+            return Outcome::SurvivalMessage("Already alive");
+        }
+        let current = BlockPosition(self.player.feet.map(|coordinate| coordinate.floor() as i32));
+        let Some(player) = find_respawn(&self.world, survival.spawn().unwrap_or(current), current)
+        else {
+            return Outcome::SurvivalMessage("No safe respawn space");
+        };
+        self.player = player;
+        survival.respawn();
+        Outcome::SurvivalMessage("Respawned")
+    }
+
+    fn edit(
+        &mut self,
+        action: Action,
+        aim_player: Player,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Outcome {
+        let Some(hit) = aim_player.aim(&self.world, None) else {
+            return Outcome::NoTarget;
+        };
+        let edit = match action {
+            Action::Mine => BlockEdit {
+                position: hit.block,
+                state: AIR,
+            },
+            Action::Place(state) => {
+                let Some(position) = hit.block.checked_offset(hit.face) else {
+                    return Outcome::BlockedPlacement;
+                };
+                if !SECTION_MATERIALS.contains(&state)
+                    || self.player.overlaps(position)
+                    || self.world.block(position) != Some(AIR)
+                {
+                    return Outcome::BlockedPlacement;
+                }
+                BlockEdit { position, state }
+            }
+            _ => unreachable!(),
+        };
+        changed.extend(self.world.apply(&[edit]).expect("target already validated"));
+        if edit.state == RELAY {
+            self.relays.insert(edit.position, 0);
+        } else {
+            self.relays.remove(&edit.position);
+        }
+        Outcome::Edited
+    }
+
+    fn use_relay(&mut self, action: Action) -> Outcome {
+        let Some(hit) = self.aim() else {
+            return Outcome::NoTarget;
+        };
+        let Some(count) = self.relays.get_mut(&hit.block) else {
+            return Outcome::NoTarget;
+        };
+        if !self.relay_enabled {
+            return Outcome::RelayDisabled;
+        }
+        if action == Action::Pulse {
+            *count = count.saturating_add(5);
+        }
+        Outcome::RelayCount(*count)
+    }
+
+    pub fn snapshot(&self) -> GameSnapshot {
+        let sections = self
+            .world
+            .section_positions()
+            .map(|position| {
+                (
+                    position,
+                    self.world.section_states(position).unwrap().collect(),
+                )
+            })
+            .collect();
+        GameSnapshot {
+            tick: self.tick,
+            player: self.player,
+            relay_enabled: self.relay_enabled,
+            relays: self.relays.clone(),
+            sections,
+            survival: self.survival.clone(),
+            stream: self.stream.clone(),
+        }
+    }
+
+    pub fn restore(snapshot: GameSnapshot) -> Result<Self, &'static str> {
+        let GameSnapshot {
+            tick,
+            player,
+            relay_enabled,
+            relays,
+            sections,
+            mut survival,
+            mut stream,
+        } = snapshot;
+        if sections.is_empty()
+            || player
+                .feet
+                .iter()
+                .any(|p| !p.is_finite() || p.abs() > 1_000_000.0)
+            || !player.yaw.is_finite()
+            || !(-1.55..=1.55).contains(&player.pitch)
+            || !(-15.0..=crate::player::JUMP_DISPLACEMENT / crate::TICK_INTERVAL.as_secs_f32())
+                .contains(&player.vertical_speed)
+            || player
+                .horizontal_motion
+                .iter()
+                .any(|value| !(-1.0..=1.0).contains(value))
+            || player.jump_cooldown > crate::player::JUMP_COOLDOWN
+            || (player.crouched && player.swimming)
+        {
+            return Err("invalid player or section metadata");
+        }
+        let mut world = if let Some(state) = &stream {
+            if ![
+                stream_generator_version(),
+                FIRST_GEOLOGY_GENERATOR_VERSION,
+                VARIED_GEOLOGY_GENERATOR_VERSION,
+                FLOODPLAINS_GENERATOR_VERSION,
+                VEGETATION_GENERATOR_VERSION,
+                RIVERBANKS_GENERATOR_VERSION,
+                RIVERBEDS_GENERATOR_VERSION,
+                GEOLOGY_GENERATOR_VERSION,
+            ]
+            .contains(&state.generator_version)
+            {
+                return Err("unsupported streaming generator version");
+            }
+            let known_bounds = if let Some(profile) = state.geology_profile() {
+                state.bounds == profile.bounds() && state.terrain_rules.is_some()
+            } else {
+                [terrain::stream_bounds(), terrain::legacy_stream_bounds()].contains(&state.bounds)
+            };
+            if !known_bounds
+                || survival.is_none()
+                || state.retained.iter().any(|coordinates| {
+                    SectionPosition::new(*coordinates)
+                        .is_none_or(|position| !sections.contains_key(&position))
+                })
+            {
+                return Err("invalid streaming world metadata");
+            }
+            if state
+                .terrain_rules
+                .as_ref()
+                .is_some_and(|rules| !rules.valid(state.bounds, &sections, state.is_geology()))
+            {
+                return Err("invalid streaming terrain history");
+            }
+            World::with_bounds(state.bounds, sections.keys().copied())
+                .ok_or("section outside streaming world bounds")?
+        } else {
+            World::new(sections.keys().copied())
+        };
+        let mut found_relays = BTreeSet::new();
+        let mut furnace_blocks = BTreeSet::new();
+        let mut crop_blocks = BTreeSet::new();
+        let mut bin_blocks = BTreeSet::new();
+        let mut hopper_blocks = BTreeSet::new();
+        for (section, states) in sections {
+            if states.len() != SECTION_BLOCKS {
+                return Err("invalid section length");
+            }
+            if let (Some(state), Some(mode)) = (&mut stream, &survival)
+                && !state.retained.contains(&section.coordinates())
+            {
+                let generated = state.section(mode.seed(), section);
+                if !SectionIndex::all()
+                    .map(|index| generated.get(index))
+                    .eq(states.iter().copied())
+                {
+                    state.retained.insert(section.coordinates());
+                }
+            }
+            let mut edits = Vec::new();
+            for (index, state) in SectionIndex::all().zip(states) {
+                if block_name(state).is_none() {
+                    return Err("unknown block state");
+                }
+                let position = section
+                    .origin()
+                    .checked_offset(index.coordinates())
+                    .unwrap();
+                match state {
+                    RELAY => {
+                        found_relays.insert(position);
+                    }
+                    FURNACE | MODULE_SMELTER => {
+                        furnace_blocks.insert(position);
+                    }
+                    CROP | YOUNG_CROP | RIPE_CROP => {
+                        crop_blocks.insert(position);
+                    }
+                    OUTPUT_BIN => {
+                        bin_blocks.insert(position);
+                    }
+                    HOPPER => {
+                        hopper_blocks.insert(position);
+                    }
+                    _ => {}
+                }
+                if state != AIR {
+                    edits.push(BlockEdit { position, state });
+                }
+            }
+            world.apply(&edits).expect("section origins are loaded");
+        }
+        if stream.is_some() {
+            world.track_edits();
+        }
+        if !found_relays.into_iter().eq(relays.keys().copied()) || player.collides(&world) {
+            return Err("relay or player state disagrees with world blocks");
+        }
+        if let Some(mode) = &mut survival {
+            mode.init_spawn(player);
+            mode.restore_devices()?;
+            mode.restore_food()?;
+            if !mode.valid(
+                &world,
+                tick,
+                &furnace_blocks,
+                &crop_blocks,
+                &bin_blocks,
+                &hopper_blocks,
+            ) {
+                return Err("invalid survival inventory or world object data");
+            }
+        } else if !furnace_blocks.is_empty()
+            || !crop_blocks.is_empty()
+            || !bin_blocks.is_empty()
+            || !hopper_blocks.is_empty()
+        {
+            return Err("survival block data has no survival metadata");
+        }
+        Ok(Self {
+            world,
+            tick,
+            player,
+            relay_enabled,
+            relays,
+            survival,
+            stream,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jump_and_click_in_one_tick_use_the_original_hit() {
+        use crate::content::{GLASS, PLANKS};
+
+        let mut fixture = Game::runtime_lab();
+        fixture.player.feet = [6.5, 1.0, 10.5];
+        fixture.player.yaw = 0.0;
+        fixture.player.pitch = 0.08;
+        let target = BlockPosition([6, 2, 7]);
+        let placed = BlockPosition([6, 2, 8]);
+        fixture
+            .world
+            .apply(&[BlockEdit {
+                position: target,
+                state: GLASS,
+            }])
+            .unwrap();
+        assert_eq!(fixture.aim().unwrap().block, target);
+        let jump = Motion {
+            jump: true,
+            ..Motion::default()
+        };
+        let mut mining = Game::restore(fixture.snapshot()).unwrap();
+        mining.step(
+            jump,
+            &[Action::Survival(SurvivalAction::MineTarget {
+                slot: 4,
+                position: target,
+                state: GLASS,
+            })],
+        );
+        assert!(mining.player().feet[1] > 1.4);
+        assert_eq!(mining.world().block(target), Some(AIR));
+        assert_eq!(mining.survival().unwrap().drops().len(), 1);
+
+        fixture.step(jump, &[Action::Survival(SurvivalAction::Place(4))]);
+        assert!(fixture.player().feet[1] > 1.4);
+        assert_eq!(fixture.world().block(target), Some(GLASS));
+        assert_eq!(fixture.world().block(placed), Some(PLANKS));
+    }
+
+    #[test]
+    fn geology_locates_nonresident_iron_and_loads_the_same_page_at_depth() {
+        let mut game = Game::geology_world(1122);
+        game.player.feet = [-730.5, 0.0, 624.5];
+        let before = game.snapshot();
+        let ore = game.locate_iron().unwrap().unwrap();
+        assert_eq!(game.world().sample(ore), crate::BlockSample::Unresident);
+        let (position, index) = ore.split();
+        let preview = game.terrain_preview().unwrap().section(position).unwrap();
+        assert_eq!(preview.get(index), crate::content::IRON_ORE);
+        assert_eq!(game.snapshot(), before);
+
+        game.player.feet = ore.0.map(|axis| axis as f32 + 0.5);
+        let step = game.step(Motion::default(), &[]);
+        assert!(step.added_sections.contains(&position));
+        assert!(
+            game.world()
+                .section_states(position)
+                .unwrap()
+                .eq(SectionIndex::all().map(|index| preview.get(index)))
+        );
+    }
+
+    #[test]
+    fn streaming_restore_rejects_unknown_generator_versions() {
+        let mut snapshot = Game::streaming_world(1122).snapshot();
+        snapshot.stream.as_mut().unwrap().generator_version = GEOLOGY_GENERATOR_VERSION + 1;
+        assert!(matches!(
+            Game::restore(snapshot),
+            Err("unsupported streaming generator version")
+        ));
+    }
+
+    #[test]
+    fn legacy_worlds_reject_live_tree_profile_changes_without_losing_terrain() {
+        let change = Action::Control(ControlAction::SetSparseTrees(true));
+        let mut old = Game::streaming_world(1122).snapshot();
+        old.stream.as_mut().unwrap().terrain_rules = None;
+        let mut legacy = Game::restore(old).unwrap();
+        let report = legacy.step(Motion::default(), &[change]);
+        assert_eq!(
+            report.outcomes,
+            [Outcome::Control(Err(
+                "Legacy stream has no terrain history"
+            ))]
+        );
+        assert_eq!(legacy.terrain_trees(), None);
+        assert!(Game::restore(legacy.snapshot()).is_ok());
+        let report = Game::survival_world(1122).step(Motion::default(), &[change]);
+        assert_eq!(
+            report.outcomes,
+            [Outcome::Control(Err(
+                "Terrain profiles require a streaming world"
+            ))]
+        );
+
+        let mut invalid = Game::streaming_world(1122).snapshot();
+        let rules = invalid
+            .stream
+            .as_mut()
+            .unwrap()
+            .terrain_rules
+            .as_mut()
+            .unwrap();
+        let missing = *rules.regular_pages.first().unwrap();
+        rules.regular_pages.remove(&missing);
+        assert!(matches!(
+            Game::restore(invalid),
+            Err("invalid streaming terrain history")
+        ));
+    }
+
+    #[test]
+    fn tree_profiles_survive_eviction_and_change_only_new_ground() {
+        let seed = 1122;
+        let regular = SectionPosition::new([-2, 0, 0]).unwrap();
+        let sparse = SectionPosition::new([2, 0, 0]).unwrap();
+        let near_edge = |game: &Game, x| {
+            let mut fixture = game.snapshot();
+            fixture.player.feet = [x, 14.0, 7.5];
+            fixture.player.vertical_speed = 0.0;
+            Game::restore(fixture).unwrap()
+        };
+        let settle_stream = |game: &mut Game| {
+            for _ in 0..20 {
+                game.step(Motion::default(), &[]);
+            }
+        };
+        let walk = |game: &mut Game, right| {
+            for _ in 0..8 {
+                game.step(
+                    Motion {
+                        right,
+                        ..Motion::default()
+                    },
+                    &[],
+                );
+            }
+        };
+        let mut game = Game::streaming_world(seed);
+        settle_stream(&mut game);
+        let original: Vec<_> = game.world().section_states(regular).unwrap().collect();
+        let sparse_at_original =
+            terrain::stream_section(seed, regular, true, terrain::stream_bounds());
+        assert_ne!(
+            original,
+            SectionIndex::all()
+                .map(|index| sparse_at_original.get(index))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(game.terrain_trees(), Some((false, 1)));
+        let report = game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::SetSparseTrees(true))],
+        );
+        assert_eq!(
+            report.outcomes,
+            [Outcome::Control(Ok("New terrain uses sparse trees"))]
+        );
+        assert_eq!(game.terrain_trees(), Some((true, 2)));
+        let repeat = game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::SetSparseTrees(true))],
+        );
+        assert_eq!(
+            repeat.outcomes,
+            [Outcome::Control(Ok("Terrain tree profile unchanged"))]
+        );
+        assert_eq!(game.terrain_trees(), Some((true, 2)));
+        assert!(
+            game.world()
+                .section_states(regular)
+                .unwrap()
+                .eq(original.iter().copied())
+        );
+
+        let mut game = near_edge(&game, 31.6);
+        walk(&mut game, 1.0);
+        assert!(game.world().section_states(regular).is_none());
+        let newly_generated: Vec<_> = game.world().section_states(sparse).unwrap().collect();
+        let expected_sparse = terrain::stream_section(seed, sparse, true, terrain::stream_bounds());
+        let expected_regular =
+            terrain::stream_section(seed, sparse, false, terrain::stream_bounds());
+        assert!(
+            SectionIndex::all()
+                .map(|index| expected_sparse.get(index))
+                .eq(newly_generated.iter().copied())
+        );
+        assert!(
+            !SectionIndex::all()
+                .map(|index| expected_regular.get(index))
+                .eq(newly_generated.iter().copied())
+        );
+
+        let mut game = near_edge(&game, -0.5);
+        settle_stream(&mut game);
+        assert!(game.world().section_states(regular).unwrap().eq(original));
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::SetSparseTrees(false))],
+        );
+        assert_eq!(game.terrain_trees(), Some((false, 3)));
+        let mut game = near_edge(&game, -15.6);
+        walk(&mut game, -1.0);
+        assert!(game.world().section_states(sparse).is_none());
+
+        let mut game = near_edge(&game, 16.5);
+        settle_stream(&mut game);
+        assert_eq!(game.terrain_trees(), Some((false, 3)));
+        assert!(
+            game.world()
+                .section_states(sparse)
+                .unwrap()
+                .eq(newly_generated)
+        );
+    }
+}
