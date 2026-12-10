@@ -16,6 +16,9 @@ use crate::catalog::{self, Catalog, Placement, WidgetKind};
 use crate::catalog_data;
 use crate::font::{self, Glyph};
 
+#[path = "handbook.rs"]
+pub(crate) mod handbook;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct HudVertex {
@@ -2885,6 +2888,7 @@ pub fn compose(
     hotbar_position: f32,
     hotbar_pickups: [Option<(HotbarPickup, f32)>; 9],
     recipes: Option<(usize, Option<Item>)>,
+    handbook: &handbook::View,
     notice: &str,
     runtime_lab: bool,
     debug: Option<DebugView>,
@@ -3130,76 +3134,7 @@ pub fn compose(
     {
         t0_status_guide(&mut canvas, survival);
     } else if let Some(progress) = survival.stone_age_progress().filter(|_| recipes.is_some()) {
-        let [x, panel_width] = recipe_panel(width, scale);
-        let y = 12.0;
-        canvas.rect(x, y, panel_width, 217.0 * scale, PANEL);
-        let x = x + 10.0 * scale;
-        let line = |y| 12.0 + y * scale;
-        canvas.text(x, line(11.0), "Stone Age  /  Settlement", ACTIVE);
-        for (top, complete, title, hint) in [
-            (
-                32.0,
-                progress.first_sown.is_some(),
-                "Plant your first crop",
-                "Hoe soil, then sow a seed.",
-            ),
-            (
-                63.0,
-                progress.first_pottery.is_some(),
-                "Fire your first vessel",
-                "Open the kiln after the vessel cools.",
-            ),
-        ] {
-            let tint = if complete { ACTIVE } else { MUTED };
-            canvas.rect(x, line(top), 7.0 * scale, 7.0 * scale, tint);
-            canvas.text(x + 13.0 * scale, line(top + 1.0), title, TEXT);
-            canvas.text(x + 13.0 * scale, line(top + 13.0), hint, MUTED);
-        }
-        if progress.complete() {
-            canvas.text(x, line(105.0), "Farming unlocked", ACTIVE);
-            canvas.text(x, line(123.0), "Press [ to open Farming.", TEXT);
-        } else {
-            canvas.text(x, line(105.0), "Complete both to open Farming.", TEXT);
-        }
-        if progress.first_charcoal.is_some() || progress.first_refractory_bricks.is_some() {
-            let achievement = match (
-                progress.first_charcoal.is_some(),
-                progress.first_refractory_bricks.is_some(),
-            ) {
-                (true, true) => "Charcoal and refractory bricks made",
-                (true, false) => "First charcoal collected",
-                _ => "First refractory bricks fired",
-            };
-            canvas.text(x, line(137.0), achievement, ACTIVE);
-        }
-        let farm_achievement = match (
-            progress.first_saved_seed.is_some(),
-            progress.first_fruit_plate.is_some(),
-        ) {
-            (true, true) => Some("Soybean seed saved and fruit plate made"),
-            (true, false) => Some("First soybean seed saved"),
-            (false, true) => Some("First fruit plate made"),
-            _ => None,
-        };
-        if let Some(achievement) = farm_achievement {
-            canvas.text(x, line(151.0), achievement, ACTIVE);
-        }
-        let meal_achievement = match (
-            progress.first_fish.is_some(),
-            progress.first_hot_meal.is_some(),
-        ) {
-            (true, true) => Some("First fish and hot meal collected"),
-            (true, false) => Some("First fish caught"),
-            (false, true) => Some("First hot meal collected"),
-            _ => None,
-        };
-        if let Some(achievement) = meal_achievement {
-            canvas.text(x, line(166.0), achievement, ACTIVE);
-        }
-        if progress.first_pen.is_some() {
-            canvas.text(x, line(181.0), "First animal brought into a pen", ACTIVE);
-        }
-        canvas.text(x, line(198.0), "[ ] Browse    Tab to close", MUTED);
+        handbook::draw(&mut canvas, handbook, progress);
     } else if let Some((recipe, item)) = recipes {
         let line = 11.0 * scale;
         let [x, panel_width] = recipe_panel(width, scale);
@@ -3495,19 +3430,15 @@ mod icon_tests {
         use engine_core::{BlockPosition, StoneAgeProgress};
         let at = BlockPosition([7, 22, 9]);
         for (sown, pottery) in [(None, None), (Some(at), None), (None, Some(at))] {
-            let progress = StoneAgeProgress {
-                first_sown: sown,
-                first_pottery: pottery,
-                ..StoneAgeProgress::default()
-            };
+            let mut progress = StoneAgeProgress::default();
+            progress.first_sown = sown;
+            progress.first_pottery = pottery;
             assert_eq!(next_stone_age_page(0, false, &progress), STONEWORK_PAGE);
             assert_eq!(next_stone_age_page(1, true, &progress), STONEWORK_PAGE);
         }
-        let ready = StoneAgeProgress {
-            first_sown: Some(at),
-            first_pottery: Some(at),
-            ..StoneAgeProgress::default()
-        };
+        let mut ready = StoneAgeProgress::default();
+        ready.first_sown = Some(at);
+        ready.first_pottery = Some(at);
         assert_eq!(next_stone_age_page(0, false, &ready), 2);
         assert_eq!(next_stone_age_page(0, true, &ready), 1);
         assert_eq!(next_stone_age_page(1, true, &ready), STONEWORK_PAGE);

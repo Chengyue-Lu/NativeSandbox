@@ -315,13 +315,13 @@ impl Campfire {
         std::mem::replace(&mut self.lit, false)
     }
 
-    pub fn tick_second(&mut self, raining: bool) {
+    pub fn tick_second(&mut self, raining: bool) -> bool {
         if !self.lit {
-            return;
+            return false;
         }
         if raining {
             self.extinguish();
-            return;
+            return false;
         }
         if let Some(cook) = &mut self.direct
             && !cook.ready
@@ -331,9 +331,11 @@ impl Campfire {
             cook.elapsed += 1;
             if cook.elapsed == duration {
                 cook.ready = true;
+                let boiled_water = cook.input == Item::WaterCup;
                 self.spend_fuel();
+                return boiled_water;
             }
-            return;
+            return false;
         }
         if let Some(pot) = &mut self.pot
             && let Some((serving, duration)) = pot.recipe()
@@ -351,13 +353,15 @@ impl Campfire {
                 pot.serving = serving;
                 pot.elapsed = 0;
                 self.spend_fuel();
+                return serving.is_none();
             }
-            return;
+            return false;
         }
         self.idle += 1;
         if self.idle == IDLE_SECONDS {
             self.spend_fuel();
         }
+        false
     }
 
     fn spend_fuel(&mut self) {

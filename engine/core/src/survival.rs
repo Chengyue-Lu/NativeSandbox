@@ -78,6 +78,7 @@ struct WorldRules {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SurvivalAction {
     Respawn,
+    ToggleTaskFavorite(StoneAgeTask),
     Sleep(SleepHours),
     Wake,
     Inventory {
@@ -198,6 +199,8 @@ pub struct GroundDrop {
     landing_from: Option<[i64; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     animation_seed: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wild_seed_source: Option<BlockPosition>,
 }
 
 impl GroundDrop {
@@ -241,6 +244,55 @@ struct OpeningFinds {
     pebble_misses: u8,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum StoneAgeTask {
+    #[default]
+    Tool = 0,
+    Workbench = 1,
+    Water = 2,
+    Meal = 3,
+    SeedTrip = 4,
+    Pottery = 5,
+    Sowing = 6,
+    Farming = 7,
+    Fishing = 8,
+    Pen = 9,
+    Charcoal = 10,
+    Refractory = 11,
+    SeedSaving = 12,
+    FruitPlate = 13,
+}
+
+impl StoneAgeTask {
+    pub const ALL: [Self; 14] = [
+        Self::Tool,
+        Self::Workbench,
+        Self::Water,
+        Self::Meal,
+        Self::SeedTrip,
+        Self::Pottery,
+        Self::Sowing,
+        Self::Farming,
+        Self::Fishing,
+        Self::Pen,
+        Self::Charcoal,
+        Self::Refractory,
+        Self::SeedSaving,
+        Self::FruitPlate,
+    ];
+
+    const fn bit(self) -> u16 {
+        1 << (self as u8)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SeedTrip {
+    pub crop: CropKind,
+    pub source: BlockPosition,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct StoneAgeProgress {
     pub first_sown: Option<BlockPosition>,
@@ -260,6 +312,22 @@ pub struct StoneAgeProgress {
     pub first_hot_meal: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pen: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_tool: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbench_site: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_boiled_water: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seed_trip: Option<SeedTrip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    seed_sources: Vec<SeedTrip>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    favorites: u16,
+}
+
+fn is_zero(value: &u16) -> bool {
+    *value == 0
 }
 
 impl StoneAgeProgress {
@@ -267,16 +335,37 @@ impl StoneAgeProgress {
         self.first_sown.is_some() && self.first_pottery.is_some()
     }
 
+    pub fn achieved(&self, task: StoneAgeTask) -> bool {
+        use StoneAgeTask::*;
+        match task {
+            Tool => self.first_tool.is_some(),
+            Workbench => self.workbench_site.is_some(),
+            Water => self.first_boiled_water.is_some(),
+            Meal => self.first_hot_meal.is_some(),
+            SeedTrip => self.first_seed_trip.is_some(),
+            Pottery => self.first_pottery.is_some(),
+            Sowing => self.first_sown.is_some(),
+            Farming => self.complete(),
+            Fishing => self.first_fish.is_some(),
+            Pen => self.first_pen.is_some(),
+            Charcoal => self.first_charcoal.is_some(),
+            Refractory => self.first_refractory_bricks.is_some(),
+            SeedSaving => self.first_saved_seed.is_some(),
+            FruitPlate => self.first_fruit_plate.is_some(),
+        }
+    }
+
+    pub fn favorite(&self, task: StoneAgeTask) -> bool {
+        self.favorites & task.bit() != 0
+    }
+
+    pub fn foraged_seed(&self) -> Option<SeedTrip> {
+        self.first_seed_trip
+            .or_else(|| self.seed_sources.first().copied())
+    }
+
     fn empty(&self) -> bool {
-        self.first_sown.is_none()
-            && self.first_pottery.is_none()
-            && self.first_charcoal.is_none()
-            && self.first_refractory_bricks.is_none()
-            && self.first_saved_seed.is_none()
-            && self.first_fruit_plate.is_none()
-            && self.first_fish.is_none()
-            && self.first_hot_meal.is_none()
-            && self.first_pen.is_none()
+        *self == Self::default()
     }
 }
 
@@ -699,7 +788,11 @@ impl Survival {
                 continue;
             }
             let rain = overcast && rain_reaches(world, self.seed, tick, camp.position);
-            camp.tick_second(rain);
+            if camp.tick_second(rain) && self.crafting.is_stone_age() {
+                self.stone_age_progress
+                    .first_boiled_water
+                    .get_or_insert(camp.position);
+            }
             if camp.state() != previous {
                 self.rules.apply(
                     world,
@@ -1400,6 +1493,10 @@ impl Survival {
         let bins: BTreeSet<_> = self.bins.iter().map(|bin| bin.position).collect();
         self.inventory.valid()
             && self.crafting.valid()
+            && self.stone_age_progress.favorites >> StoneAgeTask::ALL.len() == 0
+            && self.stone_age_progress.seed_sources.len() <= CropKind::ALL.len()
+            && (self.stone_age_progress.first_seed_trip.is_none()
+                || self.stone_age_progress.seed_sources.is_empty())
             && self.rest.valid(tick)
             && self.exposure.valid(tick)
             && self
@@ -1489,6 +1586,7 @@ impl Survival {
             })
             && self.drops.iter().all(|drop| {
                 drop.stack.valid()
+                    && (drop.wild_seed_source.is_none() || drop.stack.seed_line().is_some())
                     && drop.flight.is_none_or(|flight| {
                         flight.valid(world) && flight.cell() == Some(drop.position)
                     })
@@ -1657,6 +1755,28 @@ impl Survival {
                 None,
             );
         }
+        if let SurvivalAction::ToggleTaskFavorite(task) = action {
+            let label = if self.crafting.is_stone_age() {
+                self.stone_age_progress.favorites ^= task.bit();
+                ""
+            } else {
+                "The Stone Age handbook is not active"
+            };
+            return (Outcome::SurvivalMessage(label), None);
+        }
+        let takes_tool = self.crafting.is_stone_age()
+            && matches!(
+                action,
+                SurvivalAction::Inventory {
+                    station: CraftingStation::Player,
+                    action: SlotAction::Click(InventorySlot::Result, _)
+                        | SlotAction::Quick(InventorySlot::Result)
+                }
+            )
+            && self
+                .crafting
+                .result(CraftingStation::Player)
+                .is_some_and(|stack| stack.item == Item::CrudeStoneTool);
         let result =
             match action {
                 SurvivalAction::Inventory { station, action } => {
@@ -1798,6 +1918,10 @@ impl Survival {
                     None => Err("No target within reach"),
                 },
             };
+        if takes_tool && result.is_ok() {
+            let at = BlockPosition(player.feet.map(|axis| axis.floor() as i32));
+            self.stone_age_progress.first_tool.get_or_insert(at);
+        }
         (
             Outcome::SurvivalMessage(result.unwrap_or_else(|label| label)),
             None,
@@ -2212,11 +2336,17 @@ impl Survival {
             produce.extend(self.hoppers.remove(index).slots().iter().flatten().copied());
         }
         let has_drops = !produce.is_empty();
+        let from_wild_crop = self.crafting.is_stone_age()
+            && self.stone_age_progress.first_seed_trip.is_none()
+            && crate::is_wild_crop(state);
         for stack in produce {
             let [x, y, z] = block.0;
             let random = crate::terrain::hash(self.seed ^ self.drop_sequence ^ y as u64, x, z);
-            self.spawn_drop(block, stack, 10).flight =
-                Some(Projectile::from_mined_block(block, random));
+            let drop = self.spawn_drop(block, stack, 10);
+            drop.flight = Some(Projectile::from_mined_block(block, random));
+            if from_wild_crop && stack.seed_line().is_some() {
+                drop.wild_seed_source = Some(block);
+            }
         }
         Ok(if has_drops {
             "Block mined - move close to pick up"
@@ -2594,6 +2724,7 @@ impl Survival {
             );
             Stack::wear_entry(self.held_mut(slot));
             return if result == crate::content::CRAFTING_TABLE {
+                self.stone_age_progress.workbench_site = Some(hit.block);
                 Ok("Workbench carved")
             } else {
                 self.spawn_drop(hit.block, Stack::new(Item::Bark, 1), 10);
@@ -3214,6 +3345,7 @@ impl Survival {
             flight: None,
             landing_from: None,
             animation_seed: None,
+            wild_seed_source: None,
         });
         self.drops.last_mut().expect("drop was just inserted")
     }
@@ -3514,6 +3646,7 @@ impl Survival {
         self.grow_saplings(tick, player, world, changed);
         let alive = self.is_alive();
         let hotbar_before: [_; 9] = std::array::from_fn(|slot| self.inventory.held(slot));
+        let progress = &mut self.stone_age_progress;
         self.drops.retain_mut(|drop| {
             drop.landing_from = None;
             if drop.stack.count == 0 {
@@ -3569,10 +3702,56 @@ impl Survival {
             {
                 let count = drop.stack.count;
                 drop.stack.count = self.inventory.deposit(drop.stack);
-                activity.picked_up_item |= drop.stack.count < count;
+                let picked_up = drop.stack.count < count;
+                activity.picked_up_item |= picked_up;
+                if picked_up
+                    && progress.first_seed_trip.is_none()
+                    && let Some(source) = drop.wild_seed_source
+                    && let Some(seed) = drop.stack.seed_line()
+                    && !progress
+                        .seed_sources
+                        .iter()
+                        .any(|entry| entry.crop == seed.crop)
+                {
+                    progress.seed_sources.push(SeedTrip {
+                        crop: seed.crop,
+                        source,
+                    });
+                }
             }
             drop.stack.count != 0
         });
+        if alive
+            && progress.first_seed_trip.is_none()
+            && let Some(site) = progress.workbench_site
+            && world.block(site) == Some(crate::content::CRAFTING_TABLE)
+            && player
+                .feet
+                .into_iter()
+                .zip(site.0)
+                .map(|(feet, cell)| (feet - (cell as f32 + 0.5)).powi(2))
+                .sum::<f32>()
+                <= 64.0
+            && !progress.seed_sources.is_empty()
+            && let Some(found) = self
+                .inventory
+                .slots()
+                .iter()
+                .copied()
+                .chain([self.crafting.offhand()])
+                .flatten()
+                .filter_map(Stack::seed_line)
+                .find_map(|line| {
+                    progress
+                        .seed_sources
+                        .iter()
+                        .copied()
+                        .find(|seed| seed.crop == line.crop)
+                })
+        {
+            progress.first_seed_trip = Some(found);
+            progress.seed_sources.clear();
+        }
         activity.hotbar_pickups = std::array::from_fn(|slot| {
             let after = self.inventory.held(slot)?;
             match hotbar_before[slot] {
@@ -4632,6 +4811,7 @@ mod tests {
             flight: None,
             landing_from: None,
             animation_seed: None,
+            wild_seed_source: None,
         });
         let mut changed = BTreeSet::new();
         survival.tick(0, player, &mut world, &mut changed);

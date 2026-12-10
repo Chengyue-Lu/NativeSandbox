@@ -526,6 +526,7 @@ struct App {
     audio: Option<audio::WorldAudio>,
     recipe: usize,
     recipes_open: bool,
+    handbook: hud::handbook::View,
     rest_menu: bool,
     inventory: Option<CraftingStation>,
     catalog: catalog::Catalog,
@@ -733,6 +734,7 @@ impl App {
             self.pickup_pops
                 .map(|pop| pop.and_then(|pop| pop.amount(now))),
             self.recipes_open.then_some((self.recipe, self.recipe_item)),
+            &self.handbook,
             notice,
             self.module_manifest.is_some(),
             debug,
@@ -1575,21 +1577,32 @@ impl App {
             self.map.observe(&self.game, false);
             let mut view = MapView::new(self.game.player(), self.input.captured);
             if self.recipes_open
-                && self.recipe == 2
-                && let Some(field) = self
+                && let Some(progress) = self
                     .game
                     .survival()
                     .and_then(|mode| mode.stone_age_progress())
-                    .and_then(|progress| progress.first_sown)
                 && let Some(loaded) = &self.window
             {
-                let [x, _, z] = field.0;
-                if let Some(position) = self.map.marker_near([x, z]) {
-                    view.locate(
-                        &mut self.map,
-                        position,
-                        hud::MapLayout::new(loaded.renderer.size()).rows,
-                    );
+                let seed_source = self.recipe == 0
+                    && self.handbook.detail
+                    && self.handbook.current(progress) == Some(engine_core::StoneAgeTask::SeedTrip);
+                let target = if self.recipe == 2 {
+                    progress.first_sown
+                } else if seed_source {
+                    progress.foraged_seed().map(|seed| seed.source)
+                } else {
+                    None
+                };
+                if let Some(BlockPosition([x, _, z])) = target {
+                    if let Some(position) = self.map.marker_near([x, z]) {
+                        view.locate(
+                            &mut self.map,
+                            position,
+                            hud::MapLayout::new(loaded.renderer.size()).rows,
+                        );
+                    } else if seed_source {
+                        view.center = [x as f32 + 0.5, z as f32 + 0.5];
+                    }
                 }
             }
             self.map_view = Some(view);
@@ -1636,6 +1649,9 @@ impl App {
             }
             return;
         }
+        if self.recipes_open && self.game.is_stone_age() && self.handbook_key(key) {
+            return;
+        }
         if let Some(number) = number {
             if survival || number < SECTION_MATERIALS.len() {
                 self.material = number;
@@ -1668,11 +1684,14 @@ impl App {
                 .input
                 .push(Action::Survival(SurvivalAction::DeployModuleSmelter)),
             KeyCode::Tab if survival => {
-                self.recipes_open = !self.recipes_open || self.recipe_item.is_some();
-                self.recipe_item = None;
                 if self.game.is_stone_age() {
+                    self.open_handbook();
                     self.recipe = 0;
+                    self.handbook.detail = false;
+                } else {
+                    self.recipes_open = !self.recipes_open || self.recipe_item.is_some();
                 }
+                self.recipe_item = None;
             }
             KeyCode::F4 if survival => {
                 if self.game.is_stone_age() {
@@ -1680,7 +1699,7 @@ impl App {
                     self.recipe_item = inventory.slots()[slot]
                         .map(|stack| stack.item)
                         .filter(|&item| hud::stonework_has_item(item));
-                    self.recipes_open = true;
+                    self.open_handbook();
                     self.recipe = if self.recipe_item.is_some() {
                         hud::STONEWORK_PAGE
                     } else {
@@ -1816,6 +1835,88 @@ impl App {
             self.set_capture(capture);
         }
         self.sync_text_ime();
+    }
+
+    fn open_handbook(&mut self) {
+        if !self.recipes_open {
+            self.handbook.return_to_capture = self.input.captured;
+        }
+        self.recipes_open = true;
+        self.set_capture(false);
+    }
+
+    fn handbook_key(&mut self, key: KeyCode) -> bool {
+        use engine_core::StoneAgeTask;
+        if matches!(key, KeyCode::Tab | KeyCode::Escape) {
+            self.recipes_open = false;
+            self.recipe_item = None;
+            let capture = std::mem::take(&mut self.handbook.return_to_capture);
+            self.set_capture(capture);
+            return true;
+        }
+        if key == KeyCode::Backspace && self.recipe != 0 {
+            self.recipe = 0;
+            self.recipe_item = None;
+            return true;
+        }
+        if let Some(progress) = self
+            .game
+            .survival()
+            .and_then(|mode| mode.stone_age_progress())
+            && self.recipe == 0
+        {
+            match key {
+                KeyCode::ArrowUp | KeyCode::ArrowDown if !self.handbook.detail => {
+                    self.handbook
+                        .move_selection(progress, key == KeyCode::ArrowDown);
+                    return true;
+                }
+                KeyCode::KeyV => {
+                    self.handbook.toggle_filter(progress);
+                    return true;
+                }
+                KeyCode::Backspace => {
+                    self.handbook.detail = false;
+                    return true;
+                }
+                KeyCode::KeyB => {
+                    if let Some(task) = self.handbook.current(progress) {
+                        self.input
+                            .push(Action::Survival(SurvivalAction::ToggleTaskFavorite(task)));
+                    }
+                    return true;
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    if let Some(task) = self.handbook.current(progress) {
+                        if !self.handbook.detail {
+                            self.handbook.selected = task;
+                            self.handbook.detail = true;
+                        } else {
+                            match task {
+                                StoneAgeTask::Farming if progress.complete() => self.recipe = 2,
+                                StoneAgeTask::Workbench => self.recipe = hud::STONEWORK_PAGE,
+                                StoneAgeTask::SeedTrip if progress.foraged_seed().is_some() => {
+                                    self.press(KeyCode::KeyM)
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        !matches!(
+            key,
+            KeyCode::BracketLeft
+                | KeyCode::BracketRight
+                | KeyCode::F3
+                | KeyCode::F4
+                | KeyCode::F5
+                | KeyCode::F6
+                | KeyCode::F11
+        )
     }
 
     fn sync_text_ime(&mut self) {
@@ -2410,6 +2511,21 @@ impl ApplicationHandler for App {
                 if system_modifier(self.modifiers) && !sprint_control {
                     return;
                 }
+                if event.repeat
+                    && self.game.is_stone_age()
+                    && (key == KeyCode::Tab
+                        || self.recipes_open
+                            && matches!(
+                                key,
+                                KeyCode::Escape
+                                    | KeyCode::Enter
+                                    | KeyCode::NumpadEnter
+                                    | KeyCode::KeyB
+                                    | KeyCode::KeyV
+                            ))
+                {
+                    return;
+                }
                 if self.input.captured {
                     self.input.keys.insert(key);
                 }
@@ -2599,6 +2715,34 @@ impl ApplicationHandler for App {
                     {
                         self.button_sound();
                         self.press(KeyCode::KeyP);
+                        return;
+                    }
+                    if self.recipes_open && self.game.is_stone_age() {
+                        if self.recipe == 0
+                            && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
+                            && let Some(progress) = self
+                                .game
+                                .survival()
+                                .and_then(|mode| mode.stone_age_progress())
+                        {
+                            match hud::handbook::click_at(
+                                loaded.renderer.size(),
+                                cursor,
+                                &self.handbook,
+                                progress,
+                            ) {
+                                Some(hud::handbook::Click::Card(task)) => {
+                                    self.handbook.selected = task;
+                                    self.handbook.detail = true;
+                                    self.button_sound();
+                                }
+                                Some(hud::handbook::Click::Key(key)) => {
+                                    self.button_sound();
+                                    self.press(key);
+                                }
+                                _ => {}
+                            }
+                        }
                         return;
                     }
                     if self.recipes_open
@@ -3074,6 +3218,7 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         audio,
         recipe: 0,
         recipes_open: false,
+        handbook: hud::handbook::View::default(),
         rest_menu: false,
         inventory: None,
         catalog: catalog::Catalog::default(),

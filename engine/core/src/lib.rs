@@ -49,7 +49,10 @@ pub use simulation::{
     World, WorldBounds,
 };
 pub use smelting::{Furnace, SmelterModule};
-pub use survival::{GroundDrop, HeldUse, HotbarPickup, StoneAgeProgress, Survival, SurvivalAction};
+pub use survival::{
+    GroundDrop, HeldUse, HotbarPickup, SeedTrip, StoneAgeProgress, StoneAgeTask, Survival,
+    SurvivalAction,
+};
 pub use terrain::geology::{Landform, SurfaceBiome, TerrainSurface};
 pub use vitals::DamageKind;
 pub use voxel::{

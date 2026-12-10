@@ -395,6 +395,56 @@ fn stone_age_world_keeps_its_player_recipes_and_one_ration_after_reopening() {
     apply(&mut reopened, SlotAction::Quick(Result));
     assert_eq!(count(&reopened, Item::GrassCord), 1);
     assert_eq!(count(&reopened, Item::CompressedBiscuit), 1);
+
+    for item in [Item::Pebble, Item::Stick] {
+        reopened.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count: 1,
+            })],
+        );
+    }
+    for (item, cell) in [(Item::Pebble, 0), (Item::GrassCord, 1), (Item::Stick, 3)] {
+        let from = slot(&reopened, item);
+        apply(&mut reopened, SlotAction::Click(Bag(from), false));
+        apply(&mut reopened, SlotAction::Click(Grid(cell), false));
+    }
+    let food = slot(&reopened, Item::CompressedBiscuit);
+    apply(&mut reopened, SlotAction::Click(Bag(food), false));
+    action(
+        &mut reopened,
+        SurvivalAction::Inventory {
+            station: CraftingStation::Player,
+            action: SlotAction::Click(Result, false),
+        },
+        "Cursor cannot hold the result",
+    );
+    assert!(
+        reopened
+            .survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_tool
+            .is_none()
+    );
+    apply(&mut reopened, SlotAction::Click(Bag(food), false));
+    apply(&mut reopened, SlotAction::Quick(Result));
+    assert_eq!(count(&reopened, Item::CrudeStoneTool), 1);
+    store.save(&reopened).unwrap();
+    assert!(
+        store
+            .load()
+            .unwrap()
+            .unwrap()
+            .survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_tool
+            .is_some()
+    );
 }
 
 #[test]
@@ -1332,7 +1382,34 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
     assert_eq!(count(&game, Item::BoiledWaterCup), 0);
     use_item(&mut game, Item::Bark, "Campfire tinder added");
     use_item(&mut game, Item::FireDrill, "Campfire lit");
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_boiled_water
+            .is_none()
+    );
     wait(&mut game, 12);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_boiled_water,
+        Some(fire)
+    );
+    assert_eq!(count(&game, Item::BoiledWaterCup), 0);
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_boiled_water,
+        Some(fire)
+    );
     assert_eq!(
         act(&mut game, SurvivalAction::Load(BAG_SIZE - 1)),
         [Outcome::SurvivalMessage("Food or water taken")]
@@ -2929,4 +3006,108 @@ fn stoneworking_orders_reopen_and_turn_wheat_into_flatbread_once() {
     assert_eq!(count(&game, Item::Flatbread), 1);
     store.save(&game).unwrap();
     assert_eq!(store.load().unwrap().unwrap().snapshot(), game.snapshot());
+}
+
+#[test]
+fn handbook_tracks_a_collected_wild_seed_until_it_is_carried_back() {
+    use engine_core::{
+        CropKind, StoneAgeTask,
+        content::{DIRT, STRIPPED_LOG, WILD_ONION},
+    };
+
+    let bench = BlockPosition([4, 1, 12]);
+    let crop = BlockPosition([12, 1, 3]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [4.5, 1.0, 14.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[bench.split().1.offset()] = STRIPPED_LOG;
+    blocks[crop.split().1.offset()] = WILD_ONION;
+    fixture.sections.insert(bench.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    for item in [Item::CrudeStoneTool, Item::Seeds] {
+        let result = game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count: 1,
+            })],
+        );
+        assert_eq!(result.outcomes, [Outcome::Control(Ok(item.label()))]);
+    }
+    action(
+        &mut game,
+        SurvivalAction::ToggleTaskFavorite(StoneAgeTask::SeedTrip),
+        "",
+    );
+    aim_from_lab_floor(&mut game, bench.0);
+    let tool = slot(&game, Item::CrudeStoneTool);
+    action(&mut game, SurvivalAction::Load(tool), "Workbench carved");
+    let progress = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(progress(&game).workbench_site, Some(bench));
+    assert!(!progress(&game).achieved(StoneAgeTask::Tool));
+    assert!(progress(&game).foraged_seed().is_none());
+    assert!(!progress(&game).achieved(StoneAgeTask::SeedTrip));
+
+    aim_from_lab_floor(&mut game, crop.0);
+    action(
+        &mut game,
+        SurvivalAction::Mine(BAG_SIZE - 1),
+        "Block mined - move close to pick up",
+    );
+    assert!(progress(&game).foraged_seed().is_none());
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    collect_ground(&mut game, crop.0, Item::Seeds, 1);
+    let source = progress(&game).foraged_seed().unwrap();
+    assert_eq!(source.crop, CropKind::Onion);
+    assert_eq!(source.source, crop);
+    assert!(!progress(&game).achieved(StoneAgeTask::SeedTrip));
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(progress(&game).foraged_seed(), Some(source));
+
+    for _ in 0..160 {
+        if progress(&game).achieved(StoneAgeTask::SeedTrip) {
+            break;
+        }
+        let player = game.player();
+        let dx = 4.5 - player.feet[0];
+        let dz = 10.5 - player.feet[2];
+        let yaw = dx.atan2(-dz);
+        game.step(
+            Motion {
+                forward: 1.0,
+                look: [yaw - player.yaw, -player.pitch],
+                ..Motion::default()
+            },
+            &[],
+        );
+    }
+    assert_eq!(progress(&game).first_seed_trip, Some(source));
+    assert!(progress(&game).favorite(StoneAgeTask::SeedTrip));
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(progress(&game).first_seed_trip, Some(source));
+    assert!(progress(&game).favorite(StoneAgeTask::SeedTrip));
+    action(
+        &mut game,
+        SurvivalAction::ToggleTaskFavorite(StoneAgeTask::SeedTrip),
+        "",
+    );
+    assert!(!progress(&game).favorite(StoneAgeTask::SeedTrip));
+    assert_eq!(progress(&game).first_seed_trip, Some(source));
 }
