@@ -54,14 +54,15 @@ impl Nutrition {
         }
     }
 
-    pub(crate) fn tick(&mut self, tick: u64) {
+    pub(crate) fn tick(&mut self, tick: u64, metabolism_divisor: u32) {
         if tick == 0 {
             return;
         }
-        if tick.is_multiple_of(WORLD_DAY_TICKS / 12) {
+        let day = WORLD_DAY_TICKS * u64::from(metabolism_divisor);
+        if tick.is_multiple_of(day / 12) {
             self.water = self.water.saturating_sub(1);
         }
-        if tick.is_multiple_of(WORLD_DAY_TICKS / 4) {
+        if tick.is_multiple_of(day / 4) {
             for reserve in &mut self.nutrients {
                 *reserve = reserve.saturating_sub(1);
             }

@@ -28,6 +28,10 @@ pub enum InspectionDetail {
         label: Option<&'static str>,
         fraction: f32,
     },
+    Duration {
+        label: &'static str,
+        seconds: u16,
+    },
     Temperature(f32),
     Items {
         slots: Vec<Option<Stack>>,
@@ -141,10 +145,6 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         camp.describe(&mut view);
     }
     if let Some(mode) = mode {
-        if let Some((label, progress)) = mode.woodwork_progress(at, game.tick()) {
-            view.text(label);
-            view.progress(None, Some(progress));
-        }
         if let Some(pit) = mode.charcoal_pit(at, game.world()) {
             pit.describe(&mut view);
         }
@@ -157,7 +157,7 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         }
         if content::is_cutting_board(state) {
             if let Some(raw) = content::cutting_board_input(state) {
-                view.text("Use a stone knife");
+                view.text("Hold right-click with a stone knife");
                 view.items([Some(Stack::new(raw, 1))], false);
             } else {
                 view.text("Place whole fish or bone-in mutton");

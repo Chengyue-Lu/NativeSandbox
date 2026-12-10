@@ -121,7 +121,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::FiredAdobe, "定型土坯", "窑壁"),
             (Item::CeramicJar, "陶罐", ""),
             (Item::CeramicPot, "陶锅", ""),
-            (Item::CookingRack, "木支架", "篝火"),
+            (Item::CookingRack, "木支架", "烤架 篝火"),
             (Item::StrawBed, "简易草床", "草席 睡眠"),
             (Item::WetBrick, "砖湿坯", "湿砖"),
             (Item::DryBrick, "砖干坯", "烧砖"),

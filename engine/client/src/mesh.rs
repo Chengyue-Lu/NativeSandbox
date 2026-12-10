@@ -124,6 +124,7 @@ struct Job {
     lit_furnaces: BTreeSet<BlockPosition>,
     hopper_outlets: BTreeMap<BlockPosition, [i32; 3]>,
     crop_stages: BTreeMap<BlockPosition, u8>,
+    grilled_food: BTreeMap<BlockPosition, content::Item>,
 }
 
 struct Mesh {
@@ -659,6 +660,11 @@ impl MeshWorker {
                 crop_stages: survival
                     .into_iter()
                     .flat_map(Survival::crop_stages)
+                    .filter(|(position, _)| position.split().0 == section)
+                    .collect(),
+                grilled_food: survival
+                    .into_iter()
+                    .flat_map(Survival::grilled_food)
                     .filter(|(position, _)| position.split().0 == section)
                     .collect(),
             };
@@ -1235,7 +1241,19 @@ fn add_special_geometry(
                             }));
                         }
                         block if content::is_campfire(block) => {
-                            campfire_geometry(vertices, base, block)
+                            campfire_geometry(vertices, base, block);
+                            if let Some(&item) = job.grilled_food.get(&position) {
+                                vertices.extend(mounted_food_model(item).iter().map(|vertex| {
+                                    Vertex {
+                                        position: [
+                                            base[0] + 0.075 + vertex.position[0],
+                                            base[1] + 0.75 + vertex.position[1],
+                                            base[2] + vertex.position[2],
+                                        ],
+                                        ..*vertex
+                                    }
+                                }));
+                            }
                         }
                         block if charcoal_geometry_present(block) => {
                             charcoal_geometry(vertices, base, block)
@@ -2532,7 +2550,7 @@ fn cutting_board_geometry(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], block
         ..*vertex
     }));
     if let Some(item) = content::cutting_board_input(block) {
-        vertices.extend(board_food_model(item).iter().map(|v| Vertex {
+        vertices.extend(mounted_food_model(item).iter().map(|v| Vertex {
             position: [x + v.position[0], y + v.position[1], z + v.position[2]],
             ..*v
         }));
@@ -2541,55 +2559,60 @@ fn cutting_board_geometry(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], block
 
 const BOARD_FOOD: [content::Item; 2] = [content::Item::Fish, content::Item::BoneInMutton];
 
-fn board_food_model(item: content::Item) -> &'static [Vertex] {
+fn mounted_food_model(item: content::Item) -> &'static [Vertex] {
     use crate::materials::{TILE_BYTES, default_pixels, item_sprite};
 
-    static FOOD: OnceLock<[Vec<Vertex>; 2]> = OnceLock::new();
+    static FOOD: OnceLock<Vec<(content::Item, Vec<Vertex>)>> = OnceLock::new();
     let models = FOOD.get_or_init(|| {
         let fallback = OnceLock::new();
-        BOARD_FOOD.map(|item| {
-            let layer = item_sprite(item).expect("cutting-board food sprite layer");
-            let rgba: &[u8] = if let Some((_, bound)) = crate::visual_assets::ICONS
-                .iter()
-                .find(|entry| entry.0 == item)
-            {
-                *bound
-            } else {
-                let start = layer as usize * TILE_BYTES;
-                &fallback.get_or_init(default_pixels)[start..start + TILE_BYTES]
-            };
-            crate::actor::extrude_sprite(layer, rgba)
-                .into_iter()
-                .flat_map(|face| {
-                    let [a, b, c, _] = face.points;
-                    let light = if face.normal.z > 0.0 { 1.0 } else { 0.75 };
-                    let indices = if (b - a).cross(c - a).dot(face.normal) < 0.0 {
-                        [0, 2, 1, 2, 3, 1]
-                    } else {
-                        crate::actor::TRIANGLES
-                    };
-                    indices.map(|index| {
-                        let p = face.points[index];
-                        Vertex {
-                            position: [
-                                0.425 + p.x * 0.59,
-                                1.5 / 16.0 + 0.006 + p.z,
-                                0.495 - p.y * 0.61,
-                            ],
-                            light,
-                            uv: face.uv[index],
-                            layer: face.tile,
-                            light_levels: 0,
-                        }
+        BOARD_FOOD
+            .into_iter()
+            .chain(engine_core::grill_display_items())
+            .filter_map(|item| {
+                let layer = item_sprite(item)?;
+                let rgba: &[u8] = if let Some((_, bound)) = crate::visual_assets::ICONS
+                    .iter()
+                    .find(|entry| entry.0 == item)
+                {
+                    *bound
+                } else {
+                    let start = layer as usize * TILE_BYTES;
+                    &fallback.get_or_init(default_pixels)[start..start + TILE_BYTES]
+                };
+                let vertices = crate::actor::extrude_sprite(layer, rgba)
+                    .into_iter()
+                    .flat_map(|face| {
+                        let [a, b, c, _] = face.points;
+                        let light = if face.normal.z > 0.0 { 1.0 } else { 0.75 };
+                        let indices = if (b - a).cross(c - a).dot(face.normal) < 0.0 {
+                            [0, 2, 1, 2, 3, 1]
+                        } else {
+                            crate::actor::TRIANGLES
+                        };
+                        indices.map(|index| {
+                            let p = face.points[index];
+                            Vertex {
+                                position: [
+                                    0.425 + p.x * 0.59,
+                                    1.5 / 16.0 + 0.006 + p.z,
+                                    0.495 - p.y * 0.61,
+                                ],
+                                light,
+                                uv: face.uv[index],
+                                layer: face.tile,
+                                light_levels: 0,
+                            }
+                        })
                     })
-                })
-                .collect()
-        })
+                    .collect();
+                Some((item, vertices))
+            })
+            .collect()
     });
-    BOARD_FOOD
+    models
         .iter()
-        .position(|&entry| entry == item)
-        .map_or(&[], |index| models[index].as_slice())
+        .find(|(entry, _)| *entry == item)
+        .map_or(&[], |(_, vertices)| vertices.as_slice())
 }
 
 pub(crate) fn farm_table_model() -> &'static [Vertex] {
@@ -2846,7 +2869,7 @@ mod tests {
     #[test]
     fn cutting_board_food_has_one_pixel_thickness_and_contour_sides() {
         for item in BOARD_FOOD {
-            let vertices = board_food_model(item);
+            let vertices = mounted_food_model(item);
             let bottom = 1.0 / 16.0 + 0.006;
             let top = bottom + 1.0 / 16.0;
             let at = |vertex: &Vertex, height: f32| (vertex.position[1] - height).abs() < 0.000_001;
@@ -3111,6 +3134,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
+            grilled_food: BTreeMap::new(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
                 section: 0,
@@ -3157,6 +3181,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
+            grilled_food: BTreeMap::new(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
                 section: 0,
@@ -3195,6 +3220,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
+            grilled_food: BTreeMap::new(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
                 section: 0,
@@ -3227,6 +3253,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
+            grilled_food: BTreeMap::new(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
                 section: 0,
@@ -3311,6 +3338,7 @@ mod tests {
                 lit_furnaces: BTreeSet::new(),
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
+                grilled_food: BTreeMap::new(),
                 section,
                 version: Version {
                     section: 0,
@@ -3373,6 +3401,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
+            grilled_food: BTreeMap::new(),
             section,
             version: Version {
                 section: 0,
@@ -3442,6 +3471,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
+            grilled_food: BTreeMap::new(),
             section,
             version: Version {
                 section: 0,
@@ -3484,6 +3514,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
+            grilled_food: BTreeMap::new(),
             section,
             version: Version {
                 section: 0,
@@ -3536,6 +3567,7 @@ mod tests {
                 lit_furnaces: BTreeSet::new(),
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
+                grilled_food: BTreeMap::new(),
                 section: right,
                 version: Version {
                     section: 0,

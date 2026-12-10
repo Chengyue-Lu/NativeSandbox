@@ -220,10 +220,11 @@ impl Vitals {
         &mut self,
         food: &mut FoodPoints,
         saturation: &mut FoodPoints,
+        asleep: bool,
     ) -> Option<DamageKind> {
         let starving = *food == FoodPoints::default();
         let healing = *food >= FoodPoints::whole(18) && self.health < Points::FULL;
-        if !starving && !healing {
+        if (!starving && !healing) || (starving && asleep) {
             self.food_timer = 0;
             return None;
         }
@@ -328,10 +329,28 @@ mod tests {
         let mut food = FoodPoints::FULL;
         let mut saturation = FoodPoints::whole(5);
         for _ in 0..FAST_HEAL_INTERVAL {
-            vitals.tick_food(&mut food, &mut saturation);
+            vitals.tick_food(&mut food, &mut saturation, false);
         }
         assert_eq!(f32::from(vitals.health), 18.8);
         assert_eq!(f32::from(saturation), 3.75);
         assert_eq!(food, FoodPoints::FULL);
+    }
+
+    #[test]
+    fn sleep_does_not_accumulate_starvation_damage_to_apply_on_waking() {
+        let mut vitals = Vitals::default();
+        let mut food = FoodPoints::default();
+        let mut saturation = FoodPoints::default();
+        for _ in 0..FOOD_INTERVAL * 2 {
+            assert_eq!(vitals.tick_food(&mut food, &mut saturation, true), None);
+        }
+        assert_eq!(vitals.health, Points::FULL);
+        for _ in 1..FOOD_INTERVAL {
+            assert_eq!(vitals.tick_food(&mut food, &mut saturation, false), None);
+        }
+        assert_eq!(
+            vitals.tick_food(&mut food, &mut saturation, false),
+            Some(DamageKind::Starve)
+        );
     }
 }

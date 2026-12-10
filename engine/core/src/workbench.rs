@@ -75,6 +75,8 @@ pub enum InventorySlot {
 pub enum SlotAction {
     Click(InventorySlot, bool),
     Quick(InventorySlot),
+    Collect(Stack),
+    QuickMatching(InventorySlot, Stack),
     Swap(InventorySlot, usize),
     Drag {
         bag: u64,
@@ -82,6 +84,12 @@ pub enum SlotAction {
         container: u32,
         one_each: bool,
     },
+}
+
+#[derive(Debug)]
+pub struct DragPreview {
+    pub slots: Vec<(InventorySlot, Stack, u16)>,
+    pub cursor: Option<Stack>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -111,8 +119,10 @@ pub struct BenchWork {
     pub remaining: u16,
     pub completed: u16,
     pub elapsed: u16,
-    #[serde(default)]
-    empty_cups: u16,
+    #[serde(default, alias = "empty_cups")]
+    byproduct_count: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cup_return: Option<(usize, u16)>,
     #[serde(default, skip_serializing_if = "is_false")]
     farm: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -123,7 +133,11 @@ pub struct BenchWork {
 
 pub(crate) fn work_ticks(item: Item) -> u16 {
     match item {
-        Item::Planks | Item::BirchPlanks | Item::Stick => 40,
+        Item::Planks
+        | Item::BirchPlanks
+        | Item::Stick
+        | Item::StrippedLog
+        | Item::StrippedBirchLog => 40,
         Item::OutputBin | Item::StrawBed | Item::FarmTable | Item::StoneMortar => 120,
         Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox => 80,
         Item::Seeds => 40,
@@ -180,6 +194,15 @@ impl BenchWork {
         inputs.begin_stone_age();
         inputs.carve_bowl = crafting.carve_bowl;
         inputs.grid = std::mem::take(&mut crafting.grid);
+        let cup_return = if result.item == Item::WetAdobe {
+            inputs
+                .grid
+                .iter()
+                .position(|entry| entry.is_some_and(|stack| WOODEN_WATER_CUP.matches(stack.item)))
+                .map(|slot| (slot, 0))
+        } else {
+            None
+        };
         Ok(Self {
             position,
             inputs,
@@ -188,7 +211,8 @@ impl BenchWork {
             remaining,
             completed: 0,
             elapsed: 0,
-            empty_cups: 0,
+            byproduct_count: 0,
+            cup_return,
             farm: matches!(station, CraftingStation::FarmTable(_)),
             mortar: matches!(station, CraftingStation::Mortar(_)),
             crossbreeding,
@@ -207,8 +231,10 @@ impl BenchWork {
         if self.elapsed == self.duration() {
             self.inputs.consume(self.result.item);
             self.output = tray[0];
-            if returns_empty_cup(self.result.item) {
-                self.empty_cups += 1;
+            if let Some((_, count)) = &mut self.cup_return {
+                *count += 1;
+            } else if recipe_byproduct(self.result.item).is_some() {
+                self.byproduct_count += 1;
             }
             self.remaining -= 1;
             self.completed += 1;
@@ -224,8 +250,22 @@ impl BenchWork {
         work_ticks(self.result.item)
     }
 
+    pub fn planned_result(&self) -> Option<Stack> {
+        (self.remaining != 0).then_some(self.result)
+    }
+
     pub fn grid(&self) -> &[Option<Stack>; 9] {
         self.inputs.grid()
+    }
+
+    pub fn grid_stack(&self, index: usize) -> Option<Stack> {
+        if let Some((slot, count)) = self.cup_return
+            && index == slot
+            && count != 0
+        {
+            return Some(Stack::new(Item::Cup, count));
+        }
+        self.inputs.grid.get(index).copied().flatten()
     }
 
     pub fn cancel(&mut self) -> impl Iterator<Item = Stack> + use<> {
@@ -238,29 +278,74 @@ impl BenchWork {
         mut self,
         crafting: &mut CraftingInventory,
     ) -> impl Iterator<Item = Stack> + use<> {
+        if let Some((slot, count)) = self.cup_return
+            && count != 0
+            && crafting.grid[slot].is_none()
+        {
+            crafting.grid[slot] = Some(Stack::new(Item::Cup, count));
+            self.cup_return = None;
+        }
+        let cups = self.take_returned_cups();
         for (stored, active) in self.inputs.grid.iter_mut().zip(&mut crafting.grid) {
             if active.is_none() {
                 *active = stored.take();
             }
         }
-        self.inputs.grid.into_iter().flatten()
+        self.inputs.grid.into_iter().flatten().chain(cups)
     }
 
-    pub(crate) fn take_tool(
+    pub(crate) fn take_grid_output(
         &mut self,
         crafting: &mut CraftingInventory,
         inventory: &mut Inventory,
         action: SlotAction,
     ) -> Result<(), &'static str> {
-        if self.remaining != 0 {
-            return Err("Workbench input is reserved for the current order");
-        }
         let index = match action {
             SlotAction::Click(InventorySlot::Grid(index), _)
             | SlotAction::Quick(InventorySlot::Grid(index))
             | SlotAction::Swap(InventorySlot::Grid(index), _) => index,
             _ => return Err("This slot is reserved"),
         };
+        if let Some((slot, count)) = &mut self.cup_return
+            && index == *slot
+            && *count != 0
+        {
+            let stack = Stack::new(Item::Cup, *count);
+            let taken = match action {
+                SlotAction::Quick(_) => *count - inventory.deposit(stack),
+                SlotAction::Click(_, right)
+                    if crafting.cursor.is_none_or(|held| held.can_merge(stack)) =>
+                {
+                    let units = if right {
+                        if crafting.cursor.is_some() {
+                            1
+                        } else {
+                            count.div_ceil(2)
+                        }
+                    } else {
+                        *count
+                    };
+                    units
+                        - deposit_to(
+                            std::slice::from_mut(&mut crafting.cursor),
+                            stack.with_count(units),
+                        )
+                }
+                SlotAction::Swap(_, slot) if slot < 9 && inventory.held(slot).is_none() => {
+                    *inventory.slot_mut(slot).expect("hotbar slot exists") = Some(stack);
+                    *count
+                }
+                _ => 0,
+            };
+            if taken == 0 {
+                return Err("No room to take the empty cup");
+            }
+            *count -= taken;
+            return Ok(());
+        }
+        if self.remaining != 0 {
+            return Err("Workbench input is reserved for the current order");
+        }
         let entry = self
             .inputs
             .grid
@@ -289,8 +374,14 @@ impl BenchWork {
     ) -> Result<(), &'static str> {
         let output = self.output.ok_or("Work is still in progress")?;
         let mut trial = inventory.clone();
-        if self.empty_cups != 0 && trial.deposit(Stack::new(Item::Cup, self.empty_cups)) != 0 {
-            return Err("No room for returned wooden cups");
+        if let Some(byproduct) = self.byproduct_stack()
+            && trial.deposit(byproduct) != 0
+        {
+            return Err(if byproduct.item == Item::Cup {
+                "No room for returned wooden cups"
+            } else {
+                "No room for bark"
+            });
         }
         if quick {
             if trial.deposit(output) != 0 {
@@ -304,14 +395,26 @@ impl BenchWork {
             crafting.cursor = cursor[0];
         }
         *inventory = trial;
-        self.empty_cups = 0;
+        self.byproduct_count = 0;
         self.output = None;
         Ok(())
     }
 
-    pub fn take_empty_cups(&mut self) -> Option<Stack> {
-        let cups = std::mem::take(&mut self.empty_cups);
-        (cups != 0).then(|| Stack::new(Item::Cup, cups))
+    fn byproduct_stack(&self) -> Option<Stack> {
+        let item = recipe_byproduct(self.result.item)?;
+        (self.byproduct_count != 0).then(|| Stack::new(item, self.byproduct_count))
+    }
+
+    pub fn take_byproduct(&mut self) -> Option<Stack> {
+        let stack = self.byproduct_stack();
+        self.byproduct_count = 0;
+        stack
+    }
+
+    pub(crate) fn take_returned_cups(&mut self) -> Option<Stack> {
+        let (_, count) = self.cup_return.as_mut()?;
+        let count = std::mem::take(count);
+        (count != 0).then(|| Stack::new(Item::Cup, count))
     }
 
     pub fn valid(&self) -> bool {
@@ -326,10 +429,17 @@ impl BenchWork {
             && self.inputs.is_stone_age()
             && self.inputs.valid()
             && self.result.valid()
-            && if self.result.item == Item::WetAdobe {
-                self.output.map_or(0, |stack| stack.count) == self.empty_cups.saturating_mul(2)
+            && if let Some((slot, count)) = self.cup_return {
+                self.result.item == Item::WetAdobe
+                    && CraftingInventory::active(slot, self.station().edge())
+                    && count <= self.completed
+                    && count <= Item::Cup.capacity()
+                    && self.byproduct_count == 0
+            } else if recipe_byproduct(self.result.item).is_some() {
+                self.output.map_or(0, |stack| stack.count)
+                    == self.byproduct_count.saturating_mul(self.result.count)
             } else {
-                self.empty_cups == 0
+                self.byproduct_count == 0
             }
             && self
                 .output
@@ -482,6 +592,8 @@ const T0_PATTERNS: &[GridRecipe] = &[
     ),
     sample(&[b"##", b" &", b" |"], Item::Pebble, Item::Hoe, 1),
     sample(&[b"#", b"&", b"|"], Item::Pebble, Item::StoneKnife, 1),
+    sample(&[b"#%"], Item::Log, Item::StrippedLog, 1),
+    sample(&[b"#%"], Item::BirchLog, Item::StrippedBirchLog, 1),
     sample(&[b"#%"], Item::StrippedLog, Item::Planks, 4),
     sample(&[b"#%"], Item::StrippedBirchLog, Item::BirchPlanks, 4),
     sample(&[b"#!"], Item::StrippedLog, Item::Cup, 2),
@@ -857,6 +969,117 @@ impl CraftingInventory {
         })
     }
 
+    fn container_index(station: CraftingStation, slot: InventorySlot) -> Option<usize> {
+        match (station, slot) {
+            (_, InventorySlot::Chest(i)) if i < station.storage_rows() * 9 => Some(i),
+            (CraftingStation::Furnace(_), InventorySlot::Furnace(i)) => Some(i),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn stack_at(
+        &self,
+        bag: &Inventory,
+        container: Option<&[Option<Stack>]>,
+        station: CraftingStation,
+        slot: InventorySlot,
+    ) -> Option<Stack> {
+        match slot {
+            InventorySlot::Bag(i) => bag.held(i),
+            InventorySlot::Grid(i) if Self::active(i, station.edge()) => {
+                self.grid.get(i).copied().flatten()
+            }
+            InventorySlot::Offhand if station == CraftingStation::Player => self.offhand,
+            InventorySlot::Equipment(i) if station == CraftingStation::Player => {
+                self.equipment.get(i).copied().flatten()
+            }
+            _ => Self::container_index(station, slot)
+                .and_then(|i| container?.get(i).copied().flatten()),
+        }
+    }
+
+    fn slot_targets(station: CraftingStation) -> impl Iterator<Item = InventorySlot> {
+        let edge = station.edge();
+        let furnace = matches!(station, CraftingStation::Furnace(_));
+        let personal = station == CraftingStation::Player;
+        (0..9)
+            .filter(move |&i| Self::active(i, edge))
+            .map(InventorySlot::Grid)
+            .chain((0..station.storage_rows() * 9).map(InventorySlot::Chest))
+            .chain((0..if furnace { 3 } else { 0 }).map(InventorySlot::Furnace))
+            .chain(
+                (9..crate::content::BAG_SIZE)
+                    .chain(0..9)
+                    .map(InventorySlot::Bag),
+            )
+            .chain((0..if personal { 4 } else { 0 }).map(InventorySlot::Equipment))
+            .chain(personal.then_some(InventorySlot::Offhand))
+    }
+
+    pub(crate) fn drag_preview(
+        &self,
+        bag: &Inventory,
+        container: Option<&[Option<Stack>]>,
+        station: CraftingStation,
+        action: SlotAction,
+    ) -> Option<DragPreview> {
+        let SlotAction::Drag {
+            bag: bag_mask,
+            grid,
+            container: container_mask,
+            one_each,
+        } = action
+        else {
+            return None;
+        };
+        let mut held = self.cursor?;
+        let mut targets = Vec::new();
+        for slot in Self::slot_targets(station) {
+            let chosen = match slot {
+                InventorySlot::Bag(i) => bag_mask & (1 << i) != 0,
+                InventorySlot::Grid(i) => grid & (1 << i) != 0,
+                InventorySlot::Chest(i) => {
+                    container.is_some_and(|slots| i < slots.len()) && container_mask & (1 << i) != 0
+                }
+                InventorySlot::Furnace(i) => {
+                    i < 2
+                        && container.is_some_and(|slots| i < slots.len())
+                        && container_mask & (1 << i) != 0
+                }
+                _ => false,
+            };
+            if chosen {
+                let entry = self.stack_at(bag, container, station, slot);
+                if accepts(entry, held) {
+                    targets.push((slot, entry));
+                }
+            }
+        }
+        targets.truncate(usize::from(held.count));
+        if targets.is_empty() {
+            return None;
+        }
+        let share = if one_each {
+            1
+        } else {
+            held.count / targets.len() as u16
+        };
+        let slots = targets
+            .into_iter()
+            .map(|(slot, mut target)| {
+                let existing = target.map_or(0, |stack| stack.count);
+                let added = share.min(held.item.capacity() - existing);
+                deposit_to(std::slice::from_mut(&mut target), held.with_count(added));
+                held.count -= added;
+                (slot, target.expect("drag into a compatible slot"), added)
+            })
+            .collect();
+        Some(DragPreview {
+            slots,
+            cursor: (held.count != 0).then_some(held),
+        })
+    }
+
     pub(crate) fn apply(
         &mut self,
         bag: &mut Inventory,
@@ -1007,72 +1230,81 @@ impl CraftingInventory {
                 }
                 _ => return Err("Inventory slot unavailable"),
             },
-            SlotAction::Drag {
-                bag: bag_mask,
-                grid: grid_mask,
-                container: container_mask,
-                one_each,
-            } => {
-                let Some(mut held) = self.cursor else {
-                    return Ok(());
-                };
-                let mut targets: Vec<_> = (0..bag.slots().len())
-                    .filter(|i| bag_mask & (1_u64 << i) != 0 && accepts(bag.slots()[*i], held))
-                    .map(InventorySlot::Bag)
-                    .collect();
-                targets.extend(
-                    (0..9)
-                        .filter(|&i| {
-                            Self::active(i, edge)
-                                && grid_mask & (1_u16 << i) != 0
-                                && accepts(self.grid[i], held)
-                        })
-                        .map(InventorySlot::Grid),
-                );
-                if let Some(slots) = container.as_deref() {
-                    let slot = if furnace {
-                        InventorySlot::Furnace
-                    } else {
-                        InventorySlot::Chest
-                    };
-                    targets.extend(
-                        (0..slots.len())
-                            .filter(|&i| {
-                                container_mask & (1_u32 << i) != 0
-                                    && accepts_insert(i)
-                                    && accepts(slots[i], held)
-                            })
-                            .map(slot),
-                    );
+            action @ SlotAction::Drag { .. } => {
+                if let Some(plan) = self.drag_preview(bag, container.as_deref(), station, action) {
+                    for (slot, stack, _) in plan.slots {
+                        *match slot {
+                            InventorySlot::Bag(i) => bag.slot_mut(i).unwrap(),
+                            InventorySlot::Grid(i) => &mut self.grid[i],
+                            InventorySlot::Chest(i) | InventorySlot::Furnace(i) => {
+                                &mut container.as_deref_mut().unwrap()[i]
+                            }
+                            _ => unreachable!(),
+                        } = Some(stack);
+                    }
+                    self.cursor = plan.cursor;
                 }
-                if targets.is_empty() {
+            }
+            SlotAction::Collect(template) => {
+                if !self.cursor.is_some_and(|held| held.can_merge(template)) {
                     return Ok(());
                 }
-                let per_slot = if one_each {
-                    1
-                } else {
-                    held.count / targets.len() as u16
-                };
-                for target in targets {
-                    let entry = match target {
-                        InventorySlot::Bag(i) => bag.slot_mut(i).unwrap(),
-                        InventorySlot::Grid(i) => &mut self.grid[i],
-                        InventorySlot::Chest(i) | InventorySlot::Furnace(i) => {
-                            &mut container.as_deref_mut().unwrap()[i]
+                // Vanilla fills from partial stacks before consuming full stacks.
+                for full in [false, true] {
+                    for slot in Self::slot_targets(station) {
+                        let Some(stack) = self.stack_at(bag, container.as_deref(), station, slot)
+                        else {
+                            continue;
+                        };
+                        if !stack.can_merge(template)
+                            || (stack.count == stack.item.capacity()) != full
+                        {
+                            continue;
                         }
-                        _ => unreachable!(),
-                    };
-                    let occupied = entry.map_or(0, |stack| stack.count);
-                    let moved = held
-                        .count
-                        .min(per_slot)
-                        .min(held.item.capacity() - occupied);
-                    if moved != 0 {
-                        deposit_to(std::slice::from_mut(entry), held.with_count(moved));
-                        held.count -= moved;
+                        let remaining = deposit_to(std::slice::from_mut(&mut self.cursor), stack);
+                        let entry = match slot {
+                            InventorySlot::Bag(i) => bag.slot_mut(i).unwrap(),
+                            InventorySlot::Grid(i) => &mut self.grid[i],
+                            InventorySlot::Chest(i) | InventorySlot::Furnace(i) => {
+                                &mut container.as_deref_mut().unwrap()[i]
+                            }
+                            InventorySlot::Equipment(i) => &mut self.equipment[i],
+                            InventorySlot::Offhand => &mut self.offhand,
+                            InventorySlot::Result => unreachable!(),
+                        };
+                        *entry = (remaining != 0).then(|| stack.with_count(remaining));
+                        if self
+                            .cursor
+                            .is_some_and(|stack| stack.count == stack.item.capacity())
+                        {
+                            return Ok(());
+                        }
                     }
                 }
-                self.cursor = (held.count != 0).then_some(held);
+            }
+            SlotAction::QuickMatching(source, template) => {
+                let transfer = Self::slot_targets(station)
+                    .filter(|&target| {
+                        (match (source, target) {
+                            (InventorySlot::Bag(a), InventorySlot::Bag(b)) => {
+                                container.is_some() || (a < 9) == (b < 9)
+                            }
+                            (InventorySlot::Chest(_), InventorySlot::Chest(_))
+                            | (InventorySlot::Grid(_), InventorySlot::Grid(_)) => true,
+                            _ => source == target,
+                        }) && self
+                            .stack_at(bag, container.as_deref(), station, target)
+                            .is_some_and(|stack| stack.can_merge(template))
+                    })
+                    .collect::<Vec<_>>();
+                for slot in transfer {
+                    self.apply(
+                        bag,
+                        container.as_deref_mut(),
+                        station,
+                        SlotAction::Quick(slot),
+                    )?;
+                }
             }
             _ => return Err("Inventory slot unavailable"),
         }
@@ -1099,7 +1331,7 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
     matches!(
         (output, tool),
         (
-            Item::Planks | Item::BirchPlanks,
+            Item::Planks | Item::BirchPlanks | Item::StrippedLog | Item::StrippedBirchLog,
             Item::CrudeStoneTool | Item::StoneAxe
         ) | (Item::Cup | Item::Bowl, Item::StoneKnife)
             | (Item::Pebble, Item::StoneHammer)
@@ -1107,8 +1339,12 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
     )
 }
 
-pub(crate) fn returns_empty_cup(output: Item) -> bool {
-    output == Item::WetAdobe
+pub(crate) fn recipe_byproduct(output: Item) -> Option<Item> {
+    match output {
+        Item::WetAdobe => Some(Item::Cup),
+        Item::StrippedLog | Item::StrippedBirchLog => Some(Item::Bark),
+        _ => None,
+    }
 }
 
 fn return_to_bag(entry: &mut Option<Stack>, bag: &mut Inventory) {
@@ -1244,15 +1480,43 @@ mod tests {
         for _ in 0..80 {
             work.tick();
         }
+        assert_eq!(work.grid_stack(4), Some(Stack::new(Item::Cup, 1)));
+        let mut bag = Inventory::default();
+        work.take_grid_output(
+            &mut grid,
+            &mut bag,
+            SlotAction::Quick(InventorySlot::Grid(4)),
+        )
+        .unwrap();
+        assert_eq!(bag.count(Item::Cup), 1);
+        assert_eq!(work.grid_stack(4), Some(Stack::new(Item::WaterCup, 1)));
         assert!(work.valid());
         let unused: Vec<_> = work.cancel().collect();
         assert_eq!(unused.len(), 3);
         assert!(unused.contains(&Stack::new(Item::WaterCup, 1)));
-        let mut bag = Inventory::default();
         work.take_output(&mut grid, &mut bag, true).unwrap();
         assert_eq!(bag.count(Item::WetAdobe), 2);
         assert_eq!(bag.count(Item::Cup), 1);
         assert!(work.valid());
+    }
+
+    #[test]
+    fn adobe_output_leaves_its_empty_cup_in_the_original_grid_cell() {
+        let mut grid = CraftingInventory::default();
+        grid.begin_stone_age();
+        for (i, item) in [(1, Item::Dirt), (3, Item::Sand), (7, Item::BoiledWaterCup)] {
+            grid.grid[i] = Some(Stack::new(item, 1));
+        }
+        let mut work = BenchWork::submit(BlockPosition([1, 1, 1]), &mut grid, false).unwrap();
+        for _ in 0..work.duration() {
+            work.tick();
+        }
+        assert_eq!(work.grid_stack(7), Some(Stack::new(Item::Cup, 1)));
+        let mut bag = Inventory::default();
+        work.take_output(&mut grid, &mut bag, true).unwrap();
+        assert_eq!(bag.count(Item::Cup), 0);
+        assert_eq!(work.return_to_grid(&mut grid).count(), 0);
+        assert_eq!(grid.grid()[7], Some(Stack::new(Item::Cup, 1)));
     }
 
     #[test]
@@ -1412,5 +1676,119 @@ mod tests {
             chest.iter().flatten().map(|stack| stack.count).sum::<u16>(),
             3
         );
+    }
+}
+
+#[cfg(test)]
+mod pack_interaction_tests {
+    use super::*;
+
+    #[test]
+    fn left_drag_preview_is_exact_and_leaves_odd_remainder_on_the_cursor() {
+        let mut book = CraftingInventory::default();
+        let mut bag = Inventory::default();
+        let wood = Item::Planks;
+        book.cursor = Some(Stack::new(wood, 11));
+        book.grid[0] = Some(Stack::new(wood, 62));
+        book.grid[1] = Some(Stack::new(Item::Stone, 1));
+        let station = CraftingStation::Table(BlockPosition([0; 3]));
+        let action = SlotAction::Drag {
+            bag: 0,
+            grid: 0b1111,
+            container: 0,
+            one_each: false,
+        };
+        let plan = book.drag_preview(&bag, None, station, action).unwrap();
+        assert_eq!(
+            plan.slots
+                .iter()
+                .map(|&(slot, stack, added)| (slot, stack.count, added))
+                .collect::<Vec<_>>(),
+            [
+                (InventorySlot::Grid(0), 64, 2),
+                (InventorySlot::Grid(2), 3, 3),
+                (InventorySlot::Grid(3), 3, 3)
+            ]
+        );
+        assert_eq!(plan.cursor.unwrap().count, 3);
+        assert_eq!(book.cursor.unwrap().count, 11);
+        book.apply(&mut bag, None, station, action).unwrap();
+        for (slot, stack, _) in plan.slots {
+            assert_eq!(book.stack_at(&bag, None, station, slot), Some(stack));
+        }
+        assert_eq!(book.cursor, plan.cursor);
+    }
+
+    #[test]
+    fn peeling_a_batch_keeps_its_species_and_delivers_one_bark_per_log() {
+        let station = CraftingStation::Table(BlockPosition([4, 1, 4]));
+        for (raw, peeled, tool) in [
+            (Item::Log, Item::StrippedLog, Item::CrudeStoneTool),
+            (Item::BirchLog, Item::StrippedBirchLog, Item::StoneAxe),
+        ] {
+            let mut book = CraftingInventory::default();
+            book.begin_stone_age();
+            book.grid[0] = Some(Stack::new(raw, 2));
+            book.grid[1] = Some(Stack::new(tool, 1));
+            let mut order = BenchWork::submit_at(station, &mut book, true).unwrap();
+            assert_eq!(order.duration(), 40);
+            for _ in 0..39 {
+                order.tick();
+            }
+            assert_eq!(order.output, None);
+            assert_eq!(
+                order.grid()[1].unwrap().remaining_durability(),
+                tool.durability()
+            );
+            for _ in 0..41 {
+                order.tick();
+            }
+            assert_eq!(order.output, Some(Stack::new(peeled, 2)));
+            assert!(order.valid());
+            let mut bag = Inventory::default();
+            order.take_output(&mut book, &mut bag, true).unwrap();
+            assert_eq!(bag.count(peeled), 2);
+            assert_eq!(bag.count(Item::Bark), 2);
+            assert_eq!(
+                order.grid()[1].unwrap().remaining_durability(),
+                tool.durability().map(|durability| durability - 2)
+            );
+        }
+    }
+
+    #[test]
+    fn double_click_caps_collection_and_shift_matches_only_the_source_section() {
+        let mut book = CraftingInventory::default();
+        let mut bag = Inventory::default();
+        let station = CraftingStation::Player;
+        let wood = Item::Planks;
+        let template = Stack::new(wood, 1);
+        book.cursor = Some(Stack::new(wood, 20));
+        book.grid[0] = Some(Stack::new(wood, 12));
+        *bag.slot_mut(9).unwrap() = Some(Stack::new(wood, 50));
+        *bag.slot_mut(10).unwrap() = Some(Stack::new(Item::Stone, 2));
+        book.apply(&mut bag, None, station, SlotAction::Collect(template))
+            .unwrap();
+        assert_eq!(book.cursor.unwrap().count, 64);
+        assert!(book.grid[0].is_none());
+        assert_eq!(bag.slots()[9].unwrap().count, 18);
+        book.cursor = None;
+        *bag.slot_mut(11).unwrap() = Some(Stack::new(wood, 8));
+        book.apply(
+            &mut bag,
+            None,
+            station,
+            SlotAction::QuickMatching(InventorySlot::Bag(9), template),
+        )
+        .unwrap();
+        assert_eq!(bag.slots()[0].unwrap().count, 26);
+        assert_eq!(bag.slots()[10].unwrap().item, Item::Stone);
+        assert!(bag.slots()[9].is_none() && bag.slots()[11].is_none());
+
+        book.cursor = Some(Stack::new(wood, 5));
+        book.apply(&mut bag, None, station, SlotAction::Collect(template))
+            .unwrap();
+        assert_eq!(book.cursor.unwrap().count, 31);
+        assert!(bag.slots()[0].is_none());
     }
 }

@@ -384,7 +384,7 @@ fn probe_status(status: &str) -> &str {
         "Right-click to rest" => "右键休息",
         "Right-click to open" => "右键开门",
         "Right-click to close" => "右键关门",
-        "Use a stone knife" => "使用小石刀分切",
+        "Hold right-click with a stone knife" => "持小石刀按住右键分切",
         "Place whole fish or bone-in mutton" => "可放整鱼或带骨羊肉",
         "North" => "朝向北",
         "East" => "朝向东",
@@ -396,6 +396,7 @@ fn probe_status(status: &str) -> &str {
         "Empty jar" => "空罐",
         "Empty" => "空",
         "Lit" => "燃烧中",
+        "Burn time left" => "剩余燃烧时间",
         "Heat paused" => "加热暂停",
         "Unlit" => "未点燃",
         "Meal ready" => "熟食可取",
@@ -418,6 +419,7 @@ fn probe_status(status: &str) -> &str {
         "Processing" => "加工中",
         "Peeling log" => "去皮中",
         "Carving workbench" => "雕刻工作台",
+        "Cutting ingredient" => "分切食材",
         _ => kiln_phase_label(status),
     }
 }
@@ -462,7 +464,7 @@ impl Probe {
             InspectionKind::Camp(title) => {
                 probe.name = match title {
                     "Campfire and pot" => "炊煮火堆",
-                    "Campfire and rack" => "带支架火堆",
+                    "Campfire and rack" => "烤架火堆",
                     "Campfire" => "火堆",
                     _ => "木堆",
                 }
@@ -489,6 +491,16 @@ impl Probe {
                 }
                 InspectionDetail::Temperature(celsius) => {
                     rows.push(format!("温度 {}", heat_label(celsius)))
+                }
+                InspectionDetail::Duration { label, seconds } => {
+                    let minutes = seconds / 60;
+                    let seconds = seconds % 60;
+                    let time = if minutes == 0 {
+                        format!("{seconds} 秒")
+                    } else {
+                        format!("{minutes} 分 {seconds} 秒")
+                    };
+                    rows.push(format!("{} {time}", probe_status(label)));
                 }
                 InspectionDetail::Progress { label, fraction } => {
                     let fraction = fraction.clamp(0.0, 1.0);
@@ -2399,10 +2411,7 @@ impl Canvas {
         let status_height = lines.clone().count().saturating_sub(1) as f32 * 12.0;
         let columns = probe.slots.len().min(9);
         let rows = probe.slots.len().div_ceil(9);
-        let blocked_label = mining
-            .as_ref()
-            .filter(|m| m.blocked)
-            .map(|_| format!("不可挖掘  {} 秒", crate::BLOCKED_MINE_SECONDS));
+        let blocked_label = mining.as_ref().filter(|m| m.blocked).map(|_| "不可挖掘");
         let text = if let Some(label) = &blocked_label {
             text.max(self.text_width(label))
         } else {
@@ -2487,7 +2496,7 @@ impl Canvas {
                 self.text(
                     left,
                     top + 6.0 * s,
-                    blocked_label.as_deref().unwrap_or_default(),
+                    blocked_label.unwrap_or_default(),
                     MINING_RED,
                 );
                 ([0.30, 0.09, 0.085, 1.0], MINING_RED)
@@ -3192,6 +3201,7 @@ impl Canvas {
         hurt: f32,
         skin: crate::materials::PlayerSkin,
         details: bool,
+        drag: Option<&engine_core::DragPreview>,
     ) {
         let Some(player) = game.survival() else {
             return;
@@ -3455,7 +3465,16 @@ impl Canvas {
                 );
             }
         }
-        let result = bench.map_or_else(|| work.result(station), |job| job.output);
+        let bench_preview = work.bench_preview(station);
+        let (result, ghost_result) = if let Some(job) = bench {
+            match job.output {
+                Some(stack) => (Some(stack), false),
+                None => (job.planned_result(), true),
+            }
+        } else {
+            let result = work.result(station);
+            (result, result.is_some() && bench_preview.is_some())
+        };
         let order_x = if matches!(station, CraftingStation::Table(_)) {
             layout.slot(station, InventorySlot::Grid(0))[0]
         } else {
@@ -3469,7 +3488,7 @@ impl Canvas {
             if job.remaining != 0 {
                 self.text(order_x + 64.0 * s, baseline, "RMB cancel", text_color);
             }
-        } else if let Some((batches, ticks)) = work.bench_preview(station) {
+        } else if let Some((batches, ticks)) = bench_preview {
             let seconds = f32::from(ticks) / 20.0;
             let count = result.map_or(0, |stack| stack.count);
             let caption = format!("{count} in {seconds:.0}s   Shift: ×{batches}");
@@ -3488,7 +3507,7 @@ impl Canvas {
                 text_color,
             );
         }
-        if work.bench_preview(station).is_none()
+        if bench_preview.is_none()
             && bench.is_none()
             && matches!(station, CraftingStation::Mortar(_))
         {
@@ -3527,17 +3546,45 @@ impl Canvas {
         };
         for slot in PackLayout::slots(station) {
             let rect = layout.slot(station, slot);
-            let stack = match slot {
-                InventorySlot::Bag(i) => player.inventory().slots()[i],
-                InventorySlot::Grid(i) => bench.map_or_else(|| work.grid()[i], |job| job.grid()[i]),
-                InventorySlot::Chest(i) => chest.and_then(|bin| bin.slots()[i]),
-                InventorySlot::Furnace(i) => furnace_slots.get(i).copied().flatten(),
-                InventorySlot::Equipment(i) => work.equipment()[i],
-                InventorySlot::Offhand => work.offhand(),
-                InventorySlot::Result => result,
+            let preview = drag.and_then(|drag| drag.slots.iter().find(|&&(at, _, _)| at == slot));
+            let stack = if let Some(&(_, stack, _)) = preview {
+                self.rect(rect[0], rect[1], rect[2], rect[3], [0.28, 0.59, 0.94, 0.32]);
+                Some(stack)
+            } else {
+                match slot {
+                    InventorySlot::Bag(i) => player.inventory().slots()[i],
+                    InventorySlot::Grid(i) => {
+                        bench.map_or_else(|| work.grid()[i], |job| job.grid_stack(i))
+                    }
+                    InventorySlot::Chest(i) => chest.and_then(|bin| bin.slots()[i]),
+                    InventorySlot::Furnace(i) => furnace_slots.get(i).copied().flatten(),
+                    InventorySlot::Equipment(i) => work.equipment()[i],
+                    InventorySlot::Offhand => work.offhand(),
+                    InventorySlot::Result => result,
+                }
             };
             if let Some(stack) = stack {
+                let start = self.vertices.len();
                 self.stack_with_size(rect, stack, icon_size, None);
+                if slot == InventorySlot::Result && ghost_result {
+                    for vertex in &mut self.vertices[start..] {
+                        vertex.color[3] *= 0.42;
+                    }
+                }
+                if let Some(&(_, _, added)) = preview {
+                    let badge = format!("+{added}");
+                    self.scale = s * 0.72;
+                    let width = self.text_width(&badge);
+                    self.rect(
+                        rect[0],
+                        rect[1],
+                        width + 3.0 * s,
+                        9.0 * s,
+                        [0.014, 0.030, 0.062, 0.95],
+                    );
+                    self.text(rect[0] + s, rect[1] + s, &badge, ACTIVE);
+                    self.scale = s;
+                }
                 if hovered_slot == Some(slot) {
                     hover = Some(stack);
                 }
@@ -3550,7 +3597,21 @@ impl Canvas {
         }
         if let Some(pos) = cursor {
             let [cx, cy] = [pos.x as f32, pos.y as f32];
-            if let Some(stack) = work.cursor() {
+            if let Some(drag) = drag {
+                if let Some(stack) = drag.cursor {
+                    self.stack([cx - 10.0 * s, cy - 12.0 * s, 28.0 * s, 28.0 * s], stack);
+                }
+                let label = format!(
+                    "已选 {} 格   剩余 {}",
+                    drag.slots.len(),
+                    drag.cursor.map_or(0, |stack| stack.count)
+                );
+                let width = self.text_width(&label) + 10.0 * s;
+                let left = (cx + 13.0 * s).min(self.size[0] - width);
+                let top = (cy + 20.0 * s).min(self.size[1] - 15.0 * s);
+                self.rect(left, top, width, 15.0 * s, [0.021, 0.031, 0.053, 0.98]);
+                self.text(left + 5.0 * s, top + 3.0 * s, &label, TEXT);
+            } else if let Some(stack) = work.cursor() {
                 self.stack([cx - 10.0 * s, cy - 12.0 * s, 28.0 * s, 28.0 * s], stack);
             } else if let Some(stack) = hover {
                 let lines = item_tooltip(player, stack, details);
@@ -3661,10 +3722,20 @@ pub fn rest_panel(
         let hour = (minutes / 60 + 12) % 24;
         format!("{hour:02}:{:02}", minutes % 60)
     };
-    canvas.rect(0.0, 0.0, width, height, [0.012, 0.02, 0.04, 0.56]);
+    let shade = if sleep.is_some() {
+        [0.0, 0.0, 0.0, 1.0]
+    } else {
+        [0.012, 0.02, 0.04, 0.56]
+    };
+    canvas.rect(0.0, 0.0, width, height, shade);
     canvas.rect(x, y, panel_width, 208.0 * scale, PANEL);
     if let Some(sleep) = sleep {
-        canvas.text(left, y + 13.0 * scale, "睡眠中 · 8 倍速", ACTIVE);
+        canvas.text(
+            left,
+            y + 13.0 * scale,
+            &format!("睡眠中 · {} 倍速", engine_core::SLEEP_SPEED),
+            ACTIVE,
+        );
         canvas.text(
             left,
             y + 34.0 * scale,
@@ -3926,6 +3997,7 @@ pub fn compose(
     )>,
     catalog: (&Catalog, bool),
     lookup: &lookup::Lookup,
+    drag: Option<&engine_core::DragPreview>,
     mining: Option<MiningProgress>,
     damage_trail: f32,
     hurt: f32,
@@ -3982,6 +4054,7 @@ pub fn compose(
             hurt,
             skin,
             details,
+            drag,
         );
         if player_pack {
             let (state, authorized) = catalog;
@@ -4453,8 +4526,26 @@ mod icon_tests {
         ] {
             let mut first = canvas();
             let mut last = canvas();
-            first.pack(&game, station, 7, None, 0.0, Default::default(), false);
-            last.pack(&game, station, 8, None, 0.0, Default::default(), false);
+            first.pack(
+                &game,
+                station,
+                7,
+                None,
+                0.0,
+                Default::default(),
+                false,
+                None,
+            );
+            last.pack(
+                &game,
+                station,
+                8,
+                None,
+                0.0,
+                Default::default(),
+                false,
+                None,
+            );
             assert_eq!(
                 bytemuck::cast_slice::<HudVertex, u8>(&first.vertices),
                 bytemuck::cast_slice::<HudVertex, u8>(&last.vertices)
@@ -4648,7 +4739,16 @@ mod icon_tests {
             )],
         );
         let mut pack = canvas();
-        pack.pack(&game, station, 0, None, 0.0, Default::default(), false);
+        pack.pack(
+            &game,
+            station,
+            0,
+            None,
+            0.0,
+            Default::default(),
+            false,
+            None,
+        );
         let [pack_x, pack_y, _, _] =
             PackLayout::new(pack.size, station).slot(station, InventorySlot::Bag(9));
         let screen_position = |v: &HudVertex, size: [f32; 2]| {

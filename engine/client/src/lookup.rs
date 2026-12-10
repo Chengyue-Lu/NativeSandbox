@@ -477,7 +477,7 @@ fn rule_name(title: &'static str) -> &'static str {
         "Boil one cup" => "热石烧水",
         "Boil a pot of water" => "陶锅煮水",
         "Cook in a clay pot" => "陶锅炊煮",
-        "Roast at the campfire" => "火堆烤制",
+        "Roast on the cooking rack" => "烤架烤制",
         "Bake flatbread" => "烤麦饼",
         "Air-dry on the ground" => "晾干器坯",
         "Set the kiln walls" => "窑壁定型",

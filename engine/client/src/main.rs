@@ -358,8 +358,33 @@ struct Input {
     captured: bool,
     mine_held: bool,
     mine_tapped: bool,
+    use_held: bool,
     forward_at: Option<Instant>,
     sprint: bool,
+}
+
+#[derive(Clone, Copy)]
+struct PackClick {
+    station: CraftingStation,
+    slot: InventorySlot,
+    quick: bool,
+    source: Stack,
+    at: Instant,
+}
+
+impl PackClick {
+    fn matches(
+        self,
+        station: CraftingStation,
+        slot: InventorySlot,
+        quick: bool,
+        now: Instant,
+    ) -> bool {
+        self.station == station
+            && self.slot == slot
+            && self.quick == quick
+            && now.saturating_duration_since(self.at) < Duration::from_millis(250)
+    }
 }
 
 struct PackPress {
@@ -367,33 +392,73 @@ struct PackPress {
     right: bool,
     quick: bool,
     dragging_stack: bool,
+    moved: bool,
+    source: Option<Stack>,
+    double: Option<Stack>,
     bag: u64,
     grid: u16,
     container: u32,
 }
 
 impl PackPress {
-    fn visit(&mut self, slot: InventorySlot) {
+    fn visit(
+        &mut self,
+        slot: InventorySlot,
+        mode: &engine_core::Survival,
+        station: CraftingStation,
+    ) {
+        self.moved |= slot != self.slot;
+        if !self.dragging_stack || (self.double.is_some() && !self.moved) {
+            return;
+        }
+        if self.bag.count_ones() + self.grid.count_ones() + self.container.count_ones()
+            >= mode
+                .crafting()
+                .cursor()
+                .map_or(0, |stack| u32::from(stack.count))
+        {
+            return;
+        }
+        let previous = (self.bag, self.grid, self.container);
         match slot {
             InventorySlot::Bag(i) => self.bag |= 1_u64 << i,
             InventorySlot::Grid(i) => self.grid |= 1_u16 << i,
             InventorySlot::Chest(i) | InventorySlot::Furnace(i) => self.container |= 1_u32 << i,
-            InventorySlot::Result | InventorySlot::Equipment(_) | InventorySlot::Offhand => {}
+            InventorySlot::Result | InventorySlot::Equipment(_) | InventorySlot::Offhand => return,
+        }
+        if previous != (self.bag, self.grid, self.container)
+            && mode
+                .pack_drag_preview(station, self.drag_action())
+                .is_none_or(|plan| !plan.slots.iter().any(|&(at, _, _)| at == slot))
+        {
+            (self.bag, self.grid, self.container) = previous;
         }
     }
 
-    fn finish(self) -> SlotAction {
+    fn drag_action(&self) -> SlotAction {
+        SlotAction::Drag {
+            bag: self.bag,
+            grid: self.grid,
+            container: self.container,
+            one_each: self.right,
+        }
+    }
+
+    fn finish(&self) -> SlotAction {
+        if let Some(template) = self.double.filter(|_| !self.moved) {
+            return if self.quick {
+                SlotAction::QuickMatching(self.slot, template)
+            } else {
+                SlotAction::Collect(template)
+            };
+        }
         if self.quick {
             SlotAction::Quick(self.slot)
         } else if self.dragging_stack
-            && (self.bag.count_ones() + self.grid.count_ones() + self.container.count_ones()) > 1
+            && self.moved
+            && (self.bag != 0 || self.grid != 0 || self.container != 0)
         {
-            SlotAction::Drag {
-                bag: self.bag,
-                grid: self.grid,
-                container: self.container,
-                one_each: self.right,
-            }
+            self.drag_action()
         } else {
             SlotAction::Click(self.slot, self.right)
         }
@@ -478,6 +543,7 @@ impl Input {
         };
         Motion {
             held_slot: None,
+            use_held: self.use_held,
             forward: axis(KeyCode::KeyW, KeyCode::KeyS),
             right: axis(KeyCode::KeyD, KeyCode::KeyA),
             look: std::mem::take(&mut self.look),
@@ -570,6 +636,7 @@ struct App {
     map_view: Option<MapView>,
     minimap: Minimap,
     pack_press: Option<PackPress>,
+    last_pack_click: Option<PackClick>,
     return_to_capture: bool,
     recipe_item: Option<Item>,
     module_manifest: Option<PathBuf>,
@@ -803,6 +870,28 @@ impl App {
             loaded.renderer.draw_menu(&screen)?;
             return Ok(());
         }
+        if self
+            .game
+            .survival()
+            .is_some_and(|mode| mode.sleep_session().is_some())
+            && !self.mesh.is_entering()
+        {
+            if let Some(loaded) = &mut self.window {
+                let size = loaded.renderer.size();
+                let mut screen = hud::rest_panel(size, &self.game, false, self.cursor);
+                if let Some(menu) = self.pause_menu {
+                    screen.extend(hud::pause_screen(
+                        size,
+                        menu,
+                        self.video,
+                        self.return_to_launcher,
+                        &self.message,
+                    ));
+                }
+                loaded.renderer.draw_menu(&screen)?;
+            }
+            return Ok(());
+        }
         let now = Instant::now();
         let hotbar_position = self.hotbar_position(now);
         let blend = if self.paused || self.pause_menu.is_some() || self.capture.is_some() {
@@ -912,6 +1001,24 @@ impl App {
                 && self.material == work.target.2
                 && held[0] == work.target.3
         });
+        let target_progress = mining
+            .map(|work| hud::MiningProgress {
+                fraction: work.fraction(blend),
+                blocked: work.blocked,
+            })
+            .or_else(|| {
+                if !self.input.use_held {
+                    return None;
+                }
+                let fraction = self
+                    .game
+                    .survival()?
+                    .handwork_progress(hit?.block, self.game.tick())?;
+                Some(hud::MiningProgress {
+                    fraction,
+                    blocked: false,
+                })
+            });
         let notice = if self.show_debug
             || self.paused
             || now.saturating_duration_since(self.message_at) < Duration::from_secs(2)
@@ -920,6 +1027,15 @@ impl App {
         } else {
             ""
         };
+        let drag = self
+            .inventory
+            .zip(self.pack_press.as_ref())
+            .filter(|(_, press)| press.dragging_stack && (press.double.is_none() || press.moved))
+            .and_then(|(station, press)| {
+                self.game
+                    .survival()?
+                    .pack_drag_preview(station, press.drag_action())
+            });
         let mut overlay = hud::compose(
             loaded.renderer.size(),
             &self.game,
@@ -945,10 +1061,8 @@ impl App {
             }),
             (&self.catalog, catalog_grants),
             &self.lookup,
-            mining.map(|work| hud::MiningProgress {
-                fraction: work.fraction(blend),
-                blocked: work.blocked,
-            }),
+            drag.as_ref(),
+            target_progress,
             damage_trail,
             self.animation.hurt_tint(now),
             submerged,
@@ -1228,7 +1342,12 @@ impl App {
                 None
             };
         if !self.paused && !menu_paused {
-            for _ in 0..8 {
+            let limit = if self.game.tick_interval() < engine_core::TICK_INTERVAL {
+                engine_core::SLEEP_SPEED
+            } else {
+                8
+            };
+            for _ in 0..limit {
                 let interval = self.game.tick_interval();
                 if self.accumulated < interval {
                     break;
@@ -1399,6 +1518,7 @@ impl App {
             self.single_step = false;
             self.input.mine_held = false;
             self.input.mine_tapped = false;
+            self.input.use_held = false;
             self.mining = None;
             self.cancel_eating();
         }
@@ -2467,6 +2587,7 @@ impl App {
         self.return_to_capture = self.input.captured;
         self.set_capture(false);
         self.inventory = Some(station);
+        self.last_pack_click = None;
         self.kiln_help = false;
         self.lookup.close();
         self.lookup.return_to_handbook = false;
@@ -2483,6 +2604,7 @@ impl App {
             _ => SurvivalAction::CloseInventory,
         };
         self.pack_press = None;
+        self.last_pack_click = None;
         self.catalog.close();
         self.lookup.close();
         self.sync_text_ime();
@@ -2820,6 +2942,7 @@ impl App {
 
     fn set_capture(&mut self, captured: bool) {
         if !captured {
+            self.input.use_held = false;
             self.cancel_eating();
         }
         if let Some(loaded) = &self.window {
@@ -2965,8 +3088,9 @@ impl ApplicationHandler for App {
                 if let Some(station) = self.inventory
                     && let Some(slot) = self.hovered_slot(station)
                     && let Some(press) = &mut self.pack_press
+                    && let Some(mode) = self.game.survival()
                 {
-                    press.visit(slot);
+                    press.visit(slot, mode, station);
                 }
             }
             WindowEvent::CursorLeft { .. } => {
@@ -3307,21 +3431,44 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if state == ElementState::Pressed {
-                    if let Some(slot) = self.hovered_slot(station) {
+                    let recent = self.last_pack_click.take();
+                    if let Some(slot) = self.hovered_slot(station)
+                        && let Some(mode) = self.game.survival()
+                    {
+                        let quick = self.modifiers.shift_key();
+                        let held = mode.crafting().cursor();
+                        let source = if !right && (quick || held.is_none()) {
+                            mode.pack_stack_at(station, slot)
+                        } else {
+                            None
+                        };
+                        let double = recent
+                            .filter(|click| {
+                                !right && click.matches(station, slot, quick, Instant::now())
+                            })
+                            .filter(|click| {
+                                if quick {
+                                    !matches!(station, CraftingStation::Kiln(_))
+                                } else {
+                                    held.is_none_or(|stack| stack.can_merge(click.source))
+                                }
+                            })
+                            .map(|click| click.source);
                         let mut press = PackPress {
                             slot,
                             right,
-                            quick: self.modifiers.shift_key(),
-                            dragging_stack: slot != InventorySlot::Result
-                                && self
-                                    .game
-                                    .survival()
-                                    .is_some_and(|mode| mode.crafting().cursor().is_some()),
+                            quick,
+                            source,
+                            double,
+                            moved: false,
+                            dragging_stack: !quick
+                                && slot != InventorySlot::Result
+                                && held.is_some(),
                             bag: 0,
                             grid: 0,
                             container: 0,
                         };
-                        press.visit(slot);
+                        press.visit(slot, mode, station);
                         self.pack_press = Some(press);
                     }
                 } else if self
@@ -3330,9 +3477,22 @@ impl ApplicationHandler for App {
                     .is_some_and(|press| press.right == right)
                 {
                     let press = self.pack_press.take().unwrap();
+                    let action = press.finish();
+                    if !press.moved
+                        && matches!(action, SlotAction::Click(_, false) | SlotAction::Quick(_))
+                        && let Some(source) = press.source
+                    {
+                        self.last_pack_click = Some(PackClick {
+                            station,
+                            slot: press.slot,
+                            source,
+                            quick: press.quick,
+                            at: Instant::now(),
+                        });
+                    }
                     self.input.push(Action::Survival(SurvivalAction::Inventory {
                         station,
-                        action: press.finish(),
+                        action,
                     }));
                 }
             }
@@ -3341,6 +3501,7 @@ impl ApplicationHandler for App {
                 button: MouseButton::Right,
                 ..
             } => {
+                self.input.use_held = false;
                 if self
                     .eating
                     .as_ref()
@@ -3431,6 +3592,7 @@ impl ApplicationHandler for App {
                         MouseButton::Right
                             if self.game.survival().is_some_and(|mode| mode.is_alive()) =>
                         {
+                            self.input.use_held = true;
                             self.use_held()
                         }
                         MouseButton::Left => self.input.push(Action::Mine),
@@ -3892,6 +4054,7 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         lookup: hud::lookup::Lookup::default(),
         text_ime: false,
         pack_press: None,
+        last_pack_click: None,
         return_to_capture: false,
         recipe_item: None,
         module_manifest: options.debug.then(|| {

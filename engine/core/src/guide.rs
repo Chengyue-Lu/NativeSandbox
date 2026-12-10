@@ -157,8 +157,13 @@ pub(crate) fn grid_entry(
         parts.push(Part::one(Role::Station, station, 1));
     }
     parts.push(Part::one(Role::Product, output.item, output.count));
-    if workbench::returns_empty_cup(output.item) {
-        parts.push(Part::one(Role::Returned, Item::Cup, 1));
+    if let Some(item) = workbench::recipe_byproduct(output.item) {
+        let role = if item == Item::Cup {
+            Role::Returned
+        } else {
+            Role::Product
+        };
+        parts.push(Part::one(role, item, 1));
     }
     let mut entry = Entry::from_rule(Method::Crafting, title, source, parts);
     entry.grid = Some(grid);
@@ -264,7 +269,14 @@ mod tests {
         ));
 
         assert!(rule("Build and light a campfire").uses(Item::FireDrill));
-        assert!(!rule("Roast at the campfire").uses(Item::FireDrill));
+        let roasting = rule("Roast on the cooking rack");
+        assert!(!roasting.uses(Item::FireDrill));
+        assert!(
+            roasting
+                .parts
+                .iter()
+                .any(|part| part.role == Role::Station && part.items == [Item::CookingRack])
+        );
         assert!(!returned(rule("Boil one cup"), Item::Cup, 1));
         assert!(returned(rule("Boil a pot of water"), Item::Cup, 2));
         assert!(returned(rule("Bake flatbread"), Item::Cup, 1));

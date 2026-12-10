@@ -33,7 +33,7 @@ mod weather;
 mod wildlife;
 mod workbench;
 
-pub use camp::{CampfireView, WaterPortions};
+pub use camp::{CampfireView, WaterPortions, grill_display_items};
 pub use charcoal::CharcoalView;
 pub use content::{RELAY, SECTION_MATERIALS, block_name, block_state};
 pub use crop::{CropKind, SeedLine, crop_stage_for_block, is_ripe_crop, is_wild_crop};
@@ -55,7 +55,7 @@ pub use kiln::KilnView;
 pub use player::{Motion, Player, RayHit};
 pub use player_status::{ActiveStatus, StatusKind};
 pub use projectile::Projectile;
-pub use rest::{SleepHours, SleepSession};
+pub use rest::{SLEEP_SPEED, SleepHours, SleepSession};
 pub use simulation::{
     BlockEdit, BlockSample, EditError, Simulation, StepResult, TICK_INTERVAL, WORLD_DAY_TICKS,
     World, WorldBounds,
@@ -74,5 +74,6 @@ pub use voxel::{
 pub use weather::{Season, Weather, WeatherKind};
 pub use wildlife::{Animal, AnimalKind, AnimalPose, AnimalSound};
 pub use workbench::{
-    BenchWork, CraftingInventory, CraftingStation, InventorySlot, SlotAction, stoneworking_grid,
+    BenchWork, CraftingInventory, CraftingStation, DragPreview, InventorySlot, SlotAction,
+    stoneworking_grid,
 };

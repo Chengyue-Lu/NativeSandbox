@@ -797,7 +797,7 @@ impl Game {
             .as_ref()
             .is_some_and(|mode| mode.sleep_session().is_some())
         {
-            crate::TICK_INTERVAL / 8
+            crate::TICK_INTERVAL / crate::SLEEP_SPEED
         } else {
             crate::TICK_INTERVAL
         }
@@ -1192,6 +1192,13 @@ impl Game {
                     &mut self.world,
                     &mut changed_sections,
                 );
+                survival.tick_handwork(
+                    self.tick.saturating_add(1),
+                    self.player,
+                    motion.held_slot.filter(|_| motion.use_held),
+                    &mut self.world,
+                    &mut changed_sections,
+                );
                 survival.tick(
                     self.tick,
                     self.player,
@@ -1210,14 +1217,16 @@ impl Game {
                     .contains(BlockPosition([x, 0, z]))
                     .then(|| geology::surface_sample(seed, profile, x, z))
             };
-            mode.tick_wildlife(
-                self.tick,
-                self.player,
-                &self.world,
-                surface,
-                motion.held_slot,
-                &mut sounds,
-            );
+            if mode.sleep_session().is_none() {
+                mode.tick_wildlife(
+                    self.tick,
+                    self.player,
+                    &self.world,
+                    surface,
+                    motion.held_slot,
+                    &mut sounds,
+                );
+            }
             mode.tick_snow(
                 self.tick,
                 self.player,

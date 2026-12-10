@@ -58,6 +58,7 @@ pub struct Motion {
     pub sprint: bool,
     pub sneak: bool,
     pub held_slot: Option<usize>,
+    pub use_held: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

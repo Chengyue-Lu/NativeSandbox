@@ -137,8 +137,8 @@ enum HeldSlot {
     Offhand,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-struct TimedWoodwork {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TimedHandwork {
     position: BlockPosition,
     input: BlockState,
     face: [i32; 3],
@@ -148,7 +148,7 @@ struct TimedWoodwork {
     duration: u16,
 }
 
-impl TimedWoodwork {
+impl TimedHandwork {
     fn recipe(input: BlockState) -> Option<(BlockState, u16, &'static str)> {
         match input {
             LOG => Some((STRIPPED_LOG, 40, "Peeling log")),
@@ -156,6 +156,11 @@ impl TimedWoodwork {
             STRIPPED_LOG | STRIPPED_BIRCH_LOG => {
                 Some((crate::content::CRAFTING_TABLE, 80, "Carving workbench"))
             }
+            crate::content::CUTTING_BOARD_FISH | crate::content::CUTTING_BOARD_MUTTON => Some((
+                crate::content::CUTTING_BOARD,
+                CUTTING_TICKS,
+                "Cutting ingredient",
+            )),
             _ => None,
         }
     }
@@ -283,6 +288,7 @@ const SHEEP_TOOLS: &[Item] = &[
     Item::StoneAxe,
     Item::StonePick,
 ];
+const CUTTING_TICKS: u16 = 60;
 const CUTTING_RECIPES: &[(Item, [Option<Item>; 2])] = &[
     (Item::Fish, [Some(Item::FishMeat), None]),
     (
@@ -463,8 +469,8 @@ pub struct Survival {
     seed_observations: Vec<SeedObservation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bench_work: Vec<BenchWork>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    woodwork: Option<TimedWoodwork>,
+    #[serde(skip)]
+    handwork: Option<TimedHandwork>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     drying_ware: Vec<DryingWare>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -532,7 +538,7 @@ impl Survival {
             stone_age_progress: StoneAgeProgress::default(),
             seed_observations: Vec::new(),
             bench_work: Vec::new(),
-            woodwork: None,
+            handwork: None,
             drying_ware: Vec::new(),
             kilns: Vec::new(),
             charcoal_pits: Vec::new(),
@@ -621,15 +627,30 @@ impl Survival {
             .find(|work| work.station() == station)
     }
 
-    pub fn woodwork_progress(
-        &self,
-        position: BlockPosition,
+    pub fn handwork_progress(&self, position: BlockPosition, tick: u64) -> Option<f32> {
+        let work = self.handwork.filter(|work| work.position == position)?;
+        let progress = tick.saturating_sub(work.started) as f32 / f32::from(work.duration);
+        Some(progress.min(1.0))
+    }
+
+    fn begin_handwork(
+        &mut self,
+        hit: RayHit,
+        state: BlockState,
+        slot: HeldSlot,
         tick: u64,
-    ) -> Option<(&'static str, f32)> {
-        let work = self.woodwork.filter(|work| work.position == position)?;
-        let (_, duration, label) = TimedWoodwork::recipe(work.input)?;
-        let progress = tick.saturating_sub(work.started) as f32 / f32::from(duration);
-        Some((label, progress.min(1.0)))
+    ) -> &'static str {
+        let (_, duration, label) = TimedHandwork::recipe(state).expect("validated handwork target");
+        self.handwork = Some(TimedHandwork {
+            position: hit.block,
+            input: state,
+            face: hit.face,
+            tool: self.held(slot).expect("validated handwork tool"),
+            slot,
+            started: tick,
+            duration,
+        });
+        label
     }
 
     pub fn drying_ware_progress(&self, position: BlockPosition) -> Option<f32> {
@@ -787,8 +808,8 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
-        let previous = &self.campfires[index];
-        let mut trial = previous.clone();
+        let mut trial = self.campfires[index].clone();
+        let previous_food = trial.grilled_food();
         let (transfer, label) = trial.use_item(self.held(slot))?;
         match transfer {
             CampTransfer::None => {}
@@ -813,6 +834,8 @@ impl Survival {
         };
         if world.block(edit.position) != Some(edit.state) {
             self.rules.apply(world, changed, &[edit]);
+        } else if previous_food != trial.grilled_food() {
+            changed.insert(edit.position.split().0);
         }
         self.campfires[index] = trial;
         if self.crafting.is_stone_age()
@@ -927,6 +950,7 @@ impl Survival {
                 continue;
             }
             let rain = overcast && rain_reaches(world, self.seed, tick, camp.position);
+            let previous_food = camp.grilled_food();
             if camp.tick_second(rain) && self.crafting.is_stone_age() {
                 self.stone_age_progress
                     .first_boiled_water
@@ -941,6 +965,8 @@ impl Survival {
                         state: camp.state(),
                     }],
                 );
+            } else if camp.grilled_food() != previous_food {
+                changed.insert(camp.position.split().0);
             }
         }
     }
@@ -1194,11 +1220,17 @@ impl Survival {
                         | SlotAction::Quick(InventorySlot::Grid(_))
                         | SlotAction::Swap(InventorySlot::Grid(_), _)
                 ) {
-                    work.take_tool(&mut self.crafting, &mut self.inventory, action)?;
+                    work.take_grid_output(&mut self.crafting, &mut self.inventory, action)?;
                     return Ok("");
                 }
-                if matches!(action, SlotAction::Quick(InventorySlot::Bag(_)))
-                    || matches!(action, SlotAction::Drag { grid, .. } if grid != 0)
+                if matches!(
+                    action,
+                    SlotAction::Quick(InventorySlot::Bag(_))
+                        | SlotAction::QuickMatching(
+                            InventorySlot::Bag(_) | InventorySlot::Grid(_),
+                            _
+                        )
+                ) || matches!(action, SlotAction::Drag { grid, .. } if grid != 0)
                 {
                     return Err("Workbench input is reserved for the current order");
                 }
@@ -1265,6 +1297,48 @@ impl Survival {
 
     pub fn inventory(&self) -> &Inventory {
         &self.inventory
+    }
+
+    pub fn pack_stack_at(&self, station: CraftingStation, slot: InventorySlot) -> Option<Stack> {
+        if matches!(slot, InventorySlot::Grid(_)) && self.craft_order(station).is_some() {
+            return None;
+        }
+        let furnace = match station {
+            CraftingStation::Furnace(at) => self.furnace(at).map(crate::Furnace::slots),
+            _ => None,
+        };
+        let container = furnace.as_ref().map(|slots| slots.as_slice()).or_else(|| {
+            station
+                .storage_position()
+                .and_then(|at| self.output_bin(at))
+                .map(|bin| bin.slots())
+        });
+        self.crafting
+            .stack_at(&self.inventory, container, station, slot)
+    }
+
+    pub fn pack_drag_preview(
+        &self,
+        station: CraftingStation,
+        mut action: SlotAction,
+    ) -> Option<crate::workbench::DragPreview> {
+        if let SlotAction::Drag { grid, .. } = &mut action
+            && self.craft_order(station).is_some()
+        {
+            *grid = 0;
+        }
+        let furnace = match station {
+            CraftingStation::Furnace(at) => self.furnace(at).map(crate::Furnace::slots),
+            _ => None,
+        };
+        let container = furnace.as_ref().map(|slots| slots.as_slice()).or_else(|| {
+            station
+                .storage_position()
+                .and_then(|at| self.output_bin(at))
+                .map(|bin| bin.slots())
+        });
+        self.crafting
+            .drag_preview(&self.inventory, container, station, action)
     }
 
     pub fn crafting(&self) -> &CraftingInventory {
@@ -1651,6 +1725,12 @@ impl Survival {
             .iter()
             .find(|crop| crop.position == at)
             .map(|crop| f32::from(crop.age) / f32::from(crop.line.crop.grow_ticks()))
+    }
+
+    pub fn grilled_food(&self) -> impl Iterator<Item = (BlockPosition, Item)> + '_ {
+        self.campfires
+            .iter()
+            .filter_map(|camp| Some((camp.position, camp.grilled_food()?)))
     }
 
     pub fn crop_stages(&self) -> impl Iterator<Item = (BlockPosition, u8)> + '_ {
@@ -2630,7 +2710,8 @@ impl Survival {
             let mut work = self.bench_work.remove(index);
             produce.extend(work.cancel());
             produce.extend(work.output);
-            produce.extend(work.take_empty_cups());
+            produce.extend(work.take_byproduct());
+            produce.extend(work.take_returned_cups());
         }
         if let Some(index) = self.bins.iter().position(|bin| bin.position == block) {
             let bin = self.bins.remove(index);
@@ -2902,28 +2983,6 @@ impl Survival {
                 }
                 (CUTTING_BOARD, "Ingredient taken from cutting board")
             }
-            (Some(raw), Some(Item::StoneKnife)) => {
-                let mut trial = self.inventory.clone();
-                if let HeldSlot::Bag(slot) = slot {
-                    trial.wear(slot);
-                }
-                let outputs = CUTTING_RECIPES
-                    .iter()
-                    .find_map(|&(input, output)| (raw == input).then_some(output))
-                    .expect("cutting board holds an ingredient with a recipe");
-                if outputs
-                    .into_iter()
-                    .flatten()
-                    .any(|item| trial.deposit(Stack::new(item, 1)) != 0)
-                {
-                    return Err("Make room for all cut ingredients");
-                }
-                self.inventory = trial;
-                if matches!(slot, HeldSlot::Offhand) {
-                    Stack::wear_entry(self.held_mut(slot));
-                }
-                (CUTTING_BOARD, "Ingredients cut and taken")
-            }
             (None, _) => return Err("Place a whole fish or bone-in mutton on the board"),
             _ => return Err("Use a stone knife, or take the ingredient with an empty hand"),
         };
@@ -2936,6 +2995,25 @@ impl Survival {
             }],
         );
         Ok(label)
+    }
+
+    fn cutting_inventory(&self, raw: Item, slot: HeldSlot) -> Result<Inventory, &'static str> {
+        let mut trial = self.inventory.clone();
+        if let HeldSlot::Bag(slot) = slot {
+            trial.wear(slot);
+        }
+        let outputs = CUTTING_RECIPES
+            .iter()
+            .find_map(|&(input, output)| (raw == input).then_some(output))
+            .expect("cutting board holds an ingredient with a recipe");
+        if outputs
+            .into_iter()
+            .flatten()
+            .any(|item| trial.deposit(Stack::new(item, 1)) != 0)
+        {
+            return Err("Make room for all cut ingredients");
+        }
+        Ok(trial)
     }
 
     fn interact(
@@ -2974,6 +3052,14 @@ impl Survival {
             .block(hit.block)
             .filter(|&state| crate::content::is_cutting_board(state))
         {
+            if let Some(raw) = crate::content::cutting_board_input(state)
+                && self
+                    .held(slot)
+                    .is_some_and(|stack| stack.item == Item::StoneKnife)
+            {
+                self.cutting_inventory(raw, slot)?;
+                return Ok(self.begin_handwork(hit, state, slot, tick));
+            }
             return self.use_cutting_board(hit.block, state, slot, world, changed);
         }
         if let Ok(index) = self.charcoal_index(hit.block) {
@@ -3031,29 +3117,12 @@ impl Survival {
             && let Some(tool) = self.held(slot)
             && matches!(tool.item, Item::CrudeStoneTool | Item::StoneAxe)
             && let Some(state) = block
-            && let Some((result, duration, label)) = TimedWoodwork::recipe(state)
+            && let Some((result, _, _)) = TimedHandwork::recipe(state)
         {
             if result != crate::content::CRAFTING_TABLE && !self.placed_logs.contains(&hit.block) {
                 return Err("Chop the log and place it down before peeling");
             }
-            if self.woodwork.is_some_and(|work| {
-                work.position == hit.block
-                    && work.input == state
-                    && work.slot == slot
-                    && work.tool == tool
-            }) {
-                return Ok(label);
-            }
-            self.woodwork = Some(TimedWoodwork {
-                position: hit.block,
-                input: state,
-                face: hit.face,
-                tool,
-                slot,
-                started: tick,
-                duration,
-            });
-            return Ok(label);
+            return Ok(self.begin_handwork(hit, state, slot, tick));
         }
         if block == Some(crate::content::APPLE_LEAVES) {
             if self.climate_enabled && !matches!(Season::at(tick), Season::Summer | Season::Autumn)
@@ -3649,6 +3718,7 @@ impl Survival {
         tick: u64,
         player: Player,
         world: &World<DenseSection>,
+        metabolism_divisor: u32,
     ) -> Option<DamageKind> {
         if !self.crafting.is_stone_age() {
             return None;
@@ -3711,7 +3781,11 @@ impl Survival {
         } else {
             0
         };
-        spend_food(&mut self.food, &mut self.saturation, extra);
+        spend_food(
+            &mut self.food,
+            &mut self.saturation,
+            extra / metabolism_divisor,
+        );
         if ill && tick.is_multiple_of(600) {
             return self.vitals.cold_pulse(resistant);
         }
@@ -4018,41 +4092,45 @@ impl Survival {
         }
     }
 
-    fn tick_woodwork(
+    pub(crate) fn tick_handwork(
         &mut self,
         next_tick: u64,
         player: Player,
+        selected: Option<usize>,
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) {
-        let Some(work) = self.woodwork else {
+        let Some(work) = self.handwork else {
             return;
         };
-        let reach = player
-            .eye()
-            .into_iter()
-            .zip(work.position.0)
-            .map(|(eye, cell)| {
-                let start = cell as f32;
-                (eye - eye.clamp(start, start + 1.0)).powi(2)
-            })
-            .sum::<f32>();
-        if !self.is_alive()
-            || reach > 36.0
+        let holding_tool = selected.is_some_and(|slot| match work.slot {
+            HeldSlot::Bag(tool_slot) => slot == tool_slot,
+            HeldSlot::Offhand => true,
+        });
+        if !holding_tool
+            || !self.is_alive()
             || world.block(work.position) != Some(work.input)
             || self.held(work.slot) != Some(work.tool)
+            || player
+                .aim(world, Some(self))
+                .is_none_or(|hit| hit.block != work.position)
         {
-            self.woodwork = None;
+            self.handwork = None;
             return;
         }
         if next_tick.saturating_sub(work.started) < u64::from(work.duration) {
             return;
         }
-        self.woodwork = None;
-        let Some((state, _, _)) = TimedWoodwork::recipe(work.input) else {
+        self.handwork = None;
+        let Some((state, _, _)) = TimedHandwork::recipe(work.input) else {
             return;
         };
-        if state == crate::content::CRAFTING_TABLE {
+        if let Some(raw) = crate::content::cutting_board_input(work.input) {
+            let Ok(inventory) = self.cutting_inventory(raw, work.slot) else {
+                return;
+            };
+            self.inventory = inventory;
+        } else if state == crate::content::CRAFTING_TABLE {
             self.stone_age_progress.workbench_site = Some(work.position);
         } else if self.placed_logs.remove(&work.position) {
             let random = hash(
@@ -4075,7 +4153,9 @@ impl Survival {
                 state,
             }],
         );
-        Stack::wear_entry(self.held_mut(work.slot));
+        if state != crate::content::CUTTING_BOARD || work.slot == HeldSlot::Offhand {
+            Stack::wear_entry(self.held_mut(work.slot));
+        }
     }
 
     pub(crate) fn tick(
@@ -4086,8 +4166,12 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
     ) -> ObjectActivity {
         let next_tick = tick.saturating_add(1);
+        let mut metabolism_divisor = 1;
         if self.crafting.is_stone_age() {
             self.check_sleep(tick, world);
+            if self.rest.sleep.is_some() {
+                metabolism_divisor = crate::rest::SLEEP_METABOLISM_DIVISOR;
+            }
             if self.is_alive() && self.rest.advance(next_tick) {
                 self.statuses.insert(
                     StatusKind::WellRested,
@@ -4100,7 +4184,6 @@ impl Survival {
         for work in &mut self.bench_work {
             work.tick();
         }
-        self.tick_woodwork(next_tick, player, world, changed);
         self.tick_drying_ware(tick, world, changed);
         self.tick_kilns(tick, world, changed);
         self.tick_campfires(tick, world, changed);
@@ -4314,15 +4397,23 @@ impl Survival {
             }
             let burn = self.vitals.tick_fire(wet, touching_fire);
             let drown = self.vitals.breathe(player.submerged(world));
-            self.nutrition.tick(tick);
+            self.nutrition.tick(tick, metabolism_divisor);
             if tick > 0
-                && tick.is_multiple_of(WORLD_DAY_TICKS / 12)
+                && tick.is_multiple_of((WORLD_DAY_TICKS / 12) * u64::from(metabolism_divisor))
                 && self.statuses.contains_key(&StatusKind::WaterborneIllness)
             {
                 self.nutrition.drain_water();
             }
-            let food = self.vitals.tick_food(&mut self.food, &mut self.saturation);
-            let exposure = self.tick_exposure(tick, player, world);
+            let food = if tick.is_multiple_of(u64::from(metabolism_divisor)) {
+                self.vitals.tick_food(
+                    &mut self.food,
+                    &mut self.saturation,
+                    metabolism_divisor != 1,
+                )
+            } else {
+                None
+            };
+            let exposure = self.tick_exposure(tick, player, world, metabolism_divisor);
             activity.damage = food.or(drown).or(burn).or(exposure);
             if activity.damage.is_some() {
                 self.wake();
@@ -4654,7 +4745,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 Part::one(Product, peeled, 1),
                 Part::one(Product, Item::Bark, 1),
             ],
-            "放下原木后用工具右键，2 秒后从操作面掉落树皮。",
+            "放下原木，用工具对准并按住右键 2 秒，从操作面掉落树皮。",
         );
         guide(
             Processing,
@@ -4665,7 +4756,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 axe.clone(),
                 Part::one(Product, Item::CraftingTable, 1),
             ],
-            "再用工具右键去皮木段，4 秒后在原地雕成工作台。",
+            "用工具对准去皮木段并按住右键 4 秒，在原地雕成工作台。",
         );
     }
     for crop in CropKind::ALL {
@@ -4794,13 +4885,10 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 .flatten()
                 .map(|item| Part::one(Product, item, 1)),
         );
-        guide(
-            Processing,
-            "Cut on the board",
-            SURVIVAL,
-            parts,
-            "先把食材放到分切板，再持石刀分切。背包需留出所有产物的空间。",
-        );
+        let mut entry = Entry::from_rule(Processing, "Cut on the board", SURVIVAL, parts);
+        entry.ticks = Some(CUTTING_TICKS);
+        entry.note = "食材放上分切板后，持小石刀对准，按住右键分切。背包需留出所有产物的空间。";
+        entries.push(entry);
     }
 }
 
@@ -5009,6 +5097,10 @@ mod tests {
                 &mut changed,
             )
             .unwrap();
+        let mut worker = player;
+        worker.feet = [4.5, 1.0, 6.5];
+        worker.yaw = 0.0;
+        worker.pitch = (1.5_f32 - worker.eye()[1]).atan2(2.0);
         for (started, duration, expected) in [(3, 40, STRIPPED_LOG), (43, 80, CRAFTING_TABLE)] {
             let original = world.block(stand);
             survival
@@ -5021,9 +5113,21 @@ mod tests {
                     &mut sounds,
                 )
                 .unwrap();
-            survival.tick_woodwork(started + duration - 1, player, &mut world, &mut changed);
+            survival.tick_handwork(
+                started + duration - 1,
+                worker,
+                Some(tool),
+                &mut world,
+                &mut changed,
+            );
             assert_eq!(world.block(stand), original);
-            survival.tick_woodwork(started + duration, player, &mut world, &mut changed);
+            survival.tick_handwork(
+                started + duration,
+                worker,
+                Some(tool),
+                &mut world,
+                &mut changed,
+            );
             assert_eq!(world.block(stand), Some(expected));
             if expected == STRIPPED_LOG {
                 let bark = survival
@@ -5085,58 +5189,30 @@ mod tests {
     }
 
     #[test]
-    fn cutting_board_keeps_raw_meat_and_knife_when_both_products_wont_fit() {
-        use crate::content::{CUTTING_BOARD, CUTTING_BOARD_MUTTON};
-        let at = BlockPosition([4, 1, 4]);
+    fn cutting_board_reserves_space_for_every_product_before_wearing_the_knife() {
         let mut survival = Survival::new(1122);
         survival.begin_stone_age();
-        let mut world = World::new([at.split().0]);
-        world
-            .apply(&[BlockEdit {
-                position: at,
-                state: CUTTING_BOARD_MUTTON,
-            }])
-            .unwrap();
         for index in 0..crate::content::BAG_SIZE {
             *survival.inventory.slot_mut(index).unwrap() = Some(Stack::new(Item::Stone, 64));
         }
         let knife = Stack::new(Item::StoneKnife, 1);
         *survival.inventory.slot_mut(0).unwrap() = Some(knife);
         *survival.inventory.slot_mut(1).unwrap() = None;
-        let mut changed = BTreeSet::new();
-        let result = survival.use_cutting_board(
-            at,
-            CUTTING_BOARD_MUTTON,
-            HeldSlot::Bag(0),
-            &mut world,
-            &mut changed,
-        );
-        assert_eq!(result, Err("Make room for all cut ingredients"));
-        assert!(changed.is_empty());
-        assert_eq!(world.block(at), Some(CUTTING_BOARD_MUTTON));
+        assert!(matches!(
+            survival.cutting_inventory(Item::BoneInMutton, HeldSlot::Bag(0)),
+            Err("Make room for all cut ingredients")
+        ));
         assert_eq!(survival.inventory.held(0), Some(knife));
         assert_eq!(survival.inventory.count(Item::Mutton), 0);
         assert_eq!(survival.inventory.count(Item::BoneBlank), 0);
 
         *survival.inventory.slot_mut(2).unwrap() = None;
-        assert!(
-            survival
-                .use_cutting_board(
-                    at,
-                    CUTTING_BOARD_MUTTON,
-                    HeldSlot::Bag(0),
-                    &mut world,
-                    &mut changed
-                )
-                .is_ok()
-        );
-        assert_eq!(world.block(at), Some(CUTTING_BOARD));
-        assert_eq!(
-            survival.inventory.held(0).unwrap().remaining_durability(),
-            Some(31)
-        );
-        assert_eq!(survival.inventory.count(Item::Mutton), 1);
-        assert_eq!(survival.inventory.count(Item::BoneBlank), 1);
+        let output = survival
+            .cutting_inventory(Item::BoneInMutton, HeldSlot::Bag(0))
+            .unwrap();
+        assert_eq!(output.held(0).unwrap().remaining_durability(), Some(31));
+        assert_eq!(output.count(Item::Mutton), 1);
+        assert_eq!(output.count(Item::BoneBlank), 1);
     }
 
     #[test]
@@ -5274,7 +5350,7 @@ mod tests {
     fn soy_porridge_and_drinking_cover_different_survival_dimensions() {
         let mut survival = Survival::new(1122);
         survival.food = FoodPoints::whole(8);
-        survival.nutrition.tick(WORLD_DAY_TICKS);
+        survival.nutrition.tick(WORLD_DAY_TICKS, 1);
         survival.inventory.deposit(Stack::new(Item::SoyPorridge, 1));
         let previous = survival.nutrition();
         assert_eq!(survival.eat(HeldSlot::Bag(0), 0), Ok("Soy porridge eaten"));
@@ -5286,7 +5362,7 @@ mod tests {
                 .zip(previous)
                 .all(|(value, old)| value > old)
         );
-        survival.nutrition.tick(WORLD_DAY_TICKS);
+        survival.nutrition.tick(WORLD_DAY_TICKS, 1);
         survival.inventory.deposit(Stack::new(Item::WaterCup, 1));
         let food = survival.food();
         assert_eq!(survival.eat(HeldSlot::Bag(0), 0), Ok("Water drunk"));
@@ -5312,7 +5388,8 @@ mod tests {
         let mut mode = Survival::new(0);
         let exert = |mode: &mut Survival, motion: &Movement, world: &World<DenseSection>| {
             mode.exert_movement(before, after, motion, world);
-            mode.vitals.tick_food(&mut mode.food, &mut mode.saturation);
+            mode.vitals
+                .tick_food(&mut mode.food, &mut mode.saturation, false);
         };
         for _ in 0..80 {
             exert(&mut mode, &Movement::default(), &world);

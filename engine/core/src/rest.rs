@@ -6,6 +6,8 @@ use crate::{
 };
 
 pub const BED_HEIGHT: f32 = 0.25;
+pub const SLEEP_SPEED: u32 = 32;
+pub(crate) const SLEEP_METABOLISM_DIVISOR: u32 = 8;
 pub(crate) const HOUR: u64 = WORLD_DAY_TICKS / 24;
 const MAX_AWAKE: u32 = 36 * HOUR as u32;
 const TIRED: u32 = 18 * HOUR as u32;

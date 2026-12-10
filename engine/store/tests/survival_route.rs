@@ -1644,7 +1644,32 @@ fn stone_age_cutting_board_reopens_loaded_and_yields_a_served_fish_stew_once() {
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
     assert_eq!(game.world().block(board), Some(CUTTING_BOARD_FISH));
-    load(&mut game, Item::StoneKnife, "Ingredients cut and taken");
+    let cut = |game: &mut Game, interrupt: bool| {
+        let slot = slot(game, Item::StoneKnife);
+        let held = Motion {
+            use_held: true,
+            held_slot: Some(slot),
+            ..Motion::default()
+        };
+        let step = game.step(held, &[Action::Survival(SurvivalAction::Load(slot))]);
+        assert_eq!(
+            step.outcomes,
+            [Outcome::SurvivalMessage("Cutting ingredient")]
+        );
+        let raw = game.world().block(board);
+        for _ in 1..59 {
+            game.step(held, &[]);
+        }
+        assert_eq!(game.world().block(board), raw);
+        game.step(if interrupt { Motion::default() } else { held }, &[]);
+        assert_eq!(
+            game.world().block(board),
+            if interrupt { raw } else { Some(CUTTING_BOARD) }
+        );
+    };
+    cut(&mut game, true);
+    assert_eq!(count(&game, Item::FishMeat), 0);
+    cut(&mut game, false);
     load(
         &mut game,
         Item::StoneKnife,
@@ -1668,7 +1693,7 @@ fn stone_age_cutting_board_reopens_loaded_and_yields_a_served_fish_stew_once() {
         Item::BoneInMutton,
         "Ingredient set on cutting board",
     );
-    load(&mut game, Item::StoneKnife, "Ingredients cut and taken");
+    cut(&mut game, false);
     assert_eq!(count(&game, Item::Mutton), 1);
     assert_eq!(count(&game, Item::BoneBlank), 1);
     let knife = slot(&game, Item::StoneKnife);
@@ -2085,7 +2110,7 @@ fn stone_age_short_sleep_resumes_after_sqlite_and_advances_placed_clay() {
         act(&mut game, SurvivalAction::Sleep(SleepHours::Two)),
         [Outcome::SurvivalMessage("Resting in the straw bed")]
     );
-    assert_eq!(game.tick_interval(), TICK_INTERVAL / 8);
+    assert_eq!(game.tick_interval(), TICK_INTERVAL / 32);
     let position = game.player().feet;
     wait(&mut game, 229);
     game.step(
@@ -2101,7 +2126,7 @@ fn stone_age_short_sleep_resumes_after_sqlite_and_advances_placed_clay() {
     let mut store = WorldStore::open(&scratch.0).unwrap();
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
-    assert_eq!(game.tick_interval(), TICK_INTERVAL / 8);
+    assert_eq!(game.tick_interval(), TICK_INTERVAL / 32);
     let sleep = game.survival().unwrap().sleep_session().unwrap();
     assert_eq!((sleep.started_at, sleep.wake_at), (started, started + 2000));
     let elapsed = (game.tick() - started) as u32;
@@ -2122,9 +2147,13 @@ fn stone_age_short_sleep_resumes_after_sqlite_and_advances_placed_clay() {
     );
     let wake_at = game.survival().unwrap().sleep_session().unwrap().wake_at;
     let remaining = wake_at - game.tick();
+    let water_before = game.survival().unwrap().hydration();
+    let food_before = game.survival().unwrap().food();
     wait(&mut game, remaining);
     assert_eq!(game.tick(), wake_at);
     assert!(game.survival().unwrap().sleep_session().is_none());
+    assert!(game.survival().unwrap().hydration() >= water_before.saturating_sub(1));
+    assert!(game.survival().unwrap().food() >= food_before - 3.0);
     assert_eq!(game.survival().unwrap().awake_ticks(), 0);
     assert_eq!(game.world().block(jar), Some(DRY_JAR_BLOCK));
     assert_ne!(game.world().block(fire), Some(CAMPFIRE_LIT));
@@ -3320,6 +3349,7 @@ fn stoneworking_orders_reopen_and_turn_wheat_into_flatbread_once() {
         (Item::BoiledWaterCup, 1),
         (Item::FireDrill, 1),
         (Item::Bark, 1),
+        (Item::CookingRack, 1),
     ] {
         let result = game.step(
             Motion::default(),
@@ -3467,7 +3497,13 @@ fn stoneworking_orders_reopen_and_turn_wheat_into_flatbread_once() {
     };
     load(&mut game, Item::Bark, "Campfire tinder added");
     load(&mut game, Item::FireDrill, "Campfire lit");
-    load(&mut game, Item::CoarseFlour, "Placed over the fire");
+    load(
+        &mut game,
+        Item::CoarseFlour,
+        "Mount a cooking rack before roasting food",
+    );
+    load(&mut game, Item::CookingRack, "Cooking rack mounted");
+    load(&mut game, Item::CoarseFlour, "Food placed on cooking rack");
     load(&mut game, Item::WaterCup, "Use a cup of boiled water");
     advance(&mut game, 100);
     assert!(
@@ -3554,10 +3590,49 @@ fn handbook_tracks_a_collected_wild_seed_until_it_is_carried_back() {
     );
     aim_from_lab_floor(&mut game, bench.0);
     let tool = slot(&game, Item::CrudeStoneTool);
-    action(&mut game, SurvivalAction::Load(tool), "Carving workbench");
-    for _ in 0..80 {
-        game.step(Motion::default(), &[]);
+    let hold = Motion {
+        held_slot: Some(tool),
+        use_held: true,
+        ..Motion::default()
+    };
+    let start = |game: &mut Game| {
+        let step = game.step(hold, &[Action::Survival(SurvivalAction::Load(tool))]);
+        assert_eq!(
+            step.outcomes,
+            [Outcome::SurvivalMessage("Carving workbench")]
+        );
+    };
+    let fraction = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .handwork_progress(bench, game.tick())
+    };
+    let original = game.world().block(bench);
+    start(&mut game);
+    game.step(Motion::default(), &[]);
+    assert_eq!(fraction(&game), None);
+    assert_eq!(game.world().block(bench), original);
+
+    start(&mut game);
+    assert_eq!(fraction(&game), Some(1.0 / 80.0));
+    game.step(
+        Motion {
+            look: [std::f32::consts::PI, 0.0],
+            ..hold
+        },
+        &[],
+    );
+    assert_eq!(fraction(&game), None);
+    assert_eq!(game.world().block(bench), original);
+
+    aim_from_lab_floor(&mut game, bench.0);
+    start(&mut game);
+    for _ in 1..79 {
+        game.step(hold, &[]);
     }
+    assert_eq!(game.world().block(bench), original);
+    game.step(hold, &[]);
+    assert_eq!(fraction(&game), None);
     let progress = |game: &Game| {
         game.survival()
             .unwrap()

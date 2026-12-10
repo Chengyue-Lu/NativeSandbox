@@ -30,6 +30,13 @@ const DIRECT_DISHES: &[(Item, Item, u16)] = &[
     (Item::Mutton, Item::RoastedMutton, ROAST_SECONDS),
     (Item::CoarseFlour, Item::Flatbread, ROAST_SECONDS),
 ];
+
+pub fn grill_display_items() -> impl Iterator<Item = Item> {
+    DIRECT_DISHES
+        .iter()
+        .filter(|(input, _, _)| *input != Item::WaterCup)
+        .flat_map(|&(input, output, _)| [input, output])
+}
 const POT_DISHES: &[([Option<Item>; 2], Item)] = &[
     ([Some(Item::Wheat), Some(Item::Soybean)], Item::SoyPorridge),
     ([Some(Item::Wheat), None], Item::Porridge),
@@ -266,6 +273,7 @@ pub(crate) struct Campfire {
 pub struct CampfireView {
     pub title: &'static str,
     pub status: &'static str,
+    pub burn_seconds: Option<u16>,
     pub progress: Option<f32>,
     pub contents: [Option<Stack>; 6],
 }
@@ -273,6 +281,13 @@ pub struct CampfireView {
 impl CampfireView {
     pub(crate) fn describe(self, view: &mut crate::inspection::BlockInspection) {
         view.text(self.status);
+        if let Some(seconds) = self.burn_seconds {
+            view.details
+                .push(crate::inspection::InspectionDetail::Duration {
+                    label: "Burn time left",
+                    seconds,
+                });
+        }
         view.progress(None, self.progress);
         view.items(self.contents, false);
     }
@@ -331,6 +346,17 @@ impl Campfire {
 
     pub fn extinguish(&mut self) -> bool {
         std::mem::replace(&mut self.lit, false)
+    }
+
+    pub fn grilled_food(&self) -> Option<Item> {
+        let cook = self
+            .direct
+            .filter(|cook| self.rack && cook.input != Item::WaterCup)?;
+        if cook.ready {
+            DirectCook::recipe(cook.input).map(|(output, _)| output)
+        } else {
+            Some(cook.input)
+        }
     }
 
     pub fn tick_second(&mut self, raining: bool) -> bool {
@@ -450,13 +476,23 @@ impl Campfire {
                 if item == Item::WaterCup && !self.stone {
                     return Err("Place a pebble in the campfire first");
                 }
+                if item != Item::WaterCup && !self.rack {
+                    return Err("Mount a cooking rack before roasting food");
+                }
                 self.direct = Some(DirectCook {
                     input: item,
                     elapsed: 0,
                     ready: false,
                     watered: false,
                 });
-                Ok((Consume, "Placed over the fire"))
+                Ok((
+                    Consume,
+                    if item == Item::WaterCup {
+                        "Placed over the fire"
+                    } else {
+                        "Food placed on cooking rack"
+                    },
+                ))
             }
             Item::Cup
                 if self
@@ -506,6 +542,15 @@ impl Campfire {
             self.direct = Option::None;
             let (output, _) = DirectCook::recipe(cook.input).expect("direct cooking recipe");
             return Ok((Take(Stack::new(output, 1)), "Food or water taken"));
+        }
+        if self.grilled_food().is_some()
+            && let Some(cook) = self.direct.filter(|cook| !cook.watered)
+        {
+            self.direct = Option::None;
+            return Ok((
+                Take(Stack::new(cook.input, 1)),
+                "Unfinished food taken from rack",
+            ));
         }
         if self.extinguish() {
             return Ok((None, "Campfire extinguished"));
@@ -568,15 +613,17 @@ impl Campfire {
         contents[1] = self.tinder.map(|item| Stack::new(item, 1));
         let mut progress = None;
         let mut detail = None;
+        let mut current_fuel_seconds = IDLE_SECONDS - self.idle;
         if let Some(pot) = self.pot {
             contents[2] = pot.water.stack();
             for (slot, ingredient) in contents[3..5].iter_mut().zip(pot.ingredients) {
                 *slot = ingredient.map(|item| pot.ingredient_stack(item));
             }
             contents[5] = pot.serving.map(|item| Stack::new(item, 1));
-            progress = pot
-                .recipe()
-                .map(|(_, time)| f32::from(pot.elapsed) / f32::from(time));
+            if let Some((_, time)) = pot.recipe() {
+                current_fuel_seconds = time.saturating_sub(pot.elapsed);
+                progress = Some(f32::from(pot.elapsed) / f32::from(time));
+            }
             if pot.serving.is_some() {
                 detail = Some("Meal ready");
             }
@@ -586,6 +633,9 @@ impl Campfire {
                 detail = Some("Add a cup of boiled water");
             } else {
                 progress = Some(f32::from(cook.elapsed) / f32::from(time));
+                if !cook.ready {
+                    current_fuel_seconds = time.saturating_sub(cook.elapsed);
+                }
             }
             contents[5] = Some(Stack::new(if cook.ready { output } else { cook.input }, 1));
             if cook.ready {
@@ -615,6 +665,9 @@ impl Campfire {
         CampfireView {
             title,
             status,
+            burn_seconds: self
+                .lit
+                .then(|| (self.fuel - 1) * IDLE_SECONDS + current_fuel_seconds),
             progress,
             contents,
         }
@@ -645,14 +698,21 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 ("Boil one cup", "先放热石，再放生水杯。熟水连杯用空手取。")
             }
             Item::CoarseFlour => {
+                parts.push(Part::one(Station, Item::CookingRack, 1));
                 parts.push(Part::one(Input, Item::BoiledWaterCup, 1));
                 parts.push(Part::one(Returned, Item::Cup, 1));
                 (
                     "Bake flatbread",
-                    "先放粗麦粉，再倒入杯装熟水，烤好后用空手取。",
+                    "先在火堆上装烤架，把粗麦粉放到架上，再倒入杯装熟水。烤好后用空手取。",
                 )
             }
-            _ => ("Roast at the campfire", ""),
+            _ => {
+                parts.push(Part::one(Station, Item::CookingRack, 1));
+                (
+                    "Roast on the cooking rack",
+                    "先在火堆上装烤架，把食材放到架上。烤好后用空手取。",
+                )
+            }
         };
         parts.push(Part::options(Fuel, CAMP_WOOD, 0));
         let mut entry = Entry::from_rule(Processing, title, SOURCE, parts);
@@ -705,6 +765,44 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expanded_burn_duration_tracks_idle_and_cooking_until_the_fire_goes_out() {
+        let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+        assert_eq!(fire.view().burn_seconds, None);
+        for item in [Item::Bark, Item::FireDrill] {
+            fire.use_item(Some(Stack::new(item, 1))).unwrap();
+        }
+        let initial = PILE_STICKS * IDLE_SECONDS;
+        assert_eq!(fire.view().burn_seconds, Some(initial));
+        fire.tick_second(false);
+        assert_eq!(fire.view().burn_seconds, Some(initial - 1));
+
+        assert!(fire.use_item(Some(Stack::new(Item::Potato, 1))).is_err());
+        fire.use_item(Some(Stack::new(Item::CookingRack, 1)))
+            .unwrap();
+        fire.use_item(Some(Stack::new(Item::Potato, 1))).unwrap();
+        assert_eq!(fire.grilled_food(), Some(Item::Potato));
+        let expected = (PILE_STICKS - 1) * IDLE_SECONDS + ROAST_SECONDS;
+        for seconds in (1..=expected).rev() {
+            let mut view = crate::inspection::BlockInspection {
+                state: fire.state(),
+                kind: crate::inspection::InspectionKind::Block,
+                details: Vec::new(),
+            };
+            fire.view().describe(&mut view);
+            assert!(view.details.iter().any(|field| matches!(
+                field, crate::inspection::InspectionDetail::Duration { seconds: shown, .. } if *shown == seconds
+            )));
+            fire.tick_second(false);
+        }
+        assert_eq!(fire.grilled_food(), Some(Item::BakedPotato));
+        assert!(
+            matches!(fire.use_item(None), Ok((CampTransfer::Take(stack), _)) if stack.item == Item::BakedPotato)
+        );
+        assert_eq!(fire.grilled_food(), None);
+        assert_eq!(fire.view().burn_seconds, None);
+    }
 
     #[test]
     fn cold_pot_returns_uncooked_soybean_with_its_line() {
