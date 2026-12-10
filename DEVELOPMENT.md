@@ -24,7 +24,18 @@ cargo test --workspace --release --locked
 cargo build --release --locked -p engine-client
 ```
 
-正常入口是 `target/release/engine-client.exe`。默认打开 T0 试玩菜单，试玩存档位于 `worlds/demo`，画面设置保存在 `worlds/demo-video.json`。开发菜单使用 `--developer-menu`，其中保留调试实验入口和 F1 快捷返回。正式打包成品放在 `dist/`。指定世界时使用属于本 worktree 的文件。调试世界可用 `--runtime-lab --debug`，用 `control list` 确认会话，多个实例时用 `control --session <ID> status` 选择目标。
+正常入口是 `target/release/engine-client.exe`。默认打开 T0 试玩菜单，试玩存档位于 `worlds/demo`，画面设置保存在 `worlds/demo-video.json`。开发菜单使用 `--developer-menu`，其中保留调试实验入口和 F1 快捷返回。本地打包候选放在各自 worktree 的 `dist/`。指定世界时使用属于本 worktree 的文件。调试世界可用 `--runtime-lab --debug`，用 `control list` 确认会话，多个实例时用 `control --session <ID> status` 选择目标。
+
+### 发布当前 T0 试玩版
+
+确认本轮要交给玩家的 T0 构建后，在该 worktree 运行以下命令。打包生成本地 ZIP，发布步骤更新项目根目录的 [试玩入口](../试玩版/Start.cmd)。
+
+~~~powershell
+pwsh -NoProfile -File ./tools/package-p2.ps1 -StoneAgeDemo
+pwsh -NoProfile -File ./tools/publish-playtest.ps1
+~~~
+
+发布脚本也接受 `-PackagePath` 指定已验收的 T0 ZIP。试玩者始终从 `试玩版/Start.cmd` 进入，存档和画面配置在 `试玩版/worlds/`。更新完成后入口会指向新载荷，存档目录继续使用原来的位置。分支自身的验收产物仍从各自 worktree 读取。
 
 ## 画面和性能
 
