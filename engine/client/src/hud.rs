@@ -145,6 +145,33 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
     lines
 }
 
+fn kiln_phase_label(status: &str) -> &str {
+    match status {
+        "Air drying" => "窑体阴干中",
+        "Load two logs for the first firing" => "装两段原木，准备干烧",
+        "Relight the shell firing" => "窑火已熄，可重新点火",
+        "Setting the kiln shell" => "干烧中",
+        "Kiln shell cooling" => "窑体冷却中",
+        "Load the second dry brick" => "再装一块干砖坯",
+        "Ready for a dry vessel or two bricks" => "可装一件干器坯或两块砖坯",
+        "Add fuel and relight" => "补燃料后重新点火",
+        "Heating" => "升温中",
+        "High-temperature firing" => "高温烧制中",
+        "Firing" => "烧制中",
+        "Batch cooling" => "冷却中",
+        "Batch ready to take" => "可以取出成品",
+        "Check the kiln walls and opening" | "Check the patched walls and opening" => {
+            "检查窑壁和窑口"
+        }
+        "Repair patches air drying" => "补土阴干中",
+        "Load one log and tinder for the repair" => "装一段木柴及引火料修补",
+        "Relight the repair" => "补烧已熄，可重新点火",
+        "Firing the repair" => "补烧中",
+        "Repair cooling" => "修补面冷却中",
+        _ => status,
+    }
+}
+
 fn heat_label(celsius: f32) -> &'static str {
     match celsius {
         x if x < 2.0 => "冰冷",
@@ -373,6 +400,9 @@ impl PackLayout {
     // The player panel uses two layout units per GUI pixel to share the existing HUD drawing code.
     const PLAYER_SLOT: usize = 32;
     const PLAYER_PITCH: usize = 36;
+    const KILN_BAG_TOP: usize = 141;
+    const KILN_HOTBAR_TOP: usize =
+        Self::KILN_BAG_TOP + 2 * Self::PLAYER_PITCH + Self::PLAYER_SLOT + 9;
     const PREVIEW_WIDTH: usize = 83;
     const PREVIEW_GAP: usize = 4;
     const BENCH_BAG_TOP: usize = 172;
@@ -387,8 +417,12 @@ impl PackLayout {
     const FURNACE_HOTBAR_TOP: usize =
         Self::FURNACE_BAG_TOP + Self::GRID_HEIGHT + Self::CHEST_HOTBAR_GAP;
 
+    fn aligned_slots(station: CraftingStation) -> bool {
+        matches!(station, CraftingStation::Player | CraftingStation::Kiln(_))
+    }
+
     fn new([window_width, window_height]: [f32; 2], station: CraftingStation) -> Self {
-        let scale = if station == CraftingStation::Player {
+        let scale = if Self::aligned_slots(station) {
             inventory_gui_scale([window_width, window_height]) / 2.0
         } else {
             (window_width / 488.0)
@@ -401,9 +435,13 @@ impl PackLayout {
                 (Self::GRID_WIDTH + 24) as f32,
                 (Self::CHEST_HOTBAR_TOP + Self::SLOT + 12) as f32,
             ],
-            CraftingStation::Furnace(_) | CraftingStation::Kiln(_) => [
+            CraftingStation::Furnace(_) => [
                 (Self::GRID_WIDTH + 24) as f32,
                 (Self::FURNACE_HOTBAR_TOP + Self::SLOT + 12) as f32,
+            ],
+            CraftingStation::Kiln(_) => [
+                352.0,
+                (Self::KILN_HOTBAR_TOP + Self::PLAYER_SLOT + 14) as f32,
             ],
             _ => [350.0, (Self::BENCH_HOTBAR_TOP + Self::SLOT + 17) as f32],
         };
@@ -421,16 +459,25 @@ impl PackLayout {
     }
 
     fn slot(&self, station: CraftingStation, slot: InventorySlot) -> [f32; 4] {
-        if station == CraftingStation::Player {
+        if Self::aligned_slots(station) {
             let pitch = Self::PLAYER_PITCH;
+            let kiln = matches!(station, CraftingStation::Kiln(_));
+            let (main_top, hotbar_top) = if kiln {
+                (Self::KILN_BAG_TOP, Self::KILN_HOTBAR_TOP)
+            } else {
+                (168, 284)
+            };
             let (x, y) = match slot {
-                InventorySlot::Bag(i) if i < 9 => (16 + i * pitch, 284),
-                InventorySlot::Bag(i) => (16 + (i - 9) % 9 * pitch, 168 + (i - 9) / 9 * pitch),
+                InventorySlot::Bag(i) if i < 9 => (16 + i * pitch, hotbar_top),
+                InventorySlot::Bag(i) => (16 + (i - 9) % 9 * pitch, main_top + (i - 9) / 9 * pitch),
+                InventorySlot::Furnace(i) if kiln => {
+                    [(58, 53), (137, 53), (216, 53), (285, 53), (285, 92)][i]
+                }
                 InventorySlot::Grid(i) => (196 + i % 3 * pitch, 36 + i / 3 * pitch),
                 InventorySlot::Equipment(i) => (16, 16 + i * pitch),
                 InventorySlot::Offhand => (154, 124),
                 InventorySlot::Result => (308, 56),
-                _ => unreachable!("Only player inventory slots belong to the player panel"),
+                _ => unreachable!("Slot is outside the aligned inventory layout"),
             };
             let size = Self::PLAYER_SLOT as f32 * self.scale;
             return [
@@ -444,9 +491,7 @@ impl PackLayout {
         let left = (self.width as usize - Self::GRID_WIDTH) / 2;
         let (bag_top, hotbar_y) = match station {
             CraftingStation::Chest(_) => (Self::CHEST_BAG_TOP, Self::CHEST_HOTBAR_TOP),
-            CraftingStation::Furnace(_) | CraftingStation::Kiln(_) => {
-                (Self::FURNACE_BAG_TOP, Self::FURNACE_HOTBAR_TOP)
-            }
+            CraftingStation::Furnace(_) => (Self::FURNACE_BAG_TOP, Self::FURNACE_HOTBAR_TOP),
             _ => (Self::BENCH_BAG_TOP, Self::BENCH_HOTBAR_TOP),
         };
         let result_x = left + Self::GRID_WIDTH - Self::SLOT;
@@ -463,9 +508,6 @@ impl PackLayout {
                 left + index % 9 * Self::PITCH,
                 Self::CHEST_TOP + index / 9 * Self::PITCH,
             ),
-            InventorySlot::Furnace(index) if matches!(station, CraftingStation::Kiln(_)) => {
-                [(51, 53), (125, 53), (199, 53), (252, 52), (252, 89)][index]
-            }
             InventorySlot::Furnace(index) => [(92, 33), (92, 97), (208, 65)][index],
             InventorySlot::Grid(index) => (
                 craft_x + index % 3 * Self::PITCH,
@@ -523,7 +565,7 @@ impl PackLayout {
         station: CraftingStation,
         cursor: PhysicalPosition<f64>,
     ) -> Option<InventorySlot> {
-        let padding = if station == CraftingStation::Player {
+        let padding = if Self::aligned_slots(station) {
             2.0 * self.scale
         } else {
             0.0
@@ -2417,7 +2459,12 @@ impl Canvas {
             (radius - 2.0 * s).max(0.0),
             [0.565, 0.558, 0.541, 1.0],
         );
-        let grid_width = PackLayout::GRID_WIDTH as f32;
+        let kiln_panel = matches!(station, CraftingStation::Kiln(_));
+        let grid_width = if kiln_panel {
+            (8 * PackLayout::PLAYER_PITCH + PackLayout::PLAYER_SLOT) as f32
+        } else {
+            PackLayout::GRID_WIDTH as f32
+        };
         let grid_x = x + (width - grid_width) * 0.5 * s;
         let box_inventory = matches!(station, CraftingStation::Chest(_));
         let dividers: &[f32] = if player_pack {
@@ -2428,10 +2475,9 @@ impl Canvas {
                 PackLayout::CHEST_HOTBAR_TOP as f32
                     - (PackLayout::CHEST_HOTBAR_GAP as f32 + 1.0) / 2.0,
             ]
-        } else if matches!(
-            station,
-            CraftingStation::Furnace(_) | CraftingStation::Kiln(_)
-        ) {
+        } else if kiln_panel {
+            &[134.0, PackLayout::KILN_HOTBAR_TOP as f32 - 6.0]
+        } else if matches!(station, CraftingStation::Furnace(_)) {
             &[
                 134.0,
                 PackLayout::FURNACE_HOTBAR_TOP as f32
@@ -2455,37 +2501,33 @@ impl Canvas {
             self.text(grid_x, y + 12.0 * s, "Chest", [0.10, 0.10, 0.09, 1.0]);
         } else if let Some(kiln) = &kiln {
             let label = [0.10, 0.10, 0.09, 1.0];
-            self.text(grid_x, y + 11.0 * s, "陶窑", label);
+            self.scale = s * 0.82;
+            self.text(grid_x, y + 12.0 * s, "陶窑", label);
             let phase = format!(
                 "{}   {}",
-                kiln.status,
+                kiln_phase_label(kiln.status),
                 heat_label(f32::from(kiln.temperature))
             );
             self.text(grid_x, y + 29.0 * s, &phase, label);
-            for (index, name) in ["柴炭", "引火", "坯件 / 成品"].iter().enumerate() {
+            for (index, name) in ["燃料", "引火", "坯件 / 成品"].iter().enumerate() {
                 let [sx, sy, sw, _] = layout.slot(station, InventorySlot::Furnace(index));
                 self.text(
                     sx + (sw - self.text_width(name)) / 2.0,
-                    sy + 36.0 * s,
+                    sy + 38.0 * s,
                     name,
                     label,
                 );
             }
+            self.scale = s;
             if let Some(progress) = kiln.progress {
                 self.rect(
                     grid_x,
-                    y + 118.0 * s,
-                    grid_width * s,
-                    5.0 * s,
+                    y + 120.0 * s,
+                    245.0 * s,
+                    4.0 * s,
                     [0.25, 0.27, 0.26, 1.0],
                 );
-                self.rect(
-                    grid_x,
-                    y + 118.0 * s,
-                    grid_width * s * progress,
-                    5.0 * s,
-                    ACTIVE,
-                );
+                self.rect(grid_x, y + 120.0 * s, 245.0 * s * progress, 4.0 * s, ACTIVE);
             }
         } else if let Some(furnace) = furnace {
             let label = [0.10, 0.10, 0.09, 1.0];
@@ -2694,17 +2736,14 @@ impl Canvas {
         }
         let hovered_slot = cursor.and_then(|pos| layout.slot_at(station, pos));
         let highlight = hovered_slot.map(|slot| layout.slot(station, slot));
+        let aligned = PackLayout::aligned_slots(station);
         for slot in PackLayout::slots(station) {
             let mut rect = layout.slot(station, slot);
-            if let InventorySlot::Furnace(i) = slot {
-                if i < 3 && kiln.is_none() {
-                    self.furnace_well(rect, i);
-                } else {
-                    self.well(rect, s, false);
-                }
+            if !kiln_panel && let InventorySlot::Furnace(i) = slot {
+                self.furnace_well(rect, i);
             } else {
                 let mut rim = s;
-                if player_pack {
+                if aligned {
                     let [x, y, w, h] = rect;
                     rim = 2.0 * s;
                     rect = [
@@ -2721,7 +2760,7 @@ impl Canvas {
             self.slot_hover_back(rect);
         }
         let mut hover = None;
-        let icon_size = if player_pack {
+        let icon_size = if aligned {
             ItemIconSize::GuiSlot
         } else {
             ItemIconSize::Regular
@@ -2747,12 +2786,14 @@ impl Canvas {
             {
                 let [x, y, w, h] = rect;
                 let label = if button == 3 { "点火" } else { "熄火" };
+                self.scale = s * 0.82;
                 self.text(
                     x + (w - self.text_width(label)) / 2.0,
-                    y + h * 0.35,
+                    y + h * 0.37,
                     label,
                     TEXT,
                 );
+                self.scale = s;
             } else {
                 self.slot_hint(rect, slot, icon_size);
             }
@@ -3817,6 +3858,27 @@ mod icon_tests {
                 assert!((high - start - 16.0 * scale).abs() < 0.001);
             }
         }
+    }
+
+    #[test]
+    fn kiln_inventory_uses_the_aligned_pack_slot_geometry() {
+        let station = CraftingStation::Kiln(engine_core::BlockPosition([1, 1, 1]));
+        let player = PackLayout::new([1440.0, 920.0], CraftingStation::Player);
+        let kiln = PackLayout::new([1440.0, 920.0], station);
+        assert_eq!(player.scale, kiln.scale);
+        let a = kiln.slot(station, InventorySlot::Bag(9));
+        let b = kiln.slot(station, InventorySlot::Bag(10));
+        assert_eq!(a[2], 16.0 * 2.0 * kiln.scale);
+        assert_eq!(b[0] - a[0], 18.0 * 2.0 * kiln.scale);
+        let [x, y, w, h] = kiln.slot(station, InventorySlot::Furnace(2));
+        assert_eq!([w, h], [a[2], a[3]]);
+        assert_eq!(
+            kiln.slot_at(
+                station,
+                PhysicalPosition::new(f64::from(x + w / 2.0), f64::from(y + h / 2.0))
+            ),
+            Some(InventorySlot::Furnace(2))
+        );
     }
 
     #[test]
