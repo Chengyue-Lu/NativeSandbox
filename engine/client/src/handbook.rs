@@ -6,7 +6,7 @@ use std::{
 use engine_core::{Game, StoneAgeProgress, StoneAgeTask as Task, content::Item};
 use winit::dpi::PhysicalPosition;
 
-use super::{ACTIVE, Canvas, MUTED, TEXT, inside};
+use super::{ACTIVE, Canvas, MUTED, TEXT, guide_theme as theme, inside};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Chapter {
@@ -231,7 +231,7 @@ impl CompletionToasts {
             4.0 * scale,
             [0.0, 0.0, 0.0, 0.45],
         );
-        canvas.soft_rect([x, y, width, height], 4.0 * scale, [0.23, 0.30, 0.26, 1.0]);
+        canvas.soft_rect([x, y, width, height], 4.0 * scale, theme::LINE);
         canvas.soft_rect(
             [
                 x + scale,
@@ -240,17 +240,17 @@ impl CompletionToasts {
                 height - 2.0 * scale,
             ],
             3.0 * scale,
-            [0.027, 0.046, 0.048, 0.98],
+            theme::PANEL,
         );
         canvas.rect(
             x + scale,
             y + 7.0 * scale,
             2.0 * scale,
             height - 14.0 * scale,
-            GOLD,
+            theme::GOLD,
         );
         let icon = [x + 8.0 * scale, y + 8.0 * scale, 27.0 * scale, 27.0 * scale];
-        canvas.soft_rect(icon, 3.0 * scale, [0.075, 0.106, 0.094, 1.0]);
+        canvas.soft_rect(icon, 3.0 * scale, theme::SURFACE);
         let card = node(task);
         canvas.catalog_icon(
             [
@@ -262,7 +262,7 @@ impl CompletionToasts {
             card.icon,
         );
         let text_x = x + 42.0 * scale;
-        canvas.text(text_x, y + 8.0 * scale, "进度完成", GOLD);
+        canvas.text(text_x, y + 8.0 * scale, "进度完成", theme::GOLD);
         canvas.catalog_text(
             [text_x, y + 23.0 * scale, width - 49.0 * scale, 13.0 * scale],
             card.title,
@@ -719,29 +719,22 @@ fn steps(task: Task) -> &'static [&'static str] {
     }
 }
 
-const UI_BG: [f32; 4] = [0.024, 0.038, 0.041, 1.0];
-const SURFACE: [f32; 4] = [0.037, 0.061, 0.063, 1.0];
-const BOARD: [f32; 4] = [0.028, 0.049, 0.052, 1.0];
-const GRID: [f32; 4] = [0.043, 0.070, 0.074, 1.0];
-const PICKED: [f32; 4] = [0.09, 0.19, 0.18, 1.0];
-const GOLD: [f32; 4] = [0.79, 0.60, 0.29, 1.0];
-
 fn button(canvas: &mut Canvas, area @ [x, y, _, h]: Rect, label: &str, active: bool) {
     let s = canvas.scale;
     canvas.soft_rect(
         area,
         3.0 * s,
         if active {
-            PICKED
+            theme::SELECTED
         } else {
-            [0.065, 0.103, 0.103, 1.0]
+            theme::SURFACE
         },
     );
     canvas.text(
         x + 8.0 * s,
         y + h * 0.5 - 4.0 * s,
         label,
-        if active { ACTIVE } else { TEXT },
+        if active { theme::HOVER } else { TEXT },
     );
 }
 
@@ -790,7 +783,7 @@ fn wrapped(canvas: &mut Canvas, [x, y, w, _]: Rect, text: &str, color: [f32; 4])
 fn detail(canvas: &mut Canvas, layout: &Layout, task: Task, progress: &StoneAgeProgress) {
     let area @ [x, y, w, h] = layout.detail;
     let s = layout.scale;
-    canvas.soft_rect(area, 5.0 * s, SURFACE);
+    canvas.guide_panel(area, theme::PANEL, 0.05);
     button(canvas, layout.back(), "返回", false);
     canvas.catalog_icon(
         [x + 12.0 * s, y + 16.0 * s, 25.0 * s, 25.0 * s],
@@ -847,7 +840,7 @@ fn detail(canvas: &mut Canvas, layout: &Layout, task: Task, progress: &StoneAgeP
     if let Some(label) = action_label(task, progress) {
         button(canvas, layout.action(false), label, true);
     }
-    canvas.rect(x + 12.0 * s, y + h - 49.0 * s, w - 24.0 * s, s, GRID);
+    canvas.rect(x + 12.0 * s, y + h - 49.0 * s, w - 24.0 * s, s, theme::LINE);
 }
 
 fn farming(canvas: &mut Canvas, layout: &Layout, game: &Game, progress: &StoneAgeProgress) {
@@ -900,8 +893,10 @@ pub(crate) fn screen(
         vertices: Vec::new(),
         scale: s,
     };
-    canvas.rect(0.0, 0.0, layout.width, layout.height, UI_BG);
-    canvas.text(20.0 * s, 22.0 * s, "任务书", TEXT);
+    canvas.rect(0.0, 0.0, layout.width, layout.height, theme::BACKDROP);
+    canvas.scale = 1.3 * s;
+    canvas.text(20.0 * s, 19.0 * s, "任务书", TEXT);
+    canvas.scale = s;
     let done = NODES.iter().filter(|n| progress.achieved(n.task)).count();
     canvas.text(
         104.0 * s,
@@ -909,17 +904,26 @@ pub(crate) fn screen(
         &format!("已完成 {done} / {}", NODES.len()),
         MUTED,
     );
+    let bar = 110.0 * s;
+    canvas.rect(104.0 * s, 37.0 * s, bar, 2.0 * s, theme::LINE);
+    canvas.rect(
+        104.0 * s,
+        37.0 * s,
+        bar * done as f32 / NODES.len() as f32,
+        2.0 * s,
+        theme::COMPLETE,
+    );
     button(&mut canvas, layout.close(), "关闭", false);
-    canvas.soft_rect(layout.sidebar, 4.0 * s, SURFACE);
+    canvas.guide_panel(layout.sidebar, theme::PANEL, 0.10);
     for (i, ch) in Chapter::ALL.into_iter().enumerate() {
         let label = if ch == Chapter::Farming && !progress.complete() {
-            "农耕 · 待解锁"
+            "农耕  待解锁"
         } else {
             ch.label()
         };
         button(&mut canvas, layout.chapter(i), label, view.chapter == ch);
     }
-    canvas.soft_rect(layout.board, 4.0 * s, BOARD);
+    canvas.guide_panel(layout.board, theme::BOARD, 0.11);
     if view.chapter == Chapter::Farming {
         farming(&mut canvas, &layout, game, progress);
     } else {
@@ -933,26 +937,7 @@ pub(crate) fn screen(
             },
             view.favorites_only,
         );
-        let [bx, by, bw, bh] = layout.board;
-        let spacing = 24.0 * s;
-        for column in 1..(bw / spacing) as usize {
-            canvas.rect(
-                bx + column as f32 * spacing,
-                by + 5.0 * s,
-                s * 0.5,
-                bh - 10.0 * s,
-                GRID,
-            );
-        }
-        for row in 1..(bh / spacing) as usize {
-            canvas.rect(
-                bx + 5.0 * s,
-                by + row as f32 * spacing,
-                bw - 10.0 * s,
-                s * 0.5,
-                GRID,
-            );
-        }
+        let [bx, by, bw, _] = layout.board;
         let selected_task = view.current(progress);
         let visible = |task: Task| view.visible(progress).any(|n| n.task == task);
         for (from, to) in LINKS {
@@ -966,9 +951,9 @@ pub(crate) fn screen(
                     center(a),
                     center(b),
                     if progress.achieved(from) {
-                        [0.29, 0.53, 0.46, 1.0]
+                        theme::COMPLETE
                     } else {
-                        [0.18, 0.29, 0.29, 1.0]
+                        theme::ROUTE
                     },
                     s,
                 );
@@ -983,17 +968,21 @@ pub(crate) fn screen(
             let hover = cursor.is_some_and(|p| inside(area, p));
             let done = progress.achieved(n.task);
             let edge = if done {
-                ACTIVE
+                theme::COMPLETE
             } else if selected || hover {
-                GOLD
+                theme::GOLD
             } else {
-                [0.23, 0.32, 0.32, 1.0]
+                theme::ROUTE
             };
-            canvas.soft_rect(area, 5.0 * s, edge);
+            canvas.soft_rect(area, 3.0 * s, edge);
             canvas.soft_rect(
                 [x + 1.5 * s, y + 1.5 * s, w - 3.0 * s, h - 3.0 * s],
-                4.0 * s,
-                if selected || hover { PICKED } else { SURFACE },
+                2.0 * s,
+                if selected || hover {
+                    theme::SELECTED
+                } else {
+                    theme::SURFACE
+                },
             );
             canvas.catalog_icon([x + 3.0 * s, y + 3.0 * s, w - 6.0 * s, h - 6.0 * s], n.icon);
             if done {
@@ -1001,7 +990,7 @@ pub(crate) fn screen(
                 canvas.soft_rect(
                     [cx - 6.0 * s, cy - 5.0 * s, 12.0 * s, 10.0 * s],
                     2.0 * s,
-                    UI_BG,
+                    theme::BACKDROP,
                 );
                 connector(
                     &mut canvas,
@@ -1019,7 +1008,7 @@ pub(crate) fn screen(
                 );
             }
             if progress.favorite(n.task) {
-                canvas.rect(x + 2.0 * s, y + 2.0 * s, 4.0 * s, 9.0 * s, GOLD);
+                canvas.rect(x + 2.0 * s, y + 2.0 * s, 4.0 * s, 9.0 * s, theme::GOLD);
             }
             let label_w = canvas.text_width(n.title);
             let lx = x + (w - label_w) * 0.5;
@@ -1028,7 +1017,11 @@ pub(crate) fn screen(
                     lx,
                     y + h + 5.0 * s,
                     n.title,
-                    if selected || hover { TEXT } else { MUTED },
+                    if selected || hover {
+                        theme::HOVER
+                    } else {
+                        TEXT
+                    },
                 );
             }
         }

@@ -5,7 +5,7 @@ use engine_core::{
 };
 use winit::dpi::PhysicalPosition;
 
-use super::{ACTIVE, Canvas, MUTED, PANEL, TEXT};
+use super::{ACTIVE, Canvas, MUTED, TEXT};
 use crate::{
     catalog::{Placement, Rect, contains},
     catalog_data, font,
@@ -672,9 +672,16 @@ pub(super) fn draw(
     let old = canvas.scale;
     canvas.scale = placement.scale;
     let s = placement.scale;
+    use super::guide_theme as theme;
     let [x, y, w, h] = view.panel;
-    canvas.rect(x, y, w, h, PANEL);
-    canvas.rect(x, y, w, 18.0 * s, [0.033, 0.068, 0.081, 0.94]);
+    canvas.guide_panel([x, y, w, h], theme::PANEL, 0.075);
+    canvas.rect(
+        x + 1.0,
+        y + 1.0,
+        (w - 2.0).max(0.0),
+        17.0 * s,
+        theme::SURFACE,
+    );
     for widget in &view.widgets {
         let [x, y, w, h] = widget.rect;
         let hovered =
@@ -682,15 +689,15 @@ pub(super) fn draw(
         match &widget.face {
             Face::Text(text, color) => {
                 if hovered {
-                    canvas.rect(x, y, w, h, [0.10, 0.15, 0.18, 0.95]);
+                    canvas.rect(x, y, w, h, theme::SELECTED);
                 }
                 canvas.catalog_text(widget.rect, text, *color);
             }
             Face::Button(label, selected) | Face::Rule(label, selected) => {
                 let background = if *selected || hovered {
-                    [0.12, 0.23, 0.27, 0.95]
+                    theme::SELECTED
                 } else {
-                    [0.046, 0.081, 0.094, 0.95]
+                    theme::SURFACE
                 };
                 canvas.rect(x, y, w, h, background);
                 let inset = if matches!(widget.face, Face::Rule(..)) {
@@ -713,12 +720,12 @@ pub(super) fn draw(
                         h,
                     ],
                     label,
-                    if *selected { ACTIVE } else { TEXT },
+                    if *selected { theme::HOVER } else { TEXT },
                 );
             }
             Face::Icon(item) => {
                 if hovered {
-                    canvas.rect(x, y, w, h, [0.10, 0.15, 0.18, 0.95]);
+                    canvas.rect(x, y, w, h, theme::SELECTED);
                 }
                 canvas.catalog_icon(widget.rect, *item);
             }
@@ -729,9 +736,9 @@ pub(super) fn draw(
                     w,
                     h,
                     if hovered {
-                        [0.20, 0.27, 0.28, 1.0]
+                        theme::SELECTED
                     } else {
-                        [0.15, 0.17, 0.18, 1.0]
+                        theme::RECESS
                     },
                 );
                 if let Some(item) = item {
@@ -751,7 +758,7 @@ pub(super) fn draw(
         let height = 14.0 * s;
         let x = (pos.x as f32 + 6.0 * s).min(canvas.size[0] - width);
         let y = (pos.y as f32 + 8.0 * s).min(canvas.size[1] - height);
-        canvas.rect(x, y, width, height, [0.015, 0.041, 0.039, 0.98]);
+        canvas.rect(x, y, width, height, theme::RECESS);
         canvas.catalog_text(
             [x + 4.0 * s, y + 3.0 * s, width - 8.0 * s, height],
             name,

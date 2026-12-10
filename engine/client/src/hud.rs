@@ -31,6 +31,22 @@ const PANEL: [f32; 4] = [0.021, 0.027, 0.037, 0.9];
 const TEXT: [f32; 4] = [0.92, 0.95, 0.98, 1.0];
 const MUTED: [f32; 4] = [0.59, 0.65, 0.73, 1.0];
 const ACTIVE: [f32; 4] = [0.49, 0.77, 0.96, 1.0];
+mod guide_theme {
+    pub const BACKDROP: [f32; 4] = [0.009, 0.014, 0.027, 1.0];
+    pub const PANEL: [f32; 4] = [0.016, 0.026, 0.049, 0.94];
+    pub const BOARD: [f32; 4] = [0.014, 0.022, 0.038, 0.98];
+    pub const SURFACE: [f32; 4] = [0.042, 0.061, 0.097, 0.96];
+    pub const RECESS: [f32; 4] = [0.008, 0.015, 0.029, 0.93];
+    pub const SELECTED: [f32; 4] = [0.069, 0.119, 0.211, 0.97];
+    pub const LINE: [f32; 4] = [0.097, 0.133, 0.190, 0.86];
+    pub const ROUTE: [f32; 4] = [0.145, 0.195, 0.284, 1.0];
+    pub const COMPLETE: [f32; 4] = [0.29, 0.50, 0.82, 1.0];
+    // White-yellow hover, amber pins and the charcoal widget border from FTB Quests.
+    pub const HOVER: [f32; 4] = [1.0, 1.0, 0.352, 1.0];
+    pub const GOLD: [f32; 4] = [0.939, 0.509, 0.012, 1.0];
+    pub const BORDER: [f32; 4] = [0.011, 0.012, 0.013, 1.0];
+}
+
 const MINING_BLUE: [f32; 4] = [0.20, 0.59, 1.0, 1.0];
 const MINING_RED: [f32; 4] = [0.96, 0.28, 0.27, 1.0];
 pub(crate) struct MiningProgress {
@@ -2063,6 +2079,46 @@ impl Canvas {
         );
     }
 
+    fn guide_panel(&mut self, [x, y, width, height]: [f32; 4], fill: [f32; 4], grain: f32) {
+        if width <= 2.0 || height <= 2.0 {
+            return;
+        }
+        self.rect(x, y, width, height, fill);
+        if grain > 0.0 {
+            let tile =
+                crate::materials::surface_layer(engine_core::content::PLANKS, [0, 1, 0], false);
+            let period = (64.0 * self.scale).max(32.0);
+            let mut top = y + 1.0;
+            while top < y + height - 1.0 {
+                let h = (y + height - 1.0 - top).min(period);
+                let mut left = x + 1.0;
+                while left < x + width - 1.0 {
+                    let w = (x + width - 1.0 - left).min(period);
+                    self.quad_uv(
+                        [left, top, w, h],
+                        [0.20, 0.33, 0.66, grain],
+                        tile,
+                        [0.0; 2],
+                        [w / period, h / period],
+                    );
+                    left += w;
+                }
+                top += h;
+            }
+        }
+        let edge = guide_theme::LINE;
+        self.rect(x, y, width, 1.0, edge);
+        self.rect(x, y + height - 1.0, width, 1.0, guide_theme::BORDER);
+        self.rect(x, y + 1.0, 1.0, height - 2.0, edge);
+        self.rect(
+            x + width - 1.0,
+            y + 1.0,
+            1.0,
+            height - 2.0,
+            guide_theme::BORDER,
+        );
+    }
+
     fn glyph(&mut self, x: f32, baseline: f32, glyph: Glyph, color: [f32; 4]) {
         let [w, h] = glyph.size;
         if w != 0.0 && h != 0.0 {
@@ -2122,15 +2178,15 @@ impl Canvas {
         s: f32,
     ) {
         let edge = if caret.is_some() {
-            [0.41, 0.69, 0.60, 1.0]
+            guide_theme::COMPLETE
         } else {
-            [0.13, 0.22, 0.21, 1.0]
+            guide_theme::LINE
         };
         self.soft_rect([x, y, w, h], 2.0 * s, edge);
         self.soft_rect(
             [x + s, y + s, w - 2.0 * s, h - 2.0 * s],
             s,
-            [0.013, 0.026, 0.027, 1.0],
+            guide_theme::RECESS,
         );
         let left = x + 4.0 * s;
         let width = (w - 8.0 * s).max(0.0);
@@ -2164,7 +2220,7 @@ impl Canvas {
                 y + 2.0 * s,
                 self.text_width(&text[start..end]),
                 h - 4.0 * s,
-                [0.17, 0.36, 0.33, 1.0],
+                guide_theme::SELECTED,
             );
         }
         self.text(left, top, &text[start..end], TEXT);
@@ -2179,9 +2235,13 @@ impl Canvas {
     ) {
         let placement = catalog_placement((self.size[0] as u32, self.size[1] as u32));
         let view = state.view(placement, authorized);
+        if view.widgets.is_empty() {
+            return;
+        }
         let old_scale = self.scale;
         let s = placement.scale;
         self.scale = (s * 0.5).max(1.0);
+        self.guide_panel(placement.panel, guide_theme::PANEL, 0.075);
         let mut tooltip = None;
         for widget in view.widgets {
             let rect @ [x, y, w, h] = widget.rect;
@@ -2194,14 +2254,14 @@ impl Canvas {
                 WidgetKind::Category(target, label) => {
                     let active = target.is_some() && (hovered || focused);
                     let border = if active {
-                        [0.46, 0.68, 0.62, 0.9]
+                        guide_theme::COMPLETE
                     } else {
-                        [0.39, 0.48, 0.47, 0.68]
+                        guide_theme::LINE
                     };
                     let fill = if active {
-                        [0.15, 0.27, 0.25, 0.82]
+                        guide_theme::SELECTED
                     } else {
-                        [0.03, 0.05, 0.05, 0.72]
+                        guide_theme::SURFACE
                     };
                     let edge = (0.5 * s).max(1.0);
                     self.soft_rect(rect, 1.5 * s, border);
@@ -2219,7 +2279,7 @@ impl Canvas {
                     self.catalog_text(
                         [x + 4.0 * s, text_y, w - 4.0 * s - trailing, h],
                         &label,
-                        TEXT,
+                        if active { guide_theme::HOVER } else { TEXT },
                     );
                     if opens_menu {
                         let cx = x + w - 7.0 * s;
@@ -2239,7 +2299,7 @@ impl Canvas {
                 }
                 WidgetKind::Notice(label, success) => {
                     let tint = if success {
-                        [0.57, 0.87, 0.68, 1.0]
+                        guide_theme::HOVER
                     } else {
                         [1.0, 0.56, 0.39, 1.0]
                     };
@@ -2247,9 +2307,9 @@ impl Canvas {
                 }
                 WidgetKind::Button(_, label) => {
                     let tint = if hovered || focused {
-                        [0.18, 0.36, 0.33, 0.9]
+                        guide_theme::SELECTED
                     } else {
-                        [0.025, 0.048, 0.048, 0.70]
+                        guide_theme::SURFACE
                     };
                     self.soft_rect(rect, 2.0 * s, tint);
                     self.catalog_text(
@@ -2268,11 +2328,11 @@ impl Canvas {
                 }
                 WidgetKind::Tile(item) => {
                     if hovered || focused {
-                        self.soft_rect(rect, 2.0 * s, [0.40, 0.71, 0.61, 0.95]);
+                        self.soft_rect(rect, 2.0 * s, guide_theme::COMPLETE);
                         self.soft_rect(
                             [x + s, y + s, w - 2.0 * s, h - 2.0 * s],
                             s,
-                            [0.025, 0.045, 0.045, 0.88],
+                            guide_theme::SELECTED,
                         );
                     }
                     self.catalog_icon(rect, item);
@@ -2281,13 +2341,13 @@ impl Canvas {
                     }
                 }
                 WidgetKind::Preview(item) => {
-                    self.soft_rect(rect, 2.0 * s, [0.025, 0.045, 0.045, 0.65]);
+                    self.soft_rect(rect, 2.0 * s, guide_theme::RECESS);
                     self.catalog_icon(rect, item);
                 }
             }
         }
         if let Some([x, y, w, h]) = view.thumb {
-            self.rect(x, y, w, h, [0.38, 0.58, 0.51, 0.9]);
+            self.rect(x, y, w, h, guide_theme::ROUTE);
         }
         if let Some((pos, item)) = cursor.zip(tooltip)
             && let Some(entry) = catalog_data::entries()
@@ -2299,7 +2359,7 @@ impl Canvas {
             let h = 24.0 * s;
             let x = (pos.x as f32 + 9.0 * s).min(self.size[0] - w - s);
             let y = (pos.y as f32 + 10.0 * s).min(self.size[1] - h - s);
-            self.soft_rect([x, y, w, h], 2.0 * s, [0.015, 0.041, 0.039, 0.98]);
+            self.soft_rect([x, y, w, h], 2.0 * s, guide_theme::RECESS);
             self.text(x + 4.0 * s, y + 3.0 * s, entry.name, TEXT);
             self.text(x + 4.0 * s, y + 13.0 * s, english, MUTED);
         }
