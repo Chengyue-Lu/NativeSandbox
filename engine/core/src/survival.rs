@@ -596,6 +596,7 @@ impl Survival {
                     | Item::RoastedEgg
                     | Item::RoastedMutton
                     | Item::FishStew
+                    | Item::Flatbread
                     | Item::Porridge
                     | Item::RicePorridge
                     | Item::SoyPorridge
@@ -2688,6 +2689,22 @@ impl Survival {
             crate::content::CAMPFIRE
         } else if held.item == Item::LavaBucket {
             LAVA_SOURCE
+        } else if held.item == Item::StoneWaymarker {
+            use crate::content::{
+                WAYMARKER_EAST, WAYMARKER_NORTH, WAYMARKER_SOUTH, WAYMARKER_WEST,
+            };
+            let [dx, _, dz] = player.direction();
+            if dx.abs() > dz.abs() {
+                if dx > 0.0 {
+                    WAYMARKER_EAST
+                } else {
+                    WAYMARKER_WEST
+                }
+            } else if dz > 0.0 {
+                WAYMARKER_SOUTH
+            } else {
+                WAYMARKER_NORTH
+            }
         } else if held.item == Item::FenceGate {
             let [dx, _, dz] = player.direction();
             crate::fence::Gate {
@@ -2757,6 +2774,8 @@ impl Survival {
         if (crate::content::is_clay_blank(state)
             || crate::content::is_cutting_board(state)
             || state == crate::content::CERAMIC_JAR
+            || state == crate::content::STONE_MORTAR
+            || crate::content::waymarker_direction(state).is_some()
             || wood_pile)
             && !offset(position, -1)
                 .and_then(|below| world.block(below))
@@ -3715,6 +3734,9 @@ fn rice_has_water(world: &World<DenseSection>, farmland: BlockPosition) -> bool 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     if crate::fence::Gate::at(state).is_some() {
         return Ok(vec![Stack::new(Item::FenceGate, 1)]);
+    }
+    if crate::content::waymarker_direction(state).is_some() {
+        return Ok(vec![Stack::new(Item::StoneWaymarker, 1)]);
     }
     if crate::content::is_cutting_board(state) {
         let mut drops = vec![Stack::new(Item::CuttingBoard, 1)];

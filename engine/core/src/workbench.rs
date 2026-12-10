@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BlockPosition, BlockState,
-    content::{CRAFTING_TABLE, FARM_TABLE, Inventory, Item, Stack, deposit_to},
+    content::{CRAFTING_TABLE, FARM_TABLE, Inventory, Item, STONE_MORTAR, Stack, deposit_to},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -10,6 +10,7 @@ pub enum CraftingStation {
     Player,
     Table(BlockPosition),
     FarmTable(BlockPosition),
+    Mortar(BlockPosition),
     Chest(BlockPosition),
     Furnace(BlockPosition),
 }
@@ -19,19 +20,21 @@ impl CraftingStation {
         match state {
             CRAFTING_TABLE => Some(Self::Table(at)),
             FARM_TABLE => Some(Self::FarmTable(at)),
+            STONE_MORTAR => Some(Self::Mortar(at)),
             _ => None,
         }
     }
 
     pub fn bench_position(self) -> Option<BlockPosition> {
         match self {
-            Self::Table(at) | Self::FarmTable(at) => Some(at),
+            Self::Table(at) | Self::FarmTable(at) | Self::Mortar(at) => Some(at),
             _ => None,
         }
     }
 
     pub fn edge(self) -> usize {
         match self {
+            Self::Mortar(_) => 1,
             Self::Player => 2,
             Self::Table(_) | Self::FarmTable(_) => 3,
             Self::Chest(_) | Self::Furnace(_) => 0,
@@ -94,12 +97,15 @@ pub struct BenchWork {
     empty_cups: u16,
     #[serde(default, skip_serializing_if = "is_false")]
     farm: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    mortar: bool,
 }
 
 pub(crate) fn work_ticks(item: Item) -> u16 {
     match item {
         Item::Planks | Item::BirchPlanks | Item::Stick => 40,
-        Item::OutputBin | Item::StrawBed | Item::FarmTable => 120,
+        Item::OutputBin | Item::StrawBed | Item::FarmTable | Item::StoneMortar => 120,
+        Item::StoneWaymarker | Item::CoarseFlour => 80,
         Item::Seeds => 40,
         Item::Cup | Item::Bowl => 80,
         Item::WetAdobe | Item::WetBrick => 80,
@@ -111,7 +117,9 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
 
 impl BenchWork {
     pub(crate) fn station(&self) -> CraftingStation {
-        if self.farm {
+        if self.mortar {
+            CraftingStation::Mortar(self.position)
+        } else if self.farm {
             CraftingStation::FarmTable(self.position)
         } else {
             CraftingStation::Table(self.position)
@@ -154,6 +162,7 @@ impl BenchWork {
             elapsed: 0,
             empty_cups: 0,
             farm: matches!(station, CraftingStation::FarmTable(_)),
+            mortar: matches!(station, CraftingStation::Mortar(_)),
         })
     }
 
@@ -226,7 +235,8 @@ impl BenchWork {
     }
 
     pub fn valid(&self) -> bool {
-        self.inputs.is_stone_age()
+        !(self.farm && self.mortar)
+            && self.inputs.is_stone_age()
             && self.inputs.valid()
             && self.result.valid()
             && if self.result.item == Item::WetAdobe {
@@ -317,7 +327,40 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"##", b"& "], Item::Planks, Item::CuttingBoard, 1),
     sample(&[b"#|#", b"#|#"], Item::Planks, Item::WoodFence, 3),
     sample(&[b"|#|", b"|#|"], Item::Planks, Item::FenceGate, 1),
+    sample(&[b" r ", b"&|&", b" | "], Item::Stone, Item::StoneHammer, 1),
+    sample(&[b" #", b"#&", b"| "], Item::Pebble, Item::StoneChisel, 1),
+    sample(&[b"rh"], Item::Stone, Item::Pebble, 2),
+    sample(&[b"rc"], Item::Stone, Item::StoneWaymarker, 1),
+    sample(
+        &[b" # ", b"r r", b" r "],
+        Item::Pebble,
+        Item::StoneMortar,
+        1,
+    ),
 ];
+
+/// Shape displayed for the Stone Age stoneworking orders at the workbench.
+pub fn stoneworking_grid(output: Item) -> Option<[Option<Item>; 9]> {
+    let recipe = T0_PATTERNS
+        .iter()
+        .find(|recipe| recipe.output.item == output)?;
+    let mut grid = [None; 9];
+    for (y, row) in recipe.rows.iter().enumerate() {
+        for (x, symbol) in row.iter().enumerate() {
+            grid[y * 3 + x] = Some(match symbol {
+                b'#' => recipe.material,
+                b'r' => Item::Stone,
+                b'h' => Item::StoneHammer,
+                b'c' => Item::StoneChisel,
+                b'|' => Item::Stick,
+                b'&' => Item::GrassCord,
+                b' ' => continue,
+                _ => return None,
+            });
+        }
+    }
+    Some(grid)
+}
 
 impl CraftingInventory {
     pub fn is_stone_age(&self) -> bool {
@@ -425,6 +468,12 @@ impl CraftingInventory {
     }
 
     pub fn result(&self, station: CraftingStation) -> Option<Stack> {
+        if matches!(station, CraftingStation::Mortar(_)) {
+            return (self.stone_age
+                && self.grid[0].is_some_and(|stack| stack.item == Item::Wheat)
+                && self.grid[1..].iter().all(Option::is_none))
+            .then_some(Stack::new(Item::CoarseFlour, 1));
+        }
         if matches!(station, CraftingStation::FarmTable(_)) {
             if !self.stone_age {
                 return None;
@@ -497,6 +546,9 @@ impl CraftingInventory {
                                 match symbol {
                                     b'#' => item
                                         .is_some_and(|item| item.matches_material(recipe.material)),
+                                    b'r' => matches!(item, Some(Item::Stone | Item::Cobblestone)),
+                                    b'h' => item == Some(Item::StoneHammer),
+                                    b'c' => item == Some(Item::StoneChisel),
                                     b'|' => item == Some(Item::Stick),
                                     b'&' => item == Some(Item::GrassCord),
                                     b'%' => {
@@ -768,6 +820,8 @@ fn keeps_tool(output: Item, tool: Item) -> bool {
             Item::Planks | Item::BirchPlanks,
             Item::CrudeStoneTool | Item::StoneAxe
         ) | (Item::Cup | Item::Bowl, Item::StoneKnife)
+            | (Item::Pebble, Item::StoneHammer)
+            | (Item::StoneWaymarker, Item::StoneChisel)
     )
 }
 

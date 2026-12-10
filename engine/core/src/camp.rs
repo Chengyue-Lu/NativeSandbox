@@ -99,6 +99,8 @@ struct DirectCook {
     input: Item,
     elapsed: u16,
     ready: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    watered: bool,
 }
 
 impl DirectCook {
@@ -109,9 +111,14 @@ impl DirectCook {
             Item::Fish => Item::RoastedFish,
             Item::Egg => Item::RoastedEgg,
             Item::Mutton => Item::RoastedMutton,
+            Item::CoarseFlour => Item::Flatbread,
             _ => return None,
         };
         Some((roasted, ROAST_SECONDS))
+    }
+
+    fn needs_water(self) -> bool {
+        self.input == Item::CoarseFlour && !self.watered
     }
 }
 
@@ -291,6 +298,8 @@ impl Campfire {
             && self.direct.is_none_or(|cook| {
                 self.pot.is_none()
                     && (cook.input != Item::WaterCup || self.stone)
+                    && (!cook.watered || cook.input == Item::CoarseFlour)
+                    && (!cook.needs_water() || (cook.elapsed == 0 && !cook.ready))
                     && DirectCook::recipe(cook.input).is_some_and(|(_, duration)| {
                         if cook.ready {
                             cook.elapsed == duration
@@ -316,6 +325,7 @@ impl Campfire {
         }
         if let Some(cook) = &mut self.direct
             && !cook.ready
+            && !cook.needs_water()
         {
             let (_, duration) = DirectCook::recipe(cook.input).expect("direct cooking recipe");
             cook.elapsed += 1;
@@ -401,6 +411,19 @@ impl Campfire {
                 Ok((Consume, "Cooking pot mounted"))
             }
             _ if self.pot.is_some() => self.use_pot(stack),
+            Item::BoiledWaterCup
+                if let Some(cook) = &mut self.direct
+                    && cook.needs_water() =>
+            {
+                cook.watered = true;
+                Ok((
+                    CampTransfer::Replace(Stack::new(Item::Cup, 1)),
+                    "Boiled water added to flour",
+                ))
+            }
+            Item::WaterCup if self.direct.is_some_and(DirectCook::needs_water) => {
+                Err("Use a cup of boiled water")
+            }
             Item::Pebble if !self.stone => {
                 self.stone = true;
                 Ok((Consume, "Heating stone placed"))
@@ -413,6 +436,7 @@ impl Campfire {
                     input: item,
                     elapsed: 0,
                     ready: false,
+                    watered: false,
                 });
                 Ok((Consume, "Placed over the fire"))
             }
@@ -467,6 +491,9 @@ impl Campfire {
         }
         if self.extinguish() {
             return Ok((None, "Campfire extinguished"));
+        }
+        if self.direct.is_some_and(|cook| cook.watered) {
+            return Err("Relight the campfire to finish the flatbread");
         }
         if let Some(cook) = self.direct.take() {
             return Ok((
@@ -537,7 +564,11 @@ impl Campfire {
             }
         } else if let Some(cook) = self.direct {
             let (output, time) = DirectCook::recipe(cook.input).expect("direct cooking recipe");
-            progress = Some(f32::from(cook.elapsed) / f32::from(time));
+            if cook.needs_water() {
+                detail = Some("Add a cup of boiled water");
+            } else {
+                progress = Some(f32::from(cook.elapsed) / f32::from(time));
+            }
             contents[5] = Some(Stack::new(if cook.ready { output } else { cook.input }, 1));
             if cook.ready {
                 detail = Some("Ready to take");

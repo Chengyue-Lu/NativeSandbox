@@ -2703,3 +2703,230 @@ fn signal_waiting_in_a_save_moves_each_block_once() {
     }
     assert_eq!(game.snapshot(), restored.snapshot());
 }
+
+#[test]
+fn stoneworking_orders_reopen_and_turn_wheat_into_flatbread_once() {
+    use InventorySlot::{Bag, Grid, Result};
+    use engine_core::content::{CRAFTING_TABLE, DIRT, STONE_MORTAR, WAYMARKER_NORTH};
+
+    let bench = BlockPosition([5, 1, 9]);
+    let mortar = BlockPosition([8, 1, 6]);
+    let marker = BlockPosition([10, 1, 6]);
+    let fire = BlockPosition([6, 1, 6]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[bench.split().1.offset()] = CRAFTING_TABLE;
+    fixture.sections.insert(bench.split().0, blocks);
+    fixture.player.feet = [5.5, 1.0, 7.5];
+    let mut game = Game::restore(fixture).unwrap();
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+
+    for (item, count) in [
+        (Item::Stone, 4),
+        (Item::Cobblestone, 2),
+        (Item::Pebble, 1),
+        (Item::GrassCord, 3),
+        (Item::Stick, 6),
+        (Item::Wheat, 2),
+        (Item::WaterCup, 1),
+        (Item::BoiledWaterCup, 1),
+        (Item::FireDrill, 1),
+        (Item::Bark, 1),
+    ] {
+        let result = game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+        assert_eq!(result.outcomes, [Outcome::Control(Ok(item.label()))]);
+    }
+    let apply = |game: &mut Game, station, movement, expected| {
+        action(
+            game,
+            SurvivalAction::Inventory {
+                station,
+                action: movement,
+            },
+            expected,
+        );
+    };
+    let put = |game: &mut Game, station, index, item| {
+        let bag_slot = slot(game, item);
+        apply(game, station, SlotAction::Click(Bag(bag_slot), false), "");
+        apply(game, station, SlotAction::Click(Grid(index), true), "");
+        if game.survival().unwrap().crafting().cursor().is_some() {
+            apply(game, station, SlotAction::Click(Bag(bag_slot), false), "");
+        }
+    };
+    let table = CraftingStation::Table(bench);
+    for output in [
+        Item::StoneHammer,
+        Item::Pebble,
+        Item::StoneChisel,
+        Item::StoneWaymarker,
+        Item::StoneMortar,
+    ] {
+        aim_from_lab_floor(&mut game, bench.0);
+        let grid = engine_core::stoneworking_grid(output).unwrap();
+        for (index, item) in grid.into_iter().enumerate() {
+            if let Some(item) = item {
+                let material = if item == Item::Stone
+                    && matches!(output, Item::Pebble | Item::StoneWaymarker)
+                {
+                    Item::Cobblestone
+                } else {
+                    item
+                };
+                put(&mut game, table, index, material);
+            }
+        }
+        apply(
+            &mut game,
+            table,
+            SlotAction::Quick(Result),
+            "Workbench order started",
+        );
+        let duration = game
+            .survival()
+            .unwrap()
+            .workbench(bench)
+            .unwrap()
+            .duration();
+        advance(&mut game, duration / 2);
+        if output == Item::Pebble {
+            let worn = game
+                .survival()
+                .unwrap()
+                .workbench(bench)
+                .unwrap()
+                .grid()
+                .iter()
+                .flatten()
+                .find(|stack| stack.item == Item::StoneHammer)
+                .unwrap();
+            assert_eq!(worn.remaining_durability(), Item::StoneHammer.durability());
+            store.save(&game).unwrap();
+            game = store.load().unwrap().unwrap();
+            assert!(game.survival().unwrap().workbench(bench).unwrap().elapsed > 0);
+        }
+        advance(&mut game, duration - duration / 2);
+        apply(
+            &mut game,
+            table,
+            SlotAction::Quick(Result),
+            "Workbench output taken",
+        );
+    }
+    for item in [Item::StoneHammer, Item::StoneChisel] {
+        let tool = game.survival().unwrap().inventory().slots()[slot(&game, item)].unwrap();
+        assert_eq!(
+            tool.remaining_durability(),
+            item.durability().map(|n| n - 1)
+        );
+    }
+
+    for (at, item, state) in [
+        (marker, Item::StoneWaymarker, WAYMARKER_NORTH),
+        (mortar, Item::StoneMortar, STONE_MORTAR),
+    ] {
+        let [x, y, z] = at.0;
+        aim_from_lab_floor(&mut game, [x, y - 1, z]);
+        let selected = slot(&game, item);
+        action(&mut game, SurvivalAction::Place(selected), "Block placed");
+        assert_eq!(game.world().block(at), Some(state));
+    }
+    aim_from_lab_floor(&mut game, mortar.0);
+    let station = CraftingStation::Mortar(mortar);
+    put(&mut game, station, 0, Item::Wheat);
+    apply(
+        &mut game,
+        station,
+        SlotAction::Quick(Result),
+        "Workbench order started",
+    );
+    advance(&mut game, 28);
+    let elapsed = game.survival().unwrap().workbench(mortar).unwrap().elapsed;
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(game.world().block(marker), Some(WAYMARKER_NORTH));
+    assert_eq!(
+        game.survival().unwrap().workbench(mortar).unwrap().elapsed,
+        elapsed
+    );
+    advance(&mut game, 80);
+    apply(
+        &mut game,
+        station,
+        SlotAction::Quick(Result),
+        "Workbench output taken",
+    );
+    assert_eq!(count(&game, Item::Wheat), 1);
+    assert_eq!(count(&game, Item::CoarseFlour), 1);
+
+    let [x, y, z] = fire.0;
+    aim_from_lab_floor(&mut game, [x, y - 1, z]);
+    let stick = slot(&game, Item::Stick);
+    action(&mut game, SurvivalAction::Place(stick), "Block placed");
+    assert_eq!(game.aim().unwrap().block, fire);
+    let load = |game: &mut Game, item, expected| {
+        let held = slot(game, item);
+        action(game, SurvivalAction::Load(held), expected);
+    };
+    load(&mut game, Item::Bark, "Campfire tinder added");
+    load(&mut game, Item::FireDrill, "Campfire lit");
+    load(&mut game, Item::CoarseFlour, "Placed over the fire");
+    load(&mut game, Item::WaterCup, "Use a cup of boiled water");
+    advance(&mut game, 100);
+    assert!(
+        game.survival()
+            .unwrap()
+            .campfire(fire)
+            .unwrap()
+            .progress
+            .is_none()
+    );
+    load(
+        &mut game,
+        Item::BoiledWaterCup,
+        "Boiled water added to flour",
+    );
+    assert_eq!(count(&game, Item::Cup), 1);
+    assert_eq!(count(&game, Item::WaterCup), 1);
+    advance(&mut game, 100);
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    advance(&mut game, 500);
+    let empty = BAG_SIZE - 1;
+    assert!(game.survival().unwrap().inventory().slots()[empty].is_none());
+    action(
+        &mut game,
+        SurvivalAction::Load(empty),
+        "Food or water taken",
+    );
+    assert_eq!(count(&game, Item::Flatbread), 1);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_hot_meal,
+        Some(fire)
+    );
+    action(
+        &mut game,
+        SurvivalAction::Load(empty),
+        "Campfire extinguished",
+    );
+    assert_eq!(count(&game, Item::Flatbread), 1);
+    store.save(&game).unwrap();
+    assert_eq!(store.load().unwrap().unwrap().snapshot(), game.snapshot());
+}

@@ -55,7 +55,8 @@ fn opacity(state: BlockState) -> u8 {
         | WOOD_SLAB
         | SNOW
         | FARMLAND
-        | content::FARM_TABLE => 0,
+        | content::FARM_TABLE
+        | content::STONE_MORTAR => 0,
         ICE => 1,
         state if content::is_leaves(state) => 1,
         state if FluidKind::at(state).is_some() => 1,

@@ -161,6 +161,10 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::RefractoryBrick, "refractory_brick", [0; 3]),
     (Item::FruitPlate, "fruit_plate", [0; 3]),
     (Item::StoneFishingSpear, "stone_fishing_spear", [0; 3]),
+    (Item::StoneHammer, "stone_hammer", [0; 3]),
+    (Item::StoneChisel, "stone_chisel", [0; 3]),
+    (Item::CoarseFlour, "coarse_flour", [0; 3]),
+    (Item::Flatbread, "flatbread", [0; 3]),
     (Item::FishMeat, "fish_fillet", [0; 3]),
     (Item::BoneInMutton, "bone_in_mutton", [0; 3]),
     (Item::BoneBlank, "bone_blank", [0; 3]),
@@ -1285,6 +1289,22 @@ fn install_opening_art(pixels: &mut [u8]) {
             Item::Fish,
             include_bytes!("../assets/t0/whole-fish.png").as_slice(),
         ),
+        (
+            Item::StoneHammer,
+            include_bytes!("../assets/t0/stone-hammer.png").as_slice(),
+        ),
+        (
+            Item::StoneChisel,
+            include_bytes!("../assets/t0/stone-chisel.png").as_slice(),
+        ),
+        (
+            Item::CoarseFlour,
+            include_bytes!("../assets/t0/coarse-flour.png").as_slice(),
+        ),
+        (
+            Item::Flatbread,
+            include_bytes!("../assets/t0/flatbread.png").as_slice(),
+        ),
     ] {
         install(item_tile(item).expect("opening item texture layer"), bytes);
     }
@@ -1303,6 +1323,48 @@ fn install_opening_art(pixels: &mut [u8]) {
         ),
     ] {
         install(face_layer(FARM_TABLE, face), bytes);
+    }
+    use engine_core::content::{
+        STONE_MORTAR, WAYMARKER_EAST, WAYMARKER_NORTH, WAYMARKER_SOUTH, WAYMARKER_WEST,
+    };
+    for (face, bytes) in [
+        (
+            0,
+            include_bytes!("../assets/t0/stone-mortar-side.png").as_slice(),
+        ),
+        (
+            1,
+            include_bytes!("../assets/t0/stone-mortar-top.png").as_slice(),
+        ),
+        (
+            -1,
+            include_bytes!("../assets/t0/stone-mortar-bottom.png").as_slice(),
+        ),
+    ] {
+        install(face_layer(STONE_MORTAR, face), bytes);
+    }
+    let rock = include_bytes!("../assets/t0/stone-waymarker-side.png");
+    for (state, top) in [
+        (
+            WAYMARKER_NORTH,
+            include_bytes!("../assets/t0/stone-waymarker-north.png").as_slice(),
+        ),
+        (
+            WAYMARKER_EAST,
+            include_bytes!("../assets/t0/stone-waymarker-east.png").as_slice(),
+        ),
+        (
+            WAYMARKER_SOUTH,
+            include_bytes!("../assets/t0/stone-waymarker-south.png").as_slice(),
+        ),
+        (
+            WAYMARKER_WEST,
+            include_bytes!("../assets/t0/stone-waymarker-west.png").as_slice(),
+        ),
+    ] {
+        install(face_layer(state, 0), rock);
+        install(face_layer(state, -1), rock);
+        install(face_layer(state, 1), top);
     }
     for (crop, produce, icon, seed, stages) in [
         (

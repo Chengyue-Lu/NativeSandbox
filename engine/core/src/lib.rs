@@ -58,4 +58,6 @@ pub use voxel::{
 };
 pub use weather::{Season, Weather, WeatherKind};
 pub use wildlife::{Animal, AnimalKind};
-pub use workbench::{BenchWork, CraftingInventory, CraftingStation, InventorySlot, SlotAction};
+pub use workbench::{
+    BenchWork, CraftingInventory, CraftingStation, InventorySlot, SlotAction, stoneworking_grid,
+};

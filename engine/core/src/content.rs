@@ -184,7 +184,22 @@ pub const GATE_X: BlockState = WOOD_FENCE + 1;
 pub const GATE_Z: BlockState = GATE_X + 1;
 pub const GATE_X_OPEN: BlockState = GATE_Z + 1;
 pub const GATE_Z_OPEN: BlockState = GATE_X_OPEN + 1;
-pub const LAST_BLOCK: BlockState = GATE_Z_OPEN;
+pub const STONE_MORTAR: BlockState = GATE_Z_OPEN + 1;
+pub const WAYMARKER_NORTH: BlockState = STONE_MORTAR + 1;
+pub const WAYMARKER_EAST: BlockState = WAYMARKER_NORTH + 1;
+pub const WAYMARKER_SOUTH: BlockState = WAYMARKER_EAST + 1;
+pub const WAYMARKER_WEST: BlockState = WAYMARKER_SOUTH + 1;
+pub const LAST_BLOCK: BlockState = WAYMARKER_WEST;
+
+pub const fn waymarker_direction(state: BlockState) -> Option<&'static str> {
+    match state {
+        WAYMARKER_NORTH => Some("North"),
+        WAYMARKER_EAST => Some("East"),
+        WAYMARKER_SOUTH => Some("South"),
+        WAYMARKER_WEST => Some("West"),
+        _ => None,
+    }
+}
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -407,6 +422,11 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:wood_gate_z",
     "sandbox:wood_gate_x_open",
     "sandbox:wood_gate_z_open",
+    "sandbox:stone_mortar",
+    "sandbox:stone_waymarker_north",
+    "sandbox:stone_waymarker_east",
+    "sandbox:stone_waymarker_south",
+    "sandbox:stone_waymarker_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -505,6 +525,7 @@ pub const fn is_charcoal_pit(state: BlockState) -> bool {
 pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
     match state {
         WOOD_SLAB => [0.0, 0.5],
+        STONE_MORTAR => [0.0, 0.625],
         SNOW => [0.0, 0.125],
         FARMLAND => [0.0, 0.9375],
         STRAW_BED..=STRAW_BED_LAST => [0.0, crate::rest::BED_HEIGHT],
@@ -865,6 +886,12 @@ items! {
     BoneBlank,
     WoodFence,
     FenceGate,
+    StoneHammer,
+    StoneChisel,
+    StoneWaymarker,
+    StoneMortar,
+    CoarseFlour,
+    Flatbread,
 }
 
 impl Item {
@@ -1058,6 +1085,12 @@ impl Item {
             Self::BoneBlank => "Bone blank",
             Self::WoodFence => "Wooden fence",
             Self::FenceGate => "Fence gate",
+            Self::StoneHammer => "Stone hammer",
+            Self::StoneChisel => "Stone chisel",
+            Self::StoneWaymarker => "Stone waymarker",
+            Self::StoneMortar => "Stone mortar",
+            Self::CoarseFlour => "Coarse flour",
+            Self::Flatbread => "Flatbread",
         }
     }
 
@@ -1127,6 +1160,8 @@ impl Item {
             Self::CuttingBoard => Some(CUTTING_BOARD),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),
+            Self::StoneWaymarker => Some(WAYMARKER_NORTH),
+            Self::StoneMortar => Some(STONE_MORTAR),
             Self::BirchPlanks => Some(BIRCH_PLANKS),
             Self::BirchSapling => Some(BIRCH_SAPLING),
             Self::Dandelion => Some(DANDELION),
@@ -1178,7 +1213,8 @@ impl Item {
             Self::WoodPick | Self::WoodAxe | Self::WoodShovel => Some(59),
             Self::Igniter => Some(64),
             Self::CrudeStoneTool => Some(24),
-            Self::StoneKnife | Self::StoneFishingSpear => Some(32),
+            Self::StoneKnife | Self::StoneFishingSpear | Self::StoneChisel => Some(32),
+            Self::StoneHammer => Some(48),
             Self::FireDrill => Some(24),
             Self::Shears => Some(238),
             Self::StonePick | Self::StoneAxe | Self::StoneShovel | Self::Hoe => Some(131),
@@ -1347,6 +1383,12 @@ pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
         ("sandbox:bone_blank", Some(Item::BoneBlank)),
         ("sandbox:wood_fence", Some(Item::WoodFence)),
         ("sandbox:fence_gate", Some(Item::FenceGate)),
+        ("sandbox:stone_hammer", Some(Item::StoneHammer)),
+        ("sandbox:stone_chisel", Some(Item::StoneChisel)),
+        ("sandbox:stone_waymarker", Some(Item::StoneWaymarker)),
+        ("sandbox:stone_mortar", Some(Item::StoneMortar)),
+        ("sandbox:coarse_flour", Some(Item::CoarseFlour)),
+        ("sandbox:flatbread", Some(Item::Flatbread)),
         ("sandbox:stone_hoe", Some(Item::Hoe)),
         ("sandbox:seeds", Some(Item::Seeds)),
     ];

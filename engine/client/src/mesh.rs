@@ -61,7 +61,8 @@ impl Voxel for Cell {
                 | CROP
                 | YOUNG_CROP
                 | RIPE_CROP
-                | content::FARM_TABLE,
+                | content::FARM_TABLE
+                | content::STONE_MORTAR,
             ) => VoxelVisibility::Empty,
             Some(state)
                 if content::is_flower(state)
@@ -953,6 +954,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                             block,
                             FIRE | WILD_GRASS
                                 | content::FARM_TABLE
+                                | content::STONE_MORTAR
                                 | FERN
                                 | BUSH
                                 | SEAGRASS
@@ -982,6 +984,12 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                         GLASS_PANE => pane(vertices, cells, minimum, base),
                         content::FARM_TABLE => {
                             vertices.extend(farm_table_model().iter().map(|vertex| Vertex {
+                                position: std::array::from_fn(|i| vertex.position[i] + base[i]),
+                                ..*vertex
+                            }));
+                        }
+                        content::STONE_MORTAR => {
+                            vertices.extend(stone_mortar_model().iter().map(|vertex| Vertex {
                                 position: std::array::from_fn(|i| vertex.position[i] + base[i]),
                                 ..*vertex
                             }));
@@ -1933,6 +1941,22 @@ pub(crate) fn fence_geometry(
     }
 }
 
+pub(crate) fn stone_mortar_model() -> &'static [Vertex] {
+    static MODEL: OnceLock<Vec<Vertex>> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        let mut vertices = vessel_geometry(include_str!("../assets/t0/stone-mortar.json"));
+        for vertex in &mut vertices {
+            let normal_y = match vertex.layer {
+                1 => 1,
+                2 => -1,
+                _ => 0,
+            };
+            vertex.layer = crate::materials::face_layer(content::STONE_MORTAR, normal_y);
+        }
+        vertices
+    })
+}
+
 pub(crate) fn cutting_board_model() -> &'static [Vertex] {
     static BOARD: OnceLock<Vec<Vertex>> = OnceLock::new();
     BOARD.get_or_init(|| {
@@ -2160,8 +2184,8 @@ fn vessel_geometry(source: &str) -> Vec<Vertex> {
                     origin + turn * (position - origin)
                 });
                 let layer = match source.texture.as_str() {
-                    "#pot_bottom" | "#bed_top" | "#tabletop" => 1,
-                    "#2" | "#bed_base" | "#board" => 2,
+                    "#pot_bottom" | "#bed_top" | "#tabletop" | "#mortar_top" => 1,
+                    "#2" | "#bed_base" | "#board" | "#mortar_bottom" => 2,
                     _ => 0,
                 };
                 vertices.push(Vertex {

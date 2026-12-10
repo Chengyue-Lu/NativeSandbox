@@ -1676,9 +1676,16 @@ impl App {
             }
             KeyCode::F4 if survival => {
                 if self.game.is_stone_age() {
+                    let inventory = self.game.survival().expect("survival mode").inventory();
+                    self.recipe_item = inventory.slots()[slot]
+                        .map(|stack| stack.item)
+                        .filter(|&item| hud::stonework_has_item(item));
                     self.recipes_open = true;
-                    self.recipe_item = None;
-                    self.recipe = 0;
+                    self.recipe = if self.recipe_item.is_some() {
+                        hud::STONEWORK_PAGE
+                    } else {
+                        0
+                    };
                     return;
                 }
                 let inventory = self.game.survival().expect("survival mode").inventory();
@@ -1700,6 +1707,7 @@ impl App {
                     .survival()
                     .and_then(|mode| mode.stone_age_progress())
                 {
+                    self.recipe_item = None;
                     self.recipe = hud::next_stone_age_page(
                         self.recipe,
                         key == KeyCode::BracketRight,

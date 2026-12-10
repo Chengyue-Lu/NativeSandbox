@@ -165,6 +165,26 @@ impl Probe {
                     probe.status = "Place whole fish or bone-in mutton".into();
                 }
             }
+            if let Some(direction) = engine_core::content::waymarker_direction(state) {
+                probe.name = "Stone waymarker".into();
+                probe.status = format!("Points {direction}");
+            }
+            if state == engine_core::content::STONE_MORTAR {
+                probe.name = "Stone mortar".into();
+                if let Some(job) = mode.workbench(hit.block) {
+                    probe.progress = (job.remaining != 0)
+                        .then(|| f32::from(job.elapsed) / f32::from(job.duration()));
+                    probe.slots.extend(job.output.map(Some));
+                    probe.status = if job.output.is_some() {
+                        "Flour ready"
+                    } else {
+                        "Grinding"
+                    }
+                    .into();
+                } else {
+                    probe.status = "Right-click to grind wheat".into();
+                }
+            }
             if let Some(water) = mode.jar_water(hit.block) {
                 probe.status = water.label();
             }
@@ -1821,6 +1841,7 @@ impl Canvas {
         static CHEST: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static FARM_TABLE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static CUTTING_BOARD: OnceLock<Vec<HudVertex>> = OnceLock::new();
+        static STONE_MORTAR: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static FENCE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static GATE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         match state {
@@ -1852,6 +1873,15 @@ impl Canvas {
                     crate::mesh::cutting_board_model,
                     1.0 / 16.0,
                     &CUTTING_BOARD,
+                );
+                return;
+            }
+            engine_core::content::STONE_MORTAR => {
+                self.custom_block_icon(
+                    [x, y, size],
+                    crate::mesh::stone_mortar_model,
+                    0.625,
+                    &STONE_MORTAR,
                 );
                 return;
             }
@@ -2337,6 +2367,7 @@ impl Canvas {
             let grid_title = match station {
                 CraftingStation::Player => Some("Crafting"),
                 CraftingStation::FarmTable(_) => Some("Farm table"),
+                CraftingStation::Mortar(_) => Some("Stone mortar"),
                 _ => None,
             };
             if let Some(title) = grid_title {
@@ -2449,6 +2480,17 @@ impl Canvas {
                 x + 14.0 * s,
                 baseline + 12.0 * s,
                 "Strawberry + carrot + bowl for a plate",
+                text_color,
+            );
+        }
+        if work.bench_preview(station).is_none()
+            && bench.is_none()
+            && matches!(station, CraftingStation::Mortar(_))
+        {
+            self.text(
+                x + 14.0 * s,
+                baseline,
+                "Grind wheat into coarse flour",
                 text_color,
             );
         }
@@ -2646,9 +2688,123 @@ pub(crate) fn next_stone_age_page(
     forward: bool,
     progress: &engine_core::StoneAgeProgress,
 ) -> usize {
-    let count = 2 + usize::from(progress.complete());
-    let step = if forward { 1 } else { count - 1 };
-    (page.min(count - 1) + step) % count
+    let pages = if progress.complete() {
+        &[0, 1, STONEWORK_PAGE, 2][..]
+    } else {
+        &[0, 1, STONEWORK_PAGE][..]
+    };
+    let index = pages
+        .iter()
+        .position(|candidate| *candidate == page)
+        .unwrap_or(0);
+    let step = if forward { 1 } else { pages.len() - 1 };
+    pages[(index + step) % pages.len()]
+}
+
+pub(crate) const STONEWORK_PAGE: usize = 3;
+
+const STONEWORK_OUTPUTS: [Item; 7] = [
+    Item::StoneHammer,
+    Item::Pebble,
+    Item::StoneChisel,
+    Item::StoneWaymarker,
+    Item::StoneMortar,
+    Item::CoarseFlour,
+    Item::Flatbread,
+];
+
+fn stonework_uses(output: Item, item: Item) -> bool {
+    output == item
+        || engine_core::stoneworking_grid(output).is_some_and(|grid| {
+            grid.contains(&Some(item))
+                || item == Item::Cobblestone && grid.contains(&Some(Item::Stone))
+        })
+        || matches!(
+            (output, item),
+            (Item::CoarseFlour, Item::Wheat | Item::StoneMortar)
+                | (Item::Flatbread, Item::CoarseFlour | Item::BoiledWaterCup)
+        )
+}
+
+pub(crate) fn stonework_has_item(item: Item) -> bool {
+    STONEWORK_OUTPUTS
+        .into_iter()
+        .any(|output| stonework_uses(output, item))
+}
+
+fn t0_stonework_guide(canvas: &mut Canvas, item: Option<Item>) {
+    let s = canvas.scale;
+    let [x, width] = recipe_panel(canvas.size[0], s);
+    let heading = item.map_or_else(
+        || "Stone Age  /  Stonework".to_owned(),
+        |item| format!("Stonework  /  {}", item.label()),
+    );
+    let outputs: Vec<_> = STONEWORK_OUTPUTS
+        .into_iter()
+        .filter(|&output| item.is_none_or(|item| stonework_uses(output, item)))
+        .collect();
+    canvas.rect(
+        x,
+        12.0,
+        width,
+        (50.0 + outputs.len() as f32 * 39.0) * s,
+        PANEL,
+    );
+    let left = x + 9.0 * s;
+    canvas.text(left, 12.0 + 8.0 * s, &heading, ACTIVE);
+    for (row, output) in outputs.iter().copied().enumerate() {
+        let y = 12.0 + (23.0 + row as f32 * 39.0) * s;
+        let draw_cell = |canvas: &mut Canvas, cell: usize, item: Option<Item>| {
+            let cell = [
+                left + (cell % 3) as f32 * 11.0 * s,
+                y + (cell / 3) as f32 * 11.0 * s,
+                10.0 * s,
+                10.0 * s,
+            ];
+            canvas.rect(cell[0], cell[1], cell[2], cell[3], [0.17, 0.20, 0.20, 1.0]);
+            if let Some(item) = item {
+                canvas.catalog_icon(cell, item);
+            }
+        };
+        if let Some(grid) = engine_core::stoneworking_grid(output) {
+            for (cell, item) in grid.into_iter().enumerate() {
+                draw_cell(canvas, cell, item);
+            }
+        } else {
+            let input = match output {
+                Item::CoarseFlour => [Some(Item::Wheat), None],
+                _ => [Some(Item::CoarseFlour), Some(Item::BoiledWaterCup)],
+            };
+            for (cell, item) in input.into_iter().enumerate() {
+                if item.is_some() {
+                    draw_cell(canvas, cell + 3, item);
+                }
+            }
+        }
+        let result_x = left + 42.0 * s;
+        canvas.catalog_icon([result_x, y, 14.0 * s, 14.0 * s], output);
+        let text_x = result_x + 18.0 * s;
+        let title = if output == Item::Pebble {
+            "2 Pebbles"
+        } else {
+            output.label()
+        };
+        let hint = match output {
+            Item::Pebble => "Workbench   Wears hammer",
+            Item::StoneWaymarker => "Workbench   Wears chisel",
+            Item::CoarseFlour => "Mortar   Grind wheat",
+            Item::Flatbread => "Campfire   Add boiled water",
+            _ => "Workbench",
+        };
+        canvas.text(text_x, y + 2.0 * s, title, TEXT);
+        canvas.text(text_x, y + 15.0 * s, hint, MUTED);
+    }
+    canvas.text(
+        left,
+        12.0 + (29.0 + outputs.len() as f32 * 39.0) * s,
+        "[ ] Browse    F4 Held item",
+        MUTED,
+    );
 }
 
 fn t0_status_guide(canvas: &mut Canvas, survival: &engine_core::Survival) {
@@ -2961,7 +3117,11 @@ pub fn compose(
         }
     }
 
-    if let Some(progress) = survival.stone_age_progress()
+    if let Some((STONEWORK_PAGE, item)) = recipes
+        && survival.stone_age_progress().is_some()
+    {
+        t0_stonework_guide(&mut canvas, item);
+    } else if let Some(progress) = survival.stone_age_progress()
         && let (Some(field), Some(kiln)) = (progress.first_sown, progress.first_pottery)
         && recipes.is_some_and(|(page, _)| page == 2)
     {
@@ -3340,8 +3500,8 @@ mod icon_tests {
                 first_pottery: pottery,
                 ..StoneAgeProgress::default()
             };
-            assert_eq!(next_stone_age_page(0, false, &progress), 1);
-            assert_eq!(next_stone_age_page(1, true, &progress), 0);
+            assert_eq!(next_stone_age_page(0, false, &progress), STONEWORK_PAGE);
+            assert_eq!(next_stone_age_page(1, true, &progress), STONEWORK_PAGE);
         }
         let ready = StoneAgeProgress {
             first_sown: Some(at),
@@ -3350,7 +3510,8 @@ mod icon_tests {
         };
         assert_eq!(next_stone_age_page(0, false, &ready), 2);
         assert_eq!(next_stone_age_page(0, true, &ready), 1);
-        assert_eq!(next_stone_age_page(1, true, &ready), 2);
+        assert_eq!(next_stone_age_page(1, true, &ready), STONEWORK_PAGE);
+        assert_eq!(next_stone_age_page(STONEWORK_PAGE, true, &ready), 2);
         assert_eq!(next_stone_age_page(2, true, &ready), 0);
     }
 
