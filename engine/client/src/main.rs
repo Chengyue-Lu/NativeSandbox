@@ -757,6 +757,23 @@ impl App {
             }
             return Ok(());
         }
+        if self.handbook.open
+            && let Some(progress) = self
+                .game
+                .survival()
+                .and_then(|mode| mode.stone_age_progress())
+            && let Some(loaded) = &mut self.window
+        {
+            let screen = hud::handbook::screen(
+                loaded.renderer.size(),
+                &self.game,
+                &self.handbook,
+                progress,
+                self.cursor,
+            );
+            loaded.renderer.draw_menu(&screen)?;
+            return Ok(());
+        }
         let now = Instant::now();
         let hotbar_position = self.hotbar_position(now);
         let blend = if self.paused || self.pause_menu.is_some() || self.capture.is_some() {
@@ -883,7 +900,6 @@ impl App {
             self.pickup_pops
                 .map(|pop| pop.and_then(|pop| pop.amount(now))),
             self.recipes_open.then_some((self.recipe, self.recipe_item)),
-            &self.handbook,
             notice,
             self.module_manifest.is_some(),
             debug,
@@ -1556,6 +1572,8 @@ impl App {
             }
         }
         if self.game.survival().is_some_and(|mode| !mode.is_alive()) {
+            self.handbook.open = false;
+            self.handbook.release_drag();
             self.cancel_eating();
             if matches!(self.inventory, Some(CraftingStation::Chest(_))) {
                 self.close_inventory();
@@ -1776,43 +1794,15 @@ impl App {
             self.map_key(key, None);
             return;
         }
+        if self.handbook.open {
+            self.handbook_key(key);
+            return;
+        }
         if key == KeyCode::KeyM
             && self.inventory.is_none()
             && self.game.survival().is_some_and(|mode| mode.is_alive())
         {
-            self.map.observe(&self.game, false);
-            let mut view = MapView::new(self.game.player(), self.input.captured);
-            if self.recipes_open
-                && let Some(progress) = self
-                    .game
-                    .survival()
-                    .and_then(|mode| mode.stone_age_progress())
-                && let Some(loaded) = &self.window
-            {
-                let seed_source = self.recipe == 0
-                    && self.handbook.detail
-                    && self.handbook.current(progress) == Some(engine_core::StoneAgeTask::SeedTrip);
-                let target = if self.recipe == 2 {
-                    progress.first_sown
-                } else if seed_source {
-                    progress.foraged_seed().map(|seed| seed.source)
-                } else {
-                    None
-                };
-                if let Some(BlockPosition([x, _, z])) = target {
-                    if let Some(position) = self.map.marker_near([x, z]) {
-                        view.locate(
-                            &mut self.map,
-                            position,
-                            hud::MapLayout::new(loaded.renderer.size()).rows,
-                        );
-                    } else if seed_source {
-                        view.center = [x as f32 + 0.5, z as f32 + 0.5];
-                    }
-                }
-            }
-            self.map_view = Some(view);
-            self.set_capture(false);
+            self.open_map_at(None);
             return;
         }
         if self.paused
@@ -1856,7 +1846,8 @@ impl App {
             }
             return;
         }
-        if self.recipes_open && self.game.is_stone_age() && self.handbook_key(key) {
+        if self.recipes_open && self.game.is_stone_age() && key == KeyCode::Escape {
+            self.recipes_open = false;
             return;
         }
         if let Some(number) = number {
@@ -1890,13 +1881,11 @@ impl App {
             KeyCode::F10 if self.module_manifest.is_some() => self
                 .input
                 .push(Action::Survival(SurvivalAction::DeployModuleSmelter)),
+            KeyCode::KeyL if self.game.is_stone_age() => self.open_handbook(),
             KeyCode::Tab if survival => {
+                self.recipes_open = !self.recipes_open || self.recipe_item.is_some();
                 if self.game.is_stone_age() {
-                    self.open_handbook();
-                    self.recipe = 0;
-                    self.handbook.detail = false;
-                } else {
-                    self.recipes_open = !self.recipes_open || self.recipe_item.is_some();
+                    self.recipe = hud::STATUS_PAGE;
                 }
                 self.recipe_item = None;
             }
@@ -1910,8 +1899,8 @@ impl App {
                     if let Some((item, tab)) = topic {
                         self.open_pack_lookup(item, tab);
                     } else {
-                        self.open_handbook();
-                        self.recipe = 0;
+                        self.recipes_open = true;
+                        self.recipe = hud::STATUS_PAGE;
                     }
                     return;
                 }
@@ -1929,18 +1918,12 @@ impl App {
             KeyCode::BracketLeft | KeyCode::BracketRight
                 if self.recipes_open && self.game.is_stone_age() =>
             {
-                if let Some(progress) = self
-                    .game
-                    .survival()
-                    .and_then(|mode| mode.stone_age_progress())
-                {
-                    self.recipe_item = None;
-                    self.recipe = hud::next_stone_age_page(
-                        self.recipe,
-                        key == KeyCode::BracketRight,
-                        progress,
-                    );
-                }
+                self.recipe_item = None;
+                self.recipe = if self.recipe == hud::STATUS_PAGE {
+                    hud::STONEWORK_PAGE
+                } else {
+                    hud::STATUS_PAGE
+                };
             }
             KeyCode::BracketLeft if self.recipes_open && !self.game.is_stone_age() => {
                 self.cycle_recipe(false)
@@ -2053,89 +2036,154 @@ impl App {
         self.sync_text_ime();
     }
 
-    fn open_handbook(&mut self) {
-        if !self.recipes_open {
-            self.handbook.return_to_capture = self.input.captured;
+    fn open_map_at(&mut self, target: Option<BlockPosition>) {
+        self.map.observe(&self.game, false);
+        let mut view = MapView::new(self.game.player(), self.input.captured);
+        if let Some(BlockPosition([x, _, z])) = target {
+            if let Some(position) = self.map.marker_near([x, z])
+                && let Some(loaded) = &self.window
+            {
+                view.locate(
+                    &mut self.map,
+                    position,
+                    hud::MapLayout::new(loaded.renderer.size()).rows,
+                );
+            } else {
+                view.center = [x as f32 + 0.5, z as f32 + 0.5];
+            }
         }
-        self.recipes_open = true;
+        self.map_view = Some(view);
         self.set_capture(false);
     }
 
-    fn handbook_key(&mut self, key: KeyCode) -> bool {
-        use engine_core::StoneAgeTask;
-        if matches!(key, KeyCode::Tab | KeyCode::Escape) {
-            self.recipes_open = false;
-            self.recipe_item = None;
-            let capture = std::mem::take(&mut self.handbook.return_to_capture);
-            self.set_capture(capture);
-            return true;
+    fn open_handbook(&mut self) {
+        if !self.game.survival().is_some_and(|mode| mode.is_alive()) {
+            return;
         }
-        if key == KeyCode::Backspace && self.recipe != 0 {
-            self.recipe = 0;
-            self.recipe_item = None;
-            return true;
-        }
-        if let Some(progress) = self
+        self.handbook.open = true;
+        self.handbook.return_to_capture = self.input.captured;
+        self.recipes_open = false;
+        self.set_capture(false);
+    }
+
+    fn close_handbook(&mut self) {
+        self.handbook.open = false;
+        self.handbook.release_drag();
+        let capture = std::mem::take(&mut self.handbook.return_to_capture);
+        self.set_capture(capture);
+    }
+
+    fn handbook_action(&mut self) {
+        use engine_core::StoneAgeTask::{Farming, SeedTrip};
+        use hud::handbook::Chapter;
+        let Some(progress) = self
             .game
             .survival()
             .and_then(|mode| mode.stone_age_progress())
-            && self.recipe == 0
-        {
-            match key {
-                KeyCode::ArrowUp | KeyCode::ArrowDown if !self.handbook.detail => {
-                    self.handbook
-                        .move_selection(progress, key == KeyCode::ArrowDown);
-                    return true;
-                }
-                KeyCode::KeyV => {
-                    self.handbook.toggle_filter(progress);
-                    return true;
-                }
-                KeyCode::Backspace => {
-                    self.handbook.detail = false;
-                    return true;
-                }
-                KeyCode::KeyB => {
-                    if let Some(task) = self.handbook.current(progress) {
-                        self.input
-                            .push(Action::Survival(SurvivalAction::ToggleTaskFavorite(task)));
+        else {
+            return;
+        };
+        if self.handbook.chapter == Chapter::Farming {
+            if let Some(field) = progress.first_sown {
+                self.open_map_at(Some(field));
+            }
+        } else if let Some(task) = self.handbook.current(progress) {
+            if !self.handbook.detail {
+                self.handbook.select(task);
+                return;
+            }
+            match task {
+                Farming => self.handbook.select_chapter(Chapter::Farming, progress),
+                SeedTrip => {
+                    if let Some(source) = progress.foraged_seed() {
+                        self.open_map_at(Some(source.source));
                     }
-                    return true;
                 }
-                KeyCode::Enter | KeyCode::NumpadEnter => {
-                    if let Some(task) = self.handbook.current(progress) {
-                        if !self.handbook.detail {
-                            self.handbook.selected = task;
-                            self.handbook.detail = true;
-                        } else {
-                            match task {
-                                StoneAgeTask::Farming if progress.complete() => self.recipe = 2,
-                                StoneAgeTask::SeedTrip if progress.foraged_seed().is_some() => {
-                                    self.press(KeyCode::KeyM)
-                                }
-                                _ => {
-                                    if let Some(item) = hud::handbook::lookup_item(task) {
-                                        self.open_pack_lookup(item, hud::lookup::Tab::Obtain);
-                                    }
-                                }
-                            }
-                        }
+                _ => {
+                    if let Some(item) = hud::handbook::lookup_item(task) {
+                        self.open_pack_lookup(item, hud::lookup::Tab::Obtain);
                     }
-                    return true;
                 }
-                _ => {}
             }
         }
-        !matches!(
-            key,
-            KeyCode::BracketLeft
-                | KeyCode::BracketRight
-                | KeyCode::F3
-                | KeyCode::F4
-                | KeyCode::F5
-                | KeyCode::F6
-                | KeyCode::F11
-        )
+    }
+
+    fn handbook_key(&mut self, key: KeyCode) {
+        if key == KeyCode::KeyL || (key == KeyCode::Escape && !self.handbook.detail) {
+            self.close_handbook();
+            return;
+        }
+        let Some(progress) = self
+            .game
+            .survival()
+            .and_then(|mode| mode.stone_age_progress())
+        else {
+            return;
+        };
+        match key {
+            KeyCode::Escape | KeyCode::Backspace => self.handbook.detail = false,
+            KeyCode::BracketLeft | KeyCode::BracketRight => self
+                .handbook
+                .cycle_chapter(progress, key == KeyCode::BracketRight),
+            KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::ArrowUp | KeyCode::ArrowDown
+                if !self.handbook.detail =>
+            {
+                self.handbook.move_selection(
+                    progress,
+                    matches!(key, KeyCode::ArrowRight | KeyCode::ArrowDown),
+                );
+            }
+            KeyCode::KeyV => self.handbook.toggle_filter(),
+            KeyCode::KeyB => {
+                if let Some(task) = self.handbook.current(progress) {
+                    self.input
+                        .push(Action::Survival(SurvivalAction::ToggleTaskFavorite(task)));
+                }
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => self.handbook_action(),
+            KeyCode::KeyM if self.handbook.chapter == hud::handbook::Chapter::Farming => {
+                self.handbook_action()
+            }
+            KeyCode::KeyM
+                if self.handbook.current(progress) == Some(engine_core::StoneAgeTask::SeedTrip) =>
+            {
+                if let Some(source) = progress.foraged_seed() {
+                    self.open_map_at(Some(source.source));
+                }
+            }
+            KeyCode::F5 => self.save_requested = true,
+            _ => (),
+        }
+    }
+
+    fn handbook_click(&mut self) {
+        use hud::handbook::Click;
+        let Some((cursor, window)) = self.cursor.zip(self.window.as_ref()) else {
+            return;
+        };
+        let Some(progress) = self
+            .game
+            .survival()
+            .and_then(|mode| mode.stone_age_progress())
+        else {
+            return;
+        };
+        match hud::handbook::click_at(window.renderer.size(), cursor, &self.handbook, progress) {
+            Click::Chapter(chapter) => self.handbook.select_chapter(chapter, progress),
+            Click::Task(task) => self.handbook.select(task),
+            Click::Filter => self.handbook.toggle_filter(),
+            Click::Reset => self.handbook.reset(),
+            Click::Favorite => self.handbook_key(KeyCode::KeyB),
+            Click::Action => self.handbook_action(),
+            Click::Back => self.handbook.detail = false,
+            Click::Close => self.close_handbook(),
+            Click::Pan => {
+                self.handbook.start_drag(cursor);
+                return;
+            }
+            Click::None => return,
+        }
+        self.button_sound();
     }
 
     fn sync_text_ime(&mut self) {
@@ -2196,7 +2244,7 @@ impl App {
     }
 
     fn open_pack_lookup(&mut self, item: Item, tab: hud::lookup::Tab) {
-        let return_to_handbook = self.recipes_open && self.game.is_stone_age();
+        let return_to_handbook = std::mem::take(&mut self.handbook.open);
         self.open_inventory(CraftingStation::Player);
         self.lookup.return_to_handbook = return_to_handbook;
         self.lookup.sync(&self.game);
@@ -2266,6 +2314,7 @@ impl App {
             return false;
         };
         match key {
+            KeyCode::Escape if self.lookup.return_to_handbook => self.close_inventory(),
             KeyCode::Escape if self.lookup.is_open() => self.lookup.close(),
             KeyCode::Backspace if self.lookup.is_open() => {
                 self.lookup.activate(hud::lookup::Action::Back, false);
@@ -2314,7 +2363,7 @@ impl App {
         self.sync_text_ime();
         self.input.push(Action::Survival(action));
         if std::mem::take(&mut self.lookup.return_to_handbook) {
-            self.recipes_open = true;
+            self.handbook.open = true;
         } else if std::mem::take(&mut self.return_to_capture) {
             self.set_capture(true);
         }
@@ -2730,6 +2779,7 @@ impl ApplicationHandler for App {
                 self.save_requested = true;
             }
             WindowEvent::Focused(false) => {
+                self.handbook.release_drag();
                 self.modifiers = ModifiersState::empty();
                 self.pack_press = None;
                 self.catalog.blur();
@@ -2749,6 +2799,12 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                if self.handbook.open
+                    && self.map_view.is_none()
+                    && let Some(loaded) = &self.window
+                {
+                    self.handbook.drag_to(loaded.renderer.size(), position);
+                }
                 if let Some(view) = &mut self.map_view
                     && view.dragging
                     && let Some(previous) = self.cursor
@@ -2862,21 +2918,6 @@ impl ApplicationHandler for App {
                 if system_modifier(self.modifiers) && !sprint_control {
                     return;
                 }
-                if event.repeat
-                    && self.game.is_stone_age()
-                    && (key == KeyCode::Tab
-                        || self.recipes_open
-                            && matches!(
-                                key,
-                                KeyCode::Escape
-                                    | KeyCode::Enter
-                                    | KeyCode::NumpadEnter
-                                    | KeyCode::KeyB
-                                    | KeyCode::KeyV
-                            ))
-                {
-                    return;
-                }
                 if self.input.captured {
                     self.input.keys.insert(key);
                 }
@@ -2968,6 +3009,15 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            WindowEvent::MouseWheel { delta, .. } if self.handbook.open => {
+                if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref()) {
+                    let lines = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        MouseScrollDelta::PixelDelta(pos) => (pos.y / 45.0) as f32,
+                    };
+                    self.handbook.zoom_at(loaded.renderer.size(), cursor, lines);
+                }
+            }
             WindowEvent::MouseWheel { delta, .. }
                 if self.game.survival().is_some() && self.inventory.is_none() =>
             {
@@ -3003,6 +3053,15 @@ impl ApplicationHandler for App {
                     }
                 }
                 self.sync_text_ime();
+            }
+            WindowEvent::MouseInput { state, button, .. } if self.handbook.open => {
+                if button == MouseButton::Left {
+                    if state == ElementState::Pressed {
+                        self.handbook_click();
+                    } else {
+                        self.handbook.release_drag();
+                    }
+                }
             }
             WindowEvent::MouseInput { state, button, .. } if self.inventory.is_some() => {
                 if !matches!(button, MouseButton::Left | MouseButton::Right) {
@@ -3123,34 +3182,6 @@ impl ApplicationHandler for App {
                     {
                         self.button_sound();
                         self.press(KeyCode::KeyP);
-                        return;
-                    }
-                    if self.recipes_open && self.game.is_stone_age() {
-                        if self.recipe == 0
-                            && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
-                            && let Some(progress) = self
-                                .game
-                                .survival()
-                                .and_then(|mode| mode.stone_age_progress())
-                        {
-                            match hud::handbook::click_at(
-                                loaded.renderer.size(),
-                                cursor,
-                                &self.handbook,
-                                progress,
-                            ) {
-                                Some(hud::handbook::Click::Card(task)) => {
-                                    self.handbook.selected = task;
-                                    self.handbook.detail = true;
-                                    self.button_sound();
-                                }
-                                Some(hud::handbook::Click::Key(key)) => {
-                                    self.button_sound();
-                                    self.press(key);
-                                }
-                                _ => {}
-                            }
-                        }
                         return;
                     }
                     if self.recipes_open

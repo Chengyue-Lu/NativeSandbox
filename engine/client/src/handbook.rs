@@ -1,261 +1,508 @@
-use engine_core::{StoneAgeProgress, StoneAgeTask, content::Item};
-use winit::{dpi::PhysicalPosition, keyboard::KeyCode};
+use engine_core::{Game, StoneAgeProgress, StoneAgeTask as Task, content::Item};
+use winit::dpi::PhysicalPosition;
 
-use super::{ACTIVE, Canvas, MUTED, PANEL, TEXT, inside, overlay_scale, recipe_panel};
+use super::{ACTIVE, Canvas, MUTED, TEXT, inside};
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Chapter {
+    #[default]
+    Settlement,
+    Camp,
+    Farming,
+}
+
+impl Chapter {
+    const ALL: [Self; 3] = [Self::Settlement, Self::Camp, Self::Farming];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Settlement => "落脚",
+            Self::Camp => "营地支线",
+            Self::Farming => "农耕",
+        }
+    }
+}
+
+struct Node {
+    task: Task,
+    chapter: Chapter,
+    point: [f32; 2],
+    title: &'static str,
+    icon: Item,
+}
+
+use Chapter::{Camp, Settlement};
+use Task::*;
+const NODES: [Node; 15] = [
+    Node {
+        task: Tool,
+        chapter: Settlement,
+        point: [0.0, -106.0],
+        title: "做一件小石工具",
+        icon: Item::CrudeStoneTool,
+    },
+    Node {
+        task: Workbench,
+        chapter: Settlement,
+        point: [0.0, -38.0],
+        title: "雕一张工作台",
+        icon: Item::CraftingTable,
+    },
+    Node {
+        task: Water,
+        chapter: Settlement,
+        point: [-145.0, 34.0],
+        title: "烧第一杯水",
+        icon: Item::BoiledWaterCup,
+    },
+    Node {
+        task: Pottery,
+        chapter: Settlement,
+        point: [0.0, 34.0],
+        title: "烧出第一件陶器",
+        icon: Item::CeramicJar,
+    },
+    Node {
+        task: SeedTrip,
+        chapter: Settlement,
+        point: [145.0, -38.0],
+        title: "带回一种野生种源",
+        icon: Item::Seeds,
+    },
+    Node {
+        task: Sowing,
+        chapter: Settlement,
+        point: [145.0, 34.0],
+        title: "种下第一株作物",
+        icon: Item::Hoe,
+    },
+    Node {
+        task: Farming,
+        chapter: Settlement,
+        point: [72.0, 104.0],
+        title: "迈入农耕",
+        icon: Item::FarmTable,
+    },
+    Node {
+        task: Fishing,
+        chapter: Camp,
+        point: [-140.0, -84.0],
+        title: "用鱼叉捕鱼",
+        icon: Item::StoneFishingSpear,
+    },
+    Node {
+        task: Meal,
+        chapter: Camp,
+        point: [-140.0, -3.0],
+        title: "吃上一顿热食",
+        icon: Item::FishStew,
+    },
+    Node {
+        task: Charcoal,
+        chapter: Camp,
+        point: [0.0, -84.0],
+        title: "烧制木炭",
+        icon: Item::Charcoal,
+    },
+    Node {
+        task: Refractory,
+        chapter: Camp,
+        point: [0.0, -3.0],
+        title: "烧制高温砖",
+        icon: Item::RefractoryBrick,
+    },
+    Node {
+        task: Pen,
+        chapter: Camp,
+        point: [140.0, -84.0],
+        title: "引动物入圈",
+        icon: Item::FenceGate,
+    },
+    Node {
+        task: SeedSaving,
+        chapter: Camp,
+        point: [-140.0, 82.0],
+        title: "留下大豆种子",
+        icon: Item::Soybean,
+    },
+    Node {
+        task: Crossbreeding,
+        chapter: Camp,
+        point: [0.0, 82.0],
+        title: "记录一次配种",
+        icon: Item::FarmTable,
+    },
+    Node {
+        task: FruitPlate,
+        chapter: Camp,
+        point: [140.0, 82.0],
+        title: "准备果蔬拼盘",
+        icon: Item::FruitPlate,
+    },
+];
+const LINKS: [(Task, Task); 9] = [
+    (Tool, Workbench),
+    (Workbench, Water),
+    (Workbench, Pottery),
+    (Workbench, Sowing),
+    (SeedTrip, Sowing),
+    (Pottery, Farming),
+    (Sowing, Farming),
+    (Fishing, Meal),
+    (Charcoal, Refractory),
+];
+
+fn node(task: Task) -> &'static Node {
+    NODES
+        .iter()
+        .find(|n| n.task == task)
+        .expect("every task has a node")
+}
+
 pub(crate) struct View {
-    pub selected: StoneAgeTask,
+    pub open: bool,
+    pub selected: Task,
     pub detail: bool,
-    pub favorites_only: bool,
+    pub chapter: Chapter,
     pub return_to_capture: bool,
+    favorites_only: bool,
+    center: [f32; 2],
+    zoom: f32,
+    drag: Option<PhysicalPosition<f64>>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            open: false,
+            selected: Tool,
+            detail: false,
+            chapter: Settlement,
+            return_to_capture: false,
+            favorites_only: false,
+            center: [0.0; 2],
+            zoom: 1.0,
+            drag: None,
+        }
+    }
 }
 
 impl View {
     fn visible<'a>(
         &self,
         progress: &'a StoneAgeProgress,
-    ) -> impl Iterator<Item = StoneAgeTask> + use<'a> {
-        let favorites_only = self.favorites_only;
-        StoneAgeTask::ALL
-            .into_iter()
-            .filter(move |&task| !favorites_only || progress.favorite(task))
+    ) -> impl Iterator<Item = &'static Node> + Clone + use<'a> {
+        let chapter = self.chapter;
+        let favorites = self.favorites_only;
+        NODES.iter().filter(move |entry| {
+            entry.chapter == chapter && (!favorites || progress.favorite(entry.task))
+        })
     }
 
-    pub fn current(&self, progress: &StoneAgeProgress) -> Option<StoneAgeTask> {
-        if !self.favorites_only || progress.favorite(self.selected) {
-            Some(self.selected)
-        } else {
-            self.visible(progress).next()
+    pub fn current(&self, progress: &StoneAgeProgress) -> Option<Task> {
+        let mut visible = self.visible(progress);
+        visible
+            .clone()
+            .find(|n| n.task == self.selected)
+            .or_else(|| visible.next())
+            .map(|n| n.task)
+    }
+
+    pub fn select_chapter(&mut self, chapter: Chapter, progress: &StoneAgeProgress) {
+        if chapter == Chapter::Farming && !progress.complete() {
+            self.favorites_only = false;
+            self.select(Farming);
+            return;
         }
-    }
-
-    pub fn move_selection(&mut self, progress: &StoneAgeProgress, forward: bool) {
-        let mut previous = None;
-        let mut found = false;
-        let current = self.current(progress);
-        for task in self.visible(progress) {
-            if Some(task) == current {
-                found = true;
-                if !forward {
-                    if let Some(previous) = previous {
-                        self.selected = previous;
-                    }
-                    return;
-                }
-            } else if found {
-                self.selected = task;
-                return;
-            }
-            previous = Some(task);
-        }
-    }
-
-    pub fn toggle_filter(&mut self, progress: &StoneAgeProgress) {
-        self.favorites_only = !self.favorites_only;
+        self.chapter = chapter;
         self.detail = false;
+        self.reset();
         if let Some(task) = self.current(progress) {
             self.selected = task;
         }
     }
-}
 
-pub(crate) enum Click {
-    Card(StoneAgeTask),
-    Key(KeyCode),
-    Inside,
-}
+    pub fn cycle_chapter(&mut self, progress: &StoneAgeProgress, forward: bool) {
+        let chapters = if progress.complete() {
+            &Chapter::ALL[..]
+        } else {
+            &Chapter::ALL[..2]
+        };
+        let index = chapters
+            .iter()
+            .position(|&chapter| chapter == self.chapter)
+            .unwrap_or(0);
+        let step = if forward { 1 } else { chapters.len() - 1 };
+        self.select_chapter(chapters[(index + step) % chapters.len()], progress);
+    }
 
-struct Layout {
-    panel: [f32; 4],
-    scale: f32,
-}
+    pub fn select(&mut self, task: Task) {
+        if self.chapter != node(task).chapter {
+            self.reset();
+        }
+        self.chapter = node(task).chapter;
+        self.selected = task;
+        self.detail = true;
+    }
 
-impl Layout {
-    fn new([width, height]: [f32; 2]) -> Self {
-        let scale = overlay_scale(width).min(((height - 24.0) / 212.0).max(0.5));
-        let [x, panel_width] = recipe_panel(width, scale);
-        Self {
-            panel: [x, 12.0, panel_width, 212.0 * scale],
-            scale,
+    pub fn move_selection(&mut self, progress: &StoneAgeProgress, forward: bool) {
+        let visible: Vec<_> = self.visible(progress).collect();
+        if visible.is_empty() {
+            return;
+        }
+        let index = visible
+            .iter()
+            .position(|n| n.task == self.selected)
+            .unwrap_or(0);
+        let step = if forward { 1 } else { visible.len() - 1 };
+        self.selected = visible[(index + step) % visible.len()].task;
+    }
+
+    pub fn toggle_filter(&mut self) {
+        self.favorites_only = !self.favorites_only;
+        self.detail = false;
+    }
+
+    pub fn reset(&mut self) {
+        self.center = [0.0; 2];
+        self.zoom = 1.0;
+        self.drag = None;
+    }
+
+    pub fn start_drag(&mut self, cursor: PhysicalPosition<f64>) {
+        self.drag = Some(cursor);
+    }
+
+    pub fn release_drag(&mut self) {
+        self.drag = None;
+    }
+
+    pub fn drag_to(&mut self, size: (u32, u32), cursor: PhysicalPosition<f64>) {
+        if let Some(previous) = self.drag.replace(cursor) {
+            let scale = Layout::new(size, self.detail).chart_scale() * self.zoom;
+            self.center[0] =
+                (self.center[0] + (cursor.x - previous.x) as f32 / scale).clamp(-320.0, 320.0);
+            self.center[1] =
+                (self.center[1] + (cursor.y - previous.y) as f32 / scale).clamp(-230.0, 230.0);
+        } else {
+            self.drag = None;
         }
     }
 
-    fn row(&self, index: usize) -> [f32; 4] {
-        let [x, y, width, _] = self.panel;
+    pub fn zoom_at(&mut self, size: (u32, u32), cursor: PhysicalPosition<f64>, lines: f32) {
+        let layout = Layout::new(size, self.detail);
+        if self.chapter == Chapter::Farming || !inside(layout.board, cursor) {
+            return;
+        }
+        let mid = center(layout.board);
+        let offset = [cursor.x as f32 - mid[0], cursor.y as f32 - mid[1]];
+        let old = self.zoom;
+        self.zoom = (old * 1.18_f32.powf(lines.clamp(-3.0, 3.0))).clamp(0.7, 1.85);
+        let adjustment = (self.zoom.recip() - old.recip()) / layout.chart_scale();
+        self.center = [
+            (self.center[0] + offset[0] * adjustment).clamp(-320.0, 320.0),
+            (self.center[1] + offset[1] * adjustment).clamp(-230.0, 230.0),
+        ];
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Click {
+    Chapter(Chapter),
+    Task(Task),
+    Favorite,
+    Filter,
+    Reset,
+    Action,
+    Back,
+    Close,
+    Pan,
+    None,
+}
+
+type Rect = [f32; 4];
+struct Layout {
+    scale: f32,
+    width: f32,
+    height: f32,
+    sidebar: Rect,
+    board: Rect,
+    detail: Rect,
+}
+
+impl Layout {
+    fn new((width, height): (u32, u32), detail: bool) -> Self {
+        let [width, height] = [width as f32, height as f32];
+        let s = (width / 900.0).min(height / 570.0).clamp(0.45, 2.0);
+        let side = 164.0 * s;
+        let drawer = if detail { 278.0 * s } else { 0.0 };
+        let y = 56.0 * s;
+        let h = (height - 100.0 * s).max(0.0);
+        Self {
+            scale: s,
+            width,
+            height,
+            sidebar: [12.0 * s, y, side, h],
+            board: [
+                (side + 24.0 * s),
+                y,
+                (width - side - drawer - 36.0 * s).max(0.0),
+                h,
+            ],
+            detail: [width - drawer - 6.0 * s, y, drawer, h],
+        }
+    }
+
+    fn chart_scale(&self) -> f32 {
+        (self.board[2] / 390.0)
+            .min(self.board[3] / 280.0)
+            .min(1.75 * self.scale)
+            .max(0.2)
+    }
+
+    fn chapter(&self, index: usize) -> Rect {
+        let [x, y, w, _] = self.sidebar;
         let s = self.scale;
         [
             x + 8.0 * s,
-            y + (23.0 + 11.4 * index as f32) * s,
-            width - 16.0 * s,
-            10.8 * s,
+            y + (14.0 + index as f32 * 42.0) * s,
+            w - 16.0 * s,
+            33.0 * s,
+        ]
+    }
+
+    fn filter(&self) -> Rect {
+        let [x, y, w, h] = self.sidebar;
+        let s = self.scale;
+        [x + 8.0 * s, y + h - 37.0 * s, w - 16.0 * s, 25.0 * s]
+    }
+
+    fn reset(&self) -> Rect {
+        let [x, y, w, h] = self.board;
+        let s = self.scale;
+        [x + w - 62.0 * s, y + h - 31.0 * s, 54.0 * s, 23.0 * s]
+    }
+
+    fn close(&self) -> Rect {
+        let s = self.scale;
+        [self.width - 70.0 * s, 13.0 * s, 55.0 * s, 28.0 * s]
+    }
+
+    fn back(&self) -> Rect {
+        let [x, y, w, _] = self.detail;
+        let s = self.scale;
+        [x + w - 60.0 * s, y + 12.0 * s, 48.0 * s, 24.0 * s]
+    }
+
+    fn favorite(&self) -> Rect {
+        let [x, y, _, h] = self.detail;
+        let s = self.scale;
+        [x + 12.0 * s, y + h - 39.0 * s, 78.0 * s, 27.0 * s]
+    }
+
+    fn action(&self, farming: bool) -> Rect {
+        let [x, y, w, h] = if farming { self.board } else { self.detail };
+        let s = self.scale;
+        [x + w - 136.0 * s, y + h - 39.0 * s, 124.0 * s, 27.0 * s]
+    }
+
+    fn node(&self, view: &View, entry: &Node) -> Rect {
+        let s = self.chart_scale() * view.zoom;
+        let [x, y] = center(self.board);
+        [
+            x + (entry.point[0] + view.center[0] - 18.0) * s,
+            y + (entry.point[1] + view.center[1] - 18.0) * s,
+            36.0 * s,
+            36.0 * s,
+        ]
+    }
+
+    fn link(&self, index: usize) -> Rect {
+        let [x, y, w, h] = self.detail;
+        let s = self.scale;
+        [
+            x + 12.0 * s,
+            y + h - (99.0 + index as f32 * 26.0) * s,
+            w - 24.0 * s,
+            22.0 * s,
         ]
     }
 }
 
+fn center([x, y, w, h]: Rect) -> [f32; 2] {
+    [x + w * 0.5, y + h * 0.5]
+}
+
+fn prerequisites(task: Task) -> &'static [Task] {
+    if task == Farming {
+        &[Pottery, Sowing]
+    } else {
+        &[]
+    }
+}
+
 pub(crate) fn click_at(
-    (width, height): (u32, u32),
+    size: (u32, u32),
     cursor: PhysicalPosition<f64>,
     view: &View,
     progress: &StoneAgeProgress,
-) -> Option<Click> {
-    let layout = Layout::new([width as f32, height as f32]);
-    if !inside(layout.panel, cursor) {
-        return None;
+) -> Click {
+    let layout = Layout::new(size, view.detail);
+    if inside(layout.close(), cursor) {
+        return Click::Close;
     }
-    let [x, y, width, _] = layout.panel;
-    let s = layout.scale;
-    let point = [(cursor.x as f32 - x) / s, (cursor.y as f32 - y) / s];
-    if point[1] < 23.0 && point[0] > width / s - 85.0 {
-        return Some(Click::Key(if view.detail {
-            KeyCode::Backspace
-        } else {
-            KeyCode::KeyV
-        }));
-    }
-    if view.detail {
-        if (164.0..=185.0).contains(&point[1])
-            && view
-                .current(progress)
-                .is_some_and(|task| detail_action(task, progress).is_some())
-        {
-            return Some(Click::Key(KeyCode::Enter));
-        }
-    } else if let Some(task) = view
-        .visible(progress)
+    if let Some(chapter) = Chapter::ALL
+        .into_iter()
         .enumerate()
-        .find_map(|(index, task)| inside(layout.row(index), cursor).then_some(task))
+        .find_map(|(i, ch)| inside(layout.chapter(i), cursor).then_some(ch))
     {
-        return Some(Click::Card(task));
+        return Click::Chapter(chapter);
     }
-    Some(
-        if point[1] >= 188.0 && point[1] < 202.0 && point[0] < 78.0 {
-            Click::Key(KeyCode::KeyB)
+    if inside(layout.filter(), cursor) && view.chapter != Chapter::Farming {
+        return Click::Filter;
+    }
+    if view.chapter == Chapter::Farming {
+        return if inside(layout.action(true), cursor) {
+            Click::Action
         } else {
-            Click::Inside
-        },
-    )
-}
-
-fn title(task: StoneAgeTask) -> &'static str {
-    use StoneAgeTask::*;
-    match task {
-        Tool => "Make a small stone tool",
-        Workbench => "Carve a workbench",
-        Water => "Boil your first cup of water",
-        Meal => "Collect a hot meal",
-        SeedTrip => "Bring back a wild seed",
-        Pottery => "Fire your first vessel",
-        Sowing => "Plant your first crop",
-        Farming => "Look at water in your field",
-        Fishing => "Catch a fish with a spear",
-        Pen => "Bring an animal into a pen",
-        Charcoal => "Make charcoal",
-        Refractory => "Fire refractory bricks",
-        SeedSaving => "Save soybean seed",
-        FruitPlate => "Prepare a fruit plate",
-        Crossbreeding => "记录一次配种",
+            Click::None
+        };
     }
-}
-
-fn steps(task: StoneAgeTask) -> &'static [&'static str] {
-    use StoneAgeTask::*;
-    match task {
-        Tool => &[
-            "Break leaves for sticks and cut grass by hand.",
-            "Dig sand or gravel for pebbles.",
-            "Stack two fibers vertically to make cord.",
-            "Put one pebble, stick and cord in the 2 × 2 grid.",
-        ],
-        Workbench => &[
-            "Chop a log with the small stone tool.",
-            "Place the log on the ground and use the tool.",
-            "Use it again on the peeled log to carve the bench.",
-        ],
-        Water => &[
-            "Carve a wooden cup using a stone knife.",
-            "Fill it from a freshwater bank.",
-            "Set a pebble in the fire, then add the water cup.",
-            "The card completes when the water boils.",
-        ],
-        Meal => &[
-            "Put a potato, fish, egg or mutton on a campfire.",
-            "With a clay pot, use water and suitable ingredients.",
-            "Take the finished food when it is ready.",
-        ],
-        SeedTrip => &[
-            "Take food and water to a patch of wild crops.",
-            "Harvest and pick up a seed. Mark the place on the map.",
-            "Carry the seed back within eight blocks of your bench.",
-            "Sow it or use a farm table to save seed from soybeans.",
-        ],
-        Pottery => &[
-            "Use five wet adobe blocks around an empty chamber.",
-            "Leave the front open. Let the walls dry under cover.",
-            "Fire the empty kiln and let it cool to set the walls.",
-            "Open the kiln at its mouth to load fuel and a dry vessel.",
-            "Fire the batch. Collect it after cooling.",
-        ],
-        Sowing => &[
-            "Use a stone hoe on suitable soil, then sow a seed.",
-            "Water nearby helps growth. Rice needs adjacent water.",
-        ],
-        Farming => &[
-            "Start from your first field and kiln in this world.",
-            "Compare tilled soil near water and farther from it.",
-            "Open Farming after sowing and firing one vessel.",
-        ],
-        Fishing => &[
-            "Bind pebbles and two sticks into a stone fishing spear.",
-            "Use it on a freshwater fish within reach.",
-            "A cutting board and knife yield pieces for fish stew.",
-        ],
-        Pen => &[
-            "Build a small enclosure with wooden fence and a gate.",
-            "Hold wheat for cattle or sheep, or wheat seed for hens.",
-            "Let an animal walk through, then close the gate.",
-        ],
-        Charcoal => &[
-            "Excavate a one-block pit with dirt walls and floor.",
-            "Add up to four logs, then dry grass. Light and cover it.",
-            "Wait for it to cool before taking the charcoal.",
-        ],
-        Refractory => &[
-            "Set a small kiln and dry two unfired bricks.",
-            "Fire them together using charcoal at a high heat.",
-            "Let the load cool before collecting it.",
-        ],
-        SeedSaving => &[
-            "Make a farm table and set it down at camp.",
-            "Place a soybean in its grid and submit a seed order.",
-            "Take the finished seed to keep its crop line.",
-        ],
-        Crossbreeding => &[
-            "先用石锄选种，取得同种作物的不同品系。",
-            "在农作台按顺序放两份种子，左边为主亲本。",
-            "取新种记录配种。栽种采收后，用 Shift 查田间数据。",
-        ],
-        FruitPlate => &[
-            "Open the farm table at camp.",
-            "Add a strawberry, carrot and an empty wooden bowl.",
-            "Submit a plate and collect it when it is ready.",
-        ],
-    }
-}
-
-fn detail_action(task: StoneAgeTask, progress: &StoneAgeProgress) -> Option<&'static str> {
-    match task {
-        task if lookup_item(task).is_some() => Some("Enter   Recipes and sources"),
-        StoneAgeTask::Farming if progress.complete() => Some("Enter   Open Farming"),
-        StoneAgeTask::SeedTrip if progress.foraged_seed().is_some() => {
-            Some("Enter   Locate seed source")
+    if view.detail && inside(layout.detail, cursor) {
+        if inside(layout.back(), cursor) {
+            return Click::Back;
         }
-        _ => None,
+        if inside(layout.favorite(), cursor) {
+            return Click::Favorite;
+        }
+        if let Some(task) = view.current(progress) {
+            if action_label(task, progress).is_some() && inside(layout.action(false), cursor) {
+                return Click::Action;
+            }
+            let links = prerequisites(task);
+            if let Some(link) = links
+                .iter()
+                .copied()
+                .enumerate()
+                .find_map(|(i, t)| inside(layout.link(i), cursor).then_some(t))
+            {
+                return Click::Task(link);
+            }
+        }
+        return Click::None;
     }
+    if inside(layout.reset(), cursor) {
+        return Click::Reset;
+    }
+    if !inside(layout.board, cursor) {
+        return Click::None;
+    }
+    view.visible(progress)
+        .find_map(|n| inside(layout.node(view, n), cursor).then_some(Click::Task(n.task)))
+        .unwrap_or(Click::Pan)
 }
 
-pub(crate) fn lookup_item(task: StoneAgeTask) -> Option<Item> {
-    use StoneAgeTask::*;
+pub(crate) fn lookup_item(task: Task) -> Option<Item> {
     Some(match task {
         Tool => Item::CrudeStoneTool,
         Workbench => Item::CraftingTable,
@@ -274,149 +521,417 @@ pub(crate) fn lookup_item(task: StoneAgeTask) -> Option<Item> {
     })
 }
 
-pub(super) fn draw(canvas: &mut Canvas, view: &View, progress: &StoneAgeProgress) {
-    let layout = Layout::new(canvas.size);
-    let old_scale = canvas.scale;
-    let [x, y, width, height] = layout.panel;
-    let s = layout.scale;
-    canvas.scale = s;
-    canvas.rect(x, y, width, height, PANEL);
-    let left = x + 8.0 * s;
-    let text_width = width - 16.0 * s;
-    let current = view.current(progress);
-    let text = |canvas: &mut Canvas, top: f32, label: &str, color| {
-        canvas.catalog_text([left, y + top * s, text_width, 12.0 * s], label, color);
-    };
+fn action_label(task: Task, progress: &StoneAgeProgress) -> Option<&'static str> {
+    match task {
+        Farming if progress.complete() => Some("进入农耕章"),
+        SeedTrip if progress.foraged_seed().is_some() => Some("地图定位"),
+        task if lookup_item(task).is_some() => Some("查图鉴"),
+        _ => None,
+    }
+}
 
-    if let Some(task) = current.filter(|_| view.detail) {
-        text(canvas, 9.0, "Settlement", ACTIVE);
-        canvas.text(x + width - 59.0 * s, y + 9.0 * s, "Back", MUTED);
-        text(canvas, 26.0, title(task), TEXT);
-        text(
-            canvas,
-            42.0,
-            if progress.achieved(task) {
-                "Complete"
-            } else if matches!(
-                task,
-                StoneAgeTask::Meal
-                    | StoneAgeTask::SeedTrip
-                    | StoneAgeTask::Fishing
-                    | StoneAgeTask::Pen
-                    | StoneAgeTask::Charcoal
-                    | StoneAgeTask::Refractory
-                    | StoneAgeTask::SeedSaving
-                    | StoneAgeTask::FruitPlate
-                    | StoneAgeTask::Crossbreeding
-            ) {
-                "Optional"
-            } else if task == StoneAgeTask::Farming {
-                "Requires your first crop and vessel"
-            } else {
-                "In progress"
-            },
+fn steps(task: Task) -> &'static [&'static str] {
+    match task {
+        Tool => &[
+            "打树叶找木棍，采草取纤维，挖沙或沙砾找小石头。",
+            "用草纤维编草绳，再和小石头、木棍组装。",
+        ],
+        Workbench => &[
+            "用小石工具砍一段原木并放到地上。",
+            "持工具去皮，再雕成工作台。",
+        ],
+        Water => &[
+            "用石刀雕木杯，在岸边装生水。",
+            "向火堆加入小石头和生水杯。水烧开即完成。",
+        ],
+        Pottery => &[
+            "用五块湿土坯围窑，留一面做窑口。",
+            "阴干后先干烧定型，冷却后再放入干坯烧制。",
+            "第一件陶器冷却到可取时完成。",
+        ],
+        SeedTrip => &[
+            "从野株采到种子并拾取。",
+            "将种子带回最近一次雕成的工作台八格以内。",
+        ],
+        Sowing => &[
+            "用石锄准备一块田，再播下种子。",
+            "附近水源有助于生长，水稻需要邻水。",
+        ],
+        Farming => &[
+            "首次播种和首次烧陶可以按任意顺序完成。",
+            "从已有的田开始收获、留种，比较近水和远水地块。",
+        ],
+        Fishing => &[
+            "制作石尖鱼叉，对够得着的淡水鱼使用。",
+            "鱼可直接烤，也可在分切板上处理后煮汤。",
+        ],
+        Meal => &[
+            "用火堆烤马铃薯、鱼、鸡蛋或羊肉。",
+            "或者用陶锅煮食。领取做好的食物即完成。",
+        ],
+        Charcoal => &[
+            "挖一格浅坑，底面和四壁都留泥土。",
+            "装原木、加干草，点火后覆土。冷却后取炭。",
+        ],
+        Refractory => &[
+            "在定型小窑里放入两块干砖坯，以木炭高温烧制。",
+            "冷却后领取高温砖。",
+        ],
+        Pen => &[
+            "用栅栏和门围一处圈舍。",
+            "用小麦引牛羊，或用小麦种子引鸡。进入圈舍后关门。",
+        ],
+        SeedSaving => &["把大豆放进农作台提交留种工单。", "完成后取出同品系种子。"],
+        FruitPlate => &[
+            "在农作台加入草莓、胡萝卜和空木碗。",
+            "提交备餐工单，完成后取出成品。",
+        ],
+        Crossbreeding => &[
+            "通过选种取得同种作物的不同品系。",
+            "按顺序放进农作台，领取记录双亲的种子。",
+        ],
+    }
+}
+
+const UI_BG: [f32; 4] = [0.024, 0.038, 0.041, 1.0];
+const SURFACE: [f32; 4] = [0.037, 0.061, 0.063, 1.0];
+const BOARD: [f32; 4] = [0.028, 0.049, 0.052, 1.0];
+const GRID: [f32; 4] = [0.043, 0.070, 0.074, 1.0];
+const PICKED: [f32; 4] = [0.09, 0.19, 0.18, 1.0];
+const GOLD: [f32; 4] = [0.79, 0.60, 0.29, 1.0];
+
+fn button(canvas: &mut Canvas, area @ [x, y, _, h]: Rect, label: &str, active: bool) {
+    let s = canvas.scale;
+    canvas.soft_rect(
+        area,
+        3.0 * s,
+        if active {
+            PICKED
+        } else {
+            [0.065, 0.103, 0.103, 1.0]
+        },
+    );
+    canvas.text(
+        x + 8.0 * s,
+        y + h * 0.5 - 4.0 * s,
+        label,
+        if active { ACTIVE } else { TEXT },
+    );
+}
+
+fn connector(canvas: &mut Canvas, a: [f32; 2], b: [f32; 2], color: [f32; 4], scale: f32) {
+    let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    let len = dx.hypot(dy);
+    if len < 1.0 {
+        return;
+    }
+    let [nx, ny] = [-dy * scale / len, dx * scale / len];
+    canvas.polygon(
+        &[
+            [a[0] + nx, a[1] + ny],
+            [b[0] + nx, b[1] + ny],
+            [b[0] - nx, b[1] - ny],
+            [a[0] - nx, a[1] - ny],
+        ],
+        color,
+    );
+}
+
+fn wrapped(canvas: &mut Canvas, [x, y, w, _]: Rect, text: &str, color: [f32; 4]) -> f32 {
+    let line_height = 16.0 * canvas.scale;
+    let mut top = y;
+    let mut width = 0.0;
+    let mut line = String::new();
+    for ch in text.chars() {
+        let mut buf = [0; 4];
+        let advance = canvas.text_width(ch.encode_utf8(&mut buf));
+        if width + advance > w && !line.is_empty() {
+            canvas.text(x, top, &line, color);
+            top += line_height;
+            line.clear();
+            width = 0.0;
+        }
+        line.push(ch);
+        width += advance;
+    }
+    if !line.is_empty() {
+        canvas.text(x, top, &line, color);
+        top += line_height;
+    }
+    top
+}
+
+fn detail(canvas: &mut Canvas, layout: &Layout, task: Task, progress: &StoneAgeProgress) {
+    let area @ [x, y, w, h] = layout.detail;
+    let s = layout.scale;
+    canvas.soft_rect(area, 5.0 * s, SURFACE);
+    button(canvas, layout.back(), "返回", false);
+    canvas.catalog_icon(
+        [x + 12.0 * s, y + 16.0 * s, 25.0 * s, 25.0 * s],
+        node(task).icon,
+    );
+    canvas.text(x + 12.0 * s, y + 57.0 * s, node(task).title, TEXT);
+    let status = if progress.achieved(task) {
+        "已完成"
+    } else if task == Farming {
+        "待解锁"
+    } else if node(task).chapter == Camp {
+        "可选任务"
+    } else {
+        "进行中"
+    };
+    canvas.text(x + 12.0 * s, y + 77.0 * s, status, ACTIVE);
+    let mut top = y + 108.0 * s;
+    for step in steps(task) {
+        top = wrapped(canvas, [x + 12.0 * s, top, w - 24.0 * s, 0.0], step, TEXT) + 7.0 * s;
+    }
+    if task == SeedTrip
+        && let Some(seed) = progress.foraged_seed()
+    {
+        let [x0, y0, z0] = seed.source.0;
+        canvas.text(
+            x + 12.0 * s,
+            top,
+            &format!("种源  {x0}, {y0}, {z0}"),
             ACTIVE,
         );
-        let mut top = 62.0;
-        for line in steps(task) {
-            // At the minimum panel width, wrap on spaces using the same glyph widths as the display.
-            let mut row = String::new();
-            for word in line.split_ascii_whitespace() {
-                if !row.is_empty()
-                    && canvas.text_width(&row) + canvas.text_width(word) + 5.0 * s > text_width
-                {
-                    text(canvas, top, &row, TEXT);
-                    top += 13.0;
-                    row.clear();
-                }
-                if !row.is_empty() {
-                    row.push(' ');
-                }
-                row.push_str(word);
-            }
-            if !row.is_empty() {
-                text(canvas, top, &row, TEXT);
-                top += 13.0;
-            }
-        }
-        if task == StoneAgeTask::Tool {
-            for (index, item) in [
-                Item::Pebble,
-                Item::Stick,
-                Item::GrassCord,
-                Item::CrudeStoneTool,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let bx = left + (index as f32 * 19.0 + if index == 3 { 12.0 } else { 0.0 }) * s;
-                canvas.catalog_icon([bx, y + 157.0 * s, 16.0 * s, 16.0 * s], item);
-            }
-            canvas.text(left + 58.0 * s, y + 160.0 * s, ">", MUTED);
-        } else if task == StoneAgeTask::SeedTrip
-            && let Some(seed) = progress.foraged_seed()
-        {
-            let [sx, sy, sz] = seed.source.0;
-            text(
-                canvas,
-                151.0,
-                &format!("{}   {sx}, {sy}, {sz}", seed.crop.label()),
-                ACTIVE,
-            );
-        }
-        if let Some(action) = detail_action(task, progress) {
-            canvas.rect(
-                left,
-                y + 166.0 * s,
-                text_width,
-                17.0 * s,
-                [0.075, 0.12, 0.15, 0.95],
-            );
-            text(canvas, 169.0, action, ACTIVE);
-        }
-    } else {
-        text(canvas, 9.0, "Stone Age  /  Settlement", ACTIVE);
-        let filter = if view.favorites_only {
-            "Show all"
-        } else {
-            "Favorites"
-        };
-        canvas.text(x + width - 60.0 * s, y + 9.0 * s, filter, MUTED);
-        for (index, task) in view.visible(progress).enumerate() {
-            let [rx, ry, rw, rh] = layout.row(index);
-            if current == Some(task) {
-                canvas.rect(rx, ry, rw, rh, [0.075, 0.13, 0.17, 0.96]);
-            }
-            let tint = if progress.achieved(task) {
-                ACTIVE
-            } else {
-                MUTED
-            };
-            canvas.rect(rx + s, ry + 4.0 * s, 5.0 * s, 5.0 * s, tint);
-            if !progress.achieved(task) {
-                canvas.rect(rx + 2.0 * s, ry + 5.0 * s, 3.0 * s, 3.0 * s, PANEL);
-            }
-            canvas.text(rx + 11.0 * s, ry + 1.0 * s, title(task), TEXT);
-            if progress.favorite(task) {
-                canvas.text(rx + rw - 13.0 * s, ry + 1.0 * s, "*", ACTIVE);
-            }
-        }
-        if current.is_none() {
-            text(canvas, 30.0, "No favorite cards yet.", MUTED);
-        }
     }
-    let favorite = if current.is_some_and(|task| progress.favorite(task)) {
-        "B Unfavorite"
-    } else {
-        "B Favorite"
-    };
-    text(
+    for (i, prereq) in prerequisites(task).iter().enumerate() {
+        let label = format!(
+            "{}  {}",
+            if progress.achieved(*prereq) {
+                "已完成"
+            } else {
+                "前置"
+            },
+            node(*prereq).title
+        );
+        button(canvas, layout.link(i), &label, progress.achieved(*prereq));
+    }
+    button(
         canvas,
-        190.0,
-        &format!("{favorite}    [ ] Chapters    Tab Close"),
+        layout.favorite(),
+        if progress.favorite(task) {
+            "取消收藏"
+        } else {
+            "收藏"
+        },
+        progress.favorite(task),
+    );
+    if let Some(label) = action_label(task, progress) {
+        button(canvas, layout.action(false), label, true);
+    }
+    canvas.rect(x + 12.0 * s, y + h - 49.0 * s, w - 24.0 * s, s, GRID);
+}
+
+fn farming(canvas: &mut Canvas, layout: &Layout, game: &Game, progress: &StoneAgeProgress) {
+    let [x, y, w, _] = layout.board;
+    let s = layout.scale;
+    let left = x + 22.0 * s;
+    canvas.text(left, y + 27.0 * s, "农耕交接", ACTIVE);
+    if let (Some(field), Some(kiln)) = (progress.first_sown, progress.first_pottery) {
+        let [fx, fy, fz] = field.0;
+        let [kx, ky, kz] = kiln.0;
+        let crop = game
+            .world()
+            .block(field)
+            .and_then(engine_core::crop_stage_for_block)
+            .and_then(|(kind, _)| crate::catalog_data::chinese_name(kind.produce()))
+            .unwrap_or("作物");
+        canvas.text(
+            left,
+            y + 70.0 * s,
+            &format!("第一块田  {crop}   {fx}, {fy}, {fz}"),
+            TEXT,
+        );
+        canvas.text(
+            left,
+            y + 102.0 * s,
+            &format!("第一座窑   {kx}, {ky}, {kz}"),
+            TEXT,
+        );
+        wrapped(
+            canvas,
+            [left, y + 144.0 * s, w - 44.0 * s, 0.0],
+            "从原田收获并留种。对比近水和远水的田，再决定在哪里开引水沟。",
+            MUTED,
+        );
+        button(canvas, layout.action(true), "定位第一块田", true);
+    }
+}
+
+pub(crate) fn screen(
+    size: (u32, u32),
+    game: &Game,
+    view: &View,
+    progress: &StoneAgeProgress,
+    cursor: Option<PhysicalPosition<f64>>,
+) -> Vec<super::HudVertex> {
+    let layout = Layout::new(size, view.detail);
+    let s = layout.scale;
+    let mut canvas = Canvas {
+        size: [layout.width, layout.height],
+        vertices: Vec::new(),
+        scale: s,
+    };
+    canvas.rect(0.0, 0.0, layout.width, layout.height, UI_BG);
+    canvas.text(20.0 * s, 22.0 * s, "任务书", TEXT);
+    let done = NODES.iter().filter(|n| progress.achieved(n.task)).count();
+    canvas.text(
+        104.0 * s,
+        22.0 * s,
+        &format!("已完成 {done} / {}", NODES.len()),
         MUTED,
     );
-    canvas.scale = old_scale;
+    button(&mut canvas, layout.close(), "关闭", false);
+    canvas.soft_rect(layout.sidebar, 4.0 * s, SURFACE);
+    for (i, ch) in Chapter::ALL.into_iter().enumerate() {
+        let label = if ch == Chapter::Farming && !progress.complete() {
+            "农耕 · 待解锁"
+        } else {
+            ch.label()
+        };
+        button(&mut canvas, layout.chapter(i), label, view.chapter == ch);
+    }
+    canvas.soft_rect(layout.board, 4.0 * s, BOARD);
+    if view.chapter == Chapter::Farming {
+        farming(&mut canvas, &layout, game, progress);
+    } else {
+        button(
+            &mut canvas,
+            layout.filter(),
+            if view.favorites_only {
+                "显示全部"
+            } else {
+                "只看收藏"
+            },
+            view.favorites_only,
+        );
+        let [bx, by, bw, bh] = layout.board;
+        let spacing = 24.0 * s;
+        for column in 1..(bw / spacing) as usize {
+            canvas.rect(
+                bx + column as f32 * spacing,
+                by + 5.0 * s,
+                s * 0.5,
+                bh - 10.0 * s,
+                GRID,
+            );
+        }
+        for row in 1..(bh / spacing) as usize {
+            canvas.rect(
+                bx + 5.0 * s,
+                by + row as f32 * spacing,
+                bw - 10.0 * s,
+                s * 0.5,
+                GRID,
+            );
+        }
+        let fits = |[x, y, w, h]: Rect| {
+            x >= bx + 3.0 * s
+                && x + w <= bx + bw - 3.0 * s
+                && y >= by + 3.0 * s
+                && y + h + 12.0 * s <= by + bh - 3.0 * s
+        };
+        let visible = |task: Task| view.visible(progress).any(|n| n.task == task);
+        for (from, to) in LINKS {
+            if !visible(from) || !visible(to) {
+                continue;
+            }
+            let [a, b] = [layout.node(view, node(from)), layout.node(view, node(to))];
+            if fits(a) && fits(b) {
+                connector(
+                    &mut canvas,
+                    center(a),
+                    center(b),
+                    if progress.achieved(from) {
+                        [0.29, 0.53, 0.46, 1.0]
+                    } else {
+                        [0.18, 0.29, 0.29, 1.0]
+                    },
+                    s,
+                );
+            }
+        }
+        for n in view.visible(progress) {
+            let area @ [x, y, w, h] = layout.node(view, n);
+            if !fits(area) {
+                continue;
+            }
+            let selected = view.current(progress) == Some(n.task);
+            let hover = cursor.is_some_and(|p| inside(area, p));
+            let done = progress.achieved(n.task);
+            let edge = if done {
+                ACTIVE
+            } else if selected || hover {
+                GOLD
+            } else {
+                [0.23, 0.32, 0.32, 1.0]
+            };
+            canvas.soft_rect(area, 5.0 * s, edge);
+            canvas.soft_rect(
+                [x + 1.5 * s, y + 1.5 * s, w - 3.0 * s, h - 3.0 * s],
+                4.0 * s,
+                if selected || hover { PICKED } else { SURFACE },
+            );
+            canvas.catalog_icon([x + 3.0 * s, y + 3.0 * s, w - 6.0 * s, h - 6.0 * s], n.icon);
+            if done {
+                let [cx, cy] = [x + w - 6.0 * s, y + 7.0 * s];
+                canvas.soft_rect(
+                    [cx - 6.0 * s, cy - 5.0 * s, 12.0 * s, 10.0 * s],
+                    2.0 * s,
+                    UI_BG,
+                );
+                connector(
+                    &mut canvas,
+                    [cx - 3.0 * s, cy],
+                    [cx - s, cy + 2.0 * s],
+                    ACTIVE,
+                    0.8 * s,
+                );
+                connector(
+                    &mut canvas,
+                    [cx - s, cy + 2.0 * s],
+                    [cx + 3.0 * s, cy - 2.0 * s],
+                    ACTIVE,
+                    0.8 * s,
+                );
+            }
+            if progress.favorite(n.task) {
+                canvas.rect(x + 2.0 * s, y + 2.0 * s, 4.0 * s, 9.0 * s, GOLD);
+            }
+            let label_w = canvas.text_width(n.title);
+            let lx = x + (w - label_w) * 0.5;
+            if lx > bx && lx + label_w < bx + bw {
+                canvas.text(
+                    lx,
+                    y + h + 5.0 * s,
+                    n.title,
+                    if selected || hover { TEXT } else { MUTED },
+                );
+            }
+        }
+        if view.current(progress).is_none() {
+            canvas.text(bx + 16.0 * s, by + 20.0 * s, "这一章还没有收藏", MUTED);
+        }
+        button(&mut canvas, layout.reset(), "居中", false);
+        if view.detail
+            && let Some(task) = view.current(progress)
+        {
+            detail(&mut canvas, &layout, task, progress);
+        }
+    }
+    canvas.text(
+        20.0 * s,
+        layout.height - 24.0 * s,
+        if view.chapter == Chapter::Farming {
+            "M 定位田块   [ ] 章节   Esc 返回"
+        } else {
+            "拖动空白处移动   滚轮缩放   [ ] 章节   B 收藏"
+        },
+        MUTED,
+    );
+    canvas.vertices
 }
 
 #[cfg(test)]
@@ -424,25 +939,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn card_hit_boxes_and_keyboard_selection_use_the_same_visible_order() {
-        let size = (1280, 760);
+    fn map_covers_all_tasks_and_keeps_farming_behind_the_world_milestones() {
+        assert!(
+            Task::ALL
+                .into_iter()
+                .all(|task| NODES.iter().filter(|node| node.task == task).count() == 1)
+        );
+        let mut progress = StoneAgeProgress::default();
+        let mut book = View::default();
+        book.select_chapter(Chapter::Farming, &progress);
+        assert_eq!(book.current(&progress), Some(Farming));
+        assert!(!progress.achieved(Farming));
+        progress.first_sown = Some(engine_core::BlockPosition([0, 1, 0]));
+        assert!(!progress.achieved(Farming));
+        progress.first_pottery = Some(engine_core::BlockPosition([4, 1, 4]));
+        book.select_chapter(Chapter::Farming, &progress);
+        assert!(book.chapter == Chapter::Farming);
+    }
+
+    #[test]
+    fn node_hits_move_with_pan_and_zoom() {
+        let size = (1280, 800);
         let progress = StoneAgeProgress::default();
-        let mut view = View::default();
-        assert_eq!(view.current(&progress), Some(StoneAgeTask::Tool));
-        let layout = Layout::new([size.0 as f32, size.1 as f32]);
-        let [x, y, _, _] = layout.row(1);
-        let cursor = PhysicalPosition::new(f64::from(x + 4.0), f64::from(y + 4.0));
-        assert!(matches!(
-            click_at(size, cursor, &view, &progress),
-            Some(Click::Card(StoneAgeTask::Workbench))
-        ));
-        view.move_selection(&progress, true);
-        assert_eq!(view.current(&progress), Some(StoneAgeTask::Workbench));
-        view.toggle_filter(&progress);
-        assert!(view.current(&progress).is_none());
-        assert!(matches!(
-            click_at(size, cursor, &view, &progress),
-            Some(Click::Inside)
-        ));
+        let mut book = View::default();
+        let layout = Layout::new(size, false);
+        let [x, y] = center(layout.node(&book, node(Tool)));
+        let cursor = PhysicalPosition::new(f64::from(x), f64::from(y));
+        assert_eq!(click_at(size, cursor, &book, &progress), Click::Task(Tool));
+        book.zoom_at(size, cursor, 1.0);
+        assert_eq!(click_at(size, cursor, &book, &progress), Click::Task(Tool));
+        book.start_drag(cursor);
+        book.drag_to(
+            size,
+            PhysicalPosition::new(cursor.x + 65.0, cursor.y + 45.0),
+        );
+        book.release_drag();
+        let [x, y] = center(layout.node(&book, node(Tool)));
+        assert_eq!(
+            click_at(
+                size,
+                PhysicalPosition::new(f64::from(x), f64::from(y)),
+                &book,
+                &progress
+            ),
+            Click::Task(Tool)
+        );
     }
 }
