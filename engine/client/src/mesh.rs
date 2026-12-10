@@ -2221,41 +2221,21 @@ pub fn animal_entities(
                     0.0,
                     0.0,
                 );
-                let pitch = -1.03 * pose.grazing;
-                let (sn, cs) = pitch.sin_cos();
-                let shoulder = [length * 0.28, height * 0.78];
-                let head_point = |[h, v, z]: [f32; 3]| {
-                    let h = h - shoulder[0];
-                    let v = v - shoulder[1];
-                    [
-                        shoulder[0] + h * cs - v * sn,
-                        shoulder[1] + h * sn + v * cs - 0.39 * height * pose.grazing,
-                        z,
-                    ]
-                };
-                let head_center = head_point([head_x, head_y, 0.0]);
-                if pose.grazing > 0.01 {
-                    let dx = head_center[0] - shoulder[0];
-                    let dy = head_center[1] - shoulder[1];
-                    part(
-                        [shoulder[0] + dx * 0.5, shoulder[1] + dy * 0.5, 0.0],
-                        [
-                            dx.hypot(dy) + 0.10,
-                            head_extent[1] * 0.62,
-                            head_extent[2] * 0.70,
-                        ],
-                        body,
-                        dy.atan2(dx),
-                        0.0,
-                    );
-                }
-                part(head_center, head_extent, head, pitch, 0.0);
+                let nod = -pose.grazing * (0.62 + 0.12 * (clock * 0.90).sin());
+                let (nod_sin, nod_cos) = nod.sin_cos();
+                let pivot = head_extent[0] * 0.25;
+                let head_center = [
+                    head_x + pivot * (nod_cos - 1.0),
+                    head_y - 0.46 * pose.grazing + pivot * nod_sin,
+                    0.0,
+                ];
+                part(head_center, head_extent, head, nod, 0.0);
                 if let Some(nose) = nose {
                     part(
-                        head_point([head_x + head_extent[0] / 2.0 + 0.03, head_y - 0.10, 0.0]),
+                        [head_x + head_extent[0] / 2.0 + 0.03, head_y - 0.10, 0.0],
                         [0.08, 0.13, head_extent[2] * 0.70],
                         nose,
-                        pitch + 0.02,
+                        0.02,
                         0.0,
                     );
                 }
@@ -2279,14 +2259,14 @@ pub fn animal_entities(
                 if kind == AnimalKind::Cow {
                     for side in [-1.0, 1.0] {
                         part(
-                            head_point([
+                            [
                                 head_x - 0.04,
                                 head_y + head_extent[1] / 2.0 + 0.05,
                                 side * 0.235,
-                            ]),
+                            ],
                             [0.07, 0.13, 0.07],
                             if young { CalfHorn } else { CowHorn },
-                            pitch + 0.12,
+                            0.12,
                             0.0,
                         );
                     }

@@ -210,11 +210,11 @@ impl Animal {
             stride: 0.0,
             grazing: self
                 .grazing_since
-                .filter(|&started| tick >= started)
+                .filter(|&started| self.kind == AnimalKind::Sheep && tick >= started)
                 .map_or(0.0, |started| {
                     let elapsed = tick.saturating_sub(started) as f32 + fraction;
-                    let lower = (elapsed / 7.0).clamp(0.0, 1.0);
-                    let raise = ((GRAZE_TICKS as f32 - elapsed) / 7.0).clamp(0.0, 1.0);
+                    let lower = (elapsed / 4.0).clamp(0.0, 1.0);
+                    let raise = ((GRAZE_TICKS as f32 - elapsed) / 4.0).clamp(0.0, 1.0);
                     let bend = lower.min(raise);
                     bend * bend * (3.0 - 2.0 * bend)
                 }),
@@ -270,7 +270,7 @@ impl Animal {
     }
 
     fn can_graze(self, world: &World<DenseSection>) -> bool {
-        matches!(self.kind, AnimalKind::Cow | AnimalKind::Sheep)
+        self.kind == AnimalKind::Sheep
             && self
                 .position
                 .checked_offset([0, -1, 0])
@@ -1637,11 +1637,15 @@ mod tests {
         let at = BlockPosition([5, 1, 5]);
         let mut wildlife = Wildlife::default();
         let cow = wildlife.spawn(AnimalKind::Cow, at, 0, false);
-        cow.roam_after = 0;
-        cow.roam_target = Some(at);
+        assert!(!cow.can_graze(&world));
+        cow.grazing_since = Some(1);
+        cow.roam_after = 100;
+        let sheep = wildlife.spawn(AnimalKind::Sheep, BlockPosition([7, 1, 5]), 0, false);
+        sheep.roam_after = 0;
+        sheep.roam_target = Some(sheep.position);
         let seed = (0..64)
             .find(|seed| {
-                hash(seed ^ 1 ^ cow.id.wrapping_mul(79), 5, 5)
+                hash(seed ^ 1 ^ sheep.id.wrapping_mul(79), 7, 5)
                     .rotate_left(7)
                     .is_multiple_of(3)
             })
@@ -1652,14 +1656,15 @@ mod tests {
         for tick in 0..=10 {
             wildlife.track(seed, tick, player, &world, |_, _| None, None, &mut sounds);
         }
-        assert_eq!(wildlife.animals[0].pose(8, 0.0).grazing, 1.0);
-        assert_eq!(wildlife.animals[0].pose(41, 0.0).grazing, 0.0);
+        assert_eq!(wildlife.animals[0].pose(8, 0.0).grazing, 0.0);
+        assert_eq!(wildlife.animals[1].pose(5, 0.0).grazing, 1.0);
+        assert_eq!(wildlife.animals[1].pose(41, 0.0).grazing, 0.0);
         let bites = sounds
             .iter()
-            .filter(|sound| sound.cue == SoundCue::Animal(AnimalKind::Cow, AnimalSound::Graze))
+            .filter(|sound| sound.cue == SoundCue::Animal(AnimalKind::Sheep, AnimalSound::Graze))
             .collect::<Vec<_>>();
         assert_eq!(bites.len(), 1);
-        assert_eq!(bites[0].position, at);
+        assert_eq!(bites[0].position, BlockPosition([7, 1, 5]));
     }
 
     #[test]

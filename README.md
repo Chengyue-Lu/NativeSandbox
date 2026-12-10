@@ -135,9 +135,9 @@ cargo run --release --locked -p engine-store --example finite_water_lab -- artif
 
 #### 动物模型、运动与声音复核
 
-牛、羊、猪、鸡和淡水鱼的头、躯干、四肢按物种比例绘制，直接从本地 26.3 档案读取对应贴图。陆生幼体使用各自的幼体贴图，剪毛后切换到羊的裸身外观。野生动物群以各自的群落中心划定活动范围。动物随机选择可走的目的地，平地按目标方向直走，遇到障碍会绕行。到达后才重新决定去向或停留。陆地动物避开水格，鱼仅在水中选点。移动段在同一落点接续，摆腿从起步到停步渐变。牛羊在草地停留时可能低头吃草，咬草时播放草材质音效。
+牛、羊、猪、鸡和淡水鱼的头、躯干、四肢按物种比例绘制，直接从本地 26.3 档案读取对应贴图。陆生幼体使用各自的幼体贴图，剪毛后切换到羊的裸身外观。野生动物群以各自的群落中心划定活动范围。动物随机选择可走的目的地，平地按目标方向直走，遇到障碍会绕行。到达后才重新决定去向或停留。陆地动物避开水格，鱼仅在水中选点。移动段在同一落点接续，摆腿从起步到停步渐变。羊在草地停留时会下移头部并轻轻点头，咬草时播放草材质音效。牛按原版保留正常的站姿和活动。
 
-固定机位 DX12 场景放置三个群落共 15 只动物，前后分别预热 15 秒、采样 8 秒。Tick P95 为 0.096 → 0.087 ms，P99 为 0.136 → 0.203 ms，两轮都没有积压。原版的游走也先选随机目的地，再由寻路执行。 [改前断步回归](artifacts/runs/t0-animal-motion-review/baseline-motion-tests.txt) · [帧与 Tick 样本](artifacts/runs/t0-animal-motion-review/profile-comparison.json) · [吃草实拍](artifacts/runs/t0-animal-motion-review/grazing.png) · [1.12.2 随机游走](../references/minecraft-1.12.2/sources/server/net/minecraft/entity/ai/EntityAIWander.java)
+固定机位 DX12 场景放置三个群落共 15 只动物，前后分别预热 15 秒、采样 8 秒。Tick P95 为 0.096 → 0.087 ms，P99 为 0.136 → 0.203 ms，两轮都没有积压。原版的游走也先选随机目的地，再由寻路执行。 [改前断步回归](artifacts/runs/t0-animal-motion-review/baseline-motion-tests.txt) · [帧与 Tick 样本](artifacts/runs/t0-animal-motion-review/profile-comparison.json) · [羊吃草实拍](artifacts/runs/t0-sheep-grazing-review/sheep.png) · [1.12.2 羊头动画](../references/minecraft-1.12.2/sources/client/net/minecraft/client/model/ModelSheep2.java) · [1.12.2 随机游走](../references/minecraft-1.12.2/sources/server/net/minecraft/entity/ai/EntityAIWander.java)
 
 音效从本地音源配置读取，用现有世界事件播放。回放核对取奶、剪毛、捕获鱼和下蛋对应的原版声音事件，同时生成五类动物的机位存档和剪毛后的对照存档。
 
