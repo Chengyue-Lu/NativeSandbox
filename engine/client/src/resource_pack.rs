@@ -60,43 +60,39 @@ impl SurfaceAnimation {
 }
 
 impl PackSource {
-    pub fn local_reference() -> Option<Self> {
-        let path = [std::env::current_dir().ok(), std::env::current_exe().ok()]
-            .into_iter()
-            .flatten()
-            .find_map(|root| {
-                root.ancestors()
-                    .map(|dir| dir.join("references/minecraft-26.3/client.jar"))
-                    .find(|candidate| candidate.is_file())
-            })?;
-        let overlay = std::env::current_dir()
-            .ok()?
-            .join("target/agriculture-art.zip");
-        if overlay.is_file() {
-            Some(Self {
-                path: overlay,
-                base: Some(path),
-            })
-        } else {
-            Some(Self { path, base: None })
-        }
+    pub fn load_default() -> PackResult<PackPixels> {
+        let mut archives = [bundled_archive()?];
+        bake_pack(&mut archives)
     }
 
     pub fn load(&self) -> PackResult<PackPixels> {
         let mut archives = vec![open(&self.path)?];
         if let Some(base) = &self.base {
             archives.push(open(base)?);
+        } else {
+            archives.push(bundled_archive()?);
         }
         bake_pack(&mut archives)
     }
 }
 
-fn open(path: &Path) -> PackResult<ZipArchive<BufReader<File>>> {
+trait ArchiveReader: Read + Seek {}
+impl<T: Read + Seek> ArchiveReader for T {}
+type VisualArchive = ZipArchive<Box<dyn ArchiveReader>>;
+
+fn bundled_archive() -> PackResult<VisualArchive> {
+    let data = visual_bytes!("runtime/default.zip");
+    let reader: Box<dyn ArchiveReader> = Box::new(Cursor::new(data.as_slice()));
+    Ok(ZipArchive::new(reader)?)
+}
+
+fn open(path: &Path) -> PackResult<VisualArchive> {
     let file = File::open(path)?;
     if file.metadata()?.len() > MAX_ARCHIVE_BYTES {
         return Err("resource archive exceeds 256 MiB".into());
     }
-    Ok(ZipArchive::new(BufReader::new(file))?)
+    let reader: Box<dyn ArchiveReader> = Box::new(BufReader::new(file));
+    Ok(ZipArchive::new(reader)?)
 }
 
 fn entry<R: Read + Seek>(
@@ -982,13 +978,17 @@ mod tests {
     }
 
     fn image(color: [u8; 4]) -> Vec<u8> {
+        square_image(TILE_EDGE, color)
+    }
+
+    fn square_image(edge: u32, color: [u8; 4]) -> Vec<u8> {
         let mut bytes = Vec::new();
-        let mut encoder = png::Encoder::new(&mut bytes, TILE_EDGE, TILE_EDGE);
+        let mut encoder = png::Encoder::new(&mut bytes, edge, edge);
         encoder.set_color(png::ColorType::Rgba);
         encoder
             .write_header()
             .unwrap()
-            .write_image_data(&color.repeat(TILE_BYTES / 4))
+            .write_image_data(&color.repeat((edge * edge) as usize))
             .unwrap();
         bytes
     }
@@ -1049,9 +1049,15 @@ mod tests {
         let ore_color = [154, 111, 93, 255];
         let ore = image(ore_color);
         let texture_path = "assets/minecraft/textures/block/color.png";
+        let cow_color = [51, 112, 141, 255];
+        let cow = square_image(64, cow_color);
         let mut sources = [
             archive(&[
                 (texture_path, &overlay),
+                (
+                    "assets/minecraft/textures/entity/cow/cow_temperate.png",
+                    &cow,
+                ),
                 (
                     "assets/minecraft/textures/block/destroy_stage_0.png",
                     &overlay,
@@ -1078,6 +1084,17 @@ mod tests {
         ];
         let baked = bake_pack(&mut sources).unwrap();
         assert_eq!(baked.models, 3);
+        let fallback = default_pixels();
+        let wildlife_face = |part| crate::materials::animal_tile(part) as usize * TILE_BYTES;
+        use crate::animal_art::AnimalPart::{CowBody, SheepHead};
+        let cow_start = wildlife_face(CowBody);
+        let sheep_start = wildlife_face(SheepHead);
+        assert_eq!(&baked.pixels[cow_start..cow_start + 4], &cow_color);
+        assert_ne!(&fallback[cow_start..cow_start + 4], &cow_color);
+        assert_eq!(
+            &fallback[sheep_start..sheep_start + TILE_BYTES],
+            &baked.pixels[sheep_start..sheep_start + TILE_BYTES]
+        );
         let crack = CRACK_START as usize * TILE_BYTES;
         assert_eq!(&baked.pixels[crack..crack + 4], &override_color);
         for &(_, normal) in &CUBE_FACES {
@@ -1098,6 +1115,23 @@ mod tests {
                 &ore_color
             );
         }
+    }
+
+    #[test]
+    fn embedded_visual_bundle_loads_the_canonical_reference_with_fallback_tiles() {
+        let mut archive = [bundled_archive().unwrap()];
+        let source = entry(&mut archive, "native-visual-source.json")
+            .unwrap()
+            .unwrap();
+        let profile: Value = serde_json::from_slice(&source).unwrap();
+        assert_eq!(profile["version"], "26.3");
+        let pack = PackSource::load_default().unwrap();
+        assert!(pack.models > 0);
+        let start = ANIMAL_TILES as usize * TILE_BYTES;
+        assert_ne!(
+            &pack.pixels[start..start + TILE_BYTES],
+            &default_pixels()[start..start + TILE_BYTES]
+        );
     }
 
     #[test]

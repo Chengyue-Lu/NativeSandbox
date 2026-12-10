@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::collections::BTreeMap;
 
 use engine_core::content::{
     ACACIA_LEAVES, ACACIA_SAPLING, ANDESITE, APPLE_LEAVES, APPLE_SAPLING, BARREL, BIRCH_LEAVES,
@@ -200,39 +200,39 @@ const STATUS_START: u32 = MELON_VINE + 1;
 const STATUS_ART: &[(engine_core::StatusKind, &[u8])] = &[
     (
         engine_core::StatusKind::WaterborneIllness,
-        include_bytes!("../assets/t0/status-thirst-illness.png"),
+        visual_bytes!("engine/t0/status-thirst-illness.png"),
     ),
     (
         engine_core::StatusKind::Tired,
-        include_bytes!("../assets/t0/status-tired.png"),
+        visual_bytes!("engine/t0/status-tired.png"),
     ),
     (
         engine_core::StatusKind::Exhausted,
-        include_bytes!("../assets/t0/status-exhausted.png"),
+        visual_bytes!("engine/t0/status-exhausted.png"),
     ),
     (
         engine_core::StatusKind::Wet,
-        include_bytes!("../assets/t0/status-wet.png"),
+        visual_bytes!("engine/t0/status-wet.png"),
     ),
     (
         engine_core::StatusKind::Chilled,
-        include_bytes!("../assets/t0/status-cold.png"),
+        visual_bytes!("engine/t0/status-cold.png"),
     ),
     (
         engine_core::StatusKind::Warm,
-        include_bytes!("../assets/t0/status-warm.png"),
+        visual_bytes!("engine/t0/status-warm.png"),
     ),
     (
         engine_core::StatusKind::ColdIllness,
-        include_bytes!("../assets/t0/status-cold-illness.png"),
+        visual_bytes!("engine/t0/status-cold-illness.png"),
     ),
     (
         engine_core::StatusKind::Saturated,
-        include_bytes!("../assets/t0/status-saturated.png"),
+        visual_bytes!("engine/t0/status-saturated.png"),
     ),
     (
         engine_core::StatusKind::WellRested,
-        include_bytes!("../assets/t0/status-exhausted.png"),
+        visual_bytes!("engine/t0/status-exhausted.png"),
     ),
 ];
 pub const PLAYER_SKIN_START: u32 = STATUS_START + STATUS_ART.len() as u32;
@@ -423,7 +423,7 @@ pub fn crop_layer(kind: CropKind, stage: u8) -> u32 {
 pub(crate) const MAX_FILE_BYTES: usize = 64 * 1024;
 pub const TILE_BYTES: usize = (TILE_EDGE * TILE_EDGE * 4) as usize;
 const PLAYER_SKIN: &[u8; TILE_BYTES * PLAYER_SKIN_LAYERS as usize] =
-    include_bytes!("../assets/player-workwear.rgba");
+    visual_bytes!("engine/player-workwear.rgba");
 
 pub const CUBE_FACES: [(&str, [i32; 3]); 6] = [
     ("down", [0, -1, 0]),
@@ -595,14 +595,6 @@ pub(crate) fn color_birch_leaves(pixels: &mut [u8]) {
 
 pub fn default_pixels() -> Vec<u8> {
     bake(&default_palette())
-}
-
-pub fn load_pixels(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let mut source = Vec::new();
-    File::open(path)?
-        .take(MAX_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut source)?;
-    parse_pixels(&source)
 }
 
 pub(crate) fn parse_pixels(source: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -1112,12 +1104,7 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
             }
         }
     }
-    pixels.extend(
-        [159, 159, 159, 255]
-            .into_iter()
-            .cycle()
-            .take((SEED_START - ANIMAL_TILES) as usize * TILE_BYTES),
-    );
+    pixels.extend_from_slice(crate::animal_art::fallback_tiles());
     let wheat_seed = seed_layer(CropKind::Wheat) as usize * TILE_BYTES;
     for _ in &CropKind::ALL[1..] {
         pixels.extend_from_within(wheat_seed..wheat_seed + TILE_BYTES);
@@ -1185,163 +1172,157 @@ fn install_opening_art(pixels: &mut [u8]) {
     for (item, bytes) in [
         (
             Item::WetBrick,
-            include_bytes!("../assets/t0/wet-brick.png").as_slice(),
+            visual_bytes!("engine/t0/wet-brick.png").as_slice(),
         ),
         (
             Item::DryBrick,
-            include_bytes!("../assets/t0/dry-brick.png").as_slice(),
+            visual_bytes!("engine/t0/dry-brick.png").as_slice(),
         ),
         (
             Item::FiredBrick,
-            include_bytes!("../assets/t0/fired-brick.png").as_slice(),
+            visual_bytes!("engine/t0/fired-brick.png").as_slice(),
         ),
         (
             Item::RefractoryBrick,
-            include_bytes!("../assets/t0/refractory-brick.png").as_slice(),
+            visual_bytes!("engine/t0/refractory-brick.png").as_slice(),
         ),
         (
             Item::GrassFiber,
-            include_bytes!("../assets/t0/grass_fiber.png").as_slice(),
+            visual_bytes!("engine/t0/grass_fiber.png").as_slice(),
         ),
         (
             Item::GrassCord,
-            include_bytes!("../assets/t0/grass_cord.png").as_slice(),
+            visual_bytes!("engine/t0/grass_cord.png").as_slice(),
         ),
         (
             Item::Pebble,
-            include_bytes!("../assets/t0/pebble.png").as_slice(),
+            visual_bytes!("engine/t0/pebble.png").as_slice(),
         ),
-        (
-            Item::T0Leaf,
-            include_bytes!("../assets/t0/leaf.png").as_slice(),
-        ),
-        (
-            Item::Bark,
-            include_bytes!("../assets/t0/bark.png").as_slice(),
-        ),
+        (Item::T0Leaf, visual_bytes!("engine/t0/leaf.png").as_slice()),
+        (Item::Bark, visual_bytes!("engine/t0/bark.png").as_slice()),
         (
             Item::DryGrass,
-            include_bytes!("../assets/t0/dry_grass.png").as_slice(),
+            visual_bytes!("engine/t0/dry_grass.png").as_slice(),
         ),
         (
             Item::CrudeStoneTool,
-            include_bytes!("../assets/t0/crude_tool.png").as_slice(),
+            visual_bytes!("engine/t0/crude_tool.png").as_slice(),
         ),
         (
             Item::StoneKnife,
-            include_bytes!("../assets/t0/stone_knife.png").as_slice(),
+            visual_bytes!("engine/t0/stone_knife.png").as_slice(),
         ),
         (
             Item::CompressedBiscuit,
-            include_bytes!("../assets/t0/biscuit.png").as_slice(),
+            visual_bytes!("engine/t0/biscuit.png").as_slice(),
         ),
         (
             Item::Cup,
-            include_bytes!("../assets/t0/wooden_cup.png").as_slice(),
+            visual_bytes!("engine/t0/wooden_cup.png").as_slice(),
         ),
         (
             Item::WetJar,
-            include_bytes!("../assets/t0/wet_jar.png").as_slice(),
+            visual_bytes!("engine/t0/wet_jar.png").as_slice(),
         ),
         (
             Item::WetPot,
-            include_bytes!("../assets/t0/wet_pot.png").as_slice(),
+            visual_bytes!("engine/t0/wet_pot.png").as_slice(),
         ),
         (
             Item::DryJar,
-            include_bytes!("../assets/t0/dry_jar.png").as_slice(),
+            visual_bytes!("engine/t0/dry_jar.png").as_slice(),
         ),
         (
             Item::DryPot,
-            include_bytes!("../assets/t0/dry_pot.png").as_slice(),
+            visual_bytes!("engine/t0/dry_pot.png").as_slice(),
         ),
         (
             Item::FireDrill,
-            include_bytes!("../assets/t0/fire_drill.png").as_slice(),
+            visual_bytes!("engine/t0/fire_drill.png").as_slice(),
         ),
         (
             Item::CeramicJar,
-            include_bytes!("../assets/t0/ceramic_jar.png").as_slice(),
+            visual_bytes!("engine/t0/ceramic_jar.png").as_slice(),
         ),
         (
             Item::CeramicPot,
-            include_bytes!("../assets/t0/ceramic_pot.png").as_slice(),
+            visual_bytes!("engine/t0/ceramic_pot.png").as_slice(),
         ),
         (
             Item::CookingRack,
-            include_bytes!("../assets/t0/cooking-rack.png").as_slice(),
+            visual_bytes!("engine/t0/cooking-rack.png").as_slice(),
         ),
         (
             Item::WaterCup,
-            include_bytes!("../assets/t0/raw-water-cup.png").as_slice(),
+            visual_bytes!("engine/t0/raw-water-cup.png").as_slice(),
         ),
         (
             Item::BoiledWaterCup,
-            include_bytes!("../assets/t0/boiled-water-cup.png").as_slice(),
+            visual_bytes!("engine/t0/boiled-water-cup.png").as_slice(),
         ),
         (
             Item::BakedPotato,
-            include_bytes!("../assets/t0/baked-potato.png").as_slice(),
+            visual_bytes!("engine/t0/baked-potato.png").as_slice(),
         ),
         (
             Item::RoastedFish,
-            include_bytes!("../assets/t0/roasted-fish.png").as_slice(),
+            visual_bytes!("engine/t0/roasted-fish.png").as_slice(),
         ),
         (
             Item::RoastedEgg,
-            include_bytes!("../assets/t0/roasted-egg.png").as_slice(),
+            visual_bytes!("engine/t0/roasted-egg.png").as_slice(),
         ),
         (
             Item::RoastedMutton,
-            include_bytes!("../assets/t0/roasted-mutton.png").as_slice(),
+            visual_bytes!("engine/t0/roasted-mutton.png").as_slice(),
         ),
         (
             Item::StrawBed,
-            include_bytes!("../assets/t0/straw-bed.png").as_slice(),
+            visual_bytes!("engine/t0/straw-bed.png").as_slice(),
         ),
         (
             Item::FruitPlate,
-            include_bytes!("../assets/t0/fruit-plate.png").as_slice(),
+            visual_bytes!("engine/t0/fruit-plate.png").as_slice(),
         ),
         (
             Item::StoneFishingSpear,
-            include_bytes!("../assets/t0/fishing-spear.png").as_slice(),
+            visual_bytes!("engine/t0/fishing-spear.png").as_slice(),
         ),
         (
             Item::FishMeat,
-            include_bytes!("../assets/t0/fish-fillet.png").as_slice(),
+            visual_bytes!("engine/t0/fish-fillet.png").as_slice(),
         ),
         (
             Item::BoneInMutton,
-            include_bytes!("../assets/t0/bone-in-mutton.png").as_slice(),
+            visual_bytes!("engine/t0/bone-in-mutton.png").as_slice(),
         ),
         (
             Item::BoneBlank,
-            include_bytes!("../assets/t0/bone-blank.png").as_slice(),
+            visual_bytes!("engine/t0/bone-blank.png").as_slice(),
         ),
         (
             Item::FishStew,
-            include_bytes!("../assets/t0/fish-stew.png").as_slice(),
+            visual_bytes!("engine/t0/fish-stew.png").as_slice(),
         ),
         (
             Item::Fish,
-            include_bytes!("../assets/t0/whole-fish.png").as_slice(),
+            visual_bytes!("engine/t0/whole-fish.png").as_slice(),
         ),
         (
             Item::StoneHammer,
-            include_bytes!("../assets/t0/stone-hammer.png").as_slice(),
+            visual_bytes!("engine/t0/stone-hammer.png").as_slice(),
         ),
         (
             Item::StoneChisel,
-            include_bytes!("../assets/t0/stone-chisel.png").as_slice(),
+            visual_bytes!("engine/t0/stone-chisel.png").as_slice(),
         ),
         (
             Item::CoarseFlour,
-            include_bytes!("../assets/t0/coarse-flour.png").as_slice(),
+            visual_bytes!("engine/t0/coarse-flour.png").as_slice(),
         ),
         (
             Item::Flatbread,
-            include_bytes!("../assets/t0/flatbread.png").as_slice(),
+            visual_bytes!("engine/t0/flatbread.png").as_slice(),
         ),
     ] {
         install(item_tile(item).expect("opening item texture layer"), bytes);
@@ -1349,15 +1330,12 @@ fn install_opening_art(pixels: &mut [u8]) {
     for (face, bytes) in [
         (
             0,
-            include_bytes!("../assets/t0/farm-table-frame.png").as_slice(),
+            visual_bytes!("engine/t0/farm-table-frame.png").as_slice(),
         ),
-        (
-            1,
-            include_bytes!("../assets/t0/farm-table-top.png").as_slice(),
-        ),
+        (1, visual_bytes!("engine/t0/farm-table-top.png").as_slice()),
         (
             -1,
-            include_bytes!("../assets/t0/farm-table-board.png").as_slice(),
+            visual_bytes!("engine/t0/farm-table-board.png").as_slice(),
         ),
     ] {
         install(face_layer(FARM_TABLE, face), bytes);
@@ -1368,36 +1346,36 @@ fn install_opening_art(pixels: &mut [u8]) {
     for (face, bytes) in [
         (
             0,
-            include_bytes!("../assets/t0/stone-mortar-side.png").as_slice(),
+            visual_bytes!("engine/t0/stone-mortar-side.png").as_slice(),
         ),
         (
             1,
-            include_bytes!("../assets/t0/stone-mortar-top.png").as_slice(),
+            visual_bytes!("engine/t0/stone-mortar-top.png").as_slice(),
         ),
         (
             -1,
-            include_bytes!("../assets/t0/stone-mortar-bottom.png").as_slice(),
+            visual_bytes!("engine/t0/stone-mortar-bottom.png").as_slice(),
         ),
     ] {
         install(face_layer(STONE_MORTAR, face), bytes);
     }
-    let rock = include_bytes!("../assets/t0/stone-waymarker-side.png");
+    let rock = visual_bytes!("engine/t0/stone-waymarker-side.png");
     for (state, top) in [
         (
             WAYMARKER_NORTH,
-            include_bytes!("../assets/t0/stone-waymarker-north.png").as_slice(),
+            visual_bytes!("engine/t0/stone-waymarker-north.png").as_slice(),
         ),
         (
             WAYMARKER_EAST,
-            include_bytes!("../assets/t0/stone-waymarker-east.png").as_slice(),
+            visual_bytes!("engine/t0/stone-waymarker-east.png").as_slice(),
         ),
         (
             WAYMARKER_SOUTH,
-            include_bytes!("../assets/t0/stone-waymarker-south.png").as_slice(),
+            visual_bytes!("engine/t0/stone-waymarker-south.png").as_slice(),
         ),
         (
             WAYMARKER_WEST,
-            include_bytes!("../assets/t0/stone-waymarker-west.png").as_slice(),
+            visual_bytes!("engine/t0/stone-waymarker-west.png").as_slice(),
         ),
     ] {
         install(face_layer(state, 0), rock);
@@ -1408,34 +1386,34 @@ fn install_opening_art(pixels: &mut [u8]) {
         (
             CropKind::Soybean,
             Item::Soybean,
-            include_bytes!("../assets/t0/soybean.png").as_slice(),
-            include_bytes!("../assets/t0/soybean-seed.png").as_slice(),
+            visual_bytes!("engine/t0/soybean.png").as_slice(),
+            visual_bytes!("engine/t0/soybean-seed.png").as_slice(),
             [
-                include_bytes!("../assets/t0/soybean-crop-stage0.png").as_slice(),
-                include_bytes!("../assets/t0/soybean-crop-stage2.png").as_slice(),
-                include_bytes!("../assets/t0/soybean-crop-stage3.png").as_slice(),
+                visual_bytes!("engine/t0/soybean-crop-stage0.png").as_slice(),
+                visual_bytes!("engine/t0/soybean-crop-stage2.png").as_slice(),
+                visual_bytes!("engine/t0/soybean-crop-stage3.png").as_slice(),
             ],
         ),
         (
             CropKind::Onion,
             Item::Onion,
-            include_bytes!("../assets/t0/onion.png").as_slice(),
-            include_bytes!("../assets/t0/onion-seed.png").as_slice(),
+            visual_bytes!("engine/t0/onion.png").as_slice(),
+            visual_bytes!("engine/t0/onion-seed.png").as_slice(),
             [
-                include_bytes!("../assets/t0/onion-crop-stage0.png").as_slice(),
-                include_bytes!("../assets/t0/onion-crop-stage2.png").as_slice(),
-                include_bytes!("../assets/t0/onion-crop-stage3.png").as_slice(),
+                visual_bytes!("engine/t0/onion-crop-stage0.png").as_slice(),
+                visual_bytes!("engine/t0/onion-crop-stage2.png").as_slice(),
+                visual_bytes!("engine/t0/onion-crop-stage3.png").as_slice(),
             ],
         ),
         (
             CropKind::Strawberry,
             Item::Strawberry,
-            include_bytes!("../assets/t0/strawberry.png").as_slice(),
-            include_bytes!("../assets/t0/strawberry-seed.png").as_slice(),
+            visual_bytes!("engine/t0/strawberry.png").as_slice(),
+            visual_bytes!("engine/t0/strawberry-seed.png").as_slice(),
             [
-                include_bytes!("../assets/t0/strawberry-crop-stage0.png").as_slice(),
-                include_bytes!("../assets/t0/strawberry-crop-stage2.png").as_slice(),
-                include_bytes!("../assets/t0/strawberry-crop-stage3.png").as_slice(),
+                visual_bytes!("engine/t0/strawberry-crop-stage0.png").as_slice(),
+                visual_bytes!("engine/t0/strawberry-crop-stage2.png").as_slice(),
+                visual_bytes!("engine/t0/strawberry-crop-stage3.png").as_slice(),
             ],
         ),
     ] {
@@ -1455,7 +1433,7 @@ fn install_opening_art(pixels: &mut [u8]) {
         for face in [-1, 0, 1] {
             install(
                 face_layer(board, face),
-                include_bytes!("../assets/t0/farm-table-board.png"),
+                visual_bytes!("engine/t0/farm-table-board.png"),
             );
         }
     }
@@ -1463,29 +1441,29 @@ fn install_opening_art(pixels: &mut [u8]) {
         for normal in [-1, 0, 1] {
             install(
                 face_layer(state, normal),
-                include_bytes!("../assets/t0/farm-table-top.png"),
+                visual_bytes!("engine/t0/farm-table-top.png"),
             );
         }
     }
-    let adobe = include_bytes!("../assets/t0/wet_adobe.png").as_slice();
-    let fired = include_bytes!("../assets/t0/fired_adobe.png").as_slice();
+    let adobe = visual_bytes!("engine/t0/wet_adobe.png").as_slice();
+    let fired = visual_bytes!("engine/t0/fired_adobe.png").as_slice();
     for (state, bytes) in [
         (
             CHARCOAL_EXPOSED,
-            include_bytes!("../assets/t0/charcoal-exposed.png").as_slice(),
+            visual_bytes!("engine/t0/charcoal-exposed.png").as_slice(),
         ),
         (
             WET_BRICKS,
-            include_bytes!("../assets/t0/wet-brick-clay.png").as_slice(),
+            visual_bytes!("engine/t0/wet-brick-clay.png").as_slice(),
         ),
         (
             DRY_BRICKS,
-            include_bytes!("../assets/t0/dry-brick-clay.png").as_slice(),
+            visual_bytes!("engine/t0/dry-brick-clay.png").as_slice(),
         ),
         (FIRED_BRICKS, fired),
         (
             REFRACTORY_BRICKS,
-            include_bytes!("../assets/t0/refractory-brick-block.png").as_slice(),
+            visual_bytes!("engine/t0/refractory-brick-block.png").as_slice(),
         ),
     ] {
         for face in [-1, 0, 1] {
@@ -1494,23 +1472,23 @@ fn install_opening_art(pixels: &mut [u8]) {
     }
     for logs in [CHARCOAL_LOGS, CHARCOAL_LIT] {
         let side = if logs == CHARCOAL_LIT {
-            include_bytes!("../assets/t0/camp-logs-lit.png").as_slice()
+            visual_bytes!("engine/t0/camp-logs-lit.png").as_slice()
         } else {
-            include_bytes!("../assets/t0/charcoal-logs-side.png").as_slice()
+            visual_bytes!("engine/t0/charcoal-logs-side.png").as_slice()
         };
         install(face_layer(logs, 0), side);
         install(face_layer(logs, -1), side);
         install(
             face_layer(logs, 1),
-            include_bytes!("../assets/t0/charcoal-logs-end.png"),
+            visual_bytes!("engine/t0/charcoal-logs-end.png"),
         );
     }
-    let jar = include_bytes!("../assets/t0/jar-blank-atlas.png").as_slice();
-    let fresh = include_bytes!("../assets/t0/camp-logs-fresh.png").as_slice();
-    let burning = include_bytes!("../assets/t0/camp-logs-lit.png").as_slice();
-    let rack = include_bytes!("../assets/t0/camp-rack-atlas.png").as_slice();
-    let pot_side = include_bytes!("../assets/t0/camp-pot-side.png").as_slice();
-    let pot_bottom = include_bytes!("../assets/t0/camp-pot-bottom.png").as_slice();
+    let jar = visual_bytes!("engine/t0/jar-blank-atlas.png").as_slice();
+    let fresh = visual_bytes!("engine/t0/camp-logs-fresh.png").as_slice();
+    let burning = visual_bytes!("engine/t0/camp-logs-lit.png").as_slice();
+    let rack = visual_bytes!("engine/t0/camp-rack-atlas.png").as_slice();
+    let pot_side = visual_bytes!("engine/t0/camp-pot-side.png").as_slice();
+    let pot_bottom = visual_bytes!("engine/t0/camp-pot-bottom.png").as_slice();
     for normal_y in [-1, 0, 1] {
         install(face_layer(WET_ADOBE, normal_y), adobe);
         install(face_layer(FIRED_ADOBE, normal_y), fired);
@@ -1534,42 +1512,39 @@ fn install_opening_art(pixels: &mut [u8]) {
     }
     install(
         face_layer(CAMPFIRE, 1),
-        include_bytes!("../assets/t0/campfire-icon.png").as_slice(),
+        visual_bytes!("engine/t0/campfire-icon.png").as_slice(),
     );
     for bed in engine_core::content::STRAW_BED..=engine_core::content::STRAW_BED_LAST {
         install(
             face_layer(bed, 0),
-            include_bytes!("../assets/t0/straw-bed-side.png"),
+            visual_bytes!("engine/t0/straw-bed-side.png"),
         );
         install(
             face_layer(bed, 1),
-            include_bytes!("../assets/t0/straw-bed-top.png"),
+            visual_bytes!("engine/t0/straw-bed-top.png"),
         );
-        install(
-            face_layer(bed, -1),
-            include_bytes!("../assets/t0/oak_0.png"),
-        );
+        install(face_layer(bed, -1), visual_bytes!("engine/t0/oak_0.png"));
     }
     for (block, side, cap) in [
         (
             WET_JAR_BLOCK,
-            include_bytes!("../assets/t0/jar-blank-atlas.png").as_slice(),
-            include_bytes!("../assets/t0/jar-blank-atlas.png").as_slice(),
+            visual_bytes!("engine/t0/jar-blank-atlas.png").as_slice(),
+            visual_bytes!("engine/t0/jar-blank-atlas.png").as_slice(),
         ),
         (
             DRY_JAR_BLOCK,
-            include_bytes!("../assets/t0/jar-dry-atlas.png").as_slice(),
-            include_bytes!("../assets/t0/jar-dry-atlas.png").as_slice(),
+            visual_bytes!("engine/t0/jar-dry-atlas.png").as_slice(),
+            visual_bytes!("engine/t0/jar-dry-atlas.png").as_slice(),
         ),
         (
             WET_POT_BLOCK,
-            include_bytes!("../assets/t0/pot-blank-side.png").as_slice(),
-            include_bytes!("../assets/t0/pot-blank-bottom.png").as_slice(),
+            visual_bytes!("engine/t0/pot-blank-side.png").as_slice(),
+            visual_bytes!("engine/t0/pot-blank-bottom.png").as_slice(),
         ),
         (
             DRY_POT_BLOCK,
-            include_bytes!("../assets/t0/pot-dry-side.png").as_slice(),
-            include_bytes!("../assets/t0/pot-dry-bottom.png").as_slice(),
+            visual_bytes!("engine/t0/pot-dry-side.png").as_slice(),
+            visual_bytes!("engine/t0/pot-dry-bottom.png").as_slice(),
         ),
     ] {
         install(face_layer(block, 0), side);
@@ -1580,13 +1555,13 @@ fn install_opening_art(pixels: &mut [u8]) {
     for (block, side, end) in [
         (
             STRIPPED_LOG,
-            include_bytes!("../assets/t0/oak_0.png").as_slice(),
-            include_bytes!("../assets/t0/oak_1.png").as_slice(),
+            visual_bytes!("engine/t0/oak_0.png").as_slice(),
+            visual_bytes!("engine/t0/oak_1.png").as_slice(),
         ),
         (
             STRIPPED_BIRCH_LOG,
-            include_bytes!("../assets/t0/birch_0.png").as_slice(),
-            include_bytes!("../assets/t0/birch_1.png").as_slice(),
+            visual_bytes!("engine/t0/birch_0.png").as_slice(),
+            visual_bytes!("engine/t0/birch_1.png").as_slice(),
         ),
     ] {
         install(face_layer(block, 0), side);

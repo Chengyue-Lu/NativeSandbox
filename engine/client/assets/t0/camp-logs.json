@@ -1,8 +1,0 @@
-{
-  "credit": "Made with Blockbench",
-  "elements": [
-    {"name": "Log1", "from": [4, 0, 9], "to": [12, 3, 12], "rotation": {"angle": 45, "axis": "y", "origin": [8, 8, 8]}, "faces": {"north": {"uv": [7, 10, 15, 13], "texture": "#all"}, "east": {"uv": [9, 12, 12, 15], "texture": "#all"}, "south": {"uv": [8, 9, 16, 12], "texture": "#all"}, "west": {"uv": [12, 8, 15, 11], "texture": "#all"}, "up": {"uv": [8, 2, 16, 5], "texture": "#all"}, "down": {"uv": [6, 8, 14, 11], "texture": "#all"}}},
-    {"name": "Log2", "from": [3, 0, 3], "to": [6, 3, 11], "rotation": {"angle": 0, "axis": "y", "origin": [8, 8, 8]}, "faces": {"north": {"uv": [7, 7, 10, 10], "texture": "#all"}, "east": {"uv": [0, 5, 8, 8], "texture": "#all"}, "south": {"uv": [3, 6, 6, 9], "texture": "#all"}, "west": {"uv": [3, 3, 11, 6], "texture": "#all"}, "up": {"uv": [1, 1, 9, 4], "rotation": 270, "texture": "#all"}, "down": {"uv": [5, 5, 13, 8], "rotation": 90, "texture": "#all"}}},
-    {"name": "Log3", "from": [8, 2.2, 3], "to": [16, 5.2, 6], "rotation": {"angle": -22.5, "axis": "z", "origin": [8, 8, 8]}, "faces": {"north": {"uv": [3, 7, 11, 10], "texture": "#all"}, "east": {"uv": [11, 8, 14, 11], "texture": "#all"}, "south": {"uv": [3, 8, 11, 11], "texture": "#all"}, "west": {"uv": [6, 7, 9, 10], "texture": "#all"}, "up": {"uv": [4, 5, 12, 8], "texture": "#all"}, "down": {"uv": [3, 7, 11, 10], "texture": "#all"}}}
-  ]
-}

@@ -713,12 +713,6 @@ impl Renderer {
         self.weather = weather;
     }
 
-    pub fn reload_materials(&mut self, path: &Path) -> GraphicResult<()> {
-        let pixels = materials::load_pixels(path)?;
-        self.replace_materials(&pixels);
-        Ok(())
-    }
-
     pub fn reload_material_json(&mut self, source: &[u8]) -> GraphicResult<()> {
         let pixels = materials::parse_pixels(source)?;
         self.replace_materials(&pixels);

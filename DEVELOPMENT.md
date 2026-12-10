@@ -50,6 +50,6 @@ python -X utf8 tools/pressure/run.py --help
 
 ## 字体和参考资源
 
-界面文本与数字由 [字形图集](engine/client/src/font.rs) 统一绘制。拉丁文字和数量用 DejaVu Sans 常规与粗体，中文用内嵌的 Sandbox Catalog Sans。验收图、图表和字幕也从 [项目字体目录](engine/client/assets) 取字。字体变更和许可一起评审。世界材质以 `--resource-pack 26.3` 加载固定的 26.3 参考档案或兼容 ZIP。外部字体资源包、机器上的系统字体和临时下载的字体不进入界面或验收流程。
+界面文本与数字由 [字形图集](engine/client/src/font.rs) 统一绘制。拉丁文字和数量用 DejaVu Sans 常规与粗体，中文用内嵌的 Sandbox Catalog Sans。验收图、图表和字幕也从 [项目字体目录](../MC_Pixel_Studio/assets/engine) 取字。字体变更和许可一起评审。正式资源、内置回退与字体均从上一级项目的 [MC_Pixel_Studio/assets](../MC_Pixel_Studio/assets/README.md) 读取，构建时固定嵌入。开发时可用 `--resource-pack 26.3` 加载固定的 26.3 参考档案或兼容 ZIP。外部字体资源包、机器上的系统字体和临时下载的字体不进入界面或验收流程。
 
 生成的原版参考衍生数据落在各自 worktree 的 `target/`。 [音效准备工具](tools/vanilla-reference/prepare-world-audio.py) 可复用共享对象缓存并核验 SHA-1，当前分支的音效映射写入本地。 [物品导出工具](tools/vanilla-catalog/export.py) 默认把结果写到 `target/vanilla-catalog/export`，以已有筛选表为选用状态来源。共享资料的发布使用显式输出路径。

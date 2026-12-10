@@ -93,12 +93,12 @@ fn atlas() -> &'static Atlas {
     static FONTS: OnceLock<Atlas> = OnceLock::new();
     FONTS.get_or_init(|| {
         let regular = Font::from_bytes(
-            include_bytes!("../assets/DejaVuSans.ttf").as_slice(),
+            visual_bytes!("engine/DejaVuSans.ttf").as_slice(),
             FontSettings::default(),
         )
         .expect("embedded interface font");
         let bold = Font::from_bytes(
-            include_bytes!("../assets/DejaVuSans-Bold.ttf").as_slice(),
+            visual_bytes!("engine/DejaVuSans-Bold.ttf").as_slice(),
             FontSettings::default(),
         )
         .expect("embedded quantity font");
@@ -127,7 +127,7 @@ fn atlas() -> &'static Atlas {
             })
             .collect();
         let catalog_font = Font::from_bytes(
-            include_bytes!("../assets/SandboxCatalogSans-Regular.ttf").as_slice(),
+            visual_bytes!("engine/SandboxCatalogSans-Regular.ttf").as_slice(),
             FontSettings::default(),
         )
         .expect("embedded Chinese catalog font");

@@ -1,3 +1,15 @@
+macro_rules! visual_bytes {
+    ($path:literal) => {
+        include_bytes!(concat!(env!("MC_PIXEL_ASSETS"), "/", $path))
+    };
+}
+
+macro_rules! visual_str {
+    ($path:literal) => {
+        include_str!(concat!(env!("MC_PIXEL_ASSETS"), "/", $path))
+    };
+}
+
 mod actor;
 mod animal_art;
 mod audio;
@@ -1335,11 +1347,7 @@ impl App {
                 self.complete_control(result.as_ref().copied().map_err(String::as_str));
             }
             Command::ReloadPack => {
-                let result = if self.resource_pack.is_some() {
-                    self.reload_materials(None)
-                } else {
-                    Err("No resource pack is configured for this session".into())
-                };
+                let result = self.reload_materials(None);
                 self.complete_control(result.as_ref().copied().map_err(String::as_str));
             }
             Command::RenderRadius(radius) => {
@@ -2715,7 +2723,6 @@ impl App {
         let Some(loaded) = &mut self.window else {
             return Err("No active renderer".into());
         };
-        let path = std::path::Path::new("fixtures/materials/palette.json");
         let result = match (source, &self.resource_pack) {
             (Some(_), Some(_)) => {
                 Err("Palette overrides require the native materials session".into())
@@ -2724,7 +2731,7 @@ impl App {
                 .load()
                 .map(|materials| loaded.renderer.apply_pack(materials)),
             (Some(source), None) => loaded.renderer.reload_material_json(source),
-            (None, None) => loaded.renderer.reload_materials(path),
+            (None, None) => PackSource::load_default().map(|pack| loaded.renderer.apply_pack(pack)),
         };
         match result {
             Ok(()) => {
@@ -3664,7 +3671,7 @@ mod smoke {
     }
 }
 
-fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std::error::Error>> {
+fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::error::Error>> {
     let steve_skin = match player_skin::steve_path() {
         Some(path) => match LocalSkin::load(&path) {
             Ok(skin) => Some(skin),
@@ -3688,11 +3695,16 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
                 .map_err(|error| format!("Could not load player skin {}: {error}", path.display()))
         })
         .transpose()?;
-    let mut pending_pack = options
-        .resource_pack
-        .as_ref()
-        .map(PackSource::load)
-        .transpose()?;
+    let pending_pack = match &options.resource_pack {
+        Some(pack) => Some(pack.load()?),
+        None => match PackSource::load_default() {
+            Ok(pack) => Some(pack),
+            Err(error) => {
+                eprintln!("Bundled visual assets unavailable: {error}");
+                None
+            }
+        },
+    };
     if let Some(parent) = options
         .world
         .parent()
@@ -3731,14 +3743,6 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
     }
     if options.stone_age && !game.is_stone_age() {
         return Err("use a new or existing Stone Age world for --stone-age".into());
-    }
-    if game.is_geology() && options.resource_pack.is_none() {
-        options.resource_pack = PackSource::local_reference();
-        pending_pack = options
-            .resource_pack
-            .as_ref()
-            .map(PackSource::load)
-            .transpose()?;
     }
     if let Some(pack) = &pending_pack {
         println!("Resource profile 26.3: {} cube models", pack.models);

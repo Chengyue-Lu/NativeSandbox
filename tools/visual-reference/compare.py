@@ -11,7 +11,7 @@ import tempfile
 
 DEVELOPMENT = Path(__file__).resolve().parents[2]
 REFERENCES = DEVELOPMENT.parent / "references"
-FONT_DIR = DEVELOPMENT / "engine/client/assets"
+FONT_DIR = DEVELOPMENT.parent / "MC_Pixel_Studio/assets/engine"
 CJK_FONT = FONT_DIR / "SandboxCatalogSans-Regular.ttf"
 LATIN_FONT = FONT_DIR / "DejaVuSans.ttf"
 

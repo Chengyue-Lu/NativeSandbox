@@ -7,7 +7,7 @@ from matplotlib.font_manager import FontProperties, fontManager
 from matplotlib.patches import Patch
 import numpy as np
 
-from compare import CJK_FONT
+from compare import CJK_FONT, LATIN_FONT
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,7 +47,7 @@ BIOMES = [("草地", "#adc16c"), ("林地", "#4d805b"), ("灌丛", "#d5ae72"),
 
 def plot(source: Path, seeds: list[int]) -> None:
     fontManager.addfont(str(CJK_FONT))
-    latin_font = ROOT / "engine/client/assets/DejaVuSans.ttf"
+    latin_font = LATIN_FONT
     fontManager.addfont(str(latin_font))
     plt.rcParams["font.family"] = [
         FontProperties(fname=str(latin_font)).get_name(),

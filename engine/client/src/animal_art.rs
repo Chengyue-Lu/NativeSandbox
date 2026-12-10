@@ -11,6 +11,8 @@ macro_rules! animal_parts {
         #[derive(Clone, Copy)]
         pub(crate) enum AnimalPart { $($name,)+ }
 
+        const PARTS: &[AnimalPart] = &[$(AnimalPart::$name,)+];
+
         pub(crate) const SKIN_PARTS: &[SkinPart] = &[$(SkinPart {
             texture: concat!("assets/minecraft/textures/entity/", $texture, ".png"),
             origin: [$u, $v],
@@ -83,5 +85,117 @@ pub(crate) fn rectangles(part: SkinPart) -> [[usize; 4]; 6] {
         [rear, front, east, top, west, bottom]
     } else {
         [top, bottom, east, front, west, rear]
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Sheet {
+    Cow,
+    Sheep,
+    Pig,
+    Chicken,
+    Fish,
+}
+
+impl AnimalPart {
+    // Each source sheet uses row-major 16-pixel tiles. Box faces use up,
+    // down, +Z, +X, -Z, -X, matching the entity mesh.
+    fn fallback_faces(self) -> (Sheet, [usize; 6]) {
+        use AnimalPart::*;
+        match self {
+            CowBody | CalfBody => (Sheet::Cow, [0, 8, 1, 8, 1, 1]),
+            CowHead => (Sheet::Cow, [3, 3, 3, 2, 3, 8]),
+            CalfHead => (Sheet::Cow, [3, 3, 3, 7, 3, 8]),
+            CowNose | CalfNose => (Sheet::Cow, [9, 9, 9, 4, 9, 9]),
+            CowLeg | CalfLeg => (Sheet::Cow, [8, 5, 5, 5, 5, 5]),
+            CowHorn | CalfHorn => (Sheet::Cow, [6; 6]),
+            SheepBody | LambBody => (Sheet::Sheep, [1; 6]),
+            SheepWool | LambWool => (Sheet::Sheep, [0; 6]),
+            SheepHead => (Sheet::Sheep, [0, 5, 5, 2, 5, 5]),
+            LambHead => (Sheet::Sheep, [0, 5, 5, 3, 5, 5]),
+            SheepLeg | LambLeg => (Sheet::Sheep, [4; 6]),
+            PigBody => (Sheet::Pig, [1, 0, 0, 0, 0, 1]),
+            PigletBody => (Sheet::Pig, [6; 6]),
+            PigHead => (Sheet::Pig, [0, 0, 0, 2, 0, 0]),
+            PigletHead => (Sheet::Pig, [6, 6, 6, 5, 6, 6]),
+            PigNose | PigletNose => (Sheet::Pig, [6, 6, 6, 3, 6, 6]),
+            PigLeg | PigletLeg => (Sheet::Pig, [4; 6]),
+            ChickenBody => (Sheet::Chicken, [0; 6]),
+            ChickenHead => (Sheet::Chicken, [0, 0, 2, 1, 2, 0]),
+            ChickenBill | ChickBill => (Sheet::Chicken, [4; 6]),
+            ChickenWattle => (Sheet::Chicken, [5; 6]),
+            ChickenWing => (Sheet::Chicken, [3; 6]),
+            ChickenLeg | ChickenFoot | ChickLeg | ChickFoot => (Sheet::Chicken, [6; 6]),
+            ChickBody => (Sheet::Chicken, [9, 9, 8, 7, 8, 9]),
+            FishBody | FishBack => (Sheet::Fish, [0, 5, 1, 1, 1, 1]),
+            FishHead => (Sheet::Fish, [0, 5, 3, 2, 3, 1]),
+            FishTail | FishFin => (Sheet::Fish, [4; 6]),
+        }
+    }
+}
+
+pub(crate) fn fallback_tiles() -> &'static [u8] {
+    use std::sync::OnceLock;
+
+    const SHEET_EDGE: usize = 64;
+    const EDGE: usize = crate::materials::TILE_EDGE as usize;
+    const TILES_PER_ROW: usize = SHEET_EDGE / EDGE;
+    const SHEETS: [&[u8]; 5] = [
+        visual_bytes!("textures/wildlife/cow.png"),
+        visual_bytes!("textures/wildlife/sheep.png"),
+        visual_bytes!("textures/wildlife/pig.png"),
+        visual_bytes!("textures/wildlife/chicken.png"),
+        visual_bytes!("textures/wildlife/fish.png"),
+    ];
+    static TILES: OnceLock<Vec<u8>> = OnceLock::new();
+    TILES.get_or_init(|| {
+        let sheets = SHEETS.map(|png| {
+            crate::resource_pack::decode_png(png, |width, height| {
+                if [width as usize, height as usize] == [SHEET_EDGE; 2] {
+                    Ok(())
+                } else {
+                    Err("wildlife sheet must be 64 × 64 pixels")
+                }
+            })
+            .expect("bundled wildlife sheet is valid")
+        });
+        let mut pixels = Vec::with_capacity(PARTS.len() * 6 * crate::materials::TILE_BYTES);
+        for part in PARTS {
+            let (sheet, faces) = part.fallback_faces();
+            let source = &sheets[sheet as usize].pixels;
+            for tile in faces {
+                let left = (tile % TILES_PER_ROW) * EDGE;
+                let top = (tile / TILES_PER_ROW) * EDGE;
+                for row in top..top + EDGE {
+                    let start = row * SHEET_EDGE + left;
+                    pixels.extend(source[start..start + EDGE].iter().flatten().copied());
+                }
+            }
+        }
+        pixels
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::materials::{ANIMAL_TILES, TILE_BYTES, animal_tile, default_pixels};
+
+    #[test]
+    fn default_atlas_contains_every_wildlife_part_and_distinguishes_sheared_wool() {
+        let pixels = default_pixels();
+        let start = ANIMAL_TILES as usize * TILE_BYTES;
+        let end = start + SKIN_PARTS.len() * 6 * TILE_BYTES;
+        assert_eq!(&pixels[start..end], fallback_tiles());
+        for tile in pixels[start..end].chunks_exact(TILE_BYTES) {
+            assert!(tile.chunks_exact(4).all(|pixel| pixel[3] == 255));
+            assert!(tile.chunks_exact(4).any(|pixel| pixel != &tile[..4]));
+        }
+        let face = |part| {
+            let start = animal_tile(part) as usize * TILE_BYTES;
+            &pixels[start..start + TILE_BYTES]
+        };
+        assert_ne!(face(AnimalPart::SheepBody), face(AnimalPart::SheepWool));
+        assert_ne!(face(AnimalPart::LambBody), face(AnimalPart::LambWool));
     }
 }

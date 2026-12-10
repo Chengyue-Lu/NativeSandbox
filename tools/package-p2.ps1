@@ -26,6 +26,11 @@ $launch = if ($RuntimeLab) {
     'if "%~1"=="" ("%~dp0engine-client.exe" --developer-menu) else ("%~dp0engine-client.exe" %*)'
 }
 $workspace = Split-Path -Parent $PSScriptRoot
+$assetRoot = Join-Path (Split-Path -Parent $workspace) 'MC_Pixel_Studio/assets'
+if (-not (Test-Path -LiteralPath (Join-Path $assetRoot 'runtime/default.zip') -PathType Leaf)) {
+    throw "Missing the shared MC Pixel Studio visual bundle at $assetRoot"
+}
+$engineAssets = Join-Path $assetRoot 'engine'
 $architecture = 'x86_64-pc-windows-msvc'
 $staging = Join-Path $workspace ('target\package-' + [guid]::NewGuid().ToString('N'))
 $package = Join-Path $staging $BuildName
@@ -89,6 +94,8 @@ exit /b %NativeSandboxExit%
 WASD 移动，左键挖掘，右键交互。E 打开背包。Shift 查看悬停物品的详情。
 L 打开任务书，M 打开大地图，Tab 查状态与工艺，F5 保存。Esc 暂停，可调整画面设置或保存并返回主界面。
 大地图标记和草床休息菜单支持鼠标点击。木盒有 9 格。雷声使用本机准备的 26.3 参考音效。
+
+本机使用的资源在打包时从项目的 MC_Pixel_Studio/assets 嵌入客户端。默认使用固定的 26.3 原版贴图，缺项使用项目内置素材。请按 Minecraft 使用条款保留原版资源的本地使用范围。
 "@
     } else {
         @"
@@ -173,12 +180,12 @@ Start.cmd --world worlds\review.sqlite3 --seed 1122
     $systemRoot = rustc --print sysroot
     if ($LASTEXITCODE -ne 0) { throw 'Could not find the Rust toolchain notices' }
     Copy-Item -LiteralPath (Join-Path $systemRoot 'share\doc\rust\COPYRIGHT-library.html') -Destination $notices
-    Copy-Item -LiteralPath (Join-Path $workspace 'engine\client\assets\DEJAVU-LICENSE.txt') -Destination $notices
-    Copy-Item -LiteralPath (Join-Path $workspace 'engine\client\assets\NOTO-SANS-SC-OFL.txt') -Destination $notices
-    Copy-Item -LiteralPath (Join-Path $workspace 'engine\client\assets\PLAYER-WORKWEAR-CC0.txt') -Destination $notices
+    Copy-Item -LiteralPath (Join-Path $engineAssets 'DEJAVU-LICENSE.txt') -Destination $notices
+    Copy-Item -LiteralPath (Join-Path $engineAssets 'NOTO-SANS-SC-OFL.txt') -Destination $notices
+    Copy-Item -LiteralPath (Join-Path $engineAssets 'PLAYER-WORKWEAR-CC0.txt') -Destination $notices
     $t0Notices = Join-Path $notices 't0'
     New-Item -Path $t0Notices -ItemType Directory | Out-Null
-    Get-ChildItem -LiteralPath (Join-Path $workspace 'engine\client\assets\t0') -File |
+    Get-ChildItem -LiteralPath (Join-Path $engineAssets 't0') -File |
         Where-Object { $_.Name -eq 'NOTICE.md' -or $_.Name -like 'LICENSE-*.txt' } |
         Copy-Item -Destination $t0Notices
     @(

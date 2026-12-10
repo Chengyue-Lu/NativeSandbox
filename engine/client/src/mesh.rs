@@ -2402,15 +2402,15 @@ fn clay_blank(vertices: &mut Vec<Vertex>, base: [f32; 3], block: BlockState) {
     static BRICK: OnceLock<Vec<Vertex>> = OnceLock::new();
     let model = match block {
         content::WET_JAR_BLOCK | content::DRY_JAR_BLOCK => {
-            JAR.get_or_init(|| vessel_geometry(include_str!("../assets/t0/jar-blank.json")))
+            JAR.get_or_init(|| vessel_geometry(visual_str!("engine/t0/jar-blank.json")))
         }
         content::CERAMIC_JAR => {
-            FIRED_JAR.get_or_init(|| vessel_geometry(include_str!("../assets/t0/jar-fired.json")))
+            FIRED_JAR.get_or_init(|| vessel_geometry(visual_str!("engine/t0/jar-fired.json")))
         }
         content::WET_BRICKS | content::DRY_BRICKS => {
-            BRICK.get_or_init(|| vessel_geometry(include_str!("../assets/t0/brick-blank.json")))
+            BRICK.get_or_init(|| vessel_geometry(visual_str!("engine/t0/brick-blank.json")))
         }
-        _ => POT.get_or_init(|| vessel_geometry(include_str!("../assets/t0/pot-blank.json"))),
+        _ => POT.get_or_init(|| vessel_geometry(visual_str!("engine/t0/pot-blank.json"))),
     };
     place_imported_model(vertices, base, block, model);
 }
@@ -2436,12 +2436,9 @@ pub(crate) fn gate_model(open: bool) -> &'static [Vertex] {
     static OPEN: OnceLock<Vec<Vertex>> = OnceLock::new();
     static CLOSED: OnceLock<Vec<Vertex>> = OnceLock::new();
     let (cache, source) = if open {
-        (&OPEN, include_str!("../assets/t0/luanti-gate-open.json"))
+        (&OPEN, visual_str!("engine/t0/luanti-gate-open.json"))
     } else {
-        (
-            &CLOSED,
-            include_str!("../assets/t0/luanti-gate-closed.json"),
-        )
+        (&CLOSED, visual_str!("engine/t0/luanti-gate-closed.json"))
     };
     cache.get_or_init(|| {
         serde_json::from_str::<Vec<([f32; 3], [f32; 2], f32)>>(source)
@@ -2487,7 +2484,7 @@ pub(crate) fn fence_geometry(
 pub(crate) fn stone_mortar_model() -> &'static [Vertex] {
     static MODEL: OnceLock<Vec<Vertex>> = OnceLock::new();
     MODEL.get_or_init(|| {
-        let mut vertices = vessel_geometry(include_str!("../assets/t0/stone-mortar.json"));
+        let mut vertices = vessel_geometry(visual_str!("engine/t0/stone-mortar.json"));
         for vertex in &mut vertices {
             let normal_y = match vertex.layer {
                 1 => 1,
@@ -2503,7 +2500,7 @@ pub(crate) fn stone_mortar_model() -> &'static [Vertex] {
 pub(crate) fn cutting_board_model() -> &'static [Vertex] {
     static BOARD: OnceLock<Vec<Vertex>> = OnceLock::new();
     BOARD.get_or_init(|| {
-        let mut vertices = vessel_geometry(include_str!("../assets/t0/cutting-board.json"));
+        let mut vertices = vessel_geometry(visual_str!("engine/t0/cutting-board.json"));
         let layer = surface_layer(content::CUTTING_BOARD, [0, 1, 0], false);
         for vertex in &mut vertices {
             vertex.layer = layer;
@@ -2540,7 +2537,7 @@ fn cutting_board_geometry(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], block
 pub(crate) fn farm_table_model() -> &'static [Vertex] {
     static MODEL: OnceLock<Vec<Vertex>> = OnceLock::new();
     MODEL.get_or_init(|| {
-        let mut mesh = vessel_geometry(include_str!("../assets/t0/farm-table.json"));
+        let mut mesh = vessel_geometry(visual_str!("engine/t0/farm-table.json"));
         for vertex in &mut mesh {
             let normal_y = match vertex.layer {
                 1 => 1,
@@ -2559,7 +2556,7 @@ fn straw_bed_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockSt
     let angle = (-(facing as f32) + if head { 2.0 } else { 0.0 }) * std::f32::consts::FRAC_PI_2;
     let rotation = glam::Quat::from_rotation_y(angle);
     let pivot = glam::Vec3::new(0.5, 0.0, 0.5);
-    let model = BED.get_or_init(|| vessel_geometry(include_str!("../assets/t0/straw-bed.json")));
+    let model = BED.get_or_init(|| vessel_geometry(visual_str!("engine/t0/straw-bed.json")));
     vertices.extend(model.iter().map(|vertex| {
         let point = glam::Vec3::from(vertex.position);
         let normal_y = match vertex.layer {
@@ -2588,14 +2585,14 @@ fn campfire_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockSta
         } else {
             content::CAMPFIRE
         },
-        LOGS.get_or_init(|| vessel_geometry(include_str!("../assets/t0/camp-logs.json"))),
+        LOGS.get_or_init(|| vessel_geometry(visual_str!("engine/t0/camp-logs.json"))),
     );
     if state >= content::CAMPFIRE_RACK {
         place_imported_model(
             vertices,
             base,
             content::CAMPFIRE_RACK,
-            RACK.get_or_init(|| vessel_geometry(include_str!("../assets/t0/camp-rack.json"))),
+            RACK.get_or_init(|| vessel_geometry(visual_str!("engine/t0/camp-rack.json"))),
         );
     }
     if state >= content::CAMPFIRE_POT {
@@ -2603,7 +2600,7 @@ fn campfire_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockSta
             vertices,
             base,
             state,
-            POT.get_or_init(|| vessel_geometry(include_str!("../assets/t0/camp-pot.json"))),
+            POT.get_or_init(|| vessel_geometry(visual_str!("engine/t0/camp-pot.json"))),
         );
     }
     let water_height = match state {
@@ -2650,9 +2647,9 @@ fn charcoal_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockSta
     static LOGS: OnceLock<Vec<Vertex>> = OnceLock::new();
     static COAL: OnceLock<Vec<Vertex>> = OnceLock::new();
     let model = if state == content::CHARCOAL_EXPOSED {
-        COAL.get_or_init(|| vessel_geometry(include_str!("../assets/t0/charcoal-exposed.json")))
+        COAL.get_or_init(|| vessel_geometry(visual_str!("engine/t0/charcoal-exposed.json")))
     } else {
-        LOGS.get_or_init(|| vessel_geometry(include_str!("../assets/t0/charcoal-logs.json")))
+        LOGS.get_or_init(|| vessel_geometry(visual_str!("engine/t0/charcoal-logs.json")))
     };
     let first = vertices.len();
     place_imported_model(vertices, base, state, model);
@@ -2682,7 +2679,7 @@ fn small_flame(vertices: &mut Vec<Vertex>, base: [f32; 3], height: f32) {
 
 pub(crate) fn wooden_cup_model() -> &'static [Vertex] {
     static CUP: std::sync::OnceLock<Vec<Vertex>> = std::sync::OnceLock::new();
-    CUP.get_or_init(|| vessel_geometry(include_str!("../assets/t0/pot-blank.json")))
+    CUP.get_or_init(|| vessel_geometry(visual_str!("engine/t0/pot-blank.json")))
 }
 
 fn vessel_geometry(source: &str) -> Vec<Vertex> {

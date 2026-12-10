@@ -191,10 +191,14 @@ impl WorldAudio {
                     .find(|dir| dir.join("manifest.json").is_file())
             });
         let path = local.or_else(|| {
-            let reference = crate::resource_pack::PackSource::local_reference()?;
-            let archive = reference.base.as_ref().unwrap_or(&reference.path);
-            let shared = archive.parent()?.join("assets/world-audio");
-            shared.join("manifest.json").is_file().then_some(shared)
+            [std::env::current_exe().ok(), std::env::current_dir().ok()]
+                .into_iter()
+                .flatten()
+                .find_map(|root| {
+                    root.ancestors()
+                        .map(|dir| dir.join("references/minecraft-26.3/assets/world-audio"))
+                        .find(|dir| dir.join("manifest.json").is_file())
+                })
         })?;
         match Self::open(&path) {
             Ok(audio) => Some(audio),

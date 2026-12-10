@@ -41,7 +41,7 @@ T0 暂无铁矿熔炼配方。铁矿石仍可采集，熔炉不会为这条配�
 
 以 `330dd00` 核对了 T0 格位、木作、农作台、石材、火堆、炭坑、分切和制陶规则。首窑查询依次显示阴干、干烧与冷却，器坯烧制显示有效保温与可取条件。补壁、陶罐存取水、盖土和饮食后的容器返还有各自条目。工作台配方从实际格位生成，特别说明附在少数需要解释操作顺序的规则旁。运行 `cargo test --workspace --locked --quiet`，包含全部格位规则回算和六种窑批次按图鉴投料验证。 [DX12 图鉴核对](artifacts/runs/t0-lookup-audit-71935ee/verified.json) · [配方撰写约定](../mc_native_plan_v0.2/architecture/08_common_systems.md#s04-配方撰写与图鉴)
 
-已验证徒手取材至播种的逻辑串联、石器预设和工单的 SQLite 重开、取物口堵塞后的恢复、取消返还和工具磨损。杯碗雕刻与土坯成型验证了刀具磨损和空杯返还，晾坯验证了存档继续和采收保留进度。独立场景用正常放置、窑口交互、锄地播种覆盖了两项成果的两种顺序，并在正式烧制中途重开。自然新世界也分别走通播种先行和陶器先行，结果见下方回放。[T0 素材清单](engine/client/assets/t0/NOTICE.md) · [湿坯和干坯 DX12 实拍](artifacts/runs/t0-opening-2026-12-10/ceramics-daylight.png)
+已验证徒手取材至播种的逻辑串联、石器预设和工单的 SQLite 重开、取物口堵塞后的恢复、取消返还和工具磨损。杯碗雕刻与土坯成型验证了刀具磨损和空杯返还，晾坯验证了存档继续和采收保留进度。独立场景用正常放置、窑口交互、锄地播种覆盖了两项成果的两种顺序，并在正式烧制中途重开。自然新世界也分别走通播种先行和陶器先行，结果见下方回放。[T0 素材清单](../MC_Pixel_Studio/assets/engine/t0/NOTICE.md) · [湿坯和干坯 DX12 实拍](artifacts/runs/t0-opening-2026-12-10/ceramics-daylight.png)
 
 营地回归覆盖熄火时保存和重新升火、热石烧水、陶锅两杯煮沸、豆粥用碗领取与食后返还、陶罐余额随存档和搬取保留。取水按中心水格周围的同层八邻判断，三格邻水及以上原量取水，稀疏水面扣一杯。 [营地实拍](artifacts/runs/t0-opening-2026-12-10/camp-water-surface.png) · [取水设计](../mc_native_plan_v0.2/gameplay/M01_classic_world.md#生活取水与有限水量)
 
@@ -135,7 +135,7 @@ cargo run --release --locked -p engine-store --example finite_water_lab -- artif
 
 #### 动物模型、运动与声音复核
 
-牛、羊、猪、鸡和淡水鱼的头、躯干、四肢按物种比例绘制，直接从本地 26.3 档案读取对应贴图。陆生幼体使用各自的幼体贴图，剪毛后切换到羊的裸身外观。野生动物群以各自的群落中心划定活动范围。动物随机选择可走的目的地，平地按目标方向直走，遇到障碍会绕行。到达后才重新决定去向或停留。陆地动物避开水格，鱼仅在水中选点。移动段在同一落点接续，摆腿从起步到停步渐变。羊在草地停留时会下移头部并轻轻点头，咬草时播放草材质音效。牛按原版保留正常的站姿和活动。
+牛、羊、猪、鸡和淡水鱼的头、躯干、四肢按物种比例绘制。默认使用构建时从共享资产目录嵌入的 26.3 原版贴图。贴图缺项时使用同目录提供的内置原创贴图，两条路径均覆盖陆生幼体与剪毛外观。五套原创面片的矩阵与 PNG 在 [MC Pixel Studio 共用资产目录](../MC_Pixel_Studio/assets/source/wildlife/README.md) 维护。野生动物群以各自的群落中心划定活动范围。动物随机选择可走的目的地，平地按目标方向直走，遇到障碍会绕行。到达后才重新决定去向或停留。陆地动物避开水格，鱼仅在水中选点。移动段在同一落点接续，摆腿从起步到停步渐变。羊在草地停留时会下移头部并轻轻点头，咬草时播放草材质音效。牛按原版保留正常的站姿和活动。
 
 固定机位 DX12 场景放置三个群落共 15 只动物，前后分别预热 15 秒、采样 8 秒。Tick P95 为 0.096 → 0.087 ms，P99 为 0.136 → 0.203 ms，两轮都没有积压。原版的游走也先选随机目的地，再由寻路执行。 [改前断步回归](artifacts/runs/t0-animal-motion-review/baseline-motion-tests.txt) · [帧与 Tick 样本](artifacts/runs/t0-animal-motion-review/profile-comparison.json) · [羊吃草实拍](artifacts/runs/t0-sheep-grazing-review/sheep.png) · [1.12.2 羊头动画](../references/minecraft-1.12.2/sources/client/net/minecraft/client/model/ModelSheep2.java) · [1.12.2 随机游走](../references/minecraft-1.12.2/sources/server/net/minecraft/entity/ai/EntityAIWander.java)
 
@@ -255,7 +255,7 @@ cargo run --release --locked -p engine-client -- --runtime-lab --world worlds/di
 cargo run --locked -p engine-client -- --runtime-lab --world target/catalog-review.sqlite3 --resource-pack 26.3 ../references/minecraft-26.3/client.jar --render-radius 1
 ```
 
-侧栏文字与背包采用同一套字号缩放，中文按实际屏幕像素字号栅格化，字形只绘制一层。嵌入字体由 Google Fonts 的 Noto Sans SC 常规字重生成子集，覆盖 GB2312 及常用全角标点，程序分发附带 OFL 许可。 [字体来源](https://github.com/google/fonts/tree/1179807583d55291a13604e30b6affd988d08bb4/ofl/notosanssc) · [许可](engine/client/assets/NOTO-SANS-SC-OFL.txt)
+侧栏文字与背包采用同一套字号缩放，中文按实际屏幕像素字号栅格化，字形只绘制一层。嵌入字体由 Google Fonts 的 Noto Sans SC 常规字重生成子集，覆盖 GB2312 及常用全角标点，程序分发附带 OFL 许可。 [字体来源](https://github.com/google/fonts/tree/1179807583d55291a13604e30b6affd988d08bb4/ofl/notosanssc) · [许可](../MC_Pixel_Studio/assets/engine/NOTO-SANS-SC-OFL.txt)
 
 ## Windows 便携试玩包
 
@@ -466,7 +466,7 @@ DX12 实机完成三种材质间的步行、疾跑和短跳，Windows 进程回�
 
 种子 1122 的实走回放从河岸营地 [8, 17] 前往林地第一块洋葱田 [81, 20]，创建两个中文标记，按营地坐标步行返回。SQLite 重开保留 56 张地图图块、两个标记及两项 T0 结业成果。标记交互参考 JourneyMap，复用现有界面字形，无新增素材。 [路线与重开](artifacts/runs/t0-waypoints-2026-12-10/README.md) · [Farming 定位实拍](artifacts/runs/t0-waypoints-2026-12-10/waypoint-handoff.png) · [JourneyMap 标记管理](https://journeymap.readthedocs.io/en/latest/client/waypoints/)
 
-地图、游戏 HUD 和物品数量采用 DejaVu Sans 矢量字形。正文和粗体数字按实际像素大小栅格化后进入独立字形图集，绘制位置对齐屏幕像素。DX12 实机核对了 1855 × 1190 与 992 × 622 两种窗口尺寸。 [字体实机对照](artifacts/runs/vector-font-2026-12-10/font-review.png) · [字体许可](engine/client/assets/DEJAVU-LICENSE.txt)
+地图、游戏 HUD 和物品数量采用 DejaVu Sans 矢量字形。正文和粗体数字按实际像素大小栅格化后进入独立字形图集，绘制位置对齐屏幕像素。DX12 实机核对了 1855 × 1190 与 992 × 622 两种窗口尺寸。 [字体实机对照](artifacts/runs/vector-font-2026-12-10/font-review.png) · [字体许可](../MC_Pixel_Studio/assets/engine/DEJAVU-LICENSE.txt)
 
 按 `E` 打开背包。面板包括可随光标转头和转身的三维人物、装备、副手、2×2 合成、27 格主背包和 9 格快捷栏。打开背包后快捷栏在面板内显示。背包采用浅灰面板、灰色凹槽和深色人物预览区，世界快捷栏用深灰底与浅色选中框。配色对照了本地 1.12.2 和 26.3 的界面资源。装备、副手和背包格使用同尺寸。空槽占位与实物共享项目自绘的 16×16 像素轮廓与图标锚点。四件工装采用左右镜像的正视图，体积用成块的亮面、暗面和厚度边缘表达。两只靴子各自有靴筒、鞋头与鞋底。合成格、产出格与物品格同宽，同类图标大小和位置与数量无关。堆叠数字使用 DejaVu Sans 的 32×32 字形与阴影。 [新版装备图标](artifacts/runs/equipment-and-item-scale-2026-12-09/equipment-comparison.png) · [26.3 本地资源](../references/minecraft-26.3/client.jar) · [1.12.2 物品 GUI 渲染与计数](../references/minecraft-1.12.2/sources/client/net/minecraft/client/renderer/RenderItem.java#L258)
 
@@ -501,7 +501,7 @@ DX12 在 1855×1190 和 984×748 两种窗口确认了位置、打开背包时�
 
 启动器在 **Player skin** 一栏切换 Explorer、Prospector、Technician 和已安装的 Steve。启动器和生存世界均可按 **F12** 切换，背包打开时也可以换肤。背包、第一人称手臂和世界人物共用当前蒙皮。按 **F11** 循环第一人称、后方第三人称和正面第三人称。第三人称约离人物四格，镜头遇实心方块时收近，角色步态和双手动作来自现有呈现状态。**F5** 保存世界。
 
-以 1.12.2 `ModelBiped` 的头身比、肩和髋部枢轴，以及背包实体呈现为参照。新人物的头高约占站姿总高的四分之一，皮肤负责脸、发际、布料、背带和鞋底细节。使用 Kenney *Blocky Characters 2.0* 的 `m`、`a`、`j` 三款源蒙皮，经源 OBJ 的 UV 分面取样为 16×16 点采样图层，再映射到项目关节。随客户端附 CC0 说明。 [原版比例参照](../references/minecraft-1.12.2/sources/client/net/minecraft/client/model/ModelBiped.java#L33) · [素材与许可](https://kenney.nl/assets/blocky-characters?part=8f439601-d90d-474e-a577-ca1787eeda8a) · [转换脚本](tools/visual-reference/prepare-player-texture.py) · [随包署名](engine/client/assets/PLAYER-WORKWEAR-CC0.txt)
+以 1.12.2 `ModelBiped` 的头身比、肩和髋部枢轴，以及背包实体呈现为参照。新人物的头高约占站姿总高的四分之一，皮肤负责脸、发际、布料、背带和鞋底细节。使用 Kenney *Blocky Characters 2.0* 的 `m`、`a`、`j` 三款源蒙皮，经源 OBJ 的 UV 分面取样为 16×16 点采样图层，再映射到项目关节。随客户端附 CC0 说明。 [原版比例参照](../references/minecraft-1.12.2/sources/client/net/minecraft/client/model/ModelBiped.java#L33) · [素材与许可](https://kenney.nl/assets/blocky-characters?part=8f439601-d90d-474e-a577-ca1787eeda8a) · [转换脚本](tools/visual-reference/prepare-player-texture.py) · [随包署名](../MC_Pixel_Studio/assets/engine/PLAYER-WORKWEAR-CC0.txt)
 
 ```powershell
 cargo build --locked -p engine-client
