@@ -858,22 +858,24 @@ fn bake_direct_tiles<R: Read + Seek>(
         bake(layer, &format!("sandbox:item/{name}"), [255; 4])?;
     }
     for (state, name) in [
-        (DANDELION, "dandelion"),
-        (POPPY, "poppy"),
-        (DAISY, "oxeye_daisy"),
-        (CORNFLOWER, "cornflower"),
-        (IRIS, "blue_orchid"),
-        (GENTIAN, "allium"),
-        (OAK_SAPLING, "oak_sapling"),
-        (BIRCH_SAPLING, "birch_sapling"),
-        (SPRUCE_SAPLING, "spruce_sapling"),
-        (POPLAR_SAPLING, "poplar_sapling"),
-        (ACACIA_SAPLING, "acacia_sapling"),
-        (APPLE_SAPLING, "oak_sapling"),
-        (KELP, "kelp"),
+        (DANDELION, Some("dandelion")),
+        (POPPY, Some("poppy")),
+        (DAISY, Some("oxeye_daisy")),
+        (CORNFLOWER, Some("cornflower")),
+        (IRIS, None),
+        (GENTIAN, None),
+        (OAK_SAPLING, Some("oak_sapling")),
+        (BIRCH_SAPLING, Some("birch_sapling")),
+        (SPRUCE_SAPLING, Some("spruce_sapling")),
+        (POPLAR_SAPLING, Some("poplar_sapling")),
+        (ACACIA_SAPLING, Some("acacia_sapling")),
+        (APPLE_SAPLING, Some("oak_sapling")),
+        (KELP, Some("kelp")),
     ] {
         let layer = face_layer(state, 0);
-        bake(layer, &format!("block/{name}"), [255; 4])?;
+        if let Some(name) = name {
+            bake(layer, &format!("block/{name}"), [255; 4])?;
+        }
         let id = block_name(state).unwrap().split_once(':').unwrap().1;
         bake(layer, &format!("sandbox:block/{id}"), [255; 4])?;
     }
@@ -1132,6 +1134,39 @@ mod tests {
             &pack.pixels[start..start + TILE_BYTES],
             &default_pixels()[start..start + TILE_BYTES]
         );
+        let fallback = default_pixels();
+        let tile = |layer: u32| {
+            let offset = layer as usize * TILE_BYTES;
+            offset..offset + TILE_BYTES
+        };
+        for state in [IRIS, GENTIAN] {
+            let range = tile(face_layer(state, 0));
+            assert_eq!(&pack.pixels[range.clone()], &fallback[range]);
+        }
+        for crop in [CropKind::Soybean, CropKind::Onion, CropKind::Strawberry] {
+            let [wild, _, _, ripe] = crop.blocks();
+            let wild = tile(face_layer(wild, 0));
+            let ripe = tile(face_layer(ripe, 0));
+            assert_eq!(&pack.pixels[wild.clone()], &fallback[wild.clone()]);
+            assert_ne!(&pack.pixels[wild], &pack.pixels[ripe]);
+        }
+        let cup = tile(item_tile(engine_core::content::Item::Cup).unwrap());
+        for item in [
+            engine_core::content::Item::WaterCup,
+            engine_core::content::Item::BoiledWaterCup,
+            engine_core::content::Item::MilkCup,
+        ] {
+            let variant = tile(item_tile(item).unwrap());
+            assert_eq!(&pack.pixels[variant.clone()], &fallback[variant.clone()]);
+            assert_eq!(
+                pack.pixels[cup.clone()]
+                    .chunks_exact(4)
+                    .zip(pack.pixels[variant].chunks_exact(4))
+                    .filter(|(empty, filled)| empty != filled)
+                    .count(),
+                10
+            );
+        }
     }
 
     #[test]

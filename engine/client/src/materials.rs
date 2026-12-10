@@ -1218,7 +1218,7 @@ fn install_opening_art(pixels: &mut [u8]) {
         ),
         (
             Item::Cup,
-            visual_bytes!("engine/t0/wooden_cup.png").as_slice(),
+            visual_bytes!("textures/wooden_cup_16.png").as_slice(),
         ),
         (
             Item::WetJar,
@@ -1254,11 +1254,15 @@ fn install_opening_art(pixels: &mut [u8]) {
         ),
         (
             Item::WaterCup,
-            visual_bytes!("engine/t0/raw-water-cup.png").as_slice(),
+            visual_bytes!("textures/wooden_cup_water_16.png").as_slice(),
         ),
         (
             Item::BoiledWaterCup,
-            visual_bytes!("engine/t0/boiled-water-cup.png").as_slice(),
+            visual_bytes!("textures/wooden_cup_boiled_16.png").as_slice(),
+        ),
+        (
+            Item::MilkCup,
+            visual_bytes!("textures/wooden_cup_milk_16.png").as_slice(),
         ),
         (
             Item::BakedPotato,
@@ -1382,6 +1386,12 @@ fn install_opening_art(pixels: &mut [u8]) {
         install(face_layer(state, -1), rock);
         install(face_layer(state, 1), top);
     }
+    for (flower, texture) in [
+        (IRIS, visual_bytes!("textures/iris.png").as_slice()),
+        (GENTIAN, visual_bytes!("textures/gentian.png").as_slice()),
+    ] {
+        install(face_layer(flower, 0), texture);
+    }
     for (crop, produce, icon, seed, stages) in [
         (
             CropKind::Soybean,
@@ -1389,6 +1399,7 @@ fn install_opening_art(pixels: &mut [u8]) {
             visual_bytes!("engine/t0/soybean.png").as_slice(),
             visual_bytes!("engine/t0/soybean-seed.png").as_slice(),
             [
+                visual_bytes!("textures/wild_soybean.png").as_slice(),
                 visual_bytes!("engine/t0/soybean-crop-stage0.png").as_slice(),
                 visual_bytes!("engine/t0/soybean-crop-stage2.png").as_slice(),
                 visual_bytes!("engine/t0/soybean-crop-stage3.png").as_slice(),
@@ -1400,6 +1411,7 @@ fn install_opening_art(pixels: &mut [u8]) {
             visual_bytes!("engine/t0/onion.png").as_slice(),
             visual_bytes!("engine/t0/onion-seed.png").as_slice(),
             [
+                visual_bytes!("textures/wild_onion.png").as_slice(),
                 visual_bytes!("engine/t0/onion-crop-stage0.png").as_slice(),
                 visual_bytes!("engine/t0/onion-crop-stage2.png").as_slice(),
                 visual_bytes!("engine/t0/onion-crop-stage3.png").as_slice(),
@@ -1411,6 +1423,7 @@ fn install_opening_art(pixels: &mut [u8]) {
             visual_bytes!("engine/t0/strawberry.png").as_slice(),
             visual_bytes!("engine/t0/strawberry-seed.png").as_slice(),
             [
+                visual_bytes!("textures/wild_strawberry.png").as_slice(),
                 visual_bytes!("engine/t0/strawberry-crop-stage0.png").as_slice(),
                 visual_bytes!("engine/t0/strawberry-crop-stage2.png").as_slice(),
                 visual_bytes!("engine/t0/strawberry-crop-stage3.png").as_slice(),
@@ -1419,11 +1432,7 @@ fn install_opening_art(pixels: &mut [u8]) {
     ] {
         install(item_tile(produce).expect("crop produce tile"), icon);
         install(seed_layer(crop), seed);
-        let [wild, sprout, young, ripe] = crop.blocks();
-        for (state, texture) in [wild, sprout, young, ripe]
-            .into_iter()
-            .zip([stages[2], stages[0], stages[1], stages[2]])
-        {
+        for (state, texture) in crop.blocks().into_iter().zip(stages) {
             for face in [-1, 0, 1] {
                 install(face_layer(state, face), texture);
             }
