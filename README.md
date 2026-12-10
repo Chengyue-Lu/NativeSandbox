@@ -21,6 +21,21 @@ cargo build --locked --release -p engine-client
 
 回放使用新输出目录，生成 `verified.json` 和各检查点的截图存档。`peak_panorama.sqlite3` 和 `snow_peak_panorama.sqlite3` 可用视距 3 查看山脊。
 
+#### 农业集成验收
+
+以 `df9b0f4` 为基线，合入截至 `f0a8050` 的五个农业提交。复核时为湿度与退化的 16 种耕地状态统一接入原版耕地音效，包括从旧音源清单加载时的音效查找。全工作区 237 项发行构建测试通过。 [测试日志](artifacts/runs/agriculture-integration/workspace-tests.log) · [音源核对](artifacts/runs/agriculture-integration/audio-check.json)
+
+种子 1122 通过九处地貌、四季、五类动物、14 种种源及大豆种植至进食饮水的回放。鱼在捕捞后第 1 日无补充，第 3 日补 1 条，保存重开后个体数稳定。32 个种子的分布结果逐行等于农业分支的结果。两份版本 12 的实际旧存档副本均通过读取、另存、重开及继续模拟，生成版本仍为 12。 [统一回放](artifacts/runs/agriculture-integration/world/verified.json) · [种源分布](artifacts/runs/agriculture-integration/crop-reach.csv) · [旧档复核日志](artifacts/runs/agriculture-integration/legacy-roundtrip.log)
+
+DX12 使用本地 26.3 材质和农业覆盖包复拍五类动物、冬季、六种耕地状态、稻田水槽和版本 12 的农田。 [截图日志](artifacts/runs/agriculture-integration/dx12-captures.log) · [耕地状态](artifacts/runs/agriculture-integration/gallery/farmland.png) · [稻田水槽](artifacts/runs/agriculture-integration/gallery/irrigation.png)
+
+```powershell
+cargo test --workspace --release --locked
+python -X utf8 tools/vanilla-reference/prepare-world-audio.py
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/agriculture-integration-new/world
+cargo run --release --locked -p engine-store --example agriculture_gallery -- artifacts/runs/agriculture-integration-new/gallery/gallery.sqlite3 artifacts/runs/agriculture-integration-new/gallery
+```
+
 #### 版本 12 与原版的对照
 
 主线合并验收使用新建世界。种子 `1122` 覆盖九处地貌、四季、五类动物和农业闭环，冬季薄雪从 271 格消融到 34 格。本次实机复拍了冬季、牛和稻田水槽。分布和行为的对照以 1.12.2 源码与 26.3 数据为依据。

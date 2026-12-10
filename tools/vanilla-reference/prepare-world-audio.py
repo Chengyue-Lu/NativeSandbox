@@ -50,7 +50,11 @@ BLOCK_ALIASES = {
     "apple_sapling": "oak_sapling", "daisy": "oxeye_daisy",
     "iris": "blue_orchid", "gentian": "allium",
     "poplar_leaves": "birch_leaves", "apple_leaves": "oak_leaves",
+    "degraded_farmland": "farmland",
 }
+for level in range(1, 8):
+    BLOCK_ALIASES[f"farmland_{level}"] = "farmland"
+    BLOCK_ALIASES[f"degraded_farmland_{level}"] = "farmland"
 CROP_SOUND_BLOCKS = {
     "wheat": "wheat", "potato": "potatoes", "soybean": "wheat", "cabbage": "wheat",
     "rice": "wheat", "bean": "wheat", "carrot": "carrots", "tomato": "wheat",

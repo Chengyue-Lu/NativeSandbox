@@ -307,6 +307,11 @@ impl WorldAudio {
 
     pub fn block(&mut self, cue: BlockCue, state: BlockState) {
         let roll = self.draw();
+        let state = if engine_core::content::is_farmland(state) {
+            engine_core::content::FARMLAND
+        } else {
+            state
+        };
         if let Some(Some(block)) = self.blocks.get(state as usize) {
             let (event, volume, pitch) = block.cue(cue);
             self.play(event, roll, volume, pitch);
