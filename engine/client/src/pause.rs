@@ -1,0 +1,124 @@
+use std::{fs, io, path::Path, time::Duration};
+
+use serde::{Deserialize, Serialize};
+
+use crate::view::MAX_RADIUS;
+
+const FILE: &str = "worlds/demo-video.json";
+const FRAME_LIMITS: [u16; 4] = [30, 60, 120, 0];
+pub(crate) const ENTRY_RADIUS: u32 = 16;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Video {
+    pub radius: u32,
+    pub frame_limit: u16,
+    pub flat: bool,
+}
+
+impl Default for Video {
+    fn default() -> Self {
+        Self {
+            radius: ENTRY_RADIUS,
+            frame_limit: 60,
+            flat: false,
+        }
+    }
+}
+
+impl Video {
+    pub fn load() -> Self {
+        let mut settings: Self = fs::read(FILE)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        settings.radius = settings.radius.clamp(2, MAX_RADIUS);
+        if !FRAME_LIMITS.contains(&settings.frame_limit) {
+            settings.frame_limit = Self::default().frame_limit;
+        }
+        settings
+    }
+
+    pub fn save(self) -> io::Result<()> {
+        let destination = Path::new(FILE);
+        let parent = destination.parent().unwrap();
+        fs::create_dir_all(parent)?;
+        let temporary = parent.join(format!(".demo-video-{}.tmp", std::process::id()));
+        fs::write(&temporary, serde_json::to_vec_pretty(&self)?)?;
+        fs::rename(temporary, destination)
+    }
+
+    pub fn interval(self) -> Duration {
+        if self.frame_limit == 0 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64(1.0 / f64::from(self.frame_limit))
+        }
+    }
+
+    pub fn labels(self) -> [String; 4] {
+        let fps = if self.frame_limit == 0 {
+            "不限".into()
+        } else {
+            self.frame_limit.to_string()
+        };
+        [
+            format!(
+                "视距  {} 分段 / {} 格",
+                self.radius,
+                self.radius * engine_core::SECTION_EDGE as u32
+            ),
+            format!("帧率上限  {fps}"),
+            if self.flat {
+                "平滑光照  关".into()
+            } else {
+                "平滑光照  开".into()
+            },
+            "返回".into(),
+        ]
+    }
+
+    pub fn adjust(&mut self, row: usize, step: i32) {
+        match row {
+            0 => self.radius = (self.radius as i32 + step).clamp(2, MAX_RADIUS as i32) as u32,
+            1 => {
+                let index = FRAME_LIMITS
+                    .iter()
+                    .position(|&value| value == self.frame_limit)
+                    .unwrap_or(1) as i32;
+                self.frame_limit =
+                    FRAME_LIMITS[(index + step).rem_euclid(FRAME_LIMITS.len() as i32) as usize];
+            }
+            2 => self.flat = !self.flat,
+            _ => (),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Menu {
+    pub settings: bool,
+    pub selected: usize,
+    pub restore_capture: bool,
+}
+
+impl Menu {
+    pub fn len(self, can_return: bool) -> usize {
+        if self.settings {
+            4
+        } else {
+            2 + usize::from(can_return)
+        }
+    }
+
+    pub fn rows(self, video: Video, can_return: bool) -> Vec<String> {
+        if self.settings {
+            return video.labels().into_iter().collect();
+        }
+        let mut rows = vec!["继续游戏".into(), "设置".into()];
+        if can_return {
+            rows.push("保存并返回主界面".into());
+        }
+        rows
+    }
+}

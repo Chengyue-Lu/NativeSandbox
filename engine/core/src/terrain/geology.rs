@@ -585,6 +585,30 @@ fn rock_at(column: Column, point: BlockPosition, caves: &[Shape]) -> BlockState 
     }
 }
 
+// The tallest generated tree adds eight cells above its root at ground + 1.
+const TREE_TOP_OFFSET: i32 = 9;
+
+pub(crate) fn surface_mesh_sections(
+    seed: u64,
+    profile: Profile,
+    [sx, sz]: [i32; 2],
+) -> std::ops::RangeInclusive<i32> {
+    let [x0, z0] = [sx * SECTION_EDGE, sz * SECTION_EDGE];
+    let mut lowest = i32::MAX;
+    let mut highest = RIVER_LEVEL;
+    // Tree crowns can come from anchors two columns outside the page.
+    for x in x0 - 2..x0 + SECTION_EDGE + 2 {
+        for z in z0 - 2..z0 + SECTION_EDGE + 2 {
+            let terrain = column(seed, profile, x, z);
+            lowest = lowest.min(terrain.top);
+            highest = highest.max(terrain.top + TREE_TOP_OFFSET);
+        }
+    }
+    let surface = profile.surface_sections();
+    (lowest.div_euclid(SECTION_EDGE) - 1).max(*surface.start())
+        ..=highest.div_euclid(SECTION_EDGE).min(*surface.end())
+}
+
 pub(crate) fn section(
     seed: u64,
     profile: Profile,
@@ -649,6 +673,9 @@ pub(crate) fn section(
                 if state != AIR {
                     put(x, y, z, state);
                 }
+            }
+            if !(y0..y1).contains(&(column.top + 1)) {
+                continue;
             }
             let top = BlockPosition([x, column.top, z]);
             let ground = rock_at(column, top, &caves);
@@ -722,6 +749,9 @@ pub(crate) fn section(
             for [cell_x, cell_z] in cells([x0 - 2, z0 - 2], [x1 + 1, z1 + 1], tree_cell) {
                 let (x, z, roll) = vegetation_anchor(seed, cell_x, cell_z, tree_cell);
                 let local = column(seed, profile, x, z);
+                if local.top + TREE_TOP_OFFSET < y0 || local.top + 1 >= y1 {
+                    continue;
+                }
                 let biome = local.beds.unwrap().biome;
                 let density = if profile.has_forests() {
                     forest_density(seed, x, z, biome)

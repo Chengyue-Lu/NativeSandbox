@@ -1269,7 +1269,7 @@ pub fn launcher(
         if seed.is_some() {
             "Enter 创建    Esc 返回"
         } else {
-            "Enter 选择    F1 从世界返回"
+            "Enter 选择    Esc 打开暂停菜单"
         },
         MUTED,
     );
@@ -1293,6 +1293,139 @@ pub fn launcher_hit(
         return None;
     }
     rows.get((y / 29.0).floor() as usize).map(|row| row.0)
+}
+
+fn pause_layout((width, height): (u32, u32), rows: usize) -> [f32; 4] {
+    let size = [width as f32, height as f32];
+    let scale = (size[0] / 490.0).min(size[1] / 310.0).clamp(0.75, 2.5);
+    let w = 322.0 * scale;
+    let h = (94.0 + 32.0 * rows as f32) * scale;
+    [(size[0] - w) * 0.5, (size[1] - h) * 0.5, w, scale]
+}
+
+fn pause_row([x, y, w, s]: [f32; 4], index: usize) -> [f32; 4] {
+    [
+        x + 16.0 * s,
+        y + (43.0 + index as f32 * 32.0) * s,
+        w - 32.0 * s,
+        27.0 * s,
+    ]
+}
+
+pub(crate) fn pause_hit(
+    size: (u32, u32),
+    menu: crate::pause::Menu,
+    can_return: bool,
+    cursor: PhysicalPosition<f64>,
+) -> Option<(usize, i32)> {
+    let rows = menu.len(can_return);
+    let layout = pause_layout(size, rows);
+    (0..rows).find_map(|index| {
+        let row @ [left, _, width, _] = pause_row(layout, index);
+        let decrease = menu.settings
+            && index < 2
+            && (left + width - 45.0 * layout[3]..left + width - 26.0 * layout[3])
+                .contains(&(cursor.x as f32));
+        inside(row, cursor).then_some((index, if decrease { -1 } else { 1 }))
+    })
+}
+
+pub(crate) fn pause_screen(
+    size: (u32, u32),
+    menu: crate::pause::Menu,
+    video: crate::pause::Video,
+    can_return: bool,
+    notice: &str,
+) -> Vec<HudVertex> {
+    let rows = menu.rows(video, can_return);
+    let layout @ [x, y, w, s] = pause_layout(size, rows.len());
+    let size = [size.0 as f32, size.1 as f32];
+    let mut canvas = Canvas {
+        size,
+        vertices: Vec::new(),
+        scale: s,
+    };
+    canvas.rect(0.0, 0.0, size[0], size[1], [0.016, 0.021, 0.027, 0.62]);
+    canvas.soft_rect(
+        [x, y, w, (94.0 + rows.len() as f32 * 32.0) * s],
+        4.0 * s,
+        [0.035, 0.048, 0.058, 0.98],
+    );
+    canvas.text(
+        x + 16.0 * s,
+        y + 16.0 * s,
+        if menu.settings {
+            "画面设置"
+        } else {
+            "游戏已暂停"
+        },
+        TEXT,
+    );
+    for (index, label) in rows.iter().enumerate() {
+        let area @ [a, b, width, _] = pause_row(layout, index);
+        canvas.soft_rect(
+            area,
+            2.0 * s,
+            if menu.selected == index {
+                [0.16, 0.27, 0.26, 1.0]
+            } else {
+                [0.075, 0.103, 0.115, 1.0]
+            },
+        );
+        canvas.text(a + 9.0 * s, b + 8.0 * s, label, TEXT);
+        if menu.settings && index < 2 {
+            canvas.text(a + width - 40.0 * s, b + 8.0 * s, "<", MUTED);
+            canvas.text(a + width - 23.0 * s, b + 8.0 * s, ">", MUTED);
+        } else if menu.settings && index == 2 {
+            canvas.text(
+                a + width - 10.0 * s - canvas.text_width("切换"),
+                b + 8.0 * s,
+                "切换",
+                MUTED,
+            );
+        }
+    }
+    let after = y + (52.0 + 32.0 * rows.len() as f32) * s;
+    if menu.settings {
+        canvas.text(x + 16.0 * s, after, "左右键调整，Enter 选择", MUTED);
+    }
+    if !notice.is_empty() {
+        canvas.text(x + 16.0 * s, after + 15.0 * s, notice, ACTIVE);
+    }
+    canvas.vertices
+}
+
+pub(crate) fn entering_world(size: (u32, u32), progress: Option<(usize, usize)>) -> Vec<HudVertex> {
+    let size = [size.0 as f32, size.1 as f32];
+    let s = (size[0] / 520.0).clamp(0.8, 2.0);
+    let mut canvas = Canvas {
+        size,
+        vertices: Vec::new(),
+        scale: s,
+    };
+    canvas.rect(0.0, 0.0, size[0], size[1], [0.027, 0.041, 0.05, 1.0]);
+    let w = 264.0 * s;
+    let x = (size[0] - w) * 0.5;
+    let y = size[1] * 0.45;
+    let label = if progress.is_some() {
+        "正在准备周围 256 格地表"
+    } else {
+        "正在准备世界"
+    };
+    canvas.text(x + (w - canvas.text_width(label)) * 0.5, y, label, TEXT);
+    if let Some((ready, total)) = progress {
+        let fraction = ready as f32 / total.max(1) as f32;
+        canvas.rect(x, y + 28.0 * s, w, 6.0 * s, [0.092, 0.13, 0.14, 1.0]);
+        canvas.rect(x, y + 28.0 * s, w * fraction, 6.0 * s, ACTIVE);
+        let note = format!("{}%", (100.0 * fraction).floor() as u32);
+        canvas.text(
+            x + (w - canvas.text_width(&note)) * 0.5,
+            y + 47.0 * s,
+            &note,
+            MUTED,
+        );
+    }
+    canvas.vertices
 }
 
 struct Canvas {

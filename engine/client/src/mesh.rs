@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
-        OnceLock,
+        Arc, Mutex, OnceLock,
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread,
@@ -142,6 +142,9 @@ pub struct MeshWorker {
     outstanding: usize,
     lit_furnaces: BTreeSet<BlockPosition>,
     interest: Option<Interest>,
+    focus: Option<(i32, [f32; 2])>,
+    entry_targets: Option<BTreeSet<SectionPosition>>,
+    worker_count: usize,
     cached: BTreeSet<SectionPosition>,
     outside_since: BTreeMap<SectionPosition, Instant>,
     measure_timing: bool,
@@ -174,25 +177,33 @@ impl MeshWorker {
                 )
             })
             .collect();
-        let (jobs, waiting) = mpsc::sync_channel::<Job>(2);
+        let worker_count = thread::available_parallelism().map_or(1, |count| count.get().min(4));
+        let (jobs, waiting) = mpsc::sync_channel::<Job>(worker_count * 2);
+        let waiting = Arc::new(Mutex::new(waiting));
         let (finished, completed) = mpsc::channel();
-        thread::Builder::new()
-            .name("section-mesh".to_owned())
-            .spawn(move || {
-                while let Ok(job) = waiting.recv() {
-                    let (vertices, light) = build(&job);
-                    let mesh = Mesh {
-                        section: job.section,
-                        version: job.version,
-                        vertices,
-                        light,
-                        queued: job.queued,
-                    };
-                    if finished.send(mesh).is_err() {
-                        break;
+        for index in 0..worker_count {
+            let waiting = Arc::clone(&waiting);
+            let finished = finished.clone();
+            thread::Builder::new()
+                .name(format!("section-mesh-{index}"))
+                .spawn(move || {
+                    loop {
+                        let job = waiting.lock().expect("mesh receiver").recv();
+                        let Ok(job) = job else { break };
+                        let (vertices, light) = build(&job);
+                        let mesh = Mesh {
+                            section: job.section,
+                            version: job.version,
+                            vertices,
+                            light,
+                            queued: job.queued,
+                        };
+                        if finished.send(mesh).is_err() {
+                            break;
+                        }
                     }
-                }
-            })?;
+                })?;
+        }
         Ok(Self {
             jobs,
             completed,
@@ -203,6 +214,9 @@ impl MeshWorker {
             outstanding: 0,
             lit_furnaces: BTreeSet::new(),
             interest: None,
+            focus: None,
+            entry_targets: None,
+            worker_count,
             cached: BTreeSet::new(),
             outside_since: BTreeMap::new(),
             measure_timing: false,
@@ -316,7 +330,12 @@ impl MeshWorker {
         }
     }
 
-    pub fn update_residency(&mut self, added: &[SectionPosition], removed: &[SectionPosition]) {
+    pub fn update_residency(
+        &mut self,
+        world: &World<DenseSection>,
+        added: &[SectionPosition],
+        removed: &[SectionPosition],
+    ) {
         for pos in removed {
             if self.preview_targets.contains(pos) {
                 continue;
@@ -327,14 +346,87 @@ impl MeshWorker {
             self.outside_since.remove(pos);
         }
 
+        let mut changed: BTreeSet<_> = removed.iter().copied().collect();
         for &pos in added {
-            self.versions.entry(pos).or_insert(Version {
-                section: self.section_version,
-                resources: self.resource_version,
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.versions.entry(pos) {
+                entry.insert(Version {
+                    section: self.section_version,
+                    resources: self.resource_version,
+                });
+                self.pending.insert(pos);
+            }
+            // The mesh and its light already saw this exact terrain through the preview.
+            let matches_preview = self.preview_pages.get(&pos).is_some_and(|preview| {
+                world
+                    .section_states(pos)
+                    .is_some_and(|states| states.eq(preview.states().iter().copied()))
             });
+            if !matches_preview {
+                changed.insert(pos);
+            }
         }
+        self.invalidate(changed);
+    }
 
-        self.invalidate(added.iter().chain(removed).copied().collect());
+    pub fn set_camera_focus(&mut self, camera: Player) {
+        let y = (camera.eye()[1].floor() as i32).div_euclid(SECTION_EDGE);
+        let [x, _, z] = camera.direction();
+        self.focus = Some((y, [x, z]));
+    }
+
+    pub fn begin_entry(
+        &mut self,
+        world: &World<DenseSection>,
+        preview: Option<TerrainPreview<'_>>,
+        view: Interest,
+    ) {
+        let mut targets: BTreeSet<_> = world
+            .section_positions()
+            .filter(|&section| view.includes(section))
+            .collect();
+        if let Some(preview) = preview {
+            let radius = view.radius as i32;
+            let [cx, cz] = view.center;
+            for x in cx - radius..=cx + radius {
+                for z in cz - radius..=cz + radius {
+                    let Some(probe) =
+                        SectionPosition::new([x, *preview.surface_sections().start(), z])
+                    else {
+                        continue;
+                    };
+                    if !preview.contains(probe) {
+                        continue;
+                    }
+                    for y in preview.surface_mesh_sections([x, z]) {
+                        if let Some(section) = SectionPosition::new([x, y, z])
+                            && preview.contains(section)
+                        {
+                            targets.insert(section);
+                        }
+                    }
+                }
+            }
+        }
+        self.entry_targets = Some(targets);
+    }
+
+    pub fn is_entering(&self) -> bool {
+        self.entry_targets.is_some()
+    }
+
+    pub fn entry_progress(&self) -> Option<(usize, usize)> {
+        let targets = self.entry_targets.as_ref()?;
+        Some((
+            targets
+                .iter()
+                .filter(|&section| self.cached.contains(section))
+                .count(),
+            targets.len(),
+        ))
+    }
+
+    pub fn finish_entry(&mut self) {
+        self.entry_targets = None;
     }
 
     pub fn set_view(&mut self, view: Interest) -> Vec<SectionPosition> {
@@ -439,8 +531,24 @@ impl MeshWorker {
             self.pending
                 .iter()
                 .copied()
-                .filter(|&section| view.includes(section))
-                .min_by_key(|&section| view.priority(section))
+                .filter(|&section| {
+                    view.includes(section)
+                        && self
+                            .entry_targets
+                            .as_ref()
+                            .is_none_or(|targets| targets.contains(&section))
+                })
+                .min_by_key(|&section| {
+                    let (distance, lateral, _) = view.priority(section);
+                    let weight = self.focus.map_or(0, |(height, [forward_x, forward_z])| {
+                        let [x, y, z] = section.coordinates();
+                        let dx = (x - view.center[0]) as f32;
+                        let dz = (z - view.center[1]) as f32;
+                        let offscreen = dx * forward_x + dz * forward_z < distance as f32 * 0.25;
+                        6 * y.abs_diff(height) + u32::from(offscreen && distance > 0) * 8
+                    });
+                    (4 * distance + weight, lateral, section)
+                })
         } else {
             self.pending.first().copied()
         }
@@ -491,7 +599,11 @@ impl MeshWorker {
                 stats.stale += 1;
             }
         }
-        while self.outstanding < 2
+        let loading = self.entry_targets.is_some();
+        let capacity = if loading { self.worker_count * 2 } else { 2 };
+        let dispatch_until = Instant::now() + Duration::from_millis(10);
+        while self.outstanding < capacity
+            && (!loading || stats.queued == 0 || Instant::now() < dispatch_until)
             && let Some(section) = self.next_section()
         {
             if let Some(preview) = preview {
@@ -3208,14 +3320,14 @@ mod tests {
         let far_version = worker.versions[&far];
         worker.pending.clear();
 
-        worker.update_residency(&[], &[left]);
+        worker.update_residency(engine_core::Game::runtime_lab().world(), &[], &[left]);
         assert_eq!(worker.pending, BTreeSet::from([right, diagonal]));
         assert!(!worker.is_current(&old_left));
         assert!(!worker.is_current(&old_right));
 
         worker.refresh_resources();
         worker.pending.clear();
-        worker.update_residency(&[left], &[]);
+        worker.update_residency(engine_core::Game::runtime_lab().world(), &[left], &[]);
         assert_eq!(worker.pending, BTreeSet::from([left, right, diagonal]));
         assert_ne!(worker.versions[&left].section, old_left.version.section);
         assert_eq!(
@@ -3225,6 +3337,29 @@ mod tests {
         assert_eq!(worker.versions[&far].section, far_version.section);
         assert!(!worker.is_current(&old_left));
     }
+    #[test]
+    fn entry_waits_for_every_selected_surface_mesh() {
+        let game = engine_core::Game::stone_age_world(1122);
+        let world = game.world();
+        let view = Interest::around(game.player(), 1);
+        let mut worker = MeshWorker::new(world.section_positions()).unwrap();
+        worker.begin_entry(world, game.terrain_preview(), view);
+        let targets = worker.entry_targets.clone().unwrap();
+        let &last = targets.last().unwrap();
+        worker
+            .cached
+            .extend(targets.iter().copied().filter(|&section| section != last));
+        assert_eq!(
+            worker.entry_progress(),
+            Some((targets.len() - 1, targets.len()))
+        );
+        worker.cached.insert(last);
+        assert_eq!(
+            worker.entry_progress(),
+            Some((targets.len(), targets.len()))
+        );
+    }
+
     #[test]
     fn independent_observers_move_and_evict_meshes_without_changing_simulation() {
         use engine_core::{Game, Motion};

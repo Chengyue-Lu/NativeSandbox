@@ -24,13 +24,19 @@ const NEXT_WORLD: usize = 6;
 pub(crate) const SKIN_OPTION: usize = 7;
 const CREATE: usize = 8;
 const BACK: usize = 9;
+const EXIT: usize = 10;
 
-const DEMO_EMPTY: &[(usize, &str)] = &[(CREATE, "创建世界"), (SKIN_OPTION, "皮肤")];
+const DEMO_EMPTY: &[(usize, &str)] = &[
+    (CREATE, "创建世界"),
+    (SKIN_OPTION, "皮肤"),
+    (EXIT, "退出游戏"),
+];
 const DEMO_WORLDS: &[(usize, &str)] = &[
     (PLAY, "进入所选世界"),
     (CREATE, "创建世界"),
     (NEXT_WORLD, "切换存档"),
     (SKIN_OPTION, "皮肤"),
+    (EXIT, "退出游戏"),
 ];
 const CREATE_ROWS: &[(usize, &str)] = &[(CREATE, "创建并进入"), (BACK, "返回")];
 const DEVELOPER: &[(usize, &str)] = &[
@@ -43,6 +49,7 @@ const DEVELOPER: &[(usize, &str)] = &[
     (NEXT_WORLD, "Next saved world"),
     (SKIN_OPTION, "Player skin"),
     (CREATE, "Create Stone Age world"),
+    (EXIT, "Quit"),
 ];
 
 fn physical_seed_digit(key: PhysicalKey) -> Option<char> {
@@ -153,7 +160,11 @@ impl Launcher {
         self.notice.clear();
     }
 
-    fn choose(&mut self, option: usize) {
+    fn choose(&mut self, option: usize, event_loop: &ActiveEventLoop) {
+        if option == EXIT {
+            event_loop.exit();
+            return;
+        }
         if let Some(audio) = &mut self.audio {
             audio.button();
         }
@@ -215,6 +226,16 @@ impl Launcher {
             4 => ("worlds/courtyard.sqlite3".into(), None, true, false, false),
             _ => return,
         };
+        let video = crate::pause::Video::load();
+        if !self.developer
+            && let Some(loaded) = &mut self.window
+        {
+            let overlay = hud::entering_world(loaded.renderer.size(), None);
+            if let Err(error) = loaded.renderer.draw_menu(&overlay) {
+                self.notice = error.to_string();
+                return;
+            }
+        }
         let options = Options {
             world: world.clone(),
             seed,
@@ -227,11 +248,19 @@ impl Launcher {
             smoke: false,
             module_manifest: None,
             resource_pack: None,
-            render_radius: crate::view::DEFAULT_RADIUS,
+            render_radius: if self.developer {
+                crate::view::DEFAULT_RADIUS
+            } else {
+                video.radius
+            },
             view_radius: None,
-            frame_interval: crate::FRAME_INTERVAL,
+            frame_interval: if self.developer {
+                crate::FRAME_INTERVAL
+            } else {
+                video.interval()
+            },
             vsync: false,
-            flat_lighting: false,
+            flat_lighting: !self.developer && video.flat,
             perspective: crate::view::Perspective::First,
             skin: self.skin,
             skin_path: None,
@@ -246,6 +275,9 @@ impl Launcher {
                 loaded.window.set_ime_allowed(false);
                 app.attach(loaded);
                 app.return_to_launcher = true;
+                if !self.developer {
+                    app.enter_player_world(video);
+                }
                 app.audio = self.audio.take();
                 if let Some(audio) = &mut app.audio {
                     audio.music_context(app.game.survival().is_some());
@@ -314,7 +346,7 @@ impl Launcher {
                     )
                 {
                     self.option = option;
-                    self.choose(option);
+                    self.choose(option, event_loop);
                 }
             }
             WindowEvent::Ime(Ime::Commit(text)) => self.edit_seed(&text),
@@ -332,7 +364,7 @@ impl Launcher {
                     PhysicalKey::Code(KeyCode::Escape) if self.seed_input.is_some() => {
                         self.show_seed_form(false)
                     }
-                    PhysicalKey::Code(KeyCode::Escape) => event_loop.exit(),
+                    PhysicalKey::Code(KeyCode::Escape) => (),
                     PhysicalKey::Code(KeyCode::ArrowUp) => {
                         self.option = rows[(row + rows.len() - 1) % rows.len()].0
                     }
@@ -345,9 +377,9 @@ impl Launcher {
                     PhysicalKey::Code(KeyCode::ArrowRight) if self.seed_input.is_none() => {
                         self.select_world(true)
                     }
-                    PhysicalKey::Code(KeyCode::Enter) => self.choose(self.option),
+                    PhysicalKey::Code(KeyCode::Enter) => self.choose(self.option, event_loop),
                     PhysicalKey::Code(KeyCode::F12) if self.seed_input.is_none() => {
-                        self.choose(SKIN_OPTION)
+                        self.choose(SKIN_OPTION, event_loop)
                     }
                     PhysicalKey::Code(KeyCode::Backspace) if self.seed_input.is_some() => {
                         self.seed_input.as_mut().unwrap().pop();

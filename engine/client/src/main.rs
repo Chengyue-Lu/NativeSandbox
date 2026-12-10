@@ -11,6 +11,7 @@ mod launcher;
 mod light;
 mod materials;
 mod mesh;
+mod pause;
 mod player_skin;
 mod profile;
 mod render;
@@ -520,6 +521,10 @@ struct App {
     modifiers: ModifiersState,
     return_to_launcher: bool,
     return_requested: bool,
+    pause_menu: Option<pause::Menu>,
+    video: pause::Video,
+    persist_video: bool,
+    entry_capture: bool,
     input: Input,
     material: usize,
     hotbar_slide: Option<HotbarSlide>,
@@ -583,6 +588,8 @@ impl App {
     fn title(&self) -> &str {
         if self.module_manifest.is_some() {
             "Native Sandbox · Debug world"
+        } else if self.game.is_stone_age() {
+            "Native Sandbox · Stone Age"
         } else if self.game.survival().is_some() {
             SURVIVAL_TITLE
         } else {
@@ -627,6 +634,121 @@ impl App {
         }
     }
 
+    fn enter_player_world(&mut self, video: pause::Video) {
+        self.video = video;
+        self.persist_video = true;
+        let view = view::Interest::around(self.game.player(), pause::ENTRY_RADIUS);
+        self.mesh
+            .begin_entry(self.game.world(), self.game.terrain_preview(), view);
+    }
+
+    fn toggle_pause_menu(&mut self) {
+        if let Some(menu) = self.pause_menu.take() {
+            self.set_capture(menu.restore_capture);
+        } else {
+            let restore_capture = self.input.captured;
+            self.set_capture(false);
+            if !self.paused && !self.input.actions.is_empty() {
+                self.tick(None);
+            }
+            self.pause_menu = Some(pause::Menu {
+                settings: false,
+                selected: 0,
+                restore_capture,
+            });
+        }
+        self.last_update = Instant::now();
+        self.frame_due = self.last_update;
+        self.accumulated = Duration::ZERO;
+    }
+
+    fn pause_input(&mut self, key: KeyCode) {
+        let Some(mut menu) = self.pause_menu else {
+            return;
+        };
+        if key == KeyCode::Escape {
+            if menu.settings {
+                menu.settings = false;
+                menu.selected = 0;
+                self.pause_menu = Some(menu);
+            } else {
+                self.toggle_pause_menu();
+            }
+            return;
+        }
+
+        let count = menu.len(self.return_to_launcher);
+        match key {
+            KeyCode::ArrowUp => menu.selected = (menu.selected + count - 1) % count,
+            KeyCode::ArrowDown => menu.selected = (menu.selected + 1) % count,
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                self.pause_menu = Some(menu);
+                self.pause_select(menu.selected, 1);
+                return;
+            }
+            KeyCode::ArrowLeft | KeyCode::ArrowRight if menu.settings && menu.selected < 3 => {
+                let step = if key == KeyCode::ArrowLeft { -1 } else { 1 };
+                self.change_video(menu.selected, step);
+            }
+            KeyCode::F5 => self.save_requested = true,
+            _ => (),
+        }
+        self.pause_menu = Some(menu);
+    }
+
+    fn pause_select(&mut self, index: usize, step: i32) {
+        let Some(mut menu) = self.pause_menu else {
+            return;
+        };
+        menu.selected = index;
+        self.pause_menu = Some(menu);
+        self.button_sound();
+        if menu.settings {
+            if index == 3 {
+                self.pause_input(KeyCode::Escape);
+            } else {
+                self.change_video(index, step);
+            }
+        } else {
+            match index {
+                0 => self.toggle_pause_menu(),
+                1 => {
+                    menu.settings = true;
+                    menu.selected = 0;
+                    self.pause_menu = Some(menu);
+                }
+                2 if self.return_to_launcher => self.return_requested = true,
+                _ => (),
+            }
+        }
+    }
+
+    fn change_video(&mut self, row: usize, step: i32) {
+        self.video.adjust(row, step);
+        match row {
+            0 => {
+                self.render_radius = self.video.radius;
+                self.view_radius = None;
+            }
+            1 => {
+                self.frame_interval = self.video.interval();
+                self.frame_due = Instant::now();
+            }
+            2 => self.flat_lighting = self.video.flat,
+            _ => return,
+        }
+        let visible = self.visible_radius();
+        if let Some(loaded) = &mut self.window {
+            loaded.renderer.set_render_radius(visible);
+            loaded.renderer.set_flat_lighting(self.flat_lighting);
+        }
+        if self.persist_video
+            && let Err(error) = self.video.save()
+        {
+            self.set_message(format!("设置保存失败  {error}"));
+        }
+    }
+
     fn redraw(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(view) = &mut self.map_view {
             if let Some(loaded) = &mut self.window {
@@ -637,7 +759,7 @@ impl App {
         }
         let now = Instant::now();
         let hotbar_position = self.hotbar_position(now);
-        let blend = if self.paused || self.capture.is_some() {
+        let blend = if self.paused || self.pause_menu.is_some() || self.capture.is_some() {
             1.0
         } else {
             ((self.accumulated + now.saturating_duration_since(self.last_update)).as_secs_f32()
@@ -687,7 +809,14 @@ impl App {
         {
             return Err("reference frame not ready before timeout".into());
         }
-        let view = view::Interest::around(camera, self.render_radius);
+        let loading = self.mesh.is_entering();
+        let radius = if loading {
+            self.render_radius.max(pause::ENTRY_RADIUS)
+        } else {
+            self.render_radius
+        };
+        let view = view::Interest::around(camera, radius);
+        self.mesh.set_camera_focus(camera);
         let preview = self.game.terrain_preview();
         if let Some(preview) = preview {
             for section in self.mesh.update_preview(self.game.world(), preview, view) {
@@ -715,6 +844,20 @@ impl App {
                     .is_some_and(|probe| probe.section == section);
             },
         );
+        if let Some((ready, total)) = self.mesh.entry_progress() {
+            if ready < total {
+                let screen = hud::entering_world(loaded.renderer.size(), Some((ready, total)));
+                loaded.renderer.draw_menu(&screen)?;
+                return Ok(());
+            }
+            println!(
+                "Entry ready: {} surface sections at radius {} blocks",
+                total,
+                pause::ENTRY_RADIUS * engine_core::SECTION_EDGE as u32
+            );
+            self.mesh.finish_entry();
+            self.entry_capture = true;
+        }
         let hit = self.game.aim();
         let mining = self.mining.as_ref().filter(|work| {
             self.input.mine_held
@@ -744,7 +887,7 @@ impl App {
             notice,
             self.module_manifest.is_some(),
             debug,
-            self.return_to_launcher,
+            self.return_to_launcher && !self.persist_video,
             self.inventory.map(|station| {
                 (
                     station,
@@ -784,6 +927,15 @@ impl App {
         );
         loaded.renderer.set_world_tick(self.game.tick(), blend);
         loaded.renderer.set_weather(self.game.weather());
+        if let Some(menu) = self.pause_menu {
+            overlay.extend(hud::pause_screen(
+                loaded.renderer.size(),
+                menu,
+                self.video,
+                self.return_to_launcher,
+                notice,
+            ));
+        }
         let capture_path = self
             .capture
             .as_ref()
@@ -845,6 +997,7 @@ impl App {
             hit.filter(|_| {
                 !clean_view
                     && !sleeping
+                    && self.pause_menu.is_none()
                     && !self.rest_menu
                     && self.inventory.is_none()
                     && self.perspective != Perspective::Front
@@ -863,6 +1016,7 @@ impl App {
             self.game.survival().map_or(&[], |mode| mode.output_bins()),
             capture_path,
             !sleeping
+                && self.pause_menu.is_none()
                 && !self.rest_menu
                 && self.inventory.is_none()
                 && self.perspective != Perspective::Front,
@@ -947,6 +1101,17 @@ impl App {
     }
 
     fn update(&mut self, now: Instant, event_loop: &ActiveEventLoop) {
+        if self.mesh.is_entering() {
+            self.last_update = now;
+            if self.close_requested && self.save() {
+                event_loop.exit();
+            }
+            return;
+        }
+        if std::mem::take(&mut self.entry_capture) {
+            self.last_update = now;
+            self.set_capture(true);
+        }
         if self.profile.is_none()
             && self.game.survival().is_some()
             && let Some(audio) = &mut self.audio
@@ -958,19 +1123,23 @@ impl App {
         }
         let elapsed = now - self.last_update;
         self.last_update = now;
-        if self.paused {
+        let menu_paused = self.pause_menu.is_some();
+        if menu_paused {
+            self.accumulated = Duration::ZERO;
+        } else if self.paused {
             if std::mem::take(&mut self.single_step) {
                 self.step_paused();
             }
         } else {
             self.accumulated += elapsed;
         }
-        let mut control_action = if self.paused || self.accumulated >= self.game.tick_interval() {
-            self.poll_control(now)
-        } else {
-            None
-        };
-        if !self.paused {
+        let mut control_action =
+            if !menu_paused && (self.paused || self.accumulated >= self.game.tick_interval()) {
+                self.poll_control(now)
+            } else {
+                None
+            };
+        if !self.paused && !menu_paused {
             for _ in 0..8 {
                 let interval = self.game.tick_interval();
                 if self.accumulated < interval {
@@ -1424,8 +1593,11 @@ impl App {
             };
             self.complete_control(result);
         }
-        self.mesh
-            .update_residency(&step.added_sections, &step.removed_sections);
+        self.mesh.update_residency(
+            self.game.world(),
+            &step.added_sections,
+            &step.removed_sections,
+        );
         if let Some(loaded) = &mut self.window {
             for section in step.removed_sections {
                 if !self.mesh.keeps_preview(section) {
@@ -1533,6 +1705,13 @@ impl App {
     }
 
     fn press(&mut self, key: KeyCode) {
+        if self.mesh.is_entering() {
+            return;
+        }
+        if self.pause_menu.is_some() {
+            self.pause_input(key);
+            return;
+        }
         if self
             .game
             .survival()
@@ -1579,8 +1758,14 @@ impl App {
             return;
         }
         if key == KeyCode::F1 && self.return_to_launcher {
-            self.set_capture(false);
-            self.return_requested = true;
+            if self.persist_video {
+                if self.inventory.is_none() && self.map_view.is_none() && !self.recipes_open {
+                    self.toggle_pause_menu();
+                }
+            } else {
+                self.set_capture(false);
+                self.return_requested = true;
+            }
             return;
         }
         if key == KeyCode::F2 && self.controller.is_some() {
@@ -1683,7 +1868,7 @@ impl App {
         }
         let slot = self.material;
         match key {
-            KeyCode::Escape => self.set_capture(false),
+            KeyCode::Escape => self.toggle_pause_menu(),
             KeyCode::F3 if self.paused => self.single_step = true,
             KeyCode::F3 if survival => {
                 self.show_debug = !self.show_debug;
@@ -2716,6 +2901,24 @@ impl ApplicationHandler for App {
             WindowEvent::Ime(event) if self.inventory == Some(CraftingStation::Player) => {
                 self.catalog.ime(event);
             }
+            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
+                if self.mesh.is_entering() => {}
+            WindowEvent::MouseInput { state, button, .. } if self.pause_menu.is_some() => {
+                if state == ElementState::Pressed
+                    && button == MouseButton::Left
+                    && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
+                    && let Some(menu) = self.pause_menu
+                    && let Some((index, step)) = hud::pause_hit(
+                        loaded.renderer.size(),
+                        menu,
+                        self.return_to_launcher,
+                        cursor,
+                    )
+                {
+                    self.pause_select(index, step);
+                }
+            }
+            WindowEvent::MouseWheel { .. } if self.pause_menu.is_some() => {}
             WindowEvent::MouseWheel { .. } if self.kiln_help => {}
             WindowEvent::MouseWheel { delta, .. } if self.inventory.is_some() => {
                 if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref()) {
@@ -3047,13 +3250,20 @@ impl ApplicationHandler for App {
             if let Some(loaded) = &self.window {
                 loaded.window.request_redraw();
             }
-            self.frame_due = now + self.frame_interval;
+            let interval = if self.mesh.is_entering() {
+                Duration::from_millis(4)
+            } else {
+                self.frame_interval
+            };
+            self.frame_due = now + interval;
         }
-        event_loop.set_control_flow(if self.frame_interval.is_zero() {
-            ControlFlow::Poll
-        } else {
-            ControlFlow::WaitUntil(self.frame_due)
-        });
+        event_loop.set_control_flow(
+            if self.frame_interval.is_zero() && !self.mesh.is_entering() {
+                ControlFlow::Poll
+            } else {
+                ControlFlow::WaitUntil(self.frame_due)
+            },
+        );
     }
 }
 
@@ -3416,6 +3626,14 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         modifiers: ModifiersState::empty(),
         return_to_launcher: false,
         return_requested: false,
+        pause_menu: None,
+        video: pause::Video {
+            radius: options.render_radius,
+            frame_limit: 60,
+            flat: options.flat_lighting,
+        },
+        persist_video: false,
+        entry_capture: false,
         input: Input::default(),
         material: 0,
         hotbar_slide: None,

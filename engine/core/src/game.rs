@@ -166,6 +166,13 @@ impl TerrainPreview<'_> {
         self.stream.surface_sections()
     }
 
+    pub fn surface_mesh_sections(self, column: [i32; 2]) -> std::ops::RangeInclusive<i32> {
+        self.stream.geology_profile().map_or_else(
+            || self.surface_sections(),
+            |profile| geology::surface_mesh_sections(self.seed, profile, column),
+        )
+    }
+
     pub fn geology_surface(self, x: i32, z: i32) -> Option<geology::TerrainSurface> {
         let profile = self.stream.geology_profile()?;
         self.stream
