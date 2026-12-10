@@ -26,6 +26,8 @@ cargo build --release --locked -p engine-client
 
 正常入口是 `target/release/engine-client.exe`。默认打开 T0 试玩菜单，试玩存档位于 `worlds/demo`，画面设置保存在 `worlds/demo-video.json`。开发菜单使用 `--developer-menu`，其中保留调试实验入口和 F1 快捷返回。本地打包候选放在各自 worktree 的 `dist/`。指定世界时使用属于本 worktree 的文件。调试世界可用 `--runtime-lab --debug`，用 `control list` 确认会话，多个实例时用 `control --session <ID> status` 选择目标。
 
+T0 的外部美术绑定按物品／方块 ID 对照共享 [资源清单](../MC_Pixel_Studio/assets/bindings.json)。普通开发构建报告必需资源缺项并显示回退。T0 出包时同一检查按正式模式运行，缺少任一必需杯图标或分切板模型会中止。换图后正常重建即可。世界模型首批迁移分切板。 [登记与格式](../MC_Pixel_Studio/assets/README.md#按-id-绑定游戏资源)
+
 ### 发布当前 T0 试玩版
 
 确认本轮要交给玩家的 T0 构建后，在该 worktree 运行以下命令。打包生成本地 ZIP，发布步骤更新项目根目录的 [试玩入口](../试玩版/Start.cmd)。

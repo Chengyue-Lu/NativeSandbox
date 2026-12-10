@@ -13,6 +13,7 @@ macro_rules! visual_str {
 mod actor;
 mod animal_art;
 mod audio;
+mod block_model;
 mod cartography;
 mod catalog;
 mod catalog_data;
@@ -29,6 +30,7 @@ mod profile;
 mod render;
 mod resource_pack;
 mod view;
+mod visual_assets;
 
 use std::{
     path::PathBuf,

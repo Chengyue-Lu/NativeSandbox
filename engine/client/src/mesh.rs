@@ -2367,34 +2367,6 @@ pub fn wooden_box_model() -> Vec<Vertex> {
     vertices
 }
 
-#[derive(serde::Deserialize)]
-struct ImportedVessel {
-    elements: Vec<VesselElement>,
-}
-
-#[derive(serde::Deserialize)]
-struct VesselElement {
-    from: [f32; 3],
-    to: [f32; 3],
-    faces: BTreeMap<String, VesselFace>,
-    rotation: Option<ModelRotation>,
-}
-
-#[derive(serde::Deserialize)]
-struct ModelRotation {
-    angle: f32,
-    axis: char,
-    origin: [f32; 3],
-}
-
-#[derive(serde::Deserialize)]
-struct VesselFace {
-    uv: [f32; 4],
-    texture: String,
-    #[serde(default)]
-    rotation: u16,
-}
-
 fn clay_blank(vertices: &mut Vec<Vertex>, base: [f32; 3], block: BlockState) {
     static JAR: OnceLock<Vec<Vertex>> = OnceLock::new();
     static POT: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -2500,12 +2472,29 @@ pub(crate) fn stone_mortar_model() -> &'static [Vertex] {
 pub(crate) fn cutting_board_model() -> &'static [Vertex] {
     static BOARD: OnceLock<Vec<Vertex>> = OnceLock::new();
     BOARD.get_or_init(|| {
-        let mut vertices = vessel_geometry(visual_str!("engine/t0/cutting-board.json"));
         let layer = surface_layer(content::CUTTING_BOARD, [0, 1, 0], false);
-        for vertex in &mut vertices {
-            vertex.layer = layer;
+        if let Some(model) = crate::visual_assets::world_model(content::CUTTING_BOARD)
+            .and_then(|source| {
+                serde_json::from_slice::<crate::block_model::BlockModel>(source).ok()
+            })
+            .filter(crate::block_model::BlockModel::is_drawable)
+        {
+            let mut vertices = block_model_geometry(model);
+            for vertex in &mut vertices {
+                vertex.layer = layer;
+            }
+            vertices
+        } else {
+            let mut vertices = Vec::new();
+            cuboid(
+                &mut vertices,
+                [1.0 / 16.0, 0.0, 1.0 / 16.0],
+                [15.0 / 16.0, 1.0 / 16.0, 15.0 / 16.0],
+                |_| true,
+                |_| layer,
+            );
+            vertices
         }
-        vertices
     })
 }
 
@@ -2518,20 +2507,70 @@ fn cutting_board_geometry(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], block
         ],
         ..*vertex
     }));
-    if let Some(layer) = content::cutting_board_input(block).and_then(crate::materials::item_sprite)
-    {
-        let y = y + 1.0 / 16.0 + 0.006;
-        cutout_plane(
-            vertices,
-            [
-                [x + 0.13, y, z + 0.80],
-                [x + 0.72, y, z + 0.80],
-                [x + 0.13, y, z + 0.19],
-                [x + 0.72, y, z + 0.19],
-            ],
-            layer,
-        );
+    if let Some(item) = content::cutting_board_input(block) {
+        vertices.extend(board_food_model(item).iter().map(|v| Vertex {
+            position: [x + v.position[0], y + v.position[1], z + v.position[2]],
+            ..*v
+        }));
     }
+}
+
+fn board_food_model(item: content::Item) -> &'static [Vertex] {
+    use crate::materials::{BOARD_FOOD_ART, TILE_BYTES, TILE_EDGE, item_sprite};
+
+    static FOOD: OnceLock<[Vec<Vertex>; 2]> = OnceLock::new();
+    let models = FOOD.get_or_init(|| {
+        BOARD_FOOD_ART.map(|(item, art)| {
+            let mut rgba = [0; TILE_BYTES];
+            if let Some((_, bound)) = crate::visual_assets::ICONS
+                .iter()
+                .find(|entry| entry.0 == item)
+            {
+                rgba.copy_from_slice(*bound);
+            } else {
+                let png = crate::resource_pack::decode_png(art, |width, height| {
+                    (width == TILE_EDGE && height == TILE_EDGE)
+                        .then_some(())
+                        .ok_or("board food sprites must be 16×16")
+                })
+                .expect("embedded cutting-board food sprite");
+                for (out, input) in rgba.chunks_exact_mut(4).zip(png.pixels) {
+                    out.copy_from_slice(&input);
+                }
+            }
+            let layer = item_sprite(item).expect("cutting-board food sprite layer");
+            crate::actor::extrude_sprite(layer, &rgba)
+                .into_iter()
+                .flat_map(|face| {
+                    let [a, b, c, _] = face.points;
+                    let light = if face.normal.z > 0.0 { 1.0 } else { 0.75 };
+                    let indices = if (b - a).cross(c - a).dot(face.normal) < 0.0 {
+                        [0, 2, 1, 2, 3, 1]
+                    } else {
+                        crate::actor::TRIANGLES
+                    };
+                    indices.map(|index| {
+                        let p = face.points[index];
+                        Vertex {
+                            position: [
+                                0.425 + p.x * 0.59,
+                                1.5 / 16.0 + 0.006 + p.z,
+                                0.495 - p.y * 0.61,
+                            ],
+                            light,
+                            uv: face.uv[index],
+                            layer: face.tile,
+                            light_levels: 0,
+                        }
+                    })
+                })
+                .collect()
+        })
+    });
+    BOARD_FOOD_ART
+        .iter()
+        .position(|&(entry, _)| entry == item)
+        .map_or(&[], |index| models[index].as_slice())
 }
 
 pub(crate) fn farm_table_model() -> &'static [Vertex] {
@@ -2683,7 +2722,10 @@ pub(crate) fn wooden_cup_model() -> &'static [Vertex] {
 }
 
 fn vessel_geometry(source: &str) -> Vec<Vertex> {
-    let model: ImportedVessel = serde_json::from_str(source).expect("embedded vessel model");
+    block_model_geometry(serde_json::from_str(source).expect("embedded vessel model"))
+}
+
+fn block_model_geometry(model: crate::block_model::BlockModel) -> Vec<Vertex> {
     let quad = UnorientedQuad {
         minimum: [0; 3],
         width: 1,
@@ -2782,6 +2824,21 @@ fn cuboid(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cutting_board_food_has_one_pixel_thickness_and_contour_sides() {
+        for (item, _) in crate::materials::BOARD_FOOD_ART {
+            let vertices = board_food_model(item);
+            let bottom = 1.0 / 16.0 + 0.006;
+            let top = bottom + 1.0 / 16.0;
+            let at = |vertex: &Vertex, height: f32| (vertex.position[1] - height).abs() < 0.000_001;
+            assert!(vertices.iter().all(|v| at(v, bottom) || at(v, top)));
+            let has_wall = vertices
+                .chunks_exact(3)
+                .any(|face| face.iter().any(|v| at(v, bottom)) && face.iter().any(|v| at(v, top)));
+            assert!(has_wall, "{item:?} needs side faces");
+        }
+    }
+
     #[test]
     fn clay_blank_models_fit_the_placed_cell_and_use_their_source_atlases() {
         let mut jar = Vec::new();

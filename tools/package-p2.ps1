@@ -38,7 +38,9 @@ $destination = Join-Path $workspace 'dist'
 $notices = Join-Path $package 'licenses'
 
 Push-Location -LiteralPath $workspace
+$previousVisualProfile = $env:MC_PIXEL_CHECK_PROFILE
 try {
+    $env:MC_PIXEL_CHECK_PROFILE = if ($StoneAgeDemo) { 't0' } else { 'dev' }
     cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --release --locked --target $architecture -p engine-client
     if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed' }
 
@@ -207,5 +209,6 @@ Start.cmd --world worlds\review.sqlite3 --seed 1122
     Move-Item -LiteralPath $zip -Destination (Join-Path $destination "$BuildName.zip") -Force
     Get-Item -LiteralPath (Join-Path $destination "$BuildName.zip")
 } finally {
+    $env:MC_PIXEL_CHECK_PROFILE = $previousVisualProfile
     Pop-Location
 }

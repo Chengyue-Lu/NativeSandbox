@@ -235,7 +235,8 @@ const STATUS_ART: &[(engine_core::StatusKind, &[u8])] = &[
         visual_bytes!("engine/t0/status-exhausted.png"),
     ),
 ];
-pub const PLAYER_SKIN_START: u32 = STATUS_START + STATUS_ART.len() as u32;
+const BOUND_ICON_START: u32 = STATUS_START + STATUS_ART.len() as u32;
+pub const PLAYER_SKIN_START: u32 = BOUND_ICON_START + crate::visual_assets::ICONS.len() as u32;
 pub const PLAYER_SKIN_TILES: u32 = 6 * 6;
 const PLAYER_SKIN_LAYERS: u32 = 3 * PLAYER_SKIN_TILES;
 pub const TILE_LAYERS: u32 = PLAYER_SKIN_START + PLAYER_SKIN_LAYERS;
@@ -478,6 +479,12 @@ pub fn item_tile(item: Item) -> Option<u32> {
         .iter()
         .position(|&(entry, _, _)| item == entry)
         .map(|index| ITEM_START + index as u32)
+        .or_else(|| {
+            crate::visual_assets::ICONS
+                .iter()
+                .position(|&(entry, _)| entry == item)
+                .map(|index| BOUND_ICON_START + index as u32)
+        })
 }
 
 pub fn item_sprite(item: Item) -> Option<u32> {
@@ -1135,9 +1142,22 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
     pixels.resize(PLAYER_SKIN_START as usize * TILE_BYTES, 0);
     pixels.extend_from_slice(PLAYER_SKIN);
     install_opening_art(&mut pixels);
+    for &(item, rgba) in crate::visual_assets::ICONS {
+        let layer = item_tile(item).expect("bound icons have an atlas layer");
+        let offset = layer as usize * TILE_BYTES;
+        pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
+    }
     color_birch_leaves(&mut pixels);
     pixels
 }
+
+pub(crate) const BOARD_FOOD_ART: [(Item, &[u8]); 2] = [
+    (Item::Fish, visual_bytes!("engine/t0/whole-fish.png")),
+    (
+        Item::BoneInMutton,
+        visual_bytes!("engine/t0/bone-in-mutton.png"),
+    ),
+];
 
 fn install_opening_art(pixels: &mut [u8]) {
     use engine_core::content::{
@@ -1217,10 +1237,6 @@ fn install_opening_art(pixels: &mut [u8]) {
             visual_bytes!("engine/t0/biscuit.png").as_slice(),
         ),
         (
-            Item::Cup,
-            visual_bytes!("textures/wooden_cup_16.png").as_slice(),
-        ),
-        (
             Item::WetJar,
             visual_bytes!("engine/t0/wet_jar.png").as_slice(),
         ),
@@ -1251,18 +1267,6 @@ fn install_opening_art(pixels: &mut [u8]) {
         (
             Item::CookingRack,
             visual_bytes!("engine/t0/cooking-rack.png").as_slice(),
-        ),
-        (
-            Item::WaterCup,
-            visual_bytes!("textures/wooden_cup_water_16.png").as_slice(),
-        ),
-        (
-            Item::BoiledWaterCup,
-            visual_bytes!("textures/wooden_cup_boiled_16.png").as_slice(),
-        ),
-        (
-            Item::MilkCup,
-            visual_bytes!("textures/wooden_cup_milk_16.png").as_slice(),
         ),
         (
             Item::BakedPotato,
@@ -1297,20 +1301,12 @@ fn install_opening_art(pixels: &mut [u8]) {
             visual_bytes!("engine/t0/fish-fillet.png").as_slice(),
         ),
         (
-            Item::BoneInMutton,
-            visual_bytes!("engine/t0/bone-in-mutton.png").as_slice(),
-        ),
-        (
             Item::BoneBlank,
             visual_bytes!("engine/t0/bone-blank.png").as_slice(),
         ),
         (
             Item::FishStew,
             visual_bytes!("engine/t0/fish-stew.png").as_slice(),
-        ),
-        (
-            Item::Fish,
-            visual_bytes!("engine/t0/whole-fish.png").as_slice(),
         ),
         (
             Item::StoneHammer,
@@ -1328,7 +1324,10 @@ fn install_opening_art(pixels: &mut [u8]) {
             Item::Flatbread,
             visual_bytes!("engine/t0/flatbread.png").as_slice(),
         ),
-    ] {
+    ]
+    .into_iter()
+    .chain(BOARD_FOOD_ART)
+    {
         install(item_tile(item).expect("opening item texture layer"), bytes);
     }
     for (face, bytes) in [

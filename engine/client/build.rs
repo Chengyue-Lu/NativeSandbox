@@ -1,4 +1,238 @@
-use std::{env, path::PathBuf};
+use engine_core::content::{CUTTING_BOARD, block_state, catalog_items};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    fmt::Write,
+    fs,
+    io::Cursor,
+    path::{Component, Path, PathBuf},
+};
+
+#[path = "src/block_model.rs"]
+mod block_model;
+
+const PROFILE_VAR: &str = "MC_PIXEL_CHECK_PROFILE";
+const T0_ASSETS: &[(&str, &str)] = &[
+    ("sandbox:wooden_cup", "icon"),
+    ("sandbox:raw_water_cup", "icon"),
+    ("sandbox:boiled_water_cup", "icon"),
+    ("sandbox:milk_cup", "icon"),
+    ("sandbox:cutting_board", "world_model"),
+];
+
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    version: u32,
+    bindings: Vec<Binding>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    id: String,
+    icon: Option<Asset>,
+    world_model: Option<Asset>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Asset {
+    path: String,
+    source: String,
+    license: String,
+    notice: Option<String>,
+}
+
+fn read_asset(root: &Path, relative: &str) -> Result<Vec<u8>, String> {
+    let path = Path::new(relative);
+    if relative.is_empty()
+        || path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(format!("expected a path relative to assets: {relative}"));
+    }
+    let full = root.join(path);
+    println!("cargo:rerun-if-changed={}", full.display());
+    let path = full
+        .canonicalize()
+        .map_err(|e| format!("{relative}: {e}"))?;
+    if !path.starts_with(root) {
+        return Err(format!("{relative} points outside the shared assets"));
+    }
+    fs::read(path).map_err(|e| format!("{relative}: {e}"))
+}
+
+fn asset_bytes(root: &Path, asset: &Asset) -> Result<Vec<u8>, String> {
+    if asset.source.trim().is_empty() || asset.license.trim().is_empty() {
+        return Err("source and license are required".into());
+    }
+    if let Some(notice) = &asset.notice {
+        read_asset(root, notice)?;
+    }
+    read_asset(root, &asset.path)
+}
+
+fn icon_bytes(data: &[u8]) -> Result<[u8; 1024], String> {
+    let mut decoder = png::Decoder::new(Cursor::new(data));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let info = reader.info();
+    if (info.width, info.height) != (16, 16) {
+        return Err("icons must be 16×16 PNGs".into());
+    }
+    let mut buffer = [0; 1024];
+    let frame = reader.next_frame(&mut buffer).map_err(|e| e.to_string())?;
+    let mut rgba = [0; 1024];
+    let byte_count = frame.color_type.samples();
+    for (src, dst) in buffer[..frame.buffer_size()]
+        .chunks_exact(byte_count)
+        .zip(rgba.chunks_exact_mut(4))
+    {
+        match src {
+            [gray] => dst.copy_from_slice(&[*gray, *gray, *gray, 255]),
+            [gray, alpha] => dst.copy_from_slice(&[*gray, *gray, *gray, *alpha]),
+            [r, g, b] => dst.copy_from_slice(&[*r, *g, *b, 255]),
+            [r, g, b, a] => dst.copy_from_slice(&[*r, *g, *b, *a]),
+            _ => return Err("unsupported PNG color type".into()),
+        }
+    }
+    if frame.color_type == png::ColorType::Indexed {
+        return Err("PNG palette could not be expanded".into());
+    }
+    Ok(rgba)
+}
+
+fn model_bytes(data: Vec<u8>) -> Result<Vec<u8>, String> {
+    let model: block_model::BlockModel =
+        serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+    if !model.is_drawable() {
+        return Err("invalid model elements, faces or rotation".into());
+    }
+    Ok(data)
+}
+
+fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
+    let manifest = read_asset(root, "bindings.json")
+        .and_then(|bytes| {
+            serde_json::from_slice::<Manifest>(&bytes).map_err(|e| format!("bindings.json: {e}"))
+        })
+        .and_then(|manifest| {
+            if manifest.version != 1 {
+                return Err(format!(
+                    "unsupported visual bindings version {}",
+                    manifest.version
+                ));
+            }
+            let mut ids = BTreeSet::new();
+            for entry in &manifest.bindings {
+                if !ids.insert(&entry.id) {
+                    return Err(format!("duplicate visual binding ID: {}", entry.id));
+                }
+            }
+            Ok(manifest)
+        })
+        .unwrap_or_else(|error| {
+            println!("cargo:warning={error}");
+            Manifest::default()
+        });
+    let items: BTreeMap<_, _> = catalog_items()
+        .filter_map(|(id, item)| item.map(|item| (id, item)))
+        .collect();
+    let mut icons = Vec::new();
+    let mut models = Vec::new();
+    let mut valid = BTreeSet::new();
+    let mut errors = Vec::new();
+
+    for binding in &manifest.bindings {
+        let id = binding.id.as_str();
+        let item = items.get(id).copied();
+        let block = block_state(id);
+        if item.is_none() && block.is_none() {
+            println!("cargo:warning=Visual binding {id} is unused by this checkout");
+            continue;
+        }
+        if let Some(icon) = &binding.icon {
+            let checked = item
+                .ok_or_else(|| "id does not name a registered item".to_owned())
+                .and_then(|item| {
+                    if icons.iter().any(|&(prior, _)| prior == item) {
+                        return Err("multiple icon IDs refer to the same item".into());
+                    }
+                    let bytes = icon_bytes(&asset_bytes(root, icon)?)?;
+                    Ok((item, bytes))
+                });
+            record(id, "icon", checked, &mut icons, &mut valid, &mut errors);
+        }
+        if let Some(model) = &binding.world_model {
+            let checked = block
+                .filter(|&state| state == CUTTING_BOARD)
+                .ok_or_else(|| "this checkout has no world_model slot for the ID".to_owned())
+                .and_then(|state| Ok((state, model_bytes(asset_bytes(root, model)?)?)));
+            record(
+                id,
+                "world_model",
+                checked,
+                &mut models,
+                &mut valid,
+                &mut errors,
+            );
+        }
+    }
+    let mut missing = Vec::new();
+    for &(id, role) in T0_ASSETS {
+        if !valid.contains(&(id, role)) {
+            let message = format!("Required T0 visual {id}/{role} is missing or invalid");
+            println!("cargo:warning={message}");
+            missing.push(message);
+        }
+    }
+    if strict && !missing.is_empty() {
+        errors.extend(missing);
+        return Err(errors.join("\n"));
+    }
+
+    let mut table = String::from("pub(crate) const ICONS: &[(Item, &[u8; 1024])] = &[\n");
+    for (index, (item, bytes)) in icons.into_iter().enumerate() {
+        let file = format!("visual-icon-{index}.rgba");
+        fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
+        writeln!(
+            &mut table,
+            "    (Item::{item:?}, include_bytes!({file:?})),"
+        )
+        .unwrap();
+    }
+    table.push_str("];\nconst WORLD_MODELS: &[(BlockState, &[u8])] = &[\n");
+    for (index, (state, bytes)) in models.into_iter().enumerate() {
+        let file = format!("visual-model-{index}.json");
+        fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
+        writeln!(&mut table, "    ({state}, include_bytes!({file:?})),").unwrap();
+    }
+    table.push_str("];\n");
+    fs::write(out.join("visual_bindings.rs"), table).map_err(|e| e.to_string())
+}
+
+fn record<'a, T>(
+    id: &'a str,
+    role: &'static str,
+    result: Result<T, String>,
+    assets: &mut Vec<T>,
+    valid: &mut BTreeSet<(&'a str, &'static str)>,
+    errors: &mut Vec<String>,
+) {
+    match result {
+        Ok(asset) => {
+            assets.push(asset);
+            valid.insert((id, role));
+        }
+        Err(error) => {
+            let issue = format!("{id}/{role}: {error}");
+            println!("cargo:warning={issue}");
+            errors.push(issue);
+        }
+    }
+}
 
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest path"));
@@ -11,4 +245,15 @@ fn main() {
         .expect("shared MC_Pixel_Studio/assets is required");
     println!("cargo:rustc-env=MC_PIXEL_ASSETS={}", assets.display());
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/block_model.rs");
+    println!("cargo:rerun-if-env-changed={PROFILE_VAR}");
+    let strict = match env::var(PROFILE_VAR).as_deref().unwrap_or("dev") {
+        "dev" => false,
+        "t0" => true,
+        other => panic!("unknown visual profile {other}"),
+    };
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output path"));
+    if let Err(error) = build_bindings(&assets, &out, strict) {
+        panic!("visual asset check failed:\n{error}");
+    }
 }

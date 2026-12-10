@@ -628,7 +628,7 @@ impl HeldItemMeshes {
     }
 }
 
-fn extrude_sprite(tile: u32, pixels: &[u8]) -> Vec<Face> {
+pub(crate) fn extrude_sprite(tile: u32, pixels: &[u8]) -> Vec<Face> {
     const EDGE: i32 = materials::TILE_EDGE as i32;
     const HALF_DEPTH: f32 = 0.5 / EDGE as f32;
     let opaque = |x, y| {
