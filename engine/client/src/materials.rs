@@ -141,6 +141,10 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::CrudeStoneTool, "crude_stone_tool", [0; 3]),
     (Item::StoneKnife, "stone_knife", [0; 3]),
     (Item::CompressedBiscuit, "compressed_biscuit", [0; 3]),
+    (Item::WetJar, "wet_jar", [0; 3]),
+    (Item::WetPot, "wet_pot", [0; 3]),
+    (Item::DryJar, "dry_jar", [0; 3]),
+    (Item::DryPot, "dry_pot", [0; 3]),
 ];
 const CROP_START: u32 = ITEM_START + ITEM_TILES.len() as u32;
 const IGNITER_PIXELS: [&[u8; 16]; 16] = [
@@ -1042,7 +1046,10 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
 }
 
 fn install_opening_art(pixels: &mut [u8]) {
-    use engine_core::content::{STRIPPED_BIRCH_LOG, STRIPPED_LOG};
+    use engine_core::content::{
+        DRY_JAR_BLOCK, DRY_POT_BLOCK, STRIPPED_BIRCH_LOG, STRIPPED_LOG, WET_ADOBE, WET_JAR_BLOCK,
+        WET_POT_BLOCK,
+    };
 
     let mut install = |layer: u32, bytes| {
         let png = crate::resource_pack::decode_png(bytes, |width, height| {
@@ -1096,8 +1103,59 @@ fn install_opening_art(pixels: &mut [u8]) {
             Item::CompressedBiscuit,
             include_bytes!("../assets/t0/biscuit.png").as_slice(),
         ),
+        (
+            Item::Cup,
+            include_bytes!("../assets/t0/wooden_cup.png").as_slice(),
+        ),
+        (
+            Item::WetJar,
+            include_bytes!("../assets/t0/wet_jar.png").as_slice(),
+        ),
+        (
+            Item::WetPot,
+            include_bytes!("../assets/t0/wet_pot.png").as_slice(),
+        ),
+        (
+            Item::DryJar,
+            include_bytes!("../assets/t0/dry_jar.png").as_slice(),
+        ),
+        (
+            Item::DryPot,
+            include_bytes!("../assets/t0/dry_pot.png").as_slice(),
+        ),
     ] {
         install(item_tile(item).expect("opening item texture layer"), bytes);
+    }
+    let adobe = include_bytes!("../assets/t0/wet_adobe.png").as_slice();
+    for normal_y in [-1, 0, 1] {
+        install(face_layer(WET_ADOBE, normal_y), adobe);
+    }
+    for (block, side, cap) in [
+        (
+            WET_JAR_BLOCK,
+            include_bytes!("../assets/t0/jar-blank-atlas.png").as_slice(),
+            include_bytes!("../assets/t0/jar-blank-atlas.png").as_slice(),
+        ),
+        (
+            DRY_JAR_BLOCK,
+            include_bytes!("../assets/t0/jar-dry-atlas.png").as_slice(),
+            include_bytes!("../assets/t0/jar-dry-atlas.png").as_slice(),
+        ),
+        (
+            WET_POT_BLOCK,
+            include_bytes!("../assets/t0/pot-blank-side.png").as_slice(),
+            include_bytes!("../assets/t0/pot-blank-bottom.png").as_slice(),
+        ),
+        (
+            DRY_POT_BLOCK,
+            include_bytes!("../assets/t0/pot-dry-side.png").as_slice(),
+            include_bytes!("../assets/t0/pot-dry-bottom.png").as_slice(),
+        ),
+    ] {
+        install(face_layer(block, 0), side);
+        for normal_y in [-1, 1] {
+            install(face_layer(block, normal_y), cap);
+        }
     }
     for (block, side, end) in [
         (

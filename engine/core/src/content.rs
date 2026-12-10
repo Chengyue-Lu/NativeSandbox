@@ -148,7 +148,12 @@ pub const RIPE_WHITE_MUSHROOM: BlockState = 163;
 pub const KELP: BlockState = 164;
 pub const STRIPPED_LOG: BlockState = KELP + 1;
 pub const STRIPPED_BIRCH_LOG: BlockState = STRIPPED_LOG + 1;
-pub const LAST_BLOCK: BlockState = STRIPPED_BIRCH_LOG;
+pub const WET_ADOBE: BlockState = STRIPPED_BIRCH_LOG + 1;
+pub const WET_JAR_BLOCK: BlockState = WET_ADOBE + 1;
+pub const WET_POT_BLOCK: BlockState = WET_JAR_BLOCK + 1;
+pub const DRY_JAR_BLOCK: BlockState = WET_POT_BLOCK + 1;
+pub const DRY_POT_BLOCK: BlockState = DRY_JAR_BLOCK + 1;
+pub const LAST_BLOCK: BlockState = DRY_POT_BLOCK;
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -329,6 +334,11 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:kelp",
     "sandbox:stripped_oak",
     "sandbox:stripped_birch",
+    "sandbox:wet_adobe",
+    "sandbox:wet_jar",
+    "sandbox:wet_pot",
+    "sandbox:dry_jar",
+    "sandbox:dry_pot",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -377,7 +387,15 @@ pub fn is_plant(state: BlockState) -> bool {
 pub fn is_solid(state: BlockState) -> bool {
     !matches!(state, AIR | FIRE | SEA_PICKLE | TORCH)
         && !is_plant(state)
+        && !is_clay_blank(state)
         && FluidKind::at(state).is_none()
+}
+
+pub fn is_clay_blank(state: BlockState) -> bool {
+    matches!(
+        state,
+        WET_JAR_BLOCK | WET_POT_BLOCK | DRY_JAR_BLOCK | DRY_POT_BLOCK
+    )
 }
 
 pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
@@ -409,6 +427,8 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         _ if is_flower(state) || is_sapling(state) => [[0.1, 0.0, 0.1], [0.9, 0.85, 0.9]],
         TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
         SEA_PICKLE => [[0.19, 0.0, 0.19], [0.81, 0.45, 0.81]],
+        WET_JAR_BLOCK | DRY_JAR_BLOCK => [[0.34375, 0.0, 0.34375], [0.65625, 0.5, 0.65625]],
+        WET_POT_BLOCK | DRY_POT_BLOCK => [[0.1875, 0.0, 0.1875], [0.8125, 0.375, 0.8125]],
         _ => {
             let [bottom, top] = vertical_bounds(state);
             [[0.0, bottom, 0.0], [1.0, top, 1.0]]
@@ -691,6 +711,11 @@ items! {
     StrippedLog,
     StrippedBirchLog,
     CompressedBiscuit,
+    WetAdobe,
+    WetJar,
+    WetPot,
+    DryJar,
+    DryPot,
 }
 
 impl Item {
@@ -850,6 +875,11 @@ impl Item {
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
+            Self::WetAdobe => "Wet adobe",
+            Self::WetJar => "Wet clay jar",
+            Self::WetPot => "Wet cooking pot",
+            Self::DryJar => "Dry clay jar",
+            Self::DryPot => "Dry cooking pot",
         }
     }
 
@@ -903,6 +933,11 @@ impl Item {
             Self::BirchLog => Some(BIRCH_LOG),
             Self::StrippedLog => Some(STRIPPED_LOG),
             Self::StrippedBirchLog => Some(STRIPPED_BIRCH_LOG),
+            Self::WetAdobe => Some(WET_ADOBE),
+            Self::WetJar => Some(WET_JAR_BLOCK),
+            Self::WetPot => Some(WET_POT_BLOCK),
+            Self::DryJar => Some(DRY_JAR_BLOCK),
+            Self::DryPot => Some(DRY_POT_BLOCK),
             Self::BirchPlanks => Some(BIRCH_PLANKS),
             Self::BirchSapling => Some(BIRCH_SAPLING),
             Self::Dandelion => Some(DANDELION),
@@ -927,6 +962,14 @@ impl Item {
             _ if self.equipment_slot().is_some() => 1,
             _ if self.durability().is_some() => 1,
             _ => 64,
+        }
+    }
+
+    pub(crate) fn dries_in(self) -> Option<u16> {
+        match self {
+            Self::WetJar => Some(2400),
+            Self::WetPot => Some(3600),
+            _ => None,
         }
     }
 
@@ -1081,6 +1124,11 @@ pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
         ("sandbox:stripped_oak", Some(Item::StrippedLog)),
         ("sandbox:stripped_birch", Some(Item::StrippedBirchLog)),
         ("sandbox:compressed_biscuit", Some(Item::CompressedBiscuit)),
+        ("sandbox:wet_adobe", Some(Item::WetAdobe)),
+        ("sandbox:wet_jar", Some(Item::WetJar)),
+        ("sandbox:wet_pot", Some(Item::WetPot)),
+        ("sandbox:dry_jar", Some(Item::DryJar)),
+        ("sandbox:dry_pot", Some(Item::DryPot)),
     ];
     DIRECT_ITEMS
         .iter()
@@ -1103,6 +1151,12 @@ pub struct Stack {
     damage: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed_line: Option<SeedLine>,
+    #[serde(default, skip_serializing_if = "no_drying_progress")]
+    drying_ticks: u16,
+}
+
+fn no_drying_progress(ticks: &u16) -> bool {
+    *ticks == 0
 }
 
 impl Stack {
@@ -1112,6 +1166,7 @@ impl Stack {
             count,
             damage: 0,
             seed_line: None,
+            drying_ticks: 0,
         }
     }
 
@@ -1130,6 +1185,7 @@ impl Stack {
         self.item == other.item
             && self.damage == other.damage
             && self.seed_line() == other.seed_line()
+            && self.drying_ticks == other.drying_ticks
     }
 
     pub fn label(self) -> String {
@@ -1142,10 +1198,26 @@ impl Stack {
             .is_none_or(|line| self.item == Item::Seeds && line.valid())
             && self.count > 0
             && self.count <= self.item.capacity()
+            && (self.drying_ticks == 0
+                || self
+                    .item
+                    .dries_in()
+                    .is_some_and(|time| self.drying_ticks < time))
             && self
                 .item
                 .durability()
                 .map_or(self.damage == 0, |limit| self.damage < limit)
+    }
+
+    pub(crate) fn with_drying_ticks(self, drying_ticks: u16) -> Self {
+        Self {
+            drying_ticks,
+            ..self
+        }
+    }
+
+    pub fn drying_ticks(self) -> u16 {
+        self.drying_ticks
     }
 
     pub fn remaining_durability(self) -> Option<u16> {
@@ -1164,6 +1236,7 @@ impl Stack {
             count: 1,
             damage,
             seed_line: None,
+            drying_ticks: 0,
         };
         stack.valid().then_some(stack)
     }

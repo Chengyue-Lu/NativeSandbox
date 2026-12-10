@@ -1,3 +1,4 @@
+mod ceramics;
 pub mod content;
 mod crop;
 mod fire;

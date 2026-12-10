@@ -6,11 +6,16 @@ The first opening items use 16×16 source textures. Imported source art retains 
 | --- | --- | --- |
 | grass_fiber, grass_cord, pebble | Survivalist Essentials `textures/item/plant_fiber.png`, `plant_string.png`, `rock_stone.png` | MIT |
 | crude_tool, stone_knife | Survivalist Essentials `textures/item/crude_hatchet.png`, `crude_knife.png`. Upstream item models use the `item/handheld` parent. The client builds a one-pixel-deep mesh from each sprite's alpha boundary. | MIT |
+| wooden_cup | Survivalist Essentials `textures/item/wooden_cup.png` and the upstream `item/generated` model type. | MIT |
 | bark, dry_grass | Farmer's Delight `textures/item/tree_bark.png`, `straw.png` | MIT |
 | leaf, biscuit | Croptopia v3 `textures/item/tea_leaves.png`, `toast.png`. The biscuit sprite is a temporary asset for shape and inventory-scale review. | MIT |
+| wet_adobe, wet_jar, wet_pot | TerraFirmaCraft `textures/block/mud_bricks/fluvisol.png`, `textures/item/ceramic/unfired_vessel.png` and `unfired_pot.png`. The three original PNGs are redistributed unchanged. | EUPL-1.2 |
+| jar-blank.json, pot-blank.json | Adapted from TerraFirmaCraft's Blockbench models `models/block/ceramic/small_vessel_unfired.json` and `models/block/firepit_pot.json` on 2026-12-10. The jar is centered in a single block. The pot retains the original clay elements and UVs with a five-unit vertical shift to rest on a surface. | EUPL-1.2 |
+| jar-blank-atlas, pot-blank-side, pot-blank-bottom, jar-dry-atlas, pot-dry-side, pot-dry-bottom, dry_jar, dry_pot | TerraFirmaCraft `textures/block/ceramic/small_vessel/small_vessel.png` and `textures/block/ceramic/large_vessel/{side,bottom}.png`. Wet pot hues and the dry variants use color transforms of source pixels and preserve the source alpha. Variants adapted on 2026-12-10. | EUPL-1.2 |
 | oak_0, oak_1, birch_0, birch_1 | ambientCG `Wood049_1K-JPG_Color.jpg`, area sampled to 16×16. The side sample is rotated 90°. The end-face proxy is the center crop. Contrast is 1.30×. The birch variant is blended 42% toward RGB (225, 211, 173). | CC0 |
 
 - Survivalist Essentials pinned at `83b182f5ea2461014f828b1d7d49d5c764fd8c68`. See [upstream license](https://github.com/wendall911/SurvivalistEssentials/blob/83b182f5ea2461014f828b1d7d49d5c764fd8c68/LICENSE) and [local license](LICENSE-SURVIVALIST.txt).
 - Farmer's Delight pinned at `dd8b9b0bfec916a2da88a6d64e3a37f4a02c3259`. See [upstream license](https://github.com/vectorwing/FarmersDelight/blob/dd8b9b0bfec916a2da88a6d64e3a37f4a02c3259/LICENSE) and [local license](LICENSE-FARMERS-DELIGHT.txt).
 - Croptopia v3 pinned at `bae8e837dbb1743fd6b73a93cc320f0c0800fc14`. See [upstream license](https://github.com/ExcessiveAmountsOfZombies/Croptopia/blob/bae8e837dbb1743fd6b73a93cc320f0c0800fc14/LICENSE) and [local license](LICENSE-CROPTOPIA.txt).
+- TerraFirmaCraft pinned at `8dbb10c75b783e54e988e5e3449f299912f31e6a`. See [upstream license](https://github.com/TerraFirmaCraft/TerraFirmaCraft/blob/8dbb10c75b783e54e988e5e3449f299912f31e6a/LICENSE.txt) and [local license](LICENSE-TERRAFIRMACRAFT.txt).
 - ambientCG [Wood049](https://ambientcg.com/view?id=Wood049) is covered by the [ambientCG CC0 terms](https://docs.ambientcg.com/license/).

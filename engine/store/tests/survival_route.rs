@@ -488,6 +488,85 @@ fn stone_age_bench_resumes_a_batch_and_stops_when_the_tray_is_full() {
     assert!(game.survival().unwrap().workbench(table).is_none());
 }
 
+#[test]
+fn stone_age_clay_blank_keeps_drying_progress_when_moved_and_reopened() {
+    use engine_core::content::{DRY_JAR_BLOCK, WET_JAR_BLOCK};
+
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [5.5, 1.0, 5.5];
+    fixture.player.yaw = std::f32::consts::PI;
+    fixture.player.pitch = -0.7;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = GRASS;
+        }
+    }
+    fixture
+        .sections
+        .insert(BlockPosition([0, 0, 0]).split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveDirectItem {
+            item: Item::WetJar,
+            count: 1,
+        })],
+    );
+    let place = |game: &mut Game| {
+        let at = game.aim().unwrap().block.checked_offset([0, 1, 0]).unwrap();
+        let slot = slot(game, Item::WetJar);
+        game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::Place(slot))],
+        );
+        assert_eq!(game.world().block(at), Some(WET_JAR_BLOCK));
+        at
+    };
+    let at = place(&mut game);
+    let progress = |g: &Game| g.survival().unwrap().drying_ware_progress(at);
+    for _ in 0..600 {
+        game.step(Motion::default(), &[]);
+    }
+    let before = progress(&game).unwrap();
+    assert!(before > 0.2 && before < 0.3);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(progress(&game), Some(before));
+
+    let mut fixture = game.snapshot();
+    fixture.player.feet[2] = at.0[2] as f32 - 1.5;
+    fixture.player.pitch = -0.60;
+    game = Game::restore(fixture).unwrap();
+    assert_eq!(game.aim().map(|hit| hit.block), Some(at));
+    game.step(
+        Motion::default(),
+        &[Action::Survival(SurvivalAction::Mine(8))],
+    );
+    assert_eq!(game.world().block(at), Some(AIR));
+    let carried = game
+        .survival()
+        .unwrap()
+        .drops()
+        .iter()
+        .find(|drop| drop.stack.item == Item::WetJar)
+        .unwrap();
+    assert_eq!(
+        carried.stack.drying_ticks(),
+        (before * 2400.0).round() as u16
+    );
+
+    let mut restored = store.load().unwrap().unwrap();
+    for _ in 0..1800 {
+        restored.step(Motion::default(), &[]);
+    }
+    assert_eq!(restored.world().block(at), Some(DRY_JAR_BLOCK));
+    assert_eq!(progress(&restored), None);
+}
+
 fn slot(game: &Game, item: Item) -> usize {
     game.survival()
         .unwrap()

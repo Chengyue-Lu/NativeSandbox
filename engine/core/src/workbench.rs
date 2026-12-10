@@ -57,6 +57,8 @@ pub struct CraftingInventory {
     offhand: Option<Stack>,
     #[serde(default, skip_serializing_if = "uses_demo_recipes")]
     stone_age: bool,
+    #[serde(default, skip_serializing_if = "uses_demo_recipes")]
+    carve_bowl: bool,
 }
 
 fn uses_demo_recipes(stone_age: &bool) -> bool {
@@ -72,12 +74,18 @@ pub struct BenchWork {
     pub remaining: u16,
     pub completed: u16,
     pub elapsed: u16,
+    #[serde(default)]
+    empty_cups: u16,
 }
 
 pub(crate) fn work_ticks(item: Item) -> u16 {
     match item {
         Item::Planks | Item::BirchPlanks | Item::Stick => 40,
         Item::OutputBin => 120,
+        Item::Cup | Item::Bowl => 80,
+        Item::WetAdobe => 80,
+        Item::WetJar => 100,
+        Item::WetPot => 160,
         _ => 60,
     }
 }
@@ -98,6 +106,7 @@ impl BenchWork {
         };
         let mut inputs = CraftingInventory::default();
         inputs.begin_stone_age();
+        inputs.carve_bowl = crafting.carve_bowl;
         inputs.grid = std::mem::take(&mut crafting.grid);
         Ok(Self {
             position,
@@ -107,6 +116,7 @@ impl BenchWork {
             remaining,
             completed: 0,
             elapsed: 0,
+            empty_cups: 0,
         })
     }
 
@@ -122,6 +132,9 @@ impl BenchWork {
         if self.elapsed == self.duration() {
             self.inputs.consume(self.result.item);
             self.output = tray[0];
+            if self.result.item == Item::WetAdobe {
+                self.empty_cups += 1;
+            }
             self.remaining -= 1;
             self.completed += 1;
             self.elapsed = 0;
@@ -149,12 +162,14 @@ impl BenchWork {
         quick: bool,
     ) -> Result<(), &'static str> {
         let output = self.output.ok_or("Work is still in progress")?;
+        let mut trial = inventory.clone();
+        if self.empty_cups != 0 && trial.deposit(Stack::new(Item::Cup, self.empty_cups)) != 0 {
+            return Err("No room for returned wooden cups");
+        }
         if quick {
-            let mut trial = inventory.clone();
             if trial.deposit(output) != 0 {
                 return Err("No result can fit in the inventory");
             }
-            *inventory = trial;
         } else {
             let mut cursor = [crafting.cursor];
             if deposit_to(&mut cursor, output) != 0 {
@@ -162,14 +177,26 @@ impl BenchWork {
             }
             crafting.cursor = cursor[0];
         }
+        *inventory = trial;
+        self.empty_cups = 0;
         self.output = None;
         Ok(())
+    }
+
+    pub fn take_empty_cups(&mut self) -> Option<Stack> {
+        let cups = std::mem::take(&mut self.empty_cups);
+        (cups != 0).then(|| Stack::new(Item::Cup, cups))
     }
 
     pub fn valid(&self) -> bool {
         self.inputs.is_stone_age()
             && self.inputs.valid()
             && self.result.valid()
+            && if self.result.item == Item::WetAdobe {
+                self.output.map_or(0, |stack| stack.count) == self.empty_cups.saturating_mul(2)
+            } else {
+                self.empty_cups == 0
+            }
             && self
                 .output
                 .is_none_or(|stack| stack.valid() && stack.item == self.result.item)
@@ -232,6 +259,12 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"#", b"&", b"|"], Item::Pebble, Item::StoneKnife, 1),
     sample(&[b"#%"], Item::StrippedLog, Item::Planks, 4),
     sample(&[b"#%"], Item::StrippedBirchLog, Item::BirchPlanks, 4),
+    sample(&[b"#!"], Item::StrippedLog, Item::Cup, 2),
+    sample(&[b"#!"], Item::StrippedBirchLog, Item::Cup, 2),
+    sample(&[b"#!"], Item::Planks, Item::Cup, 1),
+    sample(&[b"#"], Item::Clay, Item::WetJar, 1),
+    sample(&[b"##", b" @"], Item::Clay, Item::WetPot, 1),
+    sample(&[b"#@", b" ~"], Item::Dirt, Item::WetAdobe, 2),
     sample(&[b"#", b"#"], Item::Planks, Item::Stick, 4),
     sample(&[b"###", b"# #", b" # "], Item::Planks, Item::OutputBin, 1),
 ];
@@ -262,7 +295,7 @@ impl CraftingInventory {
             .iter()
             .flatten()
             .map(|stack| {
-                if self.keeps_tool(result.item, stack.item) {
+                if self.stone_age && keeps_tool(result.item, stack.item) {
                     stack.remaining_durability().unwrap_or(0)
                 } else {
                     stack.count
@@ -295,6 +328,17 @@ impl CraftingInventory {
 
     pub(crate) fn is_default(&self) -> bool {
         !self.stone_age && self.is_empty()
+    }
+
+    pub(crate) fn select_other_vessel(&mut self, station: CraftingStation) -> bool {
+        if self
+            .result(station)
+            .is_some_and(|stack| matches!(stack.item, Item::Cup | Item::Bowl))
+        {
+            self.carve_bowl = !self.carve_bowl;
+            return true;
+        }
+        false
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -390,13 +434,22 @@ impl CraftingInventory {
                                     b'%' => {
                                         matches!(item, Some(Item::CrudeStoneTool | Item::StoneAxe))
                                     }
+                                    b'!' => item == Some(Item::StoneKnife),
+                                    b'@' => item == Some(Item::Sand),
+                                    b'~' => item == Some(Item::WaterCup),
                                     _ => item.is_none(),
                                 }
                             })
                         })
                     })
             })
-            .map(|recipe| recipe.output)
+            .map(|recipe| {
+                if self.stone_age && self.carve_bowl && recipe.output.item == Item::Cup {
+                    Stack::new(Item::Bowl, recipe.output.count)
+                } else {
+                    recipe.output
+                }
+            })
     }
 
     pub(crate) fn apply(
@@ -621,17 +674,10 @@ impl CraftingInventory {
         Ok(())
     }
 
-    fn keeps_tool(&self, output: Item, tool: Item) -> bool {
-        self.stone_age
-            && matches!(output, Item::Planks | Item::BirchPlanks)
-            && matches!(tool, Item::CrudeStoneTool | Item::StoneAxe)
-    }
-
     fn consume(&mut self, output: Item) {
-        let woodwork = self.keeps_tool(output, Item::CrudeStoneTool);
         for slot in &mut self.grid {
             if let Some(stack) = slot {
-                if woodwork && matches!(stack.item, Item::CrudeStoneTool | Item::StoneAxe) {
+                if self.stone_age && keeps_tool(output, stack.item) {
                     Stack::wear_entry(slot);
                     continue;
                 }
@@ -642,6 +688,16 @@ impl CraftingInventory {
             }
         }
     }
+}
+
+fn keeps_tool(output: Item, tool: Item) -> bool {
+    matches!(
+        (output, tool),
+        (
+            Item::Planks | Item::BirchPlanks,
+            Item::CrudeStoneTool | Item::StoneAxe
+        ) | (Item::Cup | Item::Bowl, Item::StoneKnife)
+    )
 }
 
 fn return_to_bag(entry: &mut Option<Stack>, bag: &mut Inventory) {
@@ -689,6 +745,51 @@ fn click(entry: &mut Option<Stack>, cursor: &mut Option<Stack>, right: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stone_age_carves_the_selected_vessel_without_consuming_the_knife() {
+        let at = BlockPosition([1, 1, 1]);
+        let mut grid = CraftingInventory::default();
+        grid.begin_stone_age();
+        grid.grid[0] = Some(Stack::new(Item::StrippedBirchLog, 1));
+        grid.grid[1] = Some(Stack::new(Item::StoneKnife, 1));
+        assert_eq!(
+            grid.result(CraftingStation::Table(at)),
+            Some(Stack::new(Item::Cup, 2))
+        );
+        assert!(grid.select_other_vessel(CraftingStation::Table(at)));
+        let mut work = BenchWork::submit(at, &mut grid, true).unwrap();
+        for _ in 0..80 {
+            work.tick();
+        }
+        assert_eq!(work.output, Some(Stack::new(Item::Bowl, 2)));
+        let remaining: Vec<_> = work.cancel().collect();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].remaining_durability(), Some(31));
+    }
+
+    #[test]
+    fn mixing_adobe_returns_only_the_cups_used_by_finished_batches() {
+        let at = BlockPosition([1, 1, 1]);
+        let mut grid = CraftingInventory::default();
+        grid.begin_stone_age();
+        for (i, item) in [(0, Item::Dirt), (1, Item::Sand), (4, Item::WaterCup)] {
+            grid.grid[i] = Some(Stack::new(item, 2));
+        }
+        let mut work = BenchWork::submit(at, &mut grid, true).unwrap();
+        for _ in 0..80 {
+            work.tick();
+        }
+        assert!(work.valid());
+        let unused: Vec<_> = work.cancel().collect();
+        assert_eq!(unused.len(), 3);
+        assert!(unused.contains(&Stack::new(Item::WaterCup, 1)));
+        let mut bag = Inventory::default();
+        work.take_output(&mut grid, &mut bag, true).unwrap();
+        assert_eq!(bag.count(Item::WetAdobe), 2);
+        assert_eq!(bag.count(Item::Cup), 1);
+        assert!(work.valid());
+    }
 
     #[test]
     fn equipment_and_offhand_stay_equipped_when_the_grid_is_closed() {

@@ -1,6 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::mpsc::{self, Receiver, SyncSender, TrySendError},
+    sync::{
+        OnceLock,
+        mpsc::{self, Receiver, SyncSender, TrySendError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -50,6 +53,7 @@ impl Voxel for Cell {
             Some(state)
                 if content::is_flower(state)
                     || content::is_sapling(state)
+                    || content::is_clay_blank(state)
                     || crop_stage_for_block(state).is_some() =>
             {
                 VoxelVisibility::Empty
@@ -918,6 +922,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                 if let Some(special) = state.filter(|&block| {
                     content::is_flower(block)
                         || content::is_sapling(block)
+                        || content::is_clay_blank(block)
                         || crop_stage_for_block(block).is_some()
                         || matches!(
                             block,
@@ -949,6 +954,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                             }
                         }
                         GLASS_PANE => pane(vertices, cells, minimum, base),
+                        block if content::is_clay_blank(block) => clay_blank(vertices, base, block),
                         HOPPER => hopper(
                             vertices,
                             base,
@@ -1746,6 +1752,89 @@ pub fn bin_model() -> Vec<Vertex> {
     vertices
 }
 
+#[derive(serde::Deserialize)]
+struct ImportedVessel {
+    elements: Vec<VesselElement>,
+}
+
+#[derive(serde::Deserialize)]
+struct VesselElement {
+    from: [f32; 3],
+    to: [f32; 3],
+    faces: BTreeMap<String, VesselFace>,
+}
+
+#[derive(serde::Deserialize)]
+struct VesselFace {
+    uv: [f32; 4],
+    texture: String,
+    #[serde(default)]
+    rotation: u16,
+}
+
+fn clay_blank(vertices: &mut Vec<Vertex>, base: [f32; 3], block: BlockState) {
+    static JAR: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static POT: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let model = match block {
+        content::WET_JAR_BLOCK | content::DRY_JAR_BLOCK => {
+            JAR.get_or_init(|| vessel_geometry(include_str!("../assets/t0/jar-blank.json")))
+        }
+        _ => POT.get_or_init(|| vessel_geometry(include_str!("../assets/t0/pot-blank.json"))),
+    };
+    vertices.extend(model.iter().map(|vertex| Vertex {
+        position: std::array::from_fn(|axis| base[axis] + vertex.position[axis]),
+        layer: crate::materials::face_layer(block, vertex.layer as i32),
+        ..*vertex
+    }));
+}
+
+fn vessel_geometry(source: &str) -> Vec<Vertex> {
+    let model: ImportedVessel = serde_json::from_str(source).expect("embedded vessel model");
+    let quad = UnorientedQuad {
+        minimum: [0; 3],
+        width: 1,
+        height: 1,
+    };
+    let mut vertices = Vec::new();
+    for element in model.elements {
+        for face in RIGHT_HANDED_Y_UP_CONFIG.faces {
+            let normal = face.signed_normal().to_array();
+            let name = match normal {
+                [0, 1, 0] => "up",
+                [0, -1, 0] => "down",
+                [1, 0, 0] => "east",
+                [-1, 0, 0] => "west",
+                [0, 0, 1] => "south",
+                _ => "north",
+            };
+            let Some(source) = element.faces.get(name) else {
+                continue;
+            };
+            let corners = face.quad_mesh_positions(&quad, 1.0);
+            let uv = face.tex_coords(RIGHT_HANDED_Y_UP_CONFIG.u_flip_face, true, &quad);
+            let [u0, v0, u1, v1] = source.uv;
+            for index in face.quad_mesh_indices(0).map(|index| index as usize) {
+                let [mut u, mut v] = uv[index];
+                for _ in 0..source.rotation / 90 {
+                    (u, v) = (1.0 - v, u);
+                }
+                vertices.push(Vertex {
+                    position: std::array::from_fn(|axis| {
+                        (element.from[axis]
+                            + corners[index][axis] * (element.to[axis] - element.from[axis]))
+                            / 16.0
+                    }),
+                    light: if normal[1] > 0 { 1.0 } else { 0.75 },
+                    uv: [(u0 + u * (u1 - u0)) / 16.0, (v0 + v * (v1 - v0)) / 16.0],
+                    layer: u32::from(source.texture == "#pot_bottom"),
+                    light_levels: 0,
+                });
+            }
+        }
+    }
+    vertices
+}
+
 fn cuboid(
     vertices: &mut Vec<Vertex>,
     min: [f32; 3],
@@ -1782,6 +1871,34 @@ fn cuboid(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clay_blank_models_fit_the_placed_cell_and_use_their_source_atlases() {
+        let mut jar = Vec::new();
+        clay_blank(&mut jar, [0.0; 3], content::WET_JAR_BLOCK);
+        let mut pot = Vec::new();
+        clay_blank(&mut pot, [0.0; 3], content::WET_POT_BLOCK);
+        assert!(jar.len() >= 24 && pot.len() > jar.len());
+        for vertex in jar.iter().chain(&pot) {
+            assert!(
+                vertex
+                    .position
+                    .into_iter()
+                    .all(|coordinate| (0.0..1.0).contains(&coordinate))
+            );
+            assert!(
+                vertex
+                    .uv
+                    .into_iter()
+                    .all(|coordinate| (0.0..=1.0).contains(&coordinate))
+            );
+        }
+        assert!(
+            pot.iter()
+                .any(|vertex| vertex.layer
+                    == crate::materials::face_layer(content::WET_POT_BLOCK, 1))
+        );
+    }
+
     fn build_vertices(job: &Job) -> Vec<Vertex> {
         build(job).0
     }

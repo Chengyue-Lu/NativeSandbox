@@ -112,6 +112,11 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::StrippedLog, "去皮橡木段", "去皮原木"),
             (Item::StrippedBirchLog, "去皮白桦木段", "去皮原木"),
             (Item::CompressedBiscuit, "压缩饼干", "开局口粮"),
+            (Item::WetAdobe, "可塑土坯", "泥砖"),
+            (Item::WetJar, "陶罐湿坯", "陶罐"),
+            (Item::WetPot, "陶锅湿坯", "陶锅"),
+            (Item::DryJar, "陶罐干坯", "陶罐"),
+            (Item::DryPot, "陶锅干坯", "陶锅"),
         ],
     },
     Group {

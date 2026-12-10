@@ -5,8 +5,8 @@ use engine_core::{
     ActiveStatus, BlockState, CraftingStation, Game, HotbarPickup, InventorySlot, RayHit,
     SmelterModule, StatusKind, TICK_INTERVAL, block_name,
     content::{
-        DIRECT_ITEMS, FIRE, FURNACE, FluidKind, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, Stack,
-        is_plant, recipe_entries,
+        FIRE, FURNACE, FluidKind, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, Stack, is_plant,
+        recipe_entries,
     },
 };
 use winit::{dpi::PhysicalPosition, keyboard::KeyCode};
@@ -113,15 +113,18 @@ impl Probe {
             probe.icon_tile = Some(crate::materials::crop_layer(kind, stage));
         } else if state == FIRE || is_plant(state) || FluidKind::at(state).is_some() {
             probe.icon_tile = Some(crate::materials::surface_layer(state, [0, 0, 1], false));
-        } else if let Some(tile) = DIRECT_ITEMS
-            .iter()
-            .filter_map(|&(_, item)| item)
+        } else if let Some(tile) = engine_core::content::catalog_items()
+            .filter_map(|(_, item)| item)
             .find(|item| item.block() == Some(state))
             .and_then(crate::materials::item_sprite)
         {
             probe.icon_tile = Some(tile);
         }
         if let Some(mode) = survival {
+            if let Some(progress) = mode.drying_ware_progress(hit.block) {
+                probe.status = format!("Drying  {:.0}%", progress * 100.0);
+                probe.progress = Some(progress);
+            }
             if let Some(furnace) = mode.furnace(hit.block) {
                 let module = mode.smelter_module();
                 probe.status = furnace.condition(module).into();
@@ -2035,6 +2038,16 @@ impl Canvas {
                 seconds * f32::from(batches)
             );
             self.text(x + 14.0 * s, baseline, &caption, text_color);
+            if let Some(stack) = result
+                && matches!(stack.item, Item::Cup | Item::Bowl)
+            {
+                self.text(
+                    x + 126.0 * s,
+                    y + 20.0 * s,
+                    "Right-click result to switch cup / bowl",
+                    text_color,
+                );
+            }
         }
         let hovered_slot = cursor.and_then(|pos| layout.slot_at(station, pos));
         let highlight = hovered_slot.map(|slot| layout.slot(station, slot));

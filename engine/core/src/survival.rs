@@ -8,6 +8,7 @@ use crate::{
     Furnace, Hopper, InventorySlot, Outcome, OutputBin, Player, Projectile, RayHit, Season,
     SectionPosition, SeedLine, SlotAction, SmelterModule, SoundCue, StatusKind, TerrainEdit,
     TerrainSurface, WORLD_DAY_TICKS, Weather, WeatherKind, World, WorldSound,
+    ceramics::{DryingWare, rain_reaches},
     content::{
         ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, BIRCH_LOG, BIRCH_PLANKS, COAL_ORE, COBBLESTONE,
         DIRT, FARMLAND, FERN, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER,
@@ -258,6 +259,8 @@ pub struct Survival {
     stone_age_progress: StoneAgeProgress,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bench_work: Vec<BenchWork>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    drying_ware: Vec<DryingWare>,
     furnaces: Vec<Furnace>,
     crops: Vec<Crop>,
     #[serde(default)]
@@ -308,6 +311,7 @@ impl Survival {
             placed_logs: BTreeSet::new(),
             stone_age_progress: StoneAgeProgress::default(),
             bench_work: Vec::new(),
+            drying_ware: Vec::new(),
             furnaces: Vec::new(),
             crops: Vec::new(),
             wild_seed_sources: false,
@@ -348,6 +352,45 @@ impl Survival {
         self.bench_work
             .iter()
             .find(|work| work.position == position)
+    }
+
+    pub fn drying_ware_progress(&self, position: BlockPosition) -> Option<f32> {
+        self.drying_ware
+            .iter()
+            .find(|ware| ware.position == position)
+            .map(|ware| ware.progress())
+    }
+
+    fn tick_drying_ware(
+        &mut self,
+        tick: u64,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) {
+        if self.drying_ware.is_empty() || !tick.is_multiple_of(20) {
+            return;
+        }
+        let overcast = Weather::at(self.seed, tick).kind == WeatherKind::Overcast;
+        let mut edits = Vec::new();
+        self.drying_ware.retain_mut(|ware| {
+            let state = world.block(ware.position);
+            if state.is_none() {
+                return true;
+            }
+            if state != ware.item.block() {
+                return false;
+            }
+            let rain = overcast && rain_reaches(world, self.seed, tick, ware.position);
+            let Some(state) = ware.advance(rain) else {
+                return true;
+            };
+            edits.push(BlockEdit {
+                position: ware.position,
+                state,
+            });
+            false
+        });
+        self.rules.apply(world, changed, &edits);
     }
 
     fn workbench_action(
@@ -420,6 +463,12 @@ impl Survival {
             return Ok("Workbench order started");
         }
         if action == SlotAction::Click(InventorySlot::Result, true) {
+            if self
+                .crafting
+                .select_other_vessel(CraftingStation::Table(at))
+            {
+                return Ok("");
+            }
             return Err("There is no order to cancel");
         }
         self.crafting
@@ -785,6 +834,7 @@ impl Survival {
         let bins: BTreeSet<_> = self.bins.iter().map(|bin| bin.position).collect();
         self.inventory.valid()
             && self.crafting.valid()
+            && self.drying_ware.iter().all(|ware| ware.valid(world))
             && self.bench_work.iter().all(|work| {
                 work.valid()
                     && world
@@ -1323,8 +1373,14 @@ impl Survival {
             );
             return Ok("Fire extinguished");
         }
-        let mut produce = if let Some(crop) = self.crops.iter().find(|crop| crop.position == block)
+        let mut produce = if let Some(index) = self
+            .drying_ware
+            .iter()
+            .position(|ware| ware.position == block)
         {
+            let ware = self.drying_ware.remove(index);
+            vec![Stack::new(ware.item, 1).with_drying_ticks(ware.elapsed)]
+        } else if let Some(crop) = self.crops.iter().find(|crop| crop.position == block) {
             crop.harvest()
         } else if self.crafting.is_stone_age()
             && let Some(drops) = self.opening_drops(block, state, tool)
@@ -1354,6 +1410,25 @@ impl Survival {
                 state: AIR,
             });
         }
+        if let Some(above) = offset(block, 1)
+            && let Some(state) = world.block(above)
+            && crate::content::is_clay_blank(state)
+            && let Ok(mut drops) = drops_for(state)
+        {
+            if let Some(index) = self
+                .drying_ware
+                .iter()
+                .position(|ware| ware.position == above)
+            {
+                let ware = self.drying_ware.remove(index);
+                drops[0] = drops[0].with_drying_ticks(ware.elapsed);
+            }
+            produce.extend(drops);
+            edits.push(BlockEdit {
+                position: above,
+                state: AIR,
+            });
+        }
         self.rules.apply(world, changed, &edits);
         self.placed_logs.remove(&block);
         self.seasonal_snow.remove(&block);
@@ -1375,6 +1450,7 @@ impl Survival {
             let mut work = self.bench_work.remove(index);
             produce.extend(work.cancel());
             produce.extend(work.output);
+            produce.extend(work.take_empty_cups());
         }
         if let Some(index) = self.bins.iter().position(|bin| bin.position == block) {
             let bin = self.bins.remove(index);
@@ -1700,10 +1776,24 @@ impl Survival {
         {
             return Err("Plant needs soil");
         }
+        if crate::content::is_clay_blank(state)
+            && !offset(position, -1)
+                .and_then(|below| world.block(below))
+                .is_some_and(is_solid)
+        {
+            return Err("The clay needs a level surface");
+        }
         let edit = BlockEdit { position, state };
         self.rules.apply(world, changed, &[edit]);
         if self.crafting.is_stone_age() && matches!(state, LOG | BIRCH_LOG) {
             self.placed_logs.insert(position);
+        }
+        if held.item.dries_in().is_some() {
+            self.drying_ware.push(DryingWare {
+                position,
+                item: held.item,
+                elapsed: held.drying_ticks(),
+            });
         }
         if is_sapling(state) {
             self.saplings.push(Sapling::new(position, tick));
@@ -2258,6 +2348,7 @@ impl Survival {
         for work in &mut self.bench_work {
             work.tick();
         }
+        self.tick_drying_ware(tick, world, changed);
         for furnace in &mut self.furnaces {
             furnace.tick(self.smelter_module);
         }
