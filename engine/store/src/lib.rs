@@ -5,8 +5,8 @@ use std::{
 };
 
 use engine_core::{
-    BlockPosition, BlockState, Game, GameSnapshot, Player, SectionPosition, StreamState, Survival,
-    block_name, block_state,
+    BlockPosition, BlockState, FiniteWaterSnapshot, Game, GameSnapshot, Player, SectionPosition,
+    StreamState, Survival, block_name, block_state,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,8 @@ struct Metadata {
     survival: Option<Survival>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stream: Option<StreamState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    finite_water: Option<FiniteWaterSnapshot>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -169,6 +171,7 @@ impl WorldStore {
             relay_enabled: data.relay_enabled,
             survival: data.survival,
             stream: data.stream,
+            finite_water: data.finite_water,
             sections,
             relays,
             player: Player {
@@ -261,6 +264,7 @@ impl WorldStore {
             relay_enabled: snapshot.relay_enabled,
             survival: snapshot.survival,
             stream: snapshot.stream,
+            finite_water: snapshot.finite_water,
             relays: snapshot
                 .relays
                 .into_iter()

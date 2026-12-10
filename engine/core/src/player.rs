@@ -681,6 +681,18 @@ pub(crate) fn aim_at_shape(
 
 fn liquid_at(world: &World<DenseSection>, point: [f32; 3]) -> Option<FluidKind> {
     let pos = BlockPosition(point.map(|axis| axis.floor() as i32));
+    if let Some(water) = world.finite_water() {
+        let units = water.units(pos);
+        let above = pos
+            .checked_offset([0, 1, 0])
+            .is_some_and(|at| water.units(at) > 0);
+        let height = if above {
+            1.0
+        } else {
+            f32::from(units) / f32::from(crate::WATER_CAPACITY)
+        };
+        return (units > 0 && point[1] < pos.0[1] as f32 + height).then_some(FluidKind::Water);
+    }
     let state = world.block(pos)?;
     let kind = FluidKind::at(state)?;
     (point[1] < pos.0[1] as f32 + liquid_height(world, pos, state, kind)).then_some(kind)

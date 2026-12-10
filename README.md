@@ -537,6 +537,29 @@ python -X utf8 tools/pressure/run.py artifacts/runs/fluid-fairness-recheck --gro
 
 10 万格持续供流的同口径回放采用 1,024 项预算，平均 163.4 FPS，快转 P99 为 7.35 ms，Tick P99 为 4.52 ms。相比 256 项的区域轮转基线，期末积压从 75,168 项降到 10,672 项，最久就绪等待从 23.70 秒降至 0.80 秒。两场景均通过物料核对与存档复开。分支采用 1,024 项作为固定预算，普通候选保留末四分之一。 [10 万格复测](artifacts/runs/fluid-outlet-search/offers-1024/target-chests-1000-sync-40-fluid-100000/summary.json)
 
+## 有限水实验场
+
+固定实验场将水量和进出水口放在独立流体层，SQLite 元数据保存水量与累计供水、出水。地形层保留原来的方块数据。每格容量为 8 单位，按重力向下转移，再由侧面水量差分配。发送额度与接收空间一起预留，同一 Tick 内多路入水加到同一个接收格。低水位残余沿可达出口方向继续转移。液面仍计算共享角点，地形与水量一起进入网格快照。
+
+```powershell
+cargo run --release --locked -p engine-store --example finite_water_lab -- artifacts/runs/finite-water-local
+cargo build --release --locked -p engine-client
+.\target\release\engine-client.exe --world artifacts/runs/finite-water-local/live.sqlite3 --debug --resource-pack 26.3 ../references/minecraft-26.3/client.jar
+```
+
+从另一个终端用以下命令停止两路进水、开启有出口池的排水口，并查询水量账本。`water-feed` 的末参数是每 Tick 供水单位，范围为 0 至 8。`water-outlet` 可设为 `open` 或 `closed`。同时有多个调试会话时，用 `control list` 查询会话并通过 `--session` 选择相应世界。
+
+```powershell
+.\target\release\engine-client.exe control water-feed 4 2 9 0
+.\target\release\engine-client.exe control water-feed 22 2 9 0
+.\target\release\engine-client.exe control water-outlet 9 1 10 open
+.\target\release\engine-client.exe control status
+```
+
+自动回放同 Tick 从两路送出 2 和 3 单位，合流格收到 5。两座池停供前各有 104 单位，有出口的池在 137 Tick 内排空，收集端收到 104 单位。封闭池在排水过程和之后额外 40 Tick 内始终保有 104 单位。实验核对了逐 Tick 水量账本、地形中水格为空气，以及中途保存重开后的终态一致性。 [验收数据](artifacts/runs/finite-water-lab-2026-12-10/verified.json) · [合流](artifacts/runs/finite-water-lab-2026-12-10/merge.png) · [停供前](artifacts/runs/finite-water-lab-2026-12-10/live.png) · [排水后](artifacts/runs/finite-water-lab-2026-12-10/settled.png)
+
+DX12 客户端也以独立世界复核了停供、开闸、查询和保存命令。开闸前的 104 单位在收集端全部到账，封闭池的 106 单位保持原量。两池实际进水量随手动停供时点而变。 [调试会话记录](artifacts/runs/finite-water-lab-2026-12-10/control-verified.json)
+
 ## 本轮诊断样本
 
 本轮六阶段基线的工作区 76 项测试、格式和严格 Clippy 均通过。窗口回归使用独立存档完成，并用同一存档在 DX12 与 Vulkan 呈现、缩放和重开。

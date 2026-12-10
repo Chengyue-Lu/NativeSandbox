@@ -1,5 +1,6 @@
 pub mod content;
 mod crop;
+mod finite_water;
 mod fire;
 mod fluid;
 mod game;
@@ -22,6 +23,7 @@ mod workbench;
 
 pub use content::{RELAY, SECTION_MATERIALS, block_name, block_state};
 pub use crop::{CropKind, SeedLine, crop_stage_for_block, is_ripe_crop, is_wild_crop};
+pub use finite_water::{FiniteWater, FiniteWaterSnapshot, WATER_CAPACITY, WaterBalance};
 pub use fire::{FireActivity, FireShape, can_ignite};
 pub use fluid::FluidActivity;
 pub use game::{

@@ -952,6 +952,9 @@ impl Survival {
                 self.receive_items(unit.with_count(count))
             }
             ControlAction::SetSparseTrees(_) => Err("Terrain command requires the world host"),
+            ControlAction::SetWaterFeed { .. } | ControlAction::SetWaterOutlet { .. } => {
+                Err("Water command requires the world host")
+            }
             ControlAction::SetBinLids { .. } => Err("Bin command requires the world host"),
         }
     }

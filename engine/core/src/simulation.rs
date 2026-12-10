@@ -6,7 +6,8 @@ use std::{
 };
 
 use crate::{
-    BlockPosition, BlockState, SECTION_EDGE, SectionIndex, SectionPosition, SectionStorage,
+    AIR, BlockPosition, BlockState, FiniteWater, FiniteWaterSnapshot, SECTION_EDGE, SectionIndex,
+    SectionPosition, SectionStorage, content::FluidKind,
 };
 
 pub(crate) fn deserialize_tick_buckets<'de, D, T>(
@@ -120,6 +121,7 @@ pub struct World<S> {
     bounds: Option<WorldBounds>,
     sections: BTreeMap<SectionPosition, S>,
     edited: Option<BTreeSet<SectionPosition>>,
+    finite_water: Option<FiniteWater>,
 }
 
 impl<S: SectionStorage> World<S> {
@@ -137,6 +139,7 @@ impl<S: SectionStorage> World<S> {
                 .reduce(WorldBounds::union),
             sections,
             edited: None,
+            finite_water: None,
         }
     }
 
@@ -158,6 +161,7 @@ impl<S: SectionStorage> World<S> {
             bounds: Some(bounds),
             sections,
             edited: None,
+            finite_water: None,
         })
     }
 
@@ -216,6 +220,68 @@ impl<S: SectionStorage> World<S> {
         }
     }
 
+    pub fn finite_water(&self) -> Option<&FiniteWater> {
+        self.finite_water.as_ref()
+    }
+
+    pub(crate) fn restore_finite_water(
+        &mut self,
+        snapshot: FiniteWaterSnapshot,
+    ) -> Result<(), &'static str> {
+        self.finite_water = Some(FiniteWater::restore(snapshot, |at| {
+            self.block(at) == Some(AIR)
+        })?);
+        Ok(())
+    }
+
+    pub(crate) fn set_water_feed(
+        &mut self,
+        position: BlockPosition,
+        rate: u8,
+    ) -> Result<(), &'static str> {
+        if self.block(position) != Some(AIR) {
+            return Err("Water feed needs an empty terrain cell");
+        }
+        self.finite_water
+            .as_mut()
+            .ok_or("Open a finite water lab")?
+            .set_feed(position, rate)
+    }
+
+    pub(crate) fn set_water_outlet(
+        &mut self,
+        position: BlockPosition,
+        open: bool,
+    ) -> Result<(), &'static str> {
+        if self.block(position) != Some(AIR) {
+            return Err("Water outlet needs an empty terrain cell");
+        }
+        self.finite_water
+            .as_mut()
+            .ok_or("Open a finite water lab")?
+            .set_outlet(position, open)
+    }
+
+    pub(crate) fn step_finite_water(
+        &mut self,
+        changed_sections: &mut BTreeSet<SectionPosition>,
+    ) -> usize {
+        let Some(mut water) = self.finite_water.take() else {
+            return 0;
+        };
+        let changed = water.step(|at| self.block(at) == Some(AIR));
+        self.finite_water = Some(water);
+        changed_sections.extend(changed.iter().map(|position| position.split().0));
+        changed.len()
+    }
+
+    pub(crate) fn accepts_terrain_edit(&self, edit: BlockEdit) -> bool {
+        self.finite_water.as_ref().is_none_or(|water| {
+            FluidKind::at(edit.state).is_none()
+                && (edit.state == AIR || !water.uses_cell(edit.position))
+        })
+    }
+
     pub fn section_states(
         &self,
         position: SectionPosition,
@@ -237,7 +303,9 @@ impl<S: SectionStorage> World<S> {
     ) -> Result<BTreeSet<SectionPosition>, EditError> {
         // Validate the entire step before making any edits.
         for edit in edits {
-            if !matches!(self.sample(edit.position), BlockSample::Resident(_)) {
+            if !matches!(self.sample(edit.position), BlockSample::Resident(_))
+                || !self.accepts_terrain_edit(*edit)
+            {
                 return Err(EditError {
                     position: edit.position,
                 });
@@ -272,6 +340,11 @@ impl<S: SectionStorage> World<S> {
                     dirty.insert(neighbor);
                 }
             }
+        }
+        if !dirty.is_empty()
+            && let Some(water) = &mut self.finite_water
+        {
+            water.terrain_changed();
         }
         Ok(dirty)
     }

@@ -2534,8 +2534,8 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         None if options.streaming => Game::streaming_world(options.seed.unwrap_or(DEFAULT_SEED)),
         None => Game::survival_world(options.seed.unwrap_or(DEFAULT_SEED)),
     };
-    if options.debug && game.survival().is_none() {
-        return Err("debug controls require a survival world".into());
+    if options.debug && game.survival().is_none() && game.world().finite_water().is_none() {
+        return Err("debug controls require a survival world or finite water lab".into());
     }
     let audio = (standalone && options.capture_path.is_none() && game.survival().is_some())
         .then(audio::WorldAudio::open_reference)

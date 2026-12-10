@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AIR, BlockEdit, BlockPosition, BlockState, DamageKind, DenseSection, Motion, Player, RELAY,
-    RayHit, SECTION_BLOCKS, SECTION_MATERIALS, SectionIndex, SectionPosition, SectionStorage,
-    SmelterModule, Survival, SurvivalAction, World, WorldBounds, block_name,
+    AIR, BlockEdit, BlockPosition, BlockState, DamageKind, DenseSection, FiniteWaterSnapshot,
+    Motion, Player, RELAY, RayHit, SECTION_BLOCKS, SECTION_MATERIALS, SectionIndex,
+    SectionPosition, SectionStorage, SmelterModule, Survival, SurvivalAction, World, WorldBounds,
+    block_name,
     content::{
         FROSTED_GLASS, FURNACE, FluidKind, HOPPER, Item, LAMP, MODULE_SMELTER, OUTPUT_BIN, STONE,
         is_solid,
@@ -34,6 +35,14 @@ pub enum ControlAction {
     SetSmelterModule(Option<SmelterModule>),
     DeployModuleSmelter(BlockPosition),
     SetSparseTrees(bool),
+    SetWaterFeed {
+        position: BlockPosition,
+        units: u8,
+    },
+    SetWaterOutlet {
+        position: BlockPosition,
+        open: bool,
+    },
     EditTerrain(TerrainEdit),
     GiveDirectItem {
         item: Item,
@@ -469,6 +478,7 @@ pub struct GameSnapshot {
     pub sections: BTreeMap<SectionPosition, Vec<BlockState>>,
     pub survival: Option<Survival>,
     pub stream: Option<StreamState>,
+    pub finite_water: Option<FiniteWaterSnapshot>,
 }
 
 pub struct Game {
@@ -885,6 +895,20 @@ impl Game {
                 Action::Control(ControlAction::SetSparseTrees(sparse)) => {
                     Outcome::Control(self.set_sparse_trees(sparse))
                 }
+                Action::Control(ControlAction::SetWaterFeed { position, units }) => {
+                    Outcome::Control(
+                        self.world
+                            .set_water_feed(position, units)
+                            .map(|()| "Water feed set"),
+                    )
+                }
+                Action::Control(ControlAction::SetWaterOutlet { position, open }) => {
+                    Outcome::Control(
+                        self.world
+                            .set_water_outlet(position, open)
+                            .map(|()| "Water outlet set"),
+                    )
+                }
                 Action::Control(ControlAction::SetBinLids {
                     open,
                     shard,
@@ -933,6 +957,7 @@ impl Game {
             }
             outcomes.push(outcome);
         }
+        fluids.water += self.world.step_finite_water(&mut changed_sections);
         if self.relay_enabled {
             for count in self.relays.values_mut() {
                 *count = count.saturating_add(1);
@@ -1068,6 +1093,9 @@ impl Game {
             }
             _ => unreachable!(),
         };
+        if !self.world.accepts_terrain_edit(edit) {
+            return Outcome::BlockedPlacement;
+        }
         changed.extend(self.world.apply(&[edit]).expect("target already validated"));
         if edit.state == RELAY {
             self.relays.insert(edit.position, 0);
@@ -1112,6 +1140,7 @@ impl Game {
             sections,
             survival: self.survival.clone(),
             stream: self.stream.clone(),
+            finite_water: self.world.finite_water().map(crate::FiniteWater::snapshot),
         }
     }
 
@@ -1124,7 +1153,11 @@ impl Game {
             sections,
             mut survival,
             mut stream,
+            finite_water,
         } = snapshot;
+        if finite_water.is_some() && (stream.is_some() || survival.is_some()) {
+            return Err("finite water labs use fixed sandbox worlds");
+        }
         if sections.is_empty()
             || player
                 .feet
@@ -1214,6 +1247,9 @@ impl Game {
                 if block_name(state).is_none() {
                     return Err("unknown block state");
                 }
+                if finite_water.is_some() && FluidKind::at(state).is_some() {
+                    return Err("finite water lab contains a terrain liquid state");
+                }
                 let position = section
                     .origin()
                     .checked_offset(index.coordinates())
@@ -1244,6 +1280,9 @@ impl Game {
                 }
             }
             world.apply(&edits).expect("section origins are loaded");
+        }
+        if let Some(water) = finite_water {
+            world.restore_finite_water(water)?;
         }
         if stream.is_some() {
             world.track_edits();
