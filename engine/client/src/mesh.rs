@@ -68,6 +68,7 @@ impl Voxel for Cell {
                     || content::is_sapling(state)
                     || content::is_clay_blank(state)
                     || content::is_cutting_board(state)
+                    || engine_core::fence::is_fence(state)
                     || content::straw_bed(state).is_some()
                     || content::is_campfire(state)
                     || charcoal_geometry_present(state)
@@ -942,6 +943,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                         || content::is_sapling(block)
                         || content::is_clay_blank(block)
                         || content::is_cutting_board(block)
+                        || engine_core::fence::is_fence(block)
                         || content::straw_bed(block).is_some()
                         || content::is_campfire(block)
                         || charcoal_geometry_present(block)
@@ -982,6 +984,24 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                             vertices.extend(farm_table_model().iter().map(|vertex| Vertex {
                                 position: std::array::from_fn(|i| vertex.position[i] + base[i]),
                                 ..*vertex
+                            }));
+                        }
+                        content::WOOD_FENCE => {
+                            let connections = engine_core::fence::DIRECTIONS
+                                .map(|side| cell_at(cells, offset_cell(minimum, side)).0);
+                            fence_geometry(vertices, base, connections);
+                        }
+                        block if engine_core::fence::Gate::at(block).is_some() => {
+                            let gate = engine_core::fence::Gate::at(block).expect("gate block");
+                            vertices.extend(gate_model(gate.open).iter().map(|vertex| {
+                                let [mut x, y, mut z] = vertex.position;
+                                if gate.along_z {
+                                    (x, z) = (1.0 - z, x);
+                                }
+                                Vertex {
+                                    position: [base[0] + x, base[1] + y, base[2] + z],
+                                    ..*vertex
+                                }
                             }));
                         }
                         block if content::is_cutting_board(block) => {
@@ -1859,6 +1879,58 @@ fn place_imported_model(
         },
         ..*vertex
     }));
+}
+
+pub(crate) fn gate_model(open: bool) -> &'static [Vertex] {
+    static OPEN: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static CLOSED: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let (cache, source) = if open {
+        (&OPEN, include_str!("../assets/t0/luanti-gate-open.json"))
+    } else {
+        (
+            &CLOSED,
+            include_str!("../assets/t0/luanti-gate-closed.json"),
+        )
+    };
+    cache.get_or_init(|| {
+        serde_json::from_str::<Vec<([f32; 3], [f32; 2], f32)>>(source)
+            .expect("embedded fence gate model")
+            .into_iter()
+            .map(|(position, uv, light)| Vertex {
+                position,
+                light,
+                uv,
+                layer: surface_layer(content::GATE_X, [0, 0, 1], false),
+                light_levels: 0,
+            })
+            .collect()
+    })
+}
+
+pub(crate) fn fence_geometry(
+    vertices: &mut Vec<Vertex>,
+    base: [f32; 3],
+    neighbors: [Option<BlockState>; 4],
+) {
+    use engine_core::fence::{POST, RAILS, connects, rotate};
+    let mut draw = |bounds: [[f32; 3]; 2]| {
+        let [min, max] = bounds.map(|point| std::array::from_fn(|axis| base[axis] + point[axis]));
+        cuboid(
+            vertices,
+            min,
+            max,
+            |_| true,
+            |normal| surface_layer(content::WOOD_FENCE, normal, false),
+        );
+    };
+    draw(POST);
+    for (direction, neighbor) in neighbors.into_iter().enumerate() {
+        if connects(neighbor, direction) {
+            for rail in RAILS {
+                draw(rotate(rail, direction));
+            }
+        }
+    }
 }
 
 pub(crate) fn cutting_board_model() -> &'static [Vertex] {

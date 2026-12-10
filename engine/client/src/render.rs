@@ -28,12 +28,14 @@ use crate::{
 
 type GraphicResult<T> = Result<T, Box<dyn std::error::Error>>;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
-const TILES_PER_SLICE: u32 = 4;
+// Keep the atlas within the portable 256-layer texture-array limit.
+const TILES_PER_SLICE: u32 = 16;
 const MATERIAL_EXTENT: wgpu::Extent3d = wgpu::Extent3d {
     width: TILE_EDGE * TILES_PER_SLICE,
     height: TILE_EDGE,
     depth_or_array_layers: (TILE_LAYERS + 2 * PLAYER_SKIN_TILES).div_ceil(TILES_PER_SLICE),
 };
+const _: () = assert!(MATERIAL_EXTENT.depth_or_array_layers <= 256);
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

@@ -258,6 +258,8 @@ pub struct StoneAgeProgress {
     pub first_fish: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_hot_meal: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_pen: Option<BlockPosition>,
 }
 
 impl StoneAgeProgress {
@@ -274,6 +276,7 @@ impl StoneAgeProgress {
             && self.first_fruit_plate.is_none()
             && self.first_fish.is_none()
             && self.first_hot_meal.is_none()
+            && self.first_pen.is_none()
     }
 }
 
@@ -1298,10 +1301,16 @@ impl Survival {
         player: Player,
         world: &World<DenseSection>,
         surface_at: impl Fn(i32, i32) -> Option<TerrainSurface>,
+        held_slot: Option<usize>,
     ) {
+        let bait = self
+            .crafting
+            .is_stone_age()
+            .then(|| held_slot.and_then(|slot| self.inventory.held(slot)))
+            .flatten();
         let eggs = self
             .wildlife
-            .track(self.seed, tick, player, world, surface_at);
+            .track(self.seed, tick, player, world, surface_at, bait);
         for position in eggs {
             self.spawn_drop(position, Stack::new(Item::Egg, 1), 0);
         }
@@ -1617,6 +1626,12 @@ impl Survival {
                             && player.overlaps(hit.block) =>
                     {
                         Err("Step out before covering the charcoal pit")
+                    }
+                    HeldUse::Interact
+                        if let Some(gate) =
+                            world.block(hit.block).and_then(crate::fence::Gate::at) =>
+                    {
+                        self.toggle_fence_gate(hit.block, gate, player, tick, world, changed)
                     }
                     HeldUse::Interact => self.interact(slot, hit, tick, world, changed, sounds),
                     HeldUse::Till => self.till(slot, hit.block, world, changed).inspect(|_| {
@@ -2379,6 +2394,45 @@ impl Survival {
         }
     }
 
+    fn toggle_fence_gate(
+        &mut self,
+        at: BlockPosition,
+        gate: crate::fence::Gate,
+        player: Player,
+        tick: u64,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        let opening = !gate.open;
+        if !opening
+            && (player.overlaps(at)
+                || self
+                    .wildlife
+                    .animals()
+                    .iter()
+                    .any(|animal| animal.position == at))
+        {
+            return Err("Clear the gate before closing");
+        }
+        let edit = BlockEdit {
+            position: at,
+            state: crate::fence::Gate {
+                open: opening,
+                ..gate
+            }
+            .state(),
+        };
+        self.rules.apply(world, changed, &[edit]);
+        if opening {
+            self.wildlife.release_gate(at);
+            return Ok("Fence gate opened");
+        }
+        if self.crafting.is_stone_age() && self.wildlife.settle_pen(world, at, tick) {
+            self.stone_age_progress.first_pen.get_or_insert(at);
+        }
+        Ok("Fence gate closed")
+    }
+
     fn use_cutting_board(
         &mut self,
         at: BlockPosition,
@@ -2634,6 +2688,13 @@ impl Survival {
             crate::content::CAMPFIRE
         } else if held.item == Item::LavaBucket {
             LAVA_SOURCE
+        } else if held.item == Item::FenceGate {
+            let [dx, _, dz] = player.direction();
+            crate::fence::Gate {
+                along_z: dx.abs() > dz.abs(),
+                open: false,
+            }
+            .state()
         } else {
             held.item.block().ok_or("Selected item is not placeable")?
         };
@@ -2674,6 +2735,12 @@ impl Survival {
             return Ok(parts[0]);
         }
         if player.overlaps(position)
+            || (crate::fence::is_fence(state)
+                && self
+                    .wildlife
+                    .animals()
+                    .iter()
+                    .any(|animal| animal.position == position))
             || world.block(position).is_none_or(|state| {
                 !matches!(state, AIR | FIRE) && !is_flow(state) && !replaceable_vegetation(state)
             })
@@ -3646,6 +3713,9 @@ fn rice_has_water(world: &World<DenseSection>, farmland: BlockPosition) -> bool 
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
+    if crate::fence::Gate::at(state).is_some() {
+        return Ok(vec![Stack::new(Item::FenceGate, 1)]);
+    }
     if crate::content::is_cutting_board(state) {
         let mut drops = vec![Stack::new(Item::CuttingBoard, 1)];
         drops.extend(crate::content::cutting_board_input(state).map(|raw| Stack::new(raw, 1)));

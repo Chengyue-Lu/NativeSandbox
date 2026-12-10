@@ -4,6 +4,7 @@ mod charcoal;
 pub mod content;
 mod crop;
 mod environment;
+pub mod fence;
 mod fire;
 mod fluid;
 mod game;

@@ -179,7 +179,12 @@ pub const FARM_TABLE: BlockState = REFRACTORY_BRICKS + 1;
 pub const CUTTING_BOARD: BlockState = FARM_TABLE + 1;
 pub const CUTTING_BOARD_FISH: BlockState = CUTTING_BOARD + 1;
 pub const CUTTING_BOARD_MUTTON: BlockState = CUTTING_BOARD_FISH + 1;
-pub const LAST_BLOCK: BlockState = CUTTING_BOARD_MUTTON;
+pub const WOOD_FENCE: BlockState = CUTTING_BOARD_MUTTON + 1;
+pub const GATE_X: BlockState = WOOD_FENCE + 1;
+pub const GATE_Z: BlockState = GATE_X + 1;
+pub const GATE_X_OPEN: BlockState = GATE_Z + 1;
+pub const GATE_Z_OPEN: BlockState = GATE_X_OPEN + 1;
+pub const LAST_BLOCK: BlockState = GATE_Z_OPEN;
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -397,6 +402,11 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:cutting_board",
     "sandbox:cutting_board_fish",
     "sandbox:cutting_board_mutton",
+    "sandbox:wood_fence",
+    "sandbox:wood_gate_x",
+    "sandbox:wood_gate_z",
+    "sandbox:wood_gate_x_open",
+    "sandbox:wood_gate_z_open",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -449,6 +459,7 @@ pub fn is_solid(state: BlockState) -> bool {
         && !is_campfire(state)
         && state != CERAMIC_JAR
         && !is_cutting_board(state)
+        && !crate::fence::is_fence(state)
         && !matches!(state, CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_EXPOSED)
         && FluidKind::at(state).is_none()
 }
@@ -852,6 +863,8 @@ items! {
     FishMeat,
     BoneInMutton,
     BoneBlank,
+    WoodFence,
+    FenceGate,
 }
 
 impl Item {
@@ -1043,6 +1056,8 @@ impl Item {
             Self::FishMeat => "Fish fillet",
             Self::BoneInMutton => "Bone-in mutton",
             Self::BoneBlank => "Bone blank",
+            Self::WoodFence => "Wooden fence",
+            Self::FenceGate => "Fence gate",
         }
     }
 
@@ -1110,6 +1125,8 @@ impl Item {
             Self::RefractoryBrick => Some(REFRACTORY_BRICKS),
             Self::FarmTable => Some(FARM_TABLE),
             Self::CuttingBoard => Some(CUTTING_BOARD),
+            Self::WoodFence => Some(WOOD_FENCE),
+            Self::FenceGate => Some(GATE_X),
             Self::BirchPlanks => Some(BIRCH_PLANKS),
             Self::BirchSapling => Some(BIRCH_SAPLING),
             Self::Dandelion => Some(DANDELION),
@@ -1174,6 +1191,7 @@ impl Item {
             Self::Coal | Self::Charcoal => Some(1600),
             Self::Planks | Self::Log | Self::BirchPlanks | Self::BirchLog => Some(300),
             Self::Stick => Some(100),
+            Self::WoodFence | Self::FenceGate => Some(300),
             _ => None,
         }
     }
@@ -1327,6 +1345,8 @@ pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
         ("sandbox:fish_fillet", Some(Item::FishMeat)),
         ("sandbox:bone_in_mutton", Some(Item::BoneInMutton)),
         ("sandbox:bone_blank", Some(Item::BoneBlank)),
+        ("sandbox:wood_fence", Some(Item::WoodFence)),
+        ("sandbox:fence_gate", Some(Item::FenceGate)),
         ("sandbox:stone_hoe", Some(Item::Hoe)),
         ("sandbox:seeds", Some(Item::Seeds)),
     ];

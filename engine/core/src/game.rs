@@ -1041,7 +1041,13 @@ impl Game {
                     .contains(BlockPosition([x, 0, z]))
                     .then(|| geology::surface_sample(seed, profile, x, z))
             };
-            mode.tick_wildlife(self.tick, self.player, &self.world, surface);
+            mode.tick_wildlife(
+                self.tick,
+                self.player,
+                &self.world,
+                surface,
+                motion.held_slot,
+            );
             mode.tick_snow(
                 self.tick,
                 self.player,

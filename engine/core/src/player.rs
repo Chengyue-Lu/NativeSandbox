@@ -57,6 +57,7 @@ pub struct Motion {
     pub jump: bool,
     pub sprint: bool,
     pub sneak: bool,
+    pub held_slot: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -532,7 +533,19 @@ impl Player {
     }
 
     pub(crate) fn collides(self, world: &World<DenseSection>) -> bool {
+        let (min, max) = self.bounds();
+        let fence_collides = |block: BlockPosition, state| {
+            crate::fence::boxes(world, block, state, true).any(|[lower, upper]| {
+                (0..3).all(|axis| {
+                    let edge = block.0[axis] as f32;
+                    min[axis] < edge + upper[axis] && max[axis] > edge + lower[axis]
+                })
+            })
+        };
         self.body_blocks().any(|block| match world.sample(block) {
+            BlockSample::Resident(state) if crate::fence::is_fence(state) => {
+                fence_collides(block, state)
+            }
             BlockSample::Resident(state) => {
                 let [floor, ceiling] = vertical_bounds(state);
                 let altitude = block.0[1] as f32;
@@ -541,7 +554,16 @@ impl Player {
                     && self.feet[1] + self.height() > altitude + floor
             }
             BlockSample::Unresident | BlockSample::Outside => true,
-        })
+        }) || (min[1] - min[1].floor() < 0.5
+            && self
+                .body_blocks()
+                .filter(|block| block.0[1] == min[1].floor() as i32)
+                .filter_map(|block| block.checked_offset([0, -1, 0]))
+                .any(|block| {
+                    world.block(block).is_some_and(|state| {
+                        crate::fence::is_fence(state) && fence_collides(block, state)
+                    })
+                }))
     }
 
     pub(crate) fn body_blocks(self) -> impl Iterator<Item = BlockPosition> {
@@ -604,6 +626,25 @@ impl Player {
                     if let Some((_, hit)) = FireShape::at(world, block)
                         .into_iter()
                         .flat_map(FireShape::selection_boxes)
+                        .filter_map(|selection @ [min, max]| {
+                            let (distance, face) = aim_at_shape(local, direction, min, max)?;
+                            Some((
+                                distance,
+                                RayHit {
+                                    block,
+                                    face,
+                                    selection,
+                                },
+                            ))
+                        })
+                        .min_by(|(a, _), (b, _)| a.total_cmp(b))
+                    {
+                        return Some(hit);
+                    }
+                }
+                BlockSample::Resident(state) if crate::fence::is_fence(state) => {
+                    let local = std::array::from_fn(|axis| origin[axis] - cell[axis] as f32);
+                    if let Some((_, hit)) = crate::fence::boxes(world, block, state, false)
                         .filter_map(|selection @ [min, max]| {
                             let (distance, face) = aim_at_shape(local, direction, min, max)?;
                             Some((
@@ -750,6 +791,52 @@ mod tests {
             ..Game::runtime_lab().player()
         };
         (world, player)
+    }
+
+    #[test]
+    fn fence_cannot_be_jumped_but_open_gate_has_a_passable_center() {
+        use crate::content::{GATE_X, GATE_X_OPEN, WOOD_FENCE};
+        let gate = BlockPosition([5, 1, 5]);
+        let mut world = World::new([gate.split().0]);
+        world
+            .apply(&[
+                BlockEdit {
+                    position: gate,
+                    state: GATE_X,
+                },
+                BlockEdit {
+                    position: BlockPosition([4, 1, 5]),
+                    state: WOOD_FENCE,
+                },
+            ])
+            .unwrap();
+        let player = Player {
+            feet: [5.5, 1.0, 5.5],
+            ..Game::runtime_lab().player()
+        };
+        assert!(player.collides(&world));
+        let jumping = Player {
+            feet: [4.5, 2.24, 5.5],
+            ..player
+        };
+        assert!(jumping.collides(&world));
+        let above = Player {
+            feet: [4.5, 2.5, 5.5],
+            ..player
+        };
+        assert!(!above.collides(&world));
+        world
+            .apply(&[BlockEdit {
+                position: gate,
+                state: GATE_X_OPEN,
+            }])
+            .unwrap();
+        assert!(!player.collides(&world));
+        let at_post = Player {
+            feet: [5.15, 1.0, 5.5],
+            ..player
+        };
+        assert!(at_post.collides(&world));
     }
 
     #[test]

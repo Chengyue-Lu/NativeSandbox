@@ -451,6 +451,7 @@ impl Input {
             )
         };
         Motion {
+            held_slot: None,
             forward: axis(KeyCode::KeyW, KeyCode::KeyS),
             right: axis(KeyCode::KeyD, KeyCode::KeyA),
             look: std::mem::take(&mut self.look),
@@ -1206,7 +1207,7 @@ impl App {
             actions.push(Action::Survival(SurvivalAction::Eat(0)));
         }
         let previous = self.game.player();
-        let motion = if let Some(profile) = &self.profile {
+        let mut motion = if let Some(profile) = &self.profile {
             if profile.fixed_camera {
                 Motion::default()
             } else {
@@ -1221,6 +1222,9 @@ impl App {
         };
         let start = (self.show_debug || self.controller.is_some() || self.profile.is_some())
             .then(Instant::now);
+        if self.inventory.is_none() && self.map_view.is_none() && !self.rest_menu {
+            motion.held_slot = Some(self.material);
+        }
         let step = self.game.step(motion, &actions);
         if let Some(index) = catalog_action {
             let result = match step.outcomes.get(index) {
@@ -1924,6 +1928,7 @@ impl App {
             && target.is_some_and(|(_, state)| {
                 engine_core::content::is_campfire(state)
                     || engine_core::content::is_cutting_board(state)
+                    || engine_core::fence::Gate::at(state).is_some()
                     || engine_core::content::is_charcoal_pit(state)
                     || state == engine_core::content::CERAMIC_JAR
             })

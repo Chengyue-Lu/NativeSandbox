@@ -147,6 +147,15 @@ impl Probe {
                     .slots
                     .extend(camp.contents.into_iter().flatten().map(Some));
             }
+            if let Some(gate) = engine_core::fence::Gate::at(state) {
+                probe.name = "Fence gate".into();
+                probe.status = if gate.open {
+                    "Right-click to close"
+                } else {
+                    "Right-click to open"
+                }
+                .into();
+            }
             if engine_core::content::is_cutting_board(state) {
                 probe.name = "Cutting board".into();
                 if let Some(raw) = engine_core::content::cutting_board_input(state) {
@@ -654,7 +663,7 @@ fn recipe_panel(width: f32, scale: f32) -> [f32; 2] {
 
 fn world_status_band([width, height]: [f32; 2], scale: f32, recipe_open: bool) -> [f32; 4] {
     let top = status_hud_base(height, scale, inventory_gui_scale([width, height])) - 78.0 * scale;
-    let recipe_bottom = 12.0 + (208.0 * scale).min(height - 24.0);
+    let recipe_bottom = 12.0 + (217.0 * scale).min(height - 24.0);
     let available = if recipe_open && top < recipe_bottom && top + STATUS_ICON_SIZE * scale > 12.0 {
         recipe_panel(width, scale)[0]
     } else {
@@ -1550,7 +1559,31 @@ impl Canvas {
         static CHEST: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static FARM_TABLE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static CUTTING_BOARD: OnceLock<Vec<HudVertex>> = OnceLock::new();
+        static FENCE: OnceLock<Vec<HudVertex>> = OnceLock::new();
+        static GATE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         match state {
+            engine_core::content::WOOD_FENCE => {
+                self.custom_block_icon(
+                    [x, y, size],
+                    || {
+                        let mut mesh = Vec::new();
+                        let fence = Some(engine_core::content::WOOD_FENCE);
+                        crate::mesh::fence_geometry(
+                            &mut mesh,
+                            [0.0; 3],
+                            [fence, None, fence, None],
+                        );
+                        mesh
+                    },
+                    1.0,
+                    &FENCE,
+                );
+                return;
+            }
+            block if engine_core::fence::Gate::at(block).is_some() => {
+                self.custom_block_icon([x, y, size], || crate::mesh::gate_model(false), 1.0, &GATE);
+                return;
+            }
             block if engine_core::content::is_cutting_board(block) => {
                 self.custom_block_icon(
                     [x, y, size],
@@ -2677,7 +2710,7 @@ pub fn compose(
     } else if let Some(progress) = survival.stone_age_progress().filter(|_| recipes.is_some()) {
         let [x, panel_width] = recipe_panel(width, scale);
         let y = 12.0;
-        canvas.rect(x, y, panel_width, 206.0 * scale, PANEL);
+        canvas.rect(x, y, panel_width, 217.0 * scale, PANEL);
         let x = x + 10.0 * scale;
         let line = |y| 12.0 + y * scale;
         canvas.text(x, line(11.0), "Stone Age  /  Settlement", ACTIVE);
@@ -2741,7 +2774,10 @@ pub fn compose(
         if let Some(achievement) = meal_achievement {
             canvas.text(x, line(166.0), achievement, ACTIVE);
         }
-        canvas.text(x, line(187.0), "[ ] Browse    Tab to close", MUTED);
+        if progress.first_pen.is_some() {
+            canvas.text(x, line(181.0), "First animal brought into a pen", ACTIVE);
+        }
+        canvas.text(x, line(198.0), "[ ] Browse    Tab to close", MUTED);
     } else if let Some((recipe, item)) = recipes {
         let line = 11.0 * scale;
         let [x, panel_width] = recipe_panel(width, scale);

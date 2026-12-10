@@ -1359,6 +1359,14 @@ fn install_opening_art(pixels: &mut [u8]) {
             );
         }
     }
+    for state in engine_core::content::WOOD_FENCE..=engine_core::content::GATE_Z_OPEN {
+        for normal in [-1, 0, 1] {
+            install(
+                face_layer(state, normal),
+                include_bytes!("../assets/t0/farm-table-top.png"),
+            );
+        }
+    }
     let adobe = include_bytes!("../assets/t0/wet_adobe.png").as_slice();
     let fired = include_bytes!("../assets/t0/fired_adobe.png").as_slice();
     for (state, bytes) in [

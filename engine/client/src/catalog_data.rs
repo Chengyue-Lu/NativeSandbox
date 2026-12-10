@@ -283,6 +283,8 @@ pub(crate) const GROUPS: &[Group] = &[
         items: &[
             (Item::CraftingTable, "工作台", "Crafting Table"),
             (Item::FarmTable, "农作台", "留种 备餐"),
+            (Item::WoodFence, "木栅栏", "围栏 圈养"),
+            (Item::FenceGate, "木栅栏门", "圈门"),
             (Item::CuttingBoard, "分切板", "鱼片 羊肉 骨料"),
             (Item::Furnace, "熔炉", "Furnace"),
         ],

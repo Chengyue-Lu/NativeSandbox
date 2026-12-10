@@ -315,6 +315,8 @@ const T0_PATTERNS: &[GridRecipe] = &[
         1,
     ),
     sample(&[b"##", b"& "], Item::Planks, Item::CuttingBoard, 1),
+    sample(&[b"#|#", b"#|#"], Item::Planks, Item::WoodFence, 3),
+    sample(&[b"|#|", b"|#|"], Item::Planks, Item::FenceGate, 1),
 ];
 
 impl CraftingInventory {
