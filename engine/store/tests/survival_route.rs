@@ -41,6 +41,101 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn finite_water_reaches_farmland_across_sections_and_drying_resumes_after_drain() {
+    use engine_core::{
+        FiniteWaterSnapshot, SectionPosition, WORLD_DAY_TICKS, content::farmland_moisture,
+    };
+    let water = BlockPosition([16, 1, 6]);
+    let adjacent = BlockPosition([15, 1, 6]);
+    let diagonal_four = BlockPosition([12, 1, 10]);
+    let fifth = BlockPosition([11, 1, 6]);
+    let above = BlockPosition([16, 2, 9]);
+    let mut fixture = Game::survival_world(1122).snapshot();
+    fixture.survival = Some(engine_core::Survival::new(1122));
+    fixture.sections = (0..=1)
+        .map(|x| {
+            (
+                SectionPosition::new([x, 0, 0]).unwrap(),
+                vec![AIR; SECTION_BLOCKS],
+            )
+        })
+        .collect();
+    fixture.player.feet = [4.5, 1.0, 4.5];
+    fixture.finite_water = Some(FiniteWaterSnapshot::default());
+    let put = |fixture: &mut engine_core::GameSnapshot, position: BlockPosition, state| {
+        let (section, index) = position.split();
+        fixture.sections.get_mut(&section).unwrap()[index.offset()] = state;
+    };
+    for x in 0..32 {
+        for z in 0..16 {
+            put(&mut fixture, BlockPosition([x, 0, z]), STONE);
+        }
+    }
+    for position in [
+        BlockPosition([16, 1, 5]),
+        BlockPosition([16, 1, 7]),
+        BlockPosition([17, 1, 6]),
+        BlockPosition([16, 1, 9]),
+    ] {
+        put(&mut fixture, position, STONE);
+    }
+    for position in [adjacent, diagonal_four, fifth, above] {
+        put(&mut fixture, position, FARMLAND);
+    }
+    let mut game = Game::restore(fixture).unwrap();
+    let feed = |units| {
+        Action::Control(ControlAction::SetWaterFeed {
+            position: water,
+            units,
+        })
+    };
+    let outlet = |open| {
+        Action::Control(ControlAction::SetWaterOutlet {
+            position: water,
+            open,
+        })
+    };
+    let moisture = |game: &Game, position| {
+        farmland_moisture(game.world().terrain_block(position).unwrap()).unwrap()
+    };
+    game.step(Motion::default(), &[]);
+    assert_eq!(moisture(&game, adjacent), 0);
+    assert_eq!(moisture(&game, diagonal_four), 0);
+    let step = game.step(Motion::default(), &[feed(1)]);
+    assert_eq!(step.water_presence_changed, [water]);
+    assert_eq!(moisture(&game, adjacent), 7);
+    assert_eq!(moisture(&game, diagonal_four), 7);
+    assert_eq!(moisture(&game, fifth), 0);
+    assert_eq!(moisture(&game, above), 0);
+    game.step(Motion::default(), &[feed(0)]);
+    assert_eq!(game.world().terrain_block(water), Some(AIR));
+    assert_eq!(game.world().finite_water().unwrap().balance().stored, 1);
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut restored = store.load().unwrap().unwrap();
+    assert_eq!(restored.snapshot(), game.snapshot());
+    let drain = restored.step(Motion::default(), &[outlet(true)]);
+    assert_eq!(drain.water_presence_changed, [water]);
+    assert_eq!(restored.world().water_presence(water), Some(false));
+    assert_eq!(
+        restored.world().finite_water().unwrap().balance().collected,
+        1
+    );
+    assert_eq!(moisture(&restored, adjacent), 7);
+    for _ in 0..WORLD_DAY_TICKS / 24 {
+        restored.step(Motion::default(), &[]);
+    }
+    assert_eq!(moisture(&restored, adjacent), 6);
+    assert_eq!(moisture(&restored, diagonal_four), 6);
+    let wet = restored.step(Motion::default(), &[outlet(false), feed(1)]);
+    assert_eq!(wet.water_presence_changed, [water]);
+    assert_eq!(moisture(&restored, adjacent), 7);
+    assert_eq!(moisture(&restored, diagonal_four), 7);
+}
+
+#[test]
 fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
     use engine_core::{
         WORLD_DAY_TICKS,

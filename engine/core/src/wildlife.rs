@@ -416,7 +416,7 @@ impl Wildlife {
             animal.age = animal.age.saturating_add(MOVE_INTERVAL);
             let beat = (tick / MOVE_INTERVAL).wrapping_add(animal.id.wrapping_mul(17));
             animal.beached = animal.kind == AnimalKind::Fish
-                && world.block(animal.position).and_then(FluidKind::at) != Some(FluidKind::Water);
+                && world.water_presence(animal.position) != Some(true);
             if animal.beached && beat.is_multiple_of(3) {
                 sounds.push(animal.sound(tick, AnimalSound::Flop));
             } else if beat.is_multiple_of(29) {
@@ -642,10 +642,10 @@ fn valid_home(world: &World<DenseSection>, at: BlockPosition, kind: AnimalKind) 
         return false;
     };
     if kind == AnimalKind::Fish {
-        return FluidKind::at(cell) == Some(FluidKind::Water);
+        return world.water_presence(at) == Some(true);
     }
     (cell == AIR || is_plant(cell))
-        && FluidKind::at(cell).is_none()
+        && world.fluid_at(at).is_none()
         && at
             .checked_offset([0, -1, 0])
             .and_then(|below| world.block(below))

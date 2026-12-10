@@ -14,7 +14,8 @@ use crate::{
         Item, LAVA_SOURCE, LOG, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS, SAND, SIGNAL_SWITCH,
         SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SNOW, SPRING, STONE, Stack, TUFF,
         WILD_GRASS, catalog_items, farmland_moisture, is_degraded_farmland, is_farmland, is_flow,
-        is_flower, is_sapling, is_solid, plantable_soil, recipe_by_id, replaceable_vegetation,
+        is_flower, is_sapling, is_signal_wire, is_solid, plantable_soil, recipe_by_id,
+        replaceable_vegetation,
     },
     crop::{CropKind, is_cultivated_crop, is_ripe_crop},
     farmland::Farmland,
@@ -976,6 +977,9 @@ impl Survival {
                 self.receive_items(unit.with_count(count))
             }
             ControlAction::SetSparseTrees(_) => Err("Terrain command requires the world host"),
+            ControlAction::SetWaterFeed { .. } | ControlAction::SetWaterOutlet { .. } => {
+                Err("Water command requires the world host")
+            }
             ControlAction::SetBinLids { .. } => Err("Bin command requires the world host"),
         }
     }
@@ -1024,6 +1028,7 @@ impl Survival {
         match edit {
             TerrainEdit::Set(edit)
                 if terrain(edit.state)
+                    && world.accepts_terrain_edit(edit)
                     && edit.state != state
                     && !(is_solid(edit.state) && player.overlaps(position)) =>
             {
@@ -1436,6 +1441,9 @@ impl Survival {
             return Err("Plant needs soil");
         }
         let edit = BlockEdit { position, state };
+        if !world.accepts_terrain_edit(edit) {
+            return Err("Placement would overlap the finite water layer");
+        }
         self.rules.apply(world, changed, &[edit]);
         if is_sapling(state) {
             self.saplings.push(Sapling::new(position, tick));
@@ -1851,6 +1859,7 @@ impl Survival {
         self.rules.signals.sections_loaded(added);
         for position in self.rules.sand.tick(player, world, changed) {
             self.rules.terrain_changed(world, changed, position);
+            self.rules.fluid.outlet_topology_changed(position, world);
         }
         let (edits, activity) = self
             .rules
@@ -1902,6 +1911,11 @@ impl Survival {
                     .replace(position, world.block(position) == Some(FIRE));
             }
             self.rules.terrain_changed(world, changed, position);
+            if world.block(position).is_some_and(|state| {
+                !is_signal_wire(state) && !matches!(state, ACTUATOR | ACTUATOR_ON)
+            }) {
+                self.rules.fluid.outlet_topology_changed(position, world);
+            }
         }
         (activity, fire)
     }
@@ -1912,6 +1926,10 @@ impl Survival {
 
     pub(crate) fn observe_fluid_profile(&self, activity: &mut FluidActivity) {
         self.rules.fluid.observe(activity);
+    }
+
+    pub(crate) fn fluid_sections_evicted(&mut self) {
+        self.rules.fluid.clear_incoming();
     }
 
     fn grow_saplings(
@@ -2136,8 +2154,9 @@ impl Survival {
             let mut touching_fire = false;
             for block in player.body_blocks() {
                 if let Some(state) = world.block(block) {
-                    wet |= FluidKind::at(state) == Some(FluidKind::Water);
-                    touching_fire |= state == FIRE || FluidKind::at(state) == Some(FluidKind::Lava);
+                    let fluid = world.fluid_at(block).map(crate::FluidState::kind);
+                    wet |= fluid == Some(FluidKind::Water);
+                    touching_fire |= state == FIRE || fluid == Some(FluidKind::Lava);
                 }
             }
             let burn = self.vitals.tick_fire(wet, touching_fire);
@@ -2163,10 +2182,14 @@ impl Survival {
         &mut self,
         tick: u64,
         terrain: Option<TerrainPreview<'_>>,
+        water_presence_changed: &[BlockPosition],
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) {
         let rain_terrain = terrain.filter(|_| self.climate_enabled);
+        self.rules
+            .farmland
+            .notice_water_presence(water_presence_changed);
         let edits = self
             .rules
             .farmland
@@ -2206,9 +2229,22 @@ impl WorldRules {
         edits: &[BlockEdit],
     ) {
         self.farmland.notice(world, edits);
+        // Water level changes use local notices. A changed barrier can redirect more distant flow.
+        let outlet_changes: Vec<_> = edits
+            .iter()
+            .filter_map(|edit| {
+                let before = world.block(edit.position)?;
+                let barrier =
+                    |state| FluidKind::at(state).is_none() && !matches!(state, AIR | FIRE);
+                (barrier(before) != barrier(edit.state)).then_some(edit.position)
+            })
+            .collect();
         self.sand.apply(world, changed, edits);
         for edit in edits {
             self.terrain_changed(world, changed, edit.position);
+        }
+        for position in outlet_changes {
+            self.fluid.outlet_topology_changed(position, world);
         }
     }
 
@@ -2258,7 +2294,7 @@ fn rice_has_water(world: &World<DenseSection>, farmland: BlockPosition) -> bool 
     [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
         .into_iter()
         .filter_map(|offset| farmland.checked_offset(offset))
-        .any(|neighbor| world.block(neighbor).and_then(FluidKind::at) == Some(FluidKind::Water))
+        .any(|neighbor| world.water_presence(neighbor) == Some(true))
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
@@ -2415,6 +2451,41 @@ mod tests {
                 .sow(HeldSlot::Bag(0), soil, 2, &mut world, &mut changed)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn rice_accepts_independent_water_at_a_same_level_face_only() {
+        let soil = BlockPosition([4, 1, 4]);
+        let beside = BlockPosition([5, 1, 4]);
+        let above = BlockPosition([5, 2, 4]);
+        let mut world = World::new([soil.split().0]);
+        world
+            .apply(&[BlockEdit {
+                position: soil,
+                state: FARMLAND,
+            }])
+            .unwrap();
+        let mut survival = Survival::new(1122);
+        let line = SeedLine::standard(CropKind::Rice);
+        survival.inventory.deposit(Stack::seeds(line, 1));
+        let mut changed = BTreeSet::new();
+        for (water, expected) in [(above, false), (beside, true)] {
+            world
+                .restore_finite_water(crate::FiniteWaterSnapshot {
+                    volumes: vec![(water, 1)],
+                    supplied: 1,
+                    ..crate::FiniteWaterSnapshot::default()
+                })
+                .unwrap();
+            assert_eq!(world.terrain_block(water), Some(AIR));
+            assert_eq!(
+                survival
+                    .sow(HeldSlot::Bag(0), soil, 1, &mut world, &mut changed)
+                    .is_ok(),
+                expected
+            );
+        }
+        assert_eq!(world.finite_water().unwrap().balance().stored, 1);
     }
 
     #[test]
@@ -3103,6 +3174,44 @@ mod tests {
         assert_eq!(world.block(wire), Some(SIGNAL_WIRE));
         assert_eq!(world.block(actuator), Some(ACTUATOR));
         assert_eq!(world.block(destination), Some(STONE));
+    }
+
+    #[test]
+    fn opening_a_gate_reaches_idle_water_across_the_storage_boundary() {
+        let source = BlockPosition([15, 2, 6]);
+        let east = BlockPosition([16, 2, 6]);
+        let west = BlockPosition([14, 2, 6]);
+        let gate = BlockPosition([18, 1, 6]);
+        let mut world = World::<DenseSection>::new([source.split().0, east.split().0]);
+        let mut floor: Vec<_> = (9..=21)
+            .flat_map(|x| {
+                (0..=12).map(move |z| BlockEdit {
+                    position: BlockPosition([x, 1, z]),
+                    state: STONE,
+                })
+            })
+            .collect();
+        floor.push(BlockEdit {
+            position: source,
+            state: SPRING,
+        });
+        world.apply(&floor).unwrap();
+        let mut survival = Survival::new(1122);
+        let player = Game::runtime_lab().player();
+        let mut changed = BTreeSet::new();
+        survival.rules.apply(
+            &mut world,
+            &mut changed,
+            &[BlockEdit {
+                position: gate,
+                state: AIR,
+            }],
+        );
+        for tick in 1..=5 {
+            survival.tick_world_rules(tick, player, &mut world, &mut changed, &[], &mut Vec::new());
+        }
+        assert_eq!(world.block(east), Some(FluidKind::Water.flow_state(7)));
+        assert_eq!(world.block(west), Some(AIR));
     }
 
     #[test]

@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BlockEdit, BlockPosition, BlockSample, DenseSection, SectionPosition, SectionStorage,
-    TerrainPreview, WORLD_DAY_TICKS, World,
+    BlockEdit, BlockPosition, DenseSection, SectionPosition, SectionStorage, TerrainPreview,
+    WORLD_DAY_TICKS, World,
     content::{
         FluidKind, farmland_moisture, farmland_state, is_degraded_farmland, is_farmland, is_leaves,
         is_solid,
@@ -46,6 +46,12 @@ impl Plot {
 impl Farmland {
     pub(crate) fn is_empty(&self) -> bool {
         self.plots.is_empty()
+    }
+
+    pub(crate) fn notice_water_presence(&mut self, changed: &[BlockPosition]) {
+        if !self.is_empty() {
+            self.water_edits.extend(changed.iter().copied());
+        }
     }
 
     pub(crate) fn restore(&mut self, blocks: &BTreeSet<BlockPosition>) -> Result<(), &'static str> {
@@ -99,7 +105,8 @@ impl Farmland {
                 _ => {}
             }
             if !self.is_empty()
-                && (FluidKind::at(before) == Some(FluidKind::Water))
+                && world.finite_water().is_none()
+                && (world.water_presence(position) == Some(true))
                     != (FluidKind::at(state) == Some(FluidKind::Water))
             {
                 self.water_edits.insert(position);
@@ -334,12 +341,10 @@ fn water_nearby(world: &World<DenseSection>, position: BlockPosition) -> Option<
             let Some(at) = position.checked_offset([dx, 0, dz]) else {
                 continue;
             };
-            match world.sample(at) {
-                BlockSample::Resident(state) if FluidKind::at(state) == Some(FluidKind::Water) => {
-                    return Some(true);
-                }
-                BlockSample::Unresident => known = false,
-                _ => {}
+            match world.water_presence(at) {
+                Some(true) => return Some(true),
+                None => known = false,
+                Some(false) => {}
             }
         }
     }
@@ -362,7 +367,8 @@ fn exposed(
         let Some(section) = SectionPosition::new([sx, page_y, sz]) else {
             return false;
         };
-        let page = if let Some(page) = world.section(section) {
+        let resident = world.section(section);
+        let page = if let Some(page) = resident {
             page
         } else if let Some(preview) = terrain {
             if preview.is_empty_above_ground(section) {
@@ -382,8 +388,14 @@ fn exposed(
         };
         let y = section.origin().0[1];
         for y in (soil_y + 1).max(y)..=high.min(y + 15) {
-            let state = page.get(BlockPosition([x, y, z]).split().1);
-            if is_solid(state) || is_leaves(state) || FluidKind::at(state).is_some() {
+            let at = BlockPosition([x, y, z]);
+            let state = page.get(at.split().1);
+            let liquid = if resident.is_some() {
+                world.fluid_at(at).is_some()
+            } else {
+                FluidKind::at(state).is_some()
+            };
+            if is_solid(state) || is_leaves(state) || liquid {
                 return false;
             }
         }

@@ -17,8 +17,8 @@ use engine_core::Player;
 
 use engine_core::{
     AIR, Animal, AnimalKind, BlockPosition, BlockState, CropKind, DenseSection, FireShape,
-    GroundDrop, Projectile, RayHit, SECTION_EDGE, SectionPosition, Survival, TerrainPreview, World,
-    WorldBounds,
+    GroundDrop, Projectile, RayHit, SECTION_EDGE, SectionPosition, Survival, TerrainPreview,
+    WATER_CAPACITY, World, WorldBounds,
     content::{
         self, BUSH, CROP, FARMLAND, FERN, FIRE, FROSTED_GLASS, FluidKind, GLASS, GLASS_PANE,
         HOPPER, ICE, OUTPUT_BIN, RIPE_CROP, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, STONE,
@@ -91,6 +91,7 @@ struct Job {
     section: SectionPosition,
     version: Version,
     cells: Vec<Cell>,
+    finite_water: bool,
     sky: Vec<SkyColumn>,
     world_bounds: Option<WorldBounds>,
     queued: Option<Instant>,
@@ -490,6 +491,7 @@ impl MeshWorker {
                 section,
                 version: self.versions[&section],
                 cells: capture_cells(world, &self.preview_pages, section),
+                finite_water: world.finite_water().is_some(),
                 sky: self.capture_sky(world, preview, section),
                 world_bounds: world.bounds(),
                 queued: self.measure_timing.then(Instant::now),
@@ -594,6 +596,7 @@ fn capture_cells(
                 let Some(neighbor) = world.section(pos).or_else(|| preview_pages.get(&pos)) else {
                     continue;
                 };
+                let fluids = world.section_fluids(pos);
                 let origin = pos.origin();
                 let full = bounds.is_some_and(|bounds| {
                     bounds.contains(origin)
@@ -621,11 +624,31 @@ fn capture_cells(
                                         bounds.is_some_and(|bounds| bounds.contains(block))
                                     })
                             {
+                                let state = fluids
+                                    .and_then(|layer| layer[src + index])
+                                    .map_or(state, |fluid| fluid.project(state));
                                 *cell = Cell(Some(state));
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+    if let Some(water) = world.finite_water() {
+        let origin = section.origin().0;
+        let min_x = origin[0].saturating_sub(padding);
+        let max_x = origin[0].saturating_add(SECTION_EDGE + padding - 1);
+        for (position, units) in water.cells_in_x(min_x, max_x) {
+            let local: [i64; 3] = std::array::from_fn(|axis| {
+                i64::from(position.0[axis]) - i64::from(origin[axis]) + i64::from(padding)
+            });
+            if local
+                .iter()
+                .all(|value| (0..i64::from(extent)).contains(value))
+            {
+                let index = Halo::linearize(local.map(|value| value as u32)) as usize;
+                cells[index] = Cell(Some(FluidKind::Water.flow_state(u32::from(units))));
             }
         }
     }
@@ -713,7 +736,12 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
             let mut heights = [1.0; 4];
             if let Some(kind) = liquid {
                 heights = corners.map(|[x, _, z]| {
-                    fluid_corner_height(&job.cells, [x as u32, quad.minimum[1], z as u32], kind)
+                    fluid_corner_height(
+                        &job.cells,
+                        [x as u32, quad.minimum[1], z as u32],
+                        kind,
+                        job.finite_water,
+                    )
                 });
                 if normal[1] == 0 {
                     if cell_at(&job.cells, neighbor)
@@ -880,7 +908,12 @@ fn offset_cell(position: [u32; 3], normal: [i32; 3]) -> [u32; 3] {
     std::array::from_fn(|axis| (position[axis] as i32 + normal[axis]) as u32)
 }
 
-fn fluid_corner_height(cells: &[Cell], [x, y, z]: [u32; 3], kind: FluidKind) -> f32 {
+fn fluid_corner_height(
+    cells: &[Cell],
+    [x, y, z]: [u32; 3],
+    kind: FluidKind,
+    finite_water: bool,
+) -> f32 {
     let mut total = 0.0;
     let mut weight_sum = 0.0;
     for dx in [x - 1, x] {
@@ -891,7 +924,12 @@ fn fluid_corner_height(cells: &[Cell], [x, y, z]: [u32; 3], kind: FluidKind) -> 
             if let Some(state) = cell_at(cells, [dx, y, dz]).0 {
                 let strength = kind.strength(state);
                 if strength > 0 {
-                    let height = strength as f32 / 9.0;
+                    let scale = if finite_water {
+                        f32::from(WATER_CAPACITY)
+                    } else {
+                        9.0
+                    };
+                    let height = strength as f32 / scale;
                     let weight = if height >= 0.8 { 10.0 } else { 1.0 };
                     total += height * weight;
                     weight_sum += weight;
@@ -2068,14 +2106,14 @@ mod tests {
                 }
             }
             let heights: Vec<_> = (6..=5 + levels.len() as u32)
-                .map(|x| fluid_corner_height(&cells, [x, 5, 6], kind))
+                .map(|x| fluid_corner_height(&cells, [x, 5, 6], kind, false))
                 .collect();
             for pair in heights.windows(2) {
                 assert!((0.0..=max_step).contains(&(pair[0] - pair[1])));
             }
             assert!((0.0..0.15).contains(heights.last().unwrap()));
             mark(&mut cells, 5, 6, 5, kind.source());
-            assert_eq!(fluid_corner_height(&cells, [6, 5, 6], kind), 1.0);
+            assert_eq!(fluid_corner_height(&cells, [6, 5, 6], kind, false), 1.0);
         }
     }
 
@@ -2224,6 +2262,7 @@ mod tests {
         let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
         cells[Halo::linearize([PADDING + 2; 3]) as usize] = Cell(Some(GRASS));
         let vertices = build_vertices(&Job {
+            finite_water: false,
             queued: None,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
@@ -2269,6 +2308,7 @@ mod tests {
                 Cell(Some(state));
         }
         let vertices = build_vertices(&Job {
+            finite_water: false,
             queued: None,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
@@ -2306,6 +2346,7 @@ mod tests {
         let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
         cells[Halo::linearize([PADDING + 2; 3]) as usize] = Cell(Some(RIVER_GRASS));
         let vertices = build_vertices(&Job {
+            finite_water: false,
             queued: None,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
@@ -2337,6 +2378,7 @@ mod tests {
         cells[adjacent(3)] = Cell(Some(FROSTED_GLASS));
         cells[adjacent(4)] = Cell(Some(STONE));
         let vertices = build_vertices(&Job {
+            finite_water: false,
             queued: None,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
@@ -2356,6 +2398,34 @@ mod tests {
             .count();
         assert_eq!(glass, 9 * 6);
         assert_eq!(vertices.len() - glass, 6 * 6);
+    }
+
+    #[test]
+    fn finite_water_projects_both_sides_of_a_surface_corner_without_writing_terrain() {
+        let west = BlockPosition([-1, 5, 8]);
+        let east = BlockPosition([0, 5, 8]);
+        let mut snapshot = engine_core::Game::courtyard().snapshot();
+        snapshot.finite_water = Some(engine_core::FiniteWaterSnapshot {
+            volumes: vec![(west, 2), (east, 6)],
+            supplied: 8,
+            ..engine_core::FiniteWaterSnapshot::default()
+        });
+        let game = engine_core::Game::restore(snapshot).unwrap();
+        assert_eq!(game.world().block(west), Some(AIR));
+        assert_eq!(game.world().block(east), Some(AIR));
+        let pages = BTreeMap::new();
+        let left = capture_cells(game.world(), &pages, west.split().0);
+        let right = capture_cells(game.world(), &pages, east.split().0);
+        let (y, z) = (PADDING + 5, PADDING + 8);
+        let left_height = fluid_corner_height(
+            &left,
+            [PADDING + SECTION_EDGE as u32, y, z],
+            FluidKind::Water,
+            true,
+        );
+        let right_height = fluid_corner_height(&right, [PADDING, y, z], FluidKind::Water, true);
+        assert_eq!(left_height, right_height);
+        assert!(left_height > 0.0 && left_height < 1.0);
     }
 
     #[test]
@@ -2385,6 +2455,7 @@ mod tests {
             .unwrap();
         for section in [left, right] {
             let vertices = build_vertices(&Job {
+                finite_water: false,
                 queued: None,
                 lit_furnaces: BTreeSet::new(),
                 hopper_outlets: BTreeMap::new(),
@@ -2446,6 +2517,7 @@ mod tests {
             ])
             .unwrap();
         let vertices = build_vertices(&Job {
+            finite_water: false,
             queued: None,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
@@ -2492,6 +2564,7 @@ mod tests {
             .unwrap();
         let world = simulation.world();
         let vertices = build_vertices(&Job {
+            finite_water: false,
             queued: None,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
@@ -2543,6 +2616,7 @@ mod tests {
             .unwrap();
         let brightest = |world: &World<DenseSection>| {
             build_vertices(&Job {
+                finite_water: false,
                 queued: None,
                 lit_furnaces: BTreeSet::new(),
                 hopper_outlets: BTreeMap::new(),

@@ -88,9 +88,9 @@ impl Cartography {
                 let mut surface = [None; TILE_COLUMNS];
                 let mut missing = TILE_COLUMNS;
                 for position in sections.into_iter().rev() {
-                    let section = world.section(position).expect("a resident section");
+                    let section = world.section_states(position).expect("a resident section");
                     let base = position.origin().0[1];
-                    for (offset, &state) in section.states().iter().enumerate().rev() {
+                    for (offset, state) in section.enumerate().rev() {
                         let column = offset % TILE_COLUMNS;
                         if surface[column].is_none()
                             && state != AIR

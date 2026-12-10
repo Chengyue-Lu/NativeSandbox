@@ -6,7 +6,8 @@ use std::{
 };
 
 use crate::{
-    BlockPosition, BlockState, SECTION_EDGE, SectionIndex, SectionPosition, SectionStorage,
+    AIR, BlockPosition, BlockState, FiniteWater, FiniteWaterSnapshot, FluidState, SECTION_BLOCKS,
+    SECTION_EDGE, SectionIndex, SectionPosition, SectionStorage, content::FluidKind,
 };
 
 pub(crate) fn deserialize_tick_buckets<'de, D, T>(
@@ -116,10 +117,78 @@ impl WorldBounds {
     }
 }
 
+struct SectionFluids {
+    cells: Box<[Option<FluidState>; SECTION_BLOCKS]>,
+    count: usize,
+}
+
+struct WorldSection<S> {
+    terrain: S,
+    fluids: Option<SectionFluids>,
+}
+
+impl<S: SectionStorage> WorldSection<S> {
+    fn empty() -> Self {
+        Self {
+            terrain: S::default(),
+            fluids: None,
+        }
+    }
+
+    fn generated(terrain: S) -> Self {
+        let mut section = Self {
+            terrain,
+            fluids: None,
+        };
+        for index in SectionIndex::all() {
+            let block = section.terrain.get(index);
+            if FluidKind::at(block).is_some() {
+                section.set(index, block);
+            }
+        }
+        section
+    }
+
+    fn fluid(&self, index: SectionIndex) -> Option<FluidState> {
+        self.fluids
+            .as_ref()
+            .and_then(|layer| layer.cells[index.offset()])
+    }
+
+    fn composed(&self, index: SectionIndex) -> BlockState {
+        let terrain = self.terrain.get(index);
+        self.fluid(index)
+            .map_or(terrain, |fluid| fluid.project(terrain))
+    }
+
+    fn set(&mut self, index: SectionIndex, state: BlockState) {
+        let (terrain, fluid) = FluidState::split_block(state);
+        if self.terrain.get(index) != terrain {
+            self.terrain.set(index, terrain);
+        }
+        if fluid.is_some() && self.fluids.is_none() {
+            self.fluids = Some(SectionFluids {
+                cells: Box::new([None; SECTION_BLOCKS]),
+                count: 0,
+            });
+        }
+        if let Some(layer) = &mut self.fluids {
+            let cell = &mut layer.cells[index.offset()];
+            layer.count += usize::from(fluid.is_some());
+            layer.count -= usize::from(cell.is_some());
+            *cell = fluid;
+            if layer.count == 0 {
+                self.fluids = None;
+            }
+        }
+    }
+}
+
 pub struct World<S> {
     bounds: Option<WorldBounds>,
-    sections: BTreeMap<SectionPosition, S>,
+    sections: BTreeMap<SectionPosition, WorldSection<S>>,
     edited: Option<BTreeSet<SectionPosition>>,
+    finite_water: Option<FiniteWater>,
 }
 
 impl<S: SectionStorage> World<S> {
@@ -127,7 +196,7 @@ impl<S: SectionStorage> World<S> {
     pub fn new(positions: impl IntoIterator<Item = SectionPosition>) -> Self {
         let sections: BTreeMap<_, _> = positions
             .into_iter()
-            .map(|position| (position, S::default()))
+            .map(|position| (position, WorldSection::empty()))
             .collect();
         Self {
             bounds: sections
@@ -137,6 +206,7 @@ impl<S: SectionStorage> World<S> {
                 .reduce(WorldBounds::union),
             sections,
             edited: None,
+            finite_water: None,
         }
     }
 
@@ -151,13 +221,14 @@ impl<S: SectionStorage> World<S> {
             .map(|position| {
                 bounds
                     .intersects(WorldBounds::section(position))
-                    .then(|| (position, S::default()))
+                    .then(|| (position, WorldSection::empty()))
             })
             .collect::<Option<_>>()?;
         Some(Self {
             bounds: Some(bounds),
             sections,
             edited: None,
+            finite_water: None,
         })
     }
 
@@ -175,7 +246,7 @@ impl<S: SectionStorage> World<S> {
             .is_some_and(|bounds| bounds.intersects(WorldBounds::section(position)))
             && let std::collections::btree_map::Entry::Vacant(entry) = self.sections.entry(position)
         {
-            entry.insert(storage);
+            entry.insert(WorldSection::generated(storage));
             true
         } else {
             false
@@ -195,16 +266,28 @@ impl<S: SectionStorage> World<S> {
     }
 
     pub fn section(&self, position: SectionPosition) -> Option<&S> {
-        self.sections.get(&position)
+        self.sections.get(&position).map(|section| &section.terrain)
     }
 
+    pub fn section_fluids(
+        &self,
+        position: SectionPosition,
+    ) -> Option<&[Option<FluidState>; SECTION_BLOCKS]> {
+        self.sections
+            .get(&position)?
+            .fluids
+            .as_ref()
+            .map(|layer| layer.cells.as_ref())
+    }
+
+    /// Legacy cell view used by level-based simulation and existing block interactions.
     pub fn sample(&self, position: BlockPosition) -> BlockSample {
         if self.bounds.is_none_or(|bounds| !bounds.contains(position)) {
             return BlockSample::Outside;
         }
         let (section, index) = position.split();
         match self.sections.get(&section) {
-            Some(storage) => BlockSample::Resident(storage.get(index)),
+            Some(storage) => BlockSample::Resident(storage.composed(index)),
             None => BlockSample::Unresident,
         }
     }
@@ -216,18 +299,132 @@ impl<S: SectionStorage> World<S> {
         }
     }
 
+    pub fn terrain_block(&self, position: BlockPosition) -> Option<BlockState> {
+        let (section, index) = self.resident_cell(position)?;
+        Some(section.terrain.get(index))
+    }
+
+    pub fn fluid_at(&self, position: BlockPosition) -> Option<FluidState> {
+        let (section, index) = self.resident_cell(position)?;
+        self.liquid_at(section, index, position)
+    }
+
+    /// A missing resident page makes the result unknown. Outside the world is dry.
+    pub fn water_presence(&self, position: BlockPosition) -> Option<bool> {
+        if self.bounds.is_none_or(|bounds| !bounds.contains(position)) {
+            return Some(false);
+        }
+        let (section, index) = position.split();
+        Some(
+            self.liquid_at(self.sections.get(&section)?, index, position)
+                .is_some_and(|fluid| fluid.kind() == FluidKind::Water),
+        )
+    }
+
+    fn resident_cell(&self, position: BlockPosition) -> Option<(&WorldSection<S>, SectionIndex)> {
+        if self.bounds.is_none_or(|bounds| !bounds.contains(position)) {
+            return None;
+        }
+        let (section, index) = position.split();
+        Some((self.sections.get(&section)?, index))
+    }
+
+    fn liquid_at(
+        &self,
+        section: &WorldSection<S>,
+        index: SectionIndex,
+        position: BlockPosition,
+    ) -> Option<FluidState> {
+        if let Some(water) = &self.finite_water {
+            FluidState::finite_water(water.units(position))
+        } else {
+            section.fluid(index)
+        }
+    }
+
+    pub fn finite_water(&self) -> Option<&FiniteWater> {
+        self.finite_water.as_ref()
+    }
+
+    pub(crate) fn restore_finite_water(
+        &mut self,
+        snapshot: FiniteWaterSnapshot,
+    ) -> Result<(), &'static str> {
+        self.finite_water = Some(FiniteWater::restore(snapshot, |at| {
+            self.block(at) == Some(AIR)
+        })?);
+        Ok(())
+    }
+
+    pub(crate) fn set_water_feed(
+        &mut self,
+        position: BlockPosition,
+        rate: u8,
+    ) -> Result<(), &'static str> {
+        if self.block(position) != Some(AIR) {
+            return Err("Water feed needs an empty terrain cell");
+        }
+        self.finite_water
+            .as_mut()
+            .ok_or("Open a finite water lab")?
+            .set_feed(position, rate)
+    }
+
+    pub(crate) fn set_water_outlet(
+        &mut self,
+        position: BlockPosition,
+        open: bool,
+    ) -> Result<(), &'static str> {
+        if self.block(position) != Some(AIR) {
+            return Err("Water outlet needs an empty terrain cell");
+        }
+        self.finite_water
+            .as_mut()
+            .ok_or("Open a finite water lab")?
+            .set_outlet(position, open)
+    }
+
+    pub(crate) fn step_finite_water(
+        &mut self,
+        changed_sections: &mut BTreeSet<SectionPosition>,
+    ) -> (usize, Vec<BlockPosition>) {
+        let Some(mut water) = self.finite_water.take() else {
+            return (0, Vec::new());
+        };
+        let (changed, presence_changed) = water.step(|at| self.terrain_block(at) == Some(AIR));
+        self.finite_water = Some(water);
+        changed_sections.extend(changed.iter().map(|position| position.split().0));
+        (changed.len(), presence_changed)
+    }
+
+    pub(crate) fn accepts_terrain_edit(&self, edit: BlockEdit) -> bool {
+        self.finite_water.as_ref().is_none_or(|water| {
+            FluidKind::at(edit.state).is_none()
+                && (edit.state == AIR || !water.uses_cell(edit.position))
+        })
+    }
+
     pub fn section_states(
         &self,
         position: SectionPosition,
-    ) -> Option<impl Iterator<Item = BlockState> + '_> {
+    ) -> Option<impl DoubleEndedIterator<Item = BlockState> + ExactSizeIterator + '_> {
         let storage = self.sections.get(&position)?;
-        Some(SectionIndex::all().map(|index| storage.get(index)))
+        Some(SectionIndex::all().map(|index| storage.composed(index)))
     }
 
     pub fn storage_bytes(&self) -> usize {
         self.sections
             .values()
-            .map(SectionStorage::storage_bytes)
+            .map(|section| section.terrain.storage_bytes())
+            .sum::<usize>()
+            + self.section_fluid_bytes()
+    }
+
+    pub fn section_fluid_bytes(&self) -> usize {
+        self.sections
+            .values()
+            .filter_map(|section| section.fluids.as_ref())
+            .map(|layer| std::mem::size_of_val(layer.cells.as_ref()))
             .sum()
     }
 
@@ -237,7 +434,9 @@ impl<S: SectionStorage> World<S> {
     ) -> Result<BTreeSet<SectionPosition>, EditError> {
         // Validate the entire step before making any edits.
         for edit in edits {
-            if !matches!(self.sample(edit.position), BlockSample::Resident(_)) {
+            if !matches!(self.sample(edit.position), BlockSample::Resident(_))
+                || !self.accepts_terrain_edit(*edit)
+            {
                 return Err(EditError {
                     position: edit.position,
                 });
@@ -251,7 +450,7 @@ impl<S: SectionStorage> World<S> {
                 .sections
                 .get_mut(&section)
                 .expect("section was validated");
-            if storage.get(index) == edit.state {
+            if storage.composed(index) == edit.state {
                 continue;
             }
             storage.set(index, edit.state);
@@ -272,6 +471,11 @@ impl<S: SectionStorage> World<S> {
                     dirty.insert(neighbor);
                 }
             }
+        }
+        if !dirty.is_empty()
+            && let Some(water) = &mut self.finite_water
+        {
+            water.terrain_changed();
         }
         Ok(dirty)
     }
@@ -308,6 +512,54 @@ impl<S: SectionStorage> Simulation<S> {
 mod tests {
     use super::*;
     use crate::DenseSection;
+
+    #[test]
+    fn independent_liquids_preserve_plants_and_distinguish_unloaded_cells() {
+        use crate::content::{KELP, LAVA_FLOW_MAX, SPRING};
+        let local = SectionPosition::new([0, 0, 0]).unwrap();
+        let bounds =
+            WorldBounds::new(BlockPosition([0, 0, 0]), BlockPosition([31, 15, 15])).unwrap();
+        let mut world: World<DenseSection> = World::with_bounds(bounds, [local]).unwrap();
+        let pool = BlockPosition([3, 1, 2]);
+        let plant = BlockPosition([4, 1, 2]);
+        let lava = BlockPosition([5, 1, 2]);
+        world
+            .apply(&[
+                BlockEdit {
+                    position: pool,
+                    state: SPRING,
+                },
+                BlockEdit {
+                    position: plant,
+                    state: KELP,
+                },
+                BlockEdit {
+                    position: lava,
+                    state: LAVA_FLOW_MAX,
+                },
+            ])
+            .unwrap();
+        assert_eq!(world.terrain_block(pool), Some(AIR));
+        assert_eq!(world.terrain_block(plant), Some(KELP));
+        assert_eq!(world.terrain_block(lava), Some(AIR));
+        assert_eq!(world.block(pool), Some(SPRING));
+        assert_eq!(world.block(plant), Some(KELP));
+        assert_eq!(world.block(lava), Some(LAVA_FLOW_MAX));
+        assert_eq!(world.water_presence(pool), Some(true));
+        assert_eq!(world.water_presence(plant), Some(true));
+        assert_eq!(world.water_presence(lava), Some(false));
+        assert_eq!(world.water_presence(BlockPosition([16, 1, 2])), None);
+        assert_eq!(world.water_presence(BlockPosition([32, 1, 2])), Some(false));
+        world
+            .apply(&[BlockEdit {
+                position: pool,
+                state: AIR,
+            }])
+            .unwrap();
+        assert_eq!(world.water_presence(pool), Some(false));
+        assert!(world.fluid_at(pool).is_none());
+        assert_eq!(world.water_presence(plant), Some(true));
+    }
 
     #[test]
     fn mesh_dirty_neighbor_is_not_a_storage_edit() {

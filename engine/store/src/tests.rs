@@ -47,6 +47,79 @@ fn change_world(game: &mut Game) {
 }
 
 #[test]
+fn inline_legacy_liquids_upgrade_to_separate_section_data() {
+    use engine_core::{
+        SECTION_BLOCKS,
+        content::{KELP, LAVA_SOURCE, SPRING},
+    };
+
+    let file = Scratch::new();
+    let mut snapshot = Game::courtyard().snapshot();
+    let points = [
+        BlockPosition([2, 1, 7]),
+        BlockPosition([3, 1, 7]),
+        BlockPosition([4, 1, 7]),
+    ];
+    let section = points[0].split().0;
+    for (at, state) in points.into_iter().zip([SPRING, LAVA_SOURCE, KELP]) {
+        snapshot.sections.get_mut(&section).unwrap()[at.split().1.offset()] = state;
+    }
+    let game = Game::restore(snapshot).unwrap();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+
+    let snapshot = game.snapshot();
+    let mut palette = Vec::new();
+    let mut indices = BTreeMap::new();
+    let cells: Vec<u8> = snapshot.sections[&section]
+        .iter()
+        .map(|&state| palette_index(state, &mut palette, &mut indices).unwrap())
+        .collect();
+    assert_eq!(cells.len(), SECTION_BLOCKS);
+    let legacy = serde_json::json!({"palette": palette, "cells": cells});
+    let [x, y, z] = section.coordinates();
+    store
+        .connection
+        .execute(
+            "UPDATE section SET data=? WHERE x=? AND y=? AND z=?",
+            params![legacy.to_string(), x, y, z],
+        )
+        .unwrap();
+    store
+        .connection
+        .pragma_update(None, "user_version", 1)
+        .unwrap();
+    drop(store);
+
+    let mut store = WorldStore::open(&file.0).unwrap();
+    let restored = store.load().unwrap().unwrap();
+    assert_eq!(restored.snapshot(), snapshot);
+    store.save(&restored).unwrap();
+    let version: i64 = store
+        .connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let data: String = store
+        .connection
+        .query_row(
+            "SELECT data FROM section WHERE x=? AND y=? AND z=?",
+            params![x, y, z],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let separated: SectionData = serde_json::from_str(&data).unwrap();
+    assert_eq!(separated.liquids.len(), 3);
+    for (at, terrain) in points.into_iter().zip([AIR, AIR, KELP]) {
+        assert_eq!(
+            separated.palette[usize::from(separated.cells[at.split().1.offset()])],
+            block_name(terrain).unwrap()
+        );
+    }
+    assert_eq!(store.load().unwrap().unwrap().snapshot(), snapshot);
+}
+
+#[test]
 fn airborne_player_resumes_with_the_same_jump_momentum_after_save() {
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();

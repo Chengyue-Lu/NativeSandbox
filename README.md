@@ -550,6 +550,86 @@ python -u tools/pressure/run.py artifacts/runs/flow-queue-next --group target --
 
 开源对照中，Lithium 对流体状态判断和计划 Tick 的容器采用更廉价的读取与比较，Paper 对每 Tick 的流体处理量单独设置预算。两点分别作为减少入队前的无效工作、保留可测量预算的参考。 [Lithium 实现说明](https://github.com/CaffeineMC/lithium/blob/develop/lithium-fabric-mixin-config.md) · [Paper 流体 Tick 补丁](https://github.com/PaperMC/Paper/blob/main/paper-server/patches/sources/net/minecraft/server/level/ServerLevel.java.patch)
 
+## 流体区域轮转
+
+普通候选按水平 `16×16` 的调度区域轮转。单次取同一片区域至多八项，片内按入队顺序求值。每 Tick 仍最多求值 256 项，末 64 项优先取普通候选，有余量时让到期任务继续执行。流向、延时和成岩条件沿用原实现。SQLite 仍写入坐标列表，再按列表顺序恢复区域内部队列。 [调度代码](engine/core/src/fluid.rs#L77)
+
+复用 DX12、256 格视野、512 格渲染准备距离和 4 GiB 进程上限。联动场景有 128 个圆石槽和各 1,000 个熔炉、漏斗、箱体及初始掉落物。以下按同一档的候选面积命名，实际搭建面积按方形向上取整。每轮预热 15 秒，A/B 采样 25 秒，较大档采样 40 秒。
+
+| 工况 | 成岩次数 | 平均 FPS | 快转 P99 | Tick P99 | 结束积压 |
+|---|---:|---:|---:|---:|---:|
+| 3 万格，主线基线 | 82 | 164.1 | 6.93 ms | 3.91 ms | 7,536 |
+| 3 万格，区域轮转 | 467 | 163.9 | 7.19 ms | 3.96 ms | 11,281 |
+| 6 万格，区域轮转 | 636 | 163.8 | 7.32 ms | 4.14 ms | 34,172 |
+| 10 万格，区域轮转 | 441 | 164.1 | 7.40 ms | 4.42 ms | 75,168 |
+
+3 万格逐格轮转的试验版有 473 次成岩，快转 P99 达到 11.29 ms，最大网格上传耗时为 7.83 ms。改为八项一批后，快转 P99 回到目标以内。3 万格基线的最后一次成岩在 Tick 500，最终版推进到 Tick 799，采样结束是 Tick 800。6 万和 10 万格的最后一次成岩在 Tick 1075 和 1085，采样结束是 Tick 1100。三档最终版均无模拟 Tick 积压，均通过存档重开与物料核对。 [3 万基线](artifacts/runs/fluid-fairness-before/target-chests-1000-sync-25-fluid-30000/summary.json) · [逐格试验](artifacts/runs/fluid-fairness-after/target-chests-1000-sync-25-fluid-30000/summary.json) · [3 万复测](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-25-fluid-30000/summary.json) · [6 万复测](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-40-fluid-60000/summary.json) · [10 万复测](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-40-fluid-100000/summary.json)
+
+10 万格为现有压测入口的最高档。实际面积 100,489 格，进程提交峰值约 1.54 GiB。普通队列最大等待为 23.70 秒，大水域的处理量仍受预算约束。这个结果确认了该档的呈现、模拟 Tick 和独立圆石槽进度，持续水域的排空需结合停供样本判断。
+
+3 万格停供 A/B 在采样第 20 秒开始撤除 2,252 个源格，撤完后都观察了 18.2 秒。期末积压从基线的 25,092 项变为 25,652 项，两组都还在退水。区域轮转在整段采样的成岩次数为 445，基线为 98。全程帧间隔 P99 从 7.28 ms 变为 7.66 ms，快转 P99 从 7.20 ms 变为 8.84 ms，超过 8.33 ms 门槛。两组模拟 Tick 均无积压。 [停供基线](artifacts/runs/fluid-fairness-before/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [停供复测](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json)
+
+```powershell
+cargo build --release --locked -p engine-client
+cargo build --release --locked -p engine-store --example baseline
+python -X utf8 tools/pressure/run.py artifacts/runs/fluid-fairness-recheck --group target --load chests --count 1000 --timing sync --seconds 40 --stress fluid --quantity 100000
+```
+
+## 流体落口搜索与邻面供给
+
+落口搜索逐层访问可达位置，同一最短距离上的入口方向合并为方向掩码。水和岩浆各用原有搜索范围，平底全无落口时保留可流通的侧面。比较测试覆盖两种流体、障碍、平底及并列路径。只改搜索的回放与基线使用相同动作，SQLite 世界元数据和全部 5,244 个分段一致。 [搜索实现](engine/core/src/fluid.rs#L751)
+
+一个正在处理的格可以缓存上方与四侧的邻面供给。方块修改时直接发布新值，源格撤除时只清除对应面的供给，液位继续使用有效的最强侧向输入。坡面仍用相邻液位算同一个角点。打开较远的落口或更改支撑时，唤醒搜索范围内的流体接收格。分段装卸会清除可重建的邻面缓存，存档继续保存权威格状态和任务坐标。 [供给实现](engine/core/src/fluid.rs#L23) · [地形更新](engine/core/src/survival.rs#L2145) · [坡面角点](engine/client/src/mesh.rs#L879)
+
+3 万格停供复测沿用 15 秒预热、40 秒采样、2,252 个源格，以及撤完源格后 18.2 秒的观察窗。
+
+| 实现 | 每 Tick 候选上限 | Tick P99 | 快转 P99 | 期末积压 | 期末流动液体格 |
+|---|---:|---:|---:|---:|---:|
+| 区域轮转基线 | 256 | 6.00 ms | 8.84 ms | 25,652 | 25,815 |
+| 有界去重搜索 | 256 | 2.42 ms | 6.78 ms | 25,652 | 25,815 |
+| 去重搜索与邻面供给 | 256 | 2.85 ms | 6.82 ms | 25,626 | 25,902 |
+| 去重搜索与邻面供给 | 512 | 3.27 ms | 6.77 ms | 17,329 | 13,412 |
+| 去重搜索与邻面供给 | 1,024 | 5.71 ms | 7.20 ms | 0 | 0 |
+
+1,024 项的停供组在撤完最后一个源格后第 259 Tick 排空队列，用时 12.95 秒。期末流动水和流动岩浆均为零。 [旧版停供](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [只改搜索](artifacts/runs/fluid-outlet-search/outlets-only/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [邻面供给 256](artifacts/runs/fluid-outlet-search/offers-256/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [邻面供给 512](artifacts/runs/fluid-outlet-search/offers-512/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [邻面供给 1,024](artifacts/runs/fluid-outlet-search/offers-1024/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json)
+
+10 万格持续供流的同口径回放采用 1,024 项预算，平均 163.4 FPS，快转 P99 为 7.35 ms，Tick P99 为 4.52 ms。相比 256 项的区域轮转基线，期末积压从 75,168 项降到 10,672 项，最久就绪等待从 23.70 秒降至 0.80 秒。两场景均通过物料核对与存档复开。分支采用 1,024 项作为固定预算，普通候选保留末四分之一。 [10 万格复测](artifacts/runs/fluid-outlet-search/offers-1024/target-chests-1000-sync-40-fluid-100000/summary.json)
+
+## 有限水实验场
+
+固定实验场将水量和进出水口放在独立流体层，SQLite 元数据保存水量与累计供水、出水。地形层保留原来的方块数据。每格容量为 8 单位，按重力向下转移，再由侧面水量差分配。发送额度与接收空间一起预留，同一 Tick 内多路入水加到同一个接收格。低水位残余沿可达出口方向继续转移。液面仍计算共享角点，地形与水量一起进入网格快照。
+
+```powershell
+cargo run --release --locked -p engine-store --example finite_water_lab -- artifacts/runs/finite-water-local
+cargo build --release --locked -p engine-client
+.\target\release\engine-client.exe --world artifacts/runs/finite-water-local/live.sqlite3 --debug --resource-pack 26.3 ../references/minecraft-26.3/client.jar
+```
+
+从另一个终端用以下命令停止两路进水、开启有出口池的排水口，并查询水量账本。`water-feed` 的末参数是每 Tick 供水单位，范围为 0 至 8。`water-outlet` 可设为 `open` 或 `closed`。同时有多个调试会话时，用 `control list` 查询会话并通过 `--session` 选择相应世界。
+
+```powershell
+.\target\release\engine-client.exe control water-feed 4 2 9 0
+.\target\release\engine-client.exe control water-feed 22 2 9 0
+.\target\release\engine-client.exe control water-outlet 9 1 10 open
+.\target\release\engine-client.exe control status
+```
+
+自动回放同 Tick 从两路送出 2 和 3 单位，合流格收到 5。两座池停供前各有 104 单位，有出口的池在 137 Tick 内排空，收集端收到 104 单位。封闭池在排水过程和之后额外 40 Tick 内始终保有 104 单位。实验核对了逐 Tick 水量账本、地形中水格为空气，以及中途保存重开后的终态一致性。 [验收数据](artifacts/runs/finite-water-lab-2026-12-10/verified.json) · [合流](artifacts/runs/finite-water-lab-2026-12-10/merge.png) · [停供前](artifacts/runs/finite-water-lab-2026-12-10/live.png) · [排水后](artifacts/runs/finite-water-lab-2026-12-10/settled.png)
+
+DX12 客户端也以独立世界复核了停供、开闸、查询和保存命令。开闸前的 104 单位在收集端全部到账，封闭池的 106 单位保持原量。两池实际进水量随手动停供时点而变。 [调试会话记录](artifacts/runs/finite-water-lab-2026-12-10/control-verified.json)
+
+## 方块与流体分层
+
+常规水和岩浆在驻留分段里使用独立液体层，每个液体槽占一字节，干分段无需该层。水源、流动等级及水下植物仍能通过兼容查询投影成现有素材和交互所需的状态。地形查询只返回方块，`World::water_presence` 则统一读取常规水和有限水，并保留未加载区域的未知结果。
+
+SQLite 版本 2 将液体种类及坐标写在地形索引之外，版本 1 的旧液体状态在读取后转换，保存时升级。有限水仍保存实际水量及进出水账本，其每 Tick 结果可提供从干到湿或从湿到干的坐标变化。原有生成与控制参数沿用现有编号。
+
+### 流体与耕地联测
+
+普通耕地通过 `World::water_presence` 检查同层两轴各 4 格。水稻用同一查询检查同层四个共边格。有限水结算后，耕地收到实际水格出现或消失的通知。湿润只读水的存在，进水与出水的水量账本由流体系统结算。
+
+回归覆盖跨分段回湿、斜角四格、第五格、不同高度、停止供水、开闸排空和 SQLite 重开。排空时灌溉状态按农业的原有节奏下降，补水当步恢复湿度 7。水稻在同层有水时可播种，高一格的水触发播种拒绝。种子 `1122` 的新主世界另跑通了装杯、饮水和栽培。 [联合回放](artifacts/runs/ecology-fluid-joined/verified.json) · [稻田水槽复拍](artifacts/runs/fluid-agriculture-review/irrigation.png)
+
 ## 本轮诊断样本
 
 本轮六阶段基线的工作区 76 项测试、格式和严格 Clippy 均通过。窗口回归使用独立存档完成，并用同一存档在 DX12 与 Vulkan 呈现、缩放和重开。

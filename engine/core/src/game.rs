@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AIR, BlockEdit, BlockPosition, BlockState, DamageKind, DenseSection, Motion, Player, RELAY,
-    RayHit, SECTION_BLOCKS, SECTION_MATERIALS, SectionIndex, SectionPosition, SectionStorage,
-    SmelterModule, Survival, SurvivalAction, World, WorldBounds, block_name,
+    AIR, BlockEdit, BlockPosition, BlockState, DamageKind, DenseSection, FiniteWaterSnapshot,
+    Motion, Player, RELAY, RayHit, SECTION_BLOCKS, SECTION_MATERIALS, SectionIndex,
+    SectionPosition, SectionStorage, SmelterModule, Survival, SurvivalAction, World, WorldBounds,
+    block_name,
     content::{
         FROSTED_GLASS, FURNACE, FluidKind, HOPPER, Item, LAMP, MODULE_SMELTER, OUTPUT_BIN, STONE,
         is_solid,
@@ -34,6 +35,14 @@ pub enum ControlAction {
     SetSmelterModule(Option<SmelterModule>),
     DeployModuleSmelter(BlockPosition),
     SetSparseTrees(bool),
+    SetWaterFeed {
+        position: BlockPosition,
+        units: u8,
+    },
+    SetWaterOutlet {
+        position: BlockPosition,
+        open: bool,
+    },
     EditTerrain(TerrainEdit),
     GiveDirectItem {
         item: Item,
@@ -94,6 +103,7 @@ pub struct WorldSound {
 
 pub struct GameStep {
     pub changed_sections: BTreeSet<SectionPosition>,
+    pub water_presence_changed: Vec<BlockPosition>,
     pub added_sections: Vec<SectionPosition>,
     pub removed_sections: Vec<SectionPosition>,
     pub outcomes: Vec<Outcome>,
@@ -472,6 +482,7 @@ pub struct GameSnapshot {
     pub sections: BTreeMap<SectionPosition, Vec<BlockState>>,
     pub survival: Option<Survival>,
     pub stream: Option<StreamState>,
+    pub finite_water: Option<FiniteWaterSnapshot>,
 }
 
 pub struct Game {
@@ -888,6 +899,20 @@ impl Game {
                 Action::Control(ControlAction::SetSparseTrees(sparse)) => {
                     Outcome::Control(self.set_sparse_trees(sparse))
                 }
+                Action::Control(ControlAction::SetWaterFeed { position, units }) => {
+                    Outcome::Control(
+                        self.world
+                            .set_water_feed(position, units)
+                            .map(|()| "Water feed set"),
+                    )
+                }
+                Action::Control(ControlAction::SetWaterOutlet { position, open }) => {
+                    Outcome::Control(
+                        self.world
+                            .set_water_outlet(position, open)
+                            .map(|()| "Water outlet set"),
+                    )
+                }
                 Action::Control(ControlAction::SetBinLids {
                     open,
                     shard,
@@ -936,6 +961,9 @@ impl Game {
             }
             outcomes.push(outcome);
         }
+        let (finite_water_edits, water_presence_changed) =
+            self.world.step_finite_water(&mut changed_sections);
+        fluids.water += finite_water_edits;
         if self.relay_enabled {
             for count in self.relays.values_mut() {
                 *count = count.saturating_add(1);
@@ -949,7 +977,13 @@ impl Game {
                     stream,
                     seed: survival.seed(),
                 });
-                survival.tick_farmland(self.tick, terrain, &mut self.world, &mut changed_sections);
+                survival.tick_farmland(
+                    self.tick,
+                    terrain,
+                    &water_presence_changed,
+                    &mut self.world,
+                    &mut changed_sections,
+                );
                 survival.tick(
                     self.tick,
                     self.player,
@@ -985,7 +1019,7 @@ impl Game {
         let drops_spawned = drops_after.0.wrapping_sub(drops_before.0) as usize;
         let mut removed_sections = Vec::new();
         if let (Some(stream), Some(survival), Some(center)) =
-            (&mut self.stream, &self.survival, center)
+            (&mut self.stream, &mut self.survival, center)
         {
             stream.retained.extend(
                 self.world
@@ -996,6 +1030,9 @@ impl Game {
             let next_center = stream_center(self.player);
             if next_center != center {
                 removed_sections = stream.evict_sections(&mut self.world, survival, next_center);
+                if !removed_sections.is_empty() {
+                    survival.fluid_sections_evicted();
+                }
             }
         }
         if let Some(survival) = &self.survival {
@@ -1004,6 +1041,7 @@ impl Game {
         self.tick = self.tick.saturating_add(1);
         GameStep {
             changed_sections,
+            water_presence_changed,
             added_sections,
             removed_sections,
             outcomes,
@@ -1073,6 +1111,9 @@ impl Game {
             }
             _ => unreachable!(),
         };
+        if !self.world.accepts_terrain_edit(edit) {
+            return Outcome::BlockedPlacement;
+        }
         changed.extend(self.world.apply(&[edit]).expect("target already validated"));
         if edit.state == RELAY {
             self.relays.insert(edit.position, 0);
@@ -1117,6 +1158,7 @@ impl Game {
             sections,
             survival: self.survival.clone(),
             stream: self.stream.clone(),
+            finite_water: self.world.finite_water().map(crate::FiniteWater::snapshot),
         }
     }
 
@@ -1129,7 +1171,11 @@ impl Game {
             sections,
             mut survival,
             mut stream,
+            finite_water,
         } = snapshot;
+        if finite_water.is_some() && stream.is_some() {
+            return Err("finite water labs use fixed resident worlds");
+        }
         if sections.is_empty()
             || player
                 .feet
@@ -1221,6 +1267,9 @@ impl Game {
                 if block_name(state).is_none() {
                     return Err("unknown block state");
                 }
+                if finite_water.is_some() && FluidKind::at(state).is_some() {
+                    return Err("finite water lab contains a terrain liquid state");
+                }
                 let position = section
                     .origin()
                     .checked_offset(index.coordinates())
@@ -1254,6 +1303,9 @@ impl Game {
                 }
             }
             world.apply(&edits).expect("section origins are loaded");
+        }
+        if let Some(water) = finite_water {
+            world.restore_finite_water(water)?;
         }
         if stream.is_some() {
             world.track_edits();
