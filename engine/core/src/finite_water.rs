@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    time::Instant,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +86,23 @@ pub struct LavaBalance {
     pub stored: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct FiniteFluidProfile {
+    pub contact_us: u64,
+    pub outlet_us: u64,
+    pub movement_us: u64,
+    pub thin_us: u64,
+    pub volume_visits: usize,
+}
+
+fn lap(clock: &mut Option<Instant>) -> u64 {
+    clock.as_mut().map_or(0, |start| {
+        std::mem::replace(start, Instant::now())
+            .elapsed()
+            .as_micros() as u64
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Liquid {
     kind: FluidKind,
@@ -106,6 +126,7 @@ pub(crate) struct FiniteStep {
     pub changed: BTreeMap<BlockPosition, FluidKind>,
     pub wetness_changed: Vec<BlockPosition>,
     pub rocks: BTreeSet<BlockPosition>,
+    pub profile: FiniteFluidProfile,
 }
 
 #[derive(Debug)]
@@ -127,6 +148,7 @@ pub struct FiniteWater {
     next_cutoff: Option<u64>,
     active: bool,
     lava_active: bool,
+    profiling: bool,
 }
 
 impl FiniteWater {
@@ -261,6 +283,7 @@ impl FiniteWater {
             next_cutoff,
             active: true,
             lava_active: lava_supplied > lava_collected + lava_cooled,
+            profiling: false,
         })
     }
 
@@ -429,6 +452,10 @@ impl FiniteWater {
         self.lava_active = true;
     }
 
+    pub(crate) fn enable_profile(&mut self) {
+        self.profiling = true;
+    }
+
     pub(crate) fn step(
         &mut self,
         tick: u64,
@@ -463,9 +490,14 @@ impl FiniteWater {
                 }
             }
         }
-        let retry_cooling = (self.active || lava_due)
-            && self.lava_balance().stored > 0
-            && self.cool(lava_due, &occupied, &mut result, &mut previous_presence);
+        let mut clock = self.profiling.then(Instant::now);
+        let check_contacts = (self.active || lava_due) && self.lava_balance().stored > 0;
+        if self.profiling && check_contacts {
+            result.profile.volume_visits += self.volumes.len();
+        }
+        let retry_cooling =
+            check_contacts && self.cool(lava_due, &occupied, &mut result, &mut previous_presence);
+        result.profile.contact_us = lap(&mut clock);
         if !result.rocks.is_empty() {
             self.outlet_distance = None;
             self.water_outlet_distance = None;
@@ -475,6 +507,10 @@ impl FiniteWater {
         let distance = self
             .outlet_distance
             .get_or_insert_with(|| outlet_distances(&self.outlets, &open));
+        result.profile.outlet_us = lap(&mut clock);
+        if self.profiling {
+            result.profile.volume_visits += 2 * self.volumes.len();
+        }
         let mut transfers = BTreeMap::<BlockPosition, Transfer>::new();
         let due = |kind| match kind {
             FluidKind::Water => self.active,
@@ -623,6 +659,7 @@ impl FiniteWater {
             // A reaction can leave a thin water remainder without a transfer.
             thin_candidates.extend(previous_presence.keys().copied());
         }
+        result.profile.movement_us = lap(&mut clock);
         let water_path = |at| {
             open(at)
                 && self
@@ -639,6 +676,7 @@ impl FiniteWater {
         } else {
             distance
         };
+        result.profile.outlet_us += lap(&mut clock);
         for position in thin_candidates {
             if (1..MIN_FLOWING_WATER).contains(&water_units(&self.volumes, position))
                 && thin_can_exit(
@@ -704,6 +742,7 @@ impl FiniteWater {
                 (before != (self.units(position) >= MIN_FLOWING_WATER)).then_some(position)
             })
             .collect();
+        result.profile.thin_us = lap(&mut clock);
         result
     }
 

@@ -8,6 +8,8 @@ use engine_core::{
 use engine_store::WorldStore;
 use serde_json::{Value, json};
 
+#[path = "support/finite_pressure.rs"]
+mod finite_pressure;
 #[path = "support/generator.rs"]
 mod generator;
 #[path = "support/target.rs"]
@@ -210,6 +212,8 @@ fn main() -> Result<()> {
         ["target-sim", load, count, timing] => {
             println!("{}", target::simulate(target::Load::parse(load, count, timing)?)?);
         }
+        ["finite-sim", directory] => finite_pressure::simulate(Path::new(directory))?,
+        ["finite-profile", directory] => finite_pressure::profile_fixture(Path::new(directory))?,
         ["check", file] => {
             let game = WorldStore::open(Path::new(file))?.load()?.ok_or("missing saved world")?;
             println!("{}", json!({
@@ -218,7 +222,7 @@ fn main() -> Result<()> {
                 "streaming": game.is_streaming(),
             }));
         }
-        _ => return Err("usage: baseline fixture FILE 0|64 | save FILE 50|200|500 | sim 1|64|256 active|blocked|idle | target-fixture FILE LOAD COUNT TIMING | target-sim LOAD COUNT TIMING | target-stream FILE | terrain-script END_TICK COUNT | check FILE".into()),
+        _ => return Err("usage: baseline fixture FILE 0|64 | save FILE 50|200|500 | sim 1|64|256 active|blocked|idle | target-fixture FILE LOAD COUNT TIMING | target-sim LOAD COUNT TIMING | target-stream FILE | terrain-script END_TICK COUNT | finite-sim DIRECTORY | finite-profile DIRECTORY | check FILE".into()),
     }
     Ok(())
 }

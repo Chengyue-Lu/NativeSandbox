@@ -68,6 +68,7 @@ pub struct FluidActivity {
     pub max_ready_wait: u64,
     pub max_overdue_wait: u64,
     pub skipped_notices: usize,
+    pub finite: crate::FiniteFluidProfile,
 }
 
 impl FluidActivity {

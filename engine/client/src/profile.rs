@@ -230,14 +230,35 @@ fn read_terrain(
                     .push(ReplayAction::RemoveSource(position));
                 continue;
             }
-            let edit = if operation == "harvest" {
-                TerrainEdit::Harvest(position)
+            if let Some(units) = operation.strip_prefix("lava-pour:") {
+                let units = units
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|units| (1..=engine_core::WATER_CAPACITY).contains(units))
+                    .ok_or_else(|| io::Error::other("invalid replay lava dose"))?;
+                ReplayAction::Apply(ControlAction::PourFiniteLava { position, units })
+            } else if let Some(units) = operation.strip_prefix("water-feed:") {
+                let units = units
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|&units| units <= engine_core::MAX_WATER_FEED)
+                    .ok_or_else(|| io::Error::other("invalid replay water feed"))?;
+                ReplayAction::Apply(ControlAction::SetWaterFeed { position, units })
+            } else if operation == "water-outlet-open" {
+                ReplayAction::Apply(ControlAction::SetWaterOutlet {
+                    position,
+                    open: true,
+                })
+            } else if operation == "harvest" {
+                ReplayAction::Apply(ControlAction::EditTerrain(TerrainEdit::Harvest(position)))
             } else {
                 let state = block_state(&operation)
                     .ok_or_else(|| io::Error::other("unknown terrain replay block"))?;
-                TerrainEdit::Set(BlockEdit { position, state })
-            };
-            ReplayAction::Apply(ControlAction::EditTerrain(edit))
+                ReplayAction::Apply(ControlAction::EditTerrain(TerrainEdit::Set(BlockEdit {
+                    position,
+                    state,
+                })))
+            }
         };
         replay.entry(tick).or_default().push(action);
     }

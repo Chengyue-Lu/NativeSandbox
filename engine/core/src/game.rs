@@ -821,6 +821,7 @@ impl Game {
     }
 
     pub fn enable_fluid_profile(&mut self) {
+        self.world.enable_finite_fluid_profile();
         if let Some(survival) = &mut self.survival {
             survival.enable_fluid_profile(self.tick);
         }
@@ -984,6 +985,7 @@ impl Game {
             }
         }
         fluids.rock += finite.rocks.len();
+        fluids.finite = finite.profile;
         let distance = |position: BlockPosition| {
             position
                 .0

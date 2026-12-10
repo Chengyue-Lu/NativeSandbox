@@ -353,6 +353,12 @@ impl<S: SectionStorage> World<S> {
         self.finite_water.as_ref()
     }
 
+    pub(crate) fn enable_finite_fluid_profile(&mut self) {
+        if let Some(water) = &mut self.finite_water {
+            water.enable_profile();
+        }
+    }
+
     pub(crate) fn restore_finite_water(
         &mut self,
         snapshot: FiniteWaterSnapshot,

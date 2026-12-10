@@ -661,6 +661,25 @@ cargo test --release --locked --workspace
 
 同一场景覆盖薄水补足、薄岩浆补足、双路汇水、跨分段下落、重力与侧向抢格、同一水格供给两边、墙隔开和岩浆排出。150 Tick 后全场恰有 7 个预定的圆石格，岩浆下落成岩发生在第 103 Tick。正序和逆序注入得到相同结果，SQLite 保存重开后逐 Tick 一致。另测了岩浆挡住排水路径时的薄水保留、同 Tick 补水和耗水时的湿度通知、成岩替换水格后的耕地退湿。 [回放结果](artifacts/runs/finite-lava/recheck/mixed-verified.json) · [DX12 下落中](artifacts/runs/finite-lava/mixed-before.png) · [DX12 稳定后](artifacts/runs/finite-lava/mixed-settled.png) · [259 项 Release 测试](artifacts/runs/finite-lava/workspace-tests.log)
 
+### 有限双流体中档压测
+
+离屏 A/B 共用水槽、出水口及成岩脚本。两组初始活跃流域相同，大组另有 29,480 个静止液体格，起始共 29,992 个液体格。预热 300 Tick，采样 400 Tick。第 380 Tick 停止部分供水并开闸，其他水槽和 16 个成岩点继续工作。两组的改格与成岩计数逐 Tick 一致，终态活跃格逐格一致，排水用时 191 Tick，全程各生成 944 块圆石。两个账本和 SQLite 重开均通过。
+
+| 操作 | 小组 Tick P99 | 大组 Tick P99 |
+|---|---:|---:|
+| 停供前 | 0.47 ms | 12.42 ms |
+| 停供及开闸后 | 0.88 ms | 13.94 ms |
+
+大组停供后，流动阶段 P99 为 9.52 ms，接触检查为 3.92 ms，排水路径为 0.66 ms。活跃水槽的流路由玻璃隔开，出水路径重建随该水槽边界受限。增加静止存量使每 Tick 的存量遍历次数中位数从 960 增到 89,400，下一轮优先按变格、邻格和到期格唤醒。
+
+同档大组在 DX12 下加入各 1,000 个漏斗、熔炉和初始掉落物，按 256 方块视野、512 方块渲染准备半径及 4 GiB 进程上限复测。采样平均 160.5 FPS，但全程帧间 P99 为 14.65 ms，快转 P99 为 14.56 ms，均超过 120 FPS 对应的 8.33 ms 帧预算。模拟维持 19.99 TPS，Tick P99 为 14.47 ms，无积压，进程峰值提交 682 MiB。单帧网格上传峰值 0.59 ms。客户端终态账本与离屏大组一致。 [离屏统计](artifacts/runs/finite-fluid-pressure-v1/headless/summary.json) · [DX12 统计](artifacts/runs/finite-fluid-pressure-v1/dx12/summary.json)
+
+```powershell
+cargo build --release --locked -p engine-store --example baseline
+cargo build --release --locked -p engine-client --bin engine-client
+python -X utf8 -u tools/pressure/finite.py artifacts/runs/finite-fluid-pressure-local
+```
+
 ## 方块与流体分层
 
 常规水和岩浆在驻留分段里使用独立液体层，每个液体槽占一字节，干分段无需该层。水源、流动等级及水下植物仍能通过兼容查询投影成现有素材和交互所需的状态。地形查询只返回方块，`World::water_presence` 则统一读取常规水和有限水，并保留未加载区域的未知结果。
