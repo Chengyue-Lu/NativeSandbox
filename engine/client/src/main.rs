@@ -1679,7 +1679,17 @@ impl App {
             KeyCode::BracketLeft | KeyCode::BracketRight
                 if self.recipes_open && self.game.is_stone_age() =>
             {
-                self.recipe = 1 - self.recipe.min(1);
+                if let Some(progress) = self
+                    .game
+                    .survival()
+                    .and_then(|mode| mode.stone_age_progress())
+                {
+                    self.recipe = hud::next_stone_age_page(
+                        self.recipe,
+                        key == KeyCode::BracketRight,
+                        progress,
+                    );
+                }
             }
             KeyCode::BracketLeft if self.recipes_open && !self.game.is_stone_age() => {
                 self.cycle_recipe(false)

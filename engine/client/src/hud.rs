@@ -2327,6 +2327,16 @@ pub fn rest_panel((width, height): (u32, u32), game: &Game, menu: bool) -> Vec<H
     canvas.vertices
 }
 
+pub(crate) fn next_stone_age_page(
+    page: usize,
+    forward: bool,
+    progress: &engine_core::StoneAgeProgress,
+) -> usize {
+    let count = 2 + usize::from(progress.complete());
+    let step = if forward { 1 } else { count - 1 };
+    (page.min(count - 1) + step) % count
+}
+
 fn t0_status_guide(canvas: &mut Canvas, survival: &engine_core::Survival) {
     let scale = canvas.scale;
     let [x, panel_width] = recipe_panel(canvas.size[0], scale);
@@ -2354,12 +2364,47 @@ fn t0_status_guide(canvas: &mut Canvas, survival: &engine_core::Survival) {
     {
         canvas.text(left, y + (55.0 + row as f32 * 19.0) * scale, line, TEXT);
     }
+    canvas.text(left, y + 180.0 * scale, "[ ] Browse    Tab to close", MUTED);
+}
+
+fn t1_farming_guide(
+    canvas: &mut Canvas,
+    game: &Game,
+    field: engine_core::BlockPosition,
+    kiln: engine_core::BlockPosition,
+) {
+    let scale = canvas.scale;
+    let [x, width] = recipe_panel(canvas.size[0], scale);
+    let y = 12.0;
+    let left = x + 10.0 * scale;
+    canvas.rect(x, y, width, 206.0 * scale, PANEL);
+    let line = |row| y + row * scale;
+    let position = |[x, y, z]: [i32; 3]| format!("{x}, {y}, {z}");
+    canvas.text(left, line(11.0), "Farming  /  T1", ACTIVE);
+    canvas.text(left, line(34.0), "First field inherited", TEXT);
+    let crop = game
+        .world()
+        .block(field)
+        .and_then(engine_core::crop_stage_for_block);
+    let name = crop.map_or("Field", |(kind, _)| kind.label());
     canvas.text(
         left,
-        y + 180.0 * scale,
-        "[ or ] Settlement    Tab to close",
+        line(49.0),
+        &format!("{name}  {}", position(field.0)),
         MUTED,
     );
+    canvas.text(left, line(71.0), "First kiln inherited", TEXT);
+    canvas.text(left, line(86.0), &position(kiln.0), MUTED);
+    canvas.text(left, line(110.0), "Harvest and keep seed", TEXT);
+    canvas.text(left, line(125.0), "Start with the field above.", MUTED);
+    canvas.text(left, line(148.0), "Plan a shallow irrigation ditch", TEXT);
+    canvas.text(
+        left,
+        line(163.0),
+        "Start beside a field and higher water.",
+        MUTED,
+    );
+    canvas.text(left, line(188.0), "[ ] Browse    Tab to close", MUTED);
 }
 
 pub fn compose(
@@ -2602,7 +2647,13 @@ pub fn compose(
         }
     }
 
-    if survival.stone_age_progress().is_some() && recipes.is_some_and(|(page, _)| page == 1) {
+    if let Some(progress) = survival.stone_age_progress()
+        && let (Some(field), Some(kiln)) = (progress.first_sown, progress.first_pottery)
+        && recipes.is_some_and(|(page, _)| page == 2)
+    {
+        t1_farming_guide(&mut canvas, game, field, kiln);
+    } else if survival.stone_age_progress().is_some() && recipes.is_some_and(|(page, _)| page == 1)
+    {
         t0_status_guide(&mut canvas, survival);
     } else if let Some(progress) = survival.stone_age_progress().filter(|_| recipes.is_some()) {
         let [x, panel_width] = recipe_panel(width, scale);
@@ -2631,8 +2682,8 @@ pub fn compose(
             canvas.text(x + 13.0 * scale, line(top + 13.0), hint, MUTED);
         }
         if progress.complete() {
-            canvas.text(x, line(105.0), "Farming", ACTIVE);
-            canvas.text(x, line(123.0), "Harvest this field and keep seed.", TEXT);
+            canvas.text(x, line(105.0), "Farming unlocked", ACTIVE);
+            canvas.text(x, line(123.0), "Press [ to open Farming.", TEXT);
         } else {
             canvas.text(x, line(105.0), "Complete both to open Farming.", TEXT);
         }
@@ -2659,7 +2710,7 @@ pub fn compose(
         if let Some(achievement) = farm_achievement {
             canvas.text(x, line(151.0), achievement, ACTIVE);
         }
-        canvas.text(x, line(169.0), "[ or ] Status    Tab to close", MUTED);
+        canvas.text(x, line(169.0), "[ ] Browse    Tab to close", MUTED);
     } else if let Some((recipe, item)) = recipes {
         let line = 11.0 * scale;
         let [x, panel_width] = recipe_panel(width, scale);
@@ -2948,6 +2999,30 @@ mod icon_tests {
                 assert_eq!(pack_slot_at(size, station, pointer), Some(slot));
             }
         }
+    }
+
+    #[test]
+    fn farming_page_is_available_only_after_both_stone_age_milestones() {
+        use engine_core::{BlockPosition, StoneAgeProgress};
+        let at = BlockPosition([7, 22, 9]);
+        for (sown, pottery) in [(None, None), (Some(at), None), (None, Some(at))] {
+            let progress = StoneAgeProgress {
+                first_sown: sown,
+                first_pottery: pottery,
+                ..StoneAgeProgress::default()
+            };
+            assert_eq!(next_stone_age_page(0, false, &progress), 1);
+            assert_eq!(next_stone_age_page(1, true, &progress), 0);
+        }
+        let ready = StoneAgeProgress {
+            first_sown: Some(at),
+            first_pottery: Some(at),
+            ..StoneAgeProgress::default()
+        };
+        assert_eq!(next_stone_age_page(0, false, &ready), 2);
+        assert_eq!(next_stone_age_page(0, true, &ready), 1);
+        assert_eq!(next_stone_age_page(1, true, &ready), 2);
+        assert_eq!(next_stone_age_page(2, true, &ready), 0);
     }
 
     #[test]
