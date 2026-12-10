@@ -1866,13 +1866,14 @@ fn entity_layers(state: BlockState) -> [u32; 4] {
     [[0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, 1]].map(|normal| surface_layer(state, normal, false))
 }
 
-pub fn entities(
-    drops: &[GroundDrop],
-    projectiles: &[Projectile],
-    fraction: f32,
-) -> Vec<EntityInstance> {
-    const DROP_SCALE: f32 = 0.8;
-    let cube = |center, edge, state, phase, turn| EntityInstance {
+fn cube_instance(
+    center: [f32; 3],
+    edge: f32,
+    state: BlockState,
+    phase: f32,
+    turn: [f32; 2],
+) -> EntityInstance {
+    EntityInstance {
         center,
         extent: [edge; 3],
         layers: entity_layers(state),
@@ -1881,47 +1882,122 @@ pub fn entities(
         turn,
         tilt: [0.0; 2],
         illumination: 0,
-    };
-    let drops = drops.iter().filter_map(|drop| {
-        let item = drop.stack.item;
-        let flying = drop.flying_center(fraction);
-        let mut center = flying.unwrap_or_else(|| drop.center());
-        let drop_phase = drop.animation_phase();
-        let (sin, cos) = ((drop_phase + fraction * 0.1) * 0.52).sin_cos();
-        let turn = [cos, sin];
-        let mut phase = if flying.is_some() { -1.0 } else { drop_phase };
-        let sprite = stack_sprite(drop.stack);
-        let edge = if sprite.is_some() { 0.36 } else { 0.26 } * DROP_SCALE;
-        if flying.is_none() {
-            center[1] += edge * 0.5 + 0.02 - 0.5;
-            if let Some(from) = drop.landing_from() {
-                let bob = 0.10 + 0.10 * (drop_phase + fraction * 0.1).sin();
-                center[1] += if sprite.is_some() { bob * 0.55 } else { bob };
-                center =
-                    std::array::from_fn(|axis| from[axis] + (center[axis] - from[axis]) * fraction);
-                phase = -1.0;
-            }
+    }
+}
+
+fn drop_bob(phase: f32, fraction: f32, sprite: bool) -> f32 {
+    let bob = 0.10 + 0.10 * (phase + fraction * 0.1).sin();
+    if sprite { bob * 0.55 } else { bob }
+}
+
+fn drop_instance(drop: &GroundDrop, fraction: f32) -> Option<EntityInstance> {
+    const DROP_SCALE: f32 = 0.8;
+    let flying = drop.flying_center(fraction);
+    let mut center = flying.unwrap_or_else(|| drop.center());
+    let drop_phase = drop.animation_phase();
+    let (sin, cos) = ((drop_phase + fraction * 0.1) * 0.52).sin_cos();
+    let turn = [cos, sin];
+    let mut phase = if flying.is_some() { -1.0 } else { drop_phase };
+    let sprite = stack_sprite(drop.stack);
+    let edge = if sprite.is_some() { 0.36 } else { 0.26 } * DROP_SCALE;
+    if flying.is_none() {
+        center[1] += edge * 0.5 + 0.02 - 0.5;
+        if let Some(from) = drop.landing_from() {
+            center[1] += drop_bob(drop_phase, fraction, sprite.is_some());
+            center =
+                std::array::from_fn(|axis| from[axis] + (center[axis] - from[axis]) * fraction);
+            phase = -1.0;
         }
-        if let Some(tile) = sprite {
-            Some(EntityInstance {
-                center,
-                extent: [edge; 3],
-                layers: [tile; 4],
-                phase,
-                sprite: 1,
-                turn,
-                tilt: [0.0; 2],
-                illumination: 0,
-            })
-        } else {
-            Some(cube(center, edge, item.block()?, phase, turn))
-        }
-    });
+    }
+    if let Some(tile) = sprite {
+        Some(EntityInstance {
+            center,
+            extent: [edge; 3],
+            layers: [tile; 4],
+            phase,
+            sprite: 1,
+            turn,
+            tilt: [0.0; 2],
+            illumination: 0,
+        })
+    } else {
+        Some(cube_instance(
+            center,
+            edge,
+            drop.stack.item.block()?,
+            phase,
+            turn,
+        ))
+    }
+}
+
+pub fn entities(
+    drops: &[GroundDrop],
+    projectiles: &[Projectile],
+    fraction: f32,
+) -> Vec<EntityInstance> {
+    let drops = drops
+        .iter()
+        .filter_map(|drop| drop_instance(drop, fraction));
     let projectiles = projectiles
         .iter()
         .filter(|p| p.lodged_in().is_none())
-        .map(|p| cube(p.drawn_position(fraction), 0.17, STONE, -1.0, [1.0, 0.0]));
+        .map(|p| cube_instance(p.drawn_position(fraction), 0.17, STONE, -1.0, [1.0, 0.0]));
     drops.chain(projectiles).collect()
+}
+
+pub(crate) struct PickupFlight {
+    source: EntityInstance,
+    started: u64,
+}
+
+impl PickupFlight {
+    const TICKS: u64 = 3;
+    pub const LIMIT: usize = 128;
+
+    pub fn new(drop: &GroundDrop, tick: u64) -> Option<Self> {
+        let mut source = drop_instance(drop, 0.0)?;
+        if source.phase >= 0.0 {
+            source.center[1] += drop_bob(source.phase, 0.0, source.sprite != 0);
+            source.phase = -1.0;
+        }
+        Some(Self {
+            source,
+            started: tick,
+        })
+    }
+
+    pub fn active(&self, tick: u64) -> bool {
+        tick.saturating_sub(self.started) < Self::TICKS
+    }
+
+    pub fn instance(&self, tick: u64, fraction: f32, player: Player) -> Option<EntityInstance> {
+        let progress = (tick.saturating_sub(self.started) as f32 + fraction) / Self::TICKS as f32;
+        if progress >= 1.0 {
+            return None;
+        }
+        let [x, y, z] = player.feet;
+        let target = glam::Vec3::new(x, y + 0.5, z);
+        let center = glam::Vec3::from(self.source.center).lerp(target, progress * progress);
+        let mut instance = EntityInstance {
+            center: center.to_array(),
+            ..self.source
+        };
+        if instance.sprite != 0 {
+            // Keep thin item sprites visible when the drop was edge-on at pickup.
+            let turn = glam::Vec2::from(instance.turn);
+            let (sin, cos) = (-player.yaw).sin_cos();
+            let mut facing = glam::Vec2::new(cos, sin);
+            if facing.dot(turn) < 0.0 {
+                facing = -facing;
+            }
+            instance.turn = turn
+                .lerp(facing, (progress * 3.0).min(1.0))
+                .normalize()
+                .to_array();
+        }
+        Some(instance)
+    }
 }
 
 pub fn animal_entities(
@@ -3238,6 +3314,28 @@ mod tests {
             assert!((vertex.uv[1] - expected).abs() < 0.001);
             assert!((0.0..=0.5).contains(&vertex.uv[0]));
         }
+    }
+
+    #[test]
+    fn pickup_flight_starts_at_the_visible_drop_and_accelerates_toward_the_player() {
+        let mut player = engine_core::Game::runtime_lab().player();
+        player.feet = [0.0, 0.0, 0.0];
+        player.yaw = 0.0;
+        let mut source = cube_instance([1.6, 0.25, 0.0], 0.26, STONE, -1.0, [0.0, 1.0]);
+        source.sprite = 1;
+        let flight = PickupFlight {
+            source,
+            started: 22,
+        };
+        assert_eq!(
+            flight.instance(22, 0.0, player).unwrap().center,
+            source.center
+        );
+        let middle = flight.instance(23, 0.5, player).unwrap();
+        assert!((middle.center[0] - 1.2).abs() < 1e-5);
+        assert!(middle.center[1] > source.center[1]);
+        assert!(middle.turn[0].abs() > 0.95);
+        assert!(flight.instance(25, 0.0, player).is_none());
     }
 
     #[test]

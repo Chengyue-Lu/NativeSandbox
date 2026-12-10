@@ -24,7 +24,7 @@ EXTRA_EVENTS = (
     "block.lava.pop", "block.lava.extinguish",
     "entity.player.hurt", "entity.player.hurt_on_fire", "entity.player.hurt_drown",
     "entity.player.small_fall", "entity.player.big_fall", "entity.player.death",
-    "ui.button.click",
+    "ui.button.click", "ui.toast.in",
     "entity.player.splash", "entity.player.splash.high_speed", "entity.player.swim",
     "ambient.underwater.enter", "ambient.underwater.exit", "ambient.underwater.loop",
     "block.water.ambient", "entity.lightning_bolt.thunder",

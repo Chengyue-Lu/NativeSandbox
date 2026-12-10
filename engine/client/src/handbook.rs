@@ -1,3 +1,8 @@
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+
 use engine_core::{Game, StoneAgeProgress, StoneAgeTask as Task, content::Item};
 use winit::dpi::PhysicalPosition;
 
@@ -157,6 +162,115 @@ fn node(task: Task) -> &'static Node {
         .iter()
         .find(|n| n.task == task)
         .expect("every task has a node")
+}
+
+#[derive(Default)]
+pub(crate) struct CompletionToasts {
+    waiting: VecDeque<Task>,
+    showing: Option<(Task, Instant)>,
+}
+
+impl CompletionToasts {
+    const SLIDE: Duration = Duration::from_millis(450);
+    const HOLD: Duration = Duration::from_secs(5);
+
+    pub fn enqueue(&mut self, tasks: impl IntoIterator<Item = Task>) {
+        self.waiting.extend(tasks);
+    }
+
+    fn frame(&mut self, now: Instant) -> Option<(Task, f32, bool)> {
+        let duration = Self::SLIDE * 2 + Self::HOLD;
+        let started = self
+            .showing
+            .is_none_or(|(_, at)| now.saturating_duration_since(at) >= duration);
+        if started {
+            self.showing = self.waiting.pop_front().map(|task| (task, now));
+        }
+        let (task, at) = self.showing?;
+        let age = now.saturating_duration_since(at);
+        let slide = Self::SLIDE.as_secs_f32();
+        let visible = if age < Self::SLIDE {
+            1.0 - (1.0 - age.as_secs_f32() / slide).powi(3)
+        } else if age >= Self::SLIDE + Self::HOLD {
+            1.0 - ((age - Self::SLIDE - Self::HOLD).as_secs_f32() / slide).powi(2)
+        } else {
+            1.0
+        };
+        Some((task, visible, started))
+    }
+
+    /// Returns true on the frame that starts a card so the entrance cue plays once.
+    pub fn draw(
+        &mut self,
+        size: (u32, u32),
+        now: Instant,
+        minimap: bool,
+        overlay: &mut Vec<super::HudVertex>,
+    ) -> bool {
+        let Some((task, visible, started)) = self.frame(now) else {
+            return false;
+        };
+        let viewport = [size.0 as f32, size.1 as f32];
+        let scale = super::overlay_scale(viewport[0]);
+        let width = (184.0 * scale).min((viewport[0] - 12.0 * scale).max(0.0));
+        let height = 43.0 * scale;
+        let x = viewport[0] - (width + 9.0 * scale) * visible;
+        let y = if minimap {
+            let [_, top, _, side] = super::minimap_rect(size);
+            top + side + 8.0 * scale
+        } else {
+            10.0 * scale
+        };
+        let mut canvas = Canvas {
+            size: viewport,
+            scale,
+            vertices: std::mem::take(overlay),
+        };
+        canvas.soft_rect(
+            [x + scale, y + 2.0 * scale, width, height],
+            4.0 * scale,
+            [0.0, 0.0, 0.0, 0.45],
+        );
+        canvas.soft_rect([x, y, width, height], 4.0 * scale, [0.23, 0.30, 0.26, 1.0]);
+        canvas.soft_rect(
+            [
+                x + scale,
+                y + scale,
+                width - 2.0 * scale,
+                height - 2.0 * scale,
+            ],
+            3.0 * scale,
+            [0.027, 0.046, 0.048, 0.98],
+        );
+        canvas.rect(
+            x + scale,
+            y + 7.0 * scale,
+            2.0 * scale,
+            height - 14.0 * scale,
+            GOLD,
+        );
+        let icon = [x + 8.0 * scale, y + 8.0 * scale, 27.0 * scale, 27.0 * scale];
+        canvas.soft_rect(icon, 3.0 * scale, [0.075, 0.106, 0.094, 1.0]);
+        let card = node(task);
+        canvas.catalog_icon(
+            [
+                icon[0] + 3.0 * scale,
+                icon[1] + 3.0 * scale,
+                21.0 * scale,
+                21.0 * scale,
+            ],
+            card.icon,
+        );
+        let text_x = x + 42.0 * scale;
+        canvas.text(text_x, y + 8.0 * scale, "进度完成", GOLD);
+        canvas.catalog_text(
+            [text_x, y + 23.0 * scale, width - 49.0 * scale, 13.0 * scale],
+            card.title,
+            TEXT,
+        );
+        *overlay = canvas.vertices;
+        started
+    }
 }
 
 pub(crate) struct View {
@@ -944,6 +1058,26 @@ pub(crate) fn screen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_toasts_animate_and_show_simultaneous_completions_in_order() {
+        let now = Instant::now();
+        let duration = CompletionToasts::SLIDE * 2 + CompletionToasts::HOLD;
+        let mut toasts = CompletionToasts::default();
+        toasts.enqueue([Sowing, Farming]);
+
+        assert_eq!(toasts.frame(now), Some((Sowing, 0.0, true)));
+        let (task, amount, start) = toasts.frame(now + CompletionToasts::SLIDE / 2).unwrap();
+        assert_eq!(task, Sowing);
+        assert!((0.0..1.0).contains(&amount));
+        assert!(!start);
+        assert_eq!(
+            toasts.frame(now + CompletionToasts::SLIDE),
+            Some((Sowing, 1.0, false))
+        );
+        assert_eq!(toasts.frame(now + duration), Some((Farming, 0.0, true)));
+        assert!(toasts.frame(now + duration * 2).is_none());
+    }
 
     #[test]
     fn map_covers_all_tasks_and_keeps_farming_behind_the_world_milestones() {

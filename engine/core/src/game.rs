@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AIR, BlockEdit, BlockPosition, BlockState, DamageKind, DenseSection, FiniteWaterSnapshot,
     Motion, Player, RELAY, RayHit, SECTION_BLOCKS, SECTION_MATERIALS, SectionIndex,
-    SectionPosition, SectionStorage, SmelterModule, Survival, SurvivalAction, World, WorldBounds,
-    block_name,
+    SectionPosition, SectionStorage, SmelterModule, StoneAgeProgress, StoneAgeTask, Survival,
+    SurvivalAction, World, WorldBounds, block_name,
     content::{
         FROSTED_GLASS, FURNACE, FluidKind, HOPPER, Item, LAMP, MODULE_SMELTER, OUTPUT_BIN, STONE,
         WOODEN_BOX, is_solid,
@@ -128,6 +128,9 @@ pub struct GameStep {
     pub drops_expired: usize,
     pub hotbar_pickups: [Option<crate::HotbarPickup>; 9],
     pub picked_up_item: bool,
+    /// Copies of the visible drops with the exact counts accepted by the player's inventory.
+    pub drop_pickups: Vec<crate::GroundDrop>,
+    pub completed_tasks: Vec<StoneAgeTask>,
     pub damage: Option<DamageKind>,
     pub sounds: Vec<WorldSound>,
     pub bin_lids_opened: usize,
@@ -927,7 +930,15 @@ impl Game {
         }
     }
 
+    fn completed_task_mask(&self) -> u16 {
+        self.survival
+            .as_ref()
+            .and_then(Survival::stone_age_progress)
+            .map_or(0, StoneAgeProgress::completion_mask)
+    }
+
     pub fn step(&mut self, mut motion: Motion, actions: &[Action]) -> GameStep {
+        let completed_before = self.completed_task_mask();
         let drops_before = self
             .survival
             .as_ref()
@@ -1243,6 +1254,7 @@ impl Game {
             survival.observe_fluid_profile(&mut fluids);
         }
         self.tick = self.tick.saturating_add(1);
+        let newly_completed = self.completed_task_mask() & !completed_before;
         GameStep {
             changed_sections,
             water_presence_changed,
@@ -1262,7 +1274,12 @@ impl Game {
             drops_burned: objects.drops_burned,
             drops_expired: objects.drops_expired,
             hotbar_pickups: objects.hotbar_pickups,
-            picked_up_item: objects.picked_up_item,
+            picked_up_item: !objects.drop_pickups.is_empty(),
+            drop_pickups: objects.drop_pickups,
+            completed_tasks: StoneAgeTask::ALL
+                .into_iter()
+                .filter(|task| newly_completed & task.bit() != 0)
+                .collect(),
             damage: objects.damage.or(fall_damage),
             sounds,
             bin_lids_opened,

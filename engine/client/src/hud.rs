@@ -541,7 +541,15 @@ impl PackLayout {
             };
             let edge = station.edge().max(1);
             let portable = station == CraftingStation::Player;
-            let (grid_left, grid_top) = if portable { (196, 36) } else { (192, 30) };
+            let (grid_left, grid_top, result_left) = match station {
+                CraftingStation::Player => (196, 36, 308),
+                CraftingStation::Table(_) => {
+                    let grid_width = 2 * pitch + Self::PLAYER_SLOT;
+                    let left = (self.width as usize - grid_width) / 2;
+                    (left, 30, left + grid_width + 30)
+                }
+                _ => (192, 30, 316),
+            };
             let (x, y) = match slot {
                 InventorySlot::Bag(i) if i < 9 => (16 + i * pitch, hotbar_top),
                 InventorySlot::Bag(i) => (16 + (i - 9) % 9 * pitch, main_top + (i - 9) / 9 * pitch),
@@ -550,7 +558,7 @@ impl PackLayout {
                 InventorySlot::Equipment(i) => (16, 16 + i * pitch),
                 InventorySlot::Offhand => (154, 124),
                 InventorySlot::Result if portable => (308, 56),
-                InventorySlot::Result => (316, grid_top + (edge - 1) * pitch / 2),
+                InventorySlot::Result => (result_left, grid_top + (edge - 1) * pitch / 2),
                 _ => unreachable!("Slot is outside the aligned inventory layout"),
             };
             let size = Self::PLAYER_SLOT as f32 * self.scale;
@@ -591,12 +599,20 @@ impl PackLayout {
         ]
     }
 
+    fn shows_player(station: CraftingStation) -> bool {
+        matches!(
+            station,
+            CraftingStation::Player | CraftingStation::FarmTable(_) | CraftingStation::Mortar(_)
+        )
+    }
+
     fn slots(station: CraftingStation) -> impl Iterator<Item = InventorySlot> {
         let edge = station.edge();
         let storage_slots = station.storage_rows() * 9;
         let furnace = matches!(station, CraftingStation::Furnace(_));
         let kiln = matches!(station, CraftingStation::Kiln(_));
         let container = storage_slots != 0 || furnace || kiln;
+        let player_slots = Self::shows_player(station);
         (0..36)
             .map(InventorySlot::Bag)
             .chain((0..storage_slots).map(InventorySlot::Chest))
@@ -606,12 +622,9 @@ impl PackLayout {
                     .filter(move |i| i / 3 < edge && i % 3 < edge)
                     .map(InventorySlot::Grid),
             )
-            .chain((0..if container { 0 } else { 4 }).map(InventorySlot::Equipment))
-            .chain(
-                [InventorySlot::Offhand, InventorySlot::Result]
-                    .into_iter()
-                    .filter(move |_| !container),
-            )
+            .chain((0..if player_slots { 4 } else { 0 }).map(InventorySlot::Equipment))
+            .chain(player_slots.then_some(InventorySlot::Offhand))
+            .chain((!container).then_some(InventorySlot::Result))
     }
 
     fn kiln_guide_rect(&self, help: bool) -> [f32; 4] {
@@ -2922,6 +2935,45 @@ impl Canvas {
         );
     }
 
+    fn crafting_arrow(&mut self, [start, y, tip]: [f32; 3], progress: f32) {
+        let s = self.scale;
+        if tip <= start {
+            return;
+        }
+        let head = tip - (5.0 * s).min((tip - start) * 0.48);
+        let half_height = 4.5 * s;
+        let shaft = 3.0 * s;
+        let base = [0.205, 0.202, 0.190, 1.0];
+        self.rect(start, y - shaft * 0.5, head - start, shaft, base);
+        self.polygon(
+            &[[head, y - half_height], [tip, y], [head, y + half_height]],
+            base,
+        );
+
+        let filled = start + (tip - start) * progress.clamp(0.0, 1.0);
+        if filled > start {
+            self.rect(
+                start,
+                y - shaft * 0.5,
+                filled.min(head) - start,
+                shaft,
+                ACTIVE,
+            );
+        }
+        if filled > head {
+            let edge = half_height * (tip - filled) / (tip - head);
+            self.polygon(
+                &[
+                    [head, y - half_height],
+                    [filled, y - edge],
+                    [filled, y + edge],
+                    [head, y + half_height],
+                ],
+                ACTIVE,
+            );
+        }
+    }
+
     fn pack(
         &mut self,
         game: &Game,
@@ -3109,6 +3161,40 @@ impl Canvas {
                 label,
             );
         } else if station.edge() > 0 {
+            let [result_x, result_y, _, result_h] = layout.slot(station, InventorySlot::Result);
+            let grid_title = match station {
+                CraftingStation::Player => Some("Crafting"),
+                CraftingStation::FarmTable(_) => Some("Farm table"),
+                CraftingStation::Mortar(_) => Some("Stone mortar"),
+                _ => None,
+            };
+            if let Some(title) = grid_title {
+                let [craft_x, craft_y, _, _] = layout.slot(station, InventorySlot::Grid(0));
+                self.text(craft_x, craft_y - 18.0 * s, title, [0.10, 0.10, 0.09, 1.0]);
+            }
+            let [input_x, _, input_w, _] =
+                layout.slot(station, InventorySlot::Grid(station.edge() - 1));
+            let input_edge = input_x + input_w;
+            let arrow_y = result_y + result_h * 0.5;
+            let arrow_center = (input_edge + result_x) * 0.5;
+            let half_arrow = ((result_x - input_edge) * 0.5 - 2.0 * s).min(8.5 * s);
+            let progress = bench.map_or(0.0, |job| {
+                if job.remaining == 0 {
+                    if job.output.is_some() { 1.0 } else { 0.0 }
+                } else {
+                    f32::from(job.elapsed) / f32::from(job.duration())
+                }
+            });
+            self.crafting_arrow(
+                [
+                    arrow_center - half_arrow,
+                    arrow_y,
+                    arrow_center + half_arrow,
+                ],
+                progress,
+            );
+        }
+        if PackLayout::shows_player(station) {
             let [equipment_x, preview_y, slot_width, _] =
                 layout.slot(station, InventorySlot::Equipment(0));
             let preview_x = equipment_x + slot_width + PackLayout::PREVIEW_GAP as f32 * s;
@@ -3131,42 +3217,6 @@ impl Canvas {
                 ],
                 2.0 * s,
                 [0.008, 0.011, 0.014, 1.0],
-            );
-            let [result_x, result_y, _, result_h] = layout.slot(station, InventorySlot::Result);
-            let grid_title = match station {
-                CraftingStation::Player => Some("Crafting"),
-                CraftingStation::FarmTable(_) => Some("Farm table"),
-                CraftingStation::Mortar(_) => Some("Stone mortar"),
-                _ => None,
-            };
-            if let Some(title) = grid_title {
-                let [craft_x, craft_y, _, _] = layout.slot(station, InventorySlot::Grid(0));
-                self.text(craft_x, craft_y - 18.0 * s, title, [0.10, 0.10, 0.09, 1.0]);
-            }
-            let [input_x, _, input_w, _] =
-                layout.slot(station, InventorySlot::Grid(station.edge() - 1));
-            let input_edge = input_x + input_w;
-            let arrow_y = result_y + result_h * 0.5;
-            let arrow_center = (input_edge + result_x) * 0.5;
-            let half_arrow = ((result_x - input_edge) * 0.5 - 2.0 * s).min(8.5 * s);
-            let arrow_tip = arrow_center + half_arrow;
-            let arrow_head = arrow_tip - 5.0 * s;
-            let arrow = [0.205, 0.202, 0.190, 1.0];
-            let arrow_start = arrow_center - half_arrow;
-            self.rect(
-                arrow_start,
-                arrow_y - s,
-                arrow_head - arrow_start,
-                2.0 * s,
-                arrow,
-            );
-            self.polygon(
-                &[
-                    [arrow_head, arrow_y - 4.0 * s],
-                    [arrow_tip, arrow_y],
-                    [arrow_head, arrow_y + 4.0 * s],
-                ],
-                arrow,
             );
             let [cx, cy] = [
                 preview_x + preview_width * 0.5,
@@ -3197,29 +3247,18 @@ impl Canvas {
             }
         }
         let result = bench.map_or_else(|| work.result(station), |job| job.output);
-        let order_x = x + 193.0 * s;
+        let order_x = if matches!(station, CraftingStation::Table(_)) {
+            layout.slot(station, InventorySlot::Grid(0))[0]
+        } else {
+            x + 193.0 * s
+        };
         let baseline = y + 138.0 * s;
         let text_color = [0.10, 0.10, 0.09, 1.0];
         if let Some(job) = bench {
-            let progress = f32::from(job.elapsed) / f32::from(job.duration());
             let caption = format!("{}/{} done", job.completed, job.completed + job.remaining);
             self.text(order_x, baseline, &caption, text_color);
             if job.remaining != 0 {
                 self.text(order_x + 64.0 * s, baseline, "RMB cancel", text_color);
-                self.rect(
-                    order_x,
-                    baseline + 12.0 * s,
-                    125.0 * s,
-                    3.0 * s,
-                    [0.2, 0.22, 0.22, 1.0],
-                );
-                self.rect(
-                    order_x,
-                    baseline + 12.0 * s,
-                    125.0 * s * progress,
-                    3.0 * s,
-                    ACTIVE,
-                );
             }
         } else if let Some((batches, ticks)) = work.bench_preview(station) {
             let seconds = f32::from(ticks) / 20.0;
@@ -4211,21 +4250,23 @@ mod icon_tests {
             CraftingStation::FarmTable(engine_core::BlockPosition([0, 0, 0])),
         ] {
             let layout = PackLayout::new([976.0, 730.0], station);
-            let equipment = layout.slot(station, InventorySlot::Equipment(0));
             let result = layout.slot(station, InventorySlot::Result);
-            let offhand = layout.slot(station, InventorySlot::Offhand);
             let first_input = layout.slot(station, InventorySlot::Grid(0));
-            assert_eq!(equipment[0], layout.slot(station, InventorySlot::Bag(9))[0]);
-            let result_offset = if station == CraftingStation::Player {
-                4.0 * layout.scale
+            if PackLayout::shows_player(station) {
+                let equipment = layout.slot(station, InventorySlot::Equipment(0));
+                let offhand = layout.slot(station, InventorySlot::Offhand);
+                assert_eq!(equipment[0], layout.slot(station, InventorySlot::Bag(9))[0]);
+                assert!(offhand[0] + offhand[2] + 3.0 * layout.scale <= first_input[0]);
             } else {
-                12.0 * layout.scale
-            };
-            assert_eq!(
-                result[0] - layout.slot(station, InventorySlot::Bag(17))[0],
-                result_offset
-            );
-            assert!(offhand[0] + offhand[2] + 3.0 * layout.scale <= first_input[0]);
+                let last_input = layout.slot(station, InventorySlot::Grid(2));
+                let grid_center = (first_input[0] + last_input[0] + last_input[2]) * 0.5;
+                assert_eq!(grid_center, layout.left + layout.width * layout.scale * 0.5);
+                assert!(result[0] > last_input[0] + last_input[2]);
+                assert!(!PackLayout::slots(station).any(|slot| matches!(
+                    slot,
+                    InventorySlot::Equipment(_) | InventorySlot::Offhand
+                )));
+            }
             for slot in PackLayout::slots(station) {
                 let [x, y, w, h] = layout.slot(station, slot);
                 let pointer = PhysicalPosition::new(f64::from(x + w / 2.0), f64::from(y + h / 2.0));

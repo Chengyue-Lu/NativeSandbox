@@ -529,6 +529,8 @@ struct App {
     material: usize,
     hotbar_slide: Option<HotbarSlide>,
     pickup_pops: [Option<PickupPop>; 9],
+    pickup_flights: Vec<mesh::PickupFlight>,
+    completion_toasts: hud::handbook::CompletionToasts,
     audio: Option<audio::WorldAudio>,
     recipe: usize,
     recipes_open: bool,
@@ -922,15 +924,30 @@ impl App {
             self.animation.hurt_tint(now),
             submerged,
         );
-        if self.game.is_geology()
+        let minimap_visible = self.game.is_geology()
             && !self.show_debug
             && self.inventory.is_none()
             && self.pause_menu.is_none()
             && !sleeping
-            && !self.rest_menu
-        {
+            && !self.rest_menu;
+        if minimap_visible {
             self.minimap
                 .append(loaded.renderer.size(), &self.map, anchor, &mut overlay);
+        }
+        if self.pause_menu.is_none()
+            && !sleeping
+            && !self.rest_menu
+            && self.capture.is_none()
+            && self.profile.is_none()
+            && self.completion_toasts.draw(
+                loaded.renderer.size(),
+                now,
+                minimap_visible,
+                &mut overlay,
+            )
+            && let Some(audio) = &mut self.audio
+        {
+            audio.advancement();
         }
         overlay.extend(hud::rest_panel(
             loaded.renderer.size(),
@@ -949,6 +966,11 @@ impl App {
             ));
             instances
         });
+        drops.extend(
+            self.pickup_flights
+                .iter()
+                .filter_map(|flight| flight.instance(self.game.tick(), blend, actor)),
+        );
         drops.extend(
             self.mining_particles.iter().map(|particle| {
                 particle.instance(blend, |point| loaded.renderer.point_light(point))
@@ -1454,6 +1476,17 @@ impl App {
             motion.held_slot = Some(self.material);
         }
         let step = self.game.step(motion, &actions);
+        let tick = self.game.tick();
+        self.pickup_flights.retain(|flight| flight.active(tick));
+        let capacity = mesh::PickupFlight::LIMIT - self.pickup_flights.len();
+        self.pickup_flights.extend(
+            step.drop_pickups
+                .iter()
+                .filter_map(|drop| mesh::PickupFlight::new(drop, tick))
+                .take(capacity),
+        );
+        self.completion_toasts
+            .enqueue(step.completed_tasks.iter().copied());
         if !self.rest_menu
             && self
                 .game
@@ -3768,6 +3801,8 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         material: 0,
         hotbar_slide: None,
         pickup_pops: [None; 9],
+        pickup_flights: Vec::new(),
+        completion_toasts: hud::handbook::CompletionToasts::default(),
         audio,
         recipe: 0,
         recipes_open: false,

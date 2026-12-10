@@ -54,7 +54,7 @@ pub(crate) struct ObjectActivity {
     pub drops_burned: usize,
     pub drops_expired: usize,
     pub hotbar_pickups: [Option<HotbarPickup>; 9],
-    pub picked_up_item: bool,
+    pub drop_pickups: Vec<GroundDrop>,
     pub damage: Option<DamageKind>,
 }
 
@@ -337,7 +337,7 @@ impl StoneAgeTask {
         Self::Crossbreeding,
     ];
 
-    const fn bit(self) -> u16 {
+    pub(crate) const fn bit(self) -> u16 {
         1 << (self as u8)
     }
 }
@@ -411,6 +411,13 @@ impl StoneAgeProgress {
             FruitPlate => self.first_fruit_plate.is_some(),
             Crossbreeding => self.first_crossbreeding.is_some(),
         }
+    }
+
+    pub(crate) fn completion_mask(&self) -> u16 {
+        StoneAgeTask::ALL
+            .into_iter()
+            .filter(|&task| self.achieved(task))
+            .fold(0, |mask, task| mask | task.bit())
     }
 
     pub fn favorite(&self, task: StoneAgeTask) -> bool {
@@ -4113,30 +4120,28 @@ impl Survival {
                 activity.drops_burned += 1;
                 return false;
             }
-            let [x, y, z] = drop.center();
-            let [px, py, pz] = player.feet;
-            if alive
-                && drop.lockout == 0
-                && (x - px).powi(2) + (z - pz).powi(2) < 0.81
-                && (-0.45..=1.35).contains(&(y - py))
-            {
+            if alive && drop.lockout == 0 && player.reaches_drop(drop.center()) {
                 let count = drop.stack.count;
                 drop.stack.count = self.inventory.deposit(drop.stack);
-                let picked_up = drop.stack.count < count;
-                activity.picked_up_item |= picked_up;
-                if picked_up
-                    && progress.first_seed_trip.is_none()
-                    && let Some(source) = drop.wild_seed_source
-                    && let Some(seed) = drop.stack.seed_line()
-                    && !progress
-                        .seed_sources
-                        .iter()
-                        .any(|entry| entry.crop == seed.crop)
-                {
-                    progress.seed_sources.push(SeedTrip {
-                        crop: seed.crop,
-                        source,
+                let picked_up = count - drop.stack.count;
+                if picked_up != 0 {
+                    activity.drop_pickups.push(GroundDrop {
+                        stack: drop.stack.with_count(picked_up),
+                        ..*drop
                     });
+                    if progress.first_seed_trip.is_none()
+                        && let Some(source) = drop.wild_seed_source
+                        && let Some(seed) = drop.stack.seed_line()
+                        && !progress
+                            .seed_sources
+                            .iter()
+                            .any(|entry| entry.crop == seed.crop)
+                    {
+                        progress.seed_sources.push(SeedTrip {
+                            crop: seed.crop,
+                            source,
+                        });
+                    }
                 }
             }
             drop.stack.count != 0
@@ -5277,6 +5282,14 @@ mod tests {
 
         let pickup = game.step(Motion::default(), &[]);
         assert!(pickup.picked_up_item);
+        assert_eq!(
+            pickup
+                .drop_pickups
+                .iter()
+                .map(|drop| drop.stack)
+                .collect::<Vec<_>>(),
+            [Stack::new(Item::Paper, 1), Stack::new(Item::Stone, 2)]
+        );
         let mut expected = [None; 9];
         expected[3] = Some(HotbarPickup::StackIncreased);
         expected[7] = Some(HotbarPickup::NewStack);
@@ -5318,12 +5331,52 @@ mod tests {
             let mut game = Game::restore(fixture).unwrap();
             let first = game.step(Motion::default(), &[]);
             assert_eq!(first.picked_up_item, main_bag_has_room);
+            assert_eq!(first.drop_pickups.len(), usize::from(main_bag_has_room));
+            if let Some(pickup) = first.drop_pickups.first() {
+                assert_eq!(pickup.stack, Stack::new(Item::Stone, 1));
+                assert_eq!(
+                    pickup.center(),
+                    game.survival().unwrap().drops()[0].center()
+                );
+            }
             assert_eq!(first.hotbar_pickups, [None; 9]);
             let remaining = game.survival().unwrap().drops()[0].stack.count;
             assert_eq!(remaining, 2 - u16::from(main_bag_has_room));
             assert!(!game.step(Motion::default(), &[]).picked_up_item);
         }
     }
+    #[test]
+    fn pickup_starts_only_when_the_player_reaches_the_drop() {
+        let mut fixture = Game::runtime_lab().snapshot();
+        let mode = fixture.survival.as_mut().unwrap();
+        let drop = mode.spawn_drop(BlockPosition([6, 1, 9]), Stack::new(Item::Paper, 1), 0);
+        let [x, _, z] = drop.center();
+        fixture.player.feet = [x - 1.9, 1.0, z];
+        let mut game = Game::restore(fixture).unwrap();
+        assert!(game.step(Motion::default(), &[]).drop_pickups.is_empty());
+        assert_eq!(game.survival().unwrap().drops().len(), 1);
+
+        let mut near = game.snapshot();
+        near.player.feet = [x - 1.68, 1.0, z];
+        let mut game = Game::restore(near).unwrap();
+        let pickup = game.step(Motion::default(), &[]);
+        assert_eq!(pickup.drop_pickups.len(), 1);
+        assert_eq!(pickup.drop_pickups[0].stack, Stack::new(Item::Paper, 1));
+        assert!(game.survival().unwrap().drops().is_empty());
+        assert!(game.step(Motion::default(), &[]).drop_pickups.is_empty());
+    }
+
+    #[test]
+    fn pickup_reaches_eye_height_and_checks_distance_from_the_body() {
+        let mut player = Game::runtime_lab().player();
+        player.feet = [0.0, 0.0, 0.0];
+        assert!(player.reaches_drop([1.67, 1.6, 0.0]));
+        assert!(player.reaches_drop([0.0, 0.9, 1.65]));
+        assert!(!player.reaches_drop([1.9, 0.9, 0.0]));
+        assert!(!player.reaches_drop([1.42, 1.2, 1.42]));
+        assert!(!player.reaches_drop([0.0, 3.4, 0.0]));
+    }
+
     use crate::content::recipe_entries;
     use crate::{Action, Game, Motion, SECTION_BLOCKS, SectionIndex, content::SHALLOW_FLOW_MAX};
 

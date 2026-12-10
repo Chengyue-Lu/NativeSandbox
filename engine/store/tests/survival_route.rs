@@ -624,7 +624,7 @@ fn geology_generator_and_terrain_edits_survive_sqlite() {
 }
 
 #[test]
-fn stone_age_world_keeps_its_player_recipes_and_one_ration_after_reopening() {
+fn stone_age_world_keeps_its_player_recipes_and_reports_new_tasks_once() {
     use InventorySlot::{Bag, Grid, Result};
     let mut game = Game::stone_age_world(1122);
     assert!(game.is_stone_age());
@@ -653,6 +653,7 @@ fn stone_age_world_keeps_its_player_recipes_and_one_ration_after_reopening() {
                 "" | "Workbench order started" | "Workbench output taken"
             )]
         ));
+        step.completed_tasks
     };
     apply(&mut game, SlotAction::Click(Bag(fiber), false));
     apply(&mut game, SlotAction::Click(Grid(0), true));
@@ -709,21 +710,34 @@ fn stone_age_world_keeps_its_player_recipes_and_one_ration_after_reopening() {
             .first_tool
             .is_none()
     );
-    apply(&mut reopened, SlotAction::Click(Bag(food), false));
-    apply(&mut reopened, SlotAction::Quick(Result));
+    assert!(apply(&mut reopened, SlotAction::Click(Bag(food), false)).is_empty());
+    assert_eq!(
+        apply(&mut reopened, SlotAction::Quick(Result)),
+        [engine_core::StoneAgeTask::Tool]
+    );
+    assert!(
+        reopened
+            .step(Motion::default(), &[])
+            .completed_tasks
+            .is_empty()
+    );
     assert_eq!(count(&reopened, Item::CrudeStoneTool), 1);
     store.save(&reopened).unwrap();
+    let mut loaded = store.load().unwrap().unwrap();
     assert!(
-        store
-            .load()
-            .unwrap()
-            .unwrap()
+        loaded
             .survival()
             .unwrap()
             .stone_age_progress()
             .unwrap()
             .first_tool
             .is_some()
+    );
+    assert!(
+        loaded
+            .step(Motion::default(), &[])
+            .completed_tasks
+            .is_empty()
     );
 }
 

@@ -514,6 +514,17 @@ impl Player {
         )
     }
 
+    pub(crate) fn reaches_drop(self, position: [f32; 3]) -> bool {
+        const PICKUP_REACH: f32 = 1.5;
+        let (min, max) = self.bounds();
+        position
+            .into_iter()
+            .enumerate()
+            .map(|(axis, point)| (point - point.clamp(min[axis], max[axis])).powi(2))
+            .sum::<f32>()
+            <= PICKUP_REACH * PICKUP_REACH
+    }
+
     fn height(self) -> f32 {
         if self.swimming {
             SWIM_HEIGHT

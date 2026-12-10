@@ -324,6 +324,11 @@ impl WorldAudio {
         self.play("block.fire.extinguish", roll, 0.5, pitch);
     }
 
+    pub fn advancement(&mut self) {
+        let roll = self.draw();
+        self.play("ui.toast.in", roll, 0.85, 1.0);
+    }
+
     pub fn pickup(&mut self) {
         let pitch = (self.unit() - self.unit()) * 1.4 + 2.0;
         let roll = self.draw();
