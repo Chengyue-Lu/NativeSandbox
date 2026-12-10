@@ -977,7 +977,7 @@ impl Game {
         let drops_spawned = drops_after.0.wrapping_sub(drops_before.0) as usize;
         let mut removed_sections = Vec::new();
         if let (Some(stream), Some(survival), Some(center)) =
-            (&mut self.stream, &self.survival, center)
+            (&mut self.stream, &mut self.survival, center)
         {
             stream.retained.extend(
                 self.world
@@ -988,6 +988,9 @@ impl Game {
             let next_center = stream_center(self.player);
             if next_center != center {
                 removed_sections = stream.evict_sections(&mut self.world, survival, next_center);
+                if !removed_sections.is_empty() {
+                    survival.fluid_sections_evicted();
+                }
             }
         }
         if let Some(survival) = &self.survival {

@@ -13,8 +13,8 @@ use crate::{
         DIRT, FARMLAND, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, HOPPER, IRON_ORE, Inventory,
         Item, LAVA_SOURCE, LOG, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS, SAND, SIGNAL_SWITCH,
         SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SNOW, SPRING, STONE, Stack, TUFF,
-        WILD_GRASS, catalog_items, is_flow, is_flower, is_sapling, is_solid, plantable_soil,
-        recipe_by_id, replaceable_vegetation,
+        WILD_GRASS, catalog_items, is_flow, is_flower, is_sapling, is_signal_wire, is_solid,
+        plantable_soil, recipe_by_id, replaceable_vegetation,
     },
     crop::{CropKind, is_cultivated_crop, is_ripe_crop},
     fire::{self, FireActivity, FireTicks},
@@ -1815,6 +1815,7 @@ impl Survival {
         self.rules.signals.sections_loaded(added);
         for position in self.rules.sand.tick(player, world, changed) {
             self.rules.terrain_changed(world, changed, position);
+            self.rules.fluid.outlet_topology_changed(position, world);
         }
         let (edits, activity) = self
             .rules
@@ -1866,6 +1867,11 @@ impl Survival {
                     .replace(position, world.block(position) == Some(FIRE));
             }
             self.rules.terrain_changed(world, changed, position);
+            if world.block(position).is_some_and(|state| {
+                !is_signal_wire(state) && !matches!(state, ACTUATOR | ACTUATOR_ON)
+            }) {
+                self.rules.fluid.outlet_topology_changed(position, world);
+            }
         }
         (activity, fire)
     }
@@ -1876,6 +1882,10 @@ impl Survival {
 
     pub(crate) fn observe_fluid_profile(&self, activity: &mut FluidActivity) {
         self.rules.fluid.observe(activity);
+    }
+
+    pub(crate) fn fluid_sections_evicted(&mut self) {
+        self.rules.fluid.clear_incoming();
     }
 
     fn grow_saplings(
@@ -2143,9 +2153,22 @@ impl WorldRules {
         changed: &mut BTreeSet<SectionPosition>,
         edits: &[BlockEdit],
     ) {
+        // Water level changes use local notices. A changed barrier can redirect more distant flow.
+        let outlet_changes: Vec<_> = edits
+            .iter()
+            .filter_map(|edit| {
+                let before = world.block(edit.position)?;
+                let barrier =
+                    |state| FluidKind::at(state).is_none() && !matches!(state, AIR | FIRE);
+                (barrier(before) != barrier(edit.state)).then_some(edit.position)
+            })
+            .collect();
         self.sand.apply(world, changed, edits);
         for edit in edits {
             self.terrain_changed(world, changed, edit.position);
+        }
+        for position in outlet_changes {
+            self.fluid.outlet_topology_changed(position, world);
         }
     }
 
@@ -2949,6 +2972,44 @@ mod tests {
         assert_eq!(world.block(wire), Some(SIGNAL_WIRE));
         assert_eq!(world.block(actuator), Some(ACTUATOR));
         assert_eq!(world.block(destination), Some(STONE));
+    }
+
+    #[test]
+    fn opening_a_gate_reaches_idle_water_across_the_storage_boundary() {
+        let source = BlockPosition([15, 2, 6]);
+        let east = BlockPosition([16, 2, 6]);
+        let west = BlockPosition([14, 2, 6]);
+        let gate = BlockPosition([18, 1, 6]);
+        let mut world = World::<DenseSection>::new([source.split().0, east.split().0]);
+        let mut floor: Vec<_> = (9..=21)
+            .flat_map(|x| {
+                (0..=12).map(move |z| BlockEdit {
+                    position: BlockPosition([x, 1, z]),
+                    state: STONE,
+                })
+            })
+            .collect();
+        floor.push(BlockEdit {
+            position: source,
+            state: SPRING,
+        });
+        world.apply(&floor).unwrap();
+        let mut survival = Survival::new(1122);
+        let player = Game::runtime_lab().player();
+        let mut changed = BTreeSet::new();
+        survival.rules.apply(
+            &mut world,
+            &mut changed,
+            &[BlockEdit {
+                position: gate,
+                state: AIR,
+            }],
+        );
+        for tick in 1..=5 {
+            survival.tick_world_rules(tick, player, &mut world, &mut changed, &[], &mut Vec::new());
+        }
+        assert_eq!(world.block(east), Some(FluidKind::Water.flow_state(7)));
+        assert_eq!(world.block(west), Some(AIR));
     }
 
     #[test]

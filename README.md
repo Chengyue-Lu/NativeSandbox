@@ -517,6 +517,26 @@ cargo build --release --locked -p engine-store --example baseline
 python -X utf8 tools/pressure/run.py artifacts/runs/fluid-fairness-recheck --group target --load chests --count 1000 --timing sync --seconds 40 --stress fluid --quantity 100000
 ```
 
+## 流体落口搜索与邻面供给
+
+落口搜索逐层访问可达位置，同一最短距离上的入口方向合并为方向掩码。水和岩浆各用原有搜索范围，平底全无落口时保留可流通的侧面。比较测试覆盖两种流体、障碍、平底及并列路径。只改搜索的回放与基线使用相同动作，SQLite 世界元数据和全部 5,244 个分段一致。 [搜索实现](engine/core/src/fluid.rs#L751)
+
+一个正在处理的格可以缓存上方与四侧的邻面供给。方块修改时直接发布新值，源格撤除时只清除对应面的供给，液位继续使用有效的最强侧向输入。坡面仍用相邻液位算同一个角点。打开较远的落口或更改支撑时，唤醒搜索范围内的流体接收格。分段装卸会清除可重建的邻面缓存，存档继续保存权威格状态和任务坐标。 [供给实现](engine/core/src/fluid.rs#L23) · [地形更新](engine/core/src/survival.rs#L2145) · [坡面角点](engine/client/src/mesh.rs#L879)
+
+3 万格停供复测沿用 15 秒预热、40 秒采样、2,252 个源格，以及撤完源格后 18.2 秒的观察窗。
+
+| 实现 | 每 Tick 候选上限 | Tick P99 | 快转 P99 | 期末积压 | 期末流动液体格 |
+|---|---:|---:|---:|---:|---:|
+| 区域轮转基线 | 256 | 6.00 ms | 8.84 ms | 25,652 | 25,815 |
+| 有界去重搜索 | 256 | 2.42 ms | 6.78 ms | 25,652 | 25,815 |
+| 去重搜索与邻面供给 | 256 | 2.85 ms | 6.82 ms | 25,626 | 25,902 |
+| 去重搜索与邻面供给 | 512 | 3.27 ms | 6.77 ms | 17,329 | 13,412 |
+| 去重搜索与邻面供给 | 1,024 | 5.71 ms | 7.20 ms | 0 | 0 |
+
+1,024 项的停供组在撤完最后一个源格后第 259 Tick 排空队列，用时 12.95 秒。期末流动水和流动岩浆均为零。 [旧版停供](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [只改搜索](artifacts/runs/fluid-outlet-search/outlets-only/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [邻面供给 256](artifacts/runs/fluid-outlet-search/offers-256/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [邻面供给 512](artifacts/runs/fluid-outlet-search/offers-512/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [邻面供给 1,024](artifacts/runs/fluid-outlet-search/offers-1024/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json)
+
+10 万格持续供流的同口径回放采用 1,024 项预算，平均 163.4 FPS，快转 P99 为 7.35 ms，Tick P99 为 4.52 ms。相比 256 项的区域轮转基线，期末积压从 75,168 项降到 10,672 项，最久就绪等待从 23.70 秒降至 0.80 秒。两场景均通过物料核对与存档复开。分支采用 1,024 项作为固定预算，普通候选保留末四分之一。 [10 万格复测](artifacts/runs/fluid-outlet-search/offers-1024/target-chests-1000-sync-40-fluid-100000/summary.json)
+
 ## 本轮诊断样本
 
 本轮六阶段基线的工作区 76 项测试、格式和严格 Clippy 均通过。窗口回归使用独立存档完成，并用同一存档在 DX12 与 Vulkan 呈现、缩放和重开。

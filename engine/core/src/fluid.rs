@@ -10,7 +10,7 @@ use crate::{
     content::{COBBLESTONE, FIRE, FluidKind, OBSIDIAN, STONE, is_flow},
 };
 
-const UPDATES_PER_TICK: usize = 256;
+const UPDATES_PER_TICK: usize = 1_024;
 const READY_RESERVE: usize = UPDATES_PER_TICK / 4;
 const READY_REGION_EDGE: i32 = 16;
 const READY_REGION_BATCH: usize = 8;
@@ -19,6 +19,39 @@ const LAVA_DELAY: u64 = 30;
 const HORIZONTAL: [[i32; 3]; 4] = [[-1, 0, 0], [0, 0, -1], [0, 0, 1], [1, 0, 0]];
 const UP: [i32; 3] = [0, 1, 0];
 const DOWN: [i32; 3] = [0, -1, 0];
+const INPUT_FACES: [[i32; 3]; 5] = [
+    UP,
+    HORIZONTAL[0],
+    HORIZONTAL[1],
+    HORIZONTAL[2],
+    HORIZONTAL[3],
+];
+const MAX_CACHED_INPUTS: usize = 65_536;
+const WATER_REACH: u8 = 5;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FaceOffer {
+    kind: Option<FluidKind>,
+    strength: u8,
+    source: bool,
+}
+
+impl From<BlockState> for FaceOffer {
+    fn from(state: BlockState) -> Self {
+        let kind = FluidKind::at(state);
+        Self {
+            kind,
+            strength: kind.map_or(0, |kind| kind.strength(state) as u8),
+            source: kind.is_some_and(|kind| kind.is_source(state)),
+        }
+    }
+}
+
+type IncomingOffers = [Option<FaceOffer>; INPUT_FACES.len()];
+
+fn sample_offers(world: &World<DenseSection>, position: BlockPosition) -> IncomingOffers {
+    INPUT_FACES.map(|offset| sample(world, position, offset).map(FaceOffer::from))
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FluidActivity {
@@ -178,7 +211,7 @@ fn ready_region(BlockPosition([x, _, z]): BlockPosition) -> [i32; 2] {
     ]
 }
 
-#[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub(crate) struct FluidTicks {
     queued: ReadyFluids,
     waiting: BTreeSet<BlockPosition>,
@@ -198,7 +231,22 @@ pub(crate) struct FluidTicks {
     ready_after: Option<BlockPosition>,
     #[serde(skip)]
     profile: Option<FluidProfile>,
+    #[serde(skip)]
+    incoming: HashMap<[i32; 3], IncomingOffers>,
 }
+
+impl PartialEq for FluidTicks {
+    fn eq(&self, other: &Self) -> bool {
+        self.queued == other.queued
+            && self.waiting == other.waiting
+            && self.deferred == other.deferred
+            && self.water_deferred == other.water_deferred
+            && self.ready_after == other.ready_after
+            && self.profile == other.profile
+    }
+}
+
+impl Eq for FluidTicks {}
 
 impl Clone for FluidTicks {
     fn clone(&self) -> Self {
@@ -210,11 +258,31 @@ impl Clone for FluidTicks {
             ready_after: self.ready_after,
             // World snapshots keep simulation state only.
             profile: None,
+            incoming: HashMap::new(),
         }
     }
 }
 
 impl FluidTicks {
+    fn offers_at(
+        &mut self,
+        world: &World<DenseSection>,
+        position: BlockPosition,
+    ) -> IncomingOffers {
+        if let Some(&offers) = self.incoming.get(&position.0) {
+            return offers;
+        }
+        let offers = sample_offers(world, position);
+        if self.incoming.len() < MAX_CACHED_INPUTS {
+            self.incoming.insert(position.0, offers);
+        }
+        offers
+    }
+
+    pub(crate) fn clear_incoming(&mut self) {
+        self.incoming.clear();
+    }
+
     pub(crate) fn enable_profile(&mut self, tick: u64) {
         let mut profile = FluidProfile {
             tick,
@@ -265,6 +333,14 @@ impl FluidTicks {
     }
 
     pub(crate) fn notice(&mut self, position: BlockPosition, world: &World<DenseSection>) {
+        let offer = sample(world, position, [0; 3]).map(FaceOffer::from);
+        for (face, [x, y, z]) in INPUT_FACES.into_iter().enumerate() {
+            if let Some(target) = position.checked_offset([-x, -y, -z])
+                && let Some(inputs) = self.incoming.get_mut(&target.0)
+            {
+                inputs[face] = offer;
+            }
+        }
         // Changing a cell can also change the sideways flow from the cell above it.
         let offsets = [[0, 0, 0], [0, -1, 0], [0, 1, 0]]
             .into_iter()
@@ -296,10 +372,46 @@ impl FluidTicks {
                     continue;
                 }
             }
-            if self.queued.insert(candidate)
-                && let Some(profile) = &mut self.profile
-            {
-                profile.mark_ready(candidate);
+            self.enqueue(candidate);
+        }
+    }
+
+    fn enqueue(&mut self, position: BlockPosition) {
+        if self.queued.insert(position)
+            && let Some(profile) = &mut self.profile
+        {
+            profile.mark_ready(position);
+        }
+    }
+
+    pub(crate) fn outlet_topology_changed(
+        &mut self,
+        position: BlockPosition,
+        world: &World<DenseSection>,
+    ) {
+        let reach = i32::from(WATER_REACH);
+        for y in 0..=1 {
+            for x in -reach..=reach {
+                let remaining = reach - x.abs();
+                for z in -remaining..=remaining {
+                    let Some(provider) = position.checked_offset([x, y, z]) else {
+                        continue;
+                    };
+                    if !world
+                        .block(provider)
+                        .is_some_and(|state| FluidKind::at(state).is_some())
+                    {
+                        continue;
+                    }
+                    for offset in HORIZONTAL {
+                        if let Some(target) = provider.checked_offset(offset)
+                            && world.block(target).is_some_and(passable)
+                        {
+                            self.waiting.remove(&target);
+                            self.enqueue(target);
+                        }
+                    }
+                }
             }
         }
     }
@@ -308,6 +420,7 @@ impl FluidTicks {
         if added.is_empty() {
             return;
         }
+        self.clear_incoming();
         self.waiting.retain(|&position| {
             let coordinates = position.split().0.coordinates();
             let nearby = added.iter().any(|section| {
@@ -376,6 +489,7 @@ impl FluidTicks {
                 position,
                 current,
                 due_kind == Some(FluidKind::Lava),
+                self.offers_at(world, position),
                 &mut spread,
             ) {
                 Some(change) => change,
@@ -514,11 +628,11 @@ impl Change {
     }
 }
 
-fn touches_water(world: &World<DenseSection>, lava: BlockPosition) -> Option<bool> {
+fn touches_water(offers: IncomingOffers) -> Option<bool> {
     let mut unknown = false;
-    for offset in HORIZONTAL.into_iter().chain([UP]) {
-        match sample(world, lava, offset) {
-            Some(state) if FluidKind::at(state) == Some(FluidKind::Water) => return Some(true),
+    for offer in offers {
+        match offer {
+            Some(offer) if offer.kind == Some(FluidKind::Water) => return Some(true),
             None => unknown = true,
             _ => {}
         }
@@ -531,10 +645,11 @@ fn resolve(
     position: BlockPosition,
     current: BlockState,
     lava_due: bool,
+    offers: IncomingOffers,
     spread: &mut BTreeMap<BlockPosition, u8>,
 ) -> Option<Change> {
     let current_kind = FluidKind::at(current);
-    if current_kind == Some(FluidKind::Lava) && touches_water(world, position)? {
+    if current_kind == Some(FluidKind::Lava) && touches_water(offers)? {
         let state = if current == FluidKind::Lava.source() {
             OBSIDIAN
         } else {
@@ -546,9 +661,9 @@ fn resolve(
         });
     }
     if current_kind == Some(FluidKind::Water)
-        && FluidKind::at(sample(world, position, UP)?) == Some(FluidKind::Lava)
+        && offers[0]?.kind == Some(FluidKind::Lava)
         && let Some(above) = position.checked_offset(UP)
-        && !touches_water(world, above)?
+        && !touches_water(sample_offers(world, above))?
     {
         return Some(Change::Rock {
             state: STONE,
@@ -559,18 +674,18 @@ fn resolve(
         return Some(Change::Keep);
     }
     let (kind, level) = if let Some(kind) = current_kind {
-        (kind, supply(world, position, kind, spread)?)
+        (kind, supply(world, position, kind, offers, spread)?)
     } else {
         let (first, second) = if lava_due {
             (FluidKind::Lava, FluidKind::Water)
         } else {
             (FluidKind::Water, FluidKind::Lava)
         };
-        let level = supply(world, position, first, spread)?;
+        let level = supply(world, position, first, offers, spread)?;
         if level > 0 {
             (first, level)
         } else {
-            (second, supply(world, position, second, spread)?)
+            (second, supply(world, position, second, offers, spread)?)
         }
     };
     let state = if level == 0 {
@@ -589,22 +704,26 @@ fn supply(
     world: &World<DenseSection>,
     position: BlockPosition,
     kind: FluidKind,
+    offers: IncomingOffers,
     spread: &mut BTreeMap<BlockPosition, u8>,
 ) -> Option<u32> {
-    if FluidKind::at(sample(world, position, UP)?) == Some(kind) {
+    if offers[0]?.kind == Some(kind) {
         return Some(FluidKind::FULL);
     }
     let mut level = 0;
     let loss = if kind == FluidKind::Lava { 2 } else { 1 };
-    for [x, _, z] in HORIZONTAL {
-        let neighbor = sample(world, position, [x, 0, z])?;
-        let lateral = kind.strength(neighbor).saturating_sub(loss);
+    for ([x, _, z], offer) in HORIZONTAL.into_iter().zip(offers.into_iter().skip(1)) {
+        let offer = offer?;
+        if offer.kind != Some(kind) {
+            continue;
+        }
+        let lateral = u32::from(offer.strength).saturating_sub(loss);
         if lateral > level {
             let from = position.checked_offset([x, 0, z])?;
             let below = sample(world, from, DOWN)?;
             let same_below = FluidKind::at(below) == Some(kind);
             let can_spread_sideways = if same_below {
-                kind.is_source(neighbor)
+                offer.source
             } else {
                 !passable(below) && FluidKind::at(below).is_none()
             };
@@ -630,60 +749,77 @@ fn flow_path_cell(state: BlockState, kind: FluidKind) -> bool {
 }
 
 fn spread_directions(world: &World<DenseSection>, from: BlockPosition, kind: FluidKind) -> u8 {
-    let distance = if kind == FluidKind::Water { 4 } else { 2 };
-    let mut best = u8::MAX;
-    let mut directions = 0;
-    for (index, offset) in HORIZONTAL.into_iter().enumerate() {
-        if !sample(world, from, offset).is_some_and(|state| flow_path_cell(state, kind)) {
-            continue;
-        }
-        let Some(target) = from.checked_offset(offset) else {
-            continue;
-        };
-        let cost = drop_distance(world, target, from, kind, distance);
-        if cost < best {
-            directions = 0;
-            best = cost;
-        }
-        if cost == best {
-            directions |= 1 << index;
-        }
-    }
-    directions
-}
+    const EDGE: usize = WATER_REACH as usize * 2 + 1;
+    const CELLS: usize = EDGE * EDGE;
+    const CENTER: usize = CELLS / 2;
+    let reach = if kind == FluidKind::Water {
+        WATER_REACH
+    } else {
+        3
+    };
+    let offset = |slot: usize, y| {
+        let x = (slot % EDGE) as i32 - i32::from(WATER_REACH);
+        let z = (slot / EDGE) as i32 - i32::from(WATER_REACH);
+        [x, y, z]
+    };
+    let mut queue = [0; CELLS];
+    let mut depth_at = [0; CELLS];
+    let mut routes = [0; CELLS];
+    queue[0] = CENTER;
+    depth_at[CENTER] = u8::MAX;
+    let (mut start, mut end) = (0, 1);
+    let mut fallback = 0;
 
-fn drop_distance(
-    world: &World<DenseSection>,
-    position: BlockPosition,
-    previous: BlockPosition,
-    kind: FluidKind,
-    remaining: u8,
-) -> u8 {
-    let below = position
-        .checked_offset(DOWN)
-        .map_or(BlockSample::Outside, |p| world.sample(p));
-    if matches!(below, BlockSample::Resident(state) if
-        matches!(state, AIR | FIRE) || FluidKind::at(state) == Some(kind))
-    {
-        return 0;
-    }
-    if remaining == 0 {
-        return u8::MAX;
-    }
-    let mut nearest = u8::MAX;
-    for offset in HORIZONTAL {
-        if let Some(next) = position.checked_offset(offset)
-            && next != previous
-            && sample(world, position, offset).is_some_and(|state| flow_path_cell(state, kind))
-        {
-            nearest = nearest
-                .min(drop_distance(world, next, position, kind, remaining - 1).saturating_add(1));
-            if nearest == 1 {
-                break;
+    // Every frontier collects all first directions that reach a cell at its shortest distance.
+    for depth in 1..=reach {
+        let next_start = end;
+        for head in start..next_start {
+            let slot = queue[head];
+            for (direction, [dx, _, dz]) in HORIZONTAL.into_iter().enumerate() {
+                let next = slot.wrapping_add_signed(dx as isize + dz as isize * EDGE as isize);
+                if depth_at[next] == 0 {
+                    if sample(world, from, offset(next, 0))
+                        .is_some_and(|state| flow_path_cell(state, kind))
+                    {
+                        depth_at[next] = depth;
+                        queue[end] = next;
+                        end += 1;
+                    } else {
+                        depth_at[next] = u8::MAX;
+                    }
+                }
+                if depth_at[next] == depth {
+                    routes[next] |= if depth == 1 {
+                        1 << direction
+                    } else {
+                        routes[slot]
+                    };
+                }
             }
         }
+        let mut outlets = 0;
+        for &slot in &queue[next_start..end] {
+            let below = from
+                .checked_offset(offset(slot, -1))
+                .map_or(BlockSample::Outside, |position| world.sample(position));
+            if matches!(below, BlockSample::Resident(state) if
+                matches!(state, AIR | FIRE) || FluidKind::at(state) == Some(kind))
+            {
+                outlets |= routes[slot];
+            }
+            if depth == 1 {
+                fallback |= routes[slot];
+            }
+        }
+        if outlets != 0 {
+            return outlets;
+        }
+        if next_start == end {
+            break;
+        }
+        start = next_start;
     }
-    nearest
+    fallback
 }
 
 #[cfg(test)]
@@ -693,6 +829,105 @@ mod tests {
         WorldBounds,
         content::{LAVA_FLOW_MAX, LAVA_SOURCE, SHALLOW_FLOW_MAX, SPRING},
     };
+
+    #[test]
+    fn outlet_search_matches_the_recursive_reference() {
+        fn distance(
+            world: &World<DenseSection>,
+            at: BlockPosition,
+            previous: BlockPosition,
+            kind: FluidKind,
+            remaining: u8,
+        ) -> u8 {
+            if at
+                .checked_offset(DOWN)
+                .and_then(|below| world.block(below))
+                .is_some_and(|state| {
+                    matches!(state, AIR | FIRE) || FluidKind::at(state) == Some(kind)
+                })
+            {
+                return 0;
+            }
+            if remaining == 0 {
+                return u8::MAX;
+            }
+            HORIZONTAL
+                .into_iter()
+                .filter_map(|offset| {
+                    let next = at.checked_offset(offset)?;
+                    (next != previous
+                        && sample(world, at, offset)
+                            .is_some_and(|state| flow_path_cell(state, kind)))
+                    .then(|| distance(world, next, at, kind, remaining - 1).saturating_add(1))
+                })
+                .min()
+                .unwrap_or(u8::MAX)
+        }
+
+        let from = BlockPosition([8, 2, 8]);
+        let mut world = World::<DenseSection>::new([from.split().0]);
+        for seed in 0..96 {
+            let mut edits = Vec::new();
+            for z in -5..=5 {
+                for x in -5..=5 {
+                    let hash = crate::terrain::hash(seed, x, z);
+                    let floor = match hash % 79 {
+                        0 => AIR,
+                        1 => LAVA_FLOW_MAX,
+                        2 => SHALLOW_FLOW_MAX,
+                        _ => STONE,
+                    };
+                    let path = match (hash >> 10) % 19 {
+                        0..=2 => STONE,
+                        3 => LAVA_FLOW_MAX,
+                        4 => SHALLOW_FLOW_MAX,
+                        5 => SPRING,
+                        _ => AIR,
+                    };
+                    edits.push(BlockEdit {
+                        position: from.checked_offset([x, -1, z]).unwrap(),
+                        state: floor,
+                    });
+                    edits.push(BlockEdit {
+                        position: from.checked_offset([x, 0, z]).unwrap(),
+                        state: path,
+                    });
+                }
+            }
+            world.apply(&edits).unwrap();
+            for kind in [FluidKind::Water, FluidKind::Lava] {
+                let steps = if kind == FluidKind::Water { 4 } else { 2 };
+                let mut best = u8::MAX;
+                let mut expected = 0;
+                for (direction, offset) in HORIZONTAL.into_iter().enumerate() {
+                    if !sample(&world, from, offset)
+                        .is_some_and(|state| flow_path_cell(state, kind))
+                    {
+                        continue;
+                    }
+                    let cost = distance(
+                        &world,
+                        from.checked_offset(offset).unwrap(),
+                        from,
+                        kind,
+                        steps,
+                    );
+                    if cost < best {
+                        best = cost;
+                        expected = 0;
+                    }
+                    if cost == best {
+                        expected |= 1 << direction;
+                    }
+                }
+                assert_eq!(
+                    spread_directions(&world, from, kind),
+                    expected,
+                    "seed {seed}, {kind:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn fluid_profile_counts_work_and_keeps_queue_age_out_of_snapshots() {
@@ -773,7 +1008,7 @@ mod tests {
     #[test]
     fn busy_region_and_due_work_leave_budget_for_a_separate_waterway() {
         let mut fluid = FluidTicks::default();
-        for y in 0..256 {
+        for y in 0..UPDATES_PER_TICK as i32 {
             fluid.queued.insert(BlockPosition([-17, y, 0]));
         }
         let other = BlockPosition([-1, 0, 0]);
@@ -819,14 +1054,28 @@ mod tests {
             ])
             .unwrap();
         assert!(matches!(
-            resolve(&world, lava, LAVA_SOURCE, false, &mut BTreeMap::new()),
+            resolve(
+                &world,
+                lava,
+                LAVA_SOURCE,
+                false,
+                sample_offers(&world, lava),
+                &mut BTreeMap::new()
+            ),
             Some(Change::Rock {
                 state: OBSIDIAN,
                 downward: false
             })
         ));
         assert!(!matches!(
-            resolve(&world, below, SHALLOW_FLOW_MAX, false, &mut BTreeMap::new()),
+            resolve(
+                &world,
+                below,
+                SHALLOW_FLOW_MAX,
+                false,
+                sample_offers(&world, below),
+                &mut BTreeMap::new()
+            ),
             Some(Change::Rock { .. })
         ));
         world
@@ -836,7 +1085,14 @@ mod tests {
             }])
             .unwrap();
         assert!(matches!(
-            resolve(&world, lava, LAVA_FLOW_MAX, false, &mut BTreeMap::new()),
+            resolve(
+                &world,
+                lava,
+                LAVA_FLOW_MAX,
+                false,
+                sample_offers(&world, lava),
+                &mut BTreeMap::new()
+            ),
             Some(Change::Rock {
                 state: COBBLESTONE,
                 downward: false
@@ -849,7 +1105,14 @@ mod tests {
             }])
             .unwrap();
         assert!(matches!(
-            resolve(&world, below, SHALLOW_FLOW_MAX, false, &mut BTreeMap::new()),
+            resolve(
+                &world,
+                below,
+                SHALLOW_FLOW_MAX,
+                false,
+                sample_offers(&world, below),
+                &mut BTreeMap::new()
+            ),
             Some(Change::Rock {
                 state: STONE,
                 downward: true
@@ -884,7 +1147,14 @@ mod tests {
             ])
             .unwrap();
         assert!(matches!(
-            resolve(&world, meeting, AIR, false, &mut BTreeMap::new()),
+            resolve(
+                &world,
+                meeting,
+                AIR,
+                false,
+                sample_offers(&world, meeting),
+                &mut BTreeMap::new()
+            ),
             Some(Change::Flow(FluidKind::Water, SHALLOW_FLOW_MAX))
         ));
         world
@@ -894,7 +1164,14 @@ mod tests {
             }])
             .unwrap();
         assert!(matches!(
-            resolve(&world, lava, LAVA_FLOW_MAX, false, &mut BTreeMap::new()),
+            resolve(
+                &world,
+                lava,
+                LAVA_FLOW_MAX,
+                false,
+                sample_offers(&world, lava),
+                &mut BTreeMap::new()
+            ),
             Some(Change::Rock {
                 state: COBBLESTONE,
                 downward: false
@@ -1001,11 +1278,23 @@ mod tests {
             }])
             .unwrap();
         assert_eq!(
-            supply(&world, below, FluidKind::Water, &mut BTreeMap::new()),
+            supply(
+                &world,
+                below,
+                FluidKind::Water,
+                sample_offers(&world, below),
+                &mut BTreeMap::new()
+            ),
             Some(FluidKind::FULL)
         );
         assert_eq!(
-            supply(&world, side, FluidKind::Water, &mut BTreeMap::new()),
+            supply(
+                &world,
+                side,
+                FluidKind::Water,
+                sample_offers(&world, side),
+                &mut BTreeMap::new()
+            ),
             Some(0)
         );
 
@@ -1016,8 +1305,130 @@ mod tests {
             }])
             .unwrap();
         assert_eq!(
-            supply(&world, side, FluidKind::Water, &mut BTreeMap::new()),
+            supply(
+                &world,
+                side,
+                FluidKind::Water,
+                sample_offers(&world, side),
+                &mut BTreeMap::new()
+            ),
             Some(FluidKind::FULL - 1)
+        );
+    }
+
+    #[test]
+    fn removing_one_source_updates_its_face_and_keeps_the_other_offer() {
+        let left = BlockPosition([5, 2, 6]);
+        let right = BlockPosition([7, 2, 6]);
+        let target = BlockPosition([6, 2, 6]);
+        let mut world = World::<DenseSection>::new([target.split().0]);
+        let mut edits: Vec<_> = (0..16)
+            .flat_map(|x| {
+                (0..16).map(move |z| BlockEdit {
+                    position: BlockPosition([x, 1, z]),
+                    state: STONE,
+                })
+            })
+            .collect();
+        edits.extend([
+            BlockEdit {
+                position: left,
+                state: SPRING,
+            },
+            BlockEdit {
+                position: right,
+                state: FluidKind::Water.flow_state(4),
+            },
+        ]);
+        world.apply(&edits).unwrap();
+        let mut fluid = FluidTicks::default();
+        let original = fluid.offers_at(&world, target);
+        assert_eq!(
+            supply(
+                &world,
+                target,
+                FluidKind::Water,
+                original,
+                &mut BTreeMap::new()
+            ),
+            Some(7)
+        );
+
+        world
+            .apply(&[BlockEdit {
+                position: left,
+                state: AIR,
+            }])
+            .unwrap();
+        fluid.notice(left, &world);
+        let remaining = fluid.offers_at(&world, target);
+        assert_eq!(remaining[1].unwrap().strength, 0);
+        assert_eq!(remaining[4].unwrap().strength, 4);
+        assert_eq!(
+            supply(
+                &world,
+                target,
+                FluidKind::Water,
+                remaining,
+                &mut BTreeMap::new()
+            ),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn opening_a_distant_drop_changes_direction_without_changing_input_offers() {
+        let origin = BlockPosition([6, 2, 6]);
+        let west = BlockPosition([5, 2, 6]);
+        let east = BlockPosition([7, 2, 6]);
+        let gate = BlockPosition([9, 1, 6]);
+        let mut world = World::<DenseSection>::new([origin.split().0]);
+        let mut edits: Vec<_> = (1..=13)
+            .flat_map(|x| {
+                (1..=13).map(move |z| BlockEdit {
+                    position: BlockPosition([x, 1, z]),
+                    state: STONE,
+                })
+            })
+            .collect();
+        edits.push(BlockEdit {
+            position: origin,
+            state: SPRING,
+        });
+        world.apply(&edits).unwrap();
+        let mut fluid = FluidTicks::default();
+        let before = fluid.offers_at(&world, west);
+        assert_eq!(
+            supply(&world, west, FluidKind::Water, before, &mut BTreeMap::new()),
+            Some(7)
+        );
+
+        world
+            .apply(&[BlockEdit {
+                position: gate,
+                state: AIR,
+            }])
+            .unwrap();
+        fluid.notice(gate, &world);
+        fluid.outlet_topology_changed(gate, &world);
+        assert!(fluid.queued.contains(&west));
+        assert!(fluid.queued.contains(&east));
+        let mut outlets = BTreeMap::new();
+        let after = fluid.offers_at(&world, west);
+        assert_eq!(before, after);
+        assert_eq!(
+            supply(&world, west, FluidKind::Water, after, &mut outlets),
+            Some(0)
+        );
+        assert_eq!(
+            supply(
+                &world,
+                east,
+                FluidKind::Water,
+                fluid.offers_at(&world, east),
+                &mut outlets
+            ),
+            Some(7)
         );
     }
 
