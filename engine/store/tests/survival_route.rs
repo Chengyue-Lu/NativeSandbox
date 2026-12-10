@@ -953,6 +953,293 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
 }
 
 #[test]
+fn stone_age_fishing_spear_catches_one_natural_fish_and_saves_the_catch() {
+    use engine_core::AnimalKind;
+
+    let mut game = Game::stone_age_world(1122);
+    game.review_pose([9.5, 21.0, 20.5], 0.0, 0.0).unwrap();
+    for _ in 0..25 {
+        game.step(Motion::default(), &[]);
+    }
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveDirectItem {
+            item: Item::StoneFishingSpear,
+            count: 1,
+        })],
+    );
+    let fish = game
+        .survival()
+        .unwrap()
+        .animals()
+        .to_vec()
+        .into_iter()
+        .filter(|animal| animal.kind == AnimalKind::Fish)
+        .find(|animal| {
+            let [x, y, z] = animal.center();
+            for dy in [0.0_f32, -0.6, 0.7] {
+                for [dx, dz] in [[0.0_f32, 2.4], [2.4, 0.0], [0.0, -2.4], [-2.4, 0.0]] {
+                    let yaw = (-dx).atan2(dz);
+                    let pitch = (-1.62 - dy).atan2(dx.hypot(dz));
+                    if game
+                        .review_pose([x + dx, y + dy, z + dz], yaw, pitch)
+                        .is_ok()
+                        && game
+                            .target_animal()
+                            .is_some_and(|target| target.id == animal.id)
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        })
+        .expect("naturally spawned fish in reach");
+    action(
+        &mut game,
+        SurvivalAction::StrikeAnimal(fish.id),
+        "Use a stone fishing spear on the fish",
+    );
+    let spear = slot(&game, Item::StoneFishingSpear);
+    let cast = SurvivalAction::UseAnimal {
+        id: fish.id,
+        slot: spear,
+    };
+    action(&mut game, cast, "Fish caught - move close to pick up");
+    action(&mut game, cast, "Animal is out of reach");
+
+    let mode = game.survival().unwrap();
+    assert!(!mode.animals().iter().any(|animal| animal.id == fish.id));
+    let catches: Vec<_> = mode
+        .drops()
+        .iter()
+        .filter(|drop| drop.stack.item == Item::Fish)
+        .collect();
+    assert_eq!(catches.len(), 1);
+    assert_eq!(catches[0].stack.count, 1);
+    assert_eq!(
+        mode.inventory().slots()[spear]
+            .unwrap()
+            .remaining_durability(),
+        Some(31)
+    );
+    assert_eq!(
+        mode.stone_age_progress().unwrap().first_fish,
+        Some(fish.position)
+    );
+    let wet = catches[0].center();
+    game.review_pose([wet[0], wet[1] - 0.4, wet[2]], 0.0, 0.0)
+        .unwrap();
+    for _ in 0..40 {
+        game.step(Motion::default(), &[]);
+    }
+    assert_eq!(count(&game, Item::Fish), 1);
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    assert_eq!(store.load().unwrap().unwrap().snapshot(), game.snapshot());
+}
+
+#[test]
+fn stone_age_cutting_board_reopens_loaded_and_yields_a_served_fish_stew_once() {
+    use InventorySlot::{Bag, Grid, Result};
+    use engine_core::content::{
+        CRAFTING_TABLE, CUTTING_BOARD, CUTTING_BOARD_FISH, CUTTING_BOARD_MUTTON, DIRT,
+    };
+
+    let bench = BlockPosition([5, 1, 9]);
+    let board = BlockPosition([5, 1, 6]);
+    let fire = BlockPosition([8, 1, 6]);
+    let mut snapshot = Game::stone_age_world(1122).snapshot();
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[bench.split().1.offset()] = CRAFTING_TABLE;
+    snapshot.sections.insert(bench.split().0, blocks);
+    snapshot.stream = None;
+    snapshot.player.feet = [5.5, 1.0, 6.5];
+    snapshot.player.yaw = std::f32::consts::PI;
+    snapshot.player.pitch = -0.35;
+    let mut game = Game::restore(snapshot).unwrap();
+    for (item, count) in [
+        (Item::Planks, 2),
+        (Item::GrassCord, 1),
+        (Item::StoneKnife, 1),
+        (Item::Fish, 1),
+        (Item::BoneInMutton, 1),
+        (Item::Stick, 3),
+        (Item::CookingRack, 1),
+        (Item::CeramicPot, 1),
+        (Item::WaterCup, 1),
+        (Item::Cabbage, 1),
+        (Item::FireDrill, 1),
+        (Item::Bark, 1),
+        (Item::Bowl, 1),
+    ] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    let wait = |game: &mut Game, ticks| {
+        for _ in 0..ticks {
+            game.step(Motion::default(), &[]);
+        }
+    };
+    let apply = |game: &mut Game, movement, expected| {
+        action(
+            game,
+            SurvivalAction::Inventory {
+                station: CraftingStation::Table(bench),
+                action: movement,
+            },
+            expected,
+        );
+    };
+    let planks = slot(&game, Item::Planks);
+    apply(&mut game, SlotAction::Click(Bag(planks), false), "");
+    for index in [0, 1] {
+        apply(&mut game, SlotAction::Click(Grid(index), true), "");
+    }
+    let cord = slot(&game, Item::GrassCord);
+    apply(&mut game, SlotAction::Click(Bag(cord), false), "");
+    apply(&mut game, SlotAction::Click(Grid(3), false), "");
+    apply(
+        &mut game,
+        SlotAction::Quick(Result),
+        "Workbench order started",
+    );
+    wait(&mut game, 60);
+    apply(
+        &mut game,
+        SlotAction::Quick(Result),
+        "Workbench output taken",
+    );
+    let pose = |game: &mut Game, x, pitch| {
+        let mut snapshot = game.snapshot();
+        snapshot.player.feet = [x, 1.0, 4.5];
+        snapshot.player.horizontal_motion = [0.0; 2];
+        snapshot.player.vertical_speed = 0.0;
+        snapshot.player.yaw = std::f32::consts::PI;
+        snapshot.player.pitch = pitch;
+        *game = Game::restore(snapshot).unwrap();
+    };
+    let load = |game: &mut Game, item, expected| {
+        let at = slot(game, item);
+        action(game, SurvivalAction::Load(at), expected);
+    };
+    pose(&mut game, 5.5, -0.68);
+    let held = slot(&game, Item::CuttingBoard);
+    action(&mut game, SurvivalAction::Place(held), "Block placed");
+    assert_eq!(game.world().block(board), Some(CUTTING_BOARD));
+    pose(&mut game, 5.5, -(1.59_f32 / 2.0).atan());
+    assert_eq!(game.aim().map(|hit| hit.block), Some(board));
+    load(&mut game, Item::Fish, "Ingredient set on cutting board");
+    assert_eq!(game.world().block(board), Some(CUTTING_BOARD_FISH));
+    assert_eq!(count(&game, Item::Fish), 0);
+
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(game.world().block(board), Some(CUTTING_BOARD_FISH));
+    load(&mut game, Item::StoneKnife, "Ingredients cut and taken");
+    load(
+        &mut game,
+        Item::StoneKnife,
+        "Place a whole fish or bone-in mutton on the board",
+    );
+    assert_eq!(count(&game, Item::FishMeat), 1);
+    load(
+        &mut game,
+        Item::BoneInMutton,
+        "Ingredient set on cutting board",
+    );
+    assert_eq!(game.world().block(board), Some(CUTTING_BOARD_MUTTON));
+    action(
+        &mut game,
+        SurvivalAction::Load(BAG_SIZE - 1),
+        "Ingredient taken from cutting board",
+    );
+    assert_eq!(count(&game, Item::BoneInMutton), 1);
+    load(
+        &mut game,
+        Item::BoneInMutton,
+        "Ingredient set on cutting board",
+    );
+    load(&mut game, Item::StoneKnife, "Ingredients cut and taken");
+    assert_eq!(count(&game, Item::Mutton), 1);
+    assert_eq!(count(&game, Item::BoneBlank), 1);
+    let knife = slot(&game, Item::StoneKnife);
+    assert_eq!(
+        game.survival().unwrap().inventory().slots()[knife]
+            .unwrap()
+            .remaining_durability(),
+        Some(30)
+    );
+
+    pose(&mut game, 8.5, -0.68);
+    let stick = slot(&game, Item::Stick);
+    action(&mut game, SurvivalAction::Place(stick), "Block placed");
+    pose(&mut game, 8.5, -0.63);
+    assert_eq!(game.aim().map(|hit| hit.block), Some(fire));
+    load(&mut game, Item::Bark, "Campfire tinder added");
+    load(&mut game, Item::FireDrill, "Campfire lit");
+    load(&mut game, Item::CookingRack, "Cooking rack mounted");
+    load(&mut game, Item::CeramicPot, "Cooking pot mounted");
+    load(&mut game, Item::WaterCup, "Water poured into pot");
+    load(&mut game, Item::FishMeat, "Ingredient added to pot");
+    load(&mut game, Item::Cabbage, "Ingredient added to pot");
+    wait(&mut game, 240);
+    let progress = game
+        .survival()
+        .unwrap()
+        .campfire(fire)
+        .unwrap()
+        .progress
+        .unwrap();
+    assert!(progress > 0.3 && progress < 0.4);
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(
+        game.survival().unwrap().campfire(fire).unwrap().progress,
+        Some(progress)
+    );
+    wait(&mut game, 480);
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_hot_meal
+            .is_none()
+    );
+    load(&mut game, Item::Bowl, "Meal served");
+    assert_eq!(count(&game, Item::FishStew), 1);
+    assert_eq!(count(&game, Item::Cup), 1);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_hot_meal,
+        Some(fire)
+    );
+    let meal = slot(&game, Item::FishStew);
+    action(&mut game, SurvivalAction::Eat(meal), "Fish stew eaten");
+    assert_eq!(count(&game, Item::Bowl), 1);
+    load(&mut game, Item::Bowl, "The pot has no ready meal");
+    store.save(&game).unwrap();
+    assert_eq!(store.load().unwrap().unwrap().snapshot(), game.snapshot());
+}
+
+#[test]
 fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
     use engine_core::content::{CAMPFIRE, CAMPFIRE_POT_LIT, CERAMIC_JAR, DIRT};
 

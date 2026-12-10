@@ -147,6 +147,15 @@ impl Probe {
                     .slots
                     .extend(camp.contents.into_iter().flatten().map(Some));
             }
+            if engine_core::content::is_cutting_board(state) {
+                probe.name = "Cutting board".into();
+                if let Some(raw) = engine_core::content::cutting_board_input(state) {
+                    probe.status = "Use a stone knife".into();
+                    probe.slots.push(Some(Stack::new(raw, 1)));
+                } else {
+                    probe.status = "Place whole fish or bone-in mutton".into();
+                }
+            }
             if let Some(water) = mode.jar_water(hit.block) {
                 probe.status = water.label();
             }
@@ -1540,7 +1549,17 @@ impl Canvas {
         use glam::Vec3;
         static CHEST: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static FARM_TABLE: OnceLock<Vec<HudVertex>> = OnceLock::new();
+        static CUTTING_BOARD: OnceLock<Vec<HudVertex>> = OnceLock::new();
         match state {
+            block if engine_core::content::is_cutting_board(block) => {
+                self.custom_block_icon(
+                    [x, y, size],
+                    crate::mesh::cutting_board_model,
+                    1.0 / 16.0,
+                    &CUTTING_BOARD,
+                );
+                return;
+            }
             OUTPUT_BIN => {
                 self.custom_block_icon([x, y, size], crate::mesh::bin_model, 0.875, &CHEST);
                 return;
@@ -2658,7 +2677,7 @@ pub fn compose(
     } else if let Some(progress) = survival.stone_age_progress().filter(|_| recipes.is_some()) {
         let [x, panel_width] = recipe_panel(width, scale);
         let y = 12.0;
-        canvas.rect(x, y, panel_width, 186.0 * scale, PANEL);
+        canvas.rect(x, y, panel_width, 206.0 * scale, PANEL);
         let x = x + 10.0 * scale;
         let line = |y| 12.0 + y * scale;
         canvas.text(x, line(11.0), "Stone Age  /  Settlement", ACTIVE);
@@ -2710,7 +2729,19 @@ pub fn compose(
         if let Some(achievement) = farm_achievement {
             canvas.text(x, line(151.0), achievement, ACTIVE);
         }
-        canvas.text(x, line(169.0), "[ ] Browse    Tab to close", MUTED);
+        let meal_achievement = match (
+            progress.first_fish.is_some(),
+            progress.first_hot_meal.is_some(),
+        ) {
+            (true, true) => Some("First fish and hot meal collected"),
+            (true, false) => Some("First fish caught"),
+            (false, true) => Some("First hot meal collected"),
+            _ => None,
+        };
+        if let Some(achievement) = meal_achievement {
+            canvas.text(x, line(166.0), achievement, ACTIVE);
+        }
+        canvas.text(x, line(187.0), "[ ] Browse    Tab to close", MUTED);
     } else if let Some((recipe, item)) = recipes {
         let line = 11.0 * scale;
         let [x, panel_width] = recipe_panel(width, scale);

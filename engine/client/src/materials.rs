@@ -160,6 +160,10 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::FiredBrick, "fired_brick", [0; 3]),
     (Item::RefractoryBrick, "refractory_brick", [0; 3]),
     (Item::FruitPlate, "fruit_plate", [0; 3]),
+    (Item::StoneFishingSpear, "stone_fishing_spear", [0; 3]),
+    (Item::FishMeat, "fish_fillet", [0; 3]),
+    (Item::BoneInMutton, "bone_in_mutton", [0; 3]),
+    (Item::BoneBlank, "bone_blank", [0; 3]),
 ];
 const CROP_START: u32 = ITEM_START + ITEM_TILES.len() as u32;
 const IGNITER_PIXELS: [&[u8; 16]; 16] = [
@@ -1257,6 +1261,30 @@ fn install_opening_art(pixels: &mut [u8]) {
             Item::FruitPlate,
             include_bytes!("../assets/t0/fruit-plate.png").as_slice(),
         ),
+        (
+            Item::StoneFishingSpear,
+            include_bytes!("../assets/t0/fishing-spear.png").as_slice(),
+        ),
+        (
+            Item::FishMeat,
+            include_bytes!("../assets/t0/fish-fillet.png").as_slice(),
+        ),
+        (
+            Item::BoneInMutton,
+            include_bytes!("../assets/t0/bone-in-mutton.png").as_slice(),
+        ),
+        (
+            Item::BoneBlank,
+            include_bytes!("../assets/t0/bone-blank.png").as_slice(),
+        ),
+        (
+            Item::FishStew,
+            include_bytes!("../assets/t0/fish-stew.png").as_slice(),
+        ),
+        (
+            Item::Fish,
+            include_bytes!("../assets/t0/whole-fish.png").as_slice(),
+        ),
     ] {
         install(item_tile(item).expect("opening item texture layer"), bytes);
     }
@@ -1321,6 +1349,14 @@ fn install_opening_art(pixels: &mut [u8]) {
             for face in [-1, 0, 1] {
                 install(face_layer(state, face), texture);
             }
+        }
+    }
+    for board in engine_core::content::CUTTING_BOARD..=engine_core::content::CUTTING_BOARD_MUTTON {
+        for face in [-1, 0, 1] {
+            install(
+                face_layer(board, face),
+                include_bytes!("../assets/t0/farm-table-board.png"),
+            );
         }
     }
     let adobe = include_bytes!("../assets/t0/wet_adobe.png").as_slice();

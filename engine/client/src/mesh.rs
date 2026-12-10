@@ -67,6 +67,7 @@ impl Voxel for Cell {
                 if content::is_flower(state)
                     || content::is_sapling(state)
                     || content::is_clay_blank(state)
+                    || content::is_cutting_board(state)
                     || content::straw_bed(state).is_some()
                     || content::is_campfire(state)
                     || charcoal_geometry_present(state)
@@ -940,6 +941,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                     content::is_flower(block)
                         || content::is_sapling(block)
                         || content::is_clay_blank(block)
+                        || content::is_cutting_board(block)
                         || content::straw_bed(block).is_some()
                         || content::is_campfire(block)
                         || charcoal_geometry_present(block)
@@ -981,6 +983,9 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                                 position: std::array::from_fn(|i| vertex.position[i] + base[i]),
                                 ..*vertex
                             }));
+                        }
+                        block if content::is_cutting_board(block) => {
+                            cutting_board_geometry(vertices, base, block);
                         }
                         block if content::is_campfire(block) => {
                             campfire_geometry(vertices, base, block)
@@ -1856,6 +1861,43 @@ fn place_imported_model(
     }));
 }
 
+pub(crate) fn cutting_board_model() -> &'static [Vertex] {
+    static BOARD: OnceLock<Vec<Vertex>> = OnceLock::new();
+    BOARD.get_or_init(|| {
+        let mut vertices = vessel_geometry(include_str!("../assets/t0/cutting-board.json"));
+        let layer = surface_layer(content::CUTTING_BOARD, [0, 1, 0], false);
+        for vertex in &mut vertices {
+            vertex.layer = layer;
+        }
+        vertices
+    })
+}
+
+fn cutting_board_geometry(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], block: BlockState) {
+    vertices.extend(cutting_board_model().iter().map(|vertex| Vertex {
+        position: [
+            x + vertex.position[0],
+            y + vertex.position[1],
+            z + vertex.position[2],
+        ],
+        ..*vertex
+    }));
+    if let Some(layer) = content::cutting_board_input(block).and_then(crate::materials::item_sprite)
+    {
+        let y = y + 1.0 / 16.0 + 0.006;
+        cutout_plane(
+            vertices,
+            [
+                [x + 0.13, y, z + 0.80],
+                [x + 0.72, y, z + 0.80],
+                [x + 0.13, y, z + 0.19],
+                [x + 0.72, y, z + 0.19],
+            ],
+            layer,
+        );
+    }
+}
+
 pub(crate) fn farm_table_model() -> &'static [Vertex] {
     static MODEL: OnceLock<Vec<Vertex>> = OnceLock::new();
     MODEL.get_or_init(|| {
@@ -1926,7 +1968,8 @@ fn campfire_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockSta
         );
     }
     let water_height = match state {
-        content::CAMPFIRE_POT_ONE | content::CAMPFIRE_POT_ONE_LIT => Some(7.0 / 16.0),
+        // The imported pot floor ends at 7/16; leave the first portion above it.
+        content::CAMPFIRE_POT_ONE | content::CAMPFIRE_POT_ONE_LIT => Some(7.5 / 16.0),
         content::CAMPFIRE_POT_TWO | content::CAMPFIRE_POT_TWO_LIT => Some(8.5 / 16.0),
         _ => None,
     };

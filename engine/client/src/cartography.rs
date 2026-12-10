@@ -161,9 +161,14 @@ fn surface_color(state: BlockState) -> [u8; 3] {
             GRASS => [99, 133, 78],
             SAND => [202, 175, 120],
             DIRT | COARSE_DIRT | PODZOL | FARMLAND | MUD => [126, 95, 68],
-            LOG | PLANKS | WOOD_SLAB | CRAFTING_TABLE | FARM_TABLE | OUTPUT_BIN | BARREL => {
-                [169, 115, 67]
-            }
+            LOG
+            | PLANKS
+            | WOOD_SLAB
+            | CRAFTING_TABLE
+            | FARM_TABLE
+            | OUTPUT_BIN
+            | BARREL
+            | CUTTING_BOARD..=CUTTING_BOARD_MUTTON => [169, 115, 67],
             SNOW | SNOW_BLOCK => [223, 232, 229],
             ICE | GLASS | GLASS_PANE | FROSTED_GLASS | TINTED_GLASS => [115, 171, 182],
             STONE | GRAVEL | ANDESITE | TUFF | COBBLESTONE | CLAY => [131, 135, 130],

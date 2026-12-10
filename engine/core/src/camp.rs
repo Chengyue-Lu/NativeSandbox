@@ -126,23 +126,45 @@ struct Pot {
 }
 
 impl Pot {
+    fn cooked_meal(ingredients: [Option<Item>; 2]) -> Option<Item> {
+        match ingredients {
+            [Some(Item::Wheat), Some(Item::Soybean)] | [Some(Item::Soybean), Some(Item::Wheat)] => {
+                Some(Item::SoyPorridge)
+            }
+            [Some(Item::Wheat), None] => Some(Item::Porridge),
+            [Some(Item::Rice), None] => Some(Item::RicePorridge),
+            [Some(Item::FishMeat), Some(Item::Cabbage)]
+            | [Some(Item::Cabbage), Some(Item::FishMeat)] => Some(Item::FishStew),
+            _ => None,
+        }
+    }
+
+    fn ingredient(item: Item) -> bool {
+        matches!(
+            item,
+            Item::Wheat | Item::Soybean | Item::Rice | Item::FishMeat | Item::Cabbage
+        )
+    }
+
+    fn accepts(ingredients: [Option<Item>; 2]) -> bool {
+        match ingredients {
+            [None, None] => true,
+            [Some(item), None] => Self::ingredient(item),
+            _ => Self::cooked_meal(ingredients).is_some(),
+        }
+    }
+
     fn recipe(self) -> Option<(Option<Item>, u16)> {
         if self.water.is_empty() || self.serving.is_some() {
             return None;
         }
-        let [one, two] = self.ingredients;
-        let result = match (one, two) {
-            (Some(Item::Wheat), Some(Item::Soybean)) | (Some(Item::Soybean), Some(Item::Wheat)) => {
-                Item::SoyPorridge
-            }
-            (Some(Item::Wheat), None) => Item::Porridge,
-            (Some(Item::Rice), None) => Item::RicePorridge,
-            (None, None) if self.water.amount == WATER_CAPACITY && !self.water.boiled => {
-                return Some((None, POT_BOIL_SECONDS));
-            }
-            _ => return None,
-        };
-        Some((Some(result), POT_MEAL_SECONDS))
+        if self.ingredients == [None; 2]
+            && self.water.amount == WATER_CAPACITY
+            && !self.water.boiled
+        {
+            return Some((None, POT_BOIL_SECONDS));
+        }
+        Self::cooked_meal(self.ingredients).map(|meal| (Some(meal), POT_MEAL_SECONDS))
     }
 
     fn ingredient_stack(self, item: Item) -> Stack {
@@ -157,16 +179,16 @@ impl Pot {
         if self.serving.is_some() {
             return Err("Serve the cooked food first");
         }
-        match (self.ingredients, item) {
-            ([None, None], Item::Wheat | Item::Soybean | Item::Rice) => {
-                self.ingredients[0] = Some(item);
-            }
-            ([Some(Item::Wheat), None], Item::Soybean)
-            | ([Some(Item::Soybean), None], Item::Wheat) => {
-                self.ingredients[1] = Some(item);
-            }
-            _ => return Err("This ingredient doesn't fit the current meal"),
+        let mut ingredients = self.ingredients;
+        let next = ingredients
+            .iter_mut()
+            .find(|slot| slot.is_none())
+            .ok_or("The pot already has its ingredients")?;
+        *next = Some(item);
+        if !Self::accepts(ingredients) {
+            return Err("This ingredient doesn't fit the current meal");
         }
+        self.ingredients = ingredients;
         if item == Item::Soybean {
             self.soybean_line = stack
                 .soybean_line()
@@ -190,15 +212,8 @@ impl Pot {
     }
 
     fn valid(self) -> bool {
-        let ingredients_valid = matches!(
-            self.ingredients,
-            [None, None]
-                | [Some(Item::Wheat | Item::Soybean | Item::Rice), None]
-                | [Some(Item::Wheat), Some(Item::Soybean)]
-                | [Some(Item::Soybean), Some(Item::Wheat)]
-        );
         self.water.valid()
-            && ingredients_valid
+            && Self::accepts(self.ingredients)
             && self.soybean_line.is_none_or(|line| {
                 line.valid()
                     && line.crop == CropKind::Soybean
@@ -207,7 +222,7 @@ impl Pot {
             && self.serving.is_none_or(|item| {
                 matches!(
                     item,
-                    Item::Porridge | Item::RicePorridge | Item::SoyPorridge
+                    Item::Porridge | Item::RicePorridge | Item::SoyPorridge | Item::FishStew
                 )
             })
             && (self.serving.is_none() || self.ingredients == [None; 2])
@@ -435,7 +450,7 @@ impl Campfire {
                 let serving = pot.serving.take().ok_or("The pot has no ready meal")?;
                 Ok((Replace(Stack::new(serving, 1)), "Meal served"))
             }
-            Item::Wheat | Item::Soybean | Item::Rice => {
+            item if Pot::ingredient(item) => {
                 pot.add_ingredient(stack)?;
                 Ok((Consume, "Ingredient added to pot"))
             }

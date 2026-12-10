@@ -176,7 +176,10 @@ pub const DRY_BRICKS: BlockState = WET_BRICKS + 1;
 pub const FIRED_BRICKS: BlockState = DRY_BRICKS + 1;
 pub const REFRACTORY_BRICKS: BlockState = FIRED_BRICKS + 1;
 pub const FARM_TABLE: BlockState = REFRACTORY_BRICKS + 1;
-pub const LAST_BLOCK: BlockState = FARM_TABLE;
+pub const CUTTING_BOARD: BlockState = FARM_TABLE + 1;
+pub const CUTTING_BOARD_FISH: BlockState = CUTTING_BOARD + 1;
+pub const CUTTING_BOARD_MUTTON: BlockState = CUTTING_BOARD_FISH + 1;
+pub const LAST_BLOCK: BlockState = CUTTING_BOARD_MUTTON;
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -391,6 +394,9 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:fired_brick",
     "sandbox:refractory_brick",
     "sandbox:farm_table",
+    "sandbox:cutting_board",
+    "sandbox:cutting_board_fish",
+    "sandbox:cutting_board_mutton",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -442,8 +448,21 @@ pub fn is_solid(state: BlockState) -> bool {
         && !is_clay_blank(state)
         && !is_campfire(state)
         && state != CERAMIC_JAR
+        && !is_cutting_board(state)
         && !matches!(state, CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_EXPOSED)
         && FluidKind::at(state).is_none()
+}
+
+pub const fn is_cutting_board(state: BlockState) -> bool {
+    matches!(state, CUTTING_BOARD..=CUTTING_BOARD_MUTTON)
+}
+
+pub const fn cutting_board_input(state: BlockState) -> Option<Item> {
+    match state {
+        CUTTING_BOARD_FISH => Some(Item::Fish),
+        CUTTING_BOARD_MUTTON => Some(Item::BoneInMutton),
+        _ => None,
+    }
 }
 
 pub const fn is_campfire(state: BlockState) -> bool {
@@ -519,6 +538,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         WET_BRICKS | DRY_BRICKS => [[0.1875, 0.0, 0.25], [0.8125, 0.1875, 0.75]],
         CHARCOAL_LOGS | CHARCOAL_LIT => [[0.0; 3], [1.0, 0.25, 1.0]],
         CHARCOAL_EXPOSED => [[0.0; 3], [1.0, 0.25, 1.0]],
+        state if is_cutting_board(state) => [[0.0625, 0.0, 0.0625], [0.9375, 0.0625, 0.9375]],
         CAMPFIRE | CAMPFIRE_LIT => [[0.04, 0.0, 0.04], [0.96, 0.34, 0.96]],
         state if is_campfire(state) => [[0.0; 3], [1.0, 0.875, 1.0]],
         _ => {
@@ -827,6 +847,11 @@ items! {
     RefractoryBrick,
     FarmTable,
     FruitPlate,
+    StoneFishingSpear,
+    CuttingBoard,
+    FishMeat,
+    BoneInMutton,
+    BoneBlank,
 }
 
 impl Item {
@@ -1013,6 +1038,11 @@ impl Item {
             Self::RefractoryBrick => "Refractory brick",
             Self::FarmTable => "Farm table",
             Self::FruitPlate => "Fruit and vegetable plate",
+            Self::StoneFishingSpear => "Stone fishing spear",
+            Self::CuttingBoard => "Cutting board",
+            Self::FishMeat => "Fish fillet",
+            Self::BoneInMutton => "Bone-in mutton",
+            Self::BoneBlank => "Bone blank",
         }
     }
 
@@ -1079,6 +1109,7 @@ impl Item {
             Self::FiredBrick => Some(FIRED_BRICKS),
             Self::RefractoryBrick => Some(REFRACTORY_BRICKS),
             Self::FarmTable => Some(FARM_TABLE),
+            Self::CuttingBoard => Some(CUTTING_BOARD),
             Self::BirchPlanks => Some(BIRCH_PLANKS),
             Self::BirchSapling => Some(BIRCH_SAPLING),
             Self::Dandelion => Some(DANDELION),
@@ -1130,7 +1161,7 @@ impl Item {
             Self::WoodPick | Self::WoodAxe | Self::WoodShovel => Some(59),
             Self::Igniter => Some(64),
             Self::CrudeStoneTool => Some(24),
-            Self::StoneKnife => Some(32),
+            Self::StoneKnife | Self::StoneFishingSpear => Some(32),
             Self::FireDrill => Some(24),
             Self::Shears => Some(238),
             Self::StonePick | Self::StoneAxe | Self::StoneShovel | Self::Hoe => Some(131),
@@ -1291,6 +1322,11 @@ pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
         ("sandbox:refractory_brick", Some(Item::RefractoryBrick)),
         ("sandbox:farm_table", Some(Item::FarmTable)),
         ("sandbox:fruit_plate", Some(Item::FruitPlate)),
+        ("sandbox:stone_fishing_spear", Some(Item::StoneFishingSpear)),
+        ("sandbox:cutting_board", Some(Item::CuttingBoard)),
+        ("sandbox:fish_fillet", Some(Item::FishMeat)),
+        ("sandbox:bone_in_mutton", Some(Item::BoneInMutton)),
+        ("sandbox:bone_blank", Some(Item::BoneBlank)),
         ("sandbox:stone_hoe", Some(Item::Hoe)),
         ("sandbox:seeds", Some(Item::Seeds)),
     ];

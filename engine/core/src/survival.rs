@@ -105,6 +105,10 @@ pub enum SurvivalAction {
     Drop(usize),
     ThrowStone(usize),
     StrikeAnimal(u64),
+    StrikeAnimalWith {
+        id: u64,
+        slot: usize,
+    },
     UseAnimal {
         id: u64,
         slot: usize,
@@ -250,6 +254,10 @@ pub struct StoneAgeProgress {
     pub first_saved_seed: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fruit_plate: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_fish: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_hot_meal: Option<BlockPosition>,
 }
 
 impl StoneAgeProgress {
@@ -264,6 +272,8 @@ impl StoneAgeProgress {
             && self.first_refractory_bricks.is_none()
             && self.first_saved_seed.is_none()
             && self.first_fruit_plate.is_none()
+            && self.first_fish.is_none()
+            && self.first_hot_meal.is_none()
     }
 }
 
@@ -574,6 +584,24 @@ impl Survival {
             self.rules.apply(world, changed, &[edit]);
         }
         self.campfires[index] = trial;
+        if self.crafting.is_stone_age()
+            && let CampTransfer::Take(stack) | CampTransfer::Replace(stack) = transfer
+            && matches!(
+                stack.item,
+                Item::BakedPotato
+                    | Item::RoastedFish
+                    | Item::RoastedEgg
+                    | Item::RoastedMutton
+                    | Item::FishStew
+                    | Item::Porridge
+                    | Item::RicePorridge
+                    | Item::SoyPorridge
+            )
+        {
+            self.stone_age_progress
+                .first_hot_meal
+                .get_or_insert(edit.position);
+        }
         Ok(label)
     }
 
@@ -1715,7 +1743,10 @@ impl Survival {
                     }),
                 SurvivalAction::Drop(slot) => self.drop_selected(slot, player, world),
                 SurvivalAction::ThrowStone(slot) => self.throw_stone(slot, player, world),
-                SurvivalAction::StrikeAnimal(id) => self.strike_animal(aim_player, world, id),
+                SurvivalAction::StrikeAnimal(id) => self.strike_animal(aim_player, world, id, None),
+                SurvivalAction::StrikeAnimalWith { id, slot } => {
+                    self.strike_animal(aim_player, world, id, Some(slot))
+                }
                 SurvivalAction::UseAnimal { id, slot } => {
                     self.use_animal(aim_player, world, id, slot, tick)
                 }
@@ -2053,6 +2084,17 @@ impl Survival {
                 AIR
             },
         }];
+        if let Some(above) = offset(block, 1)
+            && let Some(board) = world
+                .block(above)
+                .filter(|&state| crate::content::is_cutting_board(state))
+        {
+            produce.extend(drops_for(board)?);
+            edits.push(BlockEdit {
+                position: above,
+                state: AIR,
+            });
+        }
         let unsupported_bed =
             offset(block, 1).and_then(|above| Bed::from_part(above, world.block(above)?));
         if let Some(bed) = broken_bed.or(unsupported_bed) {
@@ -2225,15 +2267,42 @@ impl Survival {
         player: Player,
         world: &World<DenseSection>,
         id: u64,
+        slot: Option<usize>,
     ) -> Result<&'static str, &'static str> {
-        if self
+        let animal = self
             .target_animal(player, world)
-            .is_none_or(|animal| animal.id != id)
-        {
-            return Err("Animal is out of reach");
+            .filter(|animal| animal.id == id)
+            .ok_or("Animal is out of reach")?;
+        let stone_age = self.crafting.is_stone_age();
+        if stone_age && animal.kind == AnimalKind::Fish {
+            return Err("Use a stone fishing spear on the fish");
         }
+        let sheep_tool = if stone_age && animal.kind == AnimalKind::Sheep {
+            Some(
+                slot.filter(|&slot| {
+                    self.inventory.held(slot).is_some_and(|stack| {
+                        matches!(
+                            stack.item,
+                            Item::CrudeStoneTool
+                                | Item::StoneKnife
+                                | Item::StoneAxe
+                                | Item::StonePick
+                        )
+                    })
+                })
+                .ok_or("Select a stone tool to harvest sheep")?,
+            )
+        } else {
+            None
+        };
         if let Some(animal) = self.wildlife.strike(id) {
-            self.spawn_drop(animal.position, Stack::new(animal.kind.meat(), 1), 10);
+            let item = if let Some(slot) = sheep_tool {
+                self.inventory.wear(slot);
+                Item::BoneInMutton
+            } else {
+                animal.kind.meat()
+            };
+            self.spawn_drop(animal.position, Stack::new(item, 1), 10);
             return Ok("Animal harvested");
         }
         Ok("Animal hit")
@@ -2257,6 +2326,18 @@ impl Survival {
             .ok_or("Select animal feed or tools")?
             .item;
         match (animal.kind, item) {
+            (AnimalKind::Fish, Item::StoneFishingSpear) if self.crafting.is_stone_age() => {
+                let fish = self
+                    .wildlife
+                    .strike(id)
+                    .ok_or("Fish is no longer in reach")?;
+                self.inventory.wear(slot);
+                self.spawn_drop(fish.position, Stack::new(Item::Fish, 1), 10);
+                self.stone_age_progress
+                    .first_fish
+                    .get_or_insert(fish.position);
+                Ok("Fish caught - move close to pick up")
+            }
             (AnimalKind::Cow, Item::Cup) => {
                 let mut trial = self.inventory.clone();
                 trial.take(slot, 1);
@@ -2298,6 +2379,71 @@ impl Survival {
         }
     }
 
+    fn use_cutting_board(
+        &mut self,
+        at: BlockPosition,
+        state: BlockState,
+        slot: HeldSlot,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        use crate::content::{
+            CUTTING_BOARD, CUTTING_BOARD_FISH, CUTTING_BOARD_MUTTON, cutting_board_input,
+        };
+        let selected = self.held(slot).map(|stack| stack.item);
+        let (state, label) = match (cutting_board_input(state), selected) {
+            (None, Some(item @ (Item::Fish | Item::BoneInMutton))) => {
+                Stack::take_from(self.held_mut(slot), 1);
+                let loaded = if item == Item::Fish {
+                    CUTTING_BOARD_FISH
+                } else {
+                    CUTTING_BOARD_MUTTON
+                };
+                (loaded, "Ingredient set on cutting board")
+            }
+            (Some(raw), None) => {
+                if self.inventory.deposit(Stack::new(raw, 1)) != 0 {
+                    return Err("Inventory is full");
+                }
+                (CUTTING_BOARD, "Ingredient taken from cutting board")
+            }
+            (Some(raw), Some(Item::StoneKnife)) => {
+                let mut trial = self.inventory.clone();
+                if let HeldSlot::Bag(slot) = slot {
+                    trial.wear(slot);
+                }
+                let outputs = if raw == Item::Fish {
+                    [Some(Item::FishMeat), None]
+                } else {
+                    [Some(Item::Mutton), Some(Item::BoneBlank)]
+                };
+                if outputs
+                    .into_iter()
+                    .flatten()
+                    .any(|item| trial.deposit(Stack::new(item, 1)) != 0)
+                {
+                    return Err("Make room for all cut ingredients");
+                }
+                self.inventory = trial;
+                if matches!(slot, HeldSlot::Offhand) {
+                    Stack::wear_entry(self.held_mut(slot));
+                }
+                (CUTTING_BOARD, "Ingredients cut and taken")
+            }
+            (None, _) => return Err("Place a whole fish or bone-in mutton on the board"),
+            _ => return Err("Use a stone knife, or take the ingredient with an empty hand"),
+        };
+        self.rules.apply(
+            world,
+            changed,
+            &[BlockEdit {
+                position: at,
+                state,
+            }],
+        );
+        Ok(label)
+    }
+
     fn interact(
         &mut self,
         slot: HeldSlot,
@@ -2309,6 +2455,12 @@ impl Survival {
     ) -> Result<&'static str, &'static str> {
         if let Ok(index) = self.campfire_index(hit.block) {
             return self.use_campfire(index, slot, world, changed, sounds);
+        }
+        if let Some(state) = world
+            .block(hit.block)
+            .filter(|&state| crate::content::is_cutting_board(state))
+        {
+            return self.use_cutting_board(hit.block, state, slot, world, changed);
         }
         if let Ok(index) = self.charcoal_index(hit.block) {
             return self.use_charcoal_pit(index, slot, world, changed, sounds);
@@ -2536,6 +2688,7 @@ impl Survival {
             return Err("Plant needs soil");
         }
         if (crate::content::is_clay_blank(state)
+            || crate::content::is_cutting_board(state)
             || state == crate::content::CERAMIC_JAR
             || wood_pile)
             && !offset(position, -1)
@@ -3493,6 +3646,11 @@ fn rice_has_water(world: &World<DenseSection>, farmland: BlockPosition) -> bool 
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
+    if crate::content::is_cutting_board(state) {
+        let mut drops = vec![Stack::new(Item::CuttingBoard, 1)];
+        drops.extend(crate::content::cutting_board_input(state).map(|raw| Stack::new(raw, 1)));
+        return Ok(drops);
+    }
     if let Some(crop) = CropKind::ALL
         .into_iter()
         .find(|crop| crop.blocks()[0] == state)
@@ -3746,6 +3904,61 @@ mod tests {
             survival.stone_age_progress().unwrap().first_sown,
             Some(edit.position)
         );
+    }
+
+    #[test]
+    fn cutting_board_keeps_raw_meat_and_knife_when_both_products_wont_fit() {
+        use crate::content::{CUTTING_BOARD, CUTTING_BOARD_MUTTON};
+        let at = BlockPosition([4, 1, 4]);
+        let mut survival = Survival::new(1122);
+        survival.begin_stone_age();
+        let mut world = World::new([at.split().0]);
+        world
+            .apply(&[BlockEdit {
+                position: at,
+                state: CUTTING_BOARD_MUTTON,
+            }])
+            .unwrap();
+        for index in 0..crate::content::BAG_SIZE {
+            *survival.inventory.slot_mut(index).unwrap() = Some(Stack::new(Item::Stone, 64));
+        }
+        let knife = Stack::new(Item::StoneKnife, 1);
+        *survival.inventory.slot_mut(0).unwrap() = Some(knife);
+        *survival.inventory.slot_mut(1).unwrap() = None;
+        let mut changed = BTreeSet::new();
+        let result = survival.use_cutting_board(
+            at,
+            CUTTING_BOARD_MUTTON,
+            HeldSlot::Bag(0),
+            &mut world,
+            &mut changed,
+        );
+        assert_eq!(result, Err("Make room for all cut ingredients"));
+        assert!(changed.is_empty());
+        assert_eq!(world.block(at), Some(CUTTING_BOARD_MUTTON));
+        assert_eq!(survival.inventory.held(0), Some(knife));
+        assert_eq!(survival.inventory.count(Item::Mutton), 0);
+        assert_eq!(survival.inventory.count(Item::BoneBlank), 0);
+
+        *survival.inventory.slot_mut(2).unwrap() = None;
+        assert!(
+            survival
+                .use_cutting_board(
+                    at,
+                    CUTTING_BOARD_MUTTON,
+                    HeldSlot::Bag(0),
+                    &mut world,
+                    &mut changed
+                )
+                .is_ok()
+        );
+        assert_eq!(world.block(at), Some(CUTTING_BOARD));
+        assert_eq!(
+            survival.inventory.held(0).unwrap().remaining_durability(),
+            Some(31)
+        );
+        assert_eq!(survival.inventory.count(Item::Mutton), 1);
+        assert_eq!(survival.inventory.count(Item::BoneBlank), 1);
     }
 
     #[test]

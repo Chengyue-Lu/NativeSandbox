@@ -1440,7 +1440,10 @@ impl App {
         }
         if tapped && let Some(animal) = self.game.target_animal() {
             self.input
-                .push(Action::Survival(SurvivalAction::StrikeAnimal(animal.id)));
+                .push(Action::Survival(SurvivalAction::StrikeAnimalWith {
+                    id: animal.id,
+                    slot: self.material,
+                }));
             self.animation.swing_if_ready(Instant::now());
             self.mining = None;
             return None;
@@ -1890,6 +1893,9 @@ impl App {
             return;
         }
         if let Some(animal) = self.game.target_animal() {
+            if self.held_items()[0] == Some(Item::StoneFishingSpear) {
+                self.animation.swing_if_ready(Instant::now());
+            }
             self.input.push(Action::Survival(SurvivalAction::UseAnimal {
                 id: animal.id,
                 slot: self.material,
@@ -1917,6 +1923,7 @@ impl App {
         if !sneaking
             && target.is_some_and(|(_, state)| {
                 engine_core::content::is_campfire(state)
+                    || engine_core::content::is_cutting_board(state)
                     || engine_core::content::is_charcoal_pit(state)
                     || state == engine_core::content::CERAMIC_JAR
             })
