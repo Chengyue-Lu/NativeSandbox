@@ -266,6 +266,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"##", b" @"], Item::Clay, Item::WetPot, 1),
     sample(&[b"#@", b" ~"], Item::Dirt, Item::WetAdobe, 2),
     sample(&[b"|&", b" |"], Item::Stick, Item::FireDrill, 1),
+    sample(&[b"|||", b" & "], Item::Stick, Item::CookingRack, 1),
     sample(&[b"#", b"#"], Item::Planks, Item::Stick, 4),
     sample(&[b"###", b"# #", b" # "], Item::Planks, Item::OutputBin, 1),
 ];
@@ -437,7 +438,9 @@ impl CraftingInventory {
                                     }
                                     b'!' => item == Some(Item::StoneKnife),
                                     b'@' => item == Some(Item::Sand),
-                                    b'~' => item == Some(Item::WaterCup),
+                                    b'~' => {
+                                        matches!(item, Some(Item::WaterCup | Item::BoiledWaterCup))
+                                    }
                                     _ => item.is_none(),
                                 }
                             })

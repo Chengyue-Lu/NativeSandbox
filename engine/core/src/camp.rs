@@ -1,0 +1,543 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    BlockPosition, BlockState,
+    content::{self, CAMPFIRE, Item, Stack},
+};
+
+const WATER_CAPACITY: u8 = 2;
+const FUEL_CAPACITY: u16 = 30;
+const IDLE_SECONDS: u16 = 45;
+const STONE_BOIL_SECONDS: u16 = 18;
+const ROAST_SECONDS: u16 = 25;
+const POT_BOIL_SECONDS: u16 = 32;
+const POT_MEAL_SECONDS: u16 = 35;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WaterPortions {
+    amount: u8,
+    boiled: bool,
+}
+
+impl WaterPortions {
+    pub const EMPTY: Self = Self {
+        amount: 0,
+        boiled: false,
+    };
+
+    pub fn is_empty(&self) -> bool {
+        self.amount == 0
+    }
+
+    pub fn label(self) -> String {
+        if self.is_empty() {
+            return "Empty".to_owned();
+        }
+        let kind = if self.boiled { "boiled" } else { "raw" };
+        format!("{kind} water {}/{WATER_CAPACITY}", self.amount)
+    }
+
+    pub(crate) fn valid(self) -> bool {
+        self.amount <= WATER_CAPACITY && (self.amount != 0 || !self.boiled)
+    }
+
+    fn cup(self) -> Item {
+        if self.boiled {
+            Item::BoiledWaterCup
+        } else {
+            Item::WaterCup
+        }
+    }
+
+    pub(crate) fn fill(&mut self, cup: Item, allow_mix: bool) -> Result<(), &'static str> {
+        if self.amount == WATER_CAPACITY {
+            return Err("The vessel is full");
+        }
+        let boiled = cup == Item::BoiledWaterCup;
+        if !allow_mix && !self.is_empty() && self.boiled != boiled {
+            return Err("Empty the jar before switching water types");
+        }
+        self.boiled = boiled && (self.is_empty() || self.boiled);
+        self.amount += 1;
+        Ok(())
+    }
+
+    pub(crate) fn draw(&mut self) -> Result<Item, &'static str> {
+        if self.is_empty() {
+            return Err("The vessel is empty");
+        }
+        let cup = self.cup();
+        self.amount -= 1;
+        if self.amount == 0 {
+            self.boiled = false;
+        }
+        Ok(cup)
+    }
+
+    fn stack(self) -> Option<Stack> {
+        (!self.is_empty()).then(|| Stack::new(self.cup(), u16::from(self.amount)))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct PlacedJar {
+    pub position: BlockPosition,
+    pub water: WaterPortions,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CampTransfer {
+    None,
+    Consume,
+    Replace(Stack),
+    Take(Stack),
+    WearDrill,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct DirectCook {
+    input: Item,
+    elapsed: u16,
+    ready: bool,
+}
+
+impl DirectCook {
+    fn recipe(input: Item) -> Option<(Item, u16)> {
+        let roasted = match input {
+            Item::WaterCup => return Some((Item::BoiledWaterCup, STONE_BOIL_SECONDS)),
+            Item::Potato => Item::BakedPotato,
+            Item::Fish => Item::RoastedFish,
+            Item::Egg => Item::RoastedEgg,
+            Item::Mutton => Item::RoastedMutton,
+            _ => return None,
+        };
+        Some((roasted, ROAST_SECONDS))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+struct Pot {
+    water: WaterPortions,
+    ingredients: [Option<Item>; 2],
+    elapsed: u16,
+    serving: Option<Item>,
+}
+
+impl Pot {
+    fn recipe(self) -> Option<(Option<Item>, u16)> {
+        if self.water.is_empty() || self.serving.is_some() {
+            return None;
+        }
+        let [one, two] = self.ingredients;
+        let result = match (one, two) {
+            (Some(Item::Wheat), Some(Item::Soybean)) | (Some(Item::Soybean), Some(Item::Wheat)) => {
+                Item::SoyPorridge
+            }
+            (Some(Item::Wheat), None) => Item::Porridge,
+            (Some(Item::Rice), None) => Item::RicePorridge,
+            (None, None) if self.water.amount == WATER_CAPACITY && !self.water.boiled => {
+                return Some((None, POT_BOIL_SECONDS));
+            }
+            _ => return None,
+        };
+        Some((Some(result), POT_MEAL_SECONDS))
+    }
+
+    fn add_ingredient(&mut self, item: Item) -> Result<(), &'static str> {
+        if self.serving.is_some() {
+            return Err("Serve the cooked food first");
+        }
+        match (self.ingredients, item) {
+            ([None, None], Item::Wheat | Item::Soybean | Item::Rice) => {
+                self.ingredients[0] = Some(item);
+            }
+            ([Some(Item::Wheat), None], Item::Soybean)
+            | ([Some(Item::Soybean), None], Item::Wheat) => {
+                self.ingredients[1] = Some(item);
+            }
+            _ => return Err("This ingredient doesn't fit the current meal"),
+        }
+        self.elapsed = 0;
+        Ok(())
+    }
+
+    fn take_water(&mut self) -> Result<Item, &'static str> {
+        if self.ingredients.iter().any(Option::is_some) || self.serving.is_some() {
+            return Err("The water is in use for cooking");
+        }
+        let cup = self.water.draw()?;
+        self.elapsed = 0;
+        Ok(cup)
+    }
+
+    fn empty(self) -> bool {
+        self.water.is_empty() && self.ingredients == [None; 2] && self.serving.is_none()
+    }
+
+    fn valid(self) -> bool {
+        let ingredients_valid = matches!(
+            self.ingredients,
+            [None, None]
+                | [Some(Item::Wheat | Item::Soybean | Item::Rice), None]
+                | [Some(Item::Wheat), Some(Item::Soybean)]
+                | [Some(Item::Soybean), Some(Item::Wheat)]
+        );
+        self.water.valid()
+            && ingredients_valid
+            && self.serving.is_none_or(|item| {
+                matches!(
+                    item,
+                    Item::Porridge | Item::RicePorridge | Item::SoyPorridge
+                )
+            })
+            && (self.serving.is_none() || self.ingredients == [None; 2])
+            && (self.elapsed == 0
+                || self
+                    .recipe()
+                    .is_some_and(|(_, duration)| self.elapsed < duration))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct Campfire {
+    pub position: BlockPosition,
+    fuel: u16,
+    tinder: Option<Item>,
+    lit: bool,
+    idle: u16,
+    stone: bool,
+    direct: Option<DirectCook>,
+    rack: bool,
+    pot: Option<Pot>,
+}
+
+pub struct CampfireView {
+    pub title: &'static str,
+    pub status: String,
+    pub progress: Option<f32>,
+    pub contents: [Option<Stack>; 6],
+}
+
+impl Campfire {
+    pub fn new(position: BlockPosition) -> Self {
+        Self {
+            position,
+            fuel: 3,
+            tinder: None,
+            lit: false,
+            idle: 0,
+            stone: false,
+            direct: None,
+            rack: false,
+            pot: None,
+        }
+    }
+
+    pub fn state(&self) -> BlockState {
+        let base = match self.pot {
+            Some(pot) => match pot.water.amount {
+                1 => content::CAMPFIRE_POT_ONE,
+                2 => content::CAMPFIRE_POT_TWO,
+                _ => content::CAMPFIRE_POT,
+            },
+            None if self.rack => content::CAMPFIRE_RACK,
+            None => CAMPFIRE,
+        };
+        base + u32::from(self.lit)
+    }
+
+    pub fn valid(&self) -> bool {
+        self.fuel <= FUEL_CAPACITY
+            && (!self.lit || self.fuel != 0)
+            && self.idle < IDLE_SECONDS
+            && self
+                .tinder
+                .is_none_or(|item| matches!(item, Item::Bark | Item::T0Leaf))
+            && self.direct.is_none_or(|cook| {
+                self.pot.is_none()
+                    && (cook.input != Item::WaterCup || self.stone)
+                    && DirectCook::recipe(cook.input).is_some_and(|(_, duration)| {
+                        if cook.ready {
+                            cook.elapsed == duration
+                        } else {
+                            cook.elapsed < duration
+                        }
+                    })
+            })
+            && self.pot.is_none_or(|pot| self.rack && pot.valid())
+    }
+
+    pub fn extinguish(&mut self) -> bool {
+        std::mem::replace(&mut self.lit, false)
+    }
+
+    pub fn tick_second(&mut self, raining: bool) {
+        if !self.lit {
+            return;
+        }
+        if raining {
+            self.extinguish();
+            return;
+        }
+        if let Some(cook) = &mut self.direct
+            && !cook.ready
+        {
+            let (_, duration) = DirectCook::recipe(cook.input).expect("direct cooking recipe");
+            cook.elapsed += 1;
+            if cook.elapsed == duration {
+                cook.ready = true;
+                self.spend_fuel();
+            }
+            return;
+        }
+        if let Some(pot) = &mut self.pot
+            && let Some((serving, duration)) = pot.recipe()
+        {
+            pot.elapsed += 1;
+            if pot.elapsed == duration {
+                if serving.is_some() {
+                    pot.ingredients = [None; 2];
+                    pot.water.draw().expect("meal has water");
+                }
+                if !pot.water.is_empty() {
+                    pot.water.boiled = true;
+                }
+                pot.serving = serving;
+                pot.elapsed = 0;
+                self.spend_fuel();
+            }
+            return;
+        }
+        self.idle += 1;
+        if self.idle == IDLE_SECONDS {
+            self.spend_fuel();
+        }
+    }
+
+    fn spend_fuel(&mut self) {
+        self.idle = 0;
+        self.fuel -= 1;
+        if self.fuel == 0 {
+            self.lit = false;
+        }
+    }
+
+    pub fn use_item(
+        &mut self,
+        held: Option<Stack>,
+    ) -> Result<(CampTransfer, &'static str), &'static str> {
+        use CampTransfer::{Consume, WearDrill};
+        let Some(stack) = held else {
+            return self.use_empty_hand();
+        };
+        let item = stack.item;
+        match item {
+            Item::Stick
+            | Item::Log
+            | Item::BirchLog
+            | Item::StrippedLog
+            | Item::StrippedBirchLog => {
+                let units = if item == Item::Stick { 1 } else { 3 };
+                if self.fuel + units > FUEL_CAPACITY {
+                    return Err("The firewood pile is full");
+                }
+                self.fuel += units;
+                Ok((Consume, "Campfire fuel added"))
+            }
+            Item::Bark | Item::T0Leaf if !self.lit && self.tinder.is_none() => {
+                self.tinder = Some(item);
+                Ok((Consume, "Campfire tinder added"))
+            }
+            Item::FireDrill => {
+                if self.lit || self.fuel == 0 || self.tinder.is_none() {
+                    return Err("The unlit pile needs fuel and tinder");
+                }
+                self.lit = true;
+                self.tinder = None;
+                Ok((WearDrill, "Campfire lit"))
+            }
+            Item::CookingRack if !self.rack => {
+                self.rack = true;
+                Ok((Consume, "Cooking rack mounted"))
+            }
+            Item::CeramicPot if self.rack && self.pot.is_none() && self.direct.is_none() => {
+                self.pot = Some(Pot::default());
+                Ok((Consume, "Cooking pot mounted"))
+            }
+            _ if self.pot.is_some() => self.use_pot(stack),
+            Item::Pebble if !self.stone => {
+                self.stone = true;
+                Ok((Consume, "Heating stone placed"))
+            }
+            _ if DirectCook::recipe(item).is_some() && self.direct.is_none() => {
+                if item == Item::WaterCup && !self.stone {
+                    return Err("Place a pebble in the campfire first");
+                }
+                self.direct = Some(DirectCook {
+                    input: item,
+                    elapsed: 0,
+                    ready: false,
+                });
+                Ok((Consume, "Placed over the fire"))
+            }
+            Item::Cup
+                if self
+                    .direct
+                    .is_some_and(|cook| cook.input == Item::WaterCup && cook.ready) =>
+            {
+                Err("Use an empty hand to take the heated cup")
+            }
+            _ => Err("This item has no use at the campfire"),
+        }
+    }
+
+    fn use_pot(&mut self, stack: Stack) -> Result<(CampTransfer, &'static str), &'static str> {
+        use CampTransfer::{Consume, Replace};
+        let pot = self.pot.as_mut().expect("mounted pot");
+        match stack.item {
+            Item::WaterCup | Item::BoiledWaterCup if pot.serving.is_none() => {
+                pot.water.fill(stack.item, true)?;
+                pot.elapsed = 0;
+                Ok((Replace(Stack::new(Item::Cup, 1)), "Water poured into pot"))
+            }
+            Item::Cup => Ok((
+                Replace(Stack::new(pot.take_water()?, 1)),
+                "Cup filled from pot",
+            )),
+            Item::CeramicJar => {
+                let mut water = stack.water_portions();
+                let cup = pot.take_water()?;
+                water.fill(cup, false)?;
+                Ok((Replace(stack.with_water(water)), "Clay jar filled from pot"))
+            }
+            Item::Bowl => {
+                let serving = pot.serving.take().ok_or("The pot has no ready meal")?;
+                Ok((Replace(Stack::new(serving, 1)), "Meal served"))
+            }
+            Item::Wheat | Item::Soybean | Item::Rice => {
+                pot.add_ingredient(stack.item)?;
+                Ok((Consume, "Ingredient added to pot"))
+            }
+            _ => Err("Use a cup, jar, bowl or a compatible ingredient"),
+        }
+    }
+
+    fn use_empty_hand(&mut self) -> Result<(CampTransfer, &'static str), &'static str> {
+        use CampTransfer::{None, Take};
+        if let Some(cook) = self.direct.filter(|cook| cook.ready) {
+            self.direct = Option::None;
+            let (output, _) = DirectCook::recipe(cook.input).expect("direct cooking recipe");
+            return Ok((Take(Stack::new(output, 1)), "Food or water taken"));
+        }
+        if self.extinguish() {
+            return Ok((None, "Campfire extinguished"));
+        }
+        if let Some(cook) = self.direct.take() {
+            return Ok((
+                Take(Stack::new(cook.input, 1)),
+                "Unfinished food or water taken",
+            ));
+        }
+        if let Some(pot) = &mut self.pot {
+            if let Some(item) = pot.ingredients.iter_mut().rev().find_map(Option::take) {
+                pot.elapsed = 0;
+                return Ok((Take(Stack::new(item, 1)), "Uncooked ingredient taken"));
+            }
+            if !pot.empty() {
+                return Err("Empty the pot with a cup or bowl before taking it down");
+            }
+            self.pot = Option::None;
+            return Ok((
+                Take(Stack::new(Item::CeramicPot, 1)),
+                "Cooking pot taken down",
+            ));
+        }
+        for (present, item, label) in [
+            (&mut self.rack, Item::CookingRack, "Cooking rack removed"),
+            (&mut self.stone, Item::Pebble, "Heating stone removed"),
+        ] {
+            if std::mem::take(present) {
+                return Ok((Take(Stack::new(item, 1)), label));
+            }
+        }
+        if let Some(tinder) = self.tinder.take() {
+            return Ok((Take(Stack::new(tinder, 1)), "Tinder taken"));
+        }
+        Ok((None, "Load fuel and tinder to light the campfire"))
+    }
+
+    pub fn take_down(&self) -> Result<Option<Stack>, &'static str> {
+        if self.rack || self.stone || self.direct.is_some() || self.tinder.is_some() {
+            return Err("Remove the campfire's equipment and contents first");
+        }
+        Ok(self.fuel_stack())
+    }
+
+    fn fuel_stack(&self) -> Option<Stack> {
+        (self.fuel != 0).then(|| Stack::new(Item::Stick, self.fuel))
+    }
+
+    pub fn view(&self) -> CampfireView {
+        let mut contents = [None; 6];
+        contents[0] = self.fuel_stack();
+        contents[1] = self.tinder.map(|item| Stack::new(item, 1));
+        let mut progress = None;
+        let mut detail = None;
+        if let Some(pot) = self.pot {
+            contents[2] = pot.water.stack();
+            for (slot, ingredient) in contents[3..5].iter_mut().zip(pot.ingredients) {
+                *slot = ingredient.map(|item| Stack::new(item, 1));
+            }
+            contents[5] = pot.serving.map(|item| Stack::new(item, 1));
+            progress = pot
+                .recipe()
+                .map(|(_, time)| f32::from(pot.elapsed) / f32::from(time));
+            if pot.serving.is_some() {
+                detail = Some("Meal ready");
+            }
+        } else if let Some(cook) = self.direct {
+            let (output, time) = DirectCook::recipe(cook.input).expect("direct cooking recipe");
+            progress = Some(f32::from(cook.elapsed) / f32::from(time));
+            contents[5] = Some(Stack::new(if cook.ready { output } else { cook.input }, 1));
+            if cook.ready {
+                detail = Some("Ready to take");
+            }
+        }
+        if self.stone && self.pot.is_none() {
+            contents[2] = Some(Stack::new(Item::Pebble, 1));
+        }
+        let title = if self.pot.is_some() {
+            "Campfire and pot"
+        } else if self.rack {
+            "Campfire and rack"
+        } else if content::lit_campfire(self.state()) {
+            "Campfire"
+        } else {
+            "Wood pile"
+        };
+        let fire = if self.lit {
+            "Lit"
+        } else if progress.is_some() {
+            "Heat paused"
+        } else {
+            "Unlit"
+        };
+        let status = if let Some(detail) = detail {
+            detail.to_owned()
+        } else if let Some(pot) = self.pot {
+            if pot.water.is_empty() {
+                fire.to_owned()
+            } else {
+                format!("{fire}  {}", pot.water.label())
+            }
+        } else {
+            fire.to_owned()
+        };
+        CampfireView {
+            title,
+            status,
+            progress,
+            contents,
+        }
+    }
+}

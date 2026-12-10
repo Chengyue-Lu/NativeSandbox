@@ -154,7 +154,18 @@ pub const WET_POT_BLOCK: BlockState = WET_JAR_BLOCK + 1;
 pub const DRY_JAR_BLOCK: BlockState = WET_POT_BLOCK + 1;
 pub const DRY_POT_BLOCK: BlockState = DRY_JAR_BLOCK + 1;
 pub const FIRED_ADOBE: BlockState = DRY_POT_BLOCK + 1;
-pub const LAST_BLOCK: BlockState = FIRED_ADOBE;
+pub const CAMPFIRE: BlockState = FIRED_ADOBE + 1;
+pub const CAMPFIRE_LIT: BlockState = CAMPFIRE + 1;
+pub const CAMPFIRE_RACK: BlockState = CAMPFIRE_LIT + 1;
+pub const CAMPFIRE_RACK_LIT: BlockState = CAMPFIRE_RACK + 1;
+pub const CAMPFIRE_POT: BlockState = CAMPFIRE_RACK_LIT + 1;
+pub const CAMPFIRE_POT_LIT: BlockState = CAMPFIRE_POT + 1;
+pub const CERAMIC_JAR: BlockState = CAMPFIRE_POT_LIT + 1;
+pub const CAMPFIRE_POT_ONE: BlockState = CERAMIC_JAR + 1;
+pub const CAMPFIRE_POT_ONE_LIT: BlockState = CAMPFIRE_POT_ONE + 1;
+pub const CAMPFIRE_POT_TWO: BlockState = CAMPFIRE_POT_ONE_LIT + 1;
+pub const CAMPFIRE_POT_TWO_LIT: BlockState = CAMPFIRE_POT_TWO + 1;
+pub const LAST_BLOCK: BlockState = CAMPFIRE_POT_TWO_LIT;
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -341,6 +352,17 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:dry_jar",
     "sandbox:dry_pot",
     "sandbox:fired_adobe",
+    "sandbox:wood_pile",
+    "sandbox:campfire",
+    "sandbox:wood_pile_rack",
+    "sandbox:campfire_rack",
+    "sandbox:wood_pile_pot",
+    "sandbox:campfire_pot",
+    "sandbox:ceramic_jar",
+    "sandbox:wood_pile_pot_one",
+    "sandbox:campfire_pot_one",
+    "sandbox:wood_pile_pot_two",
+    "sandbox:campfire_pot_two",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -390,7 +412,24 @@ pub fn is_solid(state: BlockState) -> bool {
     !matches!(state, AIR | FIRE | SEA_PICKLE | TORCH)
         && !is_plant(state)
         && !is_clay_blank(state)
+        && !is_campfire(state)
+        && state != CERAMIC_JAR
         && FluidKind::at(state).is_none()
+}
+
+pub const fn is_campfire(state: BlockState) -> bool {
+    matches!(state, CAMPFIRE..=CAMPFIRE_POT_LIT | CAMPFIRE_POT_ONE..=CAMPFIRE_POT_TWO_LIT)
+}
+
+pub const fn lit_campfire(state: BlockState) -> bool {
+    matches!(
+        state,
+        CAMPFIRE_LIT
+            | CAMPFIRE_RACK_LIT
+            | CAMPFIRE_POT_LIT
+            | CAMPFIRE_POT_ONE_LIT
+            | CAMPFIRE_POT_TWO_LIT
+    )
 }
 
 pub fn is_clay_blank(state: BlockState) -> bool {
@@ -429,8 +468,12 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         _ if is_flower(state) || is_sapling(state) => [[0.1, 0.0, 0.1], [0.9, 0.85, 0.9]],
         TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
         SEA_PICKLE => [[0.19, 0.0, 0.19], [0.81, 0.45, 0.81]],
-        WET_JAR_BLOCK | DRY_JAR_BLOCK => [[0.34375, 0.0, 0.34375], [0.65625, 0.5, 0.65625]],
+        WET_JAR_BLOCK | DRY_JAR_BLOCK | CERAMIC_JAR => {
+            [[0.34375, 0.0, 0.34375], [0.65625, 0.5, 0.65625]]
+        }
         WET_POT_BLOCK | DRY_POT_BLOCK => [[0.1875, 0.0, 0.1875], [0.8125, 0.375, 0.8125]],
+        CAMPFIRE | CAMPFIRE_LIT => [[0.04, 0.0, 0.04], [0.96, 0.34, 0.96]],
+        state if is_campfire(state) => [[0.0; 3], [1.0, 0.875, 1.0]],
         _ => {
             let [bottom, top] = vertical_bounds(state);
             [[0.0, bottom, 0.0], [1.0, top, 1.0]]
@@ -722,6 +765,12 @@ items! {
     FiredAdobe,
     CeramicJar,
     CeramicPot,
+    CookingRack,
+    BoiledWaterCup,
+    BakedPotato,
+    RoastedFish,
+    RoastedEgg,
+    RoastedMutton,
 }
 
 impl Item {
@@ -767,7 +816,7 @@ impl Item {
             Self::SignalWire => "Signal wire",
             Self::Actuator => "Actuator",
             Self::Cup => "Cup",
-            Self::WaterCup => "Water cup",
+            Self::WaterCup => "Cup of raw water",
             Self::Porridge => "Porridge",
             Self::Hopper => "Hopper",
             Self::LavaBucket => "Lava bucket",
@@ -890,6 +939,12 @@ impl Item {
             Self::FiredAdobe => "Hardened adobe",
             Self::CeramicJar => "Clay jar",
             Self::CeramicPot => "Ceramic cooking pot",
+            Self::CookingRack => "Wooden cooking rack",
+            Self::BoiledWaterCup => "Cup of boiled water",
+            Self::BakedPotato => "Baked potato",
+            Self::RoastedFish => "Roasted fish",
+            Self::RoastedEgg => "Roasted egg",
+            Self::RoastedMutton => "Roasted mutton",
         }
     }
 
@@ -949,6 +1004,7 @@ impl Item {
             Self::DryJar => Some(DRY_JAR_BLOCK),
             Self::DryPot => Some(DRY_POT_BLOCK),
             Self::FiredAdobe => Some(FIRED_ADOBE),
+            Self::CeramicJar => Some(CERAMIC_JAR),
             Self::BirchPlanks => Some(BIRCH_PLANKS),
             Self::BirchSapling => Some(BIRCH_SAPLING),
             Self::Dandelion => Some(DANDELION),
@@ -969,7 +1025,7 @@ impl Item {
     pub fn capacity(self) -> u16 {
         match self {
             Self::Bucket | Self::Snowball => 16,
-            Self::WaterBucket => 1,
+            Self::WaterBucket | Self::CeramicJar => 1,
             _ if self.equipment_slot().is_some() => 1,
             _ if self.durability().is_some() => 1,
             _ => 64,
@@ -1145,6 +1201,14 @@ pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
         ("sandbox:fired_adobe", Some(Item::FiredAdobe)),
         ("sandbox:clay_jar", Some(Item::CeramicJar)),
         ("sandbox:ceramic_pot", Some(Item::CeramicPot)),
+        ("sandbox:cooking_rack", Some(Item::CookingRack)),
+        ("sandbox:wooden_cup", Some(Item::Cup)),
+        ("sandbox:raw_water_cup", Some(Item::WaterCup)),
+        ("sandbox:boiled_water_cup", Some(Item::BoiledWaterCup)),
+        ("sandbox:baked_potato", Some(Item::BakedPotato)),
+        ("sandbox:roasted_fish", Some(Item::RoastedFish)),
+        ("sandbox:roasted_egg", Some(Item::RoastedEgg)),
+        ("sandbox:roasted_mutton", Some(Item::RoastedMutton)),
         ("sandbox:stone_hoe", Some(Item::Hoe)),
         ("sandbox:seeds", Some(Item::Seeds)),
     ];
@@ -1171,6 +1235,8 @@ pub struct Stack {
     seed_line: Option<SeedLine>,
     #[serde(default, skip_serializing_if = "no_drying_progress")]
     drying_ticks: u16,
+    #[serde(default, skip_serializing_if = "crate::camp::WaterPortions::is_empty")]
+    water: crate::camp::WaterPortions,
 }
 
 fn no_drying_progress(ticks: &u16) -> bool {
@@ -1185,6 +1251,7 @@ impl Stack {
             damage: 0,
             seed_line: None,
             drying_ticks: 0,
+            water: crate::camp::WaterPortions::EMPTY,
         }
     }
 
@@ -1204,9 +1271,13 @@ impl Stack {
             && self.damage == other.damage
             && self.seed_line() == other.seed_line()
             && self.drying_ticks == other.drying_ticks
+            && self.water == other.water
     }
 
     pub fn label(self) -> String {
+        if self.item == Item::CeramicJar && !self.water.is_empty() {
+            return format!("Clay jar - {}", self.water.label());
+        }
         self.seed_line()
             .map_or_else(|| self.item.label().to_owned(), SeedLine::label)
     }
@@ -1216,6 +1287,8 @@ impl Stack {
             .is_none_or(|line| self.item == Item::Seeds && line.valid())
             && self.count > 0
             && self.count <= self.item.capacity()
+            && self.water.valid()
+            && (self.water.is_empty() || self.item == Item::CeramicJar)
             && (self.drying_ticks == 0
                 || self
                     .item
@@ -1238,6 +1311,14 @@ impl Stack {
         self.drying_ticks
     }
 
+    pub(crate) fn with_water(self, water: crate::camp::WaterPortions) -> Self {
+        Self { water, ..self }
+    }
+
+    pub fn water_portions(self) -> crate::camp::WaterPortions {
+        self.water
+    }
+
     pub fn remaining_durability(self) -> Option<u16> {
         self.item
             .durability()
@@ -1255,6 +1336,7 @@ impl Stack {
             damage,
             seed_line: None,
             drying_ticks: 0,
+            water: crate::camp::WaterPortions::EMPTY,
         };
         stack.valid().then_some(stack)
     }

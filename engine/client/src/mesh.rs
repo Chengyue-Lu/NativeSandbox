@@ -54,6 +54,8 @@ impl Voxel for Cell {
                 if content::is_flower(state)
                     || content::is_sapling(state)
                     || content::is_clay_blank(state)
+                    || content::is_campfire(state)
+                    || state == content::CERAMIC_JAR
                     || crop_stage_for_block(state).is_some() =>
             {
                 VoxelVisibility::Empty
@@ -923,6 +925,8 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                     content::is_flower(block)
                         || content::is_sapling(block)
                         || content::is_clay_blank(block)
+                        || content::is_campfire(block)
+                        || block == content::CERAMIC_JAR
                         || crop_stage_for_block(block).is_some()
                         || matches!(
                             block,
@@ -954,7 +958,12 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                             }
                         }
                         GLASS_PANE => pane(vertices, cells, minimum, base),
-                        block if content::is_clay_blank(block) => clay_blank(vertices, base, block),
+                        block if content::is_campfire(block) => {
+                            campfire_geometry(vertices, base, block)
+                        }
+                        block if content::is_clay_blank(block) || block == content::CERAMIC_JAR => {
+                            clay_blank(vertices, base, block)
+                        }
                         HOPPER => hopper(
                             vertices,
                             base,
@@ -1762,6 +1771,14 @@ struct VesselElement {
     from: [f32; 3],
     to: [f32; 3],
     faces: BTreeMap<String, VesselFace>,
+    rotation: Option<ModelRotation>,
+}
+
+#[derive(serde::Deserialize)]
+struct ModelRotation {
+    angle: f32,
+    axis: char,
+    origin: [f32; 3],
 }
 
 #[derive(serde::Deserialize)]
@@ -1775,17 +1792,102 @@ struct VesselFace {
 fn clay_blank(vertices: &mut Vec<Vertex>, base: [f32; 3], block: BlockState) {
     static JAR: OnceLock<Vec<Vertex>> = OnceLock::new();
     static POT: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static FIRED_JAR: OnceLock<Vec<Vertex>> = OnceLock::new();
     let model = match block {
         content::WET_JAR_BLOCK | content::DRY_JAR_BLOCK => {
             JAR.get_or_init(|| vessel_geometry(include_str!("../assets/t0/jar-blank.json")))
         }
+        content::CERAMIC_JAR => {
+            FIRED_JAR.get_or_init(|| vessel_geometry(include_str!("../assets/t0/jar-fired.json")))
+        }
         _ => POT.get_or_init(|| vessel_geometry(include_str!("../assets/t0/pot-blank.json"))),
     };
+    place_imported_model(vertices, base, block, model);
+}
+
+fn place_imported_model(
+    vertices: &mut Vec<Vertex>,
+    base: [f32; 3],
+    block: BlockState,
+    model: &[Vertex],
+) {
     vertices.extend(model.iter().map(|vertex| Vertex {
         position: std::array::from_fn(|axis| base[axis] + vertex.position[axis]),
-        layer: crate::materials::face_layer(block, vertex.layer as i32),
+        layer: if vertex.layer == 2 {
+            crate::materials::face_layer(content::CAMPFIRE_RACK, 0)
+        } else {
+            crate::materials::face_layer(block, vertex.layer as i32)
+        },
         ..*vertex
     }));
+}
+
+fn campfire_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {
+    static LOGS: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static RACK: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static POT: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let lit = content::lit_campfire(state);
+    place_imported_model(
+        vertices,
+        base,
+        if lit {
+            content::CAMPFIRE_LIT
+        } else {
+            content::CAMPFIRE
+        },
+        LOGS.get_or_init(|| vessel_geometry(include_str!("../assets/t0/camp-logs.json"))),
+    );
+    if state >= content::CAMPFIRE_RACK {
+        place_imported_model(
+            vertices,
+            base,
+            content::CAMPFIRE_RACK,
+            RACK.get_or_init(|| vessel_geometry(include_str!("../assets/t0/camp-rack.json"))),
+        );
+    }
+    if state >= content::CAMPFIRE_POT {
+        place_imported_model(
+            vertices,
+            base,
+            state,
+            POT.get_or_init(|| vessel_geometry(include_str!("../assets/t0/camp-pot.json"))),
+        );
+    }
+    let water_height = match state {
+        content::CAMPFIRE_POT_ONE | content::CAMPFIRE_POT_ONE_LIT => Some(7.0 / 16.0),
+        content::CAMPFIRE_POT_TWO | content::CAMPFIRE_POT_TWO_LIT => Some(8.5 / 16.0),
+        _ => None,
+    };
+    if let Some(height) = water_height {
+        let [x, y, z] = base;
+        let surface = y + height;
+        cutout_plane(
+            vertices,
+            [
+                [x + 0.25, surface, z + 0.25],
+                [x + 0.75, surface, z + 0.25],
+                [x + 0.25, surface, z + 0.75],
+                [x + 0.75, surface, z + 0.75],
+            ],
+            surface_layer(FluidKind::Water.source(), [0, 1, 0], false),
+        );
+    }
+    if lit {
+        let first = vertices.len();
+        let shape = FireShape::from_neighbors(|offset| (offset == [0, -1, 0]).then_some(STONE))
+            .expect("campfire has a base flame");
+        fire_geometry(vertices, base, shape);
+        for vertex in &mut vertices[first..] {
+            vertex.position[0] = base[0] + 0.5 + (vertex.position[0] - base[0] - 0.5) * 0.62;
+            vertex.position[2] = base[2] + 0.5 + (vertex.position[2] - base[2] - 0.5) * 0.62;
+            let height = if state >= content::CAMPFIRE_POT {
+                0.20
+            } else {
+                0.43
+            };
+            vertex.position[1] = base[1] + 0.10 + (vertex.position[1] - base[1]) * height;
+        }
+    }
 }
 
 fn vessel_geometry(source: &str) -> Vec<Vertex> {
@@ -1797,6 +1899,15 @@ fn vessel_geometry(source: &str) -> Vec<Vertex> {
     };
     let mut vertices = Vec::new();
     for element in model.elements {
+        let transform = element.rotation.map(|rotation| {
+            let angle = rotation.angle.to_radians();
+            let turn = match rotation.axis {
+                'x' => glam::Quat::from_rotation_x(angle),
+                'y' => glam::Quat::from_rotation_y(angle),
+                _ => glam::Quat::from_rotation_z(angle),
+            };
+            (turn, glam::Vec3::from(rotation.origin))
+        });
         for face in RIGHT_HANDED_Y_UP_CONFIG.faces {
             let normal = face.signed_normal().to_array();
             let name = match normal {
@@ -1818,15 +1929,23 @@ fn vessel_geometry(source: &str) -> Vec<Vertex> {
                 for _ in 0..source.rotation / 90 {
                     (u, v) = (1.0 - v, u);
                 }
+                let position = glam::Vec3::from(std::array::from_fn(|axis| {
+                    element.from[axis]
+                        + corners[index][axis] * (element.to[axis] - element.from[axis])
+                }));
+                let position = transform.map_or(position, |(turn, origin)| {
+                    origin + turn * (position - origin)
+                });
+                let layer = match source.texture.as_str() {
+                    "#pot_bottom" => 1,
+                    "#2" => 2,
+                    _ => 0,
+                };
                 vertices.push(Vertex {
-                    position: std::array::from_fn(|axis| {
-                        (element.from[axis]
-                            + corners[index][axis] * (element.to[axis] - element.from[axis]))
-                            / 16.0
-                    }),
+                    position: (position / 16.0).to_array(),
                     light: if normal[1] > 0 { 1.0 } else { 0.75 },
                     uv: [(u0 + u * (u1 - u0)) / 16.0, (v0 + v * (v1 - v0)) / 16.0],
-                    layer: u32::from(source.texture == "#pot_bottom"),
+                    layer,
                     light_levels: 0,
                 });
             }

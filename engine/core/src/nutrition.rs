@@ -67,6 +67,10 @@ impl Nutrition {
             }
         }
     }
+
+    pub(crate) fn drain_water(&mut self) {
+        self.water = self.water.saturating_sub(1);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -105,6 +109,11 @@ pub(crate) fn profile(item: Item) -> Option<Meal> {
         Item::Cabbage => meal(2, 1, [0, 0, 5, 1], 2, "Cabbage eaten"),
         Item::Potato => meal(2, 2, [1, 0, 2, 1], 1, "Potato eaten"),
         Item::WaterCup => meal(0, 0, [0; 4], 8, "Water drunk"),
+        Item::BoiledWaterCup => meal(0, 0, [0; 4], 8, "Boiled water drunk"),
+        Item::BakedPotato => meal(4, 4, [1, 0, 2, 1], 1, "Baked potato eaten"),
+        Item::RoastedFish => meal(4, 5, [6, 2, 0, 3], 1, "Roasted fish eaten"),
+        Item::RoastedEgg => meal(4, 5, [4, 3, 2, 2], 0, "Roasted egg eaten"),
+        Item::RoastedMutton => meal(5, 6, [6, 3, 0, 4], 0, "Roasted mutton eaten"),
         Item::Apple => meal(3, 2, [0, 0, 4, 1], 2, "Apple eaten"),
         Item::MilkCup => meal(2, 3, [3, 4, 1, 2], 5, "Milk drunk"),
         Item::Beef | Item::Mutton => meal(3, 3, [5, 2, 0, 4], 0, "Meat eaten"),

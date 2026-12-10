@@ -1723,14 +1723,17 @@ impl App {
         let item = self.held_items()[hand as usize];
         let target = self.game.aim();
         if kind == HeldUse::Interact && matches!(item, Some(Item::Igniter | Item::FireDrill)) {
-            if target
-                .and_then(|hit| hit.block.checked_offset(hit.face))
-                .is_some_and(|position| engine_core::can_ignite(self.game.world(), position))
+            if item == Some(Item::FireDrill) && target.is_some()
+                || target
+                    .and_then(|hit| hit.block.checked_offset(hit.face))
+                    .is_some_and(|position| engine_core::can_ignite(self.game.world(), position))
             {
                 self.animation.play(hand, Gesture::Swing, Instant::now());
             }
         } else if (target.is_some()
-            && (kind != HeldUse::Place || item.and_then(Item::block).is_some()))
+            && (kind != HeldUse::Place
+                || item.and_then(Item::block).is_some()
+                || (item == Some(Item::Stick) && self.game.is_stone_age())))
             || (kind == HeldUse::Interact
                 && item == Some(Item::Cup)
                 && self.game.water_target().is_some())
@@ -1796,6 +1799,21 @@ impl App {
         let sneaking = self.input.keys.contains(&KeyCode::ShiftLeft)
             || self.input.keys.contains(&KeyCode::ShiftRight);
         let [main, off] = self.held_items();
+        let stone_age = self.game.is_stone_age();
+        if !sneaking
+            && target.is_some_and(|(_, state)| {
+                engine_core::content::is_campfire(state)
+                    || state == engine_core::content::CERAMIC_JAR
+            })
+        {
+            let hand = if main.is_none() && off.is_some() {
+                Hand::Off
+            } else {
+                Hand::Main
+            };
+            self.queue_held(hand, HeldUse::Interact);
+            return;
+        }
         if !sneaking
             && aim.is_some_and(|hit| {
                 self.game
@@ -1849,6 +1867,42 @@ impl App {
         {
             self.queue_held(hand, HeldUse::Interact);
             return;
+        }
+        let is_cup = |item| {
+            matches!(
+                item,
+                Some(Item::Cup | Item::WaterCup | Item::BoiledWaterCup)
+            )
+        };
+        if stone_age
+            && !sneaking
+            && ((main == Some(Item::CeramicJar) && is_cup(off))
+                || (off == Some(Item::CeramicJar) && is_cup(main)))
+        {
+            self.animation
+                .play(Hand::Main, Gesture::Use, Instant::now());
+            self.input
+                .push(Action::Survival(SurvivalAction::UseCarriedJar(
+                    self.material,
+                )));
+            return;
+        }
+        if stone_age && main.is_none() && off.is_none() && self.game.water_target().is_some() {
+            self.queue_held(Hand::Main, HeldUse::Interact);
+            return;
+        }
+        if stone_age && kind == HeldUse::Place && target.is_some() {
+            if main == Some(Item::Stick) || (main.is_none() && off == Some(Item::Stick)) {
+                self.queue_held(
+                    if main.is_some() {
+                        Hand::Main
+                    } else {
+                        Hand::Off
+                    },
+                    HeldUse::Place,
+                );
+                return;
+            }
         }
         if kind == HeldUse::Eat {
             self.begin_eating(hand, true);

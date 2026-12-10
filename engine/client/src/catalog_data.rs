@@ -121,6 +121,12 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::FiredAdobe, "定型土坯", "窑壁"),
             (Item::CeramicJar, "陶罐", ""),
             (Item::CeramicPot, "陶锅", ""),
+            (Item::CookingRack, "木支架", "篝火"),
+            (Item::BoiledWaterCup, "杯装熟水", "烧水 煮水"),
+            (Item::BakedPotato, "烤马铃薯", "烤土豆"),
+            (Item::RoastedFish, "烤鱼", ""),
+            (Item::RoastedEgg, "烤鸡蛋", ""),
+            (Item::RoastedMutton, "烤羊肉", ""),
         ],
     },
     Group {
@@ -240,7 +246,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::FishStew, "鱼汤", "Fish stew"),
             (Item::Apple, "苹果", "Apple"),
             (Item::Shears, "剪刀", "Shears"),
-            (Item::WaterCup, "水杯", ""),
+            (Item::WaterCup, "杯装生水", "水杯"),
         ],
     },
     Group {

@@ -715,6 +715,200 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
     }
 }
 
+#[test]
+fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
+    use engine_core::content::{CAMPFIRE, CAMPFIRE_POT_LIT, CERAMIC_JAR, DIRT};
+
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [5.5, 1.0, 3.5];
+    fixture.player.yaw = std::f32::consts::PI;
+    fixture.player.pitch = -0.6;
+    let at_fire = fixture.player;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    fixture
+        .sections
+        .insert(BlockPosition([0, 0, 0]).split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    let act = |game: &mut Game, action| {
+        game.step(Motion::default(), &[Action::Survival(action)])
+            .outcomes
+    };
+    let use_item = |game: &mut Game, item, expected| {
+        let at = slot(game, item);
+        assert_eq!(
+            act(game, SurvivalAction::Load(at)),
+            [Outcome::SurvivalMessage(expected)]
+        );
+    };
+    let move_view = |game: &mut Game, player| {
+        let mut snapshot = game.snapshot();
+        snapshot.player = player;
+        *game = Game::restore(snapshot).unwrap();
+    };
+    let wait = |game: &mut Game, seconds| {
+        for _ in 0..seconds * 20 {
+            game.step(Motion::default(), &[]);
+        }
+    };
+    for (item, count) in [
+        (Item::Stick, 3),
+        (Item::Pebble, 1),
+        (Item::WaterCup, 4),
+        (Item::Bark, 2),
+        (Item::FireDrill, 1),
+        (Item::CookingRack, 1),
+        (Item::CeramicPot, 1),
+        (Item::CeramicJar, 1),
+        (Item::Wheat, 1),
+        (Item::Soybean, 1),
+        (Item::Bowl, 1),
+    ] {
+        let step = game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+        assert!(
+            matches!(step.outcomes.as_slice(), [Outcome::Control(Ok(_))]),
+            "{item:?}"
+        );
+    }
+    let fire = game.aim().unwrap().block.checked_offset([0, 1, 0]).unwrap();
+    let stick = slot(&game, Item::Stick);
+    act(&mut game, SurvivalAction::Place(stick));
+    assert_eq!(count(&game, Item::Stick), 0);
+    assert_eq!(game.world().block(fire), Some(CAMPFIRE));
+    assert_eq!(game.aim().unwrap().block, fire);
+    use_item(&mut game, Item::Pebble, "Heating stone placed");
+    use_item(&mut game, Item::WaterCup, "Placed over the fire");
+    use_item(&mut game, Item::Bark, "Campfire tinder added");
+    use_item(&mut game, Item::FireDrill, "Campfire lit");
+    wait(&mut game, 7);
+    let camp = |game: &Game| game.survival().unwrap().campfire(fire).unwrap();
+    let before = camp(&game).progress.unwrap();
+    assert!(before > 0.25 && before < 0.5);
+    assert_eq!(
+        act(&mut game, SurvivalAction::Load(BAG_SIZE - 1)),
+        [Outcome::SurvivalMessage("Campfire extinguished")]
+    );
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    wait(&mut game, 25);
+    assert_eq!(camp(&game).progress, Some(before));
+    assert_eq!(count(&game, Item::BoiledWaterCup), 0);
+    use_item(&mut game, Item::Bark, "Campfire tinder added");
+    use_item(&mut game, Item::FireDrill, "Campfire lit");
+    wait(&mut game, 12);
+    assert_eq!(
+        act(&mut game, SurvivalAction::Load(BAG_SIZE - 1)),
+        [Outcome::SurvivalMessage("Food or water taken")]
+    );
+    assert_eq!(count(&game, Item::BoiledWaterCup), 1);
+    assert_eq!(camp(&game).contents[2].unwrap().item, Item::Pebble);
+
+    use_item(&mut game, Item::CookingRack, "Cooking rack mounted");
+    use_item(&mut game, Item::CeramicPot, "Cooking pot mounted");
+    assert_eq!(game.world().block(fire), Some(CAMPFIRE_POT_LIT));
+    use_item(&mut game, Item::WaterCup, "Water poured into pot");
+    use_item(&mut game, Item::WaterCup, "Water poured into pot");
+    assert_eq!(count(&game, Item::Cup), 2);
+    wait(&mut game, 33);
+    assert_eq!(camp(&game).contents[2].unwrap().item, Item::BoiledWaterCup);
+    use_item(&mut game, Item::CeramicJar, "Clay jar filled from pot");
+    use_item(&mut game, Item::CeramicJar, "Clay jar filled from pot");
+    assert!(camp(&game).contents[2].is_none());
+
+    use_item(&mut game, Item::WaterCup, "Water poured into pot");
+    use_item(&mut game, Item::Wheat, "Ingredient added to pot");
+    use_item(&mut game, Item::Soybean, "Ingredient added to pot");
+    wait(&mut game, 36);
+    use_item(&mut game, Item::Bowl, "Meal served");
+    assert_eq!(count(&game, Item::SoyPorridge), 1);
+    let meal = slot(&game, Item::SoyPorridge);
+    assert_eq!(
+        act(&mut game, SurvivalAction::Eat(meal)),
+        [Outcome::SurvivalMessage("Soy porridge eaten")]
+    );
+    assert_eq!(count(&game, Item::Bowl), 1);
+
+    move_view(
+        &mut game,
+        engine_core::Player {
+            feet: [8.5, 1.0, 3.5],
+            ..at_fire
+        },
+    );
+    let position = game.aim().unwrap().block.checked_offset([0, 1, 0]).unwrap();
+    let jar = slot(&game, Item::CeramicJar);
+    act(&mut game, SurvivalAction::Place(jar));
+    assert_eq!(game.world().block(position), Some(CERAMIC_JAR));
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .jar_water(position)
+            .unwrap()
+            .label(),
+        "boiled water 2/2"
+    );
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    use_item(&mut game, Item::Cup, "Cup filled from jar");
+    assert_eq!(count(&game, Item::BoiledWaterCup), 2);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .jar_water(position)
+            .unwrap()
+            .label(),
+        "boiled water 1/2"
+    );
+    assert_eq!(
+        act(&mut game, SurvivalAction::Load(BAG_SIZE - 1)),
+        [Outcome::SurvivalMessage("Clay jar taken")]
+    );
+    assert_eq!(game.world().block(position), Some(AIR));
+    assert_eq!(
+        game.survival().unwrap().inventory().slots()[slot(&game, Item::CeramicJar)]
+            .unwrap()
+            .water_portions()
+            .label(),
+        "boiled water 1/2"
+    );
+    let cup = slot(&game, Item::Cup);
+    act(
+        &mut game,
+        SurvivalAction::Inventory {
+            station: CraftingStation::Player,
+            action: SlotAction::Swap(InventorySlot::Offhand, cup),
+        },
+    );
+    let jar = slot(&game, Item::CeramicJar);
+    assert_eq!(
+        act(&mut game, SurvivalAction::UseCarriedJar(jar)),
+        [Outcome::SurvivalMessage("Cup filled from jar")]
+    );
+    assert_eq!(
+        game.survival().unwrap().crafting().offhand().unwrap().item,
+        Item::BoiledWaterCup
+    );
+    assert!(
+        game.survival().unwrap().inventory().slots()[jar]
+            .unwrap()
+            .water_portions()
+            .is_empty()
+    );
+}
+
 fn slot(game: &Game, item: Item) -> usize {
     game.survival()
         .unwrap()

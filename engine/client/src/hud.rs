@@ -121,6 +121,21 @@ impl Probe {
             probe.icon_tile = Some(tile);
         }
         if let Some(mode) = survival {
+            if let Some(camp) = mode.campfire(hit.block) {
+                probe.name = camp.title.into();
+                probe.status = camp.status;
+                probe.progress = camp.progress;
+                probe.icon_tile = Some(crate::materials::face_layer(
+                    engine_core::content::CAMPFIRE,
+                    1,
+                ));
+                probe
+                    .slots
+                    .extend(camp.contents.into_iter().flatten().map(Some));
+            }
+            if let Some(water) = mode.jar_water(hit.block) {
+                probe.status = water.label();
+            }
             if let Some(kiln) = mode.kiln(hit, game.world()) {
                 probe.name = "Small kiln".into();
                 probe.status = format!("{}   {}°C", kiln.status, kiln.temperature);
@@ -1578,6 +1593,7 @@ impl Canvas {
             self.rect(x, top, card, height, PANEL);
             let (label, tint) = match status.kind {
                 StatusKind::Preview => ("测试状态", ACTIVE),
+                StatusKind::WaterborneIllness => ("Waterborne illness", [0.76, 0.81, 0.34, 1.0]),
             };
             let icon_y = top + (height - chip) / 2.0;
             self.rect(

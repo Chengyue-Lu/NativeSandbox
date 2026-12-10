@@ -148,6 +148,12 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::FireDrill, "fire_drill", [0; 3]),
     (Item::CeramicJar, "clay_jar", [0; 3]),
     (Item::CeramicPot, "ceramic_pot", [0; 3]),
+    (Item::CookingRack, "cooking_rack", [0; 3]),
+    (Item::BoiledWaterCup, "boiled_water_cup", [0; 3]),
+    (Item::BakedPotato, "baked_potato", [0; 3]),
+    (Item::RoastedFish, "roasted_fish", [0; 3]),
+    (Item::RoastedEgg, "roasted_egg", [0; 3]),
+    (Item::RoastedMutton, "roasted_mutton", [0; 3]),
 ];
 const CROP_START: u32 = ITEM_START + ITEM_TILES.len() as u32;
 const IGNITER_PIXELS: [&[u8; 16]; 16] = [
@@ -1050,8 +1056,10 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
 
 fn install_opening_art(pixels: &mut [u8]) {
     use engine_core::content::{
-        DRY_JAR_BLOCK, DRY_POT_BLOCK, FIRED_ADOBE, STRIPPED_BIRCH_LOG, STRIPPED_LOG, WET_ADOBE,
-        WET_JAR_BLOCK, WET_POT_BLOCK,
+        CAMPFIRE, CAMPFIRE_LIT, CAMPFIRE_POT, CAMPFIRE_POT_LIT, CAMPFIRE_POT_ONE,
+        CAMPFIRE_POT_ONE_LIT, CAMPFIRE_POT_TWO, CAMPFIRE_POT_TWO_LIT, CAMPFIRE_RACK,
+        CAMPFIRE_RACK_LIT, CERAMIC_JAR, DRY_JAR_BLOCK, DRY_POT_BLOCK, FIRED_ADOBE,
+        STRIPPED_BIRCH_LOG, STRIPPED_LOG, WET_ADOBE, WET_JAR_BLOCK, WET_POT_BLOCK,
     };
 
     let mut install = |layer: u32, bytes| {
@@ -1138,15 +1146,70 @@ fn install_opening_art(pixels: &mut [u8]) {
             Item::CeramicPot,
             include_bytes!("../assets/t0/ceramic_pot.png").as_slice(),
         ),
+        (
+            Item::CookingRack,
+            include_bytes!("../assets/t0/cooking-rack.png").as_slice(),
+        ),
+        (
+            Item::WaterCup,
+            include_bytes!("../assets/t0/raw-water-cup.png").as_slice(),
+        ),
+        (
+            Item::BoiledWaterCup,
+            include_bytes!("../assets/t0/boiled-water-cup.png").as_slice(),
+        ),
+        (
+            Item::BakedPotato,
+            include_bytes!("../assets/t0/baked-potato.png").as_slice(),
+        ),
+        (
+            Item::RoastedFish,
+            include_bytes!("../assets/t0/roasted-fish.png").as_slice(),
+        ),
+        (
+            Item::RoastedEgg,
+            include_bytes!("../assets/t0/roasted-egg.png").as_slice(),
+        ),
+        (
+            Item::RoastedMutton,
+            include_bytes!("../assets/t0/roasted-mutton.png").as_slice(),
+        ),
     ] {
         install(item_tile(item).expect("opening item texture layer"), bytes);
     }
     let adobe = include_bytes!("../assets/t0/wet_adobe.png").as_slice();
     let fired = include_bytes!("../assets/t0/fired_adobe.png").as_slice();
+    let jar = include_bytes!("../assets/t0/jar-blank-atlas.png").as_slice();
+    let fresh = include_bytes!("../assets/t0/camp-logs-fresh.png").as_slice();
+    let burning = include_bytes!("../assets/t0/camp-logs-lit.png").as_slice();
+    let rack = include_bytes!("../assets/t0/camp-rack-atlas.png").as_slice();
+    let pot_side = include_bytes!("../assets/t0/camp-pot-side.png").as_slice();
+    let pot_bottom = include_bytes!("../assets/t0/camp-pot-bottom.png").as_slice();
     for normal_y in [-1, 0, 1] {
         install(face_layer(WET_ADOBE, normal_y), adobe);
         install(face_layer(FIRED_ADOBE, normal_y), fired);
+        install(face_layer(CERAMIC_JAR, normal_y), jar);
+        install(face_layer(CAMPFIRE, normal_y), fresh);
+        install(face_layer(CAMPFIRE_LIT, normal_y), burning);
+        for block in [CAMPFIRE_RACK, CAMPFIRE_RACK_LIT] {
+            install(face_layer(block, normal_y), rack);
+        }
+        for block in [
+            CAMPFIRE_POT,
+            CAMPFIRE_POT_LIT,
+            CAMPFIRE_POT_ONE,
+            CAMPFIRE_POT_ONE_LIT,
+            CAMPFIRE_POT_TWO,
+            CAMPFIRE_POT_TWO_LIT,
+        ] {
+            let tile = if normal_y == 0 { pot_side } else { pot_bottom };
+            install(face_layer(block, normal_y), tile);
+        }
     }
+    install(
+        face_layer(CAMPFIRE, 1),
+        include_bytes!("../assets/t0/campfire-icon.png").as_slice(),
+    );
     for (block, side, cap) in [
         (
             WET_JAR_BLOCK,

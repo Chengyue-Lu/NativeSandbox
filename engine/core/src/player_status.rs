@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum StatusKind {
     Preview,
+    WaterborneIllness,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
