@@ -327,6 +327,12 @@ fn probe_item(state: BlockState) -> Option<Item> {
 
 fn probe_block_name(state: BlockState) -> &'static str {
     use engine_core::content as block;
+    if engine_core::content::kiln_core(state).is_some() {
+        return "陶窑芯";
+    }
+    if state == engine_core::content::DRY_ADOBE {
+        return "阴干土坯";
+    }
     match state {
         OUTPUT_BIN => "箱子",
         block::LEAVES => "橡树树叶",
@@ -3133,13 +3139,13 @@ impl Canvas {
         self.text(
             left,
             y + 132.0 * s,
-            "在操作页面装料，关面板后用火钻对窑口点火。",
+            "前排居中放窑芯，三层后排均放三块湿土坯。",
             soft,
         );
         self.text(
             left,
             y + 151.0 * s,
-            "等待窑内冷却，回到操作页面领取成品。",
+            "底、顶层前排各补一块。装料后在窑芯前点火。",
             soft,
         );
         self.text(left, y + 187.0 * s, "当前状态", ink);

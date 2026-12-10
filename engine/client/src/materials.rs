@@ -1176,7 +1176,15 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
         pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
     }
     for &(state, rgba) in crate::visual_assets::WORLD_TEXTURES {
-        for normal_y in [-1, 0, 1] {
+        let normals: &[i32] = if matches!(
+            state,
+            engine_core::content::CAMPFIRE_RACK | engine_core::content::CAMPFIRE_RACK_LIT
+        ) {
+            &[0]
+        } else {
+            &[-1, 0, 1]
+        };
+        for &normal_y in normals {
             let offset = face_layer(state, normal_y) as usize * TILE_BYTES;
             pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
         }
@@ -1385,6 +1393,17 @@ fn install_opening_art(pixels: &mut [u8]) {
     for normal_y in [-1, 0, 1] {
         install(face_layer(WET_ADOBE, normal_y), adobe);
         install(face_layer(FIRED_ADOBE, normal_y), fired);
+        install(face_layer(engine_core::content::DRY_ADOBE, normal_y), fired);
+        for (state, texture) in [
+            (engine_core::content::KILN_CORE, adobe),
+            (engine_core::content::KILN_CORE_DRY, fired),
+            (engine_core::content::KILN_CORE_FIRED, fired),
+            (engine_core::content::KILN_CORE_LIT, burning),
+        ] {
+            for orientation in 0..4 {
+                install(face_layer(state + orientation, normal_y), texture);
+            }
+        }
         install(face_layer(CERAMIC_JAR, normal_y), jar);
         install(face_layer(CAMPFIRE, normal_y), fresh);
         install(face_layer(CAMPFIRE_LIT, normal_y), burning);

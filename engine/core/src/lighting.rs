@@ -38,7 +38,7 @@ pub fn emission(state: BlockState, lit_furnace: bool) -> u8 {
         TORCH => 14,
         FURNACE | MODULE_SMELTER if lit_furnace => 13,
         LAMP | FIRE => 15,
-        content::CHARCOAL_LIT => 12,
+        content::CHARCOAL_LIT | content::KILN_CORE_LIT..=content::LAST_BLOCK => 12,
         state if content::lit_campfire(state) => 15,
         state if FluidKind::at(state) == Some(FluidKind::Lava) => 15,
         _ => 0,

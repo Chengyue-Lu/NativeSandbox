@@ -1249,7 +1249,10 @@ fn stone_age_clay_blank_keeps_drying_progress_when_moved_and_reopened() {
 
 #[test]
 fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
-    use engine_core::content::{DIRT, FIRED_ADOBE, PLANKS, WET_ADOBE};
+    use engine_core::content::{
+        DIRT, DRY_ADOBE, FIRED_ADOBE, KILN_CORE, KILN_CORE_DRY, KILN_CORE_FIRED, KILN_CORE_LIT,
+        WET_ADOBE,
+    };
     use engine_core::{CraftingStation, InventorySlot, SlotAction};
 
     let mut fixture = Game::stone_age_world(1122).snapshot();
@@ -1266,11 +1269,7 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
             put(BlockPosition([x, 0, z]), DIRT);
         }
     }
-    for at in [[8, 1, 8], [8, 3, 8], [7, 2, 8], [9, 2, 8]] {
-        put(BlockPosition(at), WET_ADOBE);
-    }
-    put(BlockPosition([8, 2, 6]), PLANKS);
-    put(BlockPosition([8, 5, 8]), PLANKS);
+    // No scaffold blocks. Each piece goes on the previous layer through normal placement.
     fixture.sections.insert(back_wall.split().0, blocks);
 
     let at_kiln = fixture.player;
@@ -1337,7 +1336,8 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
     ] {
         let mut game = Game::restore(bench.snapshot()).unwrap();
         for (item, count) in [
-            (Item::WetAdobe, 1),
+            (Item::KilnCore, 1),
+            (Item::WetAdobe, 11),
             (Item::Log, 5),
             (Item::Bark, 2),
             (Item::FireDrill, 1),
@@ -1347,14 +1347,45 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         ] {
             give(&mut game, item, count);
         }
-        let adobe = slot(&game, Item::WetAdobe);
-        act(&mut game, SurvivalAction::Place(adobe));
+        let place_at = |game: &mut Game, [x, y, z]: [i32; 3], item| {
+            move_view(
+                game,
+                engine_core::Player {
+                    feet: [x as f32 + 0.5, y as f32 + 1.9, z as f32 + 0.5],
+                    pitch: -1.5,
+                    ..at_kiln
+                },
+            );
+            assert_eq!(game.aim().unwrap().block, BlockPosition([x, y - 1, z]));
+            let selected = slot(game, item);
+            assert_eq!(
+                act(game, SurvivalAction::Place(selected)),
+                [Outcome::SurvivalMessage("Block placed")]
+            );
+        };
+        for y in 1..=3 {
+            for x in 7..=9 {
+                place_at(&mut game, [x, y, 7], Item::WetAdobe);
+            }
+            let item = if y == 2 {
+                Item::KilnCore
+            } else {
+                Item::WetAdobe
+            };
+            place_at(&mut game, [8, y, 8], item);
+        }
+        assert_eq!(count(&game, Item::WetAdobe), 0);
+        assert_eq!(count(&game, Item::KilnCore), 0);
+        move_view(&mut game, at_kiln);
         assert_eq!(game.world().block(back_wall), Some(WET_ADOBE));
-        assert_eq!(game.aim().unwrap().block, back_wall);
+        assert_eq!(game.aim().unwrap().block, kiln_center);
+        assert_eq!(game.world().block(kiln_center), Some(KILN_CORE + 2));
         if sow_first {
             sow(&mut game);
         }
         wait(&mut game, 181);
+        assert_eq!(game.world().block(back_wall), Some(DRY_ADOBE));
+        assert_eq!(game.world().block(kiln_center), Some(KILN_CORE_DRY + 2));
         let gui = |game: &mut Game, action, expected| {
             assert_eq!(
                 act(
@@ -1409,8 +1440,10 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         }
         load(&mut game, Item::Bark, "Kiln tinder loaded");
         load(&mut game, Item::FireDrill, "Kiln lit");
+        assert_eq!(game.world().block(kiln_center), Some(KILN_CORE_LIT + 2));
         wait(&mut game, 154);
         assert_eq!(game.world().block(back_wall), Some(FIRED_ADOBE));
+        assert_eq!(game.world().block(kiln_center), Some(KILN_CORE_FIRED + 2));
         assert_eq!(progress(&game).first_pottery, None);
         load(&mut game, dry_vessel, "Dry vessel loaded");
         for _ in 0..2 {
@@ -1418,6 +1451,7 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         }
         load(&mut game, Item::Bark, "Kiln tinder loaded");
         load(&mut game, Item::FireDrill, "Kiln lit");
+        assert_eq!(game.world().block(kiln_center), Some(KILN_CORE_LIT + 2));
         wait(&mut game, 143);
         load(&mut game, Item::Log, "Kiln fuel loaded");
         let file = Scratch::new();
@@ -2281,7 +2315,8 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     use engine_core::{
         Player,
         content::{
-            CHARCOAL_COVER, CHARCOAL_EXPOSED, CHARCOAL_LOGS, DIRT, FIRED_ADOBE, PLANKS, WET_ADOBE,
+            CHARCOAL_COVER, CHARCOAL_EXPOSED, CHARCOAL_LOGS, DIRT, FIRED_ADOBE, KILN_CORE_LIT,
+            PLANKS, WET_ADOBE,
         },
     };
 
@@ -2303,7 +2338,7 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     let pit = BlockPosition([4, 1, 5]);
     let chamber = BlockPosition([9, 2, 8]);
     let back = BlockPosition([9, 2, 7]);
-    let patch = BlockPosition([8, 2, 8]);
+    let patch = BlockPosition([8, 2, 7]);
     let mut blocks = vec![AIR; SECTION_BLOCKS];
     let mut set = |at: [i32; 3], state| blocks[BlockPosition(at).split().1.offset()] = state;
     for x in 0..16 {
@@ -2322,8 +2357,13 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     ] {
         set(at, DIRT);
     }
-    for at in [[9, 1, 8], [9, 3, 8], [8, 2, 8], [10, 2, 8]] {
-        set(at, WET_ADOBE);
+    for y in 1..=3 {
+        for x in 8..=10 {
+            set([x, y, 7], WET_ADOBE);
+        }
+        if y != 2 {
+            set([9, y, 8], WET_ADOBE);
+        }
     }
     set([9, 2, 6], PLANKS);
     fixture.sections.insert(pit.split().0, blocks);
@@ -2355,7 +2395,8 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
         (Item::DryGrass, 1),
         (Item::FireDrill, 1),
         (Item::Dirt, 1),
-        (Item::WetAdobe, 2),
+        (Item::WetAdobe, 1),
+        (Item::KilnCore, 1),
         (Item::Bark, 4),
         (Item::WetBrick, 2),
     ] {
@@ -2466,8 +2507,8 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     assert_eq!(count(&game, Item::DryBrick), 2);
 
     move_view(&mut game, kiln_view);
-    let wet = slot(&game, Item::WetAdobe);
-    act(&mut game, SurvivalAction::Place(wet));
+    let core = slot(&game, Item::KilnCore);
+    act(&mut game, SurvivalAction::Place(core));
     assert_eq!(game.world().block(back), Some(WET_ADOBE));
     wait(&mut game, 181);
     for _ in 0..2 {
@@ -2498,7 +2539,7 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     move_view(
         &mut game,
         Player {
-            feet: [6.5, 1.0, 8.5],
+            feet: [6.5, 1.0, 7.5],
             yaw: std::f32::consts::FRAC_PI_2,
             ..kiln_view
         },
@@ -2507,8 +2548,8 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     act(&mut game, SurvivalAction::Mine(empty));
     assert_eq!(game.world().block(patch), Some(AIR));
     let patch_view = Player {
-        feet: [8.5, 3.1, 8.5],
-        pitch: -1.5,
+        feet: [6.5, 1.0, 7.5],
+        yaw: std::f32::consts::FRAC_PI_2,
         ..kiln_view
     };
     move_view(&mut game, patch_view);
@@ -2534,6 +2575,7 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     load(&mut game, Item::Log, "Repair fuel loaded");
     load(&mut game, Item::Bark, "Repair tinder loaded");
     load(&mut game, Item::FireDrill, "Kiln repair lit");
+    assert_eq!(game.world().block(chamber), Some(KILN_CORE_LIT + 2));
     wait(&mut game, 105);
     assert_eq!(game.world().block(patch), Some(FIRED_ADOBE));
     assert_eq!(view(&game).progress, Some(progress));

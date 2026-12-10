@@ -475,6 +475,7 @@ impl GridRecipe {
             b'%' => Ingredient::Any(&[Item::CrudeStoneTool, Item::StoneAxe]),
             b'!' => Ingredient::One(Item::StoneKnife),
             b'd' => Ingredient::One(Item::DryGrass),
+            b'p' => Ingredient::Any(&[Item::Planks, Item::BirchPlanks]),
             b' ' => return None,
             _ => unreachable!("unrecognized recipe symbol"),
         })
@@ -600,6 +601,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"#!"], Item::StrippedBirchLog, Item::Cup, 2),
     sample(&[b"#!"], Item::Planks, Item::Cup, 1),
     sample(&[b"#"], Item::Clay, Item::WetJar, 1),
+    sample(&[b"#p"], Item::WetAdobe, Item::KilnCore, 1),
     sample(&[b"|&", b" |"], Item::Stick, Item::FireDrill, 1),
     sample(&[b"|||", b" & "], Item::Stick, Item::CookingRack, 1),
     sample(&[b"ddd", b"#d#"], Item::Planks, Item::StrawBed, 1),

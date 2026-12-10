@@ -199,7 +199,18 @@ pub const PLACED_CUP: BlockState = WOODEN_BOX + 1;
 pub const PLACED_WATER_CUP: BlockState = PLACED_CUP + 1;
 pub const PLACED_BOILED_WATER_CUP: BlockState = PLACED_CUP + 2;
 pub const PLACED_MILK_CUP: BlockState = PLACED_CUP + 3;
-pub const LAST_BLOCK: BlockState = PLACED_MILK_CUP;
+pub const DRY_ADOBE: BlockState = PLACED_MILK_CUP + 1;
+pub const KILN_CORE: BlockState = DRY_ADOBE + 1;
+pub const KILN_CORE_DRY: BlockState = KILN_CORE + 4;
+pub const KILN_CORE_FIRED: BlockState = KILN_CORE_DRY + 4;
+pub const KILN_CORE_LIT: BlockState = KILN_CORE_FIRED + 4;
+pub const LAST_BLOCK: BlockState = KILN_CORE_LIT + 3;
+pub const KILN_FRONTS: [[i32; 3]; 4] = [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]];
+
+pub fn kiln_core(state: BlockState) -> Option<(BlockState, usize)> {
+    let index = state.checked_sub(KILN_CORE)?;
+    (index < 16).then_some((state - index % 4, (index % 4) as usize))
+}
 
 pub const fn waymarker_direction(state: BlockState) -> Option<&'static str> {
     match state {
@@ -457,6 +468,23 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:raw_water_cup",
     "sandbox:boiled_water_cup",
     "sandbox:milk_cup",
+    "sandbox:dry_adobe",
+    "sandbox:kiln_core",
+    "sandbox:kiln_core_east",
+    "sandbox:kiln_core_south",
+    "sandbox:kiln_core_west",
+    "sandbox:kiln_core_dry",
+    "sandbox:kiln_core_dry_east",
+    "sandbox:kiln_core_dry_south",
+    "sandbox:kiln_core_dry_west",
+    "sandbox:kiln_core_fired",
+    "sandbox:kiln_core_fired_east",
+    "sandbox:kiln_core_fired_south",
+    "sandbox:kiln_core_fired_west",
+    "sandbox:kiln_core_lit",
+    "sandbox:kiln_core_lit_east",
+    "sandbox:kiln_core_lit_south",
+    "sandbox:kiln_core_lit_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -985,6 +1013,7 @@ items! {
     StrippedBirchLog => ("sandbox:stripped_birch", Material),
     CompressedBiscuit => ("sandbox:compressed_biscuit", Food),
     WetAdobe => ("sandbox:wet_adobe", Building),
+    KilnCore => ("sandbox:kiln_core", Workstation),
     WetJar => ("sandbox:wet_jar", Container),
     WetPot => ("sandbox:wet_pot", Container),
     DryJar => ("sandbox:dry_jar", Container),
@@ -1191,6 +1220,7 @@ impl Item {
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
             Self::WetAdobe => "Wet adobe",
+            Self::KilnCore => "Kiln core",
             Self::WetJar => "Wet clay jar",
             Self::WetPot => "Wet cooking pot",
             Self::DryJar => "Dry clay jar",
@@ -1291,6 +1321,7 @@ impl Item {
             Self::StrippedLog => Some(STRIPPED_LOG),
             Self::StrippedBirchLog => Some(STRIPPED_BIRCH_LOG),
             Self::WetAdobe => Some(WET_ADOBE),
+            Self::KilnCore => Some(KILN_CORE),
             Self::WetJar => Some(WET_JAR_BLOCK),
             Self::WetPot => Some(WET_POT_BLOCK),
             Self::DryJar => Some(DRY_JAR_BLOCK),

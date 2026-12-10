@@ -74,6 +74,7 @@ impl Voxel for Cell {
                     || engine_core::fence::is_fence(state)
                     || content::straw_bed(state).is_some()
                     || content::is_campfire(state)
+                    || content::kiln_core(state).is_some()
                     || charcoal_geometry_present(state)
                     || state == content::CERAMIC_JAR
                     || crop_stage_for_block(state).is_some() =>
@@ -1164,6 +1165,7 @@ fn add_special_geometry(
                         || engine_core::fence::is_fence(block)
                         || content::straw_bed(block).is_some()
                         || content::is_campfire(block)
+                        || content::kiln_core(block).is_some()
                         || charcoal_geometry_present(block)
                         || block == content::CERAMIC_JAR
                         || crop_stage_for_block(block).is_some()
@@ -1254,6 +1256,24 @@ fn add_special_geometry(
                                     }
                                 }));
                             }
+                        }
+                        block if content::kiln_core(block).is_some() => {
+                            let (phase, direction) = content::kiln_core(block).expect("kiln core");
+                            let rotate = |[x, y, z]: [f32; 3]| match direction {
+                                1 => [1.0 - z, y, x],
+                                2 => [1.0 - x, y, 1.0 - z],
+                                3 => [z, y, 1.0 - x],
+                                _ => [x, y, z],
+                            };
+                            vertices.extend(kiln_core_model(phase).iter().map(|vertex| {
+                                let position = rotate(vertex.position);
+                                Vertex {
+                                    position: std::array::from_fn(|axis| {
+                                        base[axis] + position[axis]
+                                    }),
+                                    ..*vertex
+                                }
+                            }));
                         }
                         block if charcoal_geometry_present(block) => {
                             charcoal_geometry(vertices, base, block)
@@ -2423,7 +2443,7 @@ fn place_imported_model(
     vertices.extend(model.iter().map(|vertex| Vertex {
         position: std::array::from_fn(|axis| base[axis] + vertex.position[axis]),
         layer: if vertex.layer == 2 {
-            crate::materials::face_layer(content::CAMPFIRE_RACK, 0)
+            crate::materials::face_layer(content::CAMPFIRE_RACK, -1)
         } else {
             crate::materials::face_layer(block, vertex.layer as i32)
         },
@@ -2511,6 +2531,22 @@ fn bound_model_or_box(state: BlockState, layer: u32, min: [f32; 3], max: [f32; 3
         cuboid(&mut vertices, min, max, |_| true, |_| layer);
         vertices
     }
+}
+
+fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
+    static MODELS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
+    let index = ((phase - content::KILN_CORE) / 4) as usize;
+    &MODELS.get_or_init(|| {
+        std::array::from_fn(|index| {
+            let state = content::KILN_CORE + index as BlockState * 4;
+            bound_model_or_box(
+                state,
+                crate::materials::face_layer(state, 0),
+                [0.0; 3],
+                [1.0; 3],
+            )
+        })
+    })[index]
 }
 
 fn placed_cup_model(state: BlockState) -> &'static [Vertex] {
@@ -2657,6 +2693,7 @@ fn campfire_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockSta
     static LOGS: OnceLock<Vec<Vertex>> = OnceLock::new();
     static RACK: OnceLock<Vec<Vertex>> = OnceLock::new();
     static POT: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static GRILL: OnceLock<[Option<Vec<Vertex>>; 2]> = OnceLock::new();
     let lit = content::lit_campfire(state);
     place_imported_model(
         vertices,
@@ -2668,7 +2705,29 @@ fn campfire_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockSta
         },
         LOGS.get_or_init(|| vessel_geometry(visual_str!("engine/t0/camp-logs.json"))),
     );
-    if state >= content::CAMPFIRE_RACK {
+    let grill = matches!(state, content::CAMPFIRE_RACK | content::CAMPFIRE_RACK_LIT)
+        .then(|| {
+            &GRILL.get_or_init(|| {
+                std::array::from_fn(|index| {
+                    let block = content::CAMPFIRE_RACK + index as BlockState;
+                    crate::visual_assets::world_model(block).map(|_| {
+                        bound_model_or_box(
+                            block,
+                            crate::materials::face_layer(block, 0),
+                            [0.0; 3],
+                            [1.0; 3],
+                        )
+                    })
+                })
+            })[usize::from(lit)]
+        })
+        .and_then(Option::as_ref);
+    if let Some(grill) = grill {
+        vertices.extend(grill.iter().map(|vertex| Vertex {
+            position: std::array::from_fn(|axis| base[axis] + vertex.position[axis]),
+            ..*vertex
+        }));
+    } else if state >= content::CAMPFIRE_RACK {
         place_imported_model(
             vertices,
             base,

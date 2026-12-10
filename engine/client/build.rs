@@ -1,5 +1,7 @@
 use engine_core::content::{
-    CUTTING_BOARD, Item, PLACED_CUP, PLACED_MILK_CUP, block_name, block_state, catalog_items,
+    CAMPFIRE_RACK, CAMPFIRE_RACK_LIT, CUTTING_BOARD, DRY_ADOBE, Item, KILN_CORE, KILN_CORE_DRY,
+    KILN_CORE_FIRED, KILN_CORE_LIT, PLACED_CUP, PLACED_MILK_CUP, block_name, block_state,
+    catalog_items,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,7 +20,16 @@ mod character_model;
 mod block_model;
 
 const PROFILE_VAR: &str = "MC_PIXEL_CHECK_PROFILE";
+const T0_MODELED_STATES: &[u32] = &[
+    KILN_CORE,
+    KILN_CORE_DRY,
+    KILN_CORE_FIRED,
+    KILN_CORE_LIT,
+    CAMPFIRE_RACK,
+    CAMPFIRE_RACK_LIT,
+];
 const T0_ITEM_ICONS: &[Item] = &[
+    Item::KilnCore,
     Item::Cup,
     Item::WaterCup,
     Item::BoiledWaterCup,
@@ -211,7 +222,10 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         }
         if let Some(model) = &binding.world_model {
             let checked = block
-                .filter(|&state| matches!(state, CUTTING_BOARD | PLACED_CUP..=PLACED_MILK_CUP))
+                .filter(|&state| {
+                    matches!(state, CUTTING_BOARD | PLACED_CUP..=PLACED_MILK_CUP)
+                        || T0_MODELED_STATES.contains(&state)
+                })
                 .ok_or_else(|| "this checkout has no world_model slot for the ID".to_owned())
                 .and_then(|state| Ok((state, model_bytes(asset_bytes(root, model)?)?)));
             record(
@@ -225,7 +239,10 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         }
         if let Some(texture) = &binding.world_texture {
             let checked = block
-                .filter(|state| (PLACED_CUP..=PLACED_MILK_CUP).contains(state))
+                .filter(|&state| {
+                    matches!(state, DRY_ADOBE | PLACED_CUP..=PLACED_MILK_CUP)
+                        || T0_MODELED_STATES.contains(&state)
+                })
                 .ok_or_else(|| "this checkout has no world_texture slot for the ID".to_owned())
                 .and_then(|state| Ok((state, texture_pixels(&asset_bytes(root, texture)?)?)));
             record(
@@ -248,7 +265,17 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         block_name(CUTTING_BOARD).expect("cutting board has a block ID"),
         "world_model",
     )];
-    for (id, role) in icons_required.chain(cutting_board).chain(placed_cups) {
+    let modeled = T0_MODELED_STATES.iter().flat_map(|&state| {
+        let id = block_name(state).expect("modeled block has a registry ID");
+        [(id, "world_model"), (id, "world_texture")]
+    });
+    let dried = [(block_name(DRY_ADOBE).unwrap(), "world_texture")];
+    for (id, role) in icons_required
+        .chain(cutting_board)
+        .chain(placed_cups)
+        .chain(modeled)
+        .chain(dried)
+    {
         if !valid.contains(&(id, role)) {
             let message = format!("Required T0 visual {id}/{role} is missing or invalid");
             println!("cargo:warning={message}");

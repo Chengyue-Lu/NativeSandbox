@@ -2465,7 +2465,7 @@ impl App {
             } else {
                 Tab::Uses
             };
-            return Some((Item::FiredAdobe, tab));
+            return Some((Item::KilnCore, tab));
         }
         Some(match state {
             CRAFTING_TABLE => (Item::CraftingTable, Tab::Uses),

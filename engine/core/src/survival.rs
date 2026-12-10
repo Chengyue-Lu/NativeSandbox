@@ -607,7 +607,11 @@ impl Survival {
     }
 
     pub(crate) fn worksite_temperature(&self, at: BlockPosition) -> Option<i16> {
-        if let Some(kiln) = self.kilns.iter().find(|kiln| kiln.walls().contains(&at)) {
+        if let Some(kiln) = self
+            .kilns
+            .iter()
+            .find(|kiln| kiln.center == at || kiln.walls().contains(&at))
+        {
             return Some(kiln.worksite_temperature() as i16);
         }
         self.charcoal_index(at)
@@ -972,24 +976,18 @@ impl Survival {
     }
 
     fn kiln_index(&self, hit: RayHit) -> Option<usize> {
-        let at = |direction| {
-            let center = hit.block.checked_offset(direction)?;
-            self.kilns
-                .binary_search_by_key(&center, |kiln| kiln.center)
-                .ok()
-        };
-        at(hit.face)
+        self.kilns
+            .binary_search_by_key(&hit.block, |kiln| kiln.center)
+            .ok()
             .filter(|&index| self.kilns[index].accessed_by(hit))
-            .or_else(|| {
-                at(hit.face.map(|axis| -axis)).filter(|&index| self.kilns[index].mouth_is(hit))
-            })
     }
 
     fn kiln_action(
         &mut self,
         index: usize,
         slot: HeldSlot,
-        world: &World<DenseSection>,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
         let selected = self.held(slot).map(|stack| stack.item);
@@ -1000,7 +998,7 @@ impl Survival {
         if kiln.output_stack().is_some() {
             return self.take_kiln_output(index);
         }
-        match selected {
+        let result = match selected {
             Some(Item::FireDrill) => {
                 let message = kiln.ignite()?;
                 sounds.push(WorldSound {
@@ -1017,6 +1015,49 @@ impl Survival {
             }
             None if kiln.extinguish() => Ok("Kiln extinguished"),
             None => Ok(kiln.view(world).status),
+        };
+        Self::refresh_kiln_core(&mut self.rules, &self.kilns[index], world, changed);
+        result
+    }
+
+    fn refresh_kiln_core(
+        rules: &mut WorldRules,
+        kiln: &Kiln,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) {
+        let state = kiln.core_state(kiln.intact(world));
+        if world
+            .block(kiln.center)
+            .is_some_and(|old| old != state && crate::content::kiln_core(old).is_some())
+        {
+            rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: kiln.center,
+                    state,
+                }],
+            );
+        }
+    }
+
+    fn refresh_kiln_walls(
+        rules: &mut WorldRules,
+        kiln: &Kiln,
+        before: [BlockState; crate::kiln::SHELL_BLOCKS],
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) {
+        let edits: Vec<_> = kiln
+            .walls()
+            .into_iter()
+            .zip(before.into_iter().zip(kiln.wall_states()))
+            .filter(|&(position, (old, state))| old != state && world.block(position) == Some(old))
+            .map(|(position, (_, state))| BlockEdit { position, state })
+            .collect();
+        if !edits.is_empty() {
+            rules.apply(world, changed, &edits);
         }
     }
 
@@ -1100,18 +1141,15 @@ impl Survival {
         }
         let overcast = Weather::at(self.seed, tick).kind == WeatherKind::Overcast;
         for kiln in &mut self.kilns {
-            let roof = kiln.walls()[1];
+            let roof = kiln.walls()[7];
             let intact = kiln.intact(world);
-            let rain = overcast && rain_reaches(world, self.seed, tick, roof);
+            let rain = overcast
+                && kiln.walls()[7..]
+                    .iter()
+                    .any(|&at| rain_reaches(world, self.seed, tick, at));
             let ambient = air_temperature(self.seed, tick, roof, covered(world, roof.0));
+            let before = kiln.wall_states();
             match kiln.advance(intact, rain, ambient) {
-                Some(KilnChange::SetWalls) => {
-                    let edits = kiln.walls().map(|position| BlockEdit {
-                        position,
-                        state: crate::content::FIRED_ADOBE,
-                    });
-                    self.rules.apply(world, changed, &edits);
-                }
                 Some(KilnChange::FinishVessel) => {
                     self.stone_age_progress
                         .first_pottery
@@ -1122,8 +1160,11 @@ impl Survival {
                         .first_refractory_bricks
                         .get_or_insert(kiln.center);
                 }
-                Some(KilnChange::FinishBricks { refractory: false }) | None => {}
+                Some(KilnChange::SetWalls | KilnChange::FinishBricks { refractory: false })
+                | None => {}
             }
+            Self::refresh_kiln_walls(&mut self.rules, kiln, before, world, changed);
+            Self::refresh_kiln_core(&mut self.rules, kiln, world, changed);
         }
     }
 
@@ -2680,15 +2721,21 @@ impl Survival {
             });
         }
         self.rules.apply(world, changed, &edits);
-        if matches!(
-            state,
-            crate::content::WET_ADOBE | crate::content::FIRED_ADOBE
-        ) && let Some(index) = self.kilns.iter().position(|kiln| {
-            let walls = kiln.walls();
-            walls.contains(&block) && walls.into_iter().all(|wall| world.block(wall) == Some(AIR))
-        }) {
+        if crate::content::kiln_core(state).is_some()
+            && let Some(index) = self.kilns.iter().position(|kiln| kiln.center == block)
+        {
             let kiln = self.kilns.remove(index);
             produce.extend(kiln.contents_on_teardown());
+        } else if matches!(
+            state,
+            crate::content::WET_ADOBE | crate::content::DRY_ADOBE | crate::content::FIRED_ADOBE
+        ) && let Some(kiln) = self
+            .kilns
+            .iter_mut()
+            .find(|kiln| kiln.walls().contains(&block))
+        {
+            kiln.extinguish();
+            Self::refresh_kiln_core(&mut self.rules, kiln, world, changed);
         }
         self.placed_logs.remove(&block);
         self.seasonal_snow.remove(&block);
@@ -3092,7 +3139,7 @@ impl Survival {
             return self.use_jar(index, slot, world, changed);
         }
         if let Some(index) = self.kiln_index(hit) {
-            return self.kiln_action(index, slot, world, sounds);
+            return self.kiln_action(index, slot, world, changed, sounds);
         }
         if let Ok(index) = self
             .bins
@@ -3320,6 +3367,7 @@ impl Survival {
             || crate::content::is_cutting_board(state)
             || state == crate::content::CERAMIC_JAR
             || state == crate::content::STONE_MORTAR
+            || state == crate::content::KILN_CORE
             || crate::content::waymarker_direction(state).is_some()
             || wood_pile)
             && !offset(position, -1)
@@ -3334,7 +3382,11 @@ impl Survival {
         }
         self.rules.apply(world, changed, &[edit]);
         if let Some(index) = patched_kiln {
-            self.kilns[index].patch(position);
+            let kiln = &mut self.kilns[index];
+            let before = kiln.wall_states();
+            kiln.patch(position);
+            Self::refresh_kiln_walls(&mut self.rules, kiln, before, world, changed);
+            Self::refresh_kiln_core(&mut self.rules, kiln, world, changed);
         }
         if wood_pile {
             let index = self.campfire_index(position).unwrap_err();
@@ -3361,7 +3413,7 @@ impl Survival {
             });
         }
         if self.crafting.is_stone_age()
-            && held.item == Item::WetAdobe
+            && matches!(held.item, Item::WetAdobe | Item::KilnCore)
             && let Some(kiln) = Kiln::detect(position, world)
             && !self.kilns.iter().any(|existing| {
                 existing.center == kiln.center
@@ -3374,6 +3426,7 @@ impl Survival {
             let index = self
                 .kilns
                 .partition_point(|existing| existing.center < kiln.center);
+            Self::refresh_kiln_core(&mut self.rules, &kiln, world, changed);
             self.kilns.insert(index, kiln);
         }
         if is_sapling(state) {
@@ -4552,6 +4605,12 @@ fn rice_has_water(world: &World<DenseSection>, farmland: BlockPosition) -> bool 
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
+    if crate::content::kiln_core(state).is_some() {
+        return Ok(vec![Stack::new(Item::KilnCore, 1)]);
+    }
+    if state == crate::content::DRY_ADOBE {
+        return Ok(vec![Stack::new(Item::WetAdobe, 1)]);
+    }
     if let Some(item) = crate::content::placed_cup_item(state) {
         return Ok(vec![Stack::new(item, 1)]);
     }
