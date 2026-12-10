@@ -1,4 +1,8 @@
-use std::{fs::File, io::Read, path::Path};
+use std::{
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     materials::{PLAYER_SKIN_TILES, TILE_BYTES, TILE_EDGE},
@@ -7,6 +11,17 @@ use crate::{
 
 const SKIN_EDGE: usize = 64;
 const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
+
+pub(crate) fn steve_path() -> Option<PathBuf> {
+    let local = PathBuf::from("skins/steve.png");
+    if local.is_file() {
+        return Some(local);
+    }
+    crate::control::local_data_root()
+        .ok()
+        .map(|root| root.join(local))
+        .filter(|path| path.is_file())
+}
 
 pub(crate) struct LocalSkin {
     pub label: String,
@@ -131,10 +146,21 @@ mod tests {
     }
 
     #[test]
-    fn local_skin_extends_the_preset_cycle_only_when_loaded() {
-        assert_eq!(PlayerSkin::Technician.next(false), PlayerSkin::Explorer);
-        assert_eq!(PlayerSkin::Technician.next(true), PlayerSkin::Local);
-        assert_eq!(PlayerSkin::Local.next(true), PlayerSkin::Explorer);
-        assert_eq!(PlayerSkin::Local.first_tile(), TILE_LAYERS);
+    fn steve_and_another_import_have_independent_slots_and_cycle_when_loaded() {
+        assert_eq!(PlayerSkin::parse("steve"), Some(PlayerSkin::Steve));
+        assert_eq!(
+            PlayerSkin::Technician.next(false, false),
+            PlayerSkin::Explorer
+        );
+        assert_eq!(PlayerSkin::Technician.next(false, true), PlayerSkin::Local);
+        assert_eq!(PlayerSkin::Technician.next(true, true), PlayerSkin::Steve);
+        assert_eq!(PlayerSkin::Steve.next(true, false), PlayerSkin::Explorer);
+        assert_eq!(PlayerSkin::Steve.next(true, true), PlayerSkin::Local);
+        assert_eq!(PlayerSkin::Local.next(true, true), PlayerSkin::Explorer);
+        assert_eq!(PlayerSkin::Steve.first_tile(), TILE_LAYERS);
+        assert_eq!(
+            PlayerSkin::Local.first_tile(),
+            TILE_LAYERS + PLAYER_SKIN_TILES
+        );
     }
 }

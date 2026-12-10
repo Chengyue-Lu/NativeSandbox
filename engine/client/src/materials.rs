@@ -178,6 +178,7 @@ pub enum PlayerSkin {
     Explorer,
     Prospector,
     Technician,
+    Steve,
     Local,
 }
 
@@ -187,16 +188,18 @@ impl PlayerSkin {
             "explorer" => Some(Self::Explorer),
             "prospector" => Some(Self::Prospector),
             "technician" => Some(Self::Technician),
+            "steve" => Some(Self::Steve),
             _ => None,
         }
     }
 
-    pub fn next(self, has_local: bool) -> Self {
+    pub fn next(self, has_steve: bool, has_local: bool) -> Self {
         match self {
             Self::Explorer => Self::Prospector,
             Self::Prospector => Self::Technician,
-            Self::Technician if has_local => Self::Local,
-            Self::Technician | Self::Local => Self::Explorer,
+            Self::Technician if has_steve => Self::Steve,
+            Self::Technician | Self::Steve if has_local => Self::Local,
+            Self::Technician | Self::Steve | Self::Local => Self::Explorer,
         }
     }
 
@@ -205,6 +208,7 @@ impl PlayerSkin {
             Self::Explorer => "Explorer",
             Self::Prospector => "Prospector",
             Self::Technician => "Technician",
+            Self::Steve => "Steve",
             Self::Local => "Local skin",
         }
     }

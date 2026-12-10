@@ -1147,6 +1147,7 @@ mod tests {
             PlayerSkin::Explorer,
             PlayerSkin::Prospector,
             PlayerSkin::Technician,
+            PlayerSkin::Steve,
             PlayerSkin::Local,
         ] {
             let animation = Animation::with_skin(skin);

@@ -433,6 +433,10 @@ fn child_directories(root: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 fn session_root() -> io::Result<PathBuf> {
+    Ok(local_data_root()?.join("control"))
+}
+
+pub(crate) fn local_data_root() -> io::Result<PathBuf> {
     let home = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
@@ -440,7 +444,7 @@ fn session_root() -> io::Result<PathBuf> {
         .ok_or_else(|| {
             io::Error::other("Could not find the current user's local data directory")
         })?;
-    Ok(home.join("NativeSandbox").join("control"))
+    Ok(home.join("NativeSandbox"))
 }
 
 fn unique_name() -> String {

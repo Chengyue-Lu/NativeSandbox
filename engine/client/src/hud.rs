@@ -642,7 +642,13 @@ fn launcher_panel((width, height): (u32, u32)) -> [f32; 4] {
     [x, y, 432.0 * scale, scale]
 }
 
-pub fn launcher(size: (u32, u32), world: &str, selected: usize, notice: &str) -> Vec<HudVertex> {
+pub fn launcher(
+    size: (u32, u32),
+    world: &str,
+    selected: usize,
+    notice: &str,
+    skin: crate::materials::PlayerSkin,
+) -> Vec<HudVertex> {
     let [x, y, panel_width, scale] = launcher_panel(size);
     let mut canvas = Canvas {
         size: [size.0 as f32, size.1 as f32],
@@ -679,12 +685,21 @@ pub fn launcher(size: (u32, u32), world: &str, selected: usize, notice: &str) ->
             25.0 * scale,
             fill,
         );
-        canvas.text(x + 21.0 * scale, row + 9.0 * scale, label, TEXT);
+        if index == crate::launcher::SKIN_OPTION {
+            canvas.text(
+                x + 21.0 * scale,
+                row + 9.0 * scale,
+                &format!("{label}  {}", skin.label()),
+                TEXT,
+            );
+        } else {
+            canvas.text(x + 21.0 * scale, row + 9.0 * scale, label, TEXT);
+        }
     }
     canvas.text(
         x + 16.0 * scale,
         y + (65.0 + after_rows) * scale,
-        "Arrows / Enter    F1 in game returns here",
+        "Arrows / Enter    F12 skin    F1 returns here",
         MUTED,
     );
     canvas.text(

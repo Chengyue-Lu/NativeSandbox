@@ -32,7 +32,7 @@ const TILES_PER_SLICE: u32 = 4;
 const MATERIAL_EXTENT: wgpu::Extent3d = wgpu::Extent3d {
     width: TILE_EDGE * TILES_PER_SLICE,
     height: TILE_EDGE,
-    depth_or_array_layers: (TILE_LAYERS + PLAYER_SKIN_TILES).div_ceil(TILES_PER_SLICE),
+    depth_or_array_layers: (TILE_LAYERS + 2 * PLAYER_SKIN_TILES).div_ceil(TILES_PER_SLICE),
 };
 
 #[repr(C)]
@@ -699,9 +699,10 @@ impl Renderer {
         self.material_revision
     }
 
-    pub fn set_local_skin(&self, pixels: &[u8]) {
+    pub fn set_imported_skin(&self, skin: PlayerSkin, pixels: &[u8]) {
+        debug_assert!(matches!(skin, PlayerSkin::Steve | PlayerSkin::Local));
         debug_assert_eq!(pixels.len(), PLAYER_SKIN_TILES as usize * TILE_BYTES);
-        let start = PlayerSkin::Local.first_tile();
+        let start = skin.first_tile();
         for (offset, pixels) in pixels.chunks_exact(TILE_BYTES).enumerate() {
             upload_tile(&self.queue, &self.tiles, start + offset as u32, pixels);
         }

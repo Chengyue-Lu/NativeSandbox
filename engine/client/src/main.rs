@@ -124,7 +124,7 @@ impl Options {
                 }
                 Some("--player-skin") => {
                     let value = arguments.next().ok_or(
-                        "--player-skin needs explorer, prospector, technician, or a PNG path",
+                        "--player-skin needs explorer, prospector, technician, steve, or a PNG path",
                     )?;
                     if let Some(preset) = value.to_str().and_then(PlayerSkin::parse) {
                         skin = preset;
@@ -136,7 +136,7 @@ impl Options {
                             .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
                         {
                             return Err(
-                                "--player-skin needs explorer, prospector, technician, or a PNG path",
+                                "--player-skin needs explorer, prospector, technician, steve, or a PNG path",
                             );
                         }
                         skin = PlayerSkin::Local;
@@ -233,7 +233,7 @@ impl Options {
                 }
                 _ => {
                     return Err(
-                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--perspective first|rear|front] [--player-skin explorer|prospector|technician|PNG] [--smoke | --capture-frame PNG | --profile CSV SECONDS]",
+                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--perspective first|rear|front] [--player-skin explorer|prospector|technician|steve|PNG] [--smoke | --capture-frame PNG | --profile CSV SECONDS]",
                     );
                 }
             }
@@ -490,6 +490,7 @@ struct MeshProbe {
 
 struct App {
     perspective: Perspective,
+    steve_skin: Option<LocalSkin>,
     local_skin: Option<LocalSkin>,
     game: Game,
     store: WorldStore,
@@ -581,8 +582,13 @@ impl App {
         if let Some(pack) = self.pending_pack.take() {
             loaded.renderer.apply_pack(pack);
         }
-        if let Some(skin) = &self.local_skin {
-            loaded.renderer.set_local_skin(&skin.pixels);
+        for (preset, texture) in [
+            (PlayerSkin::Steve, &self.steve_skin),
+            (PlayerSkin::Local, &self.local_skin),
+        ] {
+            if let Some(texture) = texture {
+                loaded.renderer.set_imported_skin(preset, &texture.pixels);
+            }
         }
         if self.profile.is_some() {
             loaded.renderer.measure_present();
@@ -1440,7 +1446,10 @@ impl App {
 
     fn press(&mut self, key: KeyCode) {
         if key == KeyCode::F12 && self.game.survival().is_some() {
-            let skin = self.animation.skin.next(self.local_skin.is_some());
+            let skin = self
+                .animation
+                .skin
+                .next(self.steve_skin.is_some(), self.local_skin.is_some());
             self.animation.skin = skin;
             let label = self
                 .local_skin
@@ -2595,6 +2604,21 @@ mod smoke {
 }
 
 fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std::error::Error>> {
+    let steve_skin = match player_skin::steve_path() {
+        Some(path) => match LocalSkin::load(&path) {
+            Ok(skin) => Some(skin),
+            Err(error) if options.skin == PlayerSkin::Steve =>
+                return Err(format!("Could not load Steve from {}: {error}", path.display()).into()),
+            Err(error) => {
+                eprintln!("Could not load Steve from {}: {error}", path.display());
+                None
+            }
+        },
+        None if options.skin == PlayerSkin::Steve => return Err(
+            "Steve needs skins/steve.png in the game folder or in your NativeSandbox local data folder".into(),
+        ),
+        None => None,
+    };
     let local_skin = options
         .skin_path
         .as_deref()
@@ -2680,6 +2704,7 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
     }
     Ok(App {
         perspective: options.perspective,
+        steve_skin,
         local_skin,
         game,
         map: Cartography::new(store.load_map()?),
