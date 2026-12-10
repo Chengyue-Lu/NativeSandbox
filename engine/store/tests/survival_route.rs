@@ -582,9 +582,14 @@ fn seeded_world_starter_bag_to_iron_and_a_crop_with_sqlite_reopen() {
     WorldStore::open(&file.0).unwrap().save(&game).unwrap();
     let mut restored = WorldStore::open(&file.0).unwrap().load().unwrap().unwrap();
     assert_eq!(before, restored.snapshot());
-    for _ in 0..820 {
+    for _ in 0..798 {
         restored.step(Motion::default(), &[]);
     }
+    assert_eq!(
+        restored.world().block(BlockPosition([1, 5, 8])),
+        Some(engine_core::content::YOUNG_CROP)
+    );
+    restored.step(Motion::default(), &[]);
     assert_eq!(
         restored.world().block(BlockPosition([1, 5, 8])),
         Some(RIPE_CROP)

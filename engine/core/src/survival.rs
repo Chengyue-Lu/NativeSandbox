@@ -127,6 +127,8 @@ struct Crop {
     age: u16,
     #[serde(default, skip_serializing_if = "zero_progress")]
     growth_remainder: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    growth_half: bool,
     #[serde(default)]
     line: SeedLine,
     #[serde(default)]
@@ -1596,6 +1598,7 @@ impl Survival {
             position,
             age: 0,
             growth_remainder: 0,
+            growth_half: false,
             line,
             planted_at: tick,
         };
@@ -1998,9 +2001,8 @@ impl Survival {
             hopper_moves,
             ..Default::default()
         };
-        let growing_tick =
-            !self.climate_enabled || Season::at(tick) != Season::Winter || tick.is_multiple_of(2);
-        for crop in self.crops.iter_mut().filter(|_| growing_tick) {
+        let winter = self.climate_enabled && Season::at(tick) == Season::Winter;
+        for crop in &mut self.crops {
             let soil = offset(crop.position, -1);
             if crop.age == crop.line.crop.grow_ticks()
                 || (crop.line.crop == CropKind::Rice
@@ -2020,10 +2022,13 @@ impl Survival {
                 1..=3 => 4,
                 _ => 5,
             };
-            let progress = crop_growth(self.seed, crop.position, tick) * rate
-                + u16::from(crop.growth_remainder);
-            crop.age = (crop.age + progress / 5).min(crop.line.crop.grow_ticks());
-            crop.growth_remainder = (progress % 5) as u8;
+            // Saved remainders are in fifths; winter can also leave a half unit.
+            let progress = u16::from(crop.growth_remainder) * 2
+                + u16::from(crop.growth_half)
+                + rate * if winter { 1 } else { 2 };
+            crop.age = (crop.age + progress / 10).min(crop.line.crop.grow_ticks());
+            crop.growth_remainder = (progress % 10 / 2) as u8;
+            crop.growth_half = progress % 2 != 0;
             if before != crop.state() {
                 self.rules.apply(
                     world,
@@ -2168,17 +2173,6 @@ impl Survival {
             .tick(world, tick, self.seed, rain_terrain);
         self.rules.apply(world, changed, &edits);
     }
-}
-
-fn crop_growth(seed: u64, position: BlockPosition, tick: u64) -> u16 {
-    // One seeded sample per two ticks keeps the nominal duration consistent across boundaries.
-    let [x, y, z] = position.0;
-    let sample = crate::terrain::hash(
-        seed ^ (y as u64).rotate_left(17) ^ (tick / 2).wrapping_mul(0x9e3779b97f4a7c15),
-        x,
-        z,
-    );
-    if sample & 1 == tick & 1 { 2 } else { 0 }
 }
 
 fn offset(block: BlockPosition, y: i32) -> Option<BlockPosition> {
@@ -2936,13 +2930,49 @@ mod tests {
     }
 
     #[test]
-    fn crop_growth_keeps_its_seeded_duration_on_both_sides_of_a_section() {
-        for x in [-1, 0, 15, 16] {
-            let position = BlockPosition([x, 2, 7]);
-            let growth: u16 = (0..u64::from(GROW_TICKS))
-                .map(|tick| crop_growth(1122, position, tick))
-                .sum();
-            assert_eq!(growth, GROW_TICKS);
+    fn same_conditions_ripen_at_the_same_elapsed_tick() {
+        use crate::content::FARMLAND_WET;
+        for (seed, x, planted_at, duration) in [
+            (42, -1, 0, 480),
+            (1122, 0, 1, 480),
+            (42, 15, 24 * WORLD_DAY_TICKS, 960),
+            (1122, 16, 24 * WORLD_DAY_TICKS + 1, 960),
+        ] {
+            let soil = BlockPosition([x, 1, 7]);
+            let plant = offset(soil, 1).unwrap();
+            let mut world = World::new([soil.split().0]);
+            let mut mode = Survival::new(seed);
+            mode.climate_enabled = true;
+            mode.crops.push(Crop {
+                position: plant,
+                age: 0,
+                growth_remainder: 0,
+                growth_half: false,
+                line: SeedLine::default(),
+                planted_at,
+            });
+            world
+                .apply(&[
+                    BlockEdit {
+                        position: soil,
+                        state: FARMLAND_WET,
+                    },
+                    BlockEdit {
+                        position: plant,
+                        state: mode.crops[0].state(),
+                    },
+                ])
+                .unwrap();
+            let player = crate::Game::courtyard().player();
+            let mut changed = BTreeSet::new();
+            let last_tick = planted_at + duration - 1;
+            for tick in planted_at..last_tick {
+                mode.tick(tick, player, &mut world, &mut changed);
+            }
+            assert_eq!(mode.crops[0].age, GROW_TICKS - 1);
+            mode.tick(last_tick, player, &mut world, &mut changed);
+            assert_eq!(mode.crops[0].age, GROW_TICKS);
+            assert_eq!(world.block(plant), Some(crate::content::RIPE_CROP));
         }
     }
 
@@ -2963,6 +2993,7 @@ mod tests {
                 position: plant,
                 age: 0,
                 growth_remainder: 0,
+                growth_half: false,
                 line: SeedLine::default(),
                 planted_at: 0,
             };
@@ -3240,6 +3271,7 @@ mod tests {
                 position,
                 age,
                 growth_remainder: 0,
+                growth_half: false,
                 line: SeedLine::default(),
                 planted_at: 0,
             };
