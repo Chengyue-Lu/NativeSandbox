@@ -394,11 +394,11 @@ fn thin_can_exit(
     open: impl Fn(BlockPosition) -> bool,
     outside: impl Fn(BlockPosition) -> bool,
 ) -> bool {
-    distance.contains_key(&position)
-        || position
-            .checked_offset(DOWN)
-            .is_some_and(|below| !open(below) && !outside(below))
-            && open_floor_at(open_floor, position, open, outside)
+    // A drain path can also pass through a falling column. Only trim supported layers.
+    position
+        .checked_offset(DOWN)
+        .is_some_and(|below| !open(below) && !outside(below))
+        && (distance.contains_key(&position) || open_floor_at(open_floor, position, open, outside))
 }
 
 fn open_floor_at(
@@ -479,6 +479,70 @@ fn outlet_distances(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finite_water_falls_at_most_one_cell_per_tick_and_stays_on_a_closed_floor() {
+        let top = BlockPosition([0, 14, 0]);
+        let floor = BlockPosition([0, 1, 0]);
+        let open = |at: BlockPosition| {
+            let [x, y, z] = at.0;
+            x == 0 && z == 0 && (1..=top.0[1]).contains(&y)
+        };
+        let units = MIN_FLOWING_WATER / 2;
+        let total = u64::from(units);
+        let mut water = FiniteWater::restore(
+            FiniteWaterSnapshot {
+                volumes: vec![(top, units)],
+                supplied: total,
+                ..FiniteWaterSnapshot::default()
+            },
+            open,
+        )
+        .unwrap();
+
+        for y in (floor.0[1]..top.0[1]).rev() {
+            water.step((top.0[1] - y) as u64, open, |_| false);
+            assert_eq!(
+                water.snapshot().volumes,
+                [(BlockPosition([0, y, 0]), units)]
+            );
+            assert_eq!(water.balance().stored, total);
+        }
+        for tick in 14..=40 {
+            water.step(tick, open, |_| false);
+        }
+        assert_eq!(water.units(floor), units);
+        assert_eq!(water.balance().thin_cutoff, 0);
+    }
+
+    #[test]
+    fn a_thin_stream_reaches_a_downstream_outlet_without_cutoff_in_the_shaft() {
+        let source = BlockPosition([0, 14, 0]);
+        let outlet = BlockPosition([0, 0, 0]);
+        let open = |at: BlockPosition| {
+            let [x, y, z] = at.0;
+            x == 0 && z == 0 && (0..=source.0[1]).contains(&y)
+        };
+        let units = MIN_FLOWING_WATER / 2;
+        let mut water = FiniteWater::restore(
+            FiniteWaterSnapshot {
+                volumes: (1..=source.0[1])
+                    .map(|y| (BlockPosition([0, y, 0]), units))
+                    .collect(),
+                outlets: vec![outlet],
+                supplied: u64::from(units) * source.0[1] as u64,
+                ..FiniteWaterSnapshot::default()
+            },
+            open,
+        )
+        .unwrap();
+        for tick in 1..=source.0[1] as u64 {
+            water.step(tick, open, |_| false);
+            assert_eq!(water.balance().collected, tick * u64::from(units));
+            assert_eq!(water.balance().thin_cutoff, 0);
+        }
+        assert_eq!(water.balance().stored, 0);
+    }
 
     #[test]
     fn simultaneous_inlets_share_capacity_without_losing_water() {

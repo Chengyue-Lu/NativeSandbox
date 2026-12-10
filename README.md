@@ -21,6 +21,36 @@ cargo build --locked --release -p engine-client
 
 回放使用新输出目录，生成 `verified.json` 和各检查点的截图存档。`peak_panorama.sqlite3` 和 `snow_peak_panorama.sqlite3` 可用视距 3 查看山脊。
 
+#### 农业集成验收
+
+以 `df9b0f4` 为基线，合入截至 `f0a8050` 的五个农业提交。复核时为湿度与退化的 16 种耕地状态统一接入原版耕地音效，包括从旧音源清单加载时的音效查找。全工作区 237 项发行构建测试通过。 [测试日志](artifacts/runs/agriculture-integration/workspace-tests.log) · [音源核对](artifacts/runs/agriculture-integration/audio-check.json)
+
+种子 1122 通过九处地貌、四季、五类动物、14 种种源及大豆种植至进食饮水的回放。鱼在捕捞后第 1 日无补充，第 3 日补 1 条，保存重开后个体数稳定。32 个种子的分布结果逐行等于农业分支的结果。两份版本 12 的实际旧存档副本均通过读取、另存、重开及继续模拟，生成版本仍为 12。 [统一回放](artifacts/runs/agriculture-integration/world/verified.json) · [种源分布](artifacts/runs/agriculture-integration/crop-reach.csv) · [旧档复核日志](artifacts/runs/agriculture-integration/legacy-roundtrip.log)
+
+DX12 使用本地 26.3 材质和农业覆盖包复拍五类动物、冬季、六种耕地状态、稻田水槽和版本 12 的农田。 [截图日志](artifacts/runs/agriculture-integration/dx12-captures.log) · [耕地状态](artifacts/runs/agriculture-integration/gallery/farmland.png) · [稻田水槽](artifacts/runs/agriculture-integration/gallery/irrigation.png)
+
+```powershell
+cargo test --workspace --release --locked
+python -X utf8 tools/vanilla-reference/prepare-world-audio.py
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/agriculture-integration-new/world
+cargo run --release --locked -p engine-store --example agriculture_gallery -- artifacts/runs/agriculture-integration-new/gallery/gallery.sqlite3 artifacts/runs/agriculture-integration-new/gallery
+```
+
+#### 流体与农业合并候选
+
+候选从有限水 `5670184` 合入农业验收版 `bb5106b`，两者都基于 `main` 的 `df9b0f4`。农业验收版中，湿润和退化的 16 种耕地状态统一映射到原版耕地音效。普通耕地和水稻沿用统一水格查询，待确认的薄水低于灌溉阈值。 [音效清单复核](artifacts/runs/fluid-agriculture-integration/audio-check.json)
+
+全工作区 256 项 Release 测试通过。种子 1122 的农业生态回放与农业验收版逐字段一致。新建普通世界和有限水世界分别确认 SQLite 版本 2 和 3。DX12 复拍了耕地、稻田水槽、牛和薄水排空。 [测试日志](artifacts/runs/fluid-agriculture-integration/post-gravity/workspace-tests.log) · [回放对照](artifacts/runs/fluid-agriculture-integration/post-gravity/replay-comparison.json) · [耕地实拍](artifacts/runs/fluid-agriculture-integration/gallery/farmland.png) · [稻田水槽实拍](artifacts/runs/fluid-agriculture-integration/gallery/irrigation.png)
+
+有限水跳过竖井中的薄层裁剪。14 格竖井中的 56 份水全部进入出口，封闭水柱落到底后保持原水量。池子仍在 139 Tick 排空，回收从 1,823 份增至 1,836 份，封闭池保存 2,050 份。16 格的薄水回放仍在开口后 48 Tick 排空，128 份中回收 59 份，裁剪 69 份。保存重开后结果一致。固定实验场在本候选验证有限水。有限岩浆和双流体成岩进入下一轮联合验证。 [旧规则复现](artifacts/runs/fluid-agriculture-integration/post-gravity/gravity-before.log) · [重力回归](artifacts/runs/fluid-agriculture-integration/post-gravity/gravity-after.log) · [流体回放](artifacts/runs/fluid-agriculture-integration/post-gravity/finite-water/verified.json) · [双流体联合方案](../mc_native_plan_v0.2/architecture/06_simulation.md#有限水与有限岩浆的联合方案)
+
+```powershell
+cargo test --workspace --release --locked
+python -X utf8 tools/vanilla-reference/prepare-world-audio.py
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/joint-recheck/ecology
+cargo run --release --locked -p engine-store --example finite_water_lab -- artifacts/runs/joint-recheck/finite-water
+```
+
 #### 版本 12 与原版的对照
 
 主线合并验收使用新建世界。种子 `1122` 覆盖九处地貌、四季、五类动物和农业闭环，冬季薄雪从 271 格消融到 34 格。本次实机复拍了冬季、牛和稻田水槽。分布和行为的对照以 1.12.2 源码与 26.3 数据为依据。
