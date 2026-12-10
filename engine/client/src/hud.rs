@@ -386,6 +386,9 @@ fn probe_status(status: &str) -> &str {
         "Mature" => "已成熟",
         "Growth" => "生长",
         "Moisture" => "湿度",
+        "Structure incomplete" => "未成型",
+        "Structure complete" => "已成型",
+        "Kiln mouth blocked" => "窑口堵塞",
         "Drying" => "阴干",
         "Right-click to rest" => "右键休息",
         "Right-click to open" => "右键开门",
@@ -2664,6 +2667,102 @@ impl Canvas {
         }));
     }
 
+    fn structure_preview(
+        &mut self,
+        [x, y, width, height]: [f32; 4],
+        blueprint: engine_core::MultiblockBlueprint,
+        layer: Option<i32>,
+    ) {
+        if let Some(layer) = layer {
+            let xs = blueprint.axis_bounds(0);
+            let zs = blueprint.axis_bounds(2);
+            let columns = (xs.end() - xs.start() + 1) as f32;
+            let rows = (zs.end() - zs.start() + 1) as f32;
+            let size = ((width - 6.0) / columns)
+                .min((height - 12.0) / rows)
+                .max(1.0);
+            let left = x + (width - size * columns) * 0.5;
+            let top = y + (height - size * rows) * 0.5;
+            for z in zs.clone() {
+                for cell_x in xs.clone() {
+                    let rect = [
+                        left + (cell_x - xs.start()) as f32 * size,
+                        top + (z - zs.start()) as f32 * size,
+                        size - 1.0,
+                        size - 1.0,
+                    ];
+                    let at = [cell_x, layer, z];
+                    if at == [0; 3] {
+                        self.rect(rect[0], rect[1], rect[2], rect[3], ACTIVE);
+                        self.catalog_icon(rect, blueprint.controller_item);
+                    } else if let Some((_, state)) =
+                        blueprint.cells().find(|(position, _)| *position == at)
+                    {
+                        self.quad(
+                            rect,
+                            [1.0; 4],
+                            crate::materials::surface_layer(state, [0, 1, 0], false),
+                        );
+                    } else {
+                        self.rect(rect[0], rect[1], rect[2], rect[3], [0.035, 0.05, 0.07, 1.0]);
+                    }
+                }
+            }
+            self.text(x + 3.0, y + 2.0, "前", MUTED);
+            return;
+        }
+        use glam::Vec3;
+        let model = crate::mesh::structure_preview_model(blueprint);
+        let rotation = Self::icon_rotation();
+        let mut min = glam::Vec2::splat(f32::INFINITY);
+        let mut max = glam::Vec2::splat(f32::NEG_INFINITY);
+        let mut faces: Vec<_> = model
+            .chunks_exact(6)
+            .filter_map(|face| {
+                let face: &[crate::mesh::Vertex; 6] = face.try_into().ok()?;
+                let points = face.map(|vertex| rotation * Vec3::from_slice(&vertex.position));
+                let normal = (points[1] - points[0]).cross(points[2] - points[0]);
+                if normal.z <= 0.0 {
+                    return None;
+                }
+                for point in points {
+                    min = min.min(point.truncate());
+                    max = max.max(point.truncate());
+                }
+                let depth = points.iter().map(|point| point.z).sum::<f32>() / 6.0;
+                let light = 0.7
+                    + 0.3
+                        * normal
+                            .normalize()
+                            .dot(Vec3::new(-0.42, 0.85, 0.32))
+                            .max(0.0);
+                Some((depth, face, points, light))
+            })
+            .collect();
+        let span = max - min;
+        let scale = ((width - 6.0) / span.x).min((height - 6.0) / span.y);
+        if !scale.is_finite() || scale <= 0.0 {
+            return;
+        }
+        let center = (max + min) * 0.5;
+        faces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, face, points, light) in faces {
+            self.vertices
+                .extend(std::array::from_fn::<_, 6, _>(|index| {
+                    let point = (points[index].truncate() - center) * scale;
+                    HudVertex {
+                        position: [
+                            2.0 * (x + width * 0.5 + point.x) / self.size[0] - 1.0,
+                            1.0 - 2.0 * (y + height * 0.5 - point.y) / self.size[1],
+                        ],
+                        color: [light, light, light, 1.0],
+                        uv: face[index].uv,
+                        tile: face[index].layer,
+                    }
+                }));
+        }
+    }
+
     fn model_face(
         &mut self,
         points: [[f32; 2]; 4],
@@ -3135,21 +3234,15 @@ impl Canvas {
             "使晾干的陶坯烧成为陶器，也可烧制砖坯。",
             soft,
         );
-        self.text(left, y + 112.0 * s, "使用", ink);
-        self.text(
-            left,
-            y + 132.0 * s,
-            "前排居中放窑芯，三层后排均放三块湿土坯。",
-            soft,
-        );
-        self.text(
-            left,
-            y + 151.0 * s,
-            "底、顶层前排各补一块。装料后在窑芯前点火。",
-            soft,
-        );
-        self.text(left, y + 187.0 * s, "当前状态", ink);
-        self.text(left, y + 207.0 * s, kiln_phase_label(kiln.status), soft);
+        for (index, line) in lookup::structure_lines(engine_core::KILN_STRUCTURE.blueprint())
+            .iter()
+            .enumerate()
+        {
+            self.text(left, y + (105.0 + index as f32 * 16.0) * s, line, soft);
+        }
+        self.text(left, y + 180.0 * s, "阴干后装料，从窑芯正面点火。", soft);
+        self.text(left, y + 203.0 * s, "当前状态", ink);
+        self.text(left, y + 220.0 * s, kiln_phase_label(kiln.status), soft);
         self.rect(left, y + 242.0 * s, (width - 42.0) * s, s, rule);
         self.text(
             left,

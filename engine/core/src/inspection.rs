@@ -87,9 +87,12 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
     }
     let mode = game.survival();
     let crop = crop_stage_for_block(state);
-    let kiln = mode.and_then(|mode| mode.kiln(hit, game.world()));
+    let is_kiln = content::kiln_core(state).is_some();
+    let kiln = mode
+        .filter(|_| is_kiln)
+        .and_then(|mode| mode.kiln_at(at, game.world()));
     let camp = mode.and_then(|mode| mode.campfire(at));
-    let kind = if kiln.is_some() {
+    let kind = if is_kiln {
         InspectionKind::Kiln
     } else if let Some(camp) = &camp {
         InspectionKind::Camp(camp.title)
@@ -111,6 +114,26 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         kind,
         details: Vec::new(),
     };
+    if matches!(view.kind, InspectionKind::Kiln)
+        && let Some(mode) = mode
+    {
+        match mode.kiln_formation(at, game.world()) {
+            crate::kiln::KilnFormation::Incomplete(current) => {
+                view.details.push(InspectionDetail::Ratio {
+                    label: "Structure incomplete",
+                    current,
+                    maximum: (crate::kiln::SHELL_BLOCKS + 1) as u32,
+                })
+            }
+            crate::kiln::KilnFormation::Blocked => view.text("Kiln mouth blocked"),
+            crate::kiln::KilnFormation::Formed => {
+                view.text("Structure complete");
+                if let Some(kiln) = &kiln {
+                    view.text(kiln.status);
+                }
+            }
+        }
+    }
     if !expanded {
         return Some(view);
     }

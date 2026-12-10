@@ -74,7 +74,6 @@ impl Voxel for Cell {
                     || engine_core::fence::is_fence(state)
                     || content::straw_bed(state).is_some()
                     || content::is_campfire(state)
-                    || content::kiln_core(state).is_some()
                     || charcoal_geometry_present(state)
                     || state == content::CERAMIC_JAR
                     || crop_stage_for_block(state).is_some() =>
@@ -126,6 +125,17 @@ struct Job {
     hopper_outlets: BTreeMap<BlockPosition, [i32; 3]>,
     crop_stages: BTreeMap<BlockPosition, u8>,
     grilled_food: BTreeMap<BlockPosition, content::Item>,
+}
+
+enum ModelLighting {
+    Bed,
+    Recessed { front: [i32; 3], emission: u8 },
+}
+
+struct LitModel {
+    vertices: std::ops::Range<usize>,
+    cell: [u32; 3],
+    lighting: ModelLighting,
 }
 
 struct Mesh {
@@ -826,8 +836,8 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
     );
     let mut vertices = Vec::with_capacity(output.num_quads() * 6);
     let origin = job.section.origin().0;
-    let mut beds = Vec::new();
-    add_special_geometry(job, &mut output, &mut vertices, &mut beds);
+    let mut lit_models = Vec::new();
+    add_special_geometry(job, &mut output, &mut vertices, &mut lit_models);
     if vertices.is_empty() && output.num_quads() == 0 {
         return (vertices, Vec::new());
     }
@@ -865,19 +875,23 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
         vertex.light_levels |=
             pack_surface_light(flat, u32::from(flat.sky()) * 4, u32::from(flat.block()) * 4);
     }
-    for (range, cell) in beds {
-        apply_bed_light(&mut vertices[range], &levels, origin, cell);
+    for model in lit_models {
+        let vertices = &mut vertices[model.vertices];
+        match model.lighting {
+            ModelLighting::Bed => apply_bed_light(vertices, &levels, origin, model.cell),
+            ModelLighting::Recessed { front, emission } => {
+                apply_recessed_light(vertices, job, &levels, model.cell, front, emission);
+            }
+        }
     }
     for (face, quads) in faces.iter().zip(output.groups) {
         let normal = face.signed_normal().to_array();
-        let light = match normal {
-            [0, 1, 0] => 1.0,
-            [0, -1, 0] => 0.44,
-            [1, 0, 0] | [0, 0, -1] => 0.71,
-            _ => 0.84,
-        };
+        let light = face_shade(normal);
         for quad in quads {
             let state = cell_at(&job.cells, quad.minimum).0.unwrap_or(AIR);
+            if content::kiln_core(state).is_some() {
+                continue;
+            }
             let neighbor = offset_cell(quad.minimum, normal);
             let quad_shape = quad.into();
             let corners = face.quad_mesh_positions(&quad_shape, 1.0);
@@ -1085,6 +1099,72 @@ fn apply_bed_light(
     }
 }
 
+fn face_shade(normal: [i32; 3]) -> f32 {
+    match normal {
+        [0, 1, 0] => 1.0,
+        [0, -1, 0] => 0.44,
+        [1, 0, 0] | [0, 0, -1] => 0.71,
+        _ => 0.84,
+    }
+}
+
+fn apply_recessed_light(
+    vertices: &mut [Vertex],
+    job: &Job,
+    levels: &[LightLevel],
+    cell: [u32; 3],
+    front: [i32; 3],
+    emission: u8,
+) {
+    let origin = job.section.origin().0;
+    let base: [f32; 3] =
+        std::array::from_fn(|axis| (origin[axis] + cell[axis] as i32 - PADDING as i32) as f32);
+    for face in vertices.chunks_exact_mut(6) {
+        let outside = (0..3).find_map(|axis| {
+            let plane = face[0].position[axis] - base[axis];
+            if (plane == 0.0 || plane == 1.0)
+                && face
+                    .iter()
+                    .all(|vertex| vertex.position[axis] - base[axis] == plane)
+            {
+                let mut normal = [0; 3];
+                normal[axis] = if plane == 0.0 { -1 } else { 1 };
+                Some(normal)
+            } else {
+                None
+            }
+        });
+        let normal = outside.unwrap_or(front);
+        let axis = normal
+            .iter()
+            .position(|&n| n != 0)
+            .expect("model face normal");
+        let u = (axis + 1) % 3;
+        let v = (axis + 2) % 3;
+        let neighbor = offset_cell(cell, normal);
+        let glow = if outside.is_none() { emission } else { 0 };
+        let samples: [u32; 4] = std::array::from_fn(|index| {
+            let mut corner = cell.map(|coordinate| coordinate as f32);
+            corner[u] += (index & 1) as f32;
+            corner[v] += (index >> 1) as f32;
+            corner_light(&job.cells, levels, cell, neighbor, normal, corner, glow)
+        });
+        for vertex in face {
+            let x = (vertex.position[u] - base[u]).clamp(0.0, 1.0);
+            let y = (vertex.position[v] - base[v]).clamp(0.0, 1.0);
+            let interpolate = |shift| {
+                let [a, b, c, d] = samples.map(|level| ((level >> shift) & 63_u32) as f32);
+                ((a + (b - a) * x) * (1.0 - y) + (c + (d - c) * x) * y).round() as u32
+            };
+            vertex.light_levels =
+                ((samples[0] >> 12) << 12) | (interpolate(6) << 6) | interpolate(0);
+            if outside.is_some() {
+                vertex.light = face_shade(normal);
+            }
+        }
+    }
+}
+
 fn pack_surface_light(flat: LightLevel, sky: u32, block: u32) -> u32 {
     // Six bits retain the quarter-level precision of four samples.
     (flat.packed() << 12) | (sky << 6) | block
@@ -1146,7 +1226,7 @@ fn add_special_geometry(
     job: &Job,
     output: &mut UnitQuadBuffer,
     vertices: &mut Vec<Vertex>,
-    beds: &mut Vec<(std::ops::Range<usize>, [u32; 3])>,
+    lit_models: &mut Vec<LitModel>,
 ) {
     let cells = &job.cells;
     let origin = job.section.origin().0;
@@ -1259,6 +1339,8 @@ fn add_special_geometry(
                         }
                         block if content::kiln_core(block).is_some() => {
                             let (phase, direction) = content::kiln_core(block).expect("kiln core");
+                            let front = engine_core::HorizontalFacing::ALL[direction].front();
+                            let first = vertices.len();
                             let rotate = |[x, y, z]: [f32; 3]| match direction {
                                 1 => [1.0 - z, y, x],
                                 2 => [1.0 - x, y, 1.0 - z],
@@ -1274,6 +1356,14 @@ fn add_special_geometry(
                                     ..*vertex
                                 }
                             }));
+                            lit_models.push(LitModel {
+                                vertices: first..vertices.len(),
+                                cell: minimum,
+                                lighting: ModelLighting::Recessed {
+                                    front,
+                                    emission: lighting::emission(block, false),
+                                },
+                            });
                         }
                         block if charcoal_geometry_present(block) => {
                             charcoal_geometry(vertices, base, block)
@@ -1281,7 +1371,11 @@ fn add_special_geometry(
                         block if content::straw_bed(block).is_some() => {
                             let start = vertices.len();
                             straw_bed_geometry(vertices, base, block);
-                            beds.push((start..vertices.len(), minimum));
+                            lit_models.push(LitModel {
+                                vertices: start..vertices.len(),
+                                cell: minimum,
+                                lighting: ModelLighting::Bed,
+                            });
                         }
                         block if content::is_clay_blank(block) || block == content::CERAMIC_JAR => {
                             clay_blank(vertices, base, block)
@@ -2547,6 +2641,29 @@ fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
             )
         })
     })[index]
+}
+
+pub(crate) fn structure_preview_model(blueprint: engine_core::MultiblockBlueprint) -> Vec<Vertex> {
+    let occupied: BTreeSet<_> = blueprint.cells().map(|(at, _)| at).collect();
+    let mut vertices = Vec::new();
+    for (at, state) in blueprint.cells() {
+        let base = at.map(|coordinate| coordinate as f32);
+        if let Some((phase, _)) = content::kiln_core(state) {
+            vertices.extend(kiln_core_model(phase).iter().map(|vertex| Vertex {
+                position: std::array::from_fn(|axis| base[axis] + vertex.position[axis]),
+                ..*vertex
+            }));
+        } else {
+            cuboid(
+                &mut vertices,
+                base,
+                base.map(|value| value + 1.0),
+                |normal| !occupied.contains(&std::array::from_fn(|axis| at[axis] + normal[axis])),
+                |normal| surface_layer(state, normal, false),
+            );
+        }
+    }
+    vertices
 }
 
 fn placed_cup_model(state: BlockState) -> &'static [Vertex] {

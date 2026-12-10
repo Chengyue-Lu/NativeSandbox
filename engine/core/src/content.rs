@@ -205,7 +205,6 @@ pub const KILN_CORE_DRY: BlockState = KILN_CORE + 4;
 pub const KILN_CORE_FIRED: BlockState = KILN_CORE_DRY + 4;
 pub const KILN_CORE_LIT: BlockState = KILN_CORE_FIRED + 4;
 pub const LAST_BLOCK: BlockState = KILN_CORE_LIT + 3;
-pub const KILN_FRONTS: [[i32; 3]; 4] = [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]];
 
 pub fn kiln_core(state: BlockState) -> Option<(BlockState, usize)> {
     let index = state.checked_sub(KILN_CORE)?;

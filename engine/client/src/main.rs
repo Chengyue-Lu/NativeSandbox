@@ -2459,15 +2459,8 @@ impl App {
         use hud::lookup::Tab;
         let hit = self.game.aim()?;
         let state = self.game.world().block(hit.block)?;
-        if self.game.survival()?.kiln(hit, self.game.world()).is_some() {
-            let tab = if state == WET_ADOBE {
-                Tab::Obtain
-            } else {
-                Tab::Uses
-            };
-            return Some((Item::KilnCore, tab));
-        }
         Some(match state {
+            state if kiln_core(state).is_some() => (Item::KilnCore, Tab::Uses),
             CRAFTING_TABLE => (Item::CraftingTable, Tab::Uses),
             FARM_TABLE => (Item::FarmTable, Tab::Uses),
             STONE_MORTAR => (Item::StoneMortar, Tab::Uses),

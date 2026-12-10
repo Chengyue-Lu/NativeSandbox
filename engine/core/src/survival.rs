@@ -675,10 +675,32 @@ impl Survival {
     }
 
     pub fn kiln_at(&self, at: BlockPosition, world: &World<DenseSection>) -> Option<KilnView> {
-        self.kilns
-            .iter()
-            .find(|kiln| kiln.center == at)
-            .map(|kiln| kiln.view(world))
+        let index = self
+            .kilns
+            .binary_search_by_key(&at, |kiln| kiln.center)
+            .ok()?;
+        Some(self.kilns[index].view(world))
+    }
+
+    pub(crate) fn kiln_formation(
+        &self,
+        at: BlockPosition,
+        world: &World<DenseSection>,
+    ) -> crate::kiln::KilnFormation {
+        use crate::{HorizontalFacing, KILN_STRUCTURE, kiln::KilnFormation};
+        if let Ok(index) = self.kilns.binary_search_by_key(&at, |kiln| kiln.center) {
+            return self.kilns[index].formation(world);
+        }
+        let count = HorizontalFacing::ALL
+            .into_iter()
+            .map(|facing| {
+                KILN_STRUCTURE.matching_shell(at, facing, |slot| {
+                    world.block(slot) == Some(KILN_STRUCTURE.shell_block)
+                })
+            })
+            .max()
+            .unwrap_or(0);
+        KilnFormation::Incomplete(count + 1)
     }
 
     pub fn campfire(&self, at: BlockPosition) -> Option<CampfireView> {
@@ -1141,12 +1163,15 @@ impl Survival {
         }
         let overcast = Weather::at(self.seed, tick).kind == WeatherKind::Overcast;
         for kiln in &mut self.kilns {
-            let roof = kiln.walls()[7];
+            let roof = kiln
+                .center
+                .checked_offset([0, 1, 0])
+                .expect("valid kiln roof");
             let intact = kiln.intact(world);
             let rain = overcast
-                && kiln.walls()[7..]
-                    .iter()
-                    .any(|&at| rain_reaches(world, self.seed, tick, at));
+                && kiln
+                    .roof_cells()
+                    .any(|at| rain_reaches(world, self.seed, tick, at));
             let ambient = air_temperature(self.seed, tick, roof, covered(world, roof.0));
             let before = kiln.wall_states();
             match kiln.advance(intact, rain, ambient) {
@@ -3292,6 +3317,9 @@ impl Survival {
             } else {
                 WAYMARKER_NORTH
             }
+        } else if held.item == Item::KilnCore {
+            crate::content::KILN_CORE
+                + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
         } else if held.item == Item::FenceGate {
             let [dx, _, dz] = player.direction();
             crate::fence::Gate {
@@ -3367,7 +3395,7 @@ impl Survival {
             || crate::content::is_cutting_board(state)
             || state == crate::content::CERAMIC_JAR
             || state == crate::content::STONE_MORTAR
-            || state == crate::content::KILN_CORE
+            || held.item == Item::KilnCore
             || crate::content::waymarker_direction(state).is_some()
             || wood_pile)
             && !offset(position, -1)

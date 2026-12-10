@@ -1364,8 +1364,8 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
             );
         };
         for y in 1..=3 {
-            for x in 7..=9 {
-                place_at(&mut game, [x, y, 7], Item::WetAdobe);
+            for at in [[8, y, 7], [7, y, 8], [9, y, 8]] {
+                place_at(&mut game, at, Item::WetAdobe);
             }
             let item = if y == 2 {
                 Item::KilnCore
@@ -1373,6 +1373,20 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
                 Item::WetAdobe
             };
             place_at(&mut game, [8, y, 8], item);
+            if y == 2 {
+                move_view(&mut game, at_kiln);
+                let inspection =
+                    engine_core::inspection::inspect_block(&game, game.aim().unwrap(), false)
+                        .unwrap();
+                assert!(inspection.details.iter().any(|detail| matches!(
+                    detail,
+                    engine_core::inspection::InspectionDetail::Ratio {
+                        label: "Structure incomplete",
+                        current: 8,
+                        maximum: 12,
+                    }
+                )));
+            }
         }
         assert_eq!(count(&game, Item::WetAdobe), 0);
         assert_eq!(count(&game, Item::KilnCore), 0);
@@ -1380,10 +1394,13 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         assert_eq!(game.world().block(back_wall), Some(WET_ADOBE));
         assert_eq!(game.aim().unwrap().block, kiln_center);
         assert_eq!(game.world().block(kiln_center), Some(KILN_CORE + 2));
+        let inspection =
+            engine_core::inspection::inspect_block(&game, game.aim().unwrap(), false).unwrap();
+        assert!(inspection.details.iter().any(|detail| matches!(detail, engine_core::inspection::InspectionDetail::Text(status) if status == "Air drying")));
         if sow_first {
             sow(&mut game);
         }
-        wait(&mut game, 181);
+        wait(&mut game, 61);
         assert_eq!(game.world().block(back_wall), Some(DRY_ADOBE));
         assert_eq!(game.world().block(kiln_center), Some(KILN_CORE_DRY + 2));
         let gui = |game: &mut Game, action, expected| {
@@ -2338,7 +2355,7 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     let pit = BlockPosition([4, 1, 5]);
     let chamber = BlockPosition([9, 2, 8]);
     let back = BlockPosition([9, 2, 7]);
-    let patch = BlockPosition([8, 2, 7]);
+    let patch = BlockPosition([8, 2, 8]);
     let mut blocks = vec![AIR; SECTION_BLOCKS];
     let mut set = |at: [i32; 3], state| blocks[BlockPosition(at).split().1.offset()] = state;
     for x in 0..16 {
@@ -2358,8 +2375,8 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
         set(at, DIRT);
     }
     for y in 1..=3 {
-        for x in 8..=10 {
-            set([x, y, 7], WET_ADOBE);
+        for at in [[9, y, 7], [8, y, 8], [10, y, 8]] {
+            set(at, WET_ADOBE);
         }
         if y != 2 {
             set([9, y, 8], WET_ADOBE);
@@ -2510,7 +2527,7 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     let core = slot(&game, Item::KilnCore);
     act(&mut game, SurvivalAction::Place(core));
     assert_eq!(game.world().block(back), Some(WET_ADOBE));
-    wait(&mut game, 181);
+    wait(&mut game, 61);
     for _ in 0..2 {
         load(&mut game, Item::Log, "Kiln fuel loaded");
     }
@@ -2539,7 +2556,7 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     move_view(
         &mut game,
         Player {
-            feet: [6.5, 1.0, 7.5],
+            feet: [6.5, 1.0, 8.5],
             yaw: std::f32::consts::FRAC_PI_2,
             ..kiln_view
         },
@@ -2548,7 +2565,7 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     act(&mut game, SurvivalAction::Mine(empty));
     assert_eq!(game.world().block(patch), Some(AIR));
     let patch_view = Player {
-        feet: [6.5, 1.0, 7.5],
+        feet: [6.5, 1.0, 8.5],
         yaw: std::f32::consts::FRAC_PI_2,
         ..kiln_view
     };
@@ -2567,11 +2584,11 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     act(&mut game, SurvivalAction::Place(wet));
     assert_eq!(game.world().block(patch), Some(WET_ADOBE));
     move_view(&mut game, kiln_view);
-    wait(&mut game, 89);
+    wait(&mut game, 29);
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
     assert_eq!(view(&game).status, "Repair patches air drying");
-    wait(&mut game, 95);
+    wait(&mut game, 35);
     load(&mut game, Item::Log, "Repair fuel loaded");
     load(&mut game, Item::Bark, "Repair tinder loaded");
     load(&mut game, Item::FireDrill, "Kiln repair lit");

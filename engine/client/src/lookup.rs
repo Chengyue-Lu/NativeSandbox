@@ -23,6 +23,7 @@ struct Page {
     tab: Tab,
     expanded: Option<usize>,
     offset: f32,
+    layer: Option<i32>,
 }
 
 #[derive(Default)]
@@ -41,6 +42,7 @@ pub(crate) enum Action {
     Close,
     Tab(Tab),
     Toggle(usize),
+    Layer(Option<i32>),
     Item(Item),
 }
 
@@ -88,6 +90,7 @@ impl Lookup {
             tab,
             expanded,
             offset: 0.0,
+            layer: None,
         }
     }
 
@@ -135,9 +138,11 @@ impl Lookup {
             Action::Toggle(index) => {
                 self.page = Some(Page {
                     expanded: (page.expanded != Some(index)).then_some(index),
+                    layer: None,
                     ..page
                 });
             }
+            Action::Layer(layer) => self.page = Some(Page { layer, ..page }),
             Action::Item(item) => {
                 self.open(item, if alternative { Tab::Uses } else { Tab::Obtain })
             }
@@ -288,6 +293,9 @@ impl Lookup {
                     if let Some(grid) = rule.grid {
                         rows.push(Row::Grid(grid));
                     }
+                    if let Some(structure) = rule.structure {
+                        rows.push(Row::Structure(structure));
+                    }
                     if let Some(ticks) = rule.ticks {
                         rows.push(Row::Text(
                             format!("{:.1} 秒", f32::from(ticks) / 20.0),
@@ -424,12 +432,83 @@ impl Lookup {
                             }
                         }
                     }
+                    Row::Structure(structure) => {
+                        let bounds = structure.axis_bounds(1);
+                        let layer = page.layer.filter(|y| bounds.contains(y));
+                        let button = (inner - 3.0 * s) / 4.0;
+                        let cells = |column: f32| [x + column * (button + s), y, button, 14.0 * s];
+                        view.add(
+                            cells(0.0),
+                            Face::Button("整体".into(), layer.is_none()),
+                            Some(Action::Layer(None)),
+                        );
+                        if let Some(y_level) = layer {
+                            view.add(
+                                cells(1.0),
+                                Face::Button("<".into(), false),
+                                (y_level > *bounds.start())
+                                    .then_some(Action::Layer(Some(y_level - 1))),
+                            );
+                            let label = format!(
+                                "{}/{}",
+                                y_level - bounds.start() + 1,
+                                bounds.end() - bounds.start() + 1
+                            );
+                            view.add(cells(2.0), Face::Text(label, TEXT), None);
+                            view.add(
+                                cells(3.0),
+                                Face::Button(">".into(), false),
+                                (y_level < *bounds.end())
+                                    .then_some(Action::Layer(Some(y_level + 1))),
+                            );
+                        } else {
+                            view.add(
+                                [x + button + s, y, inner - button - s, 14.0 * s],
+                                Face::Button("逐层查看".into(), false),
+                                Some(Action::Layer(Some(*bounds.start()))),
+                            );
+                        }
+                        view.add(
+                            [x, y + 16.0 * s, inner, height - 19.0 * s],
+                            Face::Structure(structure, layer),
+                            None,
+                        );
+                    }
                 }
             }
             y += height;
         }
         Some(view)
     }
+}
+
+pub(crate) fn structure_lines(structure: engine_core::MultiblockBlueprint) -> Vec<String> {
+    let cells = || std::iter::once([0_i32; 3]).chain(structure.shell.iter().copied());
+    let bounds = |axis: usize| {
+        cells().map(|at| at[axis]).min().unwrap_or(0)
+            ..=cells().map(|at| at[axis]).max().unwrap_or(0)
+    };
+    let mut lines = vec!["从下往上搭建，俯视从前排读起".into()];
+    for (index, y) in bounds(1).enumerate() {
+        let rows: Vec<String> = bounds(2)
+            .map(|z| {
+                bounds(0)
+                    .map(|x| {
+                        let at = [x, y, z];
+                        if at == [0; 3] {
+                            '芯'
+                        } else if structure.shell.contains(&at) {
+                            '壳'
+                        } else {
+                            '·'
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        lines.push(format!("第 {} 层  {}", index + 1, rows.join(" / ")));
+    }
+    lines
 }
 
 const METHODS: [Method; 5] = [
@@ -612,6 +691,7 @@ enum Row {
     Category(&'static str),
     Rule(usize, String, bool),
     Grid(Grid),
+    Structure(engine_core::MultiblockBlueprint),
     Item(Item, bool, u16),
     Text(String, [f32; 4]),
 }
@@ -620,6 +700,7 @@ impl Row {
     fn height(&self) -> f32 {
         match self {
             Self::Grid(grid) => 4.0 + grid.edge as f32 * 12.0,
+            Self::Structure(_) => 83.0,
             Self::Rule(..) | Self::Category(_) => 15.0,
             Self::Item(..) | Self::Text(..) => 12.0,
         }
@@ -632,6 +713,7 @@ enum Face {
     Text(String, [f32; 4]),
     Icon(Item),
     Cell(Option<Item>),
+    Structure(engine_core::MultiblockBlueprint, Option<i32>),
 }
 
 struct Widget {
@@ -745,6 +827,10 @@ pub(super) fn draw(
                     canvas.catalog_icon(widget.rect, *item);
                 }
             }
+            Face::Structure(blueprint, layer) => {
+                canvas.rect(x, y, w, h, theme::RECESS);
+                canvas.structure_preview(widget.rect, *blueprint, *layer);
+            }
         }
     }
     if let Some([x, y, w, h]) = view.thumb {
@@ -771,6 +857,49 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kiln_guide_switches_between_the_same_footprint_and_its_layers() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        lookup.open(Item::KilnCore, Tab::Uses);
+        let placement = Placement::new([1600.0, 900.0], 2.0);
+        let click_layer = |lookup: &mut Lookup, expected| {
+            let view = lookup.view(placement).unwrap();
+            let rect = view
+                .widgets
+                .iter()
+                .find_map(|widget| match widget.action {
+                    Some(Action::Layer(layer)) if layer == expected => Some(widget.rect),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(lookup.click(
+                placement,
+                PhysicalPosition::new(
+                    f64::from(rect[0] + rect[2] / 2.0),
+                    f64::from(rect[1] + rect[3] / 2.0)
+                ),
+                false
+            ));
+        };
+        let check = |lookup: &Lookup, expected| {
+            assert!(lookup.view(placement).unwrap().widgets.iter().any(|widget| matches!(
+                widget.face, Face::Structure(blueprint, layer) if blueprint == engine_core::KILN_STRUCTURE.blueprint() && layer == expected
+            )));
+        };
+        check(&lookup, None);
+        click_layer(&mut lookup, Some(-1));
+        click_layer(&mut lookup, Some(0));
+        check(&lookup, Some(0));
+        click_layer(&mut lookup, Some(1));
+        check(&lookup, Some(1));
+        click_layer(&mut lookup, None);
+        check(&lookup, None);
+        assert!(
+            structure_lines(engine_core::KILN_STRUCTURE.blueprint())[2].contains("壳芯壳 / ·壳·")
+        );
+    }
 
     #[test]
     fn wider_windows_grow_lookup_only_until_the_height_cap() {

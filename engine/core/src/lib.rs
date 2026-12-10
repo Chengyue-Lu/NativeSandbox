@@ -17,6 +17,7 @@ pub mod inspection;
 mod inventory_port;
 mod kiln;
 pub mod lighting;
+mod multiblock;
 mod nutrition;
 mod player;
 mod player_status;
@@ -51,7 +52,8 @@ pub use game::{
     TerrainEdit, TerrainPreview, WorldSound,
 };
 pub use inventory_port::{BinFacing, Hopper, OutputBin};
-pub use kiln::KilnView;
+pub use kiln::{KILN_STRUCTURE, KilnView};
+pub use multiblock::{HorizontalFacing, MultiblockBlueprint, MultiblockDefinition, MultiblockPort};
 pub use player::{Motion, Player, RayHit};
 pub use player_status::{ActiveStatus, StatusKind};
 pub use projectile::Projectile;

@@ -1,15 +1,16 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AIR, BlockPosition, BlockState, DenseSection, RayHit, World,
+    BlockPosition, BlockState, DenseSection, HorizontalFacing, MultiblockDefinition,
+    MultiblockPort, RayHit, World,
     content::{
         DRY_ADOBE, FIRED_ADOBE, Item, KILN_CORE, KILN_CORE_DRY, KILN_CORE_FIRED, KILN_CORE_LIT,
-        KILN_FRONTS, Stack, WET_ADOBE, kiln_core,
+        Stack, WET_ADOBE, kiln_core,
     },
     environment::cool_worksite,
 };
 
-const DRY_SECONDS: u16 = 180;
+const DRY_SECONDS: u16 = 60;
 const KILN_WOOD: &[Item] = &[Item::Log, Item::BirchLog];
 const TINDER: &[Item] = &[Item::Bark, Item::T0Leaf];
 const WOOD_LOAD: u16 = 2;
@@ -37,9 +38,34 @@ const HANDLING: u16 = 40;
 const FIRING_TEMPERATURE: u16 = 620;
 const REFRACTORY_TEMPERATURE: u16 = 880;
 const FUEL_SECONDS: u16 = 130;
-const REPAIR_DRY_SECONDS: u16 = 180;
 const REPAIR_FIRE_SECONDS: u16 = 60;
 pub(crate) const SHELL_BLOCKS: usize = 11;
+
+pub const KILN_STRUCTURE: MultiblockDefinition<SHELL_BLOCKS> = MultiblockDefinition {
+    id: "sandbox:small_kiln",
+    controller_block: KILN_CORE,
+    controller_item: Item::KilnCore,
+    shell_block: WET_ADOBE,
+    shell: [
+        [-1, -1, 0],
+        [0, -1, 0],
+        [1, -1, 0],
+        [0, -1, 1],
+        [-1, 0, 0],
+        [1, 0, 0],
+        [0, 0, 1],
+        [-1, 1, 0],
+        [0, 1, 0],
+        [1, 1, 0],
+        [0, 1, 1],
+    ],
+    ports: &[MultiblockPort {
+        id: "mouth",
+        offset: [0; 3],
+        face: [0, 0, -1],
+        requires_air: true,
+    }],
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 enum Stage {
@@ -101,7 +127,7 @@ impl Repair {
                 .is_none_or(|tinder| matches!(tinder, Item::Bark | Item::T0Leaf))
             && (!self.burning || self.stage == RepairStage::Setting)
             && match self.stage {
-                RepairStage::Drying => self.elapsed < REPAIR_DRY_SECONDS,
+                RepairStage::Drying => self.elapsed < DRY_SECONDS,
                 RepairStage::Setting => self.elapsed < REPAIR_FIRE_SECONDS,
                 _ => self.elapsed == 0,
             }
@@ -170,9 +196,14 @@ pub struct KilnView {
     pub contents: [Option<Stack>; 3],
 }
 
+pub(crate) enum KilnFormation {
+    Incomplete(u32),
+    Blocked,
+    Formed,
+}
+
 impl KilnView {
     pub(crate) fn describe(self, view: &mut crate::inspection::BlockInspection) {
-        view.text(self.status);
         view.temperature(f32::from(self.temperature));
         view.progress(None, self.progress);
         view.items(self.contents, false);
@@ -185,67 +216,48 @@ impl Kiln {
     }
 
     pub fn detect(placed: BlockPosition, world: &World<DenseSection>) -> Option<Self> {
-        KILN_FRONTS.into_iter().find_map(|front| {
-            std::iter::once([0; 3])
-                .chain(Self::wall_offsets(front))
-                .filter_map(|delta| placed.checked_offset(delta.map(|axis| -axis)))
-                .find_map(|center| {
-                    if !world
-                        .block(center)
-                        .and_then(kiln_core)
-                        .is_some_and(|(state, _)| state == KILN_CORE)
-                        || !Self::wall_offsets(front).into_iter().all(|offset| {
-                            center
-                                .checked_offset(offset)
-                                .and_then(|wall| world.block(wall))
-                                == Some(WET_ADOBE)
-                        })
-                    {
-                        return None;
-                    }
-                    Some(Self {
-                        center,
-                        front,
-                        stage: Stage::Drying,
-                        elapsed: 0,
-                        temperature: AMBIENT,
-                        fuel: None,
-                        queued: 0,
-                        burn_left: 0,
-                        burning: false,
-                        tinder: None,
-                        vessel: None,
-                        bricks: 0,
-                        refractory: false,
-                        repair: None,
-                    })
-                })
+        let (center, facing) = KILN_STRUCTURE.detect(
+            placed,
+            |center| {
+                world
+                    .block(center)
+                    .and_then(kiln_core)
+                    .is_some_and(|(state, _)| state == KILN_CORE)
+            },
+            |wall| world.block(wall) == Some(WET_ADOBE),
+        )?;
+        Some(Self {
+            center,
+            front: facing.front(),
+            stage: Stage::Drying,
+            elapsed: 0,
+            temperature: AMBIENT,
+            fuel: None,
+            queued: 0,
+            burn_left: 0,
+            burning: false,
+            tinder: None,
+            vessel: None,
+            bricks: 0,
+            refractory: false,
+            repair: None,
         })
     }
 
-    fn wall_offsets([x, _, z]: [i32; 3]) -> [[i32; 3]; SHELL_BLOCKS] {
-        let back = |side, y| [-x + z * side, y, -z - x * side];
-        [
-            [0, -1, 0],
-            back(-1, -1),
-            back(0, -1),
-            back(1, -1),
-            back(-1, 0),
-            back(0, 0),
-            back(1, 0),
-            [0, 1, 0],
-            back(-1, 1),
-            back(0, 1),
-            back(1, 1),
-        ]
+    fn facing(&self) -> HorizontalFacing {
+        HorizontalFacing::from_front(self.front).expect("validated kiln front")
     }
 
     pub fn walls(&self) -> [BlockPosition; SHELL_BLOCKS] {
-        Self::wall_offsets(self.front).map(|offset| {
-            self.center
-                .checked_offset(offset)
-                .expect("validated kiln bounds")
-        })
+        KILN_STRUCTURE
+            .shell_cells(self.center, self.facing())
+            .expect("validated kiln bounds")
+    }
+
+    pub fn roof_cells(&self) -> impl Iterator<Item = BlockPosition> + '_ {
+        self.walls()
+            .into_iter()
+            .filter(|at| at.0[1] > self.center.0[1])
     }
 
     pub fn wall_states(&self) -> [BlockState; SHELL_BLOCKS] {
@@ -281,20 +293,12 @@ impl Kiln {
                 _ => KILN_CORE_FIRED,
             }
         };
-        phase
-            + KILN_FRONTS
-                .iter()
-                .position(|&front| front == self.front)
-                .expect("valid kiln front") as BlockState
+        phase + self.facing() as BlockState
     }
 
     pub fn intact(&self, world: &World<DenseSection>) -> bool {
         world.block(self.center).and_then(kiln_core).is_some()
-            && self
-                .center
-                .checked_offset(self.front)
-                .and_then(|front| world.block(front))
-                == Some(AIR)
+            && KILN_STRUCTURE.ports_clear(self.center, self.facing(), world)
             && self
                 .walls()
                 .into_iter()
@@ -302,8 +306,26 @@ impl Kiln {
                 .all(|(wall, state)| world.block(wall) == Some(state))
     }
 
+    pub fn formation(&self, world: &World<DenseSection>) -> KilnFormation {
+        let count = self
+            .walls()
+            .into_iter()
+            .zip(self.wall_states())
+            .filter(|&(wall, state)| world.block(wall) == Some(state))
+            .count();
+        if count != SHELL_BLOCKS {
+            KilnFormation::Incomplete(count as u32 + 1)
+        } else if !KILN_STRUCTURE.ports_clear(self.center, self.facing(), world) {
+            KilnFormation::Blocked
+        } else {
+            KilnFormation::Formed
+        }
+    }
+
     pub fn accessed_by(&self, hit: RayHit) -> bool {
-        hit.block == self.center && hit.face == self.front
+        KILN_STRUCTURE
+            .clicked_port(self.center, self.facing(), hit)
+            .is_some()
     }
 
     pub fn check_patch(&self) -> Result<(), &'static str> {
@@ -338,7 +360,7 @@ impl Kiln {
     }
 
     pub fn valid(&self) -> bool {
-        KILN_FRONTS.contains(&self.front)
+        HorizontalFacing::from_front(self.front).is_some()
             && self
                 .center
                 .0
@@ -594,7 +616,7 @@ impl Kiln {
         match repair.stage {
             RepairStage::Drying if !rain => {
                 repair.elapsed += 1;
-                if repair.elapsed == REPAIR_DRY_SECONDS {
+                if repair.elapsed == DRY_SECONDS {
                     repair.elapsed = 0;
                     repair.stage = RepairStage::Ready;
                 }
@@ -698,7 +720,7 @@ impl Kiln {
             let (status, progress) = match repair.stage {
                 RepairStage::Drying => (
                     "Repair patches air drying",
-                    fraction(repair.elapsed, REPAIR_DRY_SECONDS),
+                    fraction(repair.elapsed, DRY_SECONDS),
                 ),
                 RepairStage::Ready => ("Load one log and tinder for the repair", None),
                 RepairStage::Setting if !repair.burning => (
@@ -779,17 +801,21 @@ impl Kiln {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BlockEdit, SectionPosition};
+    use crate::{AIR, BlockEdit, SectionPosition};
 
     #[test]
     fn convex_kiln_needs_every_cell_and_lights_only_while_burning() {
-        for (rotation, front) in KILN_FRONTS.into_iter().enumerate() {
+        for (rotation, facing) in HorizontalFacing::ALL.into_iter().enumerate() {
+            let front = facing.front();
             let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
             let center = BlockPosition([6, 2, 6]);
-            let walls = Kiln::wall_offsets(front).map(|offset| BlockEdit {
-                position: center.checked_offset(offset).unwrap(),
-                state: WET_ADOBE,
-            });
+            let walls = KILN_STRUCTURE
+                .shell_cells(center, facing)
+                .unwrap()
+                .map(|position| BlockEdit {
+                    position,
+                    state: WET_ADOBE,
+                });
             world.apply(&walls).unwrap();
             assert!(Kiln::detect(walls[10].position, &world).is_none());
             world
@@ -814,9 +840,11 @@ mod tests {
                 assert!(Kiln::detect(center, &world).is_none());
                 world.apply(&[wall]).unwrap();
             }
-            for _ in 0..DRY_SECONDS {
+            for _ in 0..59 {
                 kiln.advance(true, false, 20);
             }
+            assert_eq!(kiln.wall_states(), [WET_ADOBE; SHELL_BLOCKS]);
+            kiln.advance(true, false, 20);
             assert_eq!(kiln.wall_states(), [DRY_ADOBE; SHELL_BLOCKS]);
             assert_eq!(crate::lighting::emission(kiln.core_state(true), false), 0);
             for item in [Item::Log, Item::Log, Item::Bark] {
@@ -869,10 +897,13 @@ mod tests {
     fn wood_kiln_keeps_work_across_a_blocked_mouth_and_gives_one_cool_vessel() {
         let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
         let center = BlockPosition([6, 2, 6]);
-        let walls = Kiln::wall_offsets([0, 0, 1]).map(|offset| BlockEdit {
-            position: center.checked_offset(offset).unwrap(),
-            state: WET_ADOBE,
-        });
+        let walls = KILN_STRUCTURE
+            .shell_cells(center, HorizontalFacing::South)
+            .unwrap()
+            .map(|position| BlockEdit {
+                position,
+                state: WET_ADOBE,
+            });
         world.apply(&walls).unwrap();
         world
             .apply(&[BlockEdit {
@@ -957,10 +988,13 @@ mod tests {
     fn the_same_dry_bricks_use_the_temperature_of_the_selected_fuel() {
         let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
         let center = BlockPosition([6, 2, 6]);
-        let walls = Kiln::wall_offsets([0, 0, 1]).map(|offset| BlockEdit {
-            position: center.checked_offset(offset).unwrap(),
-            state: WET_ADOBE,
-        });
+        let walls = KILN_STRUCTURE
+            .shell_cells(center, HorizontalFacing::South)
+            .unwrap()
+            .map(|position| BlockEdit {
+                position,
+                state: WET_ADOBE,
+            });
         world.apply(&walls).unwrap();
         world
             .apply(&[BlockEdit {
@@ -1013,10 +1047,13 @@ mod tests {
         use crate::guide::{Phase, Role};
         let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
         let center = BlockPosition([6, 2, 6]);
-        let walls = Kiln::wall_offsets([0, 0, 1]).map(|offset| BlockEdit {
-            position: center.checked_offset(offset).unwrap(),
-            state: WET_ADOBE,
-        });
+        let walls = KILN_STRUCTURE
+            .shell_cells(center, HorizontalFacing::South)
+            .unwrap()
+            .map(|position| BlockEdit {
+                position,
+                state: WET_ADOBE,
+            });
         world.apply(&walls).unwrap();
         world
             .apply(&[BlockEdit {
@@ -1115,7 +1152,8 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         },
         cool,
     ];
-    shell.note = "用一块湿土坯加一块木板合成窑芯。三层后排各放三块湿土坯，底层和顶层前排居中各放一块，中层前排居中放窑芯。阴干后装满燃料再点火，定型冷却后再装干坯。";
+    shell.structure = Some(KILN_STRUCTURE.blueprint());
+    shell.note = "用一块湿土坯加一块木板合成窑芯。阴干后装满燃料再从正面点火，定型冷却后再装干坯。";
     entries.push(shell);
 
     let mut repair = Entry::from_rule(
@@ -1134,7 +1172,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     repair.phases = vec![
         cool,
         Phase::AirDry {
-            seconds: REPAIR_DRY_SECONDS,
+            seconds: DRY_SECONDS,
         },
         Phase::DryFire {
             seconds: REPAIR_FIRE_SECONDS,

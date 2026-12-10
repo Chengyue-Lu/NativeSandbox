@@ -39,6 +39,10 @@ pwsh -NoProfile -File ./tools/publish-playtest.ps1
 
 发布脚本也接受 `-PackagePath` 指定已验收的 T0 ZIP。试玩者始终从 `试玩版/Start.cmd` 进入，存档和画面配置在 `试玩版/worlds/`。更新完成后入口会指向新载荷，存档目录继续使用原来的位置。分支自身的验收产物仍从各自 worktree 读取。
 
+## 多方块机器
+
+在机器模块中以 `MultiblockDefinition` 登记格位、核心和端口。图鉴通过该定义的 blueprint 展示整机和切片。修改结构时以同一份定义核对各朝向、核心提示、手搭和中途拆补。 [S09 的字段与交互约定](../mc_native_plan_v0.2/architecture/08_common_systems.md#s09-多方块机器的定义与维护)
+
 ## 画面和性能
 
 把状态验证交给自动测试、存档或 `control` 的读回。画面比较使用相同场景、机位、窗口和资源。固定画面走引擎截图入口，动态场景走 [回放录制](tools/visual-reference/record.py)，FPS、MSPT 和队列数据走 [压测脚本](tools/pressure/run.py)。
