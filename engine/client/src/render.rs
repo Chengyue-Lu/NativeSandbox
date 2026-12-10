@@ -54,7 +54,7 @@ enum PassDepth {
     Write,
     ReadOnly,
     Overlay,
-    Hands,
+    WriteDoubleSided,
     Outline,
 }
 
@@ -110,8 +110,10 @@ pub struct Renderer {
     outline: wgpu::RenderPipeline,
     hud: wgpu::RenderPipeline,
     hands: wgpu::RenderPipeline,
+    avatar: wgpu::RenderPipeline,
     hud_buffer: DynamicBuffer,
     hand_buffer: DynamicBuffer,
+    avatar_buffer: DynamicBuffer,
     drop_buffer: DynamicBuffer,
     bin_buffer: DynamicBuffer,
     bin_instances: Vec<BinInstance>,
@@ -349,7 +351,10 @@ impl Renderer {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(matches!(depth, PassDepth::Write | PassDepth::Hands)),
+                    depth_write_enabled: Some(matches!(
+                        depth,
+                        PassDepth::Write | PassDepth::WriteDoubleSided
+                    )),
                     depth_compare: Some(if depth == PassDepth::Overlay {
                         wgpu::CompareFunction::Always
                     } else {
@@ -436,7 +441,13 @@ impl Renderer {
             "hand_vertex",
             "hand_fragment",
             &hand_layout,
-            PassDepth::Hands,
+            PassDepth::WriteDoubleSided,
+        );
+        let avatar = pipeline(
+            "avatar_vertex",
+            "hand_fragment",
+            &hand_layout,
+            PassDepth::WriteDoubleSided,
         );
         let info = adapter.get_info();
         println!(
@@ -463,8 +474,10 @@ impl Renderer {
             outline,
             hud,
             hands,
+            avatar,
             hud_buffer: DynamicBuffer::default(),
             hand_buffer: DynamicBuffer::default(),
+            avatar_buffer: DynamicBuffer::default(),
             drop_buffer: DynamicBuffer::default(),
             bin_buffer: DynamicBuffer::default(),
             bin_instances: Vec::new(),
@@ -708,6 +721,7 @@ impl Renderer {
             &[],
             &[],
             &[],
+            &[],
             None,
             false,
         )
@@ -722,6 +736,7 @@ impl Renderer {
         mining: Option<(BlockPosition, u32)>,
         hud_vertices: &[HudVertex],
         hand_vertices: &[ActorVertex],
+        avatar_vertices: &[ActorVertex],
         drops: &[EntityInstance],
         bins: &[OutputBin],
         capture: Option<&Path>,
@@ -735,6 +750,7 @@ impl Renderer {
             mining,
             hud_vertices,
             hand_vertices,
+            avatar_vertices,
             drops,
             bins,
             capture,
@@ -751,6 +767,7 @@ impl Renderer {
         mining: Option<(BlockPosition, u32)>,
         hud_vertices: &[HudVertex],
         hand_vertices: &[ActorVertex],
+        avatar_vertices: &[ActorVertex],
         drops: &[EntityInstance],
         bins: &[OutputBin],
         capture: Option<&Path>,
@@ -877,6 +894,9 @@ impl Renderer {
         let hands = self
             .hand_buffer
             .write(&self.device, &self.queue, hand_vertices);
+        let avatar = self
+            .avatar_buffer
+            .write(&self.device, &self.queue, avatar_vertices);
         let drops = self.drop_buffer.write(&self.device, &self.queue, drops);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let interest = player.map(|player| Interest::around(player, self.render_radius));
@@ -1010,6 +1030,11 @@ impl Renderer {
                     pass.set_vertex_buffer(0, self.bin_geometry.slice(..));
                     pass.set_vertex_buffer(1, buffer.slice(..));
                     pass.draw(0..self.bin_vertices, 0..count);
+                }
+                if let Some((buffer, count)) = avatar {
+                    pass.set_pipeline(&self.avatar);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..count, 0..1);
                 }
 
                 if let Some((buffer, count)) = blend {
