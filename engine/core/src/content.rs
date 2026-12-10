@@ -194,7 +194,8 @@ pub const FARMLAND_WET: BlockState = FARMLAND_DAMP + 3;
 const FARMLAND_MAX: BlockState = FARMLAND_DAMP + 6;
 pub const DEGRADED_FARMLAND: BlockState = FARMLAND_MAX + 1;
 const DEGRADED_FARMLAND_MAX: BlockState = DEGRADED_FARMLAND + 7;
-pub const LAST_BLOCK: BlockState = DEGRADED_FARMLAND_MAX;
+pub const WOODEN_BOX: BlockState = DEGRADED_FARMLAND_MAX + 1;
+pub const LAST_BLOCK: BlockState = WOODEN_BOX;
 
 pub const fn waymarker_direction(state: BlockState) -> Option<&'static str> {
     match state {
@@ -447,6 +448,7 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:degraded_farmland_5",
     "sandbox:degraded_farmland_6",
     "sandbox:degraded_farmland_7",
+    "sandbox:wooden_box",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -573,6 +575,7 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
     match state {
         WOOD_SLAB => [0.0, 0.5],
         STONE_MORTAR => [0.0, 0.625],
+        WOODEN_BOX => [0.0, 0.5],
         SNOW => [0.0, 0.125],
         FARMLAND | FARMLAND_DAMP..=DEGRADED_FARMLAND_MAX => [0.0, 0.9375],
         STRAW_BED..=STRAW_BED_LAST => [0.0, crate::rest::BED_HEIGHT],
@@ -609,6 +612,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         WILD_GRASS | FERN | BUSH | SEAGRASS | RIVER_GRASS => [[0.1, 0.0, 0.1], [0.9, 0.8, 0.9]],
         _ if is_flower(state) || is_sapling(state) => [[0.1, 0.0, 0.1], [0.9, 0.85, 0.9]],
         TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
+        WOODEN_BOX => [[0.125, 0.0, 0.125], [0.875, 0.5, 0.875]],
         SEA_PICKLE => [[0.19, 0.0, 0.19], [0.81, 0.45, 0.81]],
         WET_JAR_BLOCK | DRY_JAR_BLOCK | CERAMIC_JAR => {
             [[0.34375, 0.0, 0.34375], [0.65625, 0.5, 0.65625]]
@@ -741,7 +745,7 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         IRON_ORE | COAL_ORE => 90_u16.div_ceil(pick_speed),
         FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
         LOG | BIRCH_LOG | STRIPPED_LOG | STRIPPED_BIRCH_LOG => 60_u16.div_ceil(axe_speed),
-        PLANKS | BIRCH_PLANKS | WOOD_SLAB | CRAFTING_TABLE | FARM_TABLE | BARREL => {
+        PLANKS | BIRCH_PLANKS | WOOD_SLAB | CRAFTING_TABLE | FARM_TABLE | BARREL | WOODEN_BOX => {
             45_u16.div_ceil(axe_speed)
         }
         DIRT
@@ -805,6 +809,7 @@ items! {
     Bread,
     Sand,
     OutputBin,
+    WoodenBox,
     SignalSwitch,
     SignalWire,
     Actuator,
@@ -971,6 +976,11 @@ impl Item {
     }
 
     /// Protein, fat, vitamins and micronutrients gained per portion.
+    /// Hunger, saturation and hydration gained by consuming one item.
+    pub fn food_recovery(self) -> Option<[u8; 3]> {
+        crate::nutrition::profile(self).map(|meal| [meal.food, meal.saturation, meal.water])
+    }
+
     pub fn nutrients(self) -> Option<[u8; 4]> {
         crate::nutrition::profile(self).map(|meal| meal.nutrients)
     }
@@ -995,6 +1005,7 @@ impl Item {
             Self::Bread => "Bread",
             Self::Sand => "Sand",
             Self::OutputBin => "Output bin",
+            Self::WoodenBox => "Wooden box",
             Self::SignalSwitch => "Signal switch",
             Self::SignalWire => "Signal wire",
             Self::Actuator => "Actuator",
@@ -1162,6 +1173,7 @@ impl Item {
             Self::Furnace => Some(FURNACE),
             Self::Sand => Some(SAND),
             Self::OutputBin => Some(OUTPUT_BIN),
+            Self::WoodenBox => Some(WOODEN_BOX),
             Self::SignalSwitch => Some(SIGNAL_SWITCH),
             Self::SignalWire => Some(SIGNAL_WIRE),
             Self::Actuator => Some(ACTUATOR),
@@ -1401,6 +1413,7 @@ const VEGETATION_ITEMS: &[(&str, Option<Item>)] = &[
 pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
     const T0_ITEMS: &[(&str, Option<Item>)] = &[
         ("sandbox:grass_fiber", Some(Item::GrassFiber)),
+        ("sandbox:wooden_box", Some(Item::WoodenBox)),
         ("sandbox:grass_cord", Some(Item::GrassCord)),
         ("sandbox:pebble", Some(Item::Pebble)),
         ("sandbox:t0_leaf", Some(Item::T0Leaf)),
@@ -1472,6 +1485,8 @@ pub struct Stack {
     damage: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed_line: Option<SeedLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seed_expiry: Option<u64>,
     #[serde(default, skip_serializing_if = "no_drying_progress")]
     drying_ticks: u16,
     #[serde(default, skip_serializing_if = "crate::camp::WaterPortions::is_empty")]
@@ -1489,6 +1504,7 @@ impl Stack {
             count,
             damage: 0,
             seed_line: None,
+            seed_expiry: None,
             drying_ticks: 0,
             water: crate::camp::WaterPortions::EMPTY,
         }
@@ -1503,6 +1519,22 @@ impl Stack {
 
     pub fn seed_line(self) -> Option<SeedLine> {
         (self.item == Item::Seeds).then(|| self.seed_line.unwrap_or_default())
+    }
+
+    pub fn seed_storage_expiry(self) -> Option<u64> {
+        self.seed_expiry
+    }
+
+    pub(crate) fn age_seed_in_box(&mut self, tick: u64) {
+        if self.item == Item::Seeds {
+            let day = crate::WORLD_DAY_TICKS;
+            self.seed_expiry
+                .get_or_insert((tick / day).saturating_add(8).saturating_mul(day));
+        }
+    }
+
+    pub(crate) fn seed_expired(self, tick: u64) -> bool {
+        self.seed_expiry.is_some_and(|deadline| tick >= deadline)
     }
 
     pub(crate) fn soybean(line: SeedLine, count: u16) -> Self {
@@ -1547,7 +1579,8 @@ impl Stack {
             line.valid()
                 && (self.item == Item::Seeds
                     || (self.item == Item::Soybean && line.crop == CropKind::Soybean))
-        }) && self.count > 0
+        }) && (self.seed_expiry.is_none() || self.item == Item::Seeds)
+            && self.count > 0
             && self.count <= self.item.capacity()
             && self.water.valid()
             && (self.water.is_empty() || self.item == Item::CeramicJar)
@@ -1597,6 +1630,7 @@ impl Stack {
             count: 1,
             damage,
             seed_line: None,
+            seed_expiry: None,
             drying_ticks: 0,
             water: crate::camp::WaterPortions::EMPTY,
         };
@@ -1744,6 +1778,14 @@ pub(crate) fn deposit_to(slots: &mut [Option<Stack>], stack: Stack) -> u16 {
     {
         let moved = remaining.min(stack.item.capacity() - slot.count);
         slot.count += moved;
+        if moved != 0
+            && let Some(deadline) = stack.seed_expiry
+        {
+            slot.seed_expiry = Some(
+                slot.seed_expiry
+                    .map_or(deadline, |current| current.min(deadline)),
+            );
+        }
         remaining -= moved;
     }
     for empty in slots.iter_mut().filter(|slot| slot.is_none()) {

@@ -30,7 +30,7 @@ use engine_core::{
     TICK_INTERVAL, block_name,
     content::{
         CRAFTING_TABLE, FARM_TABLE, FURNACE, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN,
-        SIGNAL_SWITCH, SIGNAL_SWITCH_ON, Stack, is_farmland, recipe_entries,
+        SIGNAL_SWITCH, SIGNAL_SWITCH_ON, Stack, WOODEN_BOX, is_farmland, recipe_entries,
     },
 };
 use engine_store::WorldStore;
@@ -45,7 +45,7 @@ use winit::{
 
 use crate::{
     actor::{Animation, Gesture, Hand},
-    cartography::{Cartography, MapView},
+    cartography::{Cartography, MapView, Minimap},
     materials::PlayerSkin,
     mesh::MeshWorker,
     player_skin::LocalSkin,
@@ -534,6 +534,7 @@ struct App {
     recipes_open: bool,
     handbook: hud::handbook::View,
     rest_menu: bool,
+    rest_capture: Option<bool>,
     inventory: Option<CraftingStation>,
     kiln_help: bool,
     catalog: catalog::Catalog,
@@ -541,6 +542,7 @@ struct App {
     text_ime: bool,
     map: Cartography,
     map_view: Option<MapView>,
+    minimap: Minimap,
     pack_press: Option<PackPress>,
     return_to_capture: bool,
     recipe_item: Option<Item>,
@@ -648,7 +650,7 @@ impl App {
         } else {
             let restore_capture = self.input.captured;
             self.set_capture(false);
-            if !self.paused && !self.input.actions.is_empty() {
+            if !self.paused && !self.rest_menu && !self.input.actions.is_empty() {
                 self.tick(None);
             }
             self.pause_menu = Some(pause::Menu {
@@ -920,10 +922,21 @@ impl App {
             self.animation.hurt_tint(now),
             submerged,
         );
+        if self.game.is_geology()
+            && !self.show_debug
+            && self.inventory.is_none()
+            && self.pause_menu.is_none()
+            && !sleeping
+            && !self.rest_menu
+        {
+            self.minimap
+                .append(loaded.renderer.size(), &self.map, anchor, &mut overlay);
+        }
         overlay.extend(hud::rest_panel(
             loaded.renderer.size(),
             &self.game,
             self.rest_menu,
+            self.cursor,
         ));
         let mut drops = self.game.survival().map_or_else(Vec::new, |mode| {
             let mut instances = mesh::entities(mode.drops(), mode.projectiles(), blend);
@@ -1003,6 +1016,7 @@ impl App {
                 )
             });
         let shown = loaded.renderer.draw(
+            self.game.world(),
             camera,
             submerged,
             if hands.is_empty() {
@@ -1126,7 +1140,14 @@ impl App {
         }
         if std::mem::take(&mut self.entry_capture) {
             self.last_update = now;
-            self.set_capture(true);
+            let sleeping = self
+                .game
+                .survival()
+                .is_some_and(|mode| mode.sleep_session().is_some());
+            if sleeping {
+                self.rest_capture = Some(true);
+            }
+            self.set_capture(!sleeping);
         }
         if self.profile.is_none()
             && self.game.survival().is_some()
@@ -1139,7 +1160,7 @@ impl App {
         }
         let elapsed = now - self.last_update;
         self.last_update = now;
-        let menu_paused = self.pause_menu.is_some();
+        let menu_paused = self.pause_menu.is_some() || self.rest_menu;
         if menu_paused {
             self.accumulated = Duration::ZERO;
         } else if self.paused {
@@ -1433,6 +1454,15 @@ impl App {
             motion.held_slot = Some(self.material);
         }
         let step = self.game.step(motion, &actions);
+        if !self.rest_menu
+            && self
+                .game
+                .survival()
+                .is_none_or(|mode| mode.sleep_session().is_none())
+            && let Some(capture) = self.rest_capture.take()
+        {
+            self.set_capture(capture);
+        }
         if let Some(index) = catalog_action {
             let result = match step.outcomes.get(index) {
                 Some(Outcome::Control(result)) => result.map(|_| ()),
@@ -1575,7 +1605,11 @@ impl App {
             self.handbook.open = false;
             self.handbook.release_drag();
             self.cancel_eating();
-            if matches!(self.inventory, Some(CraftingStation::Chest(_))) {
+            if self
+                .inventory
+                .and_then(CraftingStation::storage_position)
+                .is_some()
+            {
                 self.close_inventory();
             } else {
                 self.inventory = None;
@@ -1587,7 +1621,7 @@ impl App {
             if self.input.captured {
                 self.set_capture(false);
             }
-        } else if let Some(CraftingStation::Chest(at)) = self.inventory
+        } else if let Some(at) = self.inventory.and_then(CraftingStation::storage_position)
             && !self
                 .game
                 .survival()
@@ -1629,7 +1663,12 @@ impl App {
             if let Outcome::ChestOpened(at) = outcome {
                 if self.game.survival().is_some_and(|mode| mode.is_alive()) {
                     if self.inventory.is_none() {
-                        self.open_inventory(CraftingStation::Chest(at));
+                        let station = if self.game.world().block(at) == Some(WOODEN_BOX) {
+                            CraftingStation::WoodenBox(at)
+                        } else {
+                            CraftingStation::Chest(at)
+                        };
+                        self.open_inventory(station);
                     }
                 } else {
                     self.input
@@ -1722,6 +1761,12 @@ impl App {
         None
     }
 
+    fn choose_rest(&mut self, hours: engine_core::SleepHours) {
+        self.rest_menu = false;
+        self.input
+            .push(Action::Survival(SurvivalAction::Sleep(hours)));
+    }
+
     fn press(&mut self, key: KeyCode) {
         if self.mesh.is_entering() {
             return;
@@ -1736,9 +1781,8 @@ impl App {
             .is_some_and(|mode| mode.sleep_session().is_some())
         {
             match key {
-                KeyCode::Escape | KeyCode::Space => {
-                    self.input.push(Action::Survival(SurvivalAction::Wake))
-                }
+                KeyCode::Escape => self.toggle_pause_menu(),
+                KeyCode::Space => self.input.push(Action::Survival(SurvivalAction::Wake)),
                 KeyCode::F5 => self.save_requested = true,
                 _ => {}
             }
@@ -1748,16 +1792,19 @@ impl App {
             let hours = match key {
                 KeyCode::Digit1 | KeyCode::Enter => Some(engine_core::SleepHours::Two),
                 KeyCode::Digit2 => Some(engine_core::SleepHours::Four),
+                KeyCode::Digit3 => Some(engine_core::SleepHours::Six),
+                KeyCode::F5 => {
+                    self.save_requested = true;
+                    None
+                }
                 KeyCode::Escape => {
-                    self.rest_menu = false;
+                    self.toggle_pause_menu();
                     None
                 }
                 _ => None,
             };
             if let Some(hours) = hours {
-                self.rest_menu = false;
-                self.input
-                    .push(Action::Survival(SurvivalAction::Sleep(hours)));
+                self.choose_rest(hours);
             }
             return;
         }
@@ -2278,7 +2325,7 @@ impl App {
         }
         let mode = self.game.survival()?;
         let crafting = mode.crafting();
-        let job = station.bench_position().and_then(|at| mode.workbench(at));
+        let job = mode.craft_order(station);
         let item = match (self.hovered_slot(station)?, station) {
             (InventorySlot::Bag(slot), _) => mode.inventory().slots()[slot],
             (InventorySlot::Grid(slot), _) => {
@@ -2298,9 +2345,12 @@ impl App {
                 .get(slot)
                 .copied()
                 .flatten(),
-            (InventorySlot::Chest(slot), CraftingStation::Chest(at)) => {
-                mode.output_bin(at)?.slots()[slot]
-            }
+            (InventorySlot::Chest(slot), station) => mode
+                .output_bin(station.storage_position()?)?
+                .slots()
+                .get(slot)
+                .copied()
+                .flatten(),
             _ => None,
         };
         item.map(|stack| stack.item)
@@ -2354,7 +2404,9 @@ impl App {
     fn close_inventory(&mut self) {
         self.kiln_help = false;
         let action = match self.inventory.take() {
-            Some(CraftingStation::Chest(at)) => SurvivalAction::CloseChest(at),
+            Some(CraftingStation::Chest(at) | CraftingStation::WoodenBox(at)) => {
+                SurvivalAction::CloseChest(at)
+            }
             _ => SurvivalAction::CloseInventory,
         };
         self.pack_press = None;
@@ -2473,7 +2525,8 @@ impl App {
             && target.is_some_and(|(_, state)| engine_core::content::straw_bed(state).is_some())
         {
             self.rest_menu = true;
-            self.input.look = [0.0; 2];
+            self.rest_capture = Some(self.input.captured);
+            self.set_capture(false);
             return;
         }
         let [main, off] = self.held_items();
@@ -2541,7 +2594,7 @@ impl App {
                 return;
             }
             match target {
-                Some((at, OUTPUT_BIN)) => {
+                Some((at, OUTPUT_BIN | WOODEN_BOX)) => {
                     self.input
                         .push(Action::Survival(SurvivalAction::OpenChest(at)));
                     return;
@@ -2769,7 +2822,11 @@ impl ApplicationHandler for App {
                 }
                 if matches!(
                     self.inventory,
-                    Some(CraftingStation::Chest(_) | CraftingStation::Furnace(_))
+                    Some(
+                        CraftingStation::Chest(_)
+                            | CraftingStation::WoodenBox(_)
+                            | CraftingStation::Furnace(_)
+                    )
                 ) && !self.paused
                 {
                     self.close_inventory();
@@ -3033,7 +3090,47 @@ impl ApplicationHandler for App {
                     self.hotbar_slide = Some(HotbarSlide { from, started: now });
                 }
             }
+            WindowEvent::MouseInput { state, button, .. }
+                if self.rest_menu
+                    || self
+                        .game
+                        .survival()
+                        .is_some_and(|mode| mode.sleep_session().is_some()) =>
+            {
+                if state == ElementState::Pressed
+                    && button == MouseButton::Left
+                    && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
+                {
+                    let size = loaded.renderer.size();
+                    if self.rest_menu {
+                        if let Some(hours) = hud::rest_option(size, cursor) {
+                            self.button_sound();
+                            self.choose_rest(hours);
+                        } else if hud::rest_footer_at(size, cursor) {
+                            self.rest_menu = false;
+                            let capture = self.rest_capture.take().unwrap_or(false);
+                            self.set_capture(capture);
+                        }
+                    } else if hud::rest_footer_at(size, cursor) {
+                        self.press(KeyCode::Space);
+                    }
+                }
+            }
             WindowEvent::MouseInput { state, button, .. } if self.map_view.is_some() => {
+                if state == ElementState::Pressed
+                    && button == MouseButton::Left
+                    && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
+                    && let Some(view) = &self.map_view
+                    && let Some(key) = hud::MapLayout::new(loaded.renderer.size()).button_at(
+                        cursor,
+                        view.editor.is_some(),
+                        self.map.pin.is_some(),
+                    )
+                {
+                    self.button_sound();
+                    self.map_key(key, None);
+                    return;
+                }
                 if let Some(view) = &mut self.map_view
                     && let Some(window) = &self.window
                 {
@@ -3427,6 +3524,7 @@ fn choose_use(
                 CRAFTING_TABLE
                 | FARM_TABLE
                 | OUTPUT_BIN
+                | WOODEN_BOX
                 | FURNACE
                 | MODULE_SMELTER
                 | SIGNAL_SWITCH
@@ -3643,6 +3741,7 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         game,
         map: Cartography::new(store.load_map()?),
         map_view: None,
+        minimap: Minimap::default(),
         store,
         mesh,
         resource_pack: options.resource_pack,
@@ -3674,6 +3773,7 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         recipes_open: false,
         handbook: hud::handbook::View::default(),
         rest_menu: false,
+        rest_capture: None,
         inventory: None,
         kiln_help: false,
         catalog: catalog::Catalog::default(),

@@ -65,6 +65,8 @@ impl Lid {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct OutputBin {
     pub position: BlockPosition,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wooden_box: bool,
     #[serde(
         default,
         rename = "ingots",
@@ -84,11 +86,45 @@ impl OutputBin {
     pub(crate) fn new(position: BlockPosition, facing: BinFacing) -> Self {
         Self {
             position,
+            wooden_box: false,
             legacy_ingots: 0,
             slots: [None; 27],
             cooldown: 0,
             facing,
             lid: Lid::default(),
+        }
+    }
+
+    pub(crate) fn wooden_box(position: BlockPosition, facing: BinFacing) -> Self {
+        Self {
+            wooden_box: true,
+            ..Self::new(position, facing)
+        }
+    }
+
+    pub fn is_wooden_box(&self) -> bool {
+        self.wooden_box
+    }
+
+    pub(crate) fn state(&self) -> crate::BlockState {
+        if self.wooden_box {
+            crate::content::WOODEN_BOX
+        } else {
+            crate::content::OUTPUT_BIN
+        }
+    }
+
+    pub(crate) fn age_seeds(&mut self, tick: u64) {
+        let wooden_box = self.wooden_box;
+        for entry in self.slots_mut() {
+            if let Some(stack) = entry {
+                if wooden_box {
+                    stack.age_seed_in_box(tick);
+                }
+                if stack.seed_expired(tick) {
+                    *entry = None;
+                }
+            }
         }
     }
 
@@ -101,12 +137,12 @@ impl OutputBin {
             .sum()
     }
 
-    pub fn slots(&self) -> &[Option<Stack>; 27] {
-        &self.slots
+    pub fn slots(&self) -> &[Option<Stack>] {
+        &self.slots[..if self.wooden_box { 9 } else { 27 }]
     }
 
-    pub(crate) fn slots_mut(&mut self) -> &mut [Option<Stack>; 27] {
-        &mut self.slots
+    pub(crate) fn slots_mut(&mut self) -> &mut [Option<Stack>] {
+        &mut self.slots[..if self.wooden_box { 9 } else { 27 }]
     }
 
     fn empty(slots: &[Option<Stack>; 27]) -> bool {
@@ -152,6 +188,7 @@ impl OutputBin {
             return Ok(false);
         }
         if open
+            && !self.wooden_box
             && let Some(above) = self.position.checked_offset([0, 1, 0])
             && match world.sample(above) {
                 BlockSample::Resident(state) => state != HOPPER && is_solid(state),
@@ -170,7 +207,8 @@ impl OutputBin {
     }
 
     pub(crate) fn valid(&self, tick: u64) -> bool {
-        self.slots.iter().flatten().all(|stack| stack.valid())
+        (!self.wooden_box || self.slots[9..].iter().all(Option::is_none))
+            && self.slots().iter().flatten().all(|stack| stack.valid())
             && self.cooldown <= TRANSFER_COOLDOWN
             && self.lid.from <= LID_TICKS
             && self.lid.since <= tick
@@ -202,6 +240,9 @@ impl OutputBin {
     }
 
     pub(crate) fn tick(&mut self, furnaces: &mut [Furnace], module: Option<SmelterModule>) {
+        if self.wooden_box {
+            return;
+        }
         self.cooldown = self.cooldown.saturating_sub(1);
         if self.cooldown != 0 {
             return;
@@ -389,7 +430,7 @@ pub(crate) fn step_hoppers(
                         false
                     }
                 } else {
-                    bin.is_some_and(|bin| deposit_to(&mut bins[bin].slots, stack.single()) == 0)
+                    bin.is_some_and(|bin| deposit_to(bins[bin].slots_mut(), stack.single()) == 0)
                 };
                 if accepted {
                     take_one(&mut hoppers[index].slots[slot]);
@@ -457,6 +498,27 @@ pub(crate) fn step_hoppers(
 mod tests {
     use super::*;
     use crate::{BlockEdit, SectionPosition};
+
+    #[test]
+    fn wooden_box_holds_nine_slots_and_seed_age_survives_moving_stacks() {
+        let mut storage = OutputBin::wooden_box(BlockPosition([2, 1, 2]), BinFacing::North);
+        assert_eq!(storage.slots().len(), 9);
+        let day = crate::WORLD_DAY_TICKS;
+        storage.slots_mut()[0] = Some(Stack::new(Item::Seeds, 1));
+        storage.age_seeds(day);
+        let seed = storage.slots_mut()[0].take().unwrap();
+        assert_eq!(seed.seed_storage_expiry(), Some(day * 9));
+        storage.slots_mut()[4] = Some(Stack::new(Item::Seeds, 2));
+        assert_eq!(deposit_to(storage.slots_mut(), seed), 0);
+        storage.age_seeds(day * 8);
+        assert_eq!(storage.slots()[4].unwrap().count, 3);
+        assert_eq!(
+            storage.slots()[4].unwrap().seed_storage_expiry(),
+            Some(day * 9)
+        );
+        storage.age_seeds(day * 9);
+        assert_eq!(storage.slots()[4], None);
+    }
 
     #[test]
     fn hopper_outlet_points_down_on_vertical_placement_and_into_side_supports() {

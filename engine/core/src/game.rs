@@ -9,7 +9,7 @@ use crate::{
     block_name,
     content::{
         FROSTED_GLASS, FURNACE, FluidKind, HOPPER, Item, LAMP, MODULE_SMELTER, OUTPUT_BIN, STONE,
-        is_solid,
+        WOODEN_BOX, is_solid,
     },
     terrain::{self, geology},
 };
@@ -97,6 +97,7 @@ pub enum SoundCue {
     Burp,
     Fizz,
     Quench,
+    Thunder,
     Animal(crate::AnimalKind, crate::AnimalSound),
 }
 
@@ -793,7 +794,7 @@ impl Game {
             .as_ref()
             .is_some_and(|mode| mode.sleep_session().is_some())
         {
-            crate::TICK_INTERVAL / 4
+            crate::TICK_INTERVAL / 8
         } else {
             crate::TICK_INTERVAL
         }
@@ -1150,6 +1151,15 @@ impl Game {
                 cue: SoundCue::Fizz,
             });
         }
+        if self.survival.as_ref().is_some_and(|mode| {
+            mode.climate_enabled() && crate::weather::thunder_due(mode.seed(), self.tick)
+        }) && self.weather().thunder
+        {
+            sounds.push(WorldSound {
+                position: BlockPosition(self.player.feet.map(|axis| axis.floor() as i32)),
+                cue: SoundCue::Thunder,
+            });
+        }
         let water_presence_changed = finite.wetness_changed;
         if self.relay_enabled {
             for count in self.relays.values_mut() {
@@ -1487,7 +1497,7 @@ impl Game {
                     state if crate::content::is_sapling(state) => {
                         sapling_blocks.insert(position);
                     }
-                    OUTPUT_BIN => {
+                    OUTPUT_BIN | WOODEN_BOX => {
                         bin_blocks.insert(position);
                     }
                     HOPPER => {

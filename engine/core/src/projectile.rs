@@ -82,6 +82,20 @@ impl Projectile {
         }
     }
 
+    pub(crate) fn from_block_face(block: BlockPosition, face: [i32; 3], random: u64) -> Self {
+        let mut drop = Self::from_mined_block(block, random);
+        for (axis, direction) in face.into_iter().enumerate() {
+            if direction != 0 {
+                let edge = i64::from(block.0[axis] + i32::from(direction > 0));
+                drop.position[axis] =
+                    edge * UNITS_PER_BLOCK + i64::from(direction) * (DROP_RADIUS + 1);
+                drop.velocity[axis] = direction * (UNITS_PER_BLOCK as i32 / 8);
+            }
+        }
+        drop.previous_position = Some(drop.position);
+        drop
+    }
+
     pub(crate) fn cell(&self) -> Option<BlockPosition> {
         block_at(self.position)
     }

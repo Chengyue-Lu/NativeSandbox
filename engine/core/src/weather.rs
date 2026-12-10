@@ -2,7 +2,10 @@ use serde::Serialize;
 
 use crate::{Game, SurfaceBiome, WORLD_DAY_TICKS};
 
-const WINDOW_TICKS: u64 = 6_000;
+const WINDOW_TICKS: u64 = WORLD_DAY_TICKS / 2;
+const FIRST_NOON: u64 = WORLD_DAY_TICKS;
+const CLEAR_WINDOWS: u64 = 3;
+const THUNDER_SPACING: u64 = 600;
 const TRANSITION_TICKS: u64 = 200;
 const SEASON_TICKS: u64 = 8 * WORLD_DAY_TICKS;
 
@@ -55,6 +58,7 @@ pub struct Weather {
     pub kind: WeatherKind,
     pub cloud_cover: f32,
     pub season: Option<Season>,
+    pub thunder: bool,
 }
 
 impl Weather {
@@ -62,27 +66,70 @@ impl Weather {
         kind: WeatherKind::Clear,
         cloud_cover: 0.0,
         season: None,
+        thunder: false,
     };
 
     pub fn at(seed: u64, tick: u64) -> Self {
-        let window = tick / WINDOW_TICKS;
-        if window == 0 {
+        let Some(elapsed) = tick.checked_sub(FIRST_NOON) else {
+            return Self::CLEAR;
+        };
+        let window = elapsed / WINDOW_TICKS;
+        let within = elapsed % WINDOW_TICKS;
+
+        // Four failed proposals clear every earlier storm and its quiet period.
+        // Replay from that point so saves and time jumps get the same weather.
+        let mut first = window;
+        let mut misses = 0;
+        while first != 0 && misses < CLEAR_WINDOWS + 1 {
+            first -= 1;
+            if proposal(seed, first) == 0 {
+                misses += 1;
+            } else {
+                misses = 0;
+            }
+        }
+        let mut next_free = first;
+        let (mut start, mut storm) = (first, 0);
+        for candidate in first..=window {
+            if candidate >= next_free {
+                let duration = proposal(seed, candidate);
+                if duration != 0 {
+                    (start, storm) = (candidate, duration);
+                    next_free = candidate + duration + CLEAR_WINDOWS;
+                }
+            }
+        }
+        if window >= start + storm {
             return Self::CLEAR;
         }
-        let previous = u8::from(overcast(seed, window - 1)) as f32;
-        let target = u8::from(overcast(seed, window)) as f32;
-        let progress = (tick % WINDOW_TICKS).min(TRANSITION_TICKS) as f32 / TRANSITION_TICKS as f32;
-        let smooth = progress * progress * (3.0 - 2.0 * progress);
-        let cloud_cover = previous + (target - previous) * smooth;
+        let age = (window - start) * WINDOW_TICKS + within;
+        let remaining = storm * WINDOW_TICKS - age;
+        let fade = age.min(remaining).min(TRANSITION_TICKS) as f32 / TRANSITION_TICKS as f32;
         Self {
-            kind: if cloud_cover >= 0.5 {
-                WeatherKind::Overcast
-            } else {
-                WeatherKind::Clear
-            },
-            cloud_cover,
+            kind: WeatherKind::Overcast,
+            cloud_cover: fade * fade * (3.0 - 2.0 * fade),
             season: None,
+            thunder: storm > 1,
         }
+    }
+}
+
+pub(crate) fn thunder_due(seed: u64, tick: u64) -> bool {
+    let group = tick / THUNDER_SPACING;
+    let offset = 100 + roll(seed ^ 0x7cc3_1b7f, group) % (THUNDER_SPACING - 200);
+    tick % THUNDER_SPACING == offset
+}
+
+fn proposal(seed: u64, window: u64) -> u64 {
+    let value = roll(seed, window);
+    if !value.is_multiple_of(4) {
+        return 0;
+    }
+    let tick = FIRST_NOON.saturating_add(window.saturating_mul(WINDOW_TICKS));
+    if value.is_multiple_of(32) && Season::at(tick) != Season::Winter {
+        2
+    } else {
+        1
     }
 }
 
@@ -114,18 +161,16 @@ impl Game {
                 .map(|surface| surface.biome);
             weather.kind = precipitation_kind(biome, season);
         }
+        weather.thunder &= weather.kind == WeatherKind::Rain;
         weather
     }
 }
 
-fn overcast(seed: u64, window: u64) -> bool {
-    if window == 0 {
-        return false;
-    }
-    let mut sample = seed.wrapping_add(window.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+fn roll(seed: u64, window: u64) -> u64 {
+    let mut sample = seed.wrapping_add(window.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
     sample = (sample ^ (sample >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     sample = (sample ^ (sample >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    (sample ^ (sample >> 31)).is_multiple_of(3)
+    sample ^ (sample >> 31)
 }
 
 #[cfg(test)]
@@ -153,38 +198,63 @@ mod tests {
     }
 
     #[test]
-    fn weather_fades_between_seeded_windows() {
-        assert_eq!(Weather::at(1122, 0), Weather::CLEAR);
-        assert_eq!(Weather::at(1122, WINDOW_TICKS - 1), Weather::CLEAR);
-        assert_eq!(Weather::at(1122, WINDOW_TICKS), Weather::CLEAR);
-        let midpoint = Weather::at(1122, WINDOW_TICKS + TRANSITION_TICKS / 2);
-        assert_eq!(midpoint.kind, WeatherKind::Overcast);
-        assert_eq!(midpoint.cloud_cover, 0.5);
-        assert_eq!(
-            Weather::at(1122, WINDOW_TICKS + TRANSITION_TICKS).cloud_cover,
-            1.0
-        );
-        assert_eq!(Weather::at(1122, 2 * WINDOW_TICKS).cloud_cover, 1.0);
-        assert_eq!(
-            Weather::at(1122, 2 * WINDOW_TICKS + TRANSITION_TICKS),
-            Weather::CLEAR
-        );
-        assert_eq!(
-            Weather::at(1, WINDOW_TICKS + TRANSITION_TICKS),
-            Weather::CLEAR
-        );
+    fn scheduled_weather_replays_noon_rolls_storm_lengths_and_clear_intervals() {
+        for seed in 0..48 {
+            assert_eq!(Weather::at(seed, FIRST_NOON - 1), Weather::CLEAR);
+            let mut available = 0;
+            let mut storm_end = 0;
+            let mut thunder = false;
+            for window in 0..128 {
+                if window >= available {
+                    let duration = proposal(seed, window);
+                    if duration > 0 {
+                        storm_end = window + duration;
+                        available = storm_end + CLEAR_WINDOWS;
+                        thunder = duration == 2;
+                        let start = FIRST_NOON + window * WINDOW_TICKS;
+                        assert_eq!(Weather::at(seed, start).cloud_cover, 0.0);
+                        assert_eq!(
+                            Weather::at(seed, start + TRANSITION_TICKS / 2).cloud_cover,
+                            0.5
+                        );
+                    }
+                }
+                let middle = FIRST_NOON + window * WINDOW_TICKS + TRANSITION_TICKS;
+                let observed = Weather::at(seed, middle);
+                assert_eq!(
+                    observed.kind,
+                    if window < storm_end {
+                        WeatherKind::Overcast
+                    } else {
+                        WeatherKind::Clear
+                    }
+                );
+                assert_eq!(observed.thunder, window < storm_end && thunder);
+            }
+        }
         assert!((0.0..=1.0).contains(&Weather::at(u64::MAX, u64::MAX).cloud_cover));
     }
 
     #[test]
     fn weather_uses_the_restored_world_seed_and_tick() {
         let mut snapshot = Game::runtime_lab().snapshot();
-        snapshot.tick = WINDOW_TICKS + TRANSITION_TICKS;
+        let seed = snapshot.survival.as_ref().unwrap().seed();
+        let wet = (0..64).find(|&window| proposal(seed, window) != 0).unwrap();
+        snapshot.tick = FIRST_NOON + wet * WINDOW_TICKS + TRANSITION_TICKS;
         let game = Game::restore(snapshot).unwrap();
         let expected = Weather::at(game.survival().unwrap().seed(), game.tick());
         assert_eq!(expected.kind, WeatherKind::Overcast);
-        assert_eq!(game.weather(), expected);
-        assert_eq!(Game::restore(game.snapshot()).unwrap().weather(), expected);
+        assert_eq!(
+            game.weather(),
+            Weather {
+                thunder: false,
+                ..expected
+            }
+        );
+        assert_eq!(
+            Game::restore(game.snapshot()).unwrap().weather(),
+            game.weather()
+        );
         assert_eq!(Game::courtyard().weather(), Weather::CLEAR);
     }
 }

@@ -49,6 +49,7 @@ impl Voxel for Cell {
             | Some(
                 AIR
                 | OUTPUT_BIN
+                | content::WOODEN_BOX
                 | FIRE
                 | WILD_GRASS
                 | FERN
@@ -817,7 +818,8 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
     );
     let mut vertices = Vec::with_capacity(output.num_quads() * 6);
     let origin = job.section.origin().0;
-    add_special_geometry(job, &mut output, &mut vertices);
+    let mut beds = Vec::new();
+    add_special_geometry(job, &mut output, &mut vertices, &mut beds);
     if vertices.is_empty() && output.num_quads() == 0 {
         return (vertices, Vec::new());
     }
@@ -854,6 +856,9 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
         let flat = levels[Halo::linearize(sample) as usize];
         vertex.light_levels |=
             pack_surface_light(flat, u32::from(flat.sky()) * 4, u32::from(flat.block()) * 4);
+    }
+    for (range, cell) in beds {
+        apply_bed_light(&mut vertices[range], &levels, origin, cell);
     }
     for (face, quads) in faces.iter().zip(output.groups) {
         let normal = face.signed_normal().to_array();
@@ -1044,6 +1049,34 @@ fn corner_light(
     pack_surface_light(flat, sky, block.max(u32::from(emission) * 4))
 }
 
+fn apply_bed_light(
+    vertices: &mut [Vertex],
+    levels: &[LightLevel],
+    origin: [i32; 3],
+    [bx, by, bz]: [u32; 3],
+) {
+    let light_at = |x, y, z| levels[Halo::linearize([x, y, z]) as usize];
+    let y = by + 1;
+    let center = light_at(bx, y, bz);
+    for vertex in vertices {
+        // Both halves use the same four columns for a shared top corner.
+        let grid = |axis: usize| {
+            (vertex.position[axis].round() as i32 - origin[axis] + PADDING as i32) as u32
+        };
+        let x = grid(0);
+        let z = grid(2);
+        let points = [(x - 1, z - 1), (x, z - 1), (x - 1, z), (x, z)];
+        let (sky, block) = points.into_iter().fold((0, 0), |(sky, block), (x, z)| {
+            let light = light_at(x, y, z);
+            (
+                sky + u32::from(light.sky()),
+                block + u32::from(light.block()),
+            )
+        });
+        vertex.light_levels = pack_surface_light(center, sky, block);
+    }
+}
+
 fn pack_surface_light(flat: LightLevel, sky: u32, block: u32) -> u32 {
     // Six bits retain the quarter-level precision of four samples.
     (flat.packed() << 12) | (sky << 6) | block
@@ -1101,7 +1134,12 @@ fn fluid_corner_height(
 
 const HORIZONTAL_FACES: [[i32; 3]; 4] = [[-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]];
 
-fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut Vec<Vertex>) {
+fn add_special_geometry(
+    job: &Job,
+    output: &mut UnitQuadBuffer,
+    vertices: &mut Vec<Vertex>,
+    beds: &mut Vec<(std::ops::Range<usize>, [u32; 3])>,
+) {
     let cells = &job.cells;
     let origin = job.section.origin().0;
     let end = PADDING + SECTION_EDGE as u32;
@@ -1193,7 +1231,9 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                             charcoal_geometry(vertices, base, block)
                         }
                         block if content::straw_bed(block).is_some() => {
-                            straw_bed_geometry(vertices, base, block)
+                            let start = vertices.len();
+                            straw_bed_geometry(vertices, base, block);
+                            beds.push((start..vertices.len(), minimum));
                         }
                         block if content::is_clay_blank(block) || block == content::CERAMIC_JAR => {
                             clay_blank(vertices, base, block)
@@ -1298,7 +1338,7 @@ fn pane(vertices: &mut Vec<Vertex>, cells: &[Cell], cell: [u32; 3], base: [f32; 
                 state == GLASS_PANE
                     || (content::is_solid(state)
                         && FluidKind::at(state).is_none()
-                        && !matches!(state, HOPPER | OUTPUT_BIN)
+                        && !matches!(state, HOPPER | OUTPUT_BIN | content::WOODEN_BOX)
                         && !content::is_leaves(state)
                         && content::vertical_bounds(state)[1] == 1.0)
             })
@@ -2213,6 +2253,36 @@ pub fn bin_model() -> Vec<Vertex> {
     vertices
 }
 
+pub fn wooden_box_model() -> Vec<Vertex> {
+    let mut vertices = Vec::new();
+    let lo = 2.0 / 16.0;
+    let hi = 14.0 / 16.0;
+    let wall = 1.0 / 16.0;
+    let joint = 7.0 / 16.0;
+    let plank = |normal: [i32; 3]| crate::materials::face_layer(content::PLANKS, normal[1]);
+    for (min, max) in [
+        ([lo, 0.0, lo], [hi, wall, hi]),
+        ([lo, wall, lo], [lo + wall, joint, hi]),
+        ([hi - wall, wall, lo], [hi, joint, hi]),
+        ([lo + wall, wall, lo], [hi - wall, joint, lo + wall]),
+        ([lo + wall, wall, hi - wall], [hi - wall, joint, hi]),
+    ] {
+        cuboid(&mut vertices, min, max, |_| true, plank);
+    }
+    let lid = vertices.len();
+    cuboid(
+        &mut vertices,
+        [lo + 0.012, joint, lo + 0.012],
+        [hi - 0.012, 0.5, hi - 0.012],
+        |_| true,
+        plank,
+    );
+    for vertex in &mut vertices[lid..] {
+        vertex.light_levels = 1 << 21;
+    }
+    vertices
+}
+
 #[derive(serde::Deserialize)]
 struct ImportedVessel {
     elements: Vec<VesselElement>,
@@ -2524,6 +2594,11 @@ fn small_flame(vertices: &mut Vec<Vertex>, base: [f32; 3], height: f32) {
         vertex.position[2] = base[2] + 0.5 + (vertex.position[2] - base[2] - 0.5) * 0.62;
         vertex.position[1] = base[1] + 0.10 + (vertex.position[1] - base[1]) * height;
     }
+}
+
+pub(crate) fn wooden_cup_model() -> &'static [Vertex] {
+    static CUP: std::sync::OnceLock<Vec<Vertex>> = std::sync::OnceLock::new();
+    CUP.get_or_init(|| vessel_geometry(include_str!("../assets/t0/pot-blank.json")))
 }
 
 fn vessel_geometry(source: &str) -> Vec<Vertex> {
@@ -3163,6 +3238,48 @@ mod tests {
             assert!((vertex.uv[1] - expected).abs() < 0.001);
             assert!((0.0..=0.5).contains(&vertex.uv[0]));
         }
+    }
+
+    #[test]
+    fn bed_top_samples_exposed_light_instead_of_the_bed_body() {
+        let section = SectionPosition::new([0, 0, 0]).unwrap();
+        let mut simulation = Simulation::new(World::<DenseSection>::new([section]));
+        simulation
+            .step(&[
+                BlockEdit {
+                    position: BlockPosition([4, 1, 5]),
+                    state: content::STRAW_BED,
+                },
+                BlockEdit {
+                    position: BlockPosition([4, 1, 4]),
+                    state: content::STRAW_BED + 1,
+                },
+            ])
+            .unwrap();
+        let world = simulation.world();
+        let vertices = build_vertices(&Job {
+            finite_water: None,
+            queued: None,
+            lit_furnaces: BTreeSet::new(),
+            hopper_outlets: BTreeMap::new(),
+            crop_stages: BTreeMap::new(),
+            section,
+            version: Version {
+                section: 0,
+                resources: 0,
+            },
+            sky: MeshWorker::new([section])
+                .unwrap()
+                .capture_sky(world, None, section),
+            world_bounds: world.bounds(),
+            cells: capture_cells(world, &BTreeMap::new(), section),
+        });
+        let top = vertices
+            .iter()
+            .filter(|v| v.position[1] == 1.25 && v.light == 1.0)
+            .collect::<Vec<_>>();
+        assert_eq!(top.len(), 12);
+        assert!(top.iter().all(|v| (v.light_levels >> 6) & 63 == 60));
     }
 
     #[test]

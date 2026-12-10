@@ -78,7 +78,13 @@ struct Probe {
     slots: Vec<Option<Stack>>,
 }
 
-fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> Vec<String> {
+struct TooltipLine {
+    text: String,
+    color: [f32; 4],
+    size: f32,
+}
+
+fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> Vec<TooltipLine> {
     let line = stack.seed_line();
     let name_item = line.map_or(stack.item, |line| line.crop.produce());
     let english = line.map_or_else(
@@ -92,13 +98,53 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
             name.to_owned()
         }
     });
-    let mut lines = chinese.into_iter().chain([english]).collect::<Vec<_>>();
+    let mut lines = Vec::new();
+    if let Some(chinese) = chinese {
+        lines.push(TooltipLine {
+            text: chinese,
+            color: TEXT,
+            size: 1.12,
+        });
+        lines.push(TooltipLine {
+            text: english,
+            color: MUTED,
+            size: 0.86,
+        });
+    } else {
+        lines.push(TooltipLine {
+            text: english,
+            color: TEXT,
+            size: 1.12,
+        });
+    }
     if !details {
-        lines.push("Shift 查看详情".into());
+        lines.push(TooltipLine {
+            text: "Shift 查看详情".into(),
+            color: MUTED,
+            size: 0.86,
+        });
         return lines;
     }
+    let mut facts = Vec::new();
+    if let Some([food, saturation, water]) = stack.item.food_recovery() {
+        lines.push(TooltipLine {
+            text: String::new(),
+            color: TEXT,
+            size: 0.40,
+        });
+        lines.push(TooltipLine {
+            text: format!("饱食度 +{food}   饱和度 +{saturation}"),
+            color: [1.0, 0.76, 0.48, 1.0],
+            size: 1.0,
+        });
+        lines.push(TooltipLine {
+            text: format!("水分 +{water}"),
+            color: [0.54, 0.83, 1.0, 1.0],
+            size: 1.0,
+        });
+    }
     if let Some((remaining, max)) = stack.remaining_durability().zip(stack.item.durability()) {
-        lines.push(format!("耐久  {remaining} / {max}"));
+        facts.push(format!("耐久  {remaining} / {max}"));
     }
     if let Some(line) = line {
         let harvest = line.crop.produce();
@@ -107,21 +153,21 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
         } else {
             "耕地"
         };
-        lines.push(format!("适种地  {ground}"));
+        facts.push(format!("适种地  {ground}"));
         if let Some(parents) = line.parents {
-            lines.push(format!(
+            facts.push(format!(
                 "配种  主 {:04X} × 副 {:04X}",
                 parents.primary & 0xffff,
                 parents.secondary & 0xffff
             ));
         }
         if let Some(observed) = player.observed_line(line) {
-            lines.push(format!(
+            facts.push(format!(
                 "田间观察  {} 次采收，单株最多 {} 份",
                 observed.harvests, observed.largest_yield
             ));
             if observed.harvests >= 2 {
-                lines.push(
+                facts.push(
                     if observed.largest_yield > 1 {
                         "有丰产迹象"
                     } else {
@@ -131,16 +177,28 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
                 );
             }
         } else {
-            lines.push("采收成熟作物后可查看田间观察".into());
+            facts.push("采收成熟作物后可查看田间观察".into());
         }
         if let Some(name) = crate::catalog_data::chinese_name(harvest) {
-            lines.push(format!("收获物  {name}"));
+            facts.push(format!("收获物  {name}"));
         }
     }
     if let Some([protein, fat, vitamins, minerals]) = stack.item.nutrients() {
-        lines.push(format!(
+        facts.push(format!(
             "蛋白 {protein}  脂肪 {fat}  维生素 {vitamins}  微量元素 {minerals}"
         ));
+    }
+    if !facts.is_empty() {
+        lines.push(TooltipLine {
+            text: String::new(),
+            color: TEXT,
+            size: 0.40,
+        });
+        lines.extend(facts.into_iter().map(|text| TooltipLine {
+            text,
+            color: TEXT,
+            size: 0.96,
+        }));
     }
     lines
 }
@@ -193,10 +251,10 @@ impl Probe {
         name.get_mut(..1)?.make_ascii_uppercase();
         let mut probe = Self {
             state,
-            name: if state == OUTPUT_BIN {
-                "Chest".into()
-            } else {
-                name
+            name: match state {
+                OUTPUT_BIN => "Chest".into(),
+                engine_core::content::WOODEN_BOX => "木盒".into(),
+                _ => name,
             },
             status: String::new(),
             icon_tile: None,
@@ -243,6 +301,10 @@ impl Probe {
             probe.icon_tile = Some(tile);
         }
         if let Some(mode) = survival {
+            if let Some((label, progress)) = mode.woodwork_progress(hit.block, game.tick()) {
+                probe.status = label.into();
+                probe.progress = Some(progress);
+            }
             if let Some(pit) = mode.charcoal_pit(hit.block, game.world()) {
                 probe.name = "Charcoal pit".into();
                 probe.status = pit.status.into();
@@ -399,13 +461,13 @@ impl PackLayout {
     // The player panel uses two layout units per GUI pixel to share the existing HUD drawing code.
     const PLAYER_SLOT: usize = 32;
     const PLAYER_PITCH: usize = 36;
+    const PLAYER_BAG_TOP: usize = 168;
+    const PLAYER_HOTBAR_TOP: usize = 284;
     const KILN_BAG_TOP: usize = 141;
     const KILN_HOTBAR_TOP: usize =
         Self::KILN_BAG_TOP + 2 * Self::PLAYER_PITCH + Self::PLAYER_SLOT + 9;
     const PREVIEW_WIDTH: usize = 83;
     const PREVIEW_GAP: usize = 4;
-    const BENCH_BAG_TOP: usize = 172;
-    const BENCH_HOTBAR_TOP: usize = 282;
     const CHEST_TOP: usize = 28;
     const CHEST_BAG_GAP: usize = 5;
     const CHEST_HOTBAR_GAP: usize = 6;
@@ -416,8 +478,19 @@ impl PackLayout {
     const FURNACE_HOTBAR_TOP: usize =
         Self::FURNACE_BAG_TOP + Self::GRID_HEIGHT + Self::CHEST_HOTBAR_GAP;
 
+    fn storage_tops(station: CraftingStation) -> (usize, usize) {
+        let removed = (3 - station.storage_rows()) * Self::PITCH;
+        (
+            Self::CHEST_BAG_TOP - removed,
+            Self::CHEST_HOTBAR_TOP - removed,
+        )
+    }
+
     fn aligned_slots(station: CraftingStation) -> bool {
-        matches!(station, CraftingStation::Player | CraftingStation::Kiln(_))
+        !matches!(
+            station,
+            CraftingStation::Chest(_) | CraftingStation::WoodenBox(_) | CraftingStation::Furnace(_)
+        )
     }
 
     fn new([window_width, window_height]: [f32; 2], station: CraftingStation) -> Self {
@@ -430,9 +503,9 @@ impl PackLayout {
         };
         let [width, height] = match station {
             CraftingStation::Player => [352.0, 332.0],
-            CraftingStation::Chest(_) => [
+            CraftingStation::Chest(_) | CraftingStation::WoodenBox(_) => [
                 (Self::GRID_WIDTH + 24) as f32,
-                (Self::CHEST_HOTBAR_TOP + Self::SLOT + 12) as f32,
+                (Self::storage_tops(station).1 + Self::SLOT + 12) as f32,
             ],
             CraftingStation::Furnace(_) => [
                 (Self::GRID_WIDTH + 24) as f32,
@@ -442,7 +515,7 @@ impl PackLayout {
                 352.0,
                 (Self::KILN_HOTBAR_TOP + Self::PLAYER_SLOT + 14) as f32,
             ],
-            _ => [350.0, (Self::BENCH_HOTBAR_TOP + Self::SLOT + 17) as f32],
+            _ => [352.0, 332.0],
         };
         Self {
             left: if station == CraftingStation::Player {
@@ -464,16 +537,20 @@ impl PackLayout {
             let (main_top, hotbar_top) = if kiln {
                 (Self::KILN_BAG_TOP, Self::KILN_HOTBAR_TOP)
             } else {
-                (168, 284)
+                (Self::PLAYER_BAG_TOP, Self::PLAYER_HOTBAR_TOP)
             };
+            let edge = station.edge().max(1);
+            let portable = station == CraftingStation::Player;
+            let (grid_left, grid_top) = if portable { (196, 36) } else { (192, 30) };
             let (x, y) = match slot {
                 InventorySlot::Bag(i) if i < 9 => (16 + i * pitch, hotbar_top),
                 InventorySlot::Bag(i) => (16 + (i - 9) % 9 * pitch, main_top + (i - 9) / 9 * pitch),
                 InventorySlot::Furnace(i) if kiln => [(42, 53), (115, 53), (188, 53)][i],
-                InventorySlot::Grid(i) => (196 + i % 3 * pitch, 36 + i / 3 * pitch),
+                InventorySlot::Grid(i) => (grid_left + i % 3 * pitch, grid_top + i / 3 * pitch),
                 InventorySlot::Equipment(i) => (16, 16 + i * pitch),
                 InventorySlot::Offhand => (154, 124),
-                InventorySlot::Result => (308, 56),
+                InventorySlot::Result if portable => (308, 56),
+                InventorySlot::Result => (316, grid_top + (edge - 1) * pitch / 2),
                 _ => unreachable!("Slot is outside the aligned inventory layout"),
             };
             let size = Self::PLAYER_SLOT as f32 * self.scale;
@@ -487,14 +564,12 @@ impl PackLayout {
 
         let left = (self.width as usize - Self::GRID_WIDTH) / 2;
         let (bag_top, hotbar_y) = match station {
-            CraftingStation::Chest(_) => (Self::CHEST_BAG_TOP, Self::CHEST_HOTBAR_TOP),
+            CraftingStation::Chest(_) | CraftingStation::WoodenBox(_) => {
+                Self::storage_tops(station)
+            }
             CraftingStation::Furnace(_) => (Self::FURNACE_BAG_TOP, Self::FURNACE_HOTBAR_TOP),
-            _ => (Self::BENCH_BAG_TOP, Self::BENCH_HOTBAR_TOP),
+            _ => unreachable!("Station uses aligned inventory slots"),
         };
-        let result_x = left + Self::GRID_WIDTH - Self::SLOT;
-        let (arrow_gap, craft_y) = (14, 29);
-        let last_column = station.edge().saturating_sub(1);
-        let craft_x = result_x - arrow_gap - (last_column * Self::PITCH + Self::SLOT);
         let (x, y) = match slot {
             InventorySlot::Bag(index) if index < 9 => (left + index * Self::PITCH, hotbar_y),
             InventorySlot::Bag(index) => (
@@ -506,16 +581,7 @@ impl PackLayout {
                 Self::CHEST_TOP + index / 9 * Self::PITCH,
             ),
             InventorySlot::Furnace(index) => [(92, 33), (92, 97), (208, 65)][index],
-            InventorySlot::Grid(index) => (
-                craft_x + index % 3 * Self::PITCH,
-                craft_y + index / 3 * Self::PITCH,
-            ),
-            InventorySlot::Equipment(index) => (left, 13 + index * 31),
-            InventorySlot::Offhand => (
-                left + Self::SLOT + Self::PREVIEW_WIDTH + 2 * Self::PREVIEW_GAP,
-                105,
-            ),
-            InventorySlot::Result => (result_x, craft_y + last_column * Self::PITCH / 2),
+            _ => unreachable!("Slot is outside the container inventory layout"),
         };
         [
             self.left + x as f32 * self.scale,
@@ -527,13 +593,13 @@ impl PackLayout {
 
     fn slots(station: CraftingStation) -> impl Iterator<Item = InventorySlot> {
         let edge = station.edge();
-        let chest = matches!(station, CraftingStation::Chest(_));
+        let storage_slots = station.storage_rows() * 9;
         let furnace = matches!(station, CraftingStation::Furnace(_));
         let kiln = matches!(station, CraftingStation::Kiln(_));
-        let container = chest || furnace || kiln;
+        let container = storage_slots != 0 || furnace || kiln;
         (0..36)
             .map(InventorySlot::Bag)
-            .chain((0..if chest { 27 } else { 0 }).map(InventorySlot::Chest))
+            .chain((0..storage_slots).map(InventorySlot::Chest))
             .chain((0..if kiln || furnace { 3 } else { 0 }).map(InventorySlot::Furnace))
             .chain(
                 (0..9)
@@ -663,6 +729,79 @@ impl MapLayout {
         }
     }
 
+    fn buttons(
+        self,
+        editing: bool,
+        selected: bool,
+    ) -> Vec<(winit::keyboard::KeyCode, &'static str, [f32; 4])> {
+        use winit::keyboard::KeyCode;
+        let s = self.scale;
+        if editing {
+            let [x, y, width, _] = self.editor;
+            let w = ((width - 32.0 * s) * 0.5).min(70.0 * s);
+            let right = x + width - 12.0 * s;
+            return vec![
+                (
+                    KeyCode::Escape,
+                    "取消",
+                    [right - 2.0 * w - 6.0 * s, y + 111.0 * s, w, 20.0 * s],
+                ),
+                (
+                    KeyCode::Enter,
+                    "保存",
+                    [right - w, y + 111.0 * s, w, 20.0 * s],
+                ),
+            ];
+        }
+        let [x, y, width, height] = self.sidebar;
+        let mut buttons = vec![
+            (
+                KeyCode::Escape,
+                "关闭地图",
+                [x + width - 77.0 * s, 4.0 * s, 69.0 * s, 19.0 * s],
+            ),
+            (
+                KeyCode::KeyR,
+                "回到玩家",
+                [8.0 * s, y + height + 4.0 * s, 69.0 * s, 19.0 * s],
+            ),
+        ];
+        if selected && height >= 135.0 * s {
+            let w = (width - 27.0 * s) / 3.0;
+            for (i, (key, label)) in [
+                (KeyCode::Enter, "定位"),
+                (KeyCode::KeyE, "编辑"),
+                (KeyCode::Delete, "删除"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                buttons.push((
+                    key,
+                    label,
+                    [
+                        x + 7.0 * s + i as f32 * (w + 5.0 * s),
+                        y + height - 24.0 * s,
+                        w,
+                        18.0 * s,
+                    ],
+                ));
+            }
+        }
+        buttons
+    }
+
+    pub fn button_at(
+        self,
+        cursor: PhysicalPosition<f64>,
+        editing: bool,
+        selected: bool,
+    ) -> Option<winit::keyboard::KeyCode> {
+        self.buttons(editing, selected)
+            .into_iter()
+            .find_map(|(key, _, rect)| inside(rect, cursor).then_some(key))
+    }
+
     pub fn projection(self) -> [f32; 2] {
         [self.field[2], self.field[3] + self.field[1] * 2.0]
     }
@@ -703,6 +842,150 @@ impl MapLayout {
 
     pub fn editor_target(self, cursor: PhysicalPosition<f64>) -> Option<usize> {
         (0..2).find(|&which| inside(self.editor_field(which), cursor))
+    }
+}
+
+const MINIMAP_DOTS: usize = 32;
+
+fn minimap_rect(size: (u32, u32)) -> [f32; 4] {
+    let s = overlay_scale(size.0 as f32);
+    let side = (112.0 * s).min(size.1 as f32 * 0.24);
+    [size.0 as f32 - side - 10.0 * s, 10.0 * s, side, side]
+}
+
+pub fn minimap_terrain(size: (u32, u32), map: &Cartography, center: [i32; 2]) -> Vec<HudVertex> {
+    let mut canvas = Canvas {
+        size: [size.0 as f32, size.1 as f32],
+        vertices: Vec::new(),
+        scale: overlay_scale(size.0 as f32),
+    };
+    let [x, y, w, h] = minimap_rect(size);
+    let s = canvas.scale;
+    let step = w / MINIMAP_DOTS as f32;
+    canvas.rect(
+        x - s,
+        y - s,
+        w + 2.0 * s,
+        h + 2.0 * s,
+        [0.22, 0.31, 0.33, 1.0],
+    );
+    canvas.rect(x, y, w, h, [0.015, 0.028, 0.036, 0.93]);
+    for row in 0..MINIMAP_DOTS {
+        let sample = |column| {
+            let [wx, wz] = [column, row].map(|index| (index as i32 - 16) * 3);
+            map.pixel([center[0] + wx, center[1] + wz])
+        };
+        let mut start = 0;
+        while start < MINIMAP_DOTS {
+            let pixel = sample(start);
+            let mut end = start + 1;
+            while end < MINIMAP_DOTS && sample(end) == pixel {
+                end += 1;
+            }
+            if pixel[3] != 0 {
+                let [r, g, b] =
+                    [pixel[0], pixel[1], pixel[2]].map(|value| (f32::from(value) / 255.0).powi(2));
+                canvas.rect(
+                    x + start as f32 * step,
+                    y + row as f32 * step,
+                    (end - start) as f32 * step,
+                    step,
+                    [r, g, b, 1.0],
+                );
+            }
+            start = end;
+        }
+    }
+    for &position in map.markers.keys() {
+        let [mx, mz] = std::array::from_fn(|axis| {
+            ((position[axis] - center[axis]) as f32 / 3.0 + 16.5) * step
+        });
+        if mx > 3.0 * s && mx < w - 3.0 * s && mz > 3.0 * s && mz < h - 3.0 * s {
+            canvas.rect(
+                x + mx - 1.5 * s,
+                y + mz - 1.5 * s,
+                3.0 * s,
+                3.0 * s,
+                if map.pin == Some(position) {
+                    [0.98, 0.65, 0.23, 1.0]
+                } else {
+                    TEXT
+                },
+            );
+        }
+    }
+    canvas.vertices
+}
+
+pub fn minimap_player(
+    size: (u32, u32),
+    player: engine_core::Player,
+    center: [i32; 2],
+    overlay: &mut Vec<HudVertex>,
+) {
+    let mut canvas = Canvas {
+        size: [size.0 as f32, size.1 as f32],
+        vertices: std::mem::take(overlay),
+        scale: overlay_scale(size.0 as f32),
+    };
+    let s = canvas.scale;
+    let [left, top, w, h] = minimap_rect(size);
+    let step = w / MINIMAP_DOTS as f32;
+    let [x, z] = player_xz(player);
+    let x = left + w * 0.5 + (x - center[0] as f32) / 3.0 * step;
+    let z = top + h * 0.5 + (z - center[1] as f32) / 3.0 * step;
+    let (sin, cos) = player.yaw.sin_cos();
+    let arrow = |scale: f32| {
+        [[0.0, -5.0], [3.5, 4.0], [0.0, 2.0], [-3.5, 4.0]].map(|[dx, dz]| {
+            [
+                x + (dx * cos - dz * sin) * scale,
+                z + (dx * sin + dz * cos) * scale,
+            ]
+        })
+    };
+    canvas.polygon(&arrow(s * 1.25), [0.015, 0.028, 0.036, 1.0]);
+    canvas.polygon(&arrow(s), [0.75, 0.95, 1.0, 1.0]);
+    canvas.text(left + 5.0 * s, top + 4.0 * s, "N", TEXT);
+    *overlay = canvas.vertices;
+}
+
+fn draw_map_buttons(canvas: &mut Canvas, layout: MapLayout, editing: bool, selected: bool) {
+    let s = canvas.scale;
+    for (key, label, [x, y, w, h]) in layout.buttons(editing, selected) {
+        let primary = editing && key == winit::keyboard::KeyCode::Enter;
+        canvas.rect(
+            x,
+            y,
+            w,
+            h,
+            if primary {
+                [0.15, 0.28, 0.26, 1.0]
+            } else {
+                [0.07, 0.12, 0.15, 1.0]
+            },
+        );
+        canvas.rect(
+            x,
+            y,
+            w,
+            s,
+            if primary {
+                ACTIVE
+            } else {
+                [0.23, 0.34, 0.36, 1.0]
+            },
+        );
+        let text = canvas.text_width(label);
+        canvas.catalog_text(
+            [
+                x + ((w - text) * 0.5).max(2.0 * s),
+                y + (h - 11.0 * s) * 0.5,
+                (w - 4.0 * s).max(0.0),
+                h,
+            ],
+            label,
+            TEXT,
+        );
     }
 }
 
@@ -838,13 +1121,6 @@ pub(crate) fn map_frame(
     canvas.rect(0.0, top - 1.0, width, 1.0, grid);
     canvas.rect(0.0, bottom, width, 1.0, grid);
     canvas.text(11.0 * s, 9.0 * s, "World map", TEXT);
-    let close = "M / Esc  Close";
-    canvas.text(
-        width - canvas.text_width(close) - 11.0 * s,
-        9.0 * s,
-        close,
-        TEXT,
-    );
     let [x, z] = player_xz(player).map(|value| value.floor() as i32);
     if width >= 325.0 * s {
         let position = format!("X {x}   Z {z}");
@@ -856,12 +1132,12 @@ pub(crate) fn map_frame(
         );
     }
     canvas.text(field_width - 19.0 * s, top + 10.0 * s, "N", ACTIVE);
-    let help = "Drag to pan   Wheel to zoom   R  Player";
+    let help = "拖动平移   滚轮缩放";
     canvas.catalog_text(
         [
-            11.0 * s,
+            86.0 * s,
             bottom + 9.0 * s,
-            (field_width - 22.0 * s).max(0.0),
+            (field_width - 92.0 * s).max(0.0),
             18.0 * s,
         ],
         help,
@@ -881,6 +1157,12 @@ pub(crate) fn map_frame(
         );
     }
     draw_markers(&mut canvas, layout, view, map, game);
+    draw_map_buttons(
+        &mut canvas,
+        layout,
+        view.editor.is_some(),
+        map.pin.is_some(),
+    );
     canvas.vertices
 }
 
@@ -929,7 +1211,7 @@ fn draw_markers(
     }
 
     if height >= 135.0 * s {
-        let detail = y + height - 95.0 * s;
+        let detail = y + height - 111.0 * s;
         if let Some(key @ [wx, wz]) = map.pin
             && let Some(marker) = map.markers.get(&key)
         {
@@ -974,11 +1256,13 @@ fn draw_markers(
                 MUTED,
             );
         }
-        canvas.catalog_text(
-            [left, y + height - 17.0 * s, text_width, 14.0 * s],
-            view.message.unwrap_or("Enter Locate  E Edit  Del"),
-            MUTED,
-        );
+        if let Some(message) = view.message {
+            canvas.catalog_text(
+                [left, y + height - 38.0 * s, text_width, 14.0 * s],
+                message,
+                MUTED,
+            );
+        }
     }
 
     if let Some(edit) = &view.editor {
@@ -992,8 +1276,8 @@ fn draw_markers(
         let [x, y, width, height] = layout.editor;
         let left = x + 12.0 * s;
         canvas.rect(x, y, width, height, PANEL);
-        canvas.text(left, y + 9.0 * s, "Edit waypoint", ACTIVE);
-        for (i, label) in ["Name", "Note"].into_iter().enumerate() {
+        canvas.text(left, y + 9.0 * s, "编辑标记", ACTIVE);
+        for (i, label) in ["名称", "备注"].into_iter().enumerate() {
             let field = layout.editor_field(i);
             canvas.text(left, field[1] - 13.0 * s, label, TEXT);
             let entry = &edit.fields[i];
@@ -1010,16 +1294,9 @@ fn draw_markers(
                 s,
             );
         }
-        canvas.text(
-            left,
-            y + 113.0 * s,
-            if edit.name_required {
-                "Enter a name."
-            } else {
-                "Tab  Next field   Enter  Save   Esc  Cancel"
-            },
-            MUTED,
-        );
+        if edit.name_required {
+            canvas.text(left, y + 116.0 * s, "请输入名称", MUTED);
+        }
     }
 }
 
@@ -2318,6 +2595,7 @@ impl Canvas {
                 StatusKind::Warm => ("Warm", [1.0, 0.69, 0.35, 1.0]),
                 StatusKind::ColdIllness => ("Under the weather", [0.80, 0.83, 0.57, 1.0]),
                 StatusKind::Saturated => ("Well fed", [0.93, 0.77, 0.38, 1.0]),
+                StatusKind::WellRested => ("休息充分", [0.60, 0.87, 1.0, 1.0]),
             };
             let icon_y = top + (height - chip) / 2.0;
             self.rect(
@@ -2658,11 +2936,10 @@ impl Canvas {
             return;
         };
         let work = player.crafting();
-        let bench = station.bench_position().and_then(|at| player.workbench(at));
-        let chest = match station {
-            CraftingStation::Chest(at) => player.output_bin(at),
-            _ => None,
-        };
+        let bench = player.craft_order(station);
+        let chest = station
+            .storage_position()
+            .and_then(|at| player.output_bin(at));
         let furnace = match station {
             CraftingStation::Furnace(at) => player.furnace(at),
             _ => None,
@@ -2683,19 +2960,20 @@ impl Canvas {
         let player_pack = station == CraftingStation::Player;
         self.inventory_surface(&layout, player_pack);
         let kiln_panel = matches!(station, CraftingStation::Kiln(_));
-        let grid_width = if kiln_panel {
+        let grid_width = if PackLayout::aligned_slots(station) {
             (8 * PackLayout::PLAYER_PITCH + PackLayout::PLAYER_SLOT) as f32
         } else {
             PackLayout::GRID_WIDTH as f32
         };
         let grid_x = x + (width - grid_width) * 0.5 * s;
-        let box_inventory = matches!(station, CraftingStation::Chest(_));
+        let box_inventory = station.storage_rows() != 0;
         let dividers: &[f32] = if player_pack {
             &[]
         } else if box_inventory {
             &[
-                PackLayout::CHEST_BAG_TOP as f32 - (PackLayout::CHEST_BAG_GAP as f32 + 1.0) / 2.0,
-                PackLayout::CHEST_HOTBAR_TOP as f32
+                PackLayout::storage_tops(station).0 as f32
+                    - (PackLayout::CHEST_BAG_GAP as f32 + 1.0) / 2.0,
+                PackLayout::storage_tops(station).1 as f32
                     - (PackLayout::CHEST_HOTBAR_GAP as f32 + 1.0) / 2.0,
             ]
         } else if kiln_panel {
@@ -2708,8 +2986,8 @@ impl Canvas {
             ]
         } else {
             &[
-                PackLayout::BENCH_BAG_TOP as f32 - 8.0,
-                PackLayout::BENCH_HOTBAR_TOP as f32 - 9.0,
+                PackLayout::PLAYER_BAG_TOP as f32 - 8.0,
+                PackLayout::PLAYER_HOTBAR_TOP as f32 - 9.0,
             ]
         };
         for (i, &offset) in dividers.iter().enumerate() {
@@ -2721,7 +2999,12 @@ impl Canvas {
             self.rect(grid_x, y + offset * s, grid_width * s, s, color);
         }
         if box_inventory {
-            self.text(grid_x, y + 12.0 * s, "Chest", [0.10, 0.10, 0.09, 1.0]);
+            let title = if matches!(station, CraftingStation::WoodenBox(_)) {
+                "木盒"
+            } else {
+                "Chest"
+            };
+            self.text(grid_x, y + 12.0 * s, title, [0.10, 0.10, 0.09, 1.0]);
         } else if let Some(kiln) = &kiln {
             let label = [0.10, 0.10, 0.09, 1.0];
             self.scale = s * 0.82;
@@ -2914,28 +3197,24 @@ impl Canvas {
             }
         }
         let result = bench.map_or_else(|| work.result(station), |job| job.output);
+        let order_x = x + 193.0 * s;
         let baseline = y + 138.0 * s;
         let text_color = [0.10, 0.10, 0.09, 1.0];
         if let Some(job) = bench {
             let progress = f32::from(job.elapsed) / f32::from(job.duration());
             let caption = format!("{}/{} done", job.completed, job.completed + job.remaining);
-            self.text(x + 14.0 * s, baseline, &caption, text_color);
+            self.text(order_x, baseline, &caption, text_color);
             if job.remaining != 0 {
-                self.text(
-                    x + 88.0 * s,
-                    baseline,
-                    "Right-click result to cancel",
-                    text_color,
-                );
+                self.text(order_x + 64.0 * s, baseline, "RMB cancel", text_color);
                 self.rect(
-                    x + 14.0 * s,
+                    order_x,
                     baseline + 12.0 * s,
                     125.0 * s,
                     3.0 * s,
                     [0.2, 0.22, 0.22, 1.0],
                 );
                 self.rect(
-                    x + 14.0 * s,
+                    order_x,
                     baseline + 12.0 * s,
                     125.0 * s * progress,
                     3.0 * s,
@@ -2945,27 +3224,19 @@ impl Canvas {
         } else if let Some((batches, ticks)) = work.bench_preview(station) {
             let seconds = f32::from(ticks) / 20.0;
             let count = result.map_or(0, |stack| stack.count);
-            let caption = format!(
-                "{count} in {seconds:.0}s   Shift-click {batches} batches ({:.0}s)",
-                seconds * f32::from(batches)
-            );
-            self.text(x + 14.0 * s, baseline, &caption, text_color);
+            let caption = format!("{count} in {seconds:.0}s   Shift: ×{batches}");
+            self.text(order_x, baseline, &caption, text_color);
             if let Some(stack) = result
                 && matches!(stack.item, Item::Cup | Item::Bowl)
             {
-                self.text(
-                    x + 14.0 * s,
-                    baseline + 12.0 * s,
-                    "Right-click result to switch cup / bowl",
-                    text_color,
-                );
+                self.text(order_x, baseline + 12.0 * s, "RMB: cup / bowl", text_color);
             }
         } else if matches!(station, CraftingStation::FarmTable(_)) {
-            self.text(x + 14.0 * s, baseline, "Soybean for seed", text_color);
+            self.text(order_x, baseline, "Soybean for seed", text_color);
             self.text(
-                x + 14.0 * s,
+                order_x,
                 baseline + 12.0 * s,
-                "Strawberry + carrot + bowl for a plate",
+                "Fruit + carrot + bowl",
                 text_color,
             );
         }
@@ -2973,12 +3244,7 @@ impl Canvas {
             && bench.is_none()
             && matches!(station, CraftingStation::Mortar(_))
         {
-            self.text(
-                x + 14.0 * s,
-                baseline,
-                "Grind wheat into coarse flour",
-                text_color,
-            );
+            self.text(order_x, baseline, "Wheat → coarse flour", text_color);
         }
         let hovered_slot = cursor.and_then(|pos| layout.slot_at(station, pos));
         let highlight = hovered_slot.map(|slot| layout.slot(station, slot));
@@ -3042,10 +3308,13 @@ impl Canvas {
                 let lines = item_tooltip(player, stack, details);
                 let width = lines
                     .iter()
-                    .map(|line| self.text_width(line))
+                    .map(|line| {
+                        self.scale = s * line.size;
+                        self.text_width(&line.text)
+                    })
                     .fold(0.0, f32::max)
                     + 10.0 * s;
-                let height = (8.0 + 11.0 * lines.len() as f32) * s;
+                let height = (8.0 + 11.0 * lines.iter().map(|line| line.size).sum::<f32>()) * s;
                 let x = (cx + 16.0 * s).min(self.size[0] - width - 2.0);
                 let y = (cy + 11.0 * s).min(self.size[1] - height - s);
                 self.soft_rect([x, y, width, height], 2.0 * s, [0.17, 0.30, 0.26, 1.0]);
@@ -3054,30 +3323,90 @@ impl Canvas {
                     s,
                     [0.021, 0.031, 0.035, 0.98],
                 );
-                for (row, line) in lines.iter().enumerate() {
-                    self.text(x + 5.0 * s, y + (5.0 + row as f32 * 11.0) * s, line, TEXT);
+                let mut top = y + 5.0 * s;
+                for line in lines {
+                    self.scale = s * line.size;
+                    if !line.text.is_empty() {
+                        self.text(x + 5.0 * s, top, &line.text, line.color);
+                    }
+                    top += 11.0 * self.scale;
                 }
+                self.scale = s;
             }
         }
         self.scale = old_scale;
     }
 }
 
-pub fn rest_panel((width, height): (u32, u32), game: &Game, menu: bool) -> Vec<HudVertex> {
+const REST_OPTIONS: [engine_core::SleepHours; 3] = [
+    engine_core::SleepHours::Two,
+    engine_core::SleepHours::Four,
+    engine_core::SleepHours::Six,
+];
+
+fn rest_layout((width, height): (u32, u32)) -> ([f32; 2], f32, f32) {
+    let (width, height) = (width as f32, height as f32);
+    let scale = overlay_scale(width);
+    let panel_width = (260.0 * scale).min(width - 24.0);
+    (
+        [(width - panel_width) * 0.5, (height * 0.24).max(9.0)],
+        panel_width,
+        scale,
+    )
+}
+
+fn rest_rows(size: (u32, u32)) -> [[f32; 4]; 3] {
+    let ([x, y], width, s) = rest_layout(size);
+    std::array::from_fn(|i| {
+        [
+            x + 13.0 * s,
+            y + (36.0 + i as f32 * 45.0) * s,
+            width - 26.0 * s,
+            42.0 * s,
+        ]
+    })
+}
+
+pub fn rest_option(
+    size: (u32, u32),
+    cursor: PhysicalPosition<f64>,
+) -> Option<engine_core::SleepHours> {
+    rest_rows(size)
+        .into_iter()
+        .zip(REST_OPTIONS)
+        .find_map(|([x, y, w, h], hours)| {
+            let inside =
+                (x..x + w).contains(&(cursor.x as f32)) && (y..y + h).contains(&(cursor.y as f32));
+            inside.then_some(hours)
+        })
+}
+
+fn rest_footer(size: (u32, u32)) -> [f32; 4] {
+    let ([x, y], width, s) = rest_layout(size);
+    [x + width - 95.0 * s, y + 176.0 * s, 82.0 * s, 20.0 * s]
+}
+
+pub fn rest_footer_at(size: (u32, u32), cursor: PhysicalPosition<f64>) -> bool {
+    inside(rest_footer(size), cursor)
+}
+
+pub fn rest_panel(
+    size: (u32, u32),
+    game: &Game,
+    menu: bool,
+    cursor: Option<PhysicalPosition<f64>>,
+) -> Vec<HudVertex> {
     let sleep = game.survival().and_then(|mode| mode.sleep_session());
     if !menu && sleep.is_none() {
         return Vec::new();
     }
-    let [width, height] = [width as f32, height as f32];
-    let scale = overlay_scale(width);
+    let (width, height) = (size.0 as f32, size.1 as f32);
+    let ([x, y], panel_width, scale) = rest_layout(size);
     let mut canvas = Canvas {
         size: [width, height],
         vertices: Vec::new(),
         scale,
     };
-    let panel_width = (260.0 * scale).min(width - 24.0);
-    let x = (width - panel_width) * 0.5;
-    let y = (height * 0.24).max(9.0);
     let left = x + 13.0 * scale;
     let clock = |tick| {
         let minutes = (tick % engine_core::WORLD_DAY_TICKS) * 1440 / engine_core::WORLD_DAY_TICKS;
@@ -3085,13 +3414,17 @@ pub fn rest_panel((width, height): (u32, u32), game: &Game, menu: bool) -> Vec<H
         format!("{hour:02}:{:02}", minutes % 60)
     };
     canvas.rect(0.0, 0.0, width, height, [0.012, 0.02, 0.04, 0.56]);
+    canvas.rect(x, y, panel_width, 208.0 * scale, PANEL);
     if let Some(sleep) = sleep {
-        canvas.rect(x, y, panel_width, 105.0 * scale, PANEL);
-        canvas.text(left, y + 13.0 * scale, "Resting", ACTIVE);
+        canvas.text(left, y + 13.0 * scale, "睡眠中 · 8 倍速", ACTIVE);
         canvas.text(
             left,
             y + 34.0 * scale,
-            &format!("{}   Wake at {}", clock(game.tick()), clock(sleep.wake_at)),
+            &format!(
+                "当前 {}   预计起床 {}",
+                clock(game.tick()),
+                clock(sleep.wake_at)
+            ),
             TEXT,
         );
         let span = sleep.wake_at - sleep.started_at;
@@ -3110,40 +3443,85 @@ pub fn rest_panel((width, height): (u32, u32), game: &Game, menu: bool) -> Vec<H
             5.0 * scale,
             ACTIVE,
         );
-        canvas.text(left, y + 78.0 * scale, "Esc or Space to wake", MUTED);
-    } else {
-        canvas.rect(x, y, panel_width, 114.0 * scale, PANEL);
-        canvas.text(left, y + 13.0 * scale, "Rest in the straw bed", ACTIVE);
-        for (i, (label, hours)) in [
-            ("1   Rest 2 hours", engine_core::SleepHours::Two),
-            ("2   Rest 4 hours", engine_core::SleepHours::Four),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let wake = game.tick().saturating_add(hours.ticks());
-            let row = y + (35.0 + i as f32 * 22.0) * scale;
-            canvas.rect(
-                left,
-                row - 4.0 * scale,
-                panel_width - 26.0 * scale,
-                18.0 * scale,
-                [0.07, 0.12, 0.15, 1.0],
-            );
-            canvas.text(
-                left + 6.0 * scale,
-                row,
-                &format!("{label}   Wake at {}", clock(wake)),
-                TEXT,
-            );
-        }
+        let awake = game
+            .survival()
+            .map_or(0.0, engine_core::Survival::awake_hours);
         canvas.text(
             left,
-            y + 84.0 * scale,
-            "Enter for 2 hours    Esc to cancel",
+            y + 73.0 * scale,
+            &format!("剩余疲劳 {:.1} 小时", awake),
             MUTED,
         );
+    } else {
+        canvas.text(left, y + 13.0 * scale, "草床休息 · 世界已暂停", ACTIVE);
+        let hovered = cursor.and_then(|cursor| rest_option(size, cursor));
+        for (([x, y, w, h], hours), label) in rest_rows(size).into_iter().zip(REST_OPTIONS).zip([
+            "1  睡 2 小时",
+            "2  睡 4 小时",
+            "3  睡 6 小时",
+        ]) {
+            let wake = game.tick().saturating_add(hours.ticks());
+            let color = if hovered == Some(hours) {
+                [0.15, 0.27, 0.30, 1.0]
+            } else {
+                [0.07, 0.12, 0.15, 1.0]
+            };
+            canvas.rect(x, y, w, h, color);
+            canvas.text(
+                x + 6.0 * scale,
+                y + 4.0 * scale,
+                &format!("{label}   {} 起床", clock(wake)),
+                TEXT,
+            );
+            let relieved = game
+                .survival()
+                .map_or(0.0, |mode| mode.sleep_recovery(hours));
+            canvas.text(
+                x + 6.0 * scale,
+                y + 16.0 * scale,
+                &format!("预计消除 {:.1} 小时疲劳", relieved),
+                MUTED,
+            );
+            let benefit = match hours {
+                engine_core::SleepHours::Two => "缓解初步疲劳",
+                engine_core::SleepHours::Four => "清除重度疲劳",
+                engine_core::SleepHours::Six => "休息充分：6 小时内挖掘耗时 −10%",
+            };
+            canvas.text(
+                x + 6.0 * scale,
+                y + 28.0 * scale,
+                benefit,
+                if hours == engine_core::SleepHours::Six {
+                    ACTIVE
+                } else {
+                    MUTED
+                },
+            );
+        }
     }
+    let [x, y, w, h] = rest_footer(size);
+    let active = cursor.is_some_and(|cursor| rest_footer_at(size, cursor));
+    canvas.rect(
+        x,
+        y,
+        w,
+        h,
+        if active {
+            [0.15, 0.27, 0.30, 1.0]
+        } else {
+            [0.07, 0.12, 0.15, 1.0]
+        },
+    );
+    canvas.text(
+        x + 8.0 * scale,
+        y + 4.0 * scale,
+        if sleep.is_some() {
+            "立即起床"
+        } else {
+            "退出"
+        },
+        TEXT,
+    );
     canvas.vertices
 }
 
@@ -3808,6 +4186,23 @@ mod icon_tests {
     }
 
     #[test]
+    fn sleep_options_and_map_editor_buttons_share_their_hit_rectangles() {
+        let size = (1060, 680);
+        for (rect, hours) in rest_rows(size).into_iter().zip(REST_OPTIONS) {
+            let cursor = PhysicalPosition::new(
+                f64::from(rect[0] + rect[2] * 0.5),
+                f64::from(rect[1] + rect[3] * 0.5),
+            );
+            assert_eq!(rest_option(size, cursor), Some(hours));
+        }
+        let layout = MapLayout::new(size);
+        for (key, _, [x, y, w, h]) in layout.buttons(true, true) {
+            let cursor = PhysicalPosition::new(f64::from(x + w * 0.5), f64::from(y + h * 0.5));
+            assert_eq!(layout.button_at(cursor, true, true), Some(key));
+        }
+    }
+
+    #[test]
     fn pack_slots_and_hit_testing_follow_each_layout() {
         let size = (976, 730);
         for station in [
@@ -3824,7 +4219,7 @@ mod icon_tests {
             let result_offset = if station == CraftingStation::Player {
                 4.0 * layout.scale
             } else {
-                0.0
+                12.0 * layout.scale
             };
             assert_eq!(
                 result[0] - layout.slot(station, InventorySlot::Bag(17))[0],

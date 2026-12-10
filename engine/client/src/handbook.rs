@@ -406,6 +406,15 @@ impl Layout {
         [x + w - 136.0 * s, y + h - 39.0 * s, 124.0 * s, 27.0 * s]
     }
 
+    fn node_fits(&self, [x, y, w, h]: Rect) -> bool {
+        let [bx, by, bw, bh] = self.board;
+        let s = self.scale;
+        x >= bx + 3.0 * s
+            && x + w <= bx + bw - 3.0 * s
+            && y >= by + 3.0 * s
+            && y + h + 12.0 * s <= by + bh - 3.0 * s
+    }
+
     fn node(&self, view: &View, entry: &Node) -> Rect {
         let s = self.chart_scale() * view.zoom;
         let [x, y] = center(self.board);
@@ -498,7 +507,10 @@ pub(crate) fn click_at(
         return Click::None;
     }
     view.visible(progress)
-        .find_map(|n| inside(layout.node(view, n), cursor).then_some(Click::Task(n.task)))
+        .find_map(|n| {
+            let rect = layout.node(view, n);
+            (layout.node_fits(rect) && inside(rect, cursor)).then_some(Click::Task(n.task))
+        })
         .unwrap_or(Click::Pan)
 }
 
@@ -827,19 +839,14 @@ pub(crate) fn screen(
                 GRID,
             );
         }
-        let fits = |[x, y, w, h]: Rect| {
-            x >= bx + 3.0 * s
-                && x + w <= bx + bw - 3.0 * s
-                && y >= by + 3.0 * s
-                && y + h + 12.0 * s <= by + bh - 3.0 * s
-        };
+        let selected_task = view.current(progress);
         let visible = |task: Task| view.visible(progress).any(|n| n.task == task);
         for (from, to) in LINKS {
             if !visible(from) || !visible(to) {
                 continue;
             }
             let [a, b] = [layout.node(view, node(from)), layout.node(view, node(to))];
-            if fits(a) && fits(b) {
+            if layout.node_fits(a) && layout.node_fits(b) {
                 connector(
                     &mut canvas,
                     center(a),
@@ -855,10 +862,10 @@ pub(crate) fn screen(
         }
         for n in view.visible(progress) {
             let area @ [x, y, w, h] = layout.node(view, n);
-            if !fits(area) {
+            if !layout.node_fits(area) {
                 continue;
             }
-            let selected = view.current(progress) == Some(n.task);
+            let selected = selected_task == Some(n.task);
             let hover = cursor.is_some_and(|p| inside(area, p));
             let done = progress.achieved(n.task);
             let edge = if done {

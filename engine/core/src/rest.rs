@@ -8,20 +8,38 @@ use crate::{
 pub const BED_HEIGHT: f32 = 0.25;
 pub(crate) const HOUR: u64 = WORLD_DAY_TICKS / 24;
 const MAX_AWAKE: u32 = 36 * HOUR as u32;
+const TIRED: u32 = 18 * HOUR as u32;
+const EXHAUSTED: u32 = 28 * HOUR as u32;
+const RECOVERY_RATE: u32 = 9;
+pub(crate) const WELL_RESTED_TICKS: u64 = 6 * HOUR;
 const DIRECTIONS: [[i32; 3]; 4] = [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SleepHours {
     Two,
     Four,
+    Six,
 }
 
 impl SleepHours {
-    pub const fn ticks(self) -> u64 {
-        (match self {
+    pub const fn hours(self) -> u8 {
+        match self {
             Self::Two => 2,
             Self::Four => 4,
-        }) * HOUR
+            Self::Six => 6,
+        }
+    }
+
+    fn fatigue_floor(self, awake: u32) -> u32 {
+        if self == Self::Two && awake >= EXHAUSTED {
+            TIRED
+        } else {
+            0
+        }
+    }
+
+    pub const fn ticks(self) -> u64 {
+        self.hours() as u64 * HOUR
     }
 }
 
@@ -124,6 +142,8 @@ pub struct SleepSession {
     bed: Bed,
     pub started_at: u64,
     pub wake_at: u64,
+    #[serde(default)]
+    fatigue_floor: u32,
 }
 
 impl SleepSession {
@@ -144,12 +164,18 @@ impl Rest {
     }
 
     pub fn tiredness(&self) -> usize {
-        let hours = u64::from(self.awake_ticks) / HOUR;
-        if hours >= 28 {
+        if self.awake_ticks >= EXHAUSTED {
             2
         } else {
-            usize::from(hours >= 18)
+            usize::from(self.awake_ticks >= TIRED)
         }
+    }
+
+    pub fn expected_relief(&self, hours: SleepHours) -> u32 {
+        let possible = hours.ticks() as u32 * RECOVERY_RATE;
+        self.awake_ticks
+            .saturating_sub(hours.fatigue_floor(self.awake_ticks))
+            .min(possible)
     }
 
     pub fn start(&mut self, tick: u64, bed: Bed, hours: SleepHours) -> Result<(), &'static str> {
@@ -160,19 +186,25 @@ impl Rest {
             bed,
             started_at: tick,
             wake_at,
+            fatigue_floor: hours.fatigue_floor(self.awake_ticks),
         });
         Ok(())
     }
 
-    pub fn advance(&mut self, next_tick: u64) {
+    pub fn advance(&mut self, next_tick: u64) -> bool {
         if let Some(sleep) = self.sleep {
-            self.awake_ticks = self.awake_ticks.saturating_sub(9);
+            self.awake_ticks = self
+                .awake_ticks
+                .saturating_sub(RECOVERY_RATE)
+                .max(sleep.fatigue_floor);
             if next_tick >= sleep.wake_at {
                 self.sleep = None;
+                return sleep.wake_at - sleep.started_at == SleepHours::Six.ticks();
             }
         } else {
             self.awake_ticks = (self.awake_ticks + 1).min(MAX_AWAKE);
         }
+        false
     }
 
     pub fn valid(&self, tick: u64) -> bool {
@@ -182,8 +214,48 @@ impl Rest {
                 sleep.bed.cells().is_some()
                     && sleep.started_at <= tick
                     && tick < sleep.wake_at
-                    && (duration == Some(SleepHours::Two.ticks())
-                        || duration == Some(SleepHours::Four.ticks()))
+                    && (sleep.fatigue_floor == 0
+                        || sleep.fatigue_floor == TIRED
+                            && duration == Some(SleepHours::Two.ticks()))
+                    && [SleepHours::Two, SleepHours::Four, SleepHours::Six]
+                        .into_iter()
+                        .any(|hours| duration == Some(hours.ticks()))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_hours_can_leave_fatigue_four_clears_it_and_six_grants_a_bonus() {
+        for (hours, final_level, bonus) in [
+            (SleepHours::Two, 1, false),
+            (SleepHours::Four, 0, false),
+            (SleepHours::Six, 0, true),
+        ] {
+            let mut rest = Rest {
+                awake_ticks: EXHAUSTED,
+                sleep: None,
+            };
+            let relief = rest.expected_relief(hours);
+            rest.start(
+                0,
+                Bed {
+                    foot: BlockPosition([0, 0, 0]),
+                    facing: 0,
+                },
+                hours,
+            )
+            .unwrap();
+            for tick in 1..hours.ticks() {
+                assert!(!rest.advance(tick));
+            }
+            assert_eq!(rest.advance(hours.ticks()), bonus);
+            assert_eq!(rest.awake_ticks, EXHAUSTED - relief);
+            assert_eq!(rest.tiredness(), final_level);
+            assert_eq!(rest.sleep, None);
+        }
     }
 }

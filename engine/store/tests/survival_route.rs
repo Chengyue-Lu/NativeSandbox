@@ -628,7 +628,7 @@ fn stone_age_world_keeps_its_player_recipes_and_one_ration_after_reopening() {
     use InventorySlot::{Bag, Grid, Result};
     let mut game = Game::stone_age_world(1122);
     assert!(game.is_stone_age());
-    assert_eq!(count(&game, Item::CompressedBiscuit), 1);
+    assert_eq!(count(&game, Item::CompressedBiscuit), 3);
     assert_eq!(
         count(&Game::geology_world(1122), Item::CompressedBiscuit),
         0
@@ -649,7 +649,9 @@ fn stone_age_world_keeps_its_player_recipes_and_one_ration_after_reopening() {
         );
         assert!(matches!(
             step.outcomes.as_slice(),
-            [Outcome::SurvivalMessage("")]
+            [Outcome::SurvivalMessage(
+                "" | "Workbench order started" | "Workbench output taken"
+            )]
         ));
     };
     apply(&mut game, SlotAction::Click(Bag(fiber), false));
@@ -662,8 +664,13 @@ fn stone_age_world_keeps_its_player_recipes_and_one_ration_after_reopening() {
     assert_eq!(reopened.snapshot(), game.snapshot());
     assert!(reopened.is_stone_age());
     apply(&mut reopened, SlotAction::Quick(Result));
+    assert_eq!(count(&reopened, Item::GrassCord), 0);
+    for _ in 0..60 {
+        reopened.step(Motion::default(), &[]);
+    }
+    apply(&mut reopened, SlotAction::Quick(Result));
     assert_eq!(count(&reopened, Item::GrassCord), 1);
-    assert_eq!(count(&reopened, Item::CompressedBiscuit), 1);
+    assert_eq!(count(&reopened, Item::CompressedBiscuit), 3);
 
     for item in [Item::Pebble, Item::Stick] {
         reopened.step(
@@ -678,6 +685,10 @@ fn stone_age_world_keeps_its_player_recipes_and_one_ration_after_reopening() {
         let from = slot(&reopened, item);
         apply(&mut reopened, SlotAction::Click(Bag(from), false));
         apply(&mut reopened, SlotAction::Click(Grid(cell), false));
+    }
+    apply(&mut reopened, SlotAction::Quick(Result));
+    for _ in 0..60 {
+        reopened.step(Motion::default(), &[]);
     }
     let food = slot(&reopened, Item::CompressedBiscuit);
     apply(&mut reopened, SlotAction::Click(Bag(food), false));
@@ -866,6 +877,18 @@ fn stone_age_farm_table_preserves_selected_soybean_and_returns_the_meal_bowl() {
         let [x, _, z] = at.0;
         pose(game, [x as f32 + 0.5, 1.0, z as f32 + 0.5], 0.0, 0.0);
         wait(game, 35);
+        let nearby = game
+            .survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .map(|drop| drop.center())
+            .filter(|[dx, _, dz]| (dx - x as f32 - 0.5).hypot(dz - z as f32 - 0.5) < 4.0)
+            .collect::<Vec<_>>();
+        for [x, y, z] in nearby {
+            pose(game, [x, y.floor().max(1.0), z], 0.0, 0.0);
+            wait(game, 2);
+        }
     };
     let apply = |game: &mut Game, station, input, expected| {
         action(
@@ -2048,7 +2071,7 @@ fn stone_age_short_sleep_resumes_after_sqlite_and_advances_placed_clay() {
         act(&mut game, SurvivalAction::Sleep(SleepHours::Two)),
         [Outcome::SurvivalMessage("Resting in the straw bed")]
     );
-    assert_eq!(game.tick_interval(), TICK_INTERVAL / 4);
+    assert_eq!(game.tick_interval(), TICK_INTERVAL / 8);
     let position = game.player().feet;
     wait(&mut game, 229);
     game.step(
@@ -2064,7 +2087,7 @@ fn stone_age_short_sleep_resumes_after_sqlite_and_advances_placed_clay() {
     let mut store = WorldStore::open(&scratch.0).unwrap();
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
-    assert_eq!(game.tick_interval(), TICK_INTERVAL / 4);
+    assert_eq!(game.tick_interval(), TICK_INTERVAL / 8);
     let sleep = game.survival().unwrap().sleep_session().unwrap();
     assert_eq!((sleep.started_at, sleep.wake_at), (started, started + 2000));
     let elapsed = (game.tick() - started) as u32;
@@ -3315,6 +3338,9 @@ fn stoneworking_orders_reopen_and_turn_wheat_into_flatbread_once() {
             assert!(game.survival().unwrap().workbench(bench).unwrap().elapsed > 0);
         }
         advance(&mut game, duration - duration / 2);
+        if matches!(output, Item::Pebble | Item::StoneWaymarker) {
+            apply(&mut game, table, SlotAction::Quick(Grid(1)), "");
+        }
         apply(
             &mut game,
             table,
@@ -3466,7 +3492,10 @@ fn handbook_tracks_a_collected_wild_seed_until_it_is_carried_back() {
     );
     aim_from_lab_floor(&mut game, bench.0);
     let tool = slot(&game, Item::CrudeStoneTool);
-    action(&mut game, SurvivalAction::Load(tool), "Workbench carved");
+    action(&mut game, SurvivalAction::Load(tool), "Carving workbench");
+    for _ in 0..80 {
+        game.step(Motion::default(), &[]);
+    }
     let progress = |game: &Game| {
         game.survival()
             .unwrap()

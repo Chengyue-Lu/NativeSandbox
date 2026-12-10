@@ -27,7 +27,7 @@ EXTRA_EVENTS = (
     "ui.button.click",
     "entity.player.splash", "entity.player.splash.high_speed", "entity.player.swim",
     "ambient.underwater.enter", "ambient.underwater.exit", "ambient.underwater.loop",
-    "block.water.ambient",
+    "block.water.ambient", "entity.lightning_bolt.thunder",
 ) + tuple(
     f"entity.{animal}.{event}"
     for animal, extra in {
@@ -45,13 +45,36 @@ BLOCK_ALIASES = {
     "planks": "oak_planks", "wood_slab": "oak_slab", "wild_grass": "short_grass",
     "crop": "wheat", "young_crop": "wheat", "ripe_crop": "wheat", "river_grass": "seagrass",
     "module_smelter": "furnace", "frosted_glass": "glass", "lamp": "redstone_lamp",
-    "output_bin": "chest", "signal_switch": "lever", "signal_switch_on": "lever",
+    "output_bin": "chest", "wooden_box": "oak_planks", "signal_switch": "lever", "signal_switch_on": "lever",
     "actuator": "piston", "actuator_on": "piston",
     "apple_sapling": "oak_sapling", "daisy": "oxeye_daisy",
     "iris": "blue_orchid", "gentian": "allium",
     "poplar_leaves": "birch_leaves", "apple_leaves": "oak_leaves",
     "degraded_farmland": "farmland",
 }
+BLOCK_ALIASES.update({
+    "stripped_oak": "stripped_oak_log", "stripped_birch": "stripped_birch_log",
+    "wet_adobe": "mud_bricks", "fired_adobe": "bricks",
+    "wet_brick": "clay", "dry_brick": "clay", "fired_brick": "bricks", "refractory_brick": "bricks",
+    "wet_jar": "flower_pot", "dry_jar": "flower_pot", "ceramic_jar": "flower_pot",
+    "wet_pot": "flower_pot", "dry_pot": "flower_pot", "stone_mortar": "andesite",
+    "farm_table": "crafting_table", "wood_fence": "oak_fence",
+    "charcoal_logs": "oak_log", "charcoal_lit": "campfire",
+    "charcoal_cover": "dirt", "charcoal_exposed": "coal_block",
+})
+for direction in ("north", "east", "south", "west"):
+    BLOCK_ALIASES[f"stone_waymarker_{direction}"] = "andesite"
+    for part in ("foot", "head"):
+        BLOCK_ALIASES[f"straw_bed_{part}_{direction}"] = "hay_block"
+for axis in ("x", "z"):
+    for suffix in ("", "_open"):
+        BLOCK_ALIASES[f"wood_gate_{axis}{suffix}"] = "oak_fence_gate"
+for suffix in ("", "_fish", "_mutton"):
+    BLOCK_ALIASES[f"cutting_board{suffix}"] = "oak_planks"
+for base in ("wood_pile", "campfire"):
+    for suffix in ("", "_rack", "_pot", "_pot_one", "_pot_two"):
+        BLOCK_ALIASES[f"{base}{suffix}"] = "oak_log" if base == "wood_pile" else "campfire"
+
 for level in range(1, 8):
     BLOCK_ALIASES[f"farmland_{level}"] = "farmland"
     BLOCK_ALIASES[f"degraded_farmland_{level}"] = "farmland"

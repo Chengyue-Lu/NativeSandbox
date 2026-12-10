@@ -61,7 +61,7 @@ impl Nutrition {
         if tick.is_multiple_of(WORLD_DAY_TICKS / 12) {
             self.water = self.water.saturating_sub(1);
         }
-        if tick.is_multiple_of(WORLD_DAY_TICKS / 8) {
+        if tick.is_multiple_of(WORLD_DAY_TICKS / 4) {
             for reserve in &mut self.nutrients {
                 *reserve = reserve.saturating_sub(1);
             }
@@ -79,7 +79,7 @@ pub(crate) struct Meal {
     pub saturation: u8,
     // Protein, fat, vitamins, trace elements.
     pub nutrients: [u8; 4],
-    water: u8,
+    pub water: u8,
     pub message: &'static str,
 }
 
@@ -103,7 +103,9 @@ pub(crate) fn profile(item: Item) -> Option<Meal> {
     Some(match item {
         Item::Bread => meal(5, 6, [0; 4], 0, "Bread eaten"),
         Item::Flatbread => meal(4, 5, [0, 0, 0, 1], 0, "Flatbread eaten"),
-        Item::CompressedBiscuit => meal(6, 8, [0; 4], 0, "Compressed biscuit eaten"),
+        Item::CompressedBiscuit => {
+            meal(LIMIT, LIMIT, [LIMIT; 4], LIMIT, "Compressed biscuit eaten")
+        }
         Item::Porridge => meal(5, 6, [1, 0, 0, 1], 2, "Porridge eaten"),
         Item::RicePorridge => meal(5, 5, [1, 0, 0, 1], 3, "Rice porridge eaten"),
         Item::SoyPorridge => meal(6, 7, [5, 4, 1, 4], 3, "Soy porridge eaten"),

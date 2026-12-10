@@ -12,6 +12,7 @@ pub enum StatusKind {
     Warm,
     ColdIllness,
     Saturated,
+    WellRested,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]

@@ -51,12 +51,16 @@ impl Cartography {
         }
     }
 
-    pub fn explored(&self, [x, z]: [i32; 2]) -> bool {
+    pub fn pixel(&self, [x, z]: [i32; 2]) -> [u8; 4] {
         let tile = [x.div_euclid(TILE_EDGE), z.div_euclid(TILE_EDGE)];
-        let column = x.rem_euclid(TILE_EDGE) + z.rem_euclid(TILE_EDGE) * TILE_EDGE;
+        let column = (x.rem_euclid(TILE_EDGE) + z.rem_euclid(TILE_EDGE) * TILE_EDGE) as usize * 4;
         self.tiles
             .get(&tile)
-            .is_some_and(|pixels| pixels[column as usize * 4 + 3] != 0)
+            .map_or([0; 4], |pixels| std::array::from_fn(|i| pixels[column + i]))
+    }
+
+    pub fn explored(&self, position: [i32; 2]) -> bool {
+        self.pixel(position)[3] != 0
     }
 
     pub fn marker_near(&self, [x, z]: [i32; 2]) -> Option<[i32; 2]> {
@@ -555,6 +559,31 @@ impl MapView {
             self.frame = Some(frame);
         }
         &self.vertices
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Minimap {
+    frame: Option<((u32, u32), [i32; 2], u64)>,
+    vertices: Vec<HudVertex>,
+}
+
+impl Minimap {
+    pub fn append(
+        &mut self,
+        size: (u32, u32),
+        map: &Cartography,
+        player: Player,
+        overlay: &mut Vec<HudVertex>,
+    ) {
+        let center = player_xz(player).map(|coordinate| (coordinate / 3.0).floor() as i32 * 3);
+        let key = (size, center, map.revision);
+        if self.frame != Some(key) {
+            self.vertices = hud::minimap_terrain(size, map, center);
+            self.frame = Some(key);
+        }
+        overlay.extend_from_slice(&self.vertices);
+        hud::minimap_player(size, player, center, overlay);
     }
 }
 

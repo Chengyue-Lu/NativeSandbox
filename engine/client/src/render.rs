@@ -8,8 +8,8 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use engine_core::{
-    BlockPosition, OutputBin, Player, RayHit, Season, SectionPosition, WORLD_DAY_TICKS, Weather,
-    WeatherKind, lighting::LightLevel,
+    BlockPosition, DenseSection, OutputBin, Player, RayHit, Season, SectionPosition,
+    WORLD_DAY_TICKS, Weather, WeatherKind, World, lighting::LightLevel, precipitation_floor,
 };
 use glam::{Mat4, Vec3};
 use wgpu::{CurrentSurfaceTexture, util::DeviceExt};
@@ -21,7 +21,7 @@ use crate::{
     hud::HudVertex,
     light,
     materials::{self, PLAYER_SKIN_TILES, PlayerSkin, TILE_BYTES, TILE_EDGE, TILE_LAYERS},
-    mesh::{EntityInstance, Vertex, bin_model, entity_cube},
+    mesh::{EntityInstance, Vertex, bin_model, entity_cube, wooden_box_model},
     resource_pack::{PackPixels, SurfaceAnimation},
     view::{DEFAULT_RADIUS, DistanceFog, Frustum, Interest},
 };
@@ -59,6 +59,7 @@ struct View {
 enum PassDepth {
     Write,
     ReadOnly,
+    ReadOnlyDoubleSided,
     Overlay,
     WriteDoubleSided,
     Outline,
@@ -111,7 +112,12 @@ pub struct Renderer {
     bin_pipeline: wgpu::RenderPipeline,
     bin_geometry: wgpu::Buffer,
     bin_vertices: u32,
+    box_vertices: u32,
     translucent: wgpu::RenderPipeline,
+    precipitation: wgpu::RenderPipeline,
+    precipitation_buffer: DynamicBuffer,
+    precipitation_columns: Vec<[f32; 4]>,
+    precipitation_sample: Option<([i32; 3], u64)>,
     crosshair: wgpu::RenderPipeline,
     outline: wgpu::RenderPipeline,
     hud: wgpu::RenderPipeline,
@@ -123,6 +129,7 @@ pub struct Renderer {
     drop_buffer: DynamicBuffer,
     bin_buffer: DynamicBuffer,
     bin_instances: Vec<BinInstance>,
+    box_instances: Vec<BinInstance>,
     moving_lids: usize,
     blend_buffer: DynamicBuffer,
     blend_vertices: Vec<Vertex>,
@@ -419,8 +426,10 @@ impl Renderer {
             &bin_layout,
             PassDepth::Write,
         );
-        let model = bin_model();
+        let mut model = bin_model();
         let bin_vertices = model.len() as u32;
+        model.extend(wooden_box_model());
+        let box_vertices = model.len() as u32;
         let bin_geometry = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("shared output bin and lid"),
             contents: bytemuck::cast_slice(&model),
@@ -431,6 +440,17 @@ impl Renderer {
             "terrain_fragment",
             &vertex_layout,
             PassDepth::ReadOnly,
+        );
+        let precipitation_layout = [wgpu::VertexBufferLayout {
+            array_stride: size_of::<[f32; 4]>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x4],
+        }];
+        let precipitation = pipeline(
+            "precipitation_vertex",
+            "precipitation_fragment",
+            &precipitation_layout,
+            PassDepth::ReadOnlyDoubleSided,
         );
         let crosshair = pipeline(
             "crosshair_vertex",
@@ -482,7 +502,12 @@ impl Renderer {
             bin_pipeline,
             bin_geometry,
             bin_vertices,
+            box_vertices,
             translucent,
+            precipitation,
+            precipitation_buffer: DynamicBuffer::default(),
+            precipitation_columns: Vec::new(),
+            precipitation_sample: None,
             crosshair,
             outline,
             hud,
@@ -494,6 +519,7 @@ impl Renderer {
             drop_buffer: DynamicBuffer::default(),
             bin_buffer: DynamicBuffer::default(),
             bin_instances: Vec::new(),
+            box_instances: Vec::new(),
             moving_lids: 0,
             blend_buffer: DynamicBuffer::default(),
             blend_vertices: Vec::new(),
@@ -751,6 +777,7 @@ impl Renderer {
 
     pub fn draw(
         &mut self,
+        world: &World<DenseSection>,
         player: Player,
         submerged: bool,
         sprint_fov: f32,
@@ -764,6 +791,7 @@ impl Renderer {
         capture: Option<&Path>,
         crosshair: bool,
     ) -> GraphicResult<bool> {
+        self.update_precipitation(world, player, submerged);
         self.draw_frame(
             Some(player),
             submerged,
@@ -778,6 +806,46 @@ impl Renderer {
             capture,
             crosshair,
         )
+    }
+
+    fn update_precipitation(
+        &mut self,
+        world: &World<DenseSection>,
+        player: Player,
+        submerged: bool,
+    ) {
+        if submerged || !matches!(self.weather.kind, WeatherKind::Rain | WeatherKind::Snow) {
+            self.precipitation_columns.clear();
+            self.precipitation_sample = None;
+            return;
+        }
+        let center = player.eye().map(|axis| axis.floor() as i32);
+        let key = (center, self.animation_tick.0 / 5);
+        if self.precipitation_sample == Some(key) {
+            return;
+        }
+        self.precipitation_sample = Some(key);
+        self.precipitation_columns.clear();
+        let [cx, cy, cz] = center;
+        for dz in -8_i32..=8 {
+            for dx in -8_i32..=8 {
+                if dx * dx + dz * dz > 64 {
+                    continue;
+                }
+                let x = cx + dx;
+                let z = cz + dz;
+                let floor = precipitation_floor(world, x, z, cy - 8);
+                let top = cy + 8;
+                if floor < top {
+                    self.precipitation_columns.push([
+                        x as f32 + 0.5,
+                        floor as f32,
+                        z as f32 + 0.5,
+                        top as f32,
+                    ]);
+                }
+            }
+        }
     }
 
     fn draw_frame(
@@ -920,10 +988,15 @@ impl Renderer {
             .avatar_buffer
             .write(&self.device, &self.queue, avatar_vertices);
         let drops = self.drop_buffer.write(&self.device, &self.queue, drops);
+        let precipitation = player.and_then(|_| {
+            self.precipitation_buffer
+                .write(&self.device, &self.queue, &self.precipitation_columns)
+        });
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let interest = player.map(|player| Interest::around(player, self.render_radius));
         let frustum = Frustum::new(projection_view);
         self.bin_instances.clear();
+        self.box_instances.clear();
         self.moving_lids = 0;
         let lid_tick = if capture.is_some() {
             tick
@@ -940,7 +1013,12 @@ impl Renderer {
                 if frustum.includes_bounds([x - 0.2, y, z - 0.2], [x + 1.2, y + 2.0, z + 1.2]) {
                     let progress = bin.lid_progress(lid_tick);
                     self.moving_lids += usize::from(progress[0] != progress[1]);
-                    self.bin_instances.push(BinInstance {
+                    let instances = if bin.is_wooden_box() {
+                        &mut self.box_instances
+                    } else {
+                        &mut self.bin_instances
+                    };
+                    instances.push(BinInstance {
                         origin,
                         progress,
                         facing: bin.facing as u32,
@@ -955,6 +1033,8 @@ impl Renderer {
                 }
             }
         }
+        let chest_count = self.bin_instances.len() as u32;
+        self.bin_instances.append(&mut self.box_instances);
         let bins = self
             .bin_buffer
             .write(&self.device, &self.queue, &self.bin_instances);
@@ -1051,7 +1131,12 @@ impl Renderer {
                     pass.set_pipeline(&self.bin_pipeline);
                     pass.set_vertex_buffer(0, self.bin_geometry.slice(..));
                     pass.set_vertex_buffer(1, buffer.slice(..));
-                    pass.draw(0..self.bin_vertices, 0..count);
+                    if chest_count != 0 {
+                        pass.draw(0..self.bin_vertices, 0..chest_count);
+                    }
+                    if chest_count < count {
+                        pass.draw(self.bin_vertices..self.box_vertices, chest_count..count);
+                    }
                 }
                 if let Some((buffer, count)) = avatar {
                     pass.set_pipeline(&self.avatar);
@@ -1063,6 +1148,11 @@ impl Renderer {
                     pass.set_pipeline(&self.translucent);
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw(0..count, 0..1);
+                }
+                if let Some((buffer, count)) = precipitation {
+                    pass.set_pipeline(&self.precipitation);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..6, 0..count);
                 }
                 if selected.is_some() {
                     pass.set_pipeline(&self.outline);

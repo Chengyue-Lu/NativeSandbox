@@ -6,7 +6,7 @@ The first opening items use 16×16 source textures. Imported source art retains 
 | --- | --- | --- |
 | grass_fiber, grass_cord, pebble | Survivalist Essentials `textures/item/plant_fiber.png`, `plant_string.png`, `rock_stone.png` | MIT |
 | crude_tool, stone_knife | Survivalist Essentials `textures/item/crude_hatchet.png`, `crude_knife.png`. Upstream item models use the `item/handheld` parent. The client builds a one-pixel-deep mesh from each sprite's alpha boundary. | MIT |
-| wooden_cup | Survivalist Essentials `textures/item/wooden_cup.png` and the upstream `item/generated` model type. | MIT |
+| wooden_cup | Survivalist Essentials `textures/item/wooden_cup.png` supplies the inventory sprite. The held cup adapts the TerraFirmaCraft `pot-blank.json` geometry listed below, narrowed and raised with the engine's plank material. | MIT sprite, EUPL-1.2 model |
 | raw-water-cup, boiled-water-cup | Survivalist Essentials `textures/item/wooden_cup.png`. Dark pixels in the existing bowl interior are recolored in two water palettes, retaining alpha and the wooden silhouette. Adapted 2026-12-10. | MIT |
 | bark, dry_grass | Farmer's Delight `textures/item/tree_bark.png`, `straw.png` | MIT |
 | leaf, biscuit | Croptopia v3 `textures/item/tea_leaves.png`, `toast.png`. The biscuit sprite is a temporary asset for shape and inventory-scale review. | MIT |

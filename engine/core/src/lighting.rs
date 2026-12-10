@@ -56,7 +56,7 @@ fn opacity(state: BlockState) -> u8 {
         | SNOW
         | content::FARM_TABLE
         | content::STONE_MORTAR => 0,
-        state if content::is_farmland(state) => 0,
+        state if content::is_farmland(state) || content::straw_bed(state).is_some() => 0,
         ICE => 1,
         state if content::is_leaves(state) => 1,
         state if FluidKind::at(state).is_some() => 1,
@@ -70,7 +70,9 @@ pub fn blocks_light(state: BlockState) -> bool {
 }
 
 fn covers_bottom(state: BlockState) -> bool {
-    matches!(state, WOOD_SLAB | SNOW) || content::is_farmland(state)
+    matches!(state, WOOD_SLAB | SNOW)
+        || content::is_farmland(state)
+        || content::straw_bed(state).is_some()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

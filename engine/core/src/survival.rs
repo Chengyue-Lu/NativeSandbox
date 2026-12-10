@@ -17,7 +17,7 @@ use crate::{
         DIRT, FARMLAND, FERN, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER,
         IRON_ORE, Inventory, Item, LAVA_SOURCE, LOG, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS,
         SAND, SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SNOW, SPRING, STONE,
-        STRIPPED_BIRCH_LOG, STRIPPED_LOG, Stack, TUFF, WILD_GRASS, catalog_items,
+        STRIPPED_BIRCH_LOG, STRIPPED_LOG, Stack, TUFF, WILD_GRASS, WOODEN_BOX, catalog_items,
         farmland_moisture, is_degraded_farmland, is_farmland, is_flow, is_flower, is_leaves,
         is_sapling, is_signal_wire, is_solid, plantable_soil, recipe_by_id, replaceable_vegetation,
     },
@@ -131,10 +131,34 @@ pub enum HeldUse {
     Eat,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 enum HeldSlot {
     Bag(usize),
     Offhand,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct TimedWoodwork {
+    position: BlockPosition,
+    input: BlockState,
+    face: [i32; 3],
+    tool: Stack,
+    slot: HeldSlot,
+    started: u64,
+    duration: u16,
+}
+
+impl TimedWoodwork {
+    fn recipe(input: BlockState) -> Option<(BlockState, u16, &'static str)> {
+        match input {
+            LOG => Some((STRIPPED_LOG, 40, "Peeling log")),
+            BIRCH_LOG => Some((STRIPPED_BIRCH_LOG, 40, "Peeling log")),
+            STRIPPED_LOG | STRIPPED_BIRCH_LOG => {
+                Some((crate::content::CRAFTING_TABLE, 80, "Carving workbench"))
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -249,7 +273,7 @@ impl GroundDrop {
     }
 }
 
-const STARTING_RATION: Stack = Stack::new(Item::CompressedBiscuit, 1);
+const STARTING_RATION: Stack = Stack::new(Item::CompressedBiscuit, 3);
 const LEAF_STICK_WINDOW: u8 = 3;
 const GRAVEL_PEBBLE_WINDOW: u8 = 3;
 const SAND_PEBBLE_WINDOW: u8 = 5;
@@ -432,6 +456,8 @@ pub struct Survival {
     seed_observations: Vec<SeedObservation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bench_work: Vec<BenchWork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    woodwork: Option<TimedWoodwork>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     drying_ware: Vec<DryingWare>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -499,6 +525,7 @@ impl Survival {
             stone_age_progress: StoneAgeProgress::default(),
             seed_observations: Vec::new(),
             bench_work: Vec::new(),
+            woodwork: None,
             drying_ware: Vec::new(),
             kilns: Vec::new(),
             charcoal_pits: Vec::new(),
@@ -578,7 +605,24 @@ impl Survival {
     pub fn workbench(&self, position: BlockPosition) -> Option<&BenchWork> {
         self.bench_work
             .iter()
-            .find(|work| work.position == position)
+            .find(|work| work.position == Some(position))
+    }
+
+    pub fn craft_order(&self, station: CraftingStation) -> Option<&BenchWork> {
+        self.bench_work
+            .iter()
+            .find(|work| work.station() == station)
+    }
+
+    pub fn woodwork_progress(
+        &self,
+        position: BlockPosition,
+        tick: u64,
+    ) -> Option<(&'static str, f32)> {
+        let work = self.woodwork.filter(|work| work.position == position)?;
+        let (_, duration, label) = TimedWoodwork::recipe(work.input)?;
+        let progress = tick.saturating_sub(work.started) as f32 / f32::from(duration);
+        Some((label, progress.min(1.0)))
     }
 
     pub fn drying_ware_progress(&self, position: BlockPosition) -> Option<f32> {
@@ -1088,7 +1132,10 @@ impl Survival {
         at: BlockPosition,
         action: SlotAction,
     ) -> Result<&'static str, &'static str> {
-        let existing = self.bench_work.iter().position(|work| work.position == at);
+        let existing = self
+            .bench_work
+            .iter()
+            .position(|work| work.station() == station);
         let start = matches!(
             action,
             SlotAction::Click(InventorySlot::Result, false)
@@ -1113,6 +1160,9 @@ impl Survival {
                     &mut self.inventory,
                     matches!(action, SlotAction::Quick(_)),
                 )?;
+                if taken.is_some_and(|stack| stack.item == Item::CrudeStoneTool) {
+                    self.stone_age_progress.first_tool.get_or_insert(at);
+                }
                 if station == CraftingStation::FarmTable(at) {
                     match taken.map(|stack| stack.item) {
                         Some(Item::Seeds) => {
@@ -1134,9 +1184,14 @@ impl Survival {
                 if matches!(
                     action,
                     SlotAction::Click(InventorySlot::Grid(_), _)
-                        | SlotAction::Quick(InventorySlot::Grid(_) | InventorySlot::Bag(_))
+                        | SlotAction::Quick(InventorySlot::Grid(_))
                         | SlotAction::Swap(InventorySlot::Grid(_), _)
-                ) || matches!(action, SlotAction::Drag { grid, .. } if grid != 0)
+                ) {
+                    work.take_tool(&mut self.crafting, &mut self.inventory, action)?;
+                    return Ok("");
+                }
+                if matches!(action, SlotAction::Quick(InventorySlot::Bag(_)))
+                    || matches!(action, SlotAction::Drag { grid, .. } if grid != 0)
                 {
                     return Err("Workbench input is reserved for the current order");
                 }
@@ -1147,8 +1202,8 @@ impl Survival {
             };
             let work = &self.bench_work[index];
             if work.remaining == 0 && work.output.is_none() {
-                let mut work = self.bench_work.remove(index);
-                for mut stack in work.cancel() {
+                let work = self.bench_work.remove(index);
+                for mut stack in work.return_to_grid(&mut self.crafting) {
                     stack.count = self.inventory.deposit(stack);
                     if stack.count != 0 {
                         self.spawn_drop(at, stack, 20);
@@ -1328,13 +1383,27 @@ impl Survival {
         [travel, jump]
     }
 
+    pub fn awake_hours(&self) -> f32 {
+        self.rest.awake_ticks as f32 / crate::rest::HOUR as f32
+    }
+
+    pub fn sleep_recovery(&self, hours: SleepHours) -> f32 {
+        self.rest.expected_relief(hours) as f32 / crate::rest::HOUR as f32
+    }
+
     pub fn sleep_session(&self) -> Option<SleepSession> {
         self.rest.sleep
     }
 
     pub fn mining_ticks(&self, state: BlockState, item: Option<Item>) -> u16 {
         let base = u32::from(crate::content::mining_ticks(state, item));
-        (base * [100, 110, 120][self.rest.tiredness()]).div_ceil(100) as u16
+        let fatigue = [100, 110, 120][self.rest.tiredness()];
+        let multiplier = if self.statuses.contains_key(&StatusKind::WellRested) {
+            fatigue * 90
+        } else {
+            fatigue * 100
+        };
+        (base * multiplier).div_ceil(10_000) as u16
     }
 
     pub(crate) fn start_sleep(
@@ -1704,8 +1773,10 @@ impl Survival {
             && self.drying_ware.iter().all(|ware| ware.valid(world))
             && self.bench_work.iter().all(|work| {
                 work.valid()
-                    && world.block(work.position).is_none_or(|state| {
-                        CraftingStation::bench(work.position, state) == Some(work.station())
+                    && work.position.is_none_or(|at| {
+                        world.block(at).is_none_or(|state| {
+                            CraftingStation::bench(at, state) == Some(work.station())
+                        })
                     })
             })
             && self
@@ -1724,7 +1795,12 @@ impl Survival {
             && crops.len() == self.crops.len()
             && &bins == bin_blocks
             && bins.len() == self.bins.len()
-            && self.bins.iter().all(|bin| bin.valid(tick))
+            && self.bins.iter().all(|bin| {
+                bin.valid(tick)
+                    && world
+                        .block(bin.position)
+                        .is_none_or(|state| state == bin.state())
+            })
             && self.hoppers.len() == hopper_blocks.len()
             && self
                 .hoppers
@@ -1932,19 +2008,6 @@ impl Survival {
             };
             return (Outcome::SurvivalMessage(label), None);
         }
-        let takes_tool = self.crafting.is_stone_age()
-            && matches!(
-                action,
-                SurvivalAction::Inventory {
-                    station: CraftingStation::Player,
-                    action: SlotAction::Click(InventorySlot::Result, _)
-                        | SlotAction::Quick(InventorySlot::Result)
-                }
-            )
-            && self
-                .crafting
-                .result(CraftingStation::Player)
-                .is_some_and(|stack| stack.item == Item::CrudeStoneTool);
         let result =
             match action {
                 SurvivalAction::Inventory { station, action } => {
@@ -1959,14 +2022,19 @@ impl Survival {
                                 .is_none_or(|hit| hit.block != at))
                     {
                         Err("Workbench is outside reach")
-                    } else if let Some(at) = bench
-                        && self.crafting.is_stone_age()
+                    } else if self.crafting.is_stone_age()
+                        && (bench.is_some() || station == CraftingStation::Player)
                     {
+                        let at = bench.unwrap_or_else(|| {
+                            BlockPosition(player.feet.map(|value| value.floor() as i32))
+                        });
                         self.workbench_action(station, at, action)
-                    } else if let CraftingStation::Chest(at) = station {
+                    } else if let Some(at) = station.storage_position() {
                         let chest = self.bins.binary_search_by_key(&at, |bin| bin.position).ok();
                         if let Some(index) = chest
                             && self.bins[index].lid_is_open()
+                            && self.bins[index].is_wooden_box()
+                                == matches!(station, CraftingStation::WoodenBox(_))
                             && player
                                 .eye()
                                 .into_iter()
@@ -1978,14 +2046,13 @@ impl Survival {
                                 .sum::<f32>()
                                 <= 36.0
                         {
+                            let bin = &mut self.bins[index];
                             self.crafting
-                                .apply(
-                                    &mut self.inventory,
-                                    Some(self.bins[index].slots_mut()),
-                                    station,
-                                    action,
-                                )
-                                .map(|()| "")
+                                .apply(&mut self.inventory, Some(bin.slots_mut()), station, action)
+                                .map(|()| {
+                                    bin.age_seeds(tick);
+                                    ""
+                                })
                         } else {
                             Err("Chest is outside reach or closed")
                         }
@@ -2090,10 +2157,6 @@ impl Survival {
                     None => Err("No target within reach"),
                 },
             };
-        if takes_tool && result.is_ok() {
-            let at = BlockPosition(player.feet.map(|axis| axis.floor() as i32));
-            self.stone_age_progress.first_tool.get_or_insert(at);
-        }
         (
             Outcome::SurvivalMessage(result.unwrap_or_else(|label| label)),
             None,
@@ -2268,6 +2331,7 @@ impl Survival {
                 | FURNACE
                 | MODULE_SMELTER
                 | OUTPUT_BIN
+                | WOODEN_BOX
                 | HOPPER
         ) && !matches!(held, Some(Item::WoodPick | Item::StonePick))
         {
@@ -2504,7 +2568,7 @@ impl Survival {
         if let Some(index) = self
             .bench_work
             .iter()
-            .position(|work| work.position == block)
+            .position(|work| work.position == Some(block))
         {
             let mut work = self.bench_work.remove(index);
             produce.extend(work.cancel());
@@ -2888,37 +2952,32 @@ impl Survival {
         }
         let block = world.block(hit.block);
         if self.crafting.is_stone_age()
-            && matches!(
-                self.held(slot).map(|stack| stack.item),
-                Some(Item::CrudeStoneTool | Item::StoneAxe)
-            )
+            && let Some(tool) = self.held(slot)
+            && matches!(tool.item, Item::CrudeStoneTool | Item::StoneAxe)
             && let Some(state) = block
-            && let Some(result) = match state {
-                LOG => Some(STRIPPED_LOG),
-                BIRCH_LOG => Some(STRIPPED_BIRCH_LOG),
-                STRIPPED_LOG | STRIPPED_BIRCH_LOG => Some(crate::content::CRAFTING_TABLE),
-                _ => None,
-            }
+            && let Some((result, duration, label)) = TimedWoodwork::recipe(state)
         {
-            if result != crate::content::CRAFTING_TABLE && !self.placed_logs.remove(&hit.block) {
+            if result != crate::content::CRAFTING_TABLE && !self.placed_logs.contains(&hit.block) {
                 return Err("Chop the log and place it down before peeling");
             }
-            self.rules.apply(
-                world,
-                changed,
-                &[BlockEdit {
-                    position: hit.block,
-                    state: result,
-                }],
-            );
-            Stack::wear_entry(self.held_mut(slot));
-            return if result == crate::content::CRAFTING_TABLE {
-                self.stone_age_progress.workbench_site = Some(hit.block);
-                Ok("Workbench carved")
-            } else {
-                self.spawn_drop(hit.block, Stack::new(Item::Bark, 1), 10);
-                Ok("Log peeled")
-            };
+            if self.woodwork.is_some_and(|work| {
+                work.position == hit.block
+                    && work.input == state
+                    && work.slot == slot
+                    && work.tool == tool
+            }) {
+                return Ok(label);
+            }
+            self.woodwork = Some(TimedWoodwork {
+                position: hit.block,
+                input: state,
+                face: hit.face,
+                tool,
+                slot,
+                started: tick,
+                duration,
+            });
+            return Ok(label);
         }
         if block == Some(crate::content::APPLE_LEAVES) {
             if self.climate_enabled && !matches!(Season::at(tick), Season::Summer | Season::Autumn)
@@ -3176,12 +3235,15 @@ impl Survival {
         );
         match state {
             FURNACE => self.insert_furnace(Furnace::new(position, false)),
-            OUTPUT_BIN => {
+            OUTPUT_BIN | WOODEN_BOX => {
                 let at = self.bins.partition_point(|entry| entry.position < position);
-                self.bins.insert(
-                    at,
-                    OutputBin::new(position, BinFacing::toward_player(player.direction())),
-                );
+                let facing = BinFacing::toward_player(player.direction());
+                let bin = if state == WOODEN_BOX {
+                    OutputBin::wooden_box(position, facing)
+                } else {
+                    OutputBin::new(position, facing)
+                };
+                self.bins.insert(at, bin);
             }
             HOPPER => {
                 let at = self
@@ -3304,10 +3366,11 @@ impl Survival {
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<BlockEdit, &'static str> {
-        let line = self
-            .held(slot)
-            .and_then(Stack::seed_line)
-            .ok_or("Select seeds")?;
+        let seeds = self.held(slot).ok_or("Select seeds")?;
+        let line = seeds.seed_line().ok_or("Select seeds")?;
+        if seeds.seed_expired(tick) {
+            return Err("These seeds have spoiled");
+        }
         let position = offset(block, 1).ok_or("World boundary")?;
         if !world.block(block).is_some_and(is_farmland) || world.block(position) != Some(AIR) {
             return Err("Aim at empty farmland");
@@ -3490,10 +3553,20 @@ impl Survival {
             return None;
         }
         let in_water = player.feet_fluid(world) == Some(FluidKind::Water);
-        if self
-            .exposure
-            .advance_wet(tick, player.fully_submerged(world), in_water)
-        {
+        let exposed_to_rain = self.climate_enabled
+            && tick.is_multiple_of(20)
+            && Weather::at(self.seed, tick).kind == WeatherKind::Overcast
+            && rain_reaches(
+                world,
+                self.seed,
+                tick,
+                BlockPosition(player.eye().map(|axis| axis.floor() as i32)),
+            );
+        if self.exposure.advance_wet(
+            tick,
+            exposed_to_rain || player.fully_submerged(world),
+            in_water || exposed_to_rain,
+        ) {
             self.statuses.insert(
                 StatusKind::ColdIllness,
                 Some(tick.saturating_add(WORLD_DAY_TICKS / 4)),
@@ -3844,6 +3917,66 @@ impl Survival {
         }
     }
 
+    fn tick_woodwork(
+        &mut self,
+        next_tick: u64,
+        player: Player,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) {
+        let Some(work) = self.woodwork else {
+            return;
+        };
+        let reach = player
+            .eye()
+            .into_iter()
+            .zip(work.position.0)
+            .map(|(eye, cell)| {
+                let start = cell as f32;
+                (eye - eye.clamp(start, start + 1.0)).powi(2)
+            })
+            .sum::<f32>();
+        if !self.is_alive()
+            || reach > 36.0
+            || world.block(work.position) != Some(work.input)
+            || self.held(work.slot) != Some(work.tool)
+        {
+            self.woodwork = None;
+            return;
+        }
+        if next_tick.saturating_sub(work.started) < u64::from(work.duration) {
+            return;
+        }
+        self.woodwork = None;
+        let Some((state, _, _)) = TimedWoodwork::recipe(work.input) else {
+            return;
+        };
+        if state == crate::content::CRAFTING_TABLE {
+            self.stone_age_progress.workbench_site = Some(work.position);
+        } else if self.placed_logs.remove(&work.position) {
+            let random = hash(
+                self.seed ^ self.drop_sequence,
+                work.position.0[0],
+                work.position.0[2],
+            );
+            let flight = Projectile::from_block_face(work.position, work.face, random);
+            if let Some(at) = flight.cell() {
+                self.spawn_drop(at, Stack::new(Item::Bark, 1), 10).flight = Some(flight);
+            }
+        } else {
+            return;
+        }
+        self.rules.apply(
+            world,
+            changed,
+            &[BlockEdit {
+                position: work.position,
+                state,
+            }],
+        );
+        Stack::wear_entry(self.held_mut(work.slot));
+    }
+
     pub(crate) fn tick(
         &mut self,
         tick: u64,
@@ -3854,8 +3987,11 @@ impl Survival {
         let next_tick = tick.saturating_add(1);
         if self.crafting.is_stone_age() {
             self.check_sleep(tick, world);
-            if self.is_alive() {
-                self.rest.advance(next_tick);
+            if self.is_alive() && self.rest.advance(next_tick) {
+                self.statuses.insert(
+                    StatusKind::WellRested,
+                    Some(next_tick.saturating_add(crate::rest::WELL_RESTED_TICKS)),
+                );
             }
         }
         self.statuses
@@ -3863,6 +3999,7 @@ impl Survival {
         for work in &mut self.bench_work {
             work.tick();
         }
+        self.tick_woodwork(next_tick, player, world, changed);
         self.tick_drying_ware(tick, world, changed);
         self.tick_kilns(tick, world, changed);
         self.tick_campfires(tick, world, changed);
@@ -3871,6 +4008,9 @@ impl Survival {
             furnace.tick(self.smelter_module);
         }
         for bin in &mut self.bins {
+            if tick.is_multiple_of(20) {
+                bin.age_seeds(tick);
+            }
             bin.tick(&mut self.furnaces, self.smelter_module);
         }
         let hopper_moves = step_hoppers(
@@ -3973,15 +4113,12 @@ impl Survival {
                 activity.drops_burned += 1;
                 return false;
             }
+            let [x, y, z] = drop.center();
+            let [px, py, pz] = player.feet;
             if alive
                 && drop.lockout == 0
-                && player
-                    .feet
-                    .into_iter()
-                    .zip(drop.center())
-                    .map(|(feet, center)| (feet - center).powi(2))
-                    .sum::<f32>()
-                    < 2.25
+                && (x - px).powi(2) + (z - pz).powi(2) < 0.81
+                && (-0.45..=1.35).contains(&(y - py))
             {
                 let count = drop.stack.count;
                 drop.stack.count = self.inventory.deposit(drop.stack);
@@ -4273,6 +4410,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         PLANKS => Item::Planks,
         FURNACE => Item::Furnace,
         OUTPUT_BIN => Item::OutputBin,
+        WOODEN_BOX => Item::WoodenBox,
         HOPPER => Item::Hopper,
         SPRING => return Err("Water requires a container"),
         LAVA_SOURCE => return Err("Lava requires a container"),
@@ -4319,7 +4457,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             Part::one(Tool, Item::StonePick, 1),
             Part::one(Product, Item::IronOre, 1),
         ],
-        "Look for an exposed iron vein or prospect for ore below the surface.",
+        "寻找地表露头，或到地下探查矿脉。",
     );
     if !stone_age {
         return;
@@ -4333,56 +4471,56 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             STARTING_RATION.item,
             STARTING_RATION.count,
         )],
-        "One ration is issued when starting a Stone Age world.",
+        "创建石器时代世界时会发放开局口粮。",
     );
     for (title, input, output, note) in [
         (
             "Gather grass fibers",
             None,
             Item::GrassFiber,
-            "Break ordinary grass or ferns by hand.",
+            "徒手采集普通草丛或蕨。",
         ),
         (
             "Cut dry grass",
             Some(Item::StoneKnife),
             Item::DryGrass,
-            "Use the stone knife on ordinary grass.",
+            "用石刀割取普通草丛。",
         ),
         (
             "Break tree leaves",
             None,
             Item::Stick,
-            "Pick up the stick where it lands.",
+            "靠近木棍落下的位置拾取。",
         ),
         (
             "Break tree leaves",
             None,
             Item::T0Leaf,
-            "Leaves can fall where a stick did not drop.",
+            "树叶被破坏时可能掉落叶片。",
         ),
         (
             "Dig gravel or sand",
             None,
             Item::Pebble,
-            "Pick up small stones from loose sediment.",
+            "挖沙或沙砾后拾取掉落的小石头。",
         ),
         (
             "Gather riverbed clay",
             None,
             Item::Clay,
-            "Look for clay on the river bed. Shape it on a workbench.",
+            "黏土常见于河床，可从随身合成栏或工作台成型。",
         ),
         (
             "Mine exposed rock",
             Some(Item::StonePick),
             Item::Stone,
-            "Stone, andesite and tuff yield whole rock.",
+            "石头、安山岩和凝灰岩可产出整石。",
         ),
         (
             "Draw a cup of raw water",
             Some(Item::Cup),
             Item::WaterCup,
-            "Aim at freshwater from the bank.",
+            "拿木杯从岸边对淡水取水。",
         ),
     ] {
         let mut parts = vec![Part::one(Product, output, 1)];
@@ -4401,7 +4539,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "Chop natural timber",
             SURVIVAL,
             vec![axe.clone(), Part::one(Product, wood, 1)],
-            "Chop the trunk and pick up the log.",
+            "砍倒树干后拾取原木。",
         );
         guide(
             Processing,
@@ -4413,7 +4551,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 Part::one(Product, peeled, 1),
                 Part::one(Product, Item::Bark, 1),
             ],
-            "Place the log on the ground and use the tool on it.",
+            "放下原木后用工具右键，2 秒后从操作面掉落树皮。",
         );
         guide(
             Processing,
@@ -4424,7 +4562,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 axe.clone(),
                 Part::one(Product, Item::CraftingTable, 1),
             ],
-            "Use the tool again on the peeled log. The bench stays where you carve it.",
+            "再用工具右键去皮木段，4 秒后在原地雕成工作台。",
         );
     }
     for crop in CropKind::ALL {
@@ -4439,7 +4577,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             crop.label(),
             "crop.rs",
             products,
-            "Harvest the wild plant and pick up the seed. The seed retains its crop type.",
+            "收获野生植株并拾取对应品种的种子。",
         );
         let mut parts = vec![
             Part::one(Input, Item::Seeds, 1),
@@ -4456,9 +4594,9 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "crop.rs",
             parts,
             if crop == CropKind::Rice {
-                "Sow rice seed in tilled soil with adjacent water and wait until ripe."
+                "将水稻种子播在紧邻水格的耕地上，等待成熟。"
             } else {
-                "Sow seed of this crop in tilled soil and harvest the ripe plant to obtain produce and seed."
+                "在耕地播种，成熟后采收作物与种子。"
             },
         );
     }
@@ -4478,13 +4616,13 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         let note = match kind {
             AnimalKind::Sheep => {
                 parts.push(Part::options(Tool, SHEEP_TOOLS, 1));
-                "Use a stone tool to harvest a wild sheep."
+                "用石器狩猎野羊，拾取掉落物。"
             }
             AnimalKind::Fish => {
                 parts.push(Part::one(Tool, Item::StoneFishingSpear, 1));
-                "Use the spear on a fish within reach and take the drop."
+                "用鱼叉捕捉触手可及的鱼，再拾取掉落物。"
             }
-            _ => "Harvest the animal and collect the drop.",
+            _ => "狩猎动物后拾取掉落物。",
         };
         guide(Drops, kind.label(), "wildlife.rs", parts, note);
     }
@@ -4496,14 +4634,14 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             Part::one(Input, Item::Cup, 1),
             Part::one(Product, Item::MilkCup, 1),
         ],
-        "Use an empty wooden cup on the cow. Wait for its next production cycle.",
+        "用空木杯接牛奶，再等下一轮产奶。",
     );
     guide(
         Drops,
         "Pick up a laid egg",
         "wildlife.rs",
         vec![Part::one(Product, Item::Egg, 1)],
-        "Check the ground where hens have been roaming.",
+        "检查母鸡活动过的地面。",
     );
     guide(
         Processing,
@@ -4768,18 +4906,30 @@ mod tests {
                 &mut changed,
             )
             .unwrap();
-        for expected in [STRIPPED_LOG, CRAFTING_TABLE] {
+        for (started, duration, expected) in [(3, 40, STRIPPED_LOG), (43, 80, CRAFTING_TABLE)] {
+            let original = world.block(stand);
             survival
                 .interact(
                     HeldSlot::Bag(tool),
                     hit(stand, [0, 1, 0]),
-                    3,
+                    started,
                     &mut world,
                     &mut changed,
                     &mut sounds,
                 )
                 .unwrap();
+            survival.tick_woodwork(started + duration - 1, player, &mut world, &mut changed);
+            assert_eq!(world.block(stand), original);
+            survival.tick_woodwork(started + duration, player, &mut world, &mut changed);
             assert_eq!(world.block(stand), Some(expected));
+            if expected == STRIPPED_LOG {
+                let bark = survival
+                    .drops
+                    .iter()
+                    .find(|drop| drop.stack.item == Item::Bark)
+                    .unwrap();
+                assert!(bark.center()[1] > stand.0[1] as f32 + 1.0);
+            }
         }
         assert_eq!(
             survival

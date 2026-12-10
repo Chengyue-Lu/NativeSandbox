@@ -1025,8 +1025,56 @@ fn avatar(
     faces
 }
 
+fn wooden_cup_faces(faces: &mut Vec<Face>, joint: Mat4, item: Item, size: f32) {
+    let wood = |normal| materials::face_layer(engine_core::content::PLANKS, normal);
+    let point = |[x, y, z]: [f32; 3]| {
+        joint.transform_point3(Vec3::new((x - 0.5) * 1.35, y * 2.75, (z - 0.5) * 1.35) * size)
+    };
+    for face in crate::mesh::wooden_cup_model().chunks_exact(6) {
+        let opposite = if face[4].position == face[2].position {
+            5
+        } else {
+            4
+        };
+        let vertices = [face[0], face[1], face[2], face[opposite]];
+        let points = vertices.map(|vertex| point(vertex.position));
+        let normal = (points[1] - points[0])
+            .cross(points[2] - points[0])
+            .normalize();
+        faces.push(Face {
+            points,
+            normal,
+            tint: [0.84, 0.68, 0.50],
+            uv: vertices.map(|vertex| vertex.uv),
+            tile: wood(i32::from(vertices[0].layer != 0)),
+        });
+    }
+    let tint = match item {
+        Item::WaterCup => [0.09, 0.34, 0.55],
+        Item::BoiledWaterCup => [0.19, 0.48, 0.68],
+        Item::MilkCup => [0.90, 0.85, 0.72],
+        _ => return,
+    };
+    let [lo, hi] = [4.5 / 16.0, 11.5 / 16.0];
+    let y = 4.6 / 16.0;
+    faces.push(Face {
+        points: [[lo, y, hi], [hi, y, hi], [lo, y, lo], [hi, y, lo]].map(point),
+        normal: joint.transform_vector3(Vec3::Y).normalize(),
+        tint,
+        uv: UV,
+        tile: SOLID,
+    });
+}
+
 fn item_faces(faces: &mut Vec<Face>, grip: Mat4, item: Item, size: f32) {
     let joint = grip * Mat4::from_rotation_y(0.45);
+    if matches!(
+        item,
+        Item::Cup | Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup
+    ) {
+        wooden_cup_faces(faces, joint, item, size);
+        return;
+    }
     let block = item.block();
     if let Some(tile) = materials::item_sprite(item) {
         let span = size * 0.68;

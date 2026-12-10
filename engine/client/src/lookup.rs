@@ -108,7 +108,7 @@ impl Lookup {
         self.page?;
         let s = placement.scale;
         let edge = placement.pack_left - 8.0 * s;
-        let width = (edge - 8.0 * s).min(126.0 * s);
+        let width = (edge - 8.0 * s).min(placement.panel[3] * 0.46);
         (width >= 45.0 * s).then_some([edge - width, placement.panel[1], width, placement.panel[3]])
     }
 
@@ -456,6 +456,20 @@ fn rule_name(title: &'static str) -> &'static str {
         "Workbench" => "工作台",
         "Bind a small stone tool" => "绑制小石工具",
         "Carve a bowl" => "雕木碗",
+        "Starting ration" => "开局口粮",
+        "Gather grass fibers" => "采集草纤维",
+        "Cut dry grass" => "割取干草",
+        "Break tree leaves" => "采集树叶掉落物",
+        "Dig gravel or sand" => "挖沙砾或沙子",
+        "Gather riverbed clay" => "采集河床黏土",
+        "Draw a cup of raw water" => "用木杯取生水",
+        "Milk a cow" => "挤牛奶",
+        "Pick up a laid egg" => "捡拾鸡蛋",
+        "Cow" => "牛",
+        "Sheep" => "羊",
+        "Pig" => "猪",
+        "Chicken" => "鸡",
+        "Freshwater fish" => "淡水鱼",
         "Save soybean seed" => "大豆留种",
         "Prepare a fruit plate" => "准备果蔬盘",
         "Grind wheat" => "研磨小麦",
@@ -487,7 +501,14 @@ fn rule_name(title: &'static str) -> &'static str {
 }
 
 fn rule_title(rule: &Entry, focus: Item, tab: Tab) -> String {
-    let title = rule_name(rule.title);
+    let title = if rule.source == "crop.rs" {
+        engine_core::CropKind::ALL
+            .into_iter()
+            .find(|crop| crop.label() == rule.title)
+            .map_or(rule.title, |crop| item_name(crop.produce()))
+    } else {
+        rule_name(rule.title)
+    };
     let product = rule.parts.iter().find(|part| {
         part.role == Role::Product && (tab == Tab::Uses || part.items.contains(&focus))
     });
@@ -743,6 +764,15 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wider_windows_grow_lookup_only_until_the_height_cap() {
+        let mut lookup = Lookup::default();
+        lookup.open(Item::FireDrill, Tab::Obtain);
+        let width = |width| lookup.panel(Placement::new([width, 500.0], 2.0)).unwrap()[2];
+        assert!(width(690.0) < width(1000.0));
+        assert_eq!(width(1400.0), width(2000.0));
+    }
 
     #[test]
     fn long_unspaced_notes_wrap_without_losing_text() {

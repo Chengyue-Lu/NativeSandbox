@@ -422,6 +422,11 @@ impl WorldAudio {
                 SoundCue::Till => ("item.hoe.till", 1.0, 1.0),
                 SoundCue::FillCup => ("item.bucket.fill", 0.7, 1.05),
                 SoundCue::PourLava => ("item.bucket.empty_lava", 1.0, 1.0),
+                SoundCue::Thunder => (
+                    "entity.lightning_bolt.thunder",
+                    0.73,
+                    0.82 + self.unit() * 0.16,
+                ),
                 SoundCue::Burp => ("entity.player.burp", 0.5, 0.9 + self.unit() * 0.1),
                 SoundCue::Fizz | SoundCue::Quench => {
                     let quench = sound.cue == SoundCue::Quench;

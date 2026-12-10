@@ -14,15 +14,25 @@ pub(crate) fn daylight(tick: u64) -> bool {
     time < WORLD_DAY_TICKS / 4 || time >= WORLD_DAY_TICKS * 3 / 4
 }
 
+/// Lowest exposed height in a column, clamped to the requested lower bound.
+pub fn precipitation_floor(world: &World<DenseSection>, x: i32, z: i32, min_y: i32) -> i32 {
+    let Some(bounds) = world.bounds() else {
+        return min_y;
+    };
+    let [bottom, top] = bounds.vertical_range();
+    (min_y.max(bottom)..=top)
+        .rev()
+        .find(|&y| {
+            world.block(BlockPosition([x, y, z])).is_some_and(|state| {
+                content::is_solid(state) || content::FluidKind::at(state).is_some()
+            })
+        })
+        .map_or(min_y, |y| y.saturating_add(1))
+}
+
 pub(crate) fn covered(world: &World<DenseSection>, [x, y, z]: [i32; 3]) -> bool {
-    let top = world
-        .bounds()
-        .map_or(y.saturating_add(32), |bounds| bounds.vertical_range()[1]);
-    (y.saturating_add(1)..=top).any(|above| {
-        world
-            .block(BlockPosition([x, above, z]))
-            .is_some_and(content::is_solid)
-    })
+    let above = y.saturating_add(1);
+    precipitation_floor(world, x, z, above) > above
 }
 
 pub(crate) fn rain_reaches(
@@ -162,8 +172,8 @@ impl Exposure {
     }
 
     /// Returns true once per continuous spell of wetness.
-    pub fn advance_wet(&mut self, tick: u64, immersed: bool, in_water: bool) -> bool {
-        if immersed {
+    pub fn advance_wet(&mut self, tick: u64, soaked: bool, in_water: bool) -> bool {
+        if soaked {
             self.wet
                 .get_or_insert(WetExposure {
                     since: tick,
@@ -227,6 +237,21 @@ mod tests {
         let day = WORLD_DAY_TICKS;
         assert!(!exposure.advance_wet(day, true, true));
         assert!(!exposure.advance_wet(day + HOUR + 1, true, true));
+    }
+
+    #[test]
+    fn roof_stops_precipitation_only_in_its_own_column() {
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        world
+            .apply(&[BlockEdit {
+                position: BlockPosition([2, 7, 2]),
+                state: STONE,
+            }])
+            .unwrap();
+        assert_eq!(precipitation_floor(&world, 2, 2, 0), 8);
+        assert!(covered(&world, [2, 3, 2]));
+        assert!(!covered(&world, [3, 3, 2]));
+        assert!(!covered(&world, [2, 8, 2]));
     }
 
     #[test]

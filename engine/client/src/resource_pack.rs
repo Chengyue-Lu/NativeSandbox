@@ -23,8 +23,8 @@ use zip::{ZipArchive, result::ZipError};
 
 use crate::materials::{
     ANIMAL_TILES, BIN_BODY_FACES, BIN_LATCH, BIN_LID_FACES, CRACK_STAGES, CRACK_START, CUBE_FACES,
-    ITEM_TILES, TILE_BYTES, TILE_EDGE, bin_tile_size, default_pixels, face_layer, flow_layer,
-    item_tile, seed_layer, surface_layer, wheat_layer,
+    ITEM_TILES, TILE_BYTES, TILE_EDGE, bin_tile_size, color_birch_leaves, default_pixels,
+    face_layer, flow_layer, item_tile, seed_layer, surface_layer, wheat_layer,
 };
 
 type PackResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -533,6 +533,7 @@ fn bake_pack<R: Read + Seek>(archives: &mut [ZipArchive<R>]) -> PackResult<PackP
     }
     bake_bin_atlas(archives, &mut pixels)?;
     bake_direct_tiles(archives, &mut pixels)?;
+    color_birch_leaves(&mut pixels);
     bake_farmland_tones(&mut pixels);
     bake_animal_skins(archives, &mut pixels)?;
     let mut surface_animations = Vec::new();

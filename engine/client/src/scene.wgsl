@@ -66,7 +66,7 @@ fn sky_color(ray: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn sky_fragment(pixel: SkyFragment) -> @location(0) vec4<f32> {
-    return vec4(precipitation(sky_color(normalize(pixel.ray)), pixel.position.xy, 1.0), 1.0);
+    return vec4(sky_color(normalize(pixel.ray)), 1.0);
 }
 
 struct Fragment {
@@ -162,6 +162,10 @@ fn bin_vertex(
         point.y = 0.625 + c * arm.x - s * arm.y;
         point.z = 0.9375 + s * arm.x + c * arm.y;
     }
+    if (flags & 2097152u) != 0u {
+        let t = mix(progress.x, progress.y, view.lighting.w);
+        point.z += 0.48 * t * t * (3.0 - 2.0 * t);
+    }
     let offset = point.xz - vec2<f32>(0.5);
     var rotated = offset;
     switch facing {
@@ -186,20 +190,51 @@ fn brightness(level: f32) -> f32 {
     return level / (4.0 - 3.0 * level);
 }
 
-fn precipitation(color: vec3<f32>, pixel: vec2<f32>, exposure: f32) -> vec3<f32> {
-    if view.viewport.w == 0.0 || view.clock.w > 0.0 || exposure < 0.5 {
-        return color;
-    }
+struct PrecipitationFragment {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) coordinates: vec2<f32>,
+    @location(1) @interpolate(flat) distance: f32,
+    @location(2) @interpolate(flat) phase: f32,
+}
+
+@vertex
+fn precipitation_vertex(
+    @builtin(vertex_index) index: u32,
+    @location(0) column: vec4<f32>,
+) -> PrecipitationFragment {
+    let corners = array<vec2<f32>, 6>(
+        vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
+        vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
+    );
+    let corner = corners[index];
+    let delta = column.xz - view.fog_camera.xz;
+    let distance = length(delta);
+    let right = vec2(delta.y, -delta.x) / max(distance, 0.001);
+    let position = column.xz + right * (corner.x - 0.5) * 0.95;
+    let y = mix(column.y, column.w, corner.y);
+    let phase = fract(sin(dot(column.xz, vec2(13.15, 79.31))) * 14285.13);
+    return PrecipitationFragment(
+        view.projection_view * vec4(position.x, y, position.y, 1.0),
+        vec2(corner.x, y), distance, phase,
+    );
+}
+
+@fragment
+fn precipitation_fragment(pixel: PrecipitationFragment) -> @location(0) vec4<f32> {
     let snow = view.viewport.w > 1.0;
-    let t = view.clock.x * 1200.0;
-    let tile = select(vec2(38.0, 75.0), vec2(51.0, 42.0), snow);
-    let p = pixel - vec2(t * 10.0 + select(pixel.y * 0.15, 0.0, snow), t * select(80.0, 12.0, snow));
-    let cell = floor(p / tile);
-    let phase = fract(sin(dot(cell, vec2(11.73, 93.89))) * 1274.36);
-    let local = fract(p / tile + vec2(phase, phase * 0.73));
-    let flake = local.x < select(0.033, 0.065, snow) && local.y < select(0.23, 0.080, snow);
-    let tint = select(vec3(0.60, 0.76, 0.86), vec3(0.93, 0.96, 1.0), snow);
-    return mix(color, tint, select(0.0, 0.43 * exposure, flake));
+    let seconds = view.clock.x * 1200.0 + view.lighting.w * 0.05;
+    let fall = pixel.coordinates.y * 0.83 + seconds * select(7.5, 1.3, snow) + pixel.phase * 19.0;
+    let bands = pixel.coordinates.x * 5.0 - fall * select(0.14, 0.02, snow);
+    let phase = fract(sin(dot(floor(vec2(bands, fall)), vec2(10.71, 34.51))) * 1324.31);
+    let x = abs(fract(bands) - (0.15 + phase * 0.70));
+    let y = fract(fall);
+    let drop = (1.0 - smoothstep(0.020, select(0.054, 0.16, snow), x))
+        * smoothstep(0.02, 0.09, y)
+        * (1.0 - smoothstep(0.12, select(0.38, 0.21, snow), y));
+    let distance_fade = smoothstep(0.7, 2.7, pixel.distance) * (1.0 - smoothstep(4.5, 8.0, pixel.distance));
+    let opacity = drop * distance_fade * view.lighting.y * select(0.29, 0.51, snow);
+    let tint = select(vec3(0.48, 0.64, 0.78), vec3(0.79, 0.89, 0.96), snow);
+    return vec4(tint * (0.45 + view.lighting.x * 0.55), opacity);
 }
 
 fn world_color(pixel: Fragment, crack_normal: vec3<f32>) -> vec4<f32> {
@@ -263,7 +298,7 @@ fn world_color(pixel: Fragment, crack_normal: vec3<f32>) -> vec4<f32> {
         let fog = smoothstep(fog_start, fog_end, sqrt(range_sq));
         color = mix(color, sky_color(normalize(ray)), fog);
     }
-    return vec4<f32>(precipitation(color, pixel.clip.xy, pixel.illumination.x), texel.a);
+    return vec4<f32>(color, texel.a);
 }
 
 @fragment

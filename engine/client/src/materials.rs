@@ -230,6 +230,10 @@ const STATUS_ART: &[(engine_core::StatusKind, &[u8])] = &[
         engine_core::StatusKind::Saturated,
         include_bytes!("../assets/t0/status-saturated.png"),
     ),
+    (
+        engine_core::StatusKind::WellRested,
+        include_bytes!("../assets/t0/status-exhausted.png"),
+    ),
 ];
 pub const PLAYER_SKIN_START: u32 = STATUS_START + STATUS_ART.len() as u32;
 pub const PLAYER_SKIN_TILES: u32 = 6 * 6;
@@ -440,6 +444,11 @@ pub fn status_icon(kind: engine_core::StatusKind) -> Option<u32> {
 }
 
 pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
+    let state = if state == engine_core::content::WOODEN_BOX {
+        PLANKS
+    } else {
+        state
+    };
     let state = if state <= MAX_MATERIAL_STATE {
         state
     } else {
@@ -561,6 +570,26 @@ pub(crate) fn bin_tile_size(layer: u32) -> [usize; 2] {
     } else {
         debug_assert!(BIN_LID_FACES[2..].contains(&layer));
         [14, 5]
+    }
+}
+
+pub(crate) fn color_birch_leaves(pixels: &mut [u8]) {
+    for (_, normal) in CUBE_FACES {
+        let source = surface_layer(LEAVES, normal, false) as usize * TILE_BYTES;
+        let target = surface_layer(BIRCH_LEAVES, normal, false) as usize * TILE_BYTES;
+        for offset in (0..TILE_BYTES).step_by(4) {
+            let [r, g, b, a] = pixels[source + offset..source + offset + 4]
+                .try_into()
+                .expect("RGBA leaf texel");
+            let tint =
+                |channel: u8, percent: u16| ((u16::from(channel) * percent / 100).min(255)) as u8;
+            pixels[target + offset..target + offset + 4].copy_from_slice(&[
+                tint(r, 122),
+                tint(g, 109),
+                tint(b, 94),
+                a,
+            ]);
+        }
     }
 }
 
@@ -1119,6 +1148,7 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
     pixels.resize(PLAYER_SKIN_START as usize * TILE_BYTES, 0);
     pixels.extend_from_slice(PLAYER_SKIN);
     install_opening_art(&mut pixels);
+    color_birch_leaves(&mut pixels);
     pixels
 }
 
