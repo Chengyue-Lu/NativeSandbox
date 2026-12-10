@@ -34,6 +34,7 @@ impl DryingWare {
         match self.item {
             Item::WetJar => Item::DryJar.block(),
             Item::WetPot => Item::DryPot.block(),
+            Item::WetBrick => Item::DryBrick.block(),
             _ => unreachable!("only wet vessels can dry"),
         }
     }

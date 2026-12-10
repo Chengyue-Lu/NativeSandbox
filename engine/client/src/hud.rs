@@ -126,6 +126,15 @@ impl Probe {
             probe.icon_tile = Some(tile);
         }
         if let Some(mode) = survival {
+            if let Some(pit) = mode.charcoal_pit(hit.block, game.world()) {
+                probe.name = "Charcoal pit".into();
+                probe.status = format!("{}   {}°C", pit.status, pit.temperature);
+                probe.progress = pit.progress;
+                probe
+                    .slots
+                    .extend(pit.contents.into_iter().flatten().map(Some));
+                probe.icon_tile = crate::materials::item_sprite(Item::Charcoal);
+            }
             if let Some(camp) = mode.campfire(hit.block) {
                 probe.name = camp.title.into();
                 probe.status = camp.status;
@@ -143,7 +152,11 @@ impl Probe {
             }
             if let Some(kiln) = mode.kiln(hit, game.world()) {
                 probe.name = "Small kiln".into();
-                probe.status = format!("{}   {}°C", kiln.status, kiln.temperature);
+                probe.status = if let Some(target) = kiln.target_temperature {
+                    format!("{}   {} / {target}°C", kiln.status, kiln.temperature)
+                } else {
+                    format!("{}   {}°C", kiln.status, kiln.temperature)
+                };
                 probe.progress = kiln.progress;
                 probe.slots.extend_from_slice(&kiln.contents);
             }
@@ -2565,7 +2578,18 @@ pub fn compose(
         } else {
             canvas.text(x, line(105.0), "Complete both to open Farming.", TEXT);
         }
-        canvas.text(x, line(152.0), "[ or ] Status    Tab to close", MUTED);
+        if progress.first_charcoal.is_some() || progress.first_refractory_bricks.is_some() {
+            let achievement = match (
+                progress.first_charcoal.is_some(),
+                progress.first_refractory_bricks.is_some(),
+            ) {
+                (true, true) => "Charcoal and refractory bricks made",
+                (true, false) => "First charcoal collected",
+                _ => "First refractory bricks fired",
+            };
+            canvas.text(x, line(137.0), achievement, ACTIVE);
+        }
+        canvas.text(x, line(155.0), "[ or ] Status    Tab to close", MUTED);
     } else if let Some((recipe, item)) = recipes {
         let line = 11.0 * scale;
         let [x, panel_width] = recipe_panel(width, scale);

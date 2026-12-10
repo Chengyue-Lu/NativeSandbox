@@ -11,6 +11,7 @@ use crate::{
     WorldSound,
     camp::{CampTransfer, Campfire, CampfireView, PlacedJar, WaterPortions},
     ceramics::DryingWare,
+    charcoal::{CharcoalPit, CharcoalView, PitTransfer, pit_log},
     content::{
         ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, BIRCH_LOG, BIRCH_PLANKS, COAL_ORE, COBBLESTONE,
         DIRT, FARMLAND, FERN, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER,
@@ -241,6 +242,10 @@ pub struct StoneAgeProgress {
     pub first_sown: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pottery: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_charcoal: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_refractory_bricks: Option<BlockPosition>,
 }
 
 impl StoneAgeProgress {
@@ -249,7 +254,10 @@ impl StoneAgeProgress {
     }
 
     fn empty(&self) -> bool {
-        self.first_sown.is_none() && self.first_pottery.is_none()
+        self.first_sown.is_none()
+            && self.first_pottery.is_none()
+            && self.first_charcoal.is_none()
+            && self.first_refractory_bricks.is_none()
     }
 }
 
@@ -277,6 +285,8 @@ pub struct Survival {
     drying_ware: Vec<DryingWare>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     kilns: Vec<Kiln>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    charcoal_pits: Vec<CharcoalPit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     campfires: Vec<Campfire>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -339,6 +349,7 @@ impl Survival {
             bench_work: Vec::new(),
             drying_ware: Vec::new(),
             kilns: Vec::new(),
+            charcoal_pits: Vec::new(),
             campfires: Vec::new(),
             jars: Vec::new(),
             raw_drinks: 0,
@@ -402,6 +413,110 @@ impl Survival {
         self.campfire_index(at)
             .ok()
             .map(|index| self.campfires[index].view())
+    }
+
+    pub fn charcoal_pit(
+        &self,
+        at: BlockPosition,
+        world: &World<DenseSection>,
+    ) -> Option<CharcoalView> {
+        self.charcoal_index(at)
+            .ok()
+            .map(|index| self.charcoal_pits[index].view(world))
+    }
+
+    pub fn can_start_charcoal(&self, hit: RayHit, item: Item, world: &World<DenseSection>) -> bool {
+        self.crafting.is_stone_age() && pit_log(item) && CharcoalPit::site(hit, world).is_some()
+    }
+
+    fn charcoal_index(&self, at: BlockPosition) -> Result<usize, usize> {
+        self.charcoal_pits
+            .binary_search_by_key(&at, |pit| pit.position)
+    }
+
+    fn use_charcoal_pit(
+        &mut self,
+        index: usize,
+        slot: HeldSlot,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+        sounds: &mut Vec<WorldSound>,
+    ) -> Result<&'static str, &'static str> {
+        let mut trial = self.charcoal_pits[index].clone();
+        let (transfer, label) = trial.use_item(self.held(slot).map(|stack| stack.item), world)?;
+        let position = trial.position;
+        match transfer {
+            PitTransfer::None => {}
+            PitTransfer::Consume => Stack::take_from(self.held_mut(slot), 1),
+            PitTransfer::WearDrill => {
+                Stack::wear_entry(self.held_mut(slot));
+                sounds.push(WorldSound {
+                    position,
+                    cue: SoundCue::Ignite,
+                });
+            }
+            PitTransfer::Take(stack) | PitTransfer::Collect(stack) => {
+                let mut inventory = self.inventory.clone();
+                if inventory.deposit(stack) != 0 {
+                    return Err("Inventory is full");
+                }
+                self.inventory = inventory;
+                if matches!(transfer, PitTransfer::Collect(_)) {
+                    self.charcoal_pits.remove(index);
+                    self.rules.apply(
+                        world,
+                        changed,
+                        &[BlockEdit {
+                            position,
+                            state: AIR,
+                        }],
+                    );
+                    self.stone_age_progress
+                        .first_charcoal
+                        .get_or_insert(position);
+                    return Ok(label);
+                }
+            }
+        }
+        let state = trial.state();
+        self.charcoal_pits[index] = trial;
+        if world.block(position) != Some(state) {
+            self.rules
+                .apply(world, changed, &[BlockEdit { position, state }]);
+        }
+        Ok(label)
+    }
+
+    fn tick_charcoal(
+        &mut self,
+        tick: u64,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) {
+        if self.charcoal_pits.is_empty() || !tick.is_multiple_of(20) {
+            return;
+        }
+        let overcast = Weather::at(self.seed, tick).kind == WeatherKind::Overcast;
+        for pit in &mut self.charcoal_pits {
+            let old_state = pit.state();
+            let position = pit.position;
+            if world.block(position) != Some(old_state) {
+                continue;
+            }
+            let rain = overcast && rain_reaches(world, self.seed, tick, position);
+            let ambient = air_temperature(self.seed, tick, position, covered(world, position.0));
+            pit.advance(world, rain, ambient);
+            if old_state != pit.state() {
+                self.rules.apply(
+                    world,
+                    changed,
+                    &[BlockEdit {
+                        position,
+                        state: pit.state(),
+                    }],
+                );
+            }
+        }
     }
 
     pub fn jar_water(&self, at: BlockPosition) -> Option<WaterPortions> {
@@ -561,12 +676,17 @@ impl Survival {
     }
 
     fn kiln_index(&self, hit: RayHit) -> Option<usize> {
-        let center = hit.block.checked_offset(hit.face)?;
-        let index = self
-            .kilns
-            .binary_search_by_key(&center, |kiln| kiln.center)
-            .ok()?;
-        self.kilns[index].accessed_by(hit).then_some(index)
+        let at = |direction| {
+            let center = hit.block.checked_offset(direction)?;
+            self.kilns
+                .binary_search_by_key(&center, |kiln| kiln.center)
+                .ok()
+        };
+        at(hit.face)
+            .filter(|&index| self.kilns[index].accessed_by(hit))
+            .or_else(|| {
+                at(hit.face.map(|axis| -axis)).filter(|&index| self.kilns[index].mouth_is(hit))
+            })
     }
 
     fn kiln_action(
@@ -581,12 +701,20 @@ impl Survival {
         if !kiln.intact(world) {
             return Err("Check the kiln walls and opening");
         }
-        if let Some(output) = kiln.output() {
-            if self.inventory.deposit(Stack::new(output, 1)) != 0 {
+        if let Some(output) = kiln.output_stack() {
+            let mut inventory = self.inventory.clone();
+            if inventory.deposit(output) != 0 {
                 return Err("Inventory is full");
             }
+            self.inventory = inventory;
             kiln.take_output();
-            return Ok("Ceramic vessel taken");
+            return Ok(
+                if matches!(output.item, Item::FiredBrick | Item::RefractoryBrick) {
+                    "Fired bricks taken"
+                } else {
+                    "Ceramic vessel taken"
+                },
+            );
         }
         match selected {
             Some(Item::FireDrill) => {
@@ -603,6 +731,7 @@ impl Survival {
                 Stack::take_from(self.held_mut(slot), 1);
                 Ok(message)
             }
+            None if kiln.extinguish() => Ok("Kiln extinguished"),
             None => Ok(kiln.view(world).status),
         }
     }
@@ -635,7 +764,12 @@ impl Survival {
                         .first_pottery
                         .get_or_insert(kiln.center);
                 }
-                None => {}
+                Some(KilnChange::FinishBricks { refractory: true }) => {
+                    self.stone_age_progress
+                        .first_refractory_bricks
+                        .get_or_insert(kiln.center);
+                }
+                Some(KilnChange::FinishBricks { refractory: false }) | None => {}
             }
         }
     }
@@ -1229,6 +1363,16 @@ impl Survival {
                 .sleep
                 .is_none_or(|sleep| self.is_alive() && sleep.bed().intact(world))
             && self.kilns.iter().all(Kiln::valid)
+            && self.charcoal_pits.iter().all(|pit| {
+                pit.valid()
+                    && world
+                        .block(pit.position)
+                        .is_none_or(|state| state == pit.state())
+            })
+            && self
+                .charcoal_pits
+                .windows(2)
+                .all(|pair| pair[0].position < pair[1].position)
             && self.campfires.iter().all(|camp| {
                 camp.valid()
                     && world
@@ -1430,6 +1574,15 @@ impl Survival {
                             }
                             Err(label) => (Outcome::SurvivalMessage(label), None),
                         };
+                    }
+                    HeldUse::Interact
+                        if world.block(hit.block) == Some(crate::content::CHARCOAL_LIT)
+                            && self
+                                .held(slot)
+                                .is_some_and(|stack| stack.item == Item::Dirt)
+                            && player.overlaps(hit.block) =>
+                    {
+                        Err("Step out before covering the charcoal pit")
                     }
                     HeldUse::Interact => self.interact(slot, hit, tick, world, changed, sounds),
                     HeldUse::Till => self.till(slot, hit.block, world, changed).inspect(|_| {
@@ -1833,8 +1986,31 @@ impl Survival {
             );
             return Ok("Fire extinguished");
         }
+        let pit_loot = if let Ok(index) = self.charcoal_index(block) {
+            let pit = &mut self.charcoal_pits[index];
+            let Some(loot) = pit.take_down()? else {
+                self.rules.apply(
+                    world,
+                    changed,
+                    &[BlockEdit {
+                        position: block,
+                        state: pit.state(),
+                    }],
+                );
+                return Ok("Charcoal pit extinguished");
+            };
+            if loot.iter().any(|stack| stack.item == Item::Charcoal) {
+                self.stone_age_progress.first_charcoal.get_or_insert(block);
+            }
+            self.charcoal_pits.remove(index);
+            Some(loot)
+        } else {
+            None
+        };
         let broken_bed = Bed::from_part(block, state);
-        let mut produce = if broken_bed.is_some() {
+        let mut produce = if let Some(loot) = pit_loot {
+            loot
+        } else if broken_bed.is_some() {
             vec![Stack::new(Item::StrawBed, 1)]
         } else if let Some(loot) = camp_loot {
             loot.into_iter().collect()
@@ -1925,6 +2101,16 @@ impl Survival {
             });
         }
         self.rules.apply(world, changed, &edits);
+        if matches!(
+            state,
+            crate::content::WET_ADOBE | crate::content::FIRED_ADOBE
+        ) && let Some(index) = self.kilns.iter().position(|kiln| {
+            let walls = kiln.walls();
+            walls.contains(&block) && walls.into_iter().all(|wall| world.block(wall) == Some(AIR))
+        }) {
+            let kiln = self.kilns.remove(index);
+            produce.extend(kiln.contents_on_teardown());
+        }
         self.placed_logs.remove(&block);
         self.seasonal_snow.remove(&block);
         self.crops.retain(|crop| crop.position != block);
@@ -2114,6 +2300,32 @@ impl Survival {
         if let Ok(index) = self.campfire_index(hit.block) {
             return self.use_campfire(index, slot, world, changed, sounds);
         }
+        if let Ok(index) = self.charcoal_index(hit.block) {
+            return self.use_charcoal_pit(index, slot, world, changed, sounds);
+        }
+        if self.crafting.is_stone_age()
+            && let Some(wood) = self
+                .held(slot)
+                .map(|stack| stack.item)
+                .filter(|item| pit_log(*item))
+            && let Some(position) = CharcoalPit::site(hit, world)
+        {
+            let Err(index) = self.charcoal_index(position) else {
+                return Err("This charcoal pit is already in use");
+            };
+            let pit = CharcoalPit::new(position, wood);
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position,
+                    state: pit.state(),
+                }],
+            );
+            self.charcoal_pits.insert(index, pit);
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok("First log added to the charcoal pit");
+        }
         if let Ok(index) = self.jar_index(hit.block) {
             return self.use_jar(index, slot, world, changed);
         }
@@ -2272,6 +2484,16 @@ impl Survival {
             hit.block.checked_offset(hit.face)
         }
         .ok_or("Placement is outside the world")?;
+        let patched_kiln = if state == crate::content::WET_ADOBE {
+            self.kilns
+                .iter()
+                .position(|kiln| kiln.walls().contains(&position))
+        } else {
+            None
+        };
+        if let Some(index) = patched_kiln {
+            self.kilns[index].check_patch()?;
+        }
         if held.item == Item::StrawBed {
             let bed = Bed::toward(position, player);
             let parts = bed.edits().ok_or("Placement is outside the world")?;
@@ -2314,6 +2536,9 @@ impl Survival {
         }
         let edit = BlockEdit { position, state };
         self.rules.apply(world, changed, &[edit]);
+        if let Some(index) = patched_kiln {
+            self.kilns[index].patch(position);
+        }
         if wood_pile {
             let index = self.campfire_index(position).unwrap_err();
             self.campfires.insert(index, Campfire::new(position));
@@ -2991,6 +3216,7 @@ impl Survival {
         self.tick_drying_ware(tick, world, changed);
         self.tick_kilns(tick, world, changed);
         self.tick_campfires(tick, world, changed);
+        self.tick_charcoal(tick, world, changed);
         for furnace in &mut self.furnaces {
             furnace.tick(self.smelter_module);
         }
@@ -3132,6 +3358,7 @@ impl Survival {
                     wet |= FluidKind::at(state) == Some(FluidKind::Water);
                     touching_fire |= state == FIRE
                         || crate::content::lit_campfire(state)
+                        || state == crate::content::CHARCOAL_LIT
                         || FluidKind::at(state) == Some(FluidKind::Lava);
                 }
             }

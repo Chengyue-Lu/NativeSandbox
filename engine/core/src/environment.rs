@@ -68,6 +68,15 @@ pub(crate) fn air_temperature(seed: u64, tick: u64, at: BlockPosition, sheltered
     (base + season - altitude + daylight + weather + insulation).clamp(-30, 39)
 }
 
+pub(crate) fn cool_worksite(temperature: u16, ambient: i16) -> u16 {
+    let rate = match ambient {
+        ..=9 => 8,
+        26.. => 5,
+        _ => 6,
+    };
+    temperature.saturating_sub(rate).max(ambient.max(0) as u16)
+}
+
 pub(crate) fn radiant_heat(
     world: &World<DenseSection>,
     source: BlockPosition,

@@ -167,7 +167,15 @@ pub const CAMPFIRE_POT_TWO: BlockState = CAMPFIRE_POT_ONE_LIT + 1;
 pub const CAMPFIRE_POT_TWO_LIT: BlockState = CAMPFIRE_POT_TWO + 1;
 pub const STRAW_BED: BlockState = CAMPFIRE_POT_TWO_LIT + 1;
 pub const STRAW_BED_LAST: BlockState = STRAW_BED + 7;
-pub const LAST_BLOCK: BlockState = STRAW_BED_LAST;
+pub const CHARCOAL_LOGS: BlockState = STRAW_BED_LAST + 1;
+pub const CHARCOAL_LIT: BlockState = CHARCOAL_LOGS + 1;
+pub const CHARCOAL_COVER: BlockState = CHARCOAL_LIT + 1;
+pub const CHARCOAL_EXPOSED: BlockState = CHARCOAL_COVER + 1;
+pub const WET_BRICKS: BlockState = CHARCOAL_EXPOSED + 1;
+pub const DRY_BRICKS: BlockState = WET_BRICKS + 1;
+pub const FIRED_BRICKS: BlockState = DRY_BRICKS + 1;
+pub const REFRACTORY_BRICKS: BlockState = FIRED_BRICKS + 1;
+pub const LAST_BLOCK: BlockState = REFRACTORY_BRICKS;
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -373,6 +381,14 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:straw_bed_head_south",
     "sandbox:straw_bed_foot_west",
     "sandbox:straw_bed_head_west",
+    "sandbox:charcoal_logs",
+    "sandbox:charcoal_lit",
+    "sandbox:charcoal_cover",
+    "sandbox:charcoal_exposed",
+    "sandbox:wet_brick",
+    "sandbox:dry_brick",
+    "sandbox:fired_brick",
+    "sandbox:refractory_brick",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -424,6 +440,7 @@ pub fn is_solid(state: BlockState) -> bool {
         && !is_clay_blank(state)
         && !is_campfire(state)
         && state != CERAMIC_JAR
+        && !matches!(state, CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_EXPOSED)
         && FluidKind::at(state).is_none()
 }
 
@@ -445,8 +462,12 @@ pub const fn lit_campfire(state: BlockState) -> bool {
 pub fn is_clay_blank(state: BlockState) -> bool {
     matches!(
         state,
-        WET_JAR_BLOCK | WET_POT_BLOCK | DRY_JAR_BLOCK | DRY_POT_BLOCK
+        WET_JAR_BLOCK | WET_POT_BLOCK | DRY_JAR_BLOCK | DRY_POT_BLOCK | WET_BRICKS | DRY_BRICKS
     )
+}
+
+pub const fn is_charcoal_pit(state: BlockState) -> bool {
+    matches!(state, CHARCOAL_LOGS..=CHARCOAL_EXPOSED)
 }
 
 pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
@@ -493,6 +514,9 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
             [[0.34375, 0.0, 0.34375], [0.65625, 0.5, 0.65625]]
         }
         WET_POT_BLOCK | DRY_POT_BLOCK => [[0.1875, 0.0, 0.1875], [0.8125, 0.375, 0.8125]],
+        WET_BRICKS | DRY_BRICKS => [[0.1875, 0.0, 0.25], [0.8125, 0.1875, 0.75]],
+        CHARCOAL_LOGS | CHARCOAL_LIT => [[0.0; 3], [1.0, 0.25, 1.0]],
+        CHARCOAL_EXPOSED => [[0.0; 3], [1.0, 0.25, 1.0]],
         CAMPFIRE | CAMPFIRE_LIT => [[0.04, 0.0, 0.04], [0.96, 0.34, 0.96]],
         state if is_campfire(state) => [[0.0; 3], [1.0, 0.875, 1.0]],
         _ => {
@@ -793,6 +817,10 @@ items! {
     RoastedEgg,
     RoastedMutton,
     StrawBed,
+    WetBrick,
+    DryBrick,
+    FiredBrick,
+    RefractoryBrick,
 }
 
 impl Item {
@@ -968,6 +996,10 @@ impl Item {
             Self::RoastedEgg => "Roasted egg",
             Self::RoastedMutton => "Roasted mutton",
             Self::StrawBed => "Straw bed",
+            Self::WetBrick => "Wet clay brick",
+            Self::DryBrick => "Dry clay brick",
+            Self::FiredBrick => "Fired brick",
+            Self::RefractoryBrick => "Refractory brick",
         }
     }
 
@@ -1029,6 +1061,10 @@ impl Item {
             Self::FiredAdobe => Some(FIRED_ADOBE),
             Self::CeramicJar => Some(CERAMIC_JAR),
             Self::StrawBed => Some(STRAW_BED),
+            Self::WetBrick => Some(WET_BRICKS),
+            Self::DryBrick => Some(DRY_BRICKS),
+            Self::FiredBrick => Some(FIRED_BRICKS),
+            Self::RefractoryBrick => Some(REFRACTORY_BRICKS),
             Self::BirchPlanks => Some(BIRCH_PLANKS),
             Self::BirchSapling => Some(BIRCH_SAPLING),
             Self::Dandelion => Some(DANDELION),
@@ -1060,6 +1096,7 @@ impl Item {
         match self {
             Self::WetJar => Some(2400),
             Self::WetPot => Some(3600),
+            Self::WetBrick => Some(3600),
             _ => None,
         }
     }
@@ -1234,6 +1271,10 @@ pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
         ("sandbox:roasted_egg", Some(Item::RoastedEgg)),
         ("sandbox:roasted_mutton", Some(Item::RoastedMutton)),
         ("sandbox:straw_bed", Some(Item::StrawBed)),
+        ("sandbox:wet_brick", Some(Item::WetBrick)),
+        ("sandbox:dry_brick", Some(Item::DryBrick)),
+        ("sandbox:fired_brick", Some(Item::FiredBrick)),
+        ("sandbox:refractory_brick", Some(Item::RefractoryBrick)),
         ("sandbox:stone_hoe", Some(Item::Hoe)),
         ("sandbox:seeds", Some(Item::Seeds)),
     ];

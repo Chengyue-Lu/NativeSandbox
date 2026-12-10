@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AIR, BlockPosition, BlockState, DenseSection, RayHit, World,
     content::{FIRED_ADOBE, Item, Stack, WET_ADOBE},
+    environment::cool_worksite,
 };
 
 const DRY_SECONDS: u16 = 180;
@@ -10,7 +11,10 @@ const SET_SECONDS: u16 = 120;
 const AMBIENT: u16 = 20;
 const HANDLING: u16 = 40;
 const FIRING_TEMPERATURE: u16 = 620;
+const REFRACTORY_TEMPERATURE: u16 = 880;
 const FUEL_SECONDS: u16 = 130;
+const REPAIR_DRY_SECONDS: u16 = 180;
+const REPAIR_FIRE_SECONDS: u16 = 60;
 const FRONT_FACES: [[i32; 3]; 4] = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -29,6 +33,88 @@ enum Stage {
 pub(crate) enum KilnChange {
     SetWalls,
     FinishVessel,
+    FinishBricks { refractory: bool },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+enum RepairStage {
+    Drying,
+    Ready,
+    Setting,
+    Cooling,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Repair {
+    walls: u8,
+    stage: RepairStage,
+    elapsed: u16,
+    fuel: Option<Item>,
+    tinder: Option<Item>,
+    burning: bool,
+}
+
+impl Repair {
+    fn new(walls: u8) -> Self {
+        Self {
+            walls,
+            stage: RepairStage::Drying,
+            elapsed: 0,
+            fuel: None,
+            tinder: None,
+            burning: false,
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.walls != 0
+            && self.walls < 32
+            && self
+                .fuel
+                .is_none_or(|wood| matches!(wood, Item::Log | Item::BirchLog))
+            && self
+                .tinder
+                .is_none_or(|tinder| matches!(tinder, Item::Bark | Item::T0Leaf))
+            && (!self.burning || self.stage == RepairStage::Setting)
+            && match self.stage {
+                RepairStage::Drying => self.elapsed < REPAIR_DRY_SECONDS,
+                RepairStage::Setting => self.elapsed < REPAIR_FIRE_SECONDS,
+                _ => self.elapsed == 0,
+            }
+    }
+
+    fn insert(&mut self, item: Item) -> Result<&'static str, &'static str> {
+        match (self.stage, item) {
+            (RepairStage::Ready, Item::Log | Item::BirchLog) if self.fuel.is_none() => {
+                self.fuel = Some(item);
+                Ok("Repair fuel loaded")
+            }
+            (RepairStage::Ready | RepairStage::Setting, Item::Bark | Item::T0Leaf)
+                if !self.burning && self.tinder.is_none() =>
+            {
+                self.tinder = Some(item);
+                Ok("Repair tinder loaded")
+            }
+            _ => Err("The repair needs dry patches, one log and tinder"),
+        }
+    }
+
+    fn ignite(&mut self) -> Result<&'static str, &'static str> {
+        if self.tinder.is_none() || self.burning {
+            return Err("Load tinder before firing the repair");
+        }
+        match self.stage {
+            RepairStage::Ready if self.fuel.is_some() => {
+                self.fuel = None;
+                self.stage = RepairStage::Setting;
+            }
+            RepairStage::Setting => {}
+            _ => return Err("Dry the repair and load one log"),
+        }
+        self.tinder = None;
+        self.burning = true;
+        Ok("Kiln repair lit")
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -44,12 +130,19 @@ pub(crate) struct Kiln {
     burning: bool,
     tinder: Option<Item>,
     vessel: Option<Item>,
+    #[serde(default)]
+    bricks: u8,
+    #[serde(default)]
+    refractory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repair: Option<Repair>,
 }
 
 pub struct KilnView {
     pub status: &'static str,
     pub temperature: u16,
     pub progress: Option<f32>,
+    pub target_temperature: Option<u16>,
     pub contents: [Option<Stack>; 3],
 }
 
@@ -73,6 +166,9 @@ impl Kiln {
                         burning: false,
                         tinder: None,
                         vessel: None,
+                        bricks: 0,
+                        refractory: false,
+                        repair: None,
                     };
                     kiln.intact(world).then_some(kiln)
                 })
@@ -88,7 +184,13 @@ impl Kiln {
         })
     }
 
-    fn wall_state(&self) -> BlockState {
+    fn wall_state(&self, wall: usize) -> BlockState {
+        if let Some(repair) = &self.repair
+            && repair.stage != RepairStage::Cooling
+            && repair.walls & (1 << wall) != 0
+        {
+            return WET_ADOBE;
+        }
         match self.stage {
             Stage::Drying | Stage::SetReady | Stage::Setting => WET_ADOBE,
             _ => FIRED_ADOBE,
@@ -105,12 +207,48 @@ impl Kiln {
             && self
                 .walls()
                 .into_iter()
-                .all(|wall| world.block(wall) == Some(self.wall_state()))
+                .enumerate()
+                .all(|(index, wall)| world.block(wall) == Some(self.wall_state(index)))
     }
 
     pub fn accessed_by(&self, hit: RayHit) -> bool {
         hit.face == self.front
             && self.center.checked_offset(self.front.map(|axis| -axis)) == Some(hit.block)
+    }
+
+    pub fn mouth_is(&self, hit: RayHit) -> bool {
+        hit.face == self.front && self.center.checked_offset(self.front) == Some(hit.block)
+    }
+
+    pub fn check_patch(&self) -> Result<(), &'static str> {
+        if self.temperature > HANDLING {
+            return Err("Let the kiln cool before repairing the wall");
+        }
+        Ok(())
+    }
+
+    pub fn patch(&mut self, at: BlockPosition) {
+        if matches!(self.stage, Stage::Drying | Stage::SetReady | Stage::Setting) {
+            self.stage = Stage::Drying;
+            self.elapsed = 0;
+            self.burning = false;
+            return;
+        }
+        let Some(index) = self.walls().iter().position(|&wall| wall == at) else {
+            return;
+        };
+        let previous = self
+            .repair
+            .take()
+            .filter(|repair| repair.stage != RepairStage::Cooling);
+        let mut repair =
+            Repair::new(previous.as_ref().map_or(0, |repair| repair.walls) | (1 << index));
+        if let Some(previous) = previous {
+            repair.fuel = previous.fuel;
+            repair.tinder = previous.tinder;
+        }
+        self.repair = Some(repair);
+        self.burning = false;
     }
 
     pub fn valid(&self) -> bool {
@@ -123,6 +261,12 @@ impl Kiln {
             && self.queued <= 3
             && self.burn_left <= FUEL_SECONDS
             && self.temperature <= 920
+            && self.repair.as_ref().is_none_or(Repair::valid)
+            && if self.vessel == Some(Item::DryBrick) {
+                (1..=2).contains(&self.bricks) && (self.stage == Stage::Ready || self.bricks == 2)
+            } else {
+                self.bricks == 0 && !self.refractory
+            }
             && self
                 .fuel
                 .is_none_or(|fuel| matches!(fuel, Item::Log | Item::BirchLog | Item::Charcoal))
@@ -130,17 +274,22 @@ impl Kiln {
                 .tinder
                 .is_none_or(|tinder| matches!(tinder, Item::Bark | Item::T0Leaf))
             && match self.stage {
-                Stage::Ready => self
-                    .vessel
-                    .is_none_or(|item| matches!(item, Item::DryJar | Item::DryPot)),
-                Stage::Firing | Stage::Cooling | Stage::Finished => self
-                    .vessel
-                    .is_some_and(|item| matches!(item, Item::DryJar | Item::DryPot)),
+                Stage::Ready => self.vessel.is_none_or(|item| {
+                    matches!(item, Item::DryJar | Item::DryPot | Item::DryBrick)
+                }),
+                Stage::Firing | Stage::Cooling | Stage::Finished => {
+                    self.vessel.is_some_and(|item| {
+                        matches!(item, Item::DryJar | Item::DryPot | Item::DryBrick)
+                    })
+                }
                 _ => self.vessel.is_none(),
             }
     }
 
     pub fn insert(&mut self, item: Item) -> Result<&'static str, &'static str> {
+        if let Some(repair) = &mut self.repair {
+            return repair.insert(item);
+        }
         match item {
             Item::Log | Item::BirchLog | Item::Charcoal => {
                 let wood = item != Item::Charcoal;
@@ -164,8 +313,10 @@ impl Kiln {
                 Ok("Kiln fuel loaded")
             }
             Item::Bark | Item::T0Leaf => {
-                if !matches!(self.stage, Stage::SetReady | Stage::Ready | Stage::Firing)
-                    || self.tinder.is_some()
+                if !matches!(
+                    self.stage,
+                    Stage::SetReady | Stage::Setting | Stage::Ready | Stage::Firing
+                ) || self.tinder.is_some()
                     || self.burning
                 {
                     return Err("The kiln cannot accept tinder now");
@@ -180,11 +331,25 @@ impl Kiln {
                 self.vessel = Some(item);
                 Ok("Dry vessel loaded")
             }
-            _ => Err("Select fuel, tinder, a dry vessel or the fire drill"),
+            Item::DryBrick => {
+                if self.stage != Stage::Ready
+                    || self.bricks >= 2
+                    || self.vessel.is_some_and(|item| item != Item::DryBrick)
+                {
+                    return Err("A cool, empty kiln holds two dry bricks");
+                }
+                self.vessel = Some(item);
+                self.bricks += 1;
+                Ok("Dry brick loaded")
+            }
+            _ => Err("Select fuel, tinder, a dry blank or the fire drill"),
         }
     }
 
     pub fn ignite(&mut self) -> Result<&'static str, &'static str> {
+        if let Some(repair) = &mut self.repair {
+            return repair.ignite();
+        }
         if self.tinder.is_none() || self.burning {
             return Err("Load tinder before igniting");
         }
@@ -196,6 +361,7 @@ impl Kiln {
             }
             Stage::Ready
                 if self.vessel.is_some()
+                    && (self.vessel != Some(Item::DryBrick) || self.bricks == 2)
                     && self.queued
                         >= if self.fuel == Some(Item::Charcoal) {
                             3
@@ -203,9 +369,12 @@ impl Kiln {
                             2
                         } =>
             {
+                self.refractory =
+                    self.vessel == Some(Item::DryBrick) && self.fuel == Some(Item::Charcoal);
                 self.stage = Stage::Firing;
             }
-            Stage::Firing if self.queued > 0 => {}
+            Stage::Setting => {}
+            Stage::Firing if self.queued > 0 || self.burn_left > 0 => {}
             _ => return Err("The kiln needs fuel and the current stage's load"),
         }
         self.tinder = None;
@@ -213,18 +382,44 @@ impl Kiln {
         Ok("Kiln lit")
     }
 
+    pub fn extinguish(&mut self) -> bool {
+        let burning = self
+            .repair
+            .as_mut()
+            .map_or(&mut self.burning, |repair| &mut repair.burning);
+        std::mem::take(burning)
+    }
+
     fn duration(&self) -> u16 {
-        if self.vessel == Some(Item::DryPot) {
+        if self.refractory {
+            330
+        } else if self.vessel == Some(Item::DryPot) {
             350
         } else {
             300
         }
     }
 
+    fn firing_temperature(&self) -> u16 {
+        if self.refractory {
+            REFRACTORY_TEMPERATURE
+        } else {
+            FIRING_TEMPERATURE
+        }
+    }
+
     pub fn advance(&mut self, intact: bool, rain: bool, ambient: i16) -> Option<KilnChange> {
         if !intact {
             self.cool(ambient);
+            if self.temperature <= HANDLING
+                && (self.repair.is_some() || matches!(self.stage, Stage::Setting | Stage::Firing))
+            {
+                self.extinguish();
+            }
             return None;
+        }
+        if let Some(repair) = self.repair.take() {
+            return self.advance_repair(repair, rain, ambient);
         }
         match self.stage {
             Stage::Drying if !rain => {
@@ -235,6 +430,10 @@ impl Kiln {
                 }
             }
             Stage::Setting => {
+                if !self.burning {
+                    self.cool(ambient);
+                    return None;
+                }
                 self.temperature = (self.temperature + 50).min(220);
                 self.elapsed += 1;
                 if self.elapsed == SET_SECONDS {
@@ -245,7 +444,11 @@ impl Kiln {
                 }
             }
             Stage::Firing => {
-                if self.burning && self.burn_left == 0 && self.queued != 0 {
+                if !self.burning {
+                    self.cool(ambient);
+                    return None;
+                }
+                if self.burn_left == 0 && self.queued != 0 {
                     self.queued -= 1;
                     self.burn_left = FUEL_SECONDS;
                 }
@@ -261,7 +464,7 @@ impl Kiln {
                     760
                 };
                 self.temperature = (self.temperature + 50).min(ceiling);
-                if self.temperature >= FIRING_TEMPERATURE {
+                if self.temperature >= self.firing_temperature() {
                     self.elapsed += 1;
                 }
                 if self.elapsed == self.duration() {
@@ -276,7 +479,13 @@ impl Kiln {
                 if self.temperature <= HANDLING {
                     if self.stage == Stage::Cooling {
                         self.stage = Stage::Finished;
-                        return Some(KilnChange::FinishVessel);
+                        return Some(if self.bricks != 0 {
+                            KilnChange::FinishBricks {
+                                refractory: self.refractory,
+                            }
+                        } else {
+                            KilnChange::FinishVessel
+                        });
                     }
                     self.stage = Stage::Ready;
                 }
@@ -286,16 +495,45 @@ impl Kiln {
         None
     }
 
+    fn advance_repair(
+        &mut self,
+        mut repair: Repair,
+        rain: bool,
+        ambient: i16,
+    ) -> Option<KilnChange> {
+        let mut change = None;
+        match repair.stage {
+            RepairStage::Drying if !rain => {
+                repair.elapsed += 1;
+                if repair.elapsed == REPAIR_DRY_SECONDS {
+                    repair.elapsed = 0;
+                    repair.stage = RepairStage::Ready;
+                }
+            }
+            RepairStage::Setting if repair.burning => {
+                self.temperature = (self.temperature + 50).min(220);
+                repair.elapsed += 1;
+                if repair.elapsed == REPAIR_FIRE_SECONDS {
+                    repair.elapsed = 0;
+                    repair.burning = false;
+                    repair.stage = RepairStage::Cooling;
+                    change = Some(KilnChange::SetWalls);
+                }
+            }
+            RepairStage::Cooling => {
+                self.cool(ambient);
+                if self.temperature <= HANDLING {
+                    return None;
+                }
+            }
+            _ => self.cool(ambient),
+        }
+        self.repair = Some(repair);
+        change
+    }
+
     fn cool(&mut self, ambient: i16) {
-        let rate = match ambient {
-            ..=9 => 8,
-            26.. => 5,
-            _ => 6,
-        };
-        self.temperature = self
-            .temperature
-            .saturating_sub(rate)
-            .max(ambient.max(0) as u16);
+        self.temperature = cool_worksite(self.temperature, ambient);
     }
 
     pub fn radiant_output(&self) -> i16 {
@@ -303,20 +541,61 @@ impl Kiln {
     }
 
     pub fn output(&self) -> Option<Item> {
-        if self.stage != Stage::Finished {
+        if self.stage != Stage::Finished || self.repair.is_some() {
             return None;
         }
-        self.vessel.map(|vessel| {
-            if vessel == Item::DryPot {
-                Item::CeramicPot
-            } else {
-                Item::CeramicJar
-            }
+        self.batch_result()
+    }
+
+    fn batch_result(&self) -> Option<Item> {
+        self.vessel.map(|vessel| match vessel {
+            Item::DryBrick if self.refractory => Item::RefractoryBrick,
+            Item::DryBrick => Item::FiredBrick,
+            Item::DryPot => Item::CeramicPot,
+            _ => Item::CeramicJar,
         })
+    }
+
+    pub fn output_stack(&self) -> Option<Stack> {
+        self.output()
+            .map(|item| Stack::new(item, u16::from(self.bricks.max(1))))
+    }
+
+    pub fn contents_on_teardown(&self) -> impl Iterator<Item = Stack> {
+        let charge = if self.stage == Stage::Finished {
+            self.batch_result()
+        } else {
+            self.vessel
+        };
+        let fuel = self
+            .fuel
+            .filter(|_| self.queued != 0)
+            .map(|item| Stack::new(item, u16::from(self.queued)));
+        let repair_fuel = self
+            .repair
+            .as_ref()
+            .and_then(|repair| repair.fuel)
+            .map(|item| Stack::new(item, 1));
+        let repair_tinder = self
+            .repair
+            .as_ref()
+            .and_then(|repair| repair.tinder)
+            .map(|item| Stack::new(item, 1));
+        [
+            charge.map(|item| Stack::new(item, u16::from(self.bricks.max(1)))),
+            fuel,
+            self.tinder.map(|item| Stack::new(item, 1)),
+            repair_fuel,
+            repair_tinder,
+        ]
+        .into_iter()
+        .flatten()
     }
 
     pub fn take_output(&mut self) {
         self.vessel = None;
+        self.bricks = 0;
+        self.refractory = false;
         self.stage = Stage::Ready;
         if self.queued == 0 {
             self.fuel = None;
@@ -325,41 +604,88 @@ impl Kiln {
 
     pub fn view(&self, world: &World<DenseSection>) -> KilnView {
         let intact = self.intact(world);
+        let fraction = |elapsed, total| Some(f32::from(elapsed) / f32::from(total));
+        let charge = self.output_stack().or_else(|| {
+            self.vessel
+                .map(|item| Stack::new(item, u16::from(self.bricks.max(1))))
+        });
+        if let Some(repair) = &self.repair {
+            let (status, progress) = match repair.stage {
+                RepairStage::Drying => (
+                    "Repair patches air drying",
+                    fraction(repair.elapsed, REPAIR_DRY_SECONDS),
+                ),
+                RepairStage::Ready => ("Load one log and tinder for the repair", None),
+                RepairStage::Setting if !repair.burning => (
+                    "Relight the repair",
+                    fraction(repair.elapsed, REPAIR_FIRE_SECONDS),
+                ),
+                RepairStage::Setting => (
+                    "Firing the repair",
+                    fraction(repair.elapsed, REPAIR_FIRE_SECONDS),
+                ),
+                RepairStage::Cooling => ("Repair cooling", None),
+            };
+            return KilnView {
+                status: if intact {
+                    status
+                } else {
+                    "Check the patched walls and opening"
+                },
+                temperature: self.temperature,
+                target_temperature: (repair.stage == RepairStage::Setting).then_some(220),
+                progress,
+                contents: [
+                    repair.fuel.map(|item| Stack::new(item, 1)),
+                    repair.tinder.map(|item| Stack::new(item, 1)),
+                    charge,
+                ],
+            };
+        }
         let status = if !intact {
             "Check the kiln walls and opening"
         } else {
             match self.stage {
                 Stage::Drying => "Air drying",
                 Stage::SetReady => "Load two logs for the first firing",
+                Stage::Setting if !self.burning => "Relight the shell firing",
                 Stage::Setting => "Setting the kiln shell",
                 Stage::SetCooling => "Kiln shell cooling",
-                Stage::Ready => "Ready for a dry vessel",
+                Stage::Ready if self.bricks == 1 => "Load the second dry brick",
+                Stage::Ready => "Ready for a dry vessel or two bricks",
                 Stage::Firing if !self.burning => "Add fuel and relight",
-                Stage::Firing if self.temperature < FIRING_TEMPERATURE => "Heating",
+                Stage::Firing if self.temperature < self.firing_temperature() => "Heating",
+                Stage::Firing if self.refractory => "High-temperature firing",
                 Stage::Firing => "Firing",
-                Stage::Cooling => "Vessel cooling",
-                Stage::Finished => "Vessel ready to take",
+                Stage::Cooling => "Batch cooling",
+                Stage::Finished => "Batch ready to take",
             }
         };
-        let fraction = |total| Some(f32::from(self.elapsed) / f32::from(total));
         let progress = match self.stage {
-            Stage::Drying => fraction(DRY_SECONDS),
-            Stage::Setting => fraction(SET_SECONDS),
-            Stage::Firing => fraction(self.duration()),
+            Stage::Drying => fraction(self.elapsed, DRY_SECONDS),
+            Stage::Setting => fraction(self.elapsed, SET_SECONDS),
+            Stage::Firing => fraction(self.elapsed, self.duration()),
             _ => None,
         };
         KilnView {
             status,
             temperature: self.temperature,
+            target_temperature: match self.stage {
+                Stage::Setting => Some(220),
+                Stage::Ready if self.bricks != 0 && self.fuel == Some(Item::Charcoal) => {
+                    Some(REFRACTORY_TEMPERATURE)
+                }
+                Stage::Ready if self.vessel.is_some() => Some(FIRING_TEMPERATURE),
+                Stage::Firing => Some(self.firing_temperature()),
+                _ => None,
+            },
             progress,
             contents: [
                 self.fuel
                     .filter(|_| self.queued != 0)
                     .map(|item| Stack::new(item, u16::from(self.queued))),
                 self.tinder.map(|item| Stack::new(item, 1)),
-                self.output()
-                    .or(self.vessel)
-                    .map(|item| Stack::new(item, 1)),
+                charge,
             ],
         }
     }
@@ -384,6 +710,9 @@ mod tests {
             burning: false,
             tinder: None,
             vessel: None,
+            bricks: 0,
+            refractory: false,
+            repair: None,
         };
         let seconds = |ambient| {
             let mut kiln = template.clone();
@@ -460,6 +789,9 @@ mod tests {
             (before.queued, before.burn_left)
         );
         assert!(kiln.temperature < before.temperature);
+        assert!(!kiln.burning);
+        kiln.insert(Item::Bark).unwrap();
+        kiln.ignite().unwrap();
         for _ in 0..250 {
             kiln.advance(true, false, 20);
         }
@@ -477,5 +809,55 @@ mod tests {
         assert_eq!(kiln.output(), Some(Item::CeramicJar));
         kiln.take_output();
         assert!(kiln.output().is_none());
+    }
+
+    #[test]
+    fn the_same_dry_bricks_use_the_temperature_of_the_selected_fuel() {
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let center = BlockPosition([6, 2, 6]);
+        let walls =
+            [[0, -1, 0], [0, 1, 0], [0, 0, -1], [1, 0, 0], [-1, 0, 0]].map(|delta| BlockEdit {
+                position: center.checked_offset(delta).unwrap(),
+                state: WET_ADOBE,
+            });
+        world.apply(&walls).unwrap();
+        let mut template = Kiln::detect(walls[0].position, &world).unwrap();
+        template.stage = Stage::Ready;
+        for (fuel, initial, refractory, result) in [
+            (Item::Log, 2, false, Item::FiredBrick),
+            (Item::Charcoal, 3, true, Item::RefractoryBrick),
+        ] {
+            let mut kiln = template.clone();
+            kiln.insert(Item::DryBrick).unwrap();
+            for _ in 0..initial {
+                kiln.insert(fuel).unwrap();
+            }
+            kiln.insert(Item::Bark).unwrap();
+            assert!(kiln.ignite().is_err());
+            kiln.insert(Item::DryBrick).unwrap();
+            kiln.ignite().unwrap();
+            assert_eq!(
+                kiln.view(&world).target_temperature,
+                Some(if refractory { 880 } else { 620 })
+            );
+            assert!(kiln.insert(Item::DryPot).is_err());
+            for _ in 0..17 {
+                kiln.advance(true, false, 20);
+            }
+            if refractory {
+                assert_eq!(kiln.elapsed, 0);
+            } else {
+                kiln.insert(Item::Log).unwrap();
+                assert!(kiln.elapsed > 0);
+            }
+            let finished: Vec<_> = (0..560)
+                .filter_map(|_| kiln.advance(true, false, 20))
+                .collect();
+            assert_eq!(finished, [KilnChange::FinishBricks { refractory }]);
+            assert_eq!(kiln.output_stack(), Some(Stack::new(result, 2)));
+            kiln.take_output();
+            assert!(kiln.valid());
+            assert!(kiln.output_stack().is_none());
+        }
     }
 }

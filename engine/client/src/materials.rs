@@ -155,6 +155,10 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::RoastedEgg, "roasted_egg", [0; 3]),
     (Item::RoastedMutton, "roasted_mutton", [0; 3]),
     (Item::StrawBed, "straw_bed", [0; 3]),
+    (Item::WetBrick, "wet_brick", [0; 3]),
+    (Item::DryBrick, "dry_brick", [0; 3]),
+    (Item::FiredBrick, "fired_brick", [0; 3]),
+    (Item::RefractoryBrick, "refractory_brick", [0; 3]),
 ];
 const CROP_START: u32 = ITEM_START + ITEM_TILES.len() as u32;
 const IGNITER_PIXELS: [&[u8; 16]; 16] = [
@@ -498,6 +502,9 @@ pub fn flow_layer(kind: FluidKind) -> u32 {
 }
 
 pub fn surface_layer(state: BlockState, normal: [i32; 3], lit: bool) -> u32 {
+    if state == engine_core::content::CHARCOAL_COVER {
+        return face_layer(engine_core::content::DIRT, normal[1]);
+    }
     let state = if state == RIVER_GRASS {
         SEAGRASS
     } else {
@@ -1105,6 +1112,10 @@ fn install_opening_art(pixels: &mut [u8]) {
         CAMPFIRE_RACK_LIT, CERAMIC_JAR, DRY_JAR_BLOCK, DRY_POT_BLOCK, FIRED_ADOBE,
         STRIPPED_BIRCH_LOG, STRIPPED_LOG, WET_ADOBE, WET_JAR_BLOCK, WET_POT_BLOCK,
     };
+    use engine_core::content::{
+        CHARCOAL_COVER, CHARCOAL_EXPOSED, CHARCOAL_LIT, CHARCOAL_LOGS, DRY_BRICKS, FIRED_BRICKS,
+        REFRACTORY_BRICKS, WET_BRICKS,
+    };
 
     let mut install = |layer: u32, bytes: &[u8]| {
         let png = crate::resource_pack::decode_png(bytes, |width, height| {
@@ -1125,6 +1136,22 @@ fn install_opening_art(pixels: &mut [u8]) {
         install(STATUS_START + index as u32, bytes);
     }
     for (item, bytes) in [
+        (
+            Item::WetBrick,
+            include_bytes!("../assets/t0/wet-brick.png").as_slice(),
+        ),
+        (
+            Item::DryBrick,
+            include_bytes!("../assets/t0/dry-brick.png").as_slice(),
+        ),
+        (
+            Item::FiredBrick,
+            include_bytes!("../assets/t0/fired-brick.png").as_slice(),
+        ),
+        (
+            Item::RefractoryBrick,
+            include_bytes!("../assets/t0/refractory-brick.png").as_slice(),
+        ),
         (
             Item::GrassFiber,
             include_bytes!("../assets/t0/grass_fiber.png").as_slice(),
@@ -1230,6 +1257,42 @@ fn install_opening_art(pixels: &mut [u8]) {
     }
     let adobe = include_bytes!("../assets/t0/wet_adobe.png").as_slice();
     let fired = include_bytes!("../assets/t0/fired_adobe.png").as_slice();
+    for (state, bytes) in [
+        (
+            CHARCOAL_EXPOSED,
+            include_bytes!("../assets/t0/charcoal-exposed.png").as_slice(),
+        ),
+        (
+            WET_BRICKS,
+            include_bytes!("../assets/t0/wet-brick-clay.png").as_slice(),
+        ),
+        (
+            DRY_BRICKS,
+            include_bytes!("../assets/t0/dry-brick-clay.png").as_slice(),
+        ),
+        (FIRED_BRICKS, fired),
+        (
+            REFRACTORY_BRICKS,
+            include_bytes!("../assets/t0/refractory-brick-block.png").as_slice(),
+        ),
+    ] {
+        for face in [-1, 0, 1] {
+            install(face_layer(state, face), bytes);
+        }
+    }
+    for logs in [CHARCOAL_LOGS, CHARCOAL_LIT] {
+        let side = if logs == CHARCOAL_LIT {
+            include_bytes!("../assets/t0/camp-logs-lit.png").as_slice()
+        } else {
+            include_bytes!("../assets/t0/charcoal-logs-side.png").as_slice()
+        };
+        install(face_layer(logs, 0), side);
+        install(face_layer(logs, -1), side);
+        install(
+            face_layer(logs, 1),
+            include_bytes!("../assets/t0/charcoal-logs-end.png"),
+        );
+    }
     let jar = include_bytes!("../assets/t0/jar-blank-atlas.png").as_slice();
     let fresh = include_bytes!("../assets/t0/camp-logs-fresh.png").as_slice();
     let burning = include_bytes!("../assets/t0/camp-logs-lit.png").as_slice();
@@ -1317,6 +1380,11 @@ fn install_opening_art(pixels: &mut [u8]) {
         install(face_layer(block, 0), side);
         install(face_layer(block, 1), end);
         install(face_layer(block, -1), end);
+    }
+    for normal in [-1, 0, 1] {
+        let source = face_layer(engine_core::content::DIRT, normal) as usize * TILE_BYTES;
+        let target = face_layer(CHARCOAL_COVER, normal) as usize * TILE_BYTES;
+        pixels.copy_within(source..source + TILE_BYTES, target);
     }
 }
 

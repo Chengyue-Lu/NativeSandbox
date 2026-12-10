@@ -1907,6 +1907,7 @@ impl App {
         if !sneaking
             && target.is_some_and(|(_, state)| {
                 engine_core::content::is_campfire(state)
+                    || engine_core::content::is_charcoal_pit(state)
                     || state == engine_core::content::CERAMIC_JAR
             })
         {
@@ -1917,6 +1918,22 @@ impl App {
             };
             self.queue_held(hand, HeldUse::Interact);
             return;
+        }
+        if !sneaking
+            && let Some(hit) = aim
+            && let Some(mode) = self.game.survival()
+        {
+            let hand = if main.is_some() {
+                Hand::Main
+            } else {
+                Hand::Off
+            };
+            if [main, off][hand as usize]
+                .is_some_and(|item| mode.can_start_charcoal(hit, item, self.game.world()))
+            {
+                self.queue_held(hand, HeldUse::Interact);
+                return;
+            }
         }
         if !sneaking
             && aim.is_some_and(|hit| {

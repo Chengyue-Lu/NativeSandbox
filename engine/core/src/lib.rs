@@ -1,5 +1,6 @@
 mod camp;
 mod ceramics;
+mod charcoal;
 pub mod content;
 mod crop;
 mod environment;
@@ -27,6 +28,7 @@ mod wildlife;
 mod workbench;
 
 pub use camp::{CampfireView, WaterPortions};
+pub use charcoal::CharcoalView;
 pub use content::{RELAY, SECTION_MATERIALS, block_name, block_state};
 pub use crop::{CropKind, SeedLine, crop_stage_for_block, is_ripe_crop, is_wild_crop};
 pub use fire::{FireActivity, FireShape, can_ignite};

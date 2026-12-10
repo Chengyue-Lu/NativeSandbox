@@ -1201,6 +1201,286 @@ fn stone_age_immersion_and_heat_survive_sqlite() {
     );
 }
 
+#[test]
+fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
+    use engine_core::{
+        Player,
+        content::{
+            CHARCOAL_COVER, CHARCOAL_EXPOSED, CHARCOAL_LOGS, DIRT, FIRED_ADOBE, PLANKS, WET_ADOBE,
+        },
+    };
+
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    let pit_view = Player {
+        feet: [4.5, 2.0, 4.8],
+        yaw: std::f32::consts::PI,
+        pitch: -1.20,
+        ..fixture.player
+    };
+    let kiln_view = Player {
+        feet: [9.5, 1.0, 11.5],
+        yaw: 0.0,
+        pitch: 0.0,
+        ..fixture.player
+    };
+    fixture.player = pit_view;
+    let pit = BlockPosition([4, 1, 5]);
+    let chamber = BlockPosition([9, 2, 8]);
+    let back = BlockPosition([9, 2, 7]);
+    let patch = BlockPosition([8, 2, 8]);
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    let mut set = |at: [i32; 3], state| blocks[BlockPosition(at).split().1.offset()] = state;
+    for x in 0..16 {
+        for z in 0..16 {
+            set([x, 0, z], DIRT);
+            set([x, 5, z], DIRT);
+        }
+    }
+    for at in [
+        [4, 1, 5],
+        [3, 1, 5],
+        [5, 1, 5],
+        [4, 1, 4],
+        [4, 1, 6],
+        [8, 1, 8],
+    ] {
+        set(at, DIRT);
+    }
+    for at in [[9, 1, 8], [9, 3, 8], [8, 2, 8], [10, 2, 8]] {
+        set(at, WET_ADOBE);
+    }
+    set([9, 2, 6], PLANKS);
+    fixture.sections.insert(pit.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    let act = |game: &mut Game, action| {
+        game.step(Motion::default(), &[Action::Survival(action)])
+            .outcomes
+    };
+    let load = |game: &mut Game, item, expected| {
+        let source = slot(game, item);
+        assert_eq!(
+            act(game, SurvivalAction::Load(source)),
+            [Outcome::SurvivalMessage(expected)]
+        );
+    };
+    let move_view = |game: &mut Game, player| {
+        let mut snapshot = game.snapshot();
+        snapshot.player = player;
+        *game = Game::restore(snapshot).unwrap();
+    };
+    let wait = |game: &mut Game, seconds| {
+        for _ in 0..seconds * 20 {
+            game.step(Motion::default(), &[]);
+        }
+    };
+    let empty = BAG_SIZE - 1;
+    for (item, count) in [
+        (Item::Log, 6),
+        (Item::DryGrass, 1),
+        (Item::FireDrill, 1),
+        (Item::Dirt, 1),
+        (Item::WetAdobe, 2),
+        (Item::Bark, 4),
+        (Item::WetBrick, 2),
+    ] {
+        let step = game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+        assert!(matches!(
+            step.outcomes.as_slice(),
+            [Outcome::Control(Ok(_))]
+        ));
+    }
+    assert_eq!(game.aim().unwrap().block, pit);
+    act(&mut game, SurvivalAction::Mine(empty));
+    assert_eq!(game.world().block(pit), Some(AIR));
+    load(&mut game, Item::Log, "First log added to the charcoal pit");
+    assert_eq!(game.world().block(pit), Some(CHARCOAL_LOGS));
+    for _ in 0..2 {
+        load(&mut game, Item::Log, "Log loaded in the charcoal pit");
+    }
+    load(
+        &mut game,
+        Item::DryGrass,
+        "Dry grass loaded in the charcoal pit",
+    );
+    load(&mut game, Item::FireDrill, "Pit lit - cover it with dirt");
+    let cover_before = count(&game, Item::Dirt);
+    load(&mut game, Item::Dirt, "Charcoal pit covered");
+    assert_eq!(count(&game, Item::Dirt), cover_before - 1);
+    assert_eq!(game.world().block(pit), Some(CHARCOAL_COVER));
+
+    let mut brick_cells = Vec::new();
+    for x in [6.5, 12.5] {
+        move_view(
+            &mut game,
+            Player {
+                feet: [x, 1.0, 4.5],
+                pitch: -0.7,
+                ..pit_view
+            },
+        );
+        let at = game.aim().unwrap().block.checked_offset([0, 1, 0]).unwrap();
+        let brick = slot(&game, Item::WetBrick);
+        assert_eq!(
+            act(&mut game, SurvivalAction::Place(brick)),
+            [Outcome::SurvivalMessage("Block placed")]
+        );
+        brick_cells.push(at);
+    }
+    wait(&mut game, 110);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(game.world().block(pit), Some(CHARCOAL_COVER));
+    assert_eq!(count(&game, Item::Charcoal), 0);
+    wait(&mut game, 190);
+    move_view(&mut game, pit_view);
+    assert_eq!(
+        act(&mut game, SurvivalAction::Load(empty)),
+        [Outcome::SurvivalMessage("Cover soil reclaimed")]
+    );
+    assert_eq!(count(&game, Item::Dirt), cover_before);
+    assert_eq!(game.world().block(pit), Some(CHARCOAL_EXPOSED));
+    assert_eq!(
+        act(&mut game, SurvivalAction::Load(empty)),
+        [Outcome::SurvivalMessage("Charcoal collected")]
+    );
+    assert_eq!(game.world().block(pit), Some(AIR));
+    assert_eq!(count(&game, Item::Charcoal), 3);
+
+    for cell in brick_cells {
+        move_view(
+            &mut game,
+            Player {
+                feet: [cell.0[0] as f32 + 0.5, 1.0, 4.5],
+                pitch: -0.62,
+                ..pit_view
+            },
+        );
+        assert_eq!(
+            game.world().block(cell),
+            Some(engine_core::content::DRY_BRICKS)
+        );
+        assert_eq!(game.aim().unwrap().block, cell);
+        act(&mut game, SurvivalAction::Mine(empty));
+        wait(&mut game, 2);
+        let drop = game
+            .survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .find(|drop| drop.stack.item == Item::DryBrick)
+            .unwrap();
+        let [x, _, z] = drop.center();
+        move_view(
+            &mut game,
+            Player {
+                feet: [x, 1.0, z],
+                ..pit_view
+            },
+        );
+        wait(&mut game, 1);
+    }
+    assert_eq!(count(&game, Item::DryBrick), 2);
+
+    move_view(&mut game, kiln_view);
+    let wet = slot(&game, Item::WetAdobe);
+    act(&mut game, SurvivalAction::Place(wet));
+    assert_eq!(game.world().block(back), Some(WET_ADOBE));
+    wait(&mut game, 181);
+    for _ in 0..2 {
+        load(&mut game, Item::Log, "Kiln fuel loaded");
+    }
+    load(&mut game, Item::Bark, "Kiln tinder loaded");
+    load(&mut game, Item::FireDrill, "Kiln lit");
+    wait(&mut game, 165);
+    assert_eq!(game.world().block(back), Some(FIRED_ADOBE));
+    for _ in 0..2 {
+        load(&mut game, Item::DryBrick, "Dry brick loaded");
+    }
+    for _ in 0..3 {
+        load(&mut game, Item::Charcoal, "Kiln fuel loaded");
+    }
+    load(&mut game, Item::Bark, "Kiln tinder loaded");
+    load(&mut game, Item::FireDrill, "Kiln lit");
+    wait(&mut game, 70);
+    let view = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .kiln(game.aim().unwrap(), game.world())
+            .unwrap()
+    };
+    assert_eq!(view(&game).target_temperature, Some(880));
+    let progress = view(&game).progress.unwrap();
+    assert!(progress > 0.1);
+    move_view(
+        &mut game,
+        Player {
+            feet: [6.5, 1.0, 8.5],
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..kiln_view
+        },
+    );
+    assert_eq!(game.aim().unwrap().block, patch);
+    act(&mut game, SurvivalAction::Mine(empty));
+    assert_eq!(game.world().block(patch), Some(AIR));
+    let patch_view = Player {
+        feet: [8.5, 3.1, 8.5],
+        pitch: -1.5,
+        ..kiln_view
+    };
+    move_view(&mut game, patch_view);
+    let wet = slot(&game, Item::WetAdobe);
+    assert_eq!(
+        act(&mut game, SurvivalAction::Place(wet)),
+        [Outcome::SurvivalMessage(
+            "Let the kiln cool before repairing the wall"
+        )]
+    );
+    move_view(&mut game, kiln_view);
+    wait(&mut game, 200);
+    assert_eq!(view(&game).progress, Some(progress));
+    move_view(&mut game, patch_view);
+    act(&mut game, SurvivalAction::Place(wet));
+    assert_eq!(game.world().block(patch), Some(WET_ADOBE));
+    move_view(&mut game, kiln_view);
+    wait(&mut game, 89);
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(view(&game).status, "Repair patches air drying");
+    wait(&mut game, 95);
+    load(&mut game, Item::Log, "Repair fuel loaded");
+    load(&mut game, Item::Bark, "Repair tinder loaded");
+    load(&mut game, Item::FireDrill, "Kiln repair lit");
+    wait(&mut game, 105);
+    assert_eq!(game.world().block(patch), Some(FIRED_ADOBE));
+    assert_eq!(view(&game).progress, Some(progress));
+    assert_eq!(view(&game).status, "Add fuel and relight");
+    load(&mut game, Item::Bark, "Kiln tinder loaded");
+    load(&mut game, Item::FireDrill, "Kiln lit");
+    wait(&mut game, 540);
+    let progress = game.survival().unwrap().stone_age_progress().unwrap();
+    assert_eq!(progress.first_charcoal, Some(pit));
+    assert_eq!(progress.first_refractory_bricks, Some(chamber));
+    assert_eq!(progress.first_pottery, None);
+    assert_eq!(
+        act(&mut game, SurvivalAction::Load(empty)),
+        [Outcome::SurvivalMessage("Fired bricks taken")]
+    );
+    assert_eq!(count(&game, Item::RefractoryBrick), 2);
+    store.save(&game).unwrap();
+    let reopened = store.load().unwrap().unwrap();
+    assert_eq!(count(&reopened, Item::RefractoryBrick), 2);
+    assert!(view(&reopened).contents[2].is_none());
+}
+
 fn slot(game: &Game, item: Item) -> usize {
     game.survival()
         .unwrap()

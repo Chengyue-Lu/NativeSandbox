@@ -56,6 +56,7 @@ impl Voxel for Cell {
                     || content::is_clay_blank(state)
                     || content::straw_bed(state).is_some()
                     || content::is_campfire(state)
+                    || charcoal_geometry_present(state)
                     || state == content::CERAMIC_JAR
                     || crop_stage_for_block(state).is_some() =>
             {
@@ -928,6 +929,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                         || content::is_clay_blank(block)
                         || content::straw_bed(block).is_some()
                         || content::is_campfire(block)
+                        || charcoal_geometry_present(block)
                         || block == content::CERAMIC_JAR
                         || crop_stage_for_block(block).is_some()
                         || matches!(
@@ -962,6 +964,9 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                         GLASS_PANE => pane(vertices, cells, minimum, base),
                         block if content::is_campfire(block) => {
                             campfire_geometry(vertices, base, block)
+                        }
+                        block if charcoal_geometry_present(block) => {
+                            charcoal_geometry(vertices, base, block)
                         }
                         block if content::straw_bed(block).is_some() => {
                             straw_bed_geometry(vertices, base, block)
@@ -1798,12 +1803,16 @@ fn clay_blank(vertices: &mut Vec<Vertex>, base: [f32; 3], block: BlockState) {
     static JAR: OnceLock<Vec<Vertex>> = OnceLock::new();
     static POT: OnceLock<Vec<Vertex>> = OnceLock::new();
     static FIRED_JAR: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static BRICK: OnceLock<Vec<Vertex>> = OnceLock::new();
     let model = match block {
         content::WET_JAR_BLOCK | content::DRY_JAR_BLOCK => {
             JAR.get_or_init(|| vessel_geometry(include_str!("../assets/t0/jar-blank.json")))
         }
         content::CERAMIC_JAR => {
             FIRED_JAR.get_or_init(|| vessel_geometry(include_str!("../assets/t0/jar-fired.json")))
+        }
+        content::WET_BRICKS | content::DRY_BRICKS => {
+            BRICK.get_or_init(|| vessel_geometry(include_str!("../assets/t0/brick-blank.json")))
         }
         _ => POT.get_or_init(|| vessel_geometry(include_str!("../assets/t0/pot-blank.json"))),
     };
@@ -1900,20 +1909,56 @@ fn campfire_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockSta
         );
     }
     if lit {
-        let first = vertices.len();
-        let shape = FireShape::from_neighbors(|offset| (offset == [0, -1, 0]).then_some(STONE))
-            .expect("campfire has a base flame");
-        fire_geometry(vertices, base, shape);
-        for vertex in &mut vertices[first..] {
-            vertex.position[0] = base[0] + 0.5 + (vertex.position[0] - base[0] - 0.5) * 0.62;
-            vertex.position[2] = base[2] + 0.5 + (vertex.position[2] - base[2] - 0.5) * 0.62;
-            let height = if state >= content::CAMPFIRE_POT {
+        small_flame(
+            vertices,
+            base,
+            if state >= content::CAMPFIRE_POT {
                 0.20
             } else {
                 0.43
-            };
-            vertex.position[1] = base[1] + 0.10 + (vertex.position[1] - base[1]) * height;
+            },
+        );
+    }
+}
+
+fn charcoal_geometry_present(state: BlockState) -> bool {
+    matches!(
+        state,
+        content::CHARCOAL_LOGS | content::CHARCOAL_LIT | content::CHARCOAL_EXPOSED
+    )
+}
+
+fn charcoal_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {
+    static LOGS: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static COAL: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let model = if state == content::CHARCOAL_EXPOSED {
+        COAL.get_or_init(|| vessel_geometry(include_str!("../assets/t0/charcoal-exposed.json")))
+    } else {
+        LOGS.get_or_init(|| vessel_geometry(include_str!("../assets/t0/charcoal-logs.json")))
+    };
+    let first = vertices.len();
+    place_imported_model(vertices, base, state, model);
+    // Keep edge light samples inside the pit, away from its opaque sides.
+    for vertex in &mut vertices[first..] {
+        for axis in [0, 2] {
+            vertex.position[axis] =
+                vertex.position[axis].clamp(base[axis] + 0.01, base[axis] + 0.99);
         }
+    }
+    if state == content::CHARCOAL_LIT {
+        small_flame(vertices, base, 0.55);
+    }
+}
+
+fn small_flame(vertices: &mut Vec<Vertex>, base: [f32; 3], height: f32) {
+    let first = vertices.len();
+    let shape = FireShape::from_neighbors(|offset| (offset == [0, -1, 0]).then_some(STONE))
+        .expect("floor flame has a base");
+    fire_geometry(vertices, base, shape);
+    for vertex in &mut vertices[first..] {
+        vertex.position[0] = base[0] + 0.5 + (vertex.position[0] - base[0] - 0.5) * 0.62;
+        vertex.position[2] = base[2] + 0.5 + (vertex.position[2] - base[2] - 0.5) * 0.62;
+        vertex.position[1] = base[1] + 0.10 + (vertex.position[1] - base[1]) * height;
     }
 }
 
