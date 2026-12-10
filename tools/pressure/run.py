@@ -417,6 +417,12 @@ def target_summary(folder, load, count, seconds, stress, quantity, peak, stop):
                         finals["water"] += section["cells"].count(index)
                     elif name.startswith("sandbox:lava_flow_"):
                         finals["lava"] += section["cells"].count(index)
+                for _, index in section.get("liquids", ()):
+                    name = section["liquid_palette"][index]
+                    if name.startswith(("sandbox:shallow_flow_", "sandbox:water_level_")) or name == "sandbox:falling_water":
+                        finals["water"] += 1
+                    elif name.startswith("sandbox:lava_flow_"):
+                        finals["lava"] += 1
             result["final_flow_cells"] = finals
     state = json.loads(metadata)
     assert revision == 2 and state["tick"] == 20 * (seconds + WARMUP)

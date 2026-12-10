@@ -5,14 +5,14 @@ use std::{
 };
 
 use engine_core::{
-    BlockPosition, BlockState, FiniteWaterSnapshot, Game, GameSnapshot, Player, SectionPosition,
-    StreamState, Survival, block_name, block_state,
+    AIR, BlockPosition, BlockState, FiniteWaterSnapshot, FluidState, Game, GameSnapshot, Player,
+    SectionPosition, StreamState, Survival, block_name, block_state,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 type StoreResult<T> = Result<T, Box<dyn std::error::Error>>;
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const CURRENT_REVISION: &str = "SELECT revision FROM world WHERE singleton=1";
 
 #[derive(Serialize, Deserialize)]
@@ -46,6 +46,10 @@ struct Metadata {
 struct SectionData {
     palette: Vec<String>,
     cells: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    liquid_palette: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    liquids: Vec<(u16, u8)>,
 }
 
 pub const MAP_TILE_BYTES: usize = 16 * 16 * 4;
@@ -101,13 +105,13 @@ impl WorldStore {
                         x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL, data TEXT NOT NULL,
                         PRIMARY KEY (x, y, z)
                     );
-                    PRAGMA user_version=1;",
+                    PRAGMA user_version=2;",
                 )?;
-            } else if current != SCHEMA_VERSION {
+            } else if !(1..=SCHEMA_VERSION).contains(&current) {
                 return Err("file is not a supported Native Sandbox world".into());
             }
             transaction.commit()?;
-        } else if version != SCHEMA_VERSION {
+        } else if !(1..=SCHEMA_VERSION).contains(&version) {
             return Err(format!("unsupported world schema {version}").into());
         }
         let journal: String =
@@ -281,6 +285,7 @@ impl WorldStore {
         if current != self.revision {
             return Err("world was saved by another session; reload before writing".into());
         }
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         let revision = current
             .unwrap_or(0)
             .checked_add(1)
@@ -365,25 +370,49 @@ impl WorldStore {
 }
 
 fn encode_section(states: &[BlockState]) -> StoreResult<String> {
-    let mut palette = Vec::new();
-    let mut indices = BTreeMap::new();
-    let mut cells = Vec::with_capacity(states.len());
-    for &state in states {
-        let index = if let Some(&index) = indices.get(&state) {
-            index
-        } else {
-            let index = u8::try_from(palette.len())?;
-            palette.push(
-                block_name(state)
-                    .ok_or("unknown state when saving")?
-                    .to_owned(),
-            );
-            indices.insert(state, index);
-            index
-        };
-        cells.push(index);
+    let mut section = SectionData {
+        palette: Vec::new(),
+        cells: Vec::with_capacity(states.len()),
+        liquid_palette: Vec::new(),
+        liquids: Vec::new(),
+    };
+    let mut terrain_indices = BTreeMap::new();
+    let mut liquid_indices = BTreeMap::new();
+    for (offset, &state) in states.iter().enumerate() {
+        let (terrain, liquid) = FluidState::split_block(state);
+        section.cells.push(palette_index(
+            terrain,
+            &mut section.palette,
+            &mut terrain_indices,
+        )?);
+        if let Some(liquid) = liquid {
+            let index = palette_index(
+                liquid.project(AIR),
+                &mut section.liquid_palette,
+                &mut liquid_indices,
+            )?;
+            section.liquids.push((u16::try_from(offset)?, index));
+        }
     }
-    Ok(serde_json::to_string(&SectionData { palette, cells })?)
+    Ok(serde_json::to_string(&section)?)
+}
+
+fn palette_index(
+    state: BlockState,
+    palette: &mut Vec<String>,
+    indices: &mut BTreeMap<BlockState, u8>,
+) -> StoreResult<u8> {
+    if let Some(&index) = indices.get(&state) {
+        return Ok(index);
+    }
+    let index = u8::try_from(palette.len())?;
+    palette.push(
+        block_name(state)
+            .ok_or("unknown state when saving")?
+            .to_owned(),
+    );
+    indices.insert(state, index);
+    Ok(index)
 }
 
 fn decode_section(data: &str) -> StoreResult<Vec<BlockState>> {
@@ -393,7 +422,7 @@ fn decode_section(data: &str) -> StoreResult<Vec<BlockState>> {
         .iter()
         .map(|name| block_state(name).ok_or("unknown saved block ID"))
         .collect::<Result<Vec<_>, _>>()?;
-    section
+    let mut states: Vec<_> = section
         .cells
         .into_iter()
         .map(|cell| {
@@ -402,7 +431,27 @@ fn decode_section(data: &str) -> StoreResult<Vec<BlockState>> {
                 .copied()
                 .ok_or_else(|| "invalid saved palette index".into())
         })
-        .collect()
+        .collect::<Result<_, Box<dyn std::error::Error>>>()?;
+    let mut seen = std::collections::BTreeSet::new();
+    for (offset, index) in section.liquids {
+        let terrain = states
+            .get_mut(usize::from(offset))
+            .ok_or("invalid liquid cell index")?;
+        let name = section
+            .liquid_palette
+            .get(usize::from(index))
+            .ok_or("invalid liquid palette index")?;
+        let state = block_state(name).ok_or("unknown saved liquid ID")?;
+        let (AIR, Some(liquid)) = FluidState::split_block(state) else {
+            return Err("invalid liquid palette state".into());
+        };
+        let combined = liquid.project(*terrain);
+        if !seen.insert(offset) || FluidState::split_block(combined) != (*terrain, Some(liquid)) {
+            return Err("invalid overlap of terrain and liquid layers".into());
+        }
+        *terrain = combined;
+    }
+    Ok(states)
 }
 
 #[cfg(test)]

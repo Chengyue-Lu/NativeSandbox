@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AIR, BlockPosition, DenseSection, Player, SurfaceBiome, TerrainSurface, WORLD_DAY_TICKS, World,
-    content::{FluidKind, Item, is_leaves, is_plant, is_solid},
+    content::{Item, is_leaves, is_plant, is_solid},
     player::aim_at_shape,
     terrain::hash,
 };
@@ -318,10 +318,10 @@ fn valid_home(world: &World<DenseSection>, at: BlockPosition, kind: AnimalKind) 
         return false;
     };
     if kind == AnimalKind::Fish {
-        return FluidKind::at(cell) == Some(FluidKind::Water);
+        return world.water_presence(at) == Some(true);
     }
     (cell == AIR || is_plant(cell))
-        && FluidKind::at(cell).is_none()
+        && world.fluid_at(at).is_none()
         && at
             .checked_offset([0, -1, 0])
             .and_then(|below| world.block(below))

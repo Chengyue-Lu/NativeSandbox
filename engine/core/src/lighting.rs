@@ -136,6 +136,7 @@ pub fn sky_columns(
             break;
         };
         let data = page.states();
+        let fluids = world.section_fluids(pos);
         for y in (low..=high).rev() {
             let offset = (y - y0) as usize * SKY_COLUMN_COUNT;
             for z in 0..width {
@@ -144,7 +145,10 @@ pub fn sky_columns(
                     if !open[index] {
                         continue;
                     }
-                    let state = data[offset + index];
+                    let slot = offset + index;
+                    let state = fluids
+                        .and_then(|layer| layer[slot])
+                        .map_or(data[slot], |fluid| fluid.project(data[slot]));
                     let cutoff = if opacity(state) != 0 {
                         y + 1
                     } else if covers_bottom(state) {

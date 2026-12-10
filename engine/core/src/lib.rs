@@ -3,6 +3,7 @@ mod crop;
 mod finite_water;
 mod fire;
 mod fluid;
+mod fluid_state;
 mod game;
 mod gravity;
 mod inventory_port;
@@ -26,6 +27,7 @@ pub use crop::{CropKind, SeedLine, crop_stage_for_block, is_ripe_crop, is_wild_c
 pub use finite_water::{FiniteWater, FiniteWaterSnapshot, WATER_CAPACITY, WaterBalance};
 pub use fire::{FireActivity, FireShape, can_ignite};
 pub use fluid::FluidActivity;
+pub use fluid_state::FluidState;
 pub use game::{
     Action, ControlAction, Game, GameSnapshot, GameStep, Outcome, SoundCue, StreamState,
     TerrainEdit, TerrainPreview, WorldSound,

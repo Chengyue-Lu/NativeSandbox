@@ -102,6 +102,7 @@ pub struct WorldSound {
 
 pub struct GameStep {
     pub changed_sections: BTreeSet<SectionPosition>,
+    pub water_presence_changed: Vec<BlockPosition>,
     pub added_sections: Vec<SectionPosition>,
     pub removed_sections: Vec<SectionPosition>,
     pub outcomes: Vec<Outcome>,
@@ -957,7 +958,9 @@ impl Game {
             }
             outcomes.push(outcome);
         }
-        fluids.water += self.world.step_finite_water(&mut changed_sections);
+        let (finite_water_edits, water_presence_changed) =
+            self.world.step_finite_water(&mut changed_sections);
+        fluids.water += finite_water_edits;
         if self.relay_enabled {
             for count in self.relays.values_mut() {
                 *count = count.saturating_add(1);
@@ -1024,6 +1027,7 @@ impl Game {
         self.tick = self.tick.saturating_add(1);
         GameStep {
             changed_sections,
+            water_presence_changed,
             added_sections,
             removed_sections,
             outcomes,
@@ -1155,8 +1159,8 @@ impl Game {
             mut stream,
             finite_water,
         } = snapshot;
-        if finite_water.is_some() && (stream.is_some() || survival.is_some()) {
-            return Err("finite water labs use fixed sandbox worlds");
+        if finite_water.is_some() && stream.is_some() {
+            return Err("finite water labs use fixed resident worlds");
         }
         if sections.is_empty()
             || player

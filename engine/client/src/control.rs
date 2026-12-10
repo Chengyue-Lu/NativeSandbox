@@ -422,6 +422,7 @@ fn response(
         "diagnostics": {
             "loaded_sections": loaded_sections,
             "voxel_payload_bytes": loaded_sections * SECTION_BLOCKS * size_of::<BlockState>(),
+            "section_fluid_payload_bytes": game.world().section_fluid_bytes(),
             "pending_ticks": diagnostics.pending_ticks,
             "cached_mesh_sections": diagnostics.cached_mesh_sections,
             "visible_mesh_sections": diagnostics.visible_mesh_sections,

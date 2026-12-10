@@ -157,11 +157,14 @@ impl FiniteWater {
         self.outlet_distance = None;
     }
 
-    pub(crate) fn step(&mut self, open: impl Fn(BlockPosition) -> bool) -> BTreeSet<BlockPosition> {
+    pub(crate) fn step(
+        &mut self,
+        open: impl Fn(BlockPosition) -> bool,
+    ) -> (Vec<BlockPosition>, Vec<BlockPosition>) {
         let distance = self
             .outlet_distance
             .get_or_insert_with(|| outlet_distances(&self.outlets, &open));
-        let mut changed = BTreeSet::new();
+        let mut previous_presence = BTreeMap::new();
         for (&position, &rate) in &self.feeds {
             let units = self.volumes.get(&position).copied().unwrap_or(0);
             let accepted = (WATER_CAPACITY - units)
@@ -170,7 +173,7 @@ impl FiniteWater {
             if accepted > 0 {
                 self.volumes.insert(position, units + accepted);
                 self.supplied += u64::from(accepted);
-                changed.insert(position);
+                previous_presence.insert(position, units > 0);
             }
         }
 
@@ -244,7 +247,7 @@ impl FiniteWater {
             } else {
                 self.volumes.insert(position, new);
             }
-            changed.insert(position);
+            previous_presence.entry(position).or_insert(old > 0);
         }
         self.collected += collected;
         debug_assert!(self.volumes.values().all(|&units| units <= WATER_CAPACITY));
@@ -252,7 +255,13 @@ impl FiniteWater {
             self.balance().stored,
             self.volumes.values().map(|&units| u64::from(units)).sum()
         );
-        changed
+        let presence_changed = previous_presence
+            .iter()
+            .filter_map(|(&position, &before)| {
+                (before != (self.units(position) > 0)).then_some(position)
+            })
+            .collect();
+        (previous_presence.into_keys().collect(), presence_changed)
     }
 }
 

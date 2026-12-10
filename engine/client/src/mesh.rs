@@ -595,6 +595,7 @@ fn capture_cells(
                 let Some(neighbor) = world.section(pos).or_else(|| preview_pages.get(&pos)) else {
                     continue;
                 };
+                let fluids = world.section_fluids(pos);
                 let origin = pos.origin();
                 let full = bounds.is_some_and(|bounds| {
                     bounds.contains(origin)
@@ -622,6 +623,9 @@ fn capture_cells(
                                         bounds.is_some_and(|bounds| bounds.contains(block))
                                     })
                             {
+                                let state = fluids
+                                    .and_then(|layer| layer[src + index])
+                                    .map_or(state, |fluid| fluid.project(state));
                                 *cell = Cell(Some(state));
                             }
                         }

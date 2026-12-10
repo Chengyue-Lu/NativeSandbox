@@ -1003,6 +1003,7 @@ impl Survival {
         match edit {
             TerrainEdit::Set(edit)
                 if terrain(edit.state)
+                    && world.accepts_terrain_edit(edit)
                     && edit.state != state
                     && !(is_solid(edit.state) && player.overlaps(position)) =>
             {
@@ -1405,6 +1406,9 @@ impl Survival {
             return Err("Plant needs soil");
         }
         let edit = BlockEdit { position, state };
+        if !world.accepts_terrain_edit(edit) {
+            return Err("Placement would overlap the finite water layer");
+        }
         self.rules.apply(world, changed, &[edit]);
         if is_sapling(state) {
             self.saplings.push(Sapling::new(position, tick));
@@ -2098,8 +2102,9 @@ impl Survival {
             let mut touching_fire = false;
             for block in player.body_blocks() {
                 if let Some(state) = world.block(block) {
-                    wet |= FluidKind::at(state) == Some(FluidKind::Water);
-                    touching_fire |= state == FIRE || FluidKind::at(state) == Some(FluidKind::Lava);
+                    let fluid = world.fluid_at(block).map(crate::FluidState::kind);
+                    wet |= fluid == Some(FluidKind::Water);
+                    touching_fire |= state == FIRE || fluid == Some(FluidKind::Lava);
                 }
             }
             let burn = self.vitals.tick_fire(wet, touching_fire);
@@ -2218,7 +2223,7 @@ fn rice_has_water(world: &World<DenseSection>, farmland: BlockPosition) -> bool 
     [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
         .into_iter()
         .filter_map(|offset| farmland.checked_offset(offset))
-        .any(|neighbor| world.block(neighbor).and_then(FluidKind::at) == Some(FluidKind::Water))
+        .any(|neighbor| world.water_presence(neighbor) == Some(true))
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
