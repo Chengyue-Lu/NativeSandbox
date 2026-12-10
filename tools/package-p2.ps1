@@ -1,14 +1,30 @@
 param(
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9-]*$')]
     [string]$BuildName,
-    [switch]$RuntimeLab
+    [switch]$RuntimeLab,
+    [switch]$StoneAgeDemo
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $BuildName) {
-    $BuildName = if ($RuntimeLab) { 'NativeSandbox-RuntimeLab-win-x64' } else { 'NativeSandbox-P2-win-x64' }
+if ($RuntimeLab -and $StoneAgeDemo) {
+    throw 'Choose one package mode.'
 }
-$launchArguments = if ($RuntimeLab) { '--runtime-lab %*' } else { '%*' }
+if (-not $BuildName) {
+    $BuildName = if ($RuntimeLab) {
+        'NativeSandbox-RuntimeLab-win-x64'
+    } elseif ($StoneAgeDemo) {
+        'NativeSandbox-T0-Demo-win-x64'
+    } else {
+        'NativeSandbox-P2-win-x64'
+    }
+}
+$launch = if ($RuntimeLab) {
+    '"%~dp0engine-client.exe" --runtime-lab %*'
+} elseif ($StoneAgeDemo) {
+    '"%~dp0engine-client.exe"'
+} else {
+    'if "%~1"=="" ("%~dp0engine-client.exe" --developer-menu) else ("%~dp0engine-client.exe" %*)'
+}
 $workspace = Split-Path -Parent $PSScriptRoot
 $architecture = 'x86_64-pc-windows-msvc'
 $staging = Join-Path $workspace ('target\package-' + [guid]::NewGuid().ToString('N'))
@@ -36,7 +52,7 @@ try {
 @echo off
 setlocal
 pushd "%~dp0" || exit /b 1
-"%~dp0engine-client.exe" $launchArguments
+$launch
 set "NativeSandboxExit=%ERRORLEVEL%"
 popd
 if not "%NativeSandboxExit%"=="0" (
@@ -63,12 +79,22 @@ exit /b %NativeSandboxExit%
 
 另开实验存档可运行 Start.cmd --world worlds\review.sqlite3。
 "@
+    } elseif ($StoneAgeDemo) {
+        @"
+# Native Sandbox · 石器时代试玩版 · Windows x64
+
+解压整个文件夹，双击 Start.cmd。选择「创建世界」，输入种子或留空随机，再选择「创建并进入」。
+试玩存档位于 worlds\demo。回到世界菜单后可继续当前世界，也可以再建一个新世界。
+
+WASD 移动，左键挖掘，右键交互。E 打开背包。Shift 查看悬停物品的详情。
+Tab 打开任务书，F5 保存，F1 保存并回到世界菜单。
+"@
     } else {
         @"
 # Native Sandbox P2 · Windows x64
 
 将整个文件夹解压到可写的本地目录，双击 Start.cmd。
-默认种子为 1122，试玩存档会写在本目录的 worlds\survival-p2.sqlite3。
+开发菜单里的默认存档采用种子 1122，写在本目录的 worlds\survival-p2.sqlite3。
 系统需要支持 DX12 或 Vulkan 的显卡驱动。
 
 首次点击捕获鼠标，Esc 释放。WASD 移动、空格跳跃。

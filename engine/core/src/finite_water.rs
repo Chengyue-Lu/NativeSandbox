@@ -373,6 +373,18 @@ impl FiniteWater {
             || self.outlets.contains(&position)
     }
 
+    pub(crate) fn take_living_water(&mut self, at: BlockPosition) {
+        let cell = self.volumes.get_mut(&at).expect("water dose was checked");
+        debug_assert_eq!(cell.kind, FluidKind::Water);
+        cell.units -= WATER_UNITS_PER_DOSE;
+        if cell.units == 0 {
+            self.volumes.remove(&at);
+            self.thin_until.remove(&at);
+        }
+        self.collected += u64::from(WATER_UNITS_PER_DOSE);
+        self.active = true;
+    }
+
     pub(crate) fn set_feed(
         &mut self,
         position: BlockPosition,

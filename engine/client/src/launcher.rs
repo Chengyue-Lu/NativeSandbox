@@ -6,7 +6,7 @@ use std::{
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalPosition,
-    event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
+    event::{DeviceEvent, DeviceId, ElementState, Ime, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
     window::WindowId,
@@ -19,26 +19,56 @@ use crate::{
 
 const TITLE: &str = "Native Sandbox · Worlds";
 const LAB_WORLD: &str = "worlds/runtime-lab.sqlite3";
-const NEXT_WORLD_OPTION: usize = 6;
-
+const PLAY: usize = 0;
+const NEXT_WORLD: usize = 6;
 pub(crate) const SKIN_OPTION: usize = 7;
-pub(crate) const LABELS: [&str; 9] = [
-    "Play selected world",
-    "Debug selected world",
-    "Create survival world",
-    "Open runtime lab",
-    "Open courtyard",
-    "Create geology world",
-    "Next saved world",
-    "Player skin",
-    "Create Stone Age world",
+const CREATE: usize = 8;
+const BACK: usize = 9;
+
+const DEMO_EMPTY: &[(usize, &str)] = &[(CREATE, "创建世界"), (SKIN_OPTION, "皮肤")];
+const DEMO_WORLDS: &[(usize, &str)] = &[
+    (PLAY, "进入所选世界"),
+    (CREATE, "创建世界"),
+    (NEXT_WORLD, "切换存档"),
+    (SKIN_OPTION, "皮肤"),
 ];
+const CREATE_ROWS: &[(usize, &str)] = &[(CREATE, "创建并进入"), (BACK, "返回")];
+const DEVELOPER: &[(usize, &str)] = &[
+    (0, "Play selected world"),
+    (1, "Debug selected world"),
+    (2, "Create survival world"),
+    (3, "Open runtime lab"),
+    (4, "Open courtyard"),
+    (5, "Create geology world"),
+    (NEXT_WORLD, "Next saved world"),
+    (SKIN_OPTION, "Player skin"),
+    (CREATE, "Create Stone Age world"),
+];
+
+fn world_seed(text: &str, random: u64) -> u64 {
+    let text = text.trim();
+    if text.is_empty() {
+        return random;
+    }
+    if let Ok(seed) = text.parse::<i64>() {
+        return seed as u64;
+    }
+    if let Ok(seed) = text.parse::<u64>() {
+        return seed;
+    }
+    text.encode_utf16().fold(0_i32, |hash, unit| {
+        hash.wrapping_mul(31).wrapping_add(i32::from(unit))
+    }) as i64 as u64
+}
 
 struct Launcher {
     window: Option<WindowState>,
     session: Option<App>,
     audio: Option<WorldAudio>,
+    developer: bool,
     worlds: Vec<PathBuf>,
+    active_world: Option<PathBuf>,
+    seed_input: Option<String>,
     selected: usize,
     option: usize,
     skin: PlayerSkin,
@@ -49,14 +79,19 @@ struct Launcher {
 }
 
 impl Launcher {
-    fn new() -> Self {
+    fn new(developer: bool) -> Self {
+        let worlds = world_paths(developer);
+        let initial = if worlds.is_empty() { CREATE } else { PLAY };
         Self {
             window: None,
             session: None,
             audio: WorldAudio::open_reference(),
-            worlds: world_paths(Path::new("worlds")),
+            developer,
+            worlds,
+            active_world: None,
+            seed_input: None,
             selected: 0,
-            option: 0,
+            option: initial,
             skin: PlayerSkin::Explorer,
             cursor: None,
             notice: String::new(),
@@ -65,8 +100,39 @@ impl Launcher {
         }
     }
 
+    fn rows(&self) -> &'static [(usize, &'static str)] {
+        if self.seed_input.is_some() {
+            CREATE_ROWS
+        } else if self.developer {
+            DEVELOPER
+        } else if self.worlds.is_empty() {
+            DEMO_EMPTY
+        } else {
+            DEMO_WORLDS
+        }
+    }
+
+    fn edit_seed(&mut self, text: &str) {
+        if let Some(seed) = &mut self.seed_input {
+            let spare = 48_usize.saturating_sub(seed.chars().count());
+            seed.extend(text.chars().filter(|ch| !ch.is_control()).take(spare));
+        }
+    }
+
+    fn show_seed_form(&mut self, open: bool) {
+        self.seed_input = open.then(String::new);
+        self.option = CREATE;
+        self.notice.clear();
+        if let Some(loaded) = &self.window {
+            loaded.window.set_ime_allowed(open);
+        }
+    }
+
     fn select_world(&mut self, forward: bool) {
         let count = self.worlds.len();
+        if count == 0 {
+            return;
+        }
         self.selected = (self.selected + if forward { 1 } else { count - 1 }) % count;
         self.notice.clear();
     }
@@ -80,13 +146,24 @@ impl Launcher {
             self.notice.clear();
             return;
         }
-        if option == NEXT_WORLD_OPTION {
+        if option == BACK {
+            self.show_seed_form(false);
+            return;
+        }
+        if option == CREATE && self.seed_input.is_none() {
+            self.show_seed_form(true);
+            return;
+        }
+        if option == NEXT_WORLD {
             self.select_world(true);
             return;
         }
         let (world, seed, courtyard, runtime_lab, debug) = match option {
             0 | 1 => (
-                self.worlds[self.selected].clone(),
+                self.worlds
+                    .get(self.selected)
+                    .expect("selected saved world")
+                    .clone(),
                 None,
                 false,
                 false,
@@ -97,7 +174,8 @@ impl Launcher {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default();
                 let world = format!(
-                    "worlds/{}-{}-{}.sqlite3",
+                    "{}/{}-{}-{}.sqlite3",
+                    world_root(self.developer),
                     match option {
                         5 => "geology",
                         8 => "stone-age",
@@ -108,7 +186,10 @@ impl Launcher {
                 );
                 (
                     world.into(),
-                    Some(id.as_nanos() as u64),
+                    Some(world_seed(
+                        self.seed_input.as_deref().unwrap_or_default(),
+                        id.as_nanos() as u64,
+                    )),
                     false,
                     false,
                     option == 5,
@@ -119,7 +200,7 @@ impl Launcher {
             _ => return,
         };
         let options = Options {
-            world,
+            world: world.clone(),
             seed,
             courtyard,
             runtime_lab,
@@ -146,13 +227,15 @@ impl Launcher {
         match open_world(options, false) {
             Ok(mut app) => {
                 let loaded = self.window.take().expect("launcher window is open");
+                loaded.window.set_ime_allowed(false);
                 app.attach(loaded);
                 app.return_to_launcher = true;
                 app.audio = self.audio.take();
                 if let Some(audio) = &mut app.audio {
                     audio.music_context(app.game.survival().is_some());
                 }
-                self.notice.clear();
+                self.show_seed_form(false);
+                self.active_world = Some(world);
                 self.session = Some(app);
             }
             Err(error) => {
@@ -175,17 +258,21 @@ impl Launcher {
                 }
             }
             WindowEvent::RedrawRequested => {
+                let rows = self.rows();
                 let Some(loaded) = &mut self.window else {
                     return;
                 };
-                let selected = &self.worlds[self.selected];
-                let world = selected
-                    .file_stem()
-                    .unwrap_or(selected.as_os_str())
-                    .to_string_lossy();
+                let world = self
+                    .worlds
+                    .get(self.selected)
+                    .and_then(|path| path.file_stem())
+                    .map(|name| name.to_string_lossy())
+                    .unwrap_or_default();
                 let overlay = hud::launcher(
                     loaded.renderer.size(),
                     &world,
+                    rows,
+                    self.seed_input.as_deref(),
                     self.option,
                     &self.notice,
                     self.skin,
@@ -202,31 +289,58 @@ impl Launcher {
                 ..
             } => {
                 if let (Some(position), Some(loaded)) = (self.cursor, &self.window)
-                    && let Some(option) =
-                        hud::launcher_hit(loaded.renderer.size(), position.x, position.y)
+                    && let Some(option) = hud::launcher_hit(
+                        loaded.renderer.size(),
+                        self.rows(),
+                        self.seed_input.is_some(),
+                        position.x,
+                        position.y,
+                    )
                 {
                     self.option = option;
                     self.choose(option);
                 }
             }
+            WindowEvent::Ime(Ime::Commit(text)) => self.edit_seed(&text),
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
                     && !event.repeat
                     && !system_modifier(self.modifiers) =>
             {
+                let rows = self.rows();
+                let row = rows
+                    .iter()
+                    .position(|&(id, _)| id == self.option)
+                    .unwrap_or_default();
                 match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Escape) if self.seed_input.is_some() => {
+                        self.show_seed_form(false)
+                    }
                     PhysicalKey::Code(KeyCode::Escape) => event_loop.exit(),
                     PhysicalKey::Code(KeyCode::ArrowUp) => {
-                        self.option = (self.option + LABELS.len() - 1) % LABELS.len()
+                        self.option = rows[(row + rows.len() - 1) % rows.len()].0
                     }
                     PhysicalKey::Code(KeyCode::ArrowDown) => {
-                        self.option = (self.option + 1) % LABELS.len()
+                        self.option = rows[(row + 1) % rows.len()].0
                     }
-                    PhysicalKey::Code(KeyCode::ArrowLeft) => self.select_world(false),
-                    PhysicalKey::Code(KeyCode::ArrowRight) => self.select_world(true),
+                    PhysicalKey::Code(KeyCode::ArrowLeft) if self.seed_input.is_none() => {
+                        self.select_world(false)
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowRight) if self.seed_input.is_none() => {
+                        self.select_world(true)
+                    }
                     PhysicalKey::Code(KeyCode::Enter) => self.choose(self.option),
-                    PhysicalKey::Code(KeyCode::F12) => self.choose(SKIN_OPTION),
-                    _ => {}
+                    PhysicalKey::Code(KeyCode::F12) if self.seed_input.is_none() => {
+                        self.choose(SKIN_OPTION)
+                    }
+                    PhysicalKey::Code(KeyCode::Backspace) if self.seed_input.is_some() => {
+                        self.seed_input.as_mut().unwrap().pop();
+                    }
+                    _ => {
+                        if let Some(text) = event.text.as_ref() {
+                            self.edit_seed(text);
+                        }
+                    }
                 }
             }
             _ => {}
@@ -288,20 +402,29 @@ impl ApplicationHandler for Launcher {
                     audio.music_context(false);
                 }
                 self.session = None;
-                let selected = self.worlds[self.selected].clone();
-                self.worlds = world_paths(Path::new("worlds"));
+                let selected = self.active_world.take();
+                self.worlds = world_paths(self.developer);
                 self.selected = self
                     .worlds
                     .iter()
-                    .position(|world| *world == selected)
+                    .position(|world| Some(world) == selected.as_ref())
                     .unwrap_or_default();
+                self.option = if self.worlds.is_empty() { CREATE } else { PLAY };
                 event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
             }
         }
     }
 }
 
-fn world_paths(root: &Path) -> Vec<PathBuf> {
+fn world_root(developer: bool) -> &'static str {
+    if developer { "worlds" } else { "worlds/demo" }
+}
+
+fn world_paths(developer: bool) -> Vec<PathBuf> {
+    saved_worlds(Path::new(world_root(developer)), developer)
+}
+
+fn saved_worlds(root: &Path, developer: bool) -> Vec<PathBuf> {
     let default = root.join("survival-p2.sqlite3");
     let mut paths: Vec<_> = root
         .read_dir()
@@ -312,17 +435,19 @@ fn world_paths(root: &Path) -> Vec<PathBuf> {
         .map(|entry| entry.path())
         .filter(|path| {
             path.extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("sqlite3"))
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("sqlite3"))
         })
-        .filter(|path| path != &default)
+        .filter(|path| !developer || path != &default)
         .collect();
     paths.sort();
-    paths.insert(0, default);
+    if developer {
+        paths.insert(0, default);
+    }
     paths
 }
 
-pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut launcher = Launcher::new();
+pub(crate) fn run(developer: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let mut launcher = Launcher::new(developer);
     EventLoop::new()?.run_app(&mut launcher)?;
     if let Some(error) = launcher
         .failure
@@ -341,6 +466,19 @@ mod tests {
     fn a_new_world_directory_keeps_a_playable_default() {
         let root =
             std::env::temp_dir().join(format!("native-launcher-empty-{}", std::process::id()));
-        assert_eq!(world_paths(&root), [root.join("survival-p2.sqlite3")]);
+        assert_eq!(
+            saved_worlds(&root, true),
+            [root.join("survival-p2.sqlite3")]
+        );
+        assert!(saved_worlds(&root, false).is_empty());
+    }
+
+    #[test]
+    fn demo_seeds_accept_numbers_text_and_random() {
+        assert_eq!(world_seed(" 1122 ", 9), 1122);
+        assert_eq!(world_seed("-1", 9), u64::MAX);
+        assert_eq!(world_seed("  ", 123), 123);
+        assert_eq!(world_seed("river", 1), world_seed("river", 2));
+        assert_ne!(world_seed("river", 1), world_seed("forest", 1));
     }
 }

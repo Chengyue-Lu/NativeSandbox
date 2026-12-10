@@ -291,10 +291,11 @@ pub enum StoneAgeTask {
     Refractory = 11,
     SeedSaving = 12,
     FruitPlate = 13,
+    Crossbreeding = 14,
 }
 
 impl StoneAgeTask {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Tool,
         Self::Workbench,
         Self::Water,
@@ -309,6 +310,7 @@ impl StoneAgeTask {
         Self::Refractory,
         Self::SeedSaving,
         Self::FruitPlate,
+        Self::Crossbreeding,
     ];
 
     const fn bit(self) -> u16 {
@@ -333,6 +335,8 @@ pub struct StoneAgeProgress {
     pub first_refractory_bricks: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_saved_seed: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_crossbreeding: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fruit_plate: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -381,6 +385,7 @@ impl StoneAgeProgress {
             Refractory => self.first_refractory_bricks.is_some(),
             SeedSaving => self.first_saved_seed.is_some(),
             FruitPlate => self.first_fruit_plate.is_some(),
+            Crossbreeding => self.first_crossbreeding.is_some(),
         }
     }
 
@@ -404,6 +409,13 @@ impl OpeningFinds {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SeedObservation {
+    pub line: SeedLine,
+    pub harvests: u16,
+    pub largest_yield: u16,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Survival {
     seed: u64,
@@ -416,6 +428,8 @@ pub struct Survival {
     placed_logs: BTreeSet<BlockPosition>,
     #[serde(default, skip_serializing_if = "StoneAgeProgress::empty")]
     stone_age_progress: StoneAgeProgress,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    seed_observations: Vec<SeedObservation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bench_work: Vec<BenchWork>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -483,6 +497,7 @@ impl Survival {
             opening_finds: OpeningFinds::default(),
             placed_logs: BTreeSet::new(),
             stone_age_progress: StoneAgeProgress::default(),
+            seed_observations: Vec::new(),
             bench_work: Vec::new(),
             drying_ware: Vec::new(),
             kilns: Vec::new(),
@@ -527,6 +542,39 @@ impl Survival {
             .then_some(&self.stone_age_progress)
     }
 
+    pub fn observed_line(&self, line: SeedLine) -> Option<SeedObservation> {
+        self.seed_observations
+            .iter()
+            .find(|observation| observation.line == line)
+            .copied()
+    }
+
+    fn observe_harvest(&mut self, line: SeedLine, yield_count: u16) {
+        if let Some(observation) = self
+            .seed_observations
+            .iter_mut()
+            .find(|entry| entry.line == line)
+        {
+            observation.harvests = observation.harvests.saturating_add(1);
+            observation.largest_yield = observation.largest_yield.max(yield_count);
+        } else {
+            self.seed_observations.push(SeedObservation {
+                line,
+                harvests: 1,
+                largest_yield: yield_count,
+            });
+        }
+    }
+
+    pub(crate) fn worksite_temperature(&self, at: BlockPosition) -> Option<i16> {
+        if let Some(kiln) = self.kilns.iter().find(|kiln| kiln.walls().contains(&at)) {
+            return Some(kiln.worksite_temperature() as i16);
+        }
+        self.charcoal_index(at)
+            .ok()
+            .map(|index| self.charcoal_pits[index].temperature() as i16)
+    }
+
     pub fn workbench(&self, position: BlockPosition) -> Option<&BenchWork> {
         self.bench_work
             .iter()
@@ -543,6 +591,18 @@ impl Survival {
     pub fn kiln(&self, hit: RayHit, world: &World<DenseSection>) -> Option<KilnView> {
         self.kiln_index(hit)
             .map(|index| self.kilns[index].view(world))
+    }
+
+    pub fn kiln_position(&self, hit: RayHit, world: &World<DenseSection>) -> Option<BlockPosition> {
+        let kiln = &self.kilns[self.kiln_index(hit)?];
+        kiln.intact(world).then_some(kiln.center)
+    }
+
+    pub fn kiln_at(&self, at: BlockPosition, world: &World<DenseSection>) -> Option<KilnView> {
+        self.kilns
+            .iter()
+            .find(|kiln| kiln.center == at)
+            .map(|kiln| kiln.view(world))
     }
 
     pub fn campfire(&self, at: BlockPosition) -> Option<CampfireView> {
@@ -860,20 +920,8 @@ impl Survival {
         if !kiln.intact(world) {
             return Err("Check the kiln walls and opening");
         }
-        if let Some(output) = kiln.output_stack() {
-            let mut inventory = self.inventory.clone();
-            if inventory.deposit(output) != 0 {
-                return Err("Inventory is full");
-            }
-            self.inventory = inventory;
-            kiln.take_output();
-            return Ok(
-                if matches!(output.item, Item::FiredBrick | Item::RefractoryBrick) {
-                    "Fired bricks taken"
-                } else {
-                    "Ceramic vessel taken"
-                },
-            );
+        if kiln.output_stack().is_some() {
+            return self.take_kiln_output(index);
         }
         match selected {
             Some(Item::FireDrill) => {
@@ -892,6 +940,97 @@ impl Survival {
             }
             None if kiln.extinguish() => Ok("Kiln extinguished"),
             None => Ok(kiln.view(world).status),
+        }
+    }
+
+    fn take_kiln_output(&mut self, index: usize) -> Result<&'static str, &'static str> {
+        let kiln = &mut self.kilns[index];
+        let output = kiln.output_stack().ok_or("Wait until the batch is cool")?;
+        let mut inventory = self.inventory.clone();
+        if inventory.deposit(output) != 0 {
+            return Err("Inventory is full");
+        }
+        self.inventory = inventory;
+        kiln.take_output();
+        Ok(
+            if matches!(output.item, Item::FiredBrick | Item::RefractoryBrick) {
+                "Fired bricks taken"
+            } else {
+                "Ceramic vessel taken"
+            },
+        )
+    }
+
+    fn kiln_inventory(
+        &mut self,
+        station: CraftingStation,
+        at: BlockPosition,
+        action: SlotAction,
+        player: Player,
+        world: &World<DenseSection>,
+        sounds: &mut Vec<WorldSound>,
+    ) -> Result<&'static str, &'static str> {
+        let index = player
+            .aim(world, Some(self))
+            .and_then(|hit| self.kiln_index(hit))
+            .filter(|&i| self.kilns[i].center == at && self.kilns[i].intact(world))
+            .ok_or("Check the kiln walls and opening")?;
+        match action {
+            SlotAction::Click(InventorySlot::Furnace(3), _)
+            | SlotAction::Quick(InventorySlot::Furnace(3)) => {
+                let slot = self
+                    .inventory
+                    .slots()
+                    .iter()
+                    .position(|stack| stack.is_some_and(|stack| stack.item == Item::FireDrill))
+                    .ok_or("Keep a fire drill in the inventory")?;
+                if self.kilns[index].output_stack().is_some() {
+                    return Err("Collect the cooled batch first");
+                }
+                self.kiln_action(index, HeldSlot::Bag(slot), world, sounds)
+            }
+            SlotAction::Click(InventorySlot::Furnace(4), _)
+            | SlotAction::Quick(InventorySlot::Furnace(4)) => {
+                if self.kilns[index].extinguish() {
+                    Ok("Kiln extinguished")
+                } else {
+                    Err("The kiln is not burning")
+                }
+            }
+            SlotAction::Click(InventorySlot::Furnace(2), _) if self.crafting.cursor().is_none() => {
+                self.take_kiln_output(index)
+            }
+            SlotAction::Quick(InventorySlot::Furnace(2)) => self.take_kiln_output(index),
+            SlotAction::Click(InventorySlot::Furnace(slot), _) if slot < 3 => {
+                let item = self
+                    .crafting
+                    .cursor()
+                    .ok_or("Pick up a matching item first")?
+                    .item;
+                if Kiln::input_slot(item) != Some(slot) {
+                    return Err("This item does not fit in that slot");
+                }
+                let message = self.kilns[index].insert(item)?;
+                self.crafting.spend_cursor_item();
+                Ok(message)
+            }
+            SlotAction::Quick(InventorySlot::Bag(slot)) => {
+                let item = self
+                    .inventory
+                    .held(slot)
+                    .ok_or("Selected slot is empty")?
+                    .item;
+                if Kiln::input_slot(item).is_none() {
+                    return Err("Only fuel, tinder and dry blanks go in the kiln");
+                }
+                let message = self.kilns[index].insert(item)?;
+                self.inventory.take(slot, 1);
+                Ok(message)
+            }
+            _ => self
+                .crafting
+                .apply(&mut self.inventory, None, station, action)
+                .map(|()| ""),
         }
     }
 
@@ -990,6 +1129,7 @@ impl Survival {
                 "Workbench order cancelled"
             } else if start {
                 let taken = work.output;
+                let crossed_seeds = work.is_crossbreeding();
                 work.take_output(
                     &mut self.crafting,
                     &mut self.inventory,
@@ -998,6 +1138,11 @@ impl Survival {
                 if station == CraftingStation::FarmTable(at) {
                     match taken.map(|stack| stack.item) {
                         Some(Item::Seeds) => {
+                            if crossed_seeds {
+                                self.stone_age_progress
+                                    .first_crossbreeding
+                                    .get_or_insert(at);
+                            }
                             self.stone_age_progress.first_saved_seed.get_or_insert(at);
                         }
                         Some(Item::FruitPlate) => {
@@ -1530,6 +1675,9 @@ impl Survival {
         let bins: BTreeSet<_> = self.bins.iter().map(|bin| bin.position).collect();
         self.inventory.valid()
             && self.crafting.valid()
+            && self.seed_observations.iter().all(|entry| {
+                entry.line.valid() && entry.harvests > 0 && (1..=2).contains(&entry.largest_yield)
+            })
             && self.stone_age_progress.favorites >> StoneAgeTask::ALL.len() == 0
             && self.stone_age_progress.seed_sources.len() <= CropKind::ALL.len()
             && (self.stone_age_progress.first_seed_trip.is_none()
@@ -1716,26 +1864,29 @@ impl Survival {
                 && self.held(slot).is_some_and(|stack| stack.item == Item::Cup)
                 && let Some(position) = aim_player.water_target(world, Some(self))
             {
-                self.fill_cup(slot).inspect(|_| {
-                    sounds.push(WorldSound {
-                        position,
-                        cue: SoundCue::FillCup,
+                self.collect_living_water(world, changed, position, |mode| mode.fill_cup(slot))
+                    .inspect(|_| {
+                        sounds.push(WorldSound {
+                            position,
+                            cue: SoundCue::FillCup,
+                        })
                     })
-                })
             } else if kind == HeldUse::Interact
                 && self.crafting.is_stone_age()
                 && self.held(slot).is_none()
-                && aim_player.water_target(world, Some(self)).is_some()
+                && let Some(position) = aim_player.water_target(world, Some(self))
             {
                 if !aim_player.grounded(world) || aim_player.feet_fluid(world).is_some() {
                     Err("Stand on dry ground to drink")
                 } else if !self.can_consume(Item::WaterCup) {
                     Err("Water meter is full")
                 } else {
-                    self.nutrition
-                        .consume(nutrition::profile(Item::WaterCup).expect("water profile"));
-                    self.raw_drink(tick);
-                    Ok("Water drunk from shore")
+                    self.collect_living_water(world, changed, position, |mode| {
+                        mode.nutrition
+                            .consume(nutrition::profile(Item::WaterCup).expect("water profile"));
+                        mode.raw_drink(tick);
+                        Ok("Water drunk from shore")
+                    })
                 }
             } else if let Some(hit) = aim_player.aim(world, Some(self)) {
                 match kind {
@@ -1860,6 +2011,8 @@ impl Survival {
                         } else {
                             Err("Chest is outside reach or closed")
                         }
+                    } else if let CraftingStation::Kiln(at) = station {
+                        self.kiln_inventory(station, at, action, player, world, sounds)
                     } else if let CraftingStation::Furnace(at) = station {
                         if player
                             .aim(world, Some(self))
@@ -2254,7 +2407,14 @@ impl Survival {
             let degraded = offset(block, -1)
                 .and_then(|at| world.block(at))
                 .is_some_and(is_degraded_farmland);
-            crop.harvest(degraded)
+            let line = crop.line;
+            let harvest = crop.harvest(degraded);
+            if self.crafting.is_stone_age()
+                && let Some(produce) = harvest.first().filter(|stack| stack.item != Item::Seeds)
+            {
+                self.observe_harvest(line, produce.count);
+            }
+            harvest
         } else if self.crafting.is_stone_age()
             && let Some(drops) = self.opening_drops(block, state, tool)
         {
@@ -3270,6 +3430,73 @@ impl Survival {
             let expires = tick.saturating_add(WORLD_DAY_TICKS / 2);
             self.statuses
                 .insert(StatusKind::WaterborneIllness, Some(expires));
+        }
+    }
+
+    fn collect_living_water(
+        &mut self,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+        at: BlockPosition,
+        collect: impl FnOnce(&mut Self) -> Result<&'static str, &'static str>,
+    ) -> Result<&'static str, &'static str> {
+        if !self.crafting.is_stone_age() {
+            return collect(self);
+        }
+        let mut wet = 0;
+        let mut unknown = false;
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                if dx == 0 && dz == 0 {
+                    continue;
+                }
+                if let Some(neighbor) = at.checked_offset([dx, 0, dz]) {
+                    match world.water_presence(neighbor) {
+                        Some(true) => wet += 1,
+                        Some(false) => (),
+                        None => unknown = true,
+                    }
+                }
+            }
+        }
+        if wet >= 3 {
+            return collect(self);
+        }
+        if unknown {
+            return Err("Wait for the shore to load");
+        }
+        if let Some(water) = world.finite_water() {
+            if water.units(at) < crate::WATER_UNITS_PER_DOSE {
+                return Err("Not enough water for a cup");
+            }
+            let result = collect(self)?;
+            world.take_living_water(at);
+            self.rules.farmland.notice_water_presence(&[at]);
+            changed.insert(at.split().0);
+            Ok(result)
+        } else {
+            let liquid = world
+                .fluid_at(at)
+                .filter(|fluid| fluid.kind() == FluidKind::Water)
+                .ok_or("Not enough water for a cup")?;
+            if world.terrain_block(at) != Some(AIR) {
+                return Err("Choose an open part of the water");
+            }
+            let result = collect(self)?;
+            let remainder = liquid.level() - 1;
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: at,
+                    state: if remainder == 0 {
+                        AIR
+                    } else {
+                        FluidKind::Water.flow_state(u32::from(remainder))
+                    },
+                }],
+            );
+            Ok(result)
         }
     }
 
@@ -4318,6 +4545,74 @@ const _: () = assert!(BAG_SIZE <= u16::MAX as usize / 64);
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn living_water_only_debits_sparse_neighborhoods_across_sections() {
+        let target = BlockPosition([15, 2, 6]);
+        let near = [
+            BlockPosition([16, 2, 6]),
+            BlockPosition([16, 2, 5]),
+            BlockPosition([16, 2, 7]),
+        ];
+        let upper = BlockPosition([15, 3, 6]);
+        for finite in [false, true] {
+            for count in [2, 3] {
+                let mut mode = Survival::new(1122);
+                mode.begin_stone_age();
+                let mut world = World::new([target.split().0, near[0].split().0]);
+                let positions = std::iter::once(target)
+                    .chain(near.into_iter().take(count))
+                    .chain([upper]);
+                if finite {
+                    let volumes: Vec<_> = positions
+                        .map(|at| (at, crate::WATER_UNITS_PER_DOSE))
+                        .collect();
+                    world
+                        .restore_finite_water(crate::FiniteWaterSnapshot {
+                            supplied: volumes.len() as u64 * u64::from(crate::WATER_UNITS_PER_DOSE),
+                            volumes,
+                            ..Default::default()
+                        })
+                        .unwrap();
+                } else {
+                    world
+                        .apply(
+                            &positions
+                                .map(|position| BlockEdit {
+                                    position,
+                                    state: FluidKind::Water.flow_state(1),
+                                })
+                                .collect::<Vec<_>>(),
+                        )
+                        .unwrap();
+                }
+                assert_eq!(
+                    mode.collect_living_water(&mut world, &mut BTreeSet::new(), target, |_| Err(
+                        "Inventory is full"
+                    )),
+                    Err("Inventory is full")
+                );
+                assert_eq!(world.water_presence(target), Some(true));
+                assert_eq!(
+                    mode.collect_living_water(&mut world, &mut BTreeSet::new(), target, |_| Ok(
+                        "Cup filled"
+                    )),
+                    Ok("Cup filled")
+                );
+                assert_eq!(world.water_presence(target), Some(count == 3));
+                if let Some(water) = world.finite_water() {
+                    assert_eq!(
+                        water.balance().collected,
+                        if count == 2 {
+                            u64::from(crate::WATER_UNITS_PER_DOSE)
+                        } else {
+                            0
+                        }
+                    );
+                }
+            }
+        }
+    }
+
     use super::*;
     use crate::content::{CROP, RIPE_CROP};
 

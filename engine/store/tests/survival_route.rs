@@ -1040,13 +1040,94 @@ fn stone_age_farm_table_preserves_selected_soybean_and_returns_the_meal_bowl() {
     let after = game.survival().unwrap().nutrition();
     assert_eq!(after[2], before[2].saturating_add(10).min(20));
     assert_eq!(after[3], before[3].saturating_add(2).min(20));
+    move_to_grid(&mut game, station, Item::Soybean, &[0]);
+    apply(
+        &mut game,
+        station,
+        SlotAction::Quick(Result),
+        "Workbench order started",
+    );
+    wait(&mut game, 40);
+    apply(
+        &mut game,
+        station,
+        SlotAction::Quick(Result),
+        "Workbench output taken",
+    );
+    let seed_slot = |game: &Game, line| {
+        game.survival()
+            .unwrap()
+            .inventory()
+            .slots()
+            .iter()
+            .position(|stack| stack.and_then(|value| value.seed_line()) == Some(line))
+            .unwrap()
+    };
+    for (cell, line) in [(0, normal), (2, selected)] {
+        let source = seed_slot(&game, line);
+        apply(
+            &mut game,
+            station,
+            SlotAction::Click(Bag(source), false),
+            "",
+        );
+        apply(&mut game, station, SlotAction::Click(Grid(cell), true), "");
+        if game.survival().unwrap().crafting().cursor().is_some() {
+            apply(
+                &mut game,
+                station,
+                SlotAction::Click(Bag(source), false),
+                "",
+            );
+        }
+    }
+    let child = normal.cross(selected).unwrap();
+    assert!(game.survival().unwrap().observed_line(child).is_none());
+    apply(
+        &mut game,
+        station,
+        SlotAction::Click(Result, false),
+        "Workbench order started",
+    );
+    wait(&mut game, 17);
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert!(
+        game.survival()
+            .unwrap()
+            .workbench(farm_table)
+            .unwrap()
+            .is_crossbreeding()
+    );
+    wait(&mut game, 23);
+    apply(
+        &mut game,
+        station,
+        SlotAction::Quick(Result),
+        "Workbench output taken",
+    );
+    assert_eq!(count(&game, Item::Seeds), 3);
+    assert_eq!(
+        game.survival().unwrap().inventory().slots()[seed_slot(&game, child)]
+            .unwrap()
+            .seed_line(),
+        Some(child)
+    );
     store.save(&game).unwrap();
     let restored = store.load().unwrap().unwrap();
     assert_eq!(restored.snapshot(), game.snapshot());
     let progress = restored.survival().unwrap().stone_age_progress().unwrap();
     assert_eq!(progress.first_sown, Some(crop));
     assert_eq!(progress.first_saved_seed, Some(farm_table));
+    let observation = restored
+        .survival()
+        .unwrap()
+        .observed_line(selected)
+        .unwrap();
+    assert_eq!(observation.harvests, 1);
+    assert_eq!(observation.largest_yield, 1);
     assert_eq!(progress.first_fruit_plate, Some(farm_table));
+    assert_eq!(progress.first_crossbreeding, Some(farm_table));
     assert!(!progress.complete());
 }
 
@@ -1132,6 +1213,7 @@ fn stone_age_clay_blank_keeps_drying_progress_when_moved_and_reopened() {
 #[test]
 fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
     use engine_core::content::{DIRT, FIRED_ADOBE, PLANKS, WET_ADOBE};
+    use engine_core::{CraftingStation, InventorySlot, SlotAction};
 
     let mut fixture = Game::stone_age_world(1122).snapshot();
     fixture.stream = None;
@@ -1236,13 +1318,56 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
             sow(&mut game);
         }
         wait(&mut game, 181);
-        let load = |game: &mut Game, item, expected| {
-            let held = slot(game, item);
+        let gui = |game: &mut Game, action, expected| {
             assert_eq!(
-                act(game, SurvivalAction::Load(held)),
+                act(
+                    game,
+                    SurvivalAction::Inventory {
+                        station: CraftingStation::Kiln(kiln_center),
+                        action,
+                    }
+                ),
                 [Outcome::SurvivalMessage(expected)]
             );
         };
+        let load = |game: &mut Game, item, expected| {
+            if fired_vessel == Item::CeramicPot {
+                let input = match expected {
+                    "Kiln lit" => SlotAction::Click(InventorySlot::Furnace(3), false),
+                    "Ceramic vessel taken" => SlotAction::Click(InventorySlot::Furnace(2), false),
+                    _ => SlotAction::Quick(InventorySlot::Bag(slot(game, item))),
+                };
+                gui(game, input, expected);
+            } else {
+                let held = slot(game, item);
+                assert_eq!(
+                    act(game, SurvivalAction::Load(held)),
+                    [Outcome::SurvivalMessage(expected)]
+                );
+            }
+        };
+        if fired_vessel == Item::CeramicPot {
+            let held = slot(&game, Item::Log);
+            gui(
+                &mut game,
+                SlotAction::Click(InventorySlot::Bag(held), false),
+                "",
+            );
+            gui(
+                &mut game,
+                SlotAction::Click(InventorySlot::Furnace(1), false),
+                "This item does not fit in that slot",
+            );
+            assert_eq!(
+                game.survival().unwrap().crafting().cursor().unwrap().count,
+                5
+            );
+            gui(
+                &mut game,
+                SlotAction::Click(InventorySlot::Bag(held), false),
+                "",
+            );
+        }
         for _ in 0..2 {
             load(&mut game, Item::Log, "Kiln fuel loaded");
         }

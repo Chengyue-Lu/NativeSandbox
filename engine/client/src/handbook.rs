@@ -154,6 +154,7 @@ fn title(task: StoneAgeTask) -> &'static str {
         Refractory => "Fire refractory bricks",
         SeedSaving => "Save soybean seed",
         FruitPlate => "Prepare a fruit plate",
+        Crossbreeding => "记录一次配种",
     }
 }
 
@@ -192,7 +193,8 @@ fn steps(task: StoneAgeTask) -> &'static [&'static str] {
             "Use five wet adobe blocks around an empty chamber.",
             "Leave the front open. Let the walls dry under cover.",
             "Fire the empty kiln and let it cool to set the walls.",
-            "Fire a dried vessel. Cool it until it is ready to take.",
+            "Open the kiln at its mouth to load fuel and a dry vessel.",
+            "Fire the batch. Collect it after cooling.",
         ],
         Sowing => &[
             "Use a stone hoe on suitable soil, then sow a seed.",
@@ -228,6 +230,11 @@ fn steps(task: StoneAgeTask) -> &'static [&'static str] {
             "Place a soybean in its grid and submit a seed order.",
             "Take the finished seed to keep its crop line.",
         ],
+        Crossbreeding => &[
+            "先用石锄选种，取得同种作物的不同品系。",
+            "在农作台按顺序放两份种子，左边为主亲本。",
+            "取新种记录配种。栽种采收后，用 Shift 查田间数据。",
+        ],
         FruitPlate => &[
             "Open the farm table at camp.",
             "Add a strawberry, carrot and an empty wooden bowl.",
@@ -262,6 +269,7 @@ pub(crate) fn lookup_item(task: StoneAgeTask) -> Option<Item> {
         Refractory => Item::RefractoryBrick,
         SeedSaving => Item::Seeds,
         FruitPlate => Item::FruitPlate,
+        Crossbreeding => Item::FarmTable,
         SeedTrip | Farming => return None,
     })
 }
@@ -299,6 +307,7 @@ pub(super) fn draw(canvas: &mut Canvas, view: &View, progress: &StoneAgeProgress
                     | StoneAgeTask::Refractory
                     | StoneAgeTask::SeedSaving
                     | StoneAgeTask::FruitPlate
+                    | StoneAgeTask::Crossbreeding
             ) {
                 "Optional"
             } else if task == StoneAgeTask::Farming {

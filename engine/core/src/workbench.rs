@@ -14,6 +14,7 @@ pub enum CraftingStation {
     Mortar(BlockPosition),
     Chest(BlockPosition),
     Furnace(BlockPosition),
+    Kiln(BlockPosition),
 }
 
 impl CraftingStation {
@@ -38,7 +39,7 @@ impl CraftingStation {
             Self::Mortar(_) => 1,
             Self::Player => 2,
             Self::Table(_) | Self::FarmTable(_) => 3,
-            Self::Chest(_) | Self::Furnace(_) => 0,
+            Self::Chest(_) | Self::Furnace(_) | Self::Kiln(_) => 0,
         }
     }
 }
@@ -100,6 +101,8 @@ pub struct BenchWork {
     farm: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     mortar: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    crossbreeding: bool,
 }
 
 pub(crate) fn work_ticks(item: Item) -> u16 {
@@ -149,6 +152,15 @@ impl BenchWork {
         } else {
             1
         };
+        let crossbreeding = matches!(station, CraftingStation::FarmTable(_))
+            && result
+                .seed_line()
+                .is_some_and(|line| line.parents.is_some())
+            && crafting
+                .grid
+                .iter()
+                .flatten()
+                .all(|stack| stack.item == Item::Seeds);
         let mut inputs = CraftingInventory::default();
         inputs.begin_stone_age();
         inputs.carve_bowl = crafting.carve_bowl;
@@ -164,6 +176,7 @@ impl BenchWork {
             empty_cups: 0,
             farm: matches!(station, CraftingStation::FarmTable(_)),
             mortar: matches!(station, CraftingStation::Mortar(_)),
+            crossbreeding,
         })
     }
 
@@ -186,6 +199,10 @@ impl BenchWork {
             self.completed += 1;
             self.elapsed = 0;
         }
+    }
+
+    pub fn is_crossbreeding(&self) -> bool {
+        self.crossbreeding
     }
 
     pub fn duration(&self) -> u16 {
@@ -237,6 +254,12 @@ impl BenchWork {
 
     pub fn valid(&self) -> bool {
         !(self.farm && self.mortar)
+            && (!self.crossbreeding
+                || (self.farm
+                    && self
+                        .result
+                        .seed_line()
+                        .is_some_and(|line| line.parents.is_some())))
             && self.inputs.is_stone_age()
             && self.inputs.valid()
             && self.result.valid()
@@ -531,6 +554,10 @@ impl CraftingInventory {
         self.cursor
     }
 
+    pub(crate) fn spend_cursor_item(&mut self) {
+        Stack::take_from(&mut self.cursor, 1);
+    }
+
     pub fn equipment(&self) -> &[Option<Stack>; 4] {
         &self.equipment
     }
@@ -614,6 +641,10 @@ impl CraftingInventory {
                 (None, None, None) if first.item == FARM_SEED_INPUT => {
                     first.soybean_line().map(|line| Stack::seeds(line, 1))
                 }
+                (Some(second), None, None) => first
+                    .seed_line()?
+                    .cross(second.seed_line()?)
+                    .map(|line| Stack::seeds(line, 1)),
                 (Some(second), Some(third), None)
                     if PLATE_PARTS
                         .iter()
@@ -982,6 +1013,38 @@ fn click(entry: &mut Option<Stack>, cursor: &mut Option<Stack>, right: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn farm_cross_keeps_the_ordered_parent_record_during_timed_work() {
+        let field = crate::SeedLine::standard(crate::CropKind::Soybean);
+        let selected = field.selected(0);
+        let a = field.cross(selected).unwrap();
+        let b = selected.cross(field).unwrap();
+        assert_ne!(a, b);
+        assert!(
+            field
+                .cross(crate::SeedLine::standard(crate::CropKind::Wheat))
+                .is_none()
+        );
+        let station = CraftingStation::FarmTable(BlockPosition([1, 2, 3]));
+        let mut crafting = CraftingInventory::default();
+        crafting.begin_stone_age();
+        crafting.grid[0] = Some(Stack::seeds(field, 1));
+        crafting.grid[2] = Some(Stack::seeds(selected, 1));
+        let mut job = BenchWork::submit_at(station, &mut crafting, false).unwrap();
+        assert!(job.is_crossbreeding());
+        for _ in 0..17 {
+            job.tick();
+        }
+        let mut restored = job.clone();
+        assert!(restored.valid());
+        for _ in 17..restored.duration() {
+            restored.tick();
+        }
+        assert_eq!(restored.output.unwrap().seed_line(), Some(a));
+        assert!(restored.grid().iter().all(Option::is_none));
+        assert!(restored.is_crossbreeding());
+    }
+
     use super::*;
 
     #[test]

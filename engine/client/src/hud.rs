@@ -78,6 +78,84 @@ struct Probe {
     slots: Vec<Option<Stack>>,
 }
 
+fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> Vec<String> {
+    let line = stack.seed_line();
+    let name_item = line.map_or(stack.item, |line| line.crop.produce());
+    let english = line.map_or_else(
+        || stack.item.label().to_owned(),
+        |line| format!("{} Seeds", line.crop.label()),
+    );
+    let chinese = crate::catalog_data::chinese_name(name_item).map(|name| {
+        if line.is_some() {
+            format!("{name}种子")
+        } else {
+            name.to_owned()
+        }
+    });
+    let mut lines = chinese.into_iter().chain([english]).collect::<Vec<_>>();
+    if !details {
+        lines.push("Shift 查看详情".into());
+        return lines;
+    }
+    if let Some((remaining, max)) = stack.remaining_durability().zip(stack.item.durability()) {
+        lines.push(format!("耐久  {remaining} / {max}"));
+    }
+    if let Some(line) = line {
+        let harvest = line.crop.produce();
+        let ground = if line.crop == engine_core::CropKind::Rice {
+            "紧邻水格的耕地"
+        } else {
+            "耕地"
+        };
+        lines.push(format!("适种地  {ground}"));
+        if let Some(parents) = line.parents {
+            lines.push(format!(
+                "配种  主 {:04X} × 副 {:04X}",
+                parents.primary & 0xffff,
+                parents.secondary & 0xffff
+            ));
+        }
+        if let Some(observed) = player.observed_line(line) {
+            lines.push(format!(
+                "田间观察  {} 次采收，单株最多 {} 份",
+                observed.harvests, observed.largest_yield
+            ));
+            if observed.harvests >= 2 {
+                lines.push(
+                    if observed.largest_yield > 1 {
+                        "有丰产迹象"
+                    } else {
+                        "目前多为普通产量"
+                    }
+                    .into(),
+                );
+            }
+        } else {
+            lines.push("采收成熟作物后可查看田间观察".into());
+        }
+        if let Some(name) = crate::catalog_data::chinese_name(harvest) {
+            lines.push(format!("收获物  {name}"));
+        }
+    }
+    if let Some([protein, fat, vitamins, minerals]) = stack.item.nutrients() {
+        lines.push(format!(
+            "蛋白 {protein}  脂肪 {fat}  维生素 {vitamins}  微量元素 {minerals}"
+        ));
+    }
+    lines
+}
+
+fn heat_label(celsius: f32) -> &'static str {
+    match celsius {
+        x if x < 2.0 => "冰冷",
+        x if x < 12.0 => "冷",
+        x if x < 24.0 => "常温",
+        x if x < 50.0 => "温暖",
+        x if x < 220.0 => "热",
+        _ => "滚烫",
+    }
+}
+
 impl Probe {
     fn read(game: &Game, hit: RayHit) -> Option<Self> {
         let state = game.world().block(hit.block)?;
@@ -141,7 +219,7 @@ impl Probe {
         if let Some(mode) = survival {
             if let Some(pit) = mode.charcoal_pit(hit.block, game.world()) {
                 probe.name = "Charcoal pit".into();
-                probe.status = format!("{}   {}°C", pit.status, pit.temperature);
+                probe.status = pit.status.into();
                 probe.progress = pit.progress;
                 probe
                     .slots
@@ -203,11 +281,7 @@ impl Probe {
             }
             if let Some(kiln) = mode.kiln(hit, game.world()) {
                 probe.name = "Small kiln".into();
-                probe.status = if let Some(target) = kiln.target_temperature {
-                    format!("{}   {} / {target}°C", kiln.status, kiln.temperature)
-                } else {
-                    format!("{}   {}°C", kiln.status, kiln.temperature)
-                };
+                probe.status = kiln.status.into();
                 probe.progress = kiln.progress;
                 probe.slots.extend_from_slice(&kiln.contents);
             }
@@ -234,6 +308,12 @@ impl Probe {
             {
                 probe.slots.extend_from_slice(mode.hoppers()[index].slots());
             }
+        }
+        if let Some(temperature) = game.tagged_temperature_at(hit.block) {
+            if !probe.status.is_empty() {
+                probe.status.push_str("   ");
+            }
+            probe.status.push_str(heat_label(f32::from(temperature)));
         }
         Some(probe)
     }
@@ -321,7 +401,7 @@ impl PackLayout {
                 (Self::GRID_WIDTH + 24) as f32,
                 (Self::CHEST_HOTBAR_TOP + Self::SLOT + 12) as f32,
             ],
-            CraftingStation::Furnace(_) => [
+            CraftingStation::Furnace(_) | CraftingStation::Kiln(_) => [
                 (Self::GRID_WIDTH + 24) as f32,
                 (Self::FURNACE_HOTBAR_TOP + Self::SLOT + 12) as f32,
             ],
@@ -364,7 +444,9 @@ impl PackLayout {
         let left = (self.width as usize - Self::GRID_WIDTH) / 2;
         let (bag_top, hotbar_y) = match station {
             CraftingStation::Chest(_) => (Self::CHEST_BAG_TOP, Self::CHEST_HOTBAR_TOP),
-            CraftingStation::Furnace(_) => (Self::FURNACE_BAG_TOP, Self::FURNACE_HOTBAR_TOP),
+            CraftingStation::Furnace(_) | CraftingStation::Kiln(_) => {
+                (Self::FURNACE_BAG_TOP, Self::FURNACE_HOTBAR_TOP)
+            }
             _ => (Self::BENCH_BAG_TOP, Self::BENCH_HOTBAR_TOP),
         };
         let result_x = left + Self::GRID_WIDTH - Self::SLOT;
@@ -381,6 +463,9 @@ impl PackLayout {
                 left + index % 9 * Self::PITCH,
                 Self::CHEST_TOP + index / 9 * Self::PITCH,
             ),
+            InventorySlot::Furnace(index) if matches!(station, CraftingStation::Kiln(_)) => {
+                [(51, 53), (125, 53), (199, 53), (252, 52), (252, 89)][index]
+            }
             InventorySlot::Furnace(index) => [(92, 33), (92, 97), (208, 65)][index],
             InventorySlot::Grid(index) => (
                 craft_x + index % 3 * Self::PITCH,
@@ -405,11 +490,21 @@ impl PackLayout {
         let edge = station.edge();
         let chest = matches!(station, CraftingStation::Chest(_));
         let furnace = matches!(station, CraftingStation::Furnace(_));
-        let container = chest || furnace;
+        let kiln = matches!(station, CraftingStation::Kiln(_));
+        let container = chest || furnace || kiln;
         (0..36)
             .map(InventorySlot::Bag)
             .chain((0..if chest { 27 } else { 0 }).map(InventorySlot::Chest))
-            .chain((0..if furnace { 3 } else { 0 }).map(InventorySlot::Furnace))
+            .chain(
+                (0..if kiln {
+                    5
+                } else if furnace {
+                    3
+                } else {
+                    0
+                })
+                    .map(InventorySlot::Furnace),
+            )
             .chain(
                 (0..9)
                     .filter(move |i| i / 3 < edge && i % 3 < edge)
@@ -1028,13 +1123,13 @@ pub fn recipe_at(
     Some(RecipeClick::Inside)
 }
 
-fn launcher_panel((width, height): (u32, u32)) -> [f32; 4] {
+fn launcher_panel((width, height): (u32, u32), rows: usize, creating: bool) -> [f32; 4] {
     let width = width as f32;
     let height = height as f32;
-    let panel_height = 104.0 + 29.0 * crate::launcher::LABELS.len() as f32;
+    let panel_height = 94.0 + 29.0 * rows as f32 + if creating { 36.0 } else { 0.0 };
     let scale = (width / 480.0)
         .min(height / (panel_height + 12.0))
-        .clamp(1.0, 2.5);
+        .clamp(0.7, 2.5);
     let x = ((width - 432.0 * scale) / 2.0).max(12.0);
     let y = ((height - panel_height * scale) / 2.0).max(4.0);
     [x, y, 432.0 * scale, scale]
@@ -1043,35 +1138,64 @@ fn launcher_panel((width, height): (u32, u32)) -> [f32; 4] {
 pub fn launcher(
     size: (u32, u32),
     world: &str,
+    rows: &[(usize, &str)],
+    seed: Option<&str>,
     selected: usize,
     notice: &str,
     skin: crate::materials::PlayerSkin,
 ) -> Vec<HudVertex> {
-    let [x, y, panel_width, scale] = launcher_panel(size);
+    let [x, y, panel_width, scale] = launcher_panel(size, rows.len(), seed.is_some());
+    let row_top = if seed.is_some() { 89.0 } else { 53.0 };
+    let after_rows = row_top + 29.0 * rows.len() as f32;
     let mut canvas = Canvas {
         size: [size.0 as f32, size.1 as f32],
         vertices: Vec::new(),
         scale,
     };
-    let after_rows = 29.0 * crate::launcher::LABELS.len() as f32;
     canvas.rect(
         x,
         y,
         panel_width,
-        (104.0 + after_rows) * scale,
+        (after_rows + 41.0) * scale,
         [0.029, 0.042, 0.053, 1.0],
     );
     canvas.text(x + 16.0 * scale, y + 13.0 * scale, "NATIVE SANDBOX", ACTIVE);
-    let world: String = world.chars().take(41).collect();
-    canvas.text(
-        x + 16.0 * scale,
-        y + 31.0 * scale,
-        &format!("World  {world}"),
-        TEXT,
-    );
-    for (index, &label) in crate::launcher::LABELS.iter().enumerate() {
-        let row = y + (53.0 + index as f32 * 29.0) * scale;
-        let fill = if index == selected {
+    let left = x + 16.0 * scale;
+    if let Some(seed) = seed {
+        canvas.text(left, y + 34.0 * scale, "世界种子", TEXT);
+        canvas.rect(
+            left,
+            y + 51.0 * scale,
+            panel_width - 32.0 * scale,
+            25.0 * scale,
+            [0.076, 0.11, 0.13, 1.0],
+        );
+        let visible: String = seed
+            .chars()
+            .rev()
+            .take(31)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let input = if seed.is_empty() {
+            "留空随机".to_owned()
+        } else {
+            format!("{visible}|")
+        };
+        canvas.text(
+            left + 6.0 * scale,
+            y + 60.0 * scale,
+            &input,
+            if seed.is_empty() { MUTED } else { TEXT },
+        );
+    } else if !world.is_empty() {
+        let world: String = world.chars().take(41).collect();
+        canvas.text(left, y + 33.0 * scale, &world, TEXT);
+    }
+    for (index, &(id, label)) in rows.iter().enumerate() {
+        let row = y + (row_top + index as f32 * 29.0) * scale;
+        let fill = if id == selected {
             [0.16, 0.21, 0.23, 1.0]
         } else {
             [0.076, 0.11, 0.13, 1.0]
@@ -1083,41 +1207,43 @@ pub fn launcher(
             25.0 * scale,
             fill,
         );
-        if index == crate::launcher::SKIN_OPTION {
-            canvas.text(
-                x + 21.0 * scale,
-                row + 9.0 * scale,
-                &format!("{label}  {}", skin.label()),
-                TEXT,
-            );
+        let label = if id == crate::launcher::SKIN_OPTION {
+            format!("{label}  {}", skin.label())
         } else {
-            canvas.text(x + 21.0 * scale, row + 9.0 * scale, label, TEXT);
-        }
+            label.to_owned()
+        };
+        canvas.text(x + 21.0 * scale, row + 9.0 * scale, &label, TEXT);
     }
     canvas.text(
-        x + 16.0 * scale,
-        y + (65.0 + after_rows) * scale,
-        "Arrows / Enter    F12 skin    F1 returns here",
+        left,
+        y + (after_rows + 9.0) * scale,
+        if seed.is_some() {
+            "Enter 创建    Esc 返回"
+        } else {
+            "Enter 选择    F1 从世界返回"
+        },
         MUTED,
     );
-    canvas.text(
-        x + 16.0 * scale,
-        y + (82.0 + after_rows) * scale,
-        notice,
-        ACTIVE,
-    );
+    if !notice.is_empty() {
+        canvas.text(left, y + (after_rows + 25.0) * scale, notice, ACTIVE);
+    }
     canvas.vertices
 }
 
-pub fn launcher_hit(size: (u32, u32), cursor_x: f64, cursor_y: f64) -> Option<usize> {
-    let [x, y, panel_width, scale] = launcher_panel(size);
+pub fn launcher_hit(
+    size: (u32, u32),
+    rows: &[(usize, &str)],
+    creating: bool,
+    cursor_x: f64,
+    cursor_y: f64,
+) -> Option<usize> {
+    let [x, y, panel_width, scale] = launcher_panel(size, rows.len(), creating);
     let x = (cursor_x as f32 - x) / scale;
-    let y = (cursor_y as f32 - y) / scale - 53.0;
-    if !(12.0..panel_width / scale - 12.0).contains(&x) || y < 0.0 {
+    let y = (cursor_y as f32 - y) / scale - if creating { 89.0 } else { 53.0 };
+    if !(12.0..panel_width / scale - 12.0).contains(&x) || y < 0.0 || y % 29.0 >= 25.0 {
         return None;
     }
-    let index = (y / 29.0).floor() as usize;
-    (index < crate::launcher::LABELS.len() && y % 29.0 < 25.0).then_some(index)
+    rows.get((y / 29.0).floor() as usize).map(|row| row.0)
 }
 
 struct Canvas {
@@ -2216,6 +2342,7 @@ impl Canvas {
         cursor: Option<PhysicalPosition<f64>>,
         hurt: f32,
         skin: crate::materials::PlayerSkin,
+        details: bool,
     ) {
         let Some(player) = game.survival() else {
             return;
@@ -2230,7 +2357,15 @@ impl Canvas {
             CraftingStation::Furnace(at) => player.furnace(at),
             _ => None,
         };
-        let furnace_slots = furnace.map_or([None; 3], engine_core::Furnace::slots);
+        let kiln = match station {
+            CraftingStation::Kiln(at) => player.kiln_at(at, game.world()),
+            _ => None,
+        };
+        let furnace_slots = kiln
+            .as_ref()
+            .map(|kiln| kiln.contents)
+            .or_else(|| furnace.map(engine_core::Furnace::slots))
+            .unwrap_or([None; 3]);
         let layout = PackLayout::new(self.size, station);
         let old_scale = self.scale;
         self.scale = layout.scale;
@@ -2291,7 +2426,10 @@ impl Canvas {
                 PackLayout::CHEST_HOTBAR_TOP as f32
                     - (PackLayout::CHEST_HOTBAR_GAP as f32 + 1.0) / 2.0,
             ]
-        } else if matches!(station, CraftingStation::Furnace(_)) {
+        } else if matches!(
+            station,
+            CraftingStation::Furnace(_) | CraftingStation::Kiln(_)
+        ) {
             &[
                 134.0,
                 PackLayout::FURNACE_HOTBAR_TOP as f32
@@ -2313,6 +2451,40 @@ impl Canvas {
         }
         if box_inventory {
             self.text(grid_x, y + 12.0 * s, "Chest", [0.10, 0.10, 0.09, 1.0]);
+        } else if let Some(kiln) = &kiln {
+            let label = [0.10, 0.10, 0.09, 1.0];
+            self.text(grid_x, y + 11.0 * s, "陶窑", label);
+            let phase = format!(
+                "{}   {}",
+                kiln.status,
+                heat_label(f32::from(kiln.temperature))
+            );
+            self.text(grid_x, y + 29.0 * s, &phase, label);
+            for (index, name) in ["柴炭", "引火", "坯件 / 成品"].iter().enumerate() {
+                let [sx, sy, sw, _] = layout.slot(station, InventorySlot::Furnace(index));
+                self.text(
+                    sx + (sw - self.text_width(name)) / 2.0,
+                    sy + 36.0 * s,
+                    name,
+                    label,
+                );
+            }
+            if let Some(progress) = kiln.progress {
+                self.rect(
+                    grid_x,
+                    y + 118.0 * s,
+                    grid_width * s,
+                    5.0 * s,
+                    [0.25, 0.27, 0.26, 1.0],
+                );
+                self.rect(
+                    grid_x,
+                    y + 118.0 * s,
+                    grid_width * s * progress,
+                    5.0 * s,
+                    ACTIVE,
+                );
+            }
         } else if let Some(furnace) = furnace {
             let label = [0.10, 0.10, 0.09, 1.0];
             let module = player.smelter_module();
@@ -2523,7 +2695,11 @@ impl Canvas {
         for slot in PackLayout::slots(station) {
             let mut rect = layout.slot(station, slot);
             if let InventorySlot::Furnace(i) = slot {
-                self.furnace_well(rect, i);
+                if i < 3 && kiln.is_none() {
+                    self.furnace_well(rect, i);
+                } else {
+                    self.well(rect, s, false);
+                }
             } else {
                 let mut rim = s;
                 if player_pack {
@@ -2554,7 +2730,7 @@ impl Canvas {
                 InventorySlot::Bag(i) => player.inventory().slots()[i],
                 InventorySlot::Grid(i) => bench.map_or_else(|| work.grid()[i], |job| job.grid()[i]),
                 InventorySlot::Chest(i) => chest.and_then(|bin| bin.slots()[i]),
-                InventorySlot::Furnace(i) => furnace_slots[i],
+                InventorySlot::Furnace(i) => furnace_slots.get(i).copied().flatten(),
                 InventorySlot::Equipment(i) => work.equipment()[i],
                 InventorySlot::Offhand => work.offhand(),
                 InventorySlot::Result => result,
@@ -2564,6 +2740,17 @@ impl Canvas {
                 if hovered_slot == Some(slot) {
                     hover = Some(stack);
                 }
+            } else if matches!(station, CraftingStation::Kiln(_))
+                && let InventorySlot::Furnace(button @ (3 | 4)) = slot
+            {
+                let [x, y, w, h] = rect;
+                let label = if button == 3 { "点火" } else { "熄火" };
+                self.text(
+                    x + (w - self.text_width(label)) / 2.0,
+                    y + h * 0.35,
+                    label,
+                    TEXT,
+                );
             } else {
                 self.slot_hint(rect, slot, icon_size);
             }
@@ -2576,30 +2763,7 @@ impl Canvas {
             if let Some(stack) = work.cursor() {
                 self.stack([cx - 10.0 * s, cy - 12.0 * s, 28.0 * s, 28.0 * s], stack);
             } else if let Some(stack) = hover {
-                let mut lines = vec![stack.label()];
-                if work.is_stone_age()
-                    && let Some(line) = stack.seed_line()
-                {
-                    let harvest = line.crop.produce();
-                    let food = match line.crop {
-                        engine_core::CropKind::Wheat => Item::Porridge,
-                        engine_core::CropKind::Rice => Item::RicePorridge,
-                        engine_core::CropKind::Soybean => Item::SoyPorridge,
-                        _ => harvest,
-                    };
-                    let ground = if line.crop == engine_core::CropKind::Rice {
-                        "Farmland beside water"
-                    } else {
-                        "Farmland"
-                    };
-                    lines.push(format!("{ground}   /   Harvest {}", harvest.label()));
-                    if let Some([protein, fat, vitamins, micronutrients]) = food.nutrients() {
-                        lines.push(format!(
-                            "{}   /   P {protein}  F {fat}  V {vitamins}  M {micronutrients}",
-                            food.label(),
-                        ));
-                    }
-                }
+                let lines = item_tooltip(player, stack, details);
                 let width = lines
                     .iter()
                     .map(|line| self.text_width(line))
@@ -2836,7 +3000,7 @@ fn t0_status_guide(canvas: &mut Canvas, survival: &engine_core::Survival) {
     canvas.text(
         left,
         y + 29.0 * scale,
-        &format!("Feels like {temperature:.1}°C"),
+        &format!("体感  {}", heat_label(temperature)),
         TEXT,
     );
     for (row, line) in [
@@ -2912,6 +3076,7 @@ pub fn compose(
         CraftingStation,
         Option<PhysicalPosition<f64>>,
         crate::materials::PlayerSkin,
+        bool,
     )>,
     catalog: (&Catalog, bool),
     lookup: &lookup::Lookup,
@@ -2945,7 +3110,7 @@ pub fn compose(
             VIGNETTE_TILE,
         );
     }
-    if let Some((station, cursor, skin)) = inventory
+    if let Some((station, cursor, skin, details)) = inventory
         && survival.is_alive()
     {
         let lookup_place = lookup_placement((width as u32, height as u32), station);
@@ -2963,6 +3128,7 @@ pub fn compose(
             cursor.filter(|_| sidebar_cursor.is_none() && lookup_cursor.is_none()),
             hurt,
             skin,
+            details,
         );
         if player_pack {
             let (state, authorized) = catalog;
@@ -3412,8 +3578,8 @@ mod icon_tests {
         ] {
             let mut first = canvas();
             let mut last = canvas();
-            first.pack(&game, station, 7, None, 0.0, Default::default());
-            last.pack(&game, station, 8, None, 0.0, Default::default());
+            first.pack(&game, station, 7, None, 0.0, Default::default(), false);
+            last.pack(&game, station, 8, None, 0.0, Default::default(), false);
             assert_eq!(
                 bytemuck::cast_slice::<HudVertex, u8>(&first.vertices),
                 bytemuck::cast_slice::<HudVertex, u8>(&last.vertices)
@@ -3609,7 +3775,7 @@ mod icon_tests {
             )],
         );
         let mut pack = canvas();
-        pack.pack(&game, station, 0, None, 0.0, Default::default());
+        pack.pack(&game, station, 0, None, 0.0, Default::default(), false);
         let [pack_x, pack_y, _, _] =
             PackLayout::new(pack.size, station).slot(station, InventorySlot::Bag(9));
         let screen_position = |v: &HudVertex, size: [f32; 2]| {

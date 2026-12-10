@@ -64,6 +64,10 @@ pub(crate) fn pit_log(item: Item) -> bool {
 }
 
 impl CharcoalPit {
+    pub(crate) fn temperature(&self) -> u16 {
+        self.temperature
+    }
+
     pub fn new(position: BlockPosition, wood: Item) -> Self {
         Self {
             position,

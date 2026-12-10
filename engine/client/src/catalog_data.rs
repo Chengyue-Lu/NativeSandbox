@@ -320,6 +320,13 @@ pub(crate) const GROUPS: &[Group] = &[
     },
 ];
 
+pub(crate) fn chinese_name(item: Item) -> Option<&'static str> {
+    GROUPS
+        .iter()
+        .flat_map(|group| group.items)
+        .find_map(|&(known, name, _)| (known == item).then_some(name))
+}
+
 pub(crate) struct Entry {
     pub item: Item,
     pub name: &'static str,

@@ -24,7 +24,7 @@ cargo test --workspace --release --locked
 cargo build --release --locked -p engine-client
 ```
 
-正常入口是 `target/release/engine-client.exe`。指定世界时使用属于本 worktree 的文件。调试世界可用 `--runtime-lab --debug`，用 `control list` 确认会话，多个实例时用 `control --session <ID> status` 选择目标。
+正常入口是 `target/release/engine-client.exe`。默认打开 T0 试玩菜单，试玩存档位于 `worlds/demo`，开发菜单使用 `--developer-menu`。指定世界时使用属于本 worktree 的文件。调试世界可用 `--runtime-lab --debug`，用 `control list` 确认会话，多个实例时用 `control --session <ID> status` 选择目标。
 
 ## 画面和性能
 

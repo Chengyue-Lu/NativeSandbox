@@ -168,6 +168,10 @@ pub struct KilnView {
 }
 
 impl Kiln {
+    pub(crate) fn worksite_temperature(&self) -> u16 {
+        self.temperature
+    }
+
     pub fn detect(placed: BlockPosition, world: &World<DenseSection>) -> Option<Self> {
         [[0, 1, 0], [0, -1, 0]]
             .into_iter()
@@ -305,6 +309,15 @@ impl Kiln {
                 }
                 _ => self.vessel.is_none(),
             }
+    }
+
+    pub(crate) fn input_slot(item: Item) -> Option<usize> {
+        match item {
+            Item::Log | Item::BirchLog | Item::Charcoal => Some(0),
+            Item::Bark | Item::T0Leaf => Some(1),
+            Item::DryJar | Item::DryPot | Item::DryBrick => Some(2),
+            _ => None,
+        }
     }
 
     pub fn insert(&mut self, item: Item) -> Result<&'static str, &'static str> {

@@ -854,6 +854,59 @@ impl Game {
         Ok(())
     }
 
+    pub fn ambient_temperature_at(&self, at: BlockPosition) -> Option<i16> {
+        let mode = self.survival.as_ref()?;
+        self.world.terrain_block(at)?;
+        Some(crate::environment::air_temperature(
+            mode.seed(),
+            self.tick,
+            at,
+            crate::environment::covered(&self.world, at.0),
+        ))
+    }
+
+    pub fn tagged_temperature_at(&self, at: BlockPosition) -> Option<i16> {
+        let state = self.world.terrain_block(at)?;
+        let ambient = || self.ambient_temperature_at(at);
+        use crate::content::{
+            CHARCOAL_COVER, CHARCOAL_EXPOSED, CHARCOAL_LIT, CHARCOAL_LOGS, FIRE, FIRED_ADOBE,
+            FURNACE, ICE, MODULE_SMELTER, SNOW, SNOW_BLOCK, WET_ADOBE, lit_campfire,
+        };
+        if let Some(mode) = &self.survival {
+            if matches!(
+                state,
+                WET_ADOBE
+                    | FIRED_ADOBE
+                    | CHARCOAL_LOGS
+                    | CHARCOAL_LIT
+                    | CHARCOAL_COVER
+                    | CHARCOAL_EXPOSED
+            ) && let Some(temperature) = mode.worksite_temperature(at)
+            {
+                return Some(temperature);
+            }
+            if matches!(state, FURNACE | MODULE_SMELTER)
+                && let Some(furnace) = mode.furnace(at)
+            {
+                return if furnace.heat_left > 0 {
+                    Some(760)
+                } else {
+                    ambient()
+                };
+            }
+        }
+        match self.world.fluid_at(at).map(crate::FluidState::kind) {
+            Some(FluidKind::Water) => ambient().map(|air| air.saturating_sub(4).max(0)),
+            Some(FluidKind::Lava) => Some(900),
+            None if matches!(state, ICE | SNOW | SNOW_BLOCK) => ambient().map(|air| air.min(0)),
+            None if state == FIRE || lit_campfire(state) => Some(450),
+            None if matches!(state, crate::content::CAMPFIRE..=crate::content::CAMPFIRE_POT_LIT | crate::content::CAMPFIRE_POT_ONE..=crate::content::CAMPFIRE_POT_TWO_LIT) => {
+                ambient()
+            }
+            _ => None,
+        }
+    }
+
     pub fn water_target(&self) -> Option<BlockPosition> {
         self.player
             .water_target(&self.world, self.survival.as_ref())

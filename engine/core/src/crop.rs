@@ -143,6 +143,12 @@ impl CropKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SeedParents {
+    pub primary: u64,
+    pub secondary: u64,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SeedLine {
     pub crop: CropKind,
@@ -150,6 +156,8 @@ pub struct SeedLine {
     selection: u8,
     #[serde(default)]
     pub abundant: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parents: Option<SeedParents>,
 }
 
 impl SeedLine {
@@ -158,7 +166,48 @@ impl SeedLine {
             crop,
             selection: 0,
             abundant: false,
+            parents: None,
         }
+    }
+
+    pub fn identity(self) -> u64 {
+        let original = (u64::from(self.crop as u8) << 8)
+            | (u64::from(self.selection) << 1)
+            | u64::from(self.abundant);
+        self.parents.map_or(original, |parents| {
+            self.cross_roll(parents) ^ original ^ (1 << 63)
+        })
+    }
+
+    fn cross_roll(self, parents: SeedParents) -> u64 {
+        let mut value = parents
+            .primary
+            .rotate_left(19)
+            .wrapping_add(parents.secondary.rotate_left(47))
+            .wrapping_add(u64::from(self.crop as u8));
+        value ^= value >> 30;
+        value = value.wrapping_mul(0xbf58476d1ce4e5b9);
+        value ^ (value >> 27)
+    }
+
+    pub fn cross(self, secondary: Self) -> Option<Self> {
+        if self.crop != secondary.crop || self == secondary {
+            return None;
+        }
+        let parents = SeedParents {
+            primary: self.identity(),
+            secondary: secondary.identity(),
+        };
+        let selection = self.selection.max(secondary.selection);
+        let abundant = selection == 3
+            && (self.abundant
+                || (secondary.abundant && self.cross_roll(parents).is_multiple_of(3)));
+        Some(Self {
+            crop: self.crop,
+            selection,
+            abundant,
+            parents: Some(parents),
+        })
     }
 
     pub fn label(self) -> String {

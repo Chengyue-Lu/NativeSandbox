@@ -744,8 +744,14 @@ impl App {
             self.module_manifest.is_some(),
             debug,
             self.return_to_launcher,
-            self.inventory
-                .map(|station| (station, self.cursor, self.animation.skin)),
+            self.inventory.map(|station| {
+                (
+                    station,
+                    self.cursor,
+                    self.animation.skin,
+                    self.modifiers.shift_key(),
+                )
+            }),
             (&self.catalog, catalog_grants),
             &self.lookup,
             mining.map(|work| work.fraction(blend)),
@@ -2041,6 +2047,12 @@ impl App {
             (InventorySlot::Furnace(slot), CraftingStation::Furnace(at)) => {
                 mode.furnace(at)?.slots()[slot]
             }
+            (InventorySlot::Furnace(slot), CraftingStation::Kiln(at)) => mode
+                .kiln_at(at, self.game.world())?
+                .contents
+                .get(slot)
+                .copied()
+                .flatten(),
             (InventorySlot::Chest(slot), CraftingStation::Chest(at)) => {
                 mode.output_bin(at)?.slots()[slot]
             }
@@ -2251,21 +2263,37 @@ impl App {
                 return;
             }
         }
-        if !sneaking
-            && aim.is_some_and(|hit| {
-                self.game
-                    .survival()
-                    .and_then(|mode| mode.kiln(hit, self.game.world()))
-                    .is_some()
-            })
+        if let Some(kiln) =
+            aim.and_then(|hit| self.game.survival()?.kiln_position(hit, self.game.world()))
         {
-            let hand = if main.is_none() && off.is_some() {
-                Hand::Off
-            } else {
-                Hand::Main
-            };
-            self.queue_held(hand, HeldUse::Interact);
-            return;
+            if !sneaking {
+                self.open_inventory(CraftingStation::Kiln(kiln));
+                return;
+            }
+            if matches!(
+                main.or(off),
+                Some(
+                    Item::Log
+                        | Item::BirchLog
+                        | Item::Charcoal
+                        | Item::Bark
+                        | Item::T0Leaf
+                        | Item::DryJar
+                        | Item::DryPot
+                        | Item::DryBrick
+                        | Item::FireDrill
+                ) | None
+            ) {
+                self.queue_held(
+                    if main.is_none() && off.is_some() {
+                        Hand::Off
+                    } else {
+                        Hand::Main
+                    },
+                    HeldUse::Interact,
+                );
+                return;
+            }
         }
         let block = target.map(|(_, state)| state);
         let usable = [main, off].map(|item| {
@@ -3450,7 +3478,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return control::run_cli(std::env::args_os().skip(2)).map_err(Into::into);
     }
     if std::env::args_os().len() == 1 {
-        return launcher::run();
+        return launcher::run(false);
+    }
+    if std::env::args_os().len() == 2
+        && std::env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == "--developer-menu")
+    {
+        return launcher::run(true);
     }
     let mut app = open_world(Options::parse()?, true)?;
     EventLoop::new()?.run_app(&mut app)?;

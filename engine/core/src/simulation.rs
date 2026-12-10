@@ -369,6 +369,13 @@ impl<S: SectionStorage> World<S> {
         Ok(())
     }
 
+    pub(crate) fn take_living_water(&mut self, position: BlockPosition) {
+        self.finite_water
+            .as_mut()
+            .expect("finite water dose was checked")
+            .take_living_water(position);
+    }
+
     pub(crate) fn set_water_feed(
         &mut self,
         position: BlockPosition,

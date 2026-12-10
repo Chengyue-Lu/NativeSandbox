@@ -193,6 +193,14 @@ impl Exposure {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thermal_data_varies_by_season_at_the_same_location_and_hour() {
+        let at = BlockPosition([0, 25, 0]);
+        let summer = air_temperature(1122, 8 * WORLD_DAY_TICKS, at, false);
+        let winter = air_temperature(1122, 24 * WORLD_DAY_TICKS, at, false);
+        assert!(summer >= winter + 11);
+    }
+
     use super::*;
     use crate::{BlockEdit, SectionPosition, content::STONE};
 
