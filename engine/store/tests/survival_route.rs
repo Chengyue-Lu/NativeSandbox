@@ -935,14 +935,19 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         }
     };
     let bench = Game::restore(fixture).unwrap();
-    for sow_first in [true, false] {
+    for (sow_first, dry_vessel, fired_vessel, extra_firing_seconds) in [
+        (true, Item::DryJar, Item::CeramicJar, 0),
+        (false, Item::DryJar, Item::CeramicJar, 0),
+        (true, Item::DryPot, Item::CeramicPot, 50),
+        (false, Item::DryPot, Item::CeramicPot, 50),
+    ] {
         let mut game = Game::restore(bench.snapshot()).unwrap();
         for (item, count) in [
             (Item::WetAdobe, 1),
             (Item::Log, 5),
             (Item::Bark, 2),
             (Item::FireDrill, 1),
-            (Item::DryJar, 1),
+            (dry_vessel, 1),
             (Item::Hoe, 1),
             (Item::Seeds, 1),
         ] {
@@ -971,7 +976,7 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         wait(&mut game, 154);
         assert_eq!(game.world().block(back_wall), Some(FIRED_ADOBE));
         assert_eq!(progress(&game).first_pottery, None);
-        load(&mut game, Item::DryJar, "Dry vessel loaded");
+        load(&mut game, dry_vessel, "Dry vessel loaded");
         for _ in 0..2 {
             load(&mut game, Item::Log, "Kiln fuel loaded");
         }
@@ -983,14 +988,18 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         let mut store = WorldStore::open(&file.0).unwrap();
         store.save(&game).unwrap();
         let mut game = store.load().unwrap().unwrap();
-        wait(&mut game, 180);
+        wait(&mut game, 180 + extra_firing_seconds);
         assert_eq!(progress(&game).first_pottery, None);
-        assert_eq!(count(&game, Item::CeramicJar), 0);
+        assert_eq!(count(&game, fired_vessel), 0);
         wait(&mut game, 120);
         assert_eq!(progress(&game).first_pottery, Some(kiln_center));
         assert_eq!(progress(&game).complete(), sow_first);
+        assert_eq!(count(&game, fired_vessel), 0);
+        store.save(&game).unwrap();
+        let mut game = store.load().unwrap().unwrap();
+        assert_eq!(progress(&game).first_pottery, Some(kiln_center));
         load(&mut game, Item::FireDrill, "Ceramic vessel taken");
-        assert_eq!(count(&game, Item::CeramicJar), 1);
+        assert_eq!(count(&game, fired_vessel), 1);
         if !sow_first {
             sow(&mut game);
         }
@@ -998,7 +1007,7 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         store.save(&game).unwrap();
         let reopen = store.load().unwrap().unwrap();
         assert_eq!(progress(&reopen), progress(&game));
-        assert_eq!(count(&reopen, Item::CeramicJar), 1);
+        assert_eq!(count(&reopen, fired_vessel), 1);
     }
 }
 

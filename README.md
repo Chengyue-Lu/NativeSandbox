@@ -55,6 +55,8 @@ DX12 客户端从睡眠存档重开，显示起床时刻和进度，到计划 Ti
 
 种子 1122 用自然原料完成木杯、湿土坯和首件陶罐。两条路线都在正式烧制中途保存并重开，冷却到 40 °C 时登记陶器，随后可取。取罐后可以用木杯倒入和取回水，搬起陶罐时保留余量。两项完成后，Tab 手册按左方括号进入 Farming 页，可查第一块田和首窑的位置。播种先行的世界已用原田收获洋葱、保存种源并复播。 [SQLite 里程碑核对](artifacts/runs/t0-spawn-2026-12-10/milestones.json) · [首罐使用](artifacts/runs/t0-spawn-2026-12-10/jar-use.txt) · [农耕交接页](artifacts/runs/t0-spawn-2026-12-10/t1-farming-dx12.png)
 
+版本 14 的自然回放补齐沙漠种子 16、雪原种子 20 的结业。两者从徒手取材走到原田播种、潜水采泥、烧陶中途重开、取罐和原田收获复播。种子 16 接着在自造的农作台保留两代大豆的选种结果，并往返草甸采食草莓。种子 1122 另从自然开局做出草床，短睡中重开，醒来取到作为首件陶器的陶锅。冷暖工位用同样材料对照了制炭、取暖、柴烧和炭烧。两种首器及其结业顺序纳入 SQLite 回归。 [回放与候选参数](artifacts/runs/t0-audit-2026-12-10/README.md)
+
 ```powershell
 cargo test --workspace --locked --quiet -- --test-threads=1
 cargo run --locked -p engine-client -- --stone-age --seed 1122 --world worlds/t0-opening.sqlite3
