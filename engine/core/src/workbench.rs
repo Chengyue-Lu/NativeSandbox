@@ -1,23 +1,39 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BlockPosition,
-    content::{Inventory, Item, Stack, deposit_to},
+    BlockPosition, BlockState,
+    content::{CRAFTING_TABLE, FARM_TABLE, Inventory, Item, Stack, deposit_to},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CraftingStation {
     Player,
     Table(BlockPosition),
+    FarmTable(BlockPosition),
     Chest(BlockPosition),
     Furnace(BlockPosition),
 }
 
 impl CraftingStation {
+    pub fn bench(at: BlockPosition, state: BlockState) -> Option<Self> {
+        match state {
+            CRAFTING_TABLE => Some(Self::Table(at)),
+            FARM_TABLE => Some(Self::FarmTable(at)),
+            _ => None,
+        }
+    }
+
+    pub fn bench_position(self) -> Option<BlockPosition> {
+        match self {
+            Self::Table(at) | Self::FarmTable(at) => Some(at),
+            _ => None,
+        }
+    }
+
     pub fn edge(self) -> usize {
         match self {
             Self::Player => 2,
-            Self::Table(_) => 3,
+            Self::Table(_) | Self::FarmTable(_) => 3,
             Self::Chest(_) | Self::Furnace(_) => 0,
         }
     }
@@ -55,13 +71,13 @@ pub struct CraftingInventory {
     equipment: [Option<Stack>; 4],
     #[serde(default)]
     offhand: Option<Stack>,
-    #[serde(default, skip_serializing_if = "uses_demo_recipes")]
+    #[serde(default, skip_serializing_if = "is_false")]
     stone_age: bool,
-    #[serde(default, skip_serializing_if = "uses_demo_recipes")]
+    #[serde(default, skip_serializing_if = "is_false")]
     carve_bowl: bool,
 }
 
-fn uses_demo_recipes(stone_age: &bool) -> bool {
+fn is_false(stone_age: &bool) -> bool {
     !stone_age
 }
 
@@ -76,12 +92,15 @@ pub struct BenchWork {
     pub elapsed: u16,
     #[serde(default)]
     empty_cups: u16,
+    #[serde(default, skip_serializing_if = "is_false")]
+    farm: bool,
 }
 
 pub(crate) fn work_ticks(item: Item) -> u16 {
     match item {
         Item::Planks | Item::BirchPlanks | Item::Stick => 40,
-        Item::OutputBin | Item::StrawBed => 120,
+        Item::OutputBin | Item::StrawBed | Item::FarmTable => 120,
+        Item::Seeds => 40,
         Item::Cup | Item::Bowl => 80,
         Item::WetAdobe | Item::WetBrick => 80,
         Item::WetJar => 100,
@@ -91,13 +110,30 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
 }
 
 impl BenchWork {
+    pub(crate) fn station(&self) -> CraftingStation {
+        if self.farm {
+            CraftingStation::FarmTable(self.position)
+        } else {
+            CraftingStation::Table(self.position)
+        }
+    }
+
     pub fn submit(
         position: BlockPosition,
         crafting: &mut CraftingInventory,
         batch: bool,
     ) -> Result<Self, &'static str> {
+        Self::submit_at(CraftingStation::Table(position), crafting, batch)
+    }
+
+    pub(crate) fn submit_at(
+        station: CraftingStation,
+        crafting: &mut CraftingInventory,
+        batch: bool,
+    ) -> Result<Self, &'static str> {
+        let position = station.bench_position().ok_or("This is not a workbench")?;
         let result = crafting
-            .result(CraftingStation::Table(position))
+            .result(station)
             .ok_or("The grid has no matching recipe")?;
         let remaining = if batch {
             crafting.batch_count(result)
@@ -117,6 +153,7 @@ impl BenchWork {
             completed: 0,
             elapsed: 0,
             empty_cups: 0,
+            farm: matches!(station, CraftingStation::FarmTable(_)),
         })
     }
 
@@ -199,10 +236,9 @@ impl BenchWork {
             }
             && self
                 .output
-                .is_none_or(|stack| stack.valid() && stack.item == self.result.item)
+                .is_none_or(|stack| stack.valid() && stack.can_merge(self.result))
             && self.elapsed < self.duration()
-            && (self.remaining == 0
-                || self.inputs.result(CraftingStation::Table(self.position)) == Some(self.result))
+            && (self.remaining == 0 || self.inputs.result(self.station()) == Some(self.result))
     }
 }
 
@@ -271,6 +307,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"ddd", b"#d#"], Item::Planks, Item::StrawBed, 1),
     sample(&[b"#", b"#"], Item::Planks, Item::Stick, 4),
     sample(&[b"###", b"# #", b" # "], Item::Planks, Item::OutputBin, 1),
+    sample(&[b"#&#", b"# #"], Item::Planks, Item::FarmTable, 1),
 ];
 
 impl CraftingInventory {
@@ -287,7 +324,7 @@ impl CraftingInventory {
     }
 
     pub fn bench_preview(&self, station: CraftingStation) -> Option<(u16, u16)> {
-        if !self.stone_age || !matches!(station, CraftingStation::Table(_)) {
+        if !self.stone_age || station.bench_position().is_none() {
             return None;
         }
         let result = self.result(station)?;
@@ -379,6 +416,24 @@ impl CraftingInventory {
     }
 
     pub fn result(&self, station: CraftingStation) -> Option<Stack> {
+        if matches!(station, CraftingStation::FarmTable(_)) {
+            if !self.stone_age {
+                return None;
+            }
+            let mut ingredients = self.grid.iter().flatten().copied();
+            let first = ingredients.next()?;
+            return match (ingredients.next(), ingredients.next(), ingredients.next()) {
+                (None, None, None) => first.soybean_line().map(|line| Stack::seeds(line, 1)),
+                (Some(second), Some(third), None)
+                    if [Item::Strawberry, Item::Carrot, Item::Bowl]
+                        .iter()
+                        .all(|item| [first.item, second.item, third.item].contains(item)) =>
+                {
+                    Some(Stack::new(Item::FruitPlate, 1))
+                }
+                _ => None,
+            };
+        }
         let edge = station.edge();
         let mut min = [3; 2];
         let mut max = [0; 2];

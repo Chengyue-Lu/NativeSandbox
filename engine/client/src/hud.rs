@@ -244,6 +244,8 @@ impl PackLayout {
     const PLAYER_PITCH: usize = 36;
     const PREVIEW_WIDTH: usize = 83;
     const PREVIEW_GAP: usize = 4;
+    const BENCH_BAG_TOP: usize = 172;
+    const BENCH_HOTBAR_TOP: usize = 282;
     const CHEST_TOP: usize = 28;
     const CHEST_BAG_GAP: usize = 5;
     const CHEST_HOTBAR_GAP: usize = 6;
@@ -272,7 +274,7 @@ impl PackLayout {
                 (Self::GRID_WIDTH + 24) as f32,
                 (Self::FURNACE_HOTBAR_TOP + Self::SLOT + 12) as f32,
             ],
-            _ => [350.0, 302.0],
+            _ => [350.0, (Self::BENCH_HOTBAR_TOP + Self::SLOT + 17) as f32],
         };
         Self {
             left: if station == CraftingStation::Player {
@@ -312,7 +314,7 @@ impl PackLayout {
         let (bag_top, hotbar_y) = match station {
             CraftingStation::Chest(_) => (Self::CHEST_BAG_TOP, Self::CHEST_HOTBAR_TOP),
             CraftingStation::Furnace(_) => (Self::FURNACE_BAG_TOP, Self::FURNACE_HOTBAR_TOP),
-            _ => (145, 255),
+            _ => (Self::BENCH_BAG_TOP, Self::BENCH_HOTBAR_TOP),
         };
         let result_x = left + Self::GRID_WIDTH - Self::SLOT;
         let (arrow_gap, craft_y) = (14, 29);
@@ -1461,16 +1463,21 @@ impl Canvas {
             * glam::Mat3::from_rotation_y(225.0_f32.to_radians())
     }
 
-    fn chest_icon(&mut self, [x, y, size]: [f32; 3]) {
+    fn custom_block_icon<M: AsRef<[crate::mesh::Vertex]>>(
+        &mut self,
+        [x, y, size]: [f32; 3],
+        model: impl FnOnce() -> M,
+        height: f32,
+        cache: &'static OnceLock<Vec<HudVertex>>,
+    ) {
         use glam::Vec3;
-        static ICON: OnceLock<Vec<HudVertex>> = OnceLock::new();
-        let vertices = ICON.get_or_init(|| {
+        let vertices = cache.get_or_init(|| {
             let rotation = Self::icon_rotation();
             let mut faces = Vec::new();
-            for face in crate::mesh::bin_model().chunks_exact(6) {
+            for face in model().as_ref().chunks_exact(6) {
                 let face: &[crate::mesh::Vertex; 6] = face.try_into().expect("a quad");
                 let points = face.map(|v| {
-                    rotation * (Vec3::from_slice(&v.position) - Vec3::new(0.5, 0.4375, 0.5))
+                    rotation * (Vec3::from_slice(&v.position) - Vec3::new(0.5, height * 0.5, 0.5))
                 });
                 let normal = (points[1] - points[0]).cross(points[2] - points[0]);
                 if normal.z <= 0.0 {
@@ -1531,9 +1538,23 @@ impl Canvas {
     fn block_icon(&mut self, [x, y, size]: [f32; 3], state: engine_core::BlockState) {
         use block_mesh::{RIGHT_HANDED_Y_UP_CONFIG, UnorientedQuad};
         use glam::Vec3;
-        if state == OUTPUT_BIN {
-            self.chest_icon([x, y, size]);
-            return;
+        static CHEST: OnceLock<Vec<HudVertex>> = OnceLock::new();
+        static FARM_TABLE: OnceLock<Vec<HudVertex>> = OnceLock::new();
+        match state {
+            OUTPUT_BIN => {
+                self.custom_block_icon([x, y, size], crate::mesh::bin_model, 0.875, &CHEST);
+                return;
+            }
+            engine_core::content::FARM_TABLE => {
+                self.custom_block_icon(
+                    [x, y, size],
+                    crate::mesh::farm_table_model,
+                    1.0,
+                    &FARM_TABLE,
+                );
+                return;
+            }
+            _ => {}
         }
         let rotation = Self::icon_rotation();
         let height = engine_core::content::vertical_bounds(state)[1];
@@ -1832,10 +1853,7 @@ impl Canvas {
             return;
         };
         let work = player.crafting();
-        let bench = match station {
-            CraftingStation::Table(at) => player.workbench(at),
-            _ => None,
-        };
+        let bench = station.bench_position().and_then(|at| player.workbench(at));
         let chest = match station {
             CraftingStation::Chest(at) => player.output_bin(at),
             _ => None,
@@ -1912,7 +1930,10 @@ impl Canvas {
                     - (PackLayout::CHEST_HOTBAR_GAP as f32 + 1.0) / 2.0,
             ]
         } else {
-            &[137.0, 246.0]
+            &[
+                PackLayout::BENCH_BAG_TOP as f32 - 8.0,
+                PackLayout::BENCH_HOTBAR_TOP as f32 - 9.0,
+            ]
         };
         for (i, &offset) in dividers.iter().enumerate() {
             let color = if box_inventory && i == 0 {
@@ -1999,14 +2020,14 @@ impl Canvas {
                 [0.008, 0.011, 0.014, 1.0],
             );
             let [result_x, result_y, _, result_h] = layout.slot(station, InventorySlot::Result);
-            if player_pack {
+            let grid_title = match station {
+                CraftingStation::Player => Some("Crafting"),
+                CraftingStation::FarmTable(_) => Some("Farm table"),
+                _ => None,
+            };
+            if let Some(title) = grid_title {
                 let [craft_x, craft_y, _, _] = layout.slot(station, InventorySlot::Grid(0));
-                self.text(
-                    craft_x,
-                    craft_y - 18.0 * s,
-                    "Crafting",
-                    [0.10, 0.10, 0.09, 1.0],
-                );
+                self.text(craft_x, craft_y - 18.0 * s, title, [0.10, 0.10, 0.09, 1.0]);
             }
             let [input_x, _, input_w, _] =
                 layout.slot(station, InventorySlot::Grid(station.edge() - 1));
@@ -2062,7 +2083,7 @@ impl Canvas {
             }
         }
         let result = bench.map_or_else(|| work.result(station), |job| job.output);
-        let baseline = y + 131.0 * s;
+        let baseline = y + 138.0 * s;
         let text_color = [0.10, 0.10, 0.09, 1.0];
         if let Some(job) = bench {
             let progress = f32::from(job.elapsed) / f32::from(job.duration());
@@ -2077,14 +2098,14 @@ impl Canvas {
                 );
                 self.rect(
                     x + 14.0 * s,
-                    baseline + 4.0 * s,
+                    baseline + 12.0 * s,
                     125.0 * s,
                     3.0 * s,
                     [0.2, 0.22, 0.22, 1.0],
                 );
                 self.rect(
                     x + 14.0 * s,
-                    baseline + 4.0 * s,
+                    baseline + 12.0 * s,
                     125.0 * s * progress,
                     3.0 * s,
                     ACTIVE,
@@ -2102,12 +2123,20 @@ impl Canvas {
                 && matches!(stack.item, Item::Cup | Item::Bowl)
             {
                 self.text(
-                    x + 126.0 * s,
-                    y + 20.0 * s,
+                    x + 14.0 * s,
+                    baseline + 12.0 * s,
                     "Right-click result to switch cup / bowl",
                     text_color,
                 );
             }
+        } else if matches!(station, CraftingStation::FarmTable(_)) {
+            self.text(x + 14.0 * s, baseline, "Soybean for seed", text_color);
+            self.text(
+                x + 14.0 * s,
+                baseline + 12.0 * s,
+                "Strawberry + carrot + bowl for a plate",
+                text_color,
+            );
         }
         let hovered_slot = cursor.and_then(|pos| layout.slot_at(station, pos));
         let highlight = hovered_slot.map(|slot| layout.slot(station, slot));
@@ -2167,9 +2196,36 @@ impl Canvas {
             if let Some(stack) = work.cursor() {
                 self.stack([cx - 10.0 * s, cy - 12.0 * s, 28.0 * s, 28.0 * s], stack);
             } else if let Some(stack) = hover {
-                let label = stack.label();
-                let width = self.text_width(&label) + 10.0 * s;
-                let height = 19.0 * s;
+                let mut lines = vec![stack.label()];
+                if work.is_stone_age()
+                    && let Some(line) = stack.seed_line()
+                {
+                    let harvest = line.crop.produce();
+                    let food = match line.crop {
+                        engine_core::CropKind::Wheat => Item::Porridge,
+                        engine_core::CropKind::Rice => Item::RicePorridge,
+                        engine_core::CropKind::Soybean => Item::SoyPorridge,
+                        _ => harvest,
+                    };
+                    let ground = if line.crop == engine_core::CropKind::Rice {
+                        "Farmland beside water"
+                    } else {
+                        "Farmland"
+                    };
+                    lines.push(format!("{ground}   /   Harvest {}", harvest.label()));
+                    if let Some([protein, fat, vitamins, micronutrients]) = food.nutrients() {
+                        lines.push(format!(
+                            "{}   /   P {protein}  F {fat}  V {vitamins}  M {micronutrients}",
+                            food.label(),
+                        ));
+                    }
+                }
+                let width = lines
+                    .iter()
+                    .map(|line| self.text_width(line))
+                    .fold(0.0, f32::max)
+                    + 10.0 * s;
+                let height = (8.0 + 11.0 * lines.len() as f32) * s;
                 let x = (cx + 16.0 * s).min(self.size[0] - width - 2.0);
                 let y = (cy + 11.0 * s).min(self.size[1] - height - s);
                 self.soft_rect([x, y, width, height], 2.0 * s, [0.17, 0.30, 0.26, 1.0]);
@@ -2178,7 +2234,9 @@ impl Canvas {
                     s,
                     [0.021, 0.031, 0.035, 0.98],
                 );
-                self.text(x + 5.0 * s, y + 5.0 * s, &label, TEXT);
+                for (row, line) in lines.iter().enumerate() {
+                    self.text(x + 5.0 * s, y + (5.0 + row as f32 * 11.0) * s, line, TEXT);
+                }
             }
         }
         self.scale = old_scale;
@@ -2549,7 +2607,7 @@ pub fn compose(
     } else if let Some(progress) = survival.stone_age_progress().filter(|_| recipes.is_some()) {
         let [x, panel_width] = recipe_panel(width, scale);
         let y = 12.0;
-        canvas.rect(x, y, panel_width, 172.0 * scale, PANEL);
+        canvas.rect(x, y, panel_width, 186.0 * scale, PANEL);
         let x = x + 10.0 * scale;
         let line = |y| 12.0 + y * scale;
         canvas.text(x, line(11.0), "Stone Age  /  Settlement", ACTIVE);
@@ -2589,7 +2647,19 @@ pub fn compose(
             };
             canvas.text(x, line(137.0), achievement, ACTIVE);
         }
-        canvas.text(x, line(155.0), "[ or ] Status    Tab to close", MUTED);
+        let farm_achievement = match (
+            progress.first_saved_seed.is_some(),
+            progress.first_fruit_plate.is_some(),
+        ) {
+            (true, true) => Some("Soybean seed saved and fruit plate made"),
+            (true, false) => Some("First soybean seed saved"),
+            (false, true) => Some("First fruit plate made"),
+            _ => None,
+        };
+        if let Some(achievement) = farm_achievement {
+            canvas.text(x, line(151.0), achievement, ACTIVE);
+        }
+        canvas.text(x, line(169.0), "[ or ] Status    Tab to close", MUTED);
     } else if let Some((recipe, item)) = recipes {
         let line = 11.0 * scale;
         let [x, panel_width] = recipe_panel(width, scale);
@@ -2854,6 +2924,7 @@ mod icon_tests {
         for station in [
             CraftingStation::Player,
             CraftingStation::Table(engine_core::BlockPosition([0, 0, 0])),
+            CraftingStation::FarmTable(engine_core::BlockPosition([0, 0, 0])),
         ] {
             let layout = PackLayout::new([976.0, 730.0], station);
             let equipment = layout.slot(station, InventorySlot::Equipment(0));

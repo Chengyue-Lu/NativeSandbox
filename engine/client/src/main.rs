@@ -27,8 +27,8 @@ use engine_core::{
     Motion, Outcome, Player, SECTION_MATERIALS, SectionPosition, SlotAction, SurvivalAction,
     TICK_INTERVAL, block_name,
     content::{
-        CRAFTING_TABLE, FARMLAND, FURNACE, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, SIGNAL_SWITCH,
-        SIGNAL_SWITCH_ON, Stack, recipe_entries,
+        CRAFTING_TABLE, FARM_TABLE, FARMLAND, FURNACE, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN,
+        SIGNAL_SWITCH, SIGNAL_SWITCH_ON, Stack, recipe_entries,
     },
 };
 use engine_store::WorldStore;
@@ -1963,11 +1963,12 @@ impl App {
         });
         let (hand, kind) = choose_use(block, sneaking, true, usable);
         if kind == HeldUse::Interact && (!sneaking || (main.is_none() && off.is_none())) {
+            if let Some(station) = target.and_then(|(at, state)| CraftingStation::bench(at, state))
+            {
+                self.open_inventory(station);
+                return;
+            }
             match target {
-                Some((at, CRAFTING_TABLE)) => {
-                    self.open_inventory(CraftingStation::Table(at));
-                    return;
-                }
                 Some((at, OUTPUT_BIN)) => {
                     self.input
                         .push(Action::Survival(SurvivalAction::OpenChest(at)));
@@ -2729,6 +2730,7 @@ fn choose_use(
         match block {
             Some(
                 CRAFTING_TABLE
+                | FARM_TABLE
                 | OUTPUT_BIN
                 | FURNACE
                 | MODULE_SMELTER

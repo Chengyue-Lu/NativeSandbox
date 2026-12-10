@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{AIR, BlockState, SeedLine, crop_stage_for_block};
+use crate::{AIR, BlockState, CropKind, SeedLine, crop_stage_for_block};
 
 pub const RELAY: BlockState = 4;
 pub const SECTION_MATERIALS: [BlockState; 4] = [1, 2, 3, RELAY];
@@ -175,7 +175,8 @@ pub const WET_BRICKS: BlockState = CHARCOAL_EXPOSED + 1;
 pub const DRY_BRICKS: BlockState = WET_BRICKS + 1;
 pub const FIRED_BRICKS: BlockState = DRY_BRICKS + 1;
 pub const REFRACTORY_BRICKS: BlockState = FIRED_BRICKS + 1;
-pub const LAST_BLOCK: BlockState = REFRACTORY_BRICKS;
+pub const FARM_TABLE: BlockState = REFRACTORY_BRICKS + 1;
+pub const LAST_BLOCK: BlockState = FARM_TABLE;
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -389,6 +390,7 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:dry_brick",
     "sandbox:fired_brick",
     "sandbox:refractory_brick",
+    "sandbox:farm_table",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -640,7 +642,9 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         IRON_ORE | COAL_ORE => 90_u16.div_ceil(pick_speed),
         FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
         LOG | BIRCH_LOG | STRIPPED_LOG | STRIPPED_BIRCH_LOG => 60_u16.div_ceil(axe_speed),
-        PLANKS | BIRCH_PLANKS | WOOD_SLAB | CRAFTING_TABLE | BARREL => 45_u16.div_ceil(axe_speed),
+        PLANKS | BIRCH_PLANKS | WOOD_SLAB | CRAFTING_TABLE | FARM_TABLE | BARREL => {
+            45_u16.div_ceil(axe_speed)
+        }
         DIRT | GRASS | FARMLAND | SAND | COARSE_DIRT | PODZOL | MUD | GRAVEL | CLAY
         | SNOW_BLOCK => 15_u16.div_ceil(shovel_speed),
         _ if is_leaves(state) && item == Some(Item::Hoe) => 2,
@@ -821,6 +825,8 @@ items! {
     DryBrick,
     FiredBrick,
     RefractoryBrick,
+    FarmTable,
+    FruitPlate,
 }
 
 impl Item {
@@ -840,6 +846,11 @@ impl Item {
     }
     pub fn is_food(self) -> bool {
         crate::nutrition::profile(self).is_some()
+    }
+
+    /// Protein, fat, vitamins and micronutrients gained per portion.
+    pub fn nutrients(self) -> Option<[u8; 4]> {
+        crate::nutrition::profile(self).map(|meal| meal.nutrients)
     }
 
     pub fn matches_material(self, expected: Self) -> bool {
@@ -1000,6 +1011,8 @@ impl Item {
             Self::DryBrick => "Dry clay brick",
             Self::FiredBrick => "Fired brick",
             Self::RefractoryBrick => "Refractory brick",
+            Self::FarmTable => "Farm table",
+            Self::FruitPlate => "Fruit and vegetable plate",
         }
     }
 
@@ -1065,6 +1078,7 @@ impl Item {
             Self::DryBrick => Some(DRY_BRICKS),
             Self::FiredBrick => Some(FIRED_BRICKS),
             Self::RefractoryBrick => Some(REFRACTORY_BRICKS),
+            Self::FarmTable => Some(FARM_TABLE),
             Self::BirchPlanks => Some(BIRCH_PLANKS),
             Self::BirchSapling => Some(BIRCH_SAPLING),
             Self::Dandelion => Some(DANDELION),
@@ -1275,6 +1289,8 @@ pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
         ("sandbox:dry_brick", Some(Item::DryBrick)),
         ("sandbox:fired_brick", Some(Item::FiredBrick)),
         ("sandbox:refractory_brick", Some(Item::RefractoryBrick)),
+        ("sandbox:farm_table", Some(Item::FarmTable)),
+        ("sandbox:fruit_plate", Some(Item::FruitPlate)),
         ("sandbox:stone_hoe", Some(Item::Hoe)),
         ("sandbox:seeds", Some(Item::Seeds)),
     ];
@@ -1332,10 +1348,26 @@ impl Stack {
         (self.item == Item::Seeds).then(|| self.seed_line.unwrap_or_default())
     }
 
+    pub(crate) fn soybean(line: SeedLine, count: u16) -> Self {
+        debug_assert_eq!(line.crop, CropKind::Soybean);
+        Self {
+            seed_line: (line != SeedLine::standard(CropKind::Soybean)).then_some(line),
+            ..Self::new(Item::Soybean, count)
+        }
+    }
+
+    pub fn soybean_line(self) -> Option<SeedLine> {
+        (self.item == Item::Soybean).then(|| {
+            self.seed_line
+                .unwrap_or_else(|| SeedLine::standard(CropKind::Soybean))
+        })
+    }
+
     pub fn can_merge(self, other: Self) -> bool {
         self.item == other.item
             && self.damage == other.damage
-            && self.seed_line() == other.seed_line()
+            && self.seed_line().or_else(|| self.soybean_line())
+                == other.seed_line().or_else(|| other.soybean_line())
             && self.drying_ticks == other.drying_ticks
             && self.water == other.water
     }
@@ -1344,14 +1376,21 @@ impl Stack {
         if self.item == Item::CeramicJar && !self.water.is_empty() {
             return format!("Clay jar - {}", self.water.label());
         }
+        if self.item == Item::Soybean
+            && let Some(line) = self.seed_line
+        {
+            return line.product_label("Soybean");
+        }
         self.seed_line()
             .map_or_else(|| self.item.label().to_owned(), SeedLine::label)
     }
 
     pub(crate) fn valid(self) -> bool {
-        self.seed_line
-            .is_none_or(|line| self.item == Item::Seeds && line.valid())
-            && self.count > 0
+        self.seed_line.is_none_or(|line| {
+            line.valid()
+                && (self.item == Item::Seeds
+                    || (self.item == Item::Soybean && line.crop == CropKind::Soybean))
+        }) && self.count > 0
             && self.count <= self.item.capacity()
             && self.water.valid()
             && (self.water.is_empty() || self.item == Item::CeramicJar)

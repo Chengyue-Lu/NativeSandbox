@@ -47,7 +47,15 @@ pub fn emission(state: BlockState, lit_furnace: bool) -> u8 {
 
 fn opacity(state: BlockState) -> u8 {
     match state {
-        GLASS | FROSTED_GLASS | GLASS_PANE | OUTPUT_BIN | HOPPER | WOOD_SLAB | SNOW | FARMLAND => 0,
+        GLASS
+        | FROSTED_GLASS
+        | GLASS_PANE
+        | OUTPUT_BIN
+        | HOPPER
+        | WOOD_SLAB
+        | SNOW
+        | FARMLAND
+        | content::FARM_TABLE => 0,
         ICE => 1,
         state if content::is_leaves(state) => 1,
         state if FluidKind::at(state).is_some() => 1,

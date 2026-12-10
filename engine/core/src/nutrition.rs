@@ -78,7 +78,7 @@ pub(crate) struct Meal {
     pub food: u8,
     pub saturation: u8,
     // Protein, fat, vitamins, trace elements.
-    nutrients: [u8; 4],
+    pub nutrients: [u8; 4],
     water: u8,
     pub message: &'static str,
 }
@@ -125,6 +125,7 @@ pub(crate) fn profile(item: Item) -> Option<Meal> {
         Item::Tomato => meal(2, 1, [0, 0, 4, 0], 3, "Tomato eaten"),
         Item::Cucumber => meal(1, 1, [0, 0, 2, 0], 4, "Cucumber eaten"),
         Item::Onion => meal(1, 1, [0, 0, 3, 1], 1, "Onion eaten"),
+        Item::FruitPlate => meal(4, 3, [0, 0, 10, 2], 3, "Fruit and vegetable plate eaten"),
         Item::Strawberry => meal(2, 1, [0, 0, 5, 1], 2, "Strawberry eaten"),
         Item::Watermelon => meal(3, 2, [0, 0, 3, 0], 5, "Watermelon eaten"),
         Item::Bean => meal(2, 3, [4, 1, 1, 3], 0, "Beans eaten"),

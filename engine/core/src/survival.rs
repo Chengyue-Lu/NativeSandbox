@@ -246,6 +246,10 @@ pub struct StoneAgeProgress {
     pub first_charcoal: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_refractory_bricks: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_saved_seed: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_fruit_plate: Option<BlockPosition>,
 }
 
 impl StoneAgeProgress {
@@ -258,6 +262,8 @@ impl StoneAgeProgress {
             && self.first_pottery.is_none()
             && self.first_charcoal.is_none()
             && self.first_refractory_bricks.is_none()
+            && self.first_saved_seed.is_none()
+            && self.first_fruit_plate.is_none()
     }
 }
 
@@ -808,6 +814,7 @@ impl Survival {
 
     fn workbench_action(
         &mut self,
+        station: CraftingStation,
         at: BlockPosition,
         action: SlotAction,
     ) -> Result<&'static str, &'static str> {
@@ -829,11 +836,23 @@ impl Survival {
                 }
                 "Workbench order cancelled"
             } else if start {
+                let taken = work.output;
                 work.take_output(
                     &mut self.crafting,
                     &mut self.inventory,
                     matches!(action, SlotAction::Quick(_)),
                 )?;
+                if station == CraftingStation::FarmTable(at) {
+                    match taken.map(|stack| stack.item) {
+                        Some(Item::Seeds) => {
+                            self.stone_age_progress.first_saved_seed.get_or_insert(at);
+                        }
+                        Some(Item::FruitPlate) => {
+                            self.stone_age_progress.first_fruit_plate.get_or_insert(at);
+                        }
+                        _ => {}
+                    }
+                }
                 "Workbench output taken"
             } else {
                 if matches!(
@@ -847,12 +866,7 @@ impl Survival {
                 }
                 return self
                     .crafting
-                    .apply(
-                        &mut self.inventory,
-                        None,
-                        CraftingStation::Table(at),
-                        action,
-                    )
+                    .apply(&mut self.inventory, None, station, action)
                     .map(|()| "");
             };
             let work = &self.bench_work[index];
@@ -868,29 +882,21 @@ impl Survival {
             return Ok(message);
         }
         if start {
-            self.bench_work.push(BenchWork::submit(
-                at,
+            self.bench_work.push(BenchWork::submit_at(
+                station,
                 &mut self.crafting,
                 matches!(action, SlotAction::Quick(_)),
             )?);
             return Ok("Workbench order started");
         }
         if action == SlotAction::Click(InventorySlot::Result, true) {
-            if self
-                .crafting
-                .select_other_vessel(CraftingStation::Table(at))
-            {
+            if self.crafting.select_other_vessel(station) {
                 return Ok("");
             }
             return Err("There is no order to cancel");
         }
         self.crafting
-            .apply(
-                &mut self.inventory,
-                None,
-                CraftingStation::Table(at),
-                action,
-            )
+            .apply(&mut self.inventory, None, station, action)
             .map(|()| "")
     }
 
@@ -1400,9 +1406,9 @@ impl Survival {
             && self.drying_ware.iter().all(|ware| ware.valid(world))
             && self.bench_work.iter().all(|work| {
                 work.valid()
-                    && world
-                        .block(work.position)
-                        .is_none_or(|state| state == crate::content::CRAFTING_TABLE)
+                    && world.block(work.position).is_none_or(|state| {
+                        CraftingStation::bench(work.position, state) == Some(work.station())
+                    })
             })
             && self
                 .bench_work
@@ -1610,17 +1616,21 @@ impl Survival {
         let result =
             match action {
                 SurvivalAction::Inventory { station, action } => {
-                    if let CraftingStation::Table(at) = station
-                        && (world.block(at) != Some(crate::content::CRAFTING_TABLE)
+                    let bench = station.bench_position();
+                    if let Some(at) = bench
+                        && (world
+                            .block(at)
+                            .and_then(|state| CraftingStation::bench(at, state))
+                            != Some(station)
                             || player
                                 .aim(world, Some(self))
                                 .is_none_or(|hit| hit.block != at))
                     {
-                        Err("Crafting table is outside reach")
-                    } else if let CraftingStation::Table(at) = station
+                        Err("Workbench is outside reach")
+                    } else if let Some(at) = bench
                         && self.crafting.is_stone_age()
                     {
-                        self.workbench_action(at, action)
+                        self.workbench_action(station, at, action)
                     } else if let CraftingStation::Chest(at) = station {
                         let chest = self.bins.binary_search_by_key(&at, |bin| bin.position).ok();
                         if let Some(index) = chest
@@ -2796,6 +2806,7 @@ impl Survival {
         }
         let container = match held.item {
             Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup => Some(Item::Cup),
+            Item::FruitPlate => Some(Item::Bowl),
             Item::Porridge | Item::RicePorridge | Item::SoyPorridge | Item::FishStew
                 if self.crafting.is_stone_age() =>
             {
@@ -3465,10 +3476,13 @@ fn cultivated_drops(line: SeedLine, ripe: bool) -> Vec<Stack> {
     if !ripe {
         return vec![Stack::seeds(line, 1)];
     }
-    vec![
-        Stack::new(line.crop.produce(), 1 + u16::from(line.abundant)),
-        Stack::seeds(line, 2),
-    ]
+    let count = 1 + u16::from(line.abundant);
+    let produce = if line.crop == CropKind::Soybean {
+        Stack::soybean(line, count)
+    } else {
+        Stack::new(line.crop.produce(), count)
+    };
+    vec![produce, Stack::seeds(line, 2)]
 }
 
 fn rice_has_water(world: &World<DenseSection>, farmland: BlockPosition) -> bool {

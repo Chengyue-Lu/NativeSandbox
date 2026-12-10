@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BlockPosition, BlockState,
+    BlockPosition, BlockState, CropKind, SeedLine,
     content::{self, CAMPFIRE, Item, Stack},
 };
 
@@ -119,6 +119,8 @@ impl DirectCook {
 struct Pot {
     water: WaterPortions,
     ingredients: [Option<Item>; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    soybean_line: Option<SeedLine>,
     elapsed: u16,
     serving: Option<Item>,
 }
@@ -143,7 +145,15 @@ impl Pot {
         Some((Some(result), POT_MEAL_SECONDS))
     }
 
-    fn add_ingredient(&mut self, item: Item) -> Result<(), &'static str> {
+    fn ingredient_stack(self, item: Item) -> Stack {
+        match (item, self.soybean_line) {
+            (Item::Soybean, Some(line)) => Stack::soybean(line, 1),
+            _ => Stack::new(item, 1),
+        }
+    }
+
+    fn add_ingredient(&mut self, stack: Stack) -> Result<(), &'static str> {
+        let item = stack.item;
         if self.serving.is_some() {
             return Err("Serve the cooked food first");
         }
@@ -156,6 +166,11 @@ impl Pot {
                 self.ingredients[1] = Some(item);
             }
             _ => return Err("This ingredient doesn't fit the current meal"),
+        }
+        if item == Item::Soybean {
+            self.soybean_line = stack
+                .soybean_line()
+                .filter(|line| *line != SeedLine::standard(CropKind::Soybean));
         }
         self.elapsed = 0;
         Ok(())
@@ -184,6 +199,11 @@ impl Pot {
         );
         self.water.valid()
             && ingredients_valid
+            && self.soybean_line.is_none_or(|line| {
+                line.valid()
+                    && line.crop == CropKind::Soybean
+                    && self.ingredients.contains(&Some(Item::Soybean))
+            })
             && self.serving.is_none_or(|item| {
                 matches!(
                     item,
@@ -297,6 +317,7 @@ impl Campfire {
             if pot.elapsed == duration {
                 if serving.is_some() {
                     pot.ingredients = [None; 2];
+                    pot.soybean_line = None;
                     pot.water.draw().expect("meal has water");
                 }
                 if !pot.water.is_empty() {
@@ -415,7 +436,7 @@ impl Campfire {
                 Ok((Replace(Stack::new(serving, 1)), "Meal served"))
             }
             Item::Wheat | Item::Soybean | Item::Rice => {
-                pot.add_ingredient(stack.item)?;
+                pot.add_ingredient(stack)?;
                 Ok((Consume, "Ingredient added to pot"))
             }
             _ => Err("Use a cup, jar, bowl or a compatible ingredient"),
@@ -441,7 +462,11 @@ impl Campfire {
         if let Some(pot) = &mut self.pot {
             if let Some(item) = pot.ingredients.iter_mut().rev().find_map(Option::take) {
                 pot.elapsed = 0;
-                return Ok((Take(Stack::new(item, 1)), "Uncooked ingredient taken"));
+                let ingredient = pot.ingredient_stack(item);
+                if item == Item::Soybean {
+                    pot.soybean_line = Option::None;
+                }
+                return Ok((Take(ingredient), "Uncooked ingredient taken"));
             }
             if !pot.empty() {
                 return Err("Empty the pot with a cup or bowl before taking it down");
@@ -486,7 +511,7 @@ impl Campfire {
         if let Some(pot) = self.pot {
             contents[2] = pot.water.stack();
             for (slot, ingredient) in contents[3..5].iter_mut().zip(pot.ingredients) {
-                *slot = ingredient.map(|item| Stack::new(item, 1));
+                *slot = ingredient.map(|item| pot.ingredient_stack(item));
             }
             contents[5] = pot.serving.map(|item| Stack::new(item, 1));
             progress = pot
@@ -539,5 +564,27 @@ impl Campfire {
             progress,
             contents,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_pot_returns_uncooked_soybean_with_its_line() {
+        let line = SeedLine::standard(CropKind::Soybean).selected(0);
+        let soybean = Stack::soybean(line, 1);
+        let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+        for item in [Item::CookingRack, Item::CeramicPot] {
+            fire.use_item(Some(Stack::new(item, 1))).unwrap();
+        }
+        fire.use_item(Some(soybean)).unwrap();
+        assert!(fire.valid());
+        assert_eq!(fire.view().contents[3], Some(soybean));
+        let (transfer, _) = fire.use_item(None).unwrap();
+        assert!(matches!(transfer, CampTransfer::Take(stack) if stack == soybean));
+        assert!(fire.valid());
+        assert_eq!(fire.view().contents[3], None);
     }
 }

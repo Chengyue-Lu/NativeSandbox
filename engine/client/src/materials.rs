@@ -159,6 +159,7 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::DryBrick, "dry_brick", [0; 3]),
     (Item::FiredBrick, "fired_brick", [0; 3]),
     (Item::RefractoryBrick, "refractory_brick", [0; 3]),
+    (Item::FruitPlate, "fruit_plate", [0; 3]),
 ];
 const CROP_START: u32 = ITEM_START + ITEM_TILES.len() as u32;
 const IGNITER_PIXELS: [&[u8; 16]; 16] = [
@@ -1113,8 +1114,8 @@ fn install_opening_art(pixels: &mut [u8]) {
         STRIPPED_BIRCH_LOG, STRIPPED_LOG, WET_ADOBE, WET_JAR_BLOCK, WET_POT_BLOCK,
     };
     use engine_core::content::{
-        CHARCOAL_COVER, CHARCOAL_EXPOSED, CHARCOAL_LIT, CHARCOAL_LOGS, DRY_BRICKS, FIRED_BRICKS,
-        REFRACTORY_BRICKS, WET_BRICKS,
+        CHARCOAL_COVER, CHARCOAL_EXPOSED, CHARCOAL_LIT, CHARCOAL_LOGS, DRY_BRICKS, FARM_TABLE,
+        FIRED_BRICKS, REFRACTORY_BRICKS, WET_BRICKS,
     };
 
     let mut install = |layer: u32, bytes: &[u8]| {
@@ -1252,8 +1253,64 @@ fn install_opening_art(pixels: &mut [u8]) {
             Item::StrawBed,
             include_bytes!("../assets/t0/straw-bed.png").as_slice(),
         ),
+        (
+            Item::FruitPlate,
+            include_bytes!("../assets/t0/fruit-plate.png").as_slice(),
+        ),
     ] {
         install(item_tile(item).expect("opening item texture layer"), bytes);
+    }
+    for (face, bytes) in [
+        (
+            0,
+            include_bytes!("../assets/t0/farm-table-frame.png").as_slice(),
+        ),
+        (
+            1,
+            include_bytes!("../assets/t0/farm-table-top.png").as_slice(),
+        ),
+        (
+            -1,
+            include_bytes!("../assets/t0/farm-table-board.png").as_slice(),
+        ),
+    ] {
+        install(face_layer(FARM_TABLE, face), bytes);
+    }
+    for (crop, produce, icon, seed, stages) in [
+        (
+            CropKind::Soybean,
+            Item::Soybean,
+            include_bytes!("../assets/t0/soybean.png").as_slice(),
+            include_bytes!("../assets/t0/soybean-seed.png").as_slice(),
+            [
+                include_bytes!("../assets/t0/soybean-crop-stage0.png").as_slice(),
+                include_bytes!("../assets/t0/soybean-crop-stage2.png").as_slice(),
+                include_bytes!("../assets/t0/soybean-crop-stage3.png").as_slice(),
+            ],
+        ),
+        (
+            CropKind::Strawberry,
+            Item::Strawberry,
+            include_bytes!("../assets/t0/strawberry.png").as_slice(),
+            include_bytes!("../assets/t0/strawberry-seed.png").as_slice(),
+            [
+                include_bytes!("../assets/t0/strawberry-crop-stage0.png").as_slice(),
+                include_bytes!("../assets/t0/strawberry-crop-stage2.png").as_slice(),
+                include_bytes!("../assets/t0/strawberry-crop-stage3.png").as_slice(),
+            ],
+        ),
+    ] {
+        install(item_tile(produce).expect("crop produce tile"), icon);
+        install(seed_layer(crop), seed);
+        let [wild, sprout, young, ripe] = crop.blocks();
+        for (state, texture) in [wild, sprout, young, ripe]
+            .into_iter()
+            .zip([stages[2], stages[0], stages[1], stages[2]])
+        {
+            for face in [-1, 0, 1] {
+                install(face_layer(state, face), texture);
+            }
+        }
     }
     let adobe = include_bytes!("../assets/t0/wet_adobe.png").as_slice();
     let fired = include_bytes!("../assets/t0/fired_adobe.png").as_slice();

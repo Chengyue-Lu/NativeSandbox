@@ -81,7 +81,7 @@ impl CropKind {
         }
     }
 
-    pub(crate) const fn produce(self) -> Item {
+    pub const fn produce(self) -> Item {
         match self {
             Self::Wheat => Item::Wheat,
             Self::Potato => Item::Potato,
@@ -162,12 +162,16 @@ impl SeedLine {
     }
 
     pub fn label(self) -> String {
+        self.product_label(&format!("{} seeds", self.crop.label()))
+    }
+
+    pub(crate) fn product_label(self, name: &str) -> String {
         if self.abundant {
-            format!("{} seeds · abundant", self.crop.label())
+            format!("{name} · abundant")
         } else if self.selection > 0 {
-            format!("{} seeds · selection {}", self.crop.label(), self.selection)
+            format!("{name} · selection {}", self.selection)
         } else {
-            format!("{} seeds", self.crop.label())
+            name.to_owned()
         }
     }
 

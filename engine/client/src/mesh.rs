@@ -47,8 +47,21 @@ impl Voxel for Cell {
         match self.0 {
             None
             | Some(
-                AIR | OUTPUT_BIN | FIRE | WILD_GRASS | FERN | BUSH | SEAGRASS | SEA_PICKLE | TORCH
-                | GLASS_PANE | HOPPER | CROP | YOUNG_CROP | RIPE_CROP,
+                AIR
+                | OUTPUT_BIN
+                | FIRE
+                | WILD_GRASS
+                | FERN
+                | BUSH
+                | SEAGRASS
+                | SEA_PICKLE
+                | TORCH
+                | GLASS_PANE
+                | HOPPER
+                | CROP
+                | YOUNG_CROP
+                | RIPE_CROP
+                | content::FARM_TABLE,
             ) => VoxelVisibility::Empty,
             Some(state)
                 if content::is_flower(state)
@@ -935,6 +948,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                         || matches!(
                             block,
                             FIRE | WILD_GRASS
+                                | content::FARM_TABLE
                                 | FERN
                                 | BUSH
                                 | SEAGRASS
@@ -962,6 +976,12 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                             }
                         }
                         GLASS_PANE => pane(vertices, cells, minimum, base),
+                        content::FARM_TABLE => {
+                            vertices.extend(farm_table_model().iter().map(|vertex| Vertex {
+                                position: std::array::from_fn(|i| vertex.position[i] + base[i]),
+                                ..*vertex
+                            }));
+                        }
                         block if content::is_campfire(block) => {
                             campfire_geometry(vertices, base, block)
                         }
@@ -1836,6 +1856,22 @@ fn place_imported_model(
     }));
 }
 
+pub(crate) fn farm_table_model() -> &'static [Vertex] {
+    static MODEL: OnceLock<Vec<Vertex>> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        let mut mesh = vessel_geometry(include_str!("../assets/t0/farm-table.json"));
+        for vertex in &mut mesh {
+            let normal_y = match vertex.layer {
+                1 => 1,
+                2 => -1,
+                _ => 0,
+            };
+            vertex.layer = crate::materials::face_layer(content::FARM_TABLE, normal_y);
+        }
+        mesh
+    })
+}
+
 fn straw_bed_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {
     static BED: OnceLock<Vec<Vertex>> = OnceLock::new();
     let (facing, head) = content::straw_bed(state).expect("bed block");
@@ -2009,8 +2045,8 @@ fn vessel_geometry(source: &str) -> Vec<Vertex> {
                     origin + turn * (position - origin)
                 });
                 let layer = match source.texture.as_str() {
-                    "#pot_bottom" | "#bed_top" => 1,
-                    "#2" | "#bed_base" => 2,
+                    "#pot_bottom" | "#bed_top" | "#tabletop" => 1,
+                    "#2" | "#bed_base" | "#board" => 2,
                     _ => 0,
                 };
                 vertices.push(Vertex {

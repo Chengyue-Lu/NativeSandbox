@@ -240,6 +240,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::Porridge, "麦粥", ""),
             (Item::RicePorridge, "米粥", "稻米 米饭"),
             (Item::SoyPorridge, "豆麦粥", "大豆 麦粥"),
+            (Item::FruitPlate, "果蔬拼盘", "草莓 胡萝卜"),
             (Item::Beef, "牛肉", "Beef"),
             (Item::Mutton, "羊肉", "Mutton"),
             (Item::Pork, "猪肉", "Pork"),
@@ -277,6 +278,7 @@ pub(crate) const GROUPS: &[Group] = &[
         label: "工位与设备",
         items: &[
             (Item::CraftingTable, "工作台", "Crafting Table"),
+            (Item::FarmTable, "农作台", "留种 备餐"),
             (Item::Furnace, "熔炉", "Furnace"),
         ],
     },
