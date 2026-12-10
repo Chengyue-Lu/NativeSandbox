@@ -7,9 +7,9 @@ use std::{
 };
 
 use engine_core::{
-    Action, Animal, AnimalKind, BlockPosition, ControlAction, CropKind, Game, Landform, Motion,
-    Outcome, Season, SectionIndex, SectionPosition, SurfaceBiome, SurvivalAction, TerrainSurface,
-    WORLD_DAY_TICKS, WeatherKind,
+    Action, Animal, AnimalKind, AnimalSound, BlockPosition, ControlAction, CropKind, Game,
+    Landform, Motion, Outcome, Season, SectionIndex, SectionPosition, SoundCue, SurfaceBiome,
+    SurvivalAction, TerrainSurface, WORLD_DAY_TICKS, WeatherKind,
     content::{FARMLAND, Item, RIPE_SOYBEAN, WILD_SOYBEAN, recipe_entries},
 };
 use engine_store::WorldStore;
@@ -261,9 +261,17 @@ fn aim_animal(game: &mut Game, kind: AnimalKind) -> Result<Animal, String> {
         .into_iter()
         .filter(|animal| animal.kind == kind && !animal.young())
     {
-        let [x, y, z] = animal.center();
+        let [x, y, z] = animal.center_at(game.tick());
+        let (sin, cos) = animal.pose(game.tick(), 0.0).heading.sin_cos();
         for dy in [0.0_f32, -0.6, 0.7] {
-            for (dx, dz) in [(0.0_f32, 2.4_f32), (2.4, 0.0), (0.0, -2.4), (-2.4, 0.0)] {
+            for (dx, dz) in [
+                (2.2 * cos + sin, -2.2 * sin + cos),
+                (2.2 * cos - sin, -2.2 * sin - cos),
+                (0.0, 2.4),
+                (2.4, 0.0),
+                (0.0, -2.4),
+                (-2.4, 0.0),
+            ] {
                 let yaw = (-dx).atan2(dz);
                 let pitch = (-1.62 - dy).atan2(dx.hypot(dz));
                 if game
@@ -294,11 +302,22 @@ fn replay_animals(game: &mut Game, directory: &Path) -> Result<Value, Box<dyn st
     };
     let milk = game.step(Motion::default(), &[action(cow, slot)]);
     assert_eq!(milk.outcomes, [Outcome::SurvivalMessage("Milk collected")]);
+    assert!(
+        milk.sounds
+            .iter()
+            .any(|sound| sound.cue == SoundCue::Animal(AnimalKind::Cow, AnimalSound::Milk))
+    );
     let sheep = aim_animal(game, AnimalKind::Sheep)?;
     save_frame(game, directory, "sheep")?;
     let slot = bag_slot(game, Item::Shears);
     let wool = game.step(Motion::default(), &[action(sheep, slot)]);
     assert_eq!(wool.outcomes, [Outcome::SurvivalMessage("Wool trimmed")]);
+    assert!(
+        wool.sounds
+            .iter()
+            .any(|sound| sound.cue == SoundCue::Animal(AnimalKind::Sheep, AnimalSound::Shear))
+    );
+    save_frame(game, directory, "sheep-shorn")?;
     let fish = aim_animal(game, AnimalKind::Fish)?;
     save_frame(game, directory, "fish")?;
     let caught = game.step(
@@ -310,6 +329,12 @@ fn replay_animals(game: &mut Game, directory: &Path) -> Result<Value, Box<dyn st
         [Outcome::SurvivalMessage("Animal harvested")]
     );
     assert!(
+        caught
+            .sounds
+            .iter()
+            .any(|sound| sound.cue == SoundCue::Animal(AnimalKind::Fish, AnimalSound::Death))
+    );
+    assert!(
         game.survival()
             .unwrap()
             .drops()
@@ -318,8 +343,13 @@ fn replay_animals(game: &mut Game, directory: &Path) -> Result<Value, Box<dyn st
     );
     let chicken = aim_animal(game, AnimalKind::Chicken)?;
     save_frame(game, directory, "chicken")?;
+    let mut heard_egg = false;
     for _ in 0..(WORLD_DAY_TICKS / 8 + 20) {
-        game.step(Motion::default(), &[]);
+        let step = game.step(Motion::default(), &[]);
+        heard_egg |= step
+            .sounds
+            .iter()
+            .any(|sound| sound.cue == SoundCue::Animal(AnimalKind::Chicken, AnimalSound::Egg));
     }
     let laid_egg = game
         .survival()
@@ -328,10 +358,13 @@ fn replay_animals(game: &mut Game, directory: &Path) -> Result<Value, Box<dyn st
         .iter()
         .any(|drop| drop.stack.item == Item::Egg)
         || game.survival().unwrap().inventory().count(Item::Egg) > 0;
-    assert!(laid_egg);
+    assert!(laid_egg && heard_egg);
     aim_animal(game, AnimalKind::Pig)?;
     save_frame(game, directory, "pig")?;
-    Ok(json!({"milk": cow.id, "wool": sheep.id, "fish": fish.id, "egg": chicken.id}))
+    Ok(
+        json!({"milk": cow.id, "wool": sheep.id, "fish": fish.id, "egg": chicken.id,
+        "sound_events": ["entity.cow.milk", "entity.sheep.shear", "entity.salmon.death", "entity.chicken.egg"]}),
+    )
 }
 
 fn natural_soybean(

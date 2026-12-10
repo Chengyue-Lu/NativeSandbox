@@ -83,6 +83,7 @@ pub enum SoundCue {
     Burp,
     Fizz,
     Quench,
+    Animal(crate::AnimalKind, crate::AnimalSound),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -541,7 +542,7 @@ impl Game {
 
     pub fn survival_world(seed: u64) -> Self {
         let (world, player) = terrain::generate(seed);
-        let mut survival = Survival::new(seed);
+        let mut survival = Survival::new_player(seed);
         survival.init_spawn(player);
         Self {
             world,
@@ -594,7 +595,7 @@ impl Game {
             player
         };
         world.track_edits();
-        let mut survival = Survival::new(seed);
+        let mut survival = Survival::new_player(seed);
         if generator_version >= WILD_CROPS_GENERATOR_VERSION {
             survival.use_wild_seed_sources();
         }
@@ -747,7 +748,7 @@ impl Game {
     pub fn target_animal(&self) -> Option<crate::Animal> {
         self.survival
             .as_ref()?
-            .target_animal(self.player, &self.world)
+            .target_animal(self.player, &self.world, self.tick)
     }
 
     /// Positions a camera in a streamed fixture and loads the pages needed for a replay frame.
@@ -960,7 +961,7 @@ impl Game {
                     .contains(BlockPosition([x, 0, z]))
                     .then(|| geology::surface_sample(seed, profile, x, z))
             };
-            mode.tick_wildlife(self.tick, self.player, &self.world, surface);
+            mode.tick_wildlife(self.tick, self.player, &self.world, surface, &mut sounds);
             mode.tick_snow(
                 self.tick,
                 self.player,

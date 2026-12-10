@@ -7,8 +7,8 @@ use std::{
 };
 
 use engine_core::{
-    BlockPosition, BlockState, DamageKind, DenseSection, Player, SoundCue, Survival, World,
-    WorldSound,
+    AnimalKind, AnimalSound, BlockPosition, BlockState, DamageKind, DenseSection, Player, SoundCue,
+    Survival, World, WorldSound,
     content::{FIRE, FluidKind, LAST_BLOCK, is_solid},
 };
 use rodio::{
@@ -99,6 +99,27 @@ fn distance_squared(position: BlockPosition, listener: [f32; 3]) -> f32 {
         .zip(listener)
         .map(|(cell, eye)| (cell as f32 + 0.5 - eye).powi(2))
         .sum()
+}
+
+fn animal_event_id(kind: AnimalKind, event: AnimalSound) -> String {
+    let kind = match kind {
+        AnimalKind::Cow => "cow",
+        AnimalKind::Sheep => "sheep",
+        AnimalKind::Pig => "pig",
+        AnimalKind::Chicken => "chicken",
+        AnimalKind::Fish => "salmon",
+    };
+    let event = match event {
+        AnimalSound::Ambient => "ambient",
+        AnimalSound::Step => "step",
+        AnimalSound::Hurt => "hurt",
+        AnimalSound::Death => "death",
+        AnimalSound::Milk => "milk",
+        AnimalSound::Shear => "shear",
+        AnimalSound::Egg => "egg",
+        AnimalSound::Flop => "flop",
+    };
+    format!("entity.{kind}.{event}")
 }
 
 fn world_gain(distance_squared: f32) -> f32 {
@@ -339,12 +360,32 @@ impl WorldAudio {
     pub fn world_sounds(&mut self, sounds: &[WorldSound], player: Player, now: Instant) {
         let eye = player.eye();
         let mut actuators = 0;
+        let mut animals = 0;
         for sound in sounds {
             let gain = world_gain(distance_squared(sound.position, eye));
             if gain == 0.0 {
                 continue;
             }
+            let animal_event;
             let (event, volume, pitch) = match sound.cue {
+                SoundCue::Animal(kind, event) => {
+                    if matches!(
+                        event,
+                        AnimalSound::Ambient | AnimalSound::Step | AnimalSound::Flop
+                    ) {
+                        if animals >= 5 {
+                            continue;
+                        }
+                        animals += 1;
+                    }
+                    animal_event = animal_event_id(kind, event);
+                    let volume = if event == AnimalSound::Step {
+                        0.2
+                    } else {
+                        0.65
+                    };
+                    (animal_event.as_str(), volume, 0.93 + self.unit() * 0.14)
+                }
                 SoundCue::Chest { open } => (
                     if open {
                         "block.chest.open"

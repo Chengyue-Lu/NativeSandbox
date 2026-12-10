@@ -675,6 +675,7 @@ items! {
     WhiteMushroom,
     Kelp,
     RicePorridge,
+    EmergencyRation,
 }
 
 impl Item {
@@ -821,6 +822,7 @@ impl Item {
             Self::WhiteMushroom => "White mushroom",
             Self::Kelp => "Kelp",
             Self::RicePorridge => "Rice porridge",
+            Self::EmergencyRation => "应急口粮",
         }
     }
 
@@ -1033,6 +1035,7 @@ const VEGETATION_ITEMS: &[(&str, Option<Item>)] = &[
     ("sandbox:peanut", Some(Item::Peanut)),
     ("sandbox:white_mushroom", Some(Item::WhiteMushroom)),
     ("sandbox:kelp", Some(Item::Kelp)),
+    ("sandbox:emergency_ration", Some(Item::EmergencyRation)),
 ];
 
 pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {

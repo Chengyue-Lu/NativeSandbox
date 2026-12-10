@@ -1,4 +1,5 @@
 mod actor;
+mod animal_art;
 mod audio;
 mod cartography;
 mod catalog;
@@ -673,7 +674,13 @@ impl App {
         );
         let mut drops = self.game.survival().map_or_else(Vec::new, |mode| {
             let mut instances = mesh::entities(mode.drops(), mode.projectiles(), blend);
-            instances.extend(mesh::animal_entities(mode.animals(), camera));
+            instances.extend(mesh::animal_entities(
+                mode.animals(),
+                camera,
+                self.game.tick(),
+                blend,
+                |at| loaded.renderer.point_light(at),
+            ));
             instances
         });
         drops.extend(

@@ -467,7 +467,7 @@ fn craft(game: &mut Game, item: Item) {
 }
 
 #[test]
-fn seeded_world_empty_bag_to_iron_and_a_crop_with_sqlite_reopen() {
+fn seeded_world_starter_bag_to_iron_and_a_crop_with_sqlite_reopen() {
     let seed = 1122;
     let mut game = Game::survival_world(seed);
     assert_eq!(game.snapshot(), Game::survival_world(seed).snapshot());
@@ -475,13 +475,16 @@ fn seeded_world_empty_bag_to_iron_and_a_crop_with_sqlite_reopen() {
         game.snapshot().sections,
         Game::survival_world(seed + 1).snapshot().sections
     );
-    assert!(
+    assert_eq!(
         game.survival()
             .unwrap()
             .inventory()
             .slots()
             .iter()
-            .all(Option::is_none)
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>(),
+        [engine_core::content::Stack::new(Item::EmergencyRation, 1)]
     );
 
     gather(&mut game, [-6, 5, 1], LOG, Item::Log, None);
@@ -626,6 +629,8 @@ fn direct_catalog_inventory_and_placement_reopen_in_sqlite() {
     assert_eq!(catalog.len(), 59);
     for batch in catalog.chunks(BAG_SIZE) {
         let mut game = Game::survival_world(1122);
+        let ration = slot(&game, Item::EmergencyRation);
+        action(&mut game, SurvivalAction::Drop(ration), "Item dropped");
         for &item in batch {
             let outcome = game.step(
                 Motion::default(),
@@ -640,6 +645,7 @@ fn direct_catalog_inventory_and_placement_reopen_in_sqlite() {
         let mut store = WorldStore::open(&scratch.0).unwrap();
         store.save(&game).unwrap();
         let reopened = store.load().unwrap().unwrap();
+        assert_eq!(count(&reopened, Item::EmergencyRation), 0);
         for &item in batch {
             assert_eq!(count(&reopened, item), 1, "{item:?}");
         }

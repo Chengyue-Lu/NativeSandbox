@@ -130,6 +130,7 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::WaterCup, "sandbox_water_cup", [100, 158, 185]),
     (Item::Porridge, "sandbox_porridge", [210, 170, 98]),
     (Item::RicePorridge, "rice_porridge", [228, 205, 158]),
+    (Item::EmergencyRation, "cookie", [200, 142, 73]),
     (Item::Igniter, "flint_and_steel", [130, 135, 143]),
     (Item::Hopper, "hopper", [106, 111, 118]),
 ];
@@ -155,22 +156,13 @@ const IGNITER_PIXELS: [&[u8; 16]; 16] = [
 const SLOT_HINT_START: u32 = CROP_START + 8;
 pub const CRACK_START: u32 = SLOT_HINT_START + 5;
 pub const CRACK_STAGES: u32 = 10;
-const ANIMAL_TILES: u32 = CRACK_START + CRACK_STAGES;
-const ANIMAL_COLORS: [[u8; 3]; 7] = [
-    [126, 86, 64],
-    [218, 211, 185],
-    [211, 129, 132],
-    [231, 223, 194],
-    [65, 152, 172],
-    [68, 53, 46],
-    [224, 154, 55],
-];
-const SEED_START: u32 = ANIMAL_TILES + ANIMAL_COLORS.len() as u32;
+pub(crate) const ANIMAL_TILES: u32 = CRACK_START + CRACK_STAGES;
+const SEED_START: u32 = ANIMAL_TILES + crate::animal_art::SKIN_PARTS.len() as u32 * 6;
 pub(crate) const MELON_VINE: u32 = SEED_START + CropKind::ALL.len() as u32 - 1;
 pub const TILE_LAYERS: u32 = MELON_VINE + 1;
 
-pub fn animal_tile(shade: usize) -> u32 {
-    ANIMAL_TILES + shade as u32
+pub(crate) fn animal_tile(part: crate::animal_art::AnimalPart) -> u32 {
+    ANIMAL_TILES + part as u32 * 6
 }
 // Each digit marks the stage when that part of the fracture appears.
 const CRACK_PATTERN: [[u8; 16]; 16] = [
@@ -936,19 +928,12 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
             }
         }
     }
-    for [r, g, b] in ANIMAL_COLORS {
-        for y in 0..TILE_EDGE {
-            for x in 0..TILE_EDGE {
-                let grain = ((x * 7 + y * 11 + x * y) % 11) as i8 - 5;
-                pixels.extend([
-                    r.saturating_add_signed(grain),
-                    g.saturating_add_signed(grain),
-                    b.saturating_add_signed(grain),
-                    255,
-                ]);
-            }
-        }
-    }
+    pixels.extend(
+        [159, 159, 159, 255]
+            .into_iter()
+            .cycle()
+            .take((SEED_START - ANIMAL_TILES) as usize * TILE_BYTES),
+    );
     let wheat_seed = seed_layer(CropKind::Wheat) as usize * TILE_BYTES;
     for _ in &CropKind::ALL[1..] {
         pixels.extend_from_within(wheat_seed..wheat_seed + TILE_BYTES);

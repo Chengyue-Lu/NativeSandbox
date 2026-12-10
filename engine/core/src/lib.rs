@@ -44,5 +44,5 @@ pub use voxel::{
     SectionPosition, SectionStorage,
 };
 pub use weather::{Season, Weather, WeatherKind};
-pub use wildlife::{Animal, AnimalKind};
+pub use wildlife::{Animal, AnimalKind, AnimalPose, AnimalSound};
 pub use workbench::{CraftingInventory, CraftingStation, InventorySlot, SlotAction};

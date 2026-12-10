@@ -35,6 +35,23 @@ cargo build --locked --release -p engine-client
 
 [1.12.2 服务端源码](../references/minecraft-1.12.2/sources/server/net/minecraft) · [26.3 本地原版档案](../references/minecraft-26.3/client.jar) · [26.3 发行说明](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-3)
 
+#### 动物模型、运动与声音复核
+
+牛、羊、猪、鸡和淡水鱼的头、躯干、四肢按物种比例绘制，直接从本地 26.3 档案读取对应贴图。陆生幼体使用各自的幼体贴图，剪毛后切换到羊的裸身外观。地面动物移动时转身和摆腿，坡阶移动按同一段运动插值，目标判定取对应位置。鱼游动时摆尾，离水时可翻动。自然移动会避开其他动物已经占用的格子。
+
+音效从本地音源配置读取，用现有世界事件播放。回放核对取奶、剪毛、捕获鱼和下蛋对应的原版声音事件，同时生成五类动物的机位存档和剪毛后的对照存档。
+
+```powershell
+python -X utf8 tools/vanilla-reference/prepare-world-audio.py
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/wildlife-review
+cargo build --release --locked -p engine-client
+.\target\release\engine-client.exe --world artifacts/runs/wildlife-review/cow.sqlite3 --capture-frame artifacts/runs/wildlife-review/cow.png --view-radius 2 --render-radius 2
+```
+
+生成频率的对照样本取 32 个新世界，从出生位置模拟前 41 Tick。寒地针叶林样本为 6–21 只，温带草地样本为 8–18 只，沙漠样本为 0–2 只，其中 2 个沙漠样本在该调查范围内未生成动物。当前按调查过的格子保留生成记录，后续再分别走查适生地和猎捕后的自然补群频率。 [出生阶段计数](artifacts/runs/wildlife-population-baseline/first-world.csv)
+
+新世界的玩家背包初始化放入一件「应急口粮」作为占位。带 26.3 资源时图标使用本地曲奇贴图，食用效果随食品方案确定。
+
 ### 农业材质展示场
 
 展示场是独立 SQLite 世界。出生后沿木板路向前，依次经过六种花、六种树苗和地被，再到三组作物。每组从近到远摆种子台、野生植株、幼苗和成熟株。按 `E` 可查看背包内 14 种种子样品。种子图标根据作物品系选择，种子本身仍沿用通用物品定义。

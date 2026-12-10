@@ -21,9 +21,9 @@ use serde_json::Value;
 use zip::{ZipArchive, result::ZipError};
 
 use crate::materials::{
-    BIN_BODY_FACES, BIN_LATCH, BIN_LID_FACES, CRACK_STAGES, CRACK_START, CUBE_FACES, ITEM_TILES,
-    TILE_BYTES, TILE_EDGE, bin_tile_size, default_pixels, face_layer, flow_layer, item_tile,
-    seed_layer, surface_layer, wheat_layer,
+    ANIMAL_TILES, BIN_BODY_FACES, BIN_LATCH, BIN_LID_FACES, CRACK_STAGES, CRACK_START, CUBE_FACES,
+    ITEM_TILES, TILE_BYTES, TILE_EDGE, bin_tile_size, default_pixels, face_layer, flow_layer,
+    item_tile, seed_layer, surface_layer, wheat_layer,
 };
 
 type PackResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -522,6 +522,7 @@ fn bake_pack<R: Read + Seek>(archives: &mut [ZipArchive<R>]) -> PackResult<PackP
     }
     bake_bin_atlas(archives, &mut pixels)?;
     bake_direct_tiles(archives, &mut pixels)?;
+    bake_animal_skins(archives, &mut pixels)?;
     let mut surface_animations = Vec::new();
     for kind in [FluidKind::Water, FluidKind::Lava] {
         if let Some(animation) = fluid_surface(archives, kind)? {
@@ -557,6 +558,54 @@ fn bake_pack<R: Read + Seek>(archives: &mut [ZipArchive<R>]) -> PackResult<PackP
         models,
         surface_animations,
     })
+}
+
+fn bake_animal_skins<R: Read + Seek>(
+    archives: &mut [ZipArchive<R>],
+    pixels: &mut [u8],
+) -> PackResult<()> {
+    use crate::animal_art::{SKIN_PARTS, rectangles};
+    let mut sheets = BTreeMap::new();
+    let edge = TILE_EDGE as usize;
+    for (index, &part) in SKIN_PARTS.iter().enumerate() {
+        let sheet = match sheets.entry(part.texture) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => slot.insert(
+                entry(archives, part.texture)?
+                    .map(|bytes| png(&bytes))
+                    .transpose()?,
+            ),
+        };
+        let Some(sheet) = sheet else {
+            continue;
+        };
+        for (face, [u, v, width, height]) in rectangles(part).into_iter().enumerate() {
+            let start = (ANIMAL_TILES as usize + index * 6 + face) * TILE_BYTES;
+            let tile = &mut pixels[start..start + TILE_BYTES];
+            if width == 0 || height == 0 {
+                tile.fill(0);
+                continue;
+            }
+            if u + width > sheet.width || v + height > sheet.height {
+                return Err(format!(
+                    "Animal texture is smaller than its face layout: {}",
+                    part.texture
+                )
+                .into());
+            }
+            for (at, color) in tile.chunks_exact_mut(4).enumerate() {
+                let (x, y) = (at % edge, at / edge);
+                let (x, y) = if part.sideways && matches!(face, 0 | 1 | 2 | 4) {
+                    (y, edge - 1 - x)
+                } else {
+                    (x, y)
+                };
+                let source = (v + y * height / edge) * sheet.width + u + x * width / edge;
+                color.copy_from_slice(&sheet.pixels[source]);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn bake_direct_tiles<R: Read + Seek>(

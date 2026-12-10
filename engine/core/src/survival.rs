@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AIR, Animal, AnimalKind, BinFacing, BlockEdit, BlockPosition, BlockState, ControlAction,
-    CraftingInventory, CraftingStation, DamageKind, DenseSection, Furnace, Hopper, Outcome,
-    OutputBin, Player, Projectile, RayHit, Season, SectionPosition, SeedLine, SlotAction,
+    AIR, Animal, AnimalKind, AnimalSound, BinFacing, BlockEdit, BlockPosition, BlockState,
+    ControlAction, CraftingInventory, CraftingStation, DamageKind, DenseSection, Furnace, Hopper,
+    Outcome, OutputBin, Player, Projectile, RayHit, Season, SectionPosition, SeedLine, SlotAction,
     SmelterModule, SoundCue, TerrainEdit, TerrainSurface, WORLD_DAY_TICKS, Weather, WeatherKind,
     World, WorldSound,
     content::{
@@ -293,6 +293,13 @@ impl Survival {
         }
     }
 
+    pub(crate) fn new_player(seed: u64) -> Self {
+        let mut survival = Self::new(seed);
+        *survival.inventory.slot_mut(BAG_SIZE - 1).unwrap() =
+            Some(Stack::new(Item::EmergencyRation, 1));
+        survival
+    }
+
     pub(crate) fn runtime_lab(stations: [BlockPosition; 2]) -> Self {
         let mut survival = Self::new(1122);
         for position in stations {
@@ -514,8 +521,9 @@ impl Survival {
         &self,
         player: Player,
         world: &World<DenseSection>,
+        tick: u64,
     ) -> Option<Animal> {
-        self.wildlife.target(player, world)
+        self.wildlife.target(player, world, tick)
     }
 
     pub(crate) fn tick_wildlife(
@@ -524,10 +532,11 @@ impl Survival {
         player: Player,
         world: &World<DenseSection>,
         surface_at: impl Fn(i32, i32) -> Option<TerrainSurface>,
+        sounds: &mut Vec<WorldSound>,
     ) {
         let eggs = self
             .wildlife
-            .track(self.seed, tick, player, world, surface_at);
+            .track(self.seed, tick, player, world, surface_at, sounds);
         for position in eggs {
             self.spawn_drop(position, Stack::new(Item::Egg, 1), 0);
         }
@@ -875,9 +884,11 @@ impl Survival {
                     }),
                 SurvivalAction::Drop(slot) => self.drop_selected(slot, player, world),
                 SurvivalAction::ThrowStone(slot) => self.throw_stone(slot, player, world),
-                SurvivalAction::StrikeAnimal(id) => self.strike_animal(aim_player, world, id),
+                SurvivalAction::StrikeAnimal(id) => {
+                    self.strike_animal(aim_player, world, id, tick, sounds)
+                }
                 SurvivalAction::UseAnimal { id, slot } => {
-                    self.use_animal(aim_player, world, id, slot, tick)
+                    self.use_animal(aim_player, world, id, slot, tick, sounds)
                 }
                 SurvivalAction::SetSmelterModule(module) => self.set_smelter_module(module),
                 SurvivalAction::MineTarget {
@@ -1191,17 +1202,20 @@ impl Survival {
         player: Player,
         world: &World<DenseSection>,
         id: u64,
+        tick: u64,
+        sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
-        if self
-            .target_animal(player, world)
-            .is_none_or(|animal| animal.id != id)
-        {
-            return Err("Animal is out of reach");
-        }
+        let target = self
+            .target_animal(player, world, tick)
+            .filter(|animal| animal.id == id)
+            .ok_or("Animal is out of reach")?;
         if let Some(animal) = self.wildlife.strike(id) {
-            self.spawn_drop(animal.position, Stack::new(animal.kind.meat(), 1), 10);
+            sounds.push(animal.sound(tick, AnimalSound::Death));
+            let at = BlockPosition(animal.center_at(tick).map(|value| value.floor() as i32));
+            self.spawn_drop(at, Stack::new(animal.kind.meat(), 1), 10);
             return Ok("Animal harvested");
         }
+        sounds.push(target.sound(tick, AnimalSound::Hurt));
         Ok("Animal hit")
     }
 
@@ -1212,9 +1226,10 @@ impl Survival {
         id: u64,
         slot: usize,
         tick: u64,
+        sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
         let animal = self
-            .target_animal(player, world)
+            .target_animal(player, world, tick)
             .filter(|animal| animal.id == id)
             .ok_or("Animal is out of reach")?;
         let item = self
@@ -1233,6 +1248,7 @@ impl Survival {
                     return Err("Cow is not ready to milk");
                 }
                 self.inventory = trial;
+                sounds.push(animal.sound(tick, AnimalSound::Milk));
                 Ok("Milk collected")
             }
             (AnimalKind::Sheep, Item::Shears) => {
@@ -1240,7 +1256,9 @@ impl Survival {
                     return Err("Sheep is not ready to shear");
                 }
                 self.inventory.wear(slot);
-                self.spawn_drop(animal.position, Stack::new(Item::Wool, 1), 10);
+                let at = BlockPosition(animal.center_at(tick).map(|value| value.floor() as i32));
+                self.spawn_drop(at, Stack::new(Item::Wool, 1), 10);
+                sounds.push(animal.sound(tick, AnimalSound::Shear));
                 Ok("Wool trimmed")
             }
             (kind, item) if kind.feed() == Some(item) => {
