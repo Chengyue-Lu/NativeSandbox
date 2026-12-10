@@ -59,7 +59,7 @@ pub use simulation::{
     BlockEdit, BlockSample, EditError, Simulation, StepResult, TICK_INTERVAL, WORLD_DAY_TICKS,
     World, WorldBounds,
 };
-pub use smelting::{Furnace, SmelterModule};
+pub use smelting::{Furnace, SmelterModule, SmeltingRules};
 pub use survival::{
     GroundDrop, HeldUse, HotbarPickup, SeedTrip, StoneAgeProgress, StoneAgeTask, Survival,
     SurvivalAction,

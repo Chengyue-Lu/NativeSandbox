@@ -409,6 +409,7 @@ fn response(
     let module = mode.and_then(|survival| survival.smelter_module());
     let furnace = position.and_then(|position| {
         let furnace = furnace_at(game, position)?;
+        let smelting = mode?.smelting_rules();
         Some(json!({
             "position": position.0,
             "module_owned": furnace.is_module_owned(),
@@ -418,8 +419,8 @@ fn response(
             "heat_left": furnace.heat_left,
             "progress": furnace.progress,
             "batch_ticks": furnace.batch_ticks(),
-            "next_cycle_ticks": furnace.next_cycle_ticks(module),
-            "condition": furnace.condition(module),
+            "next_cycle_ticks": furnace.next_cycle_ticks(smelting),
+            "condition": furnace.condition(smelting),
         }))
     });
     let loaded_sections = game.world().section_positions().count();

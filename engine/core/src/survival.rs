@@ -7,8 +7,8 @@ use crate::{
     BlockPosition, BlockState, ControlAction, CraftingInventory, CraftingStation, DamageKind,
     DenseSection, Furnace, Hopper, InventorySlot, Outcome, OutputBin, Player, Projectile, RayHit,
     Season, SectionPosition, SeedLine, SleepHours, SleepSession, SlotAction, SmelterModule,
-    SoundCue, StatusKind, TerrainEdit, TerrainPreview, TerrainSurface, WORLD_DAY_TICKS, Weather,
-    WeatherKind, World, WorldSound,
+    SmeltingRules, SoundCue, StatusKind, TerrainEdit, TerrainPreview, TerrainSurface,
+    WORLD_DAY_TICKS, Weather, WeatherKind, World, WorldSound,
     camp::{CampTransfer, Campfire, CampfireView, PlacedJar, WaterPortions},
     ceramics::DryingWare,
     charcoal::{CharcoalPit, CharcoalView, PitTransfer, pit_log},
@@ -1675,6 +1675,10 @@ impl Survival {
         Ok(())
     }
 
+    pub fn smelting_rules(&self) -> SmeltingRules {
+        SmeltingRules::for_world(self.crafting.is_stone_age(), self.smelter_module)
+    }
+
     pub fn smelter_module(&self) -> Option<SmelterModule> {
         self.smelter_module
     }
@@ -2736,10 +2740,9 @@ impl Survival {
                     .strike(id, tick)
                     .ok_or("Fish is no longer in reach")?;
                 self.inventory.wear(slot);
-                self.spawn_drop(fish.position, Stack::new(Item::Fish, 1), 10);
-                self.stone_age_progress
-                    .first_fish
-                    .get_or_insert(fish.position);
+                let at = fish.cell_at(tick);
+                self.spawn_drop(at, Stack::new(Item::Fish, 1), 10);
+                self.stone_age_progress.first_fish.get_or_insert(at);
                 Ok("Fish caught - move close to pick up")
             }
             (AnimalKind::Cow, Item::Cup) => {
@@ -2802,7 +2805,7 @@ impl Survival {
                     .wildlife
                     .animals()
                     .iter()
-                    .any(|animal| animal.position == at))
+                    .any(|animal| animal.position == at || animal.cell_at(tick) == at))
         {
             return Err("Clear the gate before closing");
         }
@@ -3143,7 +3146,7 @@ impl Survival {
                     .wildlife
                     .animals()
                     .iter()
-                    .any(|animal| animal.position == position))
+                    .any(|animal| animal.position == position || animal.cell_at(tick) == position))
             || world.block(position).is_none_or(|state| {
                 !matches!(state, AIR | FIRE) && !is_flow(state) && !replaceable_vegetation(state)
             })
@@ -3277,12 +3280,16 @@ impl Survival {
             Stack::take_from(self.held_mut(slot), moved);
             return Ok("Hopper loaded");
         }
+        let rules = self.smelting_rules();
         let furnace = self
             .furnaces
             .iter_mut()
             .find(|f| f.position == block)
             .ok_or("Aim at a furnace")?;
-        if furnace.next_cycle_ticks(self.smelter_module).is_none() {
+        if !rules.iron_enabled() {
+            return Err("No matching recipe");
+        }
+        if furnace.next_cycle_ticks(rules).is_none() {
             return Err("Smelter module is unloaded");
         }
         let held = held.ok_or("Selected slot is empty")?;
@@ -3322,7 +3329,7 @@ impl Survival {
             .iter_mut()
             .find(|f| f.position == block)
             .ok_or("Aim at a furnace")?;
-        if furnace.next_cycle_ticks(self.smelter_module).is_none() {
+        if furnace.is_module_owned() && self.smelter_module.is_none() {
             return Err("Smelter module is unloaded");
         }
         if furnace.output == 0 {
@@ -4011,14 +4018,15 @@ impl Survival {
         self.tick_kilns(tick, world, changed);
         self.tick_campfires(tick, world, changed);
         self.tick_charcoal(tick, world, changed);
+        let smelting = self.smelting_rules();
         for furnace in &mut self.furnaces {
-            furnace.tick(self.smelter_module);
+            furnace.tick(smelting);
         }
         for bin in &mut self.bins {
             if tick.is_multiple_of(20) {
                 bin.age_seeds(tick);
             }
-            bin.tick(&mut self.furnaces, self.smelter_module);
+            bin.tick(&mut self.furnaces, smelting);
         }
         let hopper_moves = step_hoppers(
             &mut self.hoppers,
@@ -4026,7 +4034,7 @@ impl Survival {
             &mut self.bins,
             &mut self.drops,
             world,
-            self.smelter_module,
+            smelting,
         );
         let mut activity = ObjectActivity {
             hopper_moves,
@@ -5379,6 +5387,34 @@ mod tests {
 
     use crate::content::recipe_entries;
     use crate::{Action, Game, Motion, SECTION_BLOCKS, SectionIndex, content::SHALLOW_FLOW_MAX};
+
+    #[test]
+    fn stone_age_furnace_accepts_storage_without_smelting_iron() {
+        let mut fixture = Game::runtime_lab().snapshot();
+        let mode = fixture.survival.as_mut().unwrap();
+        mode.crafting.begin_stone_age();
+        let position = mode.furnaces[0].position;
+        mode.furnaces[0].input = Some(Stack::new(Item::IronOre, 2));
+        mode.furnaces[0].fuel = Some(Stack::new(Item::Coal, 1));
+
+        let mut game = Game::restore(fixture).unwrap();
+        for _ in 0..=Furnace::REQUIRED_TICKS {
+            game.step(Motion::default(), &[]);
+        }
+        let mode = game.survival().unwrap();
+        let furnace = mode.furnace(position).unwrap();
+        assert_eq!(
+            furnace.condition(mode.smelting_rules()),
+            "No matching recipe"
+        );
+        assert_eq!(furnace.next_cycle_ticks(mode.smelting_rules()), None);
+        assert_eq!(furnace.input, Some(Stack::new(Item::IronOre, 2)));
+        assert_eq!(furnace.fuel, Some(Stack::new(Item::Coal, 1)));
+        assert_eq!(
+            (furnace.heat_left, furnace.progress, furnace.output),
+            (0, 0, 0)
+        );
+    }
 
     #[test]
     fn harvesting_river_grass_keeps_the_water_source() {

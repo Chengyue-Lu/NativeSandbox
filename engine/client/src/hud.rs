@@ -378,9 +378,9 @@ impl Probe {
                 probe.progress = Some(progress);
             }
             if let Some(furnace) = mode.furnace(hit.block) {
-                let module = mode.smelter_module();
-                probe.status = furnace.condition(module).into();
-                probe.progress = furnace.progress_fraction(module);
+                let smelting = mode.smelting_rules();
+                probe.status = furnace.condition(smelting).into();
+                probe.progress = furnace.progress_fraction(smelting);
                 probe.slots.extend(furnace.slots());
             } else if let Some(bin) = mode.output_bin(hit.block) {
                 if details {
@@ -3112,9 +3112,9 @@ impl Canvas {
             }
         } else if let Some(furnace) = furnace {
             let label = [0.10, 0.10, 0.09, 1.0];
-            let module = player.smelter_module();
+            let smelting = player.smelting_rules();
             self.text(grid_x, y + 12.0 * s, "Furnace", label);
-            let status = furnace.condition(module);
+            let status = furnace.condition(smelting);
             self.text(
                 x + (width - 12.0) * s - self.text_width(status),
                 y + 12.0 * s,
@@ -3142,7 +3142,7 @@ impl Canvas {
             );
 
             let [ax, ay] = [x + 139.0 * s, y + 80.0 * s];
-            let progress = furnace.progress_fraction(module).unwrap_or(0.0);
+            let progress = furnace.progress_fraction(smelting).unwrap_or(0.0);
             let percentage = format!("{:.0}%", (progress * 100.0).min(99.0));
             self.text(
                 ax + 26.0 * s - self.text_width(&percentage) * 0.5,

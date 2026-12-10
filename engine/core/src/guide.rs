@@ -168,7 +168,10 @@ pub(crate) fn grid_entry(
 
 pub fn entries(stone_age: bool, smelter: Option<crate::SmelterModule>) -> Vec<Entry> {
     let mut entries = workbench::guide_entries(stone_age);
-    crate::smelting::guide_entries(smelter, &mut entries);
+    crate::smelting::guide_entries(
+        crate::SmeltingRules::for_world(stone_age, smelter),
+        &mut entries,
+    );
     crate::survival::guide_entries(stone_age, &mut entries);
     if stone_age {
         crate::camp::guide_entries(&mut entries);
@@ -218,8 +221,10 @@ mod tests {
                 .filter(|rule| rule.gets(Item::Iron) && rule.uses(Item::IronOre))
                 .count()
         };
-        assert_eq!(smelting(&stone_age), 1);
-        let active = entries(true, Some(m));
+        assert_eq!(smelting(&stone_age), 0);
+        assert_eq!(smelting(&entries(true, Some(m))), 0);
+        assert_eq!(smelting(&demo), 1);
+        let active = entries(false, Some(m));
         assert_eq!(smelting(&active), 2);
         assert!(
             active

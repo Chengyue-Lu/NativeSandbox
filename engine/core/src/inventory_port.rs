@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BlockPosition, BlockSample, DenseSection, Furnace, GroundDrop, SmelterModule, World,
+    BlockPosition, BlockSample, DenseSection, Furnace, GroundDrop, SmeltingRules, World,
     content::{
         HOPPER, Inventory, Item, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, Stack, deposit_to,
         is_solid,
@@ -239,7 +239,7 @@ impl OutputBin {
         }
     }
 
-    pub(crate) fn tick(&mut self, furnaces: &mut [Furnace], module: Option<SmelterModule>) {
+    pub(crate) fn tick(&mut self, furnaces: &mut [Furnace], rules: SmeltingRules) {
         if self.wooden_box {
             return;
         }
@@ -252,7 +252,7 @@ impl OutputBin {
         if let Some(inlet) = self.position.checked_offset([-1, 0, 0])
             && let Ok(index) = furnaces.binary_search_by_key(&inlet, |furnace| furnace.position)
             && let Some(source) = furnaces.get_mut(index)
-            && source.next_cycle_ticks(module).is_some()
+            && source.next_cycle_ticks(rules).is_some()
             && source.output > 0
             && deposit_to(&mut self.slots, Stack::new(Item::Iron, 1)) == 0
         {
@@ -364,7 +364,7 @@ pub(crate) fn step_hoppers(
     bins: &mut [OutputBin],
     drops: &mut [GroundDrop],
     world: &World<DenseSection>,
-    module: Option<SmelterModule>,
+    rules: SmeltingRules,
 ) -> u32 {
     let mut drop_index = None;
     let mut moved = 0;
@@ -413,7 +413,7 @@ pub(crate) fn step_hoppers(
                     }
                 } else if let Some(furnace) = furnace {
                     let furnace = &mut furnaces[furnace];
-                    if furnace.next_cycle_ticks(module).is_none() {
+                    if furnace.next_cycle_ticks(rules).is_none() {
                         false
                     } else if hoppers[index].outlet == [0, -1, 0] && stack.item == Item::IronOre {
                         deposit_to(std::slice::from_mut(&mut furnace.input), stack.single()) == 0
@@ -444,7 +444,7 @@ pub(crate) fn step_hoppers(
             if let Ok(source) = furnaces.binary_search_by_key(&above, |furnace| furnace.position) {
                 let furnace = &mut furnaces[source];
                 if furnace.output > 0
-                    && furnace.next_cycle_ticks(module).is_some()
+                    && furnace.next_cycle_ticks(rules).is_some()
                     && hoppers[index].deposit(Stack::new(Item::Iron, 1)) == 0
                 {
                     furnace.output -= 1;
@@ -543,7 +543,7 @@ mod tests {
     fn full_bin_and_dormant_source_preserve_untouched_ingots() {
         let mut source = [Furnace::new(BlockPosition([-1, 2, 0]), true)];
         source[0].output = 3;
-        let module = SmelterModule {
+        let module = crate::SmelterModule {
             revision: 1,
             state_schema: 1,
             cycle_ticks: 100,
@@ -552,18 +552,18 @@ mod tests {
         let full = Item::Iron.capacity() * bin.slots.len() as u16;
         bin.slots
             .fill(Some(Stack::new(Item::Iron, Item::Iron.capacity())));
-        bin.tick(&mut source, Some(module));
+        bin.tick(&mut source, SmeltingRules::for_world(false, Some(module)));
         assert_eq!(source[0].output, 3);
         assert_eq!(bin.ingots(), full);
 
         let mut inventory = Inventory::default();
         assert_eq!(bin.collect(&mut inventory), Ok("Bin ingots collected"));
-        bin.tick(&mut source, None);
+        bin.tick(&mut source, SmeltingRules::for_world(false, None));
         assert_eq!(source[0].output, 3);
         assert_eq!(bin.ingots(), 0);
         assert_eq!(inventory.count(Item::Iron), full);
         for _ in 0..TRANSFER_COOLDOWN {
-            bin.tick(&mut source, Some(module));
+            bin.tick(&mut source, SmeltingRules::for_world(false, Some(module)));
         }
         assert_eq!(source[0].output, 2);
         assert_eq!(bin.ingots(), 1);
@@ -585,7 +585,14 @@ mod tests {
             }])
             .unwrap();
         assert_eq!(
-            step_hoppers(&mut hoppers, &mut furnaces, &mut [], &mut [], &world, None),
+            step_hoppers(
+                &mut hoppers,
+                &mut furnaces,
+                &mut [],
+                &mut [],
+                &world,
+                SmeltingRules::for_world(false, None)
+            ),
             0
         );
         world
@@ -595,18 +602,39 @@ mod tests {
             }])
             .unwrap();
         assert_eq!(
-            step_hoppers(&mut hoppers, &mut furnaces, &mut [], &mut [], &world, None),
+            step_hoppers(
+                &mut hoppers,
+                &mut furnaces,
+                &mut [],
+                &mut [],
+                &world,
+                SmeltingRules::for_world(false, None)
+            ),
             1
         );
         assert_eq!(furnaces[0].input_count(), 1);
         for _ in 1..TRANSFER_COOLDOWN {
             assert_eq!(
-                step_hoppers(&mut hoppers, &mut furnaces, &mut [], &mut [], &world, None),
+                step_hoppers(
+                    &mut hoppers,
+                    &mut furnaces,
+                    &mut [],
+                    &mut [],
+                    &world,
+                    SmeltingRules::for_world(false, None)
+                ),
                 0
             );
         }
         assert_eq!(
-            step_hoppers(&mut hoppers, &mut furnaces, &mut [], &mut [], &world, None),
+            step_hoppers(
+                &mut hoppers,
+                &mut furnaces,
+                &mut [],
+                &mut [],
+                &world,
+                SmeltingRules::for_world(false, None)
+            ),
             1
         );
         assert_eq!(furnaces[0].input_count(), 2);

@@ -2960,8 +2960,12 @@ fn native_strategy_changes_one_furnace_after_its_current_batch() {
         "Native policy: fast",
     );
     assert_eq!(station(&game, trial).batch_ticks(), Some(200));
-    assert_eq!(station(&game, trial).next_cycle_ticks(None), Some(100));
-    assert_eq!(station(&game, control).next_cycle_ticks(None), Some(200));
+    let smelting = game.survival().unwrap().smelting_rules();
+    assert_eq!(station(&game, trial).next_cycle_ticks(smelting), Some(100));
+    assert_eq!(
+        station(&game, control).next_cycle_ticks(smelting),
+        Some(200)
+    );
     advance(&mut game, 162);
     assert_eq!(game.tick(), 200);
     assert_eq!(station(&game, trial).output, 1);

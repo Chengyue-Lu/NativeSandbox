@@ -34,6 +34,25 @@ impl SmelterModule {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct SmeltingRules {
+    iron_enabled: bool,
+    module: Option<SmelterModule>,
+}
+
+impl SmeltingRules {
+    pub(crate) fn for_world(stone_age: bool, module: Option<SmelterModule>) -> Self {
+        Self {
+            iron_enabled: !stone_age,
+            module,
+        }
+    }
+
+    pub(crate) fn iron_enabled(self) -> bool {
+        self.iron_enabled
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Furnace {
     pub position: BlockPosition,
@@ -137,15 +156,17 @@ impl Furnace {
         self.output = output.map_or(0, |stack| stack.count);
     }
 
-    pub fn progress_fraction(&self, module: Option<SmelterModule>) -> Option<f32> {
+    pub fn progress_fraction(&self, rules: SmeltingRules) -> Option<f32> {
         let batch = self.batch_ticks()?;
-        self.next_cycle_ticks(module)?;
+        self.next_cycle_ticks(rules)?;
         Some(f32::from(self.progress) / f32::from(batch))
     }
 
-    pub fn next_cycle_ticks(&self, module: Option<SmelterModule>) -> Option<u16> {
-        if self.module_owned {
-            module.map(|definition| definition.cycle_ticks)
+    pub fn next_cycle_ticks(&self, rules: SmeltingRules) -> Option<u16> {
+        if !rules.iron_enabled() {
+            None
+        } else if self.module_owned {
+            rules.module.map(|definition| definition.cycle_ticks)
         } else if self.fast {
             Some(EXPERIMENT_TICKS)
         } else {
@@ -153,8 +174,10 @@ impl Furnace {
         }
     }
 
-    pub fn condition(&self, module: Option<SmelterModule>) -> &'static str {
-        if self.next_cycle_ticks(module).is_none() {
+    pub fn condition(&self, rules: SmeltingRules) -> &'static str {
+        if !rules.iron_enabled() {
+            "No matching recipe"
+        } else if self.next_cycle_ticks(rules).is_none() {
             "Dormant"
         } else if self.output >= Item::Iron.capacity() {
             "Output full"
@@ -201,8 +224,14 @@ impl Furnace {
             && self.fuel.is_none_or(Stack::valid)
     }
 
-    pub(crate) fn tick(&mut self, module: Option<SmelterModule>) {
-        let Some(next_cycle_ticks) = self.next_cycle_ticks(module) else {
+    pub(crate) fn tick(&mut self, rules: SmeltingRules) {
+        if !rules.iron_enabled() {
+            self.heat_left = self.heat_left.saturating_sub(1);
+            self.progress = 0;
+            self.batch_ticks = None;
+            return;
+        }
+        let Some(next_cycle_ticks) = self.next_cycle_ticks(rules) else {
             return;
         };
         let can_smelt = self.has_recipe() && self.output < Item::Iron.capacity();
@@ -233,8 +262,11 @@ impl Furnace {
     }
 }
 
-pub(crate) fn guide_entries(module: Option<SmelterModule>, entries: &mut Vec<crate::guide::Entry>) {
+pub(crate) fn guide_entries(rules: SmeltingRules, entries: &mut Vec<crate::guide::Entry>) {
     use crate::guide::{Entry, Method::Processing, Part, Role::*};
+    if !rules.iron_enabled() {
+        return;
+    }
     let fuels = crate::content::catalog_items()
         .filter_map(|(_, item)| item)
         .filter(|item| item.fuel_ticks().is_some())
@@ -250,7 +282,7 @@ pub(crate) fn guide_entries(module: Option<SmelterModule>, entries: &mut Vec<cra
     native.note =
         "The default furnace cycle is shown. Fuel burn time carries over between batches.";
     entries.push(native);
-    if let Some(module) = module {
+    if let Some(module) = rules.module {
         let mut modular = Entry::from_rule(
             Processing,
             "Smelt iron in the active module",

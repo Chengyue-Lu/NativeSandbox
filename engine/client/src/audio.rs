@@ -118,6 +118,7 @@ fn animal_event_id(kind: AnimalKind, event: AnimalSound) -> String {
         AnimalSound::Shear => "shear",
         AnimalSound::Egg => "egg",
         AnimalSound::Flop => "flop",
+        AnimalSound::Graze => return "block.grass.break".into(),
     };
     format!("entity.{kind}.{event}")
 }
@@ -381,7 +382,10 @@ impl WorldAudio {
                 SoundCue::Animal(kind, event) => {
                     if matches!(
                         event,
-                        AnimalSound::Ambient | AnimalSound::Step | AnimalSound::Flop
+                        AnimalSound::Ambient
+                            | AnimalSound::Step
+                            | AnimalSound::Flop
+                            | AnimalSound::Graze
                     ) {
                         if animals >= 5 {
                             continue;
@@ -389,10 +393,10 @@ impl WorldAudio {
                         animals += 1;
                     }
                     animal_event = animal_event_id(kind, event);
-                    let volume = if event == AnimalSound::Step {
-                        0.2
-                    } else {
-                        0.65
+                    let volume = match event {
+                        AnimalSound::Step => 0.2,
+                        AnimalSound::Graze => 0.32,
+                        _ => 0.65,
                     };
                     (animal_event.as_str(), volume, 0.93 + self.unit() * 0.14)
                 }
