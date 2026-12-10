@@ -1,4 +1,5 @@
 mod actor;
+mod animal_art;
 mod audio;
 mod cartography;
 mod catalog;
@@ -26,8 +27,8 @@ use engine_core::{
     Motion, Outcome, Player, SECTION_MATERIALS, SectionPosition, SlotAction, SurvivalAction,
     TICK_INTERVAL, block_name,
     content::{
-        CRAFTING_TABLE, FARMLAND, FURNACE, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, SIGNAL_SWITCH,
-        SIGNAL_SWITCH_ON, Stack, mining_ticks, recipe_entries,
+        CRAFTING_TABLE, FURNACE, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, SIGNAL_SWITCH,
+        SIGNAL_SWITCH_ON, Stack, is_farmland, mining_ticks, recipe_entries,
     },
 };
 use engine_store::WorldStore;
@@ -673,7 +674,13 @@ impl App {
         );
         let mut drops = self.game.survival().map_or_else(Vec::new, |mode| {
             let mut instances = mesh::entities(mode.drops(), mode.projectiles(), blend);
-            instances.extend(mesh::animal_entities(mode.animals(), camera));
+            instances.extend(mesh::animal_entities(
+                mode.animals(),
+                camera,
+                self.game.tick(),
+                blend,
+                |at| loaded.renderer.point_light(at),
+            ));
             instances
         });
         drops.extend(
@@ -2435,7 +2442,7 @@ fn choose_use(
             (Some(engine_core::content::DIRT | engine_core::content::GRASS), Item::Hoe) => {
                 HeldUse::Till
             }
-            (Some(FARMLAND), Item::Seeds) => HeldUse::Sow,
+            (Some(state), Item::Seeds) if is_farmland(state) => HeldUse::Sow,
             (Some(state), Item::Hoe) if engine_core::is_ripe_crop(state) => HeldUse::Interact,
             (_, item) if hungry && item.is_food() => HeldUse::Eat,
             (Some(_), _) if item.block().is_some() => HeldUse::Place,

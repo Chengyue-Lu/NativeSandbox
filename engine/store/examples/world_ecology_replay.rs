@@ -7,10 +7,11 @@ use std::{
 };
 
 use engine_core::{
-    Action, Animal, AnimalKind, BlockPosition, ControlAction, CropKind, Game, Landform, Motion,
-    Outcome, Season, SectionIndex, SectionPosition, SurfaceBiome, SurvivalAction, TerrainSurface,
-    WORLD_DAY_TICKS, WeatherKind,
-    content::{FARMLAND, Item, RIPE_SOYBEAN, WILD_SOYBEAN, recipe_entries},
+    Action, Animal, AnimalKind, AnimalSound, BlockPosition, ControlAction, CropKind, Game,
+    Landform, Motion, Outcome, Season, SectionIndex, SectionPosition, SoundCue, SurfaceBiome,
+    SurvivalAction, TerrainSurface, WORLD_DAY_TICKS, WeatherKind,
+    content::{Item, RIPE_SOYBEAN, WILD_SOYBEAN, is_farmland, recipe_entries},
+    crop_stage_for_block, is_wild_crop,
 };
 use engine_store::WorldStore;
 use serde_json::{Value, json};
@@ -139,6 +140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let animal_products = replay_animals(&mut game, directory)?;
+    let seed_sources = replay_seed_sources(&sites, directory)?;
     let wild = natural_soybean(&game, &sites)?;
     let planted = replay_farm(&mut game, wild, directory)?;
     store.save(&game)?;
@@ -148,7 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let report = json!({"seed": SEED, "sites": observations, "seasons": timeline,
         "spring_melt": {"before": snow_before, "after": snow_after}, "wildlife": species,
         "animal_products": animal_products,
-        "farm": planted, "tick": restored.tick()});
+        "seed_sources": seed_sources, "farm": planted, "tick": restored.tick()});
     fs::write(
         directory.join("verified.json"),
         serde_json::to_vec_pretty(&report)?,
@@ -261,9 +263,17 @@ fn aim_animal(game: &mut Game, kind: AnimalKind) -> Result<Animal, String> {
         .into_iter()
         .filter(|animal| animal.kind == kind && !animal.young())
     {
-        let [x, y, z] = animal.center();
+        let [x, y, z] = animal.center_at(game.tick());
+        let (sin, cos) = animal.pose(game.tick(), 0.0).heading.sin_cos();
         for dy in [0.0_f32, -0.6, 0.7] {
-            for (dx, dz) in [(0.0_f32, 2.4_f32), (2.4, 0.0), (0.0, -2.4), (-2.4, 0.0)] {
+            for (dx, dz) in [
+                (2.2 * cos + sin, -2.2 * sin + cos),
+                (2.2 * cos - sin, -2.2 * sin - cos),
+                (0.0, 2.4),
+                (2.4, 0.0),
+                (0.0, -2.4),
+                (-2.4, 0.0),
+            ] {
                 let yaw = (-dx).atan2(dz);
                 let pitch = (-1.62 - dy).atan2(dx.hypot(dz));
                 if game
@@ -294,11 +304,22 @@ fn replay_animals(game: &mut Game, directory: &Path) -> Result<Value, Box<dyn st
     };
     let milk = game.step(Motion::default(), &[action(cow, slot)]);
     assert_eq!(milk.outcomes, [Outcome::SurvivalMessage("Milk collected")]);
+    assert!(
+        milk.sounds
+            .iter()
+            .any(|sound| sound.cue == SoundCue::Animal(AnimalKind::Cow, AnimalSound::Milk))
+    );
     let sheep = aim_animal(game, AnimalKind::Sheep)?;
     save_frame(game, directory, "sheep")?;
     let slot = bag_slot(game, Item::Shears);
     let wool = game.step(Motion::default(), &[action(sheep, slot)]);
     assert_eq!(wool.outcomes, [Outcome::SurvivalMessage("Wool trimmed")]);
+    assert!(
+        wool.sounds
+            .iter()
+            .any(|sound| sound.cue == SoundCue::Animal(AnimalKind::Sheep, AnimalSound::Shear))
+    );
+    save_frame(game, directory, "sheep-shorn")?;
     let fish = aim_animal(game, AnimalKind::Fish)?;
     save_frame(game, directory, "fish")?;
     let caught = game.step(
@@ -310,16 +331,28 @@ fn replay_animals(game: &mut Game, directory: &Path) -> Result<Value, Box<dyn st
         [Outcome::SurvivalMessage("Animal harvested")]
     );
     assert!(
+        caught
+            .sounds
+            .iter()
+            .any(|sound| sound.cue == SoundCue::Animal(AnimalKind::Fish, AnimalSound::Death))
+    );
+    assert!(
         game.survival()
             .unwrap()
             .drops()
             .iter()
             .any(|drop| drop.stack.item == Item::Fish)
     );
+    let recovery = replay_fish_recovery(game, fish, directory)?;
     let chicken = aim_animal(game, AnimalKind::Chicken)?;
     save_frame(game, directory, "chicken")?;
+    let mut heard_egg = false;
     for _ in 0..(WORLD_DAY_TICKS / 8 + 20) {
-        game.step(Motion::default(), &[]);
+        let step = game.step(Motion::default(), &[]);
+        heard_egg |= step
+            .sounds
+            .iter()
+            .any(|sound| sound.cue == SoundCue::Animal(AnimalKind::Chicken, AnimalSound::Egg));
     }
     let laid_egg = game
         .survival()
@@ -328,10 +361,78 @@ fn replay_animals(game: &mut Game, directory: &Path) -> Result<Value, Box<dyn st
         .iter()
         .any(|drop| drop.stack.item == Item::Egg)
         || game.survival().unwrap().inventory().count(Item::Egg) > 0;
-    assert!(laid_egg);
+    assert!(laid_egg && heard_egg);
     aim_animal(game, AnimalKind::Pig)?;
     save_frame(game, directory, "pig")?;
-    Ok(json!({"milk": cow.id, "wool": sheep.id, "fish": fish.id, "egg": chicken.id}))
+    Ok(
+        json!({"milk": cow.id, "wool": sheep.id, "fish": fish.id, "egg": chicken.id, "fish_recovery": recovery,
+        "sound_events": ["entity.cow.milk", "entity.sheep.shear", "entity.salmon.death", "entity.chicken.egg"]}),
+    )
+}
+
+fn replay_fish_recovery(
+    game: &Game,
+    fish: Animal,
+    directory: &Path,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let mut store = WorldStore::open(&directory.join("fish-depleted.sqlite3"))?;
+    store.save(game)?;
+    let mut review = store.load()?.ok_or("missing save after fishing")?;
+    assert_eq!(review.snapshot(), game.snapshot());
+    let [x, _, z] = fish.position.0;
+    let mut shore = None;
+    for (x, z) in [(x + 35, z), (x - 35, z), (x, z + 35), (x, z - 35)] {
+        let Some(surface) = review
+            .terrain_preview()
+            .and_then(|preview| preview.geology_surface(x, z))
+        else {
+            continue;
+        };
+        if !surface.wet && visit(&mut review, x, z, surface.height).is_ok() {
+            shore = Some([x, z]);
+            break;
+        }
+    }
+    let shore = shore.ok_or("missing dry shore for fish recovery")?;
+    for _ in 0..41 {
+        review.step(Motion::default(), &[]);
+    }
+    let ids = |world: &Game| {
+        world
+            .survival()
+            .unwrap()
+            .animals()
+            .iter()
+            .filter(|animal| animal.kind == AnimalKind::Fish)
+            .map(|animal| animal.id)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = ids(&review);
+    assert!(!before.contains(&fish.id));
+    let mut observations = Vec::new();
+    for (day, expected) in [(1, 0), (3, 1)] {
+        let mut snapshot = review.snapshot();
+        snapshot.tick = game.tick() + day * WORLD_DAY_TICKS + 60;
+        review = Game::restore(snapshot)?;
+        let prior = ids(&review);
+        for _ in 0..41 {
+            review.step(Motion::default(), &[]);
+        }
+        let added = ids(&review).difference(&prior).count();
+        assert_eq!(added, expected, "fish recovery on day {day}");
+        observations.push(json!({"day": day, "added": added}));
+    }
+    let after = ids(&review);
+    let mut store = WorldStore::open(&directory.join("fish-recovered.sqlite3"))?;
+    store.save(&review)?;
+    review = store.load()?.ok_or("missing save after fish recovery")?;
+    for _ in 0..41 {
+        review.step(Motion::default(), &[]);
+    }
+    assert_eq!(ids(&review), after);
+    Ok(
+        json!({"shore": shore, "removed_id": fish.id, "checks": observations, "new_ids": after.difference(&before).collect::<Vec<_>>() }),
+    )
 }
 
 fn natural_soybean(
@@ -367,6 +468,151 @@ fn soybean_in_section(
     let index =
         SectionIndex::all().find(|index| section.states()[index.offset()] == WILD_SOYBEAN)?;
     position.origin().checked_offset(index.coordinates())
+}
+
+fn main_seed_habitat(crop: CropKind) -> SurfaceBiome {
+    match crop {
+        CropKind::Wheat | CropKind::Bean | CropKind::Strawberry => SurfaceBiome::Meadow,
+        CropKind::Onion | CropKind::WhiteMushroom => SurfaceBiome::Woodland,
+        CropKind::Tomato | CropKind::Peanut => SurfaceBiome::Scrub,
+        CropKind::Rice | CropKind::Soybean | CropKind::Cucumber | CropKind::Watermelon => {
+            SurfaceBiome::Riverside
+        }
+        CropKind::Potato => SurfaceBiome::ColdForest,
+        CropKind::Carrot | CropKind::Cabbage => SurfaceBiome::AlpineMeadow,
+    }
+}
+
+fn replay_seed_sources(
+    sites: &BTreeMap<&'static str, (i32, i32, TerrainSurface)>,
+    directory: &Path,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let mut game = Game::geology_world(SEED);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .inventory()
+            .count(Item::EmergencyRation),
+        1
+    );
+    let preview = game
+        .terrain_preview()
+        .ok_or("missing seed review terrain")?;
+    let mut sources: BTreeMap<&str, Vec<BlockPosition>> = BTreeMap::new();
+    let mut surveyed = std::collections::BTreeSet::new();
+    'survey: for ring in 0_i32..=24 {
+        for name in [
+            "river",
+            "temperate",
+            "scrub",
+            "desert",
+            "cold_forest",
+            "mountain",
+        ] {
+            let (x0, z0, _) = sites[name];
+            for (dx, dz) in (-ring..=ring)
+                .flat_map(|x| (-ring..=ring).map(move |z| (x, z)))
+                .filter(|&(x, z)| x.abs().max(z.abs()) == ring)
+            {
+                let (x, z) = (x0 + dx * 16, z0 + dz * 16);
+                let Some(surface) = preview.geology_surface(x, z) else {
+                    continue;
+                };
+                let position = BlockPosition([x, surface.height + 1, z]).split().0;
+                if !surveyed.insert(position) {
+                    continue;
+                }
+                let Some(section) = preview.section(position) else {
+                    continue;
+                };
+                for (index, &state) in SectionIndex::all().zip(section.states()) {
+                    if !is_wild_crop(state) {
+                        continue;
+                    }
+                    let (crop, _) = crop_stage_for_block(state).unwrap();
+                    let block = position
+                        .origin()
+                        .checked_offset(index.coordinates())
+                        .unwrap();
+                    let [x, _, z] = block.0;
+                    let surface = preview.geology_surface(x, z).unwrap();
+                    if surface.biome == main_seed_habitat(crop) {
+                        let candidates = sources.entry(crop.label()).or_default();
+                        if candidates.len() < 6 {
+                            candidates.push(block);
+                        }
+                    }
+                }
+                if sources.len() == CropKind::ALL.len()
+                    && sources.values().all(|points| points.len() >= 3)
+                {
+                    break 'survey;
+                }
+            }
+        }
+    }
+    let count = |game: &Game, crop| {
+        game.survival()
+            .unwrap()
+            .inventory()
+            .slots()
+            .iter()
+            .flatten()
+            .filter(|stack| stack.seed_line().is_some_and(|line| line.crop == crop))
+            .map(|stack| stack.count)
+            .sum::<u16>()
+    };
+    let mut report = BTreeMap::new();
+    for crop in CropKind::ALL {
+        let points = sources
+            .get(crop.label())
+            .ok_or_else(|| format!("missing main habitat seed source for {}", crop.label()))?;
+        let block = points
+            .iter()
+            .copied()
+            .find(|&block| aim_at(&mut game, block).is_ok())
+            .ok_or_else(|| format!("no reachable sample for {}", crop.label()))?;
+        let before = count(&game, crop);
+        game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::Mine(8))],
+        );
+        let seed = game
+            .survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .find(|drop| drop.stack.seed_line().is_some_and(|line| line.crop == crop))
+            .ok_or_else(|| format!("harvest did not drop {} seeds", crop.label()))?;
+        let [x, y, z] = seed.center();
+        game.review_pose([x, y + 0.1, z], 0.0, 0.0)?;
+        for _ in 0..40 {
+            game.step(Motion::default(), &[]);
+        }
+        assert_eq!(
+            count(&game, crop),
+            before + 1,
+            "pickup failed for {}",
+            crop.label()
+        );
+        report.insert(
+            crop.label(),
+            json!({"block": block, "biome": format!("{:?}", main_seed_habitat(crop))}),
+        );
+    }
+    let mut store = WorldStore::open(&directory.join("seed-collection.sqlite3"))?;
+    store.save(&game)?;
+    let restored = store.load()?.ok_or("missing seed collection save")?;
+    assert_eq!(game.snapshot(), restored.snapshot());
+    assert_eq!(
+        restored
+            .survival()
+            .unwrap()
+            .inventory()
+            .count(Item::EmergencyRation),
+        1
+    );
+    Ok(json!(report))
 }
 
 fn aim_at(game: &mut Game, block: BlockPosition) -> Result<(), &'static str> {
@@ -449,7 +695,16 @@ fn replay_farm(
         })
         .ok_or("wild soybean did not produce seeds")?;
     let center = seed.center();
-    game.review_pose([center[0], center[1] + 0.1, center[2]], 0.0, 0.0)?;
+    game.review_pose(
+        [
+            wild.0[0] as f32 + 0.5,
+            center[1] + 0.1,
+            wild.0[2] as f32 + 0.5,
+        ],
+        0.0,
+        0.0,
+    )
+    .map_err(|error| format!("soybean seed pickup at {wild:?}: {error}"))?;
     for _ in 0..32 {
         game.step(Motion::default(), &[]);
     }
@@ -477,9 +732,8 @@ fn replay_farm(
         .position(|stack| stack.is_some_and(|stack| stack.item == Item::Hoe))
         .unwrap();
     let tilled = game.step(Motion::default(), &[click(SurvivalAction::Till(hoe))]);
-    assert_eq!(
-        game.world().block(soil),
-        Some(FARMLAND),
+    assert!(
+        game.world().block(soil).is_some_and(is_farmland),
         "{:?}",
         tilled.outcomes
     );
@@ -521,7 +775,16 @@ fn replay_farm(
         .find(|drop| drop.stack.item == Item::Soybean)
         .map(|drop| drop.center())
     {
-        game.review_pose([center[0], center[1] + 0.1, center[2]], 0.0, 0.0)?;
+        game.review_pose(
+            [
+                plant.0[0] as f32 + 0.5,
+                center[1] + 0.1,
+                plant.0[2] as f32 + 0.5,
+            ],
+            0.0,
+            0.0,
+        )
+        .map_err(|error| format!("soybean produce pickup at {plant:?}: {error}"))?;
         for _ in 0..32 {
             game.step(Motion::default(), &[]);
         }

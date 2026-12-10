@@ -6,11 +6,11 @@
 
 ### 主世界农业与生态的统一验收
 
-在世界菜单选择 **Create geology world**，或用 `--geology --world <新存档>` 创建。生成版本 12 加入沙漠、低地雪原、寒地林、高山草甸及冷暖山峰，保留温带已有的六种树和六种花草。四季各八个游戏日，影响草木颜色、雨雪、地表薄雪、苹果采摘和作物周期。存档继续使用创建时的生成版本。
+在世界菜单选择 **Create geology world**，或用 `--geology --world <新存档>` 创建。生成版本 12 加入沙漠、低地雪原、寒地林、高山草甸及冷暖山峰，保留温带已有的六种树和六种花草。版本 13 调整野生作物的生境与斑块。四季各八个游戏日，影响草木颜色、雨雪、地表薄雪、苹果采摘和作物周期。存档继续使用创建时的生成版本。
 
 首批共 24 项食材与饮水。14 种可栽培作物使用携带作物和品系的通用种子，水稻需要紧邻有水的地块。普通收获时保留原品系，用锄头在成熟植株上人工选种，至少经历三代后才有机会获得丰产品系。树苗自然生长至少两个游戏日。牛、羊、猪、鸡和淡水鱼随适生地区生成，支持对应的采集、捕获和陆生动物喂食繁殖。HUD 显示蛋白质、脂肪、维生素、微量元素、饱食度与水分。
 
-统一验收使用种子 `1122` 的单一 SQLite 世界，切换九处地貌与同机位四季，核对薄雪形成和消融、五类动物生成、取奶、剪毛、下蛋、捕获鱼、天然大豆取种和栽种收获，以及从河里装水、煮粥、进食和饮水。各阶段保存并重开世界。回放用相机定位及世界时间检查点，采集和进食等使用正常玩法动作。 [地形与植被规划](../mc_native_plan_v0.2/gameplay/M01_classic_world.md#开工与阶段验收) · [农业与食物规划](../mc_native_plan_v0.2/gameplay/M05_agriculture.md)
+统一验收的主回放使用种子 `1122` 的 SQLite 世界，切换九处地貌与同机位四季，核对薄雪形成和消融、五类动物生成、取奶、剪毛、下蛋、捕获鱼、天然大豆取种和栽种收获，以及从河里装水、煮粥、进食和饮水。另建同种子的采种世界核对六种生境。回放用相机定位及世界时间检查点，采集和进食等使用正常玩法动作，各阶段保存并重开世界。 [地形与植被规划](../mc_native_plan_v0.2/gameplay/M01_classic_world.md#开工与阶段验收) · [农业与食物规划](../mc_native_plan_v0.2/gameplay/M05_agriculture.md)
 
 ```powershell
 cargo test --workspace --locked --quiet
@@ -34,6 +34,64 @@ cargo build --locked --release -p engine-client
 | 模型、材质与声音 | 动物使用程序化盒体和颜色图块，按格游走。 | 分物种的贴图与关节动作、幼体模型、环境声、受伤声和采集反馈仍有差距。26.3 的牛、猪、鸡还有气候外观变种。 |
 
 [1.12.2 服务端源码](../references/minecraft-1.12.2/sources/server/net/minecraft) · [26.3 本地原版档案](../references/minecraft-26.3/client.jar) · [26.3 发行说明](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-3)
+
+#### 动物模型、运动与声音复核
+
+牛、羊、猪、鸡和淡水鱼的头、躯干、四肢按物种比例绘制，直接从本地 26.3 档案读取对应贴图。陆生幼体使用各自的幼体贴图，剪毛后切换到羊的裸身外观。地面动物移动时转身和摆腿，坡阶移动按同一段运动插值，目标判定取对应位置。鱼游动时摆尾，离水时可翻动。自然移动会避开其他动物已经占用的格子。
+
+音效从本地音源配置读取，用现有世界事件播放。回放核对取奶、剪毛、捕获鱼和下蛋对应的原版声音事件，同时生成五类动物的机位存档和剪毛后的对照存档。
+
+```powershell
+python -X utf8 tools/vanilla-reference/prepare-world-audio.py
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/wildlife-review
+cargo build --release --locked -p engine-client
+.\target\release\engine-client.exe --world artifacts/runs/wildlife-review/cow.sqlite3 --capture-frame artifacts/runs/wildlife-review/cow.png --view-radius 2 --render-radius 2
+```
+
+新世界的玩家背包初始化放入一件「应急口粮」作为占位。带 26.3 资源时图标使用本地曲奇贴图，食用效果随食品方案确定。
+
+#### 跨群系种源
+
+生成版本 13 在每个 12×12 地表网格尝试放一片同种野生作物。主粮每斑目标 3–6 株，普通野菜 2–4 株，特产 1–3 株，实放株数由地形和生境决定。以温带草地的小麦、菜豆、草莓，林里的洋葱、白蘑菇，暖干灌丛的番茄、花生，寒地林的马铃薯，以及高山草甸的胡萝卜、卷心菜作为主要种源。河岸低滩贴水生水稻，较高草岸有黄瓜、大豆，暖河岸还有西瓜。灌丛草地可找到次生小麦，温带林也有次生马铃薯。旧世界的新开区块继续按原版本生成。
+
+在与版本 12 相同的 32 个种子上，对出生点周边 321×321 地表抽样。野株占比为 0.76%–3.04%，最密的 16×16 移动窗口从 67 株降到 23 株。干地网格能抵达主粮的样本由 27 个增至 28 个，路径为 2–175 步。4 个样本在该范围内的干地搜索未连到主粮，其中 2 个雪原样本沿干地找得到可直接吃的野株。地表格数是路线估计。 [32 种子 CSV](artifacts/runs/cross-biome-seeds-review/crop-reach.csv) · [抽样程序](artifacts/runs/cross-biome-seeds-review/crop-reach.rs)
+
+种子 1122 的新世界回放在六种主要生境采集并拾取全部 14 种种子，最后保存重开核对种子与应急口粮。回放使用相机定位到采点附近，再走正常采集动作。 [采种坐标和统一回放](artifacts/runs/cross-biome-seeds-verified/verified.json) · [采种世界](artifacts/runs/cross-biome-seeds-verified/seed-collection.sqlite3)
+
+```powershell
+cargo test --locked -p engine-core climate_v12_keeps_old_wild_plants
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/cross-biome-seeds-new
+```
+
+#### 野群生成与自然补群
+
+首次探索按 16×16 地表分段调查一次。对照 1.12.2 的世界生成代码和 26.3 的群系生成表，陆生动物先按群系抽取物种，再为同种动物寻找草地与可站空间。温带草地、林地、寒地林按羊、猪、鸡、牛权重 12∶10∶10∶8 抽取，每段 10% 尝试生成一群，目标 4 只。灌丛和干燥河岸沿用该物种池，尝试率分别为 5% 和 8%。高山草甸尝试 2–4 只羊，低地雪原、沙漠和裸岩峰没有这四类陆生动物的生成项。淡水鱼按 26.3 鲑鱼的 1–5 只规模单独抽取，每个分段有 50% 的鱼群尝试率，候选点要位于天然水域，且当前有至少两格水深和相邻水格。 [1.12.2 生成代码](../references/minecraft-1.12.2/sources/server/net/minecraft/world/WorldEntitySpawner.java) · [26.3 群系数据档案](../references/minecraft-26.3/client.jar) · [26.3 发行说明](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-3)
+
+自然补群使用项目试验值。每次猎捕或捕捞记录原群的缺额，仍有存员时从最后一次猎捕等 2 个游戏日，猎空则等 3 个游戏日。之后原生境仍适合且生成点距玩家水平 24–64 格时，每群每游戏日至多补 1 只。缺额和到期时间随存档保存。旧存档保留既有个体与已调查分段，登记过原群位置的新个体才参与补群。
+
+同一批 32 个种子出生活动 41 Tick 后，7 个温带草地样本有 4–12 只，3 个林地样本有 12–16 只，8 个寒地林样本有 0–28 只，4 个沙漠样本均为 0。计数包含附近交界地貌和水域。回放用真实捕捞操作、SQLite 重开及第 1 日与第 3 日检查点验证补鱼。单元测试覆盖依然成群与猎空的不同冷却、玩家距离、逾期只回补 1 只及水位下降。 [改动前样本](artifacts/runs/wildlife-population-baseline/first-world.csv) · [改动后样本](artifacts/runs/wildlife-population-sample/first-world.csv) · [验收记录](artifacts/runs/wildlife-population-verified/verified.json)
+
+```powershell
+cargo test --locked -p engine-core wildlife
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/wildlife-replay-new
+```
+
+#### 耕地湿度与退化
+
+普通耕地的湿度为 0–7。同层两轴各 4 格内的水和直落地面的雨可补到 7，附近水格改变时立即复查，平时每游戏小时检查。没有补水时每游戏小时干一级，水格未加载时暂停结算。干、微湿、湿的生长系数分别为 60%、80%、100%。水稻继续要求同层共边水格。被动湿润只检查世界中的实际水块。
+
+作物按世界 Tick 累加确定的生长进度。当前小麦的基础时长为 480 Tick，其余可栽培作物为四分之一个游戏日。冬季按一半速度精确累加，湿度变化与水稻断水按当时的条件结算。读档继续累计已保存的整数与小数进度。后续育种由选出的可遗传性状改变该品系的固定成熟时长。
+
+湿度归零持续半个游戏日后，耕地转成退化耕地，原来的田格和作物保留。退化田成熟收获返还 1 份种子，丰产品系本次少产 1 份。补水能恢复湿度。退化田空置、持续补水一个游戏日后恢复土质。耕地外观保持低 1/16 格，探针显示 0–7 湿度和退化状态。基础耕地方块可以从旧存档加载，首次检查时按周边条件更新。
+
+同季测试核对第 4 格斜角、第 5 格、上下层水、未加载邻域、玻璃遮雨、断水和养地。统一回放继续核对种植收获和 SQLite 重开。对照图前排为正常耕地、后排为退化耕地，每排从左到右为干、微湿、湿。 [统一回放结果](artifacts/runs/farmland-ecology-review/verified.json) · [耕地对照](artifacts/runs/farmland-gallery-verified/farmland.png)
+
+```powershell
+cargo test --locked -p engine-core farmland
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/farmland-ecology-new
+cargo run --release --locked -p engine-store --example agriculture_gallery -- artifacts/runs/farmland-gallery-new/gallery.sqlite3 artifacts/runs/farmland-gallery-new
+./target/release/engine-client.exe --world artifacts/runs/farmland-gallery-new/farmland.sqlite3 --capture-frame artifacts/runs/farmland-gallery-new/farmland.png --resource-pack 26.3 ../references/minecraft-26.3/client.jar --view-radius 2 --render-radius 2
+```
 
 ### 农业材质展示场
 
@@ -537,7 +595,7 @@ python -u tools/pressure/run.py artifacts/runs/flow-queue-next --group target --
 
 1. 出生时背包为空。HUD 上可看坐标。种子 1122 的出生点附近，`x=-6, z=1` 有树，`x=-3, z=2` 和 `x=-6, z=-5` 有外露石头。先采两个原木，制作木板、木棍、木镐，再用木镐采石。
 2. 制作石镐和熔炉。`x=4, z=2` 可采煤，`x=3, z=-2` 用石镐采铁矿。把熔炉放下，分别选铁矿与煤按 `E`，待产物栏出现铁锭后按 `R`。也可在加工中按 `F5` 并重开，检查库存、燃料与进度。
-3. 出生点周围的野草可获得种子。用石头与木棍做锄，选中它对草地或泥土按 `H`，再选种子对耕地按 `G`。约 24 秒后成熟，收获三份小麦可制作面包。
+3. 出生点周围的野草可获得种子。用石头与木棍做锄，选中它对草地或泥土按 `H`，再选种子对耕地按 `G`。湿地小麦约 24 秒成熟，干地约 40 秒，收获三份小麦可制作面包。
 
 ### 当前对照口径
 

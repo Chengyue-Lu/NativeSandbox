@@ -104,30 +104,39 @@ fn entity_vertex(
     @location(2) uv: vec2<f32>,
     @location(3) face: u32,
     @location(5) center: vec3<f32>,
-    @location(6) edge: f32,
-    @location(7) layers: vec3<u32>,
+    @location(6) extent: vec3<f32>,
+    @location(7) layers: vec4<u32>,
     @location(8) phase: f32,
     @location(9) sprite: u32,
     @location(10) turn: vec2<f32>,
+    @location(11) tilt: vec2<f32>,
+    @location(12) light_levels: u32,
 ) -> Fragment {
     if sprite == 2u {
         let pv = view.projection_view;
         let right = normalize(vec3(pv[0].x, pv[1].x, pv[2].x));
         let up = normalize(vec3(pv[0].y, pv[1].y, pv[2].y));
-        let world = center + (right * position.x + up * position.y) * edge;
+        let world = center + (right * position.x + up * position.y) * extent.x;
         let sample_uv = turn + vec2(1.0 - uv.x, uv.y) * 0.25;
         return Fragment(pv * vec4<f32>(world, 1.0), 1.0, sample_uv, layers.x, unpack_light(layers.y), world, 0.6);
+    }
+    if sprite == 3u {
+        let p = position * extent;
+        let roll = vec3(p.x, p.y * cos(tilt.x) - p.z * sin(tilt.x), p.z * cos(tilt.x) + p.y * sin(tilt.x));
+        let bend = vec3(roll.x * cos(tilt.y) - roll.y * sin(tilt.y), roll.y * cos(tilt.y) + roll.x * sin(tilt.y), roll.z);
+        let world = center + vec3(bend.x * turn.x + bend.z * turn.y, bend.y, bend.z * turn.x - bend.x * turn.y);
+        return Fragment(view.projection_view * vec4<f32>(world, 1.0), light, uv, layers.x + face, unpack_light(light_levels), world, 1.0);
     }
     let bob = select(0.0, 0.10 + 0.10 * sin(view.lighting.z + phase), phase >= 0.0);
     let z = select(position.z, 0.0, sprite != 0u);
     let point = vec3<f32>(position.x * turn.x + z * turn.y, position.y,
                           z * turn.x - position.x * turn.y);
     if sprite != 0u {
-        let world = center + point * edge + vec3<f32>(0.0, bob * 0.55, 0.0);
+        let world = center + point * extent.x + vec3<f32>(0.0, bob * 0.55, 0.0);
         return Fragment(view.projection_view * vec4<f32>(world, 1.0), 1.0, uv, layers.x, vec2(1.0, 0.0), world, 1.0);
     }
-    let world = center + point * edge + vec3<f32>(0.0, bob, 0.0);
-    return Fragment(view.projection_view * vec4<f32>(world, 1.0), light, uv, layers[face], vec2(1.0, 0.0), world, 1.0);
+    let world = center + point * extent.x + vec3<f32>(0.0, bob, 0.0);
+    return Fragment(view.projection_view * vec4<f32>(world, 1.0), light, uv, layers[select(2u, face, face < 4u)], vec2(1.0, 0.0), world, 1.0);
 }
 
 @vertex

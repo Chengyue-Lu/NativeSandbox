@@ -10,20 +10,21 @@ use engine_core::{
     content::{
         ACACIA_SAPLING, ANDESITE, APPLE_SAPLING, BARREL, BIRCH_SAPLING, BUSH, CLAY, COAL_BLOCK,
         COARSE_DIRT, COBBLESTONE, COPPER_BLOCK, CORNFLOWER, CRAFTING_TABLE, CROP, DAISY, DANDELION,
-        DIAMOND_BLOCK, DIRT, FARMLAND, FERN, FIRE, FOUNDATION, FURNACE, FluidKind, GENTIAN, GLASS,
-        GLASS_PANE, GOLD_BLOCK, GRASS, GRAVEL, HOPPER, ICE, IRIS, IRON_BLOCK, IRON_ORE, KELP,
-        LEAVES, LOG, MUD, OAK_SAPLING, OBSIDIAN, PLANKS, PODZOL, POPLAR_SAPLING, POPPY, RIPE_CROP,
-        SAND, SEA_PICKLE, SEAGRASS, SNOW, SNOW_BLOCK, SPONGE, SPRUCE_SAPLING, STONE, TINTED_GLASS,
-        TORCH, TUFF, WET_SPONGE, WILD_GRASS, WOOD_SLAB, YOUNG_CROP,
+        DEGRADED_FARMLAND, DIAMOND_BLOCK, DIRT, FARMLAND, FARMLAND_DAMP, FARMLAND_WET, FERN, FIRE,
+        FOUNDATION, FURNACE, FluidKind, GENTIAN, GLASS, GLASS_PANE, GOLD_BLOCK, GRASS, GRAVEL,
+        HOPPER, ICE, IRIS, IRON_BLOCK, IRON_ORE, KELP, LEAVES, LOG, MUD, OAK_SAPLING, OBSIDIAN,
+        PLANKS, PODZOL, POPLAR_SAPLING, POPPY, RIPE_CROP, SAND, SEA_PICKLE, SEAGRASS, SNOW,
+        SNOW_BLOCK, SPONGE, SPRUCE_SAPLING, STONE, TINTED_GLASS, TORCH, TUFF, WET_SPONGE,
+        WILD_GRASS, WOOD_SLAB, YOUNG_CROP,
     },
 };
 use serde_json::Value;
 use zip::{ZipArchive, result::ZipError};
 
 use crate::materials::{
-    BIN_BODY_FACES, BIN_LATCH, BIN_LID_FACES, CRACK_STAGES, CRACK_START, CUBE_FACES, ITEM_TILES,
-    TILE_BYTES, TILE_EDGE, bin_tile_size, default_pixels, face_layer, flow_layer, item_tile,
-    seed_layer, surface_layer, wheat_layer,
+    ANIMAL_TILES, BIN_BODY_FACES, BIN_LATCH, BIN_LID_FACES, CRACK_STAGES, CRACK_START, CUBE_FACES,
+    ITEM_TILES, TILE_BYTES, TILE_EDGE, bin_tile_size, default_pixels, face_layer, flow_layer,
+    item_tile, seed_layer, surface_layer, wheat_layer,
 };
 
 type PackResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -522,6 +523,8 @@ fn bake_pack<R: Read + Seek>(archives: &mut [ZipArchive<R>]) -> PackResult<PackP
     }
     bake_bin_atlas(archives, &mut pixels)?;
     bake_direct_tiles(archives, &mut pixels)?;
+    bake_farmland_tones(&mut pixels);
+    bake_animal_skins(archives, &mut pixels)?;
     let mut surface_animations = Vec::new();
     for kind in [FluidKind::Water, FluidKind::Lava] {
         if let Some(animation) = fluid_surface(archives, kind)? {
@@ -557,6 +560,75 @@ fn bake_pack<R: Read + Seek>(archives: &mut [ZipArchive<R>]) -> PackResult<PackP
         models,
         surface_animations,
     })
+}
+
+fn bake_farmland_tones(pixels: &mut [u8]) {
+    let top = |state| face_layer(state, 1) as usize * TILE_BYTES;
+    let (dry, damp, wet) = (top(FARMLAND), top(FARMLAND_DAMP), top(FARMLAND_WET));
+    for offset in 0..TILE_BYTES {
+        let a = u16::from(pixels[dry + offset]);
+        let b = u16::from(pixels[wet + offset]);
+        pixels[damp + offset] = ((a + b) / 2) as u8;
+    }
+    for (source, level) in [(dry, 0), (damp, 1), (wet, 4)] {
+        let target = top(DEGRADED_FARMLAND + level);
+        for offset in (0..TILE_BYTES).step_by(4) {
+            let tint = [207_u16, 199, 191];
+            for channel in 0..3 {
+                let base = u16::from(pixels[source + offset + channel]);
+                pixels[target + offset + channel] = ((base * 3 + tint[channel]) / 4) as u8;
+            }
+            pixels[target + offset + 3] = pixels[source + offset + 3];
+        }
+    }
+}
+
+fn bake_animal_skins<R: Read + Seek>(
+    archives: &mut [ZipArchive<R>],
+    pixels: &mut [u8],
+) -> PackResult<()> {
+    use crate::animal_art::{SKIN_PARTS, rectangles};
+    let mut sheets = BTreeMap::new();
+    let edge = TILE_EDGE as usize;
+    for (index, &part) in SKIN_PARTS.iter().enumerate() {
+        let sheet = match sheets.entry(part.texture) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => slot.insert(
+                entry(archives, part.texture)?
+                    .map(|bytes| png(&bytes))
+                    .transpose()?,
+            ),
+        };
+        let Some(sheet) = sheet else {
+            continue;
+        };
+        for (face, [u, v, width, height]) in rectangles(part).into_iter().enumerate() {
+            let start = (ANIMAL_TILES as usize + index * 6 + face) * TILE_BYTES;
+            let tile = &mut pixels[start..start + TILE_BYTES];
+            if width == 0 || height == 0 {
+                tile.fill(0);
+                continue;
+            }
+            if u + width > sheet.width || v + height > sheet.height {
+                return Err(format!(
+                    "Animal texture is smaller than its face layout: {}",
+                    part.texture
+                )
+                .into());
+            }
+            for (at, color) in tile.chunks_exact_mut(4).enumerate() {
+                let (x, y) = (at % edge, at / edge);
+                let (x, y) = if part.sideways && matches!(face, 0 | 1 | 2 | 4) {
+                    (y, edge - 1 - x)
+                } else {
+                    (x, y)
+                };
+                let source = (v + y * height / edge) * sheet.width + u + x * width / edge;
+                color.copy_from_slice(&sheet.pixels[source]);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn bake_direct_tiles<R: Read + Seek>(
@@ -676,6 +748,10 @@ fn bake_direct_tiles<R: Read + Seek>(
         (ICE, ["block/ice", "block/ice", "block/ice"]),
         (TORCH, ["block/torch", "block/torch", "block/torch"]),
         (FARMLAND, ["block/dirt", "block/farmland", "block/dirt"]),
+        (
+            FARMLAND_WET,
+            ["block/dirt", "block/farmland_moist", "block/dirt"],
+        ),
         (
             CROP,
             [

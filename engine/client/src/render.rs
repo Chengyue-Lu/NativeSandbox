@@ -373,7 +373,7 @@ impl Renderer {
         let instance_layout = wgpu::VertexBufferLayout {
             array_stride: size_of::<EntityInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![5 => Float32x3, 6 => Float32, 7 => Uint32x3, 8 => Float32, 9 => Uint32, 10 => Float32x2],
+            attributes: &wgpu::vertex_attr_array![5 => Float32x3, 6 => Float32x3, 7 => Uint32x4, 8 => Float32, 9 => Uint32, 10 => Float32x2, 11 => Float32x2, 12 => Uint32],
         };
         let entity_layout = [vertex_layout[0].clone(), instance_layout];
         let entity_pipeline = pipeline(

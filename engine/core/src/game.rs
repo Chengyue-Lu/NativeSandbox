@@ -83,6 +83,7 @@ pub enum SoundCue {
     Burp,
     Fizz,
     Quench,
+    Animal(crate::AnimalKind, crate::AnimalSound),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -244,7 +245,8 @@ const FORESTS_GENERATOR_VERSION: u8 = 8;
 const TEMPERATE_GENERATOR_VERSION: u8 = 9;
 const FLORA_GENERATOR_VERSION: u8 = 10;
 const WILD_CROPS_GENERATOR_VERSION: u8 = 11;
-const GEOLOGY_GENERATOR_VERSION: u8 = 12;
+const CLIMATE_GENERATOR_VERSION: u8 = 12;
+const GEOLOGY_GENERATOR_VERSION: u8 = 13;
 
 impl StreamState {
     fn geology_profile(&self) -> Option<geology::Profile> {
@@ -259,7 +261,8 @@ impl StreamState {
             TEMPERATE_GENERATOR_VERSION => Some(geology::Profile::Temperate),
             FLORA_GENERATOR_VERSION => Some(geology::Profile::Flora),
             WILD_CROPS_GENERATOR_VERSION => Some(geology::Profile::Crops),
-            GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::Climate),
+            CLIMATE_GENERATOR_VERSION => Some(geology::Profile::Climate),
+            GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::CropPatches),
             _ => None,
         }
     }
@@ -541,7 +544,7 @@ impl Game {
 
     pub fn survival_world(seed: u64) -> Self {
         let (world, player) = terrain::generate(seed);
-        let mut survival = Survival::new(seed);
+        let mut survival = Survival::new_player(seed);
         survival.init_spawn(player);
         Self {
             world,
@@ -564,7 +567,7 @@ impl Game {
     }
 
     pub fn geology_world(seed: u64) -> Self {
-        let profile = geology::Profile::Climate;
+        let profile = geology::Profile::CropPatches;
         Self::new_streaming_world(
             seed,
             GEOLOGY_GENERATOR_VERSION,
@@ -594,11 +597,11 @@ impl Game {
             player
         };
         world.track_edits();
-        let mut survival = Survival::new(seed);
+        let mut survival = Survival::new_player(seed);
         if generator_version >= WILD_CROPS_GENERATOR_VERSION {
             survival.use_wild_seed_sources();
         }
-        if generator_version >= GEOLOGY_GENERATOR_VERSION {
+        if generator_version >= CLIMATE_GENERATOR_VERSION {
             survival.enable_climate();
         }
         survival.init_spawn(player);
@@ -747,7 +750,7 @@ impl Game {
     pub fn target_animal(&self) -> Option<crate::Animal> {
         self.survival
             .as_ref()?
-            .target_animal(self.player, &self.world)
+            .target_animal(self.player, &self.world, self.tick)
     }
 
     /// Positions a camera in a streamed fixture and loads the pages needed for a replay frame.
@@ -942,6 +945,11 @@ impl Game {
             .survival
             .as_mut()
             .map_or_else(Default::default, |survival| {
+                let terrain = self.stream.as_ref().map(|stream| TerrainPreview {
+                    stream,
+                    seed: survival.seed(),
+                });
+                survival.tick_farmland(self.tick, terrain, &mut self.world, &mut changed_sections);
                 survival.tick(
                     self.tick,
                     self.player,
@@ -960,7 +968,7 @@ impl Game {
                     .contains(BlockPosition([x, 0, z]))
                     .then(|| geology::surface_sample(seed, profile, x, z))
             };
-            mode.tick_wildlife(self.tick, self.player, &self.world, surface);
+            mode.tick_wildlife(self.tick, self.player, &self.world, surface, &mut sounds);
             mode.tick_snow(
                 self.tick,
                 self.player,
@@ -1153,6 +1161,7 @@ impl Game {
                 TEMPERATE_GENERATOR_VERSION,
                 FLORA_GENERATOR_VERSION,
                 WILD_CROPS_GENERATOR_VERSION,
+                CLIMATE_GENERATOR_VERSION,
                 GEOLOGY_GENERATOR_VERSION,
             ]
             .contains(&state.generator_version)
@@ -1188,6 +1197,7 @@ impl Game {
         let mut found_relays = BTreeSet::new();
         let mut furnace_blocks = BTreeSet::new();
         let mut crop_blocks = BTreeSet::new();
+        let mut farmland_blocks = BTreeSet::new();
         let mut sapling_blocks = BTreeSet::new();
         let mut bin_blocks = BTreeSet::new();
         let mut hopper_blocks = BTreeSet::new();
@@ -1225,6 +1235,9 @@ impl Game {
                     state if crate::crop::is_cultivated_crop(state) => {
                         crop_blocks.insert(position);
                     }
+                    state if crate::content::is_farmland(state) => {
+                        farmland_blocks.insert(position);
+                    }
                     state if crate::content::is_sapling(state) => {
                         sapling_blocks.insert(position);
                     }
@@ -1252,6 +1265,7 @@ impl Game {
             mode.init_spawn(player);
             mode.restore_devices()?;
             mode.restore_food()?;
+            mode.restore_farmland(&farmland_blocks)?;
             mode.restore_saplings(&sapling_blocks, tick)?;
             if !mode.valid(
                 &world,
@@ -1366,6 +1380,62 @@ mod tests {
         assert_eq!(restored.world().bounds(), original_bounds);
         assert_eq!(restored.weather().season, None);
         assert_eq!(restored.snapshot(), game.snapshot());
+    }
+
+    #[test]
+    fn climate_v12_keeps_old_wild_plants_when_more_land_is_loaded() {
+        let seed = 1122;
+        let profile = geology::Profile::Climate;
+        let old = Game::new_streaming_world(
+            seed,
+            CLIMATE_GENERATOR_VERSION,
+            profile.bounds(),
+            geology::spawn(seed, profile),
+        );
+        let mut restored = Game::restore(old.snapshot()).unwrap();
+        assert_eq!(restored.snapshot(), old.snapshot());
+        let new = Game::geology_world(seed);
+        let old_preview = restored.terrain_preview().unwrap();
+        let new_preview = new.terrain_preview().unwrap();
+        let mut changed = false;
+        for x in (-192..=-48).step_by(16) {
+            let surface = old_preview.geology_surface(x, 16).unwrap();
+            let new_surface = new_preview.geology_surface(x, 16).unwrap();
+            assert_eq!(
+                (surface.height, surface.biome, surface.wet),
+                (new_surface.height, new_surface.biome, new_surface.wet)
+            );
+            let page = BlockPosition([x, surface.height + 1, 16]).split().0;
+            let a = old_preview.section(page).unwrap();
+            let b = new_preview.section(page).unwrap();
+            for (before, after) in a.states().iter().zip(b.states()) {
+                if before != after {
+                    changed = true;
+                    assert!(crate::is_wild_crop(*before) || crate::is_wild_crop(*after));
+                }
+            }
+        }
+        assert!(changed);
+        let x = -160;
+        let surface = restored
+            .terrain_preview()
+            .unwrap()
+            .geology_surface(x, 16)
+            .unwrap();
+        let page = BlockPosition([x, surface.height + 1, 16]).split().0;
+        let expected = geology::section(seed, profile, page, false);
+        assert!(restored.world().section(page).is_none());
+        restored
+            .review_pose(
+                [x as f32 + 0.5, surface.height as f32 + 4.0, 16.5],
+                0.0,
+                0.0,
+            )
+            .unwrap();
+        assert_eq!(
+            restored.world().section(page).unwrap().states(),
+            expected.states()
+        );
     }
 
     #[test]
