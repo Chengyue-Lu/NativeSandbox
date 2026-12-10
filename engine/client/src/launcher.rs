@@ -45,6 +45,22 @@ const DEVELOPER: &[(usize, &str)] = &[
     (CREATE, "Create Stone Age world"),
 ];
 
+fn physical_seed_digit(key: PhysicalKey) -> Option<char> {
+    Some(match key {
+        PhysicalKey::Code(KeyCode::Digit0) => '0',
+        PhysicalKey::Code(KeyCode::Digit1) => '1',
+        PhysicalKey::Code(KeyCode::Digit2) => '2',
+        PhysicalKey::Code(KeyCode::Digit3) => '3',
+        PhysicalKey::Code(KeyCode::Digit4) => '4',
+        PhysicalKey::Code(KeyCode::Digit5) => '5',
+        PhysicalKey::Code(KeyCode::Digit6) => '6',
+        PhysicalKey::Code(KeyCode::Digit7) => '7',
+        PhysicalKey::Code(KeyCode::Digit8) => '8',
+        PhysicalKey::Code(KeyCode::Digit9) => '9',
+        _ => return None,
+    })
+}
+
 fn world_seed(text: &str, random: u64) -> u64 {
     let text = text.trim();
     if text.is_empty() {
@@ -337,7 +353,14 @@ impl Launcher {
                         self.seed_input.as_mut().unwrap().pop();
                     }
                     _ => {
-                        if let Some(text) = event.text.as_ref() {
+                        if let Some(digit) = physical_seed_digit(event.physical_key)
+                            && !self.modifiers.shift_key()
+                            && let Some(seed) = &mut self.seed_input
+                        {
+                            if seed.chars().count() < 48 {
+                                seed.push(digit);
+                            }
+                        } else if let Some(text) = event.text.as_ref() {
                             self.edit_seed(text);
                         }
                     }

@@ -1331,9 +1331,8 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
             );
         };
         let load = |game: &mut Game, item, expected| {
-            if fired_vessel == Item::CeramicPot {
+            if fired_vessel == Item::CeramicPot && expected != "Kiln lit" {
                 let input = match expected {
-                    "Kiln lit" => SlotAction::Click(InventorySlot::Furnace(3), false),
                     "Ceramic vessel taken" => SlotAction::Click(InventorySlot::Furnace(2), false),
                     _ => SlotAction::Quick(InventorySlot::Bag(slot(game, item))),
                 };

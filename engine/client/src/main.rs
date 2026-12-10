@@ -2271,32 +2271,12 @@ impl App {
         if let Some(kiln) =
             aim.and_then(|hit| self.game.survival()?.kiln_position(hit, self.game.world()))
         {
-            if !sneaking {
-                self.open_inventory(CraftingStation::Kiln(kiln));
+            if let Some(hand) = kiln_hand(main, off, sneaking) {
+                self.queue_held(hand, HeldUse::Interact);
                 return;
             }
-            if matches!(
-                main.or(off),
-                Some(
-                    Item::Log
-                        | Item::BirchLog
-                        | Item::Charcoal
-                        | Item::Bark
-                        | Item::T0Leaf
-                        | Item::DryJar
-                        | Item::DryPot
-                        | Item::DryBrick
-                        | Item::FireDrill
-                ) | None
-            ) {
-                self.queue_held(
-                    if main.is_none() && off.is_some() {
-                        Hand::Off
-                    } else {
-                        Hand::Main
-                    },
-                    HeldUse::Interact,
-                );
+            if !sneaking {
+                self.open_inventory(CraftingStation::Kiln(kiln));
                 return;
             }
         }
@@ -2821,6 +2801,30 @@ impl ApplicationHandler for App {
                     && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
                 {
                     let size = loaded.renderer.size();
+                    if let CraftingStation::Kiln(at) = station
+                        && !right
+                        && hud::kiln_guide_hit(size, station, cursor)
+                    {
+                        let wall = self
+                            .game
+                            .aim()
+                            .and_then(|hit| self.game.world().block(hit.block));
+                        let item = if wall == Item::WetAdobe.block() {
+                            Item::WetAdobe
+                        } else {
+                            Item::FiredAdobe
+                        };
+                        if let Some(kiln) = self
+                            .game
+                            .survival()
+                            .and_then(|mode| mode.kiln_at(at, self.game.world()))
+                        {
+                            self.lookup.sync(&self.game);
+                            self.lookup.open_kiln(item, kiln.contents);
+                        }
+                        self.button_sound();
+                        return;
+                    }
                     if self
                         .lookup
                         .click(hud::lookup_placement(size, station), cursor, right)
@@ -3475,6 +3479,36 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
     })
 }
 
+fn kiln_hand(main: Option<Item>, off: Option<Item>, sneaking: bool) -> Option<Hand> {
+    if main == Some(Item::FireDrill) {
+        return Some(Hand::Main);
+    }
+    if off == Some(Item::FireDrill) && (!sneaking || main.is_none()) {
+        return Some(Hand::Off);
+    }
+    if !sneaking {
+        return None;
+    }
+    match main.or(off) {
+        Some(
+            Item::Log
+            | Item::BirchLog
+            | Item::Charcoal
+            | Item::Bark
+            | Item::T0Leaf
+            | Item::DryJar
+            | Item::DryPot
+            | Item::DryBrick,
+        )
+        | None => Some(if main.is_none() && off.is_some() {
+            Hand::Off
+        } else {
+            Hand::Main
+        }),
+        _ => None,
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os()
         .nth(1)
@@ -3507,4 +3541,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("profile did not finish or save its final state".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod kiln_input_tests {
+    use super::*;
+
+    #[test]
+    fn the_fire_drill_consumes_right_click_before_the_kiln_screen_can_open() {
+        assert!(matches!(
+            kiln_hand(Some(Item::FireDrill), None, false),
+            Some(Hand::Main)
+        ));
+        assert!(matches!(
+            kiln_hand(Some(Item::Cup), Some(Item::FireDrill), false),
+            Some(Hand::Off)
+        ));
+        assert!(kiln_hand(None, None, false).is_none());
+        assert!(kiln_hand(Some(Item::Log), None, false).is_none());
+        assert!(kiln_hand(Some(Item::WetAdobe), Some(Item::FireDrill), true).is_none());
+    }
 }

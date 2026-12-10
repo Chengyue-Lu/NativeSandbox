@@ -172,15 +172,14 @@ fn kiln_phase_label(status: &str) -> &str {
     }
 }
 
+const HEAT_LABELS: [&str; 6] = ["冰冷", "冷", "常温", "温暖", "热", "滚烫"];
+
+fn heat_band(celsius: f32) -> usize {
+    [2.0, 12.0, 24.0, 50.0, 220.0].partition_point(|&limit| celsius >= limit)
+}
+
 fn heat_label(celsius: f32) -> &'static str {
-    match celsius {
-        x if x < 2.0 => "冰冷",
-        x if x < 12.0 => "冷",
-        x if x < 24.0 => "常温",
-        x if x < 50.0 => "温暖",
-        x if x < 220.0 => "热",
-        _ => "滚烫",
-    }
+    HEAT_LABELS[heat_band(celsius)]
 }
 
 impl Probe {
@@ -470,9 +469,7 @@ impl PackLayout {
             let (x, y) = match slot {
                 InventorySlot::Bag(i) if i < 9 => (16 + i * pitch, hotbar_top),
                 InventorySlot::Bag(i) => (16 + (i - 9) % 9 * pitch, main_top + (i - 9) / 9 * pitch),
-                InventorySlot::Furnace(i) if kiln => {
-                    [(58, 53), (137, 53), (216, 53), (285, 53), (285, 92)][i]
-                }
+                InventorySlot::Furnace(i) if kiln => [(42, 53), (115, 53), (188, 53)][i],
                 InventorySlot::Grid(i) => (196 + i % 3 * pitch, 36 + i / 3 * pitch),
                 InventorySlot::Equipment(i) => (16, 16 + i * pitch),
                 InventorySlot::Offhand => (154, 124),
@@ -537,16 +534,7 @@ impl PackLayout {
         (0..36)
             .map(InventorySlot::Bag)
             .chain((0..if chest { 27 } else { 0 }).map(InventorySlot::Chest))
-            .chain(
-                (0..if kiln {
-                    5
-                } else if furnace {
-                    3
-                } else {
-                    0
-                })
-                    .map(InventorySlot::Furnace),
-            )
+            .chain((0..if kiln || furnace { 3 } else { 0 }).map(InventorySlot::Furnace))
             .chain(
                 (0..9)
                     .filter(move |i| i / 3 < edge && i % 3 < edge)
@@ -558,6 +546,15 @@ impl PackLayout {
                     .into_iter()
                     .filter(move |_| !container),
             )
+    }
+
+    fn kiln_guide_rect(&self) -> [f32; 4] {
+        [
+            self.left + 273.0 * self.scale,
+            self.top + 105.0 * self.scale,
+            61.0 * self.scale,
+            20.0 * self.scale,
+        ]
     }
 
     fn slot_at(
@@ -583,6 +580,15 @@ impl PackLayout {
             )
         })
     }
+}
+
+pub(crate) fn kiln_guide_hit(
+    size: (u32, u32),
+    station: CraftingStation,
+    cursor: PhysicalPosition<f64>,
+) -> bool {
+    let layout = PackLayout::new([size.0 as f32, size.1 as f32], station);
+    inside(layout.kiln_guide_rect(), cursor)
 }
 
 fn inside([x, y, w, h]: [f32; 4], cursor: PhysicalPosition<f64>) -> bool {
@@ -612,8 +618,14 @@ pub(crate) fn lookup_placement(size: (u32, u32), station: CraftingStation) -> Pl
     }
     let size = [size.0 as f32, size.1 as f32];
     let pack = PackLayout::new(size, station);
-    let mut placement = Placement::new(size, pack.scale);
+    let kiln = matches!(station, CraftingStation::Kiln(_));
+    let mut placement = Placement::new(size, if kiln { pack.scale * 0.82 } else { pack.scale });
     placement.pack_left = pack.left;
+    if kiln {
+        placement.panel[1] = pack.top;
+        placement.panel[3] = pack.height * pack.scale;
+        placement.lookup_max_width = 176.0 * placement.scale;
+    }
     placement
 }
 
@@ -2503,12 +2515,60 @@ impl Canvas {
             let label = [0.10, 0.10, 0.09, 1.0];
             self.scale = s * 0.82;
             self.text(grid_x, y + 12.0 * s, "陶窑", label);
-            let phase = format!(
-                "{}   {}",
-                kiln_phase_label(kiln.status),
-                heat_label(f32::from(kiln.temperature))
+            self.text(grid_x, y + 29.0 * s, kiln_phase_label(kiln.status), label);
+            let band = heat_band(f32::from(kiln.temperature));
+            let heat_x = x + 303.0 * s;
+            self.text(
+                heat_x - self.text_width("温度") / 2.0,
+                y + 12.0 * s,
+                "温度",
+                label,
             );
-            self.text(grid_x, y + 29.0 * s, &phase, label);
+            let bands = [
+                [0.37, 0.66, 0.85, 1.0],
+                [0.45, 0.72, 0.85, 1.0],
+                [0.50, 0.68, 0.54, 1.0],
+                [0.76, 0.70, 0.42, 1.0],
+                [0.80, 0.45, 0.24, 1.0],
+                [0.74, 0.26, 0.18, 1.0],
+            ];
+            for (index, color) in bands.into_iter().enumerate() {
+                self.rect(
+                    heat_x - 13.0 * s,
+                    y + (32.0 + (5 - index) as f32 * 8.0) * s,
+                    26.0 * s,
+                    6.0 * s,
+                    if index <= band {
+                        color
+                    } else {
+                        [0.29, 0.29, 0.27, 1.0]
+                    },
+                );
+            }
+            let temperature = HEAT_LABELS[band];
+            self.text(
+                heat_x - self.text_width(temperature) / 2.0,
+                y + 86.0 * s,
+                temperature,
+                label,
+            );
+            let rect @ [bx, by, bw, _] = layout.kiln_guide_rect();
+            let over = cursor.is_some_and(|cursor| inside(rect, cursor));
+            self.soft_rect(
+                rect,
+                2.0 * s,
+                if over {
+                    [0.27, 0.35, 0.34, 1.0]
+                } else {
+                    [0.38, 0.42, 0.40, 1.0]
+                },
+            );
+            self.text(
+                bx + (bw - self.text_width("说明")) / 2.0,
+                by + 6.0 * s,
+                "说明",
+                TEXT,
+            );
             for (index, name) in ["燃料", "引火", "坯件 / 成品"].iter().enumerate() {
                 let [sx, sy, sw, _] = layout.slot(station, InventorySlot::Furnace(index));
                 self.text(
@@ -2781,19 +2841,6 @@ impl Canvas {
                 if hovered_slot == Some(slot) {
                     hover = Some(stack);
                 }
-            } else if matches!(station, CraftingStation::Kiln(_))
-                && let InventorySlot::Furnace(button @ (3 | 4)) = slot
-            {
-                let [x, y, w, h] = rect;
-                let label = if button == 3 { "点火" } else { "熄火" };
-                self.scale = s * 0.82;
-                self.text(
-                    x + (w - self.text_width(label)) / 2.0,
-                    y + h * 0.37,
-                    label,
-                    TEXT,
-                );
-                self.scale = s;
             } else {
                 self.slot_hint(rect, slot, icon_size);
             }

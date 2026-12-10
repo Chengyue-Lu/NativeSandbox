@@ -968,7 +968,6 @@ impl Survival {
         action: SlotAction,
         player: Player,
         world: &World<DenseSection>,
-        sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
         let index = player
             .aim(world, Some(self))
@@ -976,27 +975,6 @@ impl Survival {
             .filter(|&i| self.kilns[i].center == at && self.kilns[i].intact(world))
             .ok_or("Check the kiln walls and opening")?;
         match action {
-            SlotAction::Click(InventorySlot::Furnace(3), _)
-            | SlotAction::Quick(InventorySlot::Furnace(3)) => {
-                let slot = self
-                    .inventory
-                    .slots()
-                    .iter()
-                    .position(|stack| stack.is_some_and(|stack| stack.item == Item::FireDrill))
-                    .ok_or("Keep a fire drill in the inventory")?;
-                if self.kilns[index].output_stack().is_some() {
-                    return Err("Collect the cooled batch first");
-                }
-                self.kiln_action(index, HeldSlot::Bag(slot), world, sounds)
-            }
-            SlotAction::Click(InventorySlot::Furnace(4), _)
-            | SlotAction::Quick(InventorySlot::Furnace(4)) => {
-                if self.kilns[index].extinguish() {
-                    Ok("Kiln extinguished")
-                } else {
-                    Err("The kiln is not burning")
-                }
-            }
             SlotAction::Click(InventorySlot::Furnace(2), _) if self.crafting.cursor().is_none() => {
                 self.take_kiln_output(index)
             }
@@ -2012,7 +1990,7 @@ impl Survival {
                             Err("Chest is outside reach or closed")
                         }
                     } else if let CraftingStation::Kiln(at) = station {
-                        self.kiln_inventory(station, at, action, player, world, sounds)
+                        self.kiln_inventory(station, at, action, player, world)
                     } else if let CraftingStation::Furnace(at) = station {
                         if player
                             .aim(world, Some(self))

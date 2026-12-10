@@ -25,6 +25,7 @@ pub(crate) struct Placement {
     pub pack_left: f32,
     pub panel: Rect,
     pub scale: f32,
+    pub lookup_max_width: f32,
 }
 
 impl Placement {
@@ -42,6 +43,7 @@ impl Placement {
                 (height - 2.0 * top).max(0.0),
             ],
             scale,
+            lookup_max_width: 126.0 * scale,
         }
     }
 
