@@ -512,7 +512,7 @@ impl Catalog {
                     } else {
                         view.label(p, [5.0, 73.0, w - 10.0, 13.0], SECTIONS[group.section]);
                         view.label(p, [5.0, 87.0, w - 10.0, 13.0], group.label);
-                        let (namespace, name) = entry.id.split_once(':').unwrap_or(("", &entry.id));
+                        let (namespace, name) = entry.id.split_once(':').unwrap_or(("", entry.id));
                         view.label(p, [5.0, 103.0, w - 10.0, 13.0], namespace);
                         view.label(p, [5.0, 115.0, w - 10.0, 13.0], name);
                         view.label(
@@ -566,7 +566,7 @@ impl Catalog {
                 } else if !compact {
                     view.label(p, [7.0, 56.0, w - 14.0, 13.0], SECTIONS[group.section]);
                     view.label(p, [7.0, 70.0, w - 14.0, 13.0], group.label);
-                    view.label(p, [7.0, 87.0, w - 14.0, 13.0], &entry.id);
+                    view.label(p, [7.0, 87.0, w - 14.0, 13.0], entry.id);
                     view.label(
                         p,
                         [7.0, 104.0, w - 14.0, 13.0],

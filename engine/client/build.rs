@@ -1,5 +1,5 @@
 use engine_core::content::{
-    CUTTING_BOARD, PLACED_CUP, PLACED_MILK_CUP, block_name, block_state, catalog_items,
+    CUTTING_BOARD, Item, PLACED_CUP, PLACED_MILK_CUP, block_name, block_state, catalog_items,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,12 +14,48 @@ use std::{
 mod block_model;
 
 const PROFILE_VAR: &str = "MC_PIXEL_CHECK_PROFILE";
-const T0_ASSETS: &[(&str, &str)] = &[
-    ("sandbox:wooden_cup", "icon"),
-    ("sandbox:raw_water_cup", "icon"),
-    ("sandbox:boiled_water_cup", "icon"),
-    ("sandbox:milk_cup", "icon"),
-    ("sandbox:cutting_board", "world_model"),
+const T0_ITEM_ICONS: &[Item] = &[
+    Item::Cup,
+    Item::WaterCup,
+    Item::BoiledWaterCup,
+    Item::MilkCup,
+    Item::Fish,
+    Item::BoneInMutton,
+    Item::WetBrick,
+    Item::DryBrick,
+    Item::FiredBrick,
+    Item::RefractoryBrick,
+    Item::GrassFiber,
+    Item::GrassCord,
+    Item::Pebble,
+    Item::T0Leaf,
+    Item::Bark,
+    Item::DryGrass,
+    Item::CrudeStoneTool,
+    Item::StoneKnife,
+    Item::CompressedBiscuit,
+    Item::WetJar,
+    Item::WetPot,
+    Item::DryJar,
+    Item::DryPot,
+    Item::FireDrill,
+    Item::CeramicJar,
+    Item::CeramicPot,
+    Item::CookingRack,
+    Item::BakedPotato,
+    Item::RoastedFish,
+    Item::RoastedEgg,
+    Item::RoastedMutton,
+    Item::StrawBed,
+    Item::FruitPlate,
+    Item::StoneFishingSpear,
+    Item::FishMeat,
+    Item::BoneBlank,
+    Item::FishStew,
+    Item::StoneHammer,
+    Item::StoneChisel,
+    Item::CoarseFlour,
+    Item::Flatbread,
 ];
 
 #[derive(Default, serde::Deserialize)]
@@ -203,7 +239,12 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         let id = block_name(state).expect("placed cup has a registry ID");
         [(id, "world_model"), (id, "world_texture")]
     });
-    for (id, role) in T0_ASSETS.iter().copied().chain(placed_cups) {
+    let icons_required = T0_ITEM_ICONS.iter().map(|&item| (item.id(), "icon"));
+    let cutting_board = [(
+        block_name(CUTTING_BOARD).expect("cutting board has a block ID"),
+        "world_model",
+    )];
+    for (id, role) in icons_required.chain(cutting_board).chain(placed_cups) {
         if !valid.contains(&(id, role)) {
             let message = format!("Required T0 visual {id}/{role} is missing or invalid");
             println!("cargo:warning={message}");

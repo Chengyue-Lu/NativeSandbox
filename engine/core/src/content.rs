@@ -790,8 +790,34 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemCategory {
+    Terrain,
+    Plant,
+    Seed,
+    Produce,
+    Material,
+    Building,
+    Tool,
+    Armor,
+    Food,
+    Drink,
+    Container,
+    Workstation,
+    Mechanism,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct ItemDefinition {
+    pub id: &'static str,
+    pub category: ItemCategory,
+    pub name: &'static str,
+    pub max_stack: u16,
+}
+
 macro_rules! items {
-    ($($(#[$attribute:meta])* $item:ident,)+) => {
+    ($($(#[$attribute:meta])* $item:ident => ($id:literal, $category:ident),)+) => {
         #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
         #[serde(rename_all = "snake_case")]
         pub enum Item {
@@ -800,183 +826,195 @@ macro_rules! items {
 
         impl Item {
             pub const ALL: &'static [Self] = &[$(Self::$item,)+];
+
+            pub const fn id(self) -> &'static str {
+                match self {
+                    $(Self::$item => $id,)+
+                }
+            }
+
+            pub const fn category(self) -> ItemCategory {
+                match self {
+                    $(Self::$item => ItemCategory::$category,)+
+                }
+            }
         }
     };
 }
 
 items! {
-    Stone,
-    Dirt,
-    Log,
-    Planks,
-    Stick,
-    Coal,
-    IronOre,
+    Stone => ("minecraft:stone", Terrain),
+    Dirt => ("minecraft:dirt", Terrain),
+    Log => ("minecraft:oak_log", Material),
+    Planks => ("minecraft:oak_planks", Material),
+    Stick => ("minecraft:stick", Material),
+    Coal => ("minecraft:coal", Material),
+    IronOre => ("minecraft:iron_ore", Material),
     // Recover the iron ingredient from retired water-source stacks in old saves.
     #[serde(alias = "spring")]
-    Iron,
-    Furnace,
-    WoodPick,
-    StonePick,
-    WoodAxe,
-    StoneAxe,
-    WoodShovel,
-    StoneShovel,
-    WorkHelmet,
-    WorkCoat,
-    WorkLeggings,
-    WorkBoots,
-    Hoe,
-    Seeds,
-    Wheat,
-    Bread,
-    Sand,
-    OutputBin,
-    WoodenBox,
-    SignalSwitch,
-    SignalWire,
-    Actuator,
-    Cup,
-    WaterCup,
-    Porridge,
-    Hopper,
+    Iron => ("minecraft:iron_ingot", Material),
+    Furnace => ("minecraft:furnace", Workstation),
+    WoodPick => ("minecraft:wooden_pickaxe", Tool),
+    StonePick => ("minecraft:stone_pickaxe", Tool),
+    WoodAxe => ("minecraft:wooden_axe", Tool),
+    StoneAxe => ("minecraft:stone_axe", Tool),
+    WoodShovel => ("minecraft:wooden_shovel", Tool),
+    StoneShovel => ("minecraft:stone_shovel", Tool),
+    WorkHelmet => ("sandbox:work_helmet", Armor),
+    WorkCoat => ("sandbox:work_coat", Armor),
+    WorkLeggings => ("sandbox:work_leggings", Armor),
+    WorkBoots => ("sandbox:work_boots", Armor),
+    Hoe => ("sandbox:stone_hoe", Tool),
+    Seeds => ("sandbox:seeds", Seed),
+    Wheat => ("minecraft:wheat", Produce),
+    Bread => ("minecraft:bread", Food),
+    Sand => ("minecraft:sand", Terrain),
+    OutputBin => ("minecraft:chest", Container),
+    WoodenBox => ("sandbox:wooden_box", Container),
+    SignalSwitch => ("sandbox:signal_switch", Mechanism),
+    SignalWire => ("sandbox:signal_wire", Mechanism),
+    Actuator => ("sandbox:actuator", Mechanism),
+    Cup => ("sandbox:wooden_cup", Container),
+    WaterCup => ("sandbox:raw_water_cup", Drink),
+    Porridge => ("sandbox:wheat_porridge", Food),
+    Hopper => ("minecraft:hopper", Mechanism),
     #[serde(alias = "lava_source")]
-    LavaBucket,
-    Cobblestone,
-    Igniter,
-    GrassBlock,
-    Leaves,
-    Obsidian,
-    CoarseDirt,
-    Podzol,
-    Mud,
-    Gravel,
-    ShortGrass,
-    Fern,
-    Bush,
-    WoodSlab,
-    CoalBlock,
-    IronBlock,
-    CopperBlock,
-    GoldBlock,
-    DiamondBlock,
-    Glass,
-    TintedGlass,
-    Clay,
-    GlassPane,
-    CraftingTable,
-    Barrel,
-    Sponge,
-    WetSponge,
-    Seagrass,
-    SeaPickle,
-    Snow,
-    Ice,
-    SnowBlock,
-    Torch,
-    Charcoal,
-    CopperIngot,
-    GoldIngot,
-    Flint,
-    ClayBall,
-    Paper,
-    Book,
-    Bowl,
-    GlassBottle,
-    Bucket,
-    WaterBucket,
-    Snowball,
-    Compass,
-    Bedrock,
-    Farmland,
-    BirchLog,
-    BirchPlanks,
-    BirchSapling,
-    Dandelion,
-    OakSapling,
-    SpruceSapling,
-    PoplarSapling,
-    AppleSapling,
-    AcaciaSapling,
-    Poppy,
-    Daisy,
-    Cornflower,
-    Iris,
-    Gentian,
-    Potato,
-    Soybean,
-    Cabbage,
-    SoyPorridge,
-    Beef,
-    Mutton,
-    Pork,
-    RawChicken,
-    Fish,
-    Egg,
-    MilkCup,
-    Wool,
-    FishStew,
-    Apple,
-    Shears,
-    Rice,
-    Bean,
-    Carrot,
-    Tomato,
-    Cucumber,
-    Onion,
-    Strawberry,
-    Watermelon,
-    Peanut,
-    WhiteMushroom,
-    Kelp,
-    RicePorridge,
-    GrassFiber,
-    GrassCord,
-    Pebble,
-    T0Leaf,
-    Bark,
-    DryGrass,
-    CrudeStoneTool,
-    StoneKnife,
-    StrippedLog,
-    StrippedBirchLog,
-    CompressedBiscuit,
-    WetAdobe,
-    WetJar,
-    WetPot,
-    DryJar,
-    DryPot,
-    FireDrill,
-    FiredAdobe,
-    CeramicJar,
-    CeramicPot,
-    CookingRack,
-    BoiledWaterCup,
-    BakedPotato,
-    RoastedFish,
-    RoastedEgg,
-    RoastedMutton,
-    StrawBed,
-    WetBrick,
-    DryBrick,
-    FiredBrick,
-    RefractoryBrick,
-    FarmTable,
-    FruitPlate,
-    StoneFishingSpear,
-    CuttingBoard,
-    FishMeat,
-    BoneInMutton,
-    BoneBlank,
-    WoodFence,
-    FenceGate,
-    StoneHammer,
-    StoneChisel,
-    StoneWaymarker,
-    StoneMortar,
-    CoarseFlour,
-    Flatbread,
-    EmergencyRation,
+    LavaBucket => ("minecraft:lava_bucket", Container),
+    Cobblestone => ("minecraft:cobblestone", Building),
+    Igniter => ("minecraft:flint_and_steel", Tool),
+    GrassBlock => ("minecraft:grass_block", Terrain),
+    Leaves => ("minecraft:oak_leaves", Plant),
+    Obsidian => ("minecraft:obsidian", Terrain),
+    CoarseDirt => ("minecraft:coarse_dirt", Terrain),
+    Podzol => ("minecraft:podzol", Terrain),
+    Mud => ("minecraft:mud", Terrain),
+    Gravel => ("minecraft:gravel", Terrain),
+    ShortGrass => ("minecraft:short_grass", Plant),
+    Fern => ("minecraft:fern", Plant),
+    Bush => ("minecraft:bush", Plant),
+    WoodSlab => ("minecraft:oak_slab", Building),
+    CoalBlock => ("minecraft:coal_block", Material),
+    IronBlock => ("minecraft:iron_block", Material),
+    CopperBlock => ("minecraft:copper_block", Material),
+    GoldBlock => ("minecraft:gold_block", Material),
+    DiamondBlock => ("minecraft:diamond_block", Material),
+    Glass => ("minecraft:glass", Building),
+    TintedGlass => ("minecraft:tinted_glass", Building),
+    Clay => ("minecraft:clay", Terrain),
+    GlassPane => ("minecraft:glass_pane", Building),
+    CraftingTable => ("minecraft:crafting_table", Workstation),
+    Barrel => ("minecraft:barrel", Container),
+    Sponge => ("minecraft:sponge", Plant),
+    WetSponge => ("minecraft:wet_sponge", Plant),
+    Seagrass => ("minecraft:seagrass", Plant),
+    SeaPickle => ("minecraft:sea_pickle", Plant),
+    Snow => ("minecraft:snow", Terrain),
+    Ice => ("minecraft:ice", Terrain),
+    SnowBlock => ("minecraft:snow_block", Terrain),
+    Torch => ("minecraft:torch", Building),
+    Charcoal => ("minecraft:charcoal", Material),
+    CopperIngot => ("minecraft:copper_ingot", Material),
+    GoldIngot => ("minecraft:gold_ingot", Material),
+    Flint => ("minecraft:flint", Material),
+    ClayBall => ("minecraft:clay_ball", Material),
+    Paper => ("minecraft:paper", Material),
+    Book => ("minecraft:book", Tool),
+    Bowl => ("minecraft:bowl", Container),
+    GlassBottle => ("minecraft:glass_bottle", Container),
+    Bucket => ("minecraft:bucket", Container),
+    WaterBucket => ("minecraft:water_bucket", Container),
+    Snowball => ("minecraft:snowball", Terrain),
+    Compass => ("minecraft:compass", Tool),
+    Bedrock => ("minecraft:bedrock", Terrain),
+    Farmland => ("minecraft:farmland", Terrain),
+    BirchLog => ("minecraft:birch_log", Material),
+    BirchPlanks => ("minecraft:birch_planks", Material),
+    BirchSapling => ("minecraft:birch_sapling", Plant),
+    Dandelion => ("minecraft:dandelion", Plant),
+    OakSapling => ("minecraft:oak_sapling", Plant),
+    SpruceSapling => ("minecraft:spruce_sapling", Plant),
+    PoplarSapling => ("sandbox:poplar_sapling", Plant),
+    AppleSapling => ("sandbox:apple_sapling", Plant),
+    AcaciaSapling => ("minecraft:acacia_sapling", Plant),
+    Poppy => ("minecraft:poppy", Plant),
+    Daisy => ("minecraft:oxeye_daisy", Plant),
+    Cornflower => ("minecraft:cornflower", Plant),
+    Iris => ("sandbox:iris", Plant),
+    Gentian => ("sandbox:gentian", Plant),
+    Potato => ("minecraft:potato", Produce),
+    Soybean => ("sandbox:soybean", Produce),
+    Cabbage => ("sandbox:cabbage", Produce),
+    SoyPorridge => ("sandbox:soy_porridge", Food),
+    Beef => ("minecraft:beef", Food),
+    Mutton => ("minecraft:mutton", Food),
+    Pork => ("minecraft:porkchop", Food),
+    RawChicken => ("minecraft:chicken", Food),
+    Fish => ("sandbox:freshwater_fish", Food),
+    Egg => ("minecraft:egg", Food),
+    MilkCup => ("sandbox:milk_cup", Drink),
+    Wool => ("sandbox:wool", Material),
+    FishStew => ("sandbox:fish_stew", Food),
+    Apple => ("minecraft:apple", Produce),
+    Shears => ("minecraft:shears", Tool),
+    Rice => ("sandbox:rice", Produce),
+    Bean => ("sandbox:bean", Produce),
+    Carrot => ("sandbox:carrot", Produce),
+    Tomato => ("sandbox:tomato", Produce),
+    Cucumber => ("sandbox:cucumber", Produce),
+    Onion => ("sandbox:onion", Produce),
+    Strawberry => ("sandbox:strawberry", Produce),
+    Watermelon => ("sandbox:watermelon", Produce),
+    Peanut => ("sandbox:peanut", Produce),
+    WhiteMushroom => ("sandbox:white_mushroom", Produce),
+    Kelp => ("sandbox:kelp", Produce),
+    RicePorridge => ("sandbox:rice_porridge", Food),
+    GrassFiber => ("sandbox:grass_fiber", Material),
+    GrassCord => ("sandbox:grass_cord", Material),
+    Pebble => ("sandbox:pebble", Material),
+    T0Leaf => ("sandbox:t0_leaf", Material),
+    Bark => ("sandbox:bark", Material),
+    DryGrass => ("sandbox:dry_grass", Material),
+    CrudeStoneTool => ("sandbox:crude_stone_tool", Tool),
+    StoneKnife => ("sandbox:stone_knife", Tool),
+    StrippedLog => ("sandbox:stripped_oak", Material),
+    StrippedBirchLog => ("sandbox:stripped_birch", Material),
+    CompressedBiscuit => ("sandbox:compressed_biscuit", Food),
+    WetAdobe => ("sandbox:wet_adobe", Building),
+    WetJar => ("sandbox:wet_jar", Container),
+    WetPot => ("sandbox:wet_pot", Container),
+    DryJar => ("sandbox:dry_jar", Container),
+    DryPot => ("sandbox:dry_pot", Container),
+    FireDrill => ("sandbox:fire_drill", Tool),
+    FiredAdobe => ("sandbox:fired_adobe", Building),
+    CeramicJar => ("sandbox:clay_jar", Container),
+    CeramicPot => ("sandbox:ceramic_pot", Workstation),
+    CookingRack => ("sandbox:cooking_rack", Workstation),
+    BoiledWaterCup => ("sandbox:boiled_water_cup", Drink),
+    BakedPotato => ("sandbox:baked_potato", Food),
+    RoastedFish => ("sandbox:roasted_fish", Food),
+    RoastedEgg => ("sandbox:roasted_egg", Food),
+    RoastedMutton => ("sandbox:roasted_mutton", Food),
+    StrawBed => ("sandbox:straw_bed", Workstation),
+    WetBrick => ("sandbox:wet_brick", Building),
+    DryBrick => ("sandbox:dry_brick", Building),
+    FiredBrick => ("sandbox:fired_brick", Building),
+    RefractoryBrick => ("sandbox:refractory_brick", Building),
+    FarmTable => ("sandbox:farm_table", Workstation),
+    FruitPlate => ("sandbox:fruit_plate", Food),
+    StoneFishingSpear => ("sandbox:stone_fishing_spear", Tool),
+    CuttingBoard => ("sandbox:cutting_board", Workstation),
+    FishMeat => ("sandbox:fish_fillet", Food),
+    BoneInMutton => ("sandbox:bone_in_mutton", Food),
+    BoneBlank => ("sandbox:bone_blank", Material),
+    WoodFence => ("sandbox:wood_fence", Building),
+    FenceGate => ("sandbox:fence_gate", Building),
+    StoneHammer => ("sandbox:stone_hammer", Tool),
+    StoneChisel => ("sandbox:stone_chisel", Tool),
+    StoneWaymarker => ("sandbox:stone_waymarker", Building),
+    StoneMortar => ("sandbox:stone_mortar", Workstation),
+    CoarseFlour => ("sandbox:coarse_flour", Material),
+    Flatbread => ("sandbox:flatbread", Food),
+    EmergencyRation => ("sandbox:emergency_ration", Food),
 }
 
 impl Item {
@@ -1282,6 +1320,15 @@ impl Item {
         }
     }
 
+    pub fn definition(self) -> ItemDefinition {
+        ItemDefinition {
+            id: self.id(),
+            category: self.category(),
+            name: self.label(),
+            max_stack: self.capacity(),
+        }
+    }
+
     pub fn capacity(self) -> u16 {
         match self {
             Self::Bucket | Self::Snowball => 16,
@@ -1339,267 +1386,278 @@ impl Item {
 /// The first group uses the reference names at the catalog boundary and native IDs in saves.
 pub const DIRECT_ITEMS: [(&str, Option<Item>); 60] = [
     ("minecraft:air", None),
-    ("minecraft:stone", Some(Item::Stone)),
-    ("minecraft:grass_block", Some(Item::GrassBlock)),
-    ("minecraft:dirt", Some(Item::Dirt)),
-    ("minecraft:coarse_dirt", Some(Item::CoarseDirt)),
-    ("minecraft:podzol", Some(Item::Podzol)),
-    ("minecraft:mud", Some(Item::Mud)),
-    ("minecraft:cobblestone", Some(Item::Cobblestone)),
-    ("minecraft:bedrock", Some(Item::Bedrock)),
-    ("minecraft:sand", Some(Item::Sand)),
-    ("minecraft:gravel", Some(Item::Gravel)),
-    ("minecraft:obsidian", Some(Item::Obsidian)),
-    ("minecraft:oak_log", Some(Item::Log)),
-    ("minecraft:oak_planks", Some(Item::Planks)),
-    ("minecraft:oak_leaves", Some(Item::Leaves)),
-    ("minecraft:short_grass", Some(Item::ShortGrass)),
-    ("minecraft:fern", Some(Item::Fern)),
-    ("minecraft:bush", Some(Item::Bush)),
-    ("minecraft:oak_slab", Some(Item::WoodSlab)),
-    ("minecraft:stick", Some(Item::Stick)),
-    ("minecraft:coal_block", Some(Item::CoalBlock)),
-    ("minecraft:iron_block", Some(Item::IronBlock)),
-    ("minecraft:copper_block", Some(Item::CopperBlock)),
-    ("minecraft:gold_block", Some(Item::GoldBlock)),
-    ("minecraft:diamond_block", Some(Item::DiamondBlock)),
-    ("minecraft:glass", Some(Item::Glass)),
-    ("minecraft:tinted_glass", Some(Item::TintedGlass)),
-    ("minecraft:clay", Some(Item::Clay)),
-    ("minecraft:glass_pane", Some(Item::GlassPane)),
-    ("minecraft:coal", Some(Item::Coal)),
-    ("minecraft:charcoal", Some(Item::Charcoal)),
-    ("minecraft:iron_ingot", Some(Item::Iron)),
-    ("minecraft:copper_ingot", Some(Item::CopperIngot)),
-    ("minecraft:gold_ingot", Some(Item::GoldIngot)),
-    ("minecraft:flint", Some(Item::Flint)),
-    ("minecraft:clay_ball", Some(Item::ClayBall)),
-    ("minecraft:paper", Some(Item::Paper)),
-    ("minecraft:book", Some(Item::Book)),
-    ("minecraft:chest", Some(Item::OutputBin)),
-    ("minecraft:crafting_table", Some(Item::CraftingTable)),
-    ("minecraft:furnace", Some(Item::Furnace)),
-    ("minecraft:hopper", Some(Item::Hopper)),
-    ("minecraft:bowl", Some(Item::Bowl)),
-    ("minecraft:glass_bottle", Some(Item::GlassBottle)),
-    ("minecraft:barrel", Some(Item::Barrel)),
-    ("minecraft:sponge", Some(Item::Sponge)),
-    ("minecraft:wet_sponge", Some(Item::WetSponge)),
-    ("minecraft:seagrass", Some(Item::Seagrass)),
-    ("minecraft:sea_pickle", Some(Item::SeaPickle)),
-    ("minecraft:snow", Some(Item::Snow)),
-    ("minecraft:ice", Some(Item::Ice)),
-    ("minecraft:snow_block", Some(Item::SnowBlock)),
-    ("minecraft:bucket", Some(Item::Bucket)),
-    ("minecraft:water_bucket", Some(Item::WaterBucket)),
-    ("minecraft:snowball", Some(Item::Snowball)),
-    ("minecraft:farmland", Some(Item::Farmland)),
-    ("minecraft:wheat", Some(Item::Wheat)),
-    ("minecraft:bread", Some(Item::Bread)),
-    ("minecraft:torch", Some(Item::Torch)),
-    ("minecraft:compass", Some(Item::Compass)),
+    (Item::Stone.id(), Some(Item::Stone)),
+    (Item::GrassBlock.id(), Some(Item::GrassBlock)),
+    (Item::Dirt.id(), Some(Item::Dirt)),
+    (Item::CoarseDirt.id(), Some(Item::CoarseDirt)),
+    (Item::Podzol.id(), Some(Item::Podzol)),
+    (Item::Mud.id(), Some(Item::Mud)),
+    (Item::Cobblestone.id(), Some(Item::Cobblestone)),
+    (Item::Bedrock.id(), Some(Item::Bedrock)),
+    (Item::Sand.id(), Some(Item::Sand)),
+    (Item::Gravel.id(), Some(Item::Gravel)),
+    (Item::Obsidian.id(), Some(Item::Obsidian)),
+    (Item::Log.id(), Some(Item::Log)),
+    (Item::Planks.id(), Some(Item::Planks)),
+    (Item::Leaves.id(), Some(Item::Leaves)),
+    (Item::ShortGrass.id(), Some(Item::ShortGrass)),
+    (Item::Fern.id(), Some(Item::Fern)),
+    (Item::Bush.id(), Some(Item::Bush)),
+    (Item::WoodSlab.id(), Some(Item::WoodSlab)),
+    (Item::Stick.id(), Some(Item::Stick)),
+    (Item::CoalBlock.id(), Some(Item::CoalBlock)),
+    (Item::IronBlock.id(), Some(Item::IronBlock)),
+    (Item::CopperBlock.id(), Some(Item::CopperBlock)),
+    (Item::GoldBlock.id(), Some(Item::GoldBlock)),
+    (Item::DiamondBlock.id(), Some(Item::DiamondBlock)),
+    (Item::Glass.id(), Some(Item::Glass)),
+    (Item::TintedGlass.id(), Some(Item::TintedGlass)),
+    (Item::Clay.id(), Some(Item::Clay)),
+    (Item::GlassPane.id(), Some(Item::GlassPane)),
+    (Item::Coal.id(), Some(Item::Coal)),
+    (Item::Charcoal.id(), Some(Item::Charcoal)),
+    (Item::Iron.id(), Some(Item::Iron)),
+    (Item::CopperIngot.id(), Some(Item::CopperIngot)),
+    (Item::GoldIngot.id(), Some(Item::GoldIngot)),
+    (Item::Flint.id(), Some(Item::Flint)),
+    (Item::ClayBall.id(), Some(Item::ClayBall)),
+    (Item::Paper.id(), Some(Item::Paper)),
+    (Item::Book.id(), Some(Item::Book)),
+    (Item::OutputBin.id(), Some(Item::OutputBin)),
+    (Item::CraftingTable.id(), Some(Item::CraftingTable)),
+    (Item::Furnace.id(), Some(Item::Furnace)),
+    (Item::Hopper.id(), Some(Item::Hopper)),
+    (Item::Bowl.id(), Some(Item::Bowl)),
+    (Item::GlassBottle.id(), Some(Item::GlassBottle)),
+    (Item::Barrel.id(), Some(Item::Barrel)),
+    (Item::Sponge.id(), Some(Item::Sponge)),
+    (Item::WetSponge.id(), Some(Item::WetSponge)),
+    (Item::Seagrass.id(), Some(Item::Seagrass)),
+    (Item::SeaPickle.id(), Some(Item::SeaPickle)),
+    (Item::Snow.id(), Some(Item::Snow)),
+    (Item::Ice.id(), Some(Item::Ice)),
+    (Item::SnowBlock.id(), Some(Item::SnowBlock)),
+    (Item::Bucket.id(), Some(Item::Bucket)),
+    (Item::WaterBucket.id(), Some(Item::WaterBucket)),
+    (Item::Snowball.id(), Some(Item::Snowball)),
+    (Item::Farmland.id(), Some(Item::Farmland)),
+    (Item::Wheat.id(), Some(Item::Wheat)),
+    (Item::Bread.id(), Some(Item::Bread)),
+    (Item::Torch.id(), Some(Item::Torch)),
+    (Item::Compass.id(), Some(Item::Compass)),
 ];
-
-const VEGETATION_ITEMS: &[(&str, Option<Item>)] = &[
-    ("minecraft:birch_log", Some(Item::BirchLog)),
-    ("minecraft:birch_planks", Some(Item::BirchPlanks)),
-    ("minecraft:birch_sapling", Some(Item::BirchSapling)),
-    ("minecraft:dandelion", Some(Item::Dandelion)),
-    ("minecraft:oak_sapling", Some(Item::OakSapling)),
-    ("minecraft:spruce_sapling", Some(Item::SpruceSapling)),
-    ("sandbox:poplar_sapling", Some(Item::PoplarSapling)),
-    ("sandbox:apple_sapling", Some(Item::AppleSapling)),
-    ("minecraft:acacia_sapling", Some(Item::AcaciaSapling)),
-    ("minecraft:poppy", Some(Item::Poppy)),
-    ("minecraft:oxeye_daisy", Some(Item::Daisy)),
-    ("minecraft:cornflower", Some(Item::Cornflower)),
-    ("sandbox:iris", Some(Item::Iris)),
-    ("sandbox:gentian", Some(Item::Gentian)),
-    ("minecraft:potato", Some(Item::Potato)),
-    ("sandbox:soybean", Some(Item::Soybean)),
-    ("sandbox:cabbage", Some(Item::Cabbage)),
-    ("minecraft:beef", Some(Item::Beef)),
-    ("minecraft:mutton", Some(Item::Mutton)),
-    ("minecraft:porkchop", Some(Item::Pork)),
-    ("minecraft:chicken", Some(Item::RawChicken)),
-    ("sandbox:freshwater_fish", Some(Item::Fish)),
-    ("minecraft:egg", Some(Item::Egg)),
-    ("sandbox:milk_cup", Some(Item::MilkCup)),
-    ("sandbox:wool", Some(Item::Wool)),
-    ("sandbox:fish_stew", Some(Item::FishStew)),
-    ("minecraft:apple", Some(Item::Apple)),
-    ("minecraft:shears", Some(Item::Shears)),
-    ("sandbox:rice", Some(Item::Rice)),
-    ("sandbox:bean", Some(Item::Bean)),
-    ("sandbox:carrot", Some(Item::Carrot)),
-    ("sandbox:tomato", Some(Item::Tomato)),
-    ("sandbox:cucumber", Some(Item::Cucumber)),
-    ("sandbox:onion", Some(Item::Onion)),
-    ("sandbox:strawberry", Some(Item::Strawberry)),
-    ("sandbox:watermelon", Some(Item::Watermelon)),
-    ("sandbox:peanut", Some(Item::Peanut)),
-    ("sandbox:white_mushroom", Some(Item::WhiteMushroom)),
-    ("sandbox:kelp", Some(Item::Kelp)),
-    ("sandbox:emergency_ration", Some(Item::EmergencyRation)),
-];
-
 pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
-    const T0_ITEMS: &[(&str, Option<Item>)] = &[
-        ("sandbox:grass_fiber", Some(Item::GrassFiber)),
-        ("sandbox:wooden_box", Some(Item::WoodenBox)),
-        ("sandbox:grass_cord", Some(Item::GrassCord)),
-        ("sandbox:pebble", Some(Item::Pebble)),
-        ("sandbox:t0_leaf", Some(Item::T0Leaf)),
-        ("sandbox:bark", Some(Item::Bark)),
-        ("sandbox:dry_grass", Some(Item::DryGrass)),
-        ("sandbox:crude_stone_tool", Some(Item::CrudeStoneTool)),
-        ("sandbox:stone_knife", Some(Item::StoneKnife)),
-        ("sandbox:stripped_oak", Some(Item::StrippedLog)),
-        ("sandbox:stripped_birch", Some(Item::StrippedBirchLog)),
-        ("sandbox:compressed_biscuit", Some(Item::CompressedBiscuit)),
-        ("sandbox:wet_adobe", Some(Item::WetAdobe)),
-        ("sandbox:wet_jar", Some(Item::WetJar)),
-        ("sandbox:wet_pot", Some(Item::WetPot)),
-        ("sandbox:dry_jar", Some(Item::DryJar)),
-        ("sandbox:dry_pot", Some(Item::DryPot)),
-        ("sandbox:fire_drill", Some(Item::FireDrill)),
-        ("sandbox:fired_adobe", Some(Item::FiredAdobe)),
-        ("sandbox:clay_jar", Some(Item::CeramicJar)),
-        ("sandbox:ceramic_pot", Some(Item::CeramicPot)),
-        ("sandbox:cooking_rack", Some(Item::CookingRack)),
-        ("sandbox:wooden_cup", Some(Item::Cup)),
-        ("sandbox:raw_water_cup", Some(Item::WaterCup)),
-        ("sandbox:boiled_water_cup", Some(Item::BoiledWaterCup)),
-        ("sandbox:baked_potato", Some(Item::BakedPotato)),
-        ("sandbox:roasted_fish", Some(Item::RoastedFish)),
-        ("sandbox:roasted_egg", Some(Item::RoastedEgg)),
-        ("sandbox:roasted_mutton", Some(Item::RoastedMutton)),
-        ("sandbox:straw_bed", Some(Item::StrawBed)),
-        ("sandbox:wet_brick", Some(Item::WetBrick)),
-        ("sandbox:dry_brick", Some(Item::DryBrick)),
-        ("sandbox:fired_brick", Some(Item::FiredBrick)),
-        ("sandbox:refractory_brick", Some(Item::RefractoryBrick)),
-        ("sandbox:farm_table", Some(Item::FarmTable)),
-        ("sandbox:fruit_plate", Some(Item::FruitPlate)),
-        ("sandbox:stone_fishing_spear", Some(Item::StoneFishingSpear)),
-        ("sandbox:cutting_board", Some(Item::CuttingBoard)),
-        ("sandbox:fish_fillet", Some(Item::FishMeat)),
-        ("sandbox:bone_in_mutton", Some(Item::BoneInMutton)),
-        ("sandbox:bone_blank", Some(Item::BoneBlank)),
-        ("sandbox:wood_fence", Some(Item::WoodFence)),
-        ("sandbox:fence_gate", Some(Item::FenceGate)),
-        ("sandbox:stone_hammer", Some(Item::StoneHammer)),
-        ("sandbox:stone_chisel", Some(Item::StoneChisel)),
-        ("sandbox:stone_waymarker", Some(Item::StoneWaymarker)),
-        ("sandbox:stone_mortar", Some(Item::StoneMortar)),
-        ("sandbox:coarse_flour", Some(Item::CoarseFlour)),
-        ("sandbox:flatbread", Some(Item::Flatbread)),
-        ("sandbox:stone_hoe", Some(Item::Hoe)),
-        ("sandbox:seeds", Some(Item::Seeds)),
-    ];
-    DIRECT_ITEMS
-        .iter()
-        .chain(VEGETATION_ITEMS)
-        .chain(T0_ITEMS)
-        .copied()
+    Item::ALL.iter().map(|&item| (item.id(), Some(item))).chain(
+        DIRECT_ITEMS
+            .iter()
+            .copied()
+            .filter(|(_, item)| item.is_none()),
+    )
 }
 
 pub fn direct_item(id: &str) -> Option<Item> {
-    catalog_items()
-        .find(|&(name, _)| name == id)
-        .and_then(|(_, item)| item)
+    Item::ALL.iter().copied().find(|&item| item.id() == id)
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Stack {
-    pub item: Item,
-    pub count: u16,
-    #[serde(default)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ItemAttributes {
+    #[serde(default, skip_serializing_if = "is_zero")]
     damage: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed_line: Option<SeedLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed_expiry: Option<u64>,
-    #[serde(default, skip_serializing_if = "no_drying_progress")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     drying_ticks: u16,
     #[serde(default, skip_serializing_if = "crate::camp::WaterPortions::is_empty")]
     water: crate::camp::WaterPortions,
 }
 
-fn no_drying_progress(ticks: &u16) -> bool {
-    *ticks == 0
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ItemDetail {
+    Food {
+        recovery: [u8; 3],
+        nutrients: [u8; 4],
+    },
+    Durability {
+        remaining: u16,
+        maximum: u16,
+    },
+    Seed(SeedLine),
+    SoybeanLine(SeedLine),
+    Drying {
+        elapsed: u16,
+        total: u16,
+    },
+    JarContents(crate::camp::WaterPortions),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct Stack {
+    #[serde(serialize_with = "serialize_item_id")]
+    pub item: Item,
+    pub count: u16,
+    attributes: ItemAttributes,
+}
+
+fn is_zero(value: &u16) -> bool {
+    *value == 0
+}
+
+fn serialize_item_id<S: serde::Serializer>(item: &Item, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(item.id())
+}
+
+fn deserialize_item_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Item, D::Error> {
+    let id = String::deserialize(deserializer)?;
+    if id.contains(':') {
+        return direct_item(&id)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown item ID {id}")));
+    }
+    use serde::de::IntoDeserializer;
+    Item::deserialize(id.into_deserializer())
+        .map_err(|error: serde::de::value::Error| serde::de::Error::custom(error.to_string()))
+}
+
+impl<'de> Deserialize<'de> for Stack {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct SavedStack {
+            #[serde(deserialize_with = "deserialize_item_id")]
+            item: Item,
+            count: u16,
+            #[serde(default)]
+            attributes: Option<ItemAttributes>,
+            #[serde(flatten)]
+            old_attributes: ItemAttributes,
+        }
+        let stack = SavedStack::deserialize(deserializer)?;
+        if stack.attributes.is_some() && stack.old_attributes != ItemAttributes::default() {
+            return Err(serde::de::Error::custom(
+                "item attributes must come from one representation",
+            ));
+        }
+        Ok(Self {
+            item: stack.item,
+            count: stack.count,
+            attributes: stack.attributes.unwrap_or(stack.old_attributes),
+        })
+    }
 }
 
 impl Stack {
+    pub fn definition(self) -> ItemDefinition {
+        self.item.definition()
+    }
+
+    pub fn attributes(self) -> ItemAttributes {
+        self.attributes
+    }
+
+    pub fn details(self) -> impl Iterator<Item = ItemDetail> {
+        [
+            self.item
+                .food_recovery()
+                .zip(self.item.nutrients())
+                .map(|(recovery, nutrients)| ItemDetail::Food {
+                    recovery,
+                    nutrients,
+                }),
+            self.remaining_durability()
+                .zip(self.item.durability())
+                .map(|(remaining, maximum)| ItemDetail::Durability { remaining, maximum }),
+            self.seed_line().map(ItemDetail::Seed),
+            (self.item == Item::Soybean)
+                .then_some(self.attributes.seed_line)
+                .flatten()
+                .map(ItemDetail::SoybeanLine),
+            self.item.dries_in().map(|total| ItemDetail::Drying {
+                elapsed: self.attributes.drying_ticks,
+                total,
+            }),
+            (!self.attributes.water.is_empty())
+                .then_some(ItemDetail::JarContents(self.attributes.water)),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     pub const fn new(item: Item, count: u16) -> Self {
         Self {
             item,
             count,
-            damage: 0,
-            seed_line: None,
-            seed_expiry: None,
-            drying_ticks: 0,
-            water: crate::camp::WaterPortions::EMPTY,
+            attributes: ItemAttributes {
+                damage: 0,
+                seed_line: None,
+                seed_expiry: None,
+                drying_ticks: 0,
+                water: crate::camp::WaterPortions::EMPTY,
+            },
         }
     }
 
     pub fn seeds(line: SeedLine, count: u16) -> Self {
-        Self {
-            seed_line: (line != SeedLine::default()).then_some(line),
-            ..Self::new(Item::Seeds, count)
-        }
+        let mut stack = Self::new(Item::Seeds, count);
+        stack.attributes.seed_line = (line != SeedLine::default()).then_some(line);
+        stack
     }
 
     pub fn seed_line(self) -> Option<SeedLine> {
-        (self.item == Item::Seeds).then(|| self.seed_line.unwrap_or_default())
+        (self.item == Item::Seeds).then(|| self.attributes.seed_line.unwrap_or_default())
     }
 
     pub fn seed_storage_expiry(self) -> Option<u64> {
-        self.seed_expiry
+        self.attributes.seed_expiry
     }
 
     pub(crate) fn age_seed_in_box(&mut self, tick: u64) {
         if self.item == Item::Seeds {
             let day = crate::WORLD_DAY_TICKS;
-            self.seed_expiry
+            self.attributes
+                .seed_expiry
                 .get_or_insert((tick / day).saturating_add(8).saturating_mul(day));
         }
     }
 
     pub(crate) fn seed_expired(self, tick: u64) -> bool {
-        self.seed_expiry.is_some_and(|deadline| tick >= deadline)
+        self.attributes
+            .seed_expiry
+            .is_some_and(|deadline| tick >= deadline)
     }
 
     pub(crate) fn soybean(line: SeedLine, count: u16) -> Self {
         debug_assert_eq!(line.crop, CropKind::Soybean);
-        Self {
-            seed_line: (line != SeedLine::standard(CropKind::Soybean)).then_some(line),
-            ..Self::new(Item::Soybean, count)
-        }
+        let mut stack = Self::new(Item::Soybean, count);
+        stack.attributes.seed_line =
+            (line != SeedLine::standard(CropKind::Soybean)).then_some(line);
+        stack
     }
 
     pub fn soybean_line(self) -> Option<SeedLine> {
         (self.item == Item::Soybean).then(|| {
-            self.seed_line
+            self.attributes
+                .seed_line
                 .unwrap_or_else(|| SeedLine::standard(CropKind::Soybean))
         })
     }
 
     pub fn can_merge(self, other: Self) -> bool {
         self.item == other.item
-            && self.damage == other.damage
+            && self.attributes.damage == other.attributes.damage
             && self.seed_line().or_else(|| self.soybean_line())
                 == other.seed_line().or_else(|| other.soybean_line())
-            && self.drying_ticks == other.drying_ticks
-            && self.water == other.water
+            && self.attributes.drying_ticks == other.attributes.drying_ticks
+            && self.attributes.water == other.attributes.water
     }
 
     pub fn label(self) -> String {
-        if self.item == Item::CeramicJar && !self.water.is_empty() {
-            return format!("Clay jar - {}", self.water.label());
+        if self.item == Item::CeramicJar && !self.attributes.water.is_empty() {
+            return format!("Clay jar - {}", self.attributes.water.label());
         }
         if self.item == Item::Soybean
-            && let Some(line) = self.seed_line
+            && let Some(line) = self.attributes.seed_line
         {
             return line.product_label("Soybean");
         }
@@ -1608,49 +1666,50 @@ impl Stack {
     }
 
     pub(crate) fn valid(self) -> bool {
-        self.seed_line.is_none_or(|line| {
+        self.attributes.seed_line.is_none_or(|line| {
             line.valid()
                 && (self.item == Item::Seeds
                     || (self.item == Item::Soybean && line.crop == CropKind::Soybean))
-        }) && (self.seed_expiry.is_none() || self.item == Item::Seeds)
+        }) && (self.attributes.seed_expiry.is_none() || self.item == Item::Seeds)
             && self.count > 0
             && self.count <= self.item.capacity()
-            && self.water.valid()
-            && (self.water.is_empty() || self.item == Item::CeramicJar)
-            && (self.drying_ticks == 0
+            && self.attributes.water.valid()
+            && (self.attributes.water.is_empty() || self.item == Item::CeramicJar)
+            && (self.attributes.drying_ticks == 0
                 || self
                     .item
                     .dries_in()
-                    .is_some_and(|time| self.drying_ticks < time))
+                    .is_some_and(|time| self.attributes.drying_ticks < time))
             && self
                 .item
                 .durability()
-                .map_or(self.damage == 0, |limit| self.damage < limit)
+                .map_or(self.attributes.damage == 0, |limit| {
+                    self.attributes.damage < limit
+                })
     }
 
-    pub(crate) fn with_drying_ticks(self, drying_ticks: u16) -> Self {
-        Self {
-            drying_ticks,
-            ..self
-        }
+    pub(crate) fn with_drying_ticks(mut self, drying_ticks: u16) -> Self {
+        self.attributes.drying_ticks = drying_ticks;
+        self
     }
 
     pub fn drying_ticks(self) -> u16 {
-        self.drying_ticks
+        self.attributes.drying_ticks
     }
 
-    pub(crate) fn with_water(self, water: crate::camp::WaterPortions) -> Self {
-        Self { water, ..self }
+    pub(crate) fn with_water(mut self, water: crate::camp::WaterPortions) -> Self {
+        self.attributes.water = water;
+        self
     }
 
     pub fn water_portions(self) -> crate::camp::WaterPortions {
-        self.water
+        self.attributes.water
     }
 
     pub fn remaining_durability(self) -> Option<u16> {
         self.item
             .durability()
-            .map(|limit| limit.saturating_sub(self.damage))
+            .map(|limit| limit.saturating_sub(self.attributes.damage))
     }
 
     pub(crate) fn catalog_item(item: Item, remaining: Option<u16>) -> Option<Self> {
@@ -1658,15 +1717,8 @@ impl Stack {
             Some(value) => item.durability()?.checked_sub(value)?,
             None => 0,
         };
-        let stack = Self {
-            item,
-            count: 1,
-            damage,
-            seed_line: None,
-            seed_expiry: None,
-            drying_ticks: 0,
-            water: crate::camp::WaterPortions::EMPTY,
-        };
+        let mut stack = Self::new(item, 1);
+        stack.attributes.damage = damage;
         stack.valid().then_some(stack)
     }
 
@@ -1690,8 +1742,8 @@ impl Stack {
         if let Some(stack) = entry
             && let Some(limit) = stack.item.durability()
         {
-            stack.damage += 1;
-            if stack.damage >= limit {
+            stack.attributes.damage += 1;
+            if stack.attributes.damage >= limit {
                 *entry = None;
             }
         }
@@ -1812,10 +1864,11 @@ pub(crate) fn deposit_to(slots: &mut [Option<Stack>], stack: Stack) -> u16 {
         let moved = remaining.min(stack.item.capacity() - slot.count);
         slot.count += moved;
         if moved != 0
-            && let Some(deadline) = stack.seed_expiry
+            && let Some(deadline) = stack.attributes.seed_expiry
         {
-            slot.seed_expiry = Some(
-                slot.seed_expiry
+            slot.attributes.seed_expiry = Some(
+                slot.attributes
+                    .seed_expiry
                     .map_or(deadline, |current| current.min(deadline)),
             );
         }
@@ -2078,5 +2131,25 @@ mod tests {
         assert_eq!(bag.count(Item::Porridge), 1);
         assert_eq!(bag.count(Item::Wheat), 1);
         assert_eq!(bag.count(Item::WaterCup), 0);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn every_item_has_one_unique_round_tripping_catalog_id() {
+    let registered: Vec<_> = catalog_items()
+        .filter_map(|(id, item)| item.map(|item| (id, item)))
+        .collect();
+    assert_eq!(registered.len(), Item::ALL.len());
+    for &item in Item::ALL {
+        let id = item.id();
+        assert_eq!(direct_item(id), Some(item));
+        assert_eq!(
+            registered
+                .iter()
+                .filter(|(_, entry)| *entry == item)
+                .count(),
+            1
+        );
     }
 }

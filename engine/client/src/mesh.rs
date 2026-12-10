@@ -2540,31 +2540,26 @@ fn cutting_board_geometry(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], block
     }
 }
 
+const BOARD_FOOD: [content::Item; 2] = [content::Item::Fish, content::Item::BoneInMutton];
+
 fn board_food_model(item: content::Item) -> &'static [Vertex] {
-    use crate::materials::{BOARD_FOOD_ART, TILE_BYTES, TILE_EDGE, item_sprite};
+    use crate::materials::{TILE_BYTES, default_pixels, item_sprite};
 
     static FOOD: OnceLock<[Vec<Vertex>; 2]> = OnceLock::new();
     let models = FOOD.get_or_init(|| {
-        BOARD_FOOD_ART.map(|(item, art)| {
-            let mut rgba = [0; TILE_BYTES];
-            if let Some((_, bound)) = crate::visual_assets::ICONS
+        let fallback = OnceLock::new();
+        BOARD_FOOD.map(|item| {
+            let layer = item_sprite(item).expect("cutting-board food sprite layer");
+            let rgba: &[u8] = if let Some((_, bound)) = crate::visual_assets::ICONS
                 .iter()
                 .find(|entry| entry.0 == item)
             {
-                rgba.copy_from_slice(*bound);
+                *bound
             } else {
-                let png = crate::resource_pack::decode_png(art, |width, height| {
-                    (width == TILE_EDGE && height == TILE_EDGE)
-                        .then_some(())
-                        .ok_or("board food sprites must be 16×16")
-                })
-                .expect("embedded cutting-board food sprite");
-                for (out, input) in rgba.chunks_exact_mut(4).zip(png.pixels) {
-                    out.copy_from_slice(&input);
-                }
-            }
-            let layer = item_sprite(item).expect("cutting-board food sprite layer");
-            crate::actor::extrude_sprite(layer, &rgba)
+                let start = layer as usize * TILE_BYTES;
+                &fallback.get_or_init(default_pixels)[start..start + TILE_BYTES]
+            };
+            crate::actor::extrude_sprite(layer, rgba)
                 .into_iter()
                 .flat_map(|face| {
                     let [a, b, c, _] = face.points;
@@ -2592,9 +2587,9 @@ fn board_food_model(item: content::Item) -> &'static [Vertex] {
                 .collect()
         })
     });
-    BOARD_FOOD_ART
+    BOARD_FOOD
         .iter()
-        .position(|&(entry, _)| entry == item)
+        .position(|&entry| entry == item)
         .map_or(&[], |index| models[index].as_slice())
 }
 
@@ -2851,7 +2846,7 @@ fn cuboid(
 mod tests {
     #[test]
     fn cutting_board_food_has_one_pixel_thickness_and_contour_sides() {
-        for (item, _) in crate::materials::BOARD_FOOD_ART {
+        for item in BOARD_FOOD {
             let vertices = board_food_model(item);
             let bottom = 1.0 / 16.0 + 0.006;
             let top = bottom + 1.0 / 16.0;

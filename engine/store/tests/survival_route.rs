@@ -3621,3 +3621,25 @@ fn handbook_tracks_a_collected_wild_seed_until_it_is_carried_back() {
     assert!(!progress(&game).favorite(StoneAgeTask::SeedTrip));
     assert_eq!(progress(&game).first_seed_trip, Some(source));
 }
+
+#[test]
+fn stack_uses_the_registry_id_and_nested_attributes_without_losing_old_data() {
+    use engine_core::{CropKind, SeedLine, content::Stack};
+    let old: engine_core::content::Stack =
+        serde_json::from_str(r#"{"item":"stone_pick","count":1,"damage":7}"#).unwrap();
+    let saved = serde_json::to_value(old).unwrap();
+    assert_eq!(saved["item"], "minecraft:stone_pickaxe");
+    assert_eq!(saved["attributes"]["damage"], 7);
+    assert!(saved.get("damage").is_none());
+    assert_eq!(serde_json::from_value::<Stack>(saved).unwrap(), old);
+    let seed = Stack::seeds(SeedLine::standard(CropKind::Rice), 3);
+    let saved = serde_json::to_value(seed).unwrap();
+    assert_eq!(saved["item"], "sandbox:seeds");
+    assert_eq!(serde_json::from_value::<Stack>(saved).unwrap(), seed);
+    assert!(
+        serde_json::from_str::<Stack>(
+            r#"{"item":"sandbox:nonexistent","count":1,"attributes":{}}"#
+        )
+        .is_err()
+    );
+}

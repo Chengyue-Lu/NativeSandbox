@@ -1,6 +1,6 @@
 use std::sync::OnceLock;
 
-use engine_core::content::{Item, catalog_items};
+use engine_core::content::Item;
 use pinyin::{PinyinMulti, ToPinyinMulti};
 
 pub(crate) const SECTIONS: &[&str] = &[
@@ -332,7 +332,7 @@ pub(crate) struct Entry {
     pub item: Item,
     pub name: &'static str,
     pub group: usize,
-    pub id: String,
+    pub id: &'static str,
     terms: String,
     pinyin: Vec<Vec<PinyinMulti>>,
 }
@@ -421,10 +421,8 @@ pub(crate) fn entries() -> &'static [Entry] {
             for &(item, name, aliases) in group.items {
                 let saved_id = serde_json::to_value(item).expect("item ID serializes");
                 let saved_id = saved_id.as_str().expect("item ID is a string");
-                let id = format!("sandbox:{saved_id}");
-                let vanilla = catalog_items()
-                    .find_map(|(name, entry)| (entry == Some(item)).then_some(name))
-                    .unwrap_or("");
+                let id = item.id();
+                let search_alias = format!("sandbox:{saved_id}");
                 let fuel = if item.fuel_ticks().is_some() {
                     "燃料 fuel"
                 } else {
@@ -434,8 +432,8 @@ pub(crate) fn entries() -> &'static [Entry] {
                 let section = SECTIONS[group.section];
                 let group_name = group.label;
                 let terms = normalize(&format!(
-                    "{name} {aliases} {english} {section} {group_name} {fuel} {id} {vanilla} {}",
-                    vanilla.replace('_', " ")
+                    "{name} {aliases} {english} {section} {group_name} {fuel} {id} {search_alias} {}",
+                    id.replace('_', " ")
                 ));
                 let pinyin = pinyin_runs(&terms);
                 catalog.push(Entry {

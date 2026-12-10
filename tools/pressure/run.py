@@ -452,7 +452,7 @@ def target_summary(folder, load, count, seconds, stress, quantity, peak, stop):
         activity = result["activity"]
         result["chambers"] = max(count * 128 // 1000, 32)
         result["cobblestone_drops"] = sum(drop["stack"]["count"] for drop in drops
-                                          if drop["stack"]["item"] == "cobblestone")
+                                          if drop["stack"]["item"] in ("cobblestone", "minecraft:cobblestone"))
         result["continued_churn"] = (
             all(value for key, value in activity.items()
                 if not key.startswith("bin_") and (load == "chests" or not key.startswith("fires_")))
@@ -479,13 +479,13 @@ def target_summary(folder, load, count, seconds, stress, quantity, peak, stop):
     containers = [*mode.get("hoppers", []), *mode.get("bins", [])]
     inventory = [slot for container in containers for slot in container.get("slots", []) if slot]
     ore = sum(f["input"] for f in mode.get("furnaces", []))
-    ore += sum(slot["count"] for slot in inventory if slot["item"] == "iron_ore")
+    ore += sum(slot["count"] for slot in inventory if slot["item"] in ("iron_ore", "minecraft:iron_ore"))
     iron = sum(f["output"] for f in mode.get("furnaces", []))
-    iron += sum(slot["count"] for slot in inventory if slot["item"] == "iron")
+    iron += sum(slot["count"] for slot in inventory if slot["item"] in ("iron", "minecraft:iron_ingot"))
     iron += sum(b.get("ingots", 0) for b in mode.get("bins", []) if "slots" not in b)
     assert iron + ore == result["final_counts"]["furnaces"] * 64
     stones = sum(slot["count"] for hopper in mode.get("hoppers", []) for slot in hopper["slots"]
-                 if slot and slot["item"] == "stone")
+                 if slot and slot["item"] in ("stone", "minecraft:stone"))
     links = min(result["final_counts"]["hoppers"], result["final_counts"]["furnaces"]) // 8 * 4
     assert stones == (result["final_counts"]["hoppers"] - links) // 4 * 80
     with (folder / "profile.csv").open(newline="", encoding="utf-8") as raw:

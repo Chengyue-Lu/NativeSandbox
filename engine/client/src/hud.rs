@@ -125,68 +125,96 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
         });
         return lines;
     }
-    let mut facts = Vec::new();
-    if let Some([food, saturation, water]) = stack.item.food_recovery() {
-        lines.push(TooltipLine {
-            text: String::new(),
+    use engine_core::content::{ItemCategory, ItemDetail};
+    let definition = stack.definition();
+    let category = match definition.category {
+        ItemCategory::Terrain => "地形",
+        ItemCategory::Plant => "植物",
+        ItemCategory::Seed => "种子",
+        ItemCategory::Produce => "农产",
+        ItemCategory::Material => "材料",
+        ItemCategory::Building => "建材",
+        ItemCategory::Tool => "工具",
+        ItemCategory::Armor => "防具",
+        ItemCategory::Food => "食物",
+        ItemCategory::Drink => "饮品",
+        ItemCategory::Container => "容器",
+        ItemCategory::Workstation => "工位",
+        ItemCategory::Mechanism => "机械与信号",
+    };
+    lines.extend([
+        TooltipLine {
+            text: format!("{category}   堆叠上限 {}", definition.max_stack),
             color: TEXT,
-            size: 0.40,
-        });
-        lines.push(TooltipLine {
-            text: format!("饱食度 +{food}   饱和度 +{saturation}"),
-            color: [1.0, 0.76, 0.48, 1.0],
-            size: 1.0,
-        });
-        lines.push(TooltipLine {
-            text: format!("水分 +{water}"),
-            color: [0.54, 0.83, 1.0, 1.0],
-            size: 1.0,
-        });
-    }
-    if let Some((remaining, max)) = stack.remaining_durability().zip(stack.item.durability()) {
-        facts.push(format!("耐久  {remaining} / {max}"));
-    }
-    if let Some(line) = line {
-        let harvest = line.crop.produce();
-        let ground = if line.crop == engine_core::CropKind::Rice {
-            "紧邻水格的耕地"
-        } else {
-            "耕地"
-        };
-        facts.push(format!("适种地  {ground}"));
-        if let Some(parents) = line.parents {
-            facts.push(format!(
-                "配种  主 {:04X} × 副 {:04X}",
-                parents.primary & 0xffff,
-                parents.secondary & 0xffff
-            ));
-        }
-        if let Some(observed) = player.observed_line(line) {
-            facts.push(format!(
-                "田间观察  {} 次采收，单株最多 {} 份",
-                observed.harvests, observed.largest_yield
-            ));
-            if observed.harvests >= 2 {
-                facts.push(
-                    if observed.largest_yield > 1 {
-                        "有丰产迹象"
-                    } else {
-                        "目前多为普通产量"
-                    }
-                    .into(),
-                );
+            size: 0.92,
+        },
+        TooltipLine {
+            text: definition.id.to_owned(),
+            color: MUTED,
+            size: 0.82,
+        },
+    ]);
+    let mut facts = Vec::new();
+    for detail in stack.details() {
+        match detail {
+            ItemDetail::Food {
+                recovery: [food, saturation, water],
+                nutrients: [protein, fat, vitamins, minerals],
+            } => {
+                lines.extend([
+                    TooltipLine {
+                        text: String::new(),
+                        color: TEXT,
+                        size: 0.40,
+                    },
+                    TooltipLine {
+                        text: format!("饱食度 +{food}   饱和度 +{saturation}"),
+                        color: [1.0, 0.76, 0.48, 1.0],
+                        size: 1.0,
+                    },
+                    TooltipLine {
+                        text: format!("水分 +{water}"),
+                        color: [0.54, 0.83, 1.0, 1.0],
+                        size: 1.0,
+                    },
+                ]);
+                facts.push(format!(
+                    "蛋白 {protein}  脂肪 {fat}  维生素 {vitamins}  微量元素 {minerals}"
+                ));
             }
-        } else {
-            facts.push("采收成熟作物后可查看田间观察".into());
+            ItemDetail::Durability { remaining, maximum } => {
+                facts.push(format!("耐久  {remaining} / {maximum}"));
+            }
+            ItemDetail::Seed(line) => {
+                let ground = if line.crop == engine_core::CropKind::Rice {
+                    "紧邻水格的耕地"
+                } else {
+                    "耕地"
+                };
+                facts.push(format!("适种地  {ground}"));
+                if let Some(parents) = line.parents {
+                    facts.push(format!(
+                        "配种  主 {:04X} × 副 {:04X}",
+                        parents.primary & 0xffff,
+                        parents.secondary & 0xffff,
+                    ));
+                }
+                if let Some(name) = crate::catalog_data::chinese_name(line.crop.produce()) {
+                    facts.push(format!("收获物  {name}"));
+                }
+                append_seed_observations(player, line, &mut facts);
+            }
+            ItemDetail::SoybeanLine(line) => append_seed_observations(player, line, &mut facts),
+            ItemDetail::Drying { elapsed, total } => {
+                facts.push(format!(
+                    "阴干进度  {}%",
+                    u32::from(elapsed) * 100 / u32::from(total)
+                ));
+            }
+            ItemDetail::JarContents(contents) => {
+                facts.push(format!("罐内  {}", contents.label()));
+            }
         }
-        if let Some(name) = crate::catalog_data::chinese_name(harvest) {
-            facts.push(format!("收获物  {name}"));
-        }
-    }
-    if let Some([protein, fat, vitamins, minerals]) = stack.item.nutrients() {
-        facts.push(format!(
-            "蛋白 {protein}  脂肪 {fat}  维生素 {vitamins}  微量元素 {minerals}"
-        ));
     }
     if !facts.is_empty() {
         lines.push(TooltipLine {
@@ -201,6 +229,31 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
         }));
     }
     lines
+}
+
+fn append_seed_observations(
+    player: &engine_core::Survival,
+    line: engine_core::SeedLine,
+    facts: &mut Vec<String>,
+) {
+    if let Some(observed) = player.observed_line(line) {
+        facts.push(format!(
+            "田间观察  {} 次采收，单株最多 {} 份",
+            observed.harvests, observed.largest_yield
+        ));
+        if observed.harvests >= 2 {
+            facts.push(
+                if observed.largest_yield > 1 {
+                    "有丰产迹象"
+                } else {
+                    "目前多为普通产量"
+                }
+                .into(),
+            );
+        }
+    } else {
+        facts.push("采收成熟作物后可查看田间观察".into());
+    }
 }
 
 fn kiln_phase_label(status: &str) -> &str {
