@@ -21,7 +21,7 @@ use crate::{
     hud::HudVertex,
     light,
     materials::{self, PLAYER_SKIN_TILES, PlayerSkin, TILE_BYTES, TILE_EDGE, TILE_LAYERS},
-    mesh::{EntityInstance, Vertex, bin_model, entity_cube, wooden_box_model},
+    mesh::{EntityInstance, MountedFoodMeshes, Vertex, bin_model, entity_cube, wooden_box_model},
     resource_pack::{PackPixels, SurfaceAnimation},
     view::{DEFAULT_RADIUS, DistanceFog, Frustum, Interest},
 };
@@ -140,6 +140,7 @@ pub struct Renderer {
     glyphs: wgpu::Texture,
     glyph_upload: Option<usize>,
     held_items: HeldItemMeshes,
+    mounted_food: Arc<MountedFoodMeshes>,
     material_revision: u64,
     surface_animations: Vec<(Vec<u32>, SurfaceAnimation, Option<usize>)>,
     sections: BTreeMap<SectionPosition, SectionGeometry>,
@@ -275,6 +276,7 @@ impl Renderer {
         let default_tiles = materials::default_pixels();
         upload_tiles(&queue, &tiles, &default_tiles);
         let held_items = HeldItemMeshes::from_pixels(&default_tiles);
+        let mounted_food = Arc::new(MountedFoodMeshes::from_pixels(&default_tiles));
         let glyph_extent = wgpu::Extent3d {
             width: font::ATLAS_EDGE,
             height: font::ATLAS_EDGE,
@@ -530,6 +532,7 @@ impl Renderer {
             glyphs,
             glyph_upload,
             held_items,
+            mounted_food,
             material_revision: 0,
             surface_animations: Vec::new(),
             sections: BTreeMap::new(),
@@ -744,12 +747,17 @@ impl Renderer {
     fn replace_materials(&mut self, pixels: &[u8]) {
         upload_tiles(&self.queue, &self.tiles, pixels);
         self.held_items = HeldItemMeshes::from_pixels(pixels);
+        self.mounted_food = Arc::new(MountedFoodMeshes::from_pixels(pixels));
         self.surface_animations.clear();
         self.material_revision = self.material_revision.saturating_add(1);
     }
 
     pub(crate) fn held_item_meshes(&self) -> &HeldItemMeshes {
         &self.held_items
+    }
+
+    pub(crate) fn mounted_food_meshes(&self) -> Arc<MountedFoodMeshes> {
+        Arc::clone(&self.mounted_food)
     }
 
     pub fn draw_menu(&mut self, hud_vertices: &[HudVertex]) -> GraphicResult<bool> {

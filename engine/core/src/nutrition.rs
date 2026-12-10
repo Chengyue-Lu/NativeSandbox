@@ -116,11 +116,18 @@ pub(crate) fn profile(item: Item) -> Option<Meal> {
         Item::BoiledWaterCup => meal(0, 0, [0; 4], 8, "Boiled water drunk"),
         Item::BakedPotato => meal(4, 4, [1, 0, 2, 1], 1, "Baked potato eaten"),
         Item::RoastedFish => meal(4, 5, [6, 2, 0, 3], 1, "Roasted fish eaten"),
+        Item::RoastedFishFillet => meal(3, 4, [4, 1, 0, 2], 1, "Roasted fish fillet eaten"),
         Item::RoastedEgg => meal(4, 5, [4, 3, 2, 2], 0, "Roasted egg eaten"),
-        Item::RoastedMutton => meal(5, 6, [6, 3, 0, 4], 0, "Roasted mutton eaten"),
+        Item::RoastedMutton | Item::RoastedBoneInMutton => {
+            meal(5, 6, [6, 3, 0, 4], 0, "Roasted mutton eaten")
+        }
+        Item::CookedBeef => meal(6, 7, [7, 3, 0, 5], 0, "Grilled beef eaten"),
+        Item::RoastedBeefSteak => meal(7, 8, [8, 4, 0, 5], 0, "Grilled beef steak eaten"),
+        Item::CookedPork => meal(5, 7, [5, 6, 0, 3], 0, "Grilled pork eaten"),
+        Item::CookedChicken => meal(4, 5, [6, 2, 0, 3], 0, "Grilled chicken eaten"),
         Item::Apple => meal(3, 2, [0, 0, 4, 1], 2, "Apple eaten"),
         Item::MilkCup => meal(2, 3, [3, 4, 1, 2], 5, "Milk drunk"),
-        Item::Beef | Item::Mutton => meal(3, 3, [5, 2, 0, 4], 0, "Meat eaten"),
+        Item::Beef | Item::RawBeefSteak | Item::Mutton => meal(3, 3, [5, 2, 0, 4], 0, "Meat eaten"),
         Item::Pork => meal(3, 4, [4, 5, 0, 3], 0, "Pork eaten"),
         Item::Fish | Item::RawChicken => meal(2, 3, [5, 1, 0, 2], 1, "Protein eaten"),
         Item::Egg => meal(2, 3, [3, 2, 2, 2], 0, "Egg eaten"),

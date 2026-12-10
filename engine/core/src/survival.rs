@@ -289,11 +289,14 @@ const SHEEP_TOOLS: &[Item] = &[
     Item::StonePick,
 ];
 const CUTTING_TICKS: u16 = 60;
-const CUTTING_RECIPES: &[(Item, [Option<Item>; 2])] = &[
-    (Item::Fish, [Some(Item::FishMeat), None]),
+const CUTTING_RECIPES: &[(Item, [Option<Stack>; 2])] = &[
+    (Item::Fish, [Some(Stack::new(Item::FishMeat, 2)), None]),
     (
         Item::BoneInMutton,
-        [Some(Item::Mutton), Some(Item::BoneBlank)],
+        [
+            Some(Stack::new(Item::Mutton, 1)),
+            Some(Stack::new(Item::BoneBlank, 1)),
+        ],
     ),
 ];
 
@@ -866,18 +869,7 @@ impl Survival {
         self.campfires[index] = trial;
         if self.crafting.is_stone_age()
             && let CampTransfer::Take(stack) | CampTransfer::Replace(stack) = transfer
-            && matches!(
-                stack.item,
-                Item::BakedPotato
-                    | Item::RoastedFish
-                    | Item::RoastedEgg
-                    | Item::RoastedMutton
-                    | Item::FishStew
-                    | Item::Flatbread
-                    | Item::Porridge
-                    | Item::RicePorridge
-                    | Item::SoyPorridge
-            )
+            && crate::camp::is_hot_meal(stack.item)
         {
             self.stone_age_progress
                 .first_hot_meal
@@ -2899,15 +2891,14 @@ impl Survival {
             None
         };
         if let Some(animal) = self.wildlife.strike(id, tick) {
-            let item = if let Some(slot) = sheep_tool {
+            if let Some(slot) = sheep_tool {
                 self.inventory.wear(slot);
-                Item::BoneInMutton
-            } else {
-                animal.kind.meat()
-            };
+            }
             sounds.push(animal.sound(tick, AnimalSound::Death));
             let at = BlockPosition(animal.center_at(tick).map(|value| value.floor() as i32));
-            self.spawn_drop(at, Stack::new(item, 1), 10);
+            for stack in animal.kind.harvest(stone_age).into_iter().flatten() {
+                self.spawn_drop(at, stack, 10);
+            }
             return Ok("Animal harvested");
         }
         sounds.push(target.sound(tick, AnimalSound::Hurt));
@@ -2940,7 +2931,9 @@ impl Survival {
                     .ok_or("Fish is no longer in reach")?;
                 self.inventory.wear(slot);
                 let at = fish.cell_at(tick);
-                self.spawn_drop(at, Stack::new(Item::Fish, 1), 10);
+                for stack in fish.kind.harvest(true).into_iter().flatten() {
+                    self.spawn_drop(at, stack, 10);
+                }
                 self.stone_age_progress.first_fish.get_or_insert(at);
                 Ok("Fish caught - move close to pick up")
             }
@@ -3081,7 +3074,7 @@ impl Survival {
         if outputs
             .into_iter()
             .flatten()
-            .any(|item| trial.deposit(Stack::new(item, 1)) != 0)
+            .any(|stack| trial.deposit(stack) != 0)
         {
             return Err("Make room for all cut ingredients");
         }
@@ -4888,12 +4881,12 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         AnimalKind::Chicken,
         AnimalKind::Fish,
     ] {
-        let item = if kind == AnimalKind::Sheep {
-            Item::BoneInMutton
-        } else {
-            kind.meat()
-        };
-        let mut parts = vec![Part::one(Product, item, 1)];
+        let mut parts: Vec<_> = kind
+            .harvest(stone_age)
+            .into_iter()
+            .flatten()
+            .map(|stack| Part::one(Product, stack.item, stack.count))
+            .collect();
         let note = match kind {
             AnimalKind::Sheep => {
                 parts.push(Part::options(Tool, SHEEP_TOOLS, 1));
@@ -4970,7 +4963,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             outputs
                 .into_iter()
                 .flatten()
-                .map(|item| Part::one(Product, item, 1)),
+                .map(|stack| Part::one(Product, stack.item, stack.count)),
         );
         let mut entry = Entry::from_rule(Processing, "Cut on the board", SURVIVAL, parts);
         entry.ticks = Some(CUTTING_TICKS);

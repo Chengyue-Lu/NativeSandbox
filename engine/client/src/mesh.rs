@@ -125,6 +125,7 @@ struct Job {
     hopper_outlets: BTreeMap<BlockPosition, [i32; 3]>,
     crop_stages: BTreeMap<BlockPosition, u8>,
     grilled_food: BTreeMap<BlockPosition, content::Item>,
+    mounted_food: Arc<MountedFoodMeshes>,
 }
 
 enum ModelLighting {
@@ -590,6 +591,7 @@ impl MeshWorker {
         world: &World<DenseSection>,
         preview: Option<TerrainPreview<'_>>,
         survival: Option<&Survival>,
+        mounted_food: &Arc<MountedFoodMeshes>,
         mut publish: impl FnMut(SectionPosition, Vec<Vertex>, Vec<LightLevel>),
     ) -> PollStats {
         self.refresh_sky_columns(world, preview);
@@ -678,6 +680,7 @@ impl MeshWorker {
                     .flat_map(Survival::grilled_food)
                     .filter(|(position, _)| position.split().0 == section)
                     .collect(),
+                mounted_food: Arc::clone(mounted_food),
             };
             match self.jobs.try_send(job) {
                 Ok(()) => {
@@ -1312,7 +1315,7 @@ fn add_special_geometry(
                             }));
                         }
                         block if content::is_cutting_board(block) => {
-                            cutting_board_geometry(vertices, base, block);
+                            cutting_board_geometry(vertices, base, block, &job.mounted_food);
                         }
                         content::PLACED_CUP..=content::PLACED_MILK_CUP => {
                             vertices.extend(placed_cup_model(special).iter().map(|vertex| {
@@ -1325,7 +1328,7 @@ fn add_special_geometry(
                         block if content::is_campfire(block) => {
                             campfire_geometry(vertices, base, block);
                             if let Some(&item) = job.grilled_food.get(&position) {
-                                vertices.extend(mounted_food_model(item).iter().map(|vertex| {
+                                vertices.extend(job.mounted_food.get(item).iter().map(|vertex| {
                                     Vertex {
                                         position: [
                                             base[0] + 0.075 + vertex.position[0],
@@ -2693,7 +2696,12 @@ pub(crate) fn cutting_board_model() -> &'static [Vertex] {
     })
 }
 
-fn cutting_board_geometry(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], block: BlockState) {
+fn cutting_board_geometry(
+    vertices: &mut Vec<Vertex>,
+    [x, y, z]: [f32; 3],
+    block: BlockState,
+    food: &MountedFoodMeshes,
+) {
     vertices.extend(cutting_board_model().iter().map(|vertex| Vertex {
         position: [
             x + vertex.position[0],
@@ -2703,7 +2711,7 @@ fn cutting_board_geometry(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], block
         ..*vertex
     }));
     if let Some(item) = content::cutting_board_input(block) {
-        vertices.extend(mounted_food_model(item).iter().map(|v| Vertex {
+        vertices.extend(food.get(item).iter().map(|v| Vertex {
             position: [x + v.position[0], y + v.position[1], z + v.position[2]],
             ..*v
         }));
@@ -2712,60 +2720,62 @@ fn cutting_board_geometry(vertices: &mut Vec<Vertex>, [x, y, z]: [f32; 3], block
 
 const BOARD_FOOD: [content::Item; 2] = [content::Item::Fish, content::Item::BoneInMutton];
 
-fn mounted_food_model(item: content::Item) -> &'static [Vertex] {
-    use crate::materials::{TILE_BYTES, default_pixels, item_sprite};
+#[derive(Default)]
+pub(crate) struct MountedFoodMeshes(Vec<(content::Item, Vec<Vertex>)>);
 
-    static FOOD: OnceLock<Vec<(content::Item, Vec<Vertex>)>> = OnceLock::new();
-    let models = FOOD.get_or_init(|| {
-        let fallback = OnceLock::new();
-        BOARD_FOOD
+impl MountedFoodMeshes {
+    pub(crate) fn from_pixels(pixels: &[u8]) -> Self {
+        use crate::materials::{TILE_BYTES, item_sprite};
+
+        let mut models = Vec::new();
+        for item in BOARD_FOOD
             .into_iter()
             .chain(engine_core::grill_display_items())
-            .filter_map(|item| {
-                let layer = item_sprite(item)?;
-                let rgba: &[u8] = if let Some((_, bound)) = crate::visual_assets::ICONS
-                    .iter()
-                    .find(|entry| entry.0 == item)
-                {
-                    *bound
-                } else {
-                    let start = layer as usize * TILE_BYTES;
-                    &fallback.get_or_init(default_pixels)[start..start + TILE_BYTES]
-                };
-                let vertices = crate::actor::extrude_sprite(layer, rgba)
-                    .into_iter()
-                    .flat_map(|face| {
-                        let [a, b, c, _] = face.points;
-                        let light = if face.normal.z > 0.0 { 1.0 } else { 0.75 };
-                        let indices = if (b - a).cross(c - a).dot(face.normal) < 0.0 {
-                            [0, 2, 1, 2, 3, 1]
-                        } else {
-                            crate::actor::TRIANGLES
-                        };
-                        indices.map(|index| {
-                            let p = face.points[index];
-                            Vertex {
-                                position: [
-                                    0.425 + p.x * 0.59,
-                                    1.5 / 16.0 + 0.006 + p.z,
-                                    0.495 - p.y * 0.61,
-                                ],
-                                light,
-                                uv: face.uv[index],
-                                layer: face.tile,
-                                light_levels: 0,
-                            }
-                        })
+        {
+            if models.iter().any(|(entry, _)| *entry == item) {
+                continue;
+            }
+            let Some(layer) = item_sprite(item) else {
+                continue;
+            };
+            let start = layer as usize * TILE_BYTES;
+            let vertices = crate::actor::extrude_sprite(layer, &pixels[start..start + TILE_BYTES])
+                .into_iter()
+                .flat_map(|face| {
+                    let [a, b, c, _] = face.points;
+                    let light = if face.normal.z > 0.0 { 1.0 } else { 0.75 };
+                    let indices = if (b - a).cross(c - a).dot(face.normal) < 0.0 {
+                        [0, 2, 1, 2, 3, 1]
+                    } else {
+                        crate::actor::TRIANGLES
+                    };
+                    indices.map(|index| {
+                        let p = face.points[index];
+                        Vertex {
+                            position: [
+                                0.425 + p.x * 0.59,
+                                1.5 / 16.0 + 0.006 + p.z,
+                                0.495 - p.y * 0.61,
+                            ],
+                            light,
+                            uv: face.uv[index],
+                            layer: face.tile,
+                            light_levels: 0,
+                        }
                     })
-                    .collect();
-                Some((item, vertices))
-            })
-            .collect()
-    });
-    models
-        .iter()
-        .find(|(entry, _)| *entry == item)
-        .map_or(&[], |(_, vertices)| vertices.as_slice())
+                })
+                .collect();
+            models.push((item, vertices));
+        }
+        Self(models)
+    }
+
+    fn get(&self, item: content::Item) -> &[Vertex] {
+        self.0
+            .iter()
+            .find(|(entry, _)| *entry == item)
+            .map_or(&[], |(_, vertices)| vertices.as_slice())
+    }
 }
 
 pub(crate) fn farm_table_model() -> &'static [Vertex] {
@@ -3044,8 +3054,9 @@ fn cuboid(
 mod tests {
     #[test]
     fn cutting_board_food_has_one_pixel_thickness_and_contour_sides() {
+        let food = MountedFoodMeshes::from_pixels(&crate::materials::default_pixels());
         for item in BOARD_FOOD {
-            let vertices = mounted_food_model(item);
+            let vertices = food.get(item);
             let bottom = 1.0 / 16.0 + 0.006;
             let top = bottom + 1.0 / 16.0;
             let at = |vertex: &Vertex, height: f32| (vertex.position[1] - height).abs() < 0.000_001;
@@ -3055,6 +3066,20 @@ mod tests {
                 .any(|face| face.iter().any(|v| at(v, bottom)) && face.iter().any(|v| at(v, top)));
             assert!(has_wall, "{item:?} needs side faces");
         }
+    }
+
+    #[test]
+    fn rack_food_uses_the_loaded_texture_alpha_for_its_side_faces() {
+        let item = content::Item::Beef;
+        let layer = crate::materials::item_sprite(item).unwrap() as usize;
+        let start = layer * crate::materials::TILE_BYTES;
+        let mut pixels = crate::materials::default_pixels();
+        let tile = &mut pixels[start..start + crate::materials::TILE_BYTES];
+        tile.fill(0);
+        tile[3] = 255;
+        assert_eq!(MountedFoodMeshes::from_pixels(&pixels).get(item).len(), 36);
+        pixels[start + 7] = 255;
+        assert_eq!(MountedFoodMeshes::from_pixels(&pixels).get(item).len(), 48);
     }
 
     #[test]
@@ -3311,6 +3336,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            mounted_food: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
                 section: 0,
@@ -3358,6 +3384,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            mounted_food: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
                 section: 0,
@@ -3397,6 +3424,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            mounted_food: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
                 section: 0,
@@ -3430,6 +3458,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            mounted_food: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
                 section: 0,
@@ -3515,6 +3544,7 @@ mod tests {
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
                 grilled_food: BTreeMap::new(),
+                mounted_food: Arc::default(),
                 section,
                 version: Version {
                     section: 0,
@@ -3578,6 +3608,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            mounted_food: Arc::default(),
             section,
             version: Version {
                 section: 0,
@@ -3648,6 +3679,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            mounted_food: Arc::default(),
             section,
             version: Version {
                 section: 0,
@@ -3691,6 +3723,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            mounted_food: Arc::default(),
             section,
             version: Version {
                 section: 0,
@@ -3744,6 +3777,7 @@ mod tests {
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
                 grilled_food: BTreeMap::new(),
+                mounted_food: Arc::default(),
                 section: right,
                 version: Version {
                     section: 0,

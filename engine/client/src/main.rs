@@ -967,6 +967,7 @@ impl App {
             self.game.world(),
             preview,
             self.game.survival(),
+            &loaded.renderer.mounted_food_meshes(),
             |section, vertices, light| {
                 let start = self.profile.as_ref().map(|_| Instant::now());
                 loaded.renderer.upload(section, vertices, light);

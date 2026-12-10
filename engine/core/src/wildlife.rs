@@ -6,7 +6,7 @@ use crate::{
     AIR, BlockPosition, DenseSection, Player, SoundCue, SurfaceBiome, TerrainSurface,
     WORLD_DAY_TICKS, World, WorldSound,
     content::{
-        COARSE_DIRT, FluidKind, GRASS, Item, is_leaves, is_plant, is_solid, vertical_bounds,
+        COARSE_DIRT, FluidKind, GRASS, Item, Stack, is_leaves, is_plant, is_solid, vertical_bounds,
     },
     player::aim_at_shape,
     terrain::hash,
@@ -72,14 +72,18 @@ impl AnimalKind {
         }
     }
 
-    pub(crate) fn meat(self) -> Item {
-        match self {
-            Self::Cow => Item::Beef,
-            Self::Sheep => Item::Mutton,
-            Self::Pig => Item::Pork,
-            Self::Chicken => Item::RawChicken,
-            Self::Fish => Item::Fish,
-        }
+    pub(crate) fn harvest(self, stone_age: bool) -> [Option<Stack>; 2] {
+        let (meat, t0_count, cut) = match self {
+            Self::Cow => (Item::Beef, 12, Some(Stack::new(Item::RawBeefSteak, 4))),
+            Self::Sheep => (Item::Mutton, 4, Some(Stack::new(Item::BoneInMutton, 4))),
+            Self::Pig => (Item::Pork, 12, None),
+            Self::Chicken => (Item::RawChicken, 2, None),
+            Self::Fish => (Item::Fish, 1, None),
+        };
+        [
+            Some(Stack::new(meat, if stone_age { t0_count } else { 1 })),
+            if stone_age { cut } else { None },
+        ]
     }
 
     pub(crate) fn feed(self) -> Option<Item> {

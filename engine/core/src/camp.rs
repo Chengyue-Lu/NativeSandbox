@@ -26,8 +26,14 @@ const DIRECT_DISHES: &[(Item, Item, u16)] = &[
     (Item::WaterCup, Item::BoiledWaterCup, STONE_BOIL_SECONDS),
     (Item::Potato, Item::BakedPotato, ROAST_SECONDS),
     (Item::Fish, Item::RoastedFish, ROAST_SECONDS),
+    (Item::FishMeat, Item::RoastedFishFillet, ROAST_SECONDS),
     (Item::Egg, Item::RoastedEgg, ROAST_SECONDS),
     (Item::Mutton, Item::RoastedMutton, ROAST_SECONDS),
+    (Item::BoneInMutton, Item::RoastedBoneInMutton, ROAST_SECONDS),
+    (Item::Beef, Item::CookedBeef, ROAST_SECONDS),
+    (Item::RawBeefSteak, Item::RoastedBeefSteak, ROAST_SECONDS),
+    (Item::Pork, Item::CookedPork, ROAST_SECONDS),
+    (Item::RawChicken, Item::CookedChicken, ROAST_SECONDS),
     (Item::CoarseFlour, Item::Flatbread, ROAST_SECONDS),
 ];
 
@@ -43,6 +49,13 @@ const POT_DISHES: &[([Option<Item>; 2], Item)] = &[
     ([Some(Item::Rice), None], Item::RicePorridge),
     ([Some(Item::FishMeat), Some(Item::Cabbage)], Item::FishStew),
 ];
+
+pub(crate) fn is_hot_meal(item: Item) -> bool {
+    DIRECT_DISHES
+        .iter()
+        .any(|&(input, output, _)| input != Item::WaterCup && output == item)
+        || POT_DISHES.iter().any(|&(_, output)| output == item)
+}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WaterPortions {
@@ -765,6 +778,44 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eggs_and_all_t0_meats_finish_one_portion_on_the_grate() {
+        for (input, output) in [
+            (Item::Egg, Item::RoastedEgg),
+            (Item::Beef, Item::CookedBeef),
+            (Item::RawBeefSteak, Item::RoastedBeefSteak),
+            (Item::Pork, Item::CookedPork),
+            (Item::RawChicken, Item::CookedChicken),
+            (Item::Mutton, Item::RoastedMutton),
+            (Item::BoneInMutton, Item::RoastedBoneInMutton),
+            (Item::Fish, Item::RoastedFish),
+            (Item::FishMeat, Item::RoastedFishFillet),
+        ] {
+            let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+            let ingredient = Stack::new(input, 2);
+            assert!(fire.use_item(Some(ingredient)).is_err());
+            for item in [Item::CookingRack, Item::Bark, Item::FireDrill] {
+                fire.use_item(Some(Stack::new(item, 1))).unwrap();
+            }
+            assert!(matches!(
+                fire.use_item(Some(ingredient)),
+                Ok((CampTransfer::Consume, _))
+            ));
+            assert!(fire.use_item(Some(ingredient)).is_err());
+            for _ in 0..ROAST_SECONDS - 1 {
+                fire.tick_second(false);
+            }
+            assert_eq!(fire.grilled_food(), Some(input));
+            fire.tick_second(false);
+            assert_eq!(fire.grilled_food(), Some(output));
+            assert!(
+                matches!(fire.use_item(None), Ok((CampTransfer::Take(stack), _)) if stack == Stack::new(output, 1))
+            );
+            assert_eq!(fire.grilled_food(), None);
+            assert!(output.is_food() && is_hot_meal(output));
+        }
+    }
 
     #[test]
     fn expanded_burn_duration_tracks_idle_and_cooking_until_the_fire_goes_out() {

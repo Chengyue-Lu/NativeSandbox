@@ -192,6 +192,32 @@ pub fn entries(stone_age: bool, smelter: Option<crate::SmelterModule>) -> Vec<En
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t0_hunting_and_cutting_show_the_actual_portions_in_the_guide() {
+        let rules = entries(true, None);
+        let count = |title, item| {
+            rules
+                .iter()
+                .filter(|rule| rule.title == title)
+                .flat_map(|rule| &rule.parts)
+                .filter(|part| part.role == Role::Product && part.items.contains(&item))
+                .map(|part| part.count)
+                .sum::<u16>()
+        };
+        for (animal, item, portions) in [
+            ("Cow", Item::Beef, 12),
+            ("Cow", Item::RawBeefSteak, 4),
+            ("Sheep", Item::Mutton, 4),
+            ("Sheep", Item::BoneInMutton, 4),
+            ("Pig", Item::Pork, 12),
+            ("Chicken", Item::RawChicken, 2),
+            ("Freshwater fish", Item::Fish, 1),
+        ] {
+            assert_eq!(count(animal, item), portions);
+        }
+        assert_eq!(count("Cut on the board", Item::FishMeat), 2);
+    }
     use crate::{BlockPosition, CraftingStation, SmelterModule};
 
     #[test]

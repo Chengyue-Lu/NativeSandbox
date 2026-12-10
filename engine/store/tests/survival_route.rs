@@ -1726,7 +1726,7 @@ fn stone_age_cutting_board_reopens_loaded_and_yields_a_served_fish_stew_once() {
         Item::StoneKnife,
         "Place a whole fish or bone-in mutton on the board",
     );
-    assert_eq!(count(&game, Item::FishMeat), 1);
+    assert_eq!(count(&game, Item::FishMeat), 2);
     load(
         &mut game,
         Item::BoneInMutton,
