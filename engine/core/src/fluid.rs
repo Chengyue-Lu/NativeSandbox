@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     ops::Bound::{Excluded, Unbounded},
 };
 
@@ -11,6 +11,9 @@ use crate::{
 };
 
 const UPDATES_PER_TICK: usize = 256;
+const READY_RESERVE: usize = UPDATES_PER_TICK / 4;
+const READY_REGION_EDGE: i32 = 16;
+const READY_REGION_BATCH: usize = 8;
 const WATER_DELAY: u64 = 5;
 const LAVA_DELAY: u64 = 30;
 const HORIZONTAL: [[i32; 3]; 4] = [[-1, 0, 0], [0, 0, -1], [0, 0, 1], [1, 0, 0]];
@@ -70,9 +73,114 @@ impl FluidProfile {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct ReadyFluids {
+    regions: BTreeMap<[i32; 2], BTreeSet<(u64, BlockPosition)>>,
+    arrival: HashMap<[i32; 3], u64>,
+    next_arrival: u64,
+}
+
+impl ReadyFluids {
+    fn iter(&self) -> impl Iterator<Item = &BlockPosition> {
+        self.regions
+            .values()
+            .flatten()
+            .map(|(_, position)| position)
+    }
+
+    fn len(&self) -> usize {
+        self.arrival.len()
+    }
+
+    fn contains(&self, position: &BlockPosition) -> bool {
+        self.arrival.contains_key(&position.0)
+    }
+
+    fn insert(&mut self, position: BlockPosition) -> bool {
+        let Entry::Vacant(entry) = self.arrival.entry(position.0) else {
+            return false;
+        };
+        entry.insert(self.next_arrival);
+        self.regions
+            .entry(ready_region(position))
+            .or_default()
+            .insert((self.next_arrival, position));
+        self.next_arrival += 1;
+        true
+    }
+
+    fn remove(&mut self, position: BlockPosition) {
+        let Some(arrival) = self.arrival.remove(&position.0) else {
+            return;
+        };
+        let key = ready_region(position);
+        let region = self.regions.get_mut(&key).expect("ready region exists");
+        region.remove(&(arrival, position));
+        if region.is_empty() {
+            self.regions.remove(&key);
+        }
+    }
+
+    fn take_after(
+        &mut self,
+        last: Option<BlockPosition>,
+        remaining: &mut usize,
+    ) -> Option<BlockPosition> {
+        let last = last.map(ready_region);
+        let current = last
+            .filter(|_| *remaining > 0)
+            .and_then(|key| self.regions.get(&key));
+        let region = match current {
+            Some(region) => region,
+            None => {
+                *remaining = READY_REGION_BATCH;
+                last.and_then(|key| self.regions.range((Excluded(key), Unbounded)).next())
+                    .or_else(|| self.regions.first_key_value())?
+                    .1
+            }
+        };
+        let &(_, position) = region.first().expect("ready region has work");
+        self.remove(position);
+        *remaining -= 1;
+        Some(position)
+    }
+}
+
+impl PartialEq for ReadyFluids {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+
+impl Eq for ReadyFluids {}
+
+impl Serialize for ReadyFluids {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Keep the flat coordinate list and write each region in its service order.
+        serializer.collect_seq(self.iter())
+    }
+}
+
+impl<'de> Deserialize<'de> for ReadyFluids {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut queued = Self::default();
+        for position in Vec::<BlockPosition>::deserialize(deserializer)? {
+            queued.insert(position);
+        }
+        Ok(queued)
+    }
+}
+
+fn ready_region(BlockPosition([x, _, z]): BlockPosition) -> [i32; 2] {
+    [
+        x.div_euclid(READY_REGION_EDGE),
+        z.div_euclid(READY_REGION_EDGE),
+    ]
+}
+
 #[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct FluidTicks {
-    queued: BTreeSet<BlockPosition>,
+    queued: ReadyFluids,
     waiting: BTreeSet<BlockPosition>,
     #[serde(
         default,
@@ -112,7 +220,7 @@ impl FluidTicks {
             tick,
             ..FluidProfile::default()
         };
-        for &position in &self.queued {
+        for &position in self.queued.iter() {
             profile.mark_ready(position);
         }
         self.profile = Some(profile);
@@ -230,17 +338,25 @@ impl FluidTicks {
         let mut retry = Vec::new();
         let mut spread = BTreeMap::new();
         let mut edited = BTreeSet::new();
-        for _ in 0..UPDATES_PER_TICK {
-            let due = self.take_due(tick);
-            let position = match due
-                .map(|(position, _, _)| position)
-                .or_else(|| self.take_ready())
-            {
-                Some(position) => position,
-                None => break,
+        // Serve nearby cells together to avoid rebuilding distant meshes on every update.
+        let mut ready_remaining = 0;
+        for slot in 0..UPDATES_PER_TICK {
+            let ready = (slot >= UPDATES_PER_TICK - READY_RESERVE)
+                .then(|| self.take_ready(&mut ready_remaining))
+                .flatten();
+            let due = if ready.is_none() {
+                self.take_due(tick)
+            } else {
+                None
+            };
+            let Some(position) = ready
+                .or(due.map(|(position, _, _)| position))
+                .or_else(|| self.take_ready(&mut ready_remaining))
+            else {
+                break;
             };
             if let Some((_, _, deadline)) = due {
-                self.queued.remove(&position);
+                self.queued.remove(position);
                 activity.max_overdue_wait = activity.max_overdue_wait.max(tick - deadline);
             }
             activity.examined += 1;
@@ -329,17 +445,8 @@ impl FluidTicks {
         (edits, activity)
     }
 
-    fn take_ready(&mut self) -> Option<BlockPosition> {
-        let next = self
-            .ready_after
-            .and_then(|last| {
-                self.queued
-                    .range((Excluded(last), Unbounded))
-                    .next()
-                    .copied()
-            })
-            .or_else(|| self.queued.first().copied())?;
-        self.queued.remove(&next);
+    fn take_ready(&mut self, remaining: &mut usize) -> Option<BlockPosition> {
+        let next = self.queued.take_after(self.ready_after, remaining)?;
         self.ready_after = Some(next);
         Some(next)
     }
@@ -633,7 +740,7 @@ mod tests {
         fluid.notice(dry, &world);
         let mut activity = FluidActivity::default();
         fluid.observe(&mut activity);
-        assert!(fluid.queued.is_empty());
+        assert_eq!(fluid.queued.len(), 0);
         assert_eq!(activity.skipped_notices, 11);
 
         fluid.notice(edge, &world);
@@ -651,14 +758,42 @@ mod tests {
         let low = BlockPosition([0, 0, 0]);
         let high = BlockPosition([5, 0, 0]);
         let mut fluid = FluidTicks::default();
-        fluid.queued.extend([low, high]);
-        assert_eq!(fluid.take_ready(), Some(low));
+        let mut remaining = 0;
+        fluid.queued.insert(low);
+        fluid.queued.insert(high);
+        assert_eq!(fluid.take_ready(&mut remaining), Some(low));
         for _ in 0..10 {
             fluid.queued.insert(low);
-            assert_eq!(fluid.take_ready(), Some(high));
+            assert_eq!(fluid.take_ready(&mut remaining), Some(high));
             fluid.queued.insert(high);
-            assert_eq!(fluid.take_ready(), Some(low));
+            assert_eq!(fluid.take_ready(&mut remaining), Some(low));
         }
+    }
+
+    #[test]
+    fn busy_region_and_due_work_leave_budget_for_a_separate_waterway() {
+        let mut fluid = FluidTicks::default();
+        for y in 0..256 {
+            fluid.queued.insert(BlockPosition([-17, y, 0]));
+        }
+        let other = BlockPosition([-1, 0, 0]);
+        fluid.queued.insert(other);
+        let mut remaining = 0;
+        for y in 0..READY_REGION_BATCH as i32 {
+            assert_eq!(
+                fluid.take_ready(&mut remaining),
+                Some(BlockPosition([-17, y, 0]))
+            );
+        }
+        assert_eq!(fluid.take_ready(&mut remaining), Some(other));
+        fluid.queued.insert(other);
+        let due = (0..UPDATES_PER_TICK as i32).map(|x| BlockPosition([x, 0, 0]));
+        fluid.deferred.insert(1, due.collect());
+        let world = World::<DenseSection>::new([other.split().0]);
+        let (_, activity) = fluid.updates(&world, 1, |_| false);
+        assert_eq!(activity.examined, UPDATES_PER_TICK);
+        assert_eq!(fluid.deferred[&1].len(), READY_RESERVE);
+        assert!(!fluid.queued.contains(&other));
     }
 
     #[test]

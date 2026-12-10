@@ -492,6 +492,31 @@ python -u tools/pressure/run.py artifacts/runs/flow-queue-next --group target --
 
 开源对照中，Lithium 对流体状态判断和计划 Tick 的容器采用更廉价的读取与比较，Paper 对每 Tick 的流体处理量单独设置预算。两点分别作为减少入队前的无效工作、保留可测量预算的参考。 [Lithium 实现说明](https://github.com/CaffeineMC/lithium/blob/develop/lithium-fabric-mixin-config.md) · [Paper 流体 Tick 补丁](https://github.com/PaperMC/Paper/blob/main/paper-server/patches/sources/net/minecraft/server/level/ServerLevel.java.patch)
 
+## 流体区域轮转
+
+普通候选按水平 `16×16` 的调度区域轮转。单次取同一片区域至多八项，片内按入队顺序求值。每 Tick 仍最多求值 256 项，末 64 项优先取普通候选，有余量时让到期任务继续执行。流向、延时和成岩条件沿用原实现。SQLite 仍写入坐标列表，再按列表顺序恢复区域内部队列。 [调度代码](engine/core/src/fluid.rs#L77)
+
+复用 DX12、256 格视野、512 格渲染准备距离和 4 GiB 进程上限。联动场景有 128 个圆石槽和各 1,000 个熔炉、漏斗、箱体及初始掉落物。以下按同一档的候选面积命名，实际搭建面积按方形向上取整。每轮预热 15 秒，A/B 采样 25 秒，较大档采样 40 秒。
+
+| 工况 | 成岩次数 | 平均 FPS | 快转 P99 | Tick P99 | 结束积压 |
+|---|---:|---:|---:|---:|---:|
+| 3 万格，主线基线 | 82 | 164.1 | 6.93 ms | 3.91 ms | 7,536 |
+| 3 万格，区域轮转 | 467 | 163.9 | 7.19 ms | 3.96 ms | 11,281 |
+| 6 万格，区域轮转 | 636 | 163.8 | 7.32 ms | 4.14 ms | 34,172 |
+| 10 万格，区域轮转 | 441 | 164.1 | 7.40 ms | 4.42 ms | 75,168 |
+
+3 万格逐格轮转的试验版有 473 次成岩，快转 P99 达到 11.29 ms，最大网格上传耗时为 7.83 ms。改为八项一批后，快转 P99 回到目标以内。3 万格基线的最后一次成岩在 Tick 500，最终版推进到 Tick 799，采样结束是 Tick 800。6 万和 10 万格的最后一次成岩在 Tick 1075 和 1085，采样结束是 Tick 1100。三档最终版均无模拟 Tick 积压，均通过存档重开与物料核对。 [3 万基线](artifacts/runs/fluid-fairness-before/target-chests-1000-sync-25-fluid-30000/summary.json) · [逐格试验](artifacts/runs/fluid-fairness-after/target-chests-1000-sync-25-fluid-30000/summary.json) · [3 万复测](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-25-fluid-30000/summary.json) · [6 万复测](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-40-fluid-60000/summary.json) · [10 万复测](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-40-fluid-100000/summary.json)
+
+10 万格为现有压测入口的最高档。实际面积 100,489 格，进程提交峰值约 1.54 GiB。普通队列最大等待为 23.70 秒，大水域的处理量仍受预算约束。这个结果确认了该档的呈现、模拟 Tick 和独立圆石槽进度，持续水域的排空需结合停供样本判断。
+
+3 万格停供 A/B 在采样第 20 秒开始撤除 2,252 个源格，撤完后都观察了 18.2 秒。期末积压从基线的 25,092 项变为 25,652 项，两组都还在退水。区域轮转在整段采样的成岩次数为 445，基线为 98。全程帧间隔 P99 从 7.28 ms 变为 7.66 ms，快转 P99 从 7.20 ms 变为 8.84 ms，超过 8.33 ms 门槛。两组模拟 Tick 均无积压。 [停供基线](artifacts/runs/fluid-fairness-before/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [停供复测](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json)
+
+```powershell
+cargo build --release --locked -p engine-client
+cargo build --release --locked -p engine-store --example baseline
+python -X utf8 tools/pressure/run.py artifacts/runs/fluid-fairness-recheck --group target --load chests --count 1000 --timing sync --seconds 40 --stress fluid --quantity 100000
+```
+
 ## 本轮诊断样本
 
 本轮六阶段基线的工作区 76 项测试、格式和严格 Clippy 均通过。窗口回归使用独立存档完成，并用同一存档在 DX12 与 Vulkan 呈现、缩放和重开。
