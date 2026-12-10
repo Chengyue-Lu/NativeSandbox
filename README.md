@@ -48,9 +48,20 @@ cargo build --release --locked -p engine-client
 .\target\release\engine-client.exe --world artifacts/runs/wildlife-review/cow.sqlite3 --capture-frame artifacts/runs/wildlife-review/cow.png --view-radius 2 --render-radius 2
 ```
 
-生成频率的对照样本取 32 个新世界，从出生位置模拟前 41 Tick。寒地针叶林样本为 6–21 只，温带草地样本为 8–18 只，沙漠样本为 0–2 只，其中 2 个沙漠样本在该调查范围内未生成动物。当前按调查过的格子保留生成记录，后续再分别走查适生地和猎捕后的自然补群频率。 [出生阶段计数](artifacts/runs/wildlife-population-baseline/first-world.csv)
-
 新世界的玩家背包初始化放入一件「应急口粮」作为占位。带 26.3 资源时图标使用本地曲奇贴图，食用效果随食品方案确定。
+
+#### 野群生成与自然补群
+
+首次探索按 16×16 地表分段调查一次。对照 1.12.2 的世界生成代码和 26.3 的群系生成表，陆生动物先按群系抽取物种，再为同种动物寻找草地与可站空间。温带草地、林地、寒地林按羊、猪、鸡、牛权重 12∶10∶10∶8 抽取，每段 10% 尝试生成一群，目标 4 只。灌丛和干燥河岸沿用该物种池，尝试率分别为 5% 和 8%。高山草甸尝试 2–4 只羊，低地雪原、沙漠和裸岩峰没有这四类陆生动物的生成项。淡水鱼按 26.3 鲑鱼的 1–5 只规模单独抽取，每个分段有 50% 的鱼群尝试率，候选点要位于天然水域，且当前有至少两格水深和相邻水格。 [1.12.2 生成代码](../references/minecraft-1.12.2/sources/server/net/minecraft/world/WorldEntitySpawner.java) · [26.3 群系数据档案](../references/minecraft-26.3/client.jar) · [26.3 发行说明](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-3)
+
+自然补群使用项目试验值。每次猎捕或捕捞记录原群的缺额，仍有存员时从最后一次猎捕等 2 个游戏日，猎空则等 3 个游戏日。之后原生境仍适合且生成点距玩家水平 24–64 格时，每群每游戏日至多补 1 只。缺额和到期时间随存档保存。旧存档保留既有个体与已调查分段，登记过原群位置的新个体才参与补群。
+
+同一批 32 个种子出生活动 41 Tick 后，7 个温带草地样本有 4–12 只，3 个林地样本有 12–16 只，8 个寒地林样本有 0–28 只，4 个沙漠样本均为 0。计数包含附近交界地貌和水域。回放用真实捕捞操作、SQLite 重开及第 1 日与第 3 日检查点验证补鱼。单元测试覆盖依然成群与猎空的不同冷却、玩家距离、逾期只回补 1 只及水位下降。 [改动前样本](artifacts/runs/wildlife-population-baseline/first-world.csv) · [改动后样本](artifacts/runs/wildlife-population-sample/first-world.csv) · [验收记录](artifacts/runs/wildlife-population-verified/verified.json)
+
+```powershell
+cargo test --locked -p engine-core wildlife
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/wildlife-replay-new
+```
 
 ### 农业材质展示场
 

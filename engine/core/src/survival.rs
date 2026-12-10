@@ -1209,7 +1209,7 @@ impl Survival {
             .target_animal(player, world, tick)
             .filter(|animal| animal.id == id)
             .ok_or("Animal is out of reach")?;
-        if let Some(animal) = self.wildlife.strike(id) {
+        if let Some(animal) = self.wildlife.strike(id, tick) {
             sounds.push(animal.sound(tick, AnimalSound::Death));
             let at = BlockPosition(animal.center_at(tick).map(|value| value.floor() as i32));
             self.spawn_drop(at, Stack::new(animal.kind.meat(), 1), 10);

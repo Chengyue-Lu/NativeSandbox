@@ -341,6 +341,7 @@ fn replay_animals(game: &mut Game, directory: &Path) -> Result<Value, Box<dyn st
             .iter()
             .any(|drop| drop.stack.item == Item::Fish)
     );
+    let recovery = replay_fish_recovery(game, fish, directory)?;
     let chicken = aim_animal(game, AnimalKind::Chicken)?;
     save_frame(game, directory, "chicken")?;
     let mut heard_egg = false;
@@ -362,8 +363,73 @@ fn replay_animals(game: &mut Game, directory: &Path) -> Result<Value, Box<dyn st
     aim_animal(game, AnimalKind::Pig)?;
     save_frame(game, directory, "pig")?;
     Ok(
-        json!({"milk": cow.id, "wool": sheep.id, "fish": fish.id, "egg": chicken.id,
+        json!({"milk": cow.id, "wool": sheep.id, "fish": fish.id, "egg": chicken.id, "fish_recovery": recovery,
         "sound_events": ["entity.cow.milk", "entity.sheep.shear", "entity.salmon.death", "entity.chicken.egg"]}),
+    )
+}
+
+fn replay_fish_recovery(
+    game: &Game,
+    fish: Animal,
+    directory: &Path,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let mut store = WorldStore::open(&directory.join("fish-depleted.sqlite3"))?;
+    store.save(game)?;
+    let mut review = store.load()?.ok_or("missing save after fishing")?;
+    assert_eq!(review.snapshot(), game.snapshot());
+    let [x, _, z] = fish.position.0;
+    let mut shore = None;
+    for (x, z) in [(x + 35, z), (x - 35, z), (x, z + 35), (x, z - 35)] {
+        let Some(surface) = review
+            .terrain_preview()
+            .and_then(|preview| preview.geology_surface(x, z))
+        else {
+            continue;
+        };
+        if !surface.wet && visit(&mut review, x, z, surface.height).is_ok() {
+            shore = Some([x, z]);
+            break;
+        }
+    }
+    let shore = shore.ok_or("missing dry shore for fish recovery")?;
+    for _ in 0..41 {
+        review.step(Motion::default(), &[]);
+    }
+    let ids = |world: &Game| {
+        world
+            .survival()
+            .unwrap()
+            .animals()
+            .iter()
+            .filter(|animal| animal.kind == AnimalKind::Fish)
+            .map(|animal| animal.id)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = ids(&review);
+    assert!(!before.contains(&fish.id));
+    let mut observations = Vec::new();
+    for (day, expected) in [(1, 0), (3, 1)] {
+        let mut snapshot = review.snapshot();
+        snapshot.tick = game.tick() + day * WORLD_DAY_TICKS + 60;
+        review = Game::restore(snapshot)?;
+        let prior = ids(&review);
+        for _ in 0..41 {
+            review.step(Motion::default(), &[]);
+        }
+        let added = ids(&review).difference(&prior).count();
+        assert_eq!(added, expected, "fish recovery on day {day}");
+        observations.push(json!({"day": day, "added": added}));
+    }
+    let after = ids(&review);
+    let mut store = WorldStore::open(&directory.join("fish-recovered.sqlite3"))?;
+    store.save(&review)?;
+    review = store.load()?.ok_or("missing save after fish recovery")?;
+    for _ in 0..41 {
+        review.step(Motion::default(), &[]);
+    }
+    assert_eq!(ids(&review), after);
+    Ok(
+        json!({"shore": shore, "removed_id": fish.id, "checks": observations, "new_ids": after.difference(&before).collect::<Vec<_>>() }),
     )
 }
 
