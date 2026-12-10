@@ -341,7 +341,9 @@ impl<S: SectionStorage> World<S> {
         position: BlockPosition,
     ) -> Option<FluidState> {
         if let Some(water) = &self.finite_water {
-            FluidState::finite_water(water.units(position))
+            water
+                .liquid(position)
+                .and_then(|(kind, units)| FluidState::finite(kind, units))
         } else {
             section.fluid(index)
         }
@@ -389,22 +391,55 @@ impl<S: SectionStorage> World<S> {
             .set_outlet(position, open)
     }
 
+    pub(crate) fn pour_finite_lava(
+        &mut self,
+        position: BlockPosition,
+        units: u8,
+        changed_sections: &mut BTreeSet<SectionPosition>,
+    ) -> Result<(), &'static str> {
+        if self.block(position) != Some(AIR) {
+            return Err("Lava dose needs empty terrain");
+        }
+        self.finite_water
+            .as_mut()
+            .ok_or("Open a finite fluid lab")?
+            .pour_lava(position, units)?;
+        changed_sections.insert(position.split().0);
+        Ok(())
+    }
+
     pub(crate) fn step_finite_water(
         &mut self,
         tick: u64,
+        occupied: impl Fn(BlockPosition) -> bool,
         changed_sections: &mut BTreeSet<SectionPosition>,
-    ) -> (usize, Vec<BlockPosition>) {
+    ) -> crate::finite_water::FiniteStep {
         let Some(mut water) = self.finite_water.take() else {
-            return (0, Vec::new());
+            return crate::finite_water::FiniteStep::default();
         };
-        let (changed, presence_changed) = water.step(
+        let step = water.step(
             tick,
             |at| self.terrain_block(at) == Some(AIR),
             |at| self.bounds.is_none_or(|bounds| !bounds.contains(at)),
+            occupied,
         );
+        if !step.rocks.is_empty() {
+            let edits: Vec<_> = step
+                .rocks
+                .iter()
+                .map(|&position| BlockEdit {
+                    position,
+                    state: crate::content::COBBLESTONE,
+                })
+                .collect();
+            changed_sections.extend(
+                self.apply(&edits)
+                    .expect("Cooling occupied resident liquid cells"),
+            );
+        }
         self.finite_water = Some(water);
-        changed_sections.extend(changed.iter().map(|position| position.split().0));
-        (changed.len(), presence_changed)
+        changed_sections.extend(step.changed.keys().map(|position| position.split().0));
+        step
     }
 
     pub(crate) fn accepts_terrain_edit(&self, edit: BlockEdit) -> bool {

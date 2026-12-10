@@ -42,7 +42,7 @@ cargo run --release --locked -p engine-store --example agriculture_gallery -- ar
 
 全工作区 256 项 Release 测试通过。种子 1122 的农业生态回放与农业验收版逐字段一致。新建普通世界和有限水世界分别确认 SQLite 版本 2 和 3。DX12 复拍了耕地、稻田水槽、牛和薄水排空。 [测试日志](artifacts/runs/fluid-agriculture-integration/post-gravity/workspace-tests.log) · [回放对照](artifacts/runs/fluid-agriculture-integration/post-gravity/replay-comparison.json) · [耕地实拍](artifacts/runs/fluid-agriculture-integration/gallery/farmland.png) · [稻田水槽实拍](artifacts/runs/fluid-agriculture-integration/gallery/irrigation.png)
 
-有限水跳过竖井中的薄层裁剪。14 格竖井中的 56 份水全部进入出口，封闭水柱落到底后保持原水量。池子仍在 139 Tick 排空，回收从 1,823 份增至 1,836 份，封闭池保存 2,050 份。16 格的薄水回放仍在开口后 48 Tick 排空，128 份中回收 59 份，裁剪 69 份。保存重开后结果一致。固定实验场在本候选验证有限水。有限岩浆和双流体成岩进入下一轮联合验证。 [旧规则复现](artifacts/runs/fluid-agriculture-integration/post-gravity/gravity-before.log) · [重力回归](artifacts/runs/fluid-agriculture-integration/post-gravity/gravity-after.log) · [流体回放](artifacts/runs/fluid-agriculture-integration/post-gravity/finite-water/verified.json) · [双流体联合方案](../mc_native_plan_v0.2/architecture/06_simulation.md#有限水与有限岩浆的联合方案)
+有限水跳过竖井中的薄层裁剪。14 格竖井中的 56 份水全部进入出口，封闭水柱落到底后保持原水量。池子仍在 139 Tick 排空，回收从 1,823 份增至 1,836 份，封闭池保存 2,050 份。16 格的薄水回放仍在开口后 48 Tick 排空，128 份中回收 59 份，裁剪 69 份。保存重开后结果一致。 [旧规则复现](artifacts/runs/fluid-agriculture-integration/post-gravity/gravity-before.log) · [重力回归](artifacts/runs/fluid-agriculture-integration/post-gravity/gravity-after.log) · [流体回放](artifacts/runs/fluid-agriculture-integration/post-gravity/finite-water/verified.json) · [有限双流体联测](#有限双流体联测)
 
 ```powershell
 cargo test --workspace --release --locked
@@ -648,11 +648,24 @@ cargo build --release --locked -p engine-client
 
 自动回放同 Tick 从两路送出 32 和 48 份水，合流格收到 80 份。封闭的 16 格各保有 8 份薄水，开口后 48 Tick 全部退去，出口收集 58 份，薄层裁剪 70 份。另一对池子中，有出口侧开闸后 139 Tick 排空，封闭侧保持 2,050 份。回放逐 Tick 核对水量，排水中途保存重开后终态一致。 [验收数据](artifacts/runs/finite-water-threshold-final-2026-12-10/verified.json) · [薄水静止](artifacts/runs/finite-water-threshold-final-2026-12-10/sheet-closed.png) · [开口排空](artifacts/runs/finite-water-threshold-final-2026-12-10/sheet-drained.png) · [两池对照](artifacts/runs/finite-water-threshold-final-2026-12-10/settled.png)
 
+### 有限双流体联测
+
+每格容量 128 份。试验先查实际接触的岩浆是否满 64 份，再查同一接触水格是否满 16 份。侧向接触或水从上方到达时，在岩浆格结成圆石，水格扣 16 份。岩浆落到水中时，在水格结成圆石，原水格的份数全部列入冷却耗水。全额转化的岩浆和耗水分别对账。岩浆每 6 Tick 尝试移动一次，侧向一轮总量最多 32 份。两种流体共用预留、容量和提交规则。
+
+复跑使用新目录。客户端打开 `mixed-checkpoint.sqlite3` 可继续观察，调试入口 `control lava-pour X Y Z UNITS` 一次注入 1–128 份，`control status` 分别显示两套账本。
+
+```powershell
+cargo run --release --locked -p engine-store --example finite_water_lab -- artifacts/runs/finite-lava-local
+cargo test --release --locked --workspace
+```
+
+同一场景覆盖薄水补足、薄岩浆补足、双路汇水、跨分段下落、重力与侧向抢格、同一水格供给两边、墙隔开和岩浆排出。150 Tick 后全场恰有 7 个预定的圆石格，岩浆下落成岩发生在第 103 Tick。正序和逆序注入得到相同结果，SQLite 保存重开后逐 Tick 一致。另测了岩浆挡住排水路径时的薄水保留、同 Tick 补水和耗水时的湿度通知、成岩替换水格后的耕地退湿。 [回放结果](artifacts/runs/finite-lava/recheck/mixed-verified.json) · [DX12 下落中](artifacts/runs/finite-lava/mixed-before.png) · [DX12 稳定后](artifacts/runs/finite-lava/mixed-settled.png) · [259 项 Release 测试](artifacts/runs/finite-lava/workspace-tests.log)
+
 ## 方块与流体分层
 
 常规水和岩浆在驻留分段里使用独立液体层，每个液体槽占一字节，干分段无需该层。水源、流动等级及水下植物仍能通过兼容查询投影成现有素材和交互所需的状态。地形查询只返回方块，`World::water_presence` 则统一读取常规水和有限水，并保留未加载区域的未知结果。
 
-SQLite 版本 2 将液体种类及坐标写在地形索引之外，版本 1 的旧液体状态在读取后转换，保存时升级。精细有限水的存档版本 3 记录内部精度、待确认坐标和到期 Tick，读取原有每格 8 单位的有限水存档时按比例转换水量和账本。原有生成与控制参数沿用现有编号。
+SQLite 版本 2 将液体种类及坐标写在地形索引之外，版本 1 的旧液体状态在读取后转换，保存时升级。精细有限水的存档版本 3 记录内部精度、待确认坐标和到期 Tick，读取原有每格 8 单位的有限水存档时按比例转换水量和账本。有限岩浆实验场使用版本 4，额外保存岩浆存量、回收、冷却和耗水账本。
 
 ### 流体与耕地联测
 

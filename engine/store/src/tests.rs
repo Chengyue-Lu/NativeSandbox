@@ -155,7 +155,7 @@ fn a_legacy_finite_water_save_scales_the_volume_and_ledger_together() {
         .connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(version, FINITE_WATER_SCHEMA_VERSION);
     let restored = store.load().unwrap().unwrap();
     assert_eq!(
         restored

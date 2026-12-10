@@ -704,8 +704,8 @@ fn liquid_height(
         == Some(kind)
     {
         1.0
-    } else if let Some(water) = world.finite_water() {
-        f32::from(water.units(pos)) / f32::from(crate::WATER_CAPACITY)
+    } else if let Some((_, units)) = world.finite_water().and_then(|liquid| liquid.liquid(pos)) {
+        f32::from(units) / f32::from(crate::WATER_CAPACITY)
     } else {
         f32::from(level + 3) / 9.0
     }

@@ -45,7 +45,15 @@ impl FluidState {
     }
 
     pub fn finite_water(units: u8) -> Option<Self> {
-        Self::from_code(units.div_ceil(crate::WATER_UNITS_PER_DOSE))
+        Self::finite(FluidKind::Water, units)
+    }
+
+    pub fn finite(kind: FluidKind, units: u8) -> Option<Self> {
+        let level = units.div_ceil(crate::WATER_UNITS_PER_DOSE);
+        Self::from_code(match kind {
+            FluidKind::Water => level,
+            FluidKind::Lava => (level.div_ceil(2) * 2) | LAVA,
+        })
     }
 
     /// Decode the historic block representation used by generators and editing commands.

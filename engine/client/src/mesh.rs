@@ -651,7 +651,7 @@ fn capture_finite_water(
     let origin = section.origin().0;
     let min_x = origin[0].saturating_sub(padding);
     let max_x = origin[0].saturating_add(SECTION_EDGE + padding - 1);
-    for (position, units) in water.cells_in_x(min_x, max_x) {
+    for (position, kind, units) in water.liquid_cells_in_x(min_x, max_x) {
         let local: [i64; 3] = std::array::from_fn(|axis| {
             i64::from(position.0[axis]) - i64::from(origin[axis]) + i64::from(padding)
         });
@@ -662,7 +662,7 @@ fn capture_finite_water(
             let index = Halo::linearize(local.map(|value| value as u32)) as usize;
             depths[index] = units;
             cells[index] =
-                Cell(engine_core::FluidState::finite_water(units).map(|fluid| fluid.project(AIR)));
+                Cell(engine_core::FluidState::finite(kind, units).map(|fluid| fluid.project(AIR)));
         }
     }
     Some(depths)
@@ -938,7 +938,13 @@ fn fluid_corner_height(
             if let Some(state) = cells[index].0 {
                 let height = finite_water.map_or_else(
                     || kind.strength(state) as f32 / 9.0,
-                    |depths| f32::from(depths[index]) / f32::from(WATER_CAPACITY),
+                    |depths| {
+                        if FluidKind::at(state) == Some(kind) {
+                            f32::from(depths[index]) / f32::from(WATER_CAPACITY)
+                        } else {
+                            0.0
+                        }
+                    },
                 );
                 if height > 0.0 {
                     let weight = if height >= 0.8 { 10.0 } else { 1.0 };

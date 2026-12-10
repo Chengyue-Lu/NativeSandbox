@@ -230,6 +230,86 @@ fn discarded_thin_water_only_wets_farmland_if_two_inputs_reach_the_threshold() {
     check(true);
 }
 #[test]
+fn finite_lava_cooling_notifies_farmland_after_a_water_cell_is_replaced() {
+    use engine_core::{
+        FiniteWaterSnapshot, MIN_COOLING_LAVA, SectionPosition, SoundCue, WORLD_DAY_TICKS,
+        content::{COBBLESTONE, farmland_moisture},
+    };
+    let water = BlockPosition([10, 1, 9]);
+    let lava = BlockPosition([10, 2, 9]);
+    let soil = BlockPosition([11, 1, 9]);
+    let mut fixture = Game::survival_world(1122).snapshot();
+    fixture.survival = Some(engine_core::Survival::new(1122));
+    fixture.sections = [(
+        SectionPosition::new([0, 0, 0]).unwrap(),
+        vec![AIR; SECTION_BLOCKS],
+    )]
+    .into_iter()
+    .collect();
+    fixture.player.feet = [4.5, 1.0, 4.5];
+    fixture.finite_water = Some(FiniteWaterSnapshot::default());
+    let mut put = |position: BlockPosition, state| {
+        let (section, index) = position.split();
+        fixture.sections.get_mut(&section).unwrap()[index.offset()] = state;
+    };
+    for x in 0..16 {
+        for z in 0..16 {
+            put(BlockPosition([x, 0, z]), STONE);
+        }
+    }
+    for at in [
+        BlockPosition([9, 1, 9]),
+        BlockPosition([10, 1, 8]),
+        BlockPosition([10, 1, 10]),
+    ] {
+        put(at, STONE);
+    }
+    put(soil, FARMLAND);
+    let mut game = Game::restore(fixture).unwrap();
+    let feed = |units| {
+        Action::Control(ControlAction::SetWaterFeed {
+            position: water,
+            units,
+        })
+    };
+    let moisture = |game: &Game| farmland_moisture(game.world().terrain_block(soil).unwrap());
+    assert_eq!(
+        game.step(Motion::default(), &[feed(1)])
+            .water_presence_changed,
+        [water]
+    );
+    assert_eq!(moisture(&game), Some(7));
+    game.step(Motion::default(), &[feed(0)]);
+    let pour = Action::Control(ControlAction::PourFiniteLava {
+        position: lava,
+        units: MIN_COOLING_LAVA,
+    });
+    assert!(matches!(
+        game.step(Motion::default(), &[pour]).outcomes.as_slice(),
+        [Outcome::Control(Ok(_))]
+    ));
+    let reaction = (0..32)
+        .find_map(|_| {
+            let step = game.step(Motion::default(), &[]);
+            (step.fluids.rock == 1).then_some(step)
+        })
+        .unwrap();
+    assert_eq!(reaction.water_presence_changed, [water]);
+    assert!(
+        reaction
+            .sounds
+            .iter()
+            .any(|sound| sound.position == water && sound.cue == SoundCue::Fizz)
+    );
+    assert_eq!(game.world().terrain_block(water), Some(COBBLESTONE));
+    assert_eq!(game.world().water_presence(water), Some(false));
+    for _ in 0..WORLD_DAY_TICKS / 24 {
+        game.step(Motion::default(), &[]);
+    }
+    assert_eq!(moisture(&game), Some(6));
+}
+
+#[test]
 fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
     use engine_core::{
         WORLD_DAY_TICKS,

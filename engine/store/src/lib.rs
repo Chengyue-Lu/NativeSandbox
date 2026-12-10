@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 type StoreResult<T> = Result<T, Box<dyn std::error::Error>>;
 const SECTION_SCHEMA_VERSION: i64 = 2;
-const SCHEMA_VERSION: i64 = 3;
+const FINITE_WATER_SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const CURRENT_REVISION: &str = "SELECT revision FROM world WHERE singleton=1";
 
 #[derive(Serialize, Deserialize)]
@@ -253,10 +254,10 @@ impl WorldStore {
     ) -> StoreResult<i64> {
         let start = Instant::now();
         let snapshot = game.snapshot();
-        let schema = if snapshot.finite_water.is_some() {
-            SCHEMA_VERSION
-        } else {
-            SECTION_SCHEMA_VERSION
+        let schema = match &snapshot.finite_water {
+            Some(liquids) if liquids.lava.is_some() => SCHEMA_VERSION,
+            Some(_) => FINITE_WATER_SCHEMA_VERSION,
+            None => SECTION_SCHEMA_VERSION,
         };
         let snapshot_us = start.elapsed().as_micros() as u64;
         let metadata_start = Instant::now();

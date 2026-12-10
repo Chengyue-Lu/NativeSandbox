@@ -43,6 +43,10 @@ pub enum ControlAction {
         position: BlockPosition,
         open: bool,
     },
+    PourFiniteLava {
+        position: BlockPosition,
+        units: u8,
+    },
     EditTerrain(TerrainEdit),
     GiveDirectItem {
         item: Item,
@@ -913,6 +917,13 @@ impl Game {
                             .map(|()| "Water outlet set"),
                     )
                 }
+                Action::Control(ControlAction::PourFiniteLava { position, units }) => {
+                    Outcome::Control(
+                        self.world
+                            .pour_finite_lava(position, units, &mut changed_sections)
+                            .map(|()| "Lava poured"),
+                    )
+                }
                 Action::Control(ControlAction::SetBinLids {
                     open,
                     shard,
@@ -961,10 +972,38 @@ impl Game {
             }
             outcomes.push(outcome);
         }
-        let (finite_water_edits, water_presence_changed) = self
-            .world
-            .step_finite_water(self.tick, &mut changed_sections);
-        fluids.water += finite_water_edits;
+        let finite = self.world.step_finite_water(
+            self.tick,
+            |position| self.player.overlaps(position),
+            &mut changed_sections,
+        );
+        for kind in finite.changed.values() {
+            match kind {
+                FluidKind::Water => fluids.water += 1,
+                FluidKind::Lava => fluids.lava += 1,
+            }
+        }
+        fluids.rock += finite.rocks.len();
+        let distance = |position: BlockPosition| {
+            position
+                .0
+                .into_iter()
+                .zip(self.player.feet)
+                .map(|(cell, feet)| (cell as f32 + 0.5 - feet).powi(2))
+                .sum::<f32>()
+        };
+        if let Some(position) = finite
+            .rocks
+            .into_iter()
+            .filter(|&at| distance(at) < 16.0 * 16.0)
+            .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+        {
+            sounds.push(WorldSound {
+                position,
+                cue: SoundCue::Fizz,
+            });
+        }
+        let water_presence_changed = finite.wetness_changed;
         if self.relay_enabled {
             for count in self.relays.values_mut() {
                 *count = count.saturating_add(1);

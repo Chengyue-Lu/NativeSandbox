@@ -24,7 +24,7 @@ const APPLY_TIMEOUT: Duration = Duration::from_secs(2);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const DOCUMENT_LIMIT: u64 = 4096;
 const WIRE_LIMIT: u64 = MAX_FILE_BYTES as u64 + DOCUMENT_LIMIT;
-const USAGE: &str = "usage: engine-client control list | catalog | [--session ID] status | locate ore iron | give ITEM [COUNT] | pause | resume | step | save | material-reload FILE | resource-reload | render-radius N | terrain-trees normal|sparse | furnace X Y Z | toggle-furnace X Y Z | deploy-smelter X Y Z | module-load FILE | module-unload | water-feed X Y Z UNITS | water-outlet X Y Z open|closed";
+const USAGE: &str = "usage: engine-client control list | catalog | [--session ID] status | locate ore iron | give ITEM [COUNT] | pause | resume | step | save | material-reload FILE | resource-reload | render-radius N | terrain-trees normal|sparse | furnace X Y Z | toggle-furnace X Y Z | deploy-smelter X Y Z | module-load FILE | module-unload | water-feed X Y Z UNITS | water-outlet X Y Z open|closed | lava-pour X Y Z UNITS";
 
 pub(crate) enum Command {
     World(ControlAction),
@@ -123,6 +123,17 @@ impl Request {
                 Self::Command(Command::World(ControlAction::SetWaterOutlet {
                     position: position(x, y, z)?,
                     open,
+                }))
+            }
+            [op, x, y, z, units] if op == "lava-pour" => {
+                let units = units
+                    .as_u64()
+                    .and_then(|value| u8::try_from(value).ok())
+                    .filter(|value| (1..=engine_core::WATER_CAPACITY).contains(value))
+                    .ok_or_else(|| io::Error::other("Lava dose needs 1 to 128 units"))?;
+                Self::Command(Command::World(ControlAction::PourFiniteLava {
+                    position: position(x, y, z)?,
+                    units,
                 }))
             }
             [op, definition] if op == "module-load" => {
@@ -407,6 +418,7 @@ fn response(
         "ok": result.is_ok(),
         "tick": game.tick(),
         "finite_water": game.world().finite_water().map(engine_core::FiniteWater::balance),
+        "finite_lava": game.world().finite_water().map(engine_core::FiniteWater::lava_balance),
         "weather": game.weather(),
         "wildlife": mode.map(|mode| mode.animals()),
         "nutrition": mode.map(|mode| json!({
@@ -632,9 +644,9 @@ pub(crate) fn run_cli(arguments: impl Iterator<Item = OsString>) -> io::Result<(
         [op, x, y, z] if op == "furnace" || op == "toggle-furnace" || op == "deploy-smelter" => {
             json!([op.to_str(), coordinate(x)?, coordinate(y)?, coordinate(z)?])
         }
-        [op, x, y, z, units] if op == "water-feed" => {
+        [op, x, y, z, units] if op == "water-feed" || op == "lava-pour" => {
             json!([
-                "water-feed",
+                op.to_str(),
                 coordinate(x)?,
                 coordinate(y)?,
                 coordinate(z)?,
@@ -708,6 +720,9 @@ mod tests {
             assert_eq!(send(json!(["give", "minecraft:paper", "3"]))["ok"], true);
             assert_eq!(send(json!(["give", "minecraft:pumpkin", "1"]))["ok"], false);
             assert_eq!(send(json!(["give", "minecraft:paper", "0"]))["ok"], false);
+            assert_eq!(send(json!(["lava-pour", 3, 15, 3, 129]))["ok"], false);
+            let wrong_world = send(json!(["lava-pour", 3, 15, 3, 64]));
+            assert_eq!(wrong_world["message"], "Open a finite fluid lab");
             let fixed = send(json!(["terrain-trees", "sparse"]));
             assert_eq!(fixed["ok"], false);
             assert!(fixed["terrain_trees"].is_null());

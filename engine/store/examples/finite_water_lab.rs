@@ -1,10 +1,10 @@
-use std::{env, fs, path::Path};
+use std::{collections::BTreeSet, env, fs, path::Path};
 
 use engine_core::{
     AIR, Action, BlockPosition, BlockState, ControlAction, FiniteWaterSnapshot, Game, GameSnapshot,
-    MIN_FLOWING_WATER, Motion, Outcome, SECTION_BLOCKS, SectionPosition, WATER_CAPACITY,
-    WATER_UNITS_PER_DOSE, WaterBalance,
-    content::{FROSTED_GLASS, STONE},
+    MIN_COOLING_LAVA, MIN_COOLING_WATER, MIN_FLOWING_WATER, Motion, Outcome, SECTION_BLOCKS,
+    SectionIndex, SectionPosition, WATER_CAPACITY, WATER_UNITS_PER_DOSE, WaterBalance,
+    content::{COBBLESTONE, FROSTED_GLASS, FluidKind, STONE},
 };
 use engine_store::WorldStore;
 use serde_json::json;
@@ -29,18 +29,21 @@ fn advance(game: &mut Game, commands: &[Action]) -> usize {
     );
     let water = game.world().finite_water().unwrap();
     let balance = water.balance();
-    let actual: u64 = water
-        .cells_in_x(0, 31)
-        .map(|(position, units)| {
-            assert_eq!(game.world().block(position), Some(AIR));
-            u64::from(units)
-        })
-        .sum();
+    let mut actual = [0_u64; 2];
+    for (position, kind, units) in water.liquid_cells_in_x(i32::MIN, i32::MAX) {
+        assert_eq!(game.world().terrain_block(position), Some(AIR));
+        assert_eq!(game.world().fluid_at(position).unwrap().kind(), kind);
+        assert!((1..=WATER_CAPACITY).contains(&units));
+        actual[usize::from(kind == FluidKind::Lava)] += u64::from(units);
+    }
     assert_eq!(
         balance.supplied,
-        balance.collected + balance.thin_cutoff + actual
+        balance.collected + balance.thin_cutoff + balance.cooling_water + actual[0]
     );
-    assert_eq!(balance.stored, actual);
+    assert_eq!(balance.stored, actual[0]);
+    let lava = water.lava_balance();
+    assert_eq!(lava.supplied, lava.collected + lava.cooled + actual[1]);
+    assert_eq!(lava.stored, actual[1]);
     step.fluid_edits
 }
 
@@ -174,6 +177,226 @@ fn verify_thin_sheet(directory: &Path) -> Result<serde_json::Value, Box<dyn std:
     )
 }
 
+fn verify_mixed_contacts(directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let at = |x, y, z| BlockPosition([x, y, z]);
+    let thin = at(4, 1, 3);
+    let lava_at_thin = at(5, 1, 3);
+    let small_lava = at(10, 1, 3);
+    let deep_water = at(11, 1, 3);
+    let falling_start = at(16, 19, 6);
+    let landing = at(16, 1, 6);
+    let lateral_lava = at(15, 1, 9);
+    let lateral_join = at(16, 1, 9);
+    let lateral_water = at(17, 1, 9);
+    let racing_lava = at(15, 2, 12);
+    let racing_join = at(16, 2, 12);
+    let racing_water = at(16, 3, 12);
+    let shared_water = at(25, 1, 4);
+    let west_lava = at(24, 1, 4);
+    let east_lava = at(26, 1, 4);
+    let walled_lava = at(31, 1, 7);
+    let walled_water = at(33, 1, 7);
+    let outlet_lava = at(38, 1, 4);
+    let outlet = at(39, 1, 4);
+    let joined_coolant = at(6, 1, 14);
+    let joining_lava = at(7, 1, 14);
+    let shelf = at(16, 1, 12);
+    let mut snapshot = Game::courtyard().snapshot();
+    snapshot.relays.clear();
+    snapshot.player.feet = [1.5, 1.0, 0.5];
+    snapshot.sections = (0..3)
+        .flat_map(|x| {
+            (0..2).map(move |y| {
+                (
+                    SectionPosition::new([x, y, 0]).unwrap(),
+                    vec![AIR; SECTION_BLOCKS],
+                )
+            })
+        })
+        .collect();
+    let water = vec![
+        (thin, MIN_COOLING_WATER - 1),
+        (deep_water, 64),
+        (landing, 40),
+        (lateral_water, 64),
+        (racing_water, 64),
+        (shared_water, MIN_COOLING_WATER),
+        (walled_water, WATER_CAPACITY),
+        (at(6, 2, 14), MIN_COOLING_WATER / 2),
+        (at(5, 1, 14), MIN_COOLING_WATER + MIN_COOLING_WATER / 2),
+    ];
+    let lava = [
+        (lava_at_thin, WATER_CAPACITY),
+        (small_lava, MIN_COOLING_LAVA - 1),
+        (falling_start, WATER_CAPACITY),
+        (lateral_lava, WATER_CAPACITY),
+        (racing_lava, WATER_CAPACITY),
+        (west_lava, MIN_COOLING_LAVA),
+        (east_lava, MIN_COOLING_LAVA),
+        (walled_lava, WATER_CAPACITY),
+        (outlet_lava, 64),
+        (joining_lava, MIN_COOLING_LAVA),
+    ];
+    let room: BTreeSet<_> = water
+        .iter()
+        .chain(lava.iter())
+        .map(|&(pos, _)| pos)
+        .chain([lateral_join, racing_join, outlet, joined_coolant])
+        .chain((2..falling_start.0[1]).map(|y| at(16, y, 6)))
+        .collect();
+    for x in 0..48 {
+        for z in 0..16 {
+            put(&mut snapshot, at(x, 0, z), STONE);
+        }
+    }
+    for position in room.iter().copied() {
+        for offset in [[-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]] {
+            let wall = position.checked_offset(offset).unwrap();
+            if !room.contains(&wall) && wall.0[1] <= 4 {
+                put(&mut snapshot, wall, FROSTED_GLASS);
+            }
+        }
+    }
+    put(&mut snapshot, shelf, STONE);
+    put(&mut snapshot, at(15, 1, 12), STONE);
+    snapshot.finite_water = Some(FiniteWaterSnapshot {
+        supplied: water.iter().map(|(_, units)| u64::from(*units)).sum(),
+        volumes: water,
+        outlets: vec![outlet],
+        ..FiniteWaterSnapshot::default()
+    });
+
+    let pour = |position, units| Action::Control(ControlAction::PourFiniteLava { position, units });
+    let mut game = Game::restore(snapshot)?;
+    let mut reversed = Game::restore(game.snapshot())?;
+    let commands: Vec<_> = lava
+        .map(|(position, units)| pour(position, units))
+        .into_iter()
+        .collect();
+    let mut reverse_commands = commands.clone();
+    reverse_commands.reverse();
+    advance(&mut game, &commands);
+    advance(&mut reversed, &reverse_commands);
+    assert_eq!(game.snapshot(), reversed.snapshot());
+    let layer = game.world().finite_water().unwrap();
+    assert_eq!(layer.liquid(lateral_join), Some((FluidKind::Lava, 32)));
+    assert_eq!(layer.liquid(racing_join), Some((FluidKind::Water, 64)));
+    assert_eq!(layer.units(joined_coolant), MIN_COOLING_WATER);
+    assert_eq!(game.world().terrain_block(joining_lava), Some(AIR));
+    assert_eq!(game.world().terrain_block(landing), Some(AIR));
+    assert_eq!(game.world().terrain_block(west_lava), Some(COBBLESTONE));
+    assert_eq!(game.world().terrain_block(east_lava), Some(AIR));
+
+    for _ in 1..18 {
+        advance(&mut game, &[]);
+        advance(&mut reversed, &[]);
+        assert_eq!(game.snapshot(), reversed.snapshot());
+    }
+    assert_eq!(game.world().terrain_block(racing_lava), Some(COBBLESTONE));
+    assert_eq!(game.world().terrain_block(lateral_join), Some(COBBLESTONE));
+    assert_eq!(game.world().terrain_block(joining_lava), Some(COBBLESTONE));
+    for position in [lava_at_thin, small_lava, landing, walled_lava] {
+        assert_eq!(game.world().terrain_block(position), Some(AIR));
+    }
+    let before = game.world().finite_water().unwrap();
+    assert_eq!(before.units(thin), MIN_COOLING_WATER - 1);
+    assert_eq!(
+        before.liquid(small_lava),
+        Some((FluidKind::Lava, MIN_COOLING_LAVA - 1))
+    );
+    let mut view = game.snapshot();
+    view.player.feet = [17.5, 24.0, 1.75];
+    view.player.yaw = std::f32::consts::PI;
+    view.player.pitch = -1.28;
+    save(directory, "mixed-before", &Game::restore(view)?)?;
+    save(directory, "mixed-checkpoint", &game)?;
+    let mut reopened = WorldStore::open(&directory.join("mixed-checkpoint.sqlite3"))?
+        .load()?
+        .ok_or("missing mixed checkpoint")?;
+    assert_eq!(reopened.snapshot(), game.snapshot());
+
+    let expected = BTreeSet::from([
+        lava_at_thin,
+        small_lava,
+        landing,
+        lateral_join,
+        racing_lava,
+        west_lava,
+        joining_lava,
+    ]);
+    let mut land_tick = None;
+    for frame in 0..132 {
+        let commands: &[_] = match frame {
+            0 => &[feed(thin, 1), pour(small_lava, 1)],
+            1 => &[feed(thin, 0)],
+            _ => &[],
+        };
+        advance(&mut game, commands);
+        advance(&mut reopened, commands);
+        assert_eq!(game.snapshot(), reopened.snapshot());
+        if game.world().terrain_block(landing) == Some(COBBLESTONE) {
+            land_tick.get_or_insert(game.tick());
+        }
+    }
+    let actual = game
+        .snapshot()
+        .sections
+        .into_iter()
+        .flat_map(|(section, states)| {
+            SectionIndex::all()
+                .zip(states)
+                .filter(|&(_, state)| state == COBBLESTONE)
+                .map(move |(index, _)| {
+                    section
+                        .origin()
+                        .checked_offset(index.coordinates())
+                        .unwrap()
+                })
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(actual, expected);
+    let layer = game.world().finite_water().unwrap();
+    assert_eq!(layer.units(thin), MIN_COOLING_WATER - 1);
+    assert_eq!(layer.units(deep_water), 64 - MIN_COOLING_WATER);
+    assert_eq!(layer.units(shared_water), 0);
+    assert_eq!(layer.units(landing), 0);
+    assert_eq!(
+        layer.liquid(walled_lava),
+        Some((FluidKind::Lava, WATER_CAPACITY))
+    );
+    assert_eq!(layer.units(walled_water), WATER_CAPACITY);
+    assert!(land_tick.unwrap() > 18);
+    assert_eq!(layer.lava_balance().collected, 64);
+    let report = json!({
+        "cooling_thresholds": { "lava": MIN_COOLING_LAVA, "water": MIN_COOLING_WATER },
+        "cobblestone": actual,
+        "cases": {
+            "shallow_water_then_refilled": lava_at_thin,
+            "small_lava_then_topped_up": small_lava,
+            "coolant_only_after_join": joining_lava,
+            "lava_falls_into_water": landing,
+            "water_falls_next_to_lava": racing_lava,
+            "two_side_flows_contest_empty_cell": lateral_join,
+            "one_water_cell_two_lava_cells": west_lava,
+        },
+        "falling_lava_landed_at_tick": land_tick,
+        "water": layer.balance(),
+        "lava": layer.lava_balance(),
+        "input_order_equal": true,
+        "resume_equal": true,
+    });
+    let mut view = game.snapshot();
+    view.player.feet = [17.5, 24.0, 1.75];
+    view.player.yaw = std::f32::consts::PI;
+    view.player.pitch = -1.28;
+    save(directory, "mixed-settled", &Game::restore(view)?)?;
+    fs::write(
+        directory.join("mixed-verified.json"),
+        serde_json::to_vec_pretty(&report)?,
+    )?;
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let directory = env::args_os()
         .nth(1)
@@ -276,6 +499,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         directory.join("verified.json"),
         serde_json::to_vec_pretty(&report)?,
     )?;
+    verify_mixed_contacts(directory)?;
     println!("{report:#}");
     Ok(())
 }
