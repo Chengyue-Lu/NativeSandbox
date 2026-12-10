@@ -10,6 +10,10 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+mod character_build;
+#[path = "src/character_model.rs"]
+mod character_model;
+
 #[path = "src/block_model.rs"]
 mod block_model;
 
@@ -322,6 +326,11 @@ fn main() {
         other => panic!("unknown visual profile {other}"),
     };
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output path"));
+    println!("cargo:rerun-if-changed=character_build.rs");
+    println!("cargo:rerun-if-changed=src/character_model.rs");
+    if let Err(error) = character_build::build(&assets, &out) {
+        panic!("character asset check failed:\n{error}");
+    }
     if let Err(error) = build_bindings(&assets, &out, strict) {
         panic!("visual asset check failed:\n{error}");
     }

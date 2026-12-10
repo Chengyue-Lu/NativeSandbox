@@ -707,7 +707,7 @@ impl Face {
     pub fn color(&self, light: f32, hurt: f32) -> [f32; 4] {
         let shade = light * (0.64 + 0.34 * self.normal.dot(Vec3::new(-0.36, 0.79, 0.47)).max(0.0));
         let mut tint = self.tint;
-        if (self.tile == SOLID || self.tile >= materials::PLAYER_SKIN_START) && hurt > 0.0 {
+        if (self.tile == SOLID || self.tile >= materials::CHARACTER_MODEL_START) && hurt > 0.0 {
             tint = std::array::from_fn(|i| tint[i] + ([1.0, 0.035, 0.03][i] - tint[i]) * hurt);
         }
         [tint[0] * shade, tint[1] * shade, tint[2] * shade, 1.0]
@@ -769,6 +769,41 @@ impl SkinPart {
     }
 }
 
+fn appearance(skin: PlayerSkin) -> Option<&'static crate::character_model::CharacterModel> {
+    let PlayerSkin::Model(index) = skin else {
+        return None;
+    };
+    crate::character_assets::models().get(index)
+}
+
+fn pivot(skin: PlayerSkin, part: SkinPart, default: Vec3) -> Vec3 {
+    appearance(skin).map_or(default, |model| Vec3::from(model.pivots[part as usize]))
+}
+
+fn append_character_part(
+    faces: &mut Vec<Face>,
+    model: &crate::character_model::CharacterModel,
+    part: SkinPart,
+    transform: impl Fn(Vec3) -> Vec3,
+) {
+    for face in model
+        .faces
+        .iter()
+        .filter(|face| face.joint == part as usize)
+    {
+        let points = face.points.map(|point| transform(Vec3::from(point)));
+        let cross = (points[1] - points[0]).cross(points[2] - points[0]);
+        let normal = cross.try_normalize().unwrap_or(Vec3::from(face.normal));
+        faces.push(Face {
+            points,
+            normal,
+            tint: [0.92; 3],
+            uv: face.uv,
+            tile: materials::CHARACTER_MODEL_START + face.tile,
+        });
+    }
+}
+
 fn skin_part(
     faces: &mut Vec<Face>,
     piece: SkinPart,
@@ -778,6 +813,10 @@ fn skin_part(
     max: [f32; 3],
     [top, bottom]: [f32; 2],
 ) {
+    if let Some(model) = appearance(skin) {
+        append_character_part(faces, model, piece, |point| joint.transform_point3(point));
+        return;
+    }
     let start = faces.len();
     let layer = piece.first_tile(skin);
     box_faces(faces, joint, min, max, [0.92; 3], |normal| {
@@ -854,6 +893,17 @@ fn arm_parts(
             STEEL,
         );
     }
+    if let Some(model) = appearance(skin) {
+        append_character_part(faces, model, piece, |mut point| {
+            if point.y < -UPPER_ARM {
+                point.y += UPPER_ARM;
+                elbow.transform_point3(point)
+            } else {
+                shoulder.transform_point3(point)
+            }
+        });
+        return;
+    }
     skin_part(
         faces,
         piece,
@@ -924,7 +974,7 @@ fn avatar(
         );
     }
     let head = root
-        * Mat4::from_translation(Vec3::new(0.0, 1.241, 0.0))
+        * Mat4::from_translation(pivot(skin, SkinPart::Head, Vec3::new(0.0, 1.241, 0.0)))
         * Mat4::from_rotation_y(turn)
         * Mat4::from_rotation_x(tilt);
     skin_part(
@@ -962,14 +1012,14 @@ fn avatar(
     for hand in Hand::BOTH {
         let side = -hand.side();
         let (item, gesture) = held[hand as usize];
-        let hip = root
-            * Mat4::from_translation(Vec3::new(side * 0.111, 0.653, 0.0))
-            * Mat4::from_rotation_x(side * 0.62 * stride - crouch * 0.17);
         let leg = if hand == Hand::Main {
             SkinPart::RightLeg
         } else {
             SkinPart::LeftLeg
         };
+        let hip = root
+            * Mat4::from_translation(pivot(skin, leg, Vec3::new(side * 0.111, 0.653, 0.0)))
+            * Mat4::from_rotation_x(side * 0.62 * stride - crouch * 0.17);
         skin_part(
             &mut faces,
             leg,
@@ -997,8 +1047,13 @@ fn avatar(
                 STEEL,
             );
         }
+        let arm_part = if hand == Hand::Main {
+            SkinPart::RightArm
+        } else {
+            SkinPart::LeftArm
+        };
         let shoulder = root
-            * Mat4::from_translation(Vec3::new(side * 0.309, 1.220, 0.0))
+            * Mat4::from_translation(pivot(skin, arm_part, Vec3::new(side * 0.309, 1.220, 0.0)))
             * Mat4::from_rotation_z(side * 0.025)
             * Mat4::from_rotation_x(
                 (if item.is_some() { -0.29 } else { -0.04 })
@@ -1124,6 +1179,38 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, item: Item, size: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_appearances_draw_pack_models_and_first_person_sleeves() {
+        let items = HeldItemMeshes::from_pixels(&materials::default_pixels());
+        for (index, model) in crate::character_assets::models().iter().enumerate() {
+            let skin = PlayerSkin::Model(index);
+            let pack = preview([0.3, -0.2], &[None; 4], [None; 2], skin);
+            assert_eq!(pack.len(), model.faces.len());
+            assert!(pack.iter().all(|face| {
+                (materials::CHARACTER_MODEL_START..materials::PLAYER_SKIN_START)
+                    .contains(&face.tile)
+            }));
+            let now = Instant::now();
+            let first_person =
+                Animation::with_skin(skin).view_mesh(1.6, now, 1.0, &[None; 4], 1.0, &items);
+            let arm_faces = model
+                .faces
+                .iter()
+                .filter(|face| face.joint == SkinPart::RightArm as usize)
+                .count();
+            assert!(arm_faces > 0);
+            assert_eq!(first_person.len(), arm_faces * 6);
+            assert!(first_person.iter().all(|vertex| {
+                vertex
+                    .position
+                    .iter()
+                    .all(|coordinate| coordinate.is_finite())
+                    && (materials::CHARACTER_MODEL_START..materials::PLAYER_SKIN_START)
+                        .contains(&vertex.tile)
+            }));
+        }
+    }
 
     #[test]
     fn generated_items_have_front_back_and_only_exposed_texel_edges() {

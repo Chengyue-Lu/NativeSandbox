@@ -17,6 +17,8 @@ mod block_model;
 mod cartography;
 mod catalog;
 mod catalog_data;
+mod character_assets;
+mod character_model;
 mod control;
 mod font;
 mod hud;

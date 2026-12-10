@@ -236,7 +236,9 @@ const STATUS_ART: &[(engine_core::StatusKind, &[u8])] = &[
     ),
 ];
 const BOUND_ICON_START: u32 = STATUS_START + STATUS_ART.len() as u32;
-pub const PLAYER_SKIN_START: u32 = BOUND_ICON_START + crate::visual_assets::ICONS.len() as u32;
+pub(crate) const CHARACTER_MODEL_START: u32 =
+    BOUND_ICON_START + crate::visual_assets::ICONS.len() as u32;
+pub const PLAYER_SKIN_START: u32 = CHARACTER_MODEL_START + crate::character_assets::LAYERS;
 pub const PLAYER_SKIN_TILES: u32 = 6 * 6;
 const PLAYER_SKIN_LAYERS: u32 = 3 * PLAYER_SKIN_TILES;
 pub const TILE_LAYERS: u32 = PLAYER_SKIN_START + PLAYER_SKIN_LAYERS;
@@ -249,6 +251,7 @@ pub enum PlayerSkin {
     Technician,
     Steve,
     Local,
+    Model(usize),
 }
 
 impl PlayerSkin {
@@ -258,17 +261,32 @@ impl PlayerSkin {
             "prospector" => Some(Self::Prospector),
             "technician" => Some(Self::Technician),
             "steve" => Some(Self::Steve),
-            _ => None,
+            id => crate::character_assets::models()
+                .iter()
+                .position(|character| character.id == id)
+                .map(Self::Model),
         }
     }
 
     pub fn next(self, has_steve: bool, has_local: bool) -> Self {
+        let after_models = || {
+            if has_steve {
+                Self::Steve
+            } else if has_local {
+                Self::Local
+            } else {
+                Self::Explorer
+            }
+        };
+        let models = crate::character_assets::models();
         match self {
             Self::Explorer => Self::Prospector,
             Self::Prospector => Self::Technician,
-            Self::Technician if has_steve => Self::Steve,
-            Self::Technician | Self::Steve if has_local => Self::Local,
-            Self::Technician | Self::Steve | Self::Local => Self::Explorer,
+            Self::Technician if !models.is_empty() => Self::Model(0),
+            Self::Model(index) if index + 1 < models.len() => Self::Model(index + 1),
+            Self::Technician | Self::Model(_) => after_models(),
+            Self::Steve if has_local => Self::Local,
+            Self::Steve | Self::Local => Self::Explorer,
         }
     }
 
@@ -279,11 +297,19 @@ impl PlayerSkin {
             Self::Technician => "Technician",
             Self::Steve => "Steve",
             Self::Local => "Local skin",
+            Self::Model(index) => &crate::character_assets::models()[index].name,
         }
     }
 
     pub fn first_tile(self) -> u32 {
-        PLAYER_SKIN_START + self as u32 * PLAYER_SKIN_TILES
+        let slot = match self {
+            Self::Explorer | Self::Model(_) => 0,
+            Self::Prospector => 1,
+            Self::Technician => 2,
+            Self::Steve => 3,
+            Self::Local => 4,
+        };
+        PLAYER_SKIN_START + slot * PLAYER_SKIN_TILES
     }
 }
 
@@ -1140,7 +1166,8 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
             pixels.extend(color);
         }
     }
-    pixels.resize(PLAYER_SKIN_START as usize * TILE_BYTES, 0);
+    pixels.resize(CHARACTER_MODEL_START as usize * TILE_BYTES, 0);
+    pixels.extend_from_slice(crate::character_assets::PIXELS);
     pixels.extend_from_slice(PLAYER_SKIN);
     install_opening_art(&mut pixels);
     for &(item, rgba) in crate::visual_assets::ICONS {

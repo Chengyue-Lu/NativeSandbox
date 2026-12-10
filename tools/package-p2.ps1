@@ -182,6 +182,10 @@ Start.cmd --world worlds\review.sqlite3 --seed 1122
     $systemRoot = rustc --print sysroot
     if ($LASTEXITCODE -ne 0) { throw 'Could not find the Rust toolchain notices' }
     Copy-Item -LiteralPath (Join-Path $systemRoot 'share\doc\rust\COPYRIGHT-library.html') -Destination $notices
+    $characterManifest = Join-Path $assetRoot 'characters.json'
+    if (Test-Path -LiteralPath $characterManifest -PathType Leaf) {
+        Copy-Item -LiteralPath $characterManifest -Destination (Join-Path $notices 'characters.json')
+    }
     Copy-Item -LiteralPath (Join-Path $engineAssets 'DEJAVU-LICENSE.txt') -Destination $notices
     Copy-Item -LiteralPath (Join-Path $engineAssets 'NOTO-SANS-SC-OFL.txt') -Destination $notices
     Copy-Item -LiteralPath (Join-Path $engineAssets 'PLAYER-WORKWEAR-CC0.txt') -Destination $notices
@@ -198,6 +202,7 @@ Start.cmd --world worlds\review.sqlite3 --seed 1122
         'DejaVu Sans and DejaVu Sans Bold are covered by licenses/DEJAVU-LICENSE.txt.'
         'Sandbox Catalog Sans is a subset of Noto Sans SC covered by licenses/NOTO-SANS-SC-OFL.txt.'
         'Player workwear uses Kenney Blocky Characters 2.0 (CC0), see licenses/PLAYER-WORKWEAR-CC0.txt.'
+        'Any registered original characters are documented in licenses/characters.json.'
         'Stone Age prototype art sources and licenses are listed in licenses/t0/NOTICE.md.'
         "Symphonia 0.5.5 source is available at $symphoniaSource."
         ''

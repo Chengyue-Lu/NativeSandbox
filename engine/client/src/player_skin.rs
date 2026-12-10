@@ -148,15 +148,19 @@ mod tests {
     #[test]
     fn steve_and_another_import_have_independent_slots_and_cycle_when_loaded() {
         assert_eq!(PlayerSkin::parse("steve"), Some(PlayerSkin::Steve));
-        assert_eq!(
-            PlayerSkin::Technician.next(false, false),
-            PlayerSkin::Explorer
-        );
-        assert_eq!(PlayerSkin::Technician.next(false, true), PlayerSkin::Local);
-        assert_eq!(PlayerSkin::Technician.next(true, true), PlayerSkin::Steve);
-        assert_eq!(PlayerSkin::Steve.next(true, false), PlayerSkin::Explorer);
+        let after_models = |has_steve, has_local| {
+            let mut skin = PlayerSkin::Technician.next(has_steve, has_local);
+            for (index, model) in crate::character_assets::models().iter().enumerate() {
+                assert_eq!(skin, PlayerSkin::Model(index));
+                assert_eq!(PlayerSkin::parse(&model.id), Some(skin));
+                skin = skin.next(has_steve, has_local);
+            }
+            skin
+        };
+        assert_eq!(after_models(false, false), PlayerSkin::Explorer);
+        assert_eq!(after_models(false, true), PlayerSkin::Local);
+        assert_eq!(after_models(true, true), PlayerSkin::Steve);
         assert_eq!(PlayerSkin::Steve.next(true, true), PlayerSkin::Local);
-        assert_eq!(PlayerSkin::Local.next(true, true), PlayerSkin::Explorer);
         assert_eq!(PlayerSkin::Steve.first_tile(), TILE_LAYERS);
         assert_eq!(
             PlayerSkin::Local.first_tile(),

@@ -4701,3 +4701,31 @@ mod icon_tests {
         assert!(critical[0] > 0.0);
     }
 }
+
+#[cfg(test)]
+#[test]
+fn shift_tooltip_uses_registered_item_properties_and_observed_seed_information() {
+    let player = engine_core::Survival::new(1122);
+    let pick: Stack = serde_json::from_str(
+        r#"{"item":"minecraft:stone_pickaxe","count":1,"attributes":{"damage":1}}"#,
+    )
+    .unwrap();
+    let short = item_tooltip(&player, pick, false);
+    assert!(
+        short
+            .iter()
+            .all(|line| !line.text.contains("minecraft:stone_pickaxe"))
+    );
+    let full = item_tooltip(&player, pick, true);
+    assert!(full.iter().any(|line| line.text == pick.definition().id));
+    assert!(full.iter().any(|line| line.text.contains("堆叠上限 1")));
+    assert!(full.iter().any(|line| line.text.contains("耐久")));
+    let seeds = Stack::seeds(
+        engine_core::SeedLine::standard(engine_core::CropKind::Rice),
+        1,
+    );
+    let detail = item_tooltip(&player, seeds, true);
+    assert!(detail.iter().any(|line| line.text.contains("紧邻水格")));
+    assert!(detail.iter().any(|line| line.text.contains("采收成熟作物")));
+    assert!(detail.iter().all(|line| !line.text.contains("丰产迹象")));
+}
