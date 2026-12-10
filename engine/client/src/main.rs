@@ -1535,6 +1535,19 @@ impl App {
 
     fn tick(&mut self, control_action: Option<Action>) {
         let mut actions = std::mem::take(&mut self.input.actions);
+        let transfer_action =
+            self.lookup
+                .pending_transfer
+                .take()
+                .zip(self.inventory)
+                .map(|(id, station)| {
+                    let index = actions.len();
+                    actions.push(Action::Survival(SurvivalAction::Inventory {
+                        station,
+                        action: SlotAction::FillRecipe(id),
+                    }));
+                    index
+                });
         let catalog_action = self.catalog.pending.take().and_then(|grant| {
             if !self.can_grant_catalog() {
                 self.catalog.finish(Err("Not authorized"));
@@ -1648,6 +1661,13 @@ impl App {
                 _ => Err("Catalog grant not executed"),
             };
             self.catalog.finish(result);
+        }
+        if let Some(index) = transfer_action {
+            self.lookup.transfer_feedback = Some(match step.outcomes.get(index) {
+                Some(Outcome::SurvivalMessage("")) => "材料已填入格子",
+                Some(Outcome::SurvivalMessage(message)) => message,
+                _ => "未能填充配方",
+            });
         }
         self.last_step_us =
             start.map(|instant| u64::try_from(instant.elapsed().as_micros()).unwrap_or(u64::MAX));
@@ -2135,7 +2155,7 @@ impl App {
                     let topic = if self.modifiers.shift_key() {
                         self.aimed_lookup()
                     } else {
-                        self.held_items()[0].map(|item| (item, hud::lookup::Tab::Uses))
+                        self.held_items()[0].map(|item| (item.into(), hud::lookup::Tab::Uses))
                     };
                     if let Some((item, tab)) = topic {
                         self.open_pack_lookup(item, tab);
@@ -2230,7 +2250,7 @@ impl App {
         }
         let (cursor, loaded) = self.cursor.zip(self.window.as_ref())?;
         let size = loaded.renderer.size();
-        if station == CraftingStation::Player && hud::catalog_placement(size).contains(cursor)
+        if hud::has_catalog(station) && hud::catalog_placement(size).contains(cursor)
             || self
                 .lookup
                 .panel(hud::lookup_placement(size, station))
@@ -2436,7 +2456,7 @@ impl App {
             .and_then(|view| view.editor.as_ref())
             .map(|editor| hud::MapLayout::new(size).editor_field(editor.focus))
             .or_else(|| {
-                if self.inventory == Some(CraftingStation::Player) {
+                if self.inventory.is_some_and(hud::has_catalog) {
                     self.catalog
                         .editable_rect(hud::catalog_placement(size), self.can_grant_catalog())
                 } else {
@@ -2455,29 +2475,37 @@ impl App {
         }
     }
 
-    fn aimed_lookup(&self) -> Option<(Item, hud::lookup::Tab)> {
+    fn aimed_lookup(&self) -> Option<(hud::lookup::Topic, hud::lookup::Tab)> {
         use engine_core::content::*;
+        use engine_core::guide::CampStation;
         use hud::lookup::Tab;
         let hit = self.game.aim()?;
         let state = self.game.world().block(hit.block)?;
-        Some(match state {
+        let camp = match state {
+            CAMPFIRE_POT..=CAMPFIRE_POT_TWO_LIT => Some(CampStation::Pot),
+            CAMPFIRE_RACK | CAMPFIRE_RACK_LIT => Some(CampStation::Rack),
+            state if is_campfire(state) => Some(CampStation::Fire),
+            _ => None,
+        };
+        if let Some(camp) = camp {
+            return Some((hud::lookup::Topic::Camp(camp), Tab::Uses));
+        }
+        let (item, tab) = match state {
             state if kiln_core(state).is_some() => (Item::KilnCore, Tab::Uses),
             CRAFTING_TABLE => (Item::CraftingTable, Tab::Uses),
             FARM_TABLE => (Item::FarmTable, Tab::Uses),
             STONE_MORTAR => (Item::StoneMortar, Tab::Uses),
             FURNACE => (Item::Furnace, Tab::Uses),
             state if is_cutting_board(state) => (Item::CuttingBoard, Tab::Uses),
-            CAMPFIRE_POT..=CAMPFIRE_POT_TWO_LIT => (Item::CeramicPot, Tab::Uses),
-            CAMPFIRE_RACK | CAMPFIRE_RACK_LIT => (Item::CookingRack, Tab::Uses),
-            state if is_campfire(state) => (Item::BoiledWaterCup, Tab::Obtain),
             CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_COVER | CHARCOAL_EXPOSED => {
                 (Item::Charcoal, Tab::Obtain)
             }
             _ => return None,
-        })
+        };
+        Some((item.into(), tab))
     }
 
-    fn open_pack_lookup(&mut self, item: Item, tab: hud::lookup::Tab) {
+    fn open_pack_lookup(&mut self, item: impl Into<hud::lookup::Topic>, tab: hud::lookup::Tab) {
         let return_to_handbook = std::mem::take(&mut self.handbook.open);
         self.open_inventory(CraftingStation::Player);
         self.lookup.return_to_handbook = return_to_handbook;
@@ -2495,13 +2523,13 @@ impl App {
     fn pointed_lookup_item(&self, station: CraftingStation) -> Option<Item> {
         let (cursor, window) = self.cursor.zip(self.window.as_ref())?;
         let size = window.renderer.size();
-        if let Some(item) = self
-            .lookup
-            .item_at(hud::lookup_placement(size, station), cursor)
+        if let Some(item) =
+            self.lookup
+                .item_at(hud::lookup_placement(size, station), station, cursor)
         {
             return Some(item);
         }
-        if station == CraftingStation::Player
+        if hud::has_catalog(station)
             && let Some(item) = self.catalog.item_at(
                 hud::catalog_placement(size),
                 self.can_grant_catalog(),
@@ -2586,6 +2614,16 @@ impl App {
         self.lookup.close();
         self.lookup.return_to_handbook = false;
         self.recipes_open = false;
+        let worksite = match station {
+            CraftingStation::Table(_) => Some(Item::CraftingTable),
+            CraftingStation::FarmTable(_) => Some(Item::FarmTable),
+            CraftingStation::Mortar(_) => Some(Item::StoneMortar),
+            _ => None,
+        };
+        if let Some(item) = worksite {
+            self.lookup.sync(&self.game);
+            self.lookup.open(item, hud::lookup::Tab::Uses);
+        }
         self.sync_text_ime();
     }
 
@@ -3136,7 +3174,7 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                if self.inventory == Some(CraftingStation::Player)
+                if self.inventory.is_some_and(hud::has_catalog)
                     && !matches!(key, KeyCode::F1 | KeyCode::F2 | KeyCode::F5 | KeyCode::F12)
                     && let Some(loaded) = &self.window
                 {
@@ -3204,7 +3242,7 @@ impl ApplicationHandler for App {
                     view.ime(event);
                 }
             }
-            WindowEvent::Ime(event) if self.inventory == Some(CraftingStation::Player) => {
+            WindowEvent::Ime(event) if self.inventory.is_some_and(hud::has_catalog) => {
                 self.catalog.ime(event);
             }
             WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
@@ -3234,10 +3272,12 @@ impl ApplicationHandler for App {
                     };
                     let station = self.inventory.expect("inventory for mouse wheel");
                     let size = loaded.renderer.size();
-                    if !self
-                        .lookup
-                        .scroll(hud::lookup_placement(size, station), cursor, lines)
-                        && station == CraftingStation::Player
+                    if !self.lookup.scroll(
+                        hud::lookup_placement(size, station),
+                        station,
+                        cursor,
+                        lines,
+                    ) && hud::has_catalog(station)
                     {
                         self.catalog
                             .scroll(hud::catalog_placement(size), cursor, lines);
@@ -3390,10 +3430,12 @@ impl ApplicationHandler for App {
                     if self.kiln_help {
                         return;
                     }
-                    if self
-                        .lookup
-                        .click(hud::lookup_placement(size, station), cursor, right)
-                    {
+                    if self.lookup.click(
+                        hud::lookup_placement(size, station),
+                        station,
+                        cursor,
+                        right,
+                    ) {
                         self.catalog.blur();
                         if self.lookup.back_to_handbook {
                             self.close_inventory();
@@ -3402,7 +3444,7 @@ impl ApplicationHandler for App {
                         }
                         return;
                     }
-                    if station == CraftingStation::Player {
+                    if hud::has_catalog(station) {
                         let placement = hud::catalog_placement(size);
                         let authorized = self.can_grant_catalog();
                         if self.catalog.click(placement, authorized, cursor, !right) {

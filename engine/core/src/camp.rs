@@ -688,7 +688,7 @@ impl Campfire {
 }
 
 pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
-    use crate::guide::{Entry, Method::Processing, Part, Role::*};
+    use crate::guide::{CampStation, Entry, Method::Processing, Part, Role::*, Variant};
     const SOURCE: &str = "camp.rs";
     let mut fire = Entry::from_rule(
         Processing,
@@ -701,14 +701,29 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         ],
     );
     fire.note = "在有支撑的地面堆木棍，放引火料后用引火具点燃。";
+    fire.camp_stations = &[CampStation::Fire, CampStation::Rack, CampStation::Pot];
     entries.push(fire);
 
+    let rack = Part::one(Station, Item::CookingRack, 1);
+    let wood = Part::options(Fuel, CAMP_WOOD, 0);
+    let mut roast = Entry::from_rule(
+        Processing,
+        "Roast on the cooking rack",
+        SOURCE,
+        vec![rack.clone(), wood.clone()],
+    );
+    roast.camp_stations = &[CampStation::Rack];
+    roast.note = "先在火堆上装烤架，把食材放到架上。烤好后用空手取。";
     for &(input, output, seconds) in DIRECT_DISHES {
         let mut parts = vec![Part::one(Input, input, 1), Part::one(Product, output, 1)];
-        let (title, note) = match input {
+        let (title, note, stations) = match input {
             Item::WaterCup => {
                 parts.push(Part::one(Tool, Item::Pebble, 1));
-                ("Boil one cup", "先放热石，再放生水杯。熟水连杯用空手取。")
+                (
+                    "Boil one cup",
+                    "先放热石，再放生水杯。熟水连杯用空手取。",
+                    &[CampStation::Fire, CampStation::Rack][..],
+                )
             }
             Item::CoarseFlour => {
                 parts.push(Part::one(Station, Item::CookingRack, 1));
@@ -717,25 +732,27 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 (
                     "Bake flatbread",
                     "先在火堆上装烤架，把粗麦粉放到架上，再倒入杯装熟水。烤好后用空手取。",
+                    &[CampStation::Rack][..],
                 )
             }
             _ => {
-                parts.push(Part::one(Station, Item::CookingRack, 1));
-                (
-                    "Roast on the cooking rack",
-                    "先在火堆上装烤架，把食材放到架上。烤好后用空手取。",
-                )
+                roast.variants.push(Variant {
+                    input: vec![input],
+                    output: Stack::new(output, 1),
+                    ticks: seconds * 20,
+                });
+                continue;
             }
         };
         parts.push(Part::options(Fuel, CAMP_WOOD, 0));
         let mut entry = Entry::from_rule(Processing, title, SOURCE, parts);
         entry.note = note;
+        entry.camp_stations = stations;
         entry.ticks = Some(seconds * 20);
         entries.push(entry);
     }
+    entries.push(roast);
     let pot = Part::one(Station, Item::CeramicPot, 1);
-    let rack = Part::one(Station, Item::CookingRack, 1);
-    let wood = Part::options(Fuel, CAMP_WOOD, 0);
     let mut boil = Entry::from_rule(
         Processing,
         "Boil a pot of water",
@@ -750,29 +767,31 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         ],
     );
     boil.ticks = Some(POT_BOIL_SECONDS * 20);
+    boil.camp_stations = &[CampStation::Pot];
     boil.note = "在已点燃的火堆上安装木支架和陶锅。盛水时用刚返还的空杯，也可用陶罐储水。";
     entries.push(boil);
-    for &(ingredients, output) in POT_DISHES {
-        let mut parts = vec![
+    let mut meal = Entry::from_rule(
+        Processing,
+        "Cook in a clay pot",
+        SOURCE,
+        vec![
             pot.clone(),
             rack.clone(),
             wood.clone(),
             Part::options(Input, WATER_CUPS, 1),
             Part::one(Input, Item::Bowl, 1),
             Part::one(Returned, Item::Cup, 1),
-            Part::one(Product, output, 1),
-        ];
-        parts.extend(
-            ingredients
-                .into_iter()
-                .flatten()
-                .map(|item| Part::one(Input, item, 1)),
-        );
-        let mut entry = Entry::from_rule(Processing, "Cook in a clay pot", SOURCE, parts);
-        entry.ticks = Some(POT_MEAL_SECONDS * 20);
-        entry.note = "木碗用于盛出熟食，煮好后再把空碗拿到锅边。";
-        entries.push(entry);
-    }
+        ],
+    );
+    meal.camp_stations = &[CampStation::Pot];
+    meal.note = "木碗用于盛出熟食，煮好后再把空碗拿到锅边。";
+    meal.variants
+        .extend(POT_DISHES.iter().map(|&(ingredients, output)| Variant {
+            input: ingredients.into_iter().flatten().collect(),
+            output: Stack::new(output, 1),
+            ticks: POT_MEAL_SECONDS * 20,
+        }));
+    entries.push(meal);
 }
 
 #[cfg(test)]
@@ -815,6 +834,46 @@ mod tests {
             assert_eq!(fire.grilled_food(), None);
             assert!(output.is_food() && is_hot_meal(output));
         }
+    }
+
+    #[test]
+    fn rack_and_pot_lookup_group_runtime_dishes_without_mixing_outputs() {
+        use crate::guide::CampStation;
+        let mut entries = Vec::new();
+        guide_entries(&mut entries);
+        let roast: Vec<_> = entries
+            .iter()
+            .filter(|rule| rule.title == "Roast on the cooking rack")
+            .collect();
+        assert_eq!(roast.len(), 1);
+        let roast = roast[0];
+        assert_eq!(roast.camp_stations, [CampStation::Rack]);
+        for &(input, product, seconds) in DIRECT_DISHES
+            .iter()
+            .filter(|(input, ..)| !matches!(input, Item::WaterCup | Item::CoarseFlour))
+        {
+            assert!(roast.uses(input) && roast.gets(product));
+            assert!(roast.variants.iter().any(|variant| variant.input == [input]
+                && variant.output.item == product
+                && variant.ticks == seconds * 20));
+        }
+        assert!(
+            entries
+                .iter()
+                .any(|rule| rule.camp_stations.contains(&CampStation::Rack)
+                    && rule.gets(Item::BoiledWaterCup))
+        );
+        let pot = entries
+            .iter()
+            .find(|rule| rule.title == "Cook in a clay pot")
+            .unwrap();
+        assert_eq!(pot.camp_stations, [CampStation::Pot]);
+        assert_eq!(pot.variants.len(), POT_DISHES.len());
+        assert!(
+            pot.parts
+                .iter()
+                .any(|part| part.role == crate::guide::Role::Returned && part.items == [Item::Cup])
+        );
     }
 
     #[test]

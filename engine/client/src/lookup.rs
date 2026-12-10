@@ -1,7 +1,7 @@
 use engine_core::{
-    Game, SmelterModule,
+    CraftingStation, Game, SmelterModule,
     content::Item,
-    guide::{self, Entry, Grid, Method, Phase, Role},
+    guide::{self, CampStation, Entry, Grid, Method, Phase, Role, Variant},
 };
 use winit::dpi::PhysicalPosition;
 
@@ -19,11 +19,43 @@ pub(crate) enum Tab {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Page {
-    item: Item,
+    topic: Topic,
     tab: Tab,
     expanded: Option<usize>,
     offset: f32,
     layer: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Topic {
+    Item(Item),
+    Camp(CampStation),
+}
+
+impl From<Item> for Topic {
+    fn from(item: Item) -> Self {
+        Self::Item(item)
+    }
+}
+
+impl Topic {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Item(item) => item_name(item),
+            Self::Camp(CampStation::Fire) => "火堆",
+            Self::Camp(CampStation::Rack) => "火堆与烤架",
+            Self::Camp(CampStation::Pot) => "火堆与陶锅",
+        }
+    }
+
+    fn icon(self) -> Option<Item> {
+        match self {
+            Self::Item(item) => Some(item),
+            Self::Camp(CampStation::Rack) => Some(Item::CookingRack),
+            Self::Camp(CampStation::Pot) => Some(Item::CeramicPot),
+            Self::Camp(CampStation::Fire) => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -34,6 +66,8 @@ pub(crate) struct Lookup {
     history: Vec<Page>,
     pub return_to_handbook: bool,
     pub back_to_handbook: bool,
+    pub pending_transfer: Option<usize>,
+    pub transfer_feedback: Option<&'static str>,
 }
 
 #[derive(Clone, Copy)]
@@ -44,6 +78,7 @@ pub(crate) enum Action {
     Toggle(usize),
     Layer(Option<i32>),
     Item(Item),
+    FillRecipe(usize),
 }
 
 impl Lookup {
@@ -57,7 +92,7 @@ impl Lookup {
             self.entries = guide::entries(world.0, world.1);
             self.history.clear();
             if let Some(page) = self.page {
-                self.page = Some(self.start(page.item, page.tab));
+                self.page = Some(self.start(page.topic, page.tab));
             }
         }
     }
@@ -70,23 +105,29 @@ impl Lookup {
         self.page = None;
         self.history.clear();
         self.back_to_handbook = false;
+        self.pending_transfer = None;
+        self.transfer_feedback = None;
     }
 
-    fn matches(entry: &Entry, item: Item, tab: Tab) -> bool {
-        match tab {
-            Tab::Obtain => entry.gets(item),
-            Tab::Uses => entry.uses(item),
+    fn matches(entry: &Entry, topic: Topic, tab: Tab) -> bool {
+        match (topic, tab) {
+            (Topic::Item(item), Tab::Obtain) => entry.gets(item),
+            (Topic::Item(item), Tab::Uses) => entry.uses(item),
+            (Topic::Camp(station), _) => entry.camp_stations.contains(&station),
         }
     }
 
-    fn start(&self, item: Item, tab: Tab) -> Page {
-        let expanded = METHODS.into_iter().find_map(|method| {
-            self.entries
-                .iter()
-                .position(|rule| rule.method == method && Self::matches(rule, item, tab))
-        });
+    fn start(&self, topic: Topic, tab: Tab) -> Page {
+        let expanded = match topic {
+            Topic::Item(_) => METHODS.into_iter().find_map(|method| {
+                self.entries
+                    .iter()
+                    .position(|rule| rule.method == method && Self::matches(rule, topic, tab))
+            }),
+            Topic::Camp(_) => None,
+        };
         Page {
-            item,
+            topic,
             tab,
             expanded,
             offset: 0.0,
@@ -94,9 +135,10 @@ impl Lookup {
         }
     }
 
-    pub fn open(&mut self, item: Item, tab: Tab) {
+    pub fn open(&mut self, topic: impl Into<Topic>, tab: Tab) {
+        let topic = topic.into();
         if let Some(page) = self.page {
-            if page.item == item && page.tab == tab {
+            if page.topic == topic && page.tab == tab {
                 return;
             }
             if self.history.len() == 32 {
@@ -104,7 +146,8 @@ impl Lookup {
             }
             self.history.push(page);
         }
-        self.page = Some(self.start(item, tab));
+        self.transfer_feedback = None;
+        self.page = Some(self.start(topic, tab));
     }
 
     pub fn panel(&self, placement: Placement) -> Option<Rect> {
@@ -115,8 +158,13 @@ impl Lookup {
         (width >= 45.0 * s).then_some([edge - width, placement.panel[1], width, placement.panel[3]])
     }
 
-    pub fn item_at(&self, placement: Placement, cursor: PhysicalPosition<f64>) -> Option<Item> {
-        match self.view(placement)?.target(cursor) {
+    pub fn item_at(
+        &self,
+        placement: Placement,
+        station: CraftingStation,
+        cursor: PhysicalPosition<f64>,
+    ) -> Option<Item> {
+        match self.view(placement, station)?.target(cursor) {
             Some(Action::Item(item)) => Some(item),
             _ => None,
         }
@@ -133,7 +181,7 @@ impl Lookup {
                 }
             }
             Action::Close => self.close(),
-            Action::Tab(tab) if tab != page.tab => self.page = Some(self.start(page.item, tab)),
+            Action::Tab(tab) if tab != page.tab => self.page = Some(self.start(page.topic, tab)),
             Action::Tab(_) => {}
             Action::Toggle(index) => {
                 self.page = Some(Page {
@@ -146,17 +194,22 @@ impl Lookup {
             Action::Item(item) => {
                 self.open(item, if alternative { Tab::Uses } else { Tab::Obtain })
             }
+            Action::FillRecipe(id) => {
+                self.pending_transfer = Some(id);
+                self.transfer_feedback = None;
+            }
         }
     }
 
     pub fn click(
         &mut self,
         placement: Placement,
+        station: CraftingStation,
         cursor: PhysicalPosition<f64>,
         alternative: bool,
     ) -> bool {
         let Some(view) = self
-            .view(placement)
+            .view(placement, station)
             .filter(|view| contains(view.panel, cursor))
         else {
             return false;
@@ -172,11 +225,12 @@ impl Lookup {
     pub fn scroll(
         &mut self,
         placement: Placement,
+        station: CraftingStation,
         cursor: PhysicalPosition<f64>,
         lines: f32,
     ) -> bool {
         let Some(view) = self
-            .view(placement)
+            .view(placement, station)
             .filter(|view| contains(view.panel, cursor))
         else {
             return false;
@@ -190,7 +244,7 @@ impl Lookup {
         true
     }
 
-    fn view(&self, placement: Placement) -> Option<View> {
+    fn view(&self, placement: Placement, station: CraftingStation) -> Option<View> {
         let page = self.page?;
         let panel = self.panel(placement)?;
         let [left, top, width, height] = panel;
@@ -228,29 +282,37 @@ impl Lookup {
             left + if can_back { 16.0 } else { 4.0 } * s
         };
         let name_w = (left + width - 18.0 * s - name_x).max(0.0);
-        view.add(
-            [name_x, top + 4.0 * s, button, button],
-            Face::Icon(page.item),
-            None,
-        );
+        let icon_space = if let Some(item) = page.topic.icon() {
+            view.add(
+                [name_x, top + 4.0 * s, button, button],
+                Face::Icon(item),
+                None,
+            );
+            13.0 * s
+        } else {
+            0.0
+        };
         view.add(
             if narrow {
                 [left + 4.0 * s, top + 18.0 * s, inner, button]
             } else {
                 [
-                    name_x + 13.0 * s,
+                    name_x + icon_space,
                     top + 5.0 * s,
-                    (name_w - 13.0 * s).max(0.0),
+                    (name_w - icon_space).max(0.0),
                     button,
                 ]
             },
-            Face::Text(item_name(page.item).into(), TEXT),
+            Face::Text(page.topic.label().into(), TEXT),
             None,
         );
         for (index, (tab, label)) in [(Tab::Obtain, "获取方式"), (Tab::Uses, "用途")]
             .into_iter()
             .enumerate()
         {
+            if matches!(page.topic, Topic::Camp(_)) {
+                break;
+            }
             view.add(
                 [
                     left + 4.0 * s + index as f32 * inner * 0.5,
@@ -270,7 +332,22 @@ impl Lookup {
                 Some(Action::Tab(tab)),
             );
         }
-        let start = top + if narrow { 51.0 } else { 39.0 } * s;
+        let tabs = if matches!(page.topic, Topic::Camp(_)) {
+            18.0
+        } else {
+            0.0
+        };
+        let mut start = top + (if narrow { 51.0 } else { 39.0 } - tabs) * s;
+        if let Some(feedback) = self.transfer_feedback {
+            for line in wrap(feedback, inner - 3.0 * s, s) {
+                view.add(
+                    [left + 4.0 * s, start, inner, 12.0 * s],
+                    Face::Text(line, ACTIVE),
+                    None,
+                );
+                start += 12.0 * s;
+            }
+        }
         let bottom = top + height - 4.0 * s;
         let mut rows = Vec::new();
         for method in METHODS {
@@ -279,7 +356,7 @@ impl Lookup {
                 .iter()
                 .enumerate()
                 .filter(|(_, rule)| {
-                    rule.method == method && Self::matches(rule, page.item, page.tab)
+                    rule.method == method && Self::matches(rule, page.topic, page.tab)
                 })
                 .peekable();
             if rules.peek().is_none() {
@@ -287,10 +364,13 @@ impl Lookup {
             }
             rows.push(Row::Category(method_name(method)));
             for (index, rule) in rules {
-                let title = rule_title(rule, page.item, page.tab);
+                let title = rule_title(rule, page.topic, page.tab);
                 rows.push(Row::Rule(index, title, page.expanded == Some(index)));
                 if page.expanded == Some(index) {
                     if let Some(grid) = rule.grid {
+                        if let Some(id) = rule.transfer_for(station) {
+                            rows.push(Row::Fill(id));
+                        }
                         rows.push(Row::Grid(grid));
                     }
                     if let Some(structure) = rule.structure {
@@ -301,6 +381,21 @@ impl Lookup {
                             format!("{:.1} 秒", f32::from(ticks) / 20.0),
                             MUTED,
                         ));
+                    }
+                    let durations: std::collections::BTreeSet<_> =
+                        rule.variants.iter().map(|variant| variant.ticks).collect();
+                    for ticks in durations {
+                        rows.push(Row::Text(
+                            format!("{:.1} 秒", f32::from(ticks) / 20.0),
+                            MUTED,
+                        ));
+                        for variant in rule
+                            .variants
+                            .iter()
+                            .filter(|variant| variant.ticks == ticks)
+                        {
+                            rows.push(Row::Variant(variant));
+                        }
                     }
                     if !rule.phases.is_empty() {
                         rows.push(Row::Text("工序".into(), ACTIVE));
@@ -375,6 +470,43 @@ impl Lookup {
                         Face::Rule(title, selected),
                         Some(Action::Toggle(index)),
                     ),
+                    Row::Fill(id) => view.add(
+                        [x, y, inner, height - s],
+                        Face::Button("填充配方".into(), false),
+                        Some(Action::FillRecipe(id)),
+                    ),
+                    Row::Variant(variant) => {
+                        let count = variant.input.len() + 1;
+                        let gap = 7.0 * s;
+                        let cell = (inner - gap * (count - 1) as f32) / count as f32;
+                        for (index, item) in variant
+                            .input
+                            .iter()
+                            .copied()
+                            .chain([variant.output.item])
+                            .enumerate()
+                        {
+                            let start = x + index as f32 * (cell + gap);
+                            if index > 0 {
+                                let separator = if index + 1 == count {
+                                    Face::Arrow
+                                } else {
+                                    Face::Text("+".into(), MUTED)
+                                };
+                                view.add([start - gap, y, gap, height], separator, None);
+                            }
+                            let icon = (11.0 * s).min(cell);
+                            let action = Some(Action::Item(item));
+                            view.add([start, y, icon, height], Face::Icon(item), action);
+                            if cell >= 33.0 * s {
+                                view.add(
+                                    [start + icon + s, y, cell - icon - s, height],
+                                    Face::Text(item_name(item).into(), TEXT),
+                                    action,
+                                );
+                            }
+                        }
+                    }
                     Row::Text(label, color) => view.add(
                         [x + 2.0 * s, y + s, inner - 4.0 * s, height],
                         Face::Text(label, color),
@@ -579,7 +711,7 @@ fn rule_name(title: &'static str) -> &'static str {
     }
 }
 
-fn rule_title(rule: &Entry, focus: Item, tab: Tab) -> String {
+fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
     let title = if rule.source == "crop.rs" {
         engine_core::CropKind::ALL
             .into_iter()
@@ -587,6 +719,9 @@ fn rule_title(rule: &Entry, focus: Item, tab: Tab) -> String {
             .map_or(rule.title, |crop| item_name(crop.produce()))
     } else {
         rule_name(rule.title)
+    };
+    let Topic::Item(focus) = topic else {
+        return title.into();
     };
     let product = rule.parts.iter().find(|part| {
         part.role == Role::Product && (tab == Tab::Uses || part.items.contains(&focus))
@@ -687,22 +822,24 @@ fn wrap(text: &str, width: f32, scale: f32) -> Vec<String> {
     rows
 }
 
-enum Row {
+enum Row<'a> {
     Category(&'static str),
     Rule(usize, String, bool),
+    Fill(usize),
+    Variant(&'a Variant),
     Grid(Grid),
     Structure(engine_core::MultiblockBlueprint),
     Item(Item, bool, u16),
     Text(String, [f32; 4]),
 }
 
-impl Row {
+impl Row<'_> {
     fn height(&self) -> f32 {
         match self {
             Self::Grid(grid) => 4.0 + grid.edge as f32 * 12.0,
             Self::Structure(_) => 83.0,
-            Self::Rule(..) | Self::Category(_) => 15.0,
-            Self::Item(..) | Self::Text(..) => 12.0,
+            Self::Rule(..) | Self::Category(_) | Self::Fill(_) => 15.0,
+            Self::Item(..) | Self::Text(..) | Self::Variant(_) => 12.0,
         }
     }
 }
@@ -710,6 +847,7 @@ impl Row {
 enum Face {
     Button(String, bool),
     Rule(String, bool),
+    Arrow,
     Text(String, [f32; 4]),
     Icon(Item),
     Cell(Option<Item>),
@@ -746,9 +884,10 @@ pub(super) fn draw(
     canvas: &mut Canvas,
     lookup: &Lookup,
     placement: Placement,
+    station: CraftingStation,
     cursor: Option<PhysicalPosition<f64>>,
 ) {
-    let Some(view) = lookup.view(placement) else {
+    let Some(view) = lookup.view(placement, station) else {
         return;
     };
     let old = canvas.scale;
@@ -769,6 +908,18 @@ pub(super) fn draw(
         let hovered =
             widget.action.is_some() && cursor.is_some_and(|point| contains(widget.rect, point));
         match &widget.face {
+            Face::Arrow => {
+                let mid = y + h * 0.5;
+                canvas.rect(x + s, mid - 0.5 * s, w - 4.0 * s, s, MUTED);
+                canvas.polygon(
+                    &[
+                        [x + w - 3.0 * s, mid - 2.0 * s],
+                        [x + w - s, mid],
+                        [x + w - 3.0 * s, mid + 2.0 * s],
+                    ],
+                    MUTED,
+                );
+            }
             Face::Text(text, color) => {
                 if hovered {
                     canvas.rect(x, y, w, h, theme::SELECTED);
@@ -859,13 +1010,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workbench_uses_have_a_working_transfer_target_and_the_camp_has_one_roast_group() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        let table = CraftingStation::Table(engine_core::BlockPosition([0; 3]));
+        let placement = super::super::lookup_placement((984, 748), table);
+        lookup.open(Item::CraftingTable, Tab::Uses);
+        let view = lookup.view(placement, table).unwrap();
+        let [x, y, w, h] = view
+            .widgets
+            .iter()
+            .find(|widget| matches!(widget.action, Some(Action::FillRecipe(_))))
+            .unwrap()
+            .rect;
+        let cursor = PhysicalPosition::new(f64::from(x + w * 0.5), f64::from(y + h * 0.5));
+        assert!(lookup.click(placement, table, cursor, false));
+        assert!(lookup.pending_transfer.take().is_some());
+        assert!(
+            lookup
+                .view(placement, CraftingStation::Player)
+                .unwrap()
+                .widgets
+                .iter()
+                .all(|widget| !matches!(widget.action, Some(Action::FillRecipe(_))))
+        );
+
+        lookup.open(Topic::Camp(CampStation::Rack), Tab::Uses);
+        let view = lookup.view(placement, CraftingStation::Player).unwrap();
+        let titles: Vec<_> = view
+            .widgets
+            .iter()
+            .filter_map(|widget| match &widget.face {
+                Face::Rule(title, _) => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            titles.iter().filter(|title| **title == "烤架烤制").count(),
+            1
+        );
+        assert!(titles.contains(&"热石烧水"));
+        assert!(!titles.contains(&"陶锅炊煮"));
+    }
+
+    #[test]
     fn the_kiln_guide_switches_between_the_same_footprint_and_its_layers() {
         let mut lookup = Lookup::default();
         lookup.sync(&Game::stone_age_world(1122));
         lookup.open(Item::KilnCore, Tab::Uses);
         let placement = Placement::new([1600.0, 900.0], 2.0);
         let click_layer = |lookup: &mut Lookup, expected| {
-            let view = lookup.view(placement).unwrap();
+            let view = lookup.view(placement, CraftingStation::Player).unwrap();
             let rect = view
                 .widgets
                 .iter()
@@ -876,6 +1071,7 @@ mod tests {
                 .unwrap();
             assert!(lookup.click(
                 placement,
+                CraftingStation::Player,
                 PhysicalPosition::new(
                     f64::from(rect[0] + rect[2] / 2.0),
                     f64::from(rect[1] + rect[3] / 2.0)
@@ -884,7 +1080,7 @@ mod tests {
             ));
         };
         let check = |lookup: &Lookup, expected| {
-            assert!(lookup.view(placement).unwrap().widgets.iter().any(|widget| matches!(
+            assert!(lookup.view(placement, CraftingStation::Player).unwrap().widgets.iter().any(|widget| matches!(
                 widget.face, Face::Structure(blueprint, layer) if blueprint == engine_core::KILN_STRUCTURE.blueprint() && layer == expected
             )));
         };
@@ -934,12 +1130,12 @@ mod tests {
         let mut saved = None;
         for size in [(1855, 1190), (984, 748)] {
             let p = super::super::catalog_placement(size);
-            let view = lookup.view(p).unwrap();
+            let view = lookup.view(p, CraftingStation::Player).unwrap();
             let [x, y, w, _] = view.panel;
             assert_eq!(x + w, p.pack_left - 8.0 * p.scale);
             assert!(x >= 8.0 * p.scale);
             let scroll = PhysicalPosition::new(f64::from(x + 4.0), f64::from(y + 40.0));
-            assert!(lookup.scroll(p, scroll, 2.0));
+            assert!(lookup.scroll(p, CraftingStation::Player, scroll, 2.0));
             let page = lookup.page.unwrap();
             assert!(page.offset > 0.0);
             lookup.activate(Action::Item(Item::CrudeStoneTool), false);
@@ -948,6 +1144,6 @@ mod tests {
             assert_eq!(lookup.page, Some(page));
             saved = lookup.page;
         }
-        assert_eq!(saved.unwrap().item, Item::Pebble);
+        assert_eq!(saved.unwrap().topic, Topic::Item(Item::Pebble));
     }
 }

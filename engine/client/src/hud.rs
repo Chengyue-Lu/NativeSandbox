@@ -825,8 +825,12 @@ pub(crate) fn catalog_placement((width, height): (u32, u32)) -> Placement {
     Placement::new(size, inventory_gui_scale(size))
 }
 
+pub(crate) fn has_catalog(station: CraftingStation) -> bool {
+    station == CraftingStation::Player || station.bench_position().is_some()
+}
+
 pub(crate) fn lookup_placement(size: (u32, u32), station: CraftingStation) -> Placement {
-    if station == CraftingStation::Player {
+    if has_catalog(station) {
         return catalog_placement(size);
     }
     let size = [size.0 as f32, size.1 as f32];
@@ -4144,7 +4148,8 @@ pub fn compose(
                 .is_some_and(|panel| catalog::contains(panel, point))
         });
         let player_pack = station == CraftingStation::Player;
-        let sidebar_cursor = cursor.filter(|&pos| player_pack && lookup_place.contains(pos));
+        let catalog_open = has_catalog(station);
+        let sidebar_cursor = cursor.filter(|&pos| catalog_open && lookup_place.contains(pos));
         canvas.pack(
             game,
             station,
@@ -4155,20 +4160,22 @@ pub fn compose(
             details,
             drag,
         );
-        if player_pack {
+        if catalog_open {
             let (state, authorized) = catalog;
             canvas.catalog(state, authorized, cursor);
+        }
+        if player_pack {
             if let Some(band) = pack_status_band([width, height]) {
                 canvas.scale = lookup_place.scale;
                 canvas.player_statuses(&statuses, band, true);
             }
         }
-        lookup::draw(&mut canvas, lookup, lookup_place, lookup_cursor);
+        lookup::draw(&mut canvas, lookup, lookup_place, station, lookup_cursor);
         if let Some((pos, stack)) = sidebar_cursor
             .or(lookup_cursor)
             .zip(survival.crafting().cursor())
         {
-            let s = if player_pack {
+            let s = if catalog_open {
                 lookup_place.scale * 0.5
             } else {
                 lookup_place.scale
