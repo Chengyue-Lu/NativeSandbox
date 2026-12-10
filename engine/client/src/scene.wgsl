@@ -178,8 +178,8 @@ fn bin_vertex(
 
 fn tile_pixel(uv: vec2<f32>, tile: u32) -> vec4<f32> {
     let texel = vec2<i32>(clamp(uv * 16.0, vec2<f32>(0.0), vec2<f32>(15.0)));
-    let offset = vec2<i32>(i32(tile % 4u) * 16, 0);
-    return textureLoad(tiles, texel + offset, i32(tile / 4u), 0);
+    let offset = vec2<i32>(i32(tile % TILES_PER_SLICE) * 16, 0);
+    return textureLoad(tiles, texel + offset, i32(tile / TILES_PER_SLICE), 0);
 }
 
 fn brightness(level: f32) -> f32 {

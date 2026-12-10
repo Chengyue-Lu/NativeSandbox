@@ -28,11 +28,16 @@ use crate::{
 
 type GraphicResult<T> = Result<T, Box<dyn std::error::Error>>;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
-const TILES_PER_SLICE: u32 = 4;
+const TILES_PER_SLICE: u32 = 8;
 const MATERIAL_EXTENT: wgpu::Extent3d = wgpu::Extent3d {
     width: TILE_EDGE * TILES_PER_SLICE,
     height: TILE_EDGE,
     depth_or_array_layers: (TILE_LAYERS + 2 * PLAYER_SKIN_TILES).div_ceil(TILES_PER_SLICE),
+};
+const _: () = {
+    let limits = wgpu::Limits::downlevel_defaults();
+    assert!(MATERIAL_EXTENT.depth_or_array_layers <= limits.max_texture_array_layers);
+    assert!(MATERIAL_EXTENT.width <= limits.max_texture_dimension_2d);
 };
 
 #[repr(C)]
@@ -307,7 +312,14 @@ impl Renderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
+        let scene_source = format!(
+            "const TILES_PER_SLICE: u32 = {TILES_PER_SLICE}u;\n{}",
+            include_str!("scene.wgsl")
+        );
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("scene.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(scene_source.into()),
+        });
         let vertex_layout = [wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,

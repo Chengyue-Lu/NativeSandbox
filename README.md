@@ -702,6 +702,8 @@ cargo test --release --locked --workspace
 
 同档大组在 DX12 下加入各 1,000 个漏斗、熔炉和初始掉落物，按 256 方块视野、512 方块渲染准备半径及 4 GiB 进程上限复测。采样平均 160.5 FPS，但全程帧间 P99 为 14.65 ms，快转 P99 为 14.56 ms，均超过 120 FPS 对应的 8.33 ms 帧预算。模拟维持 19.99 TPS，Tick P99 为 14.47 ms，无积压，进程峰值提交 682 MiB。单帧网格上传峰值 0.59 ms。客户端终态账本与离屏大组一致。 [离屏统计](artifacts/runs/finite-fluid-pressure-v1/headless/summary.json) · [DX12 统计](artifacts/runs/finite-fluid-pressure-v1/dx12/summary.json)
 
+合入主线人物与 Steve 预设后，联合版的材质数组从所需 289 层改排为 145 层。上传与着色器共用每层的图块数，并在编译时检查设备基线。DX12 核对了 Steve 正面、背包蒙皮切换和物品图标。全工作区 264 项 Release 测试通过。同口径复跑平均 160.1 FPS，快转 P99 为 14.45 ms，Tick P99 为 15.05 ms，模拟 19.99 TPS，峰值提交 681 MiB，终态账本一致。 [Steve 实拍](artifacts/runs/skin-fluid-atlas-recheck/steve.png) · [背包实拍](artifacts/runs/skin-fluid-atlas-recheck/icons/inventory-steve.png) · [联合复跑](artifacts/runs/skin-fluid-atlas-recheck/pressure/dx12/summary.json)
+
 ```powershell
 cargo build --release --locked -p engine-store --example baseline
 cargo build --release --locked -p engine-client --bin engine-client
