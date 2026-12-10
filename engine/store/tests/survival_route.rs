@@ -354,6 +354,140 @@ fn geology_generator_and_terrain_edits_survive_sqlite() {
     assert_eq!(reopen.snapshot(), game.snapshot());
 }
 
+#[test]
+fn stone_age_world_keeps_its_player_recipes_and_one_ration_after_reopening() {
+    use InventorySlot::{Bag, Grid, Result};
+    let mut game = Game::stone_age_world(1122);
+    assert!(game.is_stone_age());
+    assert_eq!(count(&game, Item::CompressedBiscuit), 1);
+    assert_eq!(
+        count(&Game::geology_world(1122), Item::CompressedBiscuit),
+        0
+    );
+    let give_fiber = Action::Control(ControlAction::GiveDirectItem {
+        item: Item::GrassFiber,
+        count: 2,
+    });
+    game.step(Motion::default(), &[give_fiber]);
+    let fiber = slot(&game, Item::GrassFiber);
+    let apply = |game: &mut Game, action| {
+        let step = game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::Inventory {
+                station: CraftingStation::Player,
+                action,
+            })],
+        );
+        assert!(matches!(
+            step.outcomes.as_slice(),
+            [Outcome::SurvivalMessage("")]
+        ));
+    };
+    apply(&mut game, SlotAction::Click(Bag(fiber), false));
+    apply(&mut game, SlotAction::Click(Grid(0), true));
+    apply(&mut game, SlotAction::Click(Grid(3), true));
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let mut reopened = store.load().unwrap().unwrap();
+    assert_eq!(reopened.snapshot(), game.snapshot());
+    assert!(reopened.is_stone_age());
+    apply(&mut reopened, SlotAction::Quick(Result));
+    assert_eq!(count(&reopened, Item::GrassCord), 1);
+    assert_eq!(count(&reopened, Item::CompressedBiscuit), 1);
+}
+
+#[test]
+fn stone_age_bench_resumes_a_batch_and_stops_when_the_tray_is_full() {
+    use InventorySlot::{Bag, Grid, Result};
+    use engine_core::content::CRAFTING_TABLE;
+
+    let table = BlockPosition([5, 1, 8]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [5.5, 1.0, 5.5];
+    fixture.player.yaw = std::f32::consts::PI;
+    fixture.player.pitch = -0.35;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            let (_, index) = BlockPosition([x, 0, z]).split();
+            blocks[index.offset()] = GRASS;
+        }
+    }
+    let (section, index) = table.split();
+    blocks[index.offset()] = CRAFTING_TABLE;
+    fixture.sections.insert(section, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, count) in [(Item::StrippedLog, 18), (Item::CrudeStoneTool, 1)] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    let apply = |game: &mut Game, action| {
+        game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::Inventory {
+                station: CraftingStation::Table(table),
+                action,
+            })],
+        )
+        .outcomes
+    };
+    for (item, index) in [(Item::StrippedLog, 0), (Item::CrudeStoneTool, 1)] {
+        let source = slot(&game, item);
+        for cell in [Bag(source), Grid(index)] {
+            let outcomes = apply(&mut game, SlotAction::Click(cell, false));
+            assert_eq!(outcomes, [Outcome::SurvivalMessage("")]);
+        }
+    }
+    assert_eq!(
+        apply(&mut game, SlotAction::Quick(Result)),
+        [Outcome::SurvivalMessage("Workbench order started")]
+    );
+    for _ in 0..19 {
+        game.step(Motion::default(), &[]);
+    }
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    let work = game.survival().unwrap().workbench(table).unwrap();
+    assert_eq!(work.elapsed, 20);
+    assert!(work.output.is_none());
+    for _ in 0..700 {
+        game.step(Motion::default(), &[]);
+    }
+    let work = game.survival().unwrap().workbench(table).unwrap();
+    assert_eq!((work.completed, work.remaining, work.elapsed), (16, 2, 0));
+    assert_eq!(work.output.unwrap().count, 64);
+    assert_eq!(
+        apply(&mut game, SlotAction::Quick(Result)),
+        [Outcome::SurvivalMessage("Workbench output taken")]
+    );
+    for _ in 0..39 {
+        game.step(Motion::default(), &[]);
+    }
+    assert_eq!(
+        apply(&mut game, SlotAction::Click(Result, true)),
+        [Outcome::SurvivalMessage("Workbench order cancelled")]
+    );
+    assert_eq!(count(&game, Item::StrippedLog), 1);
+    let tool =
+        game.survival().unwrap().inventory().slots()[slot(&game, Item::CrudeStoneTool)].unwrap();
+    assert_eq!(tool.remaining_durability(), Some(7));
+    assert_eq!(
+        apply(&mut game, SlotAction::Quick(Result)),
+        [Outcome::SurvivalMessage("Workbench output taken")]
+    );
+    assert_eq!(count(&game, Item::Planks), 68);
+    assert!(game.survival().unwrap().workbench(table).is_none());
+}
+
 fn slot(game: &Game, item: Item) -> usize {
     game.survival()
         .unwrap()

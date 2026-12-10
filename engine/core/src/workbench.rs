@@ -55,6 +55,128 @@ pub struct CraftingInventory {
     equipment: [Option<Stack>; 4],
     #[serde(default)]
     offhand: Option<Stack>,
+    #[serde(default, skip_serializing_if = "uses_demo_recipes")]
+    stone_age: bool,
+}
+
+fn uses_demo_recipes(stone_age: &bool) -> bool {
+    !stone_age
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BenchWork {
+    pub position: BlockPosition,
+    inputs: CraftingInventory,
+    result: Stack,
+    pub output: Option<Stack>,
+    pub remaining: u16,
+    pub completed: u16,
+    pub elapsed: u16,
+}
+
+pub(crate) fn work_ticks(item: Item) -> u16 {
+    match item {
+        Item::Planks | Item::BirchPlanks | Item::Stick => 40,
+        Item::OutputBin => 120,
+        _ => 60,
+    }
+}
+
+impl BenchWork {
+    pub fn submit(
+        position: BlockPosition,
+        crafting: &mut CraftingInventory,
+        batch: bool,
+    ) -> Result<Self, &'static str> {
+        let result = crafting
+            .result(CraftingStation::Table(position))
+            .ok_or("The grid has no matching recipe")?;
+        let remaining = if batch {
+            crafting.batch_count(result)
+        } else {
+            1
+        };
+        let mut inputs = CraftingInventory::default();
+        inputs.begin_stone_age();
+        inputs.grid = std::mem::take(&mut crafting.grid);
+        Ok(Self {
+            position,
+            inputs,
+            result,
+            output: None,
+            remaining,
+            completed: 0,
+            elapsed: 0,
+        })
+    }
+
+    pub fn tick(&mut self) {
+        if self.remaining == 0 {
+            return;
+        }
+        let mut tray = [self.output];
+        if deposit_to(&mut tray, self.result) != 0 {
+            return;
+        }
+        self.elapsed += 1;
+        if self.elapsed == self.duration() {
+            self.inputs.consume(self.result.item);
+            self.output = tray[0];
+            self.remaining -= 1;
+            self.completed += 1;
+            self.elapsed = 0;
+        }
+    }
+
+    pub fn duration(&self) -> u16 {
+        work_ticks(self.result.item)
+    }
+
+    pub fn grid(&self) -> &[Option<Stack>; 9] {
+        self.inputs.grid()
+    }
+
+    pub fn cancel(&mut self) -> impl Iterator<Item = Stack> + use<> {
+        self.remaining = 0;
+        self.elapsed = 0;
+        self.inputs.take_inputs()
+    }
+
+    pub fn take_output(
+        &mut self,
+        crafting: &mut CraftingInventory,
+        inventory: &mut Inventory,
+        quick: bool,
+    ) -> Result<(), &'static str> {
+        let output = self.output.ok_or("Work is still in progress")?;
+        if quick {
+            let mut trial = inventory.clone();
+            if trial.deposit(output) != 0 {
+                return Err("No result can fit in the inventory");
+            }
+            *inventory = trial;
+        } else {
+            let mut cursor = [crafting.cursor];
+            if deposit_to(&mut cursor, output) != 0 {
+                return Err("Cursor cannot hold the result");
+            }
+            crafting.cursor = cursor[0];
+        }
+        self.output = None;
+        Ok(())
+    }
+
+    pub fn valid(&self) -> bool {
+        self.inputs.is_stone_age()
+            && self.inputs.valid()
+            && self.result.valid()
+            && self
+                .output
+                .is_none_or(|stack| stack.valid() && stack.item == self.result.item)
+            && self.elapsed < self.duration()
+            && (self.remaining == 0
+                || self.inputs.result(CraftingStation::Table(self.position)) == Some(self.result))
+    }
 }
 
 struct GridRecipe {
@@ -96,9 +218,58 @@ const DEMO_PATTERNS: &[GridRecipe] = &[
     sample(&[b"# #", b"# #"], Item::Iron, Item::WorkBoots, 1),
 ];
 
+const T0_PATTERNS: &[GridRecipe] = &[
+    sample(&[b"#", b"#"], Item::GrassFiber, Item::GrassCord, 1),
+    sample(&[b"##", b"#&", b" |"], Item::Pebble, Item::StoneAxe, 1),
+    sample(&[b"###", b" & ", b" | "], Item::Pebble, Item::StonePick, 1),
+    sample(
+        &[b" # ", b"#&#", b" | "],
+        Item::Pebble,
+        Item::StoneShovel,
+        1,
+    ),
+    sample(&[b"##", b" &", b" |"], Item::Pebble, Item::Hoe, 1),
+    sample(&[b"#", b"&", b"|"], Item::Pebble, Item::StoneKnife, 1),
+    sample(&[b"#%"], Item::StrippedLog, Item::Planks, 4),
+    sample(&[b"#%"], Item::StrippedBirchLog, Item::BirchPlanks, 4),
+    sample(&[b"#", b"#"], Item::Planks, Item::Stick, 4),
+    sample(&[b"###", b"# #", b" # "], Item::Planks, Item::OutputBin, 1),
+];
+
 impl CraftingInventory {
+    pub fn is_stone_age(&self) -> bool {
+        self.stone_age
+    }
+
+    pub(crate) fn begin_stone_age(&mut self) {
+        self.stone_age = true;
+    }
+
     pub fn grid(&self) -> &[Option<Stack>; 9] {
         &self.grid
+    }
+
+    pub fn bench_preview(&self, station: CraftingStation) -> Option<(u16, u16)> {
+        if !self.stone_age || !matches!(station, CraftingStation::Table(_)) {
+            return None;
+        }
+        let result = self.result(station)?;
+        Some((self.batch_count(result), work_ticks(result.item)))
+    }
+
+    fn batch_count(&self, result: Stack) -> u16 {
+        self.grid
+            .iter()
+            .flatten()
+            .map(|stack| {
+                if self.keeps_tool(result.item, stack.item) {
+                    stack.remaining_durability().unwrap_or(0)
+                } else {
+                    stack.count
+                }
+            })
+            .min()
+            .unwrap_or(0)
     }
     pub fn cursor(&self) -> Option<Stack> {
         self.cursor
@@ -122,6 +293,10 @@ impl CraftingInventory {
             && self.offhand.is_none()
     }
 
+    pub(crate) fn is_default(&self) -> bool {
+        !self.stone_age && self.is_empty()
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.grid
             .iter()
@@ -143,6 +318,7 @@ impl CraftingInventory {
 
     pub(crate) fn take_all(&mut self) -> impl Iterator<Item = Stack> + use<> {
         let stored = std::mem::take(self);
+        self.stone_age = stored.stone_age;
         [stored.cursor, stored.offhand]
             .into_iter()
             .chain(stored.grid)
@@ -177,11 +353,29 @@ impl CraftingInventory {
         }
         let width = max[0] - min[0] + 1;
         let height = max[1] - min[1] + 1;
-        DEMO_PATTERNS
+        if self.stone_age && station == CraftingStation::Player {
+            let items: Vec<_> = self.grid.iter().flatten().map(|stack| stack.item).collect();
+            if items.len() == 3
+                && [Item::Pebble, Item::Stick, Item::GrassCord]
+                    .iter()
+                    .all(|item| items.contains(item))
+            {
+                return Some(Stack::new(Item::CrudeStoneTool, 1));
+            }
+        }
+        let patterns = if self.stone_age {
+            T0_PATTERNS
+        } else {
+            DEMO_PATTERNS
+        };
+        patterns
             .iter()
             .find(|recipe| {
                 recipe.rows.len() == height
                     && recipe.rows[0].len() == width
+                    && (!self.stone_age
+                        || station != CraftingStation::Player
+                        || recipe.output.item == Item::GrassCord)
                     && [false, true].into_iter().any(|mirror| {
                         recipe.rows.iter().enumerate().all(|(y, row)| {
                             row.iter().enumerate().all(|(x, symbol)| {
@@ -192,6 +386,10 @@ impl CraftingInventory {
                                     b'#' => item
                                         .is_some_and(|item| item.matches_material(recipe.material)),
                                     b'|' => item == Some(Item::Stick),
+                                    b'&' => item == Some(Item::GrassCord),
+                                    b'%' => {
+                                        matches!(item, Some(Item::CrudeStoneTool | Item::StoneAxe))
+                                    }
                                     _ => item.is_none(),
                                 }
                             })
@@ -226,7 +424,7 @@ impl CraftingInventory {
                     return Err("Cursor cannot hold the result");
                 }
                 self.cursor = cursor[0];
-                self.consume();
+                self.consume(result.item);
             }
             SlotAction::Quick(InventorySlot::Result) => {
                 let mut crafted = false;
@@ -236,7 +434,7 @@ impl CraftingInventory {
                         break;
                     }
                     *bag = trial;
-                    self.consume();
+                    self.consume(result.item);
                     crafted = true;
                 }
                 if !crafted {
@@ -423,9 +621,20 @@ impl CraftingInventory {
         Ok(())
     }
 
-    fn consume(&mut self) {
+    fn keeps_tool(&self, output: Item, tool: Item) -> bool {
+        self.stone_age
+            && matches!(output, Item::Planks | Item::BirchPlanks)
+            && matches!(tool, Item::CrudeStoneTool | Item::StoneAxe)
+    }
+
+    fn consume(&mut self, output: Item) {
+        let woodwork = self.keeps_tool(output, Item::CrudeStoneTool);
         for slot in &mut self.grid {
             if let Some(stack) = slot {
+                if woodwork && matches!(stack.item, Item::CrudeStoneTool | Item::StoneAxe) {
+                    Stack::wear_entry(slot);
+                    continue;
+                }
                 stack.count -= 1;
                 if stack.count == 0 {
                     *slot = None;

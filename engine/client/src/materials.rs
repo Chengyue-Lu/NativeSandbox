@@ -132,6 +132,15 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::RicePorridge, "rice_porridge", [228, 205, 158]),
     (Item::Igniter, "flint_and_steel", [130, 135, 143]),
     (Item::Hopper, "hopper", [106, 111, 118]),
+    (Item::GrassFiber, "grass_fiber", [0; 3]),
+    (Item::GrassCord, "grass_cord", [0; 3]),
+    (Item::Pebble, "pebble", [0; 3]),
+    (Item::T0Leaf, "t0_leaf", [0; 3]),
+    (Item::Bark, "bark", [0; 3]),
+    (Item::DryGrass, "dry_grass", [0; 3]),
+    (Item::CrudeStoneTool, "crude_stone_tool", [0; 3]),
+    (Item::StoneKnife, "stone_knife", [0; 3]),
+    (Item::CompressedBiscuit, "compressed_biscuit", [0; 3]),
 ];
 const CROP_START: u32 = ITEM_START + ITEM_TILES.len() as u32;
 const IGNITER_PIXELS: [&[u8; 16]; 16] = [
@@ -1028,7 +1037,84 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
         }
     }
     pixels.extend_from_slice(PLAYER_SKIN);
+    install_opening_art(&mut pixels);
     pixels
+}
+
+fn install_opening_art(pixels: &mut [u8]) {
+    use engine_core::content::{STRIPPED_BIRCH_LOG, STRIPPED_LOG};
+
+    let mut install = |layer: u32, bytes| {
+        let png = crate::resource_pack::decode_png(bytes, |width, height| {
+            (width == TILE_EDGE && height == TILE_EDGE)
+                .then_some(())
+                .ok_or("opening textures must be 16×16")
+        })
+        .expect("embedded opening texture");
+        let offset = layer as usize * TILE_BYTES;
+        for (to, from) in pixels[offset..offset + TILE_BYTES]
+            .chunks_exact_mut(4)
+            .zip(png.pixels)
+        {
+            to.copy_from_slice(&from);
+        }
+    };
+    for (item, bytes) in [
+        (
+            Item::GrassFiber,
+            include_bytes!("../assets/t0/grass_fiber.png").as_slice(),
+        ),
+        (
+            Item::GrassCord,
+            include_bytes!("../assets/t0/grass_cord.png").as_slice(),
+        ),
+        (
+            Item::Pebble,
+            include_bytes!("../assets/t0/pebble.png").as_slice(),
+        ),
+        (
+            Item::T0Leaf,
+            include_bytes!("../assets/t0/leaf.png").as_slice(),
+        ),
+        (
+            Item::Bark,
+            include_bytes!("../assets/t0/bark.png").as_slice(),
+        ),
+        (
+            Item::DryGrass,
+            include_bytes!("../assets/t0/dry_grass.png").as_slice(),
+        ),
+        (
+            Item::CrudeStoneTool,
+            include_bytes!("../assets/t0/crude_tool.png").as_slice(),
+        ),
+        (
+            Item::StoneKnife,
+            include_bytes!("../assets/t0/stone_knife.png").as_slice(),
+        ),
+        (
+            Item::CompressedBiscuit,
+            include_bytes!("../assets/t0/biscuit.png").as_slice(),
+        ),
+    ] {
+        install(item_tile(item).expect("opening item texture layer"), bytes);
+    }
+    for (block, side, end) in [
+        (
+            STRIPPED_LOG,
+            include_bytes!("../assets/t0/oak_0.png").as_slice(),
+            include_bytes!("../assets/t0/oak_1.png").as_slice(),
+        ),
+        (
+            STRIPPED_BIRCH_LOG,
+            include_bytes!("../assets/t0/birch_0.png").as_slice(),
+            include_bytes!("../assets/t0/birch_1.png").as_slice(),
+        ),
+    ] {
+        install(face_layer(block, 0), side);
+        install(face_layer(block, 1), end);
+        install(face_layer(block, -1), end);
+    }
 }
 
 #[cfg(test)]

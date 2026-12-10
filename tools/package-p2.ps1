@@ -137,6 +137,11 @@ Start.cmd --world worlds\review.sqlite3 --seed 1122
     Copy-Item -LiteralPath (Join-Path $workspace 'engine\client\assets\DEJAVU-LICENSE.txt') -Destination $notices
     Copy-Item -LiteralPath (Join-Path $workspace 'engine\client\assets\NOTO-SANS-SC-OFL.txt') -Destination $notices
     Copy-Item -LiteralPath (Join-Path $workspace 'engine\client\assets\PLAYER-WORKWEAR-CC0.txt') -Destination $notices
+    $t0Notices = Join-Path $notices 't0'
+    New-Item -Path $t0Notices -ItemType Directory | Out-Null
+    Get-ChildItem -LiteralPath (Join-Path $workspace 'engine\client\assets\t0') -File |
+        Where-Object { $_.Name -eq 'NOTICE.md' -or $_.Name -like 'LICENSE-*.txt' } |
+        Copy-Item -Destination $t0Notices
     @(
         '# Third-party notices'
         ''
@@ -145,6 +150,7 @@ Start.cmd --world worlds\review.sqlite3 --seed 1122
         'DejaVu Sans and DejaVu Sans Bold are covered by licenses/DEJAVU-LICENSE.txt.'
         'Sandbox Catalog Sans is a subset of Noto Sans SC covered by licenses/NOTO-SANS-SC-OFL.txt.'
         'Player workwear uses Kenney Blocky Characters 2.0 (CC0), see licenses/PLAYER-WORKWEAR-CC0.txt.'
+        'Stone Age prototype art sources and licenses are listed in licenses/t0/NOTICE.md.'
         ''
         $noticeIndex
     ) | Set-Content -LiteralPath (Join-Path $package 'THIRD-PARTY.txt') -Encoding utf8NoBOM

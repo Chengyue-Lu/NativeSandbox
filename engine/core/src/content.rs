@@ -146,7 +146,9 @@ pub const WHITE_MUSHROOM_CROP: BlockState = 161;
 pub const YOUNG_WHITE_MUSHROOM: BlockState = 162;
 pub const RIPE_WHITE_MUSHROOM: BlockState = 163;
 pub const KELP: BlockState = 164;
-pub const LAST_BLOCK: BlockState = KELP;
+pub const STRIPPED_LOG: BlockState = KELP + 1;
+pub const STRIPPED_BIRCH_LOG: BlockState = STRIPPED_LOG + 1;
+pub const LAST_BLOCK: BlockState = STRIPPED_BIRCH_LOG;
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -325,6 +327,8 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:young_white_mushroom",
     "sandbox:ripe_white_mushroom",
     "sandbox:kelp",
+    "sandbox:stripped_oak",
+    "sandbox:stripped_birch",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -505,6 +509,7 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         _ => 0,
     };
     let axe_speed = match item {
+        Some(Item::CrudeStoneTool) => 2,
         Some(Item::WoodAxe) => 2,
         Some(Item::StoneAxe) => 4,
         _ => 1,
@@ -524,7 +529,7 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         STONE | COBBLESTONE | ANDESITE | TUFF => 45_u16.div_ceil(pick_speed),
         IRON_ORE | COAL_ORE => 90_u16.div_ceil(pick_speed),
         FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
-        LOG | BIRCH_LOG => 60_u16.div_ceil(axe_speed),
+        LOG | BIRCH_LOG | STRIPPED_LOG | STRIPPED_BIRCH_LOG => 60_u16.div_ceil(axe_speed),
         PLANKS | BIRCH_PLANKS | WOOD_SLAB | CRAFTING_TABLE | BARREL => 45_u16.div_ceil(axe_speed),
         DIRT | GRASS | FARMLAND | SAND | COARSE_DIRT | PODZOL | MUD | GRAVEL | CLAY
         | SNOW_BLOCK => 15_u16.div_ceil(shovel_speed),
@@ -675,6 +680,17 @@ items! {
     WhiteMushroom,
     Kelp,
     RicePorridge,
+    GrassFiber,
+    GrassCord,
+    Pebble,
+    T0Leaf,
+    Bark,
+    DryGrass,
+    CrudeStoneTool,
+    StoneKnife,
+    StrippedLog,
+    StrippedBirchLog,
+    CompressedBiscuit,
 }
 
 impl Item {
@@ -688,6 +704,8 @@ impl Item {
                 | Self::WoodShovel
                 | Self::StoneShovel
                 | Self::Hoe
+                | Self::CrudeStoneTool
+                | Self::StoneKnife
         )
     }
     pub fn is_food(self) -> bool {
@@ -821,6 +839,17 @@ impl Item {
             Self::WhiteMushroom => "White mushroom",
             Self::Kelp => "Kelp",
             Self::RicePorridge => "Rice porridge",
+            Self::GrassFiber => "Grass fiber",
+            Self::GrassCord => "Grass cord",
+            Self::Pebble => "Pebble",
+            Self::T0Leaf => "Leaf",
+            Self::Bark => "Bark",
+            Self::DryGrass => "Dry grass",
+            Self::CrudeStoneTool => "Small stone tool",
+            Self::StoneKnife => "Small stone knife",
+            Self::StrippedLog => "Peeled oak log",
+            Self::StrippedBirchLog => "Peeled birch log",
+            Self::CompressedBiscuit => "Compressed biscuit",
         }
     }
 
@@ -872,6 +901,8 @@ impl Item {
             Self::Bedrock => Some(FOUNDATION),
             Self::Farmland => Some(FARMLAND),
             Self::BirchLog => Some(BIRCH_LOG),
+            Self::StrippedLog => Some(STRIPPED_LOG),
+            Self::StrippedBirchLog => Some(STRIPPED_BIRCH_LOG),
             Self::BirchPlanks => Some(BIRCH_PLANKS),
             Self::BirchSapling => Some(BIRCH_SAPLING),
             Self::Dandelion => Some(DANDELION),
@@ -913,6 +944,8 @@ impl Item {
         match self {
             Self::WoodPick | Self::WoodAxe | Self::WoodShovel => Some(59),
             Self::Igniter => Some(64),
+            Self::CrudeStoneTool => Some(24),
+            Self::StoneKnife => Some(32),
             Self::Shears => Some(238),
             Self::StonePick | Self::StoneAxe | Self::StoneShovel | Self::Hoe => Some(131),
             _ => None,
@@ -1036,7 +1069,24 @@ const VEGETATION_ITEMS: &[(&str, Option<Item>)] = &[
 ];
 
 pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
-    DIRECT_ITEMS.iter().chain(VEGETATION_ITEMS).copied()
+    const T0_ITEMS: &[(&str, Option<Item>)] = &[
+        ("sandbox:grass_fiber", Some(Item::GrassFiber)),
+        ("sandbox:grass_cord", Some(Item::GrassCord)),
+        ("sandbox:pebble", Some(Item::Pebble)),
+        ("sandbox:t0_leaf", Some(Item::T0Leaf)),
+        ("sandbox:bark", Some(Item::Bark)),
+        ("sandbox:dry_grass", Some(Item::DryGrass)),
+        ("sandbox:crude_stone_tool", Some(Item::CrudeStoneTool)),
+        ("sandbox:stone_knife", Some(Item::StoneKnife)),
+        ("sandbox:stripped_oak", Some(Item::StrippedLog)),
+        ("sandbox:stripped_birch", Some(Item::StrippedBirchLog)),
+        ("sandbox:compressed_biscuit", Some(Item::CompressedBiscuit)),
+    ];
+    DIRECT_ITEMS
+        .iter()
+        .chain(VEGETATION_ITEMS)
+        .chain(T0_ITEMS)
+        .copied()
 }
 
 pub fn direct_item(id: &str) -> Option<Item> {

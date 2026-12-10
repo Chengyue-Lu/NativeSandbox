@@ -1769,6 +1769,10 @@ impl Canvas {
             return;
         };
         let work = player.crafting();
+        let bench = match station {
+            CraftingStation::Table(at) => player.workbench(at),
+            _ => None,
+        };
         let chest = match station {
             CraftingStation::Chest(at) => player.output_bin(at),
             _ => None,
@@ -1994,7 +1998,44 @@ impl Canvas {
                 );
             }
         }
-        let result = work.result(station);
+        let result = bench.map_or_else(|| work.result(station), |job| job.output);
+        let baseline = y + 131.0 * s;
+        let text_color = [0.10, 0.10, 0.09, 1.0];
+        if let Some(job) = bench {
+            let progress = f32::from(job.elapsed) / f32::from(job.duration());
+            let caption = format!("{}/{} done", job.completed, job.completed + job.remaining);
+            self.text(x + 14.0 * s, baseline, &caption, text_color);
+            if job.remaining != 0 {
+                self.text(
+                    x + 88.0 * s,
+                    baseline,
+                    "Right-click result to cancel",
+                    text_color,
+                );
+                self.rect(
+                    x + 14.0 * s,
+                    baseline + 4.0 * s,
+                    125.0 * s,
+                    3.0 * s,
+                    [0.2, 0.22, 0.22, 1.0],
+                );
+                self.rect(
+                    x + 14.0 * s,
+                    baseline + 4.0 * s,
+                    125.0 * s * progress,
+                    3.0 * s,
+                    ACTIVE,
+                );
+            }
+        } else if let Some((batches, ticks)) = work.bench_preview(station) {
+            let seconds = f32::from(ticks) / 20.0;
+            let count = result.map_or(0, |stack| stack.count);
+            let caption = format!(
+                "{count} in {seconds:.0}s   Shift-click {batches} batches ({:.0}s)",
+                seconds * f32::from(batches)
+            );
+            self.text(x + 14.0 * s, baseline, &caption, text_color);
+        }
         let hovered_slot = cursor.and_then(|pos| layout.slot_at(station, pos));
         let highlight = hovered_slot.map(|slot| layout.slot(station, slot));
         for slot in PackLayout::slots(station) {
@@ -2029,7 +2070,7 @@ impl Canvas {
             let rect = layout.slot(station, slot);
             let stack = match slot {
                 InventorySlot::Bag(i) => player.inventory().slots()[i],
-                InventorySlot::Grid(i) => work.grid()[i],
+                InventorySlot::Grid(i) => bench.map_or_else(|| work.grid()[i], |job| job.grid()[i]),
                 InventorySlot::Chest(i) => chest.and_then(|bin| bin.slots()[i]),
                 InventorySlot::Furnace(i) => furnace_slots[i],
                 InventorySlot::Equipment(i) => work.equipment()[i],

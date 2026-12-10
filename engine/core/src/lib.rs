@@ -38,7 +38,7 @@ pub use simulation::{
     World, WorldBounds,
 };
 pub use smelting::{Furnace, SmelterModule};
-pub use survival::{GroundDrop, HeldUse, HotbarPickup, Survival, SurvivalAction};
+pub use survival::{GroundDrop, HeldUse, HotbarPickup, StoneAgeProgress, Survival, SurvivalAction};
 pub use terrain::geology::{Landform, SurfaceBiome, TerrainSurface};
 pub use vitals::DamageKind;
 pub use voxel::{
@@ -47,4 +47,4 @@ pub use voxel::{
 };
 pub use weather::{Season, Weather, WeatherKind};
 pub use wildlife::{Animal, AnimalKind};
-pub use workbench::{CraftingInventory, CraftingStation, InventorySlot, SlotAction};
+pub use workbench::{BenchWork, CraftingInventory, CraftingStation, InventorySlot, SlotAction};

@@ -574,6 +574,20 @@ impl Game {
         )
     }
 
+    pub fn stone_age_world(seed: u64) -> Self {
+        let mut game = Self::geology_world(seed);
+        if let Some(survival) = &mut game.survival {
+            survival.begin_stone_age();
+        }
+        game
+    }
+
+    pub fn is_stone_age(&self) -> bool {
+        self.survival
+            .as_ref()
+            .is_some_and(|survival| survival.crafting().is_stone_age())
+    }
+
     fn new_streaming_world(
         seed: u64,
         generator_version: u8,

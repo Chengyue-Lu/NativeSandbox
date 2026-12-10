@@ -98,6 +98,7 @@ const fn meal(
 pub(crate) fn profile(item: Item) -> Option<Meal> {
     Some(match item {
         Item::Bread => meal(5, 6, [0; 4], 0, "Bread eaten"),
+        Item::CompressedBiscuit => meal(6, 8, [0; 4], 0, "Compressed biscuit eaten"),
         Item::Porridge => meal(5, 6, [1, 0, 0, 1], 2, "Porridge eaten"),
         Item::RicePorridge => meal(5, 5, [1, 0, 0, 1], 3, "Rice porridge eaten"),
         Item::SoyPorridge => meal(6, 7, [5, 4, 1, 4], 3, "Soy porridge eaten"),

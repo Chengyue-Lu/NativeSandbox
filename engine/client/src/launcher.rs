@@ -22,7 +22,7 @@ const LAB_WORLD: &str = "worlds/runtime-lab.sqlite3";
 const NEXT_WORLD_OPTION: usize = 6;
 
 pub(crate) const SKIN_OPTION: usize = 7;
-pub(crate) const LABELS: [&str; 8] = [
+pub(crate) const LABELS: [&str; 9] = [
     "Play selected world",
     "Debug selected world",
     "Create survival world",
@@ -31,6 +31,7 @@ pub(crate) const LABELS: [&str; 8] = [
     "Create geology world",
     "Next saved world",
     "Player skin",
+    "Create Stone Age world",
 ];
 
 struct Launcher {
@@ -91,13 +92,17 @@ impl Launcher {
                 false,
                 option == 1,
             ),
-            2 | 5 => {
+            2 | 5 | 8 => {
                 let id = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default();
                 let world = format!(
                     "worlds/{}-{}-{}.sqlite3",
-                    if option == 5 { "geology" } else { "survival" },
+                    match option {
+                        5 => "geology",
+                        8 => "stone-age",
+                        _ => "survival",
+                    },
                     id.as_millis(),
                     std::process::id()
                 );
@@ -120,6 +125,7 @@ impl Launcher {
             runtime_lab,
             streaming: option == 2,
             geology: option == 5,
+            stone_age: option == 8,
             debug,
             smoke: false,
             module_manifest: None,

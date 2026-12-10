@@ -99,6 +99,23 @@ pub(crate) const GROUPS: &[Group] = &[
     },
     Group {
         section: 1,
+        label: "开局与石器",
+        items: &[
+            (Item::GrassFiber, "草纤维", ""),
+            (Item::GrassCord, "草绳", ""),
+            (Item::Pebble, "小石头", "石子"),
+            (Item::T0Leaf, "叶片", "树叶"),
+            (Item::Bark, "树皮", ""),
+            (Item::DryGrass, "干草", ""),
+            (Item::CrudeStoneTool, "小石工具", ""),
+            (Item::StoneKnife, "小石刀", ""),
+            (Item::StrippedLog, "去皮橡木段", "去皮原木"),
+            (Item::StrippedBirchLog, "去皮白桦木段", "去皮原木"),
+            (Item::CompressedBiscuit, "压缩饼干", "开局口粮"),
+        ],
+    },
+    Group {
+        section: 1,
         label: "矿物与燃料",
         items: &[
             (Item::Coal, "煤炭", "Coal"),

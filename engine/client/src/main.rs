@@ -65,6 +65,7 @@ struct Options {
     runtime_lab: bool,
     streaming: bool,
     geology: bool,
+    stone_age: bool,
     debug: bool,
     module_manifest: Option<PathBuf>,
     resource_pack: Option<PackSource>,
@@ -92,6 +93,7 @@ impl Options {
         let mut runtime_lab = false;
         let mut streaming = false;
         let mut geology = false;
+        let mut stone_age = false;
         let mut debug = false;
         let mut module_manifest = None;
         let mut resource_pack = None;
@@ -171,6 +173,7 @@ impl Options {
                 Some("--runtime-lab") => runtime_lab = true,
                 Some("--streaming") => streaming = true,
                 Some("--geology") => geology = true,
+                Some("--stone-age") => stone_age = true,
                 Some("--flat-lighting") => flat_lighting = true,
                 Some("--debug") => debug = true,
                 Some("--render-radius") => {
@@ -233,7 +236,7 @@ impl Options {
                 }
                 _ => {
                     return Err(
-                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--perspective first|rear|front] [--player-skin explorer|prospector|technician|steve|PNG] [--smoke | --capture-frame PNG | --profile CSV SECONDS]",
+                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology | --stone-age] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--perspective first|rear|front] [--player-skin explorer|prospector|technician|steve|PNG] [--smoke | --capture-frame PNG | --profile CSV SECONDS]",
                     );
                 }
             }
@@ -273,8 +276,11 @@ impl Options {
         if streaming && (courtyard || runtime_lab) {
             return Err("--streaming requires a survival world");
         }
-        if geology && (courtyard || runtime_lab || streaming) {
+        if geology && (courtyard || runtime_lab || streaming || stone_age) {
             return Err("--geology is a separate survival preset");
+        }
+        if stone_age && (courtyard || runtime_lab || streaming) {
+            return Err("--stone-age is a separate survival preset");
         }
         if module_manifest.is_some() && !(runtime_lab || debug) {
             return Err("--module requires --runtime-lab or --debug");
@@ -290,6 +296,8 @@ impl Options {
                     "worlds/courtyard.sqlite3"
                 } else if runtime_lab {
                     "worlds/runtime-lab.sqlite3"
+                } else if stone_age {
+                    "worlds/stone-age.sqlite3"
                 } else if geology {
                     "worlds/geology.sqlite3"
                 } else if streaming {
@@ -304,6 +312,7 @@ impl Options {
             runtime_lab,
             streaming,
             geology,
+            stone_age,
             debug: debug || runtime_lab,
             module_manifest,
             resource_pack,
@@ -2536,6 +2545,15 @@ fn choose_use(
         let Some(item) = item else { continue };
         let kind = match (block, item) {
             (Some(_), Item::Igniter) => HeldUse::Interact,
+            (
+                Some(
+                    engine_core::content::LOG
+                    | engine_core::content::BIRCH_LOG
+                    | engine_core::content::STRIPPED_LOG
+                    | engine_core::content::STRIPPED_BIRCH_LOG,
+                ),
+                Item::CrudeStoneTool | Item::StoneAxe,
+            ) => HeldUse::Interact,
             (Some(_), Item::LavaBucket) => HeldUse::Place,
             (Some(engine_core::content::DIRT | engine_core::content::GRASS), Item::Hoe) => {
                 HeldUse::Till
@@ -2658,6 +2676,7 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         }
         None if options.courtyard => Game::courtyard(),
         None if options.runtime_lab => Game::runtime_lab(),
+        None if options.stone_age => Game::stone_age_world(options.seed.unwrap_or(DEFAULT_SEED)),
         None if options.geology => Game::geology_world(options.seed.unwrap_or(DEFAULT_SEED)),
         None if options.streaming => Game::streaming_world(options.seed.unwrap_or(DEFAULT_SEED)),
         None => Game::survival_world(options.seed.unwrap_or(DEFAULT_SEED)),
@@ -2673,6 +2692,9 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
     }
     if options.geology && !game.is_geology() {
         return Err("use a new or existing geology world for --geology".into());
+    }
+    if options.stone_age && !game.is_stone_age() {
+        return Err("use a new or existing Stone Age world for --stone-age".into());
     }
     if game.is_geology() && options.resource_pack.is_none() {
         options.resource_pack = PackSource::local_reference();
