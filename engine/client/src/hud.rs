@@ -548,10 +548,10 @@ impl PackLayout {
             )
     }
 
-    fn kiln_guide_rect(&self) -> [f32; 4] {
+    fn kiln_guide_rect(&self, help: bool) -> [f32; 4] {
         [
             self.left + 273.0 * self.scale,
-            self.top + 105.0 * self.scale,
+            self.top + if help { 12.0 } else { 105.0 } * self.scale,
             61.0 * self.scale,
             20.0 * self.scale,
         ]
@@ -586,9 +586,10 @@ pub(crate) fn kiln_guide_hit(
     size: (u32, u32),
     station: CraftingStation,
     cursor: PhysicalPosition<f64>,
+    help: bool,
 ) -> bool {
     let layout = PackLayout::new([size.0 as f32, size.1 as f32], station);
-    inside(layout.kiln_guide_rect(), cursor)
+    inside(layout.kiln_guide_rect(help), cursor)
 }
 
 fn inside([x, y, w, h]: [f32; 4], cursor: PhysicalPosition<f64>) -> bool {
@@ -618,14 +619,8 @@ pub(crate) fn lookup_placement(size: (u32, u32), station: CraftingStation) -> Pl
     }
     let size = [size.0 as f32, size.1 as f32];
     let pack = PackLayout::new(size, station);
-    let kiln = matches!(station, CraftingStation::Kiln(_));
-    let mut placement = Placement::new(size, if kiln { pack.scale * 0.82 } else { pack.scale });
+    let mut placement = Placement::new(size, pack.scale);
     placement.pack_left = pack.left;
-    if kiln {
-        placement.panel[1] = pack.top;
-        placement.panel[3] = pack.height * pack.scale;
-        placement.lookup_max_width = 176.0 * placement.scale;
-    }
     placement
 }
 
@@ -2390,49 +2385,14 @@ impl Canvas {
         }
     }
 
-    fn pack(
-        &mut self,
-        game: &Game,
-        station: CraftingStation,
-        selected: usize,
-        cursor: Option<PhysicalPosition<f64>>,
-        hurt: f32,
-        skin: crate::materials::PlayerSkin,
-        details: bool,
-    ) {
-        let Some(player) = game.survival() else {
-            return;
-        };
-        let work = player.crafting();
-        let bench = station.bench_position().and_then(|at| player.workbench(at));
-        let chest = match station {
-            CraftingStation::Chest(at) => player.output_bin(at),
-            _ => None,
-        };
-        let furnace = match station {
-            CraftingStation::Furnace(at) => player.furnace(at),
-            _ => None,
-        };
-        let kiln = match station {
-            CraftingStation::Kiln(at) => player.kiln_at(at, game.world()),
-            _ => None,
-        };
-        let furnace_slots = kiln
-            .as_ref()
-            .map(|kiln| kiln.contents)
-            .or_else(|| furnace.map(engine_core::Furnace::slots))
-            .unwrap_or([None; 3]);
-        let layout = PackLayout::new(self.size, station);
-        let old_scale = self.scale;
-        self.scale = layout.scale;
-        let [x, y, width, height, s] = [
-            layout.left,
-            layout.top,
-            layout.width,
-            layout.height,
-            layout.scale,
-        ];
-        let player_pack = station == CraftingStation::Player;
+    fn inventory_surface(&mut self, layout: &PackLayout, player_pack: bool) {
+        let PackLayout {
+            left: x,
+            top: y,
+            width,
+            height,
+            scale: s,
+        } = *layout;
         self.rect(
             0.0,
             0.0,
@@ -2471,6 +2431,124 @@ impl Canvas {
             (radius - 2.0 * s).max(0.0),
             [0.565, 0.558, 0.541, 1.0],
         );
+    }
+
+    fn kiln_page_button(
+        &mut self,
+        layout: &PackLayout,
+        help: bool,
+        cursor: Option<PhysicalPosition<f64>>,
+    ) {
+        let s = layout.scale;
+        let rect @ [x, y, width, _] = layout.kiln_guide_rect(help);
+        let over = cursor.is_some_and(|cursor| inside(rect, cursor));
+        let color = if over {
+            [0.27, 0.35, 0.34, 1.0]
+        } else {
+            [0.38, 0.42, 0.40, 1.0]
+        };
+        self.soft_rect(rect, 2.0 * s, color);
+        let label = if help { "返回" } else { "说明" };
+        self.text(
+            x + (width - self.text_width(label)) / 2.0,
+            y + 6.0 * s,
+            label,
+            TEXT,
+        );
+    }
+
+    fn kiln_help_page(
+        &mut self,
+        station: CraftingStation,
+        kiln: &engine_core::KilnView,
+        cursor: Option<PhysicalPosition<f64>>,
+    ) {
+        let layout = PackLayout::new(self.size, station);
+        let PackLayout {
+            left: x,
+            top: y,
+            scale: s,
+            width,
+            ..
+        } = layout;
+        self.inventory_surface(&layout, false);
+        self.scale = s * 0.82;
+        let ink = [0.053, 0.058, 0.052, 1.0];
+        let soft = [0.090, 0.100, 0.094, 1.0];
+        let rule = [0.29, 0.31, 0.30, 1.0];
+        let left = x + 21.0 * s;
+        self.text(left, y + 16.0 * s, "陶窑说明", ink);
+        self.kiln_page_button(&layout, true, cursor);
+        self.rect(left, y + 43.0 * s, (width - 42.0) * s, s, rule);
+        self.text(left, y + 56.0 * s, "用途", ink);
+        self.text(
+            left,
+            y + 76.0 * s,
+            "使晾干的陶坯烧成为陶器，也可烧制砖坯。",
+            soft,
+        );
+        self.text(left, y + 112.0 * s, "使用", ink);
+        self.text(
+            left,
+            y + 132.0 * s,
+            "在操作页面装料，关面板后用火钻对窑口点火。",
+            soft,
+        );
+        self.text(
+            left,
+            y + 151.0 * s,
+            "等待窑内冷却，回到操作页面领取成品。",
+            soft,
+        );
+        self.text(left, y + 187.0 * s, "当前状态", ink);
+        self.text(left, y + 207.0 * s, kiln_phase_label(kiln.status), soft);
+        self.rect(left, y + 242.0 * s, (width - 42.0) * s, s, rule);
+        self.text(
+            left,
+            y + 257.0 * s,
+            "任务书可查流程，物品图鉴可查配方。",
+            soft,
+        );
+    }
+
+    fn pack(
+        &mut self,
+        game: &Game,
+        station: CraftingStation,
+        selected: usize,
+        cursor: Option<PhysicalPosition<f64>>,
+        hurt: f32,
+        skin: crate::materials::PlayerSkin,
+        details: bool,
+    ) {
+        let Some(player) = game.survival() else {
+            return;
+        };
+        let work = player.crafting();
+        let bench = station.bench_position().and_then(|at| player.workbench(at));
+        let chest = match station {
+            CraftingStation::Chest(at) => player.output_bin(at),
+            _ => None,
+        };
+        let furnace = match station {
+            CraftingStation::Furnace(at) => player.furnace(at),
+            _ => None,
+        };
+        let kiln = match station {
+            CraftingStation::Kiln(at) => player.kiln_at(at, game.world()),
+            _ => None,
+        };
+        let furnace_slots = kiln
+            .as_ref()
+            .map(|kiln| kiln.contents)
+            .or_else(|| furnace.map(engine_core::Furnace::slots))
+            .unwrap_or([None; 3]);
+        let layout = PackLayout::new(self.size, station);
+        let old_scale = self.scale;
+        self.scale = layout.scale;
+        let [x, y, width, s] = [layout.left, layout.top, layout.width, layout.scale];
+        let player_pack = station == CraftingStation::Player;
+        self.inventory_surface(&layout, player_pack);
         let kiln_panel = matches!(station, CraftingStation::Kiln(_));
         let grid_width = if kiln_panel {
             (8 * PackLayout::PLAYER_PITCH + PackLayout::PLAYER_SLOT) as f32
@@ -2552,32 +2630,7 @@ impl Canvas {
                 temperature,
                 label,
             );
-            let rect @ [bx, by, bw, _] = layout.kiln_guide_rect();
-            let over = cursor.is_some_and(|cursor| inside(rect, cursor));
-            self.soft_rect(
-                rect,
-                2.0 * s,
-                if over {
-                    [0.27, 0.35, 0.34, 1.0]
-                } else {
-                    [0.38, 0.42, 0.40, 1.0]
-                },
-            );
-            self.text(
-                bx + (bw - self.text_width("说明")) / 2.0,
-                by + 6.0 * s,
-                "说明",
-                TEXT,
-            );
-            for (index, name) in ["燃料", "引火", "坯件 / 成品"].iter().enumerate() {
-                let [sx, sy, sw, _] = layout.slot(station, InventorySlot::Furnace(index));
-                self.text(
-                    sx + (sw - self.text_width(name)) / 2.0,
-                    sy + 38.0 * s,
-                    name,
-                    label,
-                );
-            }
+            self.kiln_page_button(&layout, false, cursor);
             self.scale = s;
             if let Some(progress) = kiln.progress {
                 self.rect(
@@ -3167,6 +3220,7 @@ pub fn compose(
         Option<PhysicalPosition<f64>>,
         crate::materials::PlayerSkin,
         bool,
+        bool,
     )>,
     catalog: (&Catalog, bool),
     lookup: &lookup::Lookup,
@@ -3200,9 +3254,16 @@ pub fn compose(
             VIGNETTE_TILE,
         );
     }
-    if let Some((station, cursor, skin, details)) = inventory
+    if let Some((station, cursor, skin, details, kiln_help)) = inventory
         && survival.is_alive()
     {
+        if kiln_help
+            && let CraftingStation::Kiln(at) = station
+            && let Some(kiln) = survival.kiln_at(at, game.world())
+        {
+            canvas.kiln_help_page(station, &kiln, cursor);
+            return canvas.vertices;
+        }
         let lookup_place = lookup_placement((width as u32, height as u32), station);
         let lookup_cursor = cursor.filter(|&point| {
             lookup

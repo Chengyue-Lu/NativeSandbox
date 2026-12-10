@@ -530,6 +530,7 @@ struct App {
     handbook: hud::handbook::View,
     rest_menu: bool,
     inventory: Option<CraftingStation>,
+    kiln_help: bool,
     catalog: catalog::Catalog,
     lookup: hud::lookup::Lookup,
     text_ime: bool,
@@ -750,6 +751,7 @@ impl App {
                     self.cursor,
                     self.animation.skin,
                     self.modifiers.shift_key(),
+                    self.kiln_help,
                 )
             }),
             (&self.catalog, catalog_grants),
@@ -1390,6 +1392,7 @@ impl App {
                 self.close_inventory();
             } else {
                 self.inventory = None;
+                self.kiln_help = false;
                 self.catalog.close();
                 self.sync_text_ime();
                 self.pack_press = None;
@@ -1654,6 +1657,7 @@ impl App {
         }
         if let Some(station) = self.inventory {
             match key {
+                KeyCode::Escape if self.kiln_help => self.kiln_help = false,
                 KeyCode::Escape | KeyCode::KeyE => self.close_inventory(),
                 KeyCode::F5 => self.save_requested = true,
                 _ => {
@@ -1812,6 +1816,9 @@ impl App {
     }
 
     fn hovered_slot(&self, station: CraftingStation) -> Option<InventorySlot> {
+        if self.kiln_help {
+            return None;
+        }
         let (cursor, loaded) = self.cursor.zip(self.window.as_ref())?;
         let size = loaded.renderer.size();
         if station == CraftingStation::Player && hud::catalog_placement(size).contains(cursor)
@@ -2067,7 +2074,7 @@ impl App {
     }
 
     fn lookup_key(&mut self, key: KeyCode) -> bool {
-        if system_modifier(self.modifiers) {
+        if system_modifier(self.modifiers) || self.kiln_help {
             return false;
         }
         let Some(station) = self.inventory else {
@@ -2103,6 +2110,7 @@ impl App {
         self.return_to_capture = self.input.captured;
         self.set_capture(false);
         self.inventory = Some(station);
+        self.kiln_help = false;
         self.lookup.close();
         self.lookup.return_to_handbook = false;
         self.recipes_open = false;
@@ -2110,6 +2118,7 @@ impl App {
     }
 
     fn close_inventory(&mut self) {
+        self.kiln_help = false;
         let action = match self.inventory.take() {
             Some(CraftingStation::Chest(at)) => SurvivalAction::CloseChest(at),
             _ => SurvivalAction::CloseInventory,
@@ -2707,6 +2716,7 @@ impl ApplicationHandler for App {
             WindowEvent::Ime(event) if self.inventory == Some(CraftingStation::Player) => {
                 self.catalog.ime(event);
             }
+            WindowEvent::MouseWheel { .. } if self.kiln_help => {}
             WindowEvent::MouseWheel { delta, .. } if self.inventory.is_some() => {
                 if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref()) {
                     let lines = match delta {
@@ -2801,28 +2811,16 @@ impl ApplicationHandler for App {
                     && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
                 {
                     let size = loaded.renderer.size();
-                    if let CraftingStation::Kiln(at) = station
+                    if matches!(station, CraftingStation::Kiln(_))
                         && !right
-                        && hud::kiln_guide_hit(size, station, cursor)
+                        && hud::kiln_guide_hit(size, station, cursor, self.kiln_help)
                     {
-                        let wall = self
-                            .game
-                            .aim()
-                            .and_then(|hit| self.game.world().block(hit.block));
-                        let item = if wall == Item::WetAdobe.block() {
-                            Item::WetAdobe
-                        } else {
-                            Item::FiredAdobe
-                        };
-                        if let Some(kiln) = self
-                            .game
-                            .survival()
-                            .and_then(|mode| mode.kiln_at(at, self.game.world()))
-                        {
-                            self.lookup.sync(&self.game);
-                            self.lookup.open_kiln(item, kiln.contents);
-                        }
+                        self.kiln_help = !self.kiln_help;
+                        self.pack_press = None;
                         self.button_sound();
+                        return;
+                    }
+                    if self.kiln_help {
                         return;
                     }
                     if self
@@ -2856,7 +2854,7 @@ impl ApplicationHandler for App {
                         self.sync_text_ime();
                     }
                 }
-                if self.paused {
+                if self.paused || self.kiln_help {
                     return;
                 }
                 if state == ElementState::Pressed {
@@ -3428,6 +3426,7 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         handbook: hud::handbook::View::default(),
         rest_menu: false,
         inventory: None,
+        kiln_help: false,
         catalog: catalog::Catalog::default(),
         lookup: hud::lookup::Lookup::default(),
         text_ime: false,

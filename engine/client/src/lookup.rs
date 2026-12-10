@@ -1,6 +1,6 @@
 use engine_core::{
     Game, SmelterModule,
-    content::{Item, Stack},
+    content::Item,
     guide::{self, Entry, Grid, Method, Phase, Role},
 };
 use winit::dpi::PhysicalPosition;
@@ -21,7 +21,6 @@ pub(crate) enum Tab {
 struct Page {
     item: Item,
     tab: Tab,
-    title: Option<&'static str>,
     expanded: Option<usize>,
     offset: f32,
 }
@@ -56,10 +55,7 @@ impl Lookup {
             self.entries = guide::entries(world.0, world.1);
             self.history.clear();
             if let Some(page) = self.page {
-                self.page = Some(Page {
-                    title: page.title,
-                    ..self.start(page.item, page.tab)
-                });
+                self.page = Some(self.start(page.item, page.tab));
             }
         }
     }
@@ -90,7 +86,6 @@ impl Lookup {
         Page {
             item,
             tab,
-            title: None,
             expanded,
             offset: 0.0,
         }
@@ -109,45 +104,11 @@ impl Lookup {
         self.page = Some(self.start(item, tab));
     }
 
-    pub(crate) fn open_kiln(&mut self, wall: Item, contents: [Option<Stack>; 3]) {
-        self.open(wall, Tab::Uses);
-        if let Some(page) = &mut self.page {
-            page.title = Some("陶窑说明");
-        }
-        if wall != Item::FiredAdobe {
-            return;
-        }
-        let blank = contents[2].map_or(Item::DryJar, |stack| match stack.item {
-            Item::CeramicJar => Item::DryJar,
-            Item::CeramicPot => Item::DryPot,
-            Item::FiredBrick | Item::RefractoryBrick => Item::DryBrick,
-            item => item,
-        });
-        let fuel = contents[0].map_or(Item::Log, |stack| stack.item);
-        if let Some(page) = &mut self.page {
-            page.expanded = self
-                .entries
-                .iter()
-                .position(|entry| {
-                    entry.uses(wall)
-                        && entry
-                            .parts
-                            .iter()
-                            .any(|part| part.role == Role::Input && part.items.contains(&blank))
-                        && entry
-                            .parts
-                            .iter()
-                            .any(|part| part.role == Role::Fuel && part.items.contains(&fuel))
-                })
-                .or(page.expanded);
-        }
-    }
-
     pub fn panel(&self, placement: Placement) -> Option<Rect> {
         self.page?;
         let s = placement.scale;
         let edge = placement.pack_left - 8.0 * s;
-        let width = (edge - 8.0 * s).min(placement.lookup_max_width);
+        let width = (edge - 8.0 * s).min(126.0 * s);
         (width >= 45.0 * s).then_some([edge - width, placement.panel[1], width, placement.panel[3]])
     }
 
@@ -169,12 +130,7 @@ impl Lookup {
                 }
             }
             Action::Close => self.close(),
-            Action::Tab(tab) if tab != page.tab => {
-                self.page = Some(Page {
-                    title: page.title,
-                    ..self.start(page.item, tab)
-                })
-            }
+            Action::Tab(tab) if tab != page.tab => self.page = Some(self.start(page.item, tab)),
             Action::Tab(_) => {}
             Action::Toggle(index) => {
                 self.page = Some(Page {
@@ -283,10 +239,7 @@ impl Lookup {
                     button,
                 ]
             },
-            Face::Text(
-                page.title.unwrap_or_else(|| item_name(page.item)).into(),
-                TEXT,
-            ),
+            Face::Text(item_name(page.item).into(), TEXT),
             None,
         );
         for (index, (tab, label)) in [(Tab::Obtain, "获取方式"), (Tab::Uses, "用途")]
