@@ -1,13 +1,13 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AIR, Animal, AnimalKind, BinFacing, BlockEdit, BlockPosition, BlockState, ControlAction,
-    CraftingInventory, CraftingStation, DamageKind, DenseSection, Furnace, Hopper, Outcome,
-    OutputBin, Player, Projectile, RayHit, Season, SectionPosition, SeedLine, SlotAction,
-    SmelterModule, SoundCue, TerrainEdit, TerrainSurface, WORLD_DAY_TICKS, Weather, WeatherKind,
-    World, WorldSound,
+    AIR, ActiveStatus, Animal, AnimalKind, BinFacing, BlockEdit, BlockPosition, BlockState,
+    ControlAction, CraftingInventory, CraftingStation, DamageKind, DenseSection, Furnace, Hopper,
+    Outcome, OutputBin, Player, Projectile, RayHit, Season, SectionPosition, SeedLine, SlotAction,
+    SmelterModule, SoundCue, StatusKind, TerrainEdit, TerrainSurface, WORLD_DAY_TICKS, Weather,
+    WeatherKind, World, WorldSound,
     content::{
         ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, BIRCH_LOG, BIRCH_PLANKS, COAL_ORE, COBBLESTONE,
         DIRT, FARMLAND, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, HOPPER, IRON_ORE, Inventory,
@@ -262,6 +262,8 @@ pub struct Survival {
     hoppers: Vec<Hopper>,
     #[serde(default)]
     vitals: Vitals,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    statuses: BTreeMap<StatusKind, Option<u64>>,
 }
 
 impl Survival {
@@ -290,6 +292,7 @@ impl Survival {
             bins: Vec::new(),
             hoppers: Vec::new(),
             vitals: Vitals::default(),
+            statuses: BTreeMap::new(),
         }
     }
 
@@ -422,6 +425,35 @@ impl Survival {
     pub fn burning(&self) -> bool {
         self.vitals.burning()
     }
+    pub fn active_statuses(&self, tick: u64) -> impl Iterator<Item = ActiveStatus> + '_ {
+        self.statuses.iter().filter_map(move |(&kind, &expires)| {
+            expires
+                .is_none_or(|deadline| deadline > tick)
+                .then(|| ActiveStatus {
+                    kind,
+                    remaining_ticks: expires.map(|deadline| deadline - tick),
+                })
+        })
+    }
+
+    pub(crate) fn set_status_preview(
+        &mut self,
+        tick: u64,
+        duration: u16,
+    ) -> Result<&'static str, &'static str> {
+        if duration == 0 {
+            self.statuses.remove(&StatusKind::Preview);
+            return Ok("Status preview cleared");
+        }
+        if !self.is_alive() {
+            return Err("Status preview requires a living player");
+        }
+        let expires = tick
+            .checked_add(u64::from(duration))
+            .ok_or("Status expiry exceeds the world clock")?;
+        self.statuses.insert(StatusKind::Preview, Some(expires));
+        Ok("Status preview applied")
+    }
     pub fn is_alive(&self) -> bool {
         self.vitals.health != Points::default()
     }
@@ -435,6 +467,7 @@ impl Survival {
     }
     pub(crate) fn respawn(&mut self) {
         self.vitals.reset();
+        self.statuses.clear();
         self.food = FoodPoints::FULL;
         self.saturation = FoodPoints::whole(5);
         self.legacy_walked = None;
@@ -953,6 +986,7 @@ impl Survival {
             }
             ControlAction::SetSparseTrees(_) => Err("Terrain command requires the world host"),
             ControlAction::SetBinLids { .. } => Err("Bin command requires the world host"),
+            ControlAction::SetStatusPreview(_) => Err("Status command requires the world clock"),
         }
     }
 
@@ -1947,6 +1981,9 @@ impl Survival {
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) -> ObjectActivity {
+        let next_tick = tick.saturating_add(1);
+        self.statuses
+            .retain(|_, expires| expires.is_none_or(|deadline| deadline > next_tick));
         for furnace in &mut self.furnaces {
             furnace.tick(self.smelter_module);
         }

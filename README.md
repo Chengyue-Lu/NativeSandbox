@@ -322,6 +322,19 @@ DX12 实机长按左键后核对了水体、掉落物和库存。测试池中直
 
 两种镐、斧、锹依材料和用途区分采集速度，手中工具可显示耐久。HUD 显示生命、饥饿和空气，水下消耗空气。世界时钟控制昼夜天空、日月位置及星光。 [日夜对照](artifacts/runs/core-alignment-2026-12-09/day-cycle.png)
 
+### 人物状态框架
+
+角色状态由生存层记录类型和可选的到期 Tick。相同类型刷新时长，存档重开继续使用世界时间。当前只有用于渲染验收的「测试状态」。平时在生命和饱食信息上方显示一排紧凑图标，打开随身背包后在面板正下方显示名称和剩余秒数。右栏属于物品目录，左栏预留给获取方式与用途。 [角色状态设计](../mc_native_plan_v0.2/gameplay/M01_classic_world.md#角色状态框架) · [物品查询布局](../mc_native_plan_v0.2/gameplay/M12_inventory_catalog_sidebar.md#7-左侧物品查询界面)
+
+启动调试世界后，可以向该会话注入 120 秒测试状态。用 `control list` 查会话，`status` 返回现有状态与剩余 Tick，`status-preview 0` 清除测试状态。
+
+```powershell
+& .\target\release\engine-client.exe --runtime-lab --world 'artifacts/runs/player-status-review.sqlite3' --debug
+& .\target\release\engine-client.exe control --session <ID> status-preview 2400
+```
+
+DX12 在 1855×1190 和 984×748 两种窗口确认了位置、打开背包时计时和到期消失。状态生命周期、SQLite 重开及侧栏边界通过全工作区 235 项串行测试。 [局内](artifacts/runs/player-status/dx12-layout/world.png) · [窄窗背包](artifacts/runs/player-status/dx12-layout/backpack-narrow.png) · [带占位的测试存档](artifacts/runs/player-status/dx12-layout/preview-active.sqlite3) · [测试日志](artifacts/runs/player-status/workspace-tests-serial.log)
+
 ### 人物与第一视角动作
 
 #### 人物比例、像素蒙皮与外观预设

@@ -41,6 +41,51 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn status_preview_is_timed_and_resumes_from_sqlite() {
+    use engine_core::{ActiveStatus, StatusKind};
+
+    fn preview(game: &Game) -> Vec<ActiveStatus> {
+        game.survival()
+            .unwrap()
+            .active_statuses(game.tick())
+            .collect()
+    }
+    let command = |ticks| Action::Control(ControlAction::SetStatusPreview(ticks));
+    let mut game = Game::runtime_lab();
+    assert!(preview(&game).is_empty());
+    let step = game.step(Motion::default(), &[command(10)]);
+    assert!(matches!(
+        step.outcomes.as_slice(),
+        [Outcome::Control(Ok(_))]
+    ));
+    assert_eq!(
+        preview(&game),
+        [ActiveStatus {
+            kind: StatusKind::Preview,
+            remaining_ticks: Some(10)
+        }]
+    );
+    game.step(Motion::default(), &[command(3)]);
+    assert_eq!(preview(&game).len(), 1);
+    assert_eq!(preview(&game)[0].remaining_ticks, Some(3));
+
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let mut restored = store.load().unwrap().unwrap();
+    assert_eq!(restored.snapshot(), game.snapshot());
+    for ticks in [2, 1] {
+        restored.step(Motion::default(), &[]);
+        assert_eq!(preview(&restored)[0].remaining_ticks, Some(ticks));
+    }
+    restored.step(Motion::default(), &[]);
+    assert!(preview(&restored).is_empty());
+    restored.step(Motion::default(), &[command(8)]);
+    restored.step(Motion::default(), &[command(0)]);
+    assert!(preview(&restored).is_empty());
+}
+
+#[test]
 fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
     use engine_core::{
         WORLD_DAY_TICKS,

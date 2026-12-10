@@ -24,7 +24,7 @@ const APPLY_TIMEOUT: Duration = Duration::from_secs(2);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const DOCUMENT_LIMIT: u64 = 4096;
 const WIRE_LIMIT: u64 = MAX_FILE_BYTES as u64 + DOCUMENT_LIMIT;
-const USAGE: &str = "usage: engine-client control list | catalog | [--session ID] status | locate ore iron | give ITEM [COUNT] | pause | resume | step | save | material-reload FILE | resource-reload | render-radius N | terrain-trees normal|sparse | furnace X Y Z | toggle-furnace X Y Z | deploy-smelter X Y Z | module-load FILE | module-unload";
+const USAGE: &str = "usage: engine-client control list | catalog | [--session ID] status | status-preview TICKS | locate ore iron | give ITEM [COUNT] | pause | resume | step | save | material-reload FILE | resource-reload | render-radius N | terrain-trees normal|sparse | furnace X Y Z | toggle-furnace X Y Z | deploy-smelter X Y Z | module-load FILE | module-unload";
 
 pub(crate) enum Command {
     World(ControlAction),
@@ -51,6 +51,15 @@ impl Request {
         };
         Ok(match fields.as_slice() {
             [op] if op == "status" => Self::Status,
+            [op, duration] if op == "status-preview" => {
+                let ticks = duration
+                    .as_str()
+                    .and_then(|value| value.parse::<u16>().ok())
+                    .ok_or_else(|| {
+                        io::Error::other("Expected status duration in ticks (0 clears)")
+                    })?;
+                Self::Command(Command::World(ControlAction::SetStatusPreview(ticks)))
+            }
             [op, category, material]
                 if op == "locate" && category == "ore" && material == "iron" =>
             {
@@ -390,6 +399,7 @@ fn response(
             "food": mode.food(), "hydration": mode.hydration(), "condition": mode.condition(),
             "protein_fat_vitamins_trace": mode.nutrition(),
         })),
+        "player_statuses": mode.into_iter().flat_map(|mode| mode.active_statuses(game.tick())).collect::<Vec<_>>(),
         "terrain_trees": game.terrain_trees().map(|(sparse, revision)| json!({
             "sparse": sparse,
             "revision": revision,
@@ -625,7 +635,7 @@ pub(crate) fn run_cli(arguments: impl Iterator<Item = OsString>) -> io::Result<(
             )?)?;
             json!(["material-reload", palette])
         }
-        [op, value] if op == "terrain-trees" || op == "render-radius" => {
+        [op, value] if op == "terrain-trees" || op == "render-radius" || op == "status-preview" => {
             json!([op.to_str(), value.to_str()])
         }
         [op, id] if op == "give" => json!(["give", id.to_str(), "1"]),

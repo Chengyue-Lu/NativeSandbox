@@ -8,6 +8,7 @@ mod inventory_port;
 pub mod lighting;
 mod nutrition;
 mod player;
+mod player_status;
 mod projectile;
 mod signals;
 mod simulation;
@@ -30,6 +31,7 @@ pub use game::{
 };
 pub use inventory_port::{BinFacing, Hopper, OutputBin};
 pub use player::{Motion, Player, RayHit};
+pub use player_status::{ActiveStatus, StatusKind};
 pub use projectile::Projectile;
 pub use simulation::{
     BlockEdit, BlockSample, EditError, Simulation, StepResult, TICK_INTERVAL, WORLD_DAY_TICKS,

@@ -2315,6 +2315,13 @@ impl ApplicationHandler for App {
                                         && self.controller.is_some()
                                         && !self.recipes_open,
                                     self.game.survival().is_some(),
+                                    self.game.survival().is_some_and(|mode| {
+                                        mode.is_alive()
+                                            && mode
+                                                .active_statuses(self.game.tick())
+                                                .next()
+                                                .is_some()
+                                    }),
                                 )
                             });
                     if let Some(key) = control {

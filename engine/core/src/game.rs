@@ -34,6 +34,7 @@ pub enum ControlAction {
     SetSmelterModule(Option<SmelterModule>),
     DeployModuleSmelter(BlockPosition),
     SetSparseTrees(bool),
+    SetStatusPreview(u16),
     EditTerrain(TerrainEdit),
     GiveDirectItem {
         item: Item,
@@ -885,6 +886,14 @@ impl Game {
                 Action::Control(ControlAction::SetSparseTrees(sparse)) => {
                     Outcome::Control(self.set_sparse_trees(sparse))
                 }
+                Action::Control(ControlAction::SetStatusPreview(duration)) => Outcome::Control(
+                    self.survival
+                        .as_mut()
+                        .ok_or("Open a survival world")
+                        .and_then(|mode| {
+                            mode.set_status_preview(self.tick.saturating_add(1), duration)
+                        }),
+                ),
                 Action::Control(ControlAction::SetBinLids {
                     open,
                     shard,

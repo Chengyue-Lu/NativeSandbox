@@ -2,8 +2,8 @@ use std::{sync::OnceLock, time::Instant};
 
 use bytemuck::{Pod, Zeroable};
 use engine_core::{
-    BlockState, CraftingStation, Game, HotbarPickup, InventorySlot, RayHit, SmelterModule,
-    TICK_INTERVAL, block_name,
+    ActiveStatus, BlockState, CraftingStation, Game, HotbarPickup, InventorySlot, RayHit,
+    SmelterModule, StatusKind, TICK_INTERVAL, block_name,
     content::{
         DIRECT_ITEMS, FIRE, FURNACE, FluidKind, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, Stack,
         is_plant, recipe_entries,
@@ -53,6 +53,9 @@ const WORLD_ACTIONS: [(KeyCode, &str); 5] = [
     (KeyCode::KeyR, "Collect"),
 ];
 const RECIPE_ROWS: usize = 8;
+const STATUS_ICON_SIZE: f32 = 16.0;
+const STATUS_CARD_HEIGHT: f32 = 18.0;
+const STATUS_LIFT: f32 = 20.0;
 
 #[derive(Clone, Copy)]
 pub(crate) struct DebugView {
@@ -548,6 +551,7 @@ pub fn control_at(
     worlds: bool,
     debug: bool,
     survival: bool,
+    status_visible: bool,
 ) -> Option<KeyCode> {
     let scale = overlay_scale(size.0 as f32);
     let x = cursor.x as f32;
@@ -568,7 +572,8 @@ pub fn control_at(
         }
     }
     if survival && debug {
-        let [left, top] = world_actions_origin([size.0 as f32, size.1 as f32], scale);
+        let [left, top] =
+            world_actions_origin([size.0 as f32, size.1 as f32], scale, status_visible);
         if (top..top + 14.0 * scale).contains(&y) && x >= left {
             let row = (x - left) / (79.0 * scale);
             return WORLD_ACTIONS.get(row as usize).map(|&(key, _)| key);
@@ -577,10 +582,11 @@ pub fn control_at(
     None
 }
 
-fn world_actions_origin([width, height]: [f32; 2], scale: f32) -> [f32; 2] {
+fn world_actions_origin([width, height]: [f32; 2], scale: f32, status_visible: bool) -> [f32; 2] {
     [
         (width - WORLD_ACTIONS.len() as f32 * 79.0 * scale) / 2.0,
-        status_hud_base(height, scale, inventory_gui_scale([width, height])) - 94.0 * scale,
+        status_hud_base(height, scale, inventory_gui_scale([width, height]))
+            - (94.0 + STATUS_LIFT * f32::from(status_visible)) * scale,
     ]
 }
 
@@ -591,6 +597,30 @@ fn status_hud_base(height: f32, scale: f32, hotbar_scale: f32) -> f32 {
 fn recipe_panel(width: f32, scale: f32) -> [f32; 2] {
     let panel_width = (268.0 * scale).min(width - 24.0);
     [width - panel_width - 12.0, panel_width]
+}
+
+fn world_status_band([width, height]: [f32; 2], scale: f32, recipe_open: bool) -> [f32; 4] {
+    let top = status_hud_base(height, scale, inventory_gui_scale([width, height])) - 78.0 * scale;
+    let recipe_bottom = 12.0 + (208.0 * scale).min(height - 24.0);
+    let available = if recipe_open && top < recipe_bottom && top + STATUS_ICON_SIZE * scale > 12.0 {
+        recipe_panel(width, scale)[0]
+    } else {
+        width
+    };
+    [
+        8.0,
+        top,
+        (available - 16.0).max(0.0),
+        STATUS_ICON_SIZE * scale,
+    ]
+}
+
+fn pack_status_band(size: [f32; 2]) -> Option<[f32; 4]> {
+    let pack = PackLayout::new(size, CraftingStation::Player);
+    let scale = pack.scale * 2.0;
+    let top = pack.top + pack.height * pack.scale + 4.0 * scale;
+    let height = STATUS_CARD_HEIGHT * scale;
+    (top + height <= size[1]).then_some([pack.left, top, pack.width * pack.scale, height])
 }
 
 fn recipe_page(recipe: usize, item: Option<Item>) -> usize {
@@ -1514,6 +1544,79 @@ impl Canvas {
         }
     }
 
+    fn player_statuses(
+        &mut self,
+        statuses: &[ActiveStatus],
+        [left, top, width, height]: [f32; 4],
+        detailed: bool,
+    ) {
+        if statuses.is_empty() || width < STATUS_ICON_SIZE * self.scale {
+            return;
+        }
+        let scale = self.scale;
+        let gap = 4.0 * scale;
+        let chip = STATUS_ICON_SIZE * scale;
+        let card = if detailed { 96.0 * scale } else { chip };
+        let capacity = ((width + gap) / (card + gap)).floor() as usize;
+        let shown = statuses.len().min(capacity);
+        let overflow = shown < statuses.len();
+        let shown = shown.saturating_sub(usize::from(overflow));
+        let count = shown + usize::from(overflow);
+        let group_width =
+            shown as f32 * card + f32::from(overflow) * chip + count.saturating_sub(1) as f32 * gap;
+        let mut x = left + (width - group_width) / 2.0;
+        for status in &statuses[..shown] {
+            self.rect(x, top, card, height, PANEL);
+            let (label, tint) = match status.kind {
+                StatusKind::Preview => ("测试状态", ACTIVE),
+            };
+            let icon_y = top + (height - chip) / 2.0;
+            self.rect(
+                x + 2.0 * scale,
+                icon_y + 2.0 * scale,
+                chip - 4.0 * scale,
+                chip - 4.0 * scale,
+                [0.10, 0.23, 0.31, 1.0],
+            );
+            for (row, w) in [1.0, 3.0, 5.0, 7.0, 5.0, 3.0, 1.0].into_iter().enumerate() {
+                self.rect(
+                    x + (STATUS_ICON_SIZE - w) * 0.5 * scale,
+                    icon_y + (4.5 + row as f32) * scale,
+                    w * scale,
+                    scale,
+                    tint,
+                );
+            }
+            if detailed {
+                let text_x = x + chip + 3.0 * scale;
+                let text_y = top + 5.0 * scale;
+                let mut label_end = x + card - 4.0 * scale;
+                self.scale = 0.85 * scale;
+                if let Some(ticks) = status.remaining_ticks {
+                    let seconds = ticks.div_ceil(1000 / TICK_INTERVAL.as_millis() as u64);
+                    let time = format!("{seconds}s");
+                    let time_x = label_end - self.text_width(&time);
+                    self.text(time_x, text_y, &time, MUTED);
+                    label_end = time_x - 4.0 * scale;
+                }
+                self.catalog_text([text_x, text_y, label_end - text_x, height], label, TEXT);
+                self.scale = scale;
+            }
+            x += card + gap;
+        }
+        if overflow {
+            let label = format!("+{}", statuses.len() - shown);
+            let y = top + (height - chip) / 2.0;
+            self.rect(x, y, chip, chip, PANEL);
+            self.text(
+                x + (chip - self.text_width(&label)) / 2.0,
+                y + 5.0 * scale,
+                &label,
+                MUTED,
+            );
+        }
+    }
+
     fn status_track(&mut self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
         let s = self.scale;
         self.soft_rect([x, y, w, h], 1.9 * s, [0.23, 0.28, 0.32, 0.96]);
@@ -2004,6 +2107,11 @@ pub fn compose(
         }
         return canvas.vertices;
     };
+    let statuses: Vec<_> = if survival.is_alive() {
+        survival.active_statuses(game.tick()).collect()
+    } else {
+        Vec::new()
+    };
     if survival.health() < 20.0 {
         canvas.quad(
             [0.0, 0.0, width, height],
@@ -2027,6 +2135,10 @@ pub fn compose(
                 skin,
             );
             canvas.catalog(state, authorized, cursor);
+            if let Some(band) = pack_status_band([width, height]) {
+                canvas.scale = placement.scale;
+                canvas.player_statuses(&statuses, band, true);
+            }
             if let Some((pos, stack)) = sidebar_cursor.zip(survival.crafting().cursor()) {
                 let s = placement.scale * 0.5;
                 canvas.scale = s;
@@ -2070,17 +2182,24 @@ pub fn compose(
     let start = (width - width_per_slot * 9.0) / 2.0;
     let hotbar_scale = inventory_gui_scale([width, height]);
     let y = status_hud_base(height, scale, hotbar_scale);
+    let status_visible = !statuses.is_empty();
+    let status_lift = STATUS_LIFT * scale * f32::from(status_visible);
+    canvas.player_statuses(
+        &statuses,
+        world_status_band([width, height], scale, recipes.is_some()),
+        false,
+    );
     if !notice.is_empty() && survival.is_alive() {
         let text_width = canvas.text_width(notice).min(width - 32.0);
         let left = (width - text_width) / 2.0;
         canvas.rect(
             left - 5.0 * scale,
-            y - 75.0 * scale,
+            y - 75.0 * scale - status_lift,
             text_width + 10.0 * scale,
             13.0 * scale,
             PANEL,
         );
-        canvas.text(left, y - 73.0 * scale, notice, TEXT);
+        canvas.text(left, y - 73.0 * scale - status_lift, notice, TEXT);
     }
     let half = width_per_slot * 4.5 - 6.0;
     let right = start + half + 12.0;
@@ -2184,7 +2303,7 @@ pub fn compose(
         canvas.text(left, y - 16.0 * scale, &label, TEXT);
     }
     if lab_controls {
-        let [x, y] = world_actions_origin([width, height], scale);
+        let [x, y] = world_actions_origin([width, height], scale, status_visible);
         for (index, &(_, label)) in WORLD_ACTIONS.iter().enumerate() {
             let x = x + index as f32 * 79.0 * scale;
             canvas.rect(x, y, 77.0 * scale, 14.0 * scale, PANEL);
@@ -2515,16 +2634,49 @@ mod icon_tests {
         for size in [(480, 300), (976, 730), (1920, 1080)] {
             let viewport = [size.0 as f32, size.1 as f32];
             let scale = overlay_scale(viewport[0]);
-            let [x, y] = world_actions_origin(viewport, scale);
             let base = status_hud_base(viewport[1], scale, inventory_gui_scale(viewport));
-            assert!(y + 14.0 * scale < base - 75.0 * scale);
-            for (index, &(key, _)) in WORLD_ACTIONS.iter().enumerate() {
-                let pointer = PhysicalPosition::new(
-                    f64::from(x + (index as f32 * 79.0 + 38.0) * scale),
-                    f64::from(y + 7.0 * scale),
-                );
-                assert_eq!(control_at(size, pointer, false, true, true), Some(key));
+            for status_visible in [false, true] {
+                let [x, y] = world_actions_origin(viewport, scale, status_visible);
+                assert!(y + 14.0 * scale < base - 75.0 * scale);
+                for (index, &(key, _)) in WORLD_ACTIONS.iter().enumerate() {
+                    let pointer = PhysicalPosition::new(
+                        f64::from(x + (index as f32 * 79.0 + 38.0) * scale),
+                        f64::from(y + 7.0 * scale),
+                    );
+                    assert_eq!(
+                        control_at(size, pointer, false, true, true, status_visible),
+                        Some(key)
+                    );
+                }
             }
+        }
+    }
+
+    #[test]
+    fn player_status_band_preserves_backpack_and_both_sidebar_boundaries() {
+        for size in [
+            [320.0, 240.0],
+            [480.0, 300.0],
+            [984.0, 748.0],
+            [1855.0, 1190.0],
+        ] {
+            let pack = PackLayout::new(size, CraftingStation::Player);
+            let gui_scale = pack.scale * 2.0;
+            let placement = Placement::new(size, gui_scale);
+            let [left, top, width, height] = pack_status_band(size).unwrap();
+            let pack_right = pack.left + pack.width * pack.scale;
+            assert!(top > pack.top + pack.height * pack.scale);
+            assert!(top + height <= size[1]);
+            assert!(left >= pack.left && left + width <= pack_right);
+            // M12 reserves the future left query up to eight GUI pixels from the pack.
+            assert!(left > pack.left - 8.0 * gui_scale);
+            assert!(left + width <= placement.panel[0]);
+            let scale = overlay_scale(size[0]);
+            let [x, y, w, h] = world_status_band(size, scale, true);
+            let [recipe_left, _] = recipe_panel(size[0], scale);
+            let recipe_bottom = 12.0 + (208.0 * scale).min(size[1] - 24.0);
+            assert!(x + w <= recipe_left || y >= recipe_bottom);
+            assert!(y + h < status_hud_base(size[1], scale, gui_scale) - 55.0 * scale);
         }
     }
 
