@@ -20,7 +20,7 @@ use crate::{
     font,
     hud::HudVertex,
     light,
-    materials::{self, TILE_BYTES, TILE_EDGE, TILE_LAYERS},
+    materials::{self, PLAYER_SKIN_TILES, PlayerSkin, TILE_BYTES, TILE_EDGE, TILE_LAYERS},
     mesh::{EntityInstance, Vertex, bin_model, entity_cube},
     resource_pack::{PackPixels, SurfaceAnimation},
     view::{DEFAULT_RADIUS, DistanceFog, Frustum, Interest},
@@ -32,7 +32,7 @@ const TILES_PER_SLICE: u32 = 4;
 const MATERIAL_EXTENT: wgpu::Extent3d = wgpu::Extent3d {
     width: TILE_EDGE * TILES_PER_SLICE,
     height: TILE_EDGE,
-    depth_or_array_layers: TILE_LAYERS.div_ceil(TILES_PER_SLICE),
+    depth_or_array_layers: (TILE_LAYERS + PLAYER_SKIN_TILES).div_ceil(TILES_PER_SLICE),
 };
 
 #[repr(C)]
@@ -697,6 +697,14 @@ impl Renderer {
 
     pub fn material_revision(&self) -> u64 {
         self.material_revision
+    }
+
+    pub fn set_local_skin(&self, pixels: &[u8]) {
+        debug_assert_eq!(pixels.len(), PLAYER_SKIN_TILES as usize * TILE_BYTES);
+        let start = PlayerSkin::Local.first_tile();
+        for (offset, pixels) in pixels.chunks_exact(TILE_BYTES).enumerate() {
+            upload_tile(&self.queue, &self.tiles, start + offset as u32, pixels);
+        }
     }
 
     fn replace_materials(&mut self, pixels: &[u8]) {

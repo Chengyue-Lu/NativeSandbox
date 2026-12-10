@@ -118,6 +118,7 @@ impl Launcher {
             flat_lighting: false,
             perspective: crate::view::Perspective::First,
             skin: crate::materials::PlayerSkin::Explorer,
+            skin_path: None,
             capture_path: None,
             profile: None,
             profile_actions: None,

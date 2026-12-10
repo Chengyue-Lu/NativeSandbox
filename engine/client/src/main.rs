@@ -10,6 +10,7 @@ mod launcher;
 mod light;
 mod materials;
 mod mesh;
+mod player_skin;
 mod profile;
 mod render;
 mod resource_pack;
@@ -45,6 +46,7 @@ use crate::{
     cartography::{Cartography, MapView},
     materials::PlayerSkin,
     mesh::MeshWorker,
+    player_skin::LocalSkin,
     render::Renderer,
     resource_pack::{PackPixels, PackSource},
     view::Perspective,
@@ -73,6 +75,7 @@ struct Options {
     flat_lighting: bool,
     perspective: Perspective,
     skin: PlayerSkin,
+    skin_path: Option<PathBuf>,
     capture_path: Option<PathBuf>,
     profile: Option<(PathBuf, u64)>,
     profile_actions: Option<PathBuf>,
@@ -100,6 +103,7 @@ impl Options {
         let mut flat_lighting = false;
         let mut perspective = Perspective::First;
         let mut skin = PlayerSkin::Explorer;
+        let mut skin_path = None;
         let mut capture_path = None;
         let mut profile = None;
         let mut profile_actions = None;
@@ -119,10 +123,25 @@ impl Options {
                         .ok_or("--perspective needs first, rear, or front")?;
                 }
                 Some("--player-skin") => {
-                    skin = arguments
-                        .next()
-                        .and_then(|value| PlayerSkin::parse(value.to_str()?))
-                        .ok_or("--player-skin needs explorer, prospector, or technician")?;
+                    let value = arguments.next().ok_or(
+                        "--player-skin needs explorer, prospector, technician, or a PNG path",
+                    )?;
+                    if let Some(preset) = value.to_str().and_then(PlayerSkin::parse) {
+                        skin = preset;
+                        skin_path = None;
+                    } else {
+                        let path = PathBuf::from(value);
+                        if !path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                        {
+                            return Err(
+                                "--player-skin needs explorer, prospector, technician, or a PNG path",
+                            );
+                        }
+                        skin = PlayerSkin::Local;
+                        skin_path = Some(path);
+                    }
                 }
                 Some("--capture-frame") if capture_path.is_none() => {
                     capture_path = Some(PathBuf::from(
@@ -214,7 +233,7 @@ impl Options {
                 }
                 _ => {
                     return Err(
-                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--perspective first|rear|front] [--player-skin explorer|prospector|technician] [--smoke | --capture-frame PNG | --profile CSV SECONDS]",
+                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--perspective first|rear|front] [--player-skin explorer|prospector|technician|PNG] [--smoke | --capture-frame PNG | --profile CSV SECONDS]",
                     );
                 }
             }
@@ -295,6 +314,7 @@ impl Options {
             flat_lighting,
             perspective,
             skin,
+            skin_path,
             capture_path,
             profile,
             profile_actions,
@@ -470,6 +490,7 @@ struct MeshProbe {
 
 struct App {
     perspective: Perspective,
+    local_skin: Option<LocalSkin>,
     game: Game,
     store: WorldStore,
     mesh: MeshWorker,
@@ -559,6 +580,9 @@ impl App {
         loaded.renderer.set_flat_lighting(self.flat_lighting);
         if let Some(pack) = self.pending_pack.take() {
             loaded.renderer.apply_pack(pack);
+        }
+        if let Some(skin) = &self.local_skin {
+            loaded.renderer.set_local_skin(&skin.pixels);
         }
         if self.profile.is_some() {
             loaded.renderer.measure_present();
@@ -1416,8 +1440,14 @@ impl App {
 
     fn press(&mut self, key: KeyCode) {
         if key == KeyCode::F12 && self.game.survival().is_some() {
-            self.animation.skin = self.animation.skin.next();
-            self.set_message(self.animation.skin.label());
+            let skin = self.animation.skin.next(self.local_skin.is_some());
+            self.animation.skin = skin;
+            let label = self
+                .local_skin
+                .as_ref()
+                .filter(|_| skin == PlayerSkin::Local)
+                .map_or_else(|| skin.label().into(), |local| local.label.clone());
+            self.set_message(label);
             return;
         }
         if key == KeyCode::F1 && self.return_to_launcher {
@@ -2565,6 +2595,14 @@ mod smoke {
 }
 
 fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std::error::Error>> {
+    let local_skin = options
+        .skin_path
+        .as_deref()
+        .map(|path| {
+            LocalSkin::load(path)
+                .map_err(|error| format!("Could not load player skin {}: {error}", path.display()))
+        })
+        .transpose()?;
     let mut pending_pack = options
         .resource_pack
         .as_ref()
@@ -2642,6 +2680,7 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
     }
     Ok(App {
         perspective: options.perspective,
+        local_skin,
         game,
         map: Cartography::new(store.load_map()?),
         map_view: None,

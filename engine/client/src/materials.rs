@@ -168,7 +168,8 @@ const ANIMAL_COLORS: [[u8; 3]; 7] = [
 const SEED_START: u32 = ANIMAL_TILES + ANIMAL_COLORS.len() as u32;
 pub(crate) const MELON_VINE: u32 = SEED_START + CropKind::ALL.len() as u32 - 1;
 pub const PLAYER_SKIN_START: u32 = MELON_VINE + 1;
-const PLAYER_SKIN_LAYERS: u32 = 3 * 6 * 6;
+pub const PLAYER_SKIN_TILES: u32 = 6 * 6;
+const PLAYER_SKIN_LAYERS: u32 = 3 * PLAYER_SKIN_TILES;
 pub const TILE_LAYERS: u32 = PLAYER_SKIN_START + PLAYER_SKIN_LAYERS;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -177,6 +178,7 @@ pub enum PlayerSkin {
     Explorer,
     Prospector,
     Technician,
+    Local,
 }
 
 impl PlayerSkin {
@@ -189,11 +191,12 @@ impl PlayerSkin {
         }
     }
 
-    pub fn next(self) -> Self {
+    pub fn next(self, has_local: bool) -> Self {
         match self {
             Self::Explorer => Self::Prospector,
             Self::Prospector => Self::Technician,
-            Self::Technician => Self::Explorer,
+            Self::Technician if has_local => Self::Local,
+            Self::Technician | Self::Local => Self::Explorer,
         }
     }
 
@@ -202,11 +205,12 @@ impl PlayerSkin {
             Self::Explorer => "Explorer",
             Self::Prospector => "Prospector",
             Self::Technician => "Technician",
+            Self::Local => "Local skin",
         }
     }
 
     pub fn first_tile(self) -> u32 {
-        PLAYER_SKIN_START + self as u32 * 36
+        PLAYER_SKIN_START + self as u32 * PLAYER_SKIN_TILES
     }
 }
 

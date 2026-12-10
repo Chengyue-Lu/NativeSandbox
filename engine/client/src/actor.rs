@@ -1147,9 +1147,10 @@ mod tests {
             PlayerSkin::Explorer,
             PlayerSkin::Prospector,
             PlayerSkin::Technician,
+            PlayerSkin::Local,
         ] {
             let animation = Animation::with_skin(skin);
-            let tiles = skin.first_tile()..skin.first_tile() + 36;
+            let tiles = skin.first_tile()..skin.first_tile() + materials::PLAYER_SKIN_TILES;
             let preview = preview([0.0; 2], &equipment, [None; 2], skin);
             let world = animation.world_model(player, now, 1.0, &equipment, 1.0);
             let hands =
