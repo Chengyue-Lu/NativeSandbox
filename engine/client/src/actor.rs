@@ -585,6 +585,7 @@ pub(crate) struct HeldItemMeshes {
     igniter: Vec<Face>,
     crude_tool: Vec<Face>,
     stone_knife: Vec<Face>,
+    fire_drill: Vec<Face>,
 }
 
 impl HeldItemMeshes {
@@ -600,6 +601,7 @@ impl HeldItemMeshes {
             igniter: build(Item::Igniter),
             crude_tool: build(Item::CrudeStoneTool),
             stone_knife: build(Item::StoneKnife),
+            fire_drill: build(Item::FireDrill),
         }
     }
 
@@ -610,6 +612,7 @@ impl HeldItemMeshes {
             Item::Igniter => &self.igniter,
             Item::CrudeStoneTool => &self.crude_tool,
             Item::StoneKnife => &self.stone_knife,
+            Item::FireDrill => &self.fire_drill,
             _ => return None,
         };
         (!faces.is_empty()).then_some(faces)

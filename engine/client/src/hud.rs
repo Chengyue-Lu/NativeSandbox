@@ -121,6 +121,12 @@ impl Probe {
             probe.icon_tile = Some(tile);
         }
         if let Some(mode) = survival {
+            if let Some(kiln) = mode.kiln(hit, game.world()) {
+                probe.name = "Small kiln".into();
+                probe.status = format!("{}   {}°C", kiln.status, kiln.temperature);
+                probe.progress = kiln.progress;
+                probe.slots.extend_from_slice(&kiln.contents);
+            }
             if let Some(progress) = mode.drying_ware_progress(hit.block) {
                 probe.status = format!("Drying  {:.0}%", progress * 100.0);
                 probe.progress = Some(progress);
@@ -2365,7 +2371,40 @@ pub fn compose(
         }
     }
 
-    if let Some((recipe, item)) = recipes {
+    if let Some(progress) = survival.stone_age_progress().filter(|_| recipes.is_some()) {
+        let [x, panel_width] = recipe_panel(width, scale);
+        let y = 12.0;
+        canvas.rect(x, y, panel_width, 172.0 * scale, PANEL);
+        let x = x + 10.0 * scale;
+        let line = |y| 12.0 + y * scale;
+        canvas.text(x, line(11.0), "Stone Age  /  Settlement", ACTIVE);
+        for (top, complete, title, hint) in [
+            (
+                32.0,
+                progress.first_sown.is_some(),
+                "Plant your first crop",
+                "Hoe soil, then sow a seed.",
+            ),
+            (
+                63.0,
+                progress.first_pottery.is_some(),
+                "Fire your first vessel",
+                "Open the kiln after the vessel cools.",
+            ),
+        ] {
+            let tint = if complete { ACTIVE } else { MUTED };
+            canvas.rect(x, line(top), 7.0 * scale, 7.0 * scale, tint);
+            canvas.text(x + 13.0 * scale, line(top + 1.0), title, TEXT);
+            canvas.text(x + 13.0 * scale, line(top + 13.0), hint, MUTED);
+        }
+        if progress.complete() {
+            canvas.text(x, line(105.0), "Farming", ACTIVE);
+            canvas.text(x, line(123.0), "Harvest this field and keep seed.", TEXT);
+        } else {
+            canvas.text(x, line(105.0), "Complete both to open Farming.", TEXT);
+        }
+        canvas.text(x, line(152.0), "Tab to close", MUTED);
+    } else if let Some((recipe, item)) = recipes {
         let line = 11.0 * scale;
         let [x, panel_width] = recipe_panel(width, scale);
         let y = 12.0;

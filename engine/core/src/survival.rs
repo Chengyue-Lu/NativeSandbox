@@ -23,6 +23,7 @@ use crate::{
     fluid::{FluidActivity, FluidTicks},
     gravity::SandTicks,
     inventory_port::step_hoppers,
+    kiln::{Kiln, KilnChange, KilnView},
     nutrition::{self, Nutrition},
     player::Movement,
     projectile::{self, Flight},
@@ -231,11 +232,17 @@ struct OpeningFinds {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct StoneAgeProgress {
     pub first_sown: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_pottery: Option<BlockPosition>,
 }
 
 impl StoneAgeProgress {
+    pub fn complete(&self) -> bool {
+        self.first_sown.is_some() && self.first_pottery.is_some()
+    }
+
     fn empty(&self) -> bool {
-        self.first_sown.is_none()
+        self.first_sown.is_none() && self.first_pottery.is_none()
     }
 }
 
@@ -261,6 +268,8 @@ pub struct Survival {
     bench_work: Vec<BenchWork>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     drying_ware: Vec<DryingWare>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    kilns: Vec<Kiln>,
     furnaces: Vec<Furnace>,
     crops: Vec<Crop>,
     #[serde(default)]
@@ -312,6 +321,7 @@ impl Survival {
             stone_age_progress: StoneAgeProgress::default(),
             bench_work: Vec::new(),
             drying_ware: Vec::new(),
+            kilns: Vec::new(),
             furnaces: Vec::new(),
             crops: Vec::new(),
             wild_seed_sources: false,
@@ -359,6 +369,90 @@ impl Survival {
             .iter()
             .find(|ware| ware.position == position)
             .map(|ware| ware.progress())
+    }
+
+    pub fn kiln(&self, hit: RayHit, world: &World<DenseSection>) -> Option<KilnView> {
+        self.kiln_index(hit)
+            .map(|index| self.kilns[index].view(world))
+    }
+
+    fn kiln_index(&self, hit: RayHit) -> Option<usize> {
+        let center = hit.block.checked_offset(hit.face)?;
+        let index = self
+            .kilns
+            .binary_search_by_key(&center, |kiln| kiln.center)
+            .ok()?;
+        self.kilns[index].accessed_by(hit).then_some(index)
+    }
+
+    fn kiln_action(
+        &mut self,
+        index: usize,
+        slot: HeldSlot,
+        world: &World<DenseSection>,
+        sounds: &mut Vec<WorldSound>,
+    ) -> Result<&'static str, &'static str> {
+        let selected = self.held(slot).map(|stack| stack.item);
+        let kiln = &mut self.kilns[index];
+        if !kiln.intact(world) {
+            return Err("Check the kiln walls and opening");
+        }
+        if let Some(output) = kiln.output() {
+            if self.inventory.deposit(Stack::new(output, 1)) != 0 {
+                return Err("Inventory is full");
+            }
+            kiln.take_output();
+            return Ok("Ceramic vessel taken");
+        }
+        match selected {
+            Some(Item::FireDrill) => {
+                let message = kiln.ignite()?;
+                sounds.push(WorldSound {
+                    position: kiln.center,
+                    cue: SoundCue::Ignite,
+                });
+                Stack::wear_entry(self.held_mut(slot));
+                Ok(message)
+            }
+            Some(item) => {
+                let message = kiln.insert(item)?;
+                Stack::take_from(self.held_mut(slot), 1);
+                Ok(message)
+            }
+            None => Ok(kiln.view(world).status),
+        }
+    }
+
+    fn tick_kilns(
+        &mut self,
+        tick: u64,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) {
+        if self.kilns.is_empty() || !tick.is_multiple_of(20) {
+            return;
+        }
+        let overcast = Weather::at(self.seed, tick).kind == WeatherKind::Overcast;
+        for kiln in &mut self.kilns {
+            let roof = kiln.walls()[1];
+            let intact = kiln.intact(world);
+            let rain = overcast && rain_reaches(world, self.seed, tick, roof);
+            match kiln.advance(intact, rain) {
+                Some(KilnChange::SetWalls) => {
+                    let edits = kiln.walls().map(|position| BlockEdit {
+                        position,
+                        state: crate::content::FIRED_ADOBE,
+                    });
+                    self.rules.apply(world, changed, &edits);
+                }
+                Some(KilnChange::FinishVessel) => {
+                    self.stone_age_progress
+                        .first_pottery
+                        .get_or_insert(kiln.center);
+                }
+                None => {}
+            }
+        }
     }
 
     fn tick_drying_ware(
@@ -834,6 +928,11 @@ impl Survival {
         let bins: BTreeSet<_> = self.bins.iter().map(|bin| bin.position).collect();
         self.inventory.valid()
             && self.crafting.valid()
+            && self.kilns.iter().all(Kiln::valid)
+            && self
+                .kilns
+                .windows(2)
+                .all(|pair| pair[0].center < pair[1].center)
             && self.drying_ware.iter().all(|ware| ware.valid(world))
             && self.bench_work.iter().all(|work| {
                 work.valid()
@@ -1616,6 +1715,9 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
+        if let Some(index) = self.kiln_index(hit) {
+            return self.kiln_action(index, slot, world, sounds);
+        }
         if let Ok(index) = self
             .bins
             .binary_search_by_key(&hit.block, |bin| bin.position)
@@ -1794,6 +1896,22 @@ impl Survival {
                 item: held.item,
                 elapsed: held.drying_ticks(),
             });
+        }
+        if self.crafting.is_stone_age()
+            && held.item == Item::WetAdobe
+            && let Some(kiln) = Kiln::detect(position, world)
+            && !self.kilns.iter().any(|existing| {
+                existing.center == kiln.center
+                    || kiln
+                        .walls()
+                        .iter()
+                        .any(|wall| existing.walls().contains(wall))
+            })
+        {
+            let index = self
+                .kilns
+                .partition_point(|existing| existing.center < kiln.center);
+            self.kilns.insert(index, kiln);
         }
         if is_sapling(state) {
             self.saplings.push(Sapling::new(position, tick));
@@ -2349,6 +2467,7 @@ impl Survival {
             work.tick();
         }
         self.tick_drying_ware(tick, world, changed);
+        self.tick_kilns(tick, world, changed);
         for furnace in &mut self.furnaces {
             furnace.tick(self.smelter_module);
         }

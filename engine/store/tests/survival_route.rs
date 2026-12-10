@@ -567,6 +567,154 @@ fn stone_age_clay_blank_keeps_drying_progress_when_moved_and_reopened() {
     assert_eq!(progress(&restored), None);
 }
 
+#[test]
+fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
+    use engine_core::content::{DIRT, FIRED_ADOBE, PLANKS, WET_ADOBE};
+
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [8.5, 1.0, 11.5];
+    fixture.player.yaw = 0.0;
+    fixture.player.pitch = 0.0;
+    let kiln_center = BlockPosition([8, 2, 8]);
+    let back_wall = BlockPosition([8, 2, 7]);
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    let mut put = |at: BlockPosition, state| blocks[at.split().1.offset()] = state;
+    for x in 0..16 {
+        for z in 0..16 {
+            put(BlockPosition([x, 0, z]), DIRT);
+        }
+    }
+    for at in [[8, 1, 8], [8, 3, 8], [7, 2, 8], [9, 2, 8]] {
+        put(BlockPosition(at), WET_ADOBE);
+    }
+    put(BlockPosition([8, 2, 6]), PLANKS);
+    put(BlockPosition([8, 5, 8]), PLANKS);
+    fixture.sections.insert(back_wall.split().0, blocks);
+
+    let at_kiln = fixture.player;
+    let give = |game: &mut Game, item, count| {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    };
+    let act = |game: &mut Game, action| {
+        game.step(Motion::default(), &[Action::Survival(action)])
+            .outcomes
+    };
+    let move_view = |game: &mut Game, player| {
+        let mut snapshot = game.snapshot();
+        snapshot.player = player;
+        *game = Game::restore(snapshot).unwrap();
+    };
+    let progress = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .clone()
+    };
+    let sow = |game: &mut Game| {
+        move_view(
+            game,
+            engine_core::Player {
+                feet: [4.5, 1.0, 11.5],
+                pitch: -0.65,
+                ..at_kiln
+            },
+        );
+        let soil = game.aim().unwrap().block;
+        assert_eq!(game.world().block(soil), Some(DIRT));
+        let hoe = slot(game, Item::Hoe);
+        assert_eq!(
+            act(game, SurvivalAction::Till(hoe)),
+            [Outcome::SurvivalMessage("Soil tilled")]
+        );
+        let seeds = slot(game, Item::Seeds);
+        assert_eq!(
+            act(game, SurvivalAction::Sow(seeds)),
+            [Outcome::SurvivalMessage("Seeds planted")]
+        );
+        assert_eq!(progress(game).first_sown, soil.checked_offset([0, 1, 0]));
+        move_view(game, at_kiln);
+    };
+    let wait = |game: &mut Game, seconds| {
+        for _ in 0..seconds * 20 {
+            game.step(Motion::default(), &[]);
+        }
+    };
+    let bench = Game::restore(fixture).unwrap();
+    for sow_first in [true, false] {
+        let mut game = Game::restore(bench.snapshot()).unwrap();
+        for (item, count) in [
+            (Item::WetAdobe, 1),
+            (Item::Log, 5),
+            (Item::Bark, 2),
+            (Item::FireDrill, 1),
+            (Item::DryJar, 1),
+            (Item::Hoe, 1),
+            (Item::Seeds, 1),
+        ] {
+            give(&mut game, item, count);
+        }
+        let adobe = slot(&game, Item::WetAdobe);
+        act(&mut game, SurvivalAction::Place(adobe));
+        assert_eq!(game.world().block(back_wall), Some(WET_ADOBE));
+        assert_eq!(game.aim().unwrap().block, back_wall);
+        if sow_first {
+            sow(&mut game);
+        }
+        wait(&mut game, 181);
+        let load = |game: &mut Game, item, expected| {
+            let held = slot(game, item);
+            assert_eq!(
+                act(game, SurvivalAction::Load(held)),
+                [Outcome::SurvivalMessage(expected)]
+            );
+        };
+        for _ in 0..2 {
+            load(&mut game, Item::Log, "Kiln fuel loaded");
+        }
+        load(&mut game, Item::Bark, "Kiln tinder loaded");
+        load(&mut game, Item::FireDrill, "Kiln lit");
+        wait(&mut game, 154);
+        assert_eq!(game.world().block(back_wall), Some(FIRED_ADOBE));
+        assert_eq!(progress(&game).first_pottery, None);
+        load(&mut game, Item::DryJar, "Dry vessel loaded");
+        for _ in 0..2 {
+            load(&mut game, Item::Log, "Kiln fuel loaded");
+        }
+        load(&mut game, Item::Bark, "Kiln tinder loaded");
+        load(&mut game, Item::FireDrill, "Kiln lit");
+        wait(&mut game, 143);
+        load(&mut game, Item::Log, "Kiln fuel loaded");
+        let file = Scratch::new();
+        let mut store = WorldStore::open(&file.0).unwrap();
+        store.save(&game).unwrap();
+        let mut game = store.load().unwrap().unwrap();
+        wait(&mut game, 180);
+        assert_eq!(progress(&game).first_pottery, None);
+        assert_eq!(count(&game, Item::CeramicJar), 0);
+        wait(&mut game, 120);
+        assert_eq!(progress(&game).first_pottery, Some(kiln_center));
+        assert_eq!(progress(&game).complete(), sow_first);
+        load(&mut game, Item::FireDrill, "Ceramic vessel taken");
+        assert_eq!(count(&game, Item::CeramicJar), 1);
+        if !sow_first {
+            sow(&mut game);
+        }
+        assert!(progress(&game).complete());
+        store.save(&game).unwrap();
+        let reopen = store.load().unwrap().unwrap();
+        assert_eq!(progress(&reopen), progress(&game));
+        assert_eq!(count(&reopen, Item::CeramicJar), 1);
+    }
+}
+
 fn slot(game: &Game, item: Item) -> usize {
     game.survival()
         .unwrap()

@@ -6,6 +6,7 @@ mod fluid;
 mod game;
 mod gravity;
 mod inventory_port;
+mod kiln;
 pub mod lighting;
 mod nutrition;
 mod player;
@@ -31,6 +32,7 @@ pub use game::{
     TerrainEdit, TerrainPreview, WorldSound,
 };
 pub use inventory_port::{BinFacing, Hopper, OutputBin};
+pub use kiln::KilnView;
 pub use player::{Motion, Player, RayHit};
 pub use player_status::{ActiveStatus, StatusKind};
 pub use projectile::Projectile;

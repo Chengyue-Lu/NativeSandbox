@@ -265,6 +265,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"#"], Item::Clay, Item::WetJar, 1),
     sample(&[b"##", b" @"], Item::Clay, Item::WetPot, 1),
     sample(&[b"#@", b" ~"], Item::Dirt, Item::WetAdobe, 2),
+    sample(&[b"|&", b" |"], Item::Stick, Item::FireDrill, 1),
     sample(&[b"#", b"#"], Item::Planks, Item::Stick, 4),
     sample(&[b"###", b"# #", b" # "], Item::Planks, Item::OutputBin, 1),
 ];

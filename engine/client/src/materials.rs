@@ -145,6 +145,9 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::WetPot, "wet_pot", [0; 3]),
     (Item::DryJar, "dry_jar", [0; 3]),
     (Item::DryPot, "dry_pot", [0; 3]),
+    (Item::FireDrill, "fire_drill", [0; 3]),
+    (Item::CeramicJar, "clay_jar", [0; 3]),
+    (Item::CeramicPot, "ceramic_pot", [0; 3]),
 ];
 const CROP_START: u32 = ITEM_START + ITEM_TILES.len() as u32;
 const IGNITER_PIXELS: [&[u8; 16]; 16] = [
@@ -1047,8 +1050,8 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
 
 fn install_opening_art(pixels: &mut [u8]) {
     use engine_core::content::{
-        DRY_JAR_BLOCK, DRY_POT_BLOCK, STRIPPED_BIRCH_LOG, STRIPPED_LOG, WET_ADOBE, WET_JAR_BLOCK,
-        WET_POT_BLOCK,
+        DRY_JAR_BLOCK, DRY_POT_BLOCK, FIRED_ADOBE, STRIPPED_BIRCH_LOG, STRIPPED_LOG, WET_ADOBE,
+        WET_JAR_BLOCK, WET_POT_BLOCK,
     };
 
     let mut install = |layer: u32, bytes| {
@@ -1123,12 +1126,26 @@ fn install_opening_art(pixels: &mut [u8]) {
             Item::DryPot,
             include_bytes!("../assets/t0/dry_pot.png").as_slice(),
         ),
+        (
+            Item::FireDrill,
+            include_bytes!("../assets/t0/fire_drill.png").as_slice(),
+        ),
+        (
+            Item::CeramicJar,
+            include_bytes!("../assets/t0/ceramic_jar.png").as_slice(),
+        ),
+        (
+            Item::CeramicPot,
+            include_bytes!("../assets/t0/ceramic_pot.png").as_slice(),
+        ),
     ] {
         install(item_tile(item).expect("opening item texture layer"), bytes);
     }
     let adobe = include_bytes!("../assets/t0/wet_adobe.png").as_slice();
+    let fired = include_bytes!("../assets/t0/fired_adobe.png").as_slice();
     for normal_y in [-1, 0, 1] {
         install(face_layer(WET_ADOBE, normal_y), adobe);
+        install(face_layer(FIRED_ADOBE, normal_y), fired);
     }
     for (block, side, cap) in [
         (

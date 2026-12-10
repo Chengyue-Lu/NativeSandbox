@@ -153,7 +153,8 @@ pub const WET_JAR_BLOCK: BlockState = WET_ADOBE + 1;
 pub const WET_POT_BLOCK: BlockState = WET_JAR_BLOCK + 1;
 pub const DRY_JAR_BLOCK: BlockState = WET_POT_BLOCK + 1;
 pub const DRY_POT_BLOCK: BlockState = DRY_JAR_BLOCK + 1;
-pub const LAST_BLOCK: BlockState = DRY_POT_BLOCK;
+pub const FIRED_ADOBE: BlockState = DRY_POT_BLOCK + 1;
+pub const LAST_BLOCK: BlockState = FIRED_ADOBE;
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -339,6 +340,7 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:wet_pot",
     "sandbox:dry_jar",
     "sandbox:dry_pot",
+    "sandbox:fired_adobe",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -716,6 +718,10 @@ items! {
     WetPot,
     DryJar,
     DryPot,
+    FireDrill,
+    FiredAdobe,
+    CeramicJar,
+    CeramicPot,
 }
 
 impl Item {
@@ -880,6 +886,10 @@ impl Item {
             Self::WetPot => "Wet cooking pot",
             Self::DryJar => "Dry clay jar",
             Self::DryPot => "Dry cooking pot",
+            Self::FireDrill => "Fire drill",
+            Self::FiredAdobe => "Hardened adobe",
+            Self::CeramicJar => "Clay jar",
+            Self::CeramicPot => "Ceramic cooking pot",
         }
     }
 
@@ -938,6 +948,7 @@ impl Item {
             Self::WetPot => Some(WET_POT_BLOCK),
             Self::DryJar => Some(DRY_JAR_BLOCK),
             Self::DryPot => Some(DRY_POT_BLOCK),
+            Self::FiredAdobe => Some(FIRED_ADOBE),
             Self::BirchPlanks => Some(BIRCH_PLANKS),
             Self::BirchSapling => Some(BIRCH_SAPLING),
             Self::Dandelion => Some(DANDELION),
@@ -989,6 +1000,7 @@ impl Item {
             Self::Igniter => Some(64),
             Self::CrudeStoneTool => Some(24),
             Self::StoneKnife => Some(32),
+            Self::FireDrill => Some(24),
             Self::Shears => Some(238),
             Self::StonePick | Self::StoneAxe | Self::StoneShovel | Self::Hoe => Some(131),
             _ => None,
@@ -1129,6 +1141,12 @@ pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
         ("sandbox:wet_pot", Some(Item::WetPot)),
         ("sandbox:dry_jar", Some(Item::DryJar)),
         ("sandbox:dry_pot", Some(Item::DryPot)),
+        ("sandbox:fire_drill", Some(Item::FireDrill)),
+        ("sandbox:fired_adobe", Some(Item::FiredAdobe)),
+        ("sandbox:clay_jar", Some(Item::CeramicJar)),
+        ("sandbox:ceramic_pot", Some(Item::CeramicPot)),
+        ("sandbox:stone_hoe", Some(Item::Hoe)),
+        ("sandbox:seeds", Some(Item::Seeds)),
     ];
     DIRECT_ITEMS
         .iter()

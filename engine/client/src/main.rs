@@ -1576,6 +1576,11 @@ impl App {
                 self.recipe_item = None;
             }
             KeyCode::F4 if survival => {
+                if self.game.is_stone_age() {
+                    self.recipes_open = true;
+                    self.recipe_item = None;
+                    return;
+                }
                 let inventory = self.game.survival().expect("survival mode").inventory();
                 if let Some(stack) = inventory.slots()[slot] {
                     self.recipe_item = Some(stack.item);
@@ -1587,10 +1592,15 @@ impl App {
                     self.set_message("Select an item to show its recipes");
                 }
             }
-            KeyCode::BracketLeft if self.recipes_open => self.cycle_recipe(false),
-            KeyCode::BracketRight if self.recipes_open => self.cycle_recipe(true),
+            KeyCode::BracketLeft if self.recipes_open && !self.game.is_stone_age() => {
+                self.cycle_recipe(false)
+            }
+            KeyCode::BracketRight if self.recipes_open && !self.game.is_stone_age() => {
+                self.cycle_recipe(true)
+            }
             KeyCode::KeyC
                 if self.recipes_open
+                    && !self.game.is_stone_age()
                     && recipe_entries(self.recipe_item).any(|(index, _)| index == self.recipe) =>
             {
                 self.input
@@ -1712,7 +1722,7 @@ impl App {
     fn queue_held(&mut self, hand: Hand, kind: HeldUse) {
         let item = self.held_items()[hand as usize];
         let target = self.game.aim();
-        if kind == HeldUse::Interact && item == Some(Item::Igniter) {
+        if kind == HeldUse::Interact && matches!(item, Some(Item::Igniter | Item::FireDrill)) {
             if target
                 .and_then(|hit| hit.block.checked_offset(hit.face))
                 .is_some_and(|position| engine_core::can_ignite(self.game.world(), position))
@@ -1776,7 +1786,8 @@ impl App {
             }));
             return;
         }
-        let target = self.game.aim().and_then(|hit| {
+        let aim = self.game.aim();
+        let target = aim.and_then(|hit| {
             self.game
                 .world()
                 .block(hit.block)
@@ -1785,6 +1796,22 @@ impl App {
         let sneaking = self.input.keys.contains(&KeyCode::ShiftLeft)
             || self.input.keys.contains(&KeyCode::ShiftRight);
         let [main, off] = self.held_items();
+        if !sneaking
+            && aim.is_some_and(|hit| {
+                self.game
+                    .survival()
+                    .and_then(|mode| mode.kiln(hit, self.game.world()))
+                    .is_some()
+            })
+        {
+            let hand = if main.is_none() && off.is_some() {
+                Hand::Off
+            } else {
+                Hand::Main
+            };
+            self.queue_held(hand, HeldUse::Interact);
+            return;
+        }
         let block = target.map(|(_, state)| state);
         let usable = [main, off].map(|item| {
             item.filter(|item| {
@@ -2294,6 +2321,7 @@ impl ApplicationHandler for App {
                         return;
                     }
                     if self.recipes_open
+                        && !self.game.is_stone_age()
                         && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
                         && let Some(recipe) = hud::recipe_at(
                             loaded.renderer.size(),
