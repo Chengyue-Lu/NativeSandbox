@@ -1,9 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine_core::{AIR, BlockState, Game, Player, content::*};
-use engine_store::{MAP_TILE_BYTES, MapArchive, MapTile};
+use engine_store::{
+    MAP_MARKER_NAME_LEN, MAP_MARKER_NOTE_LEN, MAP_TILE_BYTES, MapArchive, MapMarker,
+    MapMarkerChanges, MapTile,
+};
+use winit::{
+    dpi::PhysicalPosition,
+    event::Ime,
+    keyboard::{KeyCode, ModifiersState},
+};
 
-use crate::hud::{self, HudVertex};
+use crate::{
+    catalog::Edit,
+    hud::{self, HudVertex, MapLayout},
+};
 
 pub(crate) const TILE_EDGE: i32 = 16;
 const TILE_COLUMNS: usize = 256;
@@ -18,8 +29,9 @@ struct Surface {
 pub(crate) struct Cartography {
     pub tiles: BTreeMap<[i32; 2], MapTile>,
     pub pin: Option<[i32; 2]>,
+    pub markers: BTreeMap<[i32; 2], MapMarker>,
     dirty: BTreeSet<[i32; 2]>,
-    pin_dirty: bool,
+    markers_dirty: bool,
     revision: u64,
     last_survey: Option<(u64, [i32; 2])>,
     resurvey: bool,
@@ -30,19 +42,53 @@ impl Cartography {
         Self {
             tiles: archive.tiles,
             pin: archive.pin,
+            markers: archive.markers,
             dirty: BTreeSet::new(),
-            pin_dirty: false,
+            markers_dirty: false,
             revision: 0,
             last_survey: None,
             resurvey: false,
         }
     }
 
-    pub fn set_pin(&mut self, position: Option<[i32; 2]>) {
+    pub fn explored(&self, [x, z]: [i32; 2]) -> bool {
+        let tile = [x.div_euclid(TILE_EDGE), z.div_euclid(TILE_EDGE)];
+        let column = x.rem_euclid(TILE_EDGE) + z.rem_euclid(TILE_EDGE) * TILE_EDGE;
+        self.tiles
+            .get(&tile)
+            .is_some_and(|pixels| pixels[column as usize * 4 + 3] != 0)
+    }
+
+    pub fn marker_near(&self, [x, z]: [i32; 2]) -> Option<[i32; 2]> {
+        self.markers
+            .keys()
+            .filter_map(|&position @ [mx, mz]| {
+                let distance = x.abs_diff(mx) + z.abs_diff(mz);
+                (distance <= 3).then_some((distance, position))
+            })
+            .min()
+            .map(|(_, position)| position)
+    }
+
+    fn select(&mut self, position: Option<[i32; 2]>) {
         if self.pin != position {
             self.pin = position;
-            self.pin_dirty = true;
+            self.markers_dirty = true;
             self.revision += 1;
+        }
+    }
+
+    fn put_marker(&mut self, position: [i32; 2], marker: MapMarker) {
+        self.markers.insert(position, marker);
+        self.select(Some(position));
+        self.markers_dirty = true;
+        self.revision += 1;
+    }
+
+    fn remove_selected(&mut self) {
+        if let Some(position) = self.pin {
+            self.markers.remove(&position);
+            self.select(None);
         }
     }
 
@@ -50,13 +96,16 @@ impl Cartography {
         self.dirty.iter().map(|&tile| (tile, &self.tiles[&tile]))
     }
 
-    pub fn pin_update(&self) -> Option<Option<[i32; 2]>> {
-        self.pin_dirty.then_some(self.pin)
+    pub fn marker_update(&self) -> Option<MapMarkerChanges<'_>> {
+        self.markers_dirty.then_some(MapMarkerChanges {
+            markers: &self.markers,
+            selected: self.pin,
+        })
     }
 
     pub fn mark_saved(&mut self) {
         self.dirty.clear();
-        self.pin_dirty = false;
+        self.markers_dirty = false;
     }
 
     pub fn observe(&mut self, game: &Game, nearby_change: bool) {
@@ -183,11 +232,48 @@ pub(crate) fn player_xz(player: Player) -> [f32; 2] {
     [player.feet[0], player.feet[2]]
 }
 
+pub(crate) struct MarkerEditor {
+    pub position: [i32; 2],
+    pub fields: [Edit; 2],
+    pub focus: usize,
+    pub composition: String,
+    pub name_required: bool,
+}
+
+impl MarkerEditor {
+    fn new(position: [i32; 2], name: String, note: String) -> Self {
+        let mut fields = [Edit::default(), Edit::default()];
+        fields[0].set(name);
+        fields[1].set(note);
+        fields[0].all_selected = true;
+        Self {
+            position,
+            fields,
+            focus: 0,
+            composition: String::new(),
+            name_required: false,
+        }
+    }
+
+    fn insert(&mut self, text: &str) {
+        let limit = if self.focus == 0 {
+            MAP_MARKER_NAME_LEN
+        } else {
+            MAP_MARKER_NOTE_LEN
+        };
+        self.fields[self.focus].insert_text(text, limit);
+        self.name_required = false;
+    }
+}
+
 pub(crate) struct MapView {
     pub center: [f32; 2],
     pub scale: f32,
     pub dragging: bool,
     pub return_to_capture: bool,
+    pub first_row: usize,
+    pub editor: Option<MarkerEditor>,
+    pub message: Option<&'static str>,
     frame: Option<([u32; 2], Player, u64)>,
     vertices: Vec<HudVertex>,
 }
@@ -199,6 +285,9 @@ impl MapView {
             scale: 4.5,
             dragging: false,
             return_to_capture,
+            first_row: 0,
+            editor: None,
+            message: None,
             frame: None,
             vertices: Vec::new(),
         }
@@ -243,15 +332,225 @@ impl MapView {
         })
     }
 
-    pub fn vertices(
+    fn begin_edit(&mut self, map: &Cartography, position: [i32; 2]) {
+        let (name, note) = map.markers.get(&position).map_or_else(
+            || (format!("Waypoint {}", map.markers.len() + 1), String::new()),
+            |marker| (marker.name.clone(), marker.note.clone()),
+        );
+        self.dragging = false;
+        self.editor = Some(MarkerEditor::new(position, name, note));
+        self.message = None;
+        self.frame = None;
+    }
+
+    pub fn locate(&mut self, map: &mut Cartography, position: [i32; 2], visible_rows: usize) {
+        if let Some(index) = map.markers.keys().position(|&key| key == position) {
+            map.select(Some(position));
+            self.center = position.map(|coordinate| coordinate as f32 + 0.5);
+            if index < self.first_row || index >= self.first_row.saturating_add(visible_rows) {
+                self.first_row = index.saturating_sub(visible_rows.saturating_sub(1));
+            }
+            self.message = None;
+            self.frame = None;
+        }
+    }
+
+    pub fn mouse_down(
         &mut self,
-        size: (u32, u32),
-        map: &Cartography,
+        map: &mut Cartography,
+        layout: MapLayout,
+        position: PhysicalPosition<f64>,
+        right: bool,
+    ) {
+        if let Some(edit) = &mut self.editor {
+            if let Some(field) = layout.editor_target(position) {
+                edit.focus = field;
+                edit.composition.clear();
+                self.frame = None;
+            }
+            return;
+        }
+        if let Some(row) = layout.marker_row(position) {
+            if let Some(&key) = map.markers.keys().nth(self.first_row + row) {
+                self.locate(map, key, layout.rows);
+                if right {
+                    self.begin_edit(map, key);
+                }
+            }
+            return;
+        }
+        if !layout.contains_map(position) {
+            return;
+        }
+        let point = [position.x as f32, position.y as f32];
+        let viewport = layout.projection();
+        let range = 10.0 * layout.scale;
+        let hit = map
+            .markers
+            .keys()
+            .filter_map(|&key| {
+                let screen = self.project(key.map(|value| value as f32 + 0.5), viewport);
+                let distance = (screen[0] - point[0]).hypot(screen[1] - point[1]);
+                (distance <= range).then_some((key, distance))
+            })
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(key, _)| key);
+        if let Some(key) = hit {
+            map.select(Some(key));
+            self.message = None;
+            self.frame = None;
+            if right {
+                self.begin_edit(map, key);
+            }
+        } else if right {
+            let key = self
+                .unproject(point, viewport)
+                .map(|value| value.floor() as i32);
+            if map.explored(key) {
+                self.begin_edit(map, key);
+            } else {
+                self.message = Some("Explore this location before marking it.");
+                self.frame = None;
+            }
+        } else {
+            self.dragging = true;
+        }
+    }
+
+    pub fn marker_scroll(&mut self, map: &Cartography, rows: usize, steps: f32) {
+        if !steps.is_finite() || steps == 0.0 {
+            return;
+        }
+        let rows_to_move = steps.abs().ceil() as usize;
+        let limit = map.markers.len().saturating_sub(rows);
+        self.first_row = if steps > 0.0 {
+            self.first_row.saturating_sub(rows_to_move)
+        } else {
+            self.first_row.saturating_add(rows_to_move).min(limit)
+        };
+        self.frame = None;
+    }
+
+    pub fn key(
+        &mut self,
+        map: &mut Cartography,
         player: Player,
-    ) -> &[HudVertex] {
-        let frame = ([size.0, size.1], player, map.revision);
+        rows: usize,
+        key: KeyCode,
+        text: Option<&str>,
+        modifiers: ModifiersState,
+    ) -> bool {
+        if let Some(editor) = &mut self.editor {
+            self.frame = None;
+            if !editor.composition.is_empty() {
+                if key == KeyCode::Escape {
+                    editor.composition.clear();
+                }
+                return false;
+            }
+            match key {
+                KeyCode::Escape => self.editor = None,
+                KeyCode::Tab if !modifiers.control_key() => editor.focus = 1 - editor.focus,
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    let name = editor.fields[0].text.trim();
+                    if name.is_empty() {
+                        editor.focus = 0;
+                        editor.name_required = true;
+                    } else {
+                        let position = editor.position;
+                        map.put_marker(
+                            position,
+                            MapMarker {
+                                name: name.to_owned(),
+                                note: editor.fields[1].text.trim().to_owned(),
+                            },
+                        );
+                        self.editor = None;
+                        if let Some(index) = map.markers.keys().position(|&key| key == position) {
+                            self.first_row = index.saturating_sub(rows.saturating_sub(1));
+                        }
+                    }
+                }
+                KeyCode::KeyA if modifiers.control_key() => {
+                    editor.fields[editor.focus].all_selected = true
+                }
+                KeyCode::KeyV if modifiers.control_key() => {
+                    #[cfg(windows)]
+                    if let Ok(text) =
+                        clipboard_win::get_clipboard::<String, _>(clipboard_win::formats::Unicode)
+                    {
+                        editor.insert(&text);
+                    }
+                }
+                key if matches!(
+                    key,
+                    KeyCode::ArrowLeft
+                        | KeyCode::ArrowRight
+                        | KeyCode::Home
+                        | KeyCode::End
+                        | KeyCode::Backspace
+                        | KeyCode::Delete
+                ) =>
+                {
+                    editor.fields[editor.focus].key(key);
+                }
+                _ if !modifiers.control_key() && !modifiers.alt_key() && !modifiers.super_key() => {
+                    if let Some(text) = text {
+                        editor.insert(text);
+                    }
+                }
+                _ => {}
+            }
+            return false;
+        }
+        if modifiers.control_key() {
+            return false;
+        }
+        match key {
+            KeyCode::KeyM | KeyCode::Escape => return true,
+            KeyCode::KeyR => self.recenter(player),
+            KeyCode::Delete => {
+                map.remove_selected();
+                self.first_row = self.first_row.min(map.markers.len().saturating_sub(rows));
+            }
+            KeyCode::KeyE => {
+                if let Some(position) = map.pin {
+                    self.begin_edit(map, position);
+                }
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                if let Some(position) = map.pin {
+                    self.locate(map, position, rows);
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    pub fn ime(&mut self, event: Ime) {
+        let Some(edit) = &mut self.editor else { return };
+        match event {
+            Ime::Preedit(text, _) => {
+                edit.composition = text.chars().take(MAP_MARKER_NOTE_LEN).collect()
+            }
+            Ime::Commit(text) => {
+                edit.composition.clear();
+                edit.insert(&text);
+            }
+            Ime::Disabled => edit.composition.clear(),
+            Ime::Enabled => {}
+        }
+        self.frame = None;
+    }
+
+    pub fn vertices(&mut self, size: (u32, u32), map: &Cartography, game: &Game) -> &[HudVertex] {
+        let frame = ([size.0, size.1], game.player(), map.revision);
         if self.frame != Some(frame) {
-            self.vertices = hud::map_frame(size, self, map, player);
+            self.first_row = self
+                .first_row
+                .min(map.markers.len().saturating_sub(MapLayout::new(size).rows));
+            self.vertices = hud::map_frame(size, self, map, game);
             self.frame = Some(frame);
         }
         &self.vertices
@@ -283,6 +582,106 @@ mod tests {
         map.observe(&travelled, false);
         assert!(map.tiles.contains_key(&[0, 0]));
         assert_eq!(&map.tiles[&[-5, 0]][..4], &[202, 175, 120, 255]);
+    }
+
+    #[test]
+    fn named_markers_use_explored_cells_and_keep_pending_ime_text_out_of_the_save() {
+        let game = Game::runtime_lab();
+        let player = game.player();
+        let mut map = Cartography::new(MapArchive::default());
+        // The observed tile on the left of X=0 uses negative world coordinates.
+        let mut observed = [0; MAP_TILE_BYTES];
+        observed[4 * (11 + 5 * TILE_EDGE as usize) + 3] = 255;
+        observed[4 * (15 + 5 * TILE_EDGE as usize) + 3] = 255;
+        map.tiles.insert([-1, 0], observed);
+        let mut view = MapView::new(player, false);
+        let layout = MapLayout::new((760, 520));
+        view.center = [-3.0, 5.0];
+        let click = |view: &MapView, pos: [i32; 2]| {
+            let [x, y] = view.project(
+                pos.map(|coordinate| coordinate as f32 + 0.5),
+                layout.projection(),
+            );
+            PhysicalPosition::new(f64::from(x), f64::from(y))
+        };
+        view.mouse_down(&mut map, layout, click(&view, [-7, 5]), true);
+        assert!(view.editor.is_none());
+        assert!(view.message.is_some());
+        view.mouse_down(&mut map, layout, click(&view, [-5, 5]), true);
+        view.ime(Ime::Preedit("hebian".into(), Some((6, 6))));
+        view.key(
+            &mut map,
+            player,
+            layout.rows,
+            KeyCode::Enter,
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(map.markers.is_empty());
+        view.ime(Ime::Commit("河边营地".into()));
+        view.key(
+            &mut map,
+            player,
+            layout.rows,
+            KeyCode::Tab,
+            None,
+            ModifiersState::empty(),
+        );
+        view.ime(Ime::Commit("窑口旁".into()));
+        view.key(
+            &mut map,
+            player,
+            layout.rows,
+            KeyCode::Enter,
+            None,
+            ModifiersState::empty(),
+        );
+        assert_eq!(map.markers[&[-5, 5]].name, "河边营地");
+        assert_eq!(map.markers[&[-5, 5]].note, "窑口旁");
+        assert_eq!(map.pin, Some([-5, 5]));
+
+        view.mouse_down(&mut map, layout, click(&view, [-1, 5]), true);
+        view.ime(Ime::Commit("种源".into()));
+        view.key(
+            &mut map,
+            player,
+            layout.rows,
+            KeyCode::Enter,
+            None,
+            ModifiersState::empty(),
+        );
+        assert_eq!(map.markers.len(), 2);
+        view.locate(&mut map, [-5, 5], layout.rows);
+        assert_eq!(view.center, [-4.5, 5.5]);
+        assert_eq!(game.player(), player);
+        view.key(
+            &mut map,
+            player,
+            layout.rows,
+            KeyCode::KeyE,
+            None,
+            ModifiersState::empty(),
+        );
+        view.ime(Ime::Commit("取消修改".into()));
+        view.key(
+            &mut map,
+            player,
+            layout.rows,
+            KeyCode::Escape,
+            None,
+            ModifiersState::empty(),
+        );
+        assert_eq!(map.markers[&[-5, 5]].name, "河边营地");
+        view.key(
+            &mut map,
+            player,
+            layout.rows,
+            KeyCode::Delete,
+            None,
+            ModifiersState::empty(),
+        );
+        assert_eq!(map.marker_update().unwrap().selected, None);
+        assert_eq!(map.markers[&[-1, 5]].name, "种源");
     }
 
     #[test]

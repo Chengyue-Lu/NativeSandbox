@@ -49,10 +49,39 @@ struct SectionData {
 pub const MAP_TILE_BYTES: usize = 16 * 16 * 4;
 pub type MapTile = [u8; MAP_TILE_BYTES];
 
+pub const MAP_MARKER_NAME_LEN: usize = 48;
+pub const MAP_MARKER_NOTE_LEN: usize = 96;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MapMarker {
+    pub name: String,
+    pub note: String,
+}
+
+impl MapMarker {
+    fn valid(&self, [x, z]: [i32; 2]) -> bool {
+        SectionPosition::new([x.div_euclid(16), 0, z.div_euclid(16)]).is_some()
+            && !self.name.trim().is_empty()
+            && self.name.chars().count() <= MAP_MARKER_NAME_LEN
+            && self.note.chars().count() <= MAP_MARKER_NOTE_LEN
+            && !self
+                .name
+                .chars()
+                .chain(self.note.chars())
+                .any(char::is_control)
+    }
+}
+
 #[derive(Default)]
 pub struct MapArchive {
     pub tiles: BTreeMap<[i32; 2], MapTile>,
     pub pin: Option<[i32; 2]>,
+    pub markers: BTreeMap<[i32; 2], MapMarker>,
+}
+
+pub struct MapMarkerChanges<'a> {
+    pub markers: &'a BTreeMap<[i32; 2], MapMarker>,
+    pub selected: Option<[i32; 2]>,
 }
 
 pub struct WorldStore {
@@ -121,7 +150,11 @@ impl WorldStore {
             ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS map_pin (
                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1), x INTEGER NOT NULL, z INTEGER NOT NULL
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS map_marker (
+                x INTEGER NOT NULL, z INTEGER NOT NULL, name TEXT NOT NULL, note TEXT NOT NULL,
+                PRIMARY KEY (x, z)
+            ) WITHOUT ROWID;",
         )?;
         let revision = connection
             .query_row(CURRENT_REVISION, [], |row| row.get(0))
@@ -189,28 +222,52 @@ impl WorldStore {
     }
 
     pub fn save(&mut self, game: &Game) -> StoreResult<i64> {
-        self.save_transaction(game, std::iter::empty(), None, || {})
+        self.save_transaction(game, std::iter::empty(), None, None, || {})
     }
 
     pub fn load_map(&self) -> StoreResult<MapArchive> {
         let mut archive = MapArchive::default();
-        let mut statement = self.connection.prepare("SELECT x, z, rgba FROM map_tile")?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            let [x, z] = [row.get(0)?, row.get(1)?];
-            let data: Vec<u8> = row.get(2)?;
-            let tile = data.try_into().map_err(|_| "invalid world map tile size")?;
-            if SectionPosition::new([x, 0, z]).is_none() {
-                return Err("invalid world map tile coordinates".into());
+        let tx = self.connection.unchecked_transaction()?;
+        {
+            let mut statement = tx.prepare("SELECT x, z, rgba FROM map_tile")?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let [x, z] = [row.get(0)?, row.get(1)?];
+                let data: Vec<u8> = row.get(2)?;
+                let tile = data.try_into().map_err(|_| "invalid world map tile size")?;
+                if SectionPosition::new([x, 0, z]).is_none() {
+                    return Err("invalid world map tile coordinates".into());
+                }
+                archive.tiles.insert([x, z], tile);
             }
-            archive.tiles.insert([x, z], tile);
         }
-        archive.pin = self
-            .connection
+        {
+            let mut statement = tx.prepare("SELECT x, z, name, note FROM map_marker")?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let position = [row.get(0)?, row.get(1)?];
+                let marker = MapMarker {
+                    name: row.get(2)?,
+                    note: row.get(3)?,
+                };
+                if !marker.valid(position) {
+                    return Err("invalid world map marker".into());
+                }
+                archive.markers.insert(position, marker);
+            }
+        }
+        archive.pin = tx
             .query_row("SELECT x, z FROM map_pin WHERE singleton=1", [], |row| {
                 Ok([row.get(0)?, row.get(1)?])
             })
             .optional()?;
+        if let Some(pin) = archive.pin {
+            archive.markers.entry(pin).or_insert_with(|| MapMarker {
+                name: "Waypoint".into(),
+                note: String::new(),
+            });
+        }
+        tx.commit()?;
         Ok(archive)
     }
 
@@ -220,7 +277,34 @@ impl WorldStore {
         tiles: impl Iterator<Item = ([i32; 2], &'a MapTile)>,
         pin_change: Option<Option<[i32; 2]>>,
     ) -> StoreResult<i64> {
-        self.save_transaction(game, tiles, pin_change, || {})
+        self.save_transaction(game, tiles, pin_change, None, || {})
+    }
+
+    pub fn save_with_map_markers<'a>(
+        &mut self,
+        game: &Game,
+        tiles: impl Iterator<Item = ([i32; 2], &'a MapTile)>,
+        marker_change: Option<MapMarkerChanges<'_>>,
+    ) -> StoreResult<i64> {
+        if let Some(change) = &marker_change
+            && (change
+                .selected
+                .is_some_and(|position| !change.markers.contains_key(&position))
+                || change
+                    .markers
+                    .iter()
+                    .any(|(&position, marker)| !marker.valid(position)))
+        {
+            return Err("invalid world map marker changes".into());
+        }
+        let pin = marker_change.as_ref().map(|change| change.selected);
+        self.save_transaction(
+            game,
+            tiles,
+            pin,
+            marker_change.map(|change| change.markers),
+            || {},
+        )
     }
 
     pub fn last_save(&self) -> Option<SaveStats> {
@@ -233,7 +317,7 @@ impl WorldStore {
         game: &Game,
         before_commit: impl FnOnce(),
     ) -> StoreResult<i64> {
-        self.save_transaction(game, std::iter::empty(), None, before_commit)
+        self.save_transaction(game, std::iter::empty(), None, None, before_commit)
     }
 
     fn save_transaction<'a>(
@@ -241,6 +325,7 @@ impl WorldStore {
         game: &Game,
         mut tiles: impl Iterator<Item = ([i32; 2], &'a MapTile)>,
         pin_change: Option<Option<[i32; 2]>>,
+        marker_change: Option<&BTreeMap<[i32; 2], MapMarker>>,
         before_commit: impl FnOnce(),
     ) -> StoreResult<i64> {
         let start = Instant::now();
@@ -336,6 +421,14 @@ impl WorldStore {
             )?;
             for ([x, z], tile) in std::iter::once(first).chain(tiles) {
                 upsert.execute(params![x, z, tile.as_slice()])?;
+            }
+        }
+        if let Some(markers) = marker_change {
+            tx.execute("DELETE FROM map_marker", [])?;
+            let mut insert =
+                tx.prepare("INSERT INTO map_marker (x, z, name, note) VALUES (?1, ?2, ?3, ?4)")?;
+            for ([x, z], marker) in markers {
+                insert.execute(params![x, z, marker.name, marker.note])?;
             }
         }
         if let Some(pin) = pin_change {

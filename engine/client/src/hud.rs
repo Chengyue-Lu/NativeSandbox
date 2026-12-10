@@ -440,27 +440,98 @@ fn overlay_scale(width: f32) -> f32 {
     (width / 535.0).floor().clamp(1.0, 2.0)
 }
 
-pub(crate) fn map_area(size: (u32, u32)) -> [f32; 4] {
-    let width = size.0 as f32;
-    let bar = 27.0 * overlay_scale(width);
-    [0.0, bar, width, (size.1 as f32 - 2.0 * bar).max(0.0)]
+#[derive(Clone, Copy)]
+pub(crate) struct MapLayout {
+    pub field: [f32; 4],
+    sidebar: [f32; 4],
+    list_top: f32,
+    editor: [f32; 4],
+    pub scale: f32,
+    pub rows: usize,
 }
 
-pub(crate) fn map_contains(size: (u32, u32), cursor: PhysicalPosition<f64>) -> bool {
-    inside(map_area(size), cursor)
+impl MapLayout {
+    pub fn new((width, height): (u32, u32)) -> Self {
+        let [width, height] = [width as f32, height as f32];
+        let s = overlay_scale(width);
+        let bar = 27.0 * s;
+        let side_width = (205.0 * s).min(width * 0.44);
+        let field_width = width - side_width;
+        let view_height = (height - 2.0 * bar).max(0.0);
+        let editor_width = (272.0 * s).min((width - 12.0).max(0.0));
+        let editor_height = 142.0 * s;
+        Self {
+            field: [0.0, bar, field_width, view_height],
+            sidebar: [field_width, bar, side_width, view_height],
+            list_top: bar + 39.0 * s,
+            editor: [
+                (width - editor_width) * 0.5,
+                (height - editor_height).max(0.0) * 0.5,
+                editor_width,
+                editor_height,
+            ],
+            scale: s,
+            rows: ((view_height - 142.0 * s) / (21.0 * s)).max(0.0).floor() as usize,
+        }
+    }
+
+    pub fn projection(self) -> [f32; 2] {
+        [self.field[2], self.field[3] + self.field[1] * 2.0]
+    }
+
+    pub fn contains_map(self, cursor: PhysicalPosition<f64>) -> bool {
+        inside(self.field, cursor)
+    }
+
+    pub fn contains_sidebar(self, cursor: PhysicalPosition<f64>) -> bool {
+        inside(self.sidebar, cursor)
+    }
+
+    fn row(self, index: usize) -> [f32; 4] {
+        let [x, _, width, _] = self.sidebar;
+        let s = self.scale;
+        [
+            x + 7.0 * s,
+            self.list_top + index as f32 * 21.0 * s,
+            width - 14.0 * s,
+            19.0 * s,
+        ]
+    }
+
+    pub fn marker_row(self, cursor: PhysicalPosition<f64>) -> Option<usize> {
+        (0..self.rows).find(|&index| inside(self.row(index), cursor))
+    }
+
+    pub fn editor_field(self, which: usize) -> [f32; 4] {
+        let [x, y, width, _] = self.editor;
+        let s = self.scale;
+        [
+            x + 12.0 * s,
+            y + (38.0 + which as f32 * 39.0) * s,
+            width - 24.0 * s,
+            20.0 * s,
+        ]
+    }
+
+    pub fn editor_target(self, cursor: PhysicalPosition<f64>) -> Option<usize> {
+        (0..2).find(|&which| inside(self.editor_field(which), cursor))
+    }
 }
 
 pub(crate) fn map_frame(
     size: (u32, u32),
     view: &MapView,
     map: &Cartography,
-    player: engine_core::Player,
+    game: &Game,
 ) -> Vec<HudVertex> {
     let viewport = [size.0 as f32, size.1 as f32];
     let [width, height] = viewport;
-    let [_, top, _, field_height] = map_area(size);
+    let player = game.player();
+    let layout = MapLayout::new(size);
+    let [_, top, field_width, field_height] = layout.field;
     let bottom = top + field_height;
-    let s = overlay_scale(width);
+    let s = layout.scale;
+    let projection = layout.projection();
     let mut canvas = Canvas {
         size: viewport,
         vertices: Vec::new(),
@@ -468,8 +539,8 @@ pub(crate) fn map_frame(
     };
     canvas.rect(0.0, 0.0, width, height, [0.013, 0.024, 0.033, 1.0]);
 
-    let min = view.unproject([0.0, top], viewport);
-    let max = view.unproject([width, bottom], viewport);
+    let min = view.unproject([0.0, top], projection);
+    let max = view.unproject([field_width, bottom], projection);
     let step = if view.scale >= 2.0 { 32 } else { 128 };
     let grid = [0.026, 0.045, 0.055, 1.0];
     for axis in 0..2 {
@@ -477,11 +548,11 @@ pub(crate) fn map_frame(
         for coordinate in (first..=max[axis] as i32).step_by(step as usize) {
             let mut point = [0.0; 2];
             point[axis] = coordinate as f32;
-            let projected = view.project(point, viewport)[axis];
+            let projected = view.project(point, projection)[axis];
             if axis == 0 {
                 canvas.rect(projected, top, 1.0, field_height, grid);
             } else if projected >= top {
-                canvas.rect(0.0, projected, width, 1.0, grid);
+                canvas.rect(0.0, projected, field_width, 1.0, grid);
             }
         }
     }
@@ -494,7 +565,7 @@ pub(crate) fn map_frame(
         }
         let [x, y] = view.project(
             [(tile_x * TILE_EDGE) as f32, (tile_z * TILE_EDGE) as f32],
-            viewport,
+            projection,
         );
         for (row, pixels) in tile.chunks_exact(TILE_EDGE as usize * 4).enumerate() {
             let y1 = (y + row as f32 * view.scale).round().max(top);
@@ -514,7 +585,7 @@ pub(crate) fn map_frame(
                     continue;
                 }
                 let x1 = (x + start as f32 * view.scale).round().max(0.0);
-                let x2 = (x + column as f32 * view.scale).round().min(width);
+                let x2 = (x + column as f32 * view.scale).round().min(field_width);
                 if x1 < x2 {
                     let [r, g, b] = [pixel[0], pixel[1], pixel[2]]
                         .map(|value| (f32::from(value) / 255.0).powi(2));
@@ -524,23 +595,42 @@ pub(crate) fn map_frame(
         }
     }
 
-    if let Some(pin) = map.pin {
-        let [x, y] = view.project(pin.map(|value| value as f32 + 0.5), viewport);
-        if map_contains(size, PhysicalPosition::new(f64::from(x), f64::from(y))) {
-            canvas.polygon(
-                &[
-                    [x, y - 8.0 * s],
-                    [x + 7.0 * s, y],
-                    [x, y + 8.0 * s],
-                    [x - 7.0 * s, y],
-                ],
-                [0.94, 0.62, 0.23, 1.0],
-            );
+    for (&position, marker) in &map.markers {
+        let [x, y] = view.project(position.map(|value| value as f32 + 0.5), projection);
+        if !layout.contains_map(PhysicalPosition::new(f64::from(x), f64::from(y))) {
+            continue;
+        }
+        let selected = map.pin == Some(position);
+        let span = if selected { 7.0 * s } else { 4.0 * s };
+        let tint = if selected {
+            [0.94, 0.62, 0.23, 1.0]
+        } else {
+            [0.73, 0.80, 0.72, 1.0]
+        };
+        canvas.polygon(
+            &[[x, y - span], [x + span, y], [x, y + span], [x - span, y]],
+            tint,
+        );
+        if selected {
             canvas.rect(x - s, y - s, 2.0 * s, 2.0 * s, [0.23, 0.11, 0.03, 1.0]);
+            let label_width = (canvas.text_width(&marker.name) + 12.0 * s).min(field_width * 0.45);
+            let left = (x + 10.0 * s).min(field_width - label_width);
+            let label_y = (y + 9.0 * s).min(bottom - 18.0 * s);
+            canvas.rect(left, label_y, label_width, 17.0 * s, PANEL);
+            canvas.catalog_text(
+                [
+                    left + 5.0 * s,
+                    label_y + 3.0 * s,
+                    label_width - 10.0 * s,
+                    17.0 * s,
+                ],
+                &marker.name,
+                TEXT,
+            );
         }
     }
-    let [x, y] = view.project(player_xz(player), viewport);
-    if map_contains(size, PhysicalPosition::new(f64::from(x), f64::from(y))) {
+    let [x, y] = view.project(player_xz(player), projection);
+    if layout.contains_map(PhysicalPosition::new(f64::from(x), f64::from(y))) {
         let (sin, cos) = player.yaw.sin_cos();
         let arrow = |scale: f32| {
             [[0.0, -7.0], [5.0, 5.0], [0.0, 3.0], [-5.0, 5.0]].map(|[dx, dy]| {
@@ -577,10 +667,19 @@ pub(crate) fn map_frame(
             MUTED,
         );
     }
-    canvas.text(width - 19.0 * s, top + 10.0 * s, "N", ACTIVE);
-    let help = "Drag  Pan   Wheel  Zoom   R  Center   Right click  Pin   Del  Clear";
-    canvas.text(11.0 * s, bottom + 9.0 * s, help, TEXT);
-    if width >= 500.0 * s {
+    canvas.text(field_width - 19.0 * s, top + 10.0 * s, "N", ACTIVE);
+    let help = "Drag to pan   Wheel to zoom   R  Player";
+    canvas.catalog_text(
+        [
+            11.0 * s,
+            bottom + 9.0 * s,
+            (field_width - 22.0 * s).max(0.0),
+            18.0 * s,
+        ],
+        help,
+        TEXT,
+    );
+    if width >= 620.0 * s {
         let blocks = if view.scale >= 5.0 { 16.0 } else { 32.0 };
         let span = blocks * view.scale;
         let end = width - 11.0 * s;
@@ -593,7 +692,170 @@ pub(crate) fn map_frame(
             MUTED,
         );
     }
+    draw_markers(&mut canvas, layout, view, map, game);
     canvas.vertices
+}
+
+fn draw_markers(
+    canvas: &mut Canvas,
+    layout: MapLayout,
+    view: &MapView,
+    map: &Cartography,
+    game: &Game,
+) {
+    let [x, y, width, height] = layout.sidebar;
+    let s = layout.scale;
+    let left = x + 11.0 * s;
+    let text_width = (width - 22.0 * s).max(0.0);
+    canvas.rect(x, y, width, height, [0.036, 0.055, 0.062, 1.0]);
+    canvas.rect(x, y, 1.0, height, [0.16, 0.23, 0.24, 1.0]);
+    canvas.text(left, y + 8.0 * s, "Waypoints", TEXT);
+    canvas.catalog_text(
+        [left, y + 22.0 * s, text_width, 14.0 * s],
+        "Right-click to add or edit",
+        MUTED,
+    );
+    for (i, (&position, marker)) in map
+        .markers
+        .iter()
+        .skip(view.first_row)
+        .take(layout.rows)
+        .enumerate()
+    {
+        let selected = map.pin == Some(position);
+        let rect = layout.row(i);
+        if selected {
+            canvas.rect(rect[0], rect[1], rect[2], rect[3], [0.20, 0.29, 0.26, 1.0]);
+            canvas.rect(rect[0], rect[1], 2.0 * s, rect[3], ACTIVE);
+        }
+        canvas.catalog_text(
+            [
+                left + 3.0 * s,
+                rect[1] + 4.0 * s,
+                text_width - 3.0 * s,
+                rect[3],
+            ],
+            &marker.name,
+            if selected { TEXT } else { MUTED },
+        );
+    }
+
+    if height >= 135.0 * s {
+        let detail = y + height - 95.0 * s;
+        if let Some(key @ [wx, wz]) = map.pin
+            && let Some(marker) = map.markers.get(&key)
+        {
+            let [px, pz] = player_xz(game.player());
+            let distance = (wx as f32 + 0.5 - px).hypot(wz as f32 + 0.5 - pz);
+            let line = |row| [left, detail + row * s, text_width, 14.0 * s];
+            canvas.catalog_text(line(0.0), &marker.name, ACTIVE);
+            canvas.catalog_text(
+                line(15.0),
+                &format!("X {wx}   Z {wz}   {distance:.0} blocks"),
+                TEXT,
+            );
+            let biome = if map.explored(key) {
+                game.terrain_preview()
+                    .and_then(|terrain| terrain.geology_surface(wx, wz))
+                    .map(|surface| match surface.biome {
+                        engine_core::SurfaceBiome::Meadow => "Meadow",
+                        engine_core::SurfaceBiome::Woodland => "Woodland",
+                        engine_core::SurfaceBiome::Scrub => "Scrub",
+                        engine_core::SurfaceBiome::Snowfield => "Snowfield",
+                        engine_core::SurfaceBiome::Riverside => "Riverside",
+                        engine_core::SurfaceBiome::Desert => "Desert",
+                        engine_core::SurfaceBiome::ColdForest => "Cold forest",
+                        engine_core::SurfaceBiome::AlpineMeadow => "Alpine meadow",
+                        engine_core::SurfaceBiome::RockPeak => "Rock peak",
+                    })
+                    .unwrap_or("Explored")
+            } else {
+                "Unexplored"
+            };
+            canvas.catalog_text(line(29.0), biome, MUTED);
+            for (row, line_text) in marker_note_lines(canvas, &marker.note, text_width)
+                .into_iter()
+                .enumerate()
+            {
+                canvas.catalog_text(line(43.0 + row as f32 * 13.0), line_text, TEXT);
+            }
+        } else if map.markers.is_empty() {
+            canvas.catalog_text(
+                [left, detail, text_width, 14.0 * s],
+                "Mark a place you've explored.",
+                MUTED,
+            );
+        }
+        canvas.catalog_text(
+            [left, y + height - 17.0 * s, text_width, 14.0 * s],
+            view.message.unwrap_or("Enter Locate  E Edit  Del"),
+            MUTED,
+        );
+    }
+
+    if let Some(edit) = &view.editor {
+        canvas.rect(
+            0.0,
+            0.0,
+            canvas.size[0],
+            canvas.size[1],
+            [0.004, 0.009, 0.012, 0.48],
+        );
+        let [x, y, width, height] = layout.editor;
+        let left = x + 12.0 * s;
+        canvas.rect(x, y, width, height, PANEL);
+        canvas.text(left, y + 9.0 * s, "Edit waypoint", ACTIVE);
+        for (i, label) in ["Name", "Note"].into_iter().enumerate() {
+            let field = layout.editor_field(i);
+            canvas.text(left, field[1] - 13.0 * s, label, TEXT);
+            let entry = &edit.fields[i];
+            let mut display = entry.text.clone();
+            let focused = i == edit.focus;
+            if focused {
+                display.insert_str(entry.caret, &edit.composition);
+            }
+            canvas.catalog_field(
+                field,
+                &display,
+                focused.then_some(entry.caret + if focused { edit.composition.len() } else { 0 }),
+                focused && edit.composition.is_empty() && entry.all_selected,
+                s,
+            );
+        }
+        canvas.text(
+            left,
+            y + 113.0 * s,
+            if edit.name_required {
+                "Enter a name."
+            } else {
+                "Tab  Next field   Enter  Save   Esc  Cancel"
+            },
+            MUTED,
+        );
+    }
+}
+
+fn marker_note_lines<'a>(canvas: &Canvas, note: &'a str, width: f32) -> Vec<&'a str> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut used = 0.0;
+    for (index, ch) in note.char_indices() {
+        let glyph = font::interface(canvas.scale, ch);
+        if used + glyph.advance > width && index != start {
+            lines.push(&note[start..index]);
+            if lines.len() == 2 {
+                lines.push(&note[index..]);
+                return lines;
+            }
+            start = index;
+            used = 0.0;
+        }
+        used += glyph.advance;
+    }
+    if start < note.len() {
+        lines.push(&note[start..]);
+    }
+    lines
 }
 
 fn respawn_panel([width, height]: [f32; 2], scale: f32) -> [f32; 2] {
@@ -2456,7 +2718,7 @@ fn t1_farming_guide(
         "Start beside a field and higher water.",
         MUTED,
     );
-    canvas.text(left, line(188.0), "[ ] Browse    Tab to close", MUTED);
+    canvas.text(left, line(188.0), "[ ] Browse    M Map    Tab Close", MUTED);
 }
 
 pub fn compose(

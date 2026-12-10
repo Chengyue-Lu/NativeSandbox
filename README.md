@@ -24,6 +24,7 @@
 14. 工作台用 `板绳板 / 板·板` 制农作台。放下后右键打开，单格放大豆可留种，草莓、胡萝卜和空碗各占一格可备餐。右键持种对田地直接播。背包悬停种子可看适种条件、收获物及对应食品的四项营养增量。
 15. 工作台用 `·石· / ·绳· / ·棍棍` 制石尖鱼叉，拿在正手对准天然鱼右键。用 `板板· / 绳··` 制分切板。放下分切板，右键放一份整鱼或带骨羊肉，空手可取回原料，持小石刀可完成分切。鱼肉与卷心菜加一杯水可在陶锅里做鱼汤，用空木碗盛出。
 16. 工作台用 `板棍板 / 板棍板` 做三段木栅栏，用 `棍板棍 / 棍板棍` 做一扇圈门。先在平地围出空地，右键开门，正手拿小麦引牛或羊，正手拿小麦种子引鸡。等动物跨过门格再关门。小麦或种子留在手里，圈舍与动物随世界保存。
+17. 按 **M** 打开地图，在已探索处右键添加有名字的标记，可写一条短备注。按 **Tab** 在名称与备注间切换，**Enter** 保存。点击列表可找回营地和种源。完成首窑与播种后，在 **Farming** 页按 **M** 可定位第一块田附近已有的标记。
 
 已验证徒手取材至播种的逻辑串联、石器预设和工单的 SQLite 重开、取物口堵塞后的恢复、取消返还和工具磨损。杯碗雕刻与土坯成型验证了刀具磨损和空杯返还，晾坯验证了存档继续和采收保留进度。独立场景用正常放置、窑口交互、锄地播种覆盖了两项成果的两种顺序，并在正式烧制中途重开。自然新世界也分别走通播种先行和陶器先行，结果见下方回放。当前雕台即时完成。 [T0 素材清单](engine/client/assets/t0/NOTICE.md) · [湿坯和干坯 DX12 实拍](artifacts/runs/t0-opening-2026-12-10/ceramics-daylight.png)
 
@@ -348,9 +349,11 @@ DX12 实机完成三种材质间的步行、疾跑和短跳，Windows 进程回�
 
 ### 大地图与地表记录
 
-按 `M` 打开北朝上的大地图，白色箭头表示玩家位置和朝向。左键拖动，滚轮以鼠标位置为中心缩放，`R` 回到玩家位置。右键设置一个标记点，`Delete` 清除，`M` 或 `Esc` 返回游戏。
+按 `M` 打开北朝上的大地图，白色箭头表示玩家位置和朝向。左键拖动，滚轮以鼠标位置为中心缩放，`R` 回到玩家位置。右键添加或编辑标记，左键点击标记可选中，点击侧栏可定位。标记选中时，`E` 编辑，`Enter` 居中，`Delete` 删除。关闭编辑后用 `M` 或 `Esc` 返回游戏。
 
-地图采样玩家约 48 格半径内已驻留的地表，按方块类型和高差着色。拖动和缩放读取已记录的地表，世界继续按原有规则加载。地表图块与单点标记跟随 SQLite 世界一起保存。地质世界实走 16.94 格后，记录的地表从 5,762 列增至 7,907 列。实机核对了拖动位移、缩放锚点和标记重开，工作区 152 项测试通过。 [地图实拍](artifacts/runs/world-map-2026-12-10/map-review.png) · [实机数据](artifacts/runs/world-map-2026-12-10/verified.json) · [Xaero's World Map](https://www.curseforge.com/minecraft/mc-mods/xaeros-world-map) · [JourneyMap 大地图](https://teamjm.github.io/journeymap-docs/latest/client/full-screen-map/)
+地图采样玩家约 48 格半径内已驻留的地表，按方块类型和高差着色。拖动和缩放读取已记录的地表，世界继续按原有规则加载。地表图块、命名标记、备注和当前选中项跟随 SQLite 世界一起保存。旧存档的单点在首次打开时显示为可改名的 Waypoint。侧栏显示选中位置、距离和已探索的地质群系。地质世界实走 16.94 格后，记录的地表从 5,762 列增至 7,907 列。实机核对了拖动位移、缩放锚点和标记重开，工作区 152 项测试通过。 [地图实拍](artifacts/runs/world-map-2026-12-10/map-review.png) · [实机数据](artifacts/runs/world-map-2026-12-10/verified.json) · [Xaero's World Map](https://www.curseforge.com/minecraft/mc-mods/xaeros-world-map) · [JourneyMap 大地图](https://teamjm.github.io/journeymap-docs/latest/client/full-screen-map/)
+
+种子 1122 的实走回放从河岸营地 [8, 17] 前往林地第一块洋葱田 [81, 20]，创建两个中文标记，按营地坐标步行返回。SQLite 重开保留 56 张地图图块、两个标记及两项 T0 结业成果。标记交互参考 JourneyMap，复用现有界面字形，无新增素材。 [路线与重开](artifacts/runs/t0-waypoints-2026-12-10/README.md) · [Farming 定位实拍](artifacts/runs/t0-waypoints-2026-12-10/waypoint-handoff.png) · [JourneyMap 标记管理](https://journeymap.readthedocs.io/en/latest/client/waypoints/)
 
 地图、游戏 HUD 和物品数量采用 DejaVu Sans 矢量字形。正文和粗体数字按实际像素大小栅格化后进入独立字形图集，绘制位置对齐屏幕像素。DX12 实机核对了 1855 × 1190 与 992 × 622 两种窗口尺寸。 [字体实机对照](artifacts/runs/vector-font-2026-12-10/font-review.png) · [字体许可](engine/client/assets/DEJAVU-LICENSE.txt)
 

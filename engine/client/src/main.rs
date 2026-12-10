@@ -529,7 +529,7 @@ struct App {
     rest_menu: bool,
     inventory: Option<CraftingStation>,
     catalog: catalog::Catalog,
-    catalog_ime: bool,
+    text_ime: bool,
     map: Cartography,
     map_view: Option<MapView>,
     pack_press: Option<PackPress>,
@@ -626,7 +626,7 @@ impl App {
     fn redraw(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(view) = &mut self.map_view {
             if let Some(loaded) = &mut self.window {
-                let vertices = view.vertices(loaded.renderer.size(), &self.map, self.game.player());
+                let vertices = view.vertices(loaded.renderer.size(), &self.map, &self.game);
                 loaded.renderer.draw_menu(vertices)?;
             }
             return Ok(());
@@ -1371,7 +1371,7 @@ impl App {
             } else {
                 self.inventory = None;
                 self.catalog.close();
-                self.sync_catalog_ime();
+                self.sync_text_ime();
                 self.pack_press = None;
             }
             if self.input.captured {
@@ -1564,18 +1564,8 @@ impl App {
             let _ = self.set_paused(!self.paused, Instant::now());
             return;
         }
-        if let Some(view) = &mut self.map_view {
-            match key {
-                KeyCode::KeyM | KeyCode::Escape => {
-                    let capture = view.return_to_capture;
-                    self.map_view = None;
-                    self.set_capture(capture);
-                }
-                KeyCode::KeyR => view.recenter(self.game.player()),
-                KeyCode::Delete => self.map.set_pin(None),
-                KeyCode::F5 => self.save_requested = true,
-                _ => {}
-            }
+        if self.map_view.is_some() {
+            self.map_key(key, None);
             return;
         }
         if key == KeyCode::KeyM
@@ -1583,7 +1573,26 @@ impl App {
             && self.game.survival().is_some_and(|mode| mode.is_alive())
         {
             self.map.observe(&self.game, false);
-            self.map_view = Some(MapView::new(self.game.player(), self.input.captured));
+            let mut view = MapView::new(self.game.player(), self.input.captured);
+            if self.recipes_open
+                && self.recipe == 2
+                && let Some(field) = self
+                    .game
+                    .survival()
+                    .and_then(|mode| mode.stone_age_progress())
+                    .and_then(|progress| progress.first_sown)
+                && let Some(loaded) = &self.window
+            {
+                let [x, _, z] = field.0;
+                if let Some(position) = self.map.marker_near([x, z]) {
+                    view.locate(
+                        &mut self.map,
+                        position,
+                        hud::MapLayout::new(loaded.renderer.size()).rows,
+                    );
+                }
+            }
+            self.map_view = Some(view);
             self.set_capture(false);
             return;
         }
@@ -1771,19 +1780,55 @@ impl App {
             && self.game.survival().is_some_and(|mode| mode.is_alive())
     }
 
-    fn sync_catalog_ime(&mut self) {
+    fn map_key(&mut self, key: KeyCode, text: Option<&str>) {
+        let Some(view) = &mut self.map_view else {
+            return;
+        };
+        if self.modifiers.alt_key() || self.modifiers.super_key() {
+            return;
+        }
+        if key == KeyCode::F5 && view.editor.is_none() {
+            self.save_requested = true;
+            return;
+        }
+        let rows = self
+            .window
+            .as_ref()
+            .map_or(0, |loaded| hud::MapLayout::new(loaded.renderer.size()).rows);
+        if view.key(
+            &mut self.map,
+            self.game.player(),
+            rows,
+            key,
+            text,
+            self.modifiers,
+        ) {
+            let capture = view.return_to_capture;
+            self.map_view = None;
+            self.set_capture(capture);
+        }
+        self.sync_text_ime();
+    }
+
+    fn sync_text_ime(&mut self) {
         let Some(loaded) = &self.window else { return };
-        let rect = (self.inventory == Some(CraftingStation::Player))
-            .then(|| {
-                self.catalog.editable_rect(
-                    hud::catalog_placement(loaded.renderer.size()),
-                    self.can_grant_catalog(),
-                )
-            })
-            .flatten();
-        if self.catalog_ime != rect.is_some() {
-            self.catalog_ime = rect.is_some();
-            loaded.window.set_ime_allowed(self.catalog_ime);
+        let size = loaded.renderer.size();
+        let rect = self
+            .map_view
+            .as_ref()
+            .and_then(|view| view.editor.as_ref())
+            .map(|editor| hud::MapLayout::new(size).editor_field(editor.focus))
+            .or_else(|| {
+                if self.inventory == Some(CraftingStation::Player) {
+                    self.catalog
+                        .editable_rect(hud::catalog_placement(size), self.can_grant_catalog())
+                } else {
+                    None
+                }
+            });
+        if self.text_ime != rect.is_some() {
+            self.text_ime = rect.is_some();
+            loaded.window.set_ime_allowed(self.text_ime);
         }
         if let Some([x, y, w, h]) = rect {
             loaded.window.set_ime_cursor_area(
@@ -1798,7 +1843,7 @@ impl App {
         self.set_capture(false);
         self.inventory = Some(station);
         self.recipes_open = false;
-        self.sync_catalog_ime();
+        self.sync_text_ime();
     }
 
     fn close_inventory(&mut self) {
@@ -1808,7 +1853,7 @@ impl App {
         };
         self.pack_press = None;
         self.catalog.close();
-        self.sync_catalog_ime();
+        self.sync_text_ime();
         self.input.push(Action::Survival(action));
         if std::mem::take(&mut self.return_to_capture) {
             self.set_capture(true);
@@ -2152,10 +2197,11 @@ impl App {
     }
 
     fn save(&mut self) -> bool {
-        match self
-            .store
-            .save_with_map(&self.game, self.map.dirty_tiles(), self.map.pin_update())
-        {
+        match self.store.save_with_map_markers(
+            &self.game,
+            self.map.dirty_tiles(),
+            self.map.marker_update(),
+        ) {
             Ok(revision) => {
                 self.map.mark_saved();
                 self.set_message(format!("saved #{revision} at tick {}", self.game.tick()));
@@ -2231,7 +2277,7 @@ impl ApplicationHandler for App {
                 self.modifiers = ModifiersState::empty();
                 self.pack_press = None;
                 self.catalog.blur();
-                self.sync_catalog_ime();
+                self.sync_text_ime();
                 if let Some(view) = &mut self.map_view {
                     view.dragging = false;
                 }
@@ -2278,7 +2324,7 @@ impl ApplicationHandler for App {
                     );
                     loaded.renderer.resize(width, height);
                 }
-                self.sync_catalog_ime();
+                self.sync_text_ime();
             }
             WindowEvent::RedrawRequested => {
                 if let Err(error) = self.redraw(event_loop) {
@@ -2294,6 +2340,22 @@ impl ApplicationHandler for App {
                     self.input.keys.remove(&key);
                     if key == KeyCode::KeyW {
                         self.input.sprint = false;
+                    }
+                    return;
+                }
+                if self.map_view.is_some() {
+                    if !event.repeat
+                        || !matches!(
+                            key,
+                            KeyCode::Escape
+                                | KeyCode::Tab
+                                | KeyCode::Enter
+                                | KeyCode::NumpadEnter
+                                | KeyCode::KeyM
+                                | KeyCode::KeyE
+                        )
+                    {
+                        self.map_key(key, event.text.as_deref());
                     }
                     return;
                 }
@@ -2318,7 +2380,7 @@ impl ApplicationHandler for App {
                         event.text.as_deref(),
                         self.modifiers,
                     ) {
-                        self.sync_catalog_ime();
+                        self.sync_text_ime();
                         return;
                     }
                 }
@@ -2356,6 +2418,11 @@ impl ApplicationHandler for App {
                 }
                 self.press(key);
             }
+            WindowEvent::Ime(event) if self.map_view.is_some() => {
+                if let Some(view) = &mut self.map_view {
+                    view.ime(event);
+                }
+            }
             WindowEvent::Ime(event) if self.inventory == Some(CraftingStation::Player) => {
                 self.catalog.ime(event);
             }
@@ -2378,20 +2445,30 @@ impl ApplicationHandler for App {
                 if let Some(view) = &mut self.map_view
                     && let Some(window) = &self.window
                 {
-                    let size = window.renderer.size();
-                    let viewport = [size.0 as f32, size.1 as f32];
-                    let anchor = self
-                        .cursor
-                        .filter(|&cursor| hud::map_contains(size, cursor))
-                        .map_or_else(
-                            || viewport.map(|value| value * 0.5),
-                            |cursor| [cursor.x as f32, cursor.y as f32],
-                        );
+                    if view.editor.is_some() {
+                        return;
+                    }
+                    let layout = hud::MapLayout::new(window.renderer.size());
+                    let viewport = layout.projection();
                     let steps = match delta {
                         MouseScrollDelta::LineDelta(_, y) => y,
                         MouseScrollDelta::PixelDelta(position) => position.y as f32 / 50.0,
                     };
-                    view.zoom(steps, anchor, viewport);
+                    if self
+                        .cursor
+                        .is_some_and(|cursor| layout.contains_sidebar(cursor))
+                    {
+                        view.marker_scroll(&self.map, layout.rows, steps);
+                    } else {
+                        let anchor = self
+                            .cursor
+                            .filter(|&cursor| layout.contains_map(cursor))
+                            .map_or_else(
+                                || viewport.map(|value| value * 0.5),
+                                |cursor| [cursor.x as f32, cursor.y as f32],
+                            );
+                        view.zoom(steps, anchor, viewport);
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. }
@@ -2413,24 +2490,22 @@ impl ApplicationHandler for App {
                 if let Some(view) = &mut self.map_view
                     && let Some(window) = &self.window
                 {
-                    let size = window.renderer.size();
-                    let cursor = self
-                        .cursor
-                        .filter(|&cursor| hud::map_contains(size, cursor));
-                    if button == MouseButton::Left {
-                        view.dragging = state == ElementState::Pressed && cursor.is_some();
-                    } else if button == MouseButton::Right
+                    if button == MouseButton::Left && state == ElementState::Released {
+                        view.dragging = false;
+                    } else if matches!(button, MouseButton::Left | MouseButton::Right)
                         && state == ElementState::Pressed
-                        && let Some(cursor) = cursor
+                        && let Some(cursor) = self.cursor
                     {
-                        let position = view.unproject(
-                            [cursor.x as f32, cursor.y as f32],
-                            [size.0 as f32, size.1 as f32],
+                        let layout = hud::MapLayout::new(window.renderer.size());
+                        view.mouse_down(
+                            &mut self.map,
+                            layout,
+                            cursor,
+                            button == MouseButton::Right,
                         );
-                        self.map
-                            .set_pin(Some(position.map(|value| value.floor() as i32)));
                     }
                 }
+                self.sync_text_ime();
             }
             WindowEvent::MouseInput { state, button, .. } if self.inventory.is_some() => {
                 if !matches!(button, MouseButton::Left | MouseButton::Right) {
@@ -2445,7 +2520,7 @@ impl ApplicationHandler for App {
                     let placement = hud::catalog_placement(loaded.renderer.size());
                     let authorized = self.can_grant_catalog();
                     let consumed = self.catalog.click(placement, authorized, cursor, !right);
-                    self.sync_catalog_ime();
+                    self.sync_text_ime();
                     if consumed {
                         return;
                     }
@@ -2994,7 +3069,7 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         rest_menu: false,
         inventory: None,
         catalog: catalog::Catalog::default(),
-        catalog_ime: false,
+        text_ime: false,
         pack_press: None,
         return_to_capture: false,
         recipe_item: None,

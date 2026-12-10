@@ -106,6 +106,80 @@ fn map_tiles_and_pin_are_saved_with_the_world_revision() {
 }
 
 #[test]
+fn named_map_markers_migrate_legacy_pin_and_save_with_the_world_revision() {
+    let scratch = Scratch::new();
+    let game = Game::runtime_lab();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store
+        .save_with_map(&game, std::iter::empty(), Some(Some([-23, 28])))
+        .unwrap();
+    let archive = store.load_map().unwrap();
+    assert_eq!(archive.pin, Some([-23, 28]));
+    assert_eq!(archive.markers[&[-23, 28]].name, "Waypoint");
+    let mut markers = archive.markers;
+    markers.insert(
+        [-23, 28],
+        MapMarker {
+            name: "河边营地".into(),
+            note: "窑口旁".into(),
+        },
+    );
+    markers.insert(
+        [44, 18],
+        MapMarker {
+            name: "草甸种源".into(),
+            note: "野生洋葱".into(),
+        },
+    );
+    let mut stale = WorldStore::open(&scratch.0).unwrap();
+    let tile = [81; MAP_TILE_BYTES];
+    store
+        .save_with_map_markers(
+            &game,
+            std::iter::once(([2, 1], &tile)),
+            Some(MapMarkerChanges {
+                selected: Some([44, 18]),
+                markers: &markers,
+            }),
+        )
+        .unwrap();
+    assert!(
+        stale
+            .save_with_map_markers(
+                &game,
+                std::iter::empty(),
+                Some(MapMarkerChanges {
+                    selected: None,
+                    markers: &BTreeMap::new(),
+                })
+            )
+            .is_err()
+    );
+
+    let mut reopened = WorldStore::open(&scratch.0).unwrap();
+    let archive = reopened.load_map().unwrap();
+    assert_eq!(archive.markers, markers);
+    assert_eq!(archive.pin, Some([44, 18]));
+    assert_eq!(archive.tiles[&[2, 1]], tile);
+    markers.remove(&[44, 18]);
+    reopened
+        .save_with_map_markers(
+            &game,
+            std::iter::empty(),
+            Some(MapMarkerChanges {
+                selected: None,
+                markers: &markers,
+            }),
+        )
+        .unwrap();
+    reopened.save(&game).unwrap();
+    let archive = reopened.load_map().unwrap();
+    assert_eq!(archive.markers, markers);
+    assert_eq!(archive.pin, None);
+    assert_eq!(archive.tiles[&[2, 1]], tile);
+}
+
+#[test]
 fn round_trip_persists_edits_player_rules_and_relay_count() {
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();

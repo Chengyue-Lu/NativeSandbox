@@ -188,14 +188,14 @@ enum Row {
 }
 
 #[derive(Default)]
-struct Edit {
-    text: String,
-    caret: usize,
-    all_selected: bool,
+pub(crate) struct Edit {
+    pub(crate) text: String,
+    pub(crate) caret: usize,
+    pub(crate) all_selected: bool,
 }
 
 impl Edit {
-    fn set(&mut self, text: String) {
+    pub(crate) fn set(&mut self, text: String) {
         self.caret = text.len();
         self.text = text;
         self.all_selected = false;
@@ -216,6 +216,14 @@ impl Edit {
     }
 
     fn insert(&mut self, input: &str, digits: bool) -> bool {
+        self.insert_limited(input, digits, if digits { 5 } else { 96 })
+    }
+
+    pub(crate) fn insert_text(&mut self, input: &str, limit: usize) -> bool {
+        self.insert_limited(input, false, limit)
+    }
+
+    fn insert_limited(&mut self, input: &str, digits: bool, limit: usize) -> bool {
         let mut inserted: String = input
             .chars()
             .take(128)
@@ -233,7 +241,6 @@ impl Edit {
         if self.all_selected {
             self.set(String::new());
         }
-        let limit: usize = if digits { 5 } else { 96 };
         let available = limit.saturating_sub(self.text.chars().count());
         let inserted: String = inserted.chars().take(available).collect();
         self.text.insert_str(self.caret, &inserted);
@@ -241,7 +248,7 @@ impl Edit {
         !inserted.is_empty()
     }
 
-    fn key(&mut self, key: KeyCode) -> bool {
+    pub(crate) fn key(&mut self, key: KeyCode) -> bool {
         if matches!(key, KeyCode::Backspace | KeyCode::Delete) && self.all_selected {
             self.set(String::new());
             return true;
