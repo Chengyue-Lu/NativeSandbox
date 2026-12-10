@@ -2,8 +2,8 @@ use crate::{
     BlockPosition, BlockState, DenseSection, Game, SECTION_EDGE, SectionPosition, TerrainPreview,
     WORLD_DAY_TICKS, Weather, World,
     content::{
-        self, FARMLAND, FIRE, FROSTED_GLASS, FURNACE, FluidKind, GLASS, GLASS_PANE, HOPPER, ICE,
-        LAMP, MODULE_SMELTER, OUTPUT_BIN, SNOW, TORCH, WOOD_SLAB,
+        self, FIRE, FROSTED_GLASS, FURNACE, FluidKind, GLASS, GLASS_PANE, HOPPER, ICE, LAMP,
+        MODULE_SMELTER, OUTPUT_BIN, SNOW, TORCH, WOOD_SLAB,
     },
 };
 
@@ -45,7 +45,8 @@ pub fn emission(state: BlockState, lit_furnace: bool) -> u8 {
 
 fn opacity(state: BlockState) -> u8 {
     match state {
-        GLASS | FROSTED_GLASS | GLASS_PANE | OUTPUT_BIN | HOPPER | WOOD_SLAB | SNOW | FARMLAND => 0,
+        GLASS | FROSTED_GLASS | GLASS_PANE | OUTPUT_BIN | HOPPER | WOOD_SLAB | SNOW => 0,
+        state if content::is_farmland(state) => 0,
         ICE => 1,
         state if content::is_leaves(state) => 1,
         state if FluidKind::at(state).is_some() => 1,
@@ -59,7 +60,7 @@ pub fn blocks_light(state: BlockState) -> bool {
 }
 
 fn covers_bottom(state: BlockState) -> bool {
-    matches!(state, WOOD_SLAB | SNOW | FARMLAND)
+    matches!(state, WOOD_SLAB | SNOW) || content::is_farmland(state)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

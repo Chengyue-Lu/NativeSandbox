@@ -146,7 +146,12 @@ pub const WHITE_MUSHROOM_CROP: BlockState = 161;
 pub const YOUNG_WHITE_MUSHROOM: BlockState = 162;
 pub const RIPE_WHITE_MUSHROOM: BlockState = 163;
 pub const KELP: BlockState = 164;
-pub const LAST_BLOCK: BlockState = KELP;
+pub const FARMLAND_DAMP: BlockState = 165;
+pub const FARMLAND_WET: BlockState = 168;
+const FARMLAND_MAX: BlockState = 171;
+pub const DEGRADED_FARMLAND: BlockState = 172;
+const DEGRADED_FARMLAND_MAX: BlockState = 179;
+pub const LAST_BLOCK: BlockState = DEGRADED_FARMLAND_MAX;
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -325,6 +330,21 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:young_white_mushroom",
     "sandbox:ripe_white_mushroom",
     "sandbox:kelp",
+    "sandbox:farmland_1",
+    "sandbox:farmland_2",
+    "sandbox:farmland_3",
+    "sandbox:farmland_4",
+    "sandbox:farmland_5",
+    "sandbox:farmland_6",
+    "sandbox:farmland_7",
+    "sandbox:degraded_farmland",
+    "sandbox:degraded_farmland_1",
+    "sandbox:degraded_farmland_2",
+    "sandbox:degraded_farmland_3",
+    "sandbox:degraded_farmland_4",
+    "sandbox:degraded_farmland_5",
+    "sandbox:degraded_farmland_6",
+    "sandbox:degraded_farmland_7",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -354,6 +374,33 @@ pub(crate) fn plantable_soil(state: BlockState) -> bool {
     matches!(state, DIRT | GRASS | COARSE_DIRT | PODZOL)
 }
 
+pub fn farmland_moisture(state: BlockState) -> Option<u8> {
+    match state {
+        FARMLAND => Some(0),
+        FARMLAND_DAMP..=FARMLAND_MAX => Some((state - FARMLAND_DAMP + 1) as u8),
+        DEGRADED_FARMLAND..=DEGRADED_FARMLAND_MAX => Some((state - DEGRADED_FARMLAND) as u8),
+        _ => None,
+    }
+}
+
+pub fn is_farmland(state: BlockState) -> bool {
+    farmland_moisture(state).is_some()
+}
+
+pub fn is_degraded_farmland(state: BlockState) -> bool {
+    matches!(state, DEGRADED_FARMLAND..=DEGRADED_FARMLAND_MAX)
+}
+
+pub(crate) fn farmland_state(moisture: u8, degraded: bool) -> BlockState {
+    if degraded {
+        DEGRADED_FARMLAND + BlockState::from(moisture.min(7))
+    } else if moisture == 0 {
+        FARMLAND
+    } else {
+        FARMLAND_DAMP + BlockState::from(moisture.min(7) - 1)
+    }
+}
+
 pub fn is_plant(state: BlockState) -> bool {
     matches!(
         state,
@@ -380,7 +427,7 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
     match state {
         WOOD_SLAB => [0.0, 0.5],
         SNOW => [0.0, 0.125],
-        FARMLAND => [0.0, 0.9375],
+        FARMLAND | FARMLAND_DAMP..=DEGRADED_FARMLAND_MAX => [0.0, 0.9375],
         _ => [0.0, 1.0],
     }
 }
@@ -526,7 +573,16 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
         LOG | BIRCH_LOG => 60_u16.div_ceil(axe_speed),
         PLANKS | BIRCH_PLANKS | WOOD_SLAB | CRAFTING_TABLE | BARREL => 45_u16.div_ceil(axe_speed),
-        DIRT | GRASS | FARMLAND | SAND | COARSE_DIRT | PODZOL | MUD | GRAVEL | CLAY
+        DIRT
+        | GRASS
+        | FARMLAND
+        | FARMLAND_DAMP..=DEGRADED_FARMLAND_MAX
+        | SAND
+        | COARSE_DIRT
+        | PODZOL
+        | MUD
+        | GRAVEL
+        | CLAY
         | SNOW_BLOCK => 15_u16.div_ceil(shovel_speed),
         _ if is_leaves(state) && item == Some(Item::Hoe) => 2,
         FROSTED_GLASS => 6,

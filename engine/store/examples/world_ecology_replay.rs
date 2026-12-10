@@ -10,7 +10,7 @@ use engine_core::{
     Action, Animal, AnimalKind, AnimalSound, BlockPosition, ControlAction, CropKind, Game,
     Landform, Motion, Outcome, Season, SectionIndex, SectionPosition, SoundCue, SurfaceBiome,
     SurvivalAction, TerrainSurface, WORLD_DAY_TICKS, WeatherKind,
-    content::{FARMLAND, Item, RIPE_SOYBEAN, WILD_SOYBEAN, recipe_entries},
+    content::{Item, RIPE_SOYBEAN, WILD_SOYBEAN, is_farmland, recipe_entries},
 };
 use engine_store::WorldStore;
 use serde_json::{Value, json};
@@ -576,9 +576,8 @@ fn replay_farm(
         .position(|stack| stack.is_some_and(|stack| stack.item == Item::Hoe))
         .unwrap();
     let tilled = game.step(Motion::default(), &[click(SurvivalAction::Till(hoe))]);
-    assert_eq!(
-        game.world().block(soil),
-        Some(FARMLAND),
+    assert!(
+        game.world().block(soil).is_some_and(is_farmland),
         "{:?}",
         tilled.outcomes
     );

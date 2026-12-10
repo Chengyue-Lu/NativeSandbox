@@ -3,11 +3,12 @@ use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 use engine_core::content::{
     ACACIA_LEAVES, ACACIA_SAPLING, ANDESITE, APPLE_LEAVES, APPLE_SAPLING, BARREL, BIRCH_LEAVES,
     BIRCH_LOG, BIRCH_PLANKS, BIRCH_SAPLING, BUSH, CLAY, COAL_BLOCK, COARSE_DIRT, COPPER_BLOCK,
-    CORNFLOWER, CRAFTING_TABLE, DAISY, DANDELION, DIAMOND_BLOCK, FERN, GENTIAN, GLASS, GLASS_PANE,
-    GOLD_BLOCK, GRAVEL, ICE, IRIS, IRON_BLOCK, LAST_BLOCK, MUD, OAK_SAPLING, PODZOL, POPLAR_LEAVES,
-    POPLAR_SAPLING, POPPY, RIPE_WATERMELON, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, SNOW_BLOCK,
-    SPONGE, SPRUCE_LEAVES, SPRUCE_SAPLING, TINTED_GLASS, TORCH, TUFF, WET_SPONGE, WOOD_SLAB,
-    is_flower, is_leaves, is_sapling,
+    CORNFLOWER, CRAFTING_TABLE, DAISY, DANDELION, DEGRADED_FARMLAND, DIAMOND_BLOCK, FARMLAND_DAMP,
+    FARMLAND_WET, FERN, GENTIAN, GLASS, GLASS_PANE, GOLD_BLOCK, GRAVEL, ICE, IRIS, IRON_BLOCK,
+    LAST_BLOCK, MUD, OAK_SAPLING, PODZOL, POPLAR_LEAVES, POPLAR_SAPLING, POPPY, RIPE_WATERMELON,
+    RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, SNOW_BLOCK, SPONGE, SPRUCE_LEAVES, SPRUCE_SAPLING,
+    TINTED_GLASS, TORCH, TUFF, WET_SPONGE, WOOD_SLAB, farmland_moisture, is_degraded_farmland,
+    is_farmland, is_flower, is_leaves, is_sapling,
 };
 use engine_core::{
     AIR, BlockState, CropKind, InventorySlot, block_state,
@@ -374,7 +375,15 @@ pub fn flow_layer(kind: FluidKind) -> u32 {
 }
 
 pub fn surface_layer(state: BlockState, normal: [i32; 3], lit: bool) -> u32 {
-    let state = if state == RIVER_GRASS {
+    let state = if let Some(level) = farmland_moisture(state) {
+        if normal[1] != 1 {
+            FARMLAND
+        } else if is_degraded_farmland(state) {
+            DEGRADED_FARMLAND + [0, 1, 4][farmland_tone(level)]
+        } else {
+            [FARMLAND, FARMLAND_DAMP, FARMLAND_WET][farmland_tone(level)]
+        }
+    } else if state == RIVER_GRASS {
         SEAGRASS
     } else {
         state
@@ -388,6 +397,14 @@ pub fn surface_layer(state: BlockState, normal: [i32; 3], lit: bool) -> u32 {
         return PALETTE_LAYERS + index as u32 * 6 + face as u32;
     }
     face_layer(state, normal[1])
+}
+
+fn farmland_tone(level: u8) -> usize {
+    match level {
+        0 => 0,
+        1..=3 => 1,
+        _ => 2,
+    }
 }
 
 pub fn bin_layer(normal: [i32; 3], lid: bool) -> u32 {
@@ -499,6 +516,13 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             MODULE_SMELTER => [86, 144, 174],
             WILD_GRASS => [145, 170, 60],
             engine_core::content::KELP => [58, 124, 62],
+            state if let Some(level) = farmland_moisture(state) => {
+                if is_degraded_farmland(state) {
+                    [[129, 109, 91], [101, 80, 64], [72, 53, 42]][farmland_tone(level)]
+                } else {
+                    [[129, 90, 58], [101, 66, 45], [72, 43, 31]][farmland_tone(level)]
+                }
+            }
             _ if state >= engine_core::content::WILD_WHEAT => match crop_stage_for_block(state) {
                 Some((CropKind::Wheat, _)) => [207, 159, 63],
                 Some((CropKind::Potato, _)) => [94, 132, 62],
@@ -510,7 +534,6 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
                 Some((_, _)) => [102, 151, 77],
                 _ => [216, 42, 152],
             },
-            FARMLAND => [100, 63, 43],
             CROP => [137, 168, 62],
             YOUNG_CROP => [155, 176, 67],
             RIPE_CROP => [231, 172, 73],
@@ -603,7 +626,7 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                             }
                     }
                     PLANKS | BIRCH_PLANKS if y % 4 == 0 => grain - 28,
-                    FARMLAND if face == TOP && x % 4 == 0 => grain - 21,
+                    state if is_farmland(state) && face == TOP && x % 4 == 0 => grain - 21,
                     COAL_ORE | IRON_ORE if grain < 4 => {
                         color = palette[face_layer(STONE, 0) as usize];
                         grain
@@ -707,7 +730,7 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                         }
                         grain
                     }
-                    _ if state >= engine_core::content::WILD_WHEAT => {
+                    _ if crop_stage_for_block(state).is_some() => {
                         if let Some((kind, stage)) = crop_stage_for_block(state) {
                             let dx = (x - 8).abs();
                             let stem = dx <= 1 && y > 3;

@@ -943,6 +943,11 @@ impl Game {
             .survival
             .as_mut()
             .map_or_else(Default::default, |survival| {
+                let terrain = self.stream.as_ref().map(|stream| TerrainPreview {
+                    stream,
+                    seed: survival.seed(),
+                });
+                survival.tick_farmland(self.tick, terrain, &mut self.world, &mut changed_sections);
                 survival.tick(
                     self.tick,
                     self.player,
@@ -1189,6 +1194,7 @@ impl Game {
         let mut found_relays = BTreeSet::new();
         let mut furnace_blocks = BTreeSet::new();
         let mut crop_blocks = BTreeSet::new();
+        let mut farmland_blocks = BTreeSet::new();
         let mut sapling_blocks = BTreeSet::new();
         let mut bin_blocks = BTreeSet::new();
         let mut hopper_blocks = BTreeSet::new();
@@ -1226,6 +1232,9 @@ impl Game {
                     state if crate::crop::is_cultivated_crop(state) => {
                         crop_blocks.insert(position);
                     }
+                    state if crate::content::is_farmland(state) => {
+                        farmland_blocks.insert(position);
+                    }
                     state if crate::content::is_sapling(state) => {
                         sapling_blocks.insert(position);
                     }
@@ -1253,6 +1262,7 @@ impl Game {
             mode.init_spawn(player);
             mode.restore_devices()?;
             mode.restore_food()?;
+            mode.restore_farmland(&farmland_blocks)?;
             mode.restore_saplings(&sapling_blocks, tick)?;
             if !mode.valid(
                 &world,

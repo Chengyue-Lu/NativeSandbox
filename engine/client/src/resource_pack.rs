@@ -10,11 +10,12 @@ use engine_core::{
     content::{
         ACACIA_SAPLING, ANDESITE, APPLE_SAPLING, BARREL, BIRCH_SAPLING, BUSH, CLAY, COAL_BLOCK,
         COARSE_DIRT, COBBLESTONE, COPPER_BLOCK, CORNFLOWER, CRAFTING_TABLE, CROP, DAISY, DANDELION,
-        DIAMOND_BLOCK, DIRT, FARMLAND, FERN, FIRE, FOUNDATION, FURNACE, FluidKind, GENTIAN, GLASS,
-        GLASS_PANE, GOLD_BLOCK, GRASS, GRAVEL, HOPPER, ICE, IRIS, IRON_BLOCK, IRON_ORE, KELP,
-        LEAVES, LOG, MUD, OAK_SAPLING, OBSIDIAN, PLANKS, PODZOL, POPLAR_SAPLING, POPPY, RIPE_CROP,
-        SAND, SEA_PICKLE, SEAGRASS, SNOW, SNOW_BLOCK, SPONGE, SPRUCE_SAPLING, STONE, TINTED_GLASS,
-        TORCH, TUFF, WET_SPONGE, WILD_GRASS, WOOD_SLAB, YOUNG_CROP,
+        DEGRADED_FARMLAND, DIAMOND_BLOCK, DIRT, FARMLAND, FARMLAND_DAMP, FARMLAND_WET, FERN, FIRE,
+        FOUNDATION, FURNACE, FluidKind, GENTIAN, GLASS, GLASS_PANE, GOLD_BLOCK, GRASS, GRAVEL,
+        HOPPER, ICE, IRIS, IRON_BLOCK, IRON_ORE, KELP, LEAVES, LOG, MUD, OAK_SAPLING, OBSIDIAN,
+        PLANKS, PODZOL, POPLAR_SAPLING, POPPY, RIPE_CROP, SAND, SEA_PICKLE, SEAGRASS, SNOW,
+        SNOW_BLOCK, SPONGE, SPRUCE_SAPLING, STONE, TINTED_GLASS, TORCH, TUFF, WET_SPONGE,
+        WILD_GRASS, WOOD_SLAB, YOUNG_CROP,
     },
 };
 use serde_json::Value;
@@ -522,6 +523,7 @@ fn bake_pack<R: Read + Seek>(archives: &mut [ZipArchive<R>]) -> PackResult<PackP
     }
     bake_bin_atlas(archives, &mut pixels)?;
     bake_direct_tiles(archives, &mut pixels)?;
+    bake_farmland_tones(&mut pixels);
     bake_animal_skins(archives, &mut pixels)?;
     let mut surface_animations = Vec::new();
     for kind in [FluidKind::Water, FluidKind::Lava] {
@@ -558,6 +560,27 @@ fn bake_pack<R: Read + Seek>(archives: &mut [ZipArchive<R>]) -> PackResult<PackP
         models,
         surface_animations,
     })
+}
+
+fn bake_farmland_tones(pixels: &mut [u8]) {
+    let top = |state| face_layer(state, 1) as usize * TILE_BYTES;
+    let (dry, damp, wet) = (top(FARMLAND), top(FARMLAND_DAMP), top(FARMLAND_WET));
+    for offset in 0..TILE_BYTES {
+        let a = u16::from(pixels[dry + offset]);
+        let b = u16::from(pixels[wet + offset]);
+        pixels[damp + offset] = ((a + b) / 2) as u8;
+    }
+    for (source, level) in [(dry, 0), (damp, 1), (wet, 4)] {
+        let target = top(DEGRADED_FARMLAND + level);
+        for offset in (0..TILE_BYTES).step_by(4) {
+            let tint = [207_u16, 199, 191];
+            for channel in 0..3 {
+                let base = u16::from(pixels[source + offset + channel]);
+                pixels[target + offset + channel] = ((base * 3 + tint[channel]) / 4) as u8;
+            }
+            pixels[target + offset + 3] = pixels[source + offset + 3];
+        }
+    }
 }
 
 fn bake_animal_skins<R: Read + Seek>(
@@ -725,6 +748,10 @@ fn bake_direct_tiles<R: Read + Seek>(
         (ICE, ["block/ice", "block/ice", "block/ice"]),
         (TORCH, ["block/torch", "block/torch", "block/torch"]),
         (FARMLAND, ["block/dirt", "block/farmland", "block/dirt"]),
+        (
+            FARMLAND_WET,
+            ["block/dirt", "block/farmland_moist", "block/dirt"],
+        ),
         (
             CROP,
             [

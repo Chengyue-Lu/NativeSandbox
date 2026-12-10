@@ -58,9 +58,10 @@ impl Voxel for Cell {
                 if content::is_plant(state)
                     || content::is_leaves(state)
                     || FluidKind::at(state).is_some()
+                    || content::is_farmland(state)
                     || matches!(
                         state,
-                        FROSTED_GLASS | GLASS | TINTED_GLASS | ICE | WOOD_SLAB | SNOW | FARMLAND
+                        FROSTED_GLASS | GLASS | TINTED_GLASS | ICE | WOOD_SLAB | SNOW
                     ) =>
             {
                 VoxelVisibility::Translucent
@@ -715,7 +716,10 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
                     fluid_corner_height(&job.cells, [x as u32, quad.minimum[1], z as u32], kind)
                 });
                 if normal[1] == 0 {
-                    if cell_at(&job.cells, neighbor).0 == Some(FARMLAND) {
+                    if cell_at(&job.cells, neighbor)
+                        .0
+                        .is_some_and(content::is_farmland)
+                    {
                         liquid_floor = content::vertical_bounds(FARMLAND)[1];
                         if heights.iter().all(|&height| height <= liquid_floor) {
                             continue;
@@ -962,8 +966,9 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                             crossed_quads(vertices, base, special)
                         }
                         _ if crop_stage_for_block(special).is_some() => {
-                            let farmland = cell_at(cells, offset_cell(minimum, [0, -1, 0])).0
-                                == Some(FARMLAND);
+                            let farmland = cell_at(cells, offset_cell(minimum, [0, -1, 0]))
+                                .0
+                                .is_some_and(content::is_farmland);
                             let stage = job
                                 .crop_stages
                                 .get(&position)
@@ -991,7 +996,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                 }
                 let liquid = state.and_then(FluidKind::at);
                 if liquid.is_none()
-                    && state != Some(FARMLAND)
+                    && !state.is_some_and(content::is_farmland)
                     && !state.is_some_and(content::is_leaves)
                 {
                     continue;
@@ -1008,7 +1013,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                     let visible = adjacent.get_visibility() == VoxelVisibility::Translucent
                         && if let Some(kind) = liquid {
                             adjacent.0.and_then(FluidKind::at) != Some(kind)
-                        } else if state == Some(FARMLAND) {
+                        } else if state.is_some_and(content::is_farmland) {
                             normal[1] == 0 && adjacent.0.and_then(FluidKind::at).is_some()
                         } else {
                             leafy_interface(cells, minimum, neighbor, normal)

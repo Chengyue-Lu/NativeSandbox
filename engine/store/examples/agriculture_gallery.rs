@@ -99,11 +99,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     display_row(&mut snapshot, 10, &FLOWERS);
     display_row(&mut snapshot, 26, &SAPLINGS);
     display_row(&mut snapshot, 38, &COVER);
+    for (row, states) in [
+        [FARMLAND, FARMLAND_DAMP, FARMLAND_WET],
+        [
+            DEGRADED_FARMLAND,
+            DEGRADED_FARMLAND + 1,
+            DEGRADED_FARMLAND + 4,
+        ],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (column, state) in states.into_iter().enumerate() {
+            let x = 13 - column as i32 * 3;
+            let z = 42 + row as i32 * 3;
+            for dx in 0..2 {
+                for dz in 0..2 {
+                    put(&mut snapshot, BlockPosition([x + dx, 0, z + dz]), state);
+                }
+            }
+        }
+    }
 
     let mut viewpoints = vec![
         ("flowers".to_owned(), 1.0, 4.5, -0.18),
         ("saplings".to_owned(), 1.0, 20.5, -0.18),
         ("ground_cover".to_owned(), 1.0, 34.3, -0.26),
+        ("farmland".to_owned(), 5.2, 39.0, -0.84),
     ];
     for (row, crops) in CropKind::ALL.chunks(5).enumerate() {
         let z = 52 + row as i32 * 16;

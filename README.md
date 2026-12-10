@@ -63,6 +63,21 @@ cargo test --locked -p engine-core wildlife
 cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/wildlife-replay-new
 ```
 
+#### 耕地湿度与退化
+
+普通耕地的湿度为 0–7。同层两轴各 4 格内的水和直落地面的雨可补到 7，附近水格改变时立即复查，平时每游戏小时检查。没有补水时每游戏小时干一级，水格未加载时暂停结算。干、微湿、湿的生长系数分别为 60%、80%、100%。水稻继续要求同层共边水格。被动湿润只检查世界中的实际水块。
+
+湿度归零持续半个游戏日后，耕地转成退化耕地，原来的田格和作物保留。退化田成熟收获返还 1 份种子，丰产品系本次少产 1 份。补水能恢复湿度。退化田空置、持续补水一个游戏日后恢复土质。耕地外观保持低 1/16 格，探针显示 0–7 湿度和退化状态。基础耕地方块可以从旧存档加载，首次检查时按周边条件更新。
+
+同季测试核对第 4 格斜角、第 5 格、上下层水、未加载邻域、玻璃遮雨、断水和养地。统一回放继续核对种植收获和 SQLite 重开。对照图前排为正常耕地、后排为退化耕地，每排从左到右为干、微湿、湿。 [统一回放结果](artifacts/runs/farmland-ecology-review/verified.json) · [耕地对照](artifacts/runs/farmland-gallery-verified/farmland.png)
+
+```powershell
+cargo test --locked -p engine-core farmland
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/farmland-ecology-new
+cargo run --release --locked -p engine-store --example agriculture_gallery -- artifacts/runs/farmland-gallery-new/gallery.sqlite3 artifacts/runs/farmland-gallery-new
+./target/release/engine-client.exe --world artifacts/runs/farmland-gallery-new/farmland.sqlite3 --capture-frame artifacts/runs/farmland-gallery-new/farmland.png --resource-pack 26.3 ../references/minecraft-26.3/client.jar --view-radius 2 --render-radius 2
+```
+
 ### 农业材质展示场
 
 展示场是独立 SQLite 世界。出生后沿木板路向前，依次经过六种花、六种树苗和地被，再到三组作物。每组从近到远摆种子台、野生植株、幼苗和成熟株。按 `E` 可查看背包内 14 种种子样品。种子图标根据作物品系选择，种子本身仍沿用通用物品定义。
@@ -565,7 +580,7 @@ python -u tools/pressure/run.py artifacts/runs/flow-queue-next --group target --
 
 1. 出生时背包为空。HUD 上可看坐标。种子 1122 的出生点附近，`x=-6, z=1` 有树，`x=-3, z=2` 和 `x=-6, z=-5` 有外露石头。先采两个原木，制作木板、木棍、木镐，再用木镐采石。
 2. 制作石镐和熔炉。`x=4, z=2` 可采煤，`x=3, z=-2` 用石镐采铁矿。把熔炉放下，分别选铁矿与煤按 `E`，待产物栏出现铁锭后按 `R`。也可在加工中按 `F5` 并重开，检查库存、燃料与进度。
-3. 出生点周围的野草可获得种子。用石头与木棍做锄，选中它对草地或泥土按 `H`，再选种子对耕地按 `G`。约 24 秒后成熟，收获三份小麦可制作面包。
+3. 出生点周围的野草可获得种子。用石头与木棍做锄，选中它对草地或泥土按 `H`，再选种子对耕地按 `G`。湿地小麦约 24 秒成熟，干地约 40 秒，收获三份小麦可制作面包。
 
 ### 当前对照口径
 

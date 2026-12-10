@@ -1,0 +1,392 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    BlockEdit, BlockPosition, BlockSample, DenseSection, SectionPosition, SectionStorage,
+    TerrainPreview, WORLD_DAY_TICKS, World,
+    content::{
+        FluidKind, farmland_moisture, farmland_state, is_degraded_farmland, is_farmland, is_leaves,
+        is_solid,
+    },
+    crop::is_cultivated_crop,
+    weather::{Season, Weather, WeatherKind, precipitation_kind},
+};
+
+const HOUR: u64 = WORLD_DAY_TICKS / 24;
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct Farmland {
+    plots: Vec<Plot>,
+    #[serde(skip)]
+    water_edits: BTreeSet<BlockPosition>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct Plot {
+    position: BlockPosition,
+    next_check: u64,
+    last_dry_sample: Option<u64>,
+    dry_since: Option<u64>,
+    wet_fallow_since: Option<u64>,
+}
+
+impl Plot {
+    fn new(position: BlockPosition) -> Self {
+        Self {
+            position,
+            next_check: 0,
+            last_dry_sample: None,
+            dry_since: None,
+            wet_fallow_since: None,
+        }
+    }
+}
+
+impl Farmland {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.plots.is_empty()
+    }
+
+    pub(crate) fn restore(&mut self, blocks: &BTreeSet<BlockPosition>) -> Result<(), &'static str> {
+        if self
+            .plots
+            .windows(2)
+            .any(|pair| pair[0].position >= pair[1].position)
+            || self
+                .plots
+                .iter()
+                .any(|plot| !blocks.contains(&plot.position))
+        {
+            return Err("invalid farmland positions");
+        }
+        for &position in blocks {
+            if let Err(index) = self
+                .plots
+                .binary_search_by_key(&position, |plot| plot.position)
+            {
+                self.plots.insert(index, Plot::new(position));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn notice(&mut self, world: &World<DenseSection>, edits: &[BlockEdit]) {
+        if self.is_empty() && !edits.iter().any(|edit| is_farmland(edit.state)) {
+            return;
+        }
+        for &BlockEdit { position, state } in edits {
+            let Some(before) = world.block(position) else {
+                continue;
+            };
+            match (is_farmland(before), is_farmland(state)) {
+                (false, true) => {
+                    if let Err(index) = self
+                        .plots
+                        .binary_search_by_key(&position, |plot| plot.position)
+                    {
+                        self.plots.insert(index, Plot::new(position));
+                    }
+                }
+                (true, false) => {
+                    if let Ok(index) = self
+                        .plots
+                        .binary_search_by_key(&position, |plot| plot.position)
+                    {
+                        self.plots.remove(index);
+                    }
+                }
+                _ => {}
+            }
+            if !self.is_empty()
+                && (FluidKind::at(before) == Some(FluidKind::Water))
+                    != (FluidKind::at(state) == Some(FluidKind::Water))
+            {
+                self.water_edits.insert(position);
+            }
+            if is_cultivated_crop(before) != is_cultivated_crop(state)
+                && let Some(soil) = position.checked_offset([0, -1, 0])
+                && let Ok(index) = self.plots.binary_search_by_key(&soil, |plot| plot.position)
+            {
+                self.plots[index].wet_fallow_since = None;
+                self.plots[index].next_check = 0;
+            }
+        }
+    }
+
+    pub(crate) fn tick(
+        &mut self,
+        world: &World<DenseSection>,
+        tick: u64,
+        seed: u64,
+        rain_terrain: Option<TerrainPreview<'_>>,
+    ) -> Vec<BlockEdit> {
+        let mut edits = Vec::new();
+        if self.is_empty() {
+            self.water_edits.clear();
+            return edits;
+        }
+        let storm = rain_terrain.filter(|_| Weather::at(seed, tick).kind == WeatherKind::Overcast);
+        let mut rain_pages = BTreeMap::new();
+        let water_edits = std::mem::take(&mut self.water_edits);
+        for plot in &mut self.plots {
+            let [x, y, z] = plot.position.0;
+            if tick < plot.next_check
+                && !water_edits
+                    .iter()
+                    .any(|at| at.0[1] == y && at.0[0].abs_diff(x) <= 4 && at.0[2].abs_diff(z) <= 4)
+            {
+                continue;
+            }
+            let Some(state) = world.block(plot.position) else {
+                continue;
+            };
+            let Some(level) = farmland_moisture(state) else {
+                continue;
+            };
+            let degraded = is_degraded_farmland(state);
+            plot.next_check = tick.saturating_add(HOUR);
+            let water = water_nearby(world, plot.position);
+            let rain = storm.is_some_and(|terrain| {
+                precipitation_kind(
+                    terrain.geology_surface(x, z).map(|surface| surface.biome),
+                    Season::at(tick),
+                ) == WeatherKind::Rain
+                    && exposed(world, Some(terrain), plot.position, &mut rain_pages)
+            });
+            let next = if water == Some(true) || rain {
+                plot.last_dry_sample = None;
+                plot.dry_since = None;
+                let fallow = plot
+                    .position
+                    .checked_offset([0, 1, 0])
+                    .and_then(|at| world.block(at))
+                    == Some(crate::AIR);
+                let still_degraded = degraded
+                    && if fallow {
+                        let since = *plot.wet_fallow_since.get_or_insert(tick);
+                        tick.saturating_sub(since) < WORLD_DAY_TICKS
+                    } else {
+                        plot.wet_fallow_since = None;
+                        true
+                    };
+                if !still_degraded {
+                    plot.wet_fallow_since = None;
+                }
+                farmland_state(7, still_degraded)
+            } else if water.is_none() {
+                plot.last_dry_sample = None;
+                plot.dry_since = None;
+                plot.wet_fallow_since = None;
+                continue;
+            } else {
+                plot.wet_fallow_since = None;
+                let sample = plot.last_dry_sample.get_or_insert(tick);
+                let new_level = if tick.saturating_sub(*sample) >= HOUR {
+                    *sample = tick;
+                    level.saturating_sub(1)
+                } else {
+                    plot.next_check = sample.saturating_add(HOUR);
+                    level
+                };
+                let became_degraded = if !degraded && new_level == 0 {
+                    let dry = *plot.dry_since.get_or_insert(tick);
+                    tick.saturating_sub(dry) >= WORLD_DAY_TICKS / 2
+                } else {
+                    plot.dry_since = None;
+                    false
+                };
+                farmland_state(new_level, degraded || became_degraded)
+            };
+            if next != state {
+                edits.push(BlockEdit {
+                    position: plot.position,
+                    state: next,
+                });
+            }
+        }
+        edits
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        AIR, Game, WorldBounds,
+        content::{CROP, FARMLAND, GLASS, SPRING},
+    };
+
+    fn edit(world: &mut World<DenseSection>, position: BlockPosition, state: crate::BlockState) {
+        world.apply(&[BlockEdit { position, state }]).unwrap();
+    }
+
+    #[test]
+    fn water_search_is_horizontal_and_unloaded_neighbors_are_unknown() {
+        let bounds =
+            WorldBounds::new(BlockPosition([0, 0, 0]), BlockPosition([31, 15, 15])).unwrap();
+        let mut world =
+            World::with_bounds(bounds, [SectionPosition::new([0, 0, 0]).unwrap()]).unwrap();
+        let plot = BlockPosition([7, 7, 7]);
+        for offset in [[5, 0, 0], [0, 1, 1], [0, -1, 1]] {
+            edit(&mut world, plot.checked_offset(offset).unwrap(), SPRING);
+        }
+        assert_eq!(water_nearby(&world, plot), Some(false));
+        edit(&mut world, plot.checked_offset([5, 0, 0]).unwrap(), AIR);
+        assert_eq!(water_nearby(&world, BlockPosition([15, 7, 7])), None);
+        edit(&mut world, plot.checked_offset([4, 0, 4]).unwrap(), SPRING);
+        assert_eq!(water_nearby(&world, plot), Some(true));
+        assert_eq!(water_nearby(&world, BlockPosition([15, 7, 7])), Some(true));
+    }
+
+    #[test]
+    fn rain_wets_open_soil_but_glass_blocks_it() {
+        let game = Game::geology_world(1122);
+        let mut world = World::new([SectionPosition::new([0, 4, 0]).unwrap()]);
+        let open = BlockPosition([6, 70, 6]);
+        let covered = BlockPosition([9, 70, 6]);
+        edit(&mut world, open, FARMLAND);
+        edit(&mut world, covered, FARMLAND);
+        edit(
+            &mut world,
+            covered.checked_offset([0, 3, 0]).unwrap(),
+            GLASS,
+        );
+        let mut soil = Farmland::default();
+        soil.restore(&BTreeSet::from([open, covered])).unwrap();
+        let storm = (1..32)
+            .map(|window| window * 6_000 + 200)
+            .find(|&tick| Weather::at(1122, tick).kind == WeatherKind::Overcast)
+            .unwrap();
+        assert_eq!(
+            soil.tick(&world, storm, 1122, game.terrain_preview()),
+            [BlockEdit {
+                position: open,
+                state: farmland_state(7, false)
+            }]
+        );
+    }
+
+    #[test]
+    fn prolonged_dryness_degrades_planted_soil_and_wet_fallow_restores_it() {
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let plot = BlockPosition([7, 7, 7]);
+        let plant = plot.checked_offset([0, 1, 0]).unwrap();
+        let channel = plot.checked_offset([4, 0, 4]).unwrap();
+        edit(&mut world, plot, FARMLAND);
+        let mut soil = Farmland::default();
+        soil.restore(&BTreeSet::from([plot])).unwrap();
+        let step = |soil: &mut Farmland, world: &mut World<DenseSection>, tick| {
+            let changes = soil.tick(world, tick, 0, None);
+            world.apply(&changes).unwrap();
+            world.block(plot).unwrap()
+        };
+        let alter = |soil: &mut Farmland, world: &mut World<DenseSection>, position, state| {
+            let edit = BlockEdit { position, state };
+            soil.notice(world, &[edit]);
+            world.apply(&[edit]).unwrap();
+        };
+        alter(&mut soil, &mut world, channel, SPRING);
+        alter(&mut soil, &mut world, plant, CROP);
+        assert_eq!(step(&mut soil, &mut world, 0), farmland_state(7, false));
+        assert_eq!(world.block(channel), Some(SPRING));
+        alter(&mut soil, &mut world, channel, AIR);
+        assert_eq!(step(&mut soil, &mut world, 1), farmland_state(7, false));
+        for hour in 1..19 {
+            assert_eq!(
+                step(&mut soil, &mut world, 1 + hour * HOUR),
+                farmland_state(7_u8.saturating_sub(hour as u8), false)
+            );
+        }
+        let degraded = 1 + 19 * HOUR;
+        assert_eq!(
+            step(&mut soil, &mut world, degraded),
+            farmland_state(0, true)
+        );
+        alter(&mut soil, &mut world, channel, SPRING);
+        assert_eq!(
+            step(&mut soil, &mut world, degraded + 1),
+            farmland_state(7, true)
+        );
+        let still_planted = degraded + 1 + WORLD_DAY_TICKS;
+        assert_eq!(
+            step(&mut soil, &mut world, still_planted),
+            farmland_state(7, true)
+        );
+        alter(&mut soil, &mut world, plant, AIR);
+        let empty = still_planted + 1;
+        assert_eq!(step(&mut soil, &mut world, empty), farmland_state(7, true));
+        assert_eq!(
+            step(&mut soil, &mut world, empty + WORLD_DAY_TICKS - HOUR),
+            farmland_state(7, true)
+        );
+        assert_eq!(
+            step(&mut soil, &mut world, empty + WORLD_DAY_TICKS),
+            farmland_state(7, false)
+        );
+    }
+}
+
+fn water_nearby(world: &World<DenseSection>, position: BlockPosition) -> Option<bool> {
+    let mut known = true;
+    for dx in -4..=4 {
+        for dz in -4..=4 {
+            let Some(at) = position.checked_offset([dx, 0, dz]) else {
+                continue;
+            };
+            match world.sample(at) {
+                BlockSample::Resident(state) if FluidKind::at(state) == Some(FluidKind::Water) => {
+                    return Some(true);
+                }
+                BlockSample::Unresident => known = false,
+                _ => {}
+            }
+        }
+    }
+    known.then_some(false)
+}
+
+fn exposed(
+    world: &World<DenseSection>,
+    terrain: Option<TerrainPreview<'_>>,
+    position: BlockPosition,
+    generated: &mut BTreeMap<SectionPosition, DenseSection>,
+) -> bool {
+    let Some(bounds) = world.bounds() else {
+        return false;
+    };
+    let [x, soil_y, z] = position.0;
+    let high = bounds.vertical_range()[1];
+    let [sx, sy, sz] = position.split().0.coordinates();
+    for page_y in sy..=high.div_euclid(16) {
+        let Some(section) = SectionPosition::new([sx, page_y, sz]) else {
+            return false;
+        };
+        let page = if let Some(page) = world.section(section) {
+            page
+        } else if let Some(preview) = terrain {
+            if preview.is_empty_above_ground(section) {
+                continue;
+            }
+            if !generated.contains_key(&section)
+                && let Some(page) = preview.section(section)
+            {
+                generated.insert(section, page);
+            }
+            let Some(page) = generated.get(&section) else {
+                return false;
+            };
+            page
+        } else {
+            return false;
+        };
+        let y = section.origin().0[1];
+        for y in (soil_y + 1).max(y)..=high.min(y + 15) {
+            let state = page.get(BlockPosition([x, y, z]).split().1);
+            if is_solid(state) || is_leaves(state) || FluidKind::at(state).is_some() {
+                return false;
+            }
+        }
+    }
+    true
+}
