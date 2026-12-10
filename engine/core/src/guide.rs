@@ -64,6 +64,16 @@ pub enum Method {
     Drops,
     Crafting,
     Processing,
+    Eating,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    AirDry { seconds: u16 },
+    DryFire { seconds: u16 },
+    Cover { within_seconds: u16 },
+    Hold { seconds: u16, min_celsius: u16 },
+    Cool { max_celsius: u16 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +89,7 @@ pub struct Entry {
     pub parts: Vec<Part>,
     pub grid: Option<Grid>,
     pub ticks: Option<u16>,
+    pub phases: Vec<Phase>,
     pub note: &'static str,
     pub source: &'static str,
 }
@@ -96,6 +107,7 @@ impl Entry {
             parts,
             grid: None,
             ticks: None,
+            phases: Vec::new(),
             note: "",
             source,
         }
@@ -145,7 +157,7 @@ pub(crate) fn grid_entry(
         parts.push(Part::one(Role::Station, station, 1));
     }
     parts.push(Part::one(Role::Product, output.item, output.count));
-    if output.item == Item::WetAdobe {
+    if workbench::returns_empty_cup(output.item) {
         parts.push(Part::one(Role::Returned, Item::Cup, 1));
     }
     let mut entry = Entry::from_rule(Method::Crafting, title, source, parts);
@@ -213,6 +225,57 @@ mod tests {
             active
                 .iter()
                 .any(|rule| rule.gets(Item::Iron) && rule.ticks == Some(143))
+        );
+    }
+
+    #[test]
+    fn t0_guide_tracks_world_preparation_and_separates_containers_from_products() {
+        let rules = entries(true, None);
+        let rule = |title| rules.iter().find(|rule| rule.title == title).unwrap();
+        let returned = |entry: &Entry, item, count| {
+            entry.parts.iter().any(|part| {
+                part.role == Role::Returned && part.items == [item] && part.count == count
+            })
+        };
+        let kiln = rule("Set the kiln walls");
+        assert!(matches!(
+            kiln.phases.as_slice(),
+            [
+                Phase::AirDry { .. },
+                Phase::DryFire { .. },
+                Phase::Cool { .. }
+            ]
+        ));
+        let repair = rule("Repair a kiln wall");
+        assert!(repair.uses(Item::WetAdobe) && repair.gets(Item::FiredAdobe));
+        assert!(matches!(
+            repair.phases.as_slice(),
+            [
+                Phase::Cool { .. },
+                Phase::AirDry { .. },
+                Phase::DryFire { .. },
+                Phase::Cool { .. }
+            ]
+        ));
+
+        assert!(rule("Build and light a campfire").uses(Item::FireDrill));
+        assert!(!rule("Roast at the campfire").uses(Item::FireDrill));
+        assert!(!returned(rule("Boil one cup"), Item::Cup, 1));
+        assert!(returned(rule("Boil a pot of water"), Item::Cup, 2));
+        assert!(returned(rule("Bake flatbread"), Item::Cup, 1));
+        assert!(returned(rule("Store water in a jar"), Item::Cup, 1));
+        assert!(rules.iter().any(|entry| entry.method == Method::Eating
+            && entry.uses(Item::FruitPlate)
+            && returned(entry, Item::Bowl, 1)));
+        assert!(
+            rules
+                .iter()
+                .any(|entry| entry.gets(Item::Charcoal) && returned(entry, Item::Dirt, 1))
+        );
+        assert!(
+            !rules
+                .iter()
+                .any(|entry| entry.uses(Item::FruitPlate) && entry.gets(Item::Bowl))
         );
     }
 

@@ -1,7 +1,7 @@
 use engine_core::{
     Game, SmelterModule,
     content::Item,
-    guide::{self, Entry, Grid, Method, Role},
+    guide::{self, Entry, Grid, Method, Phase, Role},
 };
 use winit::dpi::PhysicalPosition;
 
@@ -202,7 +202,7 @@ impl Lookup {
         if can_back {
             view.add(
                 [left + 3.0 * s, top + 4.0 * s, button, button],
-                Face::Button("<", false),
+                Face::Button("<".into(), false),
                 Some(Action::Back),
             );
         }
@@ -213,7 +213,7 @@ impl Lookup {
                 button,
                 button,
             ],
-            Face::Button("x", false),
+            Face::Button("x".into(), false),
             Some(Action::Close),
         );
         let narrow = width < 83.0 * s;
@@ -254,11 +254,12 @@ impl Lookup {
                     14.0 * s,
                 ],
                 Face::Button(
-                    if narrow && tab == Tab::Obtain {
+                    (if narrow && tab == Tab::Obtain {
                         "获取"
                     } else {
                         label
-                    },
+                    })
+                    .into(),
                     page.tab == tab,
                 ),
                 Some(Action::Tab(tab)),
@@ -281,15 +282,7 @@ impl Lookup {
             }
             rows.push(Row::Category(method_name(method)));
             for (index, rule) in rules {
-                let title = if page.tab == Tab::Uses {
-                    rule.parts
-                        .iter()
-                        .find(|part| part.role == Role::Product)
-                        .and_then(|part| part.items.first())
-                        .map_or(rule.title, |&item| item_name(item))
-                } else {
-                    rule_name(rule.title)
-                };
+                let title = rule_title(rule, page.item, page.tab);
                 rows.push(Row::Rule(index, title, page.expanded == Some(index)));
                 if page.expanded == Some(index) {
                     if let Some(grid) = rule.grid {
@@ -300,6 +293,14 @@ impl Lookup {
                             format!("{:.1} 秒", f32::from(ticks) / 20.0),
                             MUTED,
                         ));
+                    }
+                    if !rule.phases.is_empty() {
+                        rows.push(Row::Text("工序".into(), ACTIVE));
+                        for &phase in &rule.phases {
+                            for line in wrap(&phase_label(phase), inner - 5.0 * s, s) {
+                                rows.push(Row::Text(line, TEXT));
+                            }
+                        }
                     }
                     for role in [
                         Role::Product,
@@ -432,11 +433,12 @@ impl Lookup {
     }
 }
 
-const METHODS: [Method; 4] = [
+const METHODS: [Method; 5] = [
     Method::Gathering,
     Method::Drops,
     Method::Crafting,
     Method::Processing,
+    Method::Eating,
 ];
 
 fn method_name(method: Method) -> &'static str {
@@ -445,6 +447,7 @@ fn method_name(method: Method) -> &'static str {
         Method::Drops => "生物产出",
         Method::Crafting => "制作",
         Method::Processing => "加工",
+        Method::Eating => "饮食",
     }
 }
 
@@ -457,6 +460,7 @@ fn rule_name(title: &'static str) -> &'static str {
         "Save soybean seed" => "大豆留种",
         "Prepare a fruit plate" => "准备果蔬盘",
         "Grind wheat" => "研磨小麦",
+        "Build and light a campfire" => "搭建并点燃火堆",
         "Boil one cup" => "热石烧水",
         "Boil a pot of water" => "陶锅煮水",
         "Cook in a clay pot" => "陶锅炊煮",
@@ -464,12 +468,66 @@ fn rule_name(title: &'static str) -> &'static str {
         "Bake flatbread" => "烤麦饼",
         "Air-dry on the ground" => "晾干器坯",
         "Set the kiln walls" => "窑壁定型",
+        "Repair a kiln wall" => "修补窑壁",
         "Fire in the set kiln" => "柴火烧制",
         "Fire refractory bricks" => "烧高温砖",
         "Fire a vessel with charcoal" => "木炭烧陶",
         "Carbonize logs in an earth pit" => "炭坑制炭",
+        "Mine exposed iron ore" => "开采铁矿石",
+        "Mine exposed rock" => "开采整石",
+        "Chop natural timber" => "砍伐原木",
+        "Peel a placed log" => "原木去皮",
+        "Carve a workbench" => "雕制工作台",
+        "Cut on the board" => "分切食材",
+        "Store water in a jar" => "向陶罐存水",
+        "Draw water from a jar" => "从陶罐取水",
+        "Consume and keep the container" => "饮食后返容器",
         "Smelt iron" => "熔炼铁矿",
         _ => title,
+    }
+}
+
+fn rule_title(rule: &Entry, focus: Item, tab: Tab) -> String {
+    let title = rule_name(rule.title);
+    let product = rule.parts.iter().find(|part| {
+        part.role == Role::Product && (tab == Tab::Uses || part.items.contains(&focus))
+    });
+    let amount = product.filter(|part| part.count > 1).map(|part| part.count);
+    let summary = if tab == Tab::Uses
+        && let Some(output) = product.and_then(|part| part.items.first())
+    {
+        let output = item_name(*output);
+        if matches!(rule.title, "Workbench" | "Backpack") {
+            format!("{output} / {title}")
+        } else {
+            format!("{title} / {output}")
+        }
+    } else {
+        title.into()
+    };
+    match amount {
+        Some(count) => format!("{summary} ×{count}"),
+        None => summary,
+    }
+}
+
+fn phase_label(phase: Phase) -> String {
+    match phase {
+        Phase::AirDry { seconds } => format!("阴干 {seconds} 秒"),
+        Phase::DryFire { seconds } => format!("干烧 {seconds} 秒"),
+        Phase::Cover { within_seconds } => format!("点火后 {within_seconds} 秒内覆土"),
+        Phase::Hold {
+            seconds,
+            min_celsius,
+        } => {
+            let stage = if min_celsius >= 800 {
+                "高温档"
+            } else {
+                "烧成温档"
+            };
+            format!("{stage}保温 {seconds} 秒")
+        }
+        Phase::Cool { .. } => "冷却到可操作后继续".into(),
     }
 }
 
@@ -509,8 +567,20 @@ fn wrap(text: &str, width: f32, scale: f32) -> Vec<String> {
             line.push(' ');
             length += space;
         }
-        line.push_str(word);
-        length += word_length;
+        if word_length <= width {
+            line.push_str(word);
+            length += word_length;
+            continue;
+        }
+        for letter in word.chars() {
+            let advance = font::interface(scale, letter).advance;
+            if !line.is_empty() && length + advance > width {
+                rows.push(std::mem::take(&mut line));
+                length = 0.0;
+            }
+            line.push(letter);
+            length += advance;
+        }
     }
     if !line.is_empty() {
         rows.push(line);
@@ -520,7 +590,7 @@ fn wrap(text: &str, width: f32, scale: f32) -> Vec<String> {
 
 enum Row {
     Category(&'static str),
-    Rule(usize, &'static str, bool),
+    Rule(usize, String, bool),
     Grid(Grid),
     Item(Item, bool, u16),
     Text(String, [f32; 4]),
@@ -537,8 +607,8 @@ impl Row {
 }
 
 enum Face {
-    Button(&'static str, bool),
-    Rule(&'static str, bool),
+    Button(String, bool),
+    Rule(String, bool),
     Text(String, [f32; 4]),
     Icon(Item),
     Cell(Option<Item>),
@@ -674,6 +744,20 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_unspaced_notes_wrap_without_losing_text() {
+        let note = "装满燃料格后点火，燃烧时趁火未熄补足这炉的原木。";
+        let rows = wrap(note, 90.0, 2.0);
+        assert!(rows.len() > 1);
+        assert_eq!(rows.concat(), note);
+        assert!(rows.iter().all(|row| {
+            row.chars()
+                .map(|ch| font::interface(2.0, ch).advance)
+                .sum::<f32>()
+                <= 90.0
+        }));
+    }
 
     #[test]
     fn item_navigation_preserves_tab_expansion_and_scroll_across_pack_sizes() {

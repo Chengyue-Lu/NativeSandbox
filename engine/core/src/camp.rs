@@ -6,6 +6,7 @@ use crate::{
 };
 
 const WATER_CAPACITY: u8 = 2;
+pub(crate) const PILE_STICKS: u16 = 3;
 const FUEL_CAPACITY: u16 = 30;
 const IDLE_SECONDS: u16 = 45;
 const STONE_BOIL_SECONDS: u16 = 18;
@@ -20,7 +21,7 @@ const CAMP_WOOD: &[Item] = &[
     Item::StrippedBirchLog,
 ];
 const TINDER: &[Item] = &[Item::Bark, Item::T0Leaf];
-const CUPS: &[Item] = &[Item::WaterCup, Item::BoiledWaterCup];
+pub(crate) const WATER_CUPS: &[Item] = &[Item::WaterCup, Item::BoiledWaterCup];
 const DIRECT_DISHES: &[(Item, Item, u16)] = &[
     (Item::WaterCup, Item::BoiledWaterCup, STONE_BOIL_SECONDS),
     (Item::Potato, Item::BakedPotato, ROAST_SECONDS),
@@ -273,7 +274,7 @@ impl Campfire {
     pub fn new(position: BlockPosition) -> Self {
         Self {
             position,
-            fuel: 3,
+            fuel: PILE_STICKS,
             tinder: None,
             lit: false,
             idle: 0,
@@ -464,7 +465,7 @@ impl Campfire {
         use CampTransfer::{Consume, Replace};
         let pot = self.pot.as_mut().expect("mounted pot");
         match stack.item {
-            item if CUPS.contains(&item) && pot.serving.is_none() => {
+            item if WATER_CUPS.contains(&item) && pot.serving.is_none() => {
                 pot.water.fill(stack.item, true)?;
                 pot.elapsed = 0;
                 Ok((Replace(Stack::new(Item::Cup, 1)), "Water poured into pot"))
@@ -625,32 +626,37 @@ impl Campfire {
 pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     use crate::guide::{Entry, Method::Processing, Part, Role::*};
     const SOURCE: &str = "camp.rs";
+    let mut fire = Entry::from_rule(
+        Processing,
+        "Build and light a campfire",
+        SOURCE,
+        vec![
+            Part::one(Input, Item::Stick, PILE_STICKS),
+            Part::options(Input, TINDER, 1),
+            Part::one(Tool, Item::FireDrill, 1),
+        ],
+    );
+    fire.note = "在有支撑的地面堆木棍，放引火料后用引火具点燃。";
+    entries.push(fire);
+
     for &(input, output, seconds) in DIRECT_DISHES {
         let mut parts = vec![Part::one(Input, input, 1), Part::one(Product, output, 1)];
         let (title, note) = match input {
             Item::WaterCup => {
                 parts.push(Part::one(Tool, Item::Pebble, 1));
-                (
-                    "Boil one cup",
-                    "Place the heating stone first. Pick up the boiled cup with an empty hand.",
-                )
+                ("Boil one cup", "先放热石，再放生水杯。熟水连杯用空手取。")
             }
             Item::CoarseFlour => {
                 parts.push(Part::one(Input, Item::BoiledWaterCup, 1));
                 parts.push(Part::one(Returned, Item::Cup, 1));
                 (
                     "Bake flatbread",
-                    "Add flour, then boiled water. Take the bread with an empty hand.",
+                    "先放粗麦粉，再倒入杯装熟水，烤好后用空手取。",
                 )
             }
-            _ => (
-                "Roast at the campfire",
-                "Add the food to a lit campfire and collect it with an empty hand.",
-            ),
+            _ => ("Roast at the campfire", ""),
         };
         parts.push(Part::options(Fuel, CAMP_WOOD, 0));
-        parts.push(Part::one(Tool, Item::FireDrill, 1));
-        parts.push(Part::options(Input, TINDER, 1));
         let mut entry = Entry::from_rule(Processing, title, SOURCE, parts);
         entry.note = note;
         entry.ticks = Some(seconds * 20);
@@ -673,15 +679,14 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         ],
     );
     boil.ticks = Some(POT_BOIL_SECONDS * 20);
-    boil.note =
-        "Hang the pot above a fire. Fill it with raw water, then fill cups or a jar from the pot.";
+    boil.note = "在已点燃的火堆上安装木支架和陶锅。盛水时用刚返还的空杯，也可用陶罐储水。";
     entries.push(boil);
     for &(ingredients, output) in POT_DISHES {
         let mut parts = vec![
             pot.clone(),
             rack.clone(),
             wood.clone(),
-            Part::options(Input, CUPS, 1),
+            Part::options(Input, WATER_CUPS, 1),
             Part::one(Input, Item::Bowl, 1),
             Part::one(Returned, Item::Cup, 1),
             Part::one(Product, output, 1),
@@ -694,7 +699,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         );
         let mut entry = Entry::from_rule(Processing, "Cook in a clay pot", SOURCE, parts);
         entry.ticks = Some(POT_MEAL_SECONDS * 20);
-        entry.note = "Add water and ingredients to the pot. Serve in a wooden bowl.";
+        entry.note = "木碗用于盛出熟食，煮好后再把空碗拿到锅边。";
         entries.push(entry);
     }
 }

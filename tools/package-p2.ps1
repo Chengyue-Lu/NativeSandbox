@@ -120,12 +120,18 @@ Start.cmd --world worlds\review.sqlite3 --seed 1122
     $registryCaches = @(Get-ChildItem -LiteralPath (Join-Path $cargoHome 'registry\src') -Directory)
     # These published crates omit some of their notice files. The URLs use their release commits.
     $missingNotices = @{
+        'clipboard-win-5.4.3' = @('https://raw.githubusercontent.com/DoumanAsh/clipboard-win/ed27008ae5d1f10cfbb266de039f0fb35fd05a56/LICENSE')
+        'dasp_sample-0.11.0' = @('https://raw.githubusercontent.com/RustAudio/dasp/97c3bb9b2363c0b46ac1633858bf1054fd02a980/LICENSE-MIT')
+
         'gpu-descriptor-0.3.2' = @('https://raw.githubusercontent.com/zakarumych/gpu-descriptor/bb28b4e55b742e0ea3e7a0968e7ee6287ba0e06a/COPYING', 'https://raw.githubusercontent.com/zakarumych/gpu-descriptor/bb28b4e55b742e0ea3e7a0968e7ee6287ba0e06a/license/MIT', 'https://raw.githubusercontent.com/zakarumych/gpu-descriptor/bb28b4e55b742e0ea3e7a0968e7ee6287ba0e06a/license/APACHE')
         'gpu-descriptor-types-0.2.0' = @('https://raw.githubusercontent.com/zakarumych/gpu-descriptor/9f2fb9546591322e7b77ee1e79385e01effd85e4/COPYING', 'https://raw.githubusercontent.com/zakarumych/gpu-descriptor/9f2fb9546591322e7b77ee1e79385e01effd85e4/license/MIT', 'https://raw.githubusercontent.com/zakarumych/gpu-descriptor/9f2fb9546591322e7b77ee1e79385e01effd85e4/license/APACHE')
         'hexf-parse-0.2.1' = @('https://raw.githubusercontent.com/lifthrasiir/hexf/4225763d744183d720f575ae96d04161b4d08ea0/README.md')
         'profiling-1.0.18' = @('https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT', 'https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE')
         'spirv-0.4.0+sdk-1.4.341.0' = @('https://raw.githubusercontent.com/gfx-rs/rspirv/8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4/LICENSE')
     }
+
+    $symphoniaSource = 'https://github.com/pdeljanov/Symphonia/tree/6d533f26150953a882a6a111ebd13f0abf7129d5'
+    $symphoniaLicense = 'https://raw.githubusercontent.com/pdeljanov/Symphonia/6d533f26150953a882a6a111ebd13f0abf7129d5/LICENSE'
 
     $noticeIndex = foreach ($dependency in $packageNames) {
         $crate = $registryCaches | ForEach-Object { Join-Path $_.FullName $dependency } |
@@ -144,6 +150,12 @@ Start.cmd --world worlds\review.sqlite3 --seed 1122
                 $file = ($url -split '/')[-1]
                 Invoke-WebRequest -Uri $url -OutFile (Join-Path $output $file) -TimeoutSec 20
             }
+        } elseif ($licenseFiles.Count -eq 0 -and $dependency -match '^symphonia(?:-[a-z-]+)?-0\.5\.5$') {
+            $sharedLicense = Join-Path $notices 'Symphonia-MPL-2.0.txt'
+            if (-not (Test-Path -LiteralPath $sharedLicense)) {
+                Invoke-WebRequest -Uri $symphoniaLicense -OutFile $sharedLicense -TimeoutSec 20
+            }
+            Copy-Item -LiteralPath $sharedLicense -Destination (Join-Path $output 'LICENSE-MPL-2.0.txt')
         } elseif ($licenseFiles.Count -eq 0) {
             throw "Missing license notices for $dependency"
         }
@@ -177,6 +189,7 @@ Start.cmd --world worlds\review.sqlite3 --seed 1122
         'Sandbox Catalog Sans is a subset of Noto Sans SC covered by licenses/NOTO-SANS-SC-OFL.txt.'
         'Player workwear uses Kenney Blocky Characters 2.0 (CC0), see licenses/PLAYER-WORKWEAR-CC0.txt.'
         'Stone Age prototype art sources and licenses are listed in licenses/t0/NOTICE.md.'
+        "Symphonia 0.5.5 source is available at $symphoniaSource."
         ''
         $noticeIndex
     ) | Set-Content -LiteralPath (Join-Path $package 'THIRD-PARTY.txt') -Encoding utf8NoBOM

@@ -1726,12 +1726,14 @@ impl Canvas {
                 .iter()
                 .find(|entry| entry.item == item)
         {
-            let w = self.text_width(entry.name) + 8.0 * s;
-            let h = 14.0 * s;
+            let english = item.label();
+            let w = self.text_width(entry.name).max(self.text_width(english)) + 8.0 * s;
+            let h = 24.0 * s;
             let x = (pos.x as f32 + 9.0 * s).min(self.size[0] - w - s);
             let y = (pos.y as f32 + 10.0 * s).min(self.size[1] - h - s);
             self.soft_rect([x, y, w, h], 2.0 * s, [0.015, 0.041, 0.039, 0.98]);
             self.text(x + 4.0 * s, y + 3.0 * s, entry.name, TEXT);
+            self.text(x + 4.0 * s, y + 13.0 * s, english, MUTED);
         }
         self.scale = old_scale;
     }

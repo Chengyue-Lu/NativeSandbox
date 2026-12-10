@@ -192,7 +192,7 @@ impl BenchWork {
         if self.elapsed == self.duration() {
             self.inputs.consume(self.result.item);
             self.output = tray[0];
-            if self.result.item == Item::WetAdobe {
+            if returns_empty_cup(self.result.item) {
                 self.empty_cups += 1;
             }
             self.remaining -= 1;
@@ -455,7 +455,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 station,
                 duration,
             );
-            bowl.note = "Right-click the result slot before ordering to choose a cup or bowl.";
+            bowl.note = "下单前右键产物格，切换木杯或木碗。";
             entries.push(bowl);
         }
     }
@@ -474,7 +474,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             None,
             None,
         );
-        tool.note = "Use any three cells in the 2 × 2 crafting grid.";
+        tool.note = "随身合成格内任选三个格子摆放。";
         entries.push(tool);
         for (title, input, output, station, width) in [
             (
@@ -507,10 +507,32 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 Some(work_ticks(output)),
             );
             if station == Item::FarmTable {
-                entry.note = "Place the ingredients in any slots of this station.";
+                entry.note = if output == Item::Seeds {
+                    "任意一格放入大豆，可留同品系的种子。"
+                } else {
+                    ""
+                };
             }
             entries.push(entry);
         }
+        use guide::{
+            Method::Processing,
+            Part,
+            Role::{Input, Product, Station},
+        };
+        let mut cross = Entry::from_rule(
+            Processing,
+            "农作台配种",
+            "workbench.rs",
+            vec![
+                Part::one(Input, Item::Seeds, 2),
+                Part::one(Station, Item::FarmTable, 1),
+                Part::one(Product, Item::Seeds, 1),
+            ],
+        );
+        cross.ticks = Some(work_ticks(Item::Seeds));
+        cross.note = "同种作物的两个不同品系按顺序放入，先读到的种子作为主亲本。成品保留配种记录，实际栽种和采收可揭示田间表现。";
+        entries.push(cross);
     }
     entries
 }
@@ -967,6 +989,10 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
             | (Item::Pebble, Item::StoneHammer)
             | (Item::StoneWaymarker, Item::StoneChisel)
     )
+}
+
+pub(crate) fn returns_empty_cup(output: Item) -> bool {
+    output == Item::WetAdobe
 }
 
 fn return_to_bag(entry: &mut Option<Stack>, bag: &mut Inventory) {

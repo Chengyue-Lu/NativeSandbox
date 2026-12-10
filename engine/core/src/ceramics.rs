@@ -45,7 +45,7 @@ impl DryingWare {
 }
 
 pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
-    use crate::guide::{Entry, Method::Processing, Part, Role::*};
+    use crate::guide::{Entry, Method::Processing, Part, Phase, Role::*};
     for &(wet, dry) in FORMS {
         let mut entry = Entry::from_rule(
             Processing,
@@ -53,8 +53,10 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             "ceramics.rs",
             vec![Part::one(Input, wet, 1), Part::one(Product, dry, 1)],
         );
-        entry.ticks = wet.dries_in();
-        entry.note = "Place on supported ground; direct rain pauses drying.";
+        entry.phases.push(Phase::AirDry {
+            seconds: wet.dries_in().expect("a wet vessel") / 20,
+        });
+        entry.note = "放在有支撑的地面阴干，淋雨时暂停。";
         entries.push(entry);
     }
 }

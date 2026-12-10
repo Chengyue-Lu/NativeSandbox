@@ -1980,7 +1980,12 @@ impl App {
         let hit = self.game.aim()?;
         let state = self.game.world().block(hit.block)?;
         if self.game.survival()?.kiln(hit, self.game.world()).is_some() {
-            return Some((Item::FiredAdobe, Tab::Uses));
+            let tab = if state == WET_ADOBE {
+                Tab::Obtain
+            } else {
+                Tab::Uses
+            };
+            return Some((Item::FiredAdobe, tab));
         }
         Some(match state {
             CRAFTING_TABLE => (Item::CraftingTable, Tab::Uses),

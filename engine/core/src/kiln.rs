@@ -884,10 +884,81 @@ mod tests {
             assert!(kiln.output_stack().is_none());
         }
     }
+
+    #[test]
+    fn all_guide_fuel_loads_produce_the_advertised_batch() {
+        use crate::guide::{Phase, Role};
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let center = BlockPosition([6, 2, 6]);
+        let walls =
+            [[0, -1, 0], [0, 1, 0], [0, 0, -1], [1, 0, 0], [-1, 0, 0]].map(|delta| BlockEdit {
+                position: center.checked_offset(delta).unwrap(),
+                state: WET_ADOBE,
+            });
+        world.apply(&walls).unwrap();
+        let mut template = Kiln::detect(walls[0].position, &world).unwrap();
+        template.stage = Stage::Ready;
+
+        let mut rules = Vec::new();
+        guide_entries(&mut rules);
+        let holds = |rule: &crate::guide::Entry| {
+            rule.phases
+                .iter()
+                .any(|phase| matches!(phase, Phase::Hold { .. }))
+        };
+        assert_eq!(rules.iter().filter(|rule| holds(rule)).count(), 6);
+        for rule in rules.iter().filter(|rule| holds(rule)) {
+            let fuel = rule
+                .parts
+                .iter()
+                .find(|part| part.role == Role::Fuel)
+                .unwrap();
+            let expected = rule
+                .parts
+                .iter()
+                .find(|part| part.role == Role::Product)
+                .unwrap();
+            let mut kiln = template.clone();
+            for part in rule.parts.iter().filter(|part| part.role == Role::Input) {
+                for _ in 0..part.count {
+                    kiln.insert(part.items[0]).unwrap();
+                }
+            }
+            let initial = if fuel.items[0] == Item::Charcoal {
+                CHARCOAL_LOAD
+            } else {
+                WOOD_LOAD
+            };
+            for _ in 0..initial {
+                kiln.insert(fuel.items[0]).unwrap();
+            }
+            kiln.ignite().unwrap();
+            for second in 0..900 {
+                kiln.advance(true, false, 20);
+                if second == 0 {
+                    for _ in initial..fuel.count {
+                        kiln.insert(fuel.items[0]).unwrap();
+                    }
+                }
+                if kiln.output().is_some() {
+                    break;
+                }
+            }
+            assert_eq!(
+                kiln.output_stack(),
+                Some(Stack::new(expected.items[0], expected.count))
+            );
+            assert!(rule.phases.contains(&Phase::Hold {
+                seconds: kiln.duration(),
+                min_celsius: kiln.firing_temperature(),
+            }));
+            assert!(kiln.temperature <= HANDLING);
+        }
+    }
 }
 
 pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
-    use crate::guide::{Entry, Method::Processing, Part, Role::*};
+    use crate::guide::{Entry, Method::Processing, Part, Phase, Role::*};
     const SOURCE: &str = "kiln.rs";
     let tinder = Part::options(Input, TINDER, 1);
     let drill = Part::one(Tool, Item::FireDrill, 1);
@@ -903,52 +974,101 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::one(Product, Item::FiredAdobe, 5),
         ],
     );
-    shell.ticks = Some((DRY_SECONDS + SET_SECONDS) * 20);
-    shell.note = "Enclose the bottom, top, back and sides of an empty chamber. Keep its front open. Cool before loading.";
+    let cool = Phase::Cool {
+        max_celsius: HANDLING,
+    };
+    shell.phases = vec![
+        Phase::AirDry {
+            seconds: DRY_SECONDS,
+        },
+        Phase::DryFire {
+            seconds: SET_SECONDS,
+        },
+        cool,
+    ];
+    shell.note = "用湿土坯围住窑腔的底、顶、背和两侧，留出窑口。阴干后装满燃料再点火。定型窑壁留在原处，冷却后再装干坯。";
     entries.push(shell);
-    for (input, refractory) in [
+
+    let mut repair = Entry::from_rule(
+        Processing,
+        "Repair a kiln wall",
+        SOURCE,
+        vec![
+            Part::one(Station, Item::FiredAdobe, 0),
+            Part::one(Input, Item::WetAdobe, 0),
+            Part::options(Fuel, KILN_WOOD, 1),
+            tinder.clone(),
+            drill.clone(),
+            Part::one(Product, Item::FiredAdobe, 0),
+        ],
+    );
+    repair.phases = vec![
+        cool,
+        Phase::AirDry {
+            seconds: REPAIR_DRY_SECONDS,
+        },
+        Phase::DryFire {
+            seconds: REPAIR_FIRE_SECONDS,
+        },
+        cool,
+    ];
+    repair.note = "每个缺口补一块湿土坯。修补面阴干、干烧并冷却后，再点火可继续原批次。";
+    entries.push(repair);
+
+    for (input, charcoal) in [
         (Item::DryJar, false),
+        (Item::DryJar, true),
         (Item::DryPot, false),
+        (Item::DryPot, true),
         (Item::DryBrick, false),
         (Item::DryBrick, true),
     ] {
-        let quantity = if input == Item::DryBrick { 2 } else { 1 };
+        let brick = input == Item::DryBrick;
+        let refractory = brick && charcoal;
+        let quantity = if brick { 2 } else { 1 };
         let output = fired_output(input, refractory);
-        let title = if refractory {
-            "Fire refractory bricks"
+        let (title, fuel, note) = if charcoal {
+            (
+                if refractory {
+                    "Fire refractory bricks"
+                } else {
+                    "Fire a vessel with charcoal"
+                },
+                Part::one(Fuel, Item::Charcoal, CHARCOAL_LOAD),
+                "在已经定型并冷却的窑里装干坯。点火前一次装足木炭。",
+            )
         } else {
-            "Fire in the set kiln"
+            (
+                "Fire in the set kiln",
+                Part::options(Fuel, KILN_WOOD, WOOD_LOAD + 1),
+                "在已经定型并冷却的窑里装干坯。装满燃料格后点火，燃烧时趁火未熄补足这炉的原木。",
+            )
         };
-        let mut parts = vec![
-            Part::one(Input, input, quantity),
-            Part::one(Station, Item::FiredAdobe, 5),
-            tinder.clone(),
-            drill.clone(),
-            Part::one(Product, output, quantity),
+        let mut entry = Entry::from_rule(
+            Processing,
+            title,
+            SOURCE,
+            vec![
+                Part::one(Input, input, quantity),
+                Part::one(Station, Item::FiredAdobe, 5),
+                tinder.clone(),
+                drill.clone(),
+                fuel,
+                Part::one(Product, output, quantity),
+            ],
+        );
+        entry.phases = vec![
+            Phase::Hold {
+                seconds: firing_duration(Some(input), refractory),
+                min_celsius: if refractory {
+                    REFRACTORY_TEMPERATURE
+                } else {
+                    FIRING_TEMPERATURE
+                },
+            },
+            cool,
         ];
-        if refractory {
-            parts.push(Part::one(Fuel, Item::Charcoal, CHARCOAL_LOAD));
-        } else {
-            parts.push(Part::options(Fuel, KILN_WOOD, WOOD_LOAD));
-        }
-        let mut entry = Entry::from_rule(Processing, title, SOURCE, parts);
-        entry.ticks = Some(firing_duration(Some(input), refractory) * 20);
-        entry.note = if refractory {
-            "Hold at 880°C, then cool to 40°C before taking the bricks."
-        } else {
-            "Begin with two logs; add a log during firing if needed. Three charcoal can fire a vessel. Hold at 620°C, then cool to 40°C."
-        };
+        entry.note = note;
         entries.push(entry);
-        if input != Item::DryBrick {
-            let mut charcoal = entries.last().expect("recent wood firing").clone();
-            charcoal.title = "Fire a vessel with charcoal";
-            charcoal.parts.retain(|part| part.role != Fuel);
-            charcoal
-                .parts
-                .push(Part::one(Fuel, Item::Charcoal, CHARCOAL_LOAD));
-            charcoal.note =
-                "Load all three charcoal before lighting. Hold at 620°C, then cool to 40°C.";
-            entries.push(charcoal);
-        }
     }
 }

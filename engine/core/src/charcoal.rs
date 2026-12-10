@@ -335,7 +335,7 @@ mod tests {
 }
 
 pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
-    use crate::guide::{Entry, Method::Processing, Part, Role::*};
+    use crate::guide::{Entry, Method::Processing, Part, Phase, Role::*};
     for count in 1..=MAX_LOGS as u16 {
         let mut entry = Entry::from_rule(
             Processing,
@@ -350,8 +350,19 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 Part::one(Returned, Item::Dirt, 1),
             ],
         );
-        entry.ticks = Some(carbonizing_seconds(count) * 20);
-        entry.note = "Load the dirt-lined pit, light it and cover with soil. Cool, take back the cover and collect charcoal.";
+        entry.phases = vec![
+            Phase::Cover {
+                within_seconds: COVER_SECONDS,
+            },
+            Phase::Hold {
+                seconds: carbonizing_seconds(count),
+                min_celsius: CHAR_TEMPERATURE,
+            },
+            Phase::Cool {
+                max_celsius: HANDLING,
+            },
+        ];
+        entry.note = "浅坑的四壁和坑底都要有土。冷却后先取回盖土，再取木炭。";
         entries.push(entry);
     }
 }

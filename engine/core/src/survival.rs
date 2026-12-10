@@ -3024,7 +3024,7 @@ impl Survival {
     ) -> Result<BlockEdit, &'static str> {
         let held = self.held(slot).ok_or("Selected slot is empty")?;
         let wood_pile = self.crafting.is_stone_age() && held.item == Item::Stick;
-        if wood_pile && held.count < 3 {
+        if wood_pile && held.count < crate::camp::PILE_STICKS {
             return Err("Hold three sticks to build a wood pile");
         }
         let state = if wood_pile {
@@ -3188,7 +3188,14 @@ impl Survival {
             }
             return Ok(edit);
         }
-        Stack::take_from(self.held_mut(slot), if wood_pile { 3 } else { 1 });
+        Stack::take_from(
+            self.held_mut(slot),
+            if wood_pile {
+                crate::camp::PILE_STICKS
+            } else {
+                1
+            },
+        );
         match state {
             FURNACE => self.insert_furnace(Furnace::new(position, false)),
             OUTPUT_BIN => {
@@ -3390,17 +3397,7 @@ impl Survival {
         if !self.can_consume(held.item) {
             return Err("Food or water meter is full");
         }
-        let container = match held.item {
-            Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup => Some(Item::Cup),
-            Item::FruitPlate => Some(Item::Bowl),
-            Item::Porridge | Item::RicePorridge | Item::SoyPorridge | Item::FishStew
-                if self.crafting.is_stone_age() =>
-            {
-                Some(Item::Bowl)
-            }
-            _ => None,
-        };
-        if let Some(container) = container {
+        if let Some(container) = meal_container(held.item, self.crafting.is_stone_age()) {
             self.replace_held(slot, Stack::new(container, 1))?;
         } else {
             Stack::take_from(self.held_mut(slot), 1);
@@ -4317,6 +4314,17 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     Ok(vec![Stack::new(item, 1)])
 }
 
+fn meal_container(item: Item, stone_age: bool) -> Option<Item> {
+    match item {
+        Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup => Some(Item::Cup),
+        Item::FruitPlate => Some(Item::Bowl),
+        Item::Porridge | Item::RicePorridge | Item::SoyPorridge | Item::FishStew if stone_age => {
+            Some(Item::Bowl)
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Entry>) {
     use crate::guide::{Entry, Method::*, Part, Role::*};
     let mut guide = |method, title, source, parts, note| {
@@ -4519,6 +4527,42 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         vec![Part::one(Product, Item::Egg, 1)],
         "Check the ground where hens have been roaming.",
     );
+    guide(
+        Processing,
+        "Store water in a jar",
+        SURVIVAL,
+        vec![
+            Part::options(Input, crate::camp::WATER_CUPS, 1),
+            Part::one(Station, Item::CeramicJar, 1),
+            Part::one(Returned, Item::Cup, 1),
+        ],
+        "可向放置或手持的陶罐倒水。换装生水或熟水之前，先取空罐里的水。",
+    );
+    for &water in crate::camp::WATER_CUPS {
+        guide(
+            Processing,
+            "Draw water from a jar",
+            SURVIVAL,
+            vec![
+                Part::one(Input, Item::Cup, 1),
+                Part::one(Station, Item::CeramicJar, 1),
+                Part::one(Product, water, 1),
+            ],
+            "用空杯取出罐中已有的一份水，生熟随罐内水而定。",
+        );
+    }
+    for (food, container) in catalog_items()
+        .filter_map(|(_, item)| item)
+        .filter_map(|item| meal_container(item, stone_age).map(|container| (item, container)))
+    {
+        guide(
+            Eating,
+            "Consume and keep the container",
+            SURVIVAL,
+            vec![Part::one(Input, food, 1), Part::one(Returned, container, 1)],
+            "",
+        );
+    }
     for &(input, outputs) in CUTTING_RECIPES {
         let mut parts = vec![
             Part::one(Input, input, 1),
@@ -4536,7 +4580,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "Cut on the board",
             SURVIVAL,
             parts,
-            "Place the raw ingredient, then use the knife. Leave space for all the cut pieces.",
+            "先把食材放到分切板，再持石刀分切。背包需留出所有产物的空间。",
         );
     }
 }
