@@ -1646,6 +1646,13 @@ impl Survival {
         }
     }
 
+    pub fn crop_growth_at(&self, at: BlockPosition) -> Option<f32> {
+        self.crops
+            .iter()
+            .find(|crop| crop.position == at)
+            .map(|crop| f32::from(crop.age) / f32::from(crop.line.crop.grow_ticks()))
+    }
+
     pub fn crop_stages(&self) -> impl Iterator<Item = (BlockPosition, u8)> + '_ {
         self.crops
             .iter()
@@ -2323,15 +2330,12 @@ impl Survival {
         Ok("Module smelter placed")
     }
 
-    fn mine(
-        &mut self,
-        slot: usize,
+    pub fn mining_permission(
+        &self,
         block: BlockPosition,
-        world: &mut World<DenseSection>,
-        changed: &mut BTreeSet<SectionPosition>,
-    ) -> Result<&'static str, &'static str> {
-        let state = world.block(block).ok_or("No target within reach")?;
-        let held = self.inventory.held(slot).map(|stack| stack.item);
+        state: BlockState,
+        held: Option<Item>,
+    ) -> Result<(), &'static str> {
         if matches!(
             state,
             STONE
@@ -2357,6 +2361,47 @@ impl Survival {
         {
             return Err("Select a small stone tool or stone axe");
         }
+        if offset(block, 1).is_some_and(|above| self.campfire_index(above).is_ok()) {
+            return Err("Take down the campfire before removing its support");
+        }
+        if let Ok(index) = self.campfire_index(block) {
+            return if crate::content::lit_campfire(state) {
+                Ok(())
+            } else {
+                self.campfires[index].take_down().map(|_| ())
+            };
+        }
+        if let Ok(index) = self.charcoal_index(block) {
+            return self.charcoal_pits[index].check_take_down();
+        }
+        if state == FIRE
+            || Bed::from_part(block, state).is_some()
+            || (self.crafting.is_stone_age() && is_leaves(state))
+        {
+            return Ok(());
+        }
+        static BASE: std::sync::OnceLock<Vec<Result<(), &'static str>>> =
+            std::sync::OnceLock::new();
+        BASE.get_or_init(|| {
+            (0..=crate::content::LAST_BLOCK)
+                .map(|state| drops_for(state).map(|_| ()))
+                .collect()
+        })
+        .get(state as usize)
+        .copied()
+        .unwrap_or(Err("No harvestable block"))
+    }
+
+    fn mine(
+        &mut self,
+        slot: usize,
+        block: BlockPosition,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        let state = world.block(block).ok_or("No target within reach")?;
+        let held = self.inventory.held(slot).map(|stack| stack.item);
+        self.mining_permission(block, state, held)?;
         let outcome = self.harvest_using(block, state, held, world, changed)?;
         if state != FIRE {
             spend_food(&mut self.food, &mut self.saturation, EXHAUSTION_POINT / 200);
@@ -5639,6 +5684,57 @@ mod tests {
                 .filter(|drop| drop.stack.item == Item::MilkCup)
                 .count(),
             1,
+        );
+    }
+
+    #[test]
+    fn crop_progress_uses_the_same_reusable_fields_as_other_object_details() {
+        let mut snapshot = Game::runtime_lab().snapshot();
+        use crate::inspection::{InspectionDetail, inspect_block};
+        let position = BlockPosition([3, 2, 7]);
+        let crop = Crop {
+            position,
+            age: CropKind::Wheat.grow_ticks(),
+            growth_remainder: 0,
+            growth_half: false,
+            line: SeedLine::standard(CropKind::Wheat),
+            planted_at: 0,
+        };
+        for (at, state) in [
+            (position, crop.state()),
+            (BlockPosition([3, 1, 7]), FARMLAND),
+        ] {
+            let (section, index) = at.split();
+            snapshot.sections.get_mut(&section).unwrap()[index.offset()] = state;
+        }
+        snapshot.survival.as_mut().unwrap().crops.push(crop);
+        let game = Game::restore(snapshot).unwrap();
+        let hit = RayHit {
+            block: position,
+            face: [0, 0, 1],
+            selection: [[0.0; 3], [1.0; 3]],
+        };
+        let compact = inspect_block(&game, hit, false).unwrap();
+        assert!(compact.details.is_empty());
+        let expanded = inspect_block(&game, hit, true).unwrap();
+        assert!(
+            expanded
+                .details
+                .iter()
+                .any(|field| matches!(field, InspectionDetail::Text(label) if label == "Mature"))
+        );
+        assert!(expanded.details.iter().any(
+            |field| matches!(field, InspectionDetail::Progress { fraction, .. } if *fraction == 1.0)
+        ));
+        let mode = game.survival().unwrap();
+        assert!(mode.mining_permission(position, STONE, None).is_err());
+        assert!(
+            mode.mining_permission(position, STONE, Some(Item::WoodPick))
+                .is_ok()
+        );
+        assert!(
+            mode.mining_permission(position, FOUNDATION, Some(Item::StonePick))
+                .is_err()
         );
     }
 

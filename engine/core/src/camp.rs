@@ -98,7 +98,7 @@ impl WaterPortions {
         Ok(cup)
     }
 
-    fn stack(self) -> Option<Stack> {
+    pub fn stack(self) -> Option<Stack> {
         (!self.is_empty()).then(|| Stack::new(self.cup(), u16::from(self.amount)))
     }
 }
@@ -265,9 +265,17 @@ pub(crate) struct Campfire {
 
 pub struct CampfireView {
     pub title: &'static str,
-    pub status: String,
+    pub status: &'static str,
     pub progress: Option<f32>,
     pub contents: [Option<Stack>; 6],
+}
+
+impl CampfireView {
+    pub(crate) fn describe(self, view: &mut crate::inspection::BlockInspection) {
+        view.text(self.status);
+        view.progress(None, self.progress);
+        view.items(self.contents, false);
+    }
 }
 
 impl Campfire {
@@ -603,17 +611,7 @@ impl Campfire {
         } else {
             "Unlit"
         };
-        let status = if let Some(detail) = detail {
-            detail.to_owned()
-        } else if let Some(pot) = self.pot {
-            if pot.water.is_empty() {
-                fire.to_owned()
-            } else {
-                format!("{fire}  {}", pot.water.label())
-            }
-        } else {
-            fire.to_owned()
-        };
+        let status = detail.unwrap_or(fire);
         CampfireView {
             title,
             status,

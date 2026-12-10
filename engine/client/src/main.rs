@@ -400,15 +400,23 @@ impl PackPress {
     }
 }
 
+pub(crate) const BLOCKED_MINE_SECONDS: u16 = 999;
+
 struct Mining {
     target: (BlockPosition, BlockState, usize, Option<Item>),
     total: u16,
     elapsed: u16,
+    blocked: bool,
 }
 
 impl Mining {
+    fn advance(&mut self) -> bool {
+        self.elapsed = self.elapsed.saturating_add(1).min(self.total);
+        !self.blocked && self.elapsed == self.total
+    }
+
     fn stage(&self) -> Option<u32> {
-        (self.elapsed > 0 && self.elapsed < self.total)
+        (!self.blocked && self.elapsed > 0 && self.elapsed < self.total)
             .then(|| u32::from(self.elapsed) * materials::CRACK_STAGES / u32::from(self.total))
     }
 
@@ -724,7 +732,7 @@ impl App {
         self.pause_menu = Some(menu);
         self.button_sound();
         if menu.settings {
-            if index == 3 {
+            if index == pause::SETTINGS_BACK {
                 self.pause_input(KeyCode::Escape);
             } else {
                 self.change_video(index, step);
@@ -755,6 +763,7 @@ impl App {
                 self.frame_due = Instant::now();
             }
             2 => self.flat_lighting = self.video.flat,
+            3 => (),
             _ => return,
         }
         let visible = self.visible_radius();
@@ -915,6 +924,7 @@ impl App {
             loaded.renderer.size(),
             &self.game,
             hit,
+            self.video.expanded_probe || self.game.player().crouched,
             self.material,
             hotbar_position,
             self.pickup_pops
@@ -935,7 +945,10 @@ impl App {
             }),
             (&self.catalog, catalog_grants),
             &self.lookup,
-            mining.map(|work| work.fraction(blend)),
+            mining.map(|work| hud::MiningProgress {
+                fraction: work.fraction(blend),
+                blocked: work.blocked,
+            }),
             damage_trail,
             self.animation.hurt_tint(now),
             submerged,
@@ -1770,14 +1783,25 @@ impl App {
             self.mining_delay -= 1;
             return None;
         }
-        let total = self.game.survival()?.mining_ticks(target.1, target.3);
+        let mode = self.game.survival()?;
+        let blocked = mode
+            .mining_permission(target.0, target.1, target.3)
+            .is_err();
+        let total = if blocked {
+            (u128::from(BLOCKED_MINE_SECONDS) * 1_000 / TICK_INTERVAL.as_millis()) as u16
+        } else {
+            mode.mining_ticks(target.1, target.3)
+        };
         if total == 1 {
             self.mining = None;
             return Some((hit, target.1, false));
         }
-        if let Some(work) = self.mining.as_mut().filter(|work| work.target == target) {
-            work.elapsed += 1;
-            if work.elapsed >= work.total {
+        if let Some(work) = self
+            .mining
+            .as_mut()
+            .filter(|work| work.target == target && work.blocked == blocked)
+        {
+            if work.advance() {
                 self.mining = None;
                 return Some((hit, target.1, true));
             }
@@ -1786,7 +1810,11 @@ impl App {
                 target,
                 total,
                 elapsed: 0,
+                blocked,
             });
+        }
+        if blocked {
+            return None;
         }
         if self
             .mining
@@ -3471,6 +3499,7 @@ mod tests {
             target: (BlockPosition([0; 3]), engine_core::content::LOG, 0, None),
             total: 60,
             elapsed: 0,
+            blocked: false,
         };
         for (elapsed, stage) in [
             (0, None),
@@ -3484,6 +3513,26 @@ mod tests {
             assert_eq!(work.stage(), stage);
             assert_eq!(work.fraction(0.0), f32::from(elapsed) / 60.0);
         }
+    }
+
+    #[test]
+    fn blocked_mining_never_completes_or_cracks_the_block() {
+        let total = (u128::from(BLOCKED_MINE_SECONDS) * 1_000 / TICK_INTERVAL.as_millis()) as u16;
+        let mut work = Mining {
+            target: (
+                BlockPosition([0; 3]),
+                engine_core::content::FOUNDATION,
+                0,
+                None,
+            ),
+            total,
+            elapsed: total - 1,
+            blocked: true,
+        };
+        assert!(!work.advance());
+        assert_eq!(work.fraction(0.0), 1.0);
+        assert_eq!(work.stage(), None);
+        assert!(!work.advance());
     }
 
     #[test]
@@ -3821,6 +3870,7 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
             radius: options.render_radius,
             frame_limit: 60,
             flat: options.flat_lighting,
+            ..pause::Video::default()
         },
         persist_video: false,
         entry_capture: false,

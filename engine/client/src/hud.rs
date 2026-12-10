@@ -4,10 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use engine_core::{
     ActiveStatus, BlockState, CraftingStation, Game, HotbarPickup, InventorySlot, RayHit,
     SmelterModule, StatusKind, TICK_INTERVAL, block_name,
-    content::{
-        FIRE, FURNACE, FluidKind, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, Stack, is_plant,
-        recipe_entries,
-    },
+    content::{FIRE, FluidKind, Item, MODULE_SMELTER, OUTPUT_BIN, Stack, is_plant, recipe_entries},
 };
 use winit::{dpi::PhysicalPosition, keyboard::KeyCode};
 
@@ -35,6 +32,11 @@ const TEXT: [f32; 4] = [0.92, 0.95, 0.98, 1.0];
 const MUTED: [f32; 4] = [0.59, 0.65, 0.73, 1.0];
 const ACTIVE: [f32; 4] = [0.49, 0.77, 0.96, 1.0];
 const MINING_BLUE: [f32; 4] = [0.20, 0.59, 1.0, 1.0];
+const MINING_RED: [f32; 4] = [0.96, 0.28, 0.27, 1.0];
+pub(crate) struct MiningProgress {
+    pub fraction: f32,
+    pub blocked: bool,
+}
 const VIGNETTE_TILE: u32 = u32::MAX - 2;
 const FURNACE_SLOT_COLORS: [[f32; 4]; 3] = [
     [0.19, 0.30, 0.42, 1.0],
@@ -74,8 +76,8 @@ struct Probe {
     name: String,
     status: String,
     icon_tile: Option<u32>,
-    progress: Option<f32>,
-    slots: Vec<Option<Stack>>,
+    progress: Vec<f32>,
+    slots: Vec<(Option<Stack>, Option<usize>)>,
 }
 
 struct TooltipLine {
@@ -293,169 +295,210 @@ fn heat_label(celsius: f32) -> &'static str {
     HEAT_LABELS[heat_band(celsius)]
 }
 
-impl Probe {
-    fn read(game: &Game, hit: RayHit) -> Option<Self> {
-        let state = game.world().block(hit.block)?;
-        if state == engine_core::AIR {
-            return None;
+fn probe_item(state: BlockState) -> Option<Item> {
+    static BLOCK_ITEMS: std::sync::OnceLock<Vec<Option<Item>>> = std::sync::OnceLock::new();
+    let items = BLOCK_ITEMS.get_or_init(|| {
+        let mut items = vec![None; engine_core::content::LAST_BLOCK as usize + 1];
+        for &item in Item::ALL {
+            if let Some(state) = item.block().or_else(|| item.placed_cup()) {
+                items[state as usize].get_or_insert(item);
+            }
         }
-        let name = block_name(state)?.trim_start_matches("sandbox:");
-        let mut name = name.replace('_', " ");
-        name.get_mut(..1)?.make_ascii_uppercase();
+        items
+    });
+    items.get(state as usize).copied().flatten()
+}
+
+fn probe_block_name(state: BlockState) -> &'static str {
+    use engine_core::content as block;
+    match state {
+        OUTPUT_BIN => "箱子",
+        block::LEAVES => "橡树树叶",
+        block::BIRCH_LEAVES => "白桦树叶",
+        block::SPRUCE_LEAVES => "云杉树叶",
+        block::POPLAR_LEAVES => "杨树树叶",
+        block::APPLE_LEAVES => "苹果树叶",
+        block::ACACIA_LEAVES => "金合欢树叶",
+        block::COAL_ORE => "煤矿石",
+        block::ANDESITE => "安山岩",
+        block::TUFF => "凝灰岩",
+        block::RIVER_GRASS => "河草",
+        block::KELP => "海带",
+        FIRE => "火",
+        MODULE_SMELTER => "模块熔炉",
+        _ if block::is_signal_wire(state) => "信号线",
+        block::SIGNAL_SWITCH_ON => "信号开关",
+        block::ACTUATOR_ON => "执行器",
+        _ if block::straw_bed(state).is_some() => "草床",
+        _ if block::is_charcoal_pit(state) => "炭坑",
+        _ if block::is_cutting_board(state) => "分切板",
+        _ if block::waymarker_direction(state).is_some() => "石路标",
+        _ if engine_core::fence::Gate::at(state).is_some() => "栅栏门",
+        _ if block::is_campfire(state) => {
+            if block::lit_campfire(state) {
+                "火堆"
+            } else {
+                "木堆"
+            }
+        }
+        _ => match FluidKind::at(state) {
+            Some(FluidKind::Water) => "水",
+            Some(FluidKind::Lava) => "岩浆",
+            None => probe_item(state)
+                .and_then(crate::catalog_data::chinese_name)
+                .unwrap_or_else(|| match block_name(state) {
+                    Some("sandbox:slate") => "板岩",
+                    Some("sandbox:chalk") => "白垩",
+                    Some("sandbox:copper") => "铜",
+                    Some("sandbox:relay") => "继电器",
+                    Some("sandbox:lamp") => "灯",
+                    _ => "方块",
+                }),
+        },
+    }
+}
+
+fn probe_status(status: &str) -> &str {
+    match status {
+        "Seed source" => "种源",
+        "Mature" => "已成熟",
+        "Growth" => "生长",
+        "Moisture" => "湿度",
+        "Drying" => "阴干",
+        "Right-click to rest" => "右键休息",
+        "Right-click to open" => "右键开门",
+        "Right-click to close" => "右键关门",
+        "Use a stone knife" => "使用小石刀分切",
+        "Place whole fish or bone-in mutton" => "可放整鱼或带骨羊肉",
+        "North" => "朝向北",
+        "East" => "朝向东",
+        "South" => "朝向南",
+        "West" => "朝向西",
+        "Flour ready" => "面粉可取",
+        "Grinding" => "研磨中",
+        "Right-click to grind wheat" => "右键研磨小麦",
+        "Empty jar" => "空罐",
+        "Empty" => "空",
+        "Lit" => "燃烧中",
+        "Heat paused" => "加热暂停",
+        "Unlit" => "未点燃",
+        "Meal ready" => "熟食可取",
+        "Add a cup of boiled water" => "加入一杯熟水",
+        "Ready to take" | "Ready to collect" => "可以取出",
+        "Use the fire drill" => "可用火钻点火",
+        "Load one to four logs and dry grass" => "放入一至四根原木和干草",
+        "Burning - cover with dirt" => "燃烧中，可覆土",
+        "Check the earth walls and opening" => "检查土壁和开口",
+        "Covered - heating" => "覆土加热中",
+        "Carbonizing" => "炭化中",
+        "Cold - uncover to relight" => "已冷却，掀盖后可复火",
+        "Cooling under cover" => "覆土冷却中",
+        "Cool - right-click to remove the cover" => "已冷却，右键掀盖",
+        "No matching recipe" => "无匹配配方",
+        "Dormant" => "待机",
+        "Output full" => "产物格已满",
+        "Waiting for ore" => "等待矿料",
+        "Waiting for fuel" => "等待燃料",
+        "Processing" => "加工中",
+        "Peeling log" => "去皮中",
+        "Carving workbench" => "雕刻工作台",
+        _ => kiln_phase_label(status),
+    }
+}
+
+impl Probe {
+    fn read(game: &Game, hit: RayHit, details: bool) -> Option<Self> {
+        use engine_core::inspection::{InspectionDetail, InspectionKind, inspect_block};
+        let inspection = inspect_block(game, hit, details)?;
+        let state = inspection.state;
         let mut probe = Self {
             state,
-            name: match state {
-                OUTPUT_BIN => "Chest".into(),
-                engine_core::content::WOODEN_BOX => "木盒".into(),
-                _ => name,
-            },
+            name: probe_block_name(state).into(),
             status: String::new(),
-            icon_tile: None,
-            progress: None,
+            icon_tile: probe_item(state).and_then(crate::materials::item_sprite),
+            progress: Vec::new(),
             slots: Vec::new(),
         };
-        if engine_core::content::straw_bed(state).is_some() {
-            probe.name = "Straw bed".into();
-            probe.status = "Right-click to rest".into();
-            probe.icon_tile = crate::materials::item_sprite(Item::StrawBed);
-        }
-        let survival = game.survival();
-        let details = game.player().crouched;
-        if let Some((kind, stage)) = engine_core::crop_stage_for_block(state) {
-            let stage = survival
-                .and_then(|mode| {
-                    mode.crop_stages()
-                        .find_map(|(position, stage)| (position == hit.block).then_some(stage))
-                })
-                .unwrap_or(stage);
-            if engine_core::is_wild_crop(state) {
-                probe.name = format!("Wild {}", kind.label());
-                probe.status = "Seed source".into();
-            } else {
-                probe.name = kind.label().into();
-                probe.status = format!("Growth  {}/8", stage + 1);
-            }
-            probe.icon_tile = Some(crate::materials::crop_layer(kind, stage));
-        } else if let Some(level) = engine_core::content::farmland_moisture(state) {
+        if engine_core::content::is_farmland(state) {
             probe.name = if engine_core::content::is_degraded_farmland(state) {
-                "Degraded farmland".into()
+                "退化耕地"
             } else {
-                "Farmland".into()
-            };
-            probe.status = format!("Moisture  {level}/7");
+                "耕地"
+            }
+            .into();
             probe.icon_tile = Some(crate::materials::surface_layer(state, [0, 1, 0], false));
         } else if state == FIRE || is_plant(state) || FluidKind::at(state).is_some() {
             probe.icon_tile = Some(crate::materials::surface_layer(state, [0, 0, 1], false));
-        } else if let Some(tile) = engine_core::content::catalog_items()
-            .filter_map(|(_, item)| item)
-            .find(|item| item.block() == Some(state))
-            .and_then(crate::materials::item_sprite)
-        {
-            probe.icon_tile = Some(tile);
         }
-        if let Some(mode) = survival {
-            if let Some((label, progress)) = mode.woodwork_progress(hit.block, game.tick()) {
-                probe.status = label.into();
-                probe.progress = Some(progress);
+        match inspection.kind {
+            InspectionKind::Block => {}
+            InspectionKind::Crop { kind, stage, wild } => {
+                let name = crate::catalog_data::chinese_name(kind.produce()).unwrap_or("作物");
+                probe.name = if wild {
+                    format!("野生{name}")
+                } else {
+                    name.into()
+                };
+                probe.icon_tile = Some(crate::materials::crop_layer(kind, stage));
             }
-            if let Some(pit) = mode.charcoal_pit(hit.block, game.world()) {
-                probe.name = "Charcoal pit".into();
-                probe.status = pit.status.into();
-                probe.progress = pit.progress;
-                probe
-                    .slots
-                    .extend(pit.contents.into_iter().flatten().map(Some));
-                probe.icon_tile = crate::materials::item_sprite(Item::Charcoal);
-            }
-            if let Some(camp) = mode.campfire(hit.block) {
-                probe.name = camp.title.into();
-                probe.status = camp.status;
-                probe.progress = camp.progress;
+            InspectionKind::Bed => probe.icon_tile = crate::materials::item_sprite(Item::StrawBed),
+            InspectionKind::Kiln => probe.name = "小陶窑".into(),
+            InspectionKind::Camp(title) => {
+                probe.name = match title {
+                    "Campfire and pot" => "炊煮火堆",
+                    "Campfire and rack" => "带支架火堆",
+                    "Campfire" => "火堆",
+                    _ => "木堆",
+                }
+                .into();
                 probe.icon_tile = Some(crate::materials::face_layer(
                     engine_core::content::CAMPFIRE,
                     1,
                 ));
-                probe
-                    .slots
-                    .extend(camp.contents.into_iter().flatten().map(Some));
             }
-            if let Some(gate) = engine_core::fence::Gate::at(state) {
-                probe.name = "Fence gate".into();
-                probe.status = if gate.open {
-                    "Right-click to close"
-                } else {
-                    "Right-click to open"
+            InspectionKind::CharcoalPit => {
+                probe.icon_tile = crate::materials::item_sprite(Item::Charcoal)
+            }
+        }
+        let mut rows = Vec::new();
+        for detail in inspection.details {
+            match detail {
+                InspectionDetail::Text(text) => rows.push(probe_status(&text).into()),
+                InspectionDetail::Ratio {
+                    label,
+                    current,
+                    maximum,
+                } => {
+                    rows.push(format!("{} {current}/{maximum}", probe_status(label)));
                 }
-                .into();
-            }
-            if engine_core::content::is_cutting_board(state) {
-                probe.name = "Cutting board".into();
-                if let Some(raw) = engine_core::content::cutting_board_input(state) {
-                    probe.status = "Use a stone knife".into();
-                    probe.slots.push(Some(Stack::new(raw, 1)));
-                } else {
-                    probe.status = "Place whole fish or bone-in mutton".into();
+                InspectionDetail::Temperature(celsius) => {
+                    rows.push(format!("温度 {}", heat_label(celsius)))
                 }
-            }
-            if let Some(direction) = engine_core::content::waymarker_direction(state) {
-                probe.name = "Stone waymarker".into();
-                probe.status = format!("Points {direction}");
-            }
-            if state == engine_core::content::STONE_MORTAR {
-                probe.name = "Stone mortar".into();
-                if let Some(job) = mode.workbench(hit.block) {
-                    probe.progress = (job.remaining != 0)
-                        .then(|| f32::from(job.elapsed) / f32::from(job.duration()));
-                    probe.slots.extend(job.output.map(Some));
-                    probe.status = if job.output.is_some() {
-                        "Flour ready"
-                    } else {
-                        "Grinding"
+                InspectionDetail::Progress { label, fraction } => {
+                    let fraction = fraction.clamp(0.0, 1.0);
+                    if let Some(label) = label {
+                        rows.push(format!(
+                            "{} {}%",
+                            probe_status(label),
+                            (fraction * 100.0).floor() as u8
+                        ));
                     }
-                    .into();
-                } else {
-                    probe.status = "Right-click to grind wheat".into();
+                    probe.progress.push(fraction);
+                }
+                InspectionDetail::Items {
+                    slots,
+                    furnace_roles,
+                } => {
+                    probe.slots.extend(
+                        slots
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, stack)| (stack, furnace_roles.then_some(index))),
+                    );
                 }
             }
-            if let Some(water) = mode.jar_water(hit.block) {
-                probe.status = water.label();
-            }
-            if let Some(kiln) = mode.kiln(hit, game.world()) {
-                probe.name = "Small kiln".into();
-                probe.status = kiln.status.into();
-                probe.progress = kiln.progress;
-                probe.slots.extend_from_slice(&kiln.contents);
-            }
-            if let Some(progress) = mode.drying_ware_progress(hit.block) {
-                probe.status = format!("Drying  {:.0}%", progress * 100.0);
-                probe.progress = Some(progress);
-            }
-            if let Some(furnace) = mode.furnace(hit.block) {
-                let smelting = mode.smelting_rules();
-                probe.status = furnace.condition(smelting).into();
-                probe.progress = furnace.progress_fraction(smelting);
-                probe.slots.extend(furnace.slots());
-            } else if let Some(bin) = mode.output_bin(hit.block) {
-                if details {
-                    probe
-                        .slots
-                        .extend(bin.slots().iter().copied().flatten().map(Some));
-                }
-            } else if details
-                && state == HOPPER
-                && let Ok(index) = mode
-                    .hoppers()
-                    .binary_search_by_key(&hit.block, |hopper| hopper.position)
-            {
-                probe.slots.extend_from_slice(mode.hoppers()[index].slots());
-            }
         }
-        if let Some(temperature) = game.tagged_temperature_at(hit.block) {
-            if !probe.status.is_empty() {
-                probe.status.push_str("   ");
-            }
-            probe.status.push_str(heat_label(f32::from(temperature)));
-        }
+        probe.status = rows.join("\n");
         Some(probe)
     }
 }
@@ -2279,19 +2322,44 @@ impl Canvas {
         }
     }
 
-    fn probe(&mut self, probe: Probe, recipe_open: bool, corner_panel: bool, mining: Option<f32>) {
+    fn probe(
+        &mut self,
+        probe: Probe,
+        recipe_open: bool,
+        corner_panel: bool,
+        mining: Option<MiningProgress>,
+    ) {
         let s = self.scale;
-        let text = self
-            .text_width(&probe.name)
-            .max(self.text_width(&probe.status));
+        let lines = probe.status.lines();
+        let text = lines
+            .clone()
+            .fold(self.text_width(&probe.name), |width, line| {
+                width.max(self.text_width(line))
+            });
+        let status_height = lines.clone().count().saturating_sub(1) as f32 * 12.0;
         let columns = probe.slots.len().min(9);
         let rows = probe.slots.len().div_ceil(9);
+        let blocked_label = mining
+            .as_ref()
+            .filter(|m| m.blocked)
+            .map(|_| format!("不可挖掘  {} 秒", crate::BLOCKED_MINE_SECONDS));
+        let text = if let Some(label) = &blocked_label {
+            text.max(self.text_width(label))
+        } else {
+            text
+        };
         let width = (text + 42.0 * s)
             .max((18.0 + 24.0 * columns as f32) * s)
             .min(self.size[0] - 24.0);
         let content_height =
-            (32.0 + if probe.progress.is_some() { 5.0 } else { 0.0 } + 26.0 * rows as f32) * s;
-        let height = content_height + if mining.is_some() { 7.0 * s } else { 0.0 };
+            (32.0 + status_height + 5.0 * probe.progress.len() as f32 + 26.0 * rows as f32) * s;
+        let height = content_height
+            + mining.as_ref().map_or(
+                0.0,
+                |mining| {
+                    if mining.blocked { 20.0 * s } else { 7.0 * s }
+                },
+            );
         let x = (self.size[0] - width) / 2.0;
         let y = if x > 234.0 * s || (!recipe_open && !corner_panel) {
             12.0
@@ -2322,23 +2390,29 @@ impl Canvas {
             &probe.name,
             TEXT,
         );
-        if has_status {
-            self.text(x + 33.0 * s, y + 18.0 * s, &probe.status, MUTED);
+        for (index, line) in lines.enumerate() {
+            self.text(
+                x + 33.0 * s,
+                y + (18.0 + index as f32 * 12.0) * s,
+                line,
+                MUTED,
+            );
         }
-        if let Some(progress) = probe.progress {
+        for (index, progress) in probe.progress.into_iter().enumerate() {
             let width = width - 14.0 * s;
-            self.rect(x + 7.0 * s, y + 30.0 * s, width, 2.0 * s, PANEL);
-            self.rect(x + 7.0 * s, y + 30.0 * s, width * progress, 2.0 * s, ACTIVE);
+            let top = y + (30.0 + status_height + index as f32 * 5.0) * s;
+            self.rect(x + 7.0 * s, top, width, 2.0 * s, PANEL);
+            self.rect(x + 7.0 * s, top, width * progress, 2.0 * s, ACTIVE);
         }
-        for (i, stack) in probe.slots.into_iter().enumerate() {
+        for (i, (stack, role)) in probe.slots.into_iter().enumerate() {
             let rect = [
                 x + (8.0 + 24.0 * (i % 9) as f32) * s,
                 y + content_height - (26.0 * (rows - i / 9) as f32 - 1.0) * s,
                 22.0 * s,
                 21.0 * s,
             ];
-            if matches!(probe.state, FURNACE | MODULE_SMELTER) {
-                self.furnace_well(rect, i);
+            if let Some(role) = role {
+                self.furnace_well(rect, role);
             } else {
                 self.well(rect, self.scale, false);
             }
@@ -2349,9 +2423,31 @@ impl Canvas {
         if let Some(progress) = mining {
             let [left, top, track_width, track_height] =
                 [x + 4.0 * s, y + content_height, width - 8.0 * s, 3.0 * s];
-            self.rect(left, top, track_width, track_height, PANEL);
-            if progress > 0.0 {
-                self.rect(left, top, track_width * progress, track_height, MINING_BLUE);
+            let (track, fill) = if progress.blocked {
+                self.text(
+                    left,
+                    top + 6.0 * s,
+                    blocked_label.as_deref().unwrap_or_default(),
+                    MINING_RED,
+                );
+                ([0.30, 0.09, 0.085, 1.0], MINING_RED)
+            } else {
+                (PANEL, MINING_BLUE)
+            };
+            self.rect(left, top, track_width, track_height, track);
+            let fill_width = track_width * progress.fraction;
+            if progress.blocked || fill_width > 0.0 {
+                self.rect(
+                    left,
+                    top,
+                    if progress.blocked {
+                        fill_width.max(2.0 * s)
+                    } else {
+                        fill_width
+                    },
+                    track_height,
+                    fill,
+                );
             }
         }
     }
@@ -3752,6 +3848,7 @@ pub fn compose(
     (width, height): (u32, u32),
     game: &Game,
     hit: Option<RayHit>,
+    probe_details: bool,
     slot: usize,
     hotbar_position: f32,
     hotbar_pickups: [Option<(HotbarPickup, f32)>; 9],
@@ -3769,7 +3866,7 @@ pub fn compose(
     )>,
     catalog: (&Catalog, bool),
     lookup: &lookup::Lookup,
-    mining: Option<f32>,
+    mining: Option<MiningProgress>,
     damage_trail: f32,
     hurt: f32,
     submerged: bool,
@@ -3868,7 +3965,7 @@ pub fn compose(
         canvas.runtime_lab(survival.smelter_module());
     }
     if survival.is_alive()
-        && let Some(probe) = hit.and_then(|target| Probe::read(game, target))
+        && let Some(probe) = hit.and_then(|target| Probe::read(game, target, probe_details))
     {
         canvas.probe(
             probe,
@@ -4137,7 +4234,7 @@ mod icon_tests {
                     name: "Stone".into(),
                     status: String::new(),
                     icon_tile: None,
-                    progress: None,
+                    progress: Vec::new(),
                     slots: Vec::new(),
                 },
                 false,
@@ -4147,8 +4244,20 @@ mod icon_tests {
             canvas.vertices
         };
         let idle = render(None);
-        let working = render(Some(0.4));
-        let finished = render(Some(1.0));
+        let working = render(Some(MiningProgress {
+            fraction: 0.4,
+            blocked: false,
+        }));
+        let finished = render(Some(MiningProgress {
+            fraction: 1.0,
+            blocked: false,
+        }));
+        let blocked = render(Some(MiningProgress {
+            fraction: 0.0,
+            blocked: true,
+        }));
+        assert!(blocked.iter().any(|vertex| vertex.color == MINING_RED));
+        assert!(!blocked.iter().any(|vertex| vertex.color == MINING_BLUE));
         assert!(!idle.iter().any(|vertex| vertex.color == MINING_BLUE));
         assert_eq!(working.len(), idle.len() + 12);
         let fill_width = |vertices: &[HudVertex]| {
@@ -4181,14 +4290,19 @@ mod icon_tests {
             selection: [[0.0; 3], [1.0; 3]],
         };
         let running = Game::runtime_lab();
-        let probe = Probe::read(&running, target(furnace)).unwrap();
-        assert_eq!(probe.name, "Furnace");
-        assert!(probe.status.contains("Processing"));
+        let probe = Probe::read(&running, target(furnace), true).unwrap();
+        assert_eq!(probe.name, "熔炉");
+        let compact = Probe::read(&running, target(furnace), false).unwrap();
+        assert_eq!(compact.name, probe.name);
+        assert!(
+            compact.slots.is_empty() && compact.status.is_empty() && compact.progress.is_empty()
+        );
+        assert!(probe.status.contains("加工中"));
         assert_eq!(probe.slots.len(), 3);
-        assert_eq!(probe.slots[0].unwrap().item, Item::IronOre);
-        assert_eq!(probe.slots[1].unwrap().item, Item::Coal);
-        assert!(probe.slots[2].is_none());
-        assert!(!probe.status.contains("Output"));
+        assert_eq!(probe.slots[0].0.unwrap().item, Item::IronOre);
+        assert_eq!(probe.slots[1].0.unwrap().item, Item::Coal);
+        assert!(probe.slots[2].0.is_none());
+        assert!(!probe.status.contains("产物"));
 
         snapshot.player.crouched = true;
         let mut viewing = Game::restore(snapshot).unwrap();
@@ -4199,17 +4313,28 @@ mod icon_tests {
             },
             &[],
         );
-        let probe = Probe::read(&viewing, target(furnace)).unwrap();
-        assert!(probe.progress.unwrap() > 0.0);
-        assert_eq!(probe.slots[0].unwrap().item, Item::IronOre);
-        assert_eq!(probe.slots[1].unwrap().item, Item::Coal);
+        let probe = Probe::read(&viewing, target(furnace), true).unwrap();
+        assert!(probe.progress[0] > 0.0);
+        assert_eq!(probe.slots[0].0.unwrap().item, Item::IronOre);
+        assert_eq!(probe.slots[1].0.unwrap().item, Item::Coal);
         assert_eq!(
-            Probe::read(&viewing, target(engine_core::BlockPosition([0, 0, 0])))
-                .unwrap()
-                .name,
-            "Stone"
+            Probe::read(
+                &viewing,
+                target(engine_core::BlockPosition([0, 0, 0])),
+                false
+            )
+            .unwrap()
+            .name,
+            "石头"
         );
-        assert!(Probe::read(&viewing, target(engine_core::BlockPosition([0, 1, 0]))).is_none());
+        assert!(
+            Probe::read(
+                &viewing,
+                target(engine_core::BlockPosition([0, 1, 0])),
+                false
+            )
+            .is_none()
+        );
     }
 
     #[test]

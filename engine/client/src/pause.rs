@@ -7,6 +7,7 @@ use crate::view::MAX_RADIUS;
 const FILE: &str = "worlds/demo-video.json";
 const FRAME_LIMITS: [u16; 4] = [30, 60, 120, 0];
 pub(crate) const ENTRY_RADIUS: u32 = 16;
+pub(crate) const SETTINGS_BACK: usize = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -14,6 +15,7 @@ pub(crate) struct Video {
     pub radius: u32,
     pub frame_limit: u16,
     pub flat: bool,
+    pub expanded_probe: bool,
 }
 
 impl Default for Video {
@@ -22,6 +24,7 @@ impl Default for Video {
             radius: ENTRY_RADIUS,
             frame_limit: 60,
             flat: false,
+            expanded_probe: false,
         }
     }
 }
@@ -56,7 +59,7 @@ impl Video {
         }
     }
 
-    pub fn labels(self) -> [String; 4] {
+    pub fn labels(self) -> [String; SETTINGS_BACK + 1] {
         let fps = if self.frame_limit == 0 {
             "不限".into()
         } else {
@@ -74,6 +77,11 @@ impl Video {
             } else {
                 "平滑光照  开".into()
             },
+            if self.expanded_probe {
+                "准星详情  始终展开".into()
+            } else {
+                "准星详情  潜行展开".into()
+            },
             "返回".into(),
         ]
     }
@@ -90,6 +98,7 @@ impl Video {
                     FRAME_LIMITS[(index + step).rem_euclid(FRAME_LIMITS.len() as i32) as usize];
             }
             2 => self.flat = !self.flat,
+            3 => self.expanded_probe = !self.expanded_probe,
             _ => (),
         }
     }
@@ -105,7 +114,7 @@ pub(crate) struct Menu {
 impl Menu {
     pub fn len(self, can_return: bool) -> usize {
         if self.settings {
-            4
+            SETTINGS_BACK + 1
         } else {
             2 + usize::from(can_return)
         }
@@ -121,4 +130,17 @@ impl Menu {
         }
         rows
     }
+}
+
+#[cfg(test)]
+#[test]
+fn probe_settings_reflect_the_selected_default_and_keep_old_configurations() {
+    let mut settings: Video =
+        serde_json::from_str(r#"{"radius":10,"frame_limit":60,"flat":false}"#).unwrap();
+    assert!(!settings.expanded_probe);
+    settings.adjust(3, 1);
+    assert!(settings.expanded_probe);
+    let encoded = serde_json::to_string(&settings).unwrap();
+    assert_eq!(serde_json::from_str::<Video>(&encoded).unwrap(), settings);
+    assert_eq!(settings.labels()[SETTINGS_BACK], "返回");
 }

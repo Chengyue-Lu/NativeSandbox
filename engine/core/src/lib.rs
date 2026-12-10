@@ -13,6 +13,7 @@ mod fluid_state;
 mod game;
 mod gravity;
 pub mod guide;
+pub mod inspection;
 mod inventory_port;
 mod kiln;
 pub mod lighting;

@@ -59,6 +59,15 @@ pub struct CharcoalView {
     pub contents: [Option<Stack>; 3],
 }
 
+impl CharcoalView {
+    pub(crate) fn describe(self, view: &mut crate::inspection::BlockInspection) {
+        view.text(self.status);
+        view.temperature(f32::from(self.temperature));
+        view.progress(None, self.progress);
+        view.items(self.contents, false);
+    }
+}
+
 pub(crate) fn pit_log(item: Item) -> bool {
     PIT_WOOD.contains(&item)
 }
@@ -230,7 +239,19 @@ impl CharcoalPit {
         }
     }
 
+    pub(crate) fn check_take_down(&self) -> Result<(), &'static str> {
+        if matches!(
+            self.stage,
+            Stage::Lighting | Stage::Loading | Stage::Exposed
+        ) {
+            Ok(())
+        } else {
+            Err("Open the covered pit safely before removing it")
+        }
+    }
+
     pub fn take_down(&mut self) -> Result<Option<Vec<Stack>>, &'static str> {
+        self.check_take_down()?;
         match self.stage {
             Stage::Lighting => {
                 self.stage = Stage::Loading;
@@ -248,7 +269,7 @@ impl CharcoalPit {
                 Item::Charcoal,
                 self.logs.len() as u16,
             )])),
-            _ => Err("Open the covered pit safely before removing it"),
+            _ => unreachable!("covered pit rejected by check_take_down"),
         }
     }
 

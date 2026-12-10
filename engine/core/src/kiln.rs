@@ -167,6 +167,15 @@ pub struct KilnView {
     pub contents: [Option<Stack>; 3],
 }
 
+impl KilnView {
+    pub(crate) fn describe(self, view: &mut crate::inspection::BlockInspection) {
+        view.text(self.status);
+        view.temperature(f32::from(self.temperature));
+        view.progress(None, self.progress);
+        view.items(self.contents, false);
+    }
+}
+
 impl Kiln {
     pub(crate) fn worksite_temperature(&self) -> u16 {
         self.temperature
