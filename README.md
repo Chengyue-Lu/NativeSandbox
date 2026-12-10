@@ -70,7 +70,7 @@ cargo run --locked -p engine-client -- --stone-age --seed 1122 --world worlds/t0
 
 首批共 24 项食材与饮水。14 种可栽培作物使用携带作物和品系的通用种子，水稻需要紧邻有水的地块。普通收获时保留原品系，用锄头在成熟植株上人工选种，至少经历三代后才有机会获得丰产品系。树苗自然生长至少两个游戏日。牛、羊、猪、鸡和淡水鱼随适生地区生成，支持对应的采集、捕获和陆生动物喂食繁殖。HUD 显示蛋白质、脂肪、维生素、微量元素、饱食度与水分。
 
-统一验收使用种子 `1122` 的单一 SQLite 世界，切换九处地貌与同机位四季，核对薄雪形成和消融、五类动物生成、取奶、剪毛、下蛋、捕获鱼、天然大豆取种和栽种收获，以及从河里装水、煮粥、进食和饮水。各阶段保存并重开世界。回放用相机定位及世界时间检查点，采集和进食等使用正常玩法动作。 [地形与植被规划](../mc_native_plan_v0.2/gameplay/M01_classic_world.md#开工与阶段验收) · [农业与食物规划](../mc_native_plan_v0.2/gameplay/M05_agriculture.md)
+统一验收的主回放使用种子 `1122` 的 SQLite 世界，切换九处地貌与同机位四季，核对薄雪形成和消融、五类动物生成、取奶、剪毛、下蛋、捕获鱼、天然大豆取种和栽种收获，以及从河里装水、煮粥、进食和饮水。另建同种子的采种世界核对六种生境。回放用相机定位及世界时间检查点，采集和进食等使用正常玩法动作，各阶段保存并重开世界。 [地形与植被规划](../mc_native_plan_v0.2/gameplay/M01_classic_world.md#开工与阶段验收) · [农业与食物规划](../mc_native_plan_v0.2/gameplay/M05_agriculture.md)
 
 ```powershell
 cargo test --workspace --locked --quiet
@@ -80,6 +80,36 @@ cargo build --locked --release -p engine-client
 ```
 
 回放使用新输出目录，生成 `verified.json` 和各检查点的截图存档。`peak_panorama.sqlite3` 和 `snow_peak_panorama.sqlite3` 可用视距 3 查看山脊。
+
+#### 农业集成验收
+
+以 `df9b0f4` 为基线，合入截至 `f0a8050` 的五个农业提交。复核时为湿度与退化的 16 种耕地状态统一接入原版耕地音效，包括从旧音源清单加载时的音效查找。全工作区 237 项发行构建测试通过。 [测试日志](artifacts/runs/agriculture-integration/workspace-tests.log) · [音源核对](artifacts/runs/agriculture-integration/audio-check.json)
+
+种子 1122 通过九处地貌、四季、五类动物、14 种种源及大豆种植至进食饮水的回放。鱼在捕捞后第 1 日无补充，第 3 日补 1 条，保存重开后个体数稳定。32 个种子的分布结果逐行等于农业分支的结果。两份版本 12 的实际旧存档副本均通过读取、另存、重开及继续模拟，生成版本仍为 12。 [统一回放](artifacts/runs/agriculture-integration/world/verified.json) · [种源分布](artifacts/runs/agriculture-integration/crop-reach.csv) · [旧档复核日志](artifacts/runs/agriculture-integration/legacy-roundtrip.log)
+
+DX12 使用本地 26.3 材质和农业覆盖包复拍五类动物、冬季、六种耕地状态、稻田水槽和版本 12 的农田。 [截图日志](artifacts/runs/agriculture-integration/dx12-captures.log) · [耕地状态](artifacts/runs/agriculture-integration/gallery/farmland.png) · [稻田水槽](artifacts/runs/agriculture-integration/gallery/irrigation.png)
+
+```powershell
+cargo test --workspace --release --locked
+python -X utf8 tools/vanilla-reference/prepare-world-audio.py
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/agriculture-integration-new/world
+cargo run --release --locked -p engine-store --example agriculture_gallery -- artifacts/runs/agriculture-integration-new/gallery/gallery.sqlite3 artifacts/runs/agriculture-integration-new/gallery
+```
+
+#### 流体与农业合并候选
+
+候选从有限水 `5670184` 合入农业验收版 `bb5106b`，两者都基于 `main` 的 `df9b0f4`。农业验收版中，湿润和退化的 16 种耕地状态统一映射到原版耕地音效。普通耕地和水稻沿用统一水格查询，待确认的薄水低于灌溉阈值。 [音效清单复核](artifacts/runs/fluid-agriculture-integration/audio-check.json)
+
+全工作区 256 项 Release 测试通过。种子 1122 的农业生态回放与农业验收版逐字段一致。新建普通世界和有限水世界分别确认 SQLite 版本 2 和 3。DX12 复拍了耕地、稻田水槽、牛和薄水排空。 [测试日志](artifacts/runs/fluid-agriculture-integration/post-gravity/workspace-tests.log) · [回放对照](artifacts/runs/fluid-agriculture-integration/post-gravity/replay-comparison.json) · [耕地实拍](artifacts/runs/fluid-agriculture-integration/gallery/farmland.png) · [稻田水槽实拍](artifacts/runs/fluid-agriculture-integration/gallery/irrigation.png)
+
+有限水跳过竖井中的薄层裁剪。14 格竖井中的 56 份水全部进入出口，封闭水柱落到底后保持原水量。池子仍在 139 Tick 排空，回收从 1,823 份增至 1,836 份，封闭池保存 2,050 份。16 格的薄水回放仍在开口后 48 Tick 排空，128 份中回收 59 份，裁剪 69 份。保存重开后结果一致。 [旧规则复现](artifacts/runs/fluid-agriculture-integration/post-gravity/gravity-before.log) · [重力回归](artifacts/runs/fluid-agriculture-integration/post-gravity/gravity-after.log) · [流体回放](artifacts/runs/fluid-agriculture-integration/post-gravity/finite-water/verified.json) · [有限双流体联测](#有限双流体联测)
+
+```powershell
+cargo test --workspace --release --locked
+python -X utf8 tools/vanilla-reference/prepare-world-audio.py
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/joint-recheck/ecology
+cargo run --release --locked -p engine-store --example finite_water_lab -- artifacts/runs/joint-recheck/finite-water
+```
 
 #### 版本 12 与原版的对照
 
@@ -94,6 +124,64 @@ cargo build --locked --release -p engine-client
 | 模型、材质与声音 | 动物使用程序化盒体和颜色图块，按格游走。 | 分物种的贴图与关节动作、幼体模型、环境声、受伤声和采集反馈仍有差距。26.3 的牛、猪、鸡还有气候外观变种。 |
 
 [1.12.2 服务端源码](../references/minecraft-1.12.2/sources/server/net/minecraft) · [26.3 本地原版档案](../references/minecraft-26.3/client.jar) · [26.3 发行说明](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-3)
+
+#### 动物模型、运动与声音复核
+
+牛、羊、猪、鸡和淡水鱼的头、躯干、四肢按物种比例绘制，直接从本地 26.3 档案读取对应贴图。陆生幼体使用各自的幼体贴图，剪毛后切换到羊的裸身外观。地面动物移动时转身和摆腿，坡阶移动按同一段运动插值，目标判定取对应位置。鱼游动时摆尾，离水时可翻动。自然移动会避开其他动物已经占用的格子。
+
+音效从本地音源配置读取，用现有世界事件播放。回放核对取奶、剪毛、捕获鱼和下蛋对应的原版声音事件，同时生成五类动物的机位存档和剪毛后的对照存档。
+
+```powershell
+python -X utf8 tools/vanilla-reference/prepare-world-audio.py
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/wildlife-review
+cargo build --release --locked -p engine-client
+.\target\release\engine-client.exe --world artifacts/runs/wildlife-review/cow.sqlite3 --capture-frame artifacts/runs/wildlife-review/cow.png --view-radius 2 --render-radius 2
+```
+
+新世界的玩家背包初始化放入一件「应急口粮」作为占位。带 26.3 资源时图标使用本地曲奇贴图，食用效果随食品方案确定。
+
+#### 跨群系种源
+
+生成版本 13 在每个 12×12 地表网格尝试放一片同种野生作物。主粮每斑目标 3–6 株，普通野菜 2–4 株，特产 1–3 株，实放株数由地形和生境决定。以温带草地的小麦、菜豆、草莓，林里的洋葱、白蘑菇，暖干灌丛的番茄、花生，寒地林的马铃薯，以及高山草甸的胡萝卜、卷心菜作为主要种源。河岸低滩贴水生水稻，较高草岸有黄瓜、大豆，暖河岸还有西瓜。灌丛草地可找到次生小麦，温带林也有次生马铃薯。旧世界的新开区块继续按原版本生成。
+
+在与版本 12 相同的 32 个种子上，对出生点周边 321×321 地表抽样。野株占比为 0.76%–3.04%，最密的 16×16 移动窗口从 67 株降到 23 株。干地网格能抵达主粮的样本由 27 个增至 28 个，路径为 2–175 步。4 个样本在该范围内的干地搜索未连到主粮，其中 2 个雪原样本沿干地找得到可直接吃的野株。地表格数是路线估计。 [32 种子 CSV](artifacts/runs/cross-biome-seeds-review/crop-reach.csv) · [抽样程序](artifacts/runs/cross-biome-seeds-review/crop-reach.rs)
+
+种子 1122 的新世界回放在六种主要生境采集并拾取全部 14 种种子，最后保存重开核对种子与应急口粮。回放使用相机定位到采点附近，再走正常采集动作。 [采种坐标和统一回放](artifacts/runs/cross-biome-seeds-verified/verified.json) · [采种世界](artifacts/runs/cross-biome-seeds-verified/seed-collection.sqlite3)
+
+```powershell
+cargo test --locked -p engine-core climate_v12_keeps_old_wild_plants
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/cross-biome-seeds-new
+```
+
+#### 野群生成与自然补群
+
+首次探索按 16×16 地表分段调查一次。对照 1.12.2 的世界生成代码和 26.3 的群系生成表，陆生动物先按群系抽取物种，再为同种动物寻找草地与可站空间。温带草地、林地、寒地林按羊、猪、鸡、牛权重 12∶10∶10∶8 抽取，每段 10% 尝试生成一群，目标 4 只。灌丛和干燥河岸沿用该物种池，尝试率分别为 5% 和 8%。高山草甸尝试 2–4 只羊，低地雪原、沙漠和裸岩峰没有这四类陆生动物的生成项。淡水鱼按 26.3 鲑鱼的 1–5 只规模单独抽取，每个分段有 50% 的鱼群尝试率，候选点要位于天然水域，且当前有至少两格水深和相邻水格。 [1.12.2 生成代码](../references/minecraft-1.12.2/sources/server/net/minecraft/world/WorldEntitySpawner.java) · [26.3 群系数据档案](../references/minecraft-26.3/client.jar) · [26.3 发行说明](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-3)
+
+自然补群使用项目试验值。每次猎捕或捕捞记录原群的缺额，仍有存员时从最后一次猎捕等 2 个游戏日，猎空则等 3 个游戏日。之后原生境仍适合且生成点距玩家水平 24–64 格时，每群每游戏日至多补 1 只。缺额和到期时间随存档保存。旧存档保留既有个体与已调查分段，登记过原群位置的新个体才参与补群。
+
+同一批 32 个种子出生活动 41 Tick 后，7 个温带草地样本有 4–12 只，3 个林地样本有 12–16 只，8 个寒地林样本有 0–28 只，4 个沙漠样本均为 0。计数包含附近交界地貌和水域。回放用真实捕捞操作、SQLite 重开及第 1 日与第 3 日检查点验证补鱼。单元测试覆盖依然成群与猎空的不同冷却、玩家距离、逾期只回补 1 只及水位下降。 [改动前样本](artifacts/runs/wildlife-population-baseline/first-world.csv) · [改动后样本](artifacts/runs/wildlife-population-sample/first-world.csv) · [验收记录](artifacts/runs/wildlife-population-verified/verified.json)
+
+```powershell
+cargo test --locked -p engine-core wildlife
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/wildlife-replay-new
+```
+
+#### 耕地湿度与退化
+
+普通耕地的湿度为 0–7。同层两轴各 4 格内的水和直落地面的雨可补到 7，附近水格改变时立即复查，平时每游戏小时检查。没有补水时每游戏小时干一级，水格未加载时暂停结算。干、微湿、湿的生长系数分别为 60%、80%、100%。水稻继续要求同层共边水格。被动湿润只检查世界中的实际水块。
+
+作物按世界 Tick 累加确定的生长进度。当前小麦的基础时长为 480 Tick，其余可栽培作物为四分之一个游戏日。冬季按一半速度精确累加，湿度变化与水稻断水按当时的条件结算。读档继续累计已保存的整数与小数进度。后续育种由选出的可遗传性状改变该品系的固定成熟时长。
+
+湿度归零持续半个游戏日后，耕地转成退化耕地，原来的田格和作物保留。退化田成熟收获返还 1 份种子，丰产品系本次少产 1 份。补水能恢复湿度。退化田空置、持续补水一个游戏日后恢复土质。耕地外观保持低 1/16 格，探针显示 0–7 湿度和退化状态。基础耕地方块可以从旧存档加载，首次检查时按周边条件更新。
+
+同季测试核对第 4 格斜角、第 5 格、上下层水、未加载邻域、玻璃遮雨、断水和养地。统一回放继续核对种植收获和 SQLite 重开。对照图前排为正常耕地、后排为退化耕地，每排从左到右为干、微湿、湿。 [统一回放结果](artifacts/runs/farmland-ecology-review/verified.json) · [耕地对照](artifacts/runs/farmland-gallery-verified/farmland.png)
+
+```powershell
+cargo test --locked -p engine-core farmland
+cargo run --release --locked -p engine-store --example world_ecology_replay -- artifacts/runs/farmland-ecology-new
+cargo run --release --locked -p engine-store --example agriculture_gallery -- artifacts/runs/farmland-gallery-new/gallery.sqlite3 artifacts/runs/farmland-gallery-new
+./target/release/engine-client.exe --world artifacts/runs/farmland-gallery-new/farmland.sqlite3 --capture-frame artifacts/runs/farmland-gallery-new/farmland.png --resource-pack 26.3 ../references/minecraft-26.3/client.jar --view-radius 2 --render-radius 2
+```
 
 ### 农业材质展示场
 
@@ -523,7 +611,7 @@ python -u tools/pressure/run.py artifacts/runs/target-next --group target --load
 
 ## 方块、掉落物与流体联动
 
-新建实验场提供水源和岩浆源。两种流体共用流动层级、邻居通知和存档队列，岩浆的扩展和退流由延迟队列驱动。水从侧面或上方碰到已有岩浆时，流动岩浆生成圆石，岩浆源生成黑曜石。岩浆在扩散 Tick 向下进入已被水占据的格子时，该格生成石头。两种流体都能进入的空格先接收流体，成岩取决于后续实际接触。圆石有独立的方块、掉落物、模型和贴图映射，可直接采集。岩浆焚毁和自然过期均走掉落物生命周期。
+新建实验场提供水源和岩浆源。两种流体共用流动层级、邻居通知和存档队列，岩浆的扩展和退流由延迟队列驱动。水与岩浆源或流动岩浆接触均生成圆石。水从侧面或上方接触时，圆石生成在岩浆格。岩浆向下进入已有水的格子时，在岩浆扩散 Tick 于接收格生成圆石。双方都能进入的空格先接收流体，达到实际接触后才成岩。黑曜石的获取走合成路径，工艺配方待定。 [成岩测试](artifacts/runs/cobblestone-contact/fluid-tests.log) · [256 项 Release 测试](artifacts/runs/cobblestone-contact/workspace-tests.log) · [有限双流体方案](../mc_native_plan_v0.2/architecture/06_simulation.md#有限水与有限岩浆的联合方案)
 
 在开发目录编译 Release 客户端与测试工具，再运行联动组。脚本在预热完成后通过原生地形命令反复放置和拆除闸门、注入两种流体、采集产物与清场。正式采样包含单独统计的更新帧、物品产生、焚毁与过期，以及保存重开核对。
 
@@ -595,6 +683,120 @@ python -u tools/pressure/run.py artifacts/runs/flow-queue-next --group target --
 
 开源对照中，Lithium 对流体状态判断和计划 Tick 的容器采用更廉价的读取与比较，Paper 对每 Tick 的流体处理量单独设置预算。两点分别作为减少入队前的无效工作、保留可测量预算的参考。 [Lithium 实现说明](https://github.com/CaffeineMC/lithium/blob/develop/lithium-fabric-mixin-config.md) · [Paper 流体 Tick 补丁](https://github.com/PaperMC/Paper/blob/main/paper-server/patches/sources/net/minecraft/server/level/ServerLevel.java.patch)
 
+## 流体区域轮转
+
+普通候选按水平 `16×16` 的调度区域轮转。单次取同一片区域至多八项，片内按入队顺序求值。每 Tick 仍最多求值 256 项，末 64 项优先取普通候选，有余量时让到期任务继续执行。流向、延时和成岩条件沿用原实现。SQLite 仍写入坐标列表，再按列表顺序恢复区域内部队列。 [调度代码](engine/core/src/fluid.rs#L77)
+
+复用 DX12、256 格视野、512 格渲染准备距离和 4 GiB 进程上限。联动场景有 128 个圆石槽和各 1,000 个熔炉、漏斗、箱体及初始掉落物。以下按同一档的候选面积命名，实际搭建面积按方形向上取整。每轮预热 15 秒，A/B 采样 25 秒，较大档采样 40 秒。
+
+| 工况 | 成岩次数 | 平均 FPS | 快转 P99 | Tick P99 | 结束积压 |
+|---|---:|---:|---:|---:|---:|
+| 3 万格，主线基线 | 82 | 164.1 | 6.93 ms | 3.91 ms | 7,536 |
+| 3 万格，区域轮转 | 467 | 163.9 | 7.19 ms | 3.96 ms | 11,281 |
+| 6 万格，区域轮转 | 636 | 163.8 | 7.32 ms | 4.14 ms | 34,172 |
+| 10 万格，区域轮转 | 441 | 164.1 | 7.40 ms | 4.42 ms | 75,168 |
+
+3 万格逐格轮转的试验版有 473 次成岩，快转 P99 达到 11.29 ms，最大网格上传耗时为 7.83 ms。改为八项一批后，快转 P99 回到目标以内。3 万格基线的最后一次成岩在 Tick 500，最终版推进到 Tick 799，采样结束是 Tick 800。6 万和 10 万格的最后一次成岩在 Tick 1075 和 1085，采样结束是 Tick 1100。三档最终版均无模拟 Tick 积压，均通过存档重开与物料核对。 [3 万基线](artifacts/runs/fluid-fairness-before/target-chests-1000-sync-25-fluid-30000/summary.json) · [逐格试验](artifacts/runs/fluid-fairness-after/target-chests-1000-sync-25-fluid-30000/summary.json) · [3 万复测](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-25-fluid-30000/summary.json) · [6 万复测](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-40-fluid-60000/summary.json) · [10 万复测](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-40-fluid-100000/summary.json)
+
+10 万格为现有压测入口的最高档。实际面积 100,489 格，进程提交峰值约 1.54 GiB。普通队列最大等待为 23.70 秒，大水域的处理量仍受预算约束。这个结果确认了该档的呈现、模拟 Tick 和独立圆石槽进度，持续水域的排空需结合停供样本判断。
+
+3 万格停供 A/B 在采样第 20 秒开始撤除 2,252 个源格，撤完后都观察了 18.2 秒。期末积压从基线的 25,092 项变为 25,652 项，两组都还在退水。区域轮转在整段采样的成岩次数为 445，基线为 98。全程帧间隔 P99 从 7.28 ms 变为 7.66 ms，快转 P99 从 7.20 ms 变为 8.84 ms，超过 8.33 ms 门槛。两组模拟 Tick 均无积压。 [停供基线](artifacts/runs/fluid-fairness-before/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [停供复测](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json)
+
+```powershell
+cargo build --release --locked -p engine-client
+cargo build --release --locked -p engine-store --example baseline
+python -X utf8 tools/pressure/run.py artifacts/runs/fluid-fairness-recheck --group target --load chests --count 1000 --timing sync --seconds 40 --stress fluid --quantity 100000
+```
+
+## 流体落口搜索与邻面供给
+
+落口搜索逐层访问可达位置，同一最短距离上的入口方向合并为方向掩码。水和岩浆各用原有搜索范围，平底全无落口时保留可流通的侧面。比较测试覆盖两种流体、障碍、平底及并列路径。只改搜索的回放与基线使用相同动作，SQLite 世界元数据和全部 5,244 个分段一致。 [搜索实现](engine/core/src/fluid.rs#L751)
+
+一个正在处理的格可以缓存上方与四侧的邻面供给。方块修改时直接发布新值，源格撤除时只清除对应面的供给，液位继续使用有效的最强侧向输入。坡面仍用相邻液位算同一个角点。打开较远的落口或更改支撑时，唤醒搜索范围内的流体接收格。分段装卸会清除可重建的邻面缓存，存档继续保存权威格状态和任务坐标。 [供给实现](engine/core/src/fluid.rs#L23) · [地形更新](engine/core/src/survival.rs#L2145) · [坡面角点](engine/client/src/mesh.rs#L879)
+
+3 万格停供复测沿用 15 秒预热、40 秒采样、2,252 个源格，以及撤完源格后 18.2 秒的观察窗。
+
+| 实现 | 每 Tick 候选上限 | Tick P99 | 快转 P99 | 期末积压 | 期末流动液体格 |
+|---|---:|---:|---:|---:|---:|
+| 区域轮转基线 | 256 | 6.00 ms | 8.84 ms | 25,652 | 25,815 |
+| 有界去重搜索 | 256 | 2.42 ms | 6.78 ms | 25,652 | 25,815 |
+| 去重搜索与邻面供给 | 256 | 2.85 ms | 6.82 ms | 25,626 | 25,902 |
+| 去重搜索与邻面供给 | 512 | 3.27 ms | 6.77 ms | 17,329 | 13,412 |
+| 去重搜索与邻面供给 | 1,024 | 5.71 ms | 7.20 ms | 0 | 0 |
+
+1,024 项的停供组在撤完最后一个源格后第 259 Tick 排空队列，用时 12.95 秒。期末流动水和流动岩浆均为零。 [旧版停供](artifacts/runs/fluid-fairness-batch8/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [只改搜索](artifacts/runs/fluid-outlet-search/outlets-only/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [邻面供给 256](artifacts/runs/fluid-outlet-search/offers-256/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [邻面供给 512](artifacts/runs/fluid-outlet-search/offers-512/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json) · [邻面供给 1,024](artifacts/runs/fluid-outlet-search/offers-1024/target-chests-1000-sync-40-fluid-30000-stop-20s/summary.json)
+
+10 万格持续供流的同口径回放采用 1,024 项预算，平均 163.4 FPS，快转 P99 为 7.35 ms，Tick P99 为 4.52 ms。相比 256 项的区域轮转基线，期末积压从 75,168 项降到 10,672 项，最久就绪等待从 23.70 秒降至 0.80 秒。两场景均通过物料核对与存档复开。分支采用 1,024 项作为固定预算，普通候选保留末四分之一。 [10 万格复测](artifacts/runs/fluid-outlet-search/offers-1024/target-chests-1000-sync-40-fluid-100000/summary.json)
+
+## 有限水实验场
+
+固定实验场将水量和进出水口放在独立流体层，SQLite 元数据分别保存现存水量、累计供水、收集出水和薄水裁剪量。地形层保留原来的方块数据。整格使用 128 份整数水量，先分配向下转移，再按相邻格预留后的水位差分配侧向转移。同一 Tick 的所有流入与流出一次提交，液面用真实水量计算共享角点。
+
+开放地面或排水路径上，参与流动后低于 8 份的薄水进入 10 个世界 Tick 的确认窗口。窗口内补到 8 份就取消裁剪，到期仍不足才离开流动层，并将实际扣量记进账本。封闭水池按水量调平，稳定场休眠，供水、地形及截止 Tick 到达时再唤醒。阈值等于整格的 `1/16`，低于阈值的待确认薄水不为耕地补湿。
+
+```powershell
+cargo run --release --locked -p engine-store --example finite_water_lab -- artifacts/runs/finite-water-local
+cargo build --release --locked -p engine-client
+.\target\release\engine-client.exe --world artifacts/runs/finite-water-local/live.sqlite3 --debug --resource-pack 26.3 ../references/minecraft-26.3/client.jar
+```
+
+从另一个终端用以下命令停止两路进水、开启有出口池的排水口，并查询水量账本。`water-feed` 的末参数沿用 0 至 8 的档位，每档每 Tick 提供 16 份。`water-outlet` 可设为 `open` 或 `closed`。同时有多个调试会话时，用 `control list` 查询会话并通过 `--session` 选择相应世界。
+
+```powershell
+.\target\release\engine-client.exe control water-feed 4 2 9 0
+.\target\release\engine-client.exe control water-feed 22 2 9 0
+.\target\release\engine-client.exe control water-outlet 9 1 10 open
+.\target\release\engine-client.exe control status
+```
+
+自动回放同 Tick 从两路送出 32 和 48 份水，合流格收到 80 份。封闭的 16 格各保有 8 份薄水，开口后 48 Tick 全部退去，出口收集 58 份，薄层裁剪 70 份。另一对池子中，有出口侧开闸后 139 Tick 排空，封闭侧保持 2,050 份。回放逐 Tick 核对水量，排水中途保存重开后终态一致。 [验收数据](artifacts/runs/finite-water-threshold-final-2026-12-10/verified.json) · [薄水静止](artifacts/runs/finite-water-threshold-final-2026-12-10/sheet-closed.png) · [开口排空](artifacts/runs/finite-water-threshold-final-2026-12-10/sheet-drained.png) · [两池对照](artifacts/runs/finite-water-threshold-final-2026-12-10/settled.png)
+
+### 有限双流体联测
+
+每格容量 128 份。试验先查实际接触的岩浆是否满 64 份，再查同一接触水格是否满 16 份。侧向接触或水从上方到达时，在岩浆格结成圆石，水格扣 16 份。岩浆落到水中时，在水格结成圆石，原水格的份数全部列入冷却耗水。全额转化的岩浆和耗水分别对账。岩浆每 6 Tick 尝试移动一次，侧向一轮总量最多 32 份。两种流体共用预留、容量和提交规则。
+
+复跑使用新目录。客户端打开 `mixed-checkpoint.sqlite3` 可继续观察，调试入口 `control lava-pour X Y Z UNITS` 一次注入 1–128 份，`control status` 分别显示两套账本。
+
+```powershell
+cargo run --release --locked -p engine-store --example finite_water_lab -- artifacts/runs/finite-lava-local
+cargo test --release --locked --workspace
+```
+
+同一场景覆盖薄水补足、薄岩浆补足、双路汇水、跨分段下落、重力与侧向抢格、同一水格供给两边、墙隔开和岩浆排出。150 Tick 后全场恰有 7 个预定的圆石格，岩浆下落成岩发生在第 103 Tick。正序和逆序注入得到相同结果，SQLite 保存重开后逐 Tick 一致。另测了岩浆挡住排水路径时的薄水保留、同 Tick 补水和耗水时的湿度通知、成岩替换水格后的耕地退湿。 [回放结果](artifacts/runs/finite-lava/recheck/mixed-verified.json) · [DX12 下落中](artifacts/runs/finite-lava/mixed-before.png) · [DX12 稳定后](artifacts/runs/finite-lava/mixed-settled.png) · [259 项 Release 测试](artifacts/runs/finite-lava/workspace-tests.log)
+
+### 有限双流体中档压测
+
+离屏 A/B 共用水槽、出水口及成岩脚本。两组初始活跃流域相同，大组另有 29,480 个静止液体格，起始共 29,992 个液体格。预热 300 Tick，采样 400 Tick。第 380 Tick 停止部分供水并开闸，其他水槽和 16 个成岩点继续工作。两组的改格与成岩计数逐 Tick 一致，终态活跃格逐格一致，排水用时 191 Tick，全程各生成 944 块圆石。两个账本和 SQLite 重开均通过。
+
+| 操作 | 小组 Tick P99 | 大组 Tick P99 |
+|---|---:|---:|
+| 停供前 | 0.47 ms | 12.42 ms |
+| 停供及开闸后 | 0.88 ms | 13.94 ms |
+
+大组停供后，流动阶段 P99 为 9.52 ms，接触检查为 3.92 ms，排水路径为 0.66 ms。活跃水槽的流路由玻璃隔开，出水路径重建随该水槽边界受限。增加静止存量使每 Tick 的存量遍历次数中位数从 960 增到 89,400，下一轮优先按变格、邻格和到期格唤醒。
+
+同档大组在 DX12 下加入各 1,000 个漏斗、熔炉和初始掉落物，按 256 方块视野、512 方块渲染准备半径及 4 GiB 进程上限复测。采样平均 160.5 FPS，但全程帧间 P99 为 14.65 ms，快转 P99 为 14.56 ms，均超过 120 FPS 对应的 8.33 ms 帧预算。模拟维持 19.99 TPS，Tick P99 为 14.47 ms，无积压，进程峰值提交 682 MiB。单帧网格上传峰值 0.59 ms。客户端终态账本与离屏大组一致。 [离屏统计](artifacts/runs/finite-fluid-pressure-v1/headless/summary.json) · [DX12 统计](artifacts/runs/finite-fluid-pressure-v1/dx12/summary.json)
+
+合入主线人物与 Steve 预设后，联合版的材质数组从所需 289 层改排为 145 层。上传与着色器共用每层的图块数，并在编译时检查设备基线。DX12 核对了 Steve 正面、背包蒙皮切换和物品图标。全工作区 264 项 Release 测试通过。同口径复跑平均 160.1 FPS，快转 P99 为 14.45 ms，Tick P99 为 15.05 ms，模拟 19.99 TPS，峰值提交 681 MiB，终态账本一致。 [Steve 实拍](artifacts/runs/skin-fluid-atlas-recheck/steve.png) · [背包实拍](artifacts/runs/skin-fluid-atlas-recheck/icons/inventory-steve.png) · [联合复跑](artifacts/runs/skin-fluid-atlas-recheck/pressure/dx12/summary.json)
+
+```powershell
+cargo build --release --locked -p engine-store --example baseline
+cargo build --release --locked -p engine-client --bin engine-client
+python -X utf8 -u tools/pressure/finite.py artifacts/runs/finite-fluid-pressure-local
+```
+
+## 方块与流体分层
+
+常规水和岩浆在驻留分段里使用独立液体层，每个液体槽占一字节，干分段无需该层。水源、流动等级及水下植物仍能通过兼容查询投影成现有素材和交互所需的状态。地形查询只返回方块，`World::water_presence` 则统一读取常规水和有限水，并保留未加载区域的未知结果。
+
+SQLite 版本 2 将液体种类及坐标写在地形索引之外，版本 1 的旧液体状态在读取后转换，保存时升级。精细有限水的存档版本 3 记录内部精度、待确认坐标和到期 Tick，读取原有每格 8 单位的有限水存档时按比例转换水量和账本。有限岩浆实验场使用版本 4，额外保存岩浆存量、回收、冷却和耗水账本。
+
+### 流体与耕地联测
+
+普通耕地通过 `World::water_presence` 检查同层两轴各 4 格。水稻用同一查询检查同层四个共边格。有限水结算后，耕地收到实际水格出现或消失的通知。湿润只读水的存在，进水与出水的水量账本由流体系统结算。
+
+回归覆盖跨分段回湿、斜角四格、第五格、不同高度、停止供水、开闸排空和 SQLite 重开。排空时灌溉状态按农业的原有节奏下降，补水当步恢复湿度 7。水稻在同层有水时可播种，高一格的水触发播种拒绝。种子 `1122` 的新主世界另跑通了装杯、饮水和栽培。 [联合回放](artifacts/runs/ecology-fluid-joined/verified.json) · [稻田水槽复拍](artifacts/runs/fluid-agriculture-review/irrigation.png)
+
 ## 本轮诊断样本
 
 本轮六阶段基线的工作区 76 项测试、格式和严格 Clippy 均通过。窗口回归使用独立存档完成，并用同一存档在 DX12 与 Vulkan 呈现、缩放和重开。
@@ -640,7 +842,7 @@ python -u tools/pressure/run.py artifacts/runs/flow-queue-next --group target --
 
 1. 出生时背包为空。HUD 上可看坐标。种子 1122 的出生点附近，`x=-6, z=1` 有树，`x=-3, z=2` 和 `x=-6, z=-5` 有外露石头。先采两个原木，制作木板、木棍、木镐，再用木镐采石。
 2. 制作石镐和熔炉。`x=4, z=2` 可采煤，`x=3, z=-2` 用石镐采铁矿。把熔炉放下，分别选铁矿与煤按 `E`，待产物栏出现铁锭后按 `R`。也可在加工中按 `F5` 并重开，检查库存、燃料与进度。
-3. 出生点周围的野草可获得种子。用石头与木棍做锄，选中它对草地或泥土按 `H`，再选种子对耕地按 `G`。约 24 秒后成熟，收获三份小麦可制作面包。
+3. 出生点周围的野草可获得种子。用石头与木棍做锄，选中它对草地或泥土按 `H`，再选种子对耕地按 `G`。湿地小麦约 24 秒成熟，干地约 40 秒，收获三份小麦可制作面包。
 
 ### 当前对照口径
 

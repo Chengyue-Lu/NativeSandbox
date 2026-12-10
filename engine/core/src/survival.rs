@@ -3,12 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AIR, ActiveStatus, Animal, AnimalKind, BenchWork, BinFacing, BlockEdit, BlockPosition,
-    BlockState, ControlAction, CraftingInventory, CraftingStation, DamageKind, DenseSection,
-    Furnace, Hopper, InventorySlot, Outcome, OutputBin, Player, Projectile, RayHit, Season,
-    SectionPosition, SeedLine, SleepHours, SleepSession, SlotAction, SmelterModule, SoundCue,
-    StatusKind, TerrainEdit, TerrainSurface, WORLD_DAY_TICKS, Weather, WeatherKind, World,
-    WorldSound,
+    AIR, ActiveStatus, Animal, AnimalKind, AnimalSound, BenchWork, BinFacing, BlockEdit,
+    BlockPosition, BlockState, ControlAction, CraftingInventory, CraftingStation, DamageKind,
+    DenseSection, Furnace, Hopper, InventorySlot, Outcome, OutputBin, Player, Projectile, RayHit,
+    Season, SectionPosition, SeedLine, SleepHours, SleepSession, SlotAction, SmelterModule,
+    SoundCue, StatusKind, TerrainEdit, TerrainPreview, TerrainSurface, WORLD_DAY_TICKS, Weather,
+    WeatherKind, World, WorldSound,
     camp::{CampTransfer, Campfire, CampfireView, PlacedJar, WaterPortions},
     ceramics::DryingWare,
     charcoal::{CharcoalPit, CharcoalView, PitTransfer, pit_log},
@@ -17,12 +17,13 @@ use crate::{
         DIRT, FARMLAND, FERN, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER,
         IRON_ORE, Inventory, Item, LAVA_SOURCE, LOG, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS,
         SAND, SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SNOW, SPRING, STONE,
-        STRIPPED_BIRCH_LOG, STRIPPED_LOG, Stack, TUFF, WILD_GRASS, catalog_items, is_flow,
-        is_flower, is_leaves, is_sapling, is_solid, plantable_soil, recipe_by_id,
-        replaceable_vegetation,
+        STRIPPED_BIRCH_LOG, STRIPPED_LOG, Stack, TUFF, WILD_GRASS, catalog_items,
+        farmland_moisture, is_degraded_farmland, is_farmland, is_flow, is_flower, is_leaves,
+        is_sapling, is_signal_wire, is_solid, plantable_soil, recipe_by_id, replaceable_vegetation,
     },
     crop::{CropKind, is_cultivated_crop, is_ripe_crop},
     environment::{Exposure, air_temperature, covered, radiant_heat, rain_reaches},
+    farmland::Farmland,
     fire::{self, FireActivity, FireTicks},
     fluid::{FluidActivity, FluidTicks},
     gravity::SandTicks,
@@ -73,6 +74,8 @@ struct WorldRules {
     signals: SignalTicks,
     #[serde(default, skip_serializing_if = "FireTicks::is_empty")]
     fire: FireTicks,
+    #[serde(default, skip_serializing_if = "Farmland::is_empty")]
+    farmland: Farmland,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,6 +141,10 @@ enum HeldSlot {
 struct Crop {
     position: BlockPosition,
     age: u16,
+    #[serde(default, skip_serializing_if = "zero_progress")]
+    growth_remainder: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    growth_half: bool,
     #[serde(default)]
     line: SeedLine,
     #[serde(default)]
@@ -151,6 +158,10 @@ struct Sapling {
     planted_at: Option<u64>,
     #[serde(default, rename = "age", skip_serializing_if = "Option::is_none")]
     legacy_age: Option<u64>,
+}
+
+fn zero_progress(value: &u8) -> bool {
+    *value == 0
 }
 
 impl Sapling {
@@ -179,8 +190,8 @@ impl Crop {
         }
     }
 
-    fn harvest(&self) -> Vec<Stack> {
-        cultivated_drops(self.line, self.age == self.line.crop.grow_ticks())
+    fn harvest(&self, degraded: bool) -> Vec<Stack> {
+        cultivated_drops(self.line, self.age == self.line.crop.grow_ticks(), degraded)
     }
 }
 
@@ -1042,6 +1053,13 @@ impl Survival {
             .map(|()| "")
     }
 
+    pub(crate) fn new_player(seed: u64) -> Self {
+        let mut survival = Self::new(seed);
+        *survival.inventory.slot_mut(BAG_SIZE - 1).unwrap() =
+            Some(Stack::new(Item::EmergencyRation, 1));
+        survival
+    }
+
     pub(crate) fn runtime_lab(stations: [BlockPosition; 2]) -> Self {
         let mut survival = Self::new(1122);
         for position in stations {
@@ -1402,8 +1420,9 @@ impl Survival {
         &self,
         player: Player,
         world: &World<DenseSection>,
+        tick: u64,
     ) -> Option<Animal> {
-        self.wildlife.target(player, world)
+        self.wildlife.target(player, world, tick)
     }
 
     pub(crate) fn tick_wildlife(
@@ -1413,6 +1432,7 @@ impl Survival {
         world: &World<DenseSection>,
         surface_at: impl Fn(i32, i32) -> Option<TerrainSurface>,
         held_slot: Option<usize>,
+        sounds: &mut Vec<WorldSound>,
     ) {
         let bait = self
             .crafting
@@ -1421,7 +1441,7 @@ impl Survival {
             .flatten();
         let eggs = self
             .wildlife
-            .track(self.seed, tick, player, world, surface_at, bait);
+            .track(self.seed, tick, player, world, surface_at, bait, sounds);
         for position in eggs {
             self.spawn_drop(position, Stack::new(Item::Egg, 1), 0);
         }
@@ -1595,11 +1615,13 @@ impl Survival {
                 .all(|f| world.block(f.position) == Some(f.block_state()) && f.valid())
             && self.crops.iter().all(|crop| {
                 crop.age <= crop.line.crop.grow_ticks()
+                    && crop.growth_remainder < 5
                     && crop.line.valid()
                     && crop.planted_at <= tick
                     && world.block(crop.position) == Some(crop.state())
-                    && offset(crop.position, -1).and_then(|below| world.block(below))
-                        == Some(FARMLAND)
+                    && offset(crop.position, -1)
+                        .and_then(|below| world.block(below))
+                        .is_some_and(is_farmland)
             })
             && self.drops.iter().all(|drop| {
                 drop.stack.valid()
@@ -1896,12 +1918,14 @@ impl Survival {
                     }),
                 SurvivalAction::Drop(slot) => self.drop_selected(slot, player, world),
                 SurvivalAction::ThrowStone(slot) => self.throw_stone(slot, player, world),
-                SurvivalAction::StrikeAnimal(id) => self.strike_animal(aim_player, world, id, None),
+                SurvivalAction::StrikeAnimal(id) => {
+                    self.strike_animal(aim_player, world, id, None, tick, sounds)
+                }
                 SurvivalAction::StrikeAnimalWith { id, slot } => {
-                    self.strike_animal(aim_player, world, id, Some(slot))
+                    self.strike_animal(aim_player, world, id, Some(slot), tick, sounds)
                 }
                 SurvivalAction::UseAnimal { id, slot } => {
-                    self.use_animal(aim_player, world, id, slot, tick)
+                    self.use_animal(aim_player, world, id, slot, tick, sounds)
                 }
                 SurvivalAction::SetSmelterModule(module) => self.set_smelter_module(module),
                 SurvivalAction::MineTarget {
@@ -1980,6 +2004,9 @@ impl Survival {
                 self.receive_items(unit.with_count(count))
             }
             ControlAction::SetSparseTrees(_) => Err("Terrain command requires the world host"),
+            ControlAction::SetWaterFeed { .. }
+            | ControlAction::SetWaterOutlet { .. }
+            | ControlAction::PourFiniteLava { .. } => Err("Water command requires the world host"),
             ControlAction::SetBinLids { .. } => Err("Bin command requires the world host"),
             ControlAction::SetStatusPreview(_) => Err("Status command requires the world clock"),
         }
@@ -2029,6 +2056,7 @@ impl Survival {
         match edit {
             TerrainEdit::Set(edit)
                 if terrain(edit.state)
+                    && world.accepts_terrain_edit(edit)
                     && edit.state != state
                     && !(is_solid(edit.state) && player.overlaps(position)) =>
             {
@@ -2223,7 +2251,10 @@ impl Survival {
             let ware = self.drying_ware.remove(index);
             vec![Stack::new(ware.item, 1).with_drying_ticks(ware.elapsed)]
         } else if let Some(crop) = self.crops.iter().find(|crop| crop.position == block) {
-            crop.harvest()
+            let degraded = offset(block, -1)
+                .and_then(|at| world.block(at))
+                .is_some_and(is_degraded_farmland);
+            crop.harvest(degraded)
         } else if self.crafting.is_stone_age()
             && let Some(drops) = self.opening_drops(block, state, tool)
         {
@@ -2269,12 +2300,12 @@ impl Survival {
                 produce.push(Stack::new(Item::StrawBed, 1));
             }
         }
-        if state == FARMLAND
+        if is_farmland(state)
             && let Some(above) = offset(block, 1)
             && let Some(index) = self.crops.iter().position(|crop| crop.position == above)
         {
             let crop = self.crops.remove(index);
-            produce.extend(crop.harvest());
+            produce.extend(crop.harvest(is_degraded_farmland(state)));
             edits.push(BlockEdit {
                 position: above,
                 state: AIR,
@@ -2432,16 +2463,18 @@ impl Survival {
         world: &World<DenseSection>,
         id: u64,
         slot: Option<usize>,
+        tick: u64,
+        sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
-        let animal = self
-            .target_animal(player, world)
+        let target = self
+            .target_animal(player, world, tick)
             .filter(|animal| animal.id == id)
             .ok_or("Animal is out of reach")?;
         let stone_age = self.crafting.is_stone_age();
-        if stone_age && animal.kind == AnimalKind::Fish {
+        if stone_age && target.kind == AnimalKind::Fish {
             return Err("Use a stone fishing spear on the fish");
         }
-        let sheep_tool = if stone_age && animal.kind == AnimalKind::Sheep {
+        let sheep_tool = if stone_age && target.kind == AnimalKind::Sheep {
             Some(
                 slot.filter(|&slot| {
                     self.inventory
@@ -2453,16 +2486,19 @@ impl Survival {
         } else {
             None
         };
-        if let Some(animal) = self.wildlife.strike(id) {
+        if let Some(animal) = self.wildlife.strike(id, tick) {
             let item = if let Some(slot) = sheep_tool {
                 self.inventory.wear(slot);
                 Item::BoneInMutton
             } else {
                 animal.kind.meat()
             };
-            self.spawn_drop(animal.position, Stack::new(item, 1), 10);
+            sounds.push(animal.sound(tick, AnimalSound::Death));
+            let at = BlockPosition(animal.center_at(tick).map(|value| value.floor() as i32));
+            self.spawn_drop(at, Stack::new(item, 1), 10);
             return Ok("Animal harvested");
         }
+        sounds.push(target.sound(tick, AnimalSound::Hurt));
         Ok("Animal hit")
     }
 
@@ -2473,9 +2509,10 @@ impl Survival {
         id: u64,
         slot: usize,
         tick: u64,
+        sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
         let animal = self
-            .target_animal(player, world)
+            .target_animal(player, world, tick)
             .filter(|animal| animal.id == id)
             .ok_or("Animal is out of reach")?;
         let item = self
@@ -2487,7 +2524,7 @@ impl Survival {
             (AnimalKind::Fish, Item::StoneFishingSpear) if self.crafting.is_stone_age() => {
                 let fish = self
                     .wildlife
-                    .strike(id)
+                    .strike(id, tick)
                     .ok_or("Fish is no longer in reach")?;
                 self.inventory.wear(slot);
                 self.spawn_drop(fish.position, Stack::new(Item::Fish, 1), 10);
@@ -2506,6 +2543,7 @@ impl Survival {
                     return Err("Cow is not ready to milk");
                 }
                 self.inventory = trial;
+                sounds.push(animal.sound(tick, AnimalSound::Milk));
                 Ok("Milk collected")
             }
             (AnimalKind::Sheep, Item::Shears) => {
@@ -2513,7 +2551,9 @@ impl Survival {
                     return Err("Sheep is not ready to shear");
                 }
                 self.inventory.wear(slot);
-                self.spawn_drop(animal.position, Stack::new(Item::Wool, 1), 10);
+                let at = BlockPosition(animal.center_at(tick).map(|value| value.floor() as i32));
+                self.spawn_drop(at, Stack::new(Item::Wool, 1), 10);
+                sounds.push(animal.sound(tick, AnimalSound::Shear));
                 Ok("Wool trimmed")
             }
             (kind, item) if kind.feed() == Some(item) => {
@@ -2926,6 +2966,9 @@ impl Survival {
             return Err("This needs a level surface");
         }
         let edit = BlockEdit { position, state };
+        if !world.accepts_terrain_edit(edit) {
+            return Err("Placement would overlap the finite water layer");
+        }
         self.rules.apply(world, changed, &[edit]);
         if let Some(index) = patched_kiln {
             self.kilns[index].patch(position);
@@ -3121,7 +3164,7 @@ impl Survival {
             .and_then(Stack::seed_line)
             .ok_or("Select seeds")?;
         let position = offset(block, 1).ok_or("World boundary")?;
-        if world.block(block) != Some(FARMLAND) || world.block(position) != Some(AIR) {
+        if !world.block(block).is_some_and(is_farmland) || world.block(position) != Some(AIR) {
             return Err("Aim at empty farmland");
         }
         if line.crop == CropKind::Rice && !rice_has_water(world, block) {
@@ -3130,6 +3173,8 @@ impl Survival {
         let crop = Crop {
             position,
             age: 0,
+            growth_remainder: 0,
+            growth_half: false,
             line,
             planted_at: tick,
         };
@@ -3462,6 +3507,7 @@ impl Survival {
         self.rules.signals.sections_loaded(added);
         for position in self.rules.sand.tick(player, world, changed) {
             self.rules.terrain_changed(world, changed, position);
+            self.rules.fluid.outlet_topology_changed(position, world);
         }
         let (edits, activity) = self
             .rules
@@ -3469,7 +3515,7 @@ impl Survival {
             .updates(world, tick, |position| player.overlaps(position));
         let mut closest = [None; 2];
         for edit in &edits {
-            let (index, cue) = if matches!(edit.state, COBBLESTONE | OBSIDIAN | STONE) {
+            let (index, cue) = if edit.state == COBBLESTONE {
                 (0, SoundCue::Fizz)
             } else if !self.rules.fire.is_empty()
                 && FluidKind::at(edit.state) == Some(FluidKind::Water)
@@ -3513,6 +3559,11 @@ impl Survival {
                     .replace(position, world.block(position) == Some(FIRE));
             }
             self.rules.terrain_changed(world, changed, position);
+            if world.block(position).is_some_and(|state| {
+                !is_signal_wire(state) && !matches!(state, ACTUATOR | ACTUATOR_ON)
+            }) {
+                self.rules.fluid.outlet_topology_changed(position, world);
+            }
         }
         (activity, fire)
     }
@@ -3523,6 +3574,10 @@ impl Survival {
 
     pub(crate) fn observe_fluid_profile(&self, activity: &mut FluidActivity) {
         self.rules.fluid.observe(activity);
+    }
+
+    pub(crate) fn fluid_sections_evicted(&mut self) {
+        self.rules.fluid.clear_incoming();
     }
 
     fn grow_saplings(
@@ -3628,19 +3683,34 @@ impl Survival {
             hopper_moves,
             ..Default::default()
         };
-        let growing_tick =
-            !self.climate_enabled || Season::at(tick) != Season::Winter || tick.is_multiple_of(2);
-        for crop in self.crops.iter_mut().filter(|_| growing_tick) {
+        let winter = self.climate_enabled && Season::at(tick) == Season::Winter;
+        for crop in &mut self.crops {
+            let soil = offset(crop.position, -1);
             if crop.age == crop.line.crop.grow_ticks()
                 || (crop.line.crop == CropKind::Rice
-                    && !offset(crop.position, -1).is_some_and(|soil| rice_has_water(world, soil)))
+                    && !soil.is_some_and(|soil| rice_has_water(world, soil)))
             {
                 continue;
             }
             let before = crop.state();
             let visual_before = crop.visual_stage();
-            crop.age = (crop.age + crop_growth(self.seed, crop.position, tick))
-                .min(crop.line.crop.grow_ticks());
+            let moisture = soil
+                .and_then(|at| world.block(at))
+                .and_then(farmland_moisture)
+                .unwrap_or(0);
+            let rate = match moisture {
+                _ if crop.line.crop == CropKind::Rice => 5,
+                0 => 3,
+                1..=3 => 4,
+                _ => 5,
+            };
+            // Saved remainders are in fifths; winter can also leave a half unit.
+            let progress = u16::from(crop.growth_remainder) * 2
+                + u16::from(crop.growth_half)
+                + rate * if winter { 1 } else { 2 };
+            crop.age = (crop.age + progress / 10).min(crop.line.crop.grow_ticks());
+            crop.growth_remainder = (progress % 10 / 2) as u8;
+            crop.growth_half = progress % 2 != 0;
             if before != crop.state() {
                 self.rules.apply(
                     world,
@@ -3795,11 +3865,12 @@ impl Survival {
             let mut touching_fire = false;
             for block in player.body_blocks() {
                 if let Some(state) = world.block(block) {
-                    wet |= FluidKind::at(state) == Some(FluidKind::Water);
+                    let fluid = world.fluid_at(block).map(crate::FluidState::kind);
+                    wet |= fluid == Some(FluidKind::Water);
                     touching_fire |= state == FIRE
                         || crate::content::lit_campfire(state)
                         || state == crate::content::CHARCOAL_LIT
-                        || FluidKind::at(state) == Some(FluidKind::Lava);
+                        || fluid == Some(FluidKind::Lava);
                 }
             }
             let burn = self.vitals.tick_fire(wet, touching_fire);
@@ -3823,17 +3894,32 @@ impl Survival {
         }
         activity
     }
-}
 
-fn crop_growth(seed: u64, position: BlockPosition, tick: u64) -> u16 {
-    // One seeded sample per two ticks keeps the nominal duration consistent across boundaries.
-    let [x, y, z] = position.0;
-    let sample = crate::terrain::hash(
-        seed ^ (y as u64).rotate_left(17) ^ (tick / 2).wrapping_mul(0x9e3779b97f4a7c15),
-        x,
-        z,
-    );
-    if sample & 1 == tick & 1 { 2 } else { 0 }
+    pub(crate) fn restore_farmland(
+        &mut self,
+        blocks: &BTreeSet<BlockPosition>,
+    ) -> Result<(), &'static str> {
+        self.rules.farmland.restore(blocks)
+    }
+
+    pub(crate) fn tick_farmland(
+        &mut self,
+        tick: u64,
+        terrain: Option<TerrainPreview<'_>>,
+        water_presence_changed: &[BlockPosition],
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) {
+        let rain_terrain = terrain.filter(|_| self.climate_enabled);
+        self.rules
+            .farmland
+            .notice_water_presence(water_presence_changed);
+        let edits = self
+            .rules
+            .farmland
+            .tick(world, tick, self.seed, rain_terrain);
+        self.rules.apply(world, changed, &edits);
+    }
 }
 
 fn offset(block: BlockPosition, y: i32) -> Option<BlockPosition> {
@@ -3866,9 +3952,23 @@ impl WorldRules {
         changed: &mut BTreeSet<SectionPosition>,
         edits: &[BlockEdit],
     ) {
+        self.farmland.notice(world, edits);
+        // Water level changes use local notices. A changed barrier can redirect more distant flow.
+        let outlet_changes: Vec<_> = edits
+            .iter()
+            .filter_map(|edit| {
+                let before = world.block(edit.position)?;
+                let barrier =
+                    |state| FluidKind::at(state).is_none() && !matches!(state, AIR | FIRE);
+                (barrier(before) != barrier(edit.state)).then_some(edit.position)
+            })
+            .collect();
         self.sand.apply(world, changed, edits);
         for edit in edits {
             self.terrain_changed(world, changed, edit.position);
+        }
+        for position in outlet_changes {
+            self.fluid.outlet_topology_changed(position, world);
         }
     }
 
@@ -3901,24 +4001,24 @@ impl WorldRules {
     }
 }
 
-fn cultivated_drops(line: SeedLine, ripe: bool) -> Vec<Stack> {
+fn cultivated_drops(line: SeedLine, ripe: bool, degraded: bool) -> Vec<Stack> {
     if !ripe {
         return vec![Stack::seeds(line, 1)];
     }
-    let count = 1 + u16::from(line.abundant);
+    let count = 1 + u16::from(line.abundant && !degraded);
     let produce = if line.crop == CropKind::Soybean {
         Stack::soybean(line, count)
     } else {
         Stack::new(line.crop.produce(), count)
     };
-    vec![produce, Stack::seeds(line, 2)]
+    vec![produce, Stack::seeds(line, if degraded { 1 } else { 2 })]
 }
 
 fn rice_has_water(world: &World<DenseSection>, farmland: BlockPosition) -> bool {
     [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
         .into_iter()
         .filter_map(|offset| farmland.checked_offset(offset))
-        .any(|neighbor| world.block(neighbor).and_then(FluidKind::at) == Some(FluidKind::Water))
+        .any(|neighbor| world.water_presence(neighbor) == Some(true))
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
@@ -3949,6 +4049,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         return Ok(cultivated_drops(
             SeedLine::standard(crop),
             is_ripe_crop(state),
+            false,
         ));
     }
     if let Some(tree) = tree_for(state) {
@@ -3957,7 +4058,8 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     let item = match state {
         STONE | ANDESITE | TUFF => Item::Stone,
         COBBLESTONE => Item::Cobblestone,
-        DIRT | GRASS | FARMLAND => Item::Dirt,
+        DIRT | GRASS => Item::Dirt,
+        state if is_farmland(state) => Item::Dirt,
         SAND => Item::Sand,
         LOG => Item::Log,
         BIRCH_LOG => Item::BirchLog,
@@ -4131,7 +4233,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             Part::one(Tool, Item::Hoe, 1),
         ];
         parts.extend(
-            cultivated_drops(SeedLine::standard(crop), true)
+            cultivated_drops(SeedLine::standard(crop), true, false)
                 .into_iter()
                 .map(|stack| Part::one(Product, stack.item, stack.count)),
         );
@@ -4505,7 +4607,7 @@ mod tests {
         assert_eq!(world.block(root), Some(crate::content::SOYBEAN_CROP));
         assert_eq!(survival.crops[0].line, line);
         survival.crops[0].age = CropKind::Soybean.grow_ticks();
-        assert_eq!(survival.crops[0].harvest()[1].seed_line(), Some(line));
+        assert_eq!(survival.crops[0].harvest(false)[1].seed_line(), Some(line));
         assert_eq!(survival.inventory.deposit(Stack::new(Item::Hoe, 1)), 0);
         assert!(
             survival
@@ -4557,6 +4659,44 @@ mod tests {
             survival
                 .sow(HeldSlot::Bag(0), soil, 2, &mut world, &mut changed)
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn rice_accepts_independent_water_at_a_same_level_face_only() {
+        let soil = BlockPosition([4, 1, 4]);
+        let beside = BlockPosition([5, 1, 4]);
+        let above = BlockPosition([5, 2, 4]);
+        let mut world = World::new([soil.split().0]);
+        world
+            .apply(&[BlockEdit {
+                position: soil,
+                state: FARMLAND,
+            }])
+            .unwrap();
+        let mut survival = Survival::new(1122);
+        let line = SeedLine::standard(CropKind::Rice);
+        survival.inventory.deposit(Stack::seeds(line, 1));
+        let mut changed = BTreeSet::new();
+        for (water, expected) in [(above, false), (beside, true)] {
+            world
+                .restore_finite_water(crate::FiniteWaterSnapshot {
+                    volumes: vec![(water, crate::MIN_FLOWING_WATER)],
+                    supplied: u64::from(crate::MIN_FLOWING_WATER),
+                    ..crate::FiniteWaterSnapshot::default()
+                })
+                .unwrap();
+            assert_eq!(world.terrain_block(water), Some(AIR));
+            assert_eq!(
+                survival
+                    .sow(HeldSlot::Bag(0), soil, 1, &mut world, &mut changed)
+                    .is_ok(),
+                expected
+            );
+        }
+        assert_eq!(
+            world.finite_water().unwrap().balance().stored,
+            u64::from(crate::MIN_FLOWING_WATER)
         );
     }
 
@@ -5074,14 +5214,100 @@ mod tests {
     }
 
     #[test]
-    fn crop_growth_keeps_its_seeded_duration_on_both_sides_of_a_section() {
-        for x in [-1, 0, 15, 16] {
-            let position = BlockPosition([x, 2, 7]);
-            let growth: u16 = (0..u64::from(GROW_TICKS))
-                .map(|tick| crop_growth(1122, position, tick))
-                .sum();
-            assert_eq!(growth, GROW_TICKS);
+    fn same_conditions_ripen_at_the_same_elapsed_tick() {
+        use crate::content::FARMLAND_WET;
+        for (seed, x, planted_at, duration) in [
+            (42, -1, 0, 480),
+            (1122, 0, 1, 480),
+            (42, 15, 24 * WORLD_DAY_TICKS, 960),
+            (1122, 16, 24 * WORLD_DAY_TICKS + 1, 960),
+        ] {
+            let soil = BlockPosition([x, 1, 7]);
+            let plant = offset(soil, 1).unwrap();
+            let mut world = World::new([soil.split().0]);
+            let mut mode = Survival::new(seed);
+            mode.climate_enabled = true;
+            mode.crops.push(Crop {
+                position: plant,
+                age: 0,
+                growth_remainder: 0,
+                growth_half: false,
+                line: SeedLine::default(),
+                planted_at,
+            });
+            world
+                .apply(&[
+                    BlockEdit {
+                        position: soil,
+                        state: FARMLAND_WET,
+                    },
+                    BlockEdit {
+                        position: plant,
+                        state: mode.crops[0].state(),
+                    },
+                ])
+                .unwrap();
+            let player = crate::Game::courtyard().player();
+            let mut changed = BTreeSet::new();
+            let last_tick = planted_at + duration - 1;
+            for tick in planted_at..last_tick {
+                mode.tick(tick, player, &mut world, &mut changed);
+            }
+            assert_eq!(mode.crops[0].age, GROW_TICKS - 1);
+            mode.tick(last_tick, player, &mut world, &mut changed);
+            assert_eq!(mode.crops[0].age, GROW_TICKS);
+            assert_eq!(world.block(plant), Some(crate::content::RIPE_CROP));
         }
+    }
+
+    #[test]
+    fn soil_moisture_sets_growth_rate_and_degradation_sets_yield() {
+        use crate::content::{DEGRADED_FARMLAND, FARMLAND_DAMP, FARMLAND_WET};
+        let soil = BlockPosition([7, 1, 7]);
+        let plant = offset(soil, 1).unwrap();
+        for (state, expected) in [
+            (FARMLAND, 60),
+            (FARMLAND_DAMP, 80),
+            (FARMLAND_WET, 100),
+            (DEGRADED_FARMLAND + 7, 100),
+        ] {
+            let mut world = World::new([soil.split().0]);
+            let mut mode = Survival::new(1122);
+            let crop = Crop {
+                position: plant,
+                age: 0,
+                growth_remainder: 0,
+                growth_half: false,
+                line: SeedLine::default(),
+                planted_at: 0,
+            };
+            world
+                .apply(&[
+                    BlockEdit {
+                        position: soil,
+                        state,
+                    },
+                    BlockEdit {
+                        position: plant,
+                        state: crop.state(),
+                    },
+                ])
+                .unwrap();
+            mode.crops.push(crop);
+            let player = crate::Game::courtyard().player();
+            let mut changed = BTreeSet::new();
+            for tick in 0..100 {
+                mode.tick(tick, player, &mut world, &mut changed);
+            }
+            assert_eq!(mode.crops[0].age, expected);
+        }
+        let mut line = SeedLine::default();
+        line.abundant = true;
+        let normal = cultivated_drops(line, true, false);
+        let degraded = cultivated_drops(line, true, true);
+        assert_eq!((normal[0].count, normal[1].count), (2, 2));
+        assert_eq!((degraded[0].count, degraded[1].count), (1, 1));
+        assert_eq!(degraded[1].seed_line(), Some(line));
     }
 
     #[test]
@@ -5161,6 +5387,44 @@ mod tests {
         assert_eq!(world.block(wire), Some(SIGNAL_WIRE));
         assert_eq!(world.block(actuator), Some(ACTUATOR));
         assert_eq!(world.block(destination), Some(STONE));
+    }
+
+    #[test]
+    fn opening_a_gate_reaches_idle_water_across_the_storage_boundary() {
+        let source = BlockPosition([15, 2, 6]);
+        let east = BlockPosition([16, 2, 6]);
+        let west = BlockPosition([14, 2, 6]);
+        let gate = BlockPosition([18, 1, 6]);
+        let mut world = World::<DenseSection>::new([source.split().0, east.split().0]);
+        let mut floor: Vec<_> = (9..=21)
+            .flat_map(|x| {
+                (0..=12).map(move |z| BlockEdit {
+                    position: BlockPosition([x, 1, z]),
+                    state: STONE,
+                })
+            })
+            .collect();
+        floor.push(BlockEdit {
+            position: source,
+            state: SPRING,
+        });
+        world.apply(&floor).unwrap();
+        let mut survival = Survival::new(1122);
+        let player = Game::runtime_lab().player();
+        let mut changed = BTreeSet::new();
+        survival.rules.apply(
+            &mut world,
+            &mut changed,
+            &[BlockEdit {
+                position: gate,
+                state: AIR,
+            }],
+        );
+        for tick in 1..=5 {
+            survival.tick_world_rules(tick, player, &mut world, &mut changed, &[], &mut Vec::new());
+        }
+        assert_eq!(world.block(east), Some(FluidKind::Water.flow_state(7)));
+        assert_eq!(world.block(west), Some(AIR));
     }
 
     #[test]
@@ -5328,6 +5592,8 @@ mod tests {
             let crop = Crop {
                 position,
                 age,
+                growth_remainder: 0,
+                growth_half: false,
                 line: SeedLine::default(),
                 planted_at: 0,
             };

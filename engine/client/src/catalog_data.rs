@@ -242,6 +242,11 @@ pub(crate) const GROUPS: &[Group] = &[
         section: 4,
         label: "食物与饮水",
         items: &[
+            (
+                Item::EmergencyRation,
+                "应急口粮",
+                "Emergency ration biscuit 饼干",
+            ),
             (Item::Bread, "面包", "Bread"),
             (Item::Porridge, "麦粥", ""),
             (Item::RicePorridge, "米粥", "稻米 米饭"),

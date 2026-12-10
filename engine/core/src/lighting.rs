@@ -2,8 +2,8 @@ use crate::{
     BlockPosition, BlockState, DenseSection, Game, SECTION_EDGE, SectionPosition, TerrainPreview,
     WORLD_DAY_TICKS, Weather, World,
     content::{
-        self, FARMLAND, FIRE, FROSTED_GLASS, FURNACE, FluidKind, GLASS, GLASS_PANE, HOPPER, ICE,
-        LAMP, MODULE_SMELTER, OUTPUT_BIN, SNOW, TORCH, WOOD_SLAB,
+        self, FIRE, FROSTED_GLASS, FURNACE, FluidKind, GLASS, GLASS_PANE, HOPPER, ICE, LAMP,
+        MODULE_SMELTER, OUTPUT_BIN, SNOW, TORCH, WOOD_SLAB,
     },
 };
 
@@ -54,9 +54,9 @@ fn opacity(state: BlockState) -> u8 {
         | HOPPER
         | WOOD_SLAB
         | SNOW
-        | FARMLAND
         | content::FARM_TABLE
         | content::STONE_MORTAR => 0,
+        state if content::is_farmland(state) => 0,
         ICE => 1,
         state if content::is_leaves(state) => 1,
         state if FluidKind::at(state).is_some() => 1,
@@ -70,7 +70,7 @@ pub fn blocks_light(state: BlockState) -> bool {
 }
 
 fn covers_bottom(state: BlockState) -> bool {
-    matches!(state, WOOD_SLAB | SNOW | FARMLAND)
+    matches!(state, WOOD_SLAB | SNOW) || content::is_farmland(state)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -147,6 +147,7 @@ pub fn sky_columns(
             break;
         };
         let data = page.states();
+        let fluids = world.section_fluids(pos);
         for y in (low..=high).rev() {
             let offset = (y - y0) as usize * SKY_COLUMN_COUNT;
             for z in 0..width {
@@ -155,7 +156,10 @@ pub fn sky_columns(
                     if !open[index] {
                         continue;
                     }
-                    let state = data[offset + index];
+                    let slot = offset + index;
+                    let state = fluids
+                        .and_then(|layer| layer[slot])
+                        .map_or(data[slot], |fluid| fluid.project(data[slot]));
                     let cutoff = if opacity(state) != 0 {
                         y + 1
                     } else if covers_bottom(state) {

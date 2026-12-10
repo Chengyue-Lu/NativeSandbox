@@ -137,9 +137,9 @@ impl Cartography {
                 let mut surface = [None; TILE_COLUMNS];
                 let mut missing = TILE_COLUMNS;
                 for position in sections.into_iter().rev() {
-                    let section = world.section(position).expect("a resident section");
+                    let section = world.section_states(position).expect("a resident section");
                     let base = position.origin().0[1];
-                    for (offset, &state) in section.states().iter().enumerate().rev() {
+                    for (offset, state) in section.enumerate().rev() {
                         let column = offset % TILE_COLUMNS;
                         if surface[column].is_none()
                             && state != AIR
@@ -209,7 +209,8 @@ fn surface_color(state: BlockState) -> [u8; 3] {
             LEAVES => [50, 95, 63],
             GRASS => [99, 133, 78],
             SAND => [202, 175, 120],
-            DIRT | COARSE_DIRT | PODZOL | FARMLAND | MUD => [126, 95, 68],
+            DIRT | COARSE_DIRT | PODZOL | MUD => [126, 95, 68],
+            state if is_farmland(state) => [126, 95, 68],
             LOG
             | PLANKS
             | WOOD_SLAB

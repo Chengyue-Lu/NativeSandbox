@@ -673,7 +673,12 @@ impl Player {
                                 [0.0; 3],
                                 [
                                     1.0,
-                                    liquid_height(world, block, state, FluidKind::Water),
+                                    liquid_height(
+                                        world,
+                                        block,
+                                        FluidKind::Water,
+                                        FluidKind::Water.strength(state) as u8,
+                                    ),
                                     1.0,
                                 ],
                             ]
@@ -745,26 +750,28 @@ pub(crate) fn aim_at_shape(
 
 fn liquid_at(world: &World<DenseSection>, point: [f32; 3]) -> Option<FluidKind> {
     let pos = BlockPosition(point.map(|axis| axis.floor() as i32));
-    let state = world.block(pos)?;
-    let kind = FluidKind::at(state)?;
-    (point[1] < pos.0[1] as f32 + liquid_height(world, pos, state, kind)).then_some(kind)
+    let fluid = world.fluid_at(pos)?;
+    (point[1] < pos.0[1] as f32 + liquid_height(world, pos, fluid.kind(), fluid.level()))
+        .then_some(fluid.kind())
 }
 
 fn liquid_height(
     world: &World<DenseSection>,
     pos: BlockPosition,
-    state: crate::BlockState,
     kind: FluidKind,
+    level: u8,
 ) -> f32 {
     if pos
         .checked_offset([0, 1, 0])
-        .and_then(|p| world.block(p))
-        .and_then(FluidKind::at)
+        .and_then(|p| world.fluid_at(p))
+        .map(crate::FluidState::kind)
         == Some(kind)
     {
         1.0
+    } else if let Some((_, units)) = world.finite_water().and_then(|liquid| liquid.liquid(pos)) {
+        f32::from(units) / f32::from(crate::WATER_CAPACITY)
     } else {
-        (kind.strength(state) + 3) as f32 / 9.0
+        f32::from(level + 3) / 9.0
     }
 }
 

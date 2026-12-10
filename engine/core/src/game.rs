@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AIR, BlockEdit, BlockPosition, BlockState, DamageKind, DenseSection, Motion, Player, RELAY,
-    RayHit, SECTION_BLOCKS, SECTION_MATERIALS, SectionIndex, SectionPosition, SectionStorage,
-    SmelterModule, Survival, SurvivalAction, World, WorldBounds, block_name,
+    AIR, BlockEdit, BlockPosition, BlockState, DamageKind, DenseSection, FiniteWaterSnapshot,
+    Motion, Player, RELAY, RayHit, SECTION_BLOCKS, SECTION_MATERIALS, SectionIndex,
+    SectionPosition, SectionStorage, SmelterModule, Survival, SurvivalAction, World, WorldBounds,
+    block_name,
     content::{
         FROSTED_GLASS, FURNACE, FluidKind, HOPPER, Item, LAMP, MODULE_SMELTER, OUTPUT_BIN, STONE,
         is_solid,
@@ -35,6 +36,18 @@ pub enum ControlAction {
     DeployModuleSmelter(BlockPosition),
     SetSparseTrees(bool),
     SetStatusPreview(u16),
+    SetWaterFeed {
+        position: BlockPosition,
+        units: u8,
+    },
+    SetWaterOutlet {
+        position: BlockPosition,
+        open: bool,
+    },
+    PourFiniteLava {
+        position: BlockPosition,
+        units: u8,
+    },
     EditTerrain(TerrainEdit),
     GiveDirectItem {
         item: Item,
@@ -84,6 +97,7 @@ pub enum SoundCue {
     Burp,
     Fizz,
     Quench,
+    Animal(crate::AnimalKind, crate::AnimalSound),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,6 +108,7 @@ pub struct WorldSound {
 
 pub struct GameStep {
     pub changed_sections: BTreeSet<SectionPosition>,
+    pub water_presence_changed: Vec<BlockPosition>,
     pub added_sections: Vec<SectionPosition>,
     pub removed_sections: Vec<SectionPosition>,
     pub outcomes: Vec<Outcome>,
@@ -474,6 +489,7 @@ pub struct GameSnapshot {
     pub sections: BTreeMap<SectionPosition, Vec<BlockState>>,
     pub survival: Option<Survival>,
     pub stream: Option<StreamState>,
+    pub finite_water: Option<FiniteWaterSnapshot>,
 }
 
 pub struct Game {
@@ -546,7 +562,7 @@ impl Game {
 
     pub fn survival_world(seed: u64) -> Self {
         let (world, player) = terrain::generate(seed);
-        let mut survival = Survival::new(seed);
+        let mut survival = Survival::new_player(seed);
         survival.init_spawn(player);
         Self {
             world,
@@ -619,7 +635,11 @@ impl Game {
             player
         };
         world.track_edits();
-        let mut survival = Survival::new(seed);
+        let mut survival = if generator_version == STONE_AGE_GENERATOR_VERSION {
+            Survival::new(seed)
+        } else {
+            Survival::new_player(seed)
+        };
         if generator_version >= WILD_CROPS_GENERATOR_VERSION {
             survival.use_wild_seed_sources();
         }
@@ -784,7 +804,7 @@ impl Game {
     pub fn target_animal(&self) -> Option<crate::Animal> {
         self.survival
             .as_ref()?
-            .target_animal(self.player, &self.world)
+            .target_animal(self.player, &self.world, self.tick)
     }
 
     /// Positions a camera in a streamed fixture and loads the pages needed for a replay frame.
@@ -840,6 +860,7 @@ impl Game {
     }
 
     pub fn enable_fluid_profile(&mut self) {
+        self.world.enable_finite_fluid_profile();
         if let Some(survival) = &mut self.survival {
             survival.enable_fluid_profile(self.tick);
         }
@@ -968,6 +989,27 @@ impl Game {
                             mode.set_status_preview(self.tick.saturating_add(1), duration)
                         }),
                 ),
+                Action::Control(ControlAction::SetWaterFeed { position, units }) => {
+                    Outcome::Control(
+                        self.world
+                            .set_water_feed(position, units)
+                            .map(|()| "Water feed set"),
+                    )
+                }
+                Action::Control(ControlAction::SetWaterOutlet { position, open }) => {
+                    Outcome::Control(
+                        self.world
+                            .set_water_outlet(position, open)
+                            .map(|()| "Water outlet set"),
+                    )
+                }
+                Action::Control(ControlAction::PourFiniteLava { position, units }) => {
+                    Outcome::Control(
+                        self.world
+                            .pour_finite_lava(position, units, &mut changed_sections)
+                            .map(|()| "Lava poured"),
+                    )
+                }
                 Action::Control(ControlAction::SetBinLids {
                     open,
                     shard,
@@ -1016,6 +1058,39 @@ impl Game {
             }
             outcomes.push(outcome);
         }
+        let finite = self.world.step_finite_water(
+            self.tick,
+            |position| self.player.overlaps(position),
+            &mut changed_sections,
+        );
+        for kind in finite.changed.values() {
+            match kind {
+                FluidKind::Water => fluids.water += 1,
+                FluidKind::Lava => fluids.lava += 1,
+            }
+        }
+        fluids.rock += finite.rocks.len();
+        fluids.finite = finite.profile;
+        let distance = |position: BlockPosition| {
+            position
+                .0
+                .into_iter()
+                .zip(self.player.feet)
+                .map(|(cell, feet)| (cell as f32 + 0.5 - feet).powi(2))
+                .sum::<f32>()
+        };
+        if let Some(position) = finite
+            .rocks
+            .into_iter()
+            .filter(|&at| distance(at) < 16.0 * 16.0)
+            .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+        {
+            sounds.push(WorldSound {
+                position,
+                cue: SoundCue::Fizz,
+            });
+        }
+        let water_presence_changed = finite.wetness_changed;
         if self.relay_enabled {
             for count in self.relays.values_mut() {
                 *count = count.saturating_add(1);
@@ -1025,6 +1100,17 @@ impl Game {
             .survival
             .as_mut()
             .map_or_else(Default::default, |survival| {
+                let terrain = self.stream.as_ref().map(|stream| TerrainPreview {
+                    stream,
+                    seed: survival.seed(),
+                });
+                survival.tick_farmland(
+                    self.tick,
+                    terrain,
+                    &water_presence_changed,
+                    &mut self.world,
+                    &mut changed_sections,
+                );
                 survival.tick(
                     self.tick,
                     self.player,
@@ -1049,6 +1135,7 @@ impl Game {
                 &self.world,
                 surface,
                 motion.held_slot,
+                &mut sounds,
             );
             mode.tick_snow(
                 self.tick,
@@ -1066,7 +1153,7 @@ impl Game {
         let drops_spawned = drops_after.0.wrapping_sub(drops_before.0) as usize;
         let mut removed_sections = Vec::new();
         if let (Some(stream), Some(survival), Some(center)) =
-            (&mut self.stream, &self.survival, center)
+            (&mut self.stream, &mut self.survival, center)
         {
             stream.retained.extend(
                 self.world
@@ -1077,6 +1164,9 @@ impl Game {
             let next_center = stream_center(self.player);
             if next_center != center {
                 removed_sections = stream.evict_sections(&mut self.world, survival, next_center);
+                if !removed_sections.is_empty() {
+                    survival.fluid_sections_evicted();
+                }
             }
         }
         if let Some(survival) = &self.survival {
@@ -1085,6 +1175,7 @@ impl Game {
         self.tick = self.tick.saturating_add(1);
         GameStep {
             changed_sections,
+            water_presence_changed,
             added_sections,
             removed_sections,
             outcomes,
@@ -1154,6 +1245,9 @@ impl Game {
             }
             _ => unreachable!(),
         };
+        if !self.world.accepts_terrain_edit(edit) {
+            return Outcome::BlockedPlacement;
+        }
         changed.extend(self.world.apply(&[edit]).expect("target already validated"));
         if edit.state == RELAY {
             self.relays.insert(edit.position, 0);
@@ -1198,6 +1292,7 @@ impl Game {
             sections,
             survival: self.survival.clone(),
             stream: self.stream.clone(),
+            finite_water: self.world.finite_water().map(crate::FiniteWater::snapshot),
         }
     }
 
@@ -1210,7 +1305,11 @@ impl Game {
             sections,
             mut survival,
             mut stream,
+            finite_water,
         } = snapshot;
+        if finite_water.is_some() && stream.is_some() {
+            return Err("finite water labs use fixed resident worlds");
+        }
         if sections.is_empty()
             || player
                 .feet
@@ -1281,6 +1380,7 @@ impl Game {
         let mut found_relays = BTreeSet::new();
         let mut furnace_blocks = BTreeSet::new();
         let mut crop_blocks = BTreeSet::new();
+        let mut farmland_blocks = BTreeSet::new();
         let mut sapling_blocks = BTreeSet::new();
         let mut bin_blocks = BTreeSet::new();
         let mut hopper_blocks = BTreeSet::new();
@@ -1304,6 +1404,9 @@ impl Game {
                 if block_name(state).is_none() {
                     return Err("unknown block state");
                 }
+                if finite_water.is_some() && FluidKind::at(state).is_some() {
+                    return Err("finite water lab contains a terrain liquid state");
+                }
                 let position = section
                     .origin()
                     .checked_offset(index.coordinates())
@@ -1317,6 +1420,9 @@ impl Game {
                     }
                     state if crate::crop::is_cultivated_crop(state) => {
                         crop_blocks.insert(position);
+                    }
+                    state if crate::content::is_farmland(state) => {
+                        farmland_blocks.insert(position);
                     }
                     state if crate::content::is_sapling(state) => {
                         sapling_blocks.insert(position);
@@ -1335,6 +1441,9 @@ impl Game {
             }
             world.apply(&edits).expect("section origins are loaded");
         }
+        if let Some(water) = finite_water {
+            world.restore_finite_water(water)?;
+        }
         if stream.is_some() {
             world.track_edits();
         }
@@ -1345,6 +1454,7 @@ impl Game {
             mode.init_spawn(player);
             mode.restore_devices()?;
             mode.restore_food()?;
+            mode.restore_farmland(&farmland_blocks)?;
             mode.restore_saplings(&sapling_blocks, tick)?;
             if !mode.valid(
                 &world,

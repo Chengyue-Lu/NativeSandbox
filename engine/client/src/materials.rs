@@ -3,11 +3,12 @@ use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 use engine_core::content::{
     ACACIA_LEAVES, ACACIA_SAPLING, ANDESITE, APPLE_LEAVES, APPLE_SAPLING, BARREL, BIRCH_LEAVES,
     BIRCH_LOG, BIRCH_PLANKS, BIRCH_SAPLING, BUSH, CLAY, COAL_BLOCK, COARSE_DIRT, COPPER_BLOCK,
-    CORNFLOWER, CRAFTING_TABLE, DAISY, DANDELION, DIAMOND_BLOCK, FERN, GENTIAN, GLASS, GLASS_PANE,
-    GOLD_BLOCK, GRAVEL, ICE, IRIS, IRON_BLOCK, LAST_BLOCK, MUD, OAK_SAPLING, PODZOL, POPLAR_LEAVES,
-    POPLAR_SAPLING, POPPY, RIPE_WATERMELON, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, SNOW_BLOCK,
-    SPONGE, SPRUCE_LEAVES, SPRUCE_SAPLING, TINTED_GLASS, TORCH, TUFF, WET_SPONGE, WOOD_SLAB,
-    is_flower, is_leaves, is_sapling,
+    CORNFLOWER, CRAFTING_TABLE, DAISY, DANDELION, DEGRADED_FARMLAND, DIAMOND_BLOCK, FARMLAND_DAMP,
+    FARMLAND_WET, FERN, GENTIAN, GLASS, GLASS_PANE, GOLD_BLOCK, GRAVEL, ICE, IRIS, IRON_BLOCK,
+    LAST_BLOCK, MUD, OAK_SAPLING, PODZOL, POPLAR_LEAVES, POPLAR_SAPLING, POPPY, RIPE_WATERMELON,
+    RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, SNOW_BLOCK, SPONGE, SPRUCE_LEAVES, SPRUCE_SAPLING,
+    TINTED_GLASS, TORCH, TUFF, WET_SPONGE, WOOD_SLAB, farmland_moisture, is_degraded_farmland,
+    is_farmland, is_flower, is_leaves, is_sapling,
 };
 use engine_core::{
     AIR, BlockState, CropKind, InventorySlot, block_state,
@@ -130,6 +131,7 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::WaterCup, "sandbox_water_cup", [100, 158, 185]),
     (Item::Porridge, "sandbox_porridge", [210, 170, 98]),
     (Item::RicePorridge, "rice_porridge", [228, 205, 158]),
+    (Item::EmergencyRation, "cookie", [200, 142, 73]),
     (Item::Igniter, "flint_and_steel", [130, 135, 143]),
     (Item::Hopper, "hopper", [106, 111, 118]),
     (Item::GrassFiber, "grass_fiber", [0; 3]),
@@ -191,17 +193,8 @@ const IGNITER_PIXELS: [&[u8; 16]; 16] = [
 const SLOT_HINT_START: u32 = CROP_START + 8;
 pub const CRACK_START: u32 = SLOT_HINT_START + 5;
 pub const CRACK_STAGES: u32 = 10;
-const ANIMAL_TILES: u32 = CRACK_START + CRACK_STAGES;
-const ANIMAL_COLORS: [[u8; 3]; 7] = [
-    [126, 86, 64],
-    [218, 211, 185],
-    [211, 129, 132],
-    [231, 223, 194],
-    [65, 152, 172],
-    [68, 53, 46],
-    [224, 154, 55],
-];
-const SEED_START: u32 = ANIMAL_TILES + ANIMAL_COLORS.len() as u32;
+pub(crate) const ANIMAL_TILES: u32 = CRACK_START + CRACK_STAGES;
+const SEED_START: u32 = ANIMAL_TILES + crate::animal_art::SKIN_PARTS.len() as u32 * 6;
 pub(crate) const MELON_VINE: u32 = SEED_START + CropKind::ALL.len() as u32 - 1;
 const STATUS_START: u32 = MELON_VINE + 1;
 const STATUS_ART: &[(engine_core::StatusKind, &[u8])] = &[
@@ -289,8 +282,8 @@ impl PlayerSkin {
     }
 }
 
-pub fn animal_tile(shade: usize) -> u32 {
-    ANIMAL_TILES + shade as u32
+pub(crate) fn animal_tile(part: crate::animal_art::AnimalPart) -> u32 {
+    ANIMAL_TILES + part as u32 * 6
 }
 // Each digit marks the stage when that part of the fracture appears.
 const CRACK_PATTERN: [[u8; 16]; 16] = [
@@ -514,7 +507,15 @@ pub fn surface_layer(state: BlockState, normal: [i32; 3], lit: bool) -> u32 {
     if state == engine_core::content::CHARCOAL_COVER {
         return face_layer(engine_core::content::DIRT, normal[1]);
     }
-    let state = if state == RIVER_GRASS {
+    let state = if let Some(level) = farmland_moisture(state) {
+        if normal[1] != 1 {
+            FARMLAND
+        } else if is_degraded_farmland(state) {
+            DEGRADED_FARMLAND + [0, 1, 4][farmland_tone(level)]
+        } else {
+            [FARMLAND, FARMLAND_DAMP, FARMLAND_WET][farmland_tone(level)]
+        }
+    } else if state == RIVER_GRASS {
         SEAGRASS
     } else {
         state
@@ -528,6 +529,14 @@ pub fn surface_layer(state: BlockState, normal: [i32; 3], lit: bool) -> u32 {
         return PALETTE_LAYERS + index as u32 * 6 + face as u32;
     }
     face_layer(state, normal[1])
+}
+
+fn farmland_tone(level: u8) -> usize {
+    match level {
+        0 => 0,
+        1..=3 => 1,
+        _ => 2,
+    }
 }
 
 pub fn bin_layer(normal: [i32; 3], lid: bool) -> u32 {
@@ -639,6 +648,13 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             MODULE_SMELTER => [86, 144, 174],
             WILD_GRASS => [145, 170, 60],
             engine_core::content::KELP => [58, 124, 62],
+            state if let Some(level) = farmland_moisture(state) => {
+                if is_degraded_farmland(state) {
+                    [[129, 109, 91], [101, 80, 64], [72, 53, 42]][farmland_tone(level)]
+                } else {
+                    [[129, 90, 58], [101, 66, 45], [72, 43, 31]][farmland_tone(level)]
+                }
+            }
             _ if state >= engine_core::content::WILD_WHEAT => match crop_stage_for_block(state) {
                 Some((CropKind::Wheat, _)) => [207, 159, 63],
                 Some((CropKind::Potato, _)) => [94, 132, 62],
@@ -650,7 +666,6 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
                 Some((_, _)) => [102, 151, 77],
                 _ => [216, 42, 152],
             },
-            FARMLAND => [100, 63, 43],
             CROP => [137, 168, 62],
             YOUNG_CROP => [155, 176, 67],
             RIPE_CROP => [231, 172, 73],
@@ -743,7 +758,7 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                             }
                     }
                     PLANKS | BIRCH_PLANKS if y % 4 == 0 => grain - 28,
-                    FARMLAND if face == TOP && x % 4 == 0 => grain - 21,
+                    state if is_farmland(state) && face == TOP && x % 4 == 0 => grain - 21,
                     COAL_ORE | IRON_ORE if grain < 4 => {
                         color = palette[face_layer(STONE, 0) as usize];
                         grain
@@ -847,7 +862,7 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                         }
                         grain
                     }
-                    _ if state >= engine_core::content::WILD_WHEAT => {
+                    _ if crop_stage_for_block(state).is_some() => {
                         if let Some((kind, stage)) = crop_stage_for_block(state) {
                             let dx = (x - 8).abs();
                             let stem = dx <= 1 && y > 3;
@@ -1068,19 +1083,12 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
             }
         }
     }
-    for [r, g, b] in ANIMAL_COLORS {
-        for y in 0..TILE_EDGE {
-            for x in 0..TILE_EDGE {
-                let grain = ((x * 7 + y * 11 + x * y) % 11) as i8 - 5;
-                pixels.extend([
-                    r.saturating_add_signed(grain),
-                    g.saturating_add_signed(grain),
-                    b.saturating_add_signed(grain),
-                    255,
-                ]);
-            }
-        }
-    }
+    pixels.extend(
+        [159, 159, 159, 255]
+            .into_iter()
+            .cycle()
+            .take((SEED_START - ANIMAL_TILES) as usize * TILE_BYTES),
+    );
     let wheat_seed = seed_layer(CropKind::Wheat) as usize * TILE_BYTES;
     for _ in &CropKind::ALL[1..] {
         pixels.extend_from_within(wheat_seed..wheat_seed + TILE_BYTES);

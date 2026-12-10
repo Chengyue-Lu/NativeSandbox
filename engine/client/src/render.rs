@@ -35,7 +35,11 @@ const MATERIAL_EXTENT: wgpu::Extent3d = wgpu::Extent3d {
     height: TILE_EDGE,
     depth_or_array_layers: (TILE_LAYERS + 2 * PLAYER_SKIN_TILES).div_ceil(TILES_PER_SLICE),
 };
-const _: () = assert!(MATERIAL_EXTENT.depth_or_array_layers <= 256);
+const _: () = {
+    let limits = wgpu::Limits::downlevel_defaults();
+    assert!(MATERIAL_EXTENT.depth_or_array_layers <= limits.max_texture_array_layers);
+    assert!(MATERIAL_EXTENT.width <= limits.max_texture_dimension_2d);
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -309,7 +313,14 @@ impl Renderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
+        let scene_source = format!(
+            "const TILES_PER_SLICE: u32 = {TILES_PER_SLICE}u;\n{}",
+            include_str!("scene.wgsl")
+        );
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("scene.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(scene_source.into()),
+        });
         let vertex_layout = [wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -380,7 +391,7 @@ impl Renderer {
         let instance_layout = wgpu::VertexBufferLayout {
             array_stride: size_of::<EntityInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![5 => Float32x3, 6 => Float32, 7 => Uint32x3, 8 => Float32, 9 => Uint32, 10 => Float32x2],
+            attributes: &wgpu::vertex_attr_array![5 => Float32x3, 6 => Float32x3, 7 => Uint32x4, 8 => Float32, 9 => Uint32, 10 => Float32x2, 11 => Float32x2, 12 => Uint32],
         };
         let entity_layout = [vertex_layout[0].clone(), instance_layout];
         let entity_pipeline = pipeline(

@@ -121,6 +121,14 @@ impl Probe {
                 probe.status = format!("Growth  {}/8", stage + 1);
             }
             probe.icon_tile = Some(crate::materials::crop_layer(kind, stage));
+        } else if let Some(level) = engine_core::content::farmland_moisture(state) {
+            probe.name = if engine_core::content::is_degraded_farmland(state) {
+                "Degraded farmland".into()
+            } else {
+                "Farmland".into()
+            };
+            probe.status = format!("Moisture  {level}/7");
+            probe.icon_tile = Some(crate::materials::surface_layer(state, [0, 1, 0], false));
         } else if state == FIRE || is_plant(state) || FluidKind::at(state).is_some() {
             probe.icon_tile = Some(crate::materials::surface_layer(state, [0, 0, 1], false));
         } else if let Some(tile) = engine_core::content::catalog_items()

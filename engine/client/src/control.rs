@@ -24,7 +24,7 @@ const APPLY_TIMEOUT: Duration = Duration::from_secs(2);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const DOCUMENT_LIMIT: u64 = 4096;
 const WIRE_LIMIT: u64 = MAX_FILE_BYTES as u64 + DOCUMENT_LIMIT;
-const USAGE: &str = "usage: engine-client control list | catalog | [--session ID] status | status-preview TICKS | locate ore iron | give ITEM [COUNT] | pause | resume | step | save | material-reload FILE | resource-reload | render-radius N | terrain-trees normal|sparse | furnace X Y Z | toggle-furnace X Y Z | deploy-smelter X Y Z | module-load FILE | module-unload";
+const USAGE: &str = "usage: engine-client control list | catalog | [--session ID] status | status-preview TICKS | locate ore iron | give ITEM [COUNT] | pause | resume | step | save | material-reload FILE | resource-reload | render-radius N | terrain-trees normal|sparse | furnace X Y Z | toggle-furnace X Y Z | deploy-smelter X Y Z | module-load FILE | module-unload | water-feed X Y Z UNITS | water-outlet X Y Z open|closed | lava-pour X Y Z UNITS";
 
 pub(crate) enum Command {
     World(ControlAction),
@@ -112,6 +112,39 @@ impl Request {
             [op, x, y, z] if op == "deploy-smelter" => Self::Command(Command::World(
                 ControlAction::DeployModuleSmelter(position(x, y, z)?),
             )),
+            [op, x, y, z, units] if op == "water-feed" => {
+                let units = units
+                    .as_u64()
+                    .and_then(|value| u8::try_from(value).ok())
+                    .filter(|&value| value <= engine_core::MAX_WATER_FEED)
+                    .ok_or_else(|| io::Error::other("Water feed needs 0 to 8 units per tick"))?;
+                Self::Command(Command::World(ControlAction::SetWaterFeed {
+                    position: position(x, y, z)?,
+                    units,
+                }))
+            }
+            [op, x, y, z, state] if op == "water-outlet" => {
+                let open = match state.as_str() {
+                    Some("open") => true,
+                    Some("closed") => false,
+                    _ => return Err(io::Error::other("Expected an open or closed outlet")),
+                };
+                Self::Command(Command::World(ControlAction::SetWaterOutlet {
+                    position: position(x, y, z)?,
+                    open,
+                }))
+            }
+            [op, x, y, z, units] if op == "lava-pour" => {
+                let units = units
+                    .as_u64()
+                    .and_then(|value| u8::try_from(value).ok())
+                    .filter(|value| (1..=engine_core::WATER_CAPACITY).contains(value))
+                    .ok_or_else(|| io::Error::other("Lava dose needs 1 to 128 units"))?;
+                Self::Command(Command::World(ControlAction::PourFiniteLava {
+                    position: position(x, y, z)?,
+                    units,
+                }))
+            }
             [op, definition] if op == "module-load" => {
                 Self::Command(Command::World(ControlAction::SetSmelterModule(Some(
                     serde_json::from_value::<SmelterModule>(definition.clone())?,
@@ -393,6 +426,8 @@ fn response(
     json!({
         "ok": result.is_ok(),
         "tick": game.tick(),
+        "finite_water": game.world().finite_water().map(engine_core::FiniteWater::balance),
+        "finite_lava": game.world().finite_water().map(engine_core::FiniteWater::lava_balance),
         "weather": game.weather(),
         "wildlife": mode.map(|mode| mode.animals()),
         "nutrition": mode.map(|mode| json!({
@@ -409,6 +444,7 @@ fn response(
         "diagnostics": {
             "loaded_sections": loaded_sections,
             "voxel_payload_bytes": loaded_sections * SECTION_BLOCKS * size_of::<BlockState>(),
+            "section_fluid_payload_bytes": game.world().section_fluid_bytes(),
             "pending_ticks": diagnostics.pending_ticks,
             "cached_mesh_sections": diagnostics.cached_mesh_sections,
             "visible_mesh_sections": diagnostics.visible_mesh_sections,
@@ -622,6 +658,24 @@ pub(crate) fn run_cli(arguments: impl Iterator<Item = OsString>) -> io::Result<(
         [op, x, y, z] if op == "furnace" || op == "toggle-furnace" || op == "deploy-smelter" => {
             json!([op.to_str(), coordinate(x)?, coordinate(y)?, coordinate(z)?])
         }
+        [op, x, y, z, units] if op == "water-feed" || op == "lava-pour" => {
+            json!([
+                op.to_str(),
+                coordinate(x)?,
+                coordinate(y)?,
+                coordinate(z)?,
+                coordinate(units)?
+            ])
+        }
+        [op, x, y, z, state] if op == "water-outlet" => {
+            json!([
+                "water-outlet",
+                coordinate(x)?,
+                coordinate(y)?,
+                coordinate(z)?,
+                state.to_str()
+            ])
+        }
         [op, category, material] if op == "locate" && category == "ore" && material == "iron" => {
             json!(["locate", "ore", "iron"])
         }
@@ -680,6 +734,9 @@ mod tests {
             assert_eq!(send(json!(["give", "minecraft:paper", "3"]))["ok"], true);
             assert_eq!(send(json!(["give", "minecraft:pumpkin", "1"]))["ok"], false);
             assert_eq!(send(json!(["give", "minecraft:paper", "0"]))["ok"], false);
+            assert_eq!(send(json!(["lava-pour", 3, 15, 3, 129]))["ok"], false);
+            let wrong_world = send(json!(["lava-pour", 3, 15, 3, 64]));
+            assert_eq!(wrong_world["message"], "Open a finite fluid lab");
             let fixed = send(json!(["terrain-trees", "sparse"]));
             assert_eq!(fixed["ok"], false);
             assert!(fixed["terrain_trees"].is_null());

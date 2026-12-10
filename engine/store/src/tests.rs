@@ -47,6 +47,129 @@ fn change_world(game: &mut Game) {
 }
 
 #[test]
+fn inline_legacy_liquids_upgrade_to_separate_section_data() {
+    use engine_core::{
+        SECTION_BLOCKS,
+        content::{KELP, LAVA_SOURCE, SPRING},
+    };
+
+    let file = Scratch::new();
+    let mut snapshot = Game::courtyard().snapshot();
+    let points = [
+        BlockPosition([2, 1, 7]),
+        BlockPosition([3, 1, 7]),
+        BlockPosition([4, 1, 7]),
+    ];
+    let section = points[0].split().0;
+    for (at, state) in points.into_iter().zip([SPRING, LAVA_SOURCE, KELP]) {
+        snapshot.sections.get_mut(&section).unwrap()[at.split().1.offset()] = state;
+    }
+    let game = Game::restore(snapshot).unwrap();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+
+    let snapshot = game.snapshot();
+    let mut palette = Vec::new();
+    let mut indices = BTreeMap::new();
+    let cells: Vec<u8> = snapshot.sections[&section]
+        .iter()
+        .map(|&state| palette_index(state, &mut palette, &mut indices).unwrap())
+        .collect();
+    assert_eq!(cells.len(), SECTION_BLOCKS);
+    let legacy = serde_json::json!({"palette": palette, "cells": cells});
+    let [x, y, z] = section.coordinates();
+    store
+        .connection
+        .execute(
+            "UPDATE section SET data=? WHERE x=? AND y=? AND z=?",
+            params![legacy.to_string(), x, y, z],
+        )
+        .unwrap();
+    store
+        .connection
+        .pragma_update(None, "user_version", 1)
+        .unwrap();
+    drop(store);
+
+    let mut store = WorldStore::open(&file.0).unwrap();
+    let restored = store.load().unwrap().unwrap();
+    assert_eq!(restored.snapshot(), snapshot);
+    store.save(&restored).unwrap();
+    let version: i64 = store
+        .connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SECTION_SCHEMA_VERSION);
+    let data: String = store
+        .connection
+        .query_row(
+            "SELECT data FROM section WHERE x=? AND y=? AND z=?",
+            params![x, y, z],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let separated: SectionData = serde_json::from_str(&data).unwrap();
+    assert_eq!(separated.liquids.len(), 3);
+    for (at, terrain) in points.into_iter().zip([AIR, AIR, KELP]) {
+        assert_eq!(
+            separated.palette[usize::from(separated.cells[at.split().1.offset()])],
+            block_name(terrain).unwrap()
+        );
+    }
+    assert_eq!(store.load().unwrap().unwrap().snapshot(), snapshot);
+}
+
+#[test]
+fn a_legacy_finite_water_save_scales_the_volume_and_ledger_together() {
+    use engine_core::{WATER_CAPACITY, WATER_UNITS_PER_DOSE};
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&Game::courtyard()).unwrap();
+    let at = BlockPosition([2, 2, 7]);
+    let mut data: serde_json::Value = serde_json::from_str(
+        &store
+            .connection
+            .query_row::<String, _, _>("SELECT metadata FROM world", [], |row| row.get(0))
+            .unwrap(),
+    )
+    .unwrap();
+    data["finite_water"] = serde_json::json!({
+        "volumes": [[at.0, 5]], "feeds": [], "outlets": [], "supplied": 6, "collected": 1,
+    });
+    store
+        .connection
+        .execute("UPDATE world SET metadata=?", [data.to_string()])
+        .unwrap();
+    let game = store.load().unwrap().unwrap();
+    let water = game.world().finite_water().unwrap();
+    assert_eq!(water.units(at), 5 * WATER_UNITS_PER_DOSE);
+    assert_eq!(
+        water.balance().supplied,
+        6 * u64::from(WATER_UNITS_PER_DOSE)
+    );
+    assert_eq!(water.balance().collected, u64::from(WATER_UNITS_PER_DOSE));
+    assert_eq!(water.balance().thin_cutoff, 0);
+    store.save(&game).unwrap();
+    let version: i64 = store
+        .connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, FINITE_WATER_SCHEMA_VERSION);
+    let restored = store.load().unwrap().unwrap();
+    assert_eq!(
+        restored
+            .world()
+            .finite_water()
+            .unwrap()
+            .balance()
+            .units_per_cell,
+        WATER_CAPACITY
+    );
+    assert_eq!(restored.snapshot(), game.snapshot());
+}
+
+#[test]
 fn airborne_player_resumes_with_the_same_jump_momentum_after_save() {
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();

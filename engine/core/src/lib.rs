@@ -4,9 +4,12 @@ mod charcoal;
 pub mod content;
 mod crop;
 mod environment;
+mod farmland;
 pub mod fence;
+mod finite_water;
 mod fire;
 mod fluid;
+mod fluid_state;
 mod game;
 mod gravity;
 pub mod guide;
@@ -33,8 +36,14 @@ pub use camp::{CampfireView, WaterPortions};
 pub use charcoal::CharcoalView;
 pub use content::{RELAY, SECTION_MATERIALS, block_name, block_state};
 pub use crop::{CropKind, SeedLine, crop_stage_for_block, is_ripe_crop, is_wild_crop};
+pub use finite_water::{
+    FiniteFluidProfile, FiniteWater, FiniteWaterSnapshot, LavaBalance, LavaSnapshot,
+    MAX_WATER_FEED, MIN_COOLING_LAVA, MIN_COOLING_WATER, MIN_FLOWING_WATER, WATER_CAPACITY,
+    WATER_UNITS_PER_DOSE, WaterBalance,
+};
 pub use fire::{FireActivity, FireShape, can_ignite};
 pub use fluid::FluidActivity;
+pub use fluid_state::FluidState;
 pub use game::{
     Action, ControlAction, Game, GameSnapshot, GameStep, Outcome, SoundCue, StreamState,
     TerrainEdit, TerrainPreview, WorldSound,
@@ -61,7 +70,7 @@ pub use voxel::{
     SectionPosition, SectionStorage,
 };
 pub use weather::{Season, Weather, WeatherKind};
-pub use wildlife::{Animal, AnimalKind};
+pub use wildlife::{Animal, AnimalKind, AnimalPose, AnimalSound};
 pub use workbench::{
     BenchWork, CraftingInventory, CraftingStation, InventorySlot, SlotAction, stoneworking_grid,
 };

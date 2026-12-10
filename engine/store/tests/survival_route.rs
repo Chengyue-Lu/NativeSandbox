@@ -86,6 +86,275 @@ fn status_preview_is_timed_and_resumes_from_sqlite() {
 }
 
 #[test]
+fn finite_water_reaches_farmland_across_sections_and_drying_resumes_after_drain() {
+    use engine_core::{
+        FiniteWaterSnapshot, SectionPosition, WORLD_DAY_TICKS, content::farmland_moisture,
+    };
+    let water = BlockPosition([16, 1, 6]);
+    let adjacent = BlockPosition([15, 1, 6]);
+    let diagonal_four = BlockPosition([12, 1, 10]);
+    let fifth = BlockPosition([11, 1, 6]);
+    let above = BlockPosition([16, 2, 9]);
+    let mut fixture = Game::survival_world(1122).snapshot();
+    fixture.survival = Some(engine_core::Survival::new(1122));
+    fixture.sections = (0..=1)
+        .map(|x| {
+            (
+                SectionPosition::new([x, 0, 0]).unwrap(),
+                vec![AIR; SECTION_BLOCKS],
+            )
+        })
+        .collect();
+    fixture.player.feet = [4.5, 1.0, 4.5];
+    fixture.finite_water = Some(FiniteWaterSnapshot::default());
+    let put = |fixture: &mut engine_core::GameSnapshot, position: BlockPosition, state| {
+        let (section, index) = position.split();
+        fixture.sections.get_mut(&section).unwrap()[index.offset()] = state;
+    };
+    for x in 0..32 {
+        for z in 0..16 {
+            put(&mut fixture, BlockPosition([x, 0, z]), STONE);
+        }
+    }
+    for position in [
+        BlockPosition([16, 1, 5]),
+        BlockPosition([16, 1, 7]),
+        BlockPosition([17, 1, 6]),
+        BlockPosition([16, 1, 9]),
+    ] {
+        put(&mut fixture, position, STONE);
+    }
+    for position in [adjacent, diagonal_four, fifth, above] {
+        put(&mut fixture, position, FARMLAND);
+    }
+    let mut game = Game::restore(fixture).unwrap();
+    let feed = |units| {
+        Action::Control(ControlAction::SetWaterFeed {
+            position: water,
+            units,
+        })
+    };
+    let outlet = |open| {
+        Action::Control(ControlAction::SetWaterOutlet {
+            position: water,
+            open,
+        })
+    };
+    let moisture = |game: &Game, position| {
+        farmland_moisture(game.world().terrain_block(position).unwrap()).unwrap()
+    };
+    game.step(Motion::default(), &[]);
+    assert_eq!(moisture(&game, adjacent), 0);
+    assert_eq!(moisture(&game, diagonal_four), 0);
+    let step = game.step(Motion::default(), &[feed(1)]);
+    assert_eq!(step.water_presence_changed, [water]);
+    assert_eq!(moisture(&game, adjacent), 7);
+    assert_eq!(moisture(&game, diagonal_four), 7);
+    assert_eq!(moisture(&game, fifth), 0);
+    assert_eq!(moisture(&game, above), 0);
+    game.step(Motion::default(), &[feed(0)]);
+    assert_eq!(game.world().terrain_block(water), Some(AIR));
+    let dose = u64::from(engine_core::WATER_UNITS_PER_DOSE);
+    assert_eq!(game.world().finite_water().unwrap().balance().stored, dose);
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut restored = store.load().unwrap().unwrap();
+    assert_eq!(restored.snapshot(), game.snapshot());
+    let drain = restored.step(Motion::default(), &[outlet(true)]);
+    assert_eq!(drain.water_presence_changed, [water]);
+    assert_eq!(restored.world().water_presence(water), Some(false));
+    assert_eq!(
+        restored.world().finite_water().unwrap().balance().collected,
+        dose
+    );
+    assert_eq!(moisture(&restored, adjacent), 7);
+    for _ in 0..WORLD_DAY_TICKS / 24 {
+        restored.step(Motion::default(), &[]);
+    }
+    assert_eq!(moisture(&restored, adjacent), 6);
+    assert_eq!(moisture(&restored, diagonal_four), 6);
+    let wet = restored.step(Motion::default(), &[outlet(false), feed(1)]);
+    assert_eq!(wet.water_presence_changed, [water]);
+    assert_eq!(moisture(&restored, adjacent), 7);
+    assert_eq!(moisture(&restored, diagonal_four), 7);
+}
+
+#[test]
+fn discarded_thin_water_only_wets_farmland_if_two_inputs_reach_the_threshold() {
+    use engine_core::{
+        FiniteWaterSnapshot, MIN_FLOWING_WATER, SectionPosition, content::farmland_moisture,
+    };
+
+    let soil = BlockPosition([11, 1, 6]);
+    let fringe = BlockPosition([15, 1, 10]);
+    let first = BlockPosition([15, 1, 11]);
+    let second = BlockPosition([16, 1, 10]);
+    let channel = [fringe, first, second];
+    let check = |join: bool| {
+        let mut fixture = Game::survival_world(1122).snapshot();
+        fixture.survival = Some(engine_core::Survival::new(1122));
+        fixture.sections = (0..=1)
+            .map(|x| {
+                (
+                    SectionPosition::new([x, 0, 0]).unwrap(),
+                    vec![AIR; SECTION_BLOCKS],
+                )
+            })
+            .collect();
+        fixture.player.feet = [4.5, 1.0, 4.5];
+        let mut put = |position: BlockPosition, state| {
+            let (section, index) = position.split();
+            fixture.sections.get_mut(&section).unwrap()[index.offset()] = state;
+        };
+        for x in 0..32 {
+            for z in 0..16 {
+                put(BlockPosition([x, 0, z]), STONE);
+            }
+        }
+        for position in channel {
+            for offset in [[-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]] {
+                let side = position.checked_offset(offset).unwrap();
+                if !channel.contains(&side) && side != BlockPosition([17, 1, 10]) {
+                    put(side, STONE);
+                }
+            }
+        }
+        put(soil, FARMLAND);
+        let mut volumes = vec![(first, MIN_FLOWING_WATER)];
+        if join {
+            volumes.push((second, MIN_FLOWING_WATER + MIN_FLOWING_WATER / 2));
+        }
+        fixture.finite_water = Some(FiniteWaterSnapshot {
+            supplied: volumes.iter().map(|(_, units)| u64::from(*units)).sum(),
+            volumes,
+            ..FiniteWaterSnapshot::default()
+        });
+        let mut game = Game::restore(fixture).unwrap();
+        let step = game.step(Motion::default(), &[]);
+        assert_eq!(game.world().terrain_block(fringe), Some(AIR));
+        assert_eq!(step.water_presence_changed.contains(&fringe), join);
+        assert_eq!(game.world().water_presence(fringe), Some(join));
+        assert_eq!(
+            farmland_moisture(game.world().terrain_block(soil).unwrap()),
+            Some(if join { 7 } else { 0 })
+        );
+        assert_eq!(
+            game.world().finite_water().unwrap().balance().thin_cutoff,
+            0
+        );
+        if !join {
+            let file = Scratch::new();
+            let mut store = WorldStore::open(&file.0).unwrap();
+            store.save(&game).unwrap();
+            let mut reopened = store.load().unwrap().unwrap();
+            for _ in 0..48 {
+                let step = reopened.step(Motion::default(), &[]);
+                assert!(!step.water_presence_changed.contains(&fringe));
+                if reopened.world().finite_water().unwrap().balance().stored == 0 {
+                    break;
+                }
+            }
+            assert_eq!(
+                reopened
+                    .world()
+                    .finite_water()
+                    .unwrap()
+                    .balance()
+                    .thin_cutoff,
+                u64::from(MIN_FLOWING_WATER)
+            );
+            assert_eq!(
+                farmland_moisture(reopened.world().terrain_block(soil).unwrap()),
+                Some(0)
+            );
+        }
+    };
+    check(false);
+    check(true);
+}
+#[test]
+fn finite_lava_cooling_notifies_farmland_after_a_water_cell_is_replaced() {
+    use engine_core::{
+        FiniteWaterSnapshot, MIN_COOLING_LAVA, SectionPosition, SoundCue, WORLD_DAY_TICKS,
+        content::{COBBLESTONE, farmland_moisture},
+    };
+    let water = BlockPosition([10, 1, 9]);
+    let lava = BlockPosition([10, 2, 9]);
+    let soil = BlockPosition([11, 1, 9]);
+    let mut fixture = Game::survival_world(1122).snapshot();
+    fixture.survival = Some(engine_core::Survival::new(1122));
+    fixture.sections = [(
+        SectionPosition::new([0, 0, 0]).unwrap(),
+        vec![AIR; SECTION_BLOCKS],
+    )]
+    .into_iter()
+    .collect();
+    fixture.player.feet = [4.5, 1.0, 4.5];
+    fixture.finite_water = Some(FiniteWaterSnapshot::default());
+    let mut put = |position: BlockPosition, state| {
+        let (section, index) = position.split();
+        fixture.sections.get_mut(&section).unwrap()[index.offset()] = state;
+    };
+    for x in 0..16 {
+        for z in 0..16 {
+            put(BlockPosition([x, 0, z]), STONE);
+        }
+    }
+    for at in [
+        BlockPosition([9, 1, 9]),
+        BlockPosition([10, 1, 8]),
+        BlockPosition([10, 1, 10]),
+    ] {
+        put(at, STONE);
+    }
+    put(soil, FARMLAND);
+    let mut game = Game::restore(fixture).unwrap();
+    let feed = |units| {
+        Action::Control(ControlAction::SetWaterFeed {
+            position: water,
+            units,
+        })
+    };
+    let moisture = |game: &Game| farmland_moisture(game.world().terrain_block(soil).unwrap());
+    assert_eq!(
+        game.step(Motion::default(), &[feed(1)])
+            .water_presence_changed,
+        [water]
+    );
+    assert_eq!(moisture(&game), Some(7));
+    game.step(Motion::default(), &[feed(0)]);
+    let pour = Action::Control(ControlAction::PourFiniteLava {
+        position: lava,
+        units: MIN_COOLING_LAVA,
+    });
+    assert!(matches!(
+        game.step(Motion::default(), &[pour]).outcomes.as_slice(),
+        [Outcome::Control(Ok(_))]
+    ));
+    let reaction = (0..32)
+        .find_map(|_| {
+            let step = game.step(Motion::default(), &[]);
+            (step.fluids.rock == 1).then_some(step)
+        })
+        .unwrap();
+    assert_eq!(reaction.water_presence_changed, [water]);
+    assert!(
+        reaction
+            .sounds
+            .iter()
+            .any(|sound| sound.position == water && sound.cue == SoundCue::Fizz)
+    );
+    assert_eq!(game.world().terrain_block(water), Some(COBBLESTONE));
+    assert_eq!(game.world().water_presence(water), Some(false));
+    for _ in 0..WORLD_DAY_TICKS / 24 {
+        game.step(Motion::default(), &[]);
+    }
+    assert_eq!(moisture(&game), Some(6));
+}
+
+#[test]
 fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
     use engine_core::{
         WORLD_DAY_TICKS,
@@ -559,6 +828,7 @@ fn stone_age_farm_table_preserves_selected_soybean_and_returns_the_meal_bowl() {
     }
     blocks[workbench.split().1.offset()] = CRAFTING_TABLE;
     blocks[wild.split().1.offset()] = WILD_SOYBEAN;
+    blocks[BlockPosition([10, 0, 4]).split().1.offset()] = engine_core::content::SPRING;
     fixture.sections.insert(workbench.split().0, blocks);
     let mut game = Game::restore(fixture).unwrap();
     for (item, count) in [
@@ -660,7 +930,12 @@ fn stone_age_farm_table_preserves_selected_soybean_and_returns_the_meal_bowl() {
     action(&mut game, SurvivalAction::Sow(first_seed), "Seeds planted");
 
     let mature = |game: &mut Game| {
-        wait(game, (engine_core::WORLD_DAY_TICKS / 4) + 4);
+        for _ in 0..engine_core::WORLD_DAY_TICKS {
+            if game.world().block(crop) == Some(RIPE_SOYBEAN) {
+                break;
+            }
+            wait(game, 1);
+        }
         assert_eq!(game.world().block(crop), Some(RIPE_SOYBEAN));
         aim_at(game, crop.0);
     };
@@ -1035,7 +1310,7 @@ fn stone_age_fishing_spear_catches_one_natural_fish_and_saves_the_catch() {
         .into_iter()
         .filter(|animal| animal.kind == AnimalKind::Fish)
         .find(|animal| {
-            let [x, y, z] = animal.center();
+            let [x, y, z] = animal.center_at(game.tick());
             for dy in [0.0_f32, -0.6, 0.7] {
                 for [dx, dz] in [[0.0_f32, 2.4], [2.4, 0.0], [0.0, -2.4], [-2.4, 0.0]] {
                     let yaw = (-dx).atan2(dz);
@@ -2249,7 +2524,7 @@ fn craft(game: &mut Game, item: Item) {
 }
 
 #[test]
-fn seeded_world_empty_bag_to_iron_and_a_crop_with_sqlite_reopen() {
+fn seeded_world_starter_bag_to_iron_and_a_crop_with_sqlite_reopen() {
     let seed = 1122;
     let mut game = Game::survival_world(seed);
     assert_eq!(game.snapshot(), Game::survival_world(seed).snapshot());
@@ -2257,13 +2532,16 @@ fn seeded_world_empty_bag_to_iron_and_a_crop_with_sqlite_reopen() {
         game.snapshot().sections,
         Game::survival_world(seed + 1).snapshot().sections
     );
-    assert!(
+    assert_eq!(
         game.survival()
             .unwrap()
             .inventory()
             .slots()
             .iter()
-            .all(Option::is_none)
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>(),
+        [engine_core::content::Stack::new(Item::EmergencyRation, 1)]
     );
 
     gather(&mut game, [-6, 5, 1], LOG, Item::Log, None);
@@ -2361,9 +2639,14 @@ fn seeded_world_empty_bag_to_iron_and_a_crop_with_sqlite_reopen() {
     WorldStore::open(&file.0).unwrap().save(&game).unwrap();
     let mut restored = WorldStore::open(&file.0).unwrap().load().unwrap().unwrap();
     assert_eq!(before, restored.snapshot());
-    for _ in 0..500 {
+    for _ in 0..798 {
         restored.step(Motion::default(), &[]);
     }
+    assert_eq!(
+        restored.world().block(BlockPosition([1, 5, 8])),
+        Some(engine_core::content::YOUNG_CROP)
+    );
+    restored.step(Motion::default(), &[]);
     assert_eq!(
         restored.world().block(BlockPosition([1, 5, 8])),
         Some(RIPE_CROP)
@@ -2408,6 +2691,8 @@ fn direct_catalog_inventory_and_placement_reopen_in_sqlite() {
     assert_eq!(catalog.len(), 59);
     for batch in catalog.chunks(BAG_SIZE) {
         let mut game = Game::survival_world(1122);
+        let ration = slot(&game, Item::EmergencyRation);
+        action(&mut game, SurvivalAction::Drop(ration), "Item dropped");
         for &item in batch {
             let outcome = game.step(
                 Motion::default(),
@@ -2422,6 +2707,7 @@ fn direct_catalog_inventory_and_placement_reopen_in_sqlite() {
         let mut store = WorldStore::open(&scratch.0).unwrap();
         store.save(&game).unwrap();
         let reopened = store.load().unwrap().unwrap();
+        assert_eq!(count(&reopened, Item::EmergencyRation), 0);
         for &item in batch {
             assert_eq!(count(&reopened, item), 1, "{item:?}");
         }

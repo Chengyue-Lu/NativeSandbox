@@ -54,7 +54,7 @@ impl SectionPosition {
 pub struct SectionIndex(usize);
 
 impl SectionIndex {
-    pub fn all() -> impl Iterator<Item = Self> {
+    pub fn all() -> impl DoubleEndedIterator<Item = Self> + ExactSizeIterator {
         (0..SECTION_BLOCKS).map(Self)
     }
 

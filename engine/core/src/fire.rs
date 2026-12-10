@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AIR, BlockEdit, BlockPosition, BlockSample, BlockState, DenseSection, World,
     content::{
-        self, BIRCH_LOG, BIRCH_PLANKS, COAL_BLOCK, FIRE, FluidKind, GLASS_PANE, HOPPER, LOG,
-        OUTPUT_BIN, PLANKS, WOOD_SLAB,
+        self, BIRCH_LOG, BIRCH_PLANKS, COAL_BLOCK, FIRE, GLASS_PANE, HOPPER, LOG, OUTPUT_BIN,
+        PLANKS, WOOD_SLAB,
     },
 };
 
@@ -172,9 +172,7 @@ impl FireTicks {
             }
             debug_assert_eq!(world.block(position), Some(FIRE));
             let neighbors = || neighbors_of(position);
-            if neighbors()
-                .any(|point| world.block(point).and_then(FluidKind::at) == Some(FluidKind::Water))
-            {
+            if neighbors().any(|point| world.water_presence(point) == Some(true)) {
                 edits.insert(position, AIR);
                 activity.extinguished += 1;
                 continue;

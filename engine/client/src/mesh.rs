@@ -20,8 +20,8 @@ use engine_core::Player;
 
 use engine_core::{
     AIR, Animal, AnimalKind, BlockPosition, BlockState, CropKind, DenseSection, FireShape,
-    GroundDrop, Projectile, RayHit, SECTION_EDGE, SectionPosition, Survival, TerrainPreview, World,
-    WorldBounds,
+    GroundDrop, Projectile, RayHit, SECTION_EDGE, SectionPosition, Survival, TerrainPreview,
+    WATER_CAPACITY, World, WorldBounds,
     content::{
         self, BUSH, CROP, FARMLAND, FERN, FIRE, FROSTED_GLASS, FluidKind, GLASS, GLASS_PANE,
         HOPPER, ICE, OUTPUT_BIN, RIPE_CROP, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, STONE,
@@ -82,9 +82,10 @@ impl Voxel for Cell {
                 if content::is_plant(state)
                     || content::is_leaves(state)
                     || FluidKind::at(state).is_some()
+                    || content::is_farmland(state)
                     || matches!(
                         state,
-                        FROSTED_GLASS | GLASS | TINTED_GLASS | ICE | WOOD_SLAB | SNOW | FARMLAND
+                        FROSTED_GLASS | GLASS | TINTED_GLASS | ICE | WOOD_SLAB | SNOW
                     ) =>
             {
                 VoxelVisibility::Translucent
@@ -114,6 +115,7 @@ struct Job {
     section: SectionPosition,
     version: Version,
     cells: Vec<Cell>,
+    finite_water: Option<Vec<u8>>,
     sky: Vec<SkyColumn>,
     world_bounds: Option<WorldBounds>,
     queued: Option<Instant>,
@@ -509,10 +511,13 @@ impl MeshWorker {
                     }
                 }
             }
+            let mut cells = capture_cells(world, &self.preview_pages, section);
+            let finite_water = capture_finite_water(world, section, &mut cells);
             let job = Job {
                 section,
                 version: self.versions[&section],
-                cells: capture_cells(world, &self.preview_pages, section),
+                cells,
+                finite_water,
                 sky: self.capture_sky(world, preview, section),
                 world_bounds: world.bounds(),
                 queued: self.measure_timing.then(Instant::now),
@@ -617,6 +622,7 @@ fn capture_cells(
                 let Some(neighbor) = world.section(pos).or_else(|| preview_pages.get(&pos)) else {
                     continue;
                 };
+                let fluids = world.section_fluids(pos);
                 let origin = pos.origin();
                 let full = bounds.is_some_and(|bounds| {
                     bounds.contains(origin)
@@ -644,6 +650,9 @@ fn capture_cells(
                                         bounds.is_some_and(|bounds| bounds.contains(block))
                                     })
                             {
+                                let state = fluids
+                                    .and_then(|layer| layer[src + index])
+                                    .map_or(state, |fluid| fluid.project(state));
                                 *cell = Cell(Some(state));
                             }
                         }
@@ -653,6 +662,34 @@ fn capture_cells(
         }
     }
     cells
+}
+
+fn capture_finite_water(
+    world: &World<DenseSection>,
+    section: SectionPosition,
+    cells: &mut [Cell],
+) -> Option<Vec<u8>> {
+    let water = world.finite_water()?;
+    let mut depths = vec![0; cells.len()];
+    let padding = PADDING as i32;
+    let origin = section.origin().0;
+    let min_x = origin[0].saturating_sub(padding);
+    let max_x = origin[0].saturating_add(SECTION_EDGE + padding - 1);
+    for (position, kind, units) in water.liquid_cells_in_x(min_x, max_x) {
+        let local: [i64; 3] = std::array::from_fn(|axis| {
+            i64::from(position.0[axis]) - i64::from(origin[axis]) + i64::from(padding)
+        });
+        if local
+            .iter()
+            .all(|value| (0..i64::from(EDGE)).contains(value))
+        {
+            let index = Halo::linearize(local.map(|value| value as u32)) as usize;
+            depths[index] = units;
+            cells[index] =
+                Cell(engine_core::FluidState::finite(kind, units).map(|fluid| fluid.project(AIR)));
+        }
+    }
+    Some(depths)
 }
 
 fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
@@ -736,10 +773,18 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
             let mut heights = [1.0; 4];
             if let Some(kind) = liquid {
                 heights = corners.map(|[x, _, z]| {
-                    fluid_corner_height(&job.cells, [x as u32, quad.minimum[1], z as u32], kind)
+                    fluid_corner_height(
+                        &job.cells,
+                        [x as u32, quad.minimum[1], z as u32],
+                        kind,
+                        job.finite_water.as_deref(),
+                    )
                 });
                 if normal[1] == 0 {
-                    if cell_at(&job.cells, neighbor).0 == Some(FARMLAND) {
+                    if cell_at(&job.cells, neighbor)
+                        .0
+                        .is_some_and(content::is_farmland)
+                    {
                         liquid_floor = content::vertical_bounds(FARMLAND)[1];
                         if heights.iter().all(|&height| height <= liquid_floor) {
                             continue;
@@ -900,7 +945,12 @@ fn offset_cell(position: [u32; 3], normal: [i32; 3]) -> [u32; 3] {
     std::array::from_fn(|axis| (position[axis] as i32 + normal[axis]) as u32)
 }
 
-fn fluid_corner_height(cells: &[Cell], [x, y, z]: [u32; 3], kind: FluidKind) -> f32 {
+fn fluid_corner_height(
+    cells: &[Cell],
+    [x, y, z]: [u32; 3],
+    kind: FluidKind,
+    finite_water: Option<&[u8]>,
+) -> f32 {
     let mut total = 0.0;
     let mut weight_sum = 0.0;
     for dx in [x - 1, x] {
@@ -908,10 +958,19 @@ fn fluid_corner_height(cells: &[Cell], [x, y, z]: [u32; 3], kind: FluidKind) -> 
             if cell_at(cells, [dx, y + 1, dz]).0.and_then(FluidKind::at) == Some(kind) {
                 return 1.0;
             }
-            if let Some(state) = cell_at(cells, [dx, y, dz]).0 {
-                let strength = kind.strength(state);
-                if strength > 0 {
-                    let height = strength as f32 / 9.0;
+            let index = Halo::linearize([dx, y, dz]) as usize;
+            if let Some(state) = cells[index].0 {
+                let height = finite_water.map_or_else(
+                    || kind.strength(state) as f32 / 9.0,
+                    |depths| {
+                        if FluidKind::at(state) == Some(kind) {
+                            f32::from(depths[index]) / f32::from(WATER_CAPACITY)
+                        } else {
+                            0.0
+                        }
+                    },
+                );
+                if height > 0.0 {
                     let weight = if height >= 0.8 { 10.0 } else { 1.0 };
                     total += height * weight;
                     weight_sum += weight;
@@ -1040,8 +1099,9 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                             crossed_quads(vertices, base, special)
                         }
                         _ if crop_stage_for_block(special).is_some() => {
-                            let farmland = cell_at(cells, offset_cell(minimum, [0, -1, 0])).0
-                                == Some(FARMLAND);
+                            let farmland = cell_at(cells, offset_cell(minimum, [0, -1, 0]))
+                                .0
+                                .is_some_and(content::is_farmland);
                             let stage = job
                                 .crop_stages
                                 .get(&position)
@@ -1069,7 +1129,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                 }
                 let liquid = state.and_then(FluidKind::at);
                 if liquid.is_none()
-                    && state != Some(FARMLAND)
+                    && !state.is_some_and(content::is_farmland)
                     && !state.is_some_and(content::is_leaves)
                 {
                     continue;
@@ -1086,7 +1146,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                     let visible = adjacent.get_visibility() == VoxelVisibility::Translucent
                         && if let Some(kind) = liquid {
                             adjacent.0.and_then(FluidKind::at) != Some(kind)
-                        } else if state == Some(FARMLAND) {
+                        } else if state.is_some_and(content::is_farmland) {
                             normal[1] == 0 && adjacent.0.and_then(FluidKind::at).is_some()
                         } else {
                             leafy_interface(cells, minimum, neighbor, normal)
@@ -1495,11 +1555,13 @@ fn fire_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], shape: FireShape) {
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct EntityInstance {
     center: [f32; 3],
-    edge: f32,
-    layers: [u32; 3],
+    extent: [f32; 3],
+    layers: [u32; 4],
     phase: f32,
     sprite: u32,
     turn: [f32; 2],
+    tilt: [f32; 2],
+    illumination: u32,
 }
 
 pub struct MiningParticle {
@@ -1630,11 +1692,13 @@ impl MiningParticle {
         let center = self.previous.lerp(self.center, fraction).to_array();
         EntityInstance {
             center,
-            edge: self.edge,
-            layers: [self.layer, light(center).packed(), 0],
+            extent: [self.edge; 3],
+            layers: [self.layer, light(center).packed(), 0, 0],
             phase: -1.0,
             sprite: 2,
             turn: self.texture_origin,
+            tilt: [0.0; 2],
+            illumination: 0,
         }
     }
 }
@@ -1646,8 +1710,8 @@ fn particle_random(seed: &mut u32) -> f32 {
     (*seed >> 8) as f32 / 16_777_216.0
 }
 
-fn entity_layers(state: BlockState) -> [u32; 3] {
-    [[0, 1, 0], [0, -1, 0], [0, 0, 1]].map(|normal| surface_layer(state, normal, false))
+fn entity_layers(state: BlockState) -> [u32; 4] {
+    [[0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, 1]].map(|normal| surface_layer(state, normal, false))
 }
 
 pub fn entities(
@@ -1658,11 +1722,13 @@ pub fn entities(
     const DROP_SCALE: f32 = 0.8;
     let cube = |center, edge, state, phase, turn| EntityInstance {
         center,
-        edge,
+        extent: [edge; 3],
         layers: entity_layers(state),
         phase,
         sprite: 0,
         turn,
+        tilt: [0.0; 2],
+        illumination: 0,
     };
     let drops = drops.iter().filter_map(|drop| {
         let item = drop.stack.item;
@@ -1687,11 +1753,13 @@ pub fn entities(
         if let Some(tile) = sprite {
             Some(EntityInstance {
                 center,
-                edge,
-                layers: [tile; 3],
+                extent: [edge; 3],
+                layers: [tile; 4],
                 phase,
                 sprite: 1,
                 turn,
+                tilt: [0.0; 2],
+                illumination: 0,
             })
         } else {
             Some(cube(center, edge, item.block()?, phase, turn))
@@ -1704,61 +1772,267 @@ pub fn entities(
     drops.chain(projectiles).collect()
 }
 
-pub fn animal_entities(animals: &[Animal], player: Player) -> Vec<EntityInstance> {
+pub fn animal_entities(
+    animals: &[Animal],
+    player: Player,
+    tick: u64,
+    blend: f32,
+    light: impl Fn([f32; 3]) -> LightLevel,
+) -> Vec<EntityInstance> {
+    use crate::animal_art::AnimalPart::*;
     let mut instances = Vec::new();
     for animal in animals {
-        let center = animal.center();
-        if (center[0] - player.feet[0]).abs() > 48.0 || (center[2] - player.feet[2]).abs() > 48.0 {
+        let pose = animal.pose(tick, blend);
+        let [x, y, z] = pose.feet;
+        if (x - player.feet[0]).abs() > 48.0 || (z - player.feet[2]).abs() > 48.0 {
             continue;
         }
-        let y = animal.position.0[1] as f32;
-        let turn = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]][animal.direction as usize];
-        let scale = if animal.young() { 0.65 } else { 1.0 };
-        let mut part = |[x, dy, z]: [f32; 3], edge, shade| {
-            let tile = crate::materials::animal_tile(shade);
+        let clock = (tick % 7200) as f32 + blend;
+        let cycle = clock * 0.58 + animal.id as f32 * 0.7;
+        let tilt = if pose.beached {
+            1.15 + cycle.sin() * 0.32
+        } else {
+            0.0
+        };
+        let scale = animal.scale();
+        let (sin, cos) = pose.heading.sin_cos();
+        let illumination = light([x, y + 0.4 * scale, z]).packed();
+        let mut part = |[px, py, pz]: [f32; 3], extent: [f32; 3], skin, bend: f32, yaw: f32| {
+            let (roll_sin, roll_cos) = tilt.sin_cos();
+            let py2 = 0.22 + (py - 0.22) * roll_cos - pz * roll_sin;
+            let pz2 = (py - 0.22) * roll_sin + pz * roll_cos;
+            let (part_sin, part_cos) = (pose.heading + yaw).sin_cos();
             instances.push(EntityInstance {
                 center: [
-                    center[0] + (x * turn[0] + z * turn[1]) * scale,
-                    y + dy * scale,
-                    center[2] + (z * turn[0] - x * turn[1]) * scale,
+                    x + (px * cos + pz2 * sin) * scale,
+                    y + py2 * scale,
+                    z + (pz2 * cos - px * sin) * scale,
                 ],
-                edge: edge * scale,
-                layers: [tile; 3],
+                extent: extent.map(|dimension| dimension * scale),
+                layers: [crate::materials::animal_tile(skin), 0, 0, 0],
                 phase: -1.0,
-                sprite: 0,
-                turn,
+                sprite: 3,
+                turn: [part_cos, part_sin],
+                tilt: [tilt, bend],
+                illumination,
             });
         };
         match animal.kind {
             AnimalKind::Fish => {
-                part([0.10, 0.34, 0.0], 0.28, 4);
-                part([-0.13, 0.34, 0.0], 0.22, 4);
-                part([-0.30, 0.34, 0.0], 0.15, 1);
+                let tail = cycle.sin() * (0.24 + 0.34 * pose.stride);
+                part([0.12, 0.33, 0.0], [0.37, 0.21, 0.15], FishBody, 0.0, 0.0);
+                part([0.36, 0.33, 0.0], [0.15, 0.16, 0.10], FishHead, 0.0, 0.0);
+                part(
+                    [-0.22, 0.33, tail * 0.09],
+                    [0.35, 0.20, 0.12],
+                    FishBack,
+                    0.0,
+                    tail,
+                );
+                part(
+                    [-0.45, 0.34, tail * 0.23],
+                    [0.20, 0.23, 0.02],
+                    FishTail,
+                    0.0,
+                    tail * 1.8,
+                );
+                part([0.01, 0.48, 0.0], [0.13, 0.095, 0.02], FishFin, 0.0, 0.0);
+            }
+            AnimalKind::Chicken if animal.young() => {
+                part([0.0, 0.43, 0.0], [0.47, 0.47, 0.42], ChickBody, 0.0, 0.0);
+                part([0.27, 0.46, 0.0], [0.11, 0.10, 0.19], ChickBill, 0.0, 0.0);
+                for side in [-1.0, 1.0] {
+                    let swing = side * pose.stride * cycle.sin() * 0.54;
+                    part(
+                        [swing.sin() * 0.11, 0.12, side * 0.09],
+                        [0.048, 0.24, 0.048],
+                        ChickLeg,
+                        swing,
+                        0.0,
+                    );
+                    part(
+                        [
+                            0.03 + swing.sin() * 0.22,
+                            0.019 + (1.0 - swing.cos()) * 0.22,
+                            side * 0.09,
+                        ],
+                        [0.085, 0.032, 0.062],
+                        ChickFoot,
+                        0.0,
+                        0.0,
+                    );
+                }
             }
             AnimalKind::Chicken => {
-                part([0.0, 0.30, 0.0], 0.40, 3);
-                part([0.19, 0.52, 0.0], 0.22, 3);
-                part([0.31, 0.50, 0.0], 0.098, 6);
-                for z in [-0.09, 0.09] {
-                    part([0.01, 0.075, z], 0.10, 6);
+                part(
+                    [-0.02, 0.39, 0.0],
+                    [0.49, 0.35, 0.36],
+                    ChickenBody,
+                    0.0,
+                    0.0,
+                );
+                part([0.20, 0.64, 0.0], [0.20, 0.34, 0.23], ChickenHead, 0.0, 0.0);
+                part(
+                    [0.34, 0.62, 0.0],
+                    [0.11, 0.085, 0.19],
+                    ChickenBill,
+                    0.0,
+                    0.0,
+                );
+                part(
+                    [0.28, 0.50, 0.0],
+                    [0.055, 0.08, 0.08],
+                    ChickenWattle,
+                    0.0,
+                    0.0,
+                );
+                for side in [-1.0, 1.0] {
+                    let step = side * pose.stride * cycle.sin() * 0.72;
+                    part(
+                        [-0.045, 0.40, side * 0.184],
+                        [0.26, 0.19, 0.06],
+                        ChickenWing,
+                        0.0,
+                        0.0,
+                    );
+                    part(
+                        [step.sin() * 0.11, 0.12, side * 0.085],
+                        [0.057, 0.24, 0.057],
+                        ChickenLeg,
+                        step,
+                        0.0,
+                    );
+                    part(
+                        [
+                            0.045 + step.sin() * 0.22,
+                            0.021 + (1.0 - step.cos()) * 0.22,
+                            side * 0.085,
+                        ],
+                        [0.14, 0.036, 0.10],
+                        ChickenFoot,
+                        0.0,
+                        0.0,
+                    );
                 }
             }
             kind => {
-                let (height, shade, nose) = match kind {
-                    AnimalKind::Cow => (0.80, 0, 5),
-                    AnimalKind::Sheep => (0.70, 1, 5),
-                    _ => (0.57, 2, 2),
+                let shorn = animal.shorn(tick);
+                let young = animal.young();
+                let (height, length, width, leg, body, head, nose, feet) = match kind {
+                    AnimalKind::Cow if young => (
+                        0.85,
+                        0.93,
+                        0.53,
+                        0.60,
+                        CalfBody,
+                        CalfHead,
+                        Some(CalfNose),
+                        CalfLeg,
+                    ),
+                    AnimalKind::Cow => (
+                        0.94,
+                        1.08,
+                        0.67,
+                        0.65,
+                        CowBody,
+                        CowHead,
+                        Some(CowNose),
+                        CowLeg,
+                    ),
+                    AnimalKind::Sheep if young => (
+                        0.72,
+                        0.88,
+                        if shorn { 0.46 } else { 0.63 },
+                        0.48,
+                        if shorn { LambBody } else { LambWool },
+                        LambHead,
+                        None,
+                        LambLeg,
+                    ),
+                    AnimalKind::Sheep => (
+                        0.74,
+                        1.04,
+                        if shorn { 0.49 } else { 0.67 },
+                        0.46,
+                        if shorn { SheepBody } else { SheepWool },
+                        SheepHead,
+                        None,
+                        SheepLeg,
+                    ),
+                    _ if young => (
+                        0.61,
+                        0.94,
+                        0.59,
+                        0.35,
+                        PigletBody,
+                        PigletHead,
+                        Some(PigletNose),
+                        PigletLeg,
+                    ),
+                    _ => (
+                        0.61,
+                        0.94,
+                        0.59,
+                        0.35,
+                        PigBody,
+                        PigHead,
+                        Some(PigNose),
+                        PigLeg,
+                    ),
                 };
-                for x in [-0.23, 0.23] {
-                    part([x, height, 0.0], 0.60, shade);
-                    for z in [-0.17, 0.17] {
-                        part([x, 0.19, z], 0.34, nose);
+                let head_x = length * 0.53;
+                let (head_extent, head_y, leg_width) = match kind {
+                    AnimalKind::Cow => ([0.38, 0.45, 0.46], height + 0.17, 0.18),
+                    AnimalKind::Sheep => ([0.44, 0.34, 0.34], height + 0.19, 0.16),
+                    _ => ([0.42, 0.40, 0.44], height + 0.09, 0.17),
+                };
+                part(
+                    [0.0, height, 0.0],
+                    [length, 2.0 * (height - leg), width],
+                    body,
+                    0.0,
+                    0.0,
+                );
+                part([head_x, head_y, 0.0], head_extent, head, 0.0, 0.0);
+                if let Some(nose) = nose {
+                    part(
+                        [head_x + head_extent[0] / 2.0 + 0.03, head_y - 0.10, 0.0],
+                        [0.08, 0.13, head_extent[2] * 0.70],
+                        nose,
+                        0.02,
+                        0.0,
+                    );
+                }
+                for front in [-1.0, 1.0] {
+                    for side in [-1.0, 1.0] {
+                        let bend = front * side * cycle.sin() * pose.stride * 0.53;
+                        let leg_x = front * length * 0.33;
+                        part(
+                            [
+                                leg_x + bend.sin() * leg * 0.5,
+                                leg - bend.cos() * leg * 0.5,
+                                side * width * 0.32,
+                            ],
+                            [leg_width, leg, leg_width],
+                            feet,
+                            bend,
+                            0.0,
+                        );
                     }
                 }
-                part([0.54, height + 0.13, 0.0], 0.37, nose);
                 if kind == AnimalKind::Cow {
-                    for z in [-0.15, 0.15] {
-                        part([0.54, height + 0.37, z], 0.11, 1);
+                    for side in [-1.0, 1.0] {
+                        part(
+                            [
+                                head_x - 0.04,
+                                head_y + head_extent[1] / 2.0 + 0.05,
+                                side * 0.235,
+                            ],
+                            [0.07, 0.13, 0.07],
+                            if young { CalfHorn } else { CowHorn },
+                            0.12,
+                            0.0,
+                        );
                     }
                 }
             }
@@ -1774,10 +2048,13 @@ pub fn entity_cube() -> Vec<Vertex> {
         [-0.5; 3],
         [0.5; 3],
         |_| true,
-        |normal| match normal[1] {
-            1 => 0,
-            -1 => 1,
-            _ => 2,
+        |normal| match normal {
+            [0, 1, 0] => 0,
+            [0, -1, 0] => 1,
+            [0, 0, 1] => 2,
+            [1, 0, 0] => 3,
+            [0, 0, -1] => 4,
+            _ => 5,
         },
     );
     vertices
@@ -2329,14 +2606,14 @@ mod tests {
                 }
             }
             let heights: Vec<_> = (6..=5 + levels.len() as u32)
-                .map(|x| fluid_corner_height(&cells, [x, 5, 6], kind))
+                .map(|x| fluid_corner_height(&cells, [x, 5, 6], kind, None))
                 .collect();
             for pair in heights.windows(2) {
                 assert!((0.0..=max_step).contains(&(pair[0] - pair[1])));
             }
             assert!((0.0..0.15).contains(heights.last().unwrap()));
             mark(&mut cells, 5, 6, 5, kind.source());
-            assert_eq!(fluid_corner_height(&cells, [6, 5, 6], kind), 1.0);
+            assert_eq!(fluid_corner_height(&cells, [6, 5, 6], kind, None), 1.0);
         }
     }
 
@@ -2485,6 +2762,7 @@ mod tests {
         let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
         cells[Halo::linearize([PADDING + 2; 3]) as usize] = Cell(Some(GRASS));
         let vertices = build_vertices(&Job {
+            finite_water: None,
             queued: None,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
@@ -2530,6 +2808,7 @@ mod tests {
                 Cell(Some(state));
         }
         let vertices = build_vertices(&Job {
+            finite_water: None,
             queued: None,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
@@ -2567,6 +2846,7 @@ mod tests {
         let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
         cells[Halo::linearize([PADDING + 2; 3]) as usize] = Cell(Some(RIVER_GRASS));
         let vertices = build_vertices(&Job {
+            finite_water: None,
             queued: None,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
@@ -2598,6 +2878,7 @@ mod tests {
         cells[adjacent(3)] = Cell(Some(FROSTED_GLASS));
         cells[adjacent(4)] = Cell(Some(STONE));
         let vertices = build_vertices(&Job {
+            finite_water: None,
             queued: None,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
@@ -2617,6 +2898,41 @@ mod tests {
             .count();
         assert_eq!(glass, 9 * 6);
         assert_eq!(vertices.len() - glass, 6 * 6);
+    }
+
+    #[test]
+    fn finite_water_projects_both_sides_of_a_surface_corner_without_writing_terrain() {
+        let west = BlockPosition([-1, 5, 8]);
+        let east = BlockPosition([0, 5, 8]);
+        let mut snapshot = engine_core::Game::courtyard().snapshot();
+        snapshot.finite_water = Some(engine_core::FiniteWaterSnapshot {
+            volumes: vec![(west, 8), (east, 24)],
+            supplied: 32,
+            ..engine_core::FiniteWaterSnapshot::default()
+        });
+        let game = engine_core::Game::restore(snapshot).unwrap();
+        assert_eq!(game.world().block(west), Some(AIR));
+        assert_eq!(game.world().block(east), Some(AIR));
+        let pages = BTreeMap::new();
+        let mut left = capture_cells(game.world(), &pages, west.split().0);
+        let mut right = capture_cells(game.world(), &pages, east.split().0);
+        let left_depths = capture_finite_water(game.world(), west.split().0, &mut left).unwrap();
+        let right_depths = capture_finite_water(game.world(), east.split().0, &mut right).unwrap();
+        let (y, z) = (PADDING + 5, PADDING + 8);
+        let left_height = fluid_corner_height(
+            &left,
+            [PADDING + SECTION_EDGE as u32, y, z],
+            FluidKind::Water,
+            Some(&left_depths),
+        );
+        let right_height = fluid_corner_height(
+            &right,
+            [PADDING, y, z],
+            FluidKind::Water,
+            Some(&right_depths),
+        );
+        assert_eq!(left_height, right_height);
+        assert_eq!(left_height, 1.0 / 16.0);
     }
 
     #[test]
@@ -2646,6 +2962,7 @@ mod tests {
             .unwrap();
         for section in [left, right] {
             let vertices = build_vertices(&Job {
+                finite_water: None,
                 queued: None,
                 lit_furnaces: BTreeSet::new(),
                 hopper_outlets: BTreeMap::new(),
@@ -2707,6 +3024,7 @@ mod tests {
             ])
             .unwrap();
         let vertices = build_vertices(&Job {
+            finite_water: None,
             queued: None,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
@@ -2753,6 +3071,7 @@ mod tests {
             .unwrap();
         let world = simulation.world();
         let vertices = build_vertices(&Job {
+            finite_water: None,
             queued: None,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
@@ -2804,6 +3123,7 @@ mod tests {
             .unwrap();
         let brightest = |world: &World<DenseSection>| {
             build_vertices(&Job {
+                finite_water: None,
                 queued: None,
                 lit_furnaces: BTreeSet::new(),
                 hopper_outlets: BTreeMap::new(),
