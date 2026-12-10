@@ -33,6 +33,7 @@ pub(crate) enum Profile {
     Flora,
     Crops,
     Climate,
+    CropPatches,
 }
 
 impl Profile {
@@ -47,18 +48,30 @@ impl Profile {
     fn has_forests(self) -> bool {
         matches!(
             self,
-            Self::Forests | Self::Temperate | Self::Flora | Self::Crops | Self::Climate
+            Self::Forests
+                | Self::Temperate
+                | Self::Flora
+                | Self::Crops
+                | Self::Climate
+                | Self::CropPatches
         )
     }
 
     fn has_flora(self) -> bool {
-        matches!(self, Self::Flora | Self::Crops | Self::Climate)
+        matches!(
+            self,
+            Self::Flora | Self::Crops | Self::Climate | Self::CropPatches
+        )
+    }
+
+    fn has_climate(self) -> bool {
+        matches!(self, Self::Climate | Self::CropPatches)
     }
 
     pub(crate) fn bounds(self) -> WorldBounds {
         let (radius, ceiling) = match self {
             Self::First => (2048, 79),
-            Self::Climate => (4096, 191),
+            Self::Climate | Self::CropPatches => (4096, 191),
             _ => (4096, 111),
         };
         WorldBounds::new(
@@ -71,7 +84,7 @@ impl Profile {
     pub(crate) fn surface_sections(self) -> std::ops::RangeInclusive<i32> {
         match self {
             Self::First => 1..=3,
-            Self::Climate => 1..=10,
+            Self::Climate | Self::CropPatches => 1..=10,
             _ => 1..=5,
         }
     }
@@ -79,7 +92,7 @@ impl Profile {
     pub(crate) fn ceiling_section(self) -> i32 {
         match self {
             Self::First => 4,
-            Self::Climate => 11,
+            Self::Climate | Self::CropPatches => 11,
             _ => 6,
         }
     }
@@ -253,7 +266,7 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
         + (smooth_noise(seed ^ 0x19e3, x, z, 210, 23) - 13).max(0);
     let highland_top =
         69 + smooth_noise(seed ^ 0xabfe, x, z, 296, 13) + smooth_noise(seed ^ 0xaf03, x, z, 76, 5);
-    let mountain_rise = if profile == Profile::Climate {
+    let mountain_rise = if profile.has_climate() {
         let strength = (highland - 64).clamp(0, 25);
         let ridge = 27 - (smooth_noise(seed ^ 0xcb03, x, z, 154, 55) - 27).abs();
         let local_peaks = smooth_noise(seed ^ 0x579c, x, z, 40, 14);
@@ -324,26 +337,25 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
         Landform::Plain
     };
 
-    let base_heat =
-        smooth_noise(seed ^ 0x216c, x, z, 780, 67) + smooth_noise(seed ^ 0x9fa1, x, z, 240, 15);
+    let base_heat = climate_heat(seed, x, z);
     let heat = base_heat - (top - 46).max(0) / 2;
     let moisture =
         smooth_noise(seed ^ 0xdb73, x, z, 345, 61) + smooth_noise(seed ^ 0x3a5b, x, z, 108, 19);
     let biome = if top <= RIVER_LEVEL + 5 && (floodplain || shoulder < bank_width * 3 / 4) {
         SurfaceBiome::Riverside
-    } else if profile == Profile::Climate && top >= 112 {
+    } else if profile.has_climate() && top >= 112 {
         if base_heat < 45 {
             SurfaceBiome::Snowfield
         } else {
             SurfaceBiome::RockPeak
         }
-    } else if profile == Profile::Climate && top >= 84 {
+    } else if profile.has_climate() && top >= 84 {
         SurfaceBiome::AlpineMeadow
-    } else if profile == Profile::Climate && heat < 25 && moisture > 34 {
+    } else if profile.has_climate() && heat < 25 && moisture > 34 {
         SurfaceBiome::ColdForest
-    } else if (profile == Profile::Climate && heat < 19) || (heat < 21 && top > 45) {
+    } else if (profile.has_climate() && heat < 19) || (heat < 21 && top > 45) {
         SurfaceBiome::Snowfield
-    } else if profile == Profile::Climate && heat > 46 && moisture < 24 {
+    } else if profile.has_climate() && heat > 46 && moisture < 24 {
         SurfaceBiome::Desert
     } else if moisture < 31 && heat > 35 {
         SurfaceBiome::Scrub
@@ -418,6 +430,10 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
             biome,
         }),
     }
+}
+
+fn climate_heat(seed: u64, x: i32, z: i32) -> i32 {
+    smooth_noise(seed ^ 0x216c, x, z, 780, 67) + smooth_noise(seed ^ 0x9fa1, x, z, 240, 15)
 }
 
 fn column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
@@ -594,9 +610,19 @@ pub(crate) fn section(
             section.set(index, state);
         }
     };
+    let columns: [[Column; SECTION_EDGE as usize]; SECTION_EDGE as usize] =
+        std::array::from_fn(|x| {
+            std::array::from_fn(|z| column(seed, profile, x0 + x as i32, z0 + z as i32))
+        });
+    let patches = (profile == Profile::CropPatches
+        && columns
+            .iter()
+            .flatten()
+            .any(|column| !column.wet() && (y0..y1).contains(&(column.top + 1))))
+    .then(|| crop_patches(seed, [x0, z0], [x1 - 1, z1 - 1]));
     for x in x0..x1 {
         for z in z0..z1 {
-            let column = column(seed, profile, x, z);
+            let column = columns[(x - x0) as usize][(z - z0) as usize];
             for y in y0..y1.min(column.top.max(RIVER_LEVEL) + 1) {
                 let point = BlockPosition([x, y, z]);
                 let rock = rock_at(column, point, &caves);
@@ -619,11 +645,15 @@ pub(crate) fn section(
             let ground = rock_at(column, top, &caves);
             let roll = hash(seed ^ 0xc1e9, x, z);
             let biome = column.beds.map(|beds| beds.biome);
-            let wild = (matches!(profile, Profile::Crops | Profile::Climate)
-                && ground == GRASS
-                && !column.wet())
-            .then(|| wild_crop_at(seed, x, z, biome.unwrap(), roll))
-            .flatten();
+            let wild = if let Some(patches) = &patches {
+                patches[(x - x0) as usize][(z - z0) as usize]
+            } else {
+                (matches!(profile, Profile::Crops | Profile::Climate)
+                    && ground == GRASS
+                    && !column.wet())
+                .then(|| wild_crop_at(seed, x, z, biome.unwrap(), roll))
+                .flatten()
+            };
             let plant = if let Some(crop) = wild {
                 crop
             } else if let Some(flower) = (profile.has_flora() && ground == GRASS && !column.wet())
@@ -659,9 +689,7 @@ pub(crate) fn section(
                         < (smooth_noise(seed ^ 0x8ab4, x, z, 18, 20) - 9).max(0) as u64 * 3
             };
             if aquatic {
-                let plant = if profile == Profile::Climate
-                    && depth >= 3
-                    && (roll >> 19).is_multiple_of(3)
+                let plant = if profile.has_climate() && depth >= 3 && (roll >> 19).is_multiple_of(3)
                 {
                     crate::content::KELP
                 } else {
@@ -864,6 +892,132 @@ fn wild_crop_at(seed: u64, x: i32, z: i32, biome: SurfaceBiome, roll: u64) -> Op
     };
     let kind = candidates[((roll >> 16) % candidates.len() as u64) as usize];
     Some(kind.blocks()[0])
+}
+
+const CROP_PATCH_CELL: i32 = 12;
+
+fn crop_patches(
+    seed: u64,
+    min: [i32; 2],
+    max: [i32; 2],
+) -> [[Option<BlockState>; SECTION_EDGE as usize]; SECTION_EDGE as usize] {
+    let mut patches = [[None; SECTION_EDGE as usize]; SECTION_EDGE as usize];
+    for [cx, cz] in cells(min, max, CROP_PATCH_CELL) {
+        let roll = hash(seed ^ 0xe716, cx, cz);
+        let [x0, z0] = [cx * CROP_PATCH_CELL, cz * CROP_PATCH_CELL];
+        let x = x0 + 2 + (roll % 8) as i32;
+        let z = z0 + 2 + ((roll >> 8) % 8) as i32;
+        let prefer_rice = (roll >> 18).is_multiple_of(3)
+            && column(seed, Profile::CropPatches, x, z).top <= RIVER_LEVEL + 3;
+        let mut site = None;
+        let mut probes = [
+            [x, z],
+            [x0 + 2, z0 + 2],
+            [x0 + 9, z0 + 2],
+            [x0 + 2, z0 + 9],
+            [x0 + 9, z0 + 9],
+            [x0, z],
+            [x0 + 11, z],
+            [x, z0],
+            [x, z0 + 11],
+        ];
+        probes[1..].rotate_left(((roll >> 26) % 8) as usize);
+        for [x, z] in probes {
+            let pool = crop_site(seed, x, z);
+            if !pool.is_empty() {
+                site.get_or_insert(([x, z], pool));
+                if !prefer_rice || pool == [crate::CropKind::Rice] {
+                    site = Some(([x, z], pool));
+                    break;
+                }
+            }
+        }
+        let Some(([x, z], pool)) = site else {
+            continue;
+        };
+        let crop = pool[((roll >> 32) % pool.len() as u64) as usize];
+        let count = match crop {
+            crate::CropKind::Wheat | crate::CropKind::Potato | crate::CropKind::Rice => {
+                3 + ((roll >> 41) % 4) as usize
+            }
+            crate::CropKind::Bean
+            | crate::CropKind::Soybean
+            | crate::CropKind::Onion
+            | crate::CropKind::Carrot
+            | crate::CropKind::Cabbage => 2 + ((roll >> 41) % 3) as usize,
+            _ => 1 + ((roll >> 41) % 3) as usize,
+        };
+        let mut nearby: [[i32; 2]; 25] =
+            std::array::from_fn(|i| [x + i as i32 / 5 - 2, z + i as i32 % 5 - 2]);
+        nearby.sort_unstable_by_key(|&[px, pz]| ([px, pz] != [x, z], hash(roll, px, pz)));
+        for [px, pz] in nearby
+            .into_iter()
+            .filter(|&[px, pz]| {
+                px.div_euclid(CROP_PATCH_CELL) == cx
+                    && pz.div_euclid(CROP_PATCH_CELL) == cz
+                    && ([px, pz] == [x, z] || crop_site(seed, px, pz).contains(&crop))
+            })
+            .take(count)
+        {
+            if (min[0]..=max[0]).contains(&px) && (min[1]..=max[1]).contains(&pz) {
+                patches[(px - min[0]) as usize][(pz - min[1]) as usize] = Some(crop.blocks()[0]);
+            }
+        }
+    }
+    patches
+}
+
+fn crop_site(seed: u64, x: i32, z: i32) -> &'static [crate::CropKind] {
+    use crate::CropKind::*;
+    let profile = Profile::CropPatches;
+    let local = column(seed, profile, x, z);
+    if local.wet() {
+        return &[];
+    }
+    let ground = local.block(local.top);
+    match local.beds.unwrap().biome {
+        SurfaceBiome::Meadow if ground == GRASS => {
+            if smooth_noise(seed ^ 0xb10a, x, z, 27, 25) >= 12 {
+                &[Wheat, Wheat, Wheat, Bean, Strawberry]
+            } else {
+                &[Wheat]
+            }
+        }
+        SurfaceBiome::Woodland if ground == GRASS => {
+            if forest_density(seed, x, z, SurfaceBiome::Woodland) >= 40 {
+                &[WhiteMushroom, WhiteMushroom, Potato]
+            } else {
+                &[Onion, Onion, Onion, Potato]
+            }
+        }
+        SurfaceBiome::Scrub if matches!(ground, GRASS | COARSE_DIRT) => {
+            if ground == GRASS {
+                &[Wheat, Tomato, Tomato, Peanut, Peanut]
+            } else {
+                &[Tomato, Peanut, Peanut]
+            }
+        }
+        SurfaceBiome::Riverside if local.top == RIVER_LEVEL => {
+            if [[1, 0], [-1, 0], [0, 1], [0, -1]]
+                .into_iter()
+                .any(|[dx, dz]| column(seed, profile, x + dx, z + dz).wet())
+            {
+                &[Rice]
+            } else {
+                &[]
+            }
+        }
+        SurfaceBiome::Riverside if ground == GRASS => {
+            if climate_heat(seed, x, z) >= 36 {
+                &[Soybean, Soybean, Cucumber, Watermelon]
+            } else {
+                &[Soybean, Soybean, Cucumber]
+            }
+        }
+        SurfaceBiome::ColdForest if ground == GRASS => &[Potato],
+        SurfaceBiome::AlpineMeadow if ground == GRASS => &[Carrot, Cabbage],
+        _ => &[],
+    }
 }
 
 fn flower_at(
