@@ -2,6 +2,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BlockPosition, BlockState, DenseSection, World, content::Item};
 
+const FORMS: &[(Item, Item)] = &[
+    (Item::WetJar, Item::DryJar),
+    (Item::WetPot, Item::DryPot),
+    (Item::WetBrick, Item::DryBrick),
+];
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct DryingWare {
     pub position: BlockPosition,
@@ -31,11 +37,24 @@ impl DryingWare {
         if self.elapsed < self.item.dries_in().expect("a wet vessel") {
             return None;
         }
-        match self.item {
-            Item::WetJar => Item::DryJar.block(),
-            Item::WetPot => Item::DryPot.block(),
-            Item::WetBrick => Item::DryBrick.block(),
-            _ => unreachable!("only wet vessels can dry"),
-        }
+        FORMS
+            .iter()
+            .find_map(|&(wet, dry)| (wet == self.item).then_some(dry))
+            .and_then(Item::block)
+    }
+}
+
+pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
+    use crate::guide::{Entry, Method::Processing, Part, Role::*};
+    for &(wet, dry) in FORMS {
+        let mut entry = Entry::from_rule(
+            Processing,
+            "Air-dry on the ground",
+            "ceramics.rs",
+            vec![Part::one(Input, wet, 1), Part::one(Product, dry, 1)],
+        );
+        entry.ticks = wet.dries_in();
+        entry.note = "Place on supported ground; direct rain pauses drying.";
+        entries.push(entry);
     }
 }

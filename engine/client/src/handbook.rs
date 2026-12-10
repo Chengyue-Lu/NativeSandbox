@@ -238,13 +238,32 @@ fn steps(task: StoneAgeTask) -> &'static [&'static str] {
 
 fn detail_action(task: StoneAgeTask, progress: &StoneAgeProgress) -> Option<&'static str> {
     match task {
-        StoneAgeTask::Workbench => Some("Enter   Stonework recipes"),
+        task if lookup_item(task).is_some() => Some("Enter   Recipes and sources"),
         StoneAgeTask::Farming if progress.complete() => Some("Enter   Open Farming"),
         StoneAgeTask::SeedTrip if progress.foraged_seed().is_some() => {
             Some("Enter   Locate seed source")
         }
         _ => None,
     }
+}
+
+pub(crate) fn lookup_item(task: StoneAgeTask) -> Option<Item> {
+    use StoneAgeTask::*;
+    Some(match task {
+        Tool => Item::CrudeStoneTool,
+        Workbench => Item::CraftingTable,
+        Water => Item::BoiledWaterCup,
+        Meal => Item::Porridge,
+        Pottery => Item::CeramicJar,
+        Sowing => Item::Hoe,
+        Fishing => Item::StoneFishingSpear,
+        Pen => Item::FenceGate,
+        Charcoal => Item::Charcoal,
+        Refractory => Item::RefractoryBrick,
+        SeedSaving => Item::Seeds,
+        FruitPlate => Item::FruitPlate,
+        SeedTrip | Farming => return None,
+    })
 }
 
 pub(super) fn draw(canvas: &mut Canvas, view: &View, progress: &StoneAgeProgress) {

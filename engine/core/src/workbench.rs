@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BlockPosition, BlockState,
     content::{CRAFTING_TABLE, FARM_TABLE, Inventory, Item, STONE_MORTAR, Stack, deposit_to},
+    guide::{self, Entry, Grid, Ingredient},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -258,6 +259,51 @@ struct GridRecipe {
     output: Stack,
 }
 
+const CRUDE_TOOL_PARTS: [Item; 3] = [Item::Pebble, Item::Stick, Item::GrassCord];
+const PLATE_PARTS: [Item; 3] = [Item::Strawberry, Item::Carrot, Item::Bowl];
+const MORTAR_INPUT: Item = Item::Wheat;
+const MORTAR_OUTPUT: Item = Item::CoarseFlour;
+const FARM_SEED_INPUT: Item = Item::Soybean;
+
+impl GridRecipe {
+    fn ingredient(&self, symbol: u8) -> Option<Ingredient> {
+        Some(match symbol {
+            b'#' if self.material == Item::Planks => {
+                Ingredient::Any(&[Item::Planks, Item::BirchPlanks])
+            }
+            b'#' => Ingredient::One(self.material),
+            b'r' => Ingredient::Any(&[Item::Stone, Item::Cobblestone]),
+            b'h' => Ingredient::One(Item::StoneHammer),
+            b'c' => Ingredient::One(Item::StoneChisel),
+            b'|' => Ingredient::One(Item::Stick),
+            b'&' => Ingredient::One(Item::GrassCord),
+            b'%' => Ingredient::Any(&[Item::CrudeStoneTool, Item::StoneAxe]),
+            b'!' => Ingredient::One(Item::StoneKnife),
+            b'@' => Ingredient::One(Item::Sand),
+            b'd' => Ingredient::One(Item::DryGrass),
+            b'~' => Ingredient::Any(&[Item::WaterCup, Item::BoiledWaterCup]),
+            b' ' => return None,
+            _ => unreachable!("unrecognized recipe symbol"),
+        })
+    }
+
+    fn grid(&self, edge: usize) -> Grid {
+        let mut cells = [None; 9];
+        for (y, row) in self.rows.iter().enumerate() {
+            for (x, &symbol) in row.iter().enumerate() {
+                cells[y * 3 + x] = self.ingredient(symbol);
+            }
+        }
+        Grid { cells, edge }
+    }
+
+    fn in_pack(&self, stone_age: bool) -> bool {
+        self.rows.len() <= 2
+            && self.rows[0].len() <= 2
+            && (!stone_age || self.output.item == Item::GrassCord)
+    }
+}
+
 const fn sample(
     rows: &'static [&'static [u8]],
     material: Item,
@@ -344,22 +390,106 @@ pub fn stoneworking_grid(output: Item) -> Option<[Option<Item>; 9]> {
     let recipe = T0_PATTERNS
         .iter()
         .find(|recipe| recipe.output.item == output)?;
-    let mut grid = [None; 9];
-    for (y, row) in recipe.rows.iter().enumerate() {
-        for (x, symbol) in row.iter().enumerate() {
-            grid[y * 3 + x] = Some(match symbol {
-                b'#' => recipe.material,
-                b'r' => Item::Stone,
-                b'h' => Item::StoneHammer,
-                b'c' => Item::StoneChisel,
-                b'|' => Item::Stick,
-                b'&' => Item::GrassCord,
-                b' ' => continue,
-                _ => return None,
-            });
+    Some(
+        recipe
+            .grid(3)
+            .cells
+            .map(|ingredient| ingredient.map(|ingredient| ingredient.items()[0])),
+    )
+}
+
+pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
+    let patterns = if stone_age {
+        T0_PATTERNS
+    } else {
+        DEMO_PATTERNS
+    };
+    let mut entries = Vec::new();
+    for rule in patterns {
+        if rule.in_pack(stone_age) {
+            entries.push(guide::grid_entry(
+                "Backpack",
+                rule.grid(2),
+                rule.output,
+                None,
+                None,
+            ));
+        }
+        let station = Some(Item::CraftingTable);
+        let duration = stone_age.then(|| work_ticks(rule.output.item));
+        entries.push(guide::grid_entry(
+            "Workbench",
+            rule.grid(3),
+            rule.output,
+            station,
+            duration,
+        ));
+        if stone_age && rule.output.item == Item::Cup {
+            let mut bowl = guide::grid_entry(
+                "Carve a bowl",
+                rule.grid(3),
+                Stack::new(Item::Bowl, rule.output.count),
+                station,
+                duration,
+            );
+            bowl.note = "Right-click the result slot before ordering to choose a cup or bowl.";
+            entries.push(bowl);
         }
     }
-    Some(grid)
+    if stone_age {
+        let diagram = |items: &[Item], edge| {
+            let mut cells = [None; 9];
+            for (i, &item) in items.iter().enumerate() {
+                cells[i / edge * 3 + i % edge] = Some(Ingredient::One(item));
+            }
+            Grid { cells, edge }
+        };
+        let mut tool = guide::grid_entry(
+            "Bind a small stone tool",
+            diagram(&CRUDE_TOOL_PARTS, 2),
+            Stack::new(Item::CrudeStoneTool, 1),
+            None,
+            None,
+        );
+        tool.note = "Use any three cells in the 2 × 2 crafting grid.";
+        entries.push(tool);
+        for (title, input, output, station, width) in [
+            (
+                "Save soybean seed",
+                &[FARM_SEED_INPUT][..],
+                Item::Seeds,
+                Item::FarmTable,
+                3,
+            ),
+            (
+                "Prepare a fruit plate",
+                &PLATE_PARTS[..],
+                Item::FruitPlate,
+                Item::FarmTable,
+                3,
+            ),
+            (
+                "Grind wheat",
+                &[MORTAR_INPUT][..],
+                MORTAR_OUTPUT,
+                Item::StoneMortar,
+                1,
+            ),
+        ] {
+            let mut entry = guide::grid_entry(
+                title,
+                diagram(input, width),
+                Stack::new(output, 1),
+                Some(station),
+                Some(work_ticks(output)),
+            );
+            if station == Item::FarmTable {
+                entry.note = "Place the ingredients in any slots of this station.";
+            }
+            entries.push(entry);
+        }
+    }
+    entries
 }
 
 impl CraftingInventory {
@@ -470,9 +600,9 @@ impl CraftingInventory {
     pub fn result(&self, station: CraftingStation) -> Option<Stack> {
         if matches!(station, CraftingStation::Mortar(_)) {
             return (self.stone_age
-                && self.grid[0].is_some_and(|stack| stack.item == Item::Wheat)
+                && self.grid[0].is_some_and(|stack| stack.item == MORTAR_INPUT)
                 && self.grid[1..].iter().all(Option::is_none))
-            .then_some(Stack::new(Item::CoarseFlour, 1));
+            .then_some(Stack::new(MORTAR_OUTPUT, 1));
         }
         if matches!(station, CraftingStation::FarmTable(_)) {
             if !self.stone_age {
@@ -481,9 +611,11 @@ impl CraftingInventory {
             let mut ingredients = self.grid.iter().flatten().copied();
             let first = ingredients.next()?;
             return match (ingredients.next(), ingredients.next(), ingredients.next()) {
-                (None, None, None) => first.soybean_line().map(|line| Stack::seeds(line, 1)),
+                (None, None, None) if first.item == FARM_SEED_INPUT => {
+                    first.soybean_line().map(|line| Stack::seeds(line, 1))
+                }
                 (Some(second), Some(third), None)
-                    if [Item::Strawberry, Item::Carrot, Item::Bowl]
+                    if PLATE_PARTS
                         .iter()
                         .all(|item| [first.item, second.item, third.item].contains(item)) =>
                 {
@@ -516,11 +648,7 @@ impl CraftingInventory {
         let height = max[1] - min[1] + 1;
         if self.stone_age && station == CraftingStation::Player {
             let items: Vec<_> = self.grid.iter().flatten().map(|stack| stack.item).collect();
-            if items.len() == 3
-                && [Item::Pebble, Item::Stick, Item::GrassCord]
-                    .iter()
-                    .all(|item| items.contains(item))
-            {
+            if items.len() == 3 && CRUDE_TOOL_PARTS.iter().all(|item| items.contains(item)) {
                 return Some(Stack::new(Item::CrudeStoneTool, 1));
             }
         }
@@ -534,33 +662,18 @@ impl CraftingInventory {
             .find(|recipe| {
                 recipe.rows.len() == height
                     && recipe.rows[0].len() == width
-                    && (!self.stone_age
-                        || station != CraftingStation::Player
-                        || recipe.output.item == Item::GrassCord)
+                    && (station != CraftingStation::Player || recipe.in_pack(self.stone_age))
                     && [false, true].into_iter().any(|mirror| {
                         recipe.rows.iter().enumerate().all(|(y, row)| {
                             row.iter().enumerate().all(|(x, symbol)| {
                                 let gx = if mirror { width - 1 - x } else { x };
                                 let item = self.grid[(min[1] + y) * 3 + min[0] + gx]
                                     .map(|stack| stack.item);
-                                match symbol {
-                                    b'#' => item
-                                        .is_some_and(|item| item.matches_material(recipe.material)),
-                                    b'r' => matches!(item, Some(Item::Stone | Item::Cobblestone)),
-                                    b'h' => item == Some(Item::StoneHammer),
-                                    b'c' => item == Some(Item::StoneChisel),
-                                    b'|' => item == Some(Item::Stick),
-                                    b'&' => item == Some(Item::GrassCord),
-                                    b'%' => {
-                                        matches!(item, Some(Item::CrudeStoneTool | Item::StoneAxe))
+                                match recipe.ingredient(*symbol) {
+                                    Some(ingredient) => {
+                                        item.is_some_and(|item| ingredient.matches(item))
                                     }
-                                    b'!' => item == Some(Item::StoneKnife),
-                                    b'@' => item == Some(Item::Sand),
-                                    b'd' => item == Some(Item::DryGrass),
-                                    b'~' => {
-                                        matches!(item, Some(Item::WaterCup | Item::BoiledWaterCup))
-                                    }
-                                    _ => item.is_none(),
+                                    None => item.is_none(),
                                 }
                             })
                         })
@@ -813,7 +926,7 @@ impl CraftingInventory {
     }
 }
 
-fn keeps_tool(output: Item, tool: Item) -> bool {
+pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
     matches!(
         (output, tool),
         (

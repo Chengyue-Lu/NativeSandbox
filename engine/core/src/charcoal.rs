@@ -7,6 +7,17 @@ use crate::{
 };
 
 const COVER_SECONDS: u16 = 20;
+const MAX_LOGS: usize = 4;
+const PIT_WOOD: &[Item] = &[
+    Item::Log,
+    Item::BirchLog,
+    Item::StrippedLog,
+    Item::StrippedBirchLog,
+];
+
+fn carbonizing_seconds(logs: u16) -> u16 {
+    120 + logs * 30
+}
 const HANDLING: u16 = 40;
 const CHAR_TEMPERATURE: u16 = 360;
 const MAX_HEAT: u16 = 420;
@@ -49,10 +60,7 @@ pub struct CharcoalView {
 }
 
 pub(crate) fn pit_log(item: Item) -> bool {
-    matches!(
-        item,
-        Item::Log | Item::BirchLog | Item::StrippedLog | Item::StrippedBirchLog
-    )
+    PIT_WOOD.contains(&item)
 }
 
 impl CharcoalPit {
@@ -101,11 +109,11 @@ impl CharcoalPit {
     }
 
     fn duration(&self) -> u16 {
-        120 + self.logs.len() as u16 * 30
+        carbonizing_seconds(self.logs.len() as u16)
     }
 
     pub fn valid(&self) -> bool {
-        (1..=4).contains(&self.logs.len())
+        (1..=MAX_LOGS).contains(&self.logs.len())
             && self.logs.iter().copied().all(pit_log)
             && self.temperature <= MAX_HEAT
             && self.open_seconds <= COVER_SECONDS
@@ -138,7 +146,7 @@ impl CharcoalPit {
                 ))
             }
             (Stage::Loading, Some(wood))
-                if pit_log(wood) && self.elapsed == 0 && self.logs.len() < 4 =>
+                if pit_log(wood) && self.elapsed == 0 && self.logs.len() < MAX_LOGS =>
             {
                 self.logs.push(wood);
                 Ok((Consume, "Log loaded in the charcoal pit"))
@@ -319,5 +327,27 @@ mod tests {
                 matches!(pit.use_item(None, &world).unwrap().0, PitTransfer::Collect(stack) if stack == Stack::new(Item::Charcoal, u16::from(logs)))
             );
         }
+    }
+}
+
+pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
+    use crate::guide::{Entry, Method::Processing, Part, Role::*};
+    for count in 1..=MAX_LOGS as u16 {
+        let mut entry = Entry::from_rule(
+            Processing,
+            "Carbonize logs in an earth pit",
+            "charcoal.rs",
+            vec![
+                Part::options(Input, PIT_WOOD, count),
+                Part::one(Input, Item::DryGrass, 1),
+                Part::one(Input, Item::Dirt, 1),
+                Part::one(Tool, Item::FireDrill, 1),
+                Part::one(Product, Item::Charcoal, count),
+                Part::one(Returned, Item::Dirt, 1),
+            ],
+        );
+        entry.ticks = Some(carbonizing_seconds(count) * 20);
+        entry.note = "Load the dirt-lined pit, light it and cover with soil. Cool, take back the cover and collect charcoal.";
+        entries.push(entry);
     }
 }

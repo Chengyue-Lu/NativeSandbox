@@ -94,6 +94,7 @@ pub(crate) enum Target {
     WholeSection(usize),
     Group(usize),
     Item(Item),
+    Inspect(Item),
     Back,
     Give,
     Customize,
@@ -295,6 +296,7 @@ pub(crate) struct Catalog {
     scroll: usize,
     wheel_remainder: f32,
     pub pending: Option<Grant>,
+    pub pending_lookup: Option<Item>,
     feedback: Option<(&'static str, bool)>,
 }
 
@@ -379,11 +381,32 @@ impl Catalog {
                     .map(|i| GROUPS[i].label)
                     .or_else(|| self.section.map(|i| SECTIONS[i]))
                     .unwrap_or("全部物品");
+                let grant_item = if authorized {
+                    match self.focus {
+                        Some(Target::Item(item)) => Some(item),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
                 view.add(
                     p,
-                    [5.0, 3.0, w - 12.0, 13.0],
+                    [
+                        5.0,
+                        3.0,
+                        w - if grant_item.is_some() { 38.0 } else { 12.0 },
+                        13.0,
+                    ],
                     WidgetKind::Category(Some(Target::Categories), name.into()),
                 );
+                if let Some(item) = grant_item {
+                    view.button(
+                        p,
+                        [w - 31.0, 3.0, 26.0, 13.0],
+                        Target::Inspect(item),
+                        "领取…",
+                    );
+                }
                 let rows = self.rows(p.columns());
                 let visible = p.rows_visible();
                 let limit = rows.len().saturating_sub(visible);
@@ -599,6 +622,27 @@ impl Catalog {
         true
     }
 
+    pub(crate) fn item_at(
+        &self,
+        p: Placement,
+        authorized: bool,
+        cursor: PhysicalPosition<f64>,
+    ) -> Option<Item> {
+        self.view(p, authorized)
+            .widgets
+            .into_iter()
+            .find_map(|widget| {
+                if contains(widget.rect, cursor) {
+                    match widget.kind {
+                        WidgetKind::Tile(item) | WidgetKind::Preview(item) => Some(item),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            })
+    }
+
     pub(crate) fn scroll(&mut self, p: Placement, cursor: PhysicalPosition<f64>, lines: f32) {
         if matches!(self.page, Page::Browse)
             && p.visible()
@@ -677,6 +721,9 @@ impl Catalog {
                 self.focus = Some(Target::Categories);
             }
             Target::Item(item) => {
+                self.pending_lookup = Some(item);
+            }
+            Target::Inspect(item) => {
                 self.page = Page::Details(item);
                 self.focus = Some(Target::Back);
                 self.feedback = None;
@@ -1044,7 +1091,7 @@ mod tests {
                 .iter()
                 .all(|widget| !matches!(widget.target(), Some(Target::Give | Target::Customize)))
         );
-        click(&mut state, layout, false, Target::Back);
+        assert_eq!(state.pending_lookup.take(), Some(Item::StonePick));
         assert!(matches!(state.page, Page::Browse));
         assert_eq!(state.search.text, "石镐");
         state.close();
@@ -1102,6 +1149,8 @@ mod tests {
         let layout = Placement::new([640.0, 480.0], 2.0);
         let mut state = Catalog::default();
         state.activate(Target::Item(Item::StonePick));
+        assert_eq!(state.pending_lookup.take(), Some(Item::StonePick));
+        click(&mut state, layout, true, Target::Inspect(Item::StonePick));
         click(&mut state, layout, true, Target::Customize);
         state.remaining.set("0".into());
         click(&mut state, layout, true, Target::Confirm);

@@ -5,6 +5,8 @@ use crate::{
     content::{FURNACE, Item, MODULE_SMELTER, Stack},
 };
 
+const ORE_INPUT: Item = Item::IronOre;
+const INGOT_OUTPUT: Item = Item::Iron;
 const ORIGINAL_TICKS: u16 = 200;
 const EXPERIMENT_TICKS: u16 = 100;
 const MAX_CYCLE_TICKS: u16 = 1200;
@@ -113,7 +115,7 @@ impl Furnace {
         [
             self.input,
             self.fuel,
-            (self.output != 0).then(|| Stack::new(Item::Iron, self.output)),
+            (self.output != 0).then(|| Stack::new(INGOT_OUTPUT, self.output)),
         ]
     }
 
@@ -122,7 +124,7 @@ impl Furnace {
     }
 
     fn has_recipe(&self) -> bool {
-        self.input.is_some_and(|stack| stack.item == Item::IronOre)
+        self.input.is_some_and(|stack| stack.item == ORE_INPUT)
     }
 
     pub(crate) fn update_slots(&mut self, [input, fuel, output]: [Option<Stack>; 3]) {
@@ -228,5 +230,34 @@ impl Furnace {
         } else {
             self.batch_ticks = Some(required);
         }
+    }
+}
+
+pub(crate) fn guide_entries(module: Option<SmelterModule>, entries: &mut Vec<crate::guide::Entry>) {
+    use crate::guide::{Entry, Method::Processing, Part, Role::*};
+    let fuels = crate::content::catalog_items()
+        .filter_map(|(_, item)| item)
+        .filter(|item| item.fuel_ticks().is_some())
+        .collect::<Vec<_>>();
+    let parts = vec![
+        Part::one(Input, ORE_INPUT, 1),
+        Part::options(Fuel, &fuels, 0),
+        Part::one(Product, INGOT_OUTPUT, 1),
+    ];
+    let mut native = Entry::from_rule(Processing, "Smelt iron", "smelting.rs", parts.clone());
+    native.parts.push(Part::one(Station, Item::Furnace, 1));
+    native.ticks = Some(ORIGINAL_TICKS);
+    native.note =
+        "The default furnace cycle is shown. Fuel burn time carries over between batches.";
+    entries.push(native);
+    if let Some(module) = module {
+        let mut modular = Entry::from_rule(
+            Processing,
+            "Smelt iron in the active module",
+            "smelting.rs",
+            parts,
+        );
+        modular.ticks = Some(module.cycle_ticks);
+        entries.push(modular);
     }
 }

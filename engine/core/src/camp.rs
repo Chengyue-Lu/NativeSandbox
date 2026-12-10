@@ -12,6 +12,29 @@ const STONE_BOIL_SECONDS: u16 = 18;
 const ROAST_SECONDS: u16 = 25;
 const POT_BOIL_SECONDS: u16 = 32;
 const POT_MEAL_SECONDS: u16 = 35;
+const CAMP_WOOD: &[Item] = &[
+    Item::Stick,
+    Item::Log,
+    Item::BirchLog,
+    Item::StrippedLog,
+    Item::StrippedBirchLog,
+];
+const TINDER: &[Item] = &[Item::Bark, Item::T0Leaf];
+const CUPS: &[Item] = &[Item::WaterCup, Item::BoiledWaterCup];
+const DIRECT_DISHES: &[(Item, Item, u16)] = &[
+    (Item::WaterCup, Item::BoiledWaterCup, STONE_BOIL_SECONDS),
+    (Item::Potato, Item::BakedPotato, ROAST_SECONDS),
+    (Item::Fish, Item::RoastedFish, ROAST_SECONDS),
+    (Item::Egg, Item::RoastedEgg, ROAST_SECONDS),
+    (Item::Mutton, Item::RoastedMutton, ROAST_SECONDS),
+    (Item::CoarseFlour, Item::Flatbread, ROAST_SECONDS),
+];
+const POT_DISHES: &[([Option<Item>; 2], Item)] = &[
+    ([Some(Item::Wheat), Some(Item::Soybean)], Item::SoyPorridge),
+    ([Some(Item::Wheat), None], Item::Porridge),
+    ([Some(Item::Rice), None], Item::RicePorridge),
+    ([Some(Item::FishMeat), Some(Item::Cabbage)], Item::FishStew),
+];
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WaterPortions {
@@ -105,16 +128,9 @@ struct DirectCook {
 
 impl DirectCook {
     fn recipe(input: Item) -> Option<(Item, u16)> {
-        let roasted = match input {
-            Item::WaterCup => return Some((Item::BoiledWaterCup, STONE_BOIL_SECONDS)),
-            Item::Potato => Item::BakedPotato,
-            Item::Fish => Item::RoastedFish,
-            Item::Egg => Item::RoastedEgg,
-            Item::Mutton => Item::RoastedMutton,
-            Item::CoarseFlour => Item::Flatbread,
-            _ => return None,
-        };
-        Some((roasted, ROAST_SECONDS))
+        DIRECT_DISHES
+            .iter()
+            .find_map(|&(item, output, seconds)| (item == input).then_some((output, seconds)))
     }
 
     fn needs_water(self) -> bool {
@@ -134,23 +150,16 @@ struct Pot {
 
 impl Pot {
     fn cooked_meal(ingredients: [Option<Item>; 2]) -> Option<Item> {
-        match ingredients {
-            [Some(Item::Wheat), Some(Item::Soybean)] | [Some(Item::Soybean), Some(Item::Wheat)] => {
-                Some(Item::SoyPorridge)
-            }
-            [Some(Item::Wheat), None] => Some(Item::Porridge),
-            [Some(Item::Rice), None] => Some(Item::RicePorridge),
-            [Some(Item::FishMeat), Some(Item::Cabbage)]
-            | [Some(Item::Cabbage), Some(Item::FishMeat)] => Some(Item::FishStew),
-            _ => None,
-        }
+        POT_DISHES.iter().find_map(|&([first, second], output)| {
+            (ingredients == [first, second] || second.is_some() && ingredients == [second, first])
+                .then_some(output)
+        })
     }
 
     fn ingredient(item: Item) -> bool {
-        matches!(
-            item,
-            Item::Wheat | Item::Soybean | Item::Rice | Item::FishMeat | Item::Cabbage
-        )
+        POT_DISHES
+            .iter()
+            .any(|(ingredients, _)| ingredients.contains(&Some(item)))
     }
 
     fn accepts(ingredients: [Option<Item>; 2]) -> bool {
@@ -382,11 +391,7 @@ impl Campfire {
         };
         let item = stack.item;
         match item {
-            Item::Stick
-            | Item::Log
-            | Item::BirchLog
-            | Item::StrippedLog
-            | Item::StrippedBirchLog => {
+            item if CAMP_WOOD.contains(&item) => {
                 let units = if item == Item::Stick { 1 } else { 3 };
                 if self.fuel + units > FUEL_CAPACITY {
                     return Err("The firewood pile is full");
@@ -394,7 +399,7 @@ impl Campfire {
                 self.fuel += units;
                 Ok((Consume, "Campfire fuel added"))
             }
-            Item::Bark | Item::T0Leaf if !self.lit && self.tinder.is_none() => {
+            item if TINDER.contains(&item) && !self.lit && self.tinder.is_none() => {
                 self.tinder = Some(item);
                 Ok((Consume, "Campfire tinder added"))
             }
@@ -459,7 +464,7 @@ impl Campfire {
         use CampTransfer::{Consume, Replace};
         let pot = self.pot.as_mut().expect("mounted pot");
         match stack.item {
-            Item::WaterCup | Item::BoiledWaterCup if pot.serving.is_none() => {
+            item if CUPS.contains(&item) && pot.serving.is_none() => {
                 pot.water.fill(stack.item, true)?;
                 pot.elapsed = 0;
                 Ok((Replace(Stack::new(Item::Cup, 1)), "Water poured into pot"))
@@ -614,6 +619,83 @@ impl Campfire {
             progress,
             contents,
         }
+    }
+}
+
+pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
+    use crate::guide::{Entry, Method::Processing, Part, Role::*};
+    const SOURCE: &str = "camp.rs";
+    for &(input, output, seconds) in DIRECT_DISHES {
+        let mut parts = vec![Part::one(Input, input, 1), Part::one(Product, output, 1)];
+        let (title, note) = match input {
+            Item::WaterCup => {
+                parts.push(Part::one(Tool, Item::Pebble, 1));
+                (
+                    "Boil one cup",
+                    "Place the heating stone first. Pick up the boiled cup with an empty hand.",
+                )
+            }
+            Item::CoarseFlour => {
+                parts.push(Part::one(Input, Item::BoiledWaterCup, 1));
+                parts.push(Part::one(Returned, Item::Cup, 1));
+                (
+                    "Bake flatbread",
+                    "Add flour, then boiled water. Take the bread with an empty hand.",
+                )
+            }
+            _ => (
+                "Roast at the campfire",
+                "Add the food to a lit campfire and collect it with an empty hand.",
+            ),
+        };
+        parts.push(Part::options(Fuel, CAMP_WOOD, 0));
+        parts.push(Part::one(Tool, Item::FireDrill, 1));
+        parts.push(Part::options(Input, TINDER, 1));
+        let mut entry = Entry::from_rule(Processing, title, SOURCE, parts);
+        entry.note = note;
+        entry.ticks = Some(seconds * 20);
+        entries.push(entry);
+    }
+    let pot = Part::one(Station, Item::CeramicPot, 1);
+    let rack = Part::one(Station, Item::CookingRack, 1);
+    let wood = Part::options(Fuel, CAMP_WOOD, 0);
+    let mut boil = Entry::from_rule(
+        Processing,
+        "Boil a pot of water",
+        SOURCE,
+        vec![
+            Part::one(Input, Item::WaterCup, u16::from(WATER_CAPACITY)),
+            pot.clone(),
+            rack.clone(),
+            wood.clone(),
+            Part::one(Product, Item::BoiledWaterCup, u16::from(WATER_CAPACITY)),
+            Part::one(Returned, Item::Cup, u16::from(WATER_CAPACITY)),
+        ],
+    );
+    boil.ticks = Some(POT_BOIL_SECONDS * 20);
+    boil.note =
+        "Hang the pot above a fire. Fill it with raw water, then fill cups or a jar from the pot.";
+    entries.push(boil);
+    for &(ingredients, output) in POT_DISHES {
+        let mut parts = vec![
+            pot.clone(),
+            rack.clone(),
+            wood.clone(),
+            Part::options(Input, CUPS, 1),
+            Part::one(Input, Item::Bowl, 1),
+            Part::one(Returned, Item::Cup, 1),
+            Part::one(Product, output, 1),
+        ];
+        parts.extend(
+            ingredients
+                .into_iter()
+                .flatten()
+                .map(|item| Part::one(Input, item, 1)),
+        );
+        let mut entry = Entry::from_rule(Processing, "Cook in a clay pot", SOURCE, parts);
+        entry.ticks = Some(POT_MEAL_SECONDS * 20);
+        entry.note = "Add water and ingredients to the pot. Serve in a wooden bowl.";
+        entries.push(entry);
     }
 }
 

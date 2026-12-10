@@ -1,0 +1,287 @@
+use crate::{
+    content::{Item, Stack},
+    workbench,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ingredient {
+    One(Item),
+    Any(&'static [Item]),
+}
+
+impl Ingredient {
+    pub fn items(&self) -> &[Item] {
+        match self {
+            Self::One(item) => std::slice::from_ref(item),
+            Self::Any(items) => items,
+        }
+    }
+
+    pub fn matches(&self, item: Item) -> bool {
+        self.items().contains(&item)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Input,
+    Fuel,
+    Tool,
+    Station,
+    Product,
+    Returned,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub role: Role,
+    pub items: Vec<Item>,
+    /// Zero represents a requirement with no fixed amount per batch.
+    pub count: u16,
+}
+
+impl Part {
+    pub(crate) fn one(role: Role, item: Item, count: u16) -> Self {
+        Self {
+            role,
+            items: vec![item],
+            count,
+        }
+    }
+
+    pub(crate) fn options(role: Role, items: &[Item], count: u16) -> Self {
+        Self {
+            role,
+            items: items.to_vec(),
+            count,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Gathering,
+    Drops,
+    Crafting,
+    Processing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grid {
+    pub cells: [Option<Ingredient>; 9],
+    pub edge: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub method: Method,
+    pub title: &'static str,
+    pub parts: Vec<Part>,
+    pub grid: Option<Grid>,
+    pub ticks: Option<u16>,
+    pub note: &'static str,
+    pub source: &'static str,
+}
+
+impl Entry {
+    pub(crate) fn from_rule(
+        method: Method,
+        title: &'static str,
+        source: &'static str,
+        parts: Vec<Part>,
+    ) -> Self {
+        Self {
+            method,
+            title,
+            parts,
+            grid: None,
+            ticks: None,
+            note: "",
+            source,
+        }
+    }
+
+    pub fn gets(&self, item: Item) -> bool {
+        self.parts
+            .iter()
+            .any(|part| part.role == Role::Product && part.items.contains(&item))
+    }
+
+    pub fn uses(&self, item: Item) -> bool {
+        self.parts.iter().any(|part| {
+            matches!(
+                part.role,
+                Role::Input | Role::Tool | Role::Station | Role::Fuel
+            ) && part.items.contains(&item)
+        })
+    }
+}
+
+pub(crate) fn grid_entry(
+    title: &'static str,
+    grid: Grid,
+    output: Stack,
+    station: Option<Item>,
+    ticks: Option<u16>,
+) -> Entry {
+    let source = "workbench.rs";
+    let mut parts = Vec::<Part>::new();
+    for cell in grid.cells.iter().flatten() {
+        let role = if workbench::keeps_tool(output.item, cell.items()[0]) {
+            Role::Tool
+        } else {
+            Role::Input
+        };
+        if let Some(part) = parts
+            .iter_mut()
+            .find(|part| part.role == role && part.items == cell.items())
+        {
+            part.count += 1;
+        } else {
+            parts.push(Part::options(role, cell.items(), 1));
+        }
+    }
+    if let Some(station) = station {
+        parts.push(Part::one(Role::Station, station, 1));
+    }
+    parts.push(Part::one(Role::Product, output.item, output.count));
+    if output.item == Item::WetAdobe {
+        parts.push(Part::one(Role::Returned, Item::Cup, 1));
+    }
+    let mut entry = Entry::from_rule(Method::Crafting, title, source, parts);
+    entry.grid = Some(grid);
+    entry.ticks = ticks;
+    entry
+}
+
+pub fn entries(stone_age: bool, smelter: Option<crate::SmelterModule>) -> Vec<Entry> {
+    let mut entries = workbench::guide_entries(stone_age);
+    crate::smelting::guide_entries(smelter, &mut entries);
+    crate::survival::guide_entries(stone_age, &mut entries);
+    if stone_age {
+        crate::camp::guide_entries(&mut entries);
+        crate::ceramics::guide_entries(&mut entries);
+        crate::kiln::guide_entries(&mut entries);
+        crate::charcoal::guide_entries(&mut entries);
+    }
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BlockPosition, CraftingStation, SmelterModule};
+
+    #[test]
+    fn stages_and_active_modules_filter_gets_and_uses() {
+        let stone_age = entries(true, None);
+        let demo = entries(false, None);
+        assert!(
+            stone_age
+                .iter()
+                .any(|rule| rule.gets(Item::CrudeStoneTool) && rule.uses(Item::GrassCord))
+        );
+        assert!(!demo.iter().any(|rule| rule.gets(Item::CrudeStoneTool)));
+        assert!(demo.iter().any(|rule| rule.gets(Item::WoodPick)));
+        assert!(!stone_age.iter().any(|rule| rule.gets(Item::WoodPick)));
+        let clay = stone_age
+            .iter()
+            .find(|rule| rule.gets(Item::WetAdobe))
+            .unwrap();
+        assert!(clay.uses(Item::WaterCup) && clay.uses(Item::BoiledWaterCup));
+        assert!(
+            clay.parts
+                .iter()
+                .any(|part| part.role == Role::Returned && part.items == [Item::Cup])
+        );
+        assert!(!clay.gets(Item::Cup));
+        let m = SmelterModule {
+            revision: 1,
+            state_schema: 1,
+            cycle_ticks: 143,
+        };
+        let smelting = |rules: &[Entry]| {
+            rules
+                .iter()
+                .filter(|rule| rule.gets(Item::Iron) && rule.uses(Item::IronOre))
+                .count()
+        };
+        assert_eq!(smelting(&stone_age), 1);
+        let active = entries(true, Some(m));
+        assert_eq!(smelting(&active), 2);
+        assert!(
+            active
+                .iter()
+                .any(|rule| rule.gets(Item::Iron) && rule.ticks == Some(143))
+        );
+    }
+
+    #[test]
+    fn every_diagram_matches_the_live_grid_and_its_alternatives() {
+        for stone_age in [false, true] {
+            for recipe in workbench::guide_entries(stone_age) {
+                let Some(grid) = recipe.grid else { continue };
+                let result = recipe
+                    .parts
+                    .iter()
+                    .find(|part| part.role == Role::Product)
+                    .unwrap();
+                let origin = BlockPosition([0; 3]);
+                let station = match recipe
+                    .parts
+                    .iter()
+                    .find(|part| part.role == Role::Station)
+                    .map(|part| part.items[0])
+                {
+                    Some(Item::CraftingTable) => CraftingStation::Table(origin),
+                    Some(Item::FarmTable) => CraftingStation::FarmTable(origin),
+                    Some(Item::StoneMortar) => CraftingStation::Mortar(origin),
+                    None => CraftingStation::Player,
+                    _ => unreachable!("unsupported grid station"),
+                };
+                for alternative in [false, true] {
+                    let mut craft = crate::CraftingInventory::default();
+                    if stone_age {
+                        craft.begin_stone_age();
+                    }
+                    let mut inventory = crate::content::Inventory::default();
+                    for (slot, choice) in grid.cells.iter().enumerate() {
+                        if let Some(ingredient) = choice {
+                            let item = if alternative {
+                                *ingredient.items().last().unwrap()
+                            } else {
+                                ingredient.items()[0]
+                            };
+                            assert_eq!(inventory.deposit(Stack::new(item, 1)), 0);
+                            let bag = inventory
+                                .slots()
+                                .iter()
+                                .position(|stack| stack.is_some_and(|s| s.item == item))
+                                .unwrap();
+                            for slot in [
+                                crate::InventorySlot::Bag(bag),
+                                crate::InventorySlot::Grid(slot),
+                            ] {
+                                craft
+                                    .apply(
+                                        &mut inventory,
+                                        None,
+                                        station,
+                                        crate::SlotAction::Click(slot, false),
+                                    )
+                                    .unwrap();
+                            }
+                        }
+                    }
+                    if result.items[0] == Item::Bowl {
+                        assert!(craft.select_other_vessel(station));
+                    }
+                    let live = craft
+                        .result(station)
+                        .unwrap_or_else(|| panic!("inert diagram for {:?}", result.items[0]));
+                    assert_eq!((live.item, live.count), (result.items[0], result.count));
+                }
+            }
+        }
+    }
+}

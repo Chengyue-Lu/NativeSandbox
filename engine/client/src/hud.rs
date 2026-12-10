@@ -18,6 +18,8 @@ use crate::font::{self, Glyph};
 
 #[path = "handbook.rs"]
 pub(crate) mod handbook;
+#[path = "lookup.rs"]
+pub(crate) mod lookup;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -457,6 +459,17 @@ fn inventory_gui_scale([width, height]: [f32; 2]) -> f32 {
 pub(crate) fn catalog_placement((width, height): (u32, u32)) -> Placement {
     let size = [width as f32, height as f32];
     Placement::new(size, inventory_gui_scale(size))
+}
+
+pub(crate) fn lookup_placement(size: (u32, u32), station: CraftingStation) -> Placement {
+    if station == CraftingStation::Player {
+        return catalog_placement(size);
+    }
+    let size = [size.0 as f32, size.1 as f32];
+    let pack = PackLayout::new(size, station);
+    let mut placement = Placement::new(size, pack.scale);
+    placement.pack_left = pack.left;
+    placement
 }
 
 fn overlay_scale(width: f32) -> f32 {
@@ -2729,12 +2742,6 @@ fn stonework_uses(output: Item, item: Item) -> bool {
         )
 }
 
-pub(crate) fn stonework_has_item(item: Item) -> bool {
-    STONEWORK_OUTPUTS
-        .into_iter()
-        .any(|output| stonework_uses(output, item))
-}
-
 fn t0_stonework_guide(canvas: &mut Canvas, item: Option<Item>) {
     let s = canvas.scale;
     let [x, width] = recipe_panel(canvas.size[0], s);
@@ -2899,6 +2906,7 @@ pub fn compose(
         crate::materials::PlayerSkin,
     )>,
     catalog: (&Catalog, bool),
+    lookup: &lookup::Lookup,
     mining: Option<f32>,
     damage_trail: f32,
     hurt: f32,
@@ -2932,38 +2940,50 @@ pub fn compose(
     if let Some((station, cursor, skin)) = inventory
         && survival.is_alive()
     {
-        if station == CraftingStation::Player {
-            let placement = catalog_placement((width as u32, height as u32));
+        let lookup_place = lookup_placement((width as u32, height as u32), station);
+        let lookup_cursor = cursor.filter(|&point| {
+            lookup
+                .panel(lookup_place)
+                .is_some_and(|panel| catalog::contains(panel, point))
+        });
+        let player_pack = station == CraftingStation::Player;
+        let sidebar_cursor = cursor.filter(|&pos| player_pack && lookup_place.contains(pos));
+        canvas.pack(
+            game,
+            station,
+            slot,
+            cursor.filter(|_| sidebar_cursor.is_none() && lookup_cursor.is_none()),
+            hurt,
+            skin,
+        );
+        if player_pack {
             let (state, authorized) = catalog;
-            let sidebar_cursor = cursor.filter(|&pos| placement.contains(pos));
-            canvas.pack(
-                game,
-                station,
-                slot,
-                cursor.filter(|_| sidebar_cursor.is_none()),
-                hurt,
-                skin,
-            );
             canvas.catalog(state, authorized, cursor);
             if let Some(band) = pack_status_band([width, height]) {
-                canvas.scale = placement.scale;
+                canvas.scale = lookup_place.scale;
                 canvas.player_statuses(&statuses, band, true);
             }
-            if let Some((pos, stack)) = sidebar_cursor.zip(survival.crafting().cursor()) {
-                let s = placement.scale * 0.5;
-                canvas.scale = s;
-                canvas.stack(
-                    [
-                        pos.x as f32 - 10.0 * s,
-                        pos.y as f32 - 12.0 * s,
-                        28.0 * s,
-                        28.0 * s,
-                    ],
-                    stack,
-                );
-            }
-        } else {
-            canvas.pack(game, station, slot, cursor, hurt, skin);
+        }
+        lookup::draw(&mut canvas, lookup, lookup_place, lookup_cursor);
+        if let Some((pos, stack)) = sidebar_cursor
+            .or(lookup_cursor)
+            .zip(survival.crafting().cursor())
+        {
+            let s = if player_pack {
+                lookup_place.scale * 0.5
+            } else {
+                lookup_place.scale
+            };
+            canvas.scale = s;
+            canvas.stack(
+                [
+                    pos.x as f32 - 10.0 * s,
+                    pos.y as f32 - 12.0 * s,
+                    28.0 * s,
+                    28.0 * s,
+                ],
+                stack,
+            );
         }
         return canvas.vertices;
     }

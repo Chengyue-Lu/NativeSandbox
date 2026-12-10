@@ -9,6 +9,7 @@ mod fire;
 mod fluid;
 mod game;
 mod gravity;
+pub mod guide;
 mod inventory_port;
 mod kiln;
 pub mod lighting;

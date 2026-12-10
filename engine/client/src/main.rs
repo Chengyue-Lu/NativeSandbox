@@ -530,6 +530,7 @@ struct App {
     rest_menu: bool,
     inventory: Option<CraftingStation>,
     catalog: catalog::Catalog,
+    lookup: hud::lookup::Lookup,
     text_ime: bool,
     map: Cartography,
     map_view: Option<MapView>,
@@ -671,6 +672,9 @@ impl App {
             self.inventory.is_some() || self.capture.is_some(),
         );
         let catalog_grants = self.can_grant_catalog();
+        if self.lookup.is_open() {
+            self.lookup.sync(&self.game);
+        }
         let Some(loaded) = &mut self.window else {
             return Ok(());
         };
@@ -742,6 +746,7 @@ impl App {
             self.inventory
                 .map(|station| (station, self.cursor, self.animation.skin)),
             (&self.catalog, catalog_grants),
+            &self.lookup,
             mining.map(|work| work.fraction(blend)),
             damage_trail,
             self.animation.hurt_tint(now),
@@ -1695,16 +1700,17 @@ impl App {
             }
             KeyCode::F4 if survival => {
                 if self.game.is_stone_age() {
-                    let inventory = self.game.survival().expect("survival mode").inventory();
-                    self.recipe_item = inventory.slots()[slot]
-                        .map(|stack| stack.item)
-                        .filter(|&item| hud::stonework_has_item(item));
-                    self.open_handbook();
-                    self.recipe = if self.recipe_item.is_some() {
-                        hud::STONEWORK_PAGE
+                    let topic = if self.modifiers.shift_key() {
+                        self.aimed_lookup()
                     } else {
-                        0
+                        self.held_items()[0].map(|item| (item, hud::lookup::Tab::Uses))
                     };
+                    if let Some((item, tab)) = topic {
+                        self.open_pack_lookup(item, tab);
+                    } else {
+                        self.open_handbook();
+                        self.recipe = 0;
+                    }
                     return;
                 }
                 let inventory = self.game.survival().expect("survival mode").inventory();
@@ -1795,7 +1801,12 @@ impl App {
     fn hovered_slot(&self, station: CraftingStation) -> Option<InventorySlot> {
         let (cursor, loaded) = self.cursor.zip(self.window.as_ref())?;
         let size = loaded.renderer.size();
-        if station == CraftingStation::Player && hud::catalog_placement(size).contains(cursor) {
+        if station == CraftingStation::Player && hud::catalog_placement(size).contains(cursor)
+            || self
+                .lookup
+                .panel(hud::lookup_placement(size, station))
+                .is_some_and(|panel| catalog::contains(panel, cursor))
+        {
             return None;
         }
         hud::pack_slot_at(size, station, cursor)
@@ -1894,11 +1905,14 @@ impl App {
                         } else {
                             match task {
                                 StoneAgeTask::Farming if progress.complete() => self.recipe = 2,
-                                StoneAgeTask::Workbench => self.recipe = hud::STONEWORK_PAGE,
                                 StoneAgeTask::SeedTrip if progress.foraged_seed().is_some() => {
                                     self.press(KeyCode::KeyM)
                                 }
-                                _ => {}
+                                _ => {
+                                    if let Some(item) = hud::handbook::lookup_item(task) {
+                                        self.open_pack_lookup(item, hud::lookup::Tab::Obtain);
+                                    }
+                                }
                             }
                         }
                     }
@@ -1947,10 +1961,126 @@ impl App {
         }
     }
 
+    fn aimed_lookup(&self) -> Option<(Item, hud::lookup::Tab)> {
+        use engine_core::content::*;
+        use hud::lookup::Tab;
+        let hit = self.game.aim()?;
+        let state = self.game.world().block(hit.block)?;
+        if self.game.survival()?.kiln(hit, self.game.world()).is_some() {
+            return Some((Item::FiredAdobe, Tab::Uses));
+        }
+        Some(match state {
+            CRAFTING_TABLE => (Item::CraftingTable, Tab::Uses),
+            FARM_TABLE => (Item::FarmTable, Tab::Uses),
+            STONE_MORTAR => (Item::StoneMortar, Tab::Uses),
+            FURNACE => (Item::Furnace, Tab::Uses),
+            state if is_cutting_board(state) => (Item::CuttingBoard, Tab::Uses),
+            CAMPFIRE_POT..=CAMPFIRE_POT_TWO_LIT => (Item::CeramicPot, Tab::Uses),
+            CAMPFIRE_RACK | CAMPFIRE_RACK_LIT => (Item::CookingRack, Tab::Uses),
+            state if is_campfire(state) => (Item::BoiledWaterCup, Tab::Obtain),
+            CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_COVER | CHARCOAL_EXPOSED => {
+                (Item::Charcoal, Tab::Obtain)
+            }
+            _ => return None,
+        })
+    }
+
+    fn open_pack_lookup(&mut self, item: Item, tab: hud::lookup::Tab) {
+        let return_to_handbook = self.recipes_open && self.game.is_stone_age();
+        self.open_inventory(CraftingStation::Player);
+        self.lookup.return_to_handbook = return_to_handbook;
+        self.lookup.sync(&self.game);
+        self.lookup.open(item, tab);
+    }
+
+    fn open_catalog_lookup(&mut self) {
+        if let Some(item) = self.catalog.pending_lookup.take() {
+            self.lookup.sync(&self.game);
+            self.lookup.open(item, hud::lookup::Tab::Obtain);
+        }
+    }
+
+    fn pointed_lookup_item(&self, station: CraftingStation) -> Option<Item> {
+        let (cursor, window) = self.cursor.zip(self.window.as_ref())?;
+        let size = window.renderer.size();
+        if let Some(item) = self
+            .lookup
+            .item_at(hud::lookup_placement(size, station), cursor)
+        {
+            return Some(item);
+        }
+        if station == CraftingStation::Player
+            && let Some(item) = self.catalog.item_at(
+                hud::catalog_placement(size),
+                self.can_grant_catalog(),
+                cursor,
+            )
+        {
+            return Some(item);
+        }
+        let mode = self.game.survival()?;
+        let crafting = mode.crafting();
+        let job = station.bench_position().and_then(|at| mode.workbench(at));
+        let item = match (self.hovered_slot(station)?, station) {
+            (InventorySlot::Bag(slot), _) => mode.inventory().slots()[slot],
+            (InventorySlot::Grid(slot), _) => {
+                job.map_or_else(|| crafting.grid()[slot], |job| job.grid()[slot])
+            }
+            (InventorySlot::Result, _) => {
+                job.map_or_else(|| crafting.result(station), |job| job.output)
+            }
+            (InventorySlot::Equipment(slot), _) => crafting.equipment()[slot],
+            (InventorySlot::Offhand, _) => crafting.offhand(),
+            (InventorySlot::Furnace(slot), CraftingStation::Furnace(at)) => {
+                mode.furnace(at)?.slots()[slot]
+            }
+            (InventorySlot::Chest(slot), CraftingStation::Chest(at)) => {
+                mode.output_bin(at)?.slots()[slot]
+            }
+            _ => None,
+        };
+        item.map(|stack| stack.item)
+    }
+
+    fn lookup_key(&mut self, key: KeyCode) -> bool {
+        if system_modifier(self.modifiers) {
+            return false;
+        }
+        let Some(station) = self.inventory else {
+            return false;
+        };
+        match key {
+            KeyCode::Escape if self.lookup.is_open() => self.lookup.close(),
+            KeyCode::Backspace if self.lookup.is_open() => {
+                self.lookup.activate(hud::lookup::Action::Back, false);
+                if self.lookup.back_to_handbook {
+                    self.close_inventory();
+                }
+            }
+            KeyCode::KeyR | KeyCode::KeyU => {
+                if let Some(item) = self.pointed_lookup_item(station) {
+                    self.lookup.sync(&self.game);
+                    self.lookup.open(
+                        item,
+                        if key == KeyCode::KeyR {
+                            hud::lookup::Tab::Obtain
+                        } else {
+                            hud::lookup::Tab::Uses
+                        },
+                    );
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn open_inventory(&mut self, station: CraftingStation) {
         self.return_to_capture = self.input.captured;
         self.set_capture(false);
         self.inventory = Some(station);
+        self.lookup.close();
+        self.lookup.return_to_handbook = false;
         self.recipes_open = false;
         self.sync_text_ime();
     }
@@ -1962,9 +2092,12 @@ impl App {
         };
         self.pack_press = None;
         self.catalog.close();
+        self.lookup.close();
         self.sync_text_ime();
         self.input.push(Action::Survival(action));
-        if std::mem::take(&mut self.return_to_capture) {
+        if std::mem::take(&mut self.lookup.return_to_handbook) {
+            self.recipes_open = true;
+        } else if std::mem::take(&mut self.return_to_capture) {
             self.set_capture(true);
         }
     }
@@ -2489,9 +2622,13 @@ impl ApplicationHandler for App {
                         event.text.as_deref(),
                         self.modifiers,
                     ) {
+                        self.open_catalog_lookup();
                         self.sync_text_ime();
                         return;
                     }
+                }
+                if self.lookup_key(key) {
+                    return;
                 }
                 let sprint_control = self.input.captured
                     && !self.modifiers.alt_key()
@@ -2550,19 +2687,22 @@ impl ApplicationHandler for App {
             WindowEvent::Ime(event) if self.inventory == Some(CraftingStation::Player) => {
                 self.catalog.ime(event);
             }
-            WindowEvent::MouseWheel { delta, .. }
-                if self.inventory == Some(CraftingStation::Player) =>
-            {
+            WindowEvent::MouseWheel { delta, .. } if self.inventory.is_some() => {
                 if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref()) {
                     let lines = match delta {
                         MouseScrollDelta::LineDelta(_, y) => -y,
                         MouseScrollDelta::PixelDelta(p) => (-p.y / 30.0) as f32,
                     };
-                    self.catalog.scroll(
-                        hud::catalog_placement(loaded.renderer.size()),
-                        cursor,
-                        lines,
-                    );
+                    let station = self.inventory.expect("inventory for mouse wheel");
+                    let size = loaded.renderer.size();
+                    if !self
+                        .lookup
+                        .scroll(hud::lookup_placement(size, station), cursor, lines)
+                        && station == CraftingStation::Player
+                    {
+                        self.catalog
+                            .scroll(hud::catalog_placement(size), cursor, lines);
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if self.map_view.is_some() => {
@@ -2637,16 +2777,39 @@ impl ApplicationHandler for App {
                 }
                 let station = self.inventory.unwrap();
                 let right = button == MouseButton::Right;
-                if station == CraftingStation::Player
-                    && state == ElementState::Pressed
+                if state == ElementState::Pressed
                     && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
                 {
-                    let placement = hud::catalog_placement(loaded.renderer.size());
-                    let authorized = self.can_grant_catalog();
-                    let consumed = self.catalog.click(placement, authorized, cursor, !right);
-                    self.sync_text_ime();
-                    if consumed {
+                    let size = loaded.renderer.size();
+                    if self
+                        .lookup
+                        .click(hud::lookup_placement(size, station), cursor, right)
+                    {
+                        self.catalog.blur();
+                        if self.lookup.back_to_handbook {
+                            self.close_inventory();
+                        } else {
+                            self.sync_text_ime();
+                        }
                         return;
+                    }
+                    if station == CraftingStation::Player {
+                        let placement = hud::catalog_placement(size);
+                        let authorized = self.can_grant_catalog();
+                        if self.catalog.click(placement, authorized, cursor, !right) {
+                            if right
+                                && let Some(item) =
+                                    self.catalog.item_at(placement, authorized, cursor)
+                            {
+                                self.lookup.sync(&self.game);
+                                self.lookup.open(item, hud::lookup::Tab::Uses);
+                            } else {
+                                self.open_catalog_lookup();
+                            }
+                            self.sync_text_ime();
+                            return;
+                        }
+                        self.sync_text_ime();
                     }
                 }
                 if self.paused {
@@ -3222,6 +3385,7 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         rest_menu: false,
         inventory: None,
         catalog: catalog::Catalog::default(),
+        lookup: hud::lookup::Lookup::default(),
         text_ime: false,
         pack_press: None,
         return_to_capture: false,

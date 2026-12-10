@@ -238,6 +238,24 @@ impl GroundDrop {
     }
 }
 
+const STARTING_RATION: Stack = Stack::new(Item::CompressedBiscuit, 1);
+const LEAF_STICK_WINDOW: u8 = 3;
+const GRAVEL_PEBBLE_WINDOW: u8 = 3;
+const SAND_PEBBLE_WINDOW: u8 = 5;
+const SHEEP_TOOLS: &[Item] = &[
+    Item::CrudeStoneTool,
+    Item::StoneKnife,
+    Item::StoneAxe,
+    Item::StonePick,
+];
+const CUTTING_RECIPES: &[(Item, [Option<Item>; 2])] = &[
+    (Item::Fish, [Some(Item::FishMeat), None]),
+    (
+        Item::BoneInMutton,
+        [Some(Item::Mutton), Some(Item::BoneBlank)],
+    ),
+];
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 struct OpeningFinds {
     stick_misses: u8,
@@ -489,8 +507,7 @@ impl Survival {
 
     pub(crate) fn begin_stone_age(&mut self) {
         self.crafting.begin_stone_age();
-        self.inventory
-            .deposit(Stack::new(Item::CompressedBiscuit, 1));
+        self.inventory.deposit(STARTING_RATION);
     }
 
     pub fn stone_age_progress(&self) -> Option<&StoneAgeProgress> {
@@ -2373,21 +2390,22 @@ impl Survival {
         }
         if is_leaves(state) {
             let misses = &mut self.opening_finds.stick_misses;
-            let item = if random % 3 == 0 || *misses >= 2 {
-                *misses = 0;
-                Item::Stick
-            } else {
-                *misses += 1;
-                Item::T0Leaf
-            };
+            let item =
+                if random % u64::from(LEAF_STICK_WINDOW) == 0 || *misses >= LEAF_STICK_WINDOW - 1 {
+                    *misses = 0;
+                    Item::Stick
+                } else {
+                    *misses += 1;
+                    Item::T0Leaf
+                };
             return Some(vec![Stack::new(item, 1)]);
         }
         if matches!(state, SAND | GRAVEL) {
             let misses = &mut self.opening_finds.pebble_misses;
             let (chance, base) = if state == GRAVEL {
-                (3, Item::Gravel)
+                (GRAVEL_PEBBLE_WINDOW, Item::Gravel)
             } else {
-                (5, Item::Sand)
+                (SAND_PEBBLE_WINDOW, Item::Sand)
             };
             let mut drops = vec![Stack::new(base, 1)];
             if random % u64::from(chance) == 0 || *misses >= chance - 1 {
@@ -2426,15 +2444,9 @@ impl Survival {
         let sheep_tool = if stone_age && animal.kind == AnimalKind::Sheep {
             Some(
                 slot.filter(|&slot| {
-                    self.inventory.held(slot).is_some_and(|stack| {
-                        matches!(
-                            stack.item,
-                            Item::CrudeStoneTool
-                                | Item::StoneKnife
-                                | Item::StoneAxe
-                                | Item::StonePick
-                        )
-                    })
+                    self.inventory
+                        .held(slot)
+                        .is_some_and(|stack| SHEEP_TOOLS.contains(&stack.item))
                 })
                 .ok_or("Select a stone tool to harvest sheep")?,
             )
@@ -2597,11 +2609,10 @@ impl Survival {
                 if let HeldSlot::Bag(slot) = slot {
                     trial.wear(slot);
                 }
-                let outputs = if raw == Item::Fish {
-                    [Some(Item::FishMeat), None]
-                } else {
-                    [Some(Item::Mutton), Some(Item::BoneBlank)]
-                };
+                let outputs = CUTTING_RECIPES
+                    .iter()
+                    .find_map(|&(input, output)| (raw == input).then_some(output))
+                    .expect("cutting board holds an ingredient with a recipe");
                 if outputs
                     .into_iter()
                     .flatten()
@@ -3975,6 +3986,230 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
             .ok_or("No harvestable block")?,
     };
     Ok(vec![Stack::new(item, 1)])
+}
+
+pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Entry>) {
+    use crate::guide::{Entry, Method::*, Part, Role::*};
+    let mut guide = |method, title, source, parts, note| {
+        let mut result = Entry::from_rule(method, title, source, parts);
+        result.note = note;
+        entries.push(result);
+    };
+    const SURVIVAL: &str = "survival.rs";
+    guide(
+        Gathering,
+        "Mine exposed iron ore",
+        SURVIVAL,
+        vec![
+            Part::one(Tool, Item::StonePick, 1),
+            Part::one(Product, Item::IronOre, 1),
+        ],
+        "Look for an exposed iron vein or prospect for ore below the surface.",
+    );
+    if !stone_age {
+        return;
+    }
+    guide(
+        Gathering,
+        "Starting ration",
+        SURVIVAL,
+        vec![Part::one(
+            Product,
+            STARTING_RATION.item,
+            STARTING_RATION.count,
+        )],
+        "One ration is issued when starting a Stone Age world.",
+    );
+    for (title, input, output, note) in [
+        (
+            "Gather grass fibers",
+            None,
+            Item::GrassFiber,
+            "Break ordinary grass or ferns by hand.",
+        ),
+        (
+            "Cut dry grass",
+            Some(Item::StoneKnife),
+            Item::DryGrass,
+            "Use the stone knife on ordinary grass.",
+        ),
+        (
+            "Break tree leaves",
+            None,
+            Item::Stick,
+            "Pick up the stick where it lands.",
+        ),
+        (
+            "Break tree leaves",
+            None,
+            Item::T0Leaf,
+            "Leaves can fall where a stick did not drop.",
+        ),
+        (
+            "Dig gravel or sand",
+            None,
+            Item::Pebble,
+            "Pick up small stones from loose sediment.",
+        ),
+        (
+            "Gather riverbed clay",
+            None,
+            Item::Clay,
+            "Look for clay on the river bed. Shape it on a workbench.",
+        ),
+        (
+            "Mine exposed rock",
+            Some(Item::StonePick),
+            Item::Stone,
+            "Stone, andesite and tuff yield whole rock.",
+        ),
+        (
+            "Draw a cup of raw water",
+            Some(Item::Cup),
+            Item::WaterCup,
+            "Aim at freshwater from the bank.",
+        ),
+    ] {
+        let mut parts = vec![Part::one(Product, output, 1)];
+        parts.extend(
+            input.map(|item| Part::one(if item == Item::Cup { Input } else { Tool }, item, 1)),
+        );
+        guide(Gathering, title, SURVIVAL, parts, note);
+    }
+    let axe = Part::options(Tool, &[Item::CrudeStoneTool, Item::StoneAxe], 1);
+    for (wood, peeled) in [
+        (Item::Log, Item::StrippedLog),
+        (Item::BirchLog, Item::StrippedBirchLog),
+    ] {
+        guide(
+            Gathering,
+            "Chop natural timber",
+            SURVIVAL,
+            vec![axe.clone(), Part::one(Product, wood, 1)],
+            "Chop the trunk and pick up the log.",
+        );
+        guide(
+            Processing,
+            "Peel a placed log",
+            SURVIVAL,
+            vec![
+                Part::one(Input, wood, 1),
+                axe.clone(),
+                Part::one(Product, peeled, 1),
+                Part::one(Product, Item::Bark, 1),
+            ],
+            "Place the log on the ground and use the tool on it.",
+        );
+        guide(
+            Processing,
+            "Carve a workbench",
+            SURVIVAL,
+            vec![
+                Part::one(Input, peeled, 1),
+                axe.clone(),
+                Part::one(Product, Item::CraftingTable, 1),
+            ],
+            "Use the tool again on the peeled log. The bench stays where you carve it.",
+        );
+    }
+    for crop in CropKind::ALL {
+        let [wild, ..] = crop.blocks();
+        let products = drops_for(wild)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|stack| Part::one(Product, stack.item, stack.count))
+            .collect();
+        guide(
+            Gathering,
+            crop.label(),
+            "crop.rs",
+            products,
+            "Harvest the wild plant and pick up the seed. The seed retains its crop type.",
+        );
+        let mut parts = vec![
+            Part::one(Input, Item::Seeds, 1),
+            Part::one(Tool, Item::Hoe, 1),
+        ];
+        parts.extend(
+            cultivated_drops(SeedLine::standard(crop), true)
+                .into_iter()
+                .map(|stack| Part::one(Product, stack.item, stack.count)),
+        );
+        guide(
+            Gathering,
+            crop.label(),
+            "crop.rs",
+            parts,
+            if crop == CropKind::Rice {
+                "Sow rice seed in tilled soil with adjacent water and wait until ripe."
+            } else {
+                "Sow seed of this crop in tilled soil and harvest the ripe plant to obtain produce and seed."
+            },
+        );
+    }
+    for kind in [
+        AnimalKind::Cow,
+        AnimalKind::Sheep,
+        AnimalKind::Pig,
+        AnimalKind::Chicken,
+        AnimalKind::Fish,
+    ] {
+        let item = if kind == AnimalKind::Sheep {
+            Item::BoneInMutton
+        } else {
+            kind.meat()
+        };
+        let mut parts = vec![Part::one(Product, item, 1)];
+        let note = match kind {
+            AnimalKind::Sheep => {
+                parts.push(Part::options(Tool, SHEEP_TOOLS, 1));
+                "Use a stone tool to harvest a wild sheep."
+            }
+            AnimalKind::Fish => {
+                parts.push(Part::one(Tool, Item::StoneFishingSpear, 1));
+                "Use the spear on a fish within reach and take the drop."
+            }
+            _ => "Harvest the animal and collect the drop.",
+        };
+        guide(Drops, kind.label(), "wildlife.rs", parts, note);
+    }
+    guide(
+        Drops,
+        "Milk a cow",
+        "wildlife.rs",
+        vec![
+            Part::one(Input, Item::Cup, 1),
+            Part::one(Product, Item::MilkCup, 1),
+        ],
+        "Use an empty wooden cup on the cow. Wait for its next production cycle.",
+    );
+    guide(
+        Drops,
+        "Pick up a laid egg",
+        "wildlife.rs",
+        vec![Part::one(Product, Item::Egg, 1)],
+        "Check the ground where hens have been roaming.",
+    );
+    for &(input, outputs) in CUTTING_RECIPES {
+        let mut parts = vec![
+            Part::one(Input, input, 1),
+            Part::one(Station, Item::CuttingBoard, 1),
+            Part::one(Tool, Item::StoneKnife, 1),
+        ];
+        parts.extend(
+            outputs
+                .into_iter()
+                .flatten()
+                .map(|item| Part::one(Product, item, 1)),
+        );
+        guide(
+            Processing,
+            "Cut on the board",
+            SURVIVAL,
+            parts,
+            "Place the raw ingredient, then use the knife. Leave space for all the cut pieces.",
+        );
+    }
 }
 
 const _: () = assert!(BAG_SIZE <= u16::MAX as usize / 64);

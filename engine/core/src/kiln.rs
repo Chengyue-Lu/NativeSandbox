@@ -7,6 +7,27 @@ use crate::{
 };
 
 const DRY_SECONDS: u16 = 180;
+const KILN_WOOD: &[Item] = &[Item::Log, Item::BirchLog];
+const TINDER: &[Item] = &[Item::Bark, Item::T0Leaf];
+const WOOD_LOAD: u16 = 2;
+const CHARCOAL_LOAD: u16 = 3;
+
+fn firing_duration(vessel: Option<Item>, refractory: bool) -> u16 {
+    match (vessel, refractory) {
+        (_, true) => 330,
+        (Some(Item::DryPot), false) => 350,
+        _ => 300,
+    }
+}
+
+fn fired_output(vessel: Item, refractory: bool) -> Item {
+    match vessel {
+        Item::DryBrick if refractory => Item::RefractoryBrick,
+        Item::DryBrick => Item::FiredBrick,
+        Item::DryPot => Item::CeramicPot,
+        _ => Item::CeramicJar,
+    }
+}
 const SET_SECONDS: u16 = 120;
 const AMBIENT: u16 = 20;
 const HANDLING: u16 = 40;
@@ -305,7 +326,7 @@ impl Kiln {
                 {
                     return Err("Finish the current fuel before switching fuel type");
                 }
-                if self.queued >= if wood { 2 } else { 3 } {
+                if u16::from(self.queued) >= if wood { WOOD_LOAD } else { CHARCOAL_LOAD } {
                     return Err("Kiln fuel space is full");
                 }
                 self.fuel = Some(item);
@@ -354,7 +375,7 @@ impl Kiln {
             return Err("Load tinder before igniting");
         }
         match self.stage {
-            Stage::SetReady if self.queued == 2 => {
+            Stage::SetReady if u16::from(self.queued) == WOOD_LOAD => {
                 self.stage = Stage::Setting;
                 self.queued = 0;
                 self.fuel = None;
@@ -362,11 +383,11 @@ impl Kiln {
             Stage::Ready
                 if self.vessel.is_some()
                     && (self.vessel != Some(Item::DryBrick) || self.bricks == 2)
-                    && self.queued
+                    && u16::from(self.queued)
                         >= if self.fuel == Some(Item::Charcoal) {
-                            3
+                            CHARCOAL_LOAD
                         } else {
-                            2
+                            WOOD_LOAD
                         } =>
             {
                 self.refractory =
@@ -391,13 +412,7 @@ impl Kiln {
     }
 
     fn duration(&self) -> u16 {
-        if self.refractory {
-            330
-        } else if self.vessel == Some(Item::DryPot) {
-            350
-        } else {
-            300
-        }
+        firing_duration(self.vessel, self.refractory)
     }
 
     fn firing_temperature(&self) -> u16 {
@@ -548,12 +563,8 @@ impl Kiln {
     }
 
     fn batch_result(&self) -> Option<Item> {
-        self.vessel.map(|vessel| match vessel {
-            Item::DryBrick if self.refractory => Item::RefractoryBrick,
-            Item::DryBrick => Item::FiredBrick,
-            Item::DryPot => Item::CeramicPot,
-            _ => Item::CeramicJar,
-        })
+        self.vessel
+            .map(|vessel| fired_output(vessel, self.refractory))
     }
 
     pub fn output_stack(&self) -> Option<Stack> {
@@ -858,6 +869,73 @@ mod tests {
             kiln.take_output();
             assert!(kiln.valid());
             assert!(kiln.output_stack().is_none());
+        }
+    }
+}
+
+pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
+    use crate::guide::{Entry, Method::Processing, Part, Role::*};
+    const SOURCE: &str = "kiln.rs";
+    let tinder = Part::options(Input, TINDER, 1);
+    let drill = Part::one(Tool, Item::FireDrill, 1);
+    let mut shell = Entry::from_rule(
+        Processing,
+        "Set the kiln walls",
+        SOURCE,
+        vec![
+            Part::one(Input, Item::WetAdobe, 5),
+            Part::options(Fuel, KILN_WOOD, WOOD_LOAD),
+            tinder.clone(),
+            drill.clone(),
+            Part::one(Product, Item::FiredAdobe, 5),
+        ],
+    );
+    shell.ticks = Some((DRY_SECONDS + SET_SECONDS) * 20);
+    shell.note = "Enclose the bottom, top, back and sides of an empty chamber. Keep its front open. Cool before loading.";
+    entries.push(shell);
+    for (input, refractory) in [
+        (Item::DryJar, false),
+        (Item::DryPot, false),
+        (Item::DryBrick, false),
+        (Item::DryBrick, true),
+    ] {
+        let quantity = if input == Item::DryBrick { 2 } else { 1 };
+        let output = fired_output(input, refractory);
+        let title = if refractory {
+            "Fire refractory bricks"
+        } else {
+            "Fire in the set kiln"
+        };
+        let mut parts = vec![
+            Part::one(Input, input, quantity),
+            Part::one(Station, Item::FiredAdobe, 5),
+            tinder.clone(),
+            drill.clone(),
+            Part::one(Product, output, quantity),
+        ];
+        if refractory {
+            parts.push(Part::one(Fuel, Item::Charcoal, CHARCOAL_LOAD));
+        } else {
+            parts.push(Part::options(Fuel, KILN_WOOD, WOOD_LOAD));
+        }
+        let mut entry = Entry::from_rule(Processing, title, SOURCE, parts);
+        entry.ticks = Some(firing_duration(Some(input), refractory) * 20);
+        entry.note = if refractory {
+            "Hold at 880°C, then cool to 40°C before taking the bricks."
+        } else {
+            "Begin with two logs; add a log during firing if needed. Three charcoal can fire a vessel. Hold at 620°C, then cool to 40°C."
+        };
+        entries.push(entry);
+        if input != Item::DryBrick {
+            let mut charcoal = entries.last().expect("recent wood firing").clone();
+            charcoal.title = "Fire a vessel with charcoal";
+            charcoal.parts.retain(|part| part.role != Fuel);
+            charcoal
+                .parts
+                .push(Part::one(Fuel, Item::Charcoal, CHARCOAL_LOAD));
+            charcoal.note =
+                "Load all three charcoal before lighting. Hold at 620°C, then cool to 40°C.";
+            entries.push(charcoal);
         }
     }
 }
