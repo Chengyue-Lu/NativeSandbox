@@ -749,6 +749,18 @@ impl Game {
     pub fn tick(&self) -> u64 {
         self.tick
     }
+
+    pub fn tick_interval(&self) -> std::time::Duration {
+        if self
+            .survival
+            .as_ref()
+            .is_some_and(|mode| mode.sleep_session().is_some())
+        {
+            crate::TICK_INTERVAL / 4
+        } else {
+            crate::TICK_INTERVAL
+        }
+    }
     pub fn relay_enabled(&self) -> bool {
         self.relay_enabled
     }
@@ -829,6 +841,9 @@ impl Game {
             .as_ref()
             .map(Survival::drop_state)
             .unwrap_or_default();
+        if let Some(mode) = &mut self.survival {
+            mode.check_sleep(self.tick, &self.world);
+        }
         // Mouse actions use the aim displayed before this tick moves the player.
         let aim_player = self.player;
         let before = aim_player.feet;
@@ -845,9 +860,21 @@ impl Game {
                 STREAM_LOADS_PER_TICK,
             );
         }
-        let movement = if self.survival.as_ref().is_none_or(Survival::is_alive) {
+        let movement = if self
+            .survival
+            .as_ref()
+            .is_none_or(|mode| mode.is_alive() && mode.sleep_session().is_none())
+        {
             motion.sprint &= self.survival.as_ref().is_none_or(|mode| mode.food() > 6.0);
-            self.player.advance(motion, &self.world)
+            let scales = self
+                .survival
+                .as_ref()
+                .map_or([1.0; 2], Survival::movement_scales);
+            if scales == [1.0; 2] {
+                self.player.advance(motion, &self.world)
+            } else {
+                self.player.advance_with(motion, &self.world, scales)
+            }
         } else {
             crate::player::Movement::default()
         };
@@ -882,7 +909,30 @@ impl Game {
                     Outcome::RelayEnabled(self.relay_enabled)
                 }
                 Action::Survival(SurvivalAction::Respawn) => self.respawn(),
+                Action::Survival(SurvivalAction::Sleep(hours)) => {
+                    let result = self
+                        .survival
+                        .as_mut()
+                        .ok_or("Open a survival world")
+                        .and_then(|mode| {
+                            mode.start_sleep(self.tick, aim_player, &self.world, hours)
+                        });
+                    match result {
+                        Ok(pose) => {
+                            self.player = pose;
+                            Outcome::SurvivalMessage("Resting in the straw bed")
+                        }
+                        Err(message) => Outcome::SurvivalMessage(message),
+                    }
+                }
+                Action::Survival(SurvivalAction::Wake) => {
+                    let woke = self.survival.as_mut().is_some_and(Survival::wake);
+                    Outcome::SurvivalMessage(if woke { "Woke up" } else { "You are awake" })
+                }
                 Action::Survival(action) => match &mut self.survival {
+                    Some(mode) if mode.sleep_session().is_some() => {
+                        Outcome::SurvivalMessage("Wake up before using items")
+                    }
                     Some(mode) => {
                         let (outcome, placed) = mode.execute(
                             action,
@@ -1152,7 +1202,9 @@ impl Game {
                 .any(|p| !p.is_finite() || p.abs() > 1_000_000.0)
             || !player.yaw.is_finite()
             || !(-1.55..=1.55).contains(&player.pitch)
-            || !(-15.0..=crate::player::JUMP_DISPLACEMENT / crate::TICK_INTERVAL.as_secs_f32())
+            || !(-15.0
+                ..=crate::player::JUMP_DISPLACEMENT * crate::player::SATURATED_JUMP_SCALE
+                    / crate::TICK_INTERVAL.as_secs_f32())
                 .contains(&player.vertical_speed)
             || player
                 .horizontal_motion

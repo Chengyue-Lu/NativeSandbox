@@ -909,6 +909,298 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
     );
 }
 
+#[test]
+fn stone_age_short_sleep_resumes_after_sqlite_and_advances_placed_clay() {
+    use engine_core::{
+        Player, SleepHours, StatusKind, TICK_INTERVAL,
+        content::{CAMPFIRE_LIT, DIRT, DRY_JAR_BLOCK, WET_JAR_BLOCK, straw_bed},
+    };
+
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [5.5, 1.0, 3.5];
+    fixture.player.yaw = std::f32::consts::PI;
+    fixture.player.pitch = -0.58;
+    let at_bed = fixture.player;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+            blocks[BlockPosition([x, 3, z]).split().1.offset()] = DIRT;
+        }
+    }
+    fixture
+        .sections
+        .insert(BlockPosition([0, 0, 0]).split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    let act = |game: &mut Game, action| {
+        game.step(Motion::default(), &[Action::Survival(action)])
+            .outcomes
+    };
+    let move_view = |game: &mut Game, player| {
+        let mut snapshot = game.snapshot();
+        snapshot.player = player;
+        *game = Game::restore(snapshot).unwrap();
+    };
+    let wait = |game: &mut Game, ticks| {
+        for _ in 0..ticks {
+            game.step(Motion::default(), &[]);
+        }
+    };
+    let status = |game: &Game, kind| {
+        game.survival()
+            .unwrap()
+            .active_statuses(game.tick())
+            .any(|status| status.kind == kind)
+    };
+
+    wait(&mut game, 17_999);
+    assert!(!status(&game, StatusKind::Tired));
+    wait(&mut game, 1);
+    assert!(status(&game, StatusKind::Tired));
+    wait(&mut game, 10_000);
+    assert!(!status(&game, StatusKind::Tired));
+    assert!(status(&game, StatusKind::Exhausted));
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .mining_ticks(STONE, Some(Item::StonePick)),
+        15
+    );
+
+    for (item, count) in [
+        (Item::StrawBed, 1),
+        (Item::WetJar, 1),
+        (Item::Stick, 3),
+        (Item::Bark, 1),
+        (Item::FireDrill, 1),
+    ] {
+        let step = game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+        assert!(matches!(
+            step.outcomes.as_slice(),
+            [Outcome::Control(Ok(_))]
+        ));
+    }
+    let foot = game.aim().unwrap().block.checked_offset([0, 1, 0]).unwrap();
+    let bed = slot(&game, Item::StrawBed);
+    assert_eq!(
+        act(&mut game, SurvivalAction::Place(bed)),
+        [Outcome::SurvivalMessage("Block placed")]
+    );
+    let head = foot.checked_offset([0, 0, 1]).unwrap();
+    assert_eq!(
+        straw_bed(game.world().block(foot).unwrap()),
+        Some((2, false))
+    );
+    assert_eq!(
+        straw_bed(game.world().block(head).unwrap()),
+        Some((2, true))
+    );
+
+    move_view(
+        &mut game,
+        Player {
+            feet: [8.5, 1.0, 3.5],
+            ..at_bed
+        },
+    );
+    let jar = game.aim().unwrap().block.checked_offset([0, 1, 0]).unwrap();
+    let jar_slot = slot(&game, Item::WetJar);
+    act(&mut game, SurvivalAction::Place(jar_slot));
+    assert_eq!(game.world().block(jar), Some(WET_JAR_BLOCK));
+
+    move_view(
+        &mut game,
+        Player {
+            feet: [3.5, 1.0, 3.5],
+            ..at_bed
+        },
+    );
+    let fire = game.aim().unwrap().block.checked_offset([0, 1, 0]).unwrap();
+    let fuel = slot(&game, Item::Stick);
+    act(&mut game, SurvivalAction::Place(fuel));
+    for item in [Item::Bark, Item::FireDrill] {
+        let held = slot(&game, item);
+        act(&mut game, SurvivalAction::Load(held));
+    }
+    assert_eq!(game.world().block(fire), Some(CAMPFIRE_LIT));
+
+    move_view(&mut game, at_bed);
+    assert_eq!(game.aim().unwrap().block, foot);
+    let awake_before = game.survival().unwrap().awake_ticks();
+    let started = game.tick();
+    assert_eq!(
+        act(&mut game, SurvivalAction::Sleep(SleepHours::Two)),
+        [Outcome::SurvivalMessage("Resting in the straw bed")]
+    );
+    assert_eq!(game.tick_interval(), TICK_INTERVAL / 4);
+    let position = game.player().feet;
+    wait(&mut game, 229);
+    game.step(
+        Motion {
+            forward: 1.0,
+            jump: true,
+            ..Motion::default()
+        },
+        &[],
+    );
+    assert_eq!(game.player().feet, position);
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(game.tick_interval(), TICK_INTERVAL / 4);
+    let sleep = game.survival().unwrap().sleep_session().unwrap();
+    assert_eq!((sleep.started_at, sleep.wake_at), (started, started + 2000));
+    let elapsed = (game.tick() - started) as u32;
+    assert_eq!(
+        act(&mut game, SurvivalAction::Wake),
+        [Outcome::SurvivalMessage("Woke up")]
+    );
+    assert_eq!(
+        game.survival().unwrap().awake_ticks(),
+        awake_before - 9 * elapsed + 1
+    );
+    assert_eq!(game.tick_interval(), TICK_INTERVAL);
+
+    move_view(&mut game, at_bed);
+    assert_eq!(
+        act(&mut game, SurvivalAction::Sleep(SleepHours::Four)),
+        [Outcome::SurvivalMessage("Resting in the straw bed")]
+    );
+    let wake_at = game.survival().unwrap().sleep_session().unwrap().wake_at;
+    let remaining = wake_at - game.tick();
+    wait(&mut game, remaining);
+    assert_eq!(game.tick(), wake_at);
+    assert!(game.survival().unwrap().sleep_session().is_none());
+    assert_eq!(game.survival().unwrap().awake_ticks(), 0);
+    assert_eq!(game.world().block(jar), Some(DRY_JAR_BLOCK));
+    assert_ne!(game.world().block(fire), Some(CAMPFIRE_LIT));
+    move_view(&mut game, at_bed);
+    act(&mut game, SurvivalAction::Mine(BAG_SIZE - 1));
+    assert_eq!(game.world().block(foot), Some(AIR));
+    assert_eq!(game.world().block(head), Some(AIR));
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .filter(|drop| drop.stack.item == Item::StrawBed)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn stone_age_immersion_and_heat_survive_sqlite() {
+    use engine_core::{
+        Player, StatusKind, WORLD_DAY_TICKS,
+        content::{CAMPFIRE_LIT, DIRT, SPRING},
+    };
+
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.tick = WORLD_DAY_TICKS / 2;
+    fixture.player.feet = [4.5, 1.0, 6.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    let mut put = |x, y, z, state| blocks[BlockPosition([x, y, z]).split().1.offset()] = state;
+    for x in 0..16 {
+        for z in 0..16 {
+            put(x, 0, z, DIRT);
+            put(x, 3, z, DIRT);
+        }
+    }
+    for (x, depth) in [(4, 1), (7, 2)] {
+        for y in 1..=depth {
+            put(x, y, 6, SPRING);
+            for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                put(x + dx, y, 6 + dz, DIRT);
+            }
+        }
+    }
+    fixture
+        .sections
+        .insert(BlockPosition([0, 0, 0]).split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    let wait = |game: &mut Game, ticks| {
+        for _ in 0..ticks {
+            game.step(Motion::default(), &[]);
+        }
+    };
+    let status = |game: &Game, kind| {
+        game.survival()
+            .unwrap()
+            .active_statuses(game.tick())
+            .any(|status| status.kind == kind)
+    };
+    let move_player = |game: &mut Game, feet| {
+        let mut snapshot = game.snapshot();
+        snapshot.player = Player {
+            feet,
+            yaw: std::f32::consts::PI,
+            pitch: -0.58,
+            vertical_speed: 0.0,
+            horizontal_motion: [0.0; 2],
+            ..snapshot.player
+        };
+        *game = Game::restore(snapshot).unwrap();
+    };
+
+    wait(&mut game, 1);
+    assert!(!status(&game, StatusKind::Wet), "wading is insufficient");
+    move_player(&mut game, [7.5, 1.0, 6.5]);
+    wait(&mut game, 1);
+    assert!(status(&game, StatusKind::Wet));
+    move_player(&mut game, [11.5, 1.0, 3.5]);
+    wait(&mut game, 199);
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    wait(&mut game, 800);
+    assert!(status(&game, StatusKind::Wet));
+    assert!(!status(&game, StatusKind::ColdIllness));
+    wait(&mut game, 2);
+    assert!(status(&game, StatusKind::ColdIllness));
+
+    for (item, count) in [(Item::Stick, 3), (Item::Bark, 1), (Item::FireDrill, 1)] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    let fire = game.aim().unwrap().block.checked_offset([0, 1, 0]).unwrap();
+    let fuel = slot(&game, Item::Stick);
+    game.step(
+        Motion::default(),
+        &[Action::Survival(SurvivalAction::Place(fuel))],
+    );
+    for item in [Item::Bark, Item::FireDrill] {
+        let held = slot(&game, item);
+        game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::Load(held))],
+        );
+    }
+    assert_eq!(game.world().block(fire), Some(CAMPFIRE_LIT));
+    wait(&mut game, 900);
+    assert!(status(&game, StatusKind::Warm));
+    assert!(!status(&game, StatusKind::Wet));
+    assert!(
+        status(&game, StatusKind::ColdIllness),
+        "drying does not erase illness"
+    );
+}
+
 fn slot(game: &Game, item: Item) -> usize {
     game.survival()
         .unwrap()

@@ -20,6 +20,7 @@ pub enum DamageKind {
     Burn,
     Drown,
     Starve,
+    ColdIllness,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -197,6 +198,13 @@ impl Vitals {
         let before = self.health;
         self.health.drain(amount);
         (self.health < before).then_some(kind)
+    }
+
+    pub(crate) fn cold_pulse(&mut self, resistant: bool) -> Option<DamageKind> {
+        self.damage(
+            Points(if resistant { 2 } else { 5 }),
+            DamageKind::ColdIllness,
+        )
     }
 
     pub(crate) fn take_legacy_exhaustion(&mut self) -> Result<u32, &'static str> {

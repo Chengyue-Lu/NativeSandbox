@@ -329,7 +329,7 @@ impl WorldAudio {
                 DamageKind::Fall { large: true } => "entity.player.big_fall",
                 DamageKind::Burn => "entity.player.hurt_on_fire",
                 DamageKind::Drown => "entity.player.hurt_drown",
-                DamageKind::Starve => "entity.player.hurt",
+                DamageKind::Starve | DamageKind::ColdIllness => "entity.player.hurt",
             }
         };
         let roll = self.draw();

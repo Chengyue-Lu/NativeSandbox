@@ -1,0 +1,232 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    BlockPosition, DenseSection, Season, SurfaceBiome, WORLD_DAY_TICKS, Weather, WeatherKind,
+    World, content,
+    rest::HOUR,
+    terrain::geology::{Profile, surface_sample},
+};
+
+const DRY_TICKS: u16 = 600;
+
+pub(crate) fn daylight(tick: u64) -> bool {
+    let time = tick % WORLD_DAY_TICKS;
+    time < WORLD_DAY_TICKS / 4 || time >= WORLD_DAY_TICKS * 3 / 4
+}
+
+pub(crate) fn covered(world: &World<DenseSection>, [x, y, z]: [i32; 3]) -> bool {
+    let top = world
+        .bounds()
+        .map_or(y.saturating_add(32), |bounds| bounds.vertical_range()[1]);
+    (y.saturating_add(1)..=top).any(|above| {
+        world
+            .block(BlockPosition([x, above, z]))
+            .is_some_and(content::is_solid)
+    })
+}
+
+pub(crate) fn rain_reaches(
+    world: &World<DenseSection>,
+    seed: u64,
+    tick: u64,
+    at: BlockPosition,
+) -> bool {
+    let [x, _, z] = at.0;
+    let biome = surface_sample(seed, Profile::Climate, x, z).biome;
+    crate::weather::precipitation_kind(Some(biome), Season::at(tick)) == WeatherKind::Rain
+        && !covered(world, at.0)
+}
+
+pub(crate) fn air_temperature(seed: u64, tick: u64, at: BlockPosition, sheltered: bool) -> i16 {
+    let [x, y, z] = at.0;
+    let biome = surface_sample(seed, Profile::Climate, x, z).biome;
+    let base = match biome {
+        SurfaceBiome::Meadow => 18,
+        SurfaceBiome::Woodland => 17,
+        SurfaceBiome::Scrub => 20,
+        SurfaceBiome::Snowfield => -4,
+        SurfaceBiome::Riverside => 16,
+        SurfaceBiome::Desert => 27,
+        SurfaceBiome::ColdForest => 4,
+        SurfaceBiome::AlpineMeadow => 7,
+        SurfaceBiome::RockPeak => 0,
+    };
+    let season = match Season::at(tick) {
+        Season::Spring => 0,
+        Season::Summer => 6,
+        Season::Autumn => -2,
+        Season::Winter => -7,
+    };
+    let altitude = (y.saturating_sub(20) / 12).clamp(0, 24) as i16;
+    let daylight = if daylight(tick) { 2 } else { -5 };
+    let weather = if Weather::at(seed, tick).kind == WeatherKind::Overcast {
+        -2
+    } else {
+        0
+    };
+    let insulation = if sheltered { 3 } else { 0 };
+    (base + season - altitude + daylight + weather + insulation).clamp(-30, 39)
+}
+
+pub(crate) fn radiant_heat(
+    world: &World<DenseSection>,
+    source: BlockPosition,
+    target: BlockPosition,
+    output: i16,
+) -> i16 {
+    if output < 1 {
+        return 0;
+    }
+    let delta: [i32; 3] = std::array::from_fn(|i| target.0[i].saturating_sub(source.0[i]));
+    if delta.iter().any(|distance| distance.unsigned_abs() > 4) {
+        return 0;
+    }
+    let distance2: i32 = delta.iter().map(|n| n * n).sum();
+    if distance2 > 16 {
+        return 0;
+    }
+    let steps = delta.iter().map(|n| n.abs()).max().unwrap_or_default();
+    if (1..steps).any(|step| {
+        let cell = BlockPosition(std::array::from_fn(|axis| {
+            source.0[axis] + (delta[axis] as f32 * step as f32 / steps as f32).round() as i32
+        }));
+        world.block(cell).is_none_or(content::is_solid)
+    }) {
+        return 0;
+    }
+    output * (17 - distance2) as i16 / 17
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+struct WetExposure {
+    since: u64,
+    drying: u16,
+    caught_cold: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub(crate) struct Exposure {
+    felt_tenths: i16,
+    wet: Option<WetExposure>,
+    pub cold: bool,
+    pub warm: bool,
+}
+
+impl Default for Exposure {
+    fn default() -> Self {
+        Self {
+            felt_tenths: 180,
+            wet: None,
+            cold: false,
+            warm: false,
+        }
+    }
+}
+
+impl Exposure {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn valid(&self, tick: u64) -> bool {
+        (-450..=800).contains(&self.felt_tenths)
+            && !(self.cold && self.warm)
+            && self
+                .wet
+                .is_none_or(|wet| wet.since <= tick && wet.drying < DRY_TICKS)
+    }
+
+    pub fn wet(&self) -> bool {
+        self.wet.is_some()
+    }
+
+    pub fn temperature(&self) -> f32 {
+        f32::from(self.felt_tenths) / 10.0
+    }
+
+    pub fn adjust_temperature(&mut self, ambient: i16, radiant: i16) {
+        let penalty = if self.wet() { 8 } else { 0 };
+        let target = (ambient + radiant - penalty) * 10;
+        self.felt_tenths += (target - self.felt_tenths).clamp(-10, 10);
+        self.cold = self.felt_tenths <= 80 || (self.cold && self.felt_tenths < 105);
+        self.warm = self.felt_tenths >= 240 || (self.warm && self.felt_tenths > 215);
+    }
+
+    /// Returns true once per continuous spell of wetness.
+    pub fn advance_wet(&mut self, tick: u64, immersed: bool, in_water: bool) -> bool {
+        if immersed {
+            self.wet
+                .get_or_insert(WetExposure {
+                    since: tick,
+                    drying: 0,
+                    caught_cold: false,
+                })
+                .drying = 0;
+        }
+        let Some(wet) = &mut self.wet else {
+            return false;
+        };
+        let day = daylight(tick);
+        if !in_water && (day || self.warm) {
+            wet.drying += if self.warm { 3 } else { 1 };
+            if wet.drying >= DRY_TICKS {
+                self.wet = None;
+                return false;
+            }
+        }
+        if !day && tick.saturating_sub(wet.since) > HOUR && !wet.caught_cold {
+            wet.caught_cold = true;
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BlockEdit, SectionPosition, content::STONE};
+
+    #[test]
+    fn one_wet_spell_triggers_cold_only_after_the_hour_and_dries_with_heat() {
+        let night = WORLD_DAY_TICKS / 2;
+        let mut exposure = Exposure::default();
+        assert!(!exposure.advance_wet(night, true, true));
+        assert!(!exposure.advance_wet(night + HOUR, false, false));
+        assert!(exposure.advance_wet(night + HOUR + 1, false, false));
+        assert!(!exposure.advance_wet(night + HOUR + 2, true, true));
+        assert!(exposure.wet());
+
+        for _ in 0..15 {
+            exposure.adjust_temperature(10, 32);
+        }
+        assert!(exposure.warm);
+        for offset in 3..202 {
+            assert!(!exposure.advance_wet(night + HOUR + offset, false, false));
+        }
+        assert!(exposure.wet());
+        assert!(!exposure.advance_wet(night + HOUR + 202, false, false));
+        assert!(!exposure.wet());
+        let day = WORLD_DAY_TICKS;
+        assert!(!exposure.advance_wet(day, true, true));
+        assert!(!exposure.advance_wet(day + HOUR + 1, true, true));
+    }
+
+    #[test]
+    fn heat_weakens_with_distance_and_a_wall_blocks_it() {
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let fire = BlockPosition([2, 1, 2]);
+        let close = BlockPosition([3, 1, 2]);
+        let farther = BlockPosition([5, 1, 2]);
+        let near = radiant_heat(&world, fire, close, 36);
+        let far = radiant_heat(&world, fire, farther, 36);
+        assert!(near > far && far > 0);
+        world
+            .apply(&[BlockEdit {
+                position: close,
+                state: STONE,
+            }])
+            .unwrap();
+        assert_eq!(radiant_heat(&world, fire, farther, 36), 0);
+    }
+}

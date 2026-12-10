@@ -81,7 +81,7 @@ pub struct BenchWork {
 pub(crate) fn work_ticks(item: Item) -> u16 {
     match item {
         Item::Planks | Item::BirchPlanks | Item::Stick => 40,
-        Item::OutputBin => 120,
+        Item::OutputBin | Item::StrawBed => 120,
         Item::Cup | Item::Bowl => 80,
         Item::WetAdobe => 80,
         Item::WetJar => 100,
@@ -267,6 +267,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"#@", b" ~"], Item::Dirt, Item::WetAdobe, 2),
     sample(&[b"|&", b" |"], Item::Stick, Item::FireDrill, 1),
     sample(&[b"|||", b" & "], Item::Stick, Item::CookingRack, 1),
+    sample(&[b"ddd", b"#d#"], Item::Planks, Item::StrawBed, 1),
     sample(&[b"#", b"#"], Item::Planks, Item::Stick, 4),
     sample(&[b"###", b"# #", b" # "], Item::Planks, Item::OutputBin, 1),
 ];
@@ -438,6 +439,7 @@ impl CraftingInventory {
                                     }
                                     b'!' => item == Some(Item::StoneKnife),
                                     b'@' => item == Some(Item::Sand),
+                                    b'd' => item == Some(Item::DryGrass),
                                     b'~' => {
                                         matches!(item, Some(Item::WaterCup | Item::BoiledWaterCup))
                                     }

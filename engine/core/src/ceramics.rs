@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{BlockPosition, BlockState, DenseSection, Season, WeatherKind, World, content::Item};
+use crate::{BlockPosition, BlockState, DenseSection, World, content::Item};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct DryingWare {
@@ -37,28 +37,4 @@ impl DryingWare {
             _ => unreachable!("only wet vessels can dry"),
         }
     }
-}
-
-pub(crate) fn rain_reaches(
-    world: &World<DenseSection>,
-    seed: u64,
-    tick: u64,
-    position: BlockPosition,
-) -> bool {
-    use crate::terrain::geology::{Profile, surface_sample};
-    let [x, y, z] = position.0;
-    let surface = surface_sample(seed, Profile::Climate, x, z);
-    if crate::weather::precipitation_kind(Some(surface.biome), Season::at(tick))
-        != WeatherKind::Rain
-    {
-        return false;
-    }
-    let top = world
-        .bounds()
-        .map_or(y.saturating_add(32), |bounds| bounds.vertical_range()[1]);
-    !(y.saturating_add(1)..=top).any(|above| {
-        world
-            .block(BlockPosition([x, above, z]))
-            .is_some_and(crate::content::is_solid)
-    })
 }

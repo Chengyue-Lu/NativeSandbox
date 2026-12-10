@@ -165,7 +165,9 @@ pub const CAMPFIRE_POT_ONE: BlockState = CERAMIC_JAR + 1;
 pub const CAMPFIRE_POT_ONE_LIT: BlockState = CAMPFIRE_POT_ONE + 1;
 pub const CAMPFIRE_POT_TWO: BlockState = CAMPFIRE_POT_ONE_LIT + 1;
 pub const CAMPFIRE_POT_TWO_LIT: BlockState = CAMPFIRE_POT_TWO + 1;
-pub const LAST_BLOCK: BlockState = CAMPFIRE_POT_TWO_LIT;
+pub const STRAW_BED: BlockState = CAMPFIRE_POT_TWO_LIT + 1;
+pub const STRAW_BED_LAST: BlockState = STRAW_BED + 7;
+pub const LAST_BLOCK: BlockState = STRAW_BED_LAST;
 
 const WATER_FLOW_STATES: [BlockState; 8] = [
     SHALLOW_FLOW_MIN,
@@ -363,6 +365,14 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:campfire_pot_one",
     "sandbox:wood_pile_pot_two",
     "sandbox:campfire_pot_two",
+    "sandbox:straw_bed_foot_north",
+    "sandbox:straw_bed_head_north",
+    "sandbox:straw_bed_foot_east",
+    "sandbox:straw_bed_head_east",
+    "sandbox:straw_bed_foot_south",
+    "sandbox:straw_bed_head_south",
+    "sandbox:straw_bed_foot_west",
+    "sandbox:straw_bed_head_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -444,12 +454,23 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
         WOOD_SLAB => [0.0, 0.5],
         SNOW => [0.0, 0.125],
         FARMLAND => [0.0, 0.9375],
+        STRAW_BED..=STRAW_BED_LAST => [0.0, crate::rest::BED_HEIGHT],
         _ => [0.0, 1.0],
     }
 }
 
 pub fn default_crop_stage(state: BlockState) -> Option<u8> {
     crop_stage_for_block(state).map(|(_, stage)| stage)
+}
+
+/// Quarter turns clockwise from north, and whether this is the head section.
+pub const fn straw_bed(state: BlockState) -> Option<(u32, bool)> {
+    if state >= STRAW_BED && state <= STRAW_BED_LAST {
+        let part = state - STRAW_BED;
+        Some((part / 2, part % 2 != 0))
+    } else {
+        None
+    }
 }
 
 pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f32; 3]; 2] {
@@ -771,6 +792,7 @@ items! {
     RoastedFish,
     RoastedEgg,
     RoastedMutton,
+    StrawBed,
 }
 
 impl Item {
@@ -945,6 +967,7 @@ impl Item {
             Self::RoastedFish => "Roasted fish",
             Self::RoastedEgg => "Roasted egg",
             Self::RoastedMutton => "Roasted mutton",
+            Self::StrawBed => "Straw bed",
         }
     }
 
@@ -1005,6 +1028,7 @@ impl Item {
             Self::DryPot => Some(DRY_POT_BLOCK),
             Self::FiredAdobe => Some(FIRED_ADOBE),
             Self::CeramicJar => Some(CERAMIC_JAR),
+            Self::StrawBed => Some(STRAW_BED),
             Self::BirchPlanks => Some(BIRCH_PLANKS),
             Self::BirchSapling => Some(BIRCH_SAPLING),
             Self::Dandelion => Some(DANDELION),
@@ -1209,6 +1233,7 @@ pub fn catalog_items() -> impl Iterator<Item = (&'static str, Option<Item>)> {
         ("sandbox:roasted_fish", Some(Item::RoastedFish)),
         ("sandbox:roasted_egg", Some(Item::RoastedEgg)),
         ("sandbox:roasted_mutton", Some(Item::RoastedMutton)),
+        ("sandbox:straw_bed", Some(Item::StrawBed)),
         ("sandbox:stone_hoe", Some(Item::Hoe)),
         ("sandbox:seeds", Some(Item::Seeds)),
     ];

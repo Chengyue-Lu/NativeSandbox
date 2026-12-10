@@ -5,6 +5,13 @@ use serde::{Deserialize, Serialize};
 pub enum StatusKind {
     Preview,
     WaterborneIllness,
+    Tired,
+    Exhausted,
+    Wet,
+    Chilled,
+    Warm,
+    ColdIllness,
+    Saturated,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]

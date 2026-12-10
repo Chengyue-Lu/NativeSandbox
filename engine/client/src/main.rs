@@ -28,7 +28,7 @@ use engine_core::{
     TICK_INTERVAL, block_name,
     content::{
         CRAFTING_TABLE, FARMLAND, FURNACE, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, SIGNAL_SWITCH,
-        SIGNAL_SWITCH_ON, Stack, mining_ticks, recipe_entries,
+        SIGNAL_SWITCH_ON, Stack, recipe_entries,
     },
 };
 use engine_store::WorldStore;
@@ -525,6 +525,7 @@ struct App {
     audio: Option<audio::WorldAudio>,
     recipe: usize,
     recipes_open: bool,
+    rest_menu: bool,
     inventory: Option<CraftingStation>,
     catalog: catalog::Catalog,
     catalog_ime: bool,
@@ -635,11 +636,21 @@ impl App {
             1.0
         } else {
             ((self.accumulated + now.saturating_duration_since(self.last_update)).as_secs_f32()
-                / TICK_INTERVAL.as_secs_f32())
+                / self.game.tick_interval().as_secs_f32())
             .min(1.0)
         };
         let (actor, anchor) = self.render_pose(now, blend);
-        let camera = self.perspective.camera(anchor, self.game.world());
+        let sleeping = self
+            .game
+            .survival()
+            .is_some_and(|mode| mode.sleep_session().is_some());
+        let camera = if sleeping {
+            let mut resting = anchor;
+            resting.feet[1] -= 1.15;
+            resting
+        } else {
+            self.perspective.camera(anchor, self.game.world())
+        };
         let debug = self.show_debug.then_some(hud::DebugView {
             frame_ms: self.frame_interval_ms,
             step_us: self.last_step_us,
@@ -712,7 +723,7 @@ impl App {
         } else {
             ""
         };
-        let overlay = hud::compose(
+        let mut overlay = hud::compose(
             loaded.renderer.size(),
             &self.game,
             hit,
@@ -733,6 +744,11 @@ impl App {
             self.animation.hurt_tint(now),
             submerged,
         );
+        overlay.extend(hud::rest_panel(
+            loaded.renderer.size(),
+            &self.game,
+            self.rest_menu,
+        ));
         let mut drops = self.game.survival().map_or_else(Vec::new, |mode| {
             let mut instances = mesh::entities(mode.drops(), mode.projectiles(), blend);
             instances.extend(mesh::animal_entities(mode.animals(), camera));
@@ -753,30 +769,34 @@ impl App {
         let capture_ready = capture_path.is_some();
         let clean_view =
             self.capture.is_some() || self.profile.as_ref().is_some_and(|p| p.fixed_camera);
-        let hands =
-            if self.perspective == Perspective::First && !clean_view && self.inventory.is_none() {
-                self.game
-                    .survival()
-                    .filter(|mode| mode.is_alive())
-                    .map_or_else(Vec::new, |mode| {
-                        let (width, height) = loaded.renderer.size();
-                        self.animation.view_mesh(
-                            width as f32 / height.max(1) as f32,
-                            now,
-                            blend,
-                            mode.crafting().equipment(),
-                            loaded.renderer.hand_light(camera.eye()),
-                            loaded.renderer.held_item_meshes(),
-                        )
-                    })
-            } else {
-                Vec::new()
-            };
+        let hands = if self.perspective == Perspective::First
+            && !clean_view
+            && !sleeping
+            && self.inventory.is_none()
+        {
+            self.game
+                .survival()
+                .filter(|mode| mode.is_alive())
+                .map_or_else(Vec::new, |mode| {
+                    let (width, height) = loaded.renderer.size();
+                    self.animation.view_mesh(
+                        width as f32 / height.max(1) as f32,
+                        now,
+                        blend,
+                        mode.crafting().equipment(),
+                        loaded.renderer.hand_light(camera.eye()),
+                        loaded.renderer.held_item_meshes(),
+                    )
+                })
+        } else {
+            Vec::new()
+        };
         let avatar = self
             .game
             .survival()
             .filter(|mode| {
-                self.perspective != Perspective::First
+                !sleeping
+                    && self.perspective != Perspective::First
                     && mode.is_alive()
                     && glam::Vec3::from_slice(&camera.eye())
                         .distance_squared(glam::Vec3::from_slice(&anchor.eye()))
@@ -800,7 +820,11 @@ impl App {
                 self.animation.sprint_fov(blend)
             },
             hit.filter(|_| {
-                !clean_view && self.inventory.is_none() && self.perspective != Perspective::Front
+                !clean_view
+                    && !sleeping
+                    && !self.rest_menu
+                    && self.inventory.is_none()
+                    && self.perspective != Perspective::Front
             }),
             mining
                 .filter(|_| {
@@ -815,7 +839,10 @@ impl App {
             &drops,
             self.game.survival().map_or(&[], |mode| mode.output_bins()),
             capture_path,
-            self.inventory.is_none() && self.perspective != Perspective::Front,
+            !sleeping
+                && !self.rest_menu
+                && self.inventory.is_none()
+                && self.perspective != Perspective::Front,
         )?;
         if shown && self.show_debug {
             let presented = Instant::now();
@@ -915,17 +942,18 @@ impl App {
         } else {
             self.accumulated += elapsed;
         }
-        let mut control_action = if self.paused || self.accumulated >= TICK_INTERVAL {
+        let mut control_action = if self.paused || self.accumulated >= self.game.tick_interval() {
             self.poll_control(now)
         } else {
             None
         };
         if !self.paused {
             for _ in 0..8 {
-                if self.accumulated < TICK_INTERVAL {
+                let interval = self.game.tick_interval();
+                if self.accumulated < interval {
                     break;
                 }
-                self.accumulated -= TICK_INTERVAL;
+                self.accumulated -= interval;
                 self.tick(control_action.take());
                 if let Some(profile) = &self.profile
                     && (self.game.tick() >= profile.through_tick || self.failure.is_some())
@@ -978,7 +1006,13 @@ impl App {
         if self.profile.is_some() {
             player.yaw = view::interpolate_yaw(previous.yaw, player.yaw, fraction);
             player.pitch = previous.pitch + (player.pitch - previous.pitch) * fraction;
-        } else if !self.paused {
+        } else if !self.paused
+            && !self.rest_menu
+            && self
+                .game
+                .survival()
+                .is_none_or(|mode| mode.sleep_session().is_none())
+        {
             player.yaw += self.input.look[0];
             player.pitch = (player.pitch + self.input.look[1]).clamp(-1.55, 1.55);
         }
@@ -999,8 +1033,10 @@ impl App {
             .as_ref()
             .map_or((0, 0, 0), |window| window.renderer.view_stats());
         control::Diagnostics {
-            pending_ticks: u64::try_from(self.accumulated.as_nanos() / TICK_INTERVAL.as_nanos())
-                .unwrap_or(u64::MAX),
+            pending_ticks: u64::try_from(
+                self.accumulated.as_nanos() / self.game.tick_interval().as_nanos(),
+            )
+            .unwrap_or(u64::MAX),
             last_mesh: self.last_mesh_latency,
             cached_mesh_sections,
             visible_mesh_sections,
@@ -1177,7 +1213,11 @@ impl App {
                 profile::motion(self.game.tick(), previous, self.view_radius.is_some())
             }
         } else {
-            self.input.motion()
+            if self.rest_menu {
+                Motion::default()
+            } else {
+                self.input.motion()
+            }
         };
         let start = (self.show_debug || self.controller.is_some() || self.profile.is_some())
             .then(Instant::now);
@@ -1389,6 +1429,15 @@ impl App {
 
     fn advance_mining(&mut self) -> Option<(engine_core::RayHit, BlockState, bool)> {
         let tapped = std::mem::take(&mut self.input.mine_tapped);
+        if self.rest_menu
+            || self
+                .game
+                .survival()
+                .is_some_and(|mode| mode.sleep_session().is_some())
+        {
+            self.mining = None;
+            return None;
+        }
         if tapped && let Some(animal) = self.game.target_animal() {
             self.input
                 .push(Action::Survival(SurvivalAction::StrikeAnimal(animal.id)));
@@ -1417,7 +1466,7 @@ impl App {
             self.mining_delay -= 1;
             return None;
         }
-        let total = mining_ticks(target.1, target.3);
+        let total = self.game.survival()?.mining_ticks(target.1, target.3);
         if total == 1 {
             self.mining = None;
             return Some((hit, target.1, false));
@@ -1454,6 +1503,37 @@ impl App {
     }
 
     fn press(&mut self, key: KeyCode) {
+        if self
+            .game
+            .survival()
+            .is_some_and(|mode| mode.sleep_session().is_some())
+        {
+            match key {
+                KeyCode::Escape | KeyCode::Space => {
+                    self.input.push(Action::Survival(SurvivalAction::Wake))
+                }
+                KeyCode::F5 => self.save_requested = true,
+                _ => {}
+            }
+            return;
+        }
+        if self.rest_menu {
+            let hours = match key {
+                KeyCode::Digit1 | KeyCode::Enter => Some(engine_core::SleepHours::Two),
+                KeyCode::Digit2 => Some(engine_core::SleepHours::Four),
+                KeyCode::Escape => {
+                    self.rest_menu = false;
+                    None
+                }
+                _ => None,
+            };
+            if let Some(hours) = hours {
+                self.rest_menu = false;
+                self.input
+                    .push(Action::Survival(SurvivalAction::Sleep(hours)));
+            }
+            return;
+        }
         if key == KeyCode::F12 && self.game.survival().is_some() {
             let skin = self
                 .animation
@@ -1574,11 +1654,15 @@ impl App {
             KeyCode::Tab if survival => {
                 self.recipes_open = !self.recipes_open || self.recipe_item.is_some();
                 self.recipe_item = None;
+                if self.game.is_stone_age() {
+                    self.recipe = 0;
+                }
             }
             KeyCode::F4 if survival => {
                 if self.game.is_stone_age() {
                     self.recipes_open = true;
                     self.recipe_item = None;
+                    self.recipe = 0;
                     return;
                 }
                 let inventory = self.game.survival().expect("survival mode").inventory();
@@ -1591,6 +1675,11 @@ impl App {
                 } else {
                     self.set_message("Select an item to show its recipes");
                 }
+            }
+            KeyCode::BracketLeft | KeyCode::BracketRight
+                if self.recipes_open && self.game.is_stone_age() =>
+            {
+                self.recipe = 1 - self.recipe.min(1);
             }
             KeyCode::BracketLeft if self.recipes_open && !self.game.is_stone_age() => {
                 self.cycle_recipe(false)
@@ -1779,6 +1868,14 @@ impl App {
     }
 
     fn use_held(&mut self) {
+        if self.rest_menu
+            || self
+                .game
+                .survival()
+                .is_some_and(|mode| mode.sleep_session().is_some())
+        {
+            return;
+        }
         if self.eating.is_some() {
             return;
         }
@@ -1798,6 +1895,13 @@ impl App {
         });
         let sneaking = self.input.keys.contains(&KeyCode::ShiftLeft)
             || self.input.keys.contains(&KeyCode::ShiftRight);
+        if !sneaking
+            && target.is_some_and(|(_, state)| engine_core::content::straw_bed(state).is_some())
+        {
+            self.rest_menu = true;
+            self.input.look = [0.0; 2];
+            return;
+        }
         let [main, off] = self.held_items();
         let stone_age = self.game.is_stone_age();
         if !sneaking
@@ -2450,6 +2554,11 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if self.input.captured
+            && !self.rest_menu
+            && self
+                .game
+                .survival()
+                .is_none_or(|mode| mode.sleep_session().is_none())
             && let DeviceEvent::MouseMotion { delta: (x, y) } = event
         {
             self.input.look[0] += (x * 0.0025) as f32;
@@ -2841,6 +2950,7 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         audio,
         recipe: 0,
         recipes_open: false,
+        rest_menu: false,
         inventory: None,
         catalog: catalog::Catalog::default(),
         catalog_ime: false,

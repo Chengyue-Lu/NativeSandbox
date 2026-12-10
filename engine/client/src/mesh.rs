@@ -54,6 +54,7 @@ impl Voxel for Cell {
                 if content::is_flower(state)
                     || content::is_sapling(state)
                     || content::is_clay_blank(state)
+                    || content::straw_bed(state).is_some()
                     || content::is_campfire(state)
                     || state == content::CERAMIC_JAR
                     || crop_stage_for_block(state).is_some() =>
@@ -925,6 +926,7 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                     content::is_flower(block)
                         || content::is_sapling(block)
                         || content::is_clay_blank(block)
+                        || content::straw_bed(block).is_some()
                         || content::is_campfire(block)
                         || block == content::CERAMIC_JAR
                         || crop_stage_for_block(block).is_some()
@@ -960,6 +962,9 @@ fn add_special_geometry(job: &Job, output: &mut UnitQuadBuffer, vertices: &mut V
                         GLASS_PANE => pane(vertices, cells, minimum, base),
                         block if content::is_campfire(block) => {
                             campfire_geometry(vertices, base, block)
+                        }
+                        block if content::straw_bed(block).is_some() => {
+                            straw_bed_geometry(vertices, base, block)
                         }
                         block if content::is_clay_blank(block) || block == content::CERAMIC_JAR => {
                             clay_blank(vertices, base, block)
@@ -1822,6 +1827,28 @@ fn place_imported_model(
     }));
 }
 
+fn straw_bed_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {
+    static BED: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let (facing, head) = content::straw_bed(state).expect("bed block");
+    let angle = (-(facing as f32) + if head { 2.0 } else { 0.0 }) * std::f32::consts::FRAC_PI_2;
+    let rotation = glam::Quat::from_rotation_y(angle);
+    let pivot = glam::Vec3::new(0.5, 0.0, 0.5);
+    let model = BED.get_or_init(|| vessel_geometry(include_str!("../assets/t0/straw-bed.json")));
+    vertices.extend(model.iter().map(|vertex| {
+        let point = glam::Vec3::from(vertex.position);
+        let normal_y = match vertex.layer {
+            1 => 1,
+            2 => -1,
+            _ => 0,
+        };
+        Vertex {
+            position: (glam::Vec3::from(base) + pivot + rotation * (point - pivot)).to_array(),
+            layer: crate::materials::face_layer(state, normal_y),
+            ..*vertex
+        }
+    }));
+}
+
 fn campfire_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {
     static LOGS: OnceLock<Vec<Vertex>> = OnceLock::new();
     static RACK: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -1937,8 +1964,8 @@ fn vessel_geometry(source: &str) -> Vec<Vertex> {
                     origin + turn * (position - origin)
                 });
                 let layer = match source.texture.as_str() {
-                    "#pot_bottom" => 1,
-                    "#2" => 2,
+                    "#pot_bottom" | "#bed_top" => 1,
+                    "#2" | "#bed_base" => 2,
                     _ => 0,
                 };
                 vertices.push(Vertex {

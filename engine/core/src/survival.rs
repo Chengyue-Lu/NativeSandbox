@@ -6,10 +6,11 @@ use crate::{
     AIR, ActiveStatus, Animal, AnimalKind, BenchWork, BinFacing, BlockEdit, BlockPosition,
     BlockState, ControlAction, CraftingInventory, CraftingStation, DamageKind, DenseSection,
     Furnace, Hopper, InventorySlot, Outcome, OutputBin, Player, Projectile, RayHit, Season,
-    SectionPosition, SeedLine, SlotAction, SmelterModule, SoundCue, StatusKind, TerrainEdit,
-    TerrainSurface, WORLD_DAY_TICKS, Weather, WeatherKind, World, WorldSound,
+    SectionPosition, SeedLine, SleepHours, SleepSession, SlotAction, SmelterModule, SoundCue,
+    StatusKind, TerrainEdit, TerrainSurface, WORLD_DAY_TICKS, Weather, WeatherKind, World,
+    WorldSound,
     camp::{CampTransfer, Campfire, CampfireView, PlacedJar, WaterPortions},
-    ceramics::{DryingWare, rain_reaches},
+    ceramics::DryingWare,
     content::{
         ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, BIRCH_LOG, BIRCH_PLANKS, COAL_ORE, COBBLESTONE,
         DIRT, FARMLAND, FERN, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER,
@@ -20,6 +21,7 @@ use crate::{
         replaceable_vegetation,
     },
     crop::{CropKind, is_cultivated_crop, is_ripe_crop},
+    environment::{Exposure, air_temperature, covered, radiant_heat, rain_reaches},
     fire::{self, FireActivity, FireTicks},
     fluid::{FluidActivity, FluidTicks},
     gravity::SandTicks,
@@ -28,6 +30,7 @@ use crate::{
     nutrition::{self, Nutrition},
     player::Movement,
     projectile::{self, Flight},
+    rest::{Bed, Rest},
     signals::{SignalTicks, toggle_switch},
     terrain::{hash, vegetation::tree_for},
     vitals::{EXHAUSTION_POINT, FoodPoints, Points, Vitals, feed, spend_food},
@@ -74,6 +77,8 @@ struct WorldRules {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SurvivalAction {
     Respawn,
+    Sleep(SleepHours),
+    Wake,
     Inventory {
         station: CraftingStation,
         action: SlotAction,
@@ -278,6 +283,10 @@ pub struct Survival {
     jars: Vec<PlacedJar>,
     #[serde(default)]
     raw_drinks: u64,
+    #[serde(default, skip_serializing_if = "Rest::is_default")]
+    rest: Rest,
+    #[serde(default, skip_serializing_if = "Exposure::is_default")]
+    exposure: Exposure,
     furnaces: Vec<Furnace>,
     crops: Vec<Crop>,
     #[serde(default)]
@@ -333,6 +342,8 @@ impl Survival {
             campfires: Vec::new(),
             jars: Vec::new(),
             raw_drinks: 0,
+            rest: Rest::default(),
+            exposure: Exposure::default(),
             furnaces: Vec::new(),
             crops: Vec::new(),
             wild_seed_sources: false,
@@ -610,7 +621,8 @@ impl Survival {
             let roof = kiln.walls()[1];
             let intact = kiln.intact(world);
             let rain = overcast && rain_reaches(world, self.seed, tick, roof);
-            match kiln.advance(intact, rain) {
+            let ambient = air_temperature(self.seed, tick, roof, covered(world, roof.0));
+            match kiln.advance(intact, rain, ambient) {
                 Some(KilnChange::SetWalls) => {
                     let edits = kiln.walls().map(|position| BlockEdit {
                         position,
@@ -862,6 +874,94 @@ impl Survival {
     pub fn condition(&self) -> f32 {
         self.nutrition.condition()
     }
+
+    pub fn awake_ticks(&self) -> u32 {
+        self.rest.awake_ticks
+    }
+
+    pub fn felt_temperature(&self) -> Option<f32> {
+        self.crafting
+            .is_stone_age()
+            .then(|| self.exposure.temperature())
+    }
+
+    fn disease_resistant(&self) -> bool {
+        self.food == FoodPoints::FULL && self.saturation >= FoodPoints::whole(12)
+    }
+
+    pub(crate) fn movement_scales(&self) -> [f32; 2] {
+        if !self.crafting.is_stone_age() {
+            return [1.0; 2];
+        }
+        let mut travel = [1.0, 0.92, 0.85][self.rest.tiredness()];
+        let mut jump = 1.0;
+        if self.disease_resistant() {
+            travel *= 1.06;
+            jump = crate::player::SATURATED_JUMP_SCALE;
+        }
+        if self.statuses.contains_key(&StatusKind::ColdIllness) {
+            travel *= if self.disease_resistant() { 0.95 } else { 0.90 };
+        }
+        [travel, jump]
+    }
+
+    pub fn sleep_session(&self) -> Option<SleepSession> {
+        self.rest.sleep
+    }
+
+    pub fn mining_ticks(&self, state: BlockState, item: Option<Item>) -> u16 {
+        let base = u32::from(crate::content::mining_ticks(state, item));
+        (base * [100, 110, 120][self.rest.tiredness()]).div_ceil(100) as u16
+    }
+
+    pub(crate) fn start_sleep(
+        &mut self,
+        tick: u64,
+        aim: Player,
+        world: &World<DenseSection>,
+        hours: SleepHours,
+    ) -> Result<Player, &'static str> {
+        if !self.crafting.is_stone_age() || !self.is_alive() || self.rest.sleep.is_some() {
+            return Err("A living Stone Age player can rest at a straw bed");
+        }
+        let bed = aim
+            .aim(world, Some(self))
+            .and_then(|hit| Bed::from_part(hit.block, world.block(hit.block)?))
+            .ok_or("Aim at a straw bed within reach")?;
+        if !aim.grounded(world)
+            || aim.feet_fluid(world).is_some()
+            || !bed.intact(world)
+            || self.bed_is_rained_on(bed, tick, world)
+        {
+            return Err("The bed needs a dry, clear and supported spot");
+        }
+        self.rest.start(tick, bed, hours)?;
+        self.vitals.stop_fall();
+        Ok(bed.pose())
+    }
+
+    pub(crate) fn wake(&mut self) -> bool {
+        self.rest.sleep.take().is_some()
+    }
+
+    pub(crate) fn check_sleep(&mut self, tick: u64, world: &World<DenseSection>) {
+        if let Some(sleep) = self.rest.sleep
+            && (!self.is_alive()
+                || !sleep.bed().intact(world)
+                || (tick.is_multiple_of(20) && self.bed_is_rained_on(sleep.bed(), tick, world)))
+        {
+            self.wake();
+        }
+    }
+
+    fn bed_is_rained_on(&self, bed: Bed, tick: u64, world: &World<DenseSection>) -> bool {
+        Weather::at(self.seed, tick).kind == WeatherKind::Overcast
+            && bed.cells().is_some_and(|cells| {
+                cells
+                    .into_iter()
+                    .any(|cell| rain_reaches(world, self.seed, tick, cell))
+            })
+    }
     pub fn can_consume(&self, item: Item) -> bool {
         self.is_alive()
             && nutrition::profile(item).is_some_and(|meal| {
@@ -878,14 +978,33 @@ impl Survival {
         self.vitals.burning()
     }
     pub fn active_statuses(&self, tick: u64) -> impl Iterator<Item = ActiveStatus> + '_ {
-        self.statuses.iter().filter_map(move |(&kind, &expires)| {
-            expires
-                .is_none_or(|deadline| deadline > tick)
-                .then(|| ActiveStatus {
-                    kind,
-                    remaining_ticks: expires.map(|deadline| deadline - tick),
-                })
-        })
+        let tired = match self.rest.tiredness() {
+            1 => Some(StatusKind::Tired),
+            2 => Some(StatusKind::Exhausted),
+            _ => None,
+        };
+        let ongoing = [
+            self.exposure.wet().then_some(StatusKind::Wet),
+            self.exposure.cold.then_some(StatusKind::Chilled),
+            self.exposure.warm.then_some(StatusKind::Warm),
+            tired,
+            (self.crafting.is_stone_age() && self.disease_resistant())
+                .then_some(StatusKind::Saturated),
+        ];
+        self.statuses
+            .iter()
+            .filter_map(move |(&kind, &expires)| {
+                expires
+                    .is_none_or(|deadline| deadline > tick)
+                    .then(|| ActiveStatus {
+                        kind,
+                        remaining_ticks: expires.map(|deadline| deadline - tick),
+                    })
+            })
+            .chain(ongoing.into_iter().flatten().map(|kind| ActiveStatus {
+                kind,
+                remaining_ticks: None,
+            }))
     }
 
     pub(crate) fn set_status_preview(
@@ -920,6 +1039,8 @@ impl Survival {
     pub(crate) fn respawn(&mut self) {
         self.vitals.reset();
         self.statuses.clear();
+        self.rest = Rest::default();
+        self.exposure = Exposure::default();
         self.food = FoodPoints::FULL;
         self.saturation = FoodPoints::whole(5);
         self.legacy_walked = None;
@@ -1101,6 +1222,12 @@ impl Survival {
         let bins: BTreeSet<_> = self.bins.iter().map(|bin| bin.position).collect();
         self.inventory.valid()
             && self.crafting.valid()
+            && self.rest.valid(tick)
+            && self.exposure.valid(tick)
+            && self
+                .rest
+                .sleep
+                .is_none_or(|sleep| self.is_alive() && sleep.bed().intact(world))
             && self.kilns.iter().all(Kiln::valid)
             && self.campfires.iter().all(|camp| {
                 camp.valid()
@@ -1706,7 +1833,10 @@ impl Survival {
             );
             return Ok("Fire extinguished");
         }
-        let mut produce = if let Some(loot) = camp_loot {
+        let broken_bed = Bed::from_part(block, state);
+        let mut produce = if broken_bed.is_some() {
+            vec![Stack::new(Item::StrawBed, 1)]
+        } else if let Some(loot) = camp_loot {
             loot.into_iter().collect()
         } else if let Ok(index) = self.jar_index(block) {
             let jar = self.jars.remove(index);
@@ -1737,6 +1867,23 @@ impl Survival {
                 AIR
             },
         }];
+        let unsupported_bed =
+            offset(block, 1).and_then(|above| Bed::from_part(above, world.block(above)?));
+        if let Some(bed) = broken_bed.or(unsupported_bed) {
+            if let Some(parts) = bed.edits() {
+                edits.extend(
+                    parts
+                        .into_iter()
+                        .filter(|part| {
+                            part.position != block && world.block(part.position) == Some(part.state)
+                        })
+                        .map(|part| BlockEdit { state: AIR, ..part }),
+                );
+            }
+            if broken_bed.is_none() {
+                produce.push(Stack::new(Item::StrawBed, 1));
+            }
+        }
         if state == FARMLAND
             && let Some(above) = offset(block, 1)
             && let Some(index) = self.crops.iter().position(|crop| crop.position == above)
@@ -2125,6 +2272,23 @@ impl Survival {
             hit.block.checked_offset(hit.face)
         }
         .ok_or("Placement is outside the world")?;
+        if held.item == Item::StrawBed {
+            let bed = Bed::toward(position, player);
+            let parts = bed.edits().ok_or("Placement is outside the world")?;
+            if !bed.supported(world)
+                || parts.iter().any(|part| {
+                    player.overlaps(part.position)
+                        || !world
+                            .block(part.position)
+                            .is_some_and(|state| state == AIR || replaceable_vegetation(state))
+                })
+            {
+                return Err("The bed needs two clear blocks on flat ground");
+            }
+            self.rules.apply(world, changed, &parts);
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok(parts[0]);
+        }
         if player.overlaps(position)
             || world.block(position).is_none_or(|state| {
                 !matches!(state, AIR | FIRE) && !is_flow(state) && !replaceable_vegetation(state)
@@ -2439,7 +2603,7 @@ impl Survival {
             tick as i32,
             (tick >> 32) as i32,
         );
-        let risk = if self.saturation() >= 12.0 { 6 } else { 12 };
+        let risk = if self.disease_resistant() { 6 } else { 12 };
         if roll % 100 < risk {
             let expires = tick.saturating_add(WORLD_DAY_TICKS / 2);
             self.statuses
@@ -2450,6 +2614,70 @@ impl Survival {
     fn fill_cup(&mut self, slot: HeldSlot) -> Result<&'static str, &'static str> {
         self.replace_held(slot, Stack::new(Item::WaterCup, 1))?;
         Ok("Cup filled")
+    }
+
+    fn tick_exposure(
+        &mut self,
+        tick: u64,
+        player: Player,
+        world: &World<DenseSection>,
+    ) -> Option<DamageKind> {
+        if !self.crafting.is_stone_age() {
+            return None;
+        }
+        let in_water = player.feet_fluid(world) == Some(FluidKind::Water);
+        if self
+            .exposure
+            .advance_wet(tick, player.fully_submerged(world), in_water)
+        {
+            self.statuses.insert(
+                StatusKind::ColdIllness,
+                Some(tick.saturating_add(WORLD_DAY_TICKS / 4)),
+            );
+        }
+        if !tick.is_multiple_of(20) {
+            return None;
+        }
+        let at = BlockPosition(player.feet.map(|value| value.floor() as i32));
+        let x = at.0[0];
+        let nearby_camps = self
+            .campfires
+            .partition_point(|camp| camp.position.0[0] < x - 4);
+        let camp_heat = self.campfires[nearby_camps..]
+            .iter()
+            .take_while(|camp| camp.position.0[0] <= x + 4)
+            .filter(|camp| {
+                world
+                    .block(camp.position)
+                    .is_some_and(crate::content::lit_campfire)
+            })
+            .map(|camp| radiant_heat(world, camp.position, at, 36));
+        let nearby_kilns = self.kilns.partition_point(|kiln| kiln.center.0[0] < x - 4);
+        let kiln_heat = self.kilns[nearby_kilns..]
+            .iter()
+            .take_while(|kiln| kiln.center.0[0] <= x + 4)
+            .map(|kiln| radiant_heat(world, kiln.center, at, kiln.radiant_output()));
+        let warmth = camp_heat.chain(kiln_heat).max().unwrap_or(0);
+        self.exposure.adjust_temperature(
+            air_temperature(self.seed, tick, at, covered(world, at.0)),
+            warmth,
+        );
+        let ill = self.statuses.contains_key(&StatusKind::ColdIllness);
+        let resistant = self.disease_resistant();
+        let extra = if self.exposure.cold {
+            EXHAUSTION_POINT / 12
+        } else {
+            0
+        } + if ill {
+            EXHAUSTION_POINT / if resistant { 24 } else { 12 }
+        } else {
+            0
+        };
+        spend_food(&mut self.food, &mut self.saturation, extra);
+        if ill && tick.is_multiple_of(600) {
+            return self.vitals.cold_pulse(resistant);
+        }
+        None
     }
 
     fn replace_held(&mut self, slot: HeldSlot, replacement: Stack) -> Result<(), &'static str> {
@@ -2749,6 +2977,12 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
     ) -> ObjectActivity {
         let next_tick = tick.saturating_add(1);
+        if self.crafting.is_stone_age() {
+            self.check_sleep(tick, world);
+            if self.is_alive() {
+                self.rest.advance(next_tick);
+            }
+        }
         self.statuses
             .retain(|_, expires| expires.is_none_or(|deadline| deadline > next_tick));
         for work in &mut self.bench_work {
@@ -2911,7 +3145,11 @@ impl Survival {
                 self.nutrition.drain_water();
             }
             let food = self.vitals.tick_food(&mut self.food, &mut self.saturation);
-            activity.damage = food.or(drown).or(burn);
+            let exposure = self.tick_exposure(tick, player, world);
+            activity.damage = food.or(drown).or(burn).or(exposure);
+            if activity.damage.is_some() {
+                self.wake();
+            }
             if !self.is_alive() {
                 self.drop_death_inventory(player);
             }

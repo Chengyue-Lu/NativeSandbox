@@ -13,6 +13,7 @@ const EYE_HEIGHT: f32 = 1.54;
 const SWIM_HEIGHT: f32 = 0.6;
 const SWIM_EYE_HEIGHT: f32 = 0.4;
 pub(crate) const JUMP_DISPLACEMENT: f32 = 0.42;
+pub(crate) const SATURATED_JUMP_SCALE: f32 = 1.05;
 pub(crate) const JUMP_COOLDOWN: u8 = 10;
 const GRAVITY_PER_TICK: f32 = 0.08;
 const VERTICAL_DRAG: f32 = 0.98;
@@ -84,6 +85,15 @@ impl Player {
     }
 
     pub(crate) fn advance(&mut self, motion: Motion, world: &World<DenseSection>) -> Movement {
+        self.advance_with(motion, world, [1.0; 2])
+    }
+
+    pub(crate) fn advance_with(
+        &mut self,
+        motion: Motion,
+        world: &World<DenseSection>,
+        [travel, jump]: [f32; 2],
+    ) -> Movement {
         self.yaw = (self.yaw + motion.look[0]).rem_euclid(std::f32::consts::TAU);
         self.pitch = (self.pitch + motion.look[1]).clamp(-1.55, 1.55);
         let fluid = self.feet_fluid(world);
@@ -111,7 +121,13 @@ impl Player {
         ];
         if fluid == Some(FluidKind::Water) {
             self.ice_inertia = false;
-            self.advance_water(motion, world, direction, swim, dt);
+            self.advance_water(
+                motion,
+                world,
+                direction.map(|value| value * travel),
+                swim,
+                dt,
+            );
             return Movement::default();
         }
         let speed = match fluid {
@@ -120,7 +136,7 @@ impl Player {
             None if self.crouched => 1.35,
             None if sprint => 5.5,
             None => 4.2,
-        };
+        } * travel;
         let on_ice = on_ground && self.standing_on_ice(world);
         self.ice_inertia = fluid.is_none() && (on_ice || self.ice_inertia);
         if self.ice_inertia
@@ -142,13 +158,13 @@ impl Player {
             } else {
                 1.0
             };
-            0.1 * 0.98 * gait * (GROUND_FRICTION / ICE_FRICTION).powi(3)
+            0.1 * 0.98 * gait * travel * (GROUND_FRICTION / ICE_FRICTION).powi(3)
         } else {
             speed * dt * (1.0 - GROUND_DRAG)
         };
         let distance = if jumped {
             self.jump_cooldown = JUMP_COOLDOWN;
-            self.vertical_speed = JUMP_DISPLACEMENT / dt;
+            self.vertical_speed = JUMP_DISPLACEMENT * jump / dt;
             let boost = if sprint { 0.2 } else { 0.0 };
             [
                 self.horizontal_motion[0] + direction[0] * ground_acceleration + sine * boost,
@@ -307,6 +323,13 @@ impl Player {
 
     pub fn submerged(self, world: &World<DenseSection>) -> bool {
         liquid_at(world, self.eye()) == Some(FluidKind::Water)
+    }
+
+    pub(crate) fn fully_submerged(self, world: &World<DenseSection>) -> bool {
+        let mut crown = self.feet;
+        crown[1] += self.height() - 0.02;
+        self.feet_fluid(world) == Some(FluidKind::Water)
+            && liquid_at(world, crown) == Some(FluidKind::Water)
     }
 
     fn move_horizontal(

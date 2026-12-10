@@ -154,6 +154,7 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::RoastedFish, "roasted_fish", [0; 3]),
     (Item::RoastedEgg, "roasted_egg", [0; 3]),
     (Item::RoastedMutton, "roasted_mutton", [0; 3]),
+    (Item::StrawBed, "straw_bed", [0; 3]),
 ];
 const CROP_START: u32 = ITEM_START + ITEM_TILES.len() as u32;
 const IGNITER_PIXELS: [&[u8; 16]; 16] = [
@@ -189,7 +190,42 @@ const ANIMAL_COLORS: [[u8; 3]; 7] = [
 ];
 const SEED_START: u32 = ANIMAL_TILES + ANIMAL_COLORS.len() as u32;
 pub(crate) const MELON_VINE: u32 = SEED_START + CropKind::ALL.len() as u32 - 1;
-pub const PLAYER_SKIN_START: u32 = MELON_VINE + 1;
+const STATUS_START: u32 = MELON_VINE + 1;
+const STATUS_ART: &[(engine_core::StatusKind, &[u8])] = &[
+    (
+        engine_core::StatusKind::WaterborneIllness,
+        include_bytes!("../assets/t0/status-thirst-illness.png"),
+    ),
+    (
+        engine_core::StatusKind::Tired,
+        include_bytes!("../assets/t0/status-tired.png"),
+    ),
+    (
+        engine_core::StatusKind::Exhausted,
+        include_bytes!("../assets/t0/status-exhausted.png"),
+    ),
+    (
+        engine_core::StatusKind::Wet,
+        include_bytes!("../assets/t0/status-wet.png"),
+    ),
+    (
+        engine_core::StatusKind::Chilled,
+        include_bytes!("../assets/t0/status-cold.png"),
+    ),
+    (
+        engine_core::StatusKind::Warm,
+        include_bytes!("../assets/t0/status-warm.png"),
+    ),
+    (
+        engine_core::StatusKind::ColdIllness,
+        include_bytes!("../assets/t0/status-cold-illness.png"),
+    ),
+    (
+        engine_core::StatusKind::Saturated,
+        include_bytes!("../assets/t0/status-saturated.png"),
+    ),
+];
+pub const PLAYER_SKIN_START: u32 = STATUS_START + STATUS_ART.len() as u32;
 pub const PLAYER_SKIN_TILES: u32 = 6 * 6;
 const PLAYER_SKIN_LAYERS: u32 = 3 * PLAYER_SKIN_TILES;
 pub const TILE_LAYERS: u32 = PLAYER_SKIN_START + PLAYER_SKIN_LAYERS;
@@ -389,6 +425,13 @@ pub const CUBE_FACES: [(&str, [i32; 3]); 6] = [
 ];
 
 type Rgba = [u8; 4];
+
+pub fn status_icon(kind: engine_core::StatusKind) -> Option<u32> {
+    STATUS_ART
+        .iter()
+        .position(|(candidate, _)| *candidate == kind)
+        .map(|index| STATUS_START + index as u32)
+}
 
 pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
     let state = if state <= MAX_MATERIAL_STATE {
@@ -1049,6 +1092,7 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
             pixels.extend(color);
         }
     }
+    pixels.resize(PLAYER_SKIN_START as usize * TILE_BYTES, 0);
     pixels.extend_from_slice(PLAYER_SKIN);
     install_opening_art(&mut pixels);
     pixels
@@ -1062,7 +1106,7 @@ fn install_opening_art(pixels: &mut [u8]) {
         STRIPPED_BIRCH_LOG, STRIPPED_LOG, WET_ADOBE, WET_JAR_BLOCK, WET_POT_BLOCK,
     };
 
-    let mut install = |layer: u32, bytes| {
+    let mut install = |layer: u32, bytes: &[u8]| {
         let png = crate::resource_pack::decode_png(bytes, |width, height| {
             (width == TILE_EDGE && height == TILE_EDGE)
                 .then_some(())
@@ -1077,6 +1121,9 @@ fn install_opening_art(pixels: &mut [u8]) {
             to.copy_from_slice(&from);
         }
     };
+    for (index, (_, bytes)) in STATUS_ART.iter().enumerate() {
+        install(STATUS_START + index as u32, bytes);
+    }
     for (item, bytes) in [
         (
             Item::GrassFiber,
@@ -1174,6 +1221,10 @@ fn install_opening_art(pixels: &mut [u8]) {
             Item::RoastedMutton,
             include_bytes!("../assets/t0/roasted-mutton.png").as_slice(),
         ),
+        (
+            Item::StrawBed,
+            include_bytes!("../assets/t0/straw-bed.png").as_slice(),
+        ),
     ] {
         install(item_tile(item).expect("opening item texture layer"), bytes);
     }
@@ -1210,6 +1261,20 @@ fn install_opening_art(pixels: &mut [u8]) {
         face_layer(CAMPFIRE, 1),
         include_bytes!("../assets/t0/campfire-icon.png").as_slice(),
     );
+    for bed in engine_core::content::STRAW_BED..=engine_core::content::STRAW_BED_LAST {
+        install(
+            face_layer(bed, 0),
+            include_bytes!("../assets/t0/straw-bed-side.png"),
+        );
+        install(
+            face_layer(bed, 1),
+            include_bytes!("../assets/t0/straw-bed-top.png"),
+        );
+        install(
+            face_layer(bed, -1),
+            include_bytes!("../assets/t0/oak_0.png"),
+        );
+    }
     for (block, side, cap) in [
         (
             WET_JAR_BLOCK,

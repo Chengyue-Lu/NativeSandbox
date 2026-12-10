@@ -122,7 +122,7 @@ impl Kiln {
                 .all(|&coordinate| coordinate > i32::MIN && coordinate < i32::MAX)
             && self.queued <= 3
             && self.burn_left <= FUEL_SECONDS
-            && (AMBIENT..=920).contains(&self.temperature)
+            && self.temperature <= 920
             && self
                 .fuel
                 .is_none_or(|fuel| matches!(fuel, Item::Log | Item::BirchLog | Item::Charcoal))
@@ -221,9 +221,9 @@ impl Kiln {
         }
     }
 
-    pub fn advance(&mut self, intact: bool, rain: bool) -> Option<KilnChange> {
+    pub fn advance(&mut self, intact: bool, rain: bool, ambient: i16) -> Option<KilnChange> {
         if !intact {
-            self.cool();
+            self.cool(ambient);
             return None;
         }
         match self.stage {
@@ -251,7 +251,7 @@ impl Kiln {
                 }
                 if self.burn_left == 0 {
                     self.burning = false;
-                    self.cool();
+                    self.cool(ambient);
                     return None;
                 }
                 self.burn_left -= 1;
@@ -272,7 +272,7 @@ impl Kiln {
                 }
             }
             Stage::SetCooling | Stage::Cooling => {
-                self.cool();
+                self.cool(ambient);
                 if self.temperature <= HANDLING {
                     if self.stage == Stage::Cooling {
                         self.stage = Stage::Finished;
@@ -281,13 +281,25 @@ impl Kiln {
                     self.stage = Stage::Ready;
                 }
             }
-            _ => {}
+            _ => self.cool(ambient),
         }
         None
     }
 
-    fn cool(&mut self) {
-        self.temperature = self.temperature.saturating_sub(6).max(AMBIENT);
+    fn cool(&mut self, ambient: i16) {
+        let rate = match ambient {
+            ..=9 => 8,
+            26.. => 5,
+            _ => 6,
+        };
+        self.temperature = self
+            .temperature
+            .saturating_sub(rate)
+            .max(ambient.max(0) as u16);
+    }
+
+    pub fn radiant_output(&self) -> i16 {
+        (self.temperature.saturating_sub(40) / 24).min(16) as i16
     }
 
     pub fn output(&self) -> Option<Item> {
@@ -359,6 +371,35 @@ mod tests {
     use crate::{BlockEdit, SectionPosition};
 
     #[test]
+    fn the_same_set_shell_cools_sooner_in_a_cold_camp() {
+        let template = Kiln {
+            center: BlockPosition([6, 2, 6]),
+            front: [0, 0, 1],
+            stage: Stage::SetCooling,
+            elapsed: 0,
+            temperature: 220,
+            fuel: None,
+            queued: 0,
+            burn_left: 0,
+            burning: false,
+            tinder: None,
+            vessel: None,
+        };
+        let seconds = |ambient| {
+            let mut kiln = template.clone();
+            (1..=60)
+                .find(|_| {
+                    kiln.advance(true, false, ambient);
+                    kiln.stage == Stage::Ready
+                })
+                .unwrap()
+        };
+        assert_eq!(seconds(2), 23);
+        assert_eq!(seconds(20), 30);
+        assert_eq!(seconds(30), 36);
+    }
+
+    #[test]
     fn wood_kiln_keeps_work_across_a_blocked_mouth_and_gives_one_cool_vessel() {
         let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
         let center = BlockPosition([6, 2, 6]);
@@ -372,11 +413,11 @@ mod tests {
         assert_eq!(kiln.center, center);
         assert_eq!(kiln.front, [0, 0, 1]);
         for _ in 0..DRY_SECONDS {
-            kiln.advance(true, true);
+            kiln.advance(true, true, 20);
         }
         assert_eq!(kiln.elapsed, 0);
         for _ in 0..DRY_SECONDS {
-            kiln.advance(true, false);
+            kiln.advance(true, false, 20);
         }
         assert_eq!(kiln.stage, Stage::SetReady);
         assert!(kiln.insert(Item::DryJar).is_err());
@@ -387,7 +428,7 @@ mod tests {
         kiln.ignite().unwrap();
         assert!(
             (0..SET_SECONDS)
-                .filter_map(|_| kiln.advance(true, false))
+                .filter_map(|_| kiln.advance(true, false, 20))
                 .eq([KilnChange::SetWalls])
         );
         assert!(kiln.output().is_none());
@@ -398,7 +439,7 @@ mod tests {
             }))
             .unwrap();
         for _ in 0..31 {
-            kiln.advance(true, false);
+            kiln.advance(true, false, 20);
         }
         kiln.insert(Item::DryJar).unwrap();
         assert!(kiln.valid());
@@ -407,11 +448,11 @@ mod tests {
         }
         kiln.ignite().unwrap();
         for _ in 0..140 {
-            kiln.advance(true, false);
+            kiln.advance(true, false, 20);
         }
         let before = kiln.clone();
         for _ in 0..400 {
-            kiln.advance(false, false);
+            kiln.advance(false, false, 20);
         }
         assert_eq!(kiln.elapsed, before.elapsed);
         assert_eq!(
@@ -420,7 +461,7 @@ mod tests {
         );
         assert!(kiln.temperature < before.temperature);
         for _ in 0..250 {
-            kiln.advance(true, false);
+            kiln.advance(true, false, 20);
         }
         assert!(kiln.output().is_none());
         for item in [Item::Log, Item::Bark] {
@@ -429,7 +470,8 @@ mod tests {
         kiln.ignite().unwrap();
         let mut finished = 0;
         for _ in 0..500 {
-            finished += usize::from(kiln.advance(true, false) == Some(KilnChange::FinishVessel));
+            finished +=
+                usize::from(kiln.advance(true, false, 20) == Some(KilnChange::FinishVessel));
         }
         assert_eq!(finished, 1);
         assert_eq!(kiln.output(), Some(Item::CeramicJar));

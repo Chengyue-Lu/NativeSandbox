@@ -94,6 +94,11 @@ impl Probe {
             progress: None,
             slots: Vec::new(),
         };
+        if engine_core::content::straw_bed(state).is_some() {
+            probe.name = "Straw bed".into();
+            probe.status = "Right-click to rest".into();
+            probe.icon_tile = crate::materials::item_sprite(Item::StrawBed);
+        }
         let survival = game.survival();
         let details = game.player().crouched;
         if let Some((kind, stage)) = engine_core::crop_stage_for_block(state) {
@@ -1594,6 +1599,13 @@ impl Canvas {
             let (label, tint) = match status.kind {
                 StatusKind::Preview => ("测试状态", ACTIVE),
                 StatusKind::WaterborneIllness => ("Waterborne illness", [0.76, 0.81, 0.34, 1.0]),
+                StatusKind::Tired => ("Tired", [0.66, 0.71, 0.94, 1.0]),
+                StatusKind::Exhausted => ("Exhausted", [0.84, 0.64, 0.93, 1.0]),
+                StatusKind::Wet => ("Wet", [0.43, 0.71, 0.96, 1.0]),
+                StatusKind::Chilled => ("Cold", [0.69, 0.83, 0.96, 1.0]),
+                StatusKind::Warm => ("Warm", [1.0, 0.69, 0.35, 1.0]),
+                StatusKind::ColdIllness => ("Under the weather", [0.80, 0.83, 0.57, 1.0]),
+                StatusKind::Saturated => ("Well fed", [0.93, 0.77, 0.38, 1.0]),
             };
             let icon_y = top + (height - chip) / 2.0;
             self.rect(
@@ -1603,14 +1615,27 @@ impl Canvas {
                 chip - 4.0 * scale,
                 [0.10, 0.23, 0.31, 1.0],
             );
-            for (row, w) in [1.0, 3.0, 5.0, 7.0, 5.0, 3.0, 1.0].into_iter().enumerate() {
-                self.rect(
-                    x + (STATUS_ICON_SIZE - w) * 0.5 * scale,
-                    icon_y + (4.5 + row as f32) * scale,
-                    w * scale,
-                    scale,
+            if let Some(tile) = crate::materials::status_icon(status.kind) {
+                self.quad(
+                    [
+                        x + 2.5 * scale,
+                        icon_y + 2.5 * scale,
+                        11.0 * scale,
+                        11.0 * scale,
+                    ],
                     tint,
+                    tile,
                 );
+            } else {
+                for (row, w) in [1.0, 3.0, 5.0, 7.0, 5.0, 3.0, 1.0].into_iter().enumerate() {
+                    self.rect(
+                        x + (STATUS_ICON_SIZE - w) * 0.5 * scale,
+                        icon_y + (4.5 + row as f32) * scale,
+                        w * scale,
+                        scale,
+                        tint,
+                    );
+                }
             }
             if detailed {
                 let text_x = x + chip + 3.0 * scale;
@@ -2147,6 +2172,125 @@ impl Canvas {
     }
 }
 
+pub fn rest_panel((width, height): (u32, u32), game: &Game, menu: bool) -> Vec<HudVertex> {
+    let sleep = game.survival().and_then(|mode| mode.sleep_session());
+    if !menu && sleep.is_none() {
+        return Vec::new();
+    }
+    let [width, height] = [width as f32, height as f32];
+    let scale = overlay_scale(width);
+    let mut canvas = Canvas {
+        size: [width, height],
+        vertices: Vec::new(),
+        scale,
+    };
+    let panel_width = (260.0 * scale).min(width - 24.0);
+    let x = (width - panel_width) * 0.5;
+    let y = (height * 0.24).max(9.0);
+    let left = x + 13.0 * scale;
+    let clock = |tick| {
+        let minutes = (tick % engine_core::WORLD_DAY_TICKS) * 1440 / engine_core::WORLD_DAY_TICKS;
+        let hour = (minutes / 60 + 12) % 24;
+        format!("{hour:02}:{:02}", minutes % 60)
+    };
+    canvas.rect(0.0, 0.0, width, height, [0.012, 0.02, 0.04, 0.56]);
+    if let Some(sleep) = sleep {
+        canvas.rect(x, y, panel_width, 105.0 * scale, PANEL);
+        canvas.text(left, y + 13.0 * scale, "Resting", ACTIVE);
+        canvas.text(
+            left,
+            y + 34.0 * scale,
+            &format!("{}   Wake at {}", clock(game.tick()), clock(sleep.wake_at)),
+            TEXT,
+        );
+        let span = sleep.wake_at - sleep.started_at;
+        let done = game.tick().saturating_sub(sleep.started_at).min(span);
+        canvas.rect(
+            left,
+            y + 55.0 * scale,
+            panel_width - 26.0 * scale,
+            5.0 * scale,
+            [0.15, 0.19, 0.24, 1.0],
+        );
+        canvas.rect(
+            left,
+            y + 55.0 * scale,
+            (panel_width - 26.0 * scale) * done as f32 / span as f32,
+            5.0 * scale,
+            ACTIVE,
+        );
+        canvas.text(left, y + 78.0 * scale, "Esc or Space to wake", MUTED);
+    } else {
+        canvas.rect(x, y, panel_width, 114.0 * scale, PANEL);
+        canvas.text(left, y + 13.0 * scale, "Rest in the straw bed", ACTIVE);
+        for (i, (label, hours)) in [
+            ("1   Rest 2 hours", engine_core::SleepHours::Two),
+            ("2   Rest 4 hours", engine_core::SleepHours::Four),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let wake = game.tick().saturating_add(hours.ticks());
+            let row = y + (35.0 + i as f32 * 22.0) * scale;
+            canvas.rect(
+                left,
+                row - 4.0 * scale,
+                panel_width - 26.0 * scale,
+                18.0 * scale,
+                [0.07, 0.12, 0.15, 1.0],
+            );
+            canvas.text(
+                left + 6.0 * scale,
+                row,
+                &format!("{label}   Wake at {}", clock(wake)),
+                TEXT,
+            );
+        }
+        canvas.text(
+            left,
+            y + 84.0 * scale,
+            "Enter for 2 hours    Esc to cancel",
+            MUTED,
+        );
+    }
+    canvas.vertices
+}
+
+fn t0_status_guide(canvas: &mut Canvas, survival: &engine_core::Survival) {
+    let scale = canvas.scale;
+    let [x, panel_width] = recipe_panel(canvas.size[0], scale);
+    let y = 12.0;
+    let left = x + 10.0 * scale;
+    canvas.rect(x, y, panel_width, 206.0 * scale, PANEL);
+    canvas.text(left, y + 11.0 * scale, "Stone Age  /  Status", ACTIVE);
+    let temperature = survival.felt_temperature().unwrap_or(18.0);
+    canvas.text(
+        left,
+        y + 29.0 * scale,
+        &format!("Feels like {temperature:.1}°C"),
+        TEXT,
+    );
+    for (row, line) in [
+        "Wet  /  Dry in daylight or by a fire.",
+        "Cold  /  Shelter and fire save food.",
+        "Illness  /  Dry off. Recovery takes time.",
+        "Tired  /  Rest for 2 or 4 hours.",
+        "Well fed  /  Full hunger and reserve.",
+        "Raw water  /  Boil it before drinking.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        canvas.text(left, y + (55.0 + row as f32 * 19.0) * scale, line, TEXT);
+    }
+    canvas.text(
+        left,
+        y + 180.0 * scale,
+        "[ or ] Settlement    Tab to close",
+        MUTED,
+    );
+}
+
 pub fn compose(
     (width, height): (u32, u32),
     game: &Game,
@@ -2387,7 +2531,9 @@ pub fn compose(
         }
     }
 
-    if let Some(progress) = survival.stone_age_progress().filter(|_| recipes.is_some()) {
+    if survival.stone_age_progress().is_some() && recipes.is_some_and(|(page, _)| page == 1) {
+        t0_status_guide(&mut canvas, survival);
+    } else if let Some(progress) = survival.stone_age_progress().filter(|_| recipes.is_some()) {
         let [x, panel_width] = recipe_panel(width, scale);
         let y = 12.0;
         canvas.rect(x, y, panel_width, 172.0 * scale, PANEL);
@@ -2419,7 +2565,7 @@ pub fn compose(
         } else {
             canvas.text(x, line(105.0), "Complete both to open Farming.", TEXT);
         }
-        canvas.text(x, line(152.0), "Tab to close", MUTED);
+        canvas.text(x, line(152.0), "[ or ] Status    Tab to close", MUTED);
     } else if let Some((recipe, item)) = recipes {
         let line = 11.0 * scale;
         let [x, panel_width] = recipe_panel(width, scale);
