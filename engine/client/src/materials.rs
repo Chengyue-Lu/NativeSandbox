@@ -167,7 +167,52 @@ const ANIMAL_COLORS: [[u8; 3]; 7] = [
 ];
 const SEED_START: u32 = ANIMAL_TILES + ANIMAL_COLORS.len() as u32;
 pub(crate) const MELON_VINE: u32 = SEED_START + CropKind::ALL.len() as u32 - 1;
-pub const TILE_LAYERS: u32 = MELON_VINE + 1;
+pub const PLAYER_SKIN_START: u32 = MELON_VINE + 1;
+pub const PLAYER_SKIN_TILES: u32 = 6 * 6;
+const PLAYER_SKIN_LAYERS: u32 = 3 * PLAYER_SKIN_TILES;
+pub const TILE_LAYERS: u32 = PLAYER_SKIN_START + PLAYER_SKIN_LAYERS;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PlayerSkin {
+    #[default]
+    Explorer,
+    Prospector,
+    Technician,
+    Local,
+}
+
+impl PlayerSkin {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "explorer" => Some(Self::Explorer),
+            "prospector" => Some(Self::Prospector),
+            "technician" => Some(Self::Technician),
+            _ => None,
+        }
+    }
+
+    pub fn next(self, has_local: bool) -> Self {
+        match self {
+            Self::Explorer => Self::Prospector,
+            Self::Prospector => Self::Technician,
+            Self::Technician if has_local => Self::Local,
+            Self::Technician | Self::Local => Self::Explorer,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Explorer => "Explorer",
+            Self::Prospector => "Prospector",
+            Self::Technician => "Technician",
+            Self::Local => "Local skin",
+        }
+    }
+
+    pub fn first_tile(self) -> u32 {
+        PLAYER_SKIN_START + self as u32 * PLAYER_SKIN_TILES
+    }
+}
 
 pub fn animal_tile(shade: usize) -> u32 {
     ANIMAL_TILES + shade as u32
@@ -305,6 +350,8 @@ pub fn crop_layer(kind: CropKind, stage: u8) -> u32 {
 
 pub(crate) const MAX_FILE_BYTES: usize = 64 * 1024;
 pub const TILE_BYTES: usize = (TILE_EDGE * TILE_EDGE * 4) as usize;
+const PLAYER_SKIN: &[u8; TILE_BYTES * PLAYER_SKIN_LAYERS as usize] =
+    include_bytes!("../assets/player-workwear.rgba");
 
 pub const CUBE_FACES: [(&str, [i32; 3]); 6] = [
     ("down", [0, -1, 0]),
@@ -976,6 +1023,7 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
             pixels.extend(color);
         }
     }
+    pixels.extend_from_slice(PLAYER_SKIN);
     pixels
 }
 

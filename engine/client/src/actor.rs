@@ -9,12 +9,9 @@ use std::{
     time::Instant,
 };
 
-use crate::materials;
+use crate::materials::{self, PlayerSkin};
 
-const SKIN: [f32; 3] = [0.62, 0.38, 0.23];
-const CANVAS: [f32; 3] = [0.09, 0.22, 0.23];
 const CUFF: [f32; 3] = [0.65, 0.29, 0.08];
-const BOOTS: [f32; 3] = [0.061, 0.075, 0.086];
 const STEEL: [f32; 3] = [0.39, 0.47, 0.52];
 const HELMET: [f32; 3] = [0.58, 0.68, 0.72];
 const HELMET_EDGE: [f32; 3] = [0.075, 0.105, 0.12];
@@ -171,6 +168,7 @@ impl Grip {
 
 #[derive(Default)]
 pub struct Animation {
+    pub skin: PlayerSkin,
     hands: [Grip; 2],
     travel: Travel,
     previous: Travel,
@@ -180,6 +178,13 @@ pub struct Animation {
 }
 
 impl Animation {
+    pub fn with_skin(skin: PlayerSkin) -> Self {
+        Self {
+            skin,
+            ..Self::default()
+        }
+    }
+
     pub fn hurt(&mut self, now: Instant) {
         self.hurt_at = Some(now);
     }
@@ -289,6 +294,45 @@ impl Animation {
         6.0 * (self.previous.sprint + (self.travel.sprint - self.previous.sprint) * fraction)
     }
 
+    pub fn world_model(
+        &self,
+        player: Player,
+        now: Instant,
+        fraction: f32,
+        equipment: &[Option<Stack>; 4],
+        light: f32,
+    ) -> Vec<ActorVertex> {
+        let previous = self.previous;
+        let travel = self.travel;
+        let sample = |a, b| a + (b - a) * fraction;
+        let stride =
+            sample(previous.phase, travel.phase).sin() * sample(previous.stride, travel.stride);
+        let crouch = f32::from(player.crouched);
+        let swim = f32::from(player.swimming);
+        let root = Mat4::from_translation(Vec3::from_slice(&player.feet) + Vec3::Y * (0.29 * swim))
+            * Mat4::from_rotation_y(PI - player.yaw)
+            * Mat4::from_rotation_x((PI * 0.5 + player.pitch) * swim)
+            * Mat4::from_translation(-Vec3::Y * (0.78 * swim))
+            * Mat4::from_scale(Vec3::new(1.0, 1.04 - 0.16 * crouch, 1.0));
+        let hands = self.hands.each_ref().map(|hand| {
+            let pose = hand.gesture(now);
+            (hand.model(now).0, pose.strike + pose.use_item + pose.eat)
+        });
+        let tilt = -player.pitch * (1.0 - swim) - 0.20 * swim;
+        avatar(
+            root,
+            [0.0, tilt],
+            equipment,
+            hands,
+            self.skin,
+            stride,
+            crouch,
+        )
+        .into_iter()
+        .flat_map(|face| face.vertices(Mat4::IDENTITY, 0.45 + light * 0.55, self.hurt_tint(now)))
+        .collect()
+    }
+
     pub fn view_mesh(
         &self,
         aspect: f32,
@@ -396,7 +440,14 @@ impl Animation {
                 }
                 (item, grip, size)
             });
-            arm_parts(&mut faces, shoulder, elbow, equipment[1].is_some());
+            arm_parts(
+                &mut faces,
+                hand,
+                self.skin,
+                shoulder,
+                elbow,
+                equipment[1].is_some(),
+            );
             if let Some((item, grip, size)) = held {
                 item_faces(&mut faces, grip, item, size);
             }
@@ -406,15 +457,7 @@ impl Animation {
         let hurt = self.hurt_tint(now);
         faces
             .into_iter()
-            .flat_map(|face| {
-                let color = face.color(0.45 + light * 0.55, hurt);
-                TRIANGLES.map(|i| ActorVertex {
-                    position: (projection * face.points[i].extend(1.0)).to_array(),
-                    color,
-                    uv: face.uv[i],
-                    tile: face.tile,
-                })
-            })
+            .flat_map(|face| face.vertices(projection, 0.45 + light * 0.55, hurt))
             .collect()
     }
 }
@@ -633,10 +676,20 @@ fn extrude_sprite(tile: u32, pixels: &[u8]) -> Vec<Face> {
 }
 
 impl Face {
+    fn vertices(&self, transform: Mat4, light: f32, hurt: f32) -> [ActorVertex; 6] {
+        let color = self.color(light, hurt);
+        TRIANGLES.map(|i| ActorVertex {
+            position: (transform * self.points[i].extend(1.0)).to_array(),
+            color,
+            uv: self.uv[i],
+            tile: self.tile,
+        })
+    }
+
     pub fn color(&self, light: f32, hurt: f32) -> [f32; 4] {
         let shade = light * (0.64 + 0.34 * self.normal.dot(Vec3::new(-0.36, 0.79, 0.47)).max(0.0));
         let mut tint = self.tint;
-        if self.tile == SOLID && hurt > 0.0 {
+        if (self.tile == SOLID || self.tile >= materials::PLAYER_SKIN_START) && hurt > 0.0 {
             tint = std::array::from_fn(|i| tint[i] + ([1.0, 0.035, 0.03][i] - tint[i]) * hurt);
         }
         [tint[0] * shade, tint[1] * shade, tint[2] * shade, 1.0]
@@ -682,9 +735,74 @@ fn part(faces: &mut Vec<Face>, joint: Mat4, min: [f32; 3], max: [f32; 3], tint: 
     box_faces(faces, joint, min, max, tint, |_| (SOLID, [1.0; 2]));
 }
 
-fn arm(faces: &mut Vec<Face>, shoulder: Mat4, bend: f32, armored: bool) -> Mat4 {
+#[derive(Clone, Copy)]
+enum SkinPart {
+    Head,
+    Torso,
+    RightArm,
+    LeftArm,
+    RightLeg,
+    LeftLeg,
+}
+
+impl SkinPart {
+    fn first_tile(self, skin: PlayerSkin) -> u32 {
+        skin.first_tile() + self as u32 * 6
+    }
+}
+
+fn skin_part(
+    faces: &mut Vec<Face>,
+    piece: SkinPart,
+    skin: PlayerSkin,
+    joint: Mat4,
+    min: [f32; 3],
+    max: [f32; 3],
+    [top, bottom]: [f32; 2],
+) {
+    let start = faces.len();
+    let layer = piece.first_tile(skin);
+    box_faces(faces, joint, min, max, [0.92; 3], |normal| {
+        let index = match normal {
+            [0, 0, 1] => 0,
+            [0, 0, -1] => 1,
+            [1, 0, 0] => 2,
+            [-1, 0, 0] => 3,
+            [0, 1, 0] => 4,
+            _ => 5,
+        };
+        (layer + index, [1.0; 2])
+    });
+    let inverse = joint.inverse();
+    let low = Vec3::from_slice(&min);
+    let size = Vec3::from_slice(&max) - low;
+    for face in &mut faces[start..] {
+        face.uv = face.points.map(|point| {
+            let p = (inverse.transform_point3(point) - low) / size;
+            let y = top + (1.0 - p.y) * (bottom - top);
+            match face.tile - layer {
+                0 => [p.x, y],
+                1 => [1.0 - p.x, y],
+                2 => [1.0 - p.z, y],
+                3 => [p.z, y],
+                4 => [p.x, p.z],
+                _ => [p.x, 1.0 - p.z],
+            }
+            .map(|v| v.clamp(0.0, 1.0))
+        });
+    }
+}
+
+fn arm(
+    faces: &mut Vec<Face>,
+    hand: Hand,
+    skin: PlayerSkin,
+    shoulder: Mat4,
+    bend: f32,
+    armored: bool,
+) -> Mat4 {
     let elbow = elbow_joint(shoulder, bend);
-    arm_parts(faces, shoulder, elbow, armored);
+    arm_parts(faces, hand, skin, shoulder, elbow, armored);
     wrist_joint(elbow)
 }
 
@@ -696,35 +814,45 @@ fn wrist_joint(elbow: Mat4) -> Mat4 {
     elbow * Mat4::from_translation(Vec3::new(0.0, -0.272, 0.036))
 }
 
-fn arm_parts(faces: &mut Vec<Face>, shoulder: Mat4, elbow: Mat4, armored: bool) {
-    let cloth = if armored { STEEL } else { CANVAS };
-    part(
+fn arm_parts(
+    faces: &mut Vec<Face>,
+    hand: Hand,
+    skin: PlayerSkin,
+    shoulder: Mat4,
+    elbow: Mat4,
+    armored: bool,
+) {
+    let piece = if hand == Hand::Main {
+        SkinPart::RightArm
+    } else {
+        SkinPart::LeftArm
+    };
+    if armored {
+        part(
+            faces,
+            shoulder,
+            [-0.103, -0.219, -0.104],
+            [0.103, 0.025, 0.104],
+            STEEL,
+        );
+    }
+    skin_part(
         faces,
+        piece,
+        skin,
         shoulder,
-        [-0.086, -0.262, -0.086],
-        [0.086, 0.018, 0.086],
-        cloth,
+        [-0.090, -0.258, -0.090],
+        [0.090, 0.005, 0.090],
+        [0.0, 0.45],
     );
-    part(
+    skin_part(
         faces,
+        piece,
+        skin,
         elbow,
-        [-0.077, -0.202, -0.075],
-        [0.077, 0.012, 0.075],
-        cloth,
-    );
-    part(
-        faces,
-        elbow,
-        [-0.080, -0.212, -0.078],
-        [0.080, -0.171, 0.078],
-        CUFF,
-    );
-    part(
-        faces,
-        elbow,
-        [-0.066, -0.302, -0.068],
-        [0.066, -0.206, 0.068],
-        SKIN,
+        [-0.089, -0.302, -0.089],
+        [0.089, 0.012, 0.089],
+        [0.45, 1.0],
     );
 }
 
@@ -732,151 +860,139 @@ pub fn preview(
     look: [f32; 2],
     equipment: &[Option<Stack>; 4],
     held: [Option<Item>; 2],
+    skin: PlayerSkin,
 ) -> Vec<Face> {
     let [turn, tilt] = look;
-    let mut faces = Vec::with_capacity(145);
     let root = Mat4::from_rotation_x(tilt * 0.16)
         * Mat4::from_rotation_y(turn * 0.52)
         * Mat4::from_translation(-Vec3::Y * 0.86);
-    let jacket = if equipment[1].is_some() {
-        STEEL
-    } else {
-        CANVAS
-    };
-    let trousers = if equipment[2].is_some() {
-        STEEL
-    } else {
-        [0.14, 0.16, 0.19]
-    };
-    let feet = if equipment[3].is_some() { STEEL } else { BOOTS };
-    part(
-        &mut faces,
+    avatar(
         root,
-        [-0.234, 0.61, -0.122],
-        [0.234, 1.26, 0.122],
-        jacket,
-    );
-    part(
+        [turn * 0.55, tilt * 0.55],
+        equipment,
+        held.map(|item| (item, 0.0)),
+        skin,
+        0.0,
+        0.0,
+    )
+}
+
+fn avatar(
+    root: Mat4,
+    [turn, tilt]: [f32; 2],
+    equipment: &[Option<Stack>; 4],
+    held: [(Option<Item>, f32); 2],
+    skin: PlayerSkin,
+    stride: f32,
+    crouch: f32,
+) -> Vec<Face> {
+    let mut faces = Vec::with_capacity(145);
+    skin_part(
         &mut faces,
+        SkinPart::Torso,
+        skin,
         root,
-        [-0.236, 0.65, -0.124],
-        [0.236, 0.73, 0.124],
-        BOOTS,
+        [-0.222, 0.652, -0.130],
+        [0.222, 1.246, 0.130],
+        [0.0, 1.0],
     );
-    part(
-        &mut faces,
-        root,
-        [-0.05, 0.653, 0.124],
-        [0.05, 0.725, 0.137],
-        CUFF,
-    );
-    part(
-        &mut faces,
-        root,
-        [-0.175, 1.10, 0.12],
-        [-0.083, 1.151, 0.13],
-        CUFF,
-    );
-    part(
-        &mut faces,
-        root,
-        [-0.088, 1.22, -0.078],
-        [0.088, 1.34, 0.078],
-        SKIN,
-    );
+    if equipment[1].is_some() {
+        part(
+            &mut faces,
+            root,
+            [-0.238, 0.82, -0.149],
+            [0.238, 1.244, 0.149],
+            STEEL,
+        );
+    }
     let head = root
-        * Mat4::from_translation(Vec3::new(0.0, 1.30, 0.0))
-        * Mat4::from_rotation_y(turn * 0.55)
-        * Mat4::from_rotation_x(tilt * 0.55);
-    part(
+        * Mat4::from_translation(Vec3::new(0.0, 1.241, 0.0))
+        * Mat4::from_rotation_y(turn)
+        * Mat4::from_rotation_x(tilt);
+    skin_part(
         &mut faces,
+        SkinPart::Head,
+        skin,
         head,
-        [-0.196, 0.0, -0.169],
-        [0.196, 0.35, 0.169],
-        SKIN,
+        [-0.203, 0.0, -0.185],
+        [0.203, 0.404, 0.185],
+        [0.0, 1.0],
     );
     if equipment[0].is_some() {
         part(
             &mut faces,
             head,
-            [-0.220, 0.249, -0.189],
-            [0.220, 0.391, 0.190],
+            [-0.220, 0.296, -0.199],
+            [0.220, 0.416, 0.199],
             HELMET,
         );
         part(
             &mut faces,
             head,
-            [-0.237, 0.222, -0.197],
-            [0.237, 0.252, 0.238],
+            [-0.230, 0.278, -0.207],
+            [0.230, 0.301, 0.221],
             HELMET_EDGE,
         );
         part(
             &mut faces,
             head,
-            [-0.226, 0.249, 0.174],
-            [0.226, 0.278, 0.198],
+            [-0.220, 0.299, 0.195],
+            [0.220, 0.314, 0.206],
             CUFF,
-        );
-        part(
-            &mut faces,
-            head,
-            [-0.126, 0.386, -0.155],
-            [0.126, 0.411, 0.158],
-            HELMET,
-        );
-    } else {
-        let hair = [0.11, 0.072, 0.043];
-        part(
-            &mut faces,
-            head,
-            [-0.199, 0.264, -0.173],
-            [0.199, 0.364, 0.173],
-            hair,
-        );
-        part(
-            &mut faces,
-            head,
-            [-0.200, 0.104, -0.175],
-            [0.200, 0.27, -0.075],
-            hair,
         );
     }
     for hand in Hand::BOTH {
         let side = -hand.side();
-        let item = held[hand as usize];
-        let eye = side * 0.086;
-        part(
-            &mut faces,
-            head,
-            [eye - 0.032, 0.168, 0.168],
-            [eye + 0.032, 0.207, 0.174],
-            BOOTS,
-        );
+        let (item, gesture) = held[hand as usize];
         let hip = root
-            * Mat4::from_translation(Vec3::new(side * 0.122, 0.63, 0.0))
-            * Mat4::from_rotation_x(side * 0.04);
-        part(
+            * Mat4::from_translation(Vec3::new(side * 0.111, 0.653, 0.0))
+            * Mat4::from_rotation_x(side * 0.62 * stride - crouch * 0.17);
+        let leg = if hand == Hand::Main {
+            SkinPart::RightLeg
+        } else {
+            SkinPart::LeftLeg
+        };
+        skin_part(
             &mut faces,
+            leg,
+            skin,
             hip,
-            [-0.105, -0.51, -0.10],
-            [0.105, 0.0, 0.10],
-            trousers,
+            [-0.108, -0.653, -0.108],
+            [0.108, 0.001, 0.108],
+            [0.0, 1.0],
         );
-        part(
-            &mut faces,
-            hip,
-            [-0.111, -0.63, -0.106],
-            [0.111, -0.50, 0.132],
-            feet,
-        );
+        if equipment[2].is_some() {
+            part(
+                &mut faces,
+                hip,
+                [-0.110, -0.49, -0.122],
+                [0.110, -0.018, 0.122],
+                STEEL,
+            );
+        }
+        if equipment[3].is_some() {
+            part(
+                &mut faces,
+                hip,
+                [-0.110, -0.654, -0.115],
+                [0.110, -0.495, 0.135],
+                STEEL,
+            );
+        }
         let shoulder = root
-            * Mat4::from_translation(Vec3::new(side * 0.338, 1.211, 0.0))
-            * Mat4::from_rotation_z(side * 0.09)
-            * Mat4::from_rotation_x(if item.is_some() { -0.29 } else { -0.04 });
+            * Mat4::from_translation(Vec3::new(side * 0.309, 1.220, 0.0))
+            * Mat4::from_rotation_z(side * 0.025)
+            * Mat4::from_rotation_x(
+                (if item.is_some() { -0.29 } else { -0.04 })
+                    - side * 0.47 * stride
+                    - 0.90 * gesture,
+            );
         let wrist = arm(
             &mut faces,
+            hand,
+            skin,
             shoulder,
-            if item.is_some() { -0.49 } else { -0.07 },
+            (if item.is_some() { -0.49 } else { -0.07 }) - 0.36 * gesture,
             equipment[1].is_some(),
         );
         if let Some(item) = item {
@@ -1006,9 +1122,9 @@ mod tests {
     #[test]
     fn inventory_head_turns_toward_all_four_cursor_quadrants() {
         let eyes = |look| {
-            preview(look, &[None; 4], [None; 2])
+            preview(look, &[None; 4], [None; 2], PlayerSkin::Explorer)
                 .into_iter()
-                .filter(|face| face.tint == BOOTS && face.points.iter().all(|point| point.y > 0.4))
+                .filter(|face| face.tile == SkinPart::Head.first_tile(PlayerSkin::Explorer))
                 .max_by(|a, b| a.normal.z.total_cmp(&b.normal.z))
                 .unwrap()
                 .normal
@@ -1019,6 +1135,34 @@ mod tests {
                 let gaze = eyes([x, y]);
                 assert!(gaze.x * x > 0.0 && -gaze.y * y > 0.0, "{gaze:?}");
             }
+        }
+    }
+
+    #[test]
+    fn each_preset_has_its_own_tiles_in_the_inventory_and_both_world_views() {
+        let now = Instant::now();
+        let player = engine_core::Game::courtyard().player();
+        let equipment = [None; 4];
+        for skin in [
+            PlayerSkin::Explorer,
+            PlayerSkin::Prospector,
+            PlayerSkin::Technician,
+            PlayerSkin::Local,
+        ] {
+            let animation = Animation::with_skin(skin);
+            let tiles = skin.first_tile()..skin.first_tile() + materials::PLAYER_SKIN_TILES;
+            let preview = preview([0.0; 2], &equipment, [None; 2], skin);
+            let world = animation.world_model(player, now, 1.0, &equipment, 1.0);
+            let hands =
+                animation.view_mesh(1.56, now, 1.0, &equipment, 1.0, &HeldItemMeshes::default());
+            assert!(!preview.is_empty() && !world.is_empty() && !hands.is_empty());
+            assert!(preview.iter().all(|face| tiles.contains(&face.tile)));
+            assert!(
+                world
+                    .iter()
+                    .chain(&hands)
+                    .all(|vertex| tiles.contains(&vertex.tile))
+            );
         }
     }
     use std::time::Duration;
