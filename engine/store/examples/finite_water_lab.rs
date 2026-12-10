@@ -2,7 +2,8 @@ use std::{env, fs, path::Path};
 
 use engine_core::{
     AIR, Action, BlockPosition, BlockState, ControlAction, FiniteWaterSnapshot, Game, GameSnapshot,
-    Motion, Outcome, SECTION_BLOCKS, SectionPosition, WaterBalance,
+    MIN_FLOWING_WATER, Motion, Outcome, SECTION_BLOCKS, SectionPosition, WATER_CAPACITY,
+    WATER_UNITS_PER_DOSE, WaterBalance,
     content::{FROSTED_GLASS, STONE},
 };
 use engine_store::WorldStore;
@@ -19,7 +20,7 @@ fn feed(position: BlockPosition, units: u8) -> Action {
     Action::Control(ControlAction::SetWaterFeed { position, units })
 }
 
-fn advance(game: &mut Game, commands: &[Action]) {
+fn advance(game: &mut Game, commands: &[Action]) -> usize {
     let step = game.step(Motion::default(), commands);
     assert!(
         step.outcomes
@@ -35,8 +36,12 @@ fn advance(game: &mut Game, commands: &[Action]) {
             u64::from(units)
         })
         .sum();
-    assert_eq!(balance.supplied, balance.collected + actual);
+    assert_eq!(
+        balance.supplied,
+        balance.collected + balance.thin_cutoff + actual
+    );
     assert_eq!(balance.stored, actual);
+    step.fluid_edits
 }
 
 fn basin(game: &Game, min_x: i32) -> u64 {
@@ -111,6 +116,64 @@ fn fixture() -> GameSnapshot {
     snapshot
 }
 
+fn verify_thin_sheet(directory: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let mut snapshot = fixture();
+    snapshot.player.pitch = -1.14;
+    let cells: Vec<_> = (8..24).map(|x| BlockPosition([x, 2, 6])).collect();
+    let outlet = BlockPosition([8, 1, 6]);
+    for x in 7..=24 {
+        put(&mut snapshot, BlockPosition([x, 1, 6]), STONE);
+        for z in [5, 7] {
+            put(&mut snapshot, BlockPosition([x, 2, z]), FROSTED_GLASS);
+        }
+    }
+    for x in [7, 24] {
+        put(&mut snapshot, BlockPosition([x, 2, 6]), FROSTED_GLASS);
+    }
+    snapshot.finite_water = Some(FiniteWaterSnapshot {
+        volumes: cells
+            .into_iter()
+            .map(|at| (at, MIN_FLOWING_WATER))
+            .collect(),
+        supplied: u64::from(WATER_CAPACITY),
+        ..FiniteWaterSnapshot::default()
+    });
+    let mut sealed = Game::restore(snapshot)?;
+    for _ in 0..8 {
+        assert_eq!(advance(&mut sealed, &[]), 0);
+    }
+    let closed = sealed.world().finite_water().unwrap().balance();
+    assert_eq!(
+        (closed.stored, closed.wet_cells),
+        (u64::from(WATER_CAPACITY), 16)
+    );
+    save(directory, "sheet-closed", &sealed)?;
+
+    let mut opened = sealed.snapshot();
+    put(&mut opened, outlet, AIR);
+    let mut game = Game::restore(opened)?;
+    let started_at = game.tick();
+    advance(
+        &mut game,
+        &[Action::Control(ControlAction::SetWaterOutlet {
+            position: outlet,
+            open: true,
+        })],
+    );
+    while game.world().finite_water().unwrap().balance().wet_cells > 0
+        && game.tick() - started_at < 192
+    {
+        advance(&mut game, &[]);
+    }
+    let drained = game.world().finite_water().unwrap().balance();
+    assert_eq!(drained.stored, 0);
+    assert_eq!(drained.collected + drained.thin_cutoff, closed.stored);
+    save(directory, "sheet-drained", &game)?;
+    Ok(
+        json!({ "closed": closed, "after_opening": drained, "ticks_until_clear": game.tick() - started_at }),
+    )
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let directory = env::args_os()
         .nth(1)
@@ -127,10 +190,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut game = Game::restore(fixture())?;
     advance(&mut game, &[feed(LEFT, 4), feed(RIGHT, 8)]);
     let water = game.world().finite_water().unwrap();
-    let left_sent = 4 - water.units(LEFT);
-    let right_sent = 8 - water.units(RIGHT);
+    let left_sent = 4 * WATER_UNITS_PER_DOSE - water.units(LEFT);
+    let right_sent = 8 * WATER_UNITS_PER_DOSE - water.units(RIGHT);
     let merged = water.units(MERGE);
-    assert_eq!((left_sent, right_sent, merged), (2, 3, 5));
+    assert_eq!(
+        [left_sent, right_sent, merged],
+        [2, 3, 5].map(|doses| doses * WATER_UNITS_PER_DOSE)
+    );
     let merge_balance = water.balance();
     let mut merge_view = game.snapshot();
     merge_view.player.feet = [16.5, 5.0, 7.5];
@@ -151,18 +217,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         advance(&mut game, &[]);
     }
     save(directory, "live", &game)?;
+    advance(&mut game, &[feed(OPEN_FEED, 0), feed(SEALED_FEED, 0)]);
+    assert!(
+        (0..240).any(|_| advance(&mut game, &[]) == 0),
+        "closed basins did not settle"
+    );
     let (open_before, sealed_before) = (basin(&game, 3), basin(&game, 21));
     assert!(open_before > 0 && sealed_before > 0);
+    let cutoff_before = game.world().finite_water().unwrap().balance().thin_cutoff;
+    save(directory, "closed", &game)?;
     advance(
         &mut game,
-        &[
-            feed(OPEN_FEED, 0),
-            feed(SEALED_FEED, 0),
-            Action::Control(ControlAction::SetWaterOutlet {
-                position: OUTLET,
-                open: true,
-            }),
-        ],
+        &[Action::Control(ControlAction::SetWaterOutlet {
+            position: OUTLET,
+            open: true,
+        })],
     );
     let stopped_at = game.tick();
     assert!(basin(&game, 3) > 0);
@@ -190,14 +259,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     assert_eq!(game.snapshot(), reopened.snapshot());
     let balance: WaterBalance = game.world().finite_water().unwrap().balance();
-    assert_eq!(balance.collected, open_before);
+    let drain_cutoff = balance.thin_cutoff - cutoff_before;
+    assert_eq!(balance.collected + drain_cutoff, open_before);
     save(directory, "settled", &game)?;
+    let thin_sheet = verify_thin_sheet(directory)?;
     let report = json!({
         "merge": { "left_out": left_sent, "right_out": right_sent, "received": merged, "balance": merge_balance },
         "open_basin": { "before": open_before, "after": 0, "collected": balance.collected,
-            "ticks_after_stop_command": drained_at - stopped_at },
+            "thin_cutoff": drain_cutoff, "ticks_after_opening": drained_at - stopped_at },
         "sealed_basin": { "before": sealed_before, "after": basin(&game, 21), "extra_ticks": 40 },
         "final_balance": balance,
+        "thin_sheet": thin_sheet,
         "save_resume_equal": true,
     });
     fs::write(

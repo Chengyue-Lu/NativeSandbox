@@ -961,8 +961,9 @@ impl Game {
             }
             outcomes.push(outcome);
         }
-        let (finite_water_edits, water_presence_changed) =
-            self.world.step_finite_water(&mut changed_sections);
+        let (finite_water_edits, water_presence_changed) = self
+            .world
+            .step_finite_water(self.tick, &mut changed_sections);
         fluids.water += finite_water_edits;
         if self.relay_enabled {
             for count in self.relays.values_mut() {

@@ -597,7 +597,9 @@ python -X utf8 tools/pressure/run.py artifacts/runs/fluid-fairness-recheck --gro
 
 ## 有限水实验场
 
-固定实验场将水量和进出水口放在独立流体层，SQLite 元数据保存水量与累计供水、出水。地形层保留原来的方块数据。每格容量为 8 单位，按重力向下转移，再由侧面水量差分配。发送额度与接收空间一起预留，同一 Tick 内多路入水加到同一个接收格。低水位残余沿可达出口方向继续转移。液面仍计算共享角点，地形与水量一起进入网格快照。
+固定实验场将水量和进出水口放在独立流体层，SQLite 元数据分别保存现存水量、累计供水、收集出水和薄水裁剪量。地形层保留原来的方块数据。整格使用 128 份整数水量，先分配向下转移，再按相邻格预留后的水位差分配侧向转移。同一 Tick 的所有流入与流出一次提交，液面用真实水量计算共享角点。
+
+开放地面或排水路径上，参与流动后低于 8 份的薄水进入 10 个世界 Tick 的确认窗口。窗口内补到 8 份就取消裁剪，到期仍不足才离开流动层，并将实际扣量记进账本。封闭水池按水量调平，稳定场休眠，供水、地形及截止 Tick 到达时再唤醒。阈值等于整格的 `1/16`，低于阈值的待确认薄水不为耕地补湿。
 
 ```powershell
 cargo run --release --locked -p engine-store --example finite_water_lab -- artifacts/runs/finite-water-local
@@ -605,7 +607,7 @@ cargo build --release --locked -p engine-client
 .\target\release\engine-client.exe --world artifacts/runs/finite-water-local/live.sqlite3 --debug --resource-pack 26.3 ../references/minecraft-26.3/client.jar
 ```
 
-从另一个终端用以下命令停止两路进水、开启有出口池的排水口，并查询水量账本。`water-feed` 的末参数是每 Tick 供水单位，范围为 0 至 8。`water-outlet` 可设为 `open` 或 `closed`。同时有多个调试会话时，用 `control list` 查询会话并通过 `--session` 选择相应世界。
+从另一个终端用以下命令停止两路进水、开启有出口池的排水口，并查询水量账本。`water-feed` 的末参数沿用 0 至 8 的档位，每档每 Tick 提供 16 份。`water-outlet` 可设为 `open` 或 `closed`。同时有多个调试会话时，用 `control list` 查询会话并通过 `--session` 选择相应世界。
 
 ```powershell
 .\target\release\engine-client.exe control water-feed 4 2 9 0
@@ -614,15 +616,13 @@ cargo build --release --locked -p engine-client
 .\target\release\engine-client.exe control status
 ```
 
-自动回放同 Tick 从两路送出 2 和 3 单位，合流格收到 5。两座池停供前各有 104 单位，有出口的池在 137 Tick 内排空，收集端收到 104 单位。封闭池在排水过程和之后额外 40 Tick 内始终保有 104 单位。实验核对了逐 Tick 水量账本、地形中水格为空气，以及中途保存重开后的终态一致性。 [验收数据](artifacts/runs/finite-water-lab-2026-12-10/verified.json) · [合流](artifacts/runs/finite-water-lab-2026-12-10/merge.png) · [停供前](artifacts/runs/finite-water-lab-2026-12-10/live.png) · [排水后](artifacts/runs/finite-water-lab-2026-12-10/settled.png)
-
-DX12 客户端也以独立世界复核了停供、开闸、查询和保存命令。开闸前的 104 单位在收集端全部到账，封闭池的 106 单位保持原量。两池实际进水量随手动停供时点而变。 [调试会话记录](artifacts/runs/finite-water-lab-2026-12-10/control-verified.json)
+自动回放同 Tick 从两路送出 32 和 48 份水，合流格收到 80 份。封闭的 16 格各保有 8 份薄水，开口后 48 Tick 全部退去，出口收集 58 份，薄层裁剪 70 份。另一对池子中，有出口侧开闸后 139 Tick 排空，封闭侧保持 2,050 份。回放逐 Tick 核对水量，排水中途保存重开后终态一致。 [验收数据](artifacts/runs/finite-water-threshold-final-2026-12-10/verified.json) · [薄水静止](artifacts/runs/finite-water-threshold-final-2026-12-10/sheet-closed.png) · [开口排空](artifacts/runs/finite-water-threshold-final-2026-12-10/sheet-drained.png) · [两池对照](artifacts/runs/finite-water-threshold-final-2026-12-10/settled.png)
 
 ## 方块与流体分层
 
 常规水和岩浆在驻留分段里使用独立液体层，每个液体槽占一字节，干分段无需该层。水源、流动等级及水下植物仍能通过兼容查询投影成现有素材和交互所需的状态。地形查询只返回方块，`World::water_presence` 则统一读取常规水和有限水，并保留未加载区域的未知结果。
 
-SQLite 版本 2 将液体种类及坐标写在地形索引之外，版本 1 的旧液体状态在读取后转换，保存时升级。有限水仍保存实际水量及进出水账本，其每 Tick 结果可提供从干到湿或从湿到干的坐标变化。原有生成与控制参数沿用现有编号。
+SQLite 版本 2 将液体种类及坐标写在地形索引之外，版本 1 的旧液体状态在读取后转换，保存时升级。精细有限水的存档版本 3 记录内部精度、待确认坐标和到期 Tick，读取原有每格 8 单位的有限水存档时按比例转换水量和账本。原有生成与控制参数沿用现有编号。
 
 ### 流体与耕地联测
 

@@ -107,7 +107,7 @@ impl Request {
                 let units = units
                     .as_u64()
                     .and_then(|value| u8::try_from(value).ok())
-                    .filter(|&value| value <= engine_core::WATER_CAPACITY)
+                    .filter(|&value| value <= engine_core::MAX_WATER_FEED)
                     .ok_or_else(|| io::Error::other("Water feed needs 0 to 8 units per tick"))?;
                 Self::Command(Command::World(ControlAction::SetWaterFeed {
                     position: position(x, y, z)?,

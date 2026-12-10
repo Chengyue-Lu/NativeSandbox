@@ -12,7 +12,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 type StoreResult<T> = Result<T, Box<dyn std::error::Error>>;
-const SCHEMA_VERSION: i64 = 2;
+const SECTION_SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const CURRENT_REVISION: &str = "SELECT revision FROM world WHERE singleton=1";
 
 #[derive(Serialize, Deserialize)]
@@ -252,6 +253,11 @@ impl WorldStore {
     ) -> StoreResult<i64> {
         let start = Instant::now();
         let snapshot = game.snapshot();
+        let schema = if snapshot.finite_water.is_some() {
+            SCHEMA_VERSION
+        } else {
+            SECTION_SCHEMA_VERSION
+        };
         let snapshot_us = start.elapsed().as_micros() as u64;
         let metadata_start = Instant::now();
         let metadata = serde_json::to_string(&Metadata {
@@ -285,7 +291,7 @@ impl WorldStore {
         if current != self.revision {
             return Err("world was saved by another session; reload before writing".into());
         }
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.pragma_update(None, "user_version", schema)?;
         let revision = current
             .unwrap_or(0)
             .checked_add(1)

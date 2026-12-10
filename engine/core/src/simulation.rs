@@ -315,8 +315,13 @@ impl<S: SectionStorage> World<S> {
             return Some(false);
         }
         let (section, index) = position.split();
+        let section = self.sections.get(&section)?;
+        if let Some(water) = &self.finite_water {
+            return Some(water.units(position) >= crate::MIN_FLOWING_WATER);
+        }
         Some(
-            self.liquid_at(self.sections.get(&section)?, index, position)
+            section
+                .fluid(index)
                 .is_some_and(|fluid| fluid.kind() == FluidKind::Water),
         )
     }
@@ -386,12 +391,17 @@ impl<S: SectionStorage> World<S> {
 
     pub(crate) fn step_finite_water(
         &mut self,
+        tick: u64,
         changed_sections: &mut BTreeSet<SectionPosition>,
     ) -> (usize, Vec<BlockPosition>) {
         let Some(mut water) = self.finite_water.take() else {
             return (0, Vec::new());
         };
-        let (changed, presence_changed) = water.step(|at| self.terrain_block(at) == Some(AIR));
+        let (changed, presence_changed) = water.step(
+            tick,
+            |at| self.terrain_block(at) == Some(AIR),
+            |at| self.bounds.is_none_or(|bounds| !bounds.contains(at)),
+        );
         self.finite_water = Some(water);
         changed_sections.extend(changed.iter().map(|position| position.split().0));
         (changed.len(), presence_changed)
@@ -444,15 +454,18 @@ impl<S: SectionStorage> World<S> {
         }
 
         let mut dirty = BTreeSet::new();
+        let mut water_topology_changed = false;
         for edit in edits {
             let (section, index) = edit.position.split();
             let storage = self
                 .sections
                 .get_mut(&section)
                 .expect("section was validated");
-            if storage.composed(index) == edit.state {
+            let before = storage.composed(index);
+            if before == edit.state {
                 continue;
             }
+            water_topology_changed |= (before == AIR) != (edit.state == AIR);
             storage.set(index, edit.state);
             if let Some(edited) = &mut self.edited {
                 edited.insert(section);
@@ -472,9 +485,7 @@ impl<S: SectionStorage> World<S> {
                 }
             }
         }
-        if !dirty.is_empty()
-            && let Some(water) = &mut self.finite_water
-        {
+        if water_topology_changed && let Some(water) = &mut self.finite_water {
             water.terrain_changed();
         }
         Ok(dirty)

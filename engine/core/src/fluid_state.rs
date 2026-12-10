@@ -44,8 +44,8 @@ impl FluidState {
         self.code() & SOURCE != 0
     }
 
-    pub(crate) fn finite_water(units: u8) -> Option<Self> {
-        Self::from_code(units)
+    pub fn finite_water(units: u8) -> Option<Self> {
+        Self::from_code(units.div_ceil(crate::WATER_UNITS_PER_DOSE))
     }
 
     /// Decode the historic block representation used by generators and editing commands.

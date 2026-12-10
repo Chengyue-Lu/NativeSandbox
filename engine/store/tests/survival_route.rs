@@ -109,7 +109,8 @@ fn finite_water_reaches_farmland_across_sections_and_drying_resumes_after_drain(
     assert_eq!(moisture(&game, above), 0);
     game.step(Motion::default(), &[feed(0)]);
     assert_eq!(game.world().terrain_block(water), Some(AIR));
-    assert_eq!(game.world().finite_water().unwrap().balance().stored, 1);
+    let dose = u64::from(engine_core::WATER_UNITS_PER_DOSE);
+    assert_eq!(game.world().finite_water().unwrap().balance().stored, dose);
 
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
@@ -121,7 +122,7 @@ fn finite_water_reaches_farmland_across_sections_and_drying_resumes_after_drain(
     assert_eq!(restored.world().water_presence(water), Some(false));
     assert_eq!(
         restored.world().finite_water().unwrap().balance().collected,
-        1
+        dose
     );
     assert_eq!(moisture(&restored, adjacent), 7);
     for _ in 0..WORLD_DAY_TICKS / 24 {
@@ -135,6 +136,99 @@ fn finite_water_reaches_farmland_across_sections_and_drying_resumes_after_drain(
     assert_eq!(moisture(&restored, diagonal_four), 7);
 }
 
+#[test]
+fn discarded_thin_water_only_wets_farmland_if_two_inputs_reach_the_threshold() {
+    use engine_core::{
+        FiniteWaterSnapshot, MIN_FLOWING_WATER, SectionPosition, content::farmland_moisture,
+    };
+
+    let soil = BlockPosition([11, 1, 6]);
+    let fringe = BlockPosition([15, 1, 10]);
+    let first = BlockPosition([15, 1, 11]);
+    let second = BlockPosition([16, 1, 10]);
+    let channel = [fringe, first, second];
+    let check = |join: bool| {
+        let mut fixture = Game::survival_world(1122).snapshot();
+        fixture.survival = Some(engine_core::Survival::new(1122));
+        fixture.sections = (0..=1)
+            .map(|x| {
+                (
+                    SectionPosition::new([x, 0, 0]).unwrap(),
+                    vec![AIR; SECTION_BLOCKS],
+                )
+            })
+            .collect();
+        fixture.player.feet = [4.5, 1.0, 4.5];
+        let mut put = |position: BlockPosition, state| {
+            let (section, index) = position.split();
+            fixture.sections.get_mut(&section).unwrap()[index.offset()] = state;
+        };
+        for x in 0..32 {
+            for z in 0..16 {
+                put(BlockPosition([x, 0, z]), STONE);
+            }
+        }
+        for position in channel {
+            for offset in [[-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]] {
+                let side = position.checked_offset(offset).unwrap();
+                if !channel.contains(&side) && side != BlockPosition([17, 1, 10]) {
+                    put(side, STONE);
+                }
+            }
+        }
+        put(soil, FARMLAND);
+        let mut volumes = vec![(first, MIN_FLOWING_WATER)];
+        if join {
+            volumes.push((second, MIN_FLOWING_WATER + MIN_FLOWING_WATER / 2));
+        }
+        fixture.finite_water = Some(FiniteWaterSnapshot {
+            supplied: volumes.iter().map(|(_, units)| u64::from(*units)).sum(),
+            volumes,
+            ..FiniteWaterSnapshot::default()
+        });
+        let mut game = Game::restore(fixture).unwrap();
+        let step = game.step(Motion::default(), &[]);
+        assert_eq!(game.world().terrain_block(fringe), Some(AIR));
+        assert_eq!(step.water_presence_changed.contains(&fringe), join);
+        assert_eq!(game.world().water_presence(fringe), Some(join));
+        assert_eq!(
+            farmland_moisture(game.world().terrain_block(soil).unwrap()),
+            Some(if join { 7 } else { 0 })
+        );
+        assert_eq!(
+            game.world().finite_water().unwrap().balance().thin_cutoff,
+            0
+        );
+        if !join {
+            let file = Scratch::new();
+            let mut store = WorldStore::open(&file.0).unwrap();
+            store.save(&game).unwrap();
+            let mut reopened = store.load().unwrap().unwrap();
+            for _ in 0..48 {
+                let step = reopened.step(Motion::default(), &[]);
+                assert!(!step.water_presence_changed.contains(&fringe));
+                if reopened.world().finite_water().unwrap().balance().stored == 0 {
+                    break;
+                }
+            }
+            assert_eq!(
+                reopened
+                    .world()
+                    .finite_water()
+                    .unwrap()
+                    .balance()
+                    .thin_cutoff,
+                u64::from(MIN_FLOWING_WATER)
+            );
+            assert_eq!(
+                farmland_moisture(reopened.world().terrain_block(soil).unwrap()),
+                Some(0)
+            );
+        }
+    };
+    check(false);
+    check(true);
+}
 #[test]
 fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
     use engine_core::{

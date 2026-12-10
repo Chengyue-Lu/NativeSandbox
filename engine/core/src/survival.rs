@@ -2472,8 +2472,8 @@ mod tests {
         for (water, expected) in [(above, false), (beside, true)] {
             world
                 .restore_finite_water(crate::FiniteWaterSnapshot {
-                    volumes: vec![(water, 1)],
-                    supplied: 1,
+                    volumes: vec![(water, crate::MIN_FLOWING_WATER)],
+                    supplied: u64::from(crate::MIN_FLOWING_WATER),
                     ..crate::FiniteWaterSnapshot::default()
                 })
                 .unwrap();
@@ -2485,7 +2485,10 @@ mod tests {
                 expected
             );
         }
-        assert_eq!(world.finite_water().unwrap().balance().stored, 1);
+        assert_eq!(
+            world.finite_water().unwrap().balance().stored,
+            u64::from(crate::MIN_FLOWING_WATER)
+        );
     }
 
     #[test]
