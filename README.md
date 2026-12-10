@@ -412,6 +412,34 @@ DX12 实机长按左键后核对了水体、掉落物和库存。测试池中直
 
 ### 人物与第一视角动作
 
+#### 人物比例、像素蒙皮与外观预设
+
+启动器在 **Player skin** 一栏切换 Explorer、Prospector、Technician 和已安装的 Steve。启动器和生存世界均可按 **F12** 切换，背包打开时也可以换肤。背包、第一人称手臂和世界人物共用当前蒙皮。按 **F11** 循环第一人称、后方第三人称和正面第三人称。第三人称约离人物四格，镜头遇实心方块时收近，角色步态和双手动作来自现有呈现状态。**F5** 保存世界。
+
+以 1.12.2 `ModelBiped` 的头身比、肩和髋部枢轴，以及背包实体呈现为参照。新人物的头高约占站姿总高的四分之一，皮肤负责脸、发际、布料、背带和鞋底细节。使用 Kenney *Blocky Characters 2.0* 的 `m`、`a`、`j` 三款源蒙皮，经源 OBJ 的 UV 分面取样为 16×16 点采样图层，再映射到项目关节。随客户端附 CC0 说明。 [原版比例参照](../references/minecraft-1.12.2/sources/client/net/minecraft/client/model/ModelBiped.java#L33) · [素材与许可](https://kenney.nl/assets/blocky-characters?part=8f439601-d90d-474e-a577-ca1787eeda8a) · [转换脚本](tools/visual-reference/prepare-player-texture.py) · [随包署名](engine/client/assets/PLAYER-WORKWEAR-CC0.txt)
+
+```powershell
+cargo build --locked -p engine-client
+& .\target\debug\engine-client.exe --world worlds\player-review.sqlite3 --perspective rear --player-skin explorer
+# 从已存在的存档捕获固定画面
+& .\target\debug\engine-client.exe --world worlds\player-review.sqlite3 --perspective front --player-skin technician --capture-frame target\player-technician.png
+cargo test --locked -p engine-client rear_camera_stays_in_front_of_a_wall_and_front_camera_faces_the_player
+```
+
+DX12 使用同源存档复查了主线背包、三款预设的背包切换、第一人称手臂和前后第三人称。 [主线背包](artifacts/runs/player-appearance-2026-12-10/inventory-main-before.png) · [新背包](artifacts/runs/player-appearance-2026-12-10/inventory-explorer.png) · [第三人称正面](artifacts/runs/player-appearance-2026-12-10/explorer-front.png) · [第三人称背面](artifacts/runs/player-appearance-2026-12-10/explorer-rear.png)
+
+`--player-skin steve` 直接选用 Steve。把用户提供的 Steve PNG 放在游戏工作目录的 `skins/steve.png`，或 Windows 的 `%LOCALAPPDATA%\NativeSandbox\skins\steve.png`，客户端启动时会把它登记为 Steve。
+
+`--player-skin` 也接受其他本地 PNG 路径。客户端会在本次启动时选中它，并以文件名作为单独一项加入 F12 循环。导入读取经典宽臂布局的基础层，接受 64×64 或此尺寸的整数倍，最大 1024×1024。材质重载时保留已经登记的两张本地蒙皮。 [项目资产使用规则](../mc_native_plan_v0.2/01_requirements.md#资产使用)
+
+```powershell
+cargo build --locked -p engine-client
+& .\target\debug\engine-client.exe --runtime-lab --world 'artifacts/runs/steve-review.sqlite3' --view-radius 1 --render-radius 2 --perspective front --player-skin steve
+cargo test --locked -p engine-client player_skin
+```
+
+DX12 在同一会话检查了四种预设和单独导入的 PNG，覆盖背包、第一人称手臂、前后第三人称、材质重载与 F5 保存。另从启动器选中 Steve 进入世界，F12 切回 Explorer 后，返回启动器会显示当前选择。 [Steve 实拍](artifacts/runs/steve-preset/steve-capture.png) · [同会话切换记录](artifacts/runs/steve-preset/dx12-v2/verified.json) · [启动器记录](artifacts/runs/steve-preset/launcher-review/launcher/verified.json)
+
 背包模型和第一视角共用上臂、肘、前臂、手和持物模型。第一视角按手腕关节定位持物，两只手独立处理姿态和换物。待机时空副手收起。走跑节奏由实际位移驱动，冲刺视野平滑增宽，潜行、跳落、液体内的浮动和转视角分别使用实际运行状态。采集挥动有收臂、挥出、回位三个阶段，放置和投掷使用短促的伸手动作。换物在手落到最低时交接，快速切换会从当前姿态衔接。右键先处理可交互的目标，再按主手、副手顺序找适用物品。进食用抬手、连续进食和收手对应 32 Tick，提前松开右键、切换所选物品或打开面板会中止。 [人物模型](engine/client/src/actor.rs) · [第一视角复核图](artifacts/runs/hand-and-equipment-2026-12-09/first-person.png)
 
 1.12.2 对照了背包实体随鼠标转向、基础人物关节、独立主副手换物和挥手时长。26.3 核对了 `InventoryScreen`、`HumanoidModel`、`FirstPersonHandsAndItems` 与对应渲染类中的状态结构。人物外形和动作曲线由本项目实现，参考动作增强模组跨视角共用动作状态的做法。 [1.12.2 背包实体](../references/minecraft-1.12.2/sources/client/net/minecraft/client/gui/inventory/GuiInventory.java#L92) · [1.12.2 持物渲染](../references/minecraft-1.12.2/sources/client/net/minecraft/client/renderer/ItemRenderer.java#L260) · [Not Enough Animations](https://github.com/tr7zw/NotEnoughAnimations) · [First Person Model](https://github.com/tr7zw/FirstPersonModel)

@@ -189,13 +189,30 @@ fn texture_name<'a>(mut location: &'a str, model: &'a Model) -> PackResult<&'a s
     Err("resource texture references exceed 16 levels".into())
 }
 
-struct Png {
-    width: usize,
+pub(crate) struct Png {
+    pub width: usize,
+    pub pixels: Vec<[u8; 4]>,
     height: usize,
-    pixels: Vec<[u8; 4]>,
 }
 
 fn png(bytes: &[u8]) -> PackResult<Png> {
+    decode_png(bytes, |width, height| {
+        if width == 0
+            || width > MAX_PNG_EDGE
+            || height == 0
+            || height > TILE_EDGE * 64
+            || u64::from(width) * u64::from(height) > u64::from(MAX_PNG_EDGE).pow(2)
+        {
+            return Err("resource PNG exceeds the sample dimensions");
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn decode_png(
+    bytes: &[u8],
+    validate_size: impl FnOnce(u32, u32) -> Result<(), &'static str>,
+) -> PackResult<Png> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_limits(png::Limits {
         bytes: 4 * 1024 * 1024,
@@ -203,14 +220,7 @@ fn png(bytes: &[u8]) -> PackResult<Png> {
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info()?;
     let size = reader.info().size();
-    if size.0 == 0
-        || size.0 > MAX_PNG_EDGE
-        || size.1 == 0
-        || size.1 > TILE_EDGE * 64
-        || u64::from(size.0) * u64::from(size.1) > u64::from(MAX_PNG_EDGE).pow(2)
-    {
-        return Err("resource PNG exceeds the sample dimensions".into());
-    }
+    validate_size(size.0, size.1)?;
     let mut bytes = vec![
         0;
         reader

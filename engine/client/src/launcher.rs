@@ -12,12 +12,17 @@ use winit::{
     window::WindowId,
 };
 
-use crate::{App, Options, WindowState, audio::WorldAudio, hud, open_world, system_modifier};
+use crate::{
+    App, Options, WindowState, audio::WorldAudio, hud, materials::PlayerSkin, open_world,
+    player_skin, system_modifier,
+};
 
 const TITLE: &str = "Native Sandbox · Worlds";
 const LAB_WORLD: &str = "worlds/runtime-lab.sqlite3";
+const NEXT_WORLD_OPTION: usize = 6;
 
-pub(crate) const LABELS: [&str; 7] = [
+pub(crate) const SKIN_OPTION: usize = 7;
+pub(crate) const LABELS: [&str; 8] = [
     "Play selected world",
     "Debug selected world",
     "Create survival world",
@@ -25,6 +30,7 @@ pub(crate) const LABELS: [&str; 7] = [
     "Open courtyard",
     "Create geology world",
     "Next saved world",
+    "Player skin",
 ];
 
 struct Launcher {
@@ -34,6 +40,7 @@ struct Launcher {
     worlds: Vec<PathBuf>,
     selected: usize,
     option: usize,
+    skin: PlayerSkin,
     cursor: Option<PhysicalPosition<f64>>,
     notice: String,
     modifiers: ModifiersState,
@@ -49,6 +56,7 @@ impl Launcher {
             worlds: world_paths(Path::new("worlds")),
             selected: 0,
             option: 0,
+            skin: PlayerSkin::Explorer,
             cursor: None,
             notice: String::new(),
             modifiers: ModifiersState::empty(),
@@ -66,7 +74,12 @@ impl Launcher {
         if let Some(audio) = &mut self.audio {
             audio.button();
         }
-        if option == LABELS.len() - 1 {
+        if option == SKIN_OPTION {
+            self.skin = self.skin.next(player_skin::steve_path().is_some(), false);
+            self.notice.clear();
+            return;
+        }
+        if option == NEXT_WORLD_OPTION {
             self.select_world(true);
             return;
         }
@@ -116,6 +129,9 @@ impl Launcher {
             frame_interval: crate::FRAME_INTERVAL,
             vsync: false,
             flat_lighting: false,
+            perspective: crate::view::Perspective::First,
+            skin: self.skin,
+            skin_path: None,
             capture_path: None,
             profile: None,
             profile_actions: None,
@@ -161,8 +177,13 @@ impl Launcher {
                     .file_stem()
                     .unwrap_or(selected.as_os_str())
                     .to_string_lossy();
-                let overlay =
-                    hud::launcher(loaded.renderer.size(), &world, self.option, &self.notice);
+                let overlay = hud::launcher(
+                    loaded.renderer.size(),
+                    &world,
+                    self.option,
+                    &self.notice,
+                    self.skin,
+                );
                 if let Err(error) = loaded.renderer.draw_menu(&overlay) {
                     self.failure = Some(error.to_string());
                     event_loop.exit();
@@ -198,6 +219,7 @@ impl Launcher {
                     PhysicalKey::Code(KeyCode::ArrowLeft) => self.select_world(false),
                     PhysicalKey::Code(KeyCode::ArrowRight) => self.select_world(true),
                     PhysicalKey::Code(KeyCode::Enter) => self.choose(self.option),
+                    PhysicalKey::Code(KeyCode::F12) => self.choose(SKIN_OPTION),
                     _ => {}
                 }
             }
@@ -248,6 +270,7 @@ impl ApplicationHandler for Launcher {
         if app.return_requested && app.input.actions.is_empty() && !event_loop.exiting() {
             app.return_requested = false;
             if app.save() {
+                self.skin = app.animation.skin;
                 let mut loaded = app.window.take().expect("session window is open");
                 loaded.renderer.clear_world();
                 loaded.window.set_title(TITLE);

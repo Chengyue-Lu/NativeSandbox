@@ -384,6 +384,16 @@ fn hand_vertex(
     return HudFragment(position, color, uv, tile);
 }
 
+@vertex
+fn avatar_vertex(
+    @location(0) position: vec4<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) tile: u32,
+) -> HudFragment {
+    return HudFragment(view.projection_view * position, color, uv, tile);
+}
+
 @fragment
 fn hand_fragment(pixel: HudFragment) -> @location(0) vec4<f32> {
     var color = pixel.color;

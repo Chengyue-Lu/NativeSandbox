@@ -136,6 +136,7 @@ Start.cmd --world worlds\review.sqlite3 --seed 1122
     Copy-Item -LiteralPath (Join-Path $systemRoot 'share\doc\rust\COPYRIGHT-library.html') -Destination $notices
     Copy-Item -LiteralPath (Join-Path $workspace 'engine\client\assets\DEJAVU-LICENSE.txt') -Destination $notices
     Copy-Item -LiteralPath (Join-Path $workspace 'engine\client\assets\NOTO-SANS-SC-OFL.txt') -Destination $notices
+    Copy-Item -LiteralPath (Join-Path $workspace 'engine\client\assets\PLAYER-WORKWEAR-CC0.txt') -Destination $notices
     @(
         '# Third-party notices'
         ''
@@ -143,6 +144,7 @@ Start.cmd --world worlds\review.sqlite3 --seed 1122
         'License texts are under licenses/<package-version>. The Rust standard library notice is COPYRIGHT-library.html.'
         'DejaVu Sans and DejaVu Sans Bold are covered by licenses/DEJAVU-LICENSE.txt.'
         'Sandbox Catalog Sans is a subset of Noto Sans SC covered by licenses/NOTO-SANS-SC-OFL.txt.'
+        'Player workwear uses Kenney Blocky Characters 2.0 (CC0), see licenses/PLAYER-WORKWEAR-CC0.txt.'
         ''
         $noticeIndex
     ) | Set-Content -LiteralPath (Join-Path $package 'THIRD-PARTY.txt') -Encoding utf8NoBOM

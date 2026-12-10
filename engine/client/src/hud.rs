@@ -650,7 +650,13 @@ fn launcher_panel((width, height): (u32, u32)) -> [f32; 4] {
     [x, y, 432.0 * scale, scale]
 }
 
-pub fn launcher(size: (u32, u32), world: &str, selected: usize, notice: &str) -> Vec<HudVertex> {
+pub fn launcher(
+    size: (u32, u32),
+    world: &str,
+    selected: usize,
+    notice: &str,
+    skin: crate::materials::PlayerSkin,
+) -> Vec<HudVertex> {
     let [x, y, panel_width, scale] = launcher_panel(size);
     let mut canvas = Canvas {
         size: [size.0 as f32, size.1 as f32],
@@ -687,12 +693,21 @@ pub fn launcher(size: (u32, u32), world: &str, selected: usize, notice: &str) ->
             25.0 * scale,
             fill,
         );
-        canvas.text(x + 21.0 * scale, row + 9.0 * scale, label, TEXT);
+        if index == crate::launcher::SKIN_OPTION {
+            canvas.text(
+                x + 21.0 * scale,
+                row + 9.0 * scale,
+                &format!("{label}  {}", skin.label()),
+                TEXT,
+            );
+        } else {
+            canvas.text(x + 21.0 * scale, row + 9.0 * scale, label, TEXT);
+        }
     }
     canvas.text(
         x + 16.0 * scale,
         y + (65.0 + after_rows) * scale,
-        "Arrows / Enter    F1 in game returns here",
+        "Arrows / Enter    F12 skin    F1 returns here",
         MUTED,
     );
     canvas.text(
@@ -1653,6 +1668,7 @@ impl Canvas {
         selected: usize,
         cursor: Option<PhysicalPosition<f64>>,
         hurt: f32,
+        skin: crate::materials::PlayerSkin,
     ) {
         let Some(player) = game.survival() else {
             return;
@@ -1868,7 +1884,7 @@ impl Canvas {
             });
             let held = [player.inventory().slots()[selected], work.offhand()]
                 .map(|stack| stack.map(|s| s.item));
-            let mut faces = crate::actor::preview(look, work.equipment(), held);
+            let mut faces = crate::actor::preview(look, work.equipment(), held, skin);
             faces.retain(|face| face.normal.z > 0.0);
             let depth = |face: &crate::actor::Face| face.points.iter().map(|p| p.z).sum::<f32>();
             faces.sort_by(|a, b| depth(a).total_cmp(&depth(b)));
@@ -1972,7 +1988,11 @@ pub fn compose(
     runtime_lab: bool,
     debug: Option<DebugView>,
     return_to_launcher: bool,
-    inventory: Option<(CraftingStation, Option<PhysicalPosition<f64>>)>,
+    inventory: Option<(
+        CraftingStation,
+        Option<PhysicalPosition<f64>>,
+        crate::materials::PlayerSkin,
+    )>,
     catalog: (&Catalog, bool),
     mining: Option<f32>,
     damage_trail: f32,
@@ -1999,7 +2019,7 @@ pub fn compose(
             VIGNETTE_TILE,
         );
     }
-    if let Some((station, cursor)) = inventory
+    if let Some((station, cursor, skin)) = inventory
         && survival.is_alive()
     {
         if station == CraftingStation::Player {
@@ -2012,6 +2032,7 @@ pub fn compose(
                 slot,
                 cursor.filter(|_| sidebar_cursor.is_none()),
                 hurt,
+                skin,
             );
             canvas.catalog(state, authorized, cursor);
             if let Some((pos, stack)) = sidebar_cursor.zip(survival.crafting().cursor()) {
@@ -2028,7 +2049,7 @@ pub fn compose(
                 );
             }
         } else {
-            canvas.pack(game, station, slot, cursor, hurt);
+            canvas.pack(game, station, slot, cursor, hurt, skin);
         }
         return canvas.vertices;
     }
@@ -2428,8 +2449,8 @@ mod icon_tests {
         ] {
             let mut first = canvas();
             let mut last = canvas();
-            first.pack(&game, station, 7, None, 0.0);
-            last.pack(&game, station, 8, None, 0.0);
+            first.pack(&game, station, 7, None, 0.0, Default::default());
+            last.pack(&game, station, 8, None, 0.0, Default::default());
             assert_eq!(
                 bytemuck::cast_slice::<HudVertex, u8>(&first.vertices),
                 bytemuck::cast_slice::<HudVertex, u8>(&last.vertices)
@@ -2570,7 +2591,7 @@ mod icon_tests {
             )],
         );
         let mut pack = canvas();
-        pack.pack(&game, station, 0, None, 0.0);
+        pack.pack(&game, station, 0, None, 0.0, Default::default());
         let [pack_x, pack_y, _, _] =
             PackLayout::new(pack.size, station).slot(station, InventorySlot::Bag(9));
         let screen_position = |v: &HudVertex, size: [f32; 2]| {

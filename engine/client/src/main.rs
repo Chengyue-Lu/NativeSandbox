@@ -11,6 +11,7 @@ mod launcher;
 mod light;
 mod materials;
 mod mesh;
+mod player_skin;
 mod profile;
 mod render;
 mod resource_pack;
@@ -44,9 +45,12 @@ use winit::{
 use crate::{
     actor::{Animation, Gesture, Hand},
     cartography::{Cartography, MapView},
+    materials::PlayerSkin,
     mesh::MeshWorker,
+    player_skin::LocalSkin,
     render::Renderer,
     resource_pack::{PackPixels, PackSource},
+    view::Perspective,
 };
 
 const TITLE: &str = "Native Sandbox · Mineral Courtyard";
@@ -70,6 +74,9 @@ struct Options {
     frame_interval: Duration,
     vsync: bool,
     flat_lighting: bool,
+    perspective: Perspective,
+    skin: PlayerSkin,
+    skin_path: Option<PathBuf>,
     capture_path: Option<PathBuf>,
     profile: Option<(PathBuf, u64)>,
     profile_actions: Option<PathBuf>,
@@ -95,6 +102,9 @@ impl Options {
         let mut frame_interval = FRAME_INTERVAL;
         let mut vsync = false;
         let mut flat_lighting = false;
+        let mut perspective = Perspective::First;
+        let mut skin = PlayerSkin::Explorer;
+        let mut skin_path = None;
         let mut capture_path = None;
         let mut profile = None;
         let mut profile_actions = None;
@@ -107,6 +117,33 @@ impl Options {
                     ));
                 }
                 Some("--smoke") => smoke = true,
+                Some("--perspective") => {
+                    perspective = arguments
+                        .next()
+                        .and_then(|value| Perspective::parse(value.to_str()?))
+                        .ok_or("--perspective needs first, rear, or front")?;
+                }
+                Some("--player-skin") => {
+                    let value = arguments.next().ok_or(
+                        "--player-skin needs explorer, prospector, technician, steve, or a PNG path",
+                    )?;
+                    if let Some(preset) = value.to_str().and_then(PlayerSkin::parse) {
+                        skin = preset;
+                        skin_path = None;
+                    } else {
+                        let path = PathBuf::from(value);
+                        if !path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                        {
+                            return Err(
+                                "--player-skin needs explorer, prospector, technician, steve, or a PNG path",
+                            );
+                        }
+                        skin = PlayerSkin::Local;
+                        skin_path = Some(path);
+                    }
+                }
                 Some("--capture-frame") if capture_path.is_none() => {
                     capture_path = Some(PathBuf::from(
                         arguments
@@ -197,7 +234,7 @@ impl Options {
                 }
                 _ => {
                     return Err(
-                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--smoke | --capture-frame PNG | --profile CSV SECONDS]",
+                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--perspective first|rear|front] [--player-skin explorer|prospector|technician|steve|PNG] [--smoke | --capture-frame PNG | --profile CSV SECONDS]",
                     );
                 }
             }
@@ -276,6 +313,9 @@ impl Options {
             frame_interval,
             vsync,
             flat_lighting,
+            perspective,
+            skin,
+            skin_path,
             capture_path,
             profile,
             profile_actions,
@@ -450,6 +490,9 @@ struct MeshProbe {
 }
 
 struct App {
+    perspective: Perspective,
+    steve_skin: Option<LocalSkin>,
+    local_skin: Option<LocalSkin>,
     game: Game,
     store: WorldStore,
     mesh: MeshWorker,
@@ -540,6 +583,14 @@ impl App {
         if let Some(pack) = self.pending_pack.take() {
             loaded.renderer.apply_pack(pack);
         }
+        for (preset, texture) in [
+            (PlayerSkin::Steve, &self.steve_skin),
+            (PlayerSkin::Local, &self.local_skin),
+        ] {
+            if let Some(texture) = texture {
+                loaded.renderer.set_imported_skin(preset, &texture.pixels);
+            }
+        }
         if self.profile.is_some() {
             loaded.renderer.measure_present();
         }
@@ -579,7 +630,8 @@ impl App {
                 / TICK_INTERVAL.as_secs_f32())
             .min(1.0)
         };
-        let camera = self.render_camera(now, blend);
+        let (actor, anchor) = self.render_pose(now, blend);
+        let camera = self.perspective.camera(anchor, self.game.world());
         let debug = self.show_debug.then_some(hud::DebugView {
             frame_ms: self.frame_interval_ms,
             step_us: self.last_step_us,
@@ -590,7 +642,7 @@ impl App {
             .game
             .survival()
             .map_or(0.0, |mode| self.damage_trail.update(mode.health(), now));
-        self.animation.look(camera, now);
+        self.animation.look(anchor, now);
         let held = self.held_items();
         self.animation.update_items(
             held,
@@ -608,7 +660,7 @@ impl App {
         {
             return Err("reference frame not ready before timeout".into());
         }
-        let view = view::Interest::around(self.game.player(), self.render_radius);
+        let view = view::Interest::around(camera, self.render_radius);
         let preview = self.game.terrain_preview();
         if let Some(preview) = preview {
             for section in self.mesh.update_preview(self.game.world(), preview, view) {
@@ -665,7 +717,8 @@ impl App {
             self.module_manifest.is_some(),
             debug,
             self.return_to_launcher,
-            self.inventory.map(|station| (station, self.cursor)),
+            self.inventory
+                .map(|station| (station, self.cursor, self.animation.skin)),
             (&self.catalog, catalog_grants),
             mining.map(|work| work.fraction(blend)),
             damage_trail,
@@ -698,24 +751,44 @@ impl App {
         let capture_ready = capture_path.is_some();
         let clean_view =
             self.capture.is_some() || self.profile.as_ref().is_some_and(|p| p.fixed_camera);
-        let hands = if !clean_view && self.inventory.is_none() {
-            self.game
-                .survival()
-                .filter(|mode| mode.is_alive())
-                .map_or_else(Vec::new, |mode| {
-                    let (width, height) = loaded.renderer.size();
-                    self.animation.view_mesh(
-                        width as f32 / height.max(1) as f32,
-                        now,
-                        blend,
-                        mode.crafting().equipment(),
-                        loaded.renderer.hand_light(camera.eye()),
-                        loaded.renderer.held_item_meshes(),
-                    )
-                })
-        } else {
-            Vec::new()
-        };
+        let hands =
+            if self.perspective == Perspective::First && !clean_view && self.inventory.is_none() {
+                self.game
+                    .survival()
+                    .filter(|mode| mode.is_alive())
+                    .map_or_else(Vec::new, |mode| {
+                        let (width, height) = loaded.renderer.size();
+                        self.animation.view_mesh(
+                            width as f32 / height.max(1) as f32,
+                            now,
+                            blend,
+                            mode.crafting().equipment(),
+                            loaded.renderer.hand_light(camera.eye()),
+                            loaded.renderer.held_item_meshes(),
+                        )
+                    })
+            } else {
+                Vec::new()
+            };
+        let avatar = self
+            .game
+            .survival()
+            .filter(|mode| {
+                self.perspective != Perspective::First
+                    && mode.is_alive()
+                    && glam::Vec3::from_slice(&camera.eye())
+                        .distance_squared(glam::Vec3::from_slice(&anchor.eye()))
+                        > 0.14
+            })
+            .map_or_else(Vec::new, |mode| {
+                self.animation.world_model(
+                    actor,
+                    now,
+                    blend,
+                    mode.crafting().equipment(),
+                    loaded.renderer.hand_light(actor.eye()),
+                )
+            });
         let shown = loaded.renderer.draw(
             camera,
             submerged,
@@ -724,16 +797,23 @@ impl App {
             } else {
                 self.animation.sprint_fov(blend)
             },
-            hit.filter(|_| !clean_view && self.inventory.is_none()),
+            hit.filter(|_| {
+                !clean_view && self.inventory.is_none() && self.perspective != Perspective::Front
+            }),
             mining
-                .filter(|_| !clean_view && self.inventory.is_none())
+                .filter(|_| {
+                    !clean_view
+                        && self.inventory.is_none()
+                        && self.perspective != Perspective::Front
+                })
                 .and_then(|work| work.stage().map(|stage| (work.target.0, stage))),
             if clean_view { &[] } else { &overlay },
             &hands,
+            &avatar,
             &drops,
             self.game.survival().map_or(&[], |mode| mode.output_bins()),
             capture_path,
-            self.inventory.is_none(),
+            self.inventory.is_none() && self.perspective != Perspective::Front,
         )?;
         if shown && self.show_debug {
             let presented = Instant::now();
@@ -874,22 +954,23 @@ impl App {
             .map_or(0, |window| window.renderer.material_revision())
     }
 
-    fn render_camera(&self, now: Instant, fraction: f32) -> Player {
+    fn render_pose(&self, now: Instant, fraction: f32) -> (Player, Player) {
         let mut player = self.game.player();
         if self.capture.is_some() {
-            return player;
+            return (player, player);
         }
+        let mut eye_offset = 0.0;
         let (previous, stepped) = self.previous_camera;
         let shift = std::array::from_fn::<_, 3, _>(|axis| player.feet[axis] - previous.feet[axis]);
         if shift.iter().all(|delta| delta.abs() < 1.0) {
             player.feet = std::array::from_fn(|axis| previous.feet[axis] + shift[axis] * fraction);
             if let Some(step) = self.step_camera {
-                player.feet[1] += step.height_offset(now, stepped, fraction);
+                eye_offset += step.height_offset(now, stepped, fraction);
             }
             if previous.crouched != player.crouched || previous.swimming != player.swimming {
                 let previous_height = previous.eye()[1] - previous.feet[1];
                 let height = player.eye()[1] - player.feet[1];
-                player.feet[1] += (previous_height - height) * (1.0 - fraction);
+                eye_offset += (previous_height - height) * (1.0 - fraction);
             }
         }
         if self.profile.is_some() {
@@ -899,7 +980,9 @@ impl App {
             player.yaw += self.input.look[0];
             player.pitch = (player.pitch + self.input.look[1]).clamp(-1.55, 1.55);
         }
-        player
+        let mut camera = player;
+        camera.feet[1] += eye_offset;
+        (player, camera)
     }
 
     fn visible_radius(&self) -> u32 {
@@ -1369,6 +1452,20 @@ impl App {
     }
 
     fn press(&mut self, key: KeyCode) {
+        if key == KeyCode::F12 && self.game.survival().is_some() {
+            let skin = self
+                .animation
+                .skin
+                .next(self.steve_skin.is_some(), self.local_skin.is_some());
+            self.animation.skin = skin;
+            let label = self
+                .local_skin
+                .as_ref()
+                .filter(|_| skin == PlayerSkin::Local)
+                .map_or_else(|| skin.label().into(), |local| local.label.clone());
+            self.set_message(label);
+            return;
+        }
         if key == KeyCode::F1 && self.return_to_launcher {
             self.set_capture(false);
             self.return_requested = true;
@@ -1404,7 +1501,7 @@ impl App {
         if self.paused
             && !matches!(
                 key,
-                KeyCode::Escape | KeyCode::F3 | KeyCode::F5 | KeyCode::F6
+                KeyCode::Escape | KeyCode::F3 | KeyCode::F5 | KeyCode::F6 | KeyCode::F11
             )
         {
             return;
@@ -1458,6 +1555,7 @@ impl App {
                 self.frame_interval_ms = None;
             }
             KeyCode::F5 => self.save_requested = true,
+            KeyCode::F11 if survival => self.perspective = self.perspective.next(),
             KeyCode::F6 => {
                 let _ = self.reload_materials(None);
             }
@@ -1973,7 +2071,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if self.inventory == Some(CraftingStation::Player)
-                    && !matches!(key, KeyCode::F1 | KeyCode::F2 | KeyCode::F5)
+                    && !matches!(key, KeyCode::F1 | KeyCode::F2 | KeyCode::F5 | KeyCode::F12)
                     && let Some(loaded) = &self.window
                 {
                     if event.repeat
@@ -2513,6 +2611,29 @@ mod smoke {
 }
 
 fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std::error::Error>> {
+    let steve_skin = match player_skin::steve_path() {
+        Some(path) => match LocalSkin::load(&path) {
+            Ok(skin) => Some(skin),
+            Err(error) if options.skin == PlayerSkin::Steve =>
+                return Err(format!("Could not load Steve from {}: {error}", path.display()).into()),
+            Err(error) => {
+                eprintln!("Could not load Steve from {}: {error}", path.display());
+                None
+            }
+        },
+        None if options.skin == PlayerSkin::Steve => return Err(
+            "Steve needs skins/steve.png in the game folder or in your NativeSandbox local data folder".into(),
+        ),
+        None => None,
+    };
+    let local_skin = options
+        .skin_path
+        .as_deref()
+        .map(|path| {
+            LocalSkin::load(path)
+                .map_err(|error| format!("Could not load player skin {}: {error}", path.display()))
+        })
+        .transpose()?;
     let mut pending_pack = options
         .resource_pack
         .as_ref()
@@ -2589,6 +2710,9 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         game.enable_fluid_profile();
     }
     Ok(App {
+        perspective: options.perspective,
+        steve_skin,
+        local_skin,
         game,
         map: Cartography::new(store.load_map()?),
         map_view: None,
@@ -2640,7 +2764,7 @@ fn open_world(mut options: Options, standalone: bool) -> Result<App, Box<dyn std
         mining: None,
         mining_delay: 0,
         mining_particles: Vec::new(),
-        animation: Animation::default(),
+        animation: Animation::with_skin(options.skin),
         damage_trail: hud::DamageTrail::default(),
         eating: None,
         message: if is_survival {
