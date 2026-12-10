@@ -1,4 +1,6 @@
-use engine_core::content::{CUTTING_BOARD, block_state, catalog_items};
+use engine_core::content::{
+    CUTTING_BOARD, PLACED_CUP, PLACED_MILK_CUP, block_name, block_state, catalog_items,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -33,6 +35,7 @@ struct Binding {
     id: String,
     icon: Option<Asset>,
     world_model: Option<Asset>,
+    world_texture: Option<Asset>,
 }
 
 #[derive(serde::Deserialize)]
@@ -74,13 +77,13 @@ fn asset_bytes(root: &Path, asset: &Asset) -> Result<Vec<u8>, String> {
     read_asset(root, &asset.path)
 }
 
-fn icon_bytes(data: &[u8]) -> Result<[u8; 1024], String> {
+fn texture_pixels(data: &[u8]) -> Result<[u8; 1024], String> {
     let mut decoder = png::Decoder::new(Cursor::new(data));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
     let info = reader.info();
     if (info.width, info.height) != (16, 16) {
-        return Err("icons must be 16×16 PNGs".into());
+        return Err("atlas textures must be 16×16 PNGs".into());
     }
     let mut buffer = [0; 1024];
     let frame = reader.next_frame(&mut buffer).map_err(|e| e.to_string())?;
@@ -142,6 +145,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         .collect();
     let mut icons = Vec::new();
     let mut models = Vec::new();
+    let mut textures = Vec::new();
     let mut valid = BTreeSet::new();
     let mut errors = Vec::new();
 
@@ -160,14 +164,14 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                     if icons.iter().any(|&(prior, _)| prior == item) {
                         return Err("multiple icon IDs refer to the same item".into());
                     }
-                    let bytes = icon_bytes(&asset_bytes(root, icon)?)?;
+                    let bytes = texture_pixels(&asset_bytes(root, icon)?)?;
                     Ok((item, bytes))
                 });
             record(id, "icon", checked, &mut icons, &mut valid, &mut errors);
         }
         if let Some(model) = &binding.world_model {
             let checked = block
-                .filter(|&state| state == CUTTING_BOARD)
+                .filter(|&state| matches!(state, CUTTING_BOARD | PLACED_CUP..=PLACED_MILK_CUP))
                 .ok_or_else(|| "this checkout has no world_model slot for the ID".to_owned())
                 .and_then(|state| Ok((state, model_bytes(asset_bytes(root, model)?)?)));
             record(
@@ -179,9 +183,27 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                 &mut errors,
             );
         }
+        if let Some(texture) = &binding.world_texture {
+            let checked = block
+                .filter(|state| (PLACED_CUP..=PLACED_MILK_CUP).contains(state))
+                .ok_or_else(|| "this checkout has no world_texture slot for the ID".to_owned())
+                .and_then(|state| Ok((state, texture_pixels(&asset_bytes(root, texture)?)?)));
+            record(
+                id,
+                "world_texture",
+                checked,
+                &mut textures,
+                &mut valid,
+                &mut errors,
+            );
+        }
     }
     let mut missing = Vec::new();
-    for &(id, role) in T0_ASSETS {
+    let placed_cups = (PLACED_CUP..=PLACED_MILK_CUP).flat_map(|state| {
+        let id = block_name(state).expect("placed cup has a registry ID");
+        [(id, "world_model"), (id, "world_texture")]
+    });
+    for (id, role) in T0_ASSETS.iter().copied().chain(placed_cups) {
         if !valid.contains(&(id, role)) {
             let message = format!("Required T0 visual {id}/{role} is missing or invalid");
             println!("cargo:warning={message}");
@@ -206,6 +228,12 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
     table.push_str("];\nconst WORLD_MODELS: &[(BlockState, &[u8])] = &[\n");
     for (index, (state, bytes)) in models.into_iter().enumerate() {
         let file = format!("visual-model-{index}.json");
+        fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
+        writeln!(&mut table, "    ({state}, include_bytes!({file:?})),").unwrap();
+    }
+    table.push_str("];\npub(crate) const WORLD_TEXTURES: &[(BlockState, &[u8; 1024])] = &[\n");
+    for (index, (state, bytes)) in textures.into_iter().enumerate() {
+        let file = format!("visual-world-texture-{index}.rgba");
         fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
         writeln!(&mut table, "    ({state}, include_bytes!({file:?})),").unwrap();
     }

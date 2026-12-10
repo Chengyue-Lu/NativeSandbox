@@ -2899,6 +2899,50 @@ fn direct_catalog_inventory_and_placement_reopen_in_sqlite() {
 }
 
 #[test]
+fn placed_cups_keep_contents_when_reopened_and_taken() {
+    let support = [6, 0, 5];
+    let cup_at = BlockPosition([6, 1, 5]);
+    for item in [
+        Item::Cup,
+        Item::WaterCup,
+        Item::BoiledWaterCup,
+        Item::MilkCup,
+    ] {
+        let mut game = Game::runtime_lab();
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count: 1
+                })],
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))],
+        );
+        let selected = slot(&game, item);
+        aim_from_lab_floor(&mut game, support);
+        action(&mut game, SurvivalAction::Place(selected), "Block placed");
+        let state = item.placed_cup().unwrap();
+        assert_eq!(game.world().block(cup_at), Some(state));
+        assert_eq!(count(&game, item), 0);
+        let scratch = Scratch::new();
+        let mut store = WorldStore::open(&scratch.0).unwrap();
+        store.save(&game).unwrap();
+        let mut game = store.load().unwrap().unwrap();
+        assert_eq!(game.world().block(cup_at), Some(state));
+        let mut snapshot = game.snapshot();
+        let distance = snapshot.player.feet[2] - 5.5;
+        snapshot.player.pitch = (1.16 - snapshot.player.eye()[1]).atan2(distance);
+        game = Game::restore(snapshot).unwrap();
+        assert_eq!(game.aim().unwrap().block, cup_at);
+        action(&mut game, SurvivalAction::Load(selected), "Cup taken");
+        assert_eq!(game.world().block(cup_at), Some(AIR));
+        assert_eq!(count(&game, item), 1);
+    }
+}
+
+#[test]
 fn offhand_placement_uses_its_own_stack_and_survives_reopen() {
     let mut game = Game::runtime_lab();
     game.step(

@@ -70,6 +70,7 @@ impl Voxel for Cell {
                     || content::is_sapling(state)
                     || content::is_clay_blank(state)
                     || content::is_cutting_board(state)
+                    || content::placed_cup_item(state).is_some()
                     || engine_core::fence::is_fence(state)
                     || content::straw_bed(state).is_some()
                     || content::is_campfire(state)
@@ -1153,6 +1154,7 @@ fn add_special_geometry(
                         || content::is_sapling(block)
                         || content::is_clay_blank(block)
                         || content::is_cutting_board(block)
+                        || content::placed_cup_item(block).is_some()
                         || engine_core::fence::is_fence(block)
                         || content::straw_bed(block).is_some()
                         || content::is_campfire(block)
@@ -1223,6 +1225,14 @@ fn add_special_geometry(
                         }
                         block if content::is_cutting_board(block) => {
                             cutting_board_geometry(vertices, base, block);
+                        }
+                        content::PLACED_CUP..=content::PLACED_MILK_CUP => {
+                            vertices.extend(placed_cup_model(special).iter().map(|vertex| {
+                                Vertex {
+                                    position: std::array::from_fn(|i| vertex.position[i] + base[i]),
+                                    ..*vertex
+                                }
+                            }));
                         }
                         block if content::is_campfire(block) => {
                             campfire_geometry(vertices, base, block)
@@ -2469,32 +2479,47 @@ pub(crate) fn stone_mortar_model() -> &'static [Vertex] {
     })
 }
 
+fn bound_model_or_box(state: BlockState, layer: u32, min: [f32; 3], max: [f32; 3]) -> Vec<Vertex> {
+    if let Some(model) = crate::visual_assets::world_model(state)
+        .and_then(|source| serde_json::from_slice::<crate::block_model::BlockModel>(source).ok())
+        .filter(crate::block_model::BlockModel::is_drawable)
+    {
+        let mut vertices = block_model_geometry(model);
+        for vertex in &mut vertices {
+            vertex.layer = layer;
+        }
+        vertices
+    } else {
+        let mut vertices = Vec::new();
+        cuboid(&mut vertices, min, max, |_| true, |_| layer);
+        vertices
+    }
+}
+
+fn placed_cup_model(state: BlockState) -> &'static [Vertex] {
+    static MODELS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
+    &MODELS.get_or_init(|| {
+        std::array::from_fn(|index| {
+            let block = content::PLACED_CUP + index as BlockState;
+            bound_model_or_box(
+                block,
+                crate::materials::face_layer(block, 0),
+                [4.0 / 16.0, 0.0, 5.0 / 16.0],
+                [14.0 / 16.0, 5.0 / 16.0, 11.0 / 16.0],
+            )
+        })
+    })[(state - content::PLACED_CUP) as usize]
+}
+
 pub(crate) fn cutting_board_model() -> &'static [Vertex] {
     static BOARD: OnceLock<Vec<Vertex>> = OnceLock::new();
     BOARD.get_or_init(|| {
-        let layer = surface_layer(content::CUTTING_BOARD, [0, 1, 0], false);
-        if let Some(model) = crate::visual_assets::world_model(content::CUTTING_BOARD)
-            .and_then(|source| {
-                serde_json::from_slice::<crate::block_model::BlockModel>(source).ok()
-            })
-            .filter(crate::block_model::BlockModel::is_drawable)
-        {
-            let mut vertices = block_model_geometry(model);
-            for vertex in &mut vertices {
-                vertex.layer = layer;
-            }
-            vertices
-        } else {
-            let mut vertices = Vec::new();
-            cuboid(
-                &mut vertices,
-                [1.0 / 16.0, 0.0, 1.0 / 16.0],
-                [15.0 / 16.0, 1.0 / 16.0, 15.0 / 16.0],
-                |_| true,
-                |_| layer,
-            );
-            vertices
-        }
+        bound_model_or_box(
+            content::CUTTING_BOARD,
+            surface_layer(content::CUTTING_BOARD, [0, 1, 0], false),
+            [1.0 / 16.0, 0.0, 1.0 / 16.0],
+            [15.0 / 16.0, 1.0 / 16.0, 15.0 / 16.0],
+        )
     })
 }
 

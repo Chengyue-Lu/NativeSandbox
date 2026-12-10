@@ -195,7 +195,11 @@ const FARMLAND_MAX: BlockState = FARMLAND_DAMP + 6;
 pub const DEGRADED_FARMLAND: BlockState = FARMLAND_MAX + 1;
 const DEGRADED_FARMLAND_MAX: BlockState = DEGRADED_FARMLAND + 7;
 pub const WOODEN_BOX: BlockState = DEGRADED_FARMLAND_MAX + 1;
-pub const LAST_BLOCK: BlockState = WOODEN_BOX;
+pub const PLACED_CUP: BlockState = WOODEN_BOX + 1;
+pub const PLACED_WATER_CUP: BlockState = PLACED_CUP + 1;
+pub const PLACED_BOILED_WATER_CUP: BlockState = PLACED_CUP + 2;
+pub const PLACED_MILK_CUP: BlockState = PLACED_CUP + 3;
+pub const LAST_BLOCK: BlockState = PLACED_MILK_CUP;
 
 pub const fn waymarker_direction(state: BlockState) -> Option<&'static str> {
     match state {
@@ -449,6 +453,10 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:degraded_farmland_6",
     "sandbox:degraded_farmland_7",
     "sandbox:wooden_box",
+    "sandbox:wooden_cup",
+    "sandbox:raw_water_cup",
+    "sandbox:boiled_water_cup",
+    "sandbox:milk_cup",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -528,9 +536,20 @@ pub fn is_solid(state: BlockState) -> bool {
         && !is_campfire(state)
         && state != CERAMIC_JAR
         && !is_cutting_board(state)
+        && placed_cup_item(state).is_none()
         && !crate::fence::is_fence(state)
         && !matches!(state, CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_EXPOSED)
         && FluidKind::at(state).is_none()
+}
+
+pub const fn placed_cup_item(state: BlockState) -> Option<Item> {
+    match state {
+        PLACED_CUP => Some(Item::Cup),
+        PLACED_WATER_CUP => Some(Item::WaterCup),
+        PLACED_BOILED_WATER_CUP => Some(Item::BoiledWaterCup),
+        PLACED_MILK_CUP => Some(Item::MilkCup),
+        _ => None,
+    }
 }
 
 pub const fn is_cutting_board(state: BlockState) -> bool {
@@ -613,6 +632,10 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         _ if is_flower(state) || is_sapling(state) => [[0.1, 0.0, 0.1], [0.9, 0.85, 0.9]],
         TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
         WOODEN_BOX => [[0.125, 0.0, 0.125], [0.875, 0.5, 0.875]],
+        PLACED_CUP..=PLACED_MILK_CUP => [
+            [4.0 / 16.0, 0.0, 5.0 / 16.0],
+            [14.0 / 16.0, 5.0 / 16.0, 11.0 / 16.0],
+        ],
         SEA_PICKLE => [[0.19, 0.0, 0.19], [0.81, 0.45, 0.81]],
         WET_JAR_BLOCK | DRY_JAR_BLOCK | CERAMIC_JAR => {
             [[0.34375, 0.0, 0.34375], [0.65625, 0.5, 0.65625]]
@@ -1160,6 +1183,16 @@ impl Item {
             Self::CoarseFlour => "Coarse flour",
             Self::Flatbread => "Flatbread",
             Self::EmergencyRation => "应急口粮",
+        }
+    }
+
+    pub fn placed_cup(self) -> Option<BlockState> {
+        match self {
+            Self::Cup => Some(PLACED_CUP),
+            Self::WaterCup => Some(PLACED_WATER_CUP),
+            Self::BoiledWaterCup => Some(PLACED_BOILED_WATER_CUP),
+            Self::MilkCup => Some(PLACED_MILK_CUP),
+            _ => None,
         }
     }
 

@@ -2486,11 +2486,12 @@ impl Survival {
             },
         }];
         if let Some(above) = offset(block, 1)
-            && let Some(board) = world
-                .block(above)
-                .filter(|&state| crate::content::is_cutting_board(state))
+            && let Some(placed) = world.block(above).filter(|&state| {
+                crate::content::is_cutting_board(state)
+                    || crate::content::placed_cup_item(state).is_some()
+            })
         {
-            produce.extend(drops_for(board)?);
+            produce.extend(drops_for(placed)?);
             edits.push(BlockEdit {
                 position: above,
                 state: AIR,
@@ -2901,6 +2902,26 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
+        if let Some(item) = world
+            .block(hit.block)
+            .and_then(crate::content::placed_cup_item)
+        {
+            if self.held(slot).is_some() {
+                return Err("Use an empty hand to take the cup");
+            }
+            if self.inventory.deposit(Stack::new(item, 1)) != 0 {
+                return Err("Inventory is full");
+            }
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: hit.block,
+                    state: AIR,
+                }],
+            );
+            return Ok("Cup taken");
+        }
         if let Ok(index) = self.campfire_index(hit.block) {
             return self.use_campfire(index, slot, world, changed, sounds);
         }
@@ -3070,6 +3091,22 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<BlockEdit, &'static str> {
         let held = self.held(slot).ok_or("Selected slot is empty")?;
+        if let Some(state) = held.item.placed_cup() {
+            let support = world.block(hit.block).filter(|&state| {
+                is_solid(state) && crate::content::vertical_bounds(state)[1] == 1.0
+            });
+            if hit.face != [0, 1, 0] || support.is_none() {
+                return Err("The cup needs a solid top surface");
+            }
+            let position = offset(hit.block, 1).ok_or("Placement is outside the world")?;
+            let edit = BlockEdit { position, state };
+            if world.block(position) != Some(AIR) || !world.accepts_terrain_edit(edit) {
+                return Err("The cup needs a clear, dry spot");
+            }
+            self.rules.apply(world, changed, &[edit]);
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok(edit);
+        }
         let wood_pile = self.crafting.is_stone_age() && held.item == Item::Stick;
         if wood_pile && held.count < crate::camp::PILE_STICKS {
             return Err("Hold three sticks to build a wood pile");
@@ -4374,6 +4411,9 @@ fn rice_has_water(world: &World<DenseSection>, farmland: BlockPosition) -> bool 
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
+    if let Some(item) = crate::content::placed_cup_item(state) {
+        return Ok(vec![Stack::new(item, 1)]);
+    }
     if crate::fence::Gate::at(state).is_some() {
         return Ok(vec![Stack::new(Item::FenceGate, 1)]);
     }
@@ -5545,6 +5585,56 @@ mod tests {
         );
         assert_eq!(world.block(position), Some(LAVA_SOURCE));
         assert!(survival.drops.is_empty());
+    }
+
+    #[test]
+    fn cup_placement_rejects_partial_support_and_drops_the_same_cup_when_undermined() {
+        let mut survival = Survival::new(0);
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let player = Game::runtime_lab().player();
+        let support = BlockPosition([4, 0, 4]);
+        let target = BlockPosition([4, 1, 4]);
+        let hit = RayHit {
+            block: support,
+            face: [0, 1, 0],
+            selection: [[0.0; 3], [1.0; 3]],
+        };
+        survival.inventory.deposit(Stack::new(Item::MilkCup, 1));
+        let mut changed = BTreeSet::new();
+        world
+            .apply(&[BlockEdit {
+                position: support,
+                state: crate::content::WOOD_SLAB,
+            }])
+            .unwrap();
+        assert_eq!(
+            survival.place(HeldSlot::Bag(0), hit, player, 0, &mut world, &mut changed),
+            Err("The cup needs a solid top surface")
+        );
+        assert_eq!(survival.inventory.count(Item::MilkCup), 1);
+        world
+            .apply(&[BlockEdit {
+                position: support,
+                state: STONE,
+            }])
+            .unwrap();
+        survival
+            .place(HeldSlot::Bag(0), hit, player, 0, &mut world, &mut changed)
+            .unwrap();
+        assert_eq!(world.block(target), Item::MilkCup.placed_cup());
+        assert!(!is_solid(world.block(target).unwrap()));
+        survival
+            .harvest(support, STONE, &mut world, &mut changed)
+            .unwrap();
+        assert_eq!(world.block(target), Some(AIR));
+        assert_eq!(
+            survival
+                .drops
+                .iter()
+                .filter(|drop| drop.stack.item == Item::MilkCup)
+                .count(),
+            1,
+        );
     }
 
     #[test]

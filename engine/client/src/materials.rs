@@ -671,6 +671,7 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             OAK_SAPLING => [84, 129, 61],
             COAL_ORE => [63, 57, 58],
             IRON_ORE => [178, 114, 81],
+            state if engine_core::content::placed_cup_item(state).is_some() => [164, 108, 53],
             PLANKS => [178, 128, 71],
             FURNACE => [104, 98, 95],
             MODULE_SMELTER => [86, 144, 174],
@@ -1146,6 +1147,12 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
         let layer = item_tile(item).expect("bound icons have an atlas layer");
         let offset = layer as usize * TILE_BYTES;
         pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
+    }
+    for &(state, rgba) in crate::visual_assets::WORLD_TEXTURES {
+        for normal_y in [-1, 0, 1] {
+            let offset = face_layer(state, normal_y) as usize * TILE_BYTES;
+            pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
+        }
     }
     color_birch_leaves(&mut pixels);
     pixels

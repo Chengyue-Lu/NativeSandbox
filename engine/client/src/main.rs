@@ -2575,6 +2575,14 @@ impl App {
         let [main, off] = self.held_items();
         let stone_age = self.game.is_stone_age();
         if !sneaking
+            && main.is_none()
+            && target
+                .is_some_and(|(_, state)| engine_core::content::placed_cup_item(state).is_some())
+        {
+            self.queue_held(Hand::Main, HeldUse::Interact);
+            return;
+        }
+        if !sneaking
             && target.is_some_and(|(_, state)| {
                 engine_core::content::is_campfire(state)
                     || engine_core::content::is_cutting_board(state)
@@ -2622,7 +2630,8 @@ impl App {
         let block = target.map(|(_, state)| state);
         let usable = [main, off].map(|item| {
             item.filter(|item| {
-                !item.is_food()
+                (sneaking && item.placed_cup().is_some())
+                    || !item.is_food()
                     || self
                         .game
                         .survival()
@@ -2648,6 +2657,13 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if sneaking
+            && kind == HeldUse::Place
+            && [main, off][hand as usize].is_some_and(|item| item.placed_cup().is_some())
+        {
+            self.queue_held(hand, HeldUse::Place);
+            return;
         }
         if let Some(hand) = [Hand::Main, Hand::Off]
             .into_iter()
@@ -2696,7 +2712,9 @@ impl App {
         }
         if kind == HeldUse::Eat {
             self.begin_eating(hand, true);
-        } else {
+        } else if kind != HeldUse::Place
+            || ![main, off][hand as usize].is_some_and(|item| item.placed_cup().is_some())
+        {
             self.queue_held(hand, kind);
         }
     }
@@ -3589,6 +3607,7 @@ fn choose_use(
     for (hand, item) in [Hand::Main, Hand::Off].into_iter().zip(held) {
         let Some(item) = item else { continue };
         let kind = match (block, item) {
+            (Some(_), cup) if sneak && cup.placed_cup().is_some() => HeldUse::Place,
             (Some(_), Item::Igniter) => HeldUse::Interact,
             (
                 Some(
