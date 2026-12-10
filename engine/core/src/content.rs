@@ -590,11 +590,16 @@ pub const fn is_charcoal_pit(state: BlockState) -> bool {
     matches!(state, CHARCOAL_LOGS..=CHARCOAL_EXPOSED)
 }
 
+pub const WOODEN_BOX_BOUNDS: [[f32; 3]; 2] = [
+    [2.0 / 16.0, 0.0, 2.0 / 16.0],
+    [14.0 / 16.0, 0.5, 14.0 / 16.0],
+];
+
 pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
     match state {
         WOOD_SLAB => [0.0, 0.5],
         STONE_MORTAR => [0.0, 0.625],
-        WOODEN_BOX => [0.0, 0.5],
+        WOODEN_BOX => WOODEN_BOX_BOUNDS.map(|corner| corner[1]),
         SNOW => [0.0, 0.125],
         FARMLAND | FARMLAND_DAMP..=DEGRADED_FARMLAND_MAX => [0.0, 0.9375],
         STRAW_BED..=STRAW_BED_LAST => [0.0, crate::rest::BED_HEIGHT],
@@ -631,7 +636,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         WILD_GRASS | FERN | BUSH | SEAGRASS | RIVER_GRASS => [[0.1, 0.0, 0.1], [0.9, 0.8, 0.9]],
         _ if is_flower(state) || is_sapling(state) => [[0.1, 0.0, 0.1], [0.9, 0.85, 0.9]],
         TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
-        WOODEN_BOX => [[0.125, 0.0, 0.125], [0.875, 0.5, 0.875]],
+        WOODEN_BOX => WOODEN_BOX_BOUNDS,
         PLACED_CUP..=PLACED_MILK_CUP => [
             [4.0 / 16.0, 0.0, 5.0 / 16.0],
             [14.0 / 16.0, 5.0 / 16.0, 11.0 / 16.0],

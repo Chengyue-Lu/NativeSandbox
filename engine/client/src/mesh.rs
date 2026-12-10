@@ -2349,8 +2349,7 @@ pub fn bin_model() -> Vec<Vertex> {
 
 pub fn wooden_box_model() -> Vec<Vertex> {
     let mut vertices = Vec::new();
-    let lo = 2.0 / 16.0;
-    let hi = 14.0 / 16.0;
+    let [[lo, _, _], [hi, height, _]] = content::WOODEN_BOX_BOUNDS;
     let wall = 1.0 / 16.0;
     let joint = 7.0 / 16.0;
     let plank = |normal: [i32; 3]| crate::materials::face_layer(content::PLANKS, normal[1]);
@@ -2367,7 +2366,7 @@ pub fn wooden_box_model() -> Vec<Vertex> {
     cuboid(
         &mut vertices,
         [lo + 0.012, joint, lo + 0.012],
-        [hi - 0.012, 0.5, hi - 0.012],
+        [hi - 0.012, height, hi - 0.012],
         |_| true,
         plank,
     );

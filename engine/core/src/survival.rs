@@ -3177,7 +3177,12 @@ impl Survival {
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(parts[0]);
         }
-        if player.overlaps(position)
+        let touches_player = if state == WOODEN_BOX {
+            player.overlaps_shape(position, crate::content::WOODEN_BOX_BOUNDS)
+        } else {
+            player.overlaps(position)
+        };
+        if touches_player
             || (crate::fence::is_fence(state)
                 && self
                     .wildlife

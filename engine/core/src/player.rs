@@ -446,12 +446,23 @@ impl Player {
         let [x, y, z] = self.feet;
         let below = y - GROUND_PROBE;
         let contact_y = below.floor() as i32;
+        let (min, max) = self.bounds();
         let support_at = |bx, bz| {
             let position = BlockPosition([bx, contact_y, bz]);
             world
                 .block(position)
                 .filter(|&state| {
-                    is_solid(state) && contact_y as f32 + vertical_bounds(state)[1] > below
+                    if !is_solid(state) || contact_y as f32 + vertical_bounds(state)[1] <= below {
+                        return false;
+                    }
+                    if state != crate::content::WOODEN_BOX {
+                        return true;
+                    }
+                    let [lower, upper] = crate::content::WOODEN_BOX_BOUNDS;
+                    [0, 2].into_iter().all(|axis| {
+                        let origin = position.0[axis] as f32;
+                        min[axis] < origin + upper[axis] && max[axis] > origin + lower[axis]
+                    })
                 })
                 .map(|state| (position, state))
         };
@@ -459,7 +470,6 @@ impl Player {
             return Some(contact);
         }
         // When straddling an edge, use the closest block that actually supports the feet.
-        let (min, max) = self.bounds();
         let [min_x, _, min_z] = min.map(|axis| axis.floor() as i32);
         let [max_x, _, max_z] = max.map(|axis| axis.ceil() as i32 - 1);
         (min_x..=max_x)
@@ -536,10 +546,18 @@ impl Player {
     }
 
     pub(crate) fn overlaps(self, block: BlockPosition) -> bool {
+        self.overlaps_shape(block, [[0.0; 3], [1.0; 3]])
+    }
+
+    pub(crate) fn overlaps_shape(
+        self,
+        block: BlockPosition,
+        [lower, upper]: [[f32; 3]; 2],
+    ) -> bool {
         let (min, max) = self.bounds();
         (0..3).all(|axis| {
-            let edge = block.0[axis] as f32;
-            min[axis] < edge + 1.0 && max[axis] > edge
+            let origin = block.0[axis] as f32;
+            min[axis] < origin + upper[axis] && max[axis] > origin + lower[axis]
         })
     }
 
@@ -556,6 +574,9 @@ impl Player {
         self.body_blocks().any(|block| match world.sample(block) {
             BlockSample::Resident(state) if crate::fence::is_fence(state) => {
                 fence_collides(block, state)
+            }
+            BlockSample::Resident(crate::content::WOODEN_BOX) => {
+                self.overlaps_shape(block, crate::content::WOODEN_BOX_BOUNDS)
             }
             BlockSample::Resident(state) => {
                 let [floor, ceiling] = vertical_bounds(state);
@@ -809,6 +830,32 @@ mod tests {
             ..Game::runtime_lab().player()
         };
         (world, player)
+    }
+
+    #[test]
+    fn wooden_box_only_blocks_and_supports_inside_the_body_bounds() {
+        let position = BlockPosition([5, 1, 5]);
+        let mut world = World::<DenseSection>::new([position.split().0]);
+        world
+            .apply(&[crate::BlockEdit {
+                position,
+                state: crate::content::WOODEN_BOX,
+            }])
+            .unwrap();
+        let mut player = crate::Game::runtime_lab().player();
+        // The player overlaps the block cell but has not reached the narrow box body.
+        player.feet = [4.82, 1.0, 5.5];
+        assert!(player.overlaps(position));
+        assert!(!player.collides(&world));
+        player.feet[0] = 4.88;
+        assert!(player.collides(&world));
+        player.feet[1] = 1.5;
+        assert_eq!(
+            player.supporting_block(&world),
+            Some((position, crate::content::WOODEN_BOX))
+        );
+        player.feet[0] = 4.82;
+        assert!(player.supporting_block(&world).is_none());
     }
 
     #[test]
