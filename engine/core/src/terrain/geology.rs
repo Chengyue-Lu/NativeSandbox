@@ -37,6 +37,7 @@ pub(crate) enum Profile {
     Crops,
     Climate,
     CropPatches,
+    MeadowCabbage,
 }
 
 impl Profile {
@@ -57,24 +58,29 @@ impl Profile {
                 | Self::Crops
                 | Self::Climate
                 | Self::CropPatches
+                | Self::MeadowCabbage
         )
     }
 
     fn has_flora(self) -> bool {
         matches!(
             self,
-            Self::Flora | Self::Crops | Self::Climate | Self::CropPatches
+            Self::Flora | Self::Crops | Self::Climate | Self::CropPatches | Self::MeadowCabbage
         )
     }
 
     fn has_climate(self) -> bool {
-        matches!(self, Self::Climate | Self::CropPatches)
+        self == Self::Climate || self.has_crop_patches()
+    }
+
+    fn has_crop_patches(self) -> bool {
+        matches!(self, Self::CropPatches | Self::MeadowCabbage)
     }
 
     pub(crate) fn bounds(self) -> WorldBounds {
         let (radius, ceiling) = match self {
             Self::First => (2048, 79),
-            Self::Climate | Self::CropPatches => (4096, 191),
+            Self::Climate | Self::CropPatches | Self::MeadowCabbage => (4096, 191),
             _ => (4096, 111),
         };
         WorldBounds::new(
@@ -87,7 +93,7 @@ impl Profile {
     pub(crate) fn surface_sections(self) -> std::ops::RangeInclusive<i32> {
         match self {
             Self::First => 1..=3,
-            Self::Climate | Self::CropPatches => 1..=10,
+            Self::Climate | Self::CropPatches | Self::MeadowCabbage => 1..=10,
             _ => 1..=5,
         }
     }
@@ -95,7 +101,7 @@ impl Profile {
     pub(crate) fn ceiling_section(self) -> i32 {
         match self {
             Self::First => 4,
-            Self::Climate | Self::CropPatches => 11,
+            Self::Climate | Self::CropPatches | Self::MeadowCabbage => 11,
             _ => 6,
         }
     }
@@ -617,12 +623,12 @@ pub(crate) fn section(
         std::array::from_fn(|x| {
             std::array::from_fn(|z| column(seed, profile, x0 + x as i32, z0 + z as i32))
         });
-    let patches = (profile == Profile::CropPatches
+    let patches = (profile.has_crop_patches()
         && columns
             .iter()
             .flatten()
             .any(|column| !column.wet() && (y0..y1).contains(&(column.top + 1))))
-    .then(|| crop_patches(seed, [x0, z0], [x1 - 1, z1 - 1]));
+    .then(|| crop_patches(seed, profile, [x0, z0], [x1 - 1, z1 - 1]));
     for x in x0..x1 {
         for z in z0..z1 {
             let column = columns[(x - x0) as usize][(z - z0) as usize];
@@ -901,6 +907,7 @@ const CROP_PATCH_CELL: i32 = 12;
 
 fn crop_patches(
     seed: u64,
+    profile: Profile,
     min: [i32; 2],
     max: [i32; 2],
 ) -> [[Option<BlockState>; SECTION_EDGE as usize]; SECTION_EDGE as usize] {
@@ -910,8 +917,8 @@ fn crop_patches(
         let [x0, z0] = [cx * CROP_PATCH_CELL, cz * CROP_PATCH_CELL];
         let x = x0 + 2 + (roll % 8) as i32;
         let z = z0 + 2 + ((roll >> 8) % 8) as i32;
-        let prefer_rice = (roll >> 18).is_multiple_of(3)
-            && column(seed, Profile::CropPatches, x, z).top <= RIVER_LEVEL + 3;
+        let prefer_rice =
+            (roll >> 18).is_multiple_of(3) && column(seed, profile, x, z).top <= RIVER_LEVEL + 3;
         let mut site = None;
         let mut probes = [
             [x, z],
@@ -926,7 +933,7 @@ fn crop_patches(
         ];
         probes[1..].rotate_left(((roll >> 26) % 8) as usize);
         for [x, z] in probes {
-            let pool = crop_site(seed, x, z);
+            let pool = crop_site(seed, profile, x, z);
             if !pool.is_empty() {
                 site.get_or_insert(([x, z], pool));
                 if !prefer_rice || pool == [crate::CropKind::Rice] {
@@ -958,7 +965,7 @@ fn crop_patches(
             .filter(|&[px, pz]| {
                 px.div_euclid(CROP_PATCH_CELL) == cx
                     && pz.div_euclid(CROP_PATCH_CELL) == cz
-                    && ([px, pz] == [x, z] || crop_site(seed, px, pz).contains(&crop))
+                    && ([px, pz] == [x, z] || crop_site(seed, profile, px, pz).contains(&crop))
             })
             .take(count)
         {
@@ -970,9 +977,8 @@ fn crop_patches(
     patches
 }
 
-fn crop_site(seed: u64, x: i32, z: i32) -> &'static [crate::CropKind] {
+fn crop_site(seed: u64, profile: Profile, x: i32, z: i32) -> &'static [crate::CropKind] {
     use crate::CropKind::*;
-    let profile = Profile::CropPatches;
     let local = column(seed, profile, x, z);
     if local.wet() {
         return &[];
@@ -981,7 +987,11 @@ fn crop_site(seed: u64, x: i32, z: i32) -> &'static [crate::CropKind] {
     match local.beds.unwrap().biome {
         SurfaceBiome::Meadow if ground == GRASS => {
             if smooth_noise(seed ^ 0xb10a, x, z, 27, 25) >= 12 {
-                &[Wheat, Wheat, Wheat, Bean, Strawberry]
+                if profile == Profile::MeadowCabbage {
+                    &[Wheat, Wheat, Wheat, Bean, Strawberry, Cabbage]
+                } else {
+                    &[Wheat, Wheat, Wheat, Bean, Strawberry]
+                }
             } else {
                 &[Wheat]
             }
@@ -1662,6 +1672,26 @@ mod tests {
         }
         assert!(shore_grass > 0 && shore_grass * 3 < old_shore_grass);
         assert!(meadow_grass > shore_grass && meadow_grass < 4000);
+    }
+
+    #[test]
+    fn new_stone_age_meadow_has_cabbage_without_changing_the_old_profile() {
+        let position = BlockPosition([17, 43, -124]);
+        let (page, cell) = position.split();
+        let old = section(1122, Profile::CropPatches, page, false);
+        let new = section(1122, Profile::MeadowCabbage, page, false);
+        assert_eq!(
+            surface_sample(1122, Profile::MeadowCabbage, 17, -124).biome,
+            SurfaceBiome::Meadow,
+        );
+        assert_ne!(old.get(cell), crate::CropKind::Cabbage.blocks()[0]);
+        assert_eq!(new.get(cell), crate::CropKind::Cabbage.blocks()[0]);
+        for (&before, &after) in old.states().iter().zip(new.states()) {
+            if before != after {
+                assert!(before == AIR || crate::content::is_plant(before));
+                assert!(after == AIR || crate::content::is_plant(after));
+            }
+        }
     }
 
     #[test]

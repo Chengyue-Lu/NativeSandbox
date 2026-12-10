@@ -247,6 +247,7 @@ const FLORA_GENERATOR_VERSION: u8 = 10;
 const WILD_CROPS_GENERATOR_VERSION: u8 = 11;
 const CLIMATE_GENERATOR_VERSION: u8 = 12;
 const GEOLOGY_GENERATOR_VERSION: u8 = 13;
+const STONE_AGE_GENERATOR_VERSION: u8 = 14;
 
 impl StreamState {
     fn geology_profile(&self) -> Option<geology::Profile> {
@@ -263,6 +264,7 @@ impl StreamState {
             WILD_CROPS_GENERATOR_VERSION => Some(geology::Profile::Crops),
             CLIMATE_GENERATOR_VERSION => Some(geology::Profile::Climate),
             GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::CropPatches),
+            STONE_AGE_GENERATOR_VERSION => Some(geology::Profile::MeadowCabbage),
             _ => None,
         }
     }
@@ -577,10 +579,10 @@ impl Game {
     }
 
     pub fn stone_age_world(seed: u64) -> Self {
-        let profile = geology::Profile::CropPatches;
+        let profile = geology::Profile::MeadowCabbage;
         let mut game = Self::new_streaming_world(
             seed,
-            GEOLOGY_GENERATOR_VERSION,
+            STONE_AGE_GENERATOR_VERSION,
             profile.bounds(),
             geology::stone_age_spawn(seed, profile),
         );
@@ -1244,6 +1246,7 @@ impl Game {
                 WILD_CROPS_GENERATOR_VERSION,
                 CLIMATE_GENERATOR_VERSION,
                 GEOLOGY_GENERATOR_VERSION,
+                STONE_AGE_GENERATOR_VERSION,
             ]
             .contains(&state.generator_version)
             {
@@ -1517,7 +1520,7 @@ mod tests {
     #[test]
     fn streaming_restore_rejects_unknown_generator_versions() {
         let mut snapshot = Game::streaming_world(1122).snapshot();
-        snapshot.stream.as_mut().unwrap().generator_version = GEOLOGY_GENERATOR_VERSION + 1;
+        snapshot.stream.as_mut().unwrap().generator_version = STONE_AGE_GENERATOR_VERSION + 1;
         assert!(matches!(
             Game::restore(snapshot),
             Err("unsupported streaming generator version")
