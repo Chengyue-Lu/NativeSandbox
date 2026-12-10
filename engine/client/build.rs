@@ -3,6 +3,7 @@ use engine_core::content::{
     KILN_CORE_FIRED, KILN_CORE_LIT, PLACED_CUP, PLACED_MILK_CUP, block_name, block_state,
     catalog_items,
 };
+use engine_core::crop_stage_for_block;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -249,6 +250,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                 .filter(|&state| {
                     matches!(state, DRY_ADOBE | PLACED_CUP..=PLACED_MILK_CUP)
                         || T0_MODELED_STATES.contains(&state)
+                        || crop_stage_for_block(state).is_some()
                 })
                 .ok_or_else(|| "this checkout has no world_texture slot for the ID".to_owned())
                 .and_then(|state| Ok((state, texture_pixels(&asset_bytes(root, texture)?)?)));
