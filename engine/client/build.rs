@@ -1,3 +1,4 @@
+use engine_core::CropKind;
 use engine_core::content::{
     CAMPFIRE_RACK, CAMPFIRE_RACK_LIT, CUTTING_BOARD, DRY_ADOBE, Item, KILN_CORE, KILN_CORE_DRY,
     KILN_CORE_FIRED, KILN_CORE_LIT, PLACED_CUP, PLACED_MILK_CUP, block_name, block_state,
@@ -93,6 +94,7 @@ struct Manifest {
 struct Binding {
     id: String,
     icon: Option<Asset>,
+    seed_icon: Option<Asset>,
     world_model: Option<Asset>,
     world_texture: Option<Asset>,
 }
@@ -203,6 +205,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         .filter_map(|(id, item)| item.map(|item| (id, item)))
         .collect();
     let mut icons = Vec::new();
+    let mut seed_icons = Vec::new();
     let mut models = Vec::new();
     let mut textures = Vec::new();
     let mut valid = BTreeSet::new();
@@ -227,6 +230,24 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                     Ok((item, bytes))
                 });
             record(id, "icon", checked, &mut icons, &mut valid, &mut errors);
+        }
+        if let Some(icon) = &binding.seed_icon {
+            let checked = item
+                .and_then(|produce| {
+                    CropKind::ALL
+                        .into_iter()
+                        .find(|crop| crop.produce() == produce)
+                })
+                .ok_or_else(|| "id does not name a registered crop produce item".to_owned())
+                .and_then(|crop| Ok((crop, texture_pixels(&asset_bytes(root, icon)?)?)));
+            record(
+                id,
+                "seed_icon",
+                checked,
+                &mut seed_icons,
+                &mut valid,
+                &mut errors,
+            );
         }
         if let Some(model) = &binding.world_model {
             let checked = block
@@ -315,6 +336,18 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         writeln!(
             &mut table,
             "    (Item::{item:?}, include_bytes!({file:?})),"
+        )
+        .unwrap();
+    }
+    table.push_str(
+        "];\npub(crate) const SEED_ICONS: &[(engine_core::CropKind, &[u8; 1024])] = &[\n",
+    );
+    for (index, (crop, bytes)) in seed_icons.into_iter().enumerate() {
+        let file = format!("visual-seed-icon-{index}.rgba");
+        fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
+        writeln!(
+            &mut table,
+            "    (engine_core::CropKind::{crop:?}, include_bytes!({file:?})),",
         )
         .unwrap();
     }

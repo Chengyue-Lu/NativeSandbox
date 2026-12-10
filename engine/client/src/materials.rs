@@ -1243,6 +1243,10 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
         let offset = layer as usize * TILE_BYTES;
         pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
     }
+    for &(crop, rgba) in crate::visual_assets::SEED_ICONS {
+        let offset = seed_layer(crop) as usize * TILE_BYTES;
+        pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
+    }
     for &(state, rgba) in crate::visual_assets::WORLD_TEXTURES {
         let normals: &[i32] = if matches!(
             state,
