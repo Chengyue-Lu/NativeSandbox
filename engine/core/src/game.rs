@@ -577,7 +577,13 @@ impl Game {
     }
 
     pub fn stone_age_world(seed: u64) -> Self {
-        let mut game = Self::geology_world(seed);
+        let profile = geology::Profile::CropPatches;
+        let mut game = Self::new_streaming_world(
+            seed,
+            GEOLOGY_GENERATOR_VERSION,
+            profile.bounds(),
+            geology::stone_age_spawn(seed, profile),
+        );
         if let Some(survival) = &mut game.survival {
             survival.begin_stone_age();
         }

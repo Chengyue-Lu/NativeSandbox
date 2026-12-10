@@ -1,3 +1,6 @@
+mod stone_age;
+pub(crate) use stone_age::stone_age_spawn;
+
 use crate::{
     AIR, BlockPosition, BlockState, DenseSection, Player, SECTION_EDGE, SectionPosition,
     SectionStorage, WorldBounds,
@@ -1183,9 +1186,22 @@ pub(crate) fn spawn(seed: u64, profile: Profile) -> Player {
                 .max_by_key(|&(_, column)| column.top)
                 .unwrap()
         });
+    player_at(seed, profile, x, 0, column.top, None)
+}
+
+fn player_at(
+    seed: u64,
+    profile: Profile,
+    x: i32,
+    z: i32,
+    y: i32,
+    bank: Option<[i32; 2]>,
+) -> Player {
     Player {
-        feet: [x as f32 + 0.5, (column.top + 1) as f32, 0.5],
-        yaw: if profile == Profile::First {
+        feet: [x as f32 + 0.5, (y + 1) as f32, z as f32 + 0.5],
+        yaw: if let Some([bx, bz]) = bank.filter(|&bank| bank != [x, z]) {
+            ((bx - x) as f32).atan2((z - bz) as f32)
+        } else if profile == Profile::First {
             first_river_offset(seed, x, 0).signum() as f32 * -1.18
         } else {
             let (dx, dz) = [
@@ -1199,7 +1215,7 @@ pub(crate) fn spawn(seed: u64, profile: Profile) -> Player {
                 (30, 30),
             ]
             .into_iter()
-            .min_by_key(|&(dx, dz)| surface_sample(seed, profile, x + dx, dz).height)
+            .min_by_key(|&(dx, dz)| surface_sample(seed, profile, x + dx, z + dz).height)
             .unwrap();
             (dx as f32).atan2(-dz as f32)
         },

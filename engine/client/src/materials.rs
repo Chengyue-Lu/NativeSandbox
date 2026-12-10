@@ -1289,6 +1289,17 @@ fn install_opening_art(pixels: &mut [u8]) {
             ],
         ),
         (
+            CropKind::Onion,
+            Item::Onion,
+            include_bytes!("../assets/t0/onion.png").as_slice(),
+            include_bytes!("../assets/t0/onion-seed.png").as_slice(),
+            [
+                include_bytes!("../assets/t0/onion-crop-stage0.png").as_slice(),
+                include_bytes!("../assets/t0/onion-crop-stage2.png").as_slice(),
+                include_bytes!("../assets/t0/onion-crop-stage3.png").as_slice(),
+            ],
+        ),
+        (
             CropKind::Strawberry,
             Item::Strawberry,
             include_bytes!("../assets/t0/strawberry.png").as_slice(),
