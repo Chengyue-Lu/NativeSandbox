@@ -27,8 +27,8 @@ struct Manifest {
     bindings: Vec<Binding>,
 }
 
+// New visual roles may be present in the shared registry before this checkout consumes them.
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Binding {
     id: String,
     icon: Option<Asset>,
