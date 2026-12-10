@@ -1867,7 +1867,7 @@ impl Survival {
             .updates(world, tick, |position| player.overlaps(position));
         let mut closest = [None; 2];
         for edit in &edits {
-            let (index, cue) = if matches!(edit.state, COBBLESTONE | OBSIDIAN | STONE) {
+            let (index, cue) = if edit.state == COBBLESTONE {
                 (0, SoundCue::Fizz)
             } else if !self.rules.fire.is_empty()
                 && FluidKind::at(edit.state) == Some(FluidKind::Water)

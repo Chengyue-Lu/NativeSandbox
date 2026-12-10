@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AIR, BlockEdit, BlockPosition, BlockSample, BlockState, DenseSection, SectionPosition, World,
-    content::{COBBLESTONE, FIRE, FluidKind, OBSIDIAN, STONE, is_flow},
+    content::{COBBLESTONE, FIRE, FluidKind, is_flow},
 };
 
 const UPDATES_PER_TICK: usize = 1_024;
@@ -515,7 +515,7 @@ impl FluidTicks {
             }
             match next {
                 Change::Keep => activity.unchanged += 1,
-                Change::Rock { state, .. } => {
+                Change::Rock { .. } => {
                     if occupied(position) {
                         if due_kind == Some(FluidKind::Lava) {
                             self.deferred
@@ -529,7 +529,10 @@ impl FluidTicks {
                     }
                     activity.rock += 1;
                     edited.insert(position);
-                    edits.push(BlockEdit { position, state });
+                    edits.push(BlockEdit {
+                        position,
+                        state: COBBLESTONE,
+                    });
                 }
                 Change::Flow(kind, state) => {
                     match kind {
@@ -615,7 +618,7 @@ fn sample(
 enum Change {
     Keep,
     Flow(FluidKind, BlockState),
-    Rock { state: BlockState, downward: bool },
+    Rock { downward: bool },
 }
 
 impl Change {
@@ -650,25 +653,14 @@ fn resolve(
 ) -> Option<Change> {
     let current_kind = FluidKind::at(current);
     if current_kind == Some(FluidKind::Lava) && touches_water(offers)? {
-        let state = if current == FluidKind::Lava.source() {
-            OBSIDIAN
-        } else {
-            COBBLESTONE
-        };
-        return Some(Change::Rock {
-            state,
-            downward: false,
-        });
+        return Some(Change::Rock { downward: false });
     }
     if current_kind == Some(FluidKind::Water)
         && offers[0]?.kind == Some(FluidKind::Lava)
         && let Some(above) = position.checked_offset(UP)
         && !touches_water(sample_offers(world, above))?
     {
-        return Some(Change::Rock {
-            state: STONE,
-            downward: true,
-        });
+        return Some(Change::Rock { downward: true });
     }
     if !passable(current) {
         return Some(Change::Keep);
@@ -827,7 +819,7 @@ mod tests {
     use super::*;
     use crate::{
         WorldBounds,
-        content::{LAVA_FLOW_MAX, LAVA_SOURCE, SHALLOW_FLOW_MAX, SPRING},
+        content::{LAVA_FLOW_MAX, LAVA_SOURCE, SHALLOW_FLOW_MAX, SPRING, STONE},
     };
 
     #[test]
@@ -1032,92 +1024,45 @@ mod tests {
     }
 
     #[test]
-    fn water_contact_uses_flow_direction_and_lava_source_state() {
+    fn water_contact_turns_either_lava_state_into_cobblestone_at_the_contact() {
         let lava = BlockPosition([5, 3, 5]);
         let side = BlockPosition([6, 3, 5]);
+        let above = BlockPosition([5, 4, 5]);
         let below = BlockPosition([5, 2, 5]);
-        let mut world = World::<DenseSection>::new([lava.split().0]);
-        world
-            .apply(&[
-                BlockEdit {
+        for (water, state) in [
+            (side, LAVA_SOURCE),
+            (side, LAVA_FLOW_MAX),
+            (above, LAVA_SOURCE),
+        ] {
+            let mut world = World::<DenseSection>::new([lava.split().0]);
+            world
+                .apply(&[
+                    BlockEdit {
+                        position: lava,
+                        state,
+                    },
+                    BlockEdit {
+                        position: water,
+                        state: SPRING,
+                    },
+                    BlockEdit {
+                        position: below,
+                        state: SHALLOW_FLOW_MAX,
+                    },
+                ])
+                .unwrap();
+            let mut fluid = FluidTicks::default();
+            fluid.notice(lava, &world);
+            let (edits, activity) = fluid.updates(&world, 0, |_| false);
+            assert_eq!(activity.rock, 1);
+            assert_eq!(
+                edits,
+                [BlockEdit {
                     position: lava,
-                    state: LAVA_SOURCE,
-                },
-                BlockEdit {
-                    position: side,
-                    state: SPRING,
-                },
-                BlockEdit {
-                    position: below,
-                    state: SHALLOW_FLOW_MAX,
-                },
-            ])
-            .unwrap();
-        assert!(matches!(
-            resolve(
-                &world,
-                lava,
-                LAVA_SOURCE,
-                false,
-                sample_offers(&world, lava),
-                &mut BTreeMap::new()
-            ),
-            Some(Change::Rock {
-                state: OBSIDIAN,
-                downward: false
-            })
-        ));
-        assert!(!matches!(
-            resolve(
-                &world,
-                below,
-                SHALLOW_FLOW_MAX,
-                false,
-                sample_offers(&world, below),
-                &mut BTreeMap::new()
-            ),
-            Some(Change::Rock { .. })
-        ));
-        world
-            .apply(&[BlockEdit {
-                position: lava,
-                state: LAVA_FLOW_MAX,
-            }])
-            .unwrap();
-        assert!(matches!(
-            resolve(
-                &world,
-                lava,
-                LAVA_FLOW_MAX,
-                false,
-                sample_offers(&world, lava),
-                &mut BTreeMap::new()
-            ),
-            Some(Change::Rock {
-                state: COBBLESTONE,
-                downward: false
-            })
-        ));
-        world
-            .apply(&[BlockEdit {
-                position: side,
-                state: AIR,
-            }])
-            .unwrap();
-        assert!(matches!(
-            resolve(
-                &world,
-                below,
-                SHALLOW_FLOW_MAX,
-                false,
-                sample_offers(&world, below),
-                &mut BTreeMap::new()
-            ),
-            Some(Change::Rock {
-                state: STONE,
-                downward: true
-            })
-        ));
+                    state: COBBLESTONE,
+                }]
+            );
+        }
     }
 
     #[test]
@@ -1172,15 +1117,12 @@ mod tests {
                 sample_offers(&world, lava),
                 &mut BTreeMap::new()
             ),
-            Some(Change::Rock {
-                state: COBBLESTONE,
-                downward: false
-            })
+            Some(Change::Rock { downward: false })
         ));
     }
 
     #[test]
-    fn downward_stone_waits_for_lava_to_spread_into_actual_water() {
+    fn downward_cobblestone_waits_for_lava_to_spread_into_actual_water() {
         let lava = BlockPosition([5, 3, 5]);
         let water = BlockPosition([5, 2, 5]);
         let mut world = World::<DenseSection>::new([lava.split().0]);
@@ -1216,7 +1158,7 @@ mod tests {
         assert_eq!(activity.rock, 1);
         assert!(edits.contains(&BlockEdit {
             position: water,
-            state: STONE
+            state: COBBLESTONE
         }));
     }
 
