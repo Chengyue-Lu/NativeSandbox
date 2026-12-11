@@ -31,10 +31,6 @@ const T0_MODELED_STATES: &[u32] = &[
     CAMPFIRE_RACK_LIT,
     SIEVE_FRAME,
     SIEVE,
-    engine_core::content::COW_CARCASS,
-    engine_core::content::SHEEP_CARCASS,
-    engine_core::content::PIG_CARCASS,
-    engine_core::content::CHICKEN_CARCASS,
     engine_core::content::BUTCHER_RACK,
     engine_core::content::BUTCHER_RACK_HOOK,
 ];

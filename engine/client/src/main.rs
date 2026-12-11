@@ -1185,7 +1185,7 @@ impl App {
         } else {
             Vec::new()
         };
-        let avatar = self
+        let mut avatar = self
             .game
             .survival()
             .filter(|mode| {
@@ -1205,6 +1205,14 @@ impl App {
                     loaded.renderer.hand_light(actor.eye()),
                 )
             });
+        if !sleeping && let Some(mode) = self.game.survival() {
+            avatar.extend(actor::dropped_carcasses(
+                mode.drops(),
+                camera.eye(),
+                blend,
+                |at| loaded.renderer.hand_light(at),
+            ));
+        }
         let shown = loaded.renderer.draw(
             self.game.world(),
             camera,

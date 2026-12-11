@@ -2117,6 +2117,9 @@ fn drop_bob(phase: f32, fraction: f32, sprite: bool) -> f32 {
 }
 
 fn drop_instance(drop: &GroundDrop, fraction: f32) -> Option<EntityInstance> {
+    if drop.stack.block().and_then(content::carcass_item).is_some() {
+        return None;
+    }
     const DROP_SCALE: f32 = 0.8;
     let flying = drop.flying_center(fraction);
     let mut center = flying.unwrap_or_else(|| drop.center());
@@ -2321,190 +2324,224 @@ pub fn animal_entities(
                     );
                 }
             }
-            AnimalKind::Chicken => {
-                part(
-                    [-0.02, 0.39, 0.0],
-                    [0.49, 0.35, 0.36],
-                    ChickenBody,
-                    0.0,
-                    0.0,
-                );
-                part([0.20, 0.64, 0.0], [0.20, 0.34, 0.23], ChickenHead, 0.0, 0.0);
-                part(
-                    [0.34, 0.62, 0.0],
-                    [0.11, 0.085, 0.19],
-                    ChickenBill,
-                    0.0,
-                    0.0,
-                );
-                part(
-                    [0.28, 0.50, 0.0],
-                    [0.055, 0.08, 0.08],
-                    ChickenWattle,
-                    0.0,
-                    0.0,
-                );
-                for side in [-1.0, 1.0] {
-                    let step = side * pose.stride * cycle.sin() * 0.72;
-                    part(
-                        [-0.045, 0.40, side * 0.184],
-                        [0.26, 0.19, 0.06],
-                        ChickenWing,
-                        0.0,
-                        0.0,
-                    );
-                    part(
-                        [step.sin() * 0.11, 0.12, side * 0.085],
-                        [0.057, 0.24, 0.057],
-                        ChickenLeg,
-                        step,
-                        0.0,
-                    );
-                    part(
-                        [
-                            0.045 + step.sin() * 0.22,
-                            0.021 + (1.0 - step.cos()) * 0.22,
-                            side * 0.085,
-                        ],
-                        [0.14, 0.036, 0.10],
-                        ChickenFoot,
-                        0.0,
-                        0.0,
-                    );
-                }
-            }
+            AnimalKind::Chicken => chicken_parts(pose.stride * cycle.sin() * 0.72, &mut part),
             kind => {
-                let shorn = animal.shorn(tick);
-                let young = animal.young();
-                let (height, length, width, leg, body, head, nose, feet) = match kind {
-                    AnimalKind::Cow if young => (
-                        0.85,
-                        0.93,
-                        0.53,
-                        0.60,
-                        CalfBody,
-                        CalfHead,
-                        Some(CalfNose),
-                        CalfLeg,
-                    ),
-                    AnimalKind::Cow => (
-                        0.94,
-                        1.08,
-                        0.67,
-                        0.65,
-                        CowBody,
-                        CowHead,
-                        Some(CowNose),
-                        CowLeg,
-                    ),
-                    AnimalKind::Sheep if young => (
-                        0.72,
-                        0.88,
-                        if shorn { 0.46 } else { 0.63 },
-                        0.48,
-                        if shorn { LambBody } else { LambWool },
-                        LambHead,
-                        None,
-                        LambLeg,
-                    ),
-                    AnimalKind::Sheep => (
-                        0.74,
-                        1.04,
-                        if shorn { 0.49 } else { 0.67 },
-                        0.46,
-                        if shorn { SheepBody } else { SheepWool },
-                        SheepHead,
-                        None,
-                        SheepLeg,
-                    ),
-                    _ if young => (
-                        0.61,
-                        0.94,
-                        0.59,
-                        0.35,
-                        PigletBody,
-                        PigletHead,
-                        Some(PigletNose),
-                        PigletLeg,
-                    ),
-                    _ => (
-                        0.61,
-                        0.94,
-                        0.59,
-                        0.35,
-                        PigBody,
-                        PigHead,
-                        Some(PigNose),
-                        PigLeg,
-                    ),
-                };
-                let head_x = length * 0.53;
-                let (head_extent, head_y, leg_width) = match kind {
-                    AnimalKind::Cow => ([0.38, 0.45, 0.46], height + 0.17, 0.18),
-                    AnimalKind::Sheep => ([0.44, 0.34, 0.34], height + 0.19, 0.16),
-                    _ => ([0.42, 0.40, 0.44], height + 0.09, 0.17),
-                };
-                part(
-                    [0.0, height, 0.0],
-                    [length, 2.0 * (height - leg), width],
-                    body,
-                    0.0,
-                    0.0,
+                let stride = cycle.sin() * pose.stride * 0.53;
+                quadruped_parts(
+                    kind,
+                    QuadrupedPose {
+                        young: animal.young(),
+                        shorn: animal.shorn(tick),
+                        nod: -pose.grazing * (0.62 + 0.12 * (clock * 0.90).sin()),
+                        head_drop: 0.46 * pose.grazing,
+                        leg_bends: [[stride, -stride], [-stride, stride]],
+                    },
+                    &mut part,
                 );
-                let nod = -pose.grazing * (0.62 + 0.12 * (clock * 0.90).sin());
-                let (nod_sin, nod_cos) = nod.sin_cos();
-                let pivot = head_extent[0] * 0.25;
-                let head_center = [
-                    head_x + pivot * (nod_cos - 1.0),
-                    head_y - 0.46 * pose.grazing + pivot * nod_sin,
-                    0.0,
-                ];
-                part(head_center, head_extent, head, nod, 0.0);
-                if let Some(nose) = nose {
-                    part(
-                        [head_x + head_extent[0] / 2.0 + 0.03, head_y - 0.10, 0.0],
-                        [0.08, 0.13, head_extent[2] * 0.70],
-                        nose,
-                        0.02,
-                        0.0,
-                    );
-                }
-                for front in [-1.0, 1.0] {
-                    for side in [-1.0, 1.0] {
-                        let bend = front * side * cycle.sin() * pose.stride * 0.53;
-                        let leg_x = front * length * 0.33;
-                        part(
-                            [
-                                leg_x + bend.sin() * leg * 0.5,
-                                leg - bend.cos() * leg * 0.5,
-                                side * width * 0.32,
-                            ],
-                            [leg_width, leg, leg_width],
-                            feet,
-                            bend,
-                            0.0,
-                        );
-                    }
-                }
-                if kind == AnimalKind::Cow {
-                    for side in [-1.0, 1.0] {
-                        part(
-                            [
-                                head_x - 0.04,
-                                head_y + head_extent[1] / 2.0 + 0.05,
-                                side * 0.235,
-                            ],
-                            [0.07, 0.13, 0.07],
-                            if young { CalfHorn } else { CowHorn },
-                            0.12,
-                            0.0,
-                        );
-                    }
-                }
             }
         }
     }
     instances
+}
+
+fn chicken_parts(
+    stride: f32,
+    mut part: impl FnMut([f32; 3], [f32; 3], crate::animal_art::AnimalPart, f32, f32),
+) {
+    use crate::animal_art::AnimalPart::*;
+    part(
+        [-0.02, 0.39, 0.0],
+        [0.49, 0.35, 0.36],
+        ChickenBody,
+        0.0,
+        0.0,
+    );
+    part([0.20, 0.64, 0.0], [0.20, 0.34, 0.23], ChickenHead, 0.0, 0.0);
+    part(
+        [0.34, 0.62, 0.0],
+        [0.11, 0.085, 0.19],
+        ChickenBill,
+        0.0,
+        0.0,
+    );
+    part(
+        [0.28, 0.50, 0.0],
+        [0.055, 0.08, 0.08],
+        ChickenWattle,
+        0.0,
+        0.0,
+    );
+    for side in [-1.0, 1.0] {
+        let step = side * stride;
+        part(
+            [-0.045, 0.40, side * 0.184],
+            [0.26, 0.19, 0.06],
+            ChickenWing,
+            0.0,
+            0.0,
+        );
+        part(
+            [step.sin() * 0.11, 0.12, side * 0.085],
+            [0.057, 0.24, 0.057],
+            ChickenLeg,
+            step,
+            0.0,
+        );
+        part(
+            [
+                0.045 + step.sin() * 0.22,
+                0.021 + (1.0 - step.cos()) * 0.22,
+                side * 0.085,
+            ],
+            [0.14, 0.036, 0.10],
+            ChickenFoot,
+            0.0,
+            0.0,
+        );
+    }
+}
+
+struct QuadrupedPose {
+    young: bool,
+    shorn: bool,
+    nod: f32,
+    head_drop: f32,
+    leg_bends: [[f32; 2]; 2],
+}
+
+fn quadruped_parts(
+    kind: AnimalKind,
+    pose: QuadrupedPose,
+    mut part: impl FnMut([f32; 3], [f32; 3], crate::animal_art::AnimalPart, f32, f32),
+) {
+    use crate::animal_art::AnimalPart::*;
+    let QuadrupedPose { young, shorn, .. } = pose;
+    let (height, length, width, leg, body, head, nose, feet) = match kind {
+        AnimalKind::Cow if young => (
+            0.85,
+            0.93,
+            0.53,
+            0.60,
+            CalfBody,
+            CalfHead,
+            Some(CalfNose),
+            CalfLeg,
+        ),
+        AnimalKind::Cow => (
+            0.94,
+            1.08,
+            0.67,
+            0.65,
+            CowBody,
+            CowHead,
+            Some(CowNose),
+            CowLeg,
+        ),
+        AnimalKind::Sheep if young => (
+            0.72,
+            0.88,
+            if shorn { 0.46 } else { 0.63 },
+            0.48,
+            if shorn { LambBody } else { LambWool },
+            LambHead,
+            None,
+            LambLeg,
+        ),
+        AnimalKind::Sheep => (
+            0.74,
+            1.04,
+            if shorn { 0.49 } else { 0.67 },
+            0.46,
+            if shorn { SheepBody } else { SheepWool },
+            SheepHead,
+            None,
+            SheepLeg,
+        ),
+        AnimalKind::Pig if young => (
+            0.61,
+            0.94,
+            0.59,
+            0.35,
+            PigletBody,
+            PigletHead,
+            Some(PigletNose),
+            PigletLeg,
+        ),
+        AnimalKind::Pig => (
+            0.61,
+            0.94,
+            0.59,
+            0.35,
+            PigBody,
+            PigHead,
+            Some(PigNose),
+            PigLeg,
+        ),
+        _ => unreachable!("only quadrupeds use this rig"),
+    };
+    let head_x = length * 0.53;
+    let (head_extent, head_y, leg_width) = match kind {
+        AnimalKind::Cow => ([0.38, 0.45, 0.46], height + 0.17, 0.18),
+        AnimalKind::Sheep => ([0.44, 0.34, 0.34], height + 0.19, 0.16),
+        _ => ([0.42, 0.40, 0.44], height + 0.09, 0.17),
+    };
+    part(
+        [0.0, height, 0.0],
+        [length, 2.0 * (height - leg), width],
+        body,
+        0.0,
+        0.0,
+    );
+    let nod = pose.nod;
+    let (nod_sin, nod_cos) = nod.sin_cos();
+    let pivot = head_extent[0] * 0.25;
+    let head_center = [
+        head_x + pivot * (nod_cos - 1.0),
+        head_y - pose.head_drop + pivot * nod_sin,
+        0.0,
+    ];
+    part(head_center, head_extent, head, nod, 0.0);
+    if let Some(nose) = nose {
+        part(
+            [head_x + head_extent[0] / 2.0 + 0.03, head_y - 0.10, 0.0],
+            [0.08, 0.13, head_extent[2] * 0.70],
+            nose,
+            0.02,
+            0.0,
+        );
+    }
+    for (front_index, front) in [-1.0, 1.0].into_iter().enumerate() {
+        for (side_index, side) in [-1.0, 1.0].into_iter().enumerate() {
+            let bend = pose.leg_bends[front_index][side_index];
+            let leg_x = front * length * 0.33;
+            part(
+                [
+                    leg_x + bend.sin() * leg * 0.5,
+                    leg - bend.cos() * leg * 0.5,
+                    side * width * 0.32,
+                ],
+                [leg_width, leg, leg_width],
+                feet,
+                bend,
+                0.0,
+            );
+        }
+    }
+    if kind == AnimalKind::Cow {
+        for side in [-1.0, 1.0] {
+            part(
+                [
+                    head_x - 0.04,
+                    head_y + head_extent[1] / 2.0 + 0.05,
+                    side * 0.235,
+                ],
+                [0.07, 0.13, 0.07],
+                if young { CalfHorn } else { CowHorn },
+                0.12,
+                0.0,
+            );
+        }
+    }
 }
 
 pub fn entity_cube() -> Vec<Vertex> {
@@ -2715,33 +2752,138 @@ pub(crate) fn butcher_rack_model(state: BlockState) -> &'static [Vertex] {
                 [0.875, 1.0, 0.9375],
             );
             if let Some(carcass) = content::hanging_carcass(block) {
-                let (rise, pivot) = match carcass {
-                    content::COW_CARCASS => (-3.0, 9.0),
-                    content::CHICKEN_CARCASS => (-1.0, 8.0),
-                    _ => (-2.0, 9.0),
-                };
-                mesh.extend(carcass_model(carcass).iter().map(|vertex| {
-                    let [x, y, z] = vertex.position;
-                    Vertex {
-                        position: [x, z + rise / 16.0, pivot / 16.0 - y],
-                        ..*vertex
-                    }
-                }));
+                mesh.extend(hanging_animal_model(carcass));
             }
             mesh
         })
     })[(state - content::BUTCHER_RACK) as usize]
 }
 
+fn carcass_species(state: BlockState) -> AnimalKind {
+    match state {
+        content::COW_CARCASS => AnimalKind::Cow,
+        content::SHEEP_CARCASS => AnimalKind::Sheep,
+        content::PIG_CARCASS => AnimalKind::Pig,
+        content::CHICKEN_CARCASS => AnimalKind::Chicken,
+        _ => unreachable!("registered land carcass"),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CarcassPose {
+    Fallen,
+    Carried,
+    Hanging,
+}
+
+fn posed_adult_mesh(kind: AnimalKind, pose: CarcassPose) -> Vec<Vertex> {
+    use glam::{Quat, Vec3};
+    let cube = entity_cube();
+    let mut vertices = Vec::new();
+    let mut part = |center: [f32; 3], extent: [f32; 3], skin, bend, yaw| {
+        let layer = crate::materials::animal_tile(skin);
+        let bend = Quat::from_rotation_y(yaw) * Quat::from_rotation_z(bend);
+        vertices.extend(cube.iter().map(|vertex| {
+            Vertex {
+                position: (Vec3::from(center)
+                    + bend * (Vec3::from(vertex.position) * Vec3::from(extent)))
+                .to_array(),
+                layer: layer + vertex.layer,
+                ..*vertex
+            }
+        }));
+    };
+    if kind == AnimalKind::Chicken {
+        let stride = match pose {
+            CarcassPose::Fallen => 0.0,
+            CarcassPose::Carried => -0.56,
+            CarcassPose::Hanging => -0.42,
+        };
+        chicken_parts(stride, &mut part);
+    } else {
+        let angles: [[f32; 2]; 2] = match pose {
+            CarcassPose::Fallen => [[-14.0, -21.0], [16.0, 23.0]],
+            CarcassPose::Carried => [[75.0, 82.0], [-55.0, -62.0]],
+            CarcassPose::Hanging => [[65.0, 72.0], [-28.0, -36.0]],
+        };
+        let leg_bends = angles.map(|pair| pair.map(f32::to_radians));
+        quadruped_parts(
+            kind,
+            QuadrupedPose {
+                young: false,
+                shorn: false,
+                nod: 0.0,
+                head_drop: 0.0,
+                leg_bends,
+            },
+            part,
+        );
+    }
+    vertices
+}
+
+fn hanging_animal_model(state: BlockState) -> Vec<Vertex> {
+    let kind = carcass_species(state);
+    let mut vertices = posed_adult_mesh(kind, CarcassPose::Hanging);
+    let body = mesh_bounds(&vertices[..36]);
+    let [rear, _, _] = body[0];
+    let body_height = (body[0][1] + body[1][1]) * 0.5;
+    let depth = if kind == AnimalKind::Chicken {
+        0.32
+    } else {
+        0.34
+    };
+    for vertex in &mut vertices {
+        let [x, y, z] = vertex.position;
+        // The rear of the adult torso meets the hook under the beam.
+        vertex.position = [0.5 - z, 11.0 / 16.0 + rear - x, depth + y - body_height];
+    }
+    vertices
+}
+
+pub(crate) fn mesh_bounds(vertices: &[Vertex]) -> [[f32; 3]; 2] {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for vertex in vertices {
+        for (axis, component) in vertex.position.into_iter().enumerate() {
+            min[axis] = min[axis].min(component);
+            max[axis] = max[axis].max(component);
+        }
+    }
+    [min, max]
+}
+
 pub(crate) fn carcass_model(state: BlockState) -> &'static [Vertex] {
     static MODELS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
-    &MODELS.get_or_init(|| {
-        std::array::from_fn(|index| {
-            let state = content::COW_CARCASS + index as BlockState;
-            let [min, max] = content::carcass_bounds(state);
-            bound_model_or_box(state, crate::materials::face_layer(state, 0), min, max)
-        })
-    })[(state - content::COW_CARCASS) as usize]
+    &MODELS.get_or_init(|| lying_carcass_models(CarcassPose::Fallen))
+        [(state - content::COW_CARCASS) as usize]
+}
+
+pub(crate) fn carried_carcass_model(state: BlockState) -> &'static [Vertex] {
+    static MODELS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
+    &MODELS.get_or_init(|| lying_carcass_models(CarcassPose::Carried))
+        [(state - content::COW_CARCASS) as usize]
+}
+
+fn lying_carcass_models(pose: CarcassPose) -> [Vec<Vertex>; 4] {
+    std::array::from_fn(|index| {
+        let kind = carcass_species(content::COW_CARCASS + index as BlockState);
+        let mut model = posed_adult_mesh(kind, pose);
+        for vertex in &mut model {
+            let [x, y, z] = vertex.position;
+            vertex.position = [x, z, -y];
+        }
+        let [lo, hi] = mesh_bounds(&model);
+        let shift = [
+            0.5 - (lo[0] + hi[0]) * 0.5,
+            -lo[1],
+            0.5 - (lo[2] + hi[2]) * 0.5,
+        ];
+        for vertex in &mut model {
+            vertex.position = std::array::from_fn(|axis| vertex.position[axis] + shift[axis]);
+        }
+        model
+    })
 }
 
 pub(crate) fn bound_model_or_box(
@@ -3254,6 +3396,43 @@ fn cuboid(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn carcass_poses_keep_adult_animal_face_layers_and_dimensions() {
+        for state in content::COW_CARCASS..=content::CHICKEN_CARCASS {
+            let kind = carcass_species(state);
+            let fallen = carcass_model(state);
+            let hanging = hanging_animal_model(state);
+            let standing = posed_adult_mesh(kind, CarcassPose::Fallen);
+            assert!(
+                carried_carcass_model(state)
+                    .iter()
+                    .zip(fallen)
+                    .any(|(carry, ground)| carry.position != ground.position)
+            );
+            assert_eq!(standing.len(), fallen.len());
+            assert_eq!(standing.len(), hanging.len());
+            for (live, (ground, rack)) in standing.iter().zip(fallen.iter().zip(&hanging)) {
+                assert_eq!((ground.layer, ground.uv), (live.layer, live.uv));
+                assert_eq!((rack.layer, rack.uv), (live.layer, live.uv));
+            }
+            let span = |face: &[Vertex]| {
+                let origin = glam::Vec3::from(face[0].position);
+                [1, 2].map(|i| origin.distance(glam::Vec3::from(face[i].position)))
+            };
+            for (live, (ground, rack)) in standing
+                .chunks_exact(6)
+                .zip(fallen.chunks_exact(6).zip(hanging.chunks_exact(6)))
+            {
+                for i in 0..2 {
+                    assert!((span(live)[i] - span(ground)[i]).abs() < 0.00001);
+                    assert!((span(live)[i] - span(rack)[i]).abs() < 0.00001);
+                }
+            }
+            assert_eq!(mesh_bounds(fallen)[0][1], 0.0);
+            assert!(mesh_bounds(&hanging[..36])[1][1] <= 11.0 / 16.0 + 0.00001);
+        }
+    }
+
     #[test]
     fn camp_pot_draws_clear_water_and_ready_meals_even_after_consuming_water() {
         let water = surface_layer(FluidKind::Water.source(), [0, 1, 0], false);

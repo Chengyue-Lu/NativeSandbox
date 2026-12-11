@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use engine_core::{
-    BlockState, Player, TICK_INTERVAL,
+    BlockState, GroundDrop, Player, TICK_INTERVAL,
     content::{Item, OUTPUT_BIN, Stack, vertical_bounds},
 };
 use glam::{Mat4, Quat, Vec3};
@@ -376,7 +376,41 @@ impl Animation {
         let sway = phase.sin() * stride;
         let step = phase.cos().abs() * stride;
         let mut faces = Vec::with_capacity(60);
-        for hand in Hand::BOTH {
+        let carried = self
+            .hands
+            .iter()
+            .find_map(|hand| carcass_state(hand.model(now).0));
+        if let Some(state) = carried {
+            let small = state == engine_core::content::CHICKEN_CARCASS;
+            let center = Vec3::new(
+                self.sway[0] * 0.5,
+                if small { -0.76 } else { -0.88 } - landing * 0.04 + self.sway[1],
+                if small { -1.26 } else { -1.76 },
+            );
+            let span = if small { 0.32 } else { 0.42 };
+            let depth = if small { -0.54 } else { -0.65 };
+            for hand in Hand::BOTH {
+                let side = hand.side();
+                let shoulder =
+                    Mat4::from_translation(Vec3::new(side * span, center.y + 0.12, depth))
+                        * Mat4::from_rotation_x(1.92)
+                        * Mat4::from_rotation_z(-side * 0.10);
+                arm(
+                    &mut faces,
+                    hand,
+                    self.skin,
+                    shoulder,
+                    -0.10,
+                    equipment[1].is_some(),
+                );
+            }
+            carried_carcass_faces(
+                &mut faces,
+                state,
+                Mat4::from_translation(center) * Mat4::from_rotation_x(0.30),
+            );
+        }
+        for hand in Hand::BOTH.into_iter().filter(|_| carried.is_none()) {
             let side = hand.side();
             let grip = &self.hands[hand as usize];
             let (item, depth) = grip.model(now);
@@ -989,6 +1023,7 @@ fn avatar(
     crouch: f32,
 ) -> Vec<Face> {
     let mut faces = Vec::with_capacity(145);
+    let carried = held.into_iter().find_map(|(item, _)| carcass_state(item));
     skin_part(
         &mut faces,
         SkinPart::Torso,
@@ -1087,7 +1122,26 @@ fn avatar(
             SkinPart::LeftArm
         };
         let shoulder = root
-            * Mat4::from_translation(pivot(skin, arm_part, Vec3::new(side * 0.309, 1.220, 0.0)))
+            * Mat4::from_translation(pivot(skin, arm_part, Vec3::new(side * 0.309, 1.220, 0.0)));
+        if let Some(state) = carried {
+            let (reach, flexion) = if state == engine_core::content::CHICKEN_CARCASS {
+                (-0.86, -0.29)
+            } else {
+                (-0.42, -0.53)
+            };
+            let pose =
+                shoulder * Mat4::from_rotation_x(reach) * Mat4::from_rotation_z(-side * 0.13);
+            arm(
+                &mut faces,
+                hand,
+                skin,
+                pose,
+                flexion,
+                equipment[1].is_some(),
+            );
+            continue;
+        }
+        let shoulder = shoulder
             * Mat4::from_rotation_z(side * 0.025)
             * Mat4::from_rotation_x(
                 (if item.is_some() { -0.29 } else { -0.04 })
@@ -1111,7 +1165,74 @@ fn avatar(
             );
         }
     }
+    if let Some(state) = carried {
+        let (height, distance) = if state == engine_core::content::CHICKEN_CARCASS {
+            (0.77, 0.67)
+        } else {
+            (0.58, 0.82)
+        };
+        carried_carcass_faces(
+            &mut faces,
+            state,
+            root * Mat4::from_translation(Vec3::new(0.0, height, distance))
+                * Mat4::from_rotation_y(PI)
+                * Mat4::from_rotation_x(-0.22),
+        );
+    }
     faces
+}
+
+fn carcass_state(held: Option<HeldItem>) -> Option<BlockState> {
+    held?
+        .block
+        .filter(|&state| engine_core::content::carcass_item(state).is_some())
+}
+
+fn carried_carcass_faces(faces: &mut Vec<Face>, state: BlockState, pose: Mat4) {
+    carcass_faces(faces, crate::mesh::carried_carcass_model(state), pose);
+}
+
+fn carcass_faces(faces: &mut Vec<Face>, mesh: &[crate::mesh::Vertex], pose: Mat4) {
+    vessel_faces(
+        faces,
+        mesh,
+        |[x, y, z]| pose.transform_point3(Vec3::new(x - 0.5, y, z - 0.5)),
+        [1.0; 3],
+        |layer| layer,
+    );
+}
+
+pub(crate) fn dropped_carcasses(
+    drops: &[GroundDrop],
+    eye: [f32; 3],
+    blend: f32,
+    light: impl Fn([f32; 3]) -> f32,
+) -> Vec<ActorVertex> {
+    let mut vertices = Vec::new();
+    for drop in drops {
+        let Some(state) = drop
+            .stack
+            .block()
+            .filter(|&state| engine_core::content::carcass_item(state).is_some())
+        else {
+            continue;
+        };
+        let center = drop.flying_center(blend).unwrap_or_else(|| drop.center());
+        let range = Vec3::from(center).distance_squared(Vec3::from(eye));
+        if range > 48.0 * 48.0 {
+            continue;
+        }
+        let mut faces = Vec::new();
+        let pose = Mat4::from_translation(Vec3::from(center) - 0.5 * Vec3::Y);
+        carcass_faces(&mut faces, crate::mesh::carcass_model(state), pose);
+        let illumination = 0.45 + light(center) * 0.55;
+        vertices.extend(
+            faces
+                .into_iter()
+                .flat_map(|face| face.vertices(Mat4::IDENTITY, illumination, 0.0)),
+        );
+    }
+    vertices
 }
 
 fn vessel_faces(
@@ -1122,12 +1243,16 @@ fn vessel_faces(
     tile: impl Fn(u32) -> u32,
 ) {
     for face in mesh.chunks_exact(6) {
-        let opposite = if face[4].position == face[2].position {
-            5
-        } else {
-            4
-        };
-        let vertices = [face[0], face[1], face[2], face[opposite]];
+        let opposite = face[3..]
+            .iter()
+            .copied()
+            .find(|vertex| {
+                face[..3]
+                    .iter()
+                    .all(|corner| corner.position != vertex.position)
+            })
+            .unwrap_or(face[4]);
+        let vertices = [face[0], face[1], face[2], opposite];
         let points = vertices.map(|vertex| point(vertex.position));
         let normal = (points[1] - points[0])
             .cross(points[2] - points[0])
@@ -1198,36 +1323,6 @@ fn wooden_bowl_faces(faces: &mut Vec<Face>, joint: Mat4, surface: Option<u32>, s
 
 fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
     let joint = grip * Mat4::from_rotation_y(0.45);
-    if let Some(state) = held
-        .block
-        .filter(|&state| engine_core::content::carcass_item(state).is_some())
-    {
-        let scale = size
-            * if held.item == Item::ChickenCarcass {
-                1.15
-            } else {
-                1.85
-            };
-        for quad in crate::mesh::carcass_model(state).chunks_exact(6) {
-            let vertices = [quad[0], quad[1], quad[2], quad[5]];
-            let points = vertices.map(|vertex| {
-                joint.transform_point3(
-                    (Vec3::from(vertex.position) - Vec3::new(0.5, 0.27, 0.5)) * scale,
-                )
-            });
-            let normal = (points[1] - points[0])
-                .cross(points[2] - points[0])
-                .normalize_or_zero();
-            faces.push(Face {
-                points,
-                normal,
-                tint: [1.0; 3],
-                uv: vertices.map(|vertex| vertex.uv),
-                tile: quad[0].layer,
-            });
-        }
-        return;
-    }
     if matches!(
         held.item,
         Item::Cup | Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup

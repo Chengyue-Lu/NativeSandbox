@@ -615,8 +615,13 @@ pub fn stack_sprite(stack: Stack) -> Option<u32> {
 }
 
 pub(crate) fn inventory_sprite(stack: Stack) -> Option<u32> {
-    // The bed uses its full model in item views. Its flat sprite remains in the carry/drop path.
-    if stack.item == Item::StrawBed {
+    if stack.item == Item::StrawBed
+        || stack
+            .item
+            .block()
+            .and_then(engine_core::content::carcass_item)
+            .is_some()
+    {
         return None;
     }
     stack_sprite(stack)

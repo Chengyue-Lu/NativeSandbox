@@ -503,7 +503,8 @@ impl Probe {
             state,
             name: probe_block_name(state).into(),
             status: String::new(),
-            icon_tile: probe_item(state).and_then(crate::materials::item_sprite),
+            icon_tile: probe_item(state)
+                .and_then(|item| crate::materials::inventory_sprite(Stack::new(item, 1))),
             progress: Vec::new(),
             slots: Vec::new(),
         };
@@ -2678,14 +2679,24 @@ impl Canvas {
 
     fn custom_block_icon<M: AsRef<[crate::mesh::Vertex]>>(
         &mut self,
-        [x, y, size]: [f32; 3],
+        rect: [f32; 3],
         model: impl FnOnce() -> M,
         height: f32,
         cache: &'static OnceLock<Vec<HudVertex>>,
     ) {
+        self.project_model_icon(rect, model, height, Self::icon_rotation(), cache);
+    }
+
+    fn project_model_icon<M: AsRef<[crate::mesh::Vertex]>>(
+        &mut self,
+        [x, y, size]: [f32; 3],
+        model: impl FnOnce() -> M,
+        height: f32,
+        rotation: glam::Mat3,
+        cache: &'static OnceLock<Vec<HudVertex>>,
+    ) {
         use glam::Vec3;
         let vertices = cache.get_or_init(|| {
-            let rotation = Self::icon_rotation();
             let mut faces = Vec::new();
             for face in model().as_ref().chunks_exact(6) {
                 let face: &[crate::mesh::Vertex; 6] = face.try_into().expect("a quad");
@@ -2883,12 +2894,14 @@ impl Canvas {
                 return;
             }
             block if engine_core::content::carcass_item(block).is_some() => {
-                // The studio supplies the same model used by world placement.
-                let height = engine_core::content::carcass_bounds(block)[1][1];
-                self.custom_block_icon(
+                let model = crate::mesh::carcass_model(block);
+                let height = crate::mesh::mesh_bounds(model)[1][1];
+                self.project_model_icon(
                     [x, y, size],
-                    || crate::mesh::carcass_model(block),
+                    || model,
                     height,
+                    glam::Mat3::from_rotation_x(32.0_f32.to_radians())
+                        * glam::Mat3::from_rotation_y(-19.0_f32.to_radians()),
                     &BOUND_ICONS[block as usize],
                 );
                 return;
