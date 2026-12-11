@@ -6581,6 +6581,22 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         );
     }
     if stone_age {
+        let cabinet = CraftingStation::GrainCabinet(BlockPosition([0; 3]));
+        let accepted: Vec<_> = Item::ALL
+            .iter()
+            .copied()
+            .filter(|&item| cabinet.accepts_storage(item))
+            .collect();
+        guide(
+            Storage,
+            "存取农产",
+            SURVIVAL,
+            vec![
+                Part::one(Station, Item::GrainCabinet, 1),
+                Part::options(Input, &accepted, 0),
+            ],
+            "将储粮柜放在平整实心方块的顶面，右键打开。按住 Shift 点击可快速存取。",
+        );
         guide(
             Processing,
             "给圈舍补水",

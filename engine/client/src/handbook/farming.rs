@@ -35,6 +35,7 @@ struct Card {
 #[derive(Clone, Copy)]
 enum Proof {
     Pending,
+    Guidance,
     Harvest,
     Sow,
     Stock,
@@ -204,7 +205,7 @@ fn guide_button(layout: &Layout, tab: Tab) -> Rect {
 
 fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
     match proof {
-        Proof::Pending => None,
+        Proof::Pending | Proof::Guidance => None,
         Proof::Harvest => Some(progress.first_harvest.is_some()),
         Proof::Sow => Some(progress.first_sown.is_some()),
         Proof::Stock => Some(progress.first_grain_storage.is_some()),
@@ -433,6 +434,7 @@ fn draw_detail(
     let left = x + 16.0 * s;
     let width = w - 32.0 * s;
     let status = match status(card.proof, progress) {
+        None if matches!(card.proof, Proof::Guidance) => "按指引操作",
         None => "玩法待接入",
         Some(true) => "已完成",
         Some(false) => "待完成",
@@ -616,5 +618,14 @@ mod tests {
         );
         view.farming.apply(Pick::Card(NodeId::Sort));
         assert_eq!(view.farming.guide_target(&lookup, Tab::Obtain), None);
+        for id in [NodeId::Store, NodeId::Stock] {
+            view.farming.apply(Pick::Card(id));
+            for tab in [Tab::Obtain, Tab::Uses] {
+                assert_eq!(
+                    view.farming.guide_target(&lookup, tab),
+                    Some(Item::GrainCabinet)
+                );
+            }
+        }
     }
 }

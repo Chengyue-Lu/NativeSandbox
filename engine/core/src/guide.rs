@@ -64,6 +64,7 @@ pub enum Method {
     Drops,
     Crafting,
     Processing,
+    Storage,
     Eating,
 }
 
@@ -303,6 +304,36 @@ pub fn entries(stone_age: bool, smelter: Option<crate::SmelterModule>) -> Vec<En
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grain_cabinet_guide_uses_the_registered_craft_and_storage_filter() {
+        let rules = entries(true, None);
+        let mut recipes = rules.iter().filter(|entry| entry.gets(Item::GrainCabinet));
+        let recipe = recipes.next().unwrap();
+        assert!(recipes.next().is_none());
+        assert_eq!(recipe.grid.unwrap().edge, 3);
+        let at = crate::BlockPosition([0; 3]);
+        assert!(
+            recipe
+                .transfer_for(crate::CraftingStation::Table(at))
+                .is_some()
+        );
+        assert_eq!(recipe.transfer_for(crate::CraftingStation::Player), None);
+
+        let cabinet = crate::CraftingStation::GrainCabinet(at);
+        let storage = rules
+            .iter()
+            .find(|entry| entry.method == Method::Storage && entry.uses(Item::GrainCabinet))
+            .unwrap();
+        for &item in Item::ALL {
+            assert_eq!(
+                storage.uses(item),
+                item == Item::GrainCabinet || cabinet.accepts_storage(item),
+                "{item:?}"
+            );
+        }
+        assert_eq!(storage.transfer_for(cabinet), None);
+    }
 
     #[test]
     fn t0_butchering_and_cutting_show_the_actual_portions_in_the_guide() {

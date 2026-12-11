@@ -2797,6 +2797,7 @@ impl App {
             PLANKS | BIRCH_PLANKS => Item::Lumber,
             CRAFTING_TABLE => Item::CraftingTable,
             STONE_MORTAR => Item::StoneMortar,
+            state if is_grain_cabinet(state) => Item::GrainCabinet,
             FURNACE => Item::Furnace,
             state if is_cutting_board(state) => Item::CuttingBoard,
             state if engine_core::content::is_butcher_rack(state) => Item::ButcherRack,
