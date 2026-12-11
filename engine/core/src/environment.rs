@@ -245,25 +245,27 @@ mod tests {
         for _ in 0..20 {
             exposure.adjust_temperature(8, 0, 0);
         }
-        let cold_start = night + u64::from(COLD_WET_TICKS);
-        for offset in 0..u64::from(COLD_WET_TICKS - 1) {
-            assert!(!exposure.advance_wet(cold_start + offset, true, true));
-        }
-        let ill = cold_start + u64::from(COLD_WET_TICKS - 1);
-        assert!(exposure.advance_wet(ill, true, true));
-        assert!(!exposure.advance_wet(ill + 1, true, true));
-        assert!(exposure.wet());
+        for start in [0, night] {
+            let mut mild = exposure.clone();
+            for offset in 0..u64::from(COLD_WET_TICKS - 1) {
+                assert!(!mild.advance_wet(start + offset, true, true));
+            }
+            let ill = start + u64::from(COLD_WET_TICKS - 1);
+            assert!(mild.advance_wet(ill, true, true));
+            assert!(!mild.advance_wet(ill + 1, true, true));
+            assert!(mild.wet());
 
-        let mut freezing = Exposure {
-            felt_tenths: -10,
-            cold: true,
-            ..Exposure::default()
-        };
-        let severe_duration = u64::from(COLD_WET_TICKS / 2);
-        for offset in 0..severe_duration - 1 {
-            assert!(!freezing.advance_wet(night + offset, true, true));
+            let mut freezing = Exposure {
+                felt_tenths: -10,
+                cold: true,
+                ..Exposure::default()
+            };
+            let severe_duration = u64::from(COLD_WET_TICKS / 2);
+            for offset in 0..severe_duration - 1 {
+                assert!(!freezing.advance_wet(start + offset, true, true));
+            }
+            assert!(freezing.advance_wet(start + severe_duration - 1, true, true));
         }
-        assert!(freezing.advance_wet(night + severe_duration - 1, true, true));
     }
 
     #[test]
