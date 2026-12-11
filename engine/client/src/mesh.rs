@@ -125,6 +125,7 @@ struct Job {
     hopper_outlets: BTreeMap<BlockPosition, [i32; 3]>,
     crop_stages: BTreeMap<BlockPosition, u8>,
     grilled_food: BTreeMap<BlockPosition, content::Item>,
+    pot_meals: BTreeMap<BlockPosition, content::Item>,
     mounted_food: Arc<MountedFoodMeshes>,
 }
 
@@ -678,6 +679,11 @@ impl MeshWorker {
                 grilled_food: survival
                     .into_iter()
                     .flat_map(Survival::grilled_food)
+                    .filter(|(position, _)| position.split().0 == section)
+                    .collect(),
+                pot_meals: survival
+                    .into_iter()
+                    .flat_map(Survival::pot_meals)
                     .filter(|(position, _)| position.split().0 == section)
                     .collect(),
                 mounted_food: Arc::clone(mounted_food),
@@ -1326,7 +1332,12 @@ fn add_special_geometry(
                             }));
                         }
                         block if content::is_campfire(block) => {
-                            campfire_geometry(vertices, base, block);
+                            campfire_geometry(
+                                vertices,
+                                base,
+                                block,
+                                job.pot_meals.get(&position).copied(),
+                            );
                             if let Some(&item) = job.grilled_food.get(&position) {
                                 vertices.extend(job.mounted_food.get(item).iter().map(|vertex| {
                                     Vertex {
@@ -2825,7 +2836,12 @@ fn straw_bed_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockSt
     }));
 }
 
-fn campfire_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {
+fn campfire_geometry(
+    vertices: &mut Vec<Vertex>,
+    base: [f32; 3],
+    state: BlockState,
+    meal: Option<content::Item>,
+) {
     static LOGS: OnceLock<Vec<Vertex>> = OnceLock::new();
     static RACK: OnceLock<Vec<Vertex>> = OnceLock::new();
     static POT: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -2879,10 +2895,14 @@ fn campfire_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockSta
             POT.get_or_init(|| vessel_geometry(visual_str!("engine/t0/camp-pot.json"))),
         );
     }
+    let meal_layer = meal.and_then(crate::materials::meal_surface_layer);
     let water_height = match state {
         // The imported pot floor ends at 7/16; leave the first portion above it.
         content::CAMPFIRE_POT_ONE | content::CAMPFIRE_POT_ONE_LIT => Some(7.5 / 16.0),
         content::CAMPFIRE_POT_TWO | content::CAMPFIRE_POT_TWO_LIT => Some(8.5 / 16.0),
+        content::CAMPFIRE_POT | content::CAMPFIRE_POT_LIT if meal_layer.is_some() => {
+            Some(7.5 / 16.0)
+        }
         _ => None,
     };
     if let Some(height) = water_height {
@@ -2896,7 +2916,8 @@ fn campfire_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockSta
                 [x + 0.25, surface, z + 0.75],
                 [x + 0.75, surface, z + 0.75],
             ],
-            surface_layer(FluidKind::Water.source(), [0, 1, 0], false),
+            meal_layer
+                .unwrap_or_else(|| surface_layer(FluidKind::Water.source(), [0, 1, 0], false)),
         );
     }
     if lit {
@@ -2956,6 +2977,11 @@ fn small_flame(vertices: &mut Vec<Vertex>, base: [f32; 3], height: f32) {
 pub(crate) fn wooden_cup_model() -> &'static [Vertex] {
     static CUP: std::sync::OnceLock<Vec<Vertex>> = std::sync::OnceLock::new();
     CUP.get_or_init(|| vessel_geometry(visual_str!("engine/t0/pot-blank.json")))
+}
+
+pub(crate) fn wooden_bowl_model() -> &'static [Vertex] {
+    static BOWL: std::sync::OnceLock<Vec<Vertex>> = std::sync::OnceLock::new();
+    BOWL.get_or_init(|| vessel_geometry(visual_str!("models/wooden_bowl_held.json")))
 }
 
 fn vessel_geometry(source: &str) -> Vec<Vertex> {
@@ -3061,6 +3087,43 @@ fn cuboid(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn camp_pot_draws_clear_water_and_ready_meals_even_after_consuming_water() {
+        let water = surface_layer(FluidKind::Water.source(), [0, 1, 0], false);
+        let stew = crate::materials::meal_surface_layer(content::Item::FishStew).unwrap();
+        for (state, meal, expected) in [
+            (content::CAMPFIRE_POT_ONE, None, Some(water)),
+            (
+                content::CAMPFIRE_POT_ONE_LIT,
+                Some(content::Item::FishStew),
+                Some(stew),
+            ),
+            (
+                content::CAMPFIRE_POT,
+                Some(content::Item::FishStew),
+                Some(stew),
+            ),
+            (content::CAMPFIRE_POT, None, None),
+        ] {
+            let mut vertices = Vec::new();
+            campfire_geometry(&mut vertices, [0.0; 3], state, meal);
+            let surface: Vec<_> = vertices
+                .iter()
+                .filter(|vertex| [water, stew].contains(&vertex.layer))
+                .collect();
+            if let Some(expected) = expected {
+                assert_eq!(surface.len(), 12);
+                assert!(
+                    surface
+                        .iter()
+                        .all(|vertex| vertex.layer == expected && vertex.position[1] == 7.5 / 16.0)
+                );
+            } else {
+                assert!(surface.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn cutting_board_food_has_one_pixel_thickness_and_contour_sides() {
         let food = MountedFoodMeshes::from_pixels(&crate::materials::default_pixels());
@@ -3345,6 +3408,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            pot_meals: BTreeMap::new(),
             mounted_food: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
@@ -3393,6 +3457,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            pot_meals: BTreeMap::new(),
             mounted_food: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
@@ -3433,6 +3498,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            pot_meals: BTreeMap::new(),
             mounted_food: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
@@ -3467,6 +3533,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            pot_meals: BTreeMap::new(),
             mounted_food: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
@@ -3553,6 +3620,7 @@ mod tests {
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
                 grilled_food: BTreeMap::new(),
+                pot_meals: BTreeMap::new(),
                 mounted_food: Arc::default(),
                 section,
                 version: Version {
@@ -3617,6 +3685,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            pot_meals: BTreeMap::new(),
             mounted_food: Arc::default(),
             section,
             version: Version {
@@ -3688,6 +3757,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            pot_meals: BTreeMap::new(),
             mounted_food: Arc::default(),
             section,
             version: Version {
@@ -3732,6 +3802,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
+            pot_meals: BTreeMap::new(),
             mounted_food: Arc::default(),
             section,
             version: Version {
@@ -3786,6 +3857,7 @@ mod tests {
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
                 grilled_food: BTreeMap::new(),
+                pot_meals: BTreeMap::new(),
                 mounted_food: Arc::default(),
                 section: right,
                 version: Version {

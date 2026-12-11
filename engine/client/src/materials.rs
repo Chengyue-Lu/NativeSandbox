@@ -250,9 +250,11 @@ const STATUS_ART: &[(engine_core::StatusKind, &[u8])] = &[
         visual_bytes!("engine/t0/status-exhausted.png"),
     ),
 ];
-const BOUND_ICON_START: u32 = STATUS_START + STATUS_ART.len() as u32;
+pub(crate) const BOWL_WOOD: u32 = STATUS_START + STATUS_ART.len() as u32;
+const BOUND_ICON_START: u32 = BOWL_WOOD + 1;
+const MEAL_SURFACE_START: u32 = BOUND_ICON_START + crate::visual_assets::ICONS.len() as u32;
 pub(crate) const CHARACTER_MODEL_START: u32 =
-    BOUND_ICON_START + crate::visual_assets::ICONS.len() as u32;
+    MEAL_SURFACE_START + crate::visual_assets::MEAL_SURFACES.len() as u32;
 pub const PLAYER_SKIN_START: u32 = CHARACTER_MODEL_START + crate::character_assets::LAYERS;
 pub const PLAYER_SKIN_TILES: u32 = 6 * 6;
 const PLAYER_SKIN_LAYERS: u32 = 3 * PLAYER_SKIN_TILES;
@@ -577,6 +579,13 @@ fn missing_inventory_visuals(pixels: &[u8]) -> Vec<&'static str> {
             (!available).then_some(item.id())
         })
         .collect()
+}
+
+pub(crate) fn meal_surface_layer(item: Item) -> Option<u32> {
+    crate::visual_assets::MEAL_SURFACES
+        .iter()
+        .position(|&(meal, _)| meal == item)
+        .map(|index| MEAL_SURFACE_START + index as u32)
 }
 
 pub fn seed_layer(crop: CropKind) -> u32 {
@@ -1243,6 +1252,14 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
         let offset = layer as usize * TILE_BYTES;
         pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
     }
+    for &(crop, rgba) in crate::visual_assets::SEED_ICONS {
+        let offset = seed_layer(crop) as usize * TILE_BYTES;
+        pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
+    }
+    for (index, &(_, rgba)) in crate::visual_assets::MEAL_SURFACES.iter().enumerate() {
+        let offset = (MEAL_SURFACE_START as usize + index) * TILE_BYTES;
+        pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
+    }
     for &(state, rgba) in crate::visual_assets::WORLD_TEXTURES {
         let normals: &[i32] = if matches!(
             state,
@@ -1288,6 +1305,7 @@ fn install_opening_art(pixels: &mut [u8]) {
             to.copy_from_slice(&from);
         }
     };
+    install(BOWL_WOOD, visual_bytes!("textures/wooden_bowl_palette.png"));
     for (index, (_, bytes)) in STATUS_ART.iter().enumerate() {
         install(STATUS_START + index as u32, bytes);
     }
