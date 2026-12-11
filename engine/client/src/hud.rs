@@ -17,6 +17,7 @@ use crate::font::{self, Glyph};
 pub(crate) mod handbook;
 #[path = "lookup.rs"]
 pub(crate) mod lookup;
+pub(crate) mod world_menu;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -1622,10 +1623,10 @@ pub fn recipe_at(
     Some(RecipeClick::Inside)
 }
 
-fn launcher_panel((width, height): (u32, u32), rows: usize, creating: bool) -> [f32; 4] {
+fn launcher_panel((width, height): (u32, u32), rows: usize) -> [f32; 4] {
     let width = width as f32;
     let height = height as f32;
-    let panel_height = 94.0 + 29.0 * rows as f32 + if creating { 36.0 } else { 0.0 };
+    let panel_height = 94.0 + 29.0 * rows as f32;
     let scale = (width / 480.0)
         .min(height / (panel_height + 12.0))
         .clamp(0.7, 2.5);
@@ -1638,13 +1639,12 @@ pub fn launcher(
     size: (u32, u32),
     world: &str,
     rows: &[(usize, &str)],
-    seed: Option<&str>,
     selected: usize,
     notice: &str,
     skin: crate::materials::PlayerSkin,
 ) -> Vec<HudVertex> {
-    let [x, y, panel_width, scale] = launcher_panel(size, rows.len(), seed.is_some());
-    let row_top = if seed.is_some() { 89.0 } else { 53.0 };
+    let [x, y, panel_width, scale] = launcher_panel(size, rows.len());
+    let row_top = 53.0;
     let after_rows = row_top + 29.0 * rows.len() as f32;
     let mut canvas = Canvas {
         size: [size.0 as f32, size.1 as f32],
@@ -1660,35 +1660,7 @@ pub fn launcher(
     );
     canvas.text(x + 16.0 * scale, y + 13.0 * scale, "NATIVE SANDBOX", ACTIVE);
     let left = x + 16.0 * scale;
-    if let Some(seed) = seed {
-        canvas.text(left, y + 34.0 * scale, "世界种子", TEXT);
-        canvas.rect(
-            left,
-            y + 51.0 * scale,
-            panel_width - 32.0 * scale,
-            25.0 * scale,
-            [0.076, 0.11, 0.13, 1.0],
-        );
-        let visible: String = seed
-            .chars()
-            .rev()
-            .take(31)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        let input = if seed.is_empty() {
-            "留空随机".to_owned()
-        } else {
-            format!("{visible}|")
-        };
-        canvas.text(
-            left + 6.0 * scale,
-            y + 60.0 * scale,
-            &input,
-            if seed.is_empty() { MUTED } else { TEXT },
-        );
-    } else if !world.is_empty() {
+    if !world.is_empty() {
         let world: String = world.chars().take(41).collect();
         canvas.text(left, y + 33.0 * scale, &world, TEXT);
     }
@@ -1716,11 +1688,7 @@ pub fn launcher(
     canvas.text(
         left,
         y + (after_rows + 9.0) * scale,
-        if seed.is_some() {
-            "Enter 创建    Esc 返回"
-        } else {
-            "Enter 选择    Esc 打开暂停菜单"
-        },
+        "Enter Select   ← / → Change world",
         MUTED,
     );
     if !notice.is_empty() {
@@ -1732,13 +1700,12 @@ pub fn launcher(
 pub fn launcher_hit(
     size: (u32, u32),
     rows: &[(usize, &str)],
-    creating: bool,
     cursor_x: f64,
     cursor_y: f64,
 ) -> Option<usize> {
-    let [x, y, panel_width, scale] = launcher_panel(size, rows.len(), creating);
+    let [x, y, panel_width, scale] = launcher_panel(size, rows.len());
     let x = (cursor_x as f32 - x) / scale;
-    let y = (cursor_y as f32 - y) / scale - if creating { 89.0 } else { 53.0 };
+    let y = (cursor_y as f32 - y) / scale - 53.0;
     if !(12.0..panel_width / scale - 12.0).contains(&x) || y < 0.0 || y % 29.0 >= 25.0 {
         return None;
     }

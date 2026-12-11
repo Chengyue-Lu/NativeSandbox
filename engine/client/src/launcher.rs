@@ -1,21 +1,43 @@
 use std::{
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use winit::{
     application::ApplicationHandler,
-    dpi::PhysicalPosition,
-    event::{DeviceEvent, DeviceId, ElementState, Ime, MouseButton, WindowEvent},
+    dpi::{PhysicalPosition, PhysicalSize},
+    event::{DeviceEvent, DeviceId, ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
     window::WindowId,
 };
 
+use engine_store::{WORLD_NAME_LIMIT, WorldStore};
+
 use crate::{
-    App, Options, WindowState, audio::WorldAudio, hud, materials::PlayerSkin, open_world,
-    player_skin, system_modifier,
+    App, Options, WindowState,
+    audio::WorldAudio,
+    catalog::Edit,
+    hud,
+    hud::world_menu::{self, Dialog, Field, Layout, PAGE_SIZE, Target, View},
+    materials::PlayerSkin,
+    open_world, player_skin, system_modifier,
 };
+
+pub(crate) mod worlds;
+use worlds::{WorldEntry, remove_world, scan, stamp};
+
+const SEED_LIMIT: usize = 48;
+const DOUBLE_CLICK: Duration = Duration::from_millis(350);
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum Screen {
+    #[default]
+    List,
+    Create,
+    Rename,
+    Delete,
+}
 
 const TITLE: &str = "Native Sandbox · Worlds";
 const LAB_WORLD: &str = "worlds/runtime-lab.sqlite3";
@@ -23,22 +45,8 @@ const PLAY: usize = 0;
 const NEXT_WORLD: usize = 6;
 pub(crate) const SKIN_OPTION: usize = 7;
 const CREATE: usize = 8;
-const BACK: usize = 9;
 const EXIT: usize = 10;
 
-const DEMO_EMPTY: &[(usize, &str)] = &[
-    (CREATE, "创建世界"),
-    (SKIN_OPTION, "皮肤"),
-    (EXIT, "退出游戏"),
-];
-const DEMO_WORLDS: &[(usize, &str)] = &[
-    (PLAY, "进入所选世界"),
-    (CREATE, "创建世界"),
-    (NEXT_WORLD, "切换存档"),
-    (SKIN_OPTION, "皮肤"),
-    (EXIT, "退出游戏"),
-];
-const CREATE_ROWS: &[(usize, &str)] = &[(CREATE, "创建并进入"), (BACK, "返回")];
 const DEVELOPER: &[(usize, &str)] = &[
     (0, "Play selected world"),
     (1, "Debug selected world"),
@@ -89,10 +97,17 @@ struct Launcher {
     session: Option<App>,
     audio: Option<WorldAudio>,
     developer: bool,
-    worlds: Vec<PathBuf>,
+    worlds: Vec<WorldEntry>,
     active_world: Option<PathBuf>,
-    seed_input: Option<String>,
+    screen: Screen,
+    name: Edit,
+    seed: Edit,
+    field: Field,
+    composition: String,
+    confirm_delete: bool,
+    last_click: Option<(usize, Instant)>,
     selected: usize,
+    first: usize,
     option: usize,
     skin: PlayerSkin,
     cursor: Option<PhysicalPosition<f64>>,
@@ -103,8 +118,13 @@ struct Launcher {
 
 impl Launcher {
     fn new(developer: bool) -> Self {
-        let worlds = world_paths(developer);
-        let initial = if worlds.is_empty() { CREATE } else { PLAY };
+        let (worlds, notice) = match scan(Path::new(world_root(developer)), developer) {
+            Ok(worlds) => (worlds, String::new()),
+            Err(error) => {
+                eprintln!("Could not list worlds: {error}");
+                (Vec::new(), "无法读取世界列表".into())
+            }
+        };
         Self {
             window: None,
             session: None,
@@ -112,94 +132,288 @@ impl Launcher {
             developer,
             worlds,
             active_world: None,
-            seed_input: None,
+            screen: Screen::List,
+            name: Edit::default(),
+            seed: Edit::default(),
+            field: Field::Name,
+            composition: String::new(),
+            confirm_delete: false,
+            last_click: None,
             selected: 0,
-            option: initial,
+            first: 0,
+            option: PLAY,
             skin: PlayerSkin::Explorer,
             cursor: None,
-            notice: String::new(),
+            notice,
             modifiers: ModifiersState::empty(),
             failure: None,
         }
     }
 
-    fn rows(&self) -> &'static [(usize, &'static str)] {
-        if self.seed_input.is_some() {
-            CREATE_ROWS
-        } else if self.developer {
-            DEVELOPER
-        } else if self.worlds.is_empty() {
-            DEMO_EMPTY
+    fn view(&self) -> View<'_> {
+        View {
+            worlds: &self.worlds,
+            selected: self.selected,
+            first: self.first,
+            skin: self.skin.label(),
+            notice: &self.notice,
+            dialog: match self.screen {
+                Screen::List => Dialog::None,
+                Screen::Create | Screen::Rename => Dialog::Edit {
+                    name: &self.name,
+                    seed: (self.screen == Screen::Create).then_some(&self.seed),
+                    focus: self.field,
+                    composition: &self.composition,
+                },
+                Screen::Delete => Dialog::Delete {
+                    name: self
+                        .worlds
+                        .get(self.selected)
+                        .map_or("", |world| world.name.as_str()),
+                    confirm_focused: self.confirm_delete,
+                },
+            },
+        }
+    }
+
+    fn selected_world(&self) -> Option<&WorldEntry> {
+        self.worlds.get(self.selected)
+    }
+
+    fn select_world(&mut self, index: usize) {
+        self.selected = index.min(self.worlds.len().saturating_sub(1));
+        self.first = self.selected / PAGE_SIZE * PAGE_SIZE;
+        self.notice.clear();
+    }
+
+    fn refresh_worlds(&mut self, preferred: Option<&Path>) {
+        match scan(Path::new(world_root(self.developer)), self.developer) {
+            Ok(worlds) => {
+                self.worlds = worlds;
+                let index = preferred
+                    .and_then(|path| self.worlds.iter().position(|world| world.path == path))
+                    .unwrap_or(self.selected);
+                self.select_world(index);
+            }
+            Err(error) => self.fail("无法刷新世界列表", &error),
+        }
+    }
+
+    fn fail(&mut self, notice: &str, error: &dyn std::fmt::Display) {
+        eprintln!("{notice}: {error}");
+        self.notice = notice.into();
+    }
+
+    fn ime_rect(&self) -> Option<crate::catalog::Rect> {
+        let size = self.window.as_ref()?.renderer.size();
+        matches!(self.screen, Screen::Create | Screen::Rename)
+            .then(|| Layout::new(size).field(self.field))
+    }
+
+    fn sync_ime(&self) {
+        let Some(loaded) = &self.window else { return };
+        let rect = self.ime_rect();
+        loaded.window.set_ime_allowed(rect.is_some());
+        if let Some([x, y, w, h]) = rect {
+            loaded.window.set_ime_cursor_area(
+                PhysicalPosition::new(x.round() as i32, y.round() as i32),
+                PhysicalSize::new(w.round() as u32, h.round() as u32),
+            );
+        }
+    }
+
+    fn show(&mut self, screen: Screen) {
+        self.screen = screen;
+        self.field = Field::Name;
+        self.confirm_delete = false;
+        self.composition.clear();
+        self.notice.clear();
+        self.last_click = None;
+        self.sync_ime();
+    }
+
+    fn focused_edit(&mut self) -> &mut Edit {
+        match self.field {
+            Field::Name => &mut self.name,
+            Field::Seed => &mut self.seed,
+        }
+    }
+
+    fn insert_text(&mut self, text: &str) {
+        let limit = match self.field {
+            Field::Name => WORLD_NAME_LIMIT,
+            Field::Seed => SEED_LIMIT,
+        };
+        if self.focused_edit().insert_text(text, limit) {
+            self.notice.clear();
+        }
+    }
+
+    fn name_available(&self, name: &str, skip: Option<&Path>) -> bool {
+        let folded = name.to_lowercase();
+        !self
+            .worlds
+            .iter()
+            .any(|world| Some(world.path.as_path()) != skip && world.name.to_lowercase() == folded)
+    }
+
+    fn start_create(&mut self) {
+        let name = if self.name_available("新世界", None) {
+            "新世界".to_owned()
         } else {
-            DEMO_WORLDS
-        }
+            (2..)
+                .map(|n| format!("新世界 {n}"))
+                .find(|name| self.name_available(name, None))
+                .expect("finite set of existing names")
+        };
+        self.show(Screen::Create);
+        self.name.set(name);
+        self.name.all_selected = true;
+        self.seed.set(String::new());
     }
 
-    fn edit_seed(&mut self, text: &str) {
-        if let Some(seed) = &mut self.seed_input {
-            let spare = 48_usize.saturating_sub(seed.chars().count());
-            seed.extend(text.chars().filter(|ch| !ch.is_control()).take(spare));
-        }
-    }
-
-    fn show_seed_form(&mut self, open: bool) {
-        self.seed_input = open.then(String::new);
-        self.option = CREATE;
-        self.notice.clear();
-        if let Some(loaded) = &self.window {
-            loaded.window.set_ime_allowed(open);
-        }
-    }
-
-    fn select_world(&mut self, forward: bool) {
-        let count = self.worlds.len();
-        if count == 0 {
+    fn confirm(&mut self) {
+        if self.screen == Screen::Delete {
+            let Some(path) = self.selected_world().map(|world| world.path.clone()) else {
+                return;
+            };
+            match remove_world(&path) {
+                Ok(()) => {
+                    self.show(Screen::List);
+                    self.refresh_worlds(None);
+                    self.notice = "世界已永久删除".into();
+                }
+                Err(error) => self.fail("无法删除世界，请检查存档是否被占用及删除权限。", &error),
+            }
             return;
         }
-        self.selected = (self.selected + if forward { 1 } else { count - 1 }) % count;
-        self.notice.clear();
-    }
-
-    fn choose(&mut self, option: usize, event_loop: &ActiveEventLoop) {
-        if option == EXIT {
-            event_loop.exit();
+        let name = self.name.text.trim().to_owned();
+        if name.is_empty() {
+            self.notice = "请输入世界名称".into();
             return;
         }
+        let rename = self.screen == Screen::Rename;
+        let path = if rename {
+            self.selected_world().map(|world| world.path.clone())
+        } else {
+            None
+        };
+        if !self.name_available(&name, path.as_deref()) {
+            self.notice = "已有同名世界，请换一个名称".into();
+            return;
+        }
+        if rename {
+            let Some(path) = path else { return };
+            match WorldStore::rename(&path, &name) {
+                Ok(()) => {
+                    self.show(Screen::List);
+                    self.refresh_worlds(Some(&path));
+                    self.notice = "已保存世界名称".into();
+                }
+                Err(error) => self.fail("无法保存世界名称", &error),
+            }
+        } else if self.screen == Screen::Create {
+            self.open(CREATE, Some(&name));
+        }
+    }
+
+    fn handle_target(&mut self, target: Target, event_loop: &ActiveEventLoop) {
         if let Some(audio) = &mut self.audio {
             audio.button();
         }
-        if option == SKIN_OPTION {
-            self.skin = self.skin.next(player_skin::steve_path().is_some(), false);
-            self.notice.clear();
-            return;
+        match target {
+            Target::World(index) => {
+                let double = self
+                    .last_click
+                    .is_some_and(|(id, at)| id == index && at.elapsed() < DOUBLE_CLICK);
+                self.select_world(index);
+                self.last_click = (!double).then(|| (index, Instant::now()));
+                if double {
+                    self.open(PLAY, None);
+                }
+            }
+            Target::Previous | Target::Next => {
+                let index = if target == Target::Previous {
+                    if self.first == 0 {
+                        return;
+                    }
+                    self.first.saturating_sub(PAGE_SIZE)
+                } else {
+                    let next = self.first + PAGE_SIZE;
+                    if next >= self.worlds.len() {
+                        return;
+                    }
+                    next
+                };
+                self.last_click = None;
+                self.select_world(index);
+            }
+            Target::Play => self.open(PLAY, None),
+            Target::Create => self.start_create(),
+            Target::Rename => {
+                if let Some(name) = self.selected_world().map(|world| world.name.clone()) {
+                    self.show(Screen::Rename);
+                    self.name.set(name);
+                    self.name.all_selected = true;
+                }
+            }
+            Target::Delete => {
+                if self.selected_world().is_some() {
+                    self.show(Screen::Delete);
+                }
+            }
+            Target::Skin => {
+                self.skin = self.skin.next(player_skin::steve_path().is_some(), false);
+                self.notice.clear();
+            }
+            Target::Quit => event_loop.exit(),
+            Target::Field(field) => {
+                if self.field != field {
+                    self.field = field;
+                    self.composition.clear();
+                }
+                self.focused_edit().all_selected = false;
+                self.sync_ime();
+            }
+            Target::Back => self.show(Screen::List),
+            Target::Confirm => self.confirm(),
         }
-        if option == BACK {
-            self.show_seed_form(false);
-            return;
+    }
+
+    fn choose_developer(&mut self, option: usize, event_loop: &ActiveEventLoop) {
+        match option {
+            CREATE => self.handle_target(Target::Create, event_loop),
+            SKIN_OPTION => self.handle_target(Target::Skin, event_loop),
+            EXIT => self.handle_target(Target::Quit, event_loop),
+            NEXT_WORLD => {
+                if !self.worlds.is_empty() {
+                    self.select_world((self.selected + 1) % self.worlds.len());
+                }
+            }
+            _ => {
+                if let Some(audio) = &mut self.audio {
+                    audio.button();
+                }
+                self.open(option, None);
+            }
         }
-        if option == CREATE && self.seed_input.is_none() {
-            self.show_seed_form(true);
-            return;
-        }
-        if option == NEXT_WORLD {
-            self.select_world(true);
-            return;
-        }
+    }
+
+    fn open(&mut self, option: usize, new_name: Option<&str>) {
         let (world, seed, courtyard, runtime_lab, debug) = match option {
-            0 | 1 => (
-                self.worlds
-                    .get(self.selected)
-                    .expect("selected saved world")
-                    .clone(),
-                None,
-                false,
-                false,
-                option == 1,
-            ),
+            0 | 1 => {
+                let Some(world) = self.selected_world() else {
+                    return;
+                };
+                if !self.developer && !world.path.is_file() {
+                    self.refresh_worlds(None);
+                    self.notice = "存档已被移动或删除，请重新选择世界".into();
+                    return;
+                }
+                (world.path.clone(), None, false, false, option == 1)
+            }
             2 | 5 | 8 => {
-                let id = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default();
+                let id = stamp();
                 let world = format!(
                     "{}/{}-{}-{}.sqlite3",
                     world_root(self.developer),
@@ -214,7 +428,11 @@ impl Launcher {
                 (
                     world.into(),
                     Some(world_seed(
-                        self.seed_input.as_deref().unwrap_or_default(),
+                        if option == CREATE {
+                            &self.seed.text
+                        } else {
+                            ""
+                        },
                         id.as_nanos() as u64,
                     )),
                     false,
@@ -271,6 +489,17 @@ impl Launcher {
         };
         match open_world(options, false) {
             Ok(mut app) => {
+                if let Some(name) = new_name {
+                    let initialized = app
+                        .store
+                        .set_display_name(name)
+                        .and_then(|()| app.store.save(&app.game).map(|_| ()));
+                    if let Err(error) = initialized {
+                        self.fail("无法保存新世界", &error);
+                        return;
+                    }
+                }
+                self.show(Screen::List);
                 let loaded = self.window.take().expect("launcher window is open");
                 loaded.window.set_ime_allowed(false);
                 app.attach(loaded);
@@ -282,13 +511,142 @@ impl Launcher {
                 if let Some(audio) = &mut app.audio {
                     audio.music_context(app.game.survival().is_some());
                 }
-                self.show_seed_form(false);
                 self.active_world = Some(world);
                 self.session = Some(app);
             }
             Err(error) => {
-                eprintln!("Could not open world: {error}");
-                self.notice = error.to_string();
+                self.fail(
+                    if new_name.is_some() {
+                        "无法创建世界"
+                    } else {
+                        "无法读取该世界，请检查存档或选择其他世界。"
+                    },
+                    &error,
+                );
+            }
+        }
+    }
+
+    fn menu_key(&mut self, key: KeyCode, text: Option<&str>, event_loop: &ActiveEventLoop) {
+        if self.modifiers.alt_key() || self.modifiers.super_key() {
+            return;
+        }
+        if matches!(self.screen, Screen::Create | Screen::Rename) {
+            if self.modifiers.control_key() {
+                match key {
+                    KeyCode::KeyA => self.focused_edit().all_selected = true,
+                    KeyCode::KeyV => {
+                        #[cfg(windows)]
+                        if let Ok(text) = clipboard_win::get_clipboard::<String, _>(
+                            clipboard_win::formats::Unicode,
+                        ) {
+                            self.insert_text(&text);
+                        }
+                    }
+                    _ => (),
+                }
+                return;
+            }
+            if !self.composition.is_empty() {
+                return;
+            }
+            match key {
+                KeyCode::Escape => self.show(Screen::List),
+                KeyCode::Tab if self.screen == Screen::Create => {
+                    self.handle_target(
+                        Target::Field(if self.field == Field::Name {
+                            Field::Seed
+                        } else {
+                            Field::Name
+                        }),
+                        event_loop,
+                    );
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    self.handle_target(Target::Confirm, event_loop)
+                }
+                KeyCode::Backspace
+                | KeyCode::Delete
+                | KeyCode::ArrowLeft
+                | KeyCode::ArrowRight
+                | KeyCode::Home
+                | KeyCode::End => {
+                    if self.focused_edit().key(key) {
+                        self.notice.clear();
+                    }
+                }
+                _ => {
+                    if let Some(text) = text {
+                        self.insert_text(text);
+                    } else if self.field == Field::Seed
+                        && !self.modifiers.shift_key()
+                        && let Some(digit) = physical_seed_digit(PhysicalKey::Code(key))
+                    {
+                        self.insert_text(digit.encode_utf8(&mut [0; 4]));
+                    }
+                }
+            }
+            return;
+        }
+        if system_modifier(self.modifiers) {
+            return;
+        }
+        if self.screen == Screen::Delete {
+            match key {
+                KeyCode::Escape => self.show(Screen::List),
+                KeyCode::Tab => self.confirm_delete = !self.confirm_delete,
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    self.handle_target(
+                        if self.confirm_delete {
+                            Target::Confirm
+                        } else {
+                            Target::Back
+                        },
+                        event_loop,
+                    );
+                }
+                _ => (),
+            }
+            return;
+        }
+        if self.developer {
+            let row = DEVELOPER
+                .iter()
+                .position(|&(id, _)| id == self.option)
+                .unwrap_or_default();
+            match key {
+                KeyCode::ArrowUp => {
+                    self.option = DEVELOPER[(row + DEVELOPER.len() - 1) % DEVELOPER.len()].0
+                }
+                KeyCode::ArrowDown => self.option = DEVELOPER[(row + 1) % DEVELOPER.len()].0,
+                KeyCode::ArrowLeft => self.select_world(self.selected.saturating_sub(1)),
+                KeyCode::ArrowRight => self.select_world(self.selected + 1),
+                KeyCode::F12 => self.choose_developer(SKIN_OPTION, event_loop),
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    self.choose_developer(self.option, event_loop)
+                }
+                _ => (),
+            }
+        } else {
+            self.last_click = None;
+            match key {
+                KeyCode::ArrowUp => self.select_world(self.selected.saturating_sub(1)),
+                KeyCode::ArrowDown => self.select_world(self.selected + 1),
+                KeyCode::PageUp => self.handle_target(Target::Previous, event_loop),
+                KeyCode::PageDown => self.handle_target(Target::Next, event_loop),
+                KeyCode::F2 => self.handle_target(Target::Rename, event_loop),
+                KeyCode::Delete => self.handle_target(Target::Delete, event_loop),
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    self.handle_target(
+                        if self.worlds.is_empty() {
+                            Target::Create
+                        } else {
+                            Target::Play
+                        },
+                        event_loop,
+                    );
+                }
+                _ => (),
             }
         }
     }
@@ -299,33 +657,32 @@ impl Launcher {
             WindowEvent::CursorMoved { position, .. } => self.cursor = Some(position),
             WindowEvent::CursorLeft { .. } => self.cursor = None,
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
-            WindowEvent::Focused(false) => self.modifiers = ModifiersState::empty(),
+            WindowEvent::Focused(false) => {
+                self.modifiers = ModifiersState::empty();
+                self.last_click = None;
+                self.composition.clear();
+            }
             WindowEvent::Resized(size) => {
                 if let Some(loaded) = &mut self.window {
                     loaded.renderer.resize(size.width, size.height);
                 }
+                self.sync_ime();
             }
             WindowEvent::RedrawRequested => {
-                let rows = self.rows();
-                let Some(loaded) = &mut self.window else {
+                let Some(size) = self.window.as_ref().map(|loaded| loaded.renderer.size()) else {
                     return;
                 };
-                let world = self
-                    .worlds
-                    .get(self.selected)
-                    .and_then(|path| path.file_stem())
-                    .map(|name| name.to_string_lossy())
-                    .unwrap_or_default();
-                let overlay = hud::launcher(
-                    loaded.renderer.size(),
-                    &world,
-                    rows,
-                    self.seed_input.as_deref(),
-                    self.option,
-                    &self.notice,
-                    self.skin,
-                );
-                if let Err(error) = loaded.renderer.draw_menu(&overlay) {
+                let overlay = if self.developer && self.screen == Screen::List {
+                    let name = self
+                        .selected_world()
+                        .map_or("", |world| world.name.as_str());
+                    hud::launcher(size, name, DEVELOPER, self.option, &self.notice, self.skin)
+                } else {
+                    world_menu::draw(size, &self.view(), self.cursor)
+                };
+                if let Some(loaded) = &mut self.window
+                    && let Err(error) = loaded.renderer.draw_menu(&overlay)
+                {
                     self.failure = Some(error.to_string());
                     event_loop.exit();
                 }
@@ -336,66 +693,59 @@ impl Launcher {
                 button: MouseButton::Left,
                 ..
             } => {
-                if let (Some(position), Some(loaded)) = (self.cursor, &self.window)
-                    && let Some(option) = hud::launcher_hit(
-                        loaded.renderer.size(),
-                        self.rows(),
-                        self.seed_input.is_some(),
-                        position.x,
-                        position.y,
-                    )
-                {
-                    self.option = option;
-                    self.choose(option, event_loop);
+                if let (Some(position), Some(loaded)) = (self.cursor, &self.window) {
+                    let size = loaded.renderer.size();
+                    if self.developer && self.screen == Screen::List {
+                        if let Some(option) =
+                            hud::launcher_hit(size, DEVELOPER, position.x, position.y)
+                        {
+                            self.option = option;
+                            self.choose_developer(option, event_loop);
+                        }
+                    } else if let Some(target) = Layout::new(size).target_at(&self.view(), position)
+                    {
+                        self.handle_target(target, event_loop);
+                    }
                 }
             }
-            WindowEvent::Ime(Ime::Commit(text)) => self.edit_seed(&text),
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed
-                    && !event.repeat
-                    && !system_modifier(self.modifiers) =>
+            WindowEvent::MouseWheel { delta, .. }
+                if !self.developer && self.screen == Screen::List =>
             {
-                let rows = self.rows();
-                let row = rows
-                    .iter()
-                    .position(|&(id, _)| id == self.option)
-                    .unwrap_or_default();
-                match event.physical_key {
-                    PhysicalKey::Code(KeyCode::Escape) if self.seed_input.is_some() => {
-                        self.show_seed_form(false)
+                if let (Some(position), Some(loaded)) = (self.cursor, &self.window)
+                    && Layout::new(loaded.renderer.size()).over_list(position)
+                {
+                    let y = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                    };
+                    if y != 0.0 {
+                        self.handle_target(
+                            if y > 0.0 {
+                                Target::Previous
+                            } else {
+                                Target::Next
+                            },
+                            event_loop,
+                        );
                     }
-                    PhysicalKey::Code(KeyCode::Escape) => (),
-                    PhysicalKey::Code(KeyCode::ArrowUp) => {
-                        self.option = rows[(row + rows.len() - 1) % rows.len()].0
+                }
+            }
+            WindowEvent::Ime(ime) if matches!(self.screen, Screen::Create | Screen::Rename) => {
+                match ime {
+                    Ime::Preedit(text, _) => self.composition = text.chars().take(96).collect(),
+                    Ime::Commit(text) => {
+                        self.composition.clear();
+                        self.insert_text(&text);
                     }
-                    PhysicalKey::Code(KeyCode::ArrowDown) => {
-                        self.option = rows[(row + 1) % rows.len()].0
-                    }
-                    PhysicalKey::Code(KeyCode::ArrowLeft) if self.seed_input.is_none() => {
-                        self.select_world(false)
-                    }
-                    PhysicalKey::Code(KeyCode::ArrowRight) if self.seed_input.is_none() => {
-                        self.select_world(true)
-                    }
-                    PhysicalKey::Code(KeyCode::Enter) => self.choose(self.option, event_loop),
-                    PhysicalKey::Code(KeyCode::F12) if self.seed_input.is_none() => {
-                        self.choose(SKIN_OPTION, event_loop)
-                    }
-                    PhysicalKey::Code(KeyCode::Backspace) if self.seed_input.is_some() => {
-                        self.seed_input.as_mut().unwrap().pop();
-                    }
-                    _ => {
-                        if let Some(digit) = physical_seed_digit(event.physical_key)
-                            && !self.modifiers.shift_key()
-                            && let Some(seed) = &mut self.seed_input
-                        {
-                            if seed.chars().count() < 48 {
-                                seed.push(digit);
-                            }
-                        } else if let Some(text) = event.text.as_ref() {
-                            self.edit_seed(text);
-                        }
-                    }
+                    Ime::Disabled => self.composition.clear(),
+                    Ime::Enabled => (),
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed && !event.repeat =>
+            {
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    self.menu_key(key, event.text.as_deref(), event_loop);
                 }
             }
             _ => {}
@@ -458,13 +808,9 @@ impl ApplicationHandler for Launcher {
                 }
                 self.session = None;
                 let selected = self.active_world.take();
-                self.worlds = world_paths(self.developer);
-                self.selected = self
-                    .worlds
-                    .iter()
-                    .position(|world| Some(world) == selected.as_ref())
-                    .unwrap_or_default();
-                self.option = if self.worlds.is_empty() { CREATE } else { PLAY };
+                self.refresh_worlds(selected.as_deref());
+                self.option = PLAY;
+                self.cursor = None;
                 event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
             }
         }
@@ -473,32 +819,6 @@ impl ApplicationHandler for Launcher {
 
 fn world_root(developer: bool) -> &'static str {
     if developer { "worlds" } else { "worlds/demo" }
-}
-
-fn world_paths(developer: bool) -> Vec<PathBuf> {
-    saved_worlds(Path::new(world_root(developer)), developer)
-}
-
-fn saved_worlds(root: &Path, developer: bool) -> Vec<PathBuf> {
-    let default = root.join("survival-p2.sqlite3");
-    let mut paths: Vec<_> = root
-        .read_dir()
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("sqlite3"))
-        })
-        .filter(|path| !developer || path != &default)
-        .collect();
-    paths.sort();
-    if developer {
-        paths.insert(0, default);
-    }
-    paths
 }
 
 pub(crate) fn run(developer: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -522,10 +842,51 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("native-launcher-empty-{}", std::process::id()));
         assert_eq!(
-            saved_worlds(&root, true),
-            [root.join("survival-p2.sqlite3")]
+            scan(&root, true).unwrap()[0].path,
+            root.join("survival-p2.sqlite3")
         );
-        assert!(saved_worlds(&root, false).is_empty());
+        assert!(scan(&root, false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rename_preserves_world_data_and_delete_only_removes_the_selected_closed_save() {
+        let root = std::env::temp_dir().join(format!(
+            "native-world-menu-{}-{}",
+            std::process::id(),
+            stamp().as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("cabin.sqlite3");
+        let other = root.join("other.sqlite3");
+        let mut store = WorldStore::open(&path).unwrap();
+        let game = engine_core::Game::courtyard();
+        store.set_display_name("河边营地").unwrap();
+        store.save(&game).unwrap();
+        WorldStore::open(&other).unwrap().save(&game).unwrap();
+        assert!(remove_world(&path).is_err());
+        assert!(path.exists());
+        drop(store);
+
+        assert!(WorldStore::rename(&path, "  ").is_err());
+        WorldStore::rename(&path, "  林间营地  ").unwrap();
+        assert_eq!(
+            WorldStore::display_name(&path).unwrap().as_deref(),
+            Some("林间营地")
+        );
+        let mut reopened = WorldStore::open(&path).unwrap();
+        assert_eq!(
+            reopened.load().unwrap().unwrap().snapshot(),
+            game.snapshot()
+        );
+        drop(reopened);
+
+        remove_world(&path).unwrap();
+        assert!(!path.exists());
+        let worlds = scan(&root, false).unwrap();
+        assert_eq!(worlds.len(), 1);
+        assert_eq!(worlds[0].path, other);
+        remove_world(&other).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]

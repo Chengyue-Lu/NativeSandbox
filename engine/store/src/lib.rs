@@ -8,7 +8,7 @@ use engine_core::{
     AIR, BlockPosition, BlockState, FiniteWaterSnapshot, FluidState, Game, GameSnapshot, Player,
     SectionPosition, StreamState, Survival, block_name, block_state,
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 type StoreResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -110,7 +110,77 @@ pub struct SaveStats {
     pub elapsed_us: u64,
 }
 
+pub const WORLD_NAME_LIMIT: usize = 48;
+
+fn write_world_name(connection: &mut Connection, name: &str) -> StoreResult<()> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.chars().count() > WORLD_NAME_LIMIT
+        || name.chars().any(char::is_control)
+    {
+        return Err("invalid world name".into());
+    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS world_name (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            name TEXT NOT NULL
+        );",
+    )?;
+    transaction.execute(
+        "INSERT INTO world_name VALUES (1, ?1)
+         ON CONFLICT (singleton) DO UPDATE SET name=excluded.name",
+        [name],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
 impl WorldStore {
+    pub fn display_name(path: &Path) -> StoreResult<Option<String>> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let has_name: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='world_name')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_name {
+            return Ok(None);
+        }
+        Ok(connection
+            .query_row("SELECT name FROM world_name WHERE singleton=1", [], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_display_name(&mut self, name: &str) -> StoreResult<()> {
+        write_world_name(&mut self.connection, name)
+    }
+
+    pub fn rename(path: &Path, name: &str) -> StoreResult<()> {
+        let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        connection.busy_timeout(Duration::from_millis(300))?;
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if !(1..=SCHEMA_VERSION).contains(&version) {
+            return Err("file is not a supported Native Sandbox world".into());
+        }
+        write_world_name(&mut connection, name)
+    }
+
+    /// Close out the SQLite journal before deleting a save.
+    pub fn prepare_delete(path: &Path) -> StoreResult<()> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        connection.busy_timeout(Duration::from_millis(300))?;
+        let journal: String =
+            connection.query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))?;
+        if journal != "delete" {
+            return Err("the world is busy".into());
+        }
+        connection.close().map_err(|(_, error)| error)?;
+        Ok(())
+    }
+
     pub fn open(path: &Path) -> StoreResult<Self> {
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(3))?;
