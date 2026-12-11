@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use engine_core::{AIR, BlockState, Game, Player, content::*};
+use engine_core::{AIR, BlockState, DenseSection, Game, Player, SectionPosition, content::*};
 use engine_store::{
     MAP_MARKER_NAME_LEN, MAP_MARKER_NOTE_LEN, MAP_TILE_BYTES, MapArchive, MapMarker,
     MapMarkerChanges, MapTile,
@@ -24,6 +24,7 @@ const SURVEY_RADIUS: i32 = 48;
 struct Surface {
     state: BlockState,
     y: i32,
+    preview: bool,
 }
 
 pub(crate) struct Cartography {
@@ -112,7 +113,12 @@ impl Cartography {
         self.markers_dirty = false;
     }
 
-    pub fn observe(&mut self, game: &Game, nearby_change: bool) {
+    pub fn observe(
+        &mut self,
+        game: &Game,
+        preview_pages: &BTreeMap<SectionPosition, DenseSection>,
+        nearby_change: bool,
+    ) {
         self.resurvey |= nearby_change;
         let center = player_xz(game.player()).map(|coordinate| coordinate.floor() as i32);
         let tick = game.tick();
@@ -129,21 +135,39 @@ impl Cartography {
         let max = center.map(|coordinate| (coordinate + SURVEY_RADIUS + 1).div_euclid(TILE_EDGE));
         let world = game.world();
         let mut columns = BTreeMap::<[i32; 2], Vec<_>>::new();
-        for section in world.section_positions() {
-            let [x, _, z] = section.coordinates();
-            if (min[0]..=max[0]).contains(&x) && (min[1]..=max[1]).contains(&z) {
-                columns.entry([x, z]).or_default().push(section);
+        let inside = |position: SectionPosition| {
+            let [x, _, z] = position.coordinates();
+            (min[0]..=max[0]).contains(&x) && (min[1]..=max[1]).contains(&z)
+        };
+        for position in world
+            .section_positions()
+            .filter(|&position| inside(position))
+        {
+            let [x, _, z] = position.coordinates();
+            let section = world.section(position).expect("a resident section");
+            columns
+                .entry([x, z])
+                .or_default()
+                .push((position, section, false));
+        }
+        for (&position, page) in preview_pages {
+            if inside(position) && world.section(position).is_none() {
+                let [x, _, z] = position.coordinates();
+                columns
+                    .entry([x, z])
+                    .or_default()
+                    .push((position, page, true));
             }
         }
         let surfaces: BTreeMap<_, _> = columns
             .into_iter()
-            .map(|(key, sections)| {
+            .map(|(key, mut sections)| {
+                sections.sort_unstable_by_key(|&(position, _, _)| position.coordinates()[1]);
                 let mut surface = [None; TILE_COLUMNS];
                 let mut missing = TILE_COLUMNS;
-                for position in sections.into_iter().rev() {
-                    let section = world.section_states(position).expect("a resident section");
+                for (position, section, preview) in sections.into_iter().rev() {
                     let base = position.origin().0[1];
-                    for (offset, state) in section.enumerate().rev() {
+                    for (offset, &state) in section.states().iter().enumerate().rev() {
                         let column = offset % TILE_COLUMNS;
                         if surface[column].is_none()
                             && state != AIR
@@ -153,6 +177,7 @@ impl Cartography {
                             surface[column] = Some(Surface {
                                 state,
                                 y: base + (offset / TILE_COLUMNS) as i32,
+                                preview,
                             });
                             missing -= 1;
                         }
@@ -175,6 +200,11 @@ impl Cartography {
             let mut changed = false;
             for (i, &column) in surface.iter().enumerate() {
                 let Some(column) = column else { continue };
+                let offset = i * 4;
+                // Keep surveyed edits until the live column is available again.
+                if column.preview && tile[offset + 3] != 0 {
+                    continue;
+                }
                 let [x, z] = [
                     key[0] * TILE_EDGE + i as i32 % TILE_EDGE,
                     key[1] * TILE_EDGE + i as i32 / TILE_EDGE,
@@ -190,7 +220,6 @@ impl Cartography {
                 let [r, g, b] =
                     surface_color(column.state).map(|channel| (f32::from(channel) * shade) as u8);
                 let pixel = [r, g, b, 255];
-                let offset = i * 4;
                 if tile[offset..offset + 4] != pixel {
                     tile[offset..offset + 4].copy_from_slice(&pixel);
                     changed = true;
@@ -590,7 +619,7 @@ impl Minimap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_core::{SECTION_BLOCKS, SectionPosition};
+    use engine_core::{SECTION_BLOCKS, SectionIndex, SectionStorage};
 
     #[test]
     fn survey_keeps_old_terrain_and_only_adds_nearby_columns() {
@@ -601,7 +630,7 @@ mod tests {
         fixture.sections.insert(far, shoreline);
         let game = Game::restore(fixture).unwrap();
         let mut map = Cartography::new(MapArchive::default());
-        map.observe(&game, false);
+        map.observe(&game, &BTreeMap::new(), false);
         assert!(map.tiles.contains_key(&[0, 0]));
         assert!(!map.tiles.contains_key(&[-5, 0]));
 
@@ -609,9 +638,41 @@ mod tests {
         fixture.player.feet = [-79.5, 1.0, 0.5];
         fixture.tick = 10;
         let travelled = Game::restore(fixture).unwrap();
-        map.observe(&travelled, false);
+        map.observe(&travelled, &BTreeMap::new(), false);
         assert!(map.tiles.contains_key(&[0, 0]));
         assert_eq!(&map.tiles[&[-5, 0]][..4], &[202, 175, 120, 255]);
+    }
+
+    #[test]
+    fn preview_fills_unloaded_map_cells_without_overwriting_known_or_live_terrain() {
+        let game = Game::runtime_lab();
+        let mut initial = game.snapshot();
+        initial.player.feet = [0.5, 1.0, 0.5];
+        let live = SectionPosition::new([1, 0, 0]).unwrap();
+        let unloaded = SectionPosition::new([2, 0, 0]).unwrap();
+        let mut ground = vec![AIR; SECTION_BLOCKS];
+        ground[..TILE_COLUMNS].fill(SAND);
+        initial.sections.insert(live, ground);
+        initial.sections.remove(&unloaded);
+        let game = Game::restore(initial).unwrap();
+
+        let mut preview = DenseSection::default();
+        let mut other = DenseSection::default();
+        for index in SectionIndex::all().take(TILE_COLUMNS) {
+            preview.set(index, GRASS);
+            other.set(index, GRASS);
+        }
+        let pages = BTreeMap::from([(live, preview), (unloaded, other)]);
+        let mut archive = MapArchive::default();
+        let mut stored = [0; MAP_TILE_BYTES];
+        stored[..4].copy_from_slice(&[1, 2, 3, 255]);
+        archive.tiles.insert([2, 0], stored);
+        let mut map = Cartography::new(archive);
+        map.observe(&game, &pages, true);
+        assert_eq!(map.pixel([17, 1]), [202, 175, 120, 255]);
+        assert_eq!(map.pixel([32, 0]), [1, 2, 3, 255]);
+        assert_eq!(map.pixel([33, 0]), [99, 133, 78, 255]);
+        assert_eq!(map.pixel([47, 15]), [0; 4]);
     }
 
     #[test]

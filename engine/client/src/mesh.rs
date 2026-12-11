@@ -441,6 +441,10 @@ impl MeshWorker {
         ))
     }
 
+    pub fn preview_pages(&self) -> &BTreeMap<SectionPosition, DenseSection> {
+        &self.preview_pages
+    }
+
     pub fn finish_entry(&mut self) {
         self.entry_targets = None;
     }

@@ -468,7 +468,7 @@ DX12 实机完成三种材质间的步行、疾跑和短跳，Windows 进程回�
 
 按 `M` 打开北朝上的大地图，白色箭头表示玩家位置和朝向。左键拖动，滚轮以鼠标位置为中心缩放，`R` 回到玩家位置。右键添加或编辑标记，左键点击标记可选中，点击侧栏可定位。标记选中时，`E` 编辑，`Enter` 居中，`Delete` 删除。关闭编辑后用 `M` 或 `Esc` 返回游戏。
 
-地图采样玩家约 48 格半径内已驻留的地表，按方块类型和高差着色。拖动和缩放读取已记录的地表，世界继续按原有规则加载。地表图块、命名标记、备注和当前选中项跟随 SQLite 世界一起保存。旧存档的单点在首次打开时显示为可改名的 Waypoint。侧栏显示选中位置、距离和已探索的地质群系。地质世界实走 16.94 格后，记录的地表从 5,762 列增至 7,907 列。实机核对了拖动位移、缩放锚点和标记重开，工作区 152 项测试通过。 [地图实拍](artifacts/runs/world-map-2026-12-10/map-review.png) · [实机数据](artifacts/runs/world-map-2026-12-10/verified.json) · [Xaero's World Map](https://www.curseforge.com/minecraft/mc-mods/xaeros-world-map) · [JourneyMap 大地图](https://teamjm.github.io/journeymap-docs/latest/client/full-screen-map/)
+地图记录玩家半径 48 格内的地表，按方块类型和高差着色。采样优先读取已加载地形，入场时复用渲染已经准备好的地形预览补齐空白，已记录的地图随实际世界刷新。拖动和缩放读取已记录的地表，世界继续按原有规则加载。地表图块、命名标记、备注和当前选中项跟随 SQLite 世界一起保存。旧存档的单点在首次打开时显示为可改名的 Waypoint。侧栏显示选中位置、距离和已探索的地质群系。地质世界实走 16.94 格后，记录的地表从 5,762 列增至 7,907 列。实机核对了拖动位移、缩放锚点和标记重开，工作区 152 项测试通过。 [地图实拍](artifacts/runs/world-map-2026-12-10/map-review.png) · [实机数据](artifacts/runs/world-map-2026-12-10/verified.json) · [Xaero's World Map](https://www.curseforge.com/minecraft/mc-mods/xaeros-world-map) · [JourneyMap 大地图](https://teamjm.github.io/journeymap-docs/latest/client/full-screen-map/)
 
 种子 1122 的实走回放从河岸营地 [8, 17] 前往林地第一块洋葱田 [81, 20]，创建两个中文标记，按营地坐标步行返回。SQLite 重开保留 56 张地图图块、两个标记及两项 T0 结业成果。标记交互参考 JourneyMap，复用现有界面字形，无新增素材。 [路线与重开](artifacts/runs/t0-waypoints-2026-12-10/README.md) · [Farming 定位实拍](artifacts/runs/t0-waypoints-2026-12-10/waypoint-handoff.png) · [JourneyMap 标记管理](https://journeymap.readthedocs.io/en/latest/client/waypoints/)
 

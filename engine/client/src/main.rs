@@ -1001,6 +1001,8 @@ impl App {
                 pause::ENTRY_RADIUS * engine_core::SECTION_EDGE as u32
             );
             self.mesh.finish_entry();
+            self.map
+                .observe(&self.game, self.mesh.preview_pages(), true);
             self.entry_capture = true;
         }
         let hit = self.game.aim();
@@ -1728,6 +1730,7 @@ impl App {
         if self.profile.is_none() && self.game.survival().is_some() {
             self.map.observe(
                 &self.game,
+                self.mesh.preview_pages(),
                 !step.changed_sections.is_empty() || !step.added_sections.is_empty(),
             );
         }
@@ -2302,7 +2305,8 @@ impl App {
     }
 
     fn open_map_at(&mut self, target: Option<BlockPosition>) {
-        self.map.observe(&self.game, false);
+        self.map
+            .observe(&self.game, self.mesh.preview_pages(), false);
         let mut view = MapView::new(self.game.player(), self.input.captured);
         if let Some(BlockPosition([x, _, z])) = target {
             if let Some(position) = self.map.marker_near([x, z])
