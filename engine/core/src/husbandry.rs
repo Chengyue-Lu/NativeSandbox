@@ -8,6 +8,7 @@ use crate::{
 };
 
 pub(crate) const CAPACITY: u8 = 100;
+const TROUGH_PORTIONS: u16 = 4;
 
 pub(crate) fn is_empty_bucket(value: &u8) -> bool {
     *value == 0
@@ -42,12 +43,18 @@ impl FeedFamily {
         }
     }
 
-    pub(crate) fn ration(item: Item) -> Option<(Self, u8)> {
+    pub(crate) fn ration(item: Item) -> Option<Self> {
         match item {
-            Item::HayBundle => Some((Self::Hay, CAPACITY)),
-            Item::Wheat | Item::Rice => Some((Self::Grain, 25)),
-            Item::Potato | Item::Carrot => Some((Self::Mash, 25)),
+            Item::HayBundle => Some(Self::Hay),
+            Item::Wheat | Item::Rice => Some(Self::Grain),
+            Item::Potato | Item::Carrot => Some(Self::Mash),
             _ => None,
+        }
+    }
+    pub fn portion_points(self) -> u16 {
+        match self {
+            Self::Hay => u16::from(CAPACITY),
+            Self::Grain | Self::Mash => 25,
         }
     }
 }
@@ -55,12 +62,12 @@ impl FeedFamily {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TroughContents {
-    Water(u8),
-    Feed { family: FeedFamily, points: u8 },
+    Water(u16),
+    Feed { family: FeedFamily, points: u16 },
 }
 
 impl TroughContents {
-    pub fn points(self) -> u8 {
+    pub fn points(self) -> u16 {
         match self {
             Self::Water(points) | Self::Feed { points, .. } => points,
         }
@@ -73,15 +80,34 @@ impl TroughContents {
         }
     }
 
+    pub fn portion_points(self) -> u16 {
+        match self {
+            Self::Water(_) => u16::from(CAPACITY),
+            Self::Feed { family, .. } => family.portion_points(),
+        }
+    }
+
+    pub fn capacity(self) -> u16 {
+        TROUGH_PORTIONS * self.portion_points()
+    }
+
+    pub(crate) fn replenish(self) -> Option<Self> {
+        let portion = self.portion_points();
+        let capacity = self.capacity();
+        let room = capacity - self.points();
+        (room >= portion.div_ceil(2))
+            .then(|| self.with_points(capacity.min(self.points() + portion)))
+    }
+
     pub(crate) fn valid_for(self, state: BlockState) -> bool {
-        (1..=CAPACITY).contains(&self.points())
+        (1..=self.capacity()).contains(&self.points())
             && matches!(
                 (self, state),
                 (Self::Water(_), content::WATER_TROUGH) | (Self::Feed { .. }, content::FEED_TROUGH)
             )
     }
 
-    fn with_points(self, points: u8) -> Self {
+    fn with_points(self, points: u16) -> Self {
         match self {
             Self::Water(_) => Self::Water(points),
             Self::Feed { family, .. } => Self::Feed { family, points },
@@ -147,7 +173,7 @@ impl Troughs {
     pub fn valid(&self, world: &World<DenseSection>) -> bool {
         self.stocks.windows(2).all(|pair| pair[0].0 < pair[1].0)
             && self.stocks.iter().all(|&(at, contents)| {
-                (1..=CAPACITY).contains(&contents.points())
+                (1..=contents.capacity()).contains(&contents.points())
                     && world
                         .block(at)
                         .is_none_or(|state| contents.valid_for(state))
@@ -159,7 +185,7 @@ impl Troughs {
         for &at in cells {
             if let Some(contents) = self.at(at) {
                 let total = &mut quantities[contents.bin()];
-                *total = total.saturating_add(u16::from(contents.points()));
+                *total = total.saturating_add(contents.points());
             }
         }
         quantities
@@ -182,13 +208,47 @@ impl Troughs {
         for &at in cells {
             let Some(stock) = self.at(at) else { continue };
             let request = &mut unserved[stock.bin()];
-            let taken = (*request).min(u16::from(stock.points())) as u8;
+            let taken = (*request).min(stock.points());
             if taken != 0 {
-                *request -= u16::from(taken);
+                *request -= taken;
                 let remainder = stock.points() - taken;
                 self.set(at, (remainder != 0).then_some(stock.with_points(remainder)));
             }
         }
         supplies
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trough_accepts_one_portion_when_space_is_at_least_half() {
+        let mut water = TroughContents::Water(0);
+        for filled in [100, 200, 300, 400] {
+            water = water.replenish().unwrap();
+            assert_eq!(water, TroughContents::Water(filled));
+        }
+        assert!(water.replenish().is_none());
+        assert_eq!(
+            TroughContents::Water(299).replenish(),
+            Some(TroughContents::Water(399))
+        );
+        assert_eq!(
+            TroughContents::Water(350).replenish(),
+            Some(TroughContents::Water(400))
+        );
+        assert!(TroughContents::Water(351).replenish().is_none());
+
+        for family in FeedFamily::ALL {
+            let content = |points| TroughContents::Feed { family, points };
+            let unit = family.portion_points();
+            let capacity = content(0).capacity();
+            assert_eq!(content(0).replenish(), Some(content(unit)));
+            let tail = capacity - unit.div_ceil(2);
+            assert_eq!(content(tail).replenish(), Some(content(capacity)));
+            assert!(content(tail + 1).replenish().is_none());
+        }
     }
 }

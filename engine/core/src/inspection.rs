@@ -173,11 +173,20 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         let water = state == content::WATER_TROUGH;
         view.details.push(InspectionDetail::Ratio {
             label: stock.map_or(
-                if water { "水量" } else { "空食槽" },
+                if water { "水量" } else { "口粮份数" },
                 crate::TroughContents::label,
             ),
             current: stock.map_or(0, |stock| u32::from(stock.points())),
-            maximum: u32::from(crate::husbandry::CAPACITY),
+            maximum: stock.map_or_else(
+                || {
+                    if water {
+                        u32::from(crate::TroughContents::Water(0).capacity())
+                    } else {
+                        4
+                    }
+                },
+                |stock| u32::from(stock.capacity()),
+            ),
         });
         if expanded && let Some(mode) = mode {
             if let Some(pen) = mode.husbandry_at(game.world(), at, game.tick()) {
@@ -189,10 +198,7 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
                 if let Some(stock) = stock
                     && need > 0
                 {
-                    view.text(format!(
-                        "本槽可供约 {} 分钟",
-                        u16::from(stock.points()) / need
-                    ));
+                    view.text(format!("本槽可供约 {} 分钟", stock.points() / need));
                 }
                 if pen.needs.iter().all(|&num| num == 0) {
                     view.text("圈内暂无已驯养动物");

@@ -1787,8 +1787,8 @@ pub enum ItemDetail {
     JarContents(crate::camp::WaterPortions),
     Quantity {
         label: &'static str,
-        current: u8,
-        maximum: u8,
+        current: u16,
+        maximum: u16,
     },
 }
 
@@ -1887,13 +1887,13 @@ impl Stack {
                 .then_some(ItemDetail::JarContents(self.attributes.water)),
             (self.item == Item::WoodenBucket).then_some(ItemDetail::Quantity {
                 label: "水量",
-                current: self.bucket_water(),
-                maximum: crate::husbandry::CAPACITY,
+                current: u16::from(self.bucket_water()),
+                maximum: u16::from(crate::husbandry::CAPACITY),
             }),
             self.trough_stock().map(|stock| ItemDetail::Quantity {
                 label: stock.label(),
                 current: stock.points(),
-                maximum: crate::husbandry::CAPACITY,
+                maximum: stock.capacity(),
             }),
         ]
         .into_iter()

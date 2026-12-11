@@ -1979,6 +1979,7 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     let feed = BlockPosition([5, 1, 7]);
     let water = BlockPosition([8, 1, 7]);
     let source = BlockPosition([1, 0, 8]);
+    let refill = BlockPosition([2, 0, 8]);
     let mut fixture = Game::stone_age_world(1122).snapshot();
     fixture.stream = None;
     fixture.sections.clear();
@@ -1998,6 +1999,7 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     }
     cells[table.split().1.offset()] = CRAFTING_TABLE;
     cells[source.split().1.offset()] = SPRING;
+    cells[refill.split().1.offset()] = SPRING;
     fixture.sections.insert(gate.split().0, cells);
     fixture.player.feet = [6.5, 1.0, 7.5];
     let mut survival = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
@@ -2244,11 +2246,24 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
         98
     );
     look(&mut game, water, 0.25, false);
+    action(
+        &mut game,
+        SurvivalAction::Load(bucket),
+        "装满木提桶后再补水",
+    );
+    let mut view = game.snapshot();
+    view.player.feet = [2.5, 1.0, 10.0];
+    view.player.yaw = 0.0;
+    view.player.pitch = (0.72 - view.player.eye()[1]).atan2(1.5);
+    game = Game::restore(view).unwrap();
+    assert_eq!(game.water_target(), Some(refill));
+    action(&mut game, SurvivalAction::Load(bucket), "木提桶已装满水");
+    look(&mut game, water, 0.25, false);
     action(&mut game, SurvivalAction::Load(bucket), "已向水槽补水");
     until(&mut game, 7_200);
     assert_eq!(game.survival().unwrap().animals().len(), 3);
     until(&mut game, 8_400);
-    assert_eq!(provision(&game, water), 88);
+    assert_eq!(provision(&game, water), 90);
     assert_eq!(provision(&game, feed), 86);
     let young = game
         .survival()

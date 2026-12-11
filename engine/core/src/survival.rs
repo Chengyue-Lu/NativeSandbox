@@ -31,7 +31,7 @@ use crate::{
     fire::{self, FireActivity, FireTicks},
     fluid::{FluidActivity, FluidTicks},
     gravity::SandTicks,
-    husbandry::{CAPACITY as TROUGH_CAPACITY, FeedFamily, TroughContents, Troughs},
+    husbandry::{CAPACITY as BUCKET_CAPACITY, FeedFamily, TroughContents, Troughs},
     inventory_port::step_hoppers,
     kiln::{Kiln, KilnChange, KilnView},
     nutrition::{self, Nutrition},
@@ -2067,9 +2067,16 @@ impl Survival {
             .is_stone_age()
             .then(|| held_slot.and_then(|slot| self.inventory.held(slot)))
             .flatten();
-        let eggs = self
-            .wildlife
-            .track(self.seed, tick, player, world, surface_at, bait, sounds);
+        let eggs = self.wildlife.track(
+            self.seed,
+            tick,
+            player,
+            world,
+            surface_at,
+            bait,
+            sounds,
+            &self.troughs,
+        );
         for position in eggs {
             self.spawn_drop(position, Stack::new(Item::Egg, 1), 0);
         }
@@ -3909,44 +3916,46 @@ impl Survival {
                 "槽是空的"
             });
         };
-        let current = stock.map_or(0, TroughContents::points);
         if state == crate::content::WATER_TROUGH {
             if held.item != Item::WoodenBucket {
                 return Err("用木提桶装取水");
             }
             let water = held.bucket_water();
-            let (stored, carried, message) = if water == 0 {
-                if current == 0 {
+            let current = stock.map_or(0, TroughContents::points);
+            if water == 0 {
+                let withdrawn = current.min(u16::from(BUCKET_CAPACITY));
+                if withdrawn == 0 {
                     return Err("水槽是空的");
                 }
-                (0, current, "已从水槽装水")
-            } else {
-                let transferred = water.min(TROUGH_CAPACITY - current);
-                if transferred == 0 {
-                    return Err("水槽已满");
-                }
-                (current + transferred, water - transferred, "已向水槽补水")
-            };
-            *self.held_mut(slot) = Some(held.with_bucket_water(carried));
-            self.troughs
-                .set(at, (stored != 0).then_some(TroughContents::Water(stored)));
-            return Ok(message);
+                *self.held_mut(slot) = Some(held.with_bucket_water(withdrawn as u8));
+                let left = current - withdrawn;
+                self.troughs
+                    .set(at, (left != 0).then_some(TroughContents::Water(left)));
+                return Ok("已从水槽装水");
+            }
+            if water != BUCKET_CAPACITY {
+                return Err("装满木提桶后再补水");
+            }
+            let filled = TroughContents::Water(current)
+                .replenish()
+                .ok_or("水槽剩余空间不足半桶")?;
+            *self.held_mut(slot) = Some(held.with_bucket_water(0));
+            self.troughs.set(at, Some(filled));
+            return Ok("已向水槽补水");
         }
-        let (family, added) = FeedFamily::ration(held.item).ok_or("可放干草捆、谷物或根菜")?;
-        if let Some(TroughContents::Feed {
-            family: present, ..
-        }) = stock
-            && present != family
-        {
-            return Err("这个食槽已有另一种口粮");
-        }
-        let points = current + added;
-        if points > TROUGH_CAPACITY {
-            return Err("食槽装不下一份口粮");
-        }
+        let family = FeedFamily::ration(held.item).ok_or("可放干草捆、谷物或根菜")?;
+        let current = match stock {
+            None => TroughContents::Feed { family, points: 0 },
+            Some(
+                contents @ TroughContents::Feed {
+                    family: present, ..
+                },
+            ) if present == family => contents,
+            _ => return Err("这个食槽已有另一种口粮"),
+        };
+        let filled = current.replenish().ok_or("食槽剩余空间不足半份")?;
         Stack::take_from(self.held_mut(slot), 1);
-        self.troughs
-            .set(at, Some(TroughContents::Feed { family, points }));
+        self.troughs.set(at, Some(filled));
         Ok("已向食槽加料")
     }
 
