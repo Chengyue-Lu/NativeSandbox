@@ -50,7 +50,7 @@ struct Node {
 
 use Chapter::{Crops, StoneAge};
 use Task::*;
-const NODES: [Node; 29] = [
+const NODES: [Node; 30] = [
     Node {
         task: Tool,
         chapter: StoneAge,
@@ -91,7 +91,7 @@ const NODES: [Node; 29] = [
         chapter: StoneAge,
         point: [530.0, 0.0],
         title: "筛出第一份细砂",
-        icon: Item::Sand,
+        icon: Item::SievedSand,
     },
     Node {
         task: AdobeMade,
@@ -127,6 +127,13 @@ const NODES: [Node; 29] = [
         point: [1060.0, 0.0],
         title: "烧成首件陶器",
         icon: Item::CeramicJar,
+    },
+    Node {
+        task: ScreenClay,
+        chapter: StoneAge,
+        point: [530.0, -224.0],
+        title: "筛出净黏土",
+        icon: Item::SievedClay,
     },
     Node {
         task: WareMade,
@@ -791,11 +798,12 @@ fn chart_bounds(chapter: Chapter) -> [[f32; 2]; 2] {
 fn prerequisites(task: Task) -> &'static [Task] {
     match task {
         Workbench | ToolCollection => &[Tool],
-        WoodStock | FireStarter | WareMade | Fishing | Pen => &[Workbench],
+        WoodStock | FireStarter | Fishing | Pen => &[Workbench],
         Knife => &[WoodStock],
         SieveReady => &[Knife],
-        ScreenSand | ScreenGravel => &[SieveReady],
+        ScreenSand | ScreenClay | ScreenGravel => &[SieveReady],
         AdobeMade => &[ScreenSand],
+        WareMade => &[ScreenClay],
         CoreMade => &[AdobeMade],
         KilnBuilt => &[CoreMade],
         KilnFired => &[KilnBuilt, FireStarter],
@@ -907,6 +915,7 @@ pub(crate) fn lookup_item(task: Task) -> Option<Item> {
         Charcoal => Item::Charcoal,
         Refractory => Item::RefractoryBrick,
         ScreenSand => Item::SievedSand,
+        ScreenClay => Item::SievedClay,
         HarvestCrop => Item::Wheat,
         ScreenGravel => Item::Flint,
         FlintIgnition => Item::Igniter,
@@ -979,7 +988,11 @@ fn steps(task: Task) -> &'static [&'static str] {
         ],
         ScreenSand => &[
             "沙滩挖沙子，或从干地找砂土。持其中一种对准已装网的筛架，按住右键筛分。",
-            "每份 1.5 秒，细砂落在筛架下方。靠近拾取，带去制湿土坯、锅坯或砖坯。",
+            "每份 1.5 秒，细砂落在筛架下方。靠近拾取，带去做湿土坯，或当锅坯和砖坯的掺料。",
+        ],
+        ScreenClay => &[
+            "找浅水底的黏土块挖取，持原黏土对准装好筛网的架子按住右键。",
+            "每份 1.5 秒筛出一份净黏土。拾取后拿去制罐坯、锅坯或砖坯。",
         ],
         AdobeMade => &[
             "拿木杯到岸边取水。将泥土、筛过的砂和一杯水放入任意三个合成格，开始制作。",
@@ -995,7 +1008,7 @@ fn steps(task: Task) -> &'static [&'static str] {
             "对准正面的窑芯可查结构和阴干状态。避雨有助于按时阴干。",
         ],
         WareMade => &[
-            "从水底浅处采黏土。直接用黏土成型为罐坯；两份黏土加一份筛过的砂可做锅坯。",
+            "罐坯用一份筛净黏土。锅坯用两份筛净黏土加一份筛过的砂，投入合成格后取出湿坯。",
             "取出湿坯后还有晾干这一步。第一炉用任一种器坯都可以。",
         ],
         WareDry => &[
@@ -1098,7 +1111,7 @@ fn connector(canvas: &mut Canvas, a: [f32; 2], b: [f32; 2], color: [f32; 4], sca
 
 fn route_bends(from: Task, to: Task) -> &'static [[f32; 2]] {
     match (from, to) {
-        (Workbench, WareMade) => &[[160.0, -224.0]],
+        (SieveReady, ScreenClay) => &[[483.0, -224.0]],
         (FireStarter, KilnFired) => &[[266.0, 62.0], [900.0, 62.0]],
         _ => &[],
     }
@@ -1348,7 +1361,8 @@ fn completion_condition(task: Task) -> &'static str {
         AdobeMade => "取得湿土坯。",
         CoreMade => "取得陶窑芯。",
         KilnBuilt => "安好窑芯和全部十一块窑壳，结构通过检查。",
-        WareMade => "取得湿罐坯或湿锅坯。",
+        ScreenClay => "在手筛上完成一份原黏土，得到净黏土。",
+        WareMade => "用筛净黏土制成并取得湿罐坯或湿锅坯。",
         WareDry => "把罐坯或锅坯晾干，等到世界里的器坯变为干坯。",
         KilnFired => "完成一座完好陶窑的干烧定型。",
         Pottery => "完成陶罐或陶锅的正式烧制，并冷却到可取。",
@@ -1883,6 +1897,13 @@ mod tests {
             click_at(size, anchor, &view, &progress),
             Click::Task(KilnFired)
         );
+    }
+
+    #[test]
+    fn kiln_and_vessel_blanks_follow_different_screening_branches() {
+        assert_eq!(prerequisites(AdobeMade), &[ScreenSand]);
+        assert_eq!(prerequisites(WareMade), &[ScreenClay]);
+        assert_eq!(prerequisites(ScreenClay), &[SieveReady]);
     }
 
     #[test]

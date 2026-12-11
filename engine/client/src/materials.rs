@@ -536,8 +536,10 @@ pub fn item_tile(item: Item) -> Option<u32> {
 
 pub fn item_sprite(item: Item) -> Option<u32> {
     item_tile(item).or_else(|| {
-        if item == Item::SievedSand {
-            return Some(face_layer(SAND, 1));
+        match item {
+            Item::SievedSand => return Some(face_layer(SAND, 1)),
+            Item::SievedClay => return Some(face_layer(engine_core::content::CLAY, 1)),
+            _ => {}
         }
         item.block()
             .filter(|&state| {

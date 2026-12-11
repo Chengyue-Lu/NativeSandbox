@@ -62,6 +62,8 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::LeatherStrip,
     Item::LeatherMesh,
     Item::SieveFrame,
+    Item::SievedSand,
+    Item::SievedClay,
     Item::CeramicJar,
     Item::CeramicPot,
     Item::CookingRack,

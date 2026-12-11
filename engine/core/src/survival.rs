@@ -351,10 +351,11 @@ pub enum StoneAgeTask {
     WareDry = 30,
     KilnFired = 31,
     Knife = 32,
+    ScreenClay = 33,
 }
 
 impl StoneAgeTask {
-    pub const T0_REQUIRED: [Self; 14] = [
+    pub const T0_REQUIRED: [Self; 15] = [
         Self::Tool,
         Self::Workbench,
         Self::WoodStock,
@@ -369,10 +370,11 @@ impl StoneAgeTask {
         Self::WareDry,
         Self::KilnFired,
         Self::Pottery,
+        Self::ScreenClay,
     ];
     pub const T0_GRADUATION: [Self; 2] = [Self::KilnFired, Self::Pottery];
 
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Tool,
         Self::Workbench,
         Self::Water,
@@ -402,6 +404,7 @@ impl StoneAgeTask {
         Self::WareDry,
         Self::KilnFired,
         Self::Knife,
+        Self::ScreenClay,
     ];
 
     pub(crate) const fn bit(self) -> u64 {
@@ -2142,7 +2145,7 @@ impl Survival {
             && self.seed_observations.iter().all(|entry| {
                 entry.line.valid() && entry.harvests > 0 && (1..=2).contains(&entry.largest_yield)
             })
-            && self.stone_age_progress.favorites >> (StoneAgeTask::Knife as u8 + 1) == 0
+            && self.stone_age_progress.favorites >> (StoneAgeTask::ScreenClay as u8 + 1) == 0
             && self.stone_age_progress.seed_sources.len() <= CropKind::ALL.len()
             && (self.stone_age_progress.first_seed_trip.is_none()
                 || self.stone_age_progress.seed_sources.is_empty())
@@ -3438,6 +3441,7 @@ impl Survival {
                     .first_screened_sand
                     .get_or_insert(work.position);
             }
+            Item::SievedClay => self.stone_age_progress.record(StoneAgeTask::ScreenClay),
             Item::Pebble => {
                 self.stone_age_progress
                     .first_screened_gravel

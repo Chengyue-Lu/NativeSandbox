@@ -31,6 +31,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::Farmland, "耕地", "Farmland"),
             (Item::Mud, "泥巴", "Mud"),
             (Item::Clay, "黏土", "Clay"),
+            (Item::SievedClay, "筛净黏土", "细黏土 净泥 器坯"),
             (Item::Sand, "沙子", "Sand"),
             (Item::SievedSand, "筛过的砂", "细砂 坯料"),
             (Item::Gravel, "沙砾", "Gravel"),

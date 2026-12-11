@@ -453,19 +453,19 @@ impl BenchWork {
         }
         if !matches!(
             self.result.item,
-            Item::WetAdobe | Item::WetPot | Item::WetBrick
+            Item::WetAdobe | Item::WetJar | Item::WetPot | Item::WetBrick
         ) {
             return false;
         }
-        // Orders accepted before the sieve requirement already reserved their sand.
+        // Existing orders already reserved their ingredients under the previous recipes.
         let mut inputs = self.inputs.clone();
-        for stack in inputs
-            .grid
-            .iter_mut()
-            .flatten()
-            .filter(|stack| stack.item == Item::Sand)
-        {
-            *stack = Stack::new(Item::SievedSand, stack.count);
+        for stack in inputs.grid.iter_mut().flatten() {
+            let item = match stack.item {
+                Item::Sand => Item::SievedSand,
+                Item::Clay => Item::SievedClay,
+                _ => continue,
+            };
+            *stack = Stack::new(item, stack.count);
         }
         inputs.result(self.station()) == Some(self.result)
     }
@@ -592,7 +592,11 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: Stack::new(CrudeStoneTool, 1),
         },
         ShapelessRecipe {
-            ingredients: &[One(Clay), One(Clay), One(SievedSand)],
+            ingredients: &[One(SievedClay)],
+            output: Stack::new(WetJar, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(SievedClay), One(SievedClay), One(SievedSand)],
             output: Stack::new(WetPot, 1),
         },
         ShapelessRecipe {
@@ -600,7 +604,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: Stack::new(WetAdobe, 2),
         },
         ShapelessRecipe {
-            ingredients: &[One(Clay), One(SievedSand)],
+            ingredients: &[One(SievedClay), One(SievedSand)],
             output: Stack::new(WetBrick, 2),
         },
         ShapelessRecipe {
@@ -638,7 +642,6 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"#%"], Item::StrippedLog, Item::Lumber, 4),
     sample(&[b"#!"], Item::StrippedLog, Item::Cup, 2),
     sample(&[b"#!"], Item::Lumber, Item::Cup, 1),
-    sample(&[b"#"], Item::Clay, Item::WetJar, 1),
     sample(&[b"#p"], Item::WetAdobe, Item::KilnCore, 1),
     sample(&[b"|&", b" |"], Item::Stick, Item::FireDrill, 1),
     sample(&[b"|||", b" & "], Item::Stick, Item::CookingRack, 1),
@@ -1756,6 +1759,73 @@ mod tests {
         let remaining: Vec<_> = work.cancel().collect();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].remaining_durability(), Some(31));
+    }
+
+    #[test]
+    fn t0_blanks_use_their_respective_screened_materials_in_both_grids() {
+        for station in [
+            CraftingStation::Player,
+            CraftingStation::Table(BlockPosition([1; 3])),
+        ] {
+            for (ingredients, output) in [
+                ([Some(Item::SievedClay), None, None], Item::WetJar),
+                (
+                    [
+                        Some(Item::SievedClay),
+                        Some(Item::SievedClay),
+                        Some(Item::SievedSand),
+                    ],
+                    Item::WetPot,
+                ),
+                (
+                    [Some(Item::SievedClay), Some(Item::SievedSand), None],
+                    Item::WetBrick,
+                ),
+                (
+                    [
+                        Some(Item::Dirt),
+                        Some(Item::SievedSand),
+                        Some(Item::WaterCup),
+                    ],
+                    Item::WetAdobe,
+                ),
+            ] {
+                let mut grid = CraftingInventory::default();
+                grid.begin_stone_age();
+                for (index, item) in [0, 1, 3].into_iter().zip(ingredients) {
+                    grid.grid[index] = item.map(|item| Stack::new(item, 1));
+                }
+                assert_eq!(grid.result(station).map(|stack| stack.item), Some(output));
+                for (index, original) in grid.grid.into_iter().enumerate() {
+                    if let Some(stack) = original
+                        .filter(|stack| matches!(stack.item, Item::SievedClay | Item::SievedSand))
+                    {
+                        for raw in [Item::Clay, Item::Sand, Item::CoarseDirt] {
+                            grid.grid[index] = Some(Stack::new(raw, stack.count));
+                            assert!(
+                                grid.result(station).is_none(),
+                                "{station:?}, {output:?}, {raw:?}"
+                            );
+                        }
+                        grid.grid[index] = original;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_preexisting_clay_jar_order_can_finish() {
+        let mut grid = CraftingInventory::default();
+        grid.begin_stone_age();
+        grid.grid[0] = Some(Stack::new(Item::SievedClay, 1));
+        let mut order = BenchWork::submit_at(CraftingStation::Player, &mut grid, false).unwrap();
+        order.inputs.grid[0] = Some(Stack::new(Item::Clay, 1));
+        assert!(order.valid());
+        for _ in 0..order.duration() {
+            order.tick();
+        }
+        assert_eq!(order.output, Some(Stack::new(Item::WetJar, 1)));
     }
 
     #[test]

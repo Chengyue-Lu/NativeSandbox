@@ -27,7 +27,15 @@ const LEATHER_SCREENING: &[Screening] = &[
         common: Stack::new(Item::SievedSand, 1),
         bonus: None,
         label: "筛砂",
-        note: "持沙子或砂土对准装好筛网的架子，按住右键。筛出的细砂用于制湿土坯、砖坯和锅坯。",
+        note: "持沙子或砂土对准装好筛网的架子，按住右键。筛出的细砂用于窑体湿土坯，也用于掺配锅坯和砖坯。",
+    },
+    Screening {
+        inputs: &[Item::Clay],
+        ticks: 30,
+        common: Stack::new(Item::SievedClay, 1),
+        bonus: None,
+        label: "筛净黏土",
+        note: "从浅水底采黏土，持原黏土对准手筛按住右键。筛净黏土用于制作罐坯、锅坯和砖坯。",
     },
 ];
 

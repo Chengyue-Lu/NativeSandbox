@@ -1089,6 +1089,7 @@ fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
         (Item::Gravel, 2),
         (Item::Sand, 1),
         (Item::CoarseDirt, 1),
+        (Item::Clay, 1),
     ] {
         game.step(
             Motion::default(),
@@ -1178,7 +1179,7 @@ fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
     look(&mut game, sieve, 1.72);
-    for input in [Item::Sand, Item::CoarseDirt] {
+    for input in [Item::Sand, Item::CoarseDirt, Item::Clay] {
         let input_slot = slot(&game, input);
         let held = Motion {
             held_slot: Some(input_slot),
@@ -1206,6 +1207,20 @@ fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
             .stone_age_progress()
             .unwrap()
             .achieved(engine_core::StoneAgeTask::ScreenSand)
+    );
+    assert!(
+        game.survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .any(|drop| drop.stack.item == Item::SievedClay)
+    );
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .achieved(engine_core::StoneAgeTask::ScreenClay)
     );
     let gravel = slot(&game, Item::Gravel);
     let held = Motion {
@@ -1253,7 +1268,11 @@ fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
         })],
     );
     collect_ground(&mut game, sieve.0, Item::Pebble, 0);
+    collect_ground(&mut game, sieve.0, Item::SievedClay, 0);
     look(&mut game, table_at, 1.5);
+    order(&mut game, Item::WetJar);
+    assert_eq!(count(&game, Item::WetJar), 1);
+    assert_eq!(count(&game, Item::SievedClay), 0);
     order(&mut game, Item::Igniter);
     assert_eq!(count(&game, Item::Igniter), 1);
     assert_eq!(count(&game, Item::Iron), 0);
