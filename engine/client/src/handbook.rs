@@ -54,175 +54,175 @@ const NODES: [Node; 29] = [
     Node {
         task: Tool,
         chapter: StoneAge,
-        point: [-186.0, -144.0],
+        point: [0.0, 0.0],
         title: "做一件小石工具",
         icon: Item::CrudeStoneTool,
     },
     Node {
         task: Workbench,
         chapter: StoneAge,
-        point: [-124.0, -144.0],
+        point: [106.0, 0.0],
         title: "雕一张工作台",
         icon: Item::CraftingTable,
     },
     Node {
         task: WoodStock,
         chapter: StoneAge,
-        point: [-62.0, -144.0],
+        point: [212.0, 0.0],
         title: "加工第一批木材",
         icon: Item::Lumber,
     },
     Node {
         task: Knife,
         chapter: StoneAge,
-        point: [0.0, -144.0],
+        point: [318.0, 0.0],
         title: "做一把小石刀",
         icon: Item::StoneKnife,
     },
     Node {
         task: SieveReady,
         chapter: StoneAge,
-        point: [62.0, -144.0],
+        point: [424.0, 0.0],
         title: "搭架装筛网",
         icon: Item::SieveFrame,
     },
     Node {
         task: ScreenSand,
         chapter: StoneAge,
-        point: [124.0, -144.0],
+        point: [530.0, 0.0],
         title: "筛出第一份细砂",
         icon: Item::Sand,
     },
     Node {
         task: AdobeMade,
         chapter: StoneAge,
-        point: [186.0, -144.0],
+        point: [636.0, 0.0],
         title: "制窑用土坯",
         icon: Item::WetAdobe,
     },
     Node {
         task: CoreMade,
         chapter: StoneAge,
-        point: [186.0, -72.0],
+        point: [742.0, 0.0],
         title: "做出陶窑芯",
         icon: Item::KilnCore,
     },
     Node {
         task: KilnBuilt,
         chapter: StoneAge,
-        point: [124.0, -72.0],
+        point: [848.0, 0.0],
         title: "搭好第一座窑",
         icon: Item::FiredAdobe,
     },
     Node {
         task: KilnFired,
         chapter: StoneAge,
-        point: [62.0, -72.0],
+        point: [954.0, 0.0],
         title: "首窑干烧定型",
         icon: Item::KilnCore,
     },
     Node {
         task: Pottery,
         chapter: StoneAge,
-        point: [62.0, 0.0],
+        point: [1060.0, 0.0],
         title: "烧成首件陶器",
         icon: Item::CeramicJar,
     },
     Node {
         task: WareMade,
         chapter: StoneAge,
-        point: [0.0, 0.0],
+        point: [742.0, -224.0],
         title: "塑第一件器坯",
         icon: Item::WetJar,
     },
     Node {
         task: WareDry,
         chapter: StoneAge,
-        point: [0.0, 72.0],
+        point: [848.0, -224.0],
         title: "晾干器坯",
         icon: Item::DryJar,
     },
     Node {
         task: ToolCollection,
         chapter: StoneAge,
-        point: [-186.0, -72.0],
+        point: [0.0, 112.0],
         title: "收集一套石器",
         icon: Item::StonePick,
     },
     Node {
         task: FireStarter,
         chapter: StoneAge,
-        point: [-124.0, -72.0],
+        point: [212.0, 112.0],
         title: "做一件引火具",
         icon: Item::FireDrill,
     },
     Node {
         task: Campfire,
         chapter: StoneAge,
-        point: [-124.0, 0.0],
+        point: [318.0, 112.0],
         title: "点起火堆",
         icon: Item::Bark,
     },
     Node {
         task: Water,
         chapter: StoneAge,
-        point: [-186.0, 0.0],
+        point: [318.0, 224.0],
         title: "烧第一杯水",
         icon: Item::BoiledWaterCup,
     },
     Node {
         task: Fishing,
         chapter: StoneAge,
-        point: [-62.0, 0.0],
+        point: [106.0, -112.0],
         title: "用鱼叉捕鱼",
         icon: Item::StoneFishingSpear,
     },
     Node {
         task: CookingRack,
         chapter: StoneAge,
-        point: [-124.0, 72.0],
+        point: [424.0, 112.0],
         title: "装上烤架",
         icon: Item::CookingRack,
     },
     Node {
         task: Meal,
         chapter: StoneAge,
-        point: [-62.0, 72.0],
+        point: [530.0, 112.0],
         title: "吃上一顿热食",
         icon: Item::FishStew,
     },
     Node {
         task: Pen,
         chapter: StoneAge,
-        point: [-186.0, 72.0],
+        point: [106.0, 112.0],
         title: "引动物入圈",
         icon: Item::FenceGate,
     },
     Node {
         task: Charcoal,
         chapter: StoneAge,
-        point: [-62.0, 144.0],
+        point: [212.0, 224.0],
         title: "烧制木炭",
         icon: Item::Charcoal,
     },
     Node {
         task: Refractory,
         chapter: StoneAge,
-        point: [0.0, 144.0],
+        point: [212.0, 336.0],
         title: "烧制高温砖",
         icon: Item::RefractoryBrick,
     },
     Node {
         task: ScreenGravel,
         chapter: StoneAge,
-        point: [124.0, 0.0],
+        point: [424.0, -112.0],
         title: "筛第一份沙砾",
         icon: Item::Gravel,
     },
     Node {
         task: FlintIgnition,
         chapter: StoneAge,
-        point: [186.0, 0.0],
+        point: [530.0, -112.0],
         title: "用燧石引火",
         icon: Item::Igniter,
     },
@@ -464,6 +464,9 @@ impl View {
     }
 
     pub fn current(&self, progress: &StoneAgeProgress) -> Option<Task> {
+        if self.detail {
+            return Some(self.selected);
+        }
         let mut visible = self.visible(progress);
         visible
             .clone()
@@ -495,10 +498,12 @@ impl View {
     }
 
     pub fn select(&mut self, task: Task) {
-        if self.chapter != node(task).chapter {
+        let chapter = node(task).chapter;
+        if self.chapter != chapter {
+            self.chapter = chapter;
             self.reset();
         }
-        self.chapter = node(task).chapter;
+        self.release_drag();
         self.selected = task;
         self.detail = true;
     }
@@ -534,14 +539,31 @@ impl View {
         self.detail = false;
     }
 
-    pub fn reset(&mut self) {
-        self.center = [0.0; 2];
+    fn reset(&mut self) {
+        self.center = if self.chapter == StoneAge {
+            [-232.0, -22.0]
+        } else {
+            [0.0; 2]
+        };
         self.zoom = 1.0;
-        self.drag = None;
+        self.release_drag();
+    }
+
+    pub fn fit(&mut self, size: (u32, u32)) {
+        let layout = Layout::new(size);
+        let [low, high] = chart_bounds(self.chapter);
+        let width = high[0] - low[0] + 100.0;
+        let height = high[1] - low[1] + 120.0;
+        let scale = (layout.board[2] / width).min(layout.board[3] / height);
+        self.center = std::array::from_fn(|i| -(low[i] + high[i]) * 0.5);
+        self.zoom = (scale / layout.chart_scale(self.chapter)).clamp(0.25, 1.4);
+        self.release_drag();
     }
 
     pub fn start_drag(&mut self, cursor: PhysicalPosition<f64>) {
-        self.drag = Some(cursor);
+        if !self.detail {
+            self.drag = Some(cursor);
+        }
     }
 
     pub fn release_drag(&mut self) {
@@ -550,19 +572,20 @@ impl View {
 
     pub fn drag_to(&mut self, size: (u32, u32), cursor: PhysicalPosition<f64>) {
         if let Some(previous) = self.drag.replace(cursor) {
-            let scale = Layout::new(size, self.detail).chart_scale(self.chapter) * self.zoom;
-            self.center[0] =
-                (self.center[0] + (cursor.x - previous.x) as f32 / scale).clamp(-320.0, 320.0);
-            self.center[1] =
-                (self.center[1] + (cursor.y - previous.y) as f32 / scale).clamp(-230.0, 230.0);
+            let scale = Layout::new(size).chart_scale(self.chapter) * self.zoom;
+            self.shift_center([
+                (cursor.x - previous.x) as f32 / scale,
+                (cursor.y - previous.y) as f32 / scale,
+            ]);
         } else {
             self.drag = None;
         }
     }
 
     pub fn zoom_at(&mut self, size: (u32, u32), cursor: PhysicalPosition<f64>, lines: f32) {
-        let layout = Layout::new(size, self.detail);
-        if matches!(self.chapter, Chapter::Start | Chapter::Farming)
+        let layout = Layout::new(size);
+        if self.detail
+            || matches!(self.chapter, Chapter::Start | Chapter::Farming)
             || !inside(layout.board, cursor)
         {
             return;
@@ -570,12 +593,16 @@ impl View {
         let mid = center(layout.board);
         let offset = [cursor.x as f32 - mid[0], cursor.y as f32 - mid[1]];
         let old = self.zoom;
-        self.zoom = (old * 1.18_f32.powf(lines.clamp(-3.0, 3.0))).clamp(0.7, 1.85);
+        self.zoom = (old * 1.18_f32.powf(lines.clamp(-3.0, 3.0))).clamp(0.25, 2.15);
         let adjustment = (self.zoom.recip() - old.recip()) / layout.chart_scale(self.chapter);
-        self.center = [
-            (self.center[0] + offset[0] * adjustment).clamp(-320.0, 320.0),
-            (self.center[1] + offset[1] * adjustment).clamp(-230.0, 230.0),
-        ];
+        self.shift_center(offset.map(|axis| axis * adjustment));
+    }
+
+    fn shift_center(&mut self, delta: [f32; 2]) {
+        let [low, high] = chart_bounds(self.chapter);
+        self.center = std::array::from_fn(|i| {
+            (self.center[i] + delta[i]).clamp(-high[i] - 150.0, -low[i] + 150.0)
+        });
     }
 }
 
@@ -587,7 +614,7 @@ pub(crate) enum Click {
     ConfirmRead(IntroTopic),
     Favorite,
     Filter,
-    Reset,
+    Fit,
     Action,
     Back,
     Close,
@@ -606,11 +633,12 @@ struct Layout {
 }
 
 impl Layout {
-    fn new((width, height): (u32, u32), detail: bool) -> Self {
+    fn new((width, height): (u32, u32)) -> Self {
         let [width, height] = [width as f32, height as f32];
         let s = (width / 900.0).min(height / 570.0).clamp(0.45, 2.0);
         let side = 164.0 * s;
-        let drawer = if detail { 278.0 * s } else { 0.0 };
+        let modal_w = (466.0 * s).min(width - 24.0 * s);
+        let modal_h = (358.0 * s).min(height - 24.0 * s);
         let y = 56.0 * s;
         let h = (height - 100.0 * s).max(0.0);
         Self {
@@ -618,13 +646,13 @@ impl Layout {
             width,
             height,
             sidebar: [12.0 * s, y, side, h],
-            board: [
-                (side + 24.0 * s),
-                y,
-                (width - side - drawer - 36.0 * s).max(0.0),
-                h,
+            board: [(side + 24.0 * s), y, (width - side - 36.0 * s).max(0.0), h],
+            detail: [
+                (width - modal_w) * 0.5,
+                (height - modal_h) * 0.5,
+                modal_w,
+                modal_h,
             ],
-            detail: [width - drawer - 6.0 * s, y, drawer, h],
         }
     }
 
@@ -654,7 +682,7 @@ impl Layout {
 
     fn chart_scale(&self, chapter: Chapter) -> f32 {
         let [width, height] = if chapter == StoneAge {
-            [440.0, 372.0]
+            [520.0, 384.0]
         } else {
             [390.0, 280.0]
         };
@@ -681,7 +709,7 @@ impl Layout {
         [x + 8.0 * s, y + h - 37.0 * s, w - 16.0 * s, 25.0 * s]
     }
 
-    fn reset(&self) -> Rect {
+    fn fit(&self) -> Rect {
         let [x, y, w, h] = self.board;
         let s = self.scale;
         [x + w - 62.0 * s, y + h - 31.0 * s, 54.0 * s, 23.0 * s]
@@ -719,15 +747,16 @@ impl Layout {
             && y + h + 12.0 * s <= by + bh - 3.0 * s
     }
 
+    fn chart_point(&self, view: &View, point: [f32; 2]) -> [f32; 2] {
+        let scale = self.chart_scale(view.chapter) * view.zoom;
+        let mid = center(self.board);
+        std::array::from_fn(|i| mid[i] + (point[i] + view.center[i]) * scale)
+    }
+
     fn node(&self, view: &View, entry: &Node) -> Rect {
         let s = self.chart_scale(view.chapter) * view.zoom;
-        let [x, y] = center(self.board);
-        [
-            x + (entry.point[0] + view.center[0] - 18.0) * s,
-            y + (entry.point[1] + view.center[1] - 18.0) * s,
-            36.0 * s,
-            36.0 * s,
-        ]
+        let [x, y] = self.chart_point(view, entry.point);
+        [x - 18.0 * s, y - 18.0 * s, 36.0 * s, 36.0 * s]
     }
 
     fn link(&self, index: usize) -> Rect {
@@ -735,7 +764,7 @@ impl Layout {
         let s = self.scale;
         [
             x + 12.0 * s,
-            y + h - (99.0 + index as f32 * 26.0) * s,
+            y + h - (74.0 + index as f32 * 26.0) * s,
             w - 24.0 * s,
             22.0 * s,
         ]
@@ -744,6 +773,19 @@ impl Layout {
 
 fn center([x, y, w, h]: Rect) -> [f32; 2] {
     [x + w * 0.5, y + h * 0.5]
+}
+
+fn chart_bounds(chapter: Chapter) -> [[f32; 2]; 2] {
+    let points = NODES
+        .iter()
+        .filter(|node| node.chapter == chapter)
+        .map(|node| node.point);
+    points.fold([[0.0_f32; 2]; 2], |[low, high], point| {
+        [
+            std::array::from_fn(|i| low[i].min(point[i])),
+            std::array::from_fn(|i| high[i].max(point[i])),
+        ]
+    })
 }
 
 fn prerequisites(task: Task) -> &'static [Task] {
@@ -776,7 +818,10 @@ pub(crate) fn click_at(
     view: &View,
     progress: &StoneAgeProgress,
 ) -> Click {
-    let layout = Layout::new(size, view.detail);
+    let layout = Layout::new(size);
+    if view.detail {
+        return modal_click(&layout, cursor, view.selected, progress);
+    }
     if inside(layout.close(), cursor) {
         return Click::Close;
     }
@@ -810,31 +855,8 @@ pub(crate) fn click_at(
             Click::None
         };
     }
-    if view.detail && inside(layout.detail, cursor) {
-        if inside(layout.back(), cursor) {
-            return Click::Back;
-        }
-        if inside(layout.favorite(), cursor) {
-            return Click::Favorite;
-        }
-        if let Some(task) = view.current(progress) {
-            if action_label(task, progress).is_some() && inside(layout.action(false), cursor) {
-                return Click::Action;
-            }
-            let links = prerequisites(task);
-            if let Some(link) = links
-                .iter()
-                .copied()
-                .enumerate()
-                .find_map(|(i, t)| inside(layout.link(i), cursor).then_some(t))
-            {
-                return Click::Task(link);
-            }
-        }
-        return Click::None;
-    }
-    if inside(layout.reset(), cursor) {
-        return Click::Reset;
+    if inside(layout.fit(), cursor) {
+        return Click::Fit;
     }
     if !inside(layout.board, cursor) {
         return Click::None;
@@ -845,6 +867,31 @@ pub(crate) fn click_at(
             (layout.node_fits(rect) && inside(rect, cursor)).then_some(Click::Task(n.task))
         })
         .unwrap_or(Click::Pan)
+}
+
+fn modal_click(
+    layout: &Layout,
+    cursor: PhysicalPosition<f64>,
+    task: Task,
+    progress: &StoneAgeProgress,
+) -> Click {
+    if !inside(layout.detail, cursor) || inside(layout.back(), cursor) {
+        return Click::Back;
+    }
+    if inside(layout.favorite(), cursor) {
+        return Click::Favorite;
+    }
+    if action_label(task, progress).is_some() && inside(layout.action(false), cursor) {
+        return Click::Action;
+    }
+    prerequisites(task)
+        .iter()
+        .copied()
+        .enumerate()
+        .find_map(|(i, prerequisite)| {
+            inside(layout.link(i), cursor).then_some(Click::Task(prerequisite))
+        })
+        .unwrap_or(Click::None)
 }
 
 pub(crate) fn lookup_item(task: Task) -> Option<Item> {
@@ -1049,29 +1096,88 @@ fn connector(canvas: &mut Canvas, a: [f32; 2], b: [f32; 2], color: [f32; 4], sca
     );
 }
 
-fn task_route(canvas: &mut Canvas, from: Rect, to: Rect, color: [f32; 4]) {
-    let start = center(from);
-    let end = center(to);
-    let [dx, dy] = [end[0] - start[0], end[1] - start[1]];
+fn route_bends(from: Task, to: Task) -> &'static [[f32; 2]] {
+    match (from, to) {
+        (Workbench, WareMade) => &[[160.0, -224.0]],
+        (FireStarter, KilnFired) => &[[266.0, 62.0], [900.0, 62.0]],
+        _ => &[],
+    }
+}
+
+fn clipped_segment(bounds: Rect, start: [f32; 2], end: [f32; 2]) -> Option<[[f32; 2]; 2]> {
+    let [mut first, mut last] = [0.0_f32, 1.0_f32];
+    for axis in 0..2 {
+        let low = bounds[axis];
+        let high = low + bounds[axis + 2];
+        let delta = end[axis] - start[axis];
+        if delta.abs() < f32::EPSILON {
+            if start[axis] < low || start[axis] > high {
+                return None;
+            }
+        } else {
+            let a = (low - start[axis]) / delta;
+            let b = (high - start[axis]) / delta;
+            first = first.max(a.min(b));
+            last = last.min(a.max(b));
+        }
+    }
+    (first <= last).then(|| {
+        [first, last]
+            .map(|t| std::array::from_fn(|axis| start[axis] + t * (end[axis] - start[axis])))
+    })
+}
+
+fn task_route(
+    canvas: &mut Canvas,
+    layout: &Layout,
+    view: &View,
+    from: Task,
+    to: Task,
+    color: [f32; 4],
+) {
+    let start = center(layout.node(view, node(from)));
+    let target = layout.node(view, node(to));
+    let end = center(target);
+    let bends = route_bends(from, to);
+    let last = bends
+        .last()
+        .map_or(start, |&point| layout.chart_point(view, point));
+    let [dx, dy] = [end[0] - last[0], end[1] - last[1]];
     let length = dx.hypot(dy);
     if length < 1.0 {
         return;
     }
     let [ux, uy] = [dx / length, dy / length];
     let scale = canvas.scale;
-    let setback = (to[2] * 0.5 / ux.abs()).min(to[3] * 0.5 / uy.abs()) + 3.0 * scale;
+    let setback = (target[2] * 0.5 / ux.abs()).min(target[3] * 0.5 / uy.abs()) + 3.0 * scale;
     let tip = [end[0] - ux * setback, end[1] - uy * setback];
     let foot = [tip[0] - ux * 5.0 * scale, tip[1] - uy * 5.0 * scale];
     let width = 2.5 * scale;
-    connector(canvas, start, tip, color, scale * 0.65);
-    canvas.polygon(
-        &[
-            tip,
-            [foot[0] - uy * width, foot[1] + ux * width],
-            [foot[0] + uy * width, foot[1] - ux * width],
-        ],
-        color,
-    );
+    let [x, y, w, h] = layout.board;
+    let margin = 5.0 * scale;
+    let clip = [x + margin, y + margin, w - 2.0 * margin, h - 2.0 * margin];
+    let mut previous = start;
+    for next in bends
+        .iter()
+        .map(|&point| layout.chart_point(view, point))
+        .chain([tip])
+    {
+        if let Some([a, b]) = clipped_segment(clip, previous, next) {
+            connector(canvas, a, b, color, scale * 0.65);
+        }
+        previous = next;
+    }
+    if layout.node_fits(target) && inside(clip, PhysicalPosition::new(tip[0] as f64, tip[1] as f64))
+    {
+        canvas.polygon(
+            &[
+                tip,
+                [foot[0] - uy * width, foot[1] + ux * width],
+                [foot[0] + uy * width, foot[1] - ux * width],
+            ],
+            color,
+        );
+    }
 }
 
 fn wrapped(canvas: &mut Canvas, [x, y, w, _]: Rect, text: &str, color: [f32; 4]) -> f32 {
@@ -1231,25 +1337,102 @@ fn intro(
     }
 }
 
+fn completion_condition(task: Task) -> &'static str {
+    match task {
+        Tool => "从合成产物格取出一件小石工具。",
+        Workbench => "在世界中将去皮木段雕成一张工作台。",
+        WoodStock => "取得第一份加工后的木材。",
+        Knife => "制作并取出小石刀，或拾取一把小石刀。",
+        SieveReady => "把皮革筛网装到已经放下的筛架上。",
+        ScreenSand => "在手筛上处理完一份沙子或砂土，筛出细砂。",
+        AdobeMade => "取得湿土坯。",
+        CoreMade => "取得陶窑芯。",
+        KilnBuilt => "安好窑芯和全部十一块窑壳，结构通过检查。",
+        WareMade => "取得湿罐坯或湿锅坯。",
+        WareDry => "把罐坯或锅坯晾干，等到世界里的器坯变为干坯。",
+        KilnFired => "完成一座完好陶窑的干烧定型。",
+        Pottery => "完成陶罐或陶锅的正式烧制，并冷却到可取。",
+        ToolCollection => "取得下方八种石器。",
+        FireStarter => "取得简易引火具或燧石引火器。",
+        Campfire => "将备好燃料和引火料的火堆点燃。",
+        Water => "完成第一杯熟水的烧制。",
+        Fishing => "用石尖鱼叉捕获一条鱼。",
+        CookingRack => "把木支架装到火堆上。",
+        Meal => "从火堆、烤架或陶锅取出第一份热食。",
+        Pen => "引动物进入圈舍并成功关门。",
+        Charcoal => "从已冷却的炭坑收取第一批木炭。",
+        Refractory => "烧成第一批高温砖并冷却到可取。",
+        ScreenGravel => "用手筛完成一份沙砾。",
+        FlintIgnition => "用燧石引火器成功点着一次火。",
+        GatherSeed => "采下野生植株并拾起种子。",
+        SeedTrip => "带着采得的种子返回工作台八格以内。",
+        Sowing => "在一块耕地成功播下种子。",
+        HarvestCrop => "收割第一株成熟的栽培作物。",
+        SeedSaving | FruitPlate | Crossbreeding => "",
+    }
+}
+
 fn detail(canvas: &mut Canvas, layout: &Layout, task: Task, progress: &StoneAgeProgress) {
     let area @ [x, y, w, h] = layout.detail;
     let s = layout.scale;
-    canvas.guide_panel(area, theme::PANEL, 0.05);
-    button(canvas, layout.back(), "返回", false);
+    canvas.rect(
+        0.0,
+        0.0,
+        layout.width,
+        layout.height,
+        [0.003, 0.006, 0.012, 0.70],
+    );
+    canvas.soft_rect(
+        [x - 2.0 * s, y - 2.0 * s, w + 4.0 * s, h + 4.0 * s],
+        5.0 * s,
+        TaskFrame::for_task(task).color(),
+    );
+    canvas.guide_panel(area, [0.02, 0.031, 0.054, 1.0], 0.035);
+    button(canvas, layout.back(), "关闭", false);
     canvas.catalog_icon(
-        [x + 12.0 * s, y + 16.0 * s, 25.0 * s, 25.0 * s],
+        [x + 16.0 * s, y + 13.0 * s, 27.0 * s, 27.0 * s],
         node(task).icon,
     );
-    canvas.text(x + 12.0 * s, y + 57.0 * s, node(task).title, TEXT);
-    let status = if progress.achieved(task) {
-        "已完成"
+    canvas.scale = 1.3 * s;
+    canvas.text(x + 50.0 * s, y + 21.0 * s, node(task).title, TEXT);
+    canvas.scale = s;
+    canvas.rect(x + 16.0 * s, y + 49.0 * s, w - 32.0 * s, s, theme::LINE);
+    let done = progress.achieved(task);
+    let status = if task == ToolCollection {
+        let tools = StoneAgeProgress::COLLECTIBLE_STONE_TOOLS;
+        let collected = tools
+            .iter()
+            .filter(|&&item| progress.collected_tool(item))
+            .count();
+        format!("已收集 {collected} / {}", tools.len())
     } else {
-        "待完成"
+        if done { "已完成" } else { "待完成" }.to_owned()
     };
-    canvas.text(x + 12.0 * s, y + 77.0 * s, status, ACTIVE);
-    let mut top = y + 108.0 * s;
-    for step in steps(task) {
-        top = wrapped(canvas, [x + 12.0 * s, top, w - 24.0 * s, 0.0], step, TEXT) + 7.0 * s;
+    let left = x + 16.0 * s;
+    let text_width = w - 32.0 * s;
+    canvas.text(left, y + 62.0 * s, "完成条件", ACTIVE);
+    canvas.text(
+        x + w - 16.0 * s - canvas.text_width(&status),
+        y + 62.0 * s,
+        &status,
+        if done { theme::COMPLETE } else { MUTED },
+    );
+    let mut top = wrapped(
+        canvas,
+        [left, y + 80.0 * s, text_width, 0.0],
+        completion_condition(task),
+        TEXT,
+    ) + 12.0 * s;
+    canvas.text(left, top, "操作指引", ACTIVE);
+    top += 18.0 * s;
+    for (i, step) in steps(task).iter().enumerate() {
+        canvas.text(left, top, &format!("{}.", i + 1), MUTED);
+        top = wrapped(
+            canvas,
+            [left + 17.0 * s, top, text_width - 17.0 * s, 0.0],
+            step,
+            TEXT,
+        ) + 6.0 * s;
     }
     if task == ToolCollection {
         for (index, item) in StoneAgeProgress::COLLECTIBLE_STONE_TOOLS
@@ -1257,8 +1440,9 @@ fn detail(canvas: &mut Canvas, layout: &Layout, task: Task, progress: &StoneAgeP
             .enumerate()
         {
             let done = progress.collected_tool(item);
-            let x = x + (12.0 + 125.0 * (index % 2) as f32) * s;
-            let y = top + (index / 2) as f32 * 26.0 * s;
+            let column = text_width * 0.5;
+            let x = left + column * (index % 2) as f32;
+            let y = top + (index / 2) as f32 * 23.0 * s;
             canvas.catalog_icon([x, y, 16.0 * s, 16.0 * s], item);
             canvas.text(
                 x + 20.0 * s,
@@ -1267,7 +1451,7 @@ fn detail(canvas: &mut Canvas, layout: &Layout, task: Task, progress: &StoneAgeP
                 if done { theme::COMPLETE } else { MUTED },
             );
             if done {
-                let px = x + 117.0 * s;
+                let px = x + 106.0 * s;
                 connector(
                     canvas,
                     [px - 4.0 * s, y + 7.0 * s],
@@ -1376,8 +1560,9 @@ pub(crate) fn screen(
     progress: &StoneAgeProgress,
     cursor: Option<PhysicalPosition<f64>>,
 ) -> Vec<super::HudVertex> {
-    let layout = Layout::new(size, view.detail);
+    let layout = Layout::new(size);
     let s = layout.scale;
+    let chart_cursor = cursor.filter(|_| !view.detail);
     let mut canvas = Canvas {
         size: [layout.width, layout.height],
         vertices: Vec::new(),
@@ -1467,19 +1652,15 @@ pub(crate) fn screen(
         let selected_task = view.current(progress);
         let visible = |task: Task| view.visible(progress).any(|n| n.task == task);
         for n in view.visible(progress) {
-            let b = layout.node(view, n);
             for &from in prerequisites(n.task).iter().filter(|&&task| visible(task)) {
-                let a = layout.node(view, node(from));
-                if layout.node_fits(a) && layout.node_fits(b) {
-                    let color = if progress.achieved(from) {
-                        theme::COMPLETE
-                    } else if Task::T0_REQUIRED.contains(&n.task) {
-                        [0.63, 0.52, 0.35, 0.85]
-                    } else {
-                        theme::ROUTE
-                    };
-                    task_route(&mut canvas, a, b, color);
-                }
+                let color = if progress.achieved(from) {
+                    theme::COMPLETE
+                } else if Task::T0_REQUIRED.contains(&n.task) {
+                    [0.63, 0.52, 0.35, 0.85]
+                } else {
+                    theme::ROUTE
+                };
+                task_route(&mut canvas, &layout, view, from, n.task, color);
             }
         }
         for n in view.visible(progress) {
@@ -1489,7 +1670,7 @@ pub(crate) fn screen(
                 continue;
             }
             let selected = selected_task == Some(n.task);
-            let hover = cursor.is_some_and(|p| inside(area, p));
+            let hover = chart_cursor.is_some_and(|p| inside(area, p));
             let done = progress.achieved(n.task);
             let frame = TaskFrame::for_task(n.task);
             let color = frame.color();
@@ -1559,12 +1740,7 @@ pub(crate) fn screen(
         if view.current(progress).is_none() {
             canvas.text(bx + 16.0 * s, by + 20.0 * s, "这一章还没有收藏", MUTED);
         }
-        button(&mut canvas, layout.reset(), "居中", false);
-        if view.detail
-            && let Some(task) = view.current(progress)
-        {
-            detail(&mut canvas, &layout, task, progress);
-        }
+        button(&mut canvas, layout.fit(), "全图", false);
     }
     canvas.text(
         20.0 * s,
@@ -1573,10 +1749,13 @@ pub(crate) fn screen(
             Chapter::Start => "[ ] 章节   Esc 返回",
             Chapter::Farming if progress.first_sown.is_some() => "M 定位田块   [ ] 章节   Esc 返回",
             Chapter::Farming => "M 打开农作物支线   [ ] 章节   Esc 返回",
-            _ => "拖动空白处移动   滚轮缩放   [ ] 章节   B 收藏",
+            _ => "拖动空白处移动   滚轮缩放   点击任务查看详情   [ ] 章节",
         },
         MUTED,
     );
+    if view.detail {
+        detail(&mut canvas, &layout, view.selected, progress);
+    }
     canvas.vertices
 }
 
@@ -1617,7 +1796,7 @@ mod tests {
         assert_eq!(book.chapter, Chapter::Start);
         assert!(!Chapter::visible(&progress).contains(&Chapter::Farming));
         let size = (1280, 800);
-        let [x, y] = center(Layout::new(size, false).chapter(3));
+        let [x, y] = center(Layout::new(size).chapter(3));
         let t1_tab = PhysicalPosition::new(f64::from(x), f64::from(y));
         assert_eq!(click_at(size, t1_tab, &book, &progress), Click::None);
 
@@ -1643,7 +1822,7 @@ mod tests {
     #[test]
     fn start_topics_and_confirmation_have_separate_actions() {
         let size = (984, 748);
-        let layout = Layout::new(size, false);
+        let layout = Layout::new(size);
         let progress = StoneAgeProgress::default();
         let book = View {
             intro_selected: IntroTopic::Wet,
@@ -1664,12 +1843,79 @@ mod tests {
     }
 
     #[test]
+    fn task_modal_dismisses_without_moving_the_chart_or_opening_a_chapter() {
+        let size = (1280, 800);
+        let layout = Layout::new(size);
+        let progress = StoneAgeProgress::default();
+        let mut view = View::default();
+        view.select_chapter(StoneAge, &progress);
+        view.fit(size);
+        let [x, y] = center(layout.node(&view, node(KilnFired)));
+        let anchor = PhysicalPosition::new(f64::from(x), f64::from(y));
+        view.zoom_at(size, anchor, 1.0);
+        assert_eq!(
+            click_at(size, anchor, &view, &progress),
+            Click::Task(KilnFired)
+        );
+
+        let position = layout.node(&view, node(KilnFired));
+        view.select(KilnFired);
+        let [x, y] = center(layout.action(false));
+        assert_eq!(
+            click_at(
+                size,
+                PhysicalPosition::new(f64::from(x), f64::from(y)),
+                &view,
+                &progress
+            ),
+            Click::Action
+        );
+        let [x, y] = center(layout.chapter(0));
+        let outside = PhysicalPosition::new(f64::from(x), f64::from(y));
+        assert_eq!(click_at(size, outside, &view, &progress), Click::Back);
+        view.start_drag(anchor);
+        view.drag_to(size, outside);
+        view.zoom_at(size, anchor, 3.0);
+        assert_eq!(layout.node(&view, node(KilnFired)), position);
+
+        view.detail = false;
+        assert_eq!(
+            click_at(size, anchor, &view, &progress),
+            Click::Task(KilnFired)
+        );
+    }
+
+    #[test]
+    fn fit_includes_the_straight_main_route_and_its_branches() {
+        let progress = StoneAgeProgress::default();
+        let mut view = View::default();
+        view.select_chapter(StoneAge, &progress);
+        for size in [(320, 240), (984, 748), (1855, 1190)] {
+            let layout = Layout::new(size);
+            view.fit(size);
+            assert!(
+                view.visible(&progress)
+                    .all(|entry| layout.node_fits(layout.node(&view, entry)))
+            );
+        }
+        let main = [
+            Tool, Workbench, WoodStock, Knife, SieveReady, ScreenSand, AdobeMade, CoreMade,
+            KilnBuilt, KilnFired, Pottery,
+        ];
+        assert!(main.windows(2).all(|pair| {
+            let first = node(pair[0]).point;
+            let second = node(pair[1]).point;
+            first[0] < second[0] && first[1] == second[1]
+        }));
+    }
+
+    #[test]
     fn node_hits_move_with_pan_and_zoom() {
         let size = (1280, 800);
         let progress = StoneAgeProgress::default();
         let mut book = View::default();
         book.select_chapter(StoneAge, &progress);
-        let layout = Layout::new(size, false);
+        let layout = Layout::new(size);
         let [x, y] = center(layout.node(&book, node(Tool)));
         let cursor = PhysicalPosition::new(f64::from(x), f64::from(y));
         assert_eq!(click_at(size, cursor, &book, &progress), Click::Task(Tool));

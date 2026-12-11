@@ -2434,7 +2434,7 @@ impl App {
         };
         match key {
             KeyCode::Escape | KeyCode::Backspace => self.handbook.detail = false,
-            KeyCode::BracketLeft | KeyCode::BracketRight => self
+            KeyCode::BracketLeft | KeyCode::BracketRight if !self.handbook.detail => self
                 .handbook
                 .cycle_chapter(progress, key == KeyCode::BracketRight),
             KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::ArrowUp | KeyCode::ArrowDown
@@ -2445,7 +2445,7 @@ impl App {
                     matches!(key, KeyCode::ArrowRight | KeyCode::ArrowDown),
                 );
             }
-            KeyCode::KeyV => self.handbook.toggle_filter(),
+            KeyCode::KeyV if !self.handbook.detail => self.handbook.toggle_filter(),
             KeyCode::KeyB => {
                 if let Some(task) = self.handbook.current(progress) {
                     self.input
@@ -2493,7 +2493,7 @@ impl App {
                 .input
                 .push(Action::Survival(SurvivalAction::ReadIntro(topic))),
             Click::Filter => self.handbook.toggle_filter(),
-            Click::Reset => self.handbook.reset(),
+            Click::Fit => self.handbook.fit(window.renderer.size()),
             Click::Favorite => self.handbook_key(KeyCode::KeyB),
             Click::Action => self.handbook_action(),
             Click::Back => self.handbook.detail = false,
