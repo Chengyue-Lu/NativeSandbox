@@ -72,7 +72,7 @@ impl AnimalKind {
         }
     }
 
-    pub(crate) fn harvest(self, stone_age: bool) -> [Option<Stack>; 2] {
+    pub(crate) fn harvest(self, stone_age: bool) -> [Option<Stack>; 3] {
         let (meat, t0_count, cut) = match self {
             Self::Cow => (Item::Beef, 12, Some(Stack::new(Item::RawBeefSteak, 4))),
             Self::Sheep => (Item::Mutton, 4, Some(Stack::new(Item::BoneInMutton, 4))),
@@ -80,9 +80,15 @@ impl AnimalKind {
             Self::Chicken => (Item::RawChicken, 2, None),
             Self::Fish => (Item::Fish, 1, None),
         };
+        let leather = match self {
+            Self::Cow => 2,
+            Self::Sheep | Self::Pig => 1,
+            Self::Chicken | Self::Fish => 0,
+        };
         [
             Some(Stack::new(meat, if stone_age { t0_count } else { 1 })),
             if stone_age { cut } else { None },
+            (stone_age && leather > 0).then_some(Stack::new(Item::Leather, leather)),
         ]
     }
 

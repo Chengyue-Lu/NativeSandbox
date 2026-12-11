@@ -81,6 +81,7 @@ pub enum Outcome {
     RelayCount(u64),
     SurvivalMessage(&'static str),
     ChestOpened(BlockPosition),
+    SeedBagOpened(std::num::NonZeroU64),
     Control(Result<&'static str, &'static str>),
     BinLids { open: bool, changed: usize },
 }

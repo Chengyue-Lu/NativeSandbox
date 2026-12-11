@@ -1,3 +1,5 @@
+use std::num::NonZeroU64;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -16,6 +18,7 @@ pub enum CraftingStation {
     Mortar(BlockPosition),
     Chest(BlockPosition),
     WoodenBox(BlockPosition),
+    SeedBag(NonZeroU64),
     Furnace(BlockPosition),
     Kiln(BlockPosition),
 }
@@ -48,8 +51,13 @@ impl CraftingStation {
         match self {
             Self::Chest(_) => 3,
             Self::WoodenBox(_) => 1,
+            Self::SeedBag(_) => SEED_BAG_ROWS,
             _ => 0,
         }
+    }
+
+    fn accepts_storage(self, item: Item) -> bool {
+        !matches!(self, Self::SeedBag(_)) || item == Item::Seeds
     }
 
     pub fn edge(self) -> usize {
@@ -57,10 +65,17 @@ impl CraftingStation {
             Self::Mortar(_) => 1,
             Self::Player => 2,
             Self::Table(_) | Self::FarmTable(_) => 3,
-            Self::Chest(_) | Self::WoodenBox(_) | Self::Furnace(_) | Self::Kiln(_) => 0,
+            Self::Chest(_)
+            | Self::WoodenBox(_)
+            | Self::Furnace(_)
+            | Self::Kiln(_)
+            | Self::SeedBag(_) => 0,
         }
     }
 }
+
+const SEED_BAG_ROWS: usize = 2;
+pub const SEED_BAG_SLOTS: usize = SEED_BAG_ROWS * 9;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InventorySlot {
@@ -139,7 +154,7 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::Lumber | Item::Stick | Item::StrippedLog | Item::StrippedBirchLog => 40,
         Item::OutputBin | Item::StrawBed | Item::FarmTable | Item::StoneMortar => 120,
         Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox => 80,
-        Item::Seeds => 40,
+        Item::Seeds | Item::SeedBag => 40,
         Item::Cup | Item::Bowl => 80,
         Item::WetAdobe | Item::WetBrick => 80,
         Item::WetJar => 100,
@@ -581,6 +596,10 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
         ShapelessRecipe {
             ingredients: &[One(Clay), One(Sand)],
             output: Stack::new(WetBrick, 2),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(Leather), One(Leather), One(GrassCord)],
+            output: Stack::new(SeedBag, 1),
         },
     ]
 };
@@ -1075,7 +1094,9 @@ impl CraftingInventory {
                 InventorySlot::Bag(i) => bag_mask & (1 << i) != 0,
                 InventorySlot::Grid(i) => grid & (1 << i) != 0,
                 InventorySlot::Chest(i) => {
-                    container.is_some_and(|slots| i < slots.len()) && container_mask & (1 << i) != 0
+                    station.accepts_storage(held.item)
+                        && container.is_some_and(|slots| i < slots.len())
+                        && container_mask & (1 << i) != 0
                 }
                 InventorySlot::Furnace(i) => {
                     i < 2
@@ -1277,6 +1298,9 @@ impl CraftingInventory {
                     if let Some(entry) = bag.slot_mut(i)
                         && let Some(stack) = *entry
                     {
+                        if !station.accepts_storage(stack.item) {
+                            return Err("种子袋只能装种子");
+                        }
                         let target = if furnace {
                             let i = usize::from(stack.item.fuel_ticks().is_some());
                             &mut slots[i..=i]
@@ -1333,6 +1357,12 @@ impl CraftingInventory {
                     InventorySlot::Bag(i) => bag.slot_mut(i),
                     InventorySlot::Grid(i) if Self::active(i, edge) => self.grid.get_mut(i),
                     InventorySlot::Chest(_) | InventorySlot::Furnace(_) => {
+                        if self
+                            .cursor
+                            .is_some_and(|stack| !station.accepts_storage(stack.item))
+                        {
+                            return Err("种子袋只能装种子");
+                        }
                         index(slot).and_then(|i| container.and_then(|slots| slots.get_mut(i)))
                     }
                     InventorySlot::Offhand => Some(&mut self.offhand),
@@ -1361,8 +1391,12 @@ impl CraftingInventory {
                     std::mem::swap(&mut self.grid[i], bag.slot_mut(selected).unwrap());
                 }
                 InventorySlot::Chest(_) | InventorySlot::Furnace(_) => {
+                    let held = bag.held(selected);
+                    if held.is_some_and(|stack| !station.accepts_storage(stack.item)) {
+                        return Err("种子袋只能装种子");
+                    }
                     let entry = index(slot)
-                        .filter(|&i| accepts_insert(i) || bag.held(selected).is_none())
+                        .filter(|&i| accepts_insert(i) || held.is_none())
                         .and_then(|i| container.and_then(|slots| slots.get_mut(i)))
                         .ok_or("Container slot unavailable")?;
                     std::mem::swap(entry, bag.slot_mut(selected).unwrap());

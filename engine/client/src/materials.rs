@@ -102,6 +102,8 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::Egg, "egg", [219, 205, 174]),
     (Item::MilkCup, "milk_cup", [233, 222, 196]),
     (Item::Wool, "wool", [227, 223, 207]),
+    (Item::Leather, "leather", [147, 92, 54]),
+    (Item::SeedBag, "brown_bundle", [144, 102, 64]),
     (Item::FishStew, "fish_stew", [139, 161, 112]),
     (Item::Apple, "apple", [194, 66, 55]),
     (Item::Shears, "shears", [155, 151, 141]),

@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -6,9 +9,9 @@ use crate::{
     AIR, ActiveStatus, Animal, AnimalKind, AnimalSound, BenchWork, BinFacing, BlockEdit,
     BlockPosition, BlockState, ControlAction, CraftingInventory, CraftingStation, DamageKind,
     DenseSection, Furnace, Hopper, InventorySlot, Outcome, OutputBin, Player, Projectile, RayHit,
-    Season, SectionPosition, SeedLine, SleepHours, SleepSession, SlotAction, SmelterModule,
-    SmeltingRules, SoundCue, StatusKind, TerrainEdit, TerrainPreview, TerrainSurface,
-    WORLD_DAY_TICKS, Weather, WeatherKind, World, WorldSound,
+    SEED_BAG_SLOTS, Season, SectionPosition, SeedLine, SleepHours, SleepSession, SlotAction,
+    SmelterModule, SmeltingRules, SoundCue, StatusKind, TerrainEdit, TerrainPreview,
+    TerrainSurface, WORLD_DAY_TICKS, Weather, WeatherKind, World, WorldSound,
     camp::{CampTransfer, Campfire, CampfireView, PlacedJar, WaterPortions},
     ceramics::DryingWare,
     charcoal::{CharcoalPit, CharcoalView, PitTransfer, pit_log},
@@ -91,6 +94,7 @@ pub enum SurvivalAction {
     },
     CloseInventory,
     OpenChest(BlockPosition),
+    OpenSeedBag(usize),
     CloseChest(BlockPosition),
     Mine(usize),
     MineTarget {
@@ -457,6 +461,34 @@ pub struct SeedObservation {
     pub largest_yield: u16,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+struct SeedBags {
+    sequence: u64,
+    contents: BTreeMap<NonZeroU64, [Option<Stack>; SEED_BAG_SLOTS]>,
+}
+
+impl SeedBags {
+    const EMPTY: [Option<Stack>; SEED_BAG_SLOTS] = [None; SEED_BAG_SLOTS];
+
+    fn unopened(&self) -> bool {
+        self.sequence == 0 && self.contents.is_empty()
+    }
+
+    fn slots(&self, id: NonZeroU64) -> &[Option<Stack>; SEED_BAG_SLOTS] {
+        self.contents.get(&id).unwrap_or(&Self::EMPTY)
+    }
+
+    fn valid(&self) -> bool {
+        self.contents.iter().all(|(id, slots)| {
+            id.get() <= self.sequence
+                && slots
+                    .iter()
+                    .flatten()
+                    .all(|stack| stack.item == Item::Seeds && stack.valid())
+        })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Survival {
     seed: u64,
@@ -471,6 +503,8 @@ pub struct Survival {
     stone_age_progress: StoneAgeProgress,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     seed_observations: Vec<SeedObservation>,
+    #[serde(default, skip_serializing_if = "SeedBags::unopened")]
+    seed_bags: SeedBags,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bench_work: Vec<BenchWork>,
     #[serde(skip)]
@@ -541,6 +575,7 @@ impl Survival {
             placed_logs: BTreeSet::new(),
             stone_age_progress: StoneAgeProgress::default(),
             seed_observations: Vec::new(),
+            seed_bags: SeedBags::default(),
             bench_work: Vec::new(),
             handwork: None,
             drying_ware: Vec::new(),
@@ -1361,6 +1396,72 @@ impl Survival {
         &self.inventory
     }
 
+    fn open_seed_bag(&mut self, slot: usize) -> Result<NonZeroU64, &'static str> {
+        let stack = self
+            .inventory
+            .slot_mut(slot)
+            .and_then(Option::as_mut)
+            .filter(|stack| stack.item == Item::SeedBag)
+            .ok_or("背包格中没有种子袋")?;
+        if let Some(id) = stack.seed_bag_id() {
+            return (id.get() <= self.seed_bags.sequence)
+                .then_some(id)
+                .ok_or("种子袋不可用");
+        }
+        let id = self
+            .seed_bags
+            .sequence
+            .checked_add(1)
+            .and_then(NonZeroU64::new)
+            .ok_or("种子袋编号已满")?;
+        self.seed_bags.sequence = id.get();
+        stack.assign_seed_bag(id);
+        Ok(id)
+    }
+
+    pub fn seed_bag_slots(&self, id: NonZeroU64) -> Option<&[Option<Stack>; SEED_BAG_SLOTS]> {
+        (id.get() <= self.seed_bags.sequence
+            && self
+                .inventory
+                .slots()
+                .iter()
+                .copied()
+                .chain([self.crafting.cursor(), self.crafting.offhand()])
+                .flatten()
+                .any(|stack| stack.seed_bag_id() == Some(id)))
+        .then(|| self.seed_bags.slots(id))
+    }
+
+    fn seed_bag_action(
+        &mut self,
+        id: NonZeroU64,
+        action: SlotAction,
+    ) -> Result<&'static str, &'static str> {
+        let mut slots = *self.seed_bag_slots(id).ok_or("种子袋已离开背包")?;
+        self.crafting.apply(
+            &mut self.inventory,
+            Some(&mut slots),
+            CraftingStation::SeedBag(id),
+            action,
+        )?;
+        if slots.iter().any(Option::is_some) {
+            self.seed_bags.contents.insert(id, slots);
+        } else {
+            self.seed_bags.contents.remove(&id);
+        }
+        Ok("")
+    }
+
+    fn storage_slots(&self, station: CraftingStation) -> Option<&[Option<Stack>]> {
+        if let CraftingStation::SeedBag(id) = station {
+            return self.seed_bag_slots(id).map(|slots| slots.as_slice());
+        }
+        station
+            .storage_position()
+            .and_then(|at| self.output_bin(at))
+            .map(|bin| bin.slots())
+    }
+
     pub fn pack_stack_at(&self, station: CraftingStation, slot: InventorySlot) -> Option<Stack> {
         if matches!(slot, InventorySlot::Grid(_)) && self.craft_order(station).is_some() {
             return None;
@@ -1369,12 +1470,10 @@ impl Survival {
             CraftingStation::Furnace(at) => self.furnace(at).map(crate::Furnace::slots),
             _ => None,
         };
-        let container = furnace.as_ref().map(|slots| slots.as_slice()).or_else(|| {
-            station
-                .storage_position()
-                .and_then(|at| self.output_bin(at))
-                .map(|bin| bin.slots())
-        });
+        let container = furnace
+            .as_ref()
+            .map(|slots| slots.as_slice())
+            .or_else(|| self.storage_slots(station));
         self.crafting
             .stack_at(&self.inventory, container, station, slot)
     }
@@ -1393,12 +1492,10 @@ impl Survival {
             CraftingStation::Furnace(at) => self.furnace(at).map(crate::Furnace::slots),
             _ => None,
         };
-        let container = furnace.as_ref().map(|slots| slots.as_slice()).or_else(|| {
-            station
-                .storage_position()
-                .and_then(|at| self.output_bin(at))
-                .map(|bin| bin.slots())
-        });
+        let container = furnace
+            .as_ref()
+            .map(|slots| slots.as_slice())
+            .or_else(|| self.storage_slots(station));
         self.crafting
             .drag_preview(&self.inventory, container, station, action)
     }
@@ -1888,6 +1985,7 @@ impl Survival {
         let bins: BTreeSet<_> = self.bins.iter().map(|bin| bin.position).collect();
         self.inventory.valid()
             && self.crafting.valid()
+            && self.seed_bags.valid()
             && self.seed_observations.iter().all(|entry| {
                 entry.line.valid() && entry.harvests > 0 && (1..=2).contains(&entry.largest_yield)
             })
@@ -2030,6 +2128,13 @@ impl Survival {
     ) -> (Outcome, Option<BlockEdit>) {
         if !self.is_alive() && !matches!(action, SurvivalAction::CloseChest(_)) {
             return (Outcome::SurvivalMessage("Respawn before acting"), None);
+        }
+        if let SurvivalAction::OpenSeedBag(slot) = action {
+            let outcome = match self.open_seed_bag(slot) {
+                Ok(id) => Outcome::SeedBagOpened(id),
+                Err(label) => Outcome::SurvivalMessage(label),
+            };
+            return (outcome, None);
         }
         if let SurvivalAction::OpenChest(at) = action {
             if aim_player
@@ -2195,6 +2300,8 @@ impl Survival {
                             BlockPosition(player.feet.map(|value| value.floor() as i32))
                         });
                         self.workbench_action(station, at, action)
+                    } else if let CraftingStation::SeedBag(id) = station {
+                        self.seed_bag_action(id, action)
                     } else if let Some(at) = station.storage_position() {
                         let chest = self.bins.binary_search_by_key(&at, |bin| bin.position).ok();
                         if let Some(index) = chest
@@ -4339,6 +4446,7 @@ impl Survival {
         let alive = self.is_alive();
         let hotbar_before: [_; 9] = std::array::from_fn(|slot| self.inventory.held(slot));
         let progress = &mut self.stone_age_progress;
+        let bags = &mut self.seed_bags.contents;
         self.drops.retain_mut(|drop| {
             drop.landing_from = None;
             if drop.stack.count == 0 {
@@ -4346,6 +4454,9 @@ impl Survival {
             }
             drop.age += 1;
             if drop.age >= DROP_LIFETIME {
+                if let Some(id) = drop.stack.seed_bag_id() {
+                    bags.remove(&id);
+                }
                 activity.drops_expired += 1;
                 return false;
             }
@@ -4379,6 +4490,9 @@ impl Survival {
                 .block(drop.position)
                 .is_some_and(|state| state == FIRE || FluidKind::at(state) == Some(FluidKind::Lava))
             {
+                if let Some(id) = drop.stack.seed_bag_id() {
+                    bags.remove(&id);
+                }
                 activity.drops_burned += 1;
                 return false;
             }
@@ -4893,6 +5007,18 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             } else {
                 "在耕地播种，成熟后采收作物与种子。"
             },
+        );
+    }
+    if stone_age {
+        guide(
+            Processing,
+            "Store seeds in a seed bag",
+            SURVIVAL,
+            vec![
+                Part::one(Station, Item::SeedBag, 1),
+                Part::one(Input, Item::Seeds, 0),
+            ],
+            "主手持种子袋右键打开。上方 18 格存放种子，下方是背包，支持 Shift 快速转移。",
         );
     }
     for kind in [

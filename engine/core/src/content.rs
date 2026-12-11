@@ -1,3 +1,5 @@
+use std::num::NonZeroU64;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{AIR, BlockState, CropKind, SeedLine, crop_stage_for_block};
@@ -1037,6 +1039,8 @@ items! {
     FiredBrick => ("sandbox:fired_brick", Building),
     RefractoryBrick => ("sandbox:refractory_brick", Building),
     FarmTable => ("sandbox:farm_table", Workstation),
+    Leather => ("minecraft:leather", Material),
+    SeedBag => ("sandbox:seed_bag", Container),
     FruitPlate => ("sandbox:fruit_plate", Food),
     StoneFishingSpear => ("sandbox:stone_fishing_spear", Tool),
     CuttingBoard => ("sandbox:cutting_board", Workstation),
@@ -1246,6 +1250,8 @@ impl Item {
             Self::FiredBrick => "Fired brick",
             Self::RefractoryBrick => "Refractory brick",
             Self::FarmTable => "Farm table",
+            Self::Leather => "Leather",
+            Self::SeedBag => "Seed bag",
             Self::FruitPlate => "Fruit and vegetable plate",
             Self::StoneFishingSpear => "Stone fishing spear",
             Self::CuttingBoard => "Cutting board",
@@ -1374,7 +1380,7 @@ impl Item {
     pub fn capacity(self) -> u16 {
         match self {
             Self::Bucket | Self::Snowball => 16,
-            Self::WaterBucket | Self::CeramicJar => 1,
+            Self::WaterBucket | Self::CeramicJar | Self::SeedBag => 1,
             _ if self.equipment_slot().is_some() => 1,
             _ if self.durability().is_some() => 1,
             _ => 64,
@@ -1608,6 +1614,8 @@ pub struct ItemAttributes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wood_species: Option<WoodSpecies>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    seed_bag_id: Option<NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     seed_line: Option<SeedLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed_expiry: Option<u64>,
@@ -1737,12 +1745,22 @@ impl Stack {
             attributes: ItemAttributes {
                 damage: 0,
                 wood_species: None,
+                seed_bag_id: None,
                 seed_line: None,
                 seed_expiry: None,
                 drying_ticks: 0,
                 water: crate::camp::WaterPortions::EMPTY,
             },
         }
+    }
+
+    pub fn seed_bag_id(self) -> Option<NonZeroU64> {
+        self.attributes.seed_bag_id
+    }
+
+    pub(crate) fn assign_seed_bag(&mut self, id: NonZeroU64) {
+        debug_assert_eq!(self.item, Item::SeedBag);
+        self.attributes.seed_bag_id = Some(id);
     }
 
     pub fn wood_species(self) -> Option<WoodSpecies> {
@@ -1823,6 +1841,7 @@ impl Stack {
         self.item == other.item
             && self.attributes.damage == other.attributes.damage
             && self.wood_species() == other.wood_species()
+            && self.seed_bag_id() == other.seed_bag_id()
             && self.seed_line().or_else(|| self.soybean_line())
                 == other.seed_line().or_else(|| other.soybean_line())
             && self.attributes.drying_ticks == other.attributes.drying_ticks
@@ -1848,6 +1867,7 @@ impl Stack {
                 && (self.item == Item::Seeds
                     || (self.item == Item::Soybean && line.crop == CropKind::Soybean))
         }) && (self.attributes.seed_expiry.is_none() || self.item == Item::Seeds)
+            && (self.attributes.seed_bag_id.is_none() || self.item == Item::SeedBag)
             && self.count > 0
             && self.count <= self.item.capacity()
             && self.attributes.water.valid()

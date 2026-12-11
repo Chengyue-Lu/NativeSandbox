@@ -624,6 +624,107 @@ fn geology_generator_and_terrain_edits_survive_sqlite() {
 }
 
 #[test]
+fn seed_bag_recipe_and_contents_follow_the_carried_item_across_sqlite_saves() {
+    use InventorySlot::{Bag, Chest, Result};
+
+    let mut game = Game::stone_age_world(1122);
+    for (item, count) in [(Item::Leather, 2), (Item::GrassCord, 1), (Item::Seeds, 4)] {
+        let result = game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+        assert_eq!(result.outcomes, [Outcome::Control(Ok(item.label()))]);
+    }
+
+    let apply = |game: &mut Game, station, movement, expected| {
+        action(
+            game,
+            SurvivalAction::Inventory {
+                station,
+                action: movement,
+            },
+            expected,
+        );
+    };
+    let player = CraftingStation::Player;
+    let recipe = engine_core::guide::entries(true, None)
+        .into_iter()
+        .filter(|entry| entry.gets(Item::SeedBag))
+        .find_map(|entry| entry.transfer_for(player))
+        .unwrap();
+    apply(&mut game, player, SlotAction::FillRecipe(recipe), "");
+    apply(
+        &mut game,
+        player,
+        SlotAction::Quick(Result),
+        "Workbench order started",
+    );
+    advance(&mut game, 40);
+    apply(
+        &mut game,
+        player,
+        SlotAction::Quick(Result),
+        "Workbench output taken",
+    );
+    assert_eq!(count(&game, Item::Leather), 0);
+    assert_eq!(count(&game, Item::SeedBag), 1);
+
+    let open = |game: &mut Game, slot| {
+        let step = game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::OpenSeedBag(slot))],
+        );
+        let [Outcome::SeedBagOpened(id)] = step.outcomes.as_slice() else {
+            panic!("opening the held seed bag returned {:?}", step.outcomes);
+        };
+        *id
+    };
+    let bag_index = slot(&game, Item::SeedBag);
+    let id = open(&mut game, bag_index);
+    let bag = CraftingStation::SeedBag(id);
+    let seeds = slot(&game, Item::Seeds);
+    apply(&mut game, bag, SlotAction::Quick(Bag(seeds)), "");
+    assert_eq!(count(&game, Item::Seeds), 0);
+    let food = slot(&game, Item::CompressedBiscuit);
+    apply(
+        &mut game,
+        bag,
+        SlotAction::Quick(Bag(food)),
+        "种子袋只能装种子",
+    );
+    assert_eq!(count(&game, Item::CompressedBiscuit), 3);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .pack_stack_at(bag, Chest(0))
+            .unwrap()
+            .count,
+        4
+    );
+
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let mut loaded = store.load().unwrap().unwrap();
+    assert_eq!(loaded.snapshot(), game.snapshot());
+    assert_eq!(open(&mut loaded, bag_index), id);
+    apply(&mut loaded, bag, SlotAction::Quick(Chest(0)), "");
+    assert_eq!(count(&loaded, Item::Seeds), 4);
+    assert!(
+        loaded
+            .survival()
+            .unwrap()
+            .seed_bag_slots(id)
+            .unwrap()
+            .iter()
+            .all(Option::is_none)
+    );
+}
+
+#[test]
 fn stone_age_world_keeps_its_player_recipes_and_reports_new_tasks_once() {
     use InventorySlot::{Bag, Grid, Result};
     let mut game = Game::stone_age_world(1122);

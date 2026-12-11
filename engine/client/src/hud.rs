@@ -136,6 +136,13 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
             size: 1.12,
         });
     }
+    if stack.item == Item::SeedBag {
+        lines.push(TooltipLine {
+            text: "主手持有时右键打开".into(),
+            color: MUTED,
+            size: 0.86,
+        });
+    }
     if !details {
         lines.push(TooltipLine {
             text: "Shift 查看详情".into(),
@@ -646,7 +653,10 @@ impl PackLayout {
     fn aligned_slots(station: CraftingStation) -> bool {
         !matches!(
             station,
-            CraftingStation::Chest(_) | CraftingStation::WoodenBox(_) | CraftingStation::Furnace(_)
+            CraftingStation::Chest(_)
+                | CraftingStation::WoodenBox(_)
+                | CraftingStation::Furnace(_)
+                | CraftingStation::SeedBag(_)
         )
     }
 
@@ -660,7 +670,9 @@ impl PackLayout {
         };
         let [width, height] = match station {
             CraftingStation::Player => [352.0, 332.0],
-            CraftingStation::Chest(_) | CraftingStation::WoodenBox(_) => [
+            CraftingStation::Chest(_)
+            | CraftingStation::WoodenBox(_)
+            | CraftingStation::SeedBag(_) => [
                 (Self::GRID_WIDTH + 24) as f32,
                 (Self::storage_tops(station).1 + Self::SLOT + 12) as f32,
             ],
@@ -729,9 +741,9 @@ impl PackLayout {
 
         let left = (self.width as usize - Self::GRID_WIDTH) / 2;
         let (bag_top, hotbar_y) = match station {
-            CraftingStation::Chest(_) | CraftingStation::WoodenBox(_) => {
-                Self::storage_tops(station)
-            }
+            CraftingStation::Chest(_)
+            | CraftingStation::WoodenBox(_)
+            | CraftingStation::SeedBag(_) => Self::storage_tops(station),
             CraftingStation::Furnace(_) => (Self::FURNACE_BAG_TOP, Self::FURNACE_HOTBAR_TOP),
             _ => unreachable!("Station uses aligned inventory slots"),
         };
@@ -3344,6 +3356,10 @@ impl Canvas {
         let chest = station
             .storage_position()
             .and_then(|at| player.output_bin(at));
+        let seed_bag = match station {
+            CraftingStation::SeedBag(id) => player.seed_bag_slots(id),
+            _ => None,
+        };
         let furnace = match station {
             CraftingStation::Furnace(at) => player.furnace(at),
             _ => None,
@@ -3403,10 +3419,10 @@ impl Canvas {
             self.rect(grid_x, y + offset * s, grid_width * s, s, color);
         }
         if box_inventory {
-            let title = if matches!(station, CraftingStation::WoodenBox(_)) {
-                "木盒"
-            } else {
-                "Chest"
+            let title = match station {
+                CraftingStation::WoodenBox(_) => "木盒",
+                CraftingStation::SeedBag(_) => "种子袋  仅存种子",
+                _ => "Chest",
             };
             self.text(grid_x, y + 12.0 * s, title, [0.10, 0.10, 0.09, 1.0]);
         } else if let Some(kiln) = &kiln {
@@ -3688,7 +3704,9 @@ impl Canvas {
                     InventorySlot::Grid(i) => {
                         bench.map_or_else(|| work.grid()[i], |job| job.grid_stack(i))
                     }
-                    InventorySlot::Chest(i) => chest.and_then(|bin| bin.slots()[i]),
+                    InventorySlot::Chest(i) => seed_bag
+                        .and_then(|slots| slots.get(i).copied().flatten())
+                        .or_else(|| chest.and_then(|bin| bin.slots()[i])),
                     InventorySlot::Furnace(i) => furnace_slots.get(i).copied().flatten(),
                     InventorySlot::Equipment(i) => work.equipment()[i],
                     InventorySlot::Offhand => work.offhand(),

@@ -312,6 +312,8 @@ pub(crate) const GROUPS: &[Group] = &[
         label: "储存与物流",
         items: &[
             (Item::WoodenBox, "木盒", "滑盖 储物盒 收纳"),
+            (Item::SeedBag, "种子袋", "种子 储存 背包"),
+            (Item::Leather, "皮革", "兽皮 皮料 Leather"),
             (Item::OutputBin, "出料箱", "箱子 Chest"),
             (Item::Barrel, "木桶", "Barrel"),
             (Item::Hopper, "漏斗", "Hopper"),

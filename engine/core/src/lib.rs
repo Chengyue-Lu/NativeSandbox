@@ -76,6 +76,6 @@ pub use voxel::{
 pub use weather::{Season, Weather, WeatherKind};
 pub use wildlife::{Animal, AnimalKind, AnimalPose, AnimalSound};
 pub use workbench::{
-    BenchWork, CraftingInventory, CraftingStation, DragPreview, InventorySlot, SlotAction,
-    stoneworking_grid,
+    BenchWork, CraftingInventory, CraftingStation, DragPreview, InventorySlot, SEED_BAG_SLOTS,
+    SlotAction, stoneworking_grid,
 };

@@ -1848,6 +1848,14 @@ impl App {
                 .is_none()
         {
             self.close_inventory();
+        } else if let Some(CraftingStation::SeedBag(id)) = self.inventory
+            && self
+                .game
+                .survival()
+                .and_then(|mode| mode.seed_bag_slots(id))
+                .is_none()
+        {
+            self.close_inventory();
         }
         if control_action.is_some() {
             let result = match step.outcomes.last() {
@@ -1871,6 +1879,16 @@ impl App {
         self.mesh.invalidate(step.changed_sections);
         self.sync_furnace_materials();
         for outcome in step.outcomes {
+            if let Outcome::SeedBagOpened(id) = outcome
+                && self.inventory.is_none()
+                && self
+                    .game
+                    .survival()
+                    .and_then(|mode| mode.seed_bag_slots(id))
+                    .is_some()
+            {
+                self.open_inventory(CraftingStation::SeedBag(id));
+            }
             if let Outcome::ChestOpened(at) = outcome {
                 if self.game.survival().is_some_and(|mode| mode.is_alive()) {
                     if self.inventory.is_none() {
@@ -2577,6 +2595,9 @@ impl App {
                 .get(slot)
                 .copied()
                 .flatten(),
+            (slot @ InventorySlot::Chest(_), station @ CraftingStation::SeedBag(_)) => {
+                mode.pack_stack_at(station, slot)
+            }
             (InventorySlot::Chest(slot), station) => mode
                 .output_bin(station.storage_position()?)?
                 .slots()
@@ -2750,8 +2771,14 @@ impl App {
         if self.eating.is_some() {
             return;
         }
+        let [main, off] = self.held_items();
+        if main == Some(Item::SeedBag) {
+            self.input
+                .push(Action::Survival(SurvivalAction::OpenSeedBag(self.material)));
+            return;
+        }
         if let Some(animal) = self.game.target_animal() {
-            if self.held_items()[0] == Some(Item::StoneFishingSpear) {
+            if main == Some(Item::StoneFishingSpear) {
                 self.animation.swing_if_ready(Instant::now());
             }
             self.input.push(Action::Survival(SurvivalAction::UseAnimal {
@@ -2777,7 +2804,6 @@ impl App {
             self.set_capture(false);
             return;
         }
-        let [main, off] = self.held_items();
         let stone_age = self.game.is_stone_age();
         if !sneaking
             && main.is_none()
@@ -3092,6 +3118,7 @@ impl ApplicationHandler for App {
                         CraftingStation::Chest(_)
                             | CraftingStation::WoodenBox(_)
                             | CraftingStation::Furnace(_)
+                            | CraftingStation::SeedBag(_)
                     )
                 ) && !self.paused
                 {
@@ -3918,6 +3945,7 @@ fn message(outcome: Outcome) -> String {
         Outcome::RelayCount(count) => format!("relay count {count}"),
         Outcome::SurvivalMessage(label) => label.into(),
         Outcome::ChestOpened(_) => "Chest opened".into(),
+        Outcome::SeedBagOpened(_) => String::new(),
         Outcome::Control(Ok(label) | Err(label)) => label.into(),
         Outcome::BinLids { open, changed } => format!(
             "{changed} output bins {}",
