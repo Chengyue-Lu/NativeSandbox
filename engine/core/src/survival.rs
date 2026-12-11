@@ -1233,6 +1233,9 @@ impl Survival {
                 | SlotAction::Quick(InventorySlot::Result)
         );
         if let Some(index) = existing {
+            if matches!(action, SlotAction::FillRecipe(_)) {
+                return Err("当前工单结束后才能填充配方");
+            }
             let work = &mut self.bench_work[index];
             let cancel = action == SlotAction::Click(InventorySlot::Result, true);
             let message = if cancel {

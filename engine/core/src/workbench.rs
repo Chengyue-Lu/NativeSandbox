@@ -74,6 +74,7 @@ pub enum InventorySlot {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SlotAction {
     Click(InventorySlot, bool),
+    FillRecipe(usize),
     Quick(InventorySlot),
     Collect(Stack),
     QuickMatching(InventorySlot, Stack),
@@ -762,6 +763,11 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         cross.note = "同种作物的两个不同品系按顺序放入，先读到的种子作为主亲本。成品保留配种记录，实际栽种和采收可揭示田间表现。";
         entries.push(cross);
     }
+    for (index, entry) in entries.iter_mut().enumerate() {
+        if entry.grid.is_some() {
+            entry.transfer = Some(index);
+        }
+    }
     entries
 }
 
@@ -1082,6 +1088,92 @@ impl CraftingInventory {
         })
     }
 
+    fn fill_recipe(
+        &mut self,
+        bag: &mut Inventory,
+        station: CraftingStation,
+        recipe: usize,
+    ) -> Result<(), &'static str> {
+        let entry = guide_entries(self.stone_age)
+            .into_iter()
+            .nth(recipe)
+            .filter(|entry| entry.transfer_for(station) == Some(recipe))
+            .ok_or("这个工位无法填充该配方")?;
+        let grid = entry.grid.expect("transferable recipe has a grid");
+        let output = entry
+            .parts
+            .iter()
+            .find(|part| part.role == guide::Role::Product)
+            .expect("grid recipe has a product");
+        let grid_len = self.grid.len();
+        let mut available: Vec<_> = self
+            .grid
+            .into_iter()
+            .chain(bag.slots().iter().copied())
+            .collect();
+        let units: Vec<_> = available
+            .iter()
+            .enumerate()
+            .flat_map(|(source, stack)| {
+                stack.iter().flat_map(move |stack| {
+                    (0..stack.count.min(9)).map(move |_| (source, stack.item))
+                })
+            })
+            .collect();
+        let mut assigned = vec![None; units.len()];
+        for (cell, ingredient) in grid.cells.iter().enumerate() {
+            if ingredient.is_some()
+                && !match_recipe_cell(
+                    cell,
+                    &grid,
+                    &units,
+                    &mut assigned,
+                    &mut vec![false; units.len()],
+                )
+            {
+                return Err("背包材料不足");
+            }
+        }
+
+        let mut trial = self.clone();
+        trial.grid.fill(None);
+        trial.carve_bowl = output.items == [Item::Bowl];
+        for ((source, _), target) in units.into_iter().zip(assigned) {
+            if let Some(cell) = target {
+                let stack = available[source].expect("matching reserves existing units");
+                trial.grid[cell] = Some(stack.with_count(1));
+                Stack::take_from(&mut available[source], 1);
+            }
+        }
+
+        let mut next_bag = bag.clone();
+        for (index, stack) in available[grid_len..].iter().copied().enumerate() {
+            *next_bag
+                .slot_mut(index)
+                .expect("inventory layout is unchanged") = stack;
+        }
+        for (cell, stack) in available[..grid_len].iter().copied().enumerate() {
+            let Some(stack) = stack else { continue };
+            let excess = if trial.grid[cell].is_some_and(|selected| selected.can_merge(stack)) {
+                deposit_to(std::slice::from_mut(&mut trial.grid[cell]), stack)
+            } else {
+                stack.count
+            };
+            if excess != 0 && next_bag.deposit(stack.with_count(excess)) != 0 {
+                return Err("背包没有空间退回原格材料");
+            }
+        }
+        if !trial
+            .result(station)
+            .is_some_and(|result| output.items == [result.item] && output.count == result.count)
+        {
+            return Err("所选材料无法组成该配方");
+        }
+        *self = trial;
+        *bag = next_bag;
+        Ok(())
+    }
+
     pub(crate) fn apply(
         &mut self,
         bag: &mut Inventory,
@@ -1098,6 +1190,7 @@ impl CraftingInventory {
             _ => None,
         };
         match action {
+            SlotAction::FillRecipe(recipe) => self.fill_recipe(bag, station, recipe)?,
             SlotAction::Click(InventorySlot::Result, _) => {
                 let result = self
                     .result(station)
@@ -1329,6 +1422,30 @@ impl CraftingInventory {
     }
 }
 
+// Each available unit serves one slot. Reassign a previous match when alternatives overlap.
+fn match_recipe_cell(
+    cell: usize,
+    grid: &Grid,
+    units: &[(usize, Item)],
+    assigned: &mut [Option<usize>],
+    seen: &mut [bool],
+) -> bool {
+    let ingredient = grid.cells[cell].expect("only filled cells are matched");
+    for (unit, &(_, item)) in units.iter().enumerate() {
+        if seen[unit] || !ingredient.matches(item) {
+            continue;
+        }
+        seen[unit] = true;
+        if assigned[unit]
+            .is_none_or(|previous| match_recipe_cell(previous, grid, units, assigned, seen))
+        {
+            assigned[unit] = Some(cell);
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
     matches!(
         (output, tool),
@@ -1393,6 +1510,81 @@ fn click(entry: &mut Option<Stack>, cursor: &mut Option<Stack>, right: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recipe_fill_moves_materials_as_one_transaction() {
+        let station = CraftingStation::Table(BlockPosition([0; 3]));
+        let mut craft = CraftingInventory::default();
+        craft.begin_stone_age();
+        let mut bag = Inventory::default();
+        let recipe = guide_entries(true)
+            .into_iter()
+            .filter(|entry| entry.gets(Item::WetAdobe))
+            .find_map(|entry| entry.transfer_for(station))
+            .unwrap();
+        craft.grid[0] = Some(Stack::new(Item::GrassFiber, 4));
+        for stack in [Stack::new(Item::Sand, 2), Stack::new(Item::Dirt, 2)] {
+            assert_eq!(bag.deposit(stack), 0);
+        }
+        let before = (craft.clone(), bag.clone());
+        assert!(
+            craft
+                .apply(&mut bag, None, station, SlotAction::FillRecipe(recipe))
+                .is_err()
+        );
+        assert_eq!((&craft, &bag), (&before.0, &before.1));
+        assert_eq!(bag.deposit(Stack::new(Item::BoiledWaterCup, 1)), 0);
+        craft
+            .apply(&mut bag, None, station, SlotAction::FillRecipe(recipe))
+            .unwrap();
+        assert_eq!(craft.result(station), Some(Stack::new(Item::WetAdobe, 2)));
+        assert!(
+            craft
+                .grid()
+                .contains(&Some(Stack::new(Item::BoiledWaterCup, 1)))
+        );
+        assert!(bag.slots().contains(&Some(Stack::new(Item::GrassFiber, 4))));
+        assert!(
+            !bag.slots()
+                .iter()
+                .flatten()
+                .any(|stack| stack.item == Item::WetAdobe)
+        );
+        assert!(craft.cursor().is_none());
+    }
+
+    #[test]
+    fn full_inventory_can_fill_from_a_freed_slot_but_cannot_drop_displaced_items() {
+        let station = CraftingStation::Player;
+        let recipe = guide_entries(false)
+            .into_iter()
+            .filter(|entry| entry.gets(Item::Planks))
+            .find_map(|entry| entry.transfer_for(station))
+            .unwrap();
+        let mut craft = CraftingInventory::default();
+        let mut bag = Inventory::default();
+        for index in 0..bag.slots().len() {
+            *bag.slot_mut(index).unwrap() = Some(Stack::new(Item::Sand, 64));
+        }
+        *bag.slot_mut(0).unwrap() = Some(Stack::new(Item::Log, 2));
+        craft.grid[0] = Some(Stack::new(Item::Stick, 1));
+        let before = (craft.clone(), bag.clone());
+        assert_eq!(
+            craft.apply(&mut bag, None, station, SlotAction::FillRecipe(recipe)),
+            Err("背包没有空间退回原格材料")
+        );
+        assert_eq!((&craft, &bag), (&before.0, &before.1));
+        *bag.slot_mut(0).unwrap() = Some(Stack::new(Item::Log, 1));
+        craft
+            .apply(&mut bag, None, station, SlotAction::FillRecipe(recipe))
+            .unwrap();
+        assert_eq!(bag.held(0), Some(Stack::new(Item::Stick, 1)));
+        assert!(
+            craft
+                .result(station)
+                .is_some_and(|stack| stack.item == Item::Planks)
+        );
+    }
+
     #[test]
     fn farm_cross_keeps_the_ordered_parent_record_during_timed_work() {
         let field = crate::SeedLine::standard(crate::CropKind::Soybean);

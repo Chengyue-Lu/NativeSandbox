@@ -82,12 +82,29 @@ pub struct Grid {
     pub edge: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CampStation {
+    Fire,
+    Rack,
+    Pot,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variant {
+    pub input: Vec<Item>,
+    pub output: Stack,
+    pub ticks: u16,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub method: Method,
     pub title: &'static str,
     pub parts: Vec<Part>,
     pub grid: Option<Grid>,
+    pub transfer: Option<usize>,
+    pub variants: Vec<Variant>,
+    pub camp_stations: &'static [CampStation],
     pub structure: Option<crate::MultiblockBlueprint>,
     pub ticks: Option<u16>,
     pub phases: Vec<Phase>,
@@ -107,6 +124,9 @@ impl Entry {
             title,
             parts,
             grid: None,
+            transfer: None,
+            variants: Vec::new(),
+            camp_stations: &[],
             structure: None,
             ticks: None,
             phases: Vec::new(),
@@ -116,18 +136,39 @@ impl Entry {
     }
 
     pub fn gets(&self, item: Item) -> bool {
-        self.parts
+        self.variants
             .iter()
-            .any(|part| part.role == Role::Product && part.items.contains(&item))
+            .any(|variant| variant.output.item == item)
+            || self
+                .parts
+                .iter()
+                .any(|part| part.role == Role::Product && part.items.contains(&item))
     }
 
     pub fn uses(&self, item: Item) -> bool {
-        self.parts.iter().any(|part| {
-            matches!(
-                part.role,
-                Role::Input | Role::Tool | Role::Station | Role::Fuel
-            ) && part.items.contains(&item)
-        })
+        self.variants
+            .iter()
+            .any(|variant| variant.input.contains(&item))
+            || self.parts.iter().any(|part| {
+                matches!(
+                    part.role,
+                    Role::Input | Role::Tool | Role::Station | Role::Fuel
+                ) && part.items.contains(&item)
+            })
+    }
+
+    pub fn transfer_for(&self, station: crate::CraftingStation) -> Option<usize> {
+        let expected = match station {
+            crate::CraftingStation::Player => None,
+            crate::CraftingStation::Table(_) => Some(Item::CraftingTable),
+            crate::CraftingStation::FarmTable(_) => Some(Item::FarmTable),
+            crate::CraftingStation::Mortar(_) => Some(Item::StoneMortar),
+            _ => return None,
+        };
+        let worksite = self.parts.iter().find(|part| part.role == Role::Station);
+        (self.grid?.edge == station.edge()
+            && worksite.and_then(|part| part.items.first().copied()) == expected)
+            .then_some(self.transfer?)
     }
 }
 
