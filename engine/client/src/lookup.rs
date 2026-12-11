@@ -105,6 +105,13 @@ impl Lookup {
         self.page.is_some()
     }
 
+    pub fn has_entries(&self, topic: impl Into<Topic>, tab: Tab) -> bool {
+        let topic = topic.into();
+        self.entries
+            .iter()
+            .any(|entry| Self::matches(entry, topic, tab))
+    }
+
     pub fn close(&mut self) {
         self.page = None;
         self.history.clear();

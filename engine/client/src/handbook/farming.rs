@@ -2,9 +2,10 @@ use engine_core::{StoneAgeProgress, content::Item};
 use winit::{dpi::PhysicalPosition, keyboard::KeyCode};
 
 use super::{
-    ACTIVE, Canvas, Layout, Rect, TEXT, TaskFrame, button, center, clipped_segment, connector,
-    inside, theme, wrapped,
+    ACTIVE, Canvas, Layout, MUTED, Rect, TEXT, TaskFrame, button, center, clipped_segment,
+    connector, inside, theme, wrapped,
 };
+use crate::hud::lookup::{Lookup, Tab};
 
 #[path = "farming_cards.rs"]
 mod cards;
@@ -26,8 +27,6 @@ struct Card {
     title: &'static str,
     condition: &'static str,
     steps: &'static str,
-    obtain: &'static str,
-    uses: &'static str,
     frame: TaskFrame,
     proof: Proof,
     item: Option<Item>,
@@ -44,28 +43,22 @@ enum Proof {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pick {
     Card(NodeId),
-    Guide(bool),
+    Guide(Tab),
     Back,
 }
 
 #[derive(Default)]
 pub(crate) struct View {
     card: Option<NodeId>,
-    guide: Option<bool>,
 }
 
 impl View {
     pub(crate) fn apply(&mut self, pick: Pick) {
         match pick {
             Pick::Card(id) => self.card = Some(id),
-            Pick::Guide(uses) => {
-                self.guide = Some(uses);
-                return;
-            }
-            Pick::Back if self.guide.is_some() => {}
+            Pick::Guide(_) => {}
             Pick::Back => self.card = None,
         }
-        self.guide = None;
     }
 
     pub(super) fn key(&mut self, key: KeyCode) -> bool {
@@ -74,16 +67,24 @@ impl View {
         }
         match key {
             KeyCode::Escape | KeyCode::Backspace => self.apply(Pick::Back),
-            KeyCode::KeyR => self.apply(Pick::Guide(false)),
-            KeyCode::KeyU => self.apply(Pick::Guide(true)),
-            KeyCode::KeyL | KeyCode::F5 => return false,
+            KeyCode::KeyR | KeyCode::KeyU | KeyCode::KeyL | KeyCode::F5 => return false,
             _ => {}
         }
         true
     }
 
-    pub(super) fn modal_open(&self) -> bool {
+    pub(crate) fn modal_open(&self) -> bool {
         self.card.is_some()
+    }
+
+    fn selected_card(&self) -> Option<(&'static Card, &'static str)> {
+        let id = self.card?;
+        all_cards().find(|(card, _)| card.id == id)
+    }
+
+    pub(crate) fn guide_target(&self, lookup: &Lookup, tab: Tab) -> Option<Item> {
+        let item = self.selected_card()?.0.item?;
+        lookup.has_entries(item, tab).then_some(item)
     }
 
     pub(super) fn click(
@@ -96,9 +97,9 @@ impl View {
             if inside(layout.back(), cursor) || !inside(layout.detail, cursor) {
                 return Some(Pick::Back);
             }
-            return [false, true]
+            return [Tab::Obtain, Tab::Uses]
                 .into_iter()
-                .find(|&uses| inside(guide_button(layout, uses), cursor))
+                .find(|&tab| inside(guide_button(layout, tab), cursor))
                 .map(Pick::Guide);
         }
         for (index, card) in graduation_cards().enumerate() {
@@ -187,11 +188,11 @@ pub(super) fn entry_at(layout: &Layout, view: &super::View, cursor: PhysicalPosi
     hovered_node(layout, view, cursor) == Some(NodeId::Start)
 }
 
-fn guide_button(layout: &Layout, uses: bool) -> Rect {
+fn guide_button(layout: &Layout, tab: Tab) -> Rect {
     let [x, y, _, h] = layout.detail;
     let s = layout.scale;
     [
-        x + if uses { 122.0 } else { 16.0 } * s,
+        x + if tab == Tab::Uses { 122.0 } else { 16.0 } * s,
         y + h - 43.0 * s,
         98.0 * s,
         27.0 * s,
@@ -213,6 +214,7 @@ pub(super) fn draw(
     book: &super::View,
     progress: &StoneAgeProgress,
     cursor: Option<PhysicalPosition<f64>>,
+    lookup: &Lookup,
 ) {
     let view = &book.farming;
     let s = layout.scale;
@@ -262,11 +264,9 @@ pub(super) fn draw(
     );
     button(canvas, home_button(layout), "回入口", false);
     button(canvas, layout.fit(), "全图", false);
-    if let Some((card, glyph)) = view
-        .card
-        .and_then(|id| all_cards().find(|(card, _)| card.id == id))
-    {
-        draw_detail(canvas, layout, view, card, glyph, progress);
+    if let Some((card, glyph)) = view.selected_card() {
+        let links = [Tab::Obtain, Tab::Uses].map(|tab| view.guide_target(lookup, tab).is_some());
+        draw_detail(canvas, layout, card, glyph, progress, links);
     }
 }
 
@@ -393,10 +393,10 @@ fn draw_route(
 fn draw_detail(
     canvas: &mut Canvas,
     layout: &Layout,
-    view: &View,
     card: &Card,
     glyph: &str,
     progress: &StoneAgeProgress,
+    links: [bool; 2],
 ) {
     let area @ [x, y, w, h] = layout.detail;
     let s = layout.scale;
@@ -413,16 +413,7 @@ fn draw_detail(
         card.frame.color(),
     );
     canvas.guide_panel(area, [0.02, 0.031, 0.054, 1.0], 0.035);
-    button(
-        canvas,
-        layout.back(),
-        if view.guide.is_some() {
-            "返回"
-        } else {
-            "关闭"
-        },
-        false,
-    );
+    button(canvas, layout.back(), "关闭", false);
     let icon = [x + 16.0 * s, y + 13.0 * s, 27.0 * s, 27.0 * s];
     if let Some(item) = card.item {
         canvas.catalog_icon(icon, item);
@@ -435,43 +426,43 @@ fn draw_detail(
     canvas.scale = s;
     let left = x + 16.0 * s;
     let width = w - 32.0 * s;
-    let (label, body) = match view.guide {
-        Some(false) => ("获取  图鉴占位", card.obtain),
-        Some(true) => ("用途  图鉴占位", card.uses),
-        None => {
-            let status = match status(card.proof, progress) {
-                None => "玩法待接入",
-                Some(true) => "已完成",
-                Some(false) => "待完成",
-            };
-            canvas.text(left, y + 57.0 * s, status, ACTIVE);
-            if !card.condition.is_empty() {
-                canvas.text(left, y + 86.0 * s, "完成条件", ACTIVE);
-                wrapped(
-                    canvas,
-                    [left, y + 107.0 * s, width, 0.0],
-                    card.condition,
-                    TEXT,
-                );
-            }
-            ("操作指引", card.steps)
-        }
+    let status = match status(card.proof, progress) {
+        None => "玩法待接入",
+        Some(true) => "已完成",
+        Some(false) => "待完成",
     };
-    let guide_y = y + if view.guide.is_some() { 69.0 } else { 166.0 } * s;
-    canvas.text(left, guide_y, label, ACTIVE);
-    wrapped(canvas, [left, guide_y + 23.0 * s, width, 0.0], body, TEXT);
-    button(
+    canvas.text(left, y + 57.0 * s, status, ACTIVE);
+    if !card.condition.is_empty() {
+        canvas.text(left, y + 86.0 * s, "完成条件", ACTIVE);
+        wrapped(
+            canvas,
+            [left, y + 107.0 * s, width, 0.0],
+            card.condition,
+            TEXT,
+        );
+    }
+    let guide_y = y + 166.0 * s;
+    canvas.text(left, guide_y, "操作指引", ACTIVE);
+    wrapped(
         canvas,
-        guide_button(layout, false),
-        "R  查获取",
-        view.guide == Some(false),
+        [left, guide_y + 23.0 * s, width, 0.0],
+        card.steps,
+        TEXT,
     );
-    button(
-        canvas,
-        guide_button(layout, true),
-        "U  查用途",
-        view.guide == Some(true),
-    );
+    for ((tab, available, pending), ready) in [
+        (Tab::Obtain, "R  查获取", "获取待接入"),
+        (Tab::Uses, "U  查用途", "用途待接入"),
+    ]
+    .into_iter()
+    .zip(links)
+    {
+        let area @ [x, y, _, h] = guide_button(layout, tab);
+        if ready {
+            button(canvas, area, available, false);
+        } else {
+            canvas.text(x + 8.0 * s, y + h * 0.5 - 4.0 * s, pending, MUTED);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -557,12 +548,15 @@ mod tests {
     }
 
     #[test]
-    fn guide_returns_to_the_same_optional_card_and_map_after_pan_and_zoom() {
+    fn guide_requests_use_live_entries_without_mutating_the_card_or_map() {
         let size = (900, 570);
         let layout = Layout::new(size);
         let mut view = book();
         view.reset();
-        let area = node_area(&layout, &view, map::node(NodeId::Mill));
+        let mut lookup = Lookup::default();
+        lookup.sync(&engine_core::Game::stone_age_world(1122));
+        view.fit(size);
+        let area = node_area(&layout, &view, map::node(NodeId::Harvest));
         let cursor = point(area);
         view.start_drag(cursor);
         view.drag_to(
@@ -570,21 +564,42 @@ mod tests {
             PhysicalPosition::new(cursor.x - 25.0, cursor.y + 15.0),
         );
         view.release_drag();
-        let cursor = point(node_area(&layout, &view, map::node(NodeId::Mill)));
+        let cursor = point(node_area(&layout, &view, map::node(NodeId::Harvest)));
         view.zoom_at(size, cursor, 1.0);
         let saved = (view.center, view.zoom);
         assert_eq!(
             click_at(size, cursor, &view, &StoneAgeProgress::default()),
-            Click::Farming(Pick::Card(NodeId::Mill)),
+            Click::Farming(Pick::Card(NodeId::Harvest)),
         );
-        view.farming.apply(Pick::Card(NodeId::Mill));
-        assert!(view.farming.key(KeyCode::KeyR));
-        assert_eq!(view.farming.guide, Some(false));
-        assert!(view.farming.key(KeyCode::Escape));
-        assert_eq!(view.farming.card, Some(NodeId::Mill));
-        assert_eq!(view.farming.guide, None);
+        view.farming.apply(Pick::Card(NodeId::Harvest));
+        for tab in [Tab::Obtain, Tab::Uses] {
+            assert_eq!(
+                click_at(
+                    size,
+                    point(guide_button(&layout, tab)),
+                    &view,
+                    &StoneAgeProgress::default()
+                ),
+                Click::Farming(Pick::Guide(tab)),
+            );
+            assert_eq!(view.farming.guide_target(&lookup, tab), Some(Item::Wheat));
+            lookup.open(Item::Wheat, tab);
+            lookup.close();
+            assert_eq!(view.farming.card, Some(NodeId::Harvest));
+            assert_eq!((view.center, view.zoom), saved);
+        }
+        assert!(!view.farming.key(KeyCode::KeyR));
+        assert!(!view.farming.key(KeyCode::KeyU));
         assert!(view.farming.key(KeyCode::Escape));
         assert_eq!((view.center, view.zoom), saved);
         assert!(!view.farming.modal_open());
+        view.farming.apply(Pick::Card(NodeId::Ore));
+        assert_eq!(
+            view.farming.guide_target(&lookup, Tab::Obtain),
+            Some(Item::IronOre)
+        );
+        assert_eq!(view.farming.guide_target(&lookup, Tab::Uses), None);
+        view.farming.apply(Pick::Card(NodeId::Mill));
+        assert_eq!(view.farming.guide_target(&lookup, Tab::Obtain), None);
     }
 }

@@ -1020,12 +1020,14 @@ impl App {
                 .and_then(|mode| mode.stone_age_progress())
             && let Some(loaded) = &mut self.window
         {
+            self.lookup.sync(&self.game);
             let screen = hud::handbook::screen(
                 loaded.renderer.size(),
                 &self.game,
                 &self.handbook,
                 progress,
                 self.cursor,
+                &self.lookup,
             );
             loaded.renderer.draw_menu(&screen)?;
             return Ok(());
@@ -2622,6 +2624,13 @@ impl App {
     }
 
     fn handbook_key(&mut self, key: KeyCode) {
+        if self.handbook.chapter == hud::handbook::Chapter::Farming
+            && self.handbook.farming.modal_open()
+            && let Some(tab) = lookup_tab(key)
+        {
+            self.open_farming_lookup(tab);
+            return;
+        }
         if self.handbook.farming_key(key) {
             return;
         }
@@ -2713,6 +2722,11 @@ impl App {
         };
         match hud::handbook::click_at(window.renderer.size(), cursor, &self.handbook, progress) {
             Click::Chapter(chapter) => self.handbook.select_chapter(chapter, progress),
+            Click::Farming(hud::handbook::farming::Pick::Guide(tab)) => {
+                if !self.open_farming_lookup(tab) {
+                    return;
+                }
+            }
             Click::Farming(pick) => self.handbook.farming.apply(pick),
             Click::FarmingHome => self.handbook.reset(),
             Click::Task(task) => self.handbook.select(task),
@@ -2802,6 +2816,15 @@ impl App {
         self.lookup.return_to_handbook = return_to_handbook;
         self.lookup.sync(&self.game);
         self.lookup.open(item, tab);
+    }
+
+    fn open_farming_lookup(&mut self, tab: hud::lookup::Tab) -> bool {
+        self.lookup.sync(&self.game);
+        let Some(item) = self.handbook.farming.guide_target(&self.lookup, tab) else {
+            return false;
+        };
+        self.open_pack_lookup(item, tab);
+        true
     }
 
     fn open_catalog_lookup(&mut self) {

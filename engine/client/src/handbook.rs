@@ -1768,6 +1768,7 @@ pub(crate) fn screen(
     view: &View,
     progress: &StoneAgeProgress,
     cursor: Option<PhysicalPosition<f64>>,
+    lookup: &super::lookup::Lookup,
 ) -> Vec<super::HudVertex> {
     let layout = Layout::new(size);
     let s = layout.scale;
@@ -1861,7 +1862,7 @@ pub(crate) fn screen(
     if view.chapter == Chapter::Start {
         intro(&mut canvas, &layout, view, progress, cursor);
     } else if view.chapter == Chapter::Farming {
-        farming::draw(&mut canvas, &layout, view, progress, cursor);
+        farming::draw(&mut canvas, &layout, view, progress, cursor, lookup);
     } else {
         button(
             &mut canvas,
@@ -1972,7 +1973,7 @@ pub(crate) fn screen(
         layout.height - 24.0 * s,
         match view.chapter {
             Chapter::Start => "[ ] 章节   Esc 返回",
-            Chapter::Farming if view.farming.modal_open() => "R 查获取   U 查用途   Esc 返回",
+            Chapter::Farming if view.farming.modal_open() => "Esc 返回",
             Chapter::Farming if farming_field(game, progress).is_some() => {
                 "拖动空白处移动   滚轮缩放   M 定位田块   [ ] 章节"
             }
