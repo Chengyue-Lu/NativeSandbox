@@ -8,7 +8,10 @@ use crate::{
 };
 
 const DRY_TICKS: u16 = 600;
-const COLD_WET_TICKS: u16 = (3 * HOUR) as u16;
+const COLD_WET_TICKS: u16 = (6 * HOUR) as u16;
+const WARM_DRY_RATE: u16 = 3;
+const CAMP_DRY_RATE: u16 = 4 * WARM_DRY_RATE;
+const CAMP_DRY_HEAT: i16 = 12;
 
 pub(crate) fn daylight(tick: u64) -> bool {
     let time = tick % WORLD_DAY_TICKS;
@@ -131,6 +134,8 @@ pub(crate) struct Exposure {
     wet: Option<WetExposure>,
     pub cold: bool,
     pub warm: bool,
+    #[serde(default)]
+    drying_by_fire: bool,
 }
 
 impl Default for Exposure {
@@ -140,6 +145,7 @@ impl Default for Exposure {
             wet: None,
             cold: false,
             warm: false,
+            drying_by_fire: false,
         }
     }
 }
@@ -165,9 +171,10 @@ impl Exposure {
         f32::from(self.felt_tenths) / 10.0
     }
 
-    pub fn adjust_temperature(&mut self, ambient: i16, radiant: i16) {
+    pub fn adjust_temperature(&mut self, ambient: i16, camp_heat: i16, kiln_heat: i16) {
         let penalty = if self.wet() { 5 } else { 0 };
-        let target = (ambient + radiant - penalty) * 10;
+        let target = (ambient + camp_heat.max(kiln_heat) - penalty) * 10;
+        self.drying_by_fire = camp_heat >= CAMP_DRY_HEAT;
         self.felt_tenths += (target - self.felt_tenths).clamp(-10, 10);
         self.cold = self.felt_tenths <= 40 || (self.cold && self.felt_tenths < 70);
         self.warm = self.felt_tenths >= 240 || (self.warm && self.felt_tenths > 215);
@@ -187,9 +194,15 @@ impl Exposure {
         let Some(wet) = &mut self.wet else {
             return false;
         };
-        let day = daylight(tick);
-        if !in_water && (day || self.warm || tick.is_multiple_of(3)) {
-            wet.drying += if self.warm { 3 } else { 1 };
+        if !in_water {
+            let rate = if self.drying_by_fire {
+                CAMP_DRY_RATE
+            } else if self.warm {
+                WARM_DRY_RATE
+            } else {
+                u16::from(daylight(tick) || tick.is_multiple_of(3))
+            };
+            wet.drying += rate;
             if wet.drying >= DRY_TICKS {
                 self.wet = None;
                 return false;
@@ -198,7 +211,8 @@ impl Exposure {
         if !self.cold {
             wet.cold_ticks = 0;
         } else if !wet.caught_cold {
-            wet.cold_ticks += 1;
+            let rate = if self.felt_tenths <= 0 { 2 } else { 1 };
+            wet.cold_ticks = (wet.cold_ticks + rate).min(COLD_WET_TICKS);
             if wet.cold_ticks >= COLD_WET_TICKS {
                 wet.caught_cold = true;
                 return true;
@@ -222,14 +236,14 @@ mod tests {
     use crate::{BlockEdit, SectionPosition, content::STONE};
 
     #[test]
-    fn one_wet_spell_triggers_cold_only_after_the_hour_and_dries_with_heat() {
+    fn prolonged_wet_chill_accumulates_twice_as_fast_at_freezing_temperature() {
         let night = WORLD_DAY_TICKS / 2;
         let mut exposure = Exposure::default();
         for offset in 0..COLD_WET_TICKS {
             assert!(!exposure.advance_wet(night + u64::from(offset), true, true));
         }
         for _ in 0..20 {
-            exposure.adjust_temperature(0, 0);
+            exposure.adjust_temperature(8, 0, 0);
         }
         let cold_start = night + u64::from(COLD_WET_TICKS);
         for offset in 0..u64::from(COLD_WET_TICKS - 1) {
@@ -240,19 +254,52 @@ mod tests {
         assert!(!exposure.advance_wet(ill + 1, true, true));
         assert!(exposure.wet());
 
-        for _ in 0..35 {
-            exposure.adjust_temperature(10, 32);
+        let mut freezing = Exposure {
+            felt_tenths: -10,
+            cold: true,
+            ..Exposure::default()
+        };
+        let severe_duration = u64::from(COLD_WET_TICKS / 2);
+        for offset in 0..severe_duration - 1 {
+            assert!(!freezing.advance_wet(night + offset, true, true));
         }
-        assert!(exposure.warm);
-        for offset in 2..201 {
-            assert!(!exposure.advance_wet(ill + offset, false, false));
+        assert!(freezing.advance_wet(night + severe_duration - 1, true, true));
+    }
+
+    #[test]
+    fn campfire_drying_is_four_times_the_ordinary_warm_rate_even_in_the_cold() {
+        let night = WORLD_DAY_TICKS / 2;
+        let mut exposure = Exposure::default();
+        exposure.advance_wet(night, true, true);
+        exposure.adjust_temperature(0, CAMP_DRY_HEAT, 0);
+        assert!(!exposure.warm);
+        for offset in 1..=100 {
+            exposure.advance_wet(night + offset, true, true);
         }
         assert!(exposure.wet());
-        assert!(!exposure.advance_wet(ill + 201, false, false));
+
+        let dry_after = u64::from(DRY_TICKS / CAMP_DRY_RATE);
+        for offset in 1..dry_after {
+            exposure.advance_wet(night + 100 + offset, false, false);
+        }
+        assert!(exposure.wet());
+        exposure.advance_wet(night + 100 + dry_after, false, false);
         assert!(!exposure.wet());
-        let day = WORLD_DAY_TICKS;
-        assert!(!exposure.advance_wet(day, true, true));
-        assert!(!exposure.advance_wet(day + HOUR + 1, true, true));
+
+        let mut warm = Exposure::default();
+        warm.advance_wet(night, true, true);
+        for _ in 0..35 {
+            warm.adjust_temperature(10, 0, 32);
+        }
+        assert!(warm.warm);
+        let warm_dry_after = u64::from(DRY_TICKS / WARM_DRY_RATE);
+        for offset in 1..warm_dry_after {
+            warm.advance_wet(night + offset, false, false);
+        }
+        assert!(warm.wet());
+        warm.advance_wet(night + warm_dry_after, false, false);
+        assert!(!warm.wet());
+        assert_eq!(warm_dry_after, 4 * dry_after);
     }
 
     #[test]

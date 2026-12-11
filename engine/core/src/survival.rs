@@ -4901,16 +4901,20 @@ impl Survival {
                     .block(camp.position)
                     .is_some_and(crate::content::lit_campfire)
             })
-            .map(|camp| radiant_heat(world, camp.position, at, 36));
+            .map(|camp| radiant_heat(world, camp.position, at, 36))
+            .max()
+            .unwrap_or(0);
         let nearby_kilns = self.kilns.partition_point(|kiln| kiln.center.0[0] < x - 4);
         let kiln_heat = self.kilns[nearby_kilns..]
             .iter()
             .take_while(|kiln| kiln.center.0[0] <= x + 4)
-            .map(|kiln| radiant_heat(world, kiln.center, at, kiln.radiant_output()));
-        let warmth = camp_heat.chain(kiln_heat).max().unwrap_or(0);
+            .map(|kiln| radiant_heat(world, kiln.center, at, kiln.radiant_output()))
+            .max()
+            .unwrap_or(0);
         self.exposure.adjust_temperature(
             air_temperature(self.seed, tick, at, covered(world, at.0)),
-            warmth,
+            camp_heat,
+            kiln_heat,
         );
         let ill = self.statuses.contains_key(&StatusKind::ColdIllness);
         let resistant = self.disease_resistant();
