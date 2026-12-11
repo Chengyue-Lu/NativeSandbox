@@ -16,6 +16,7 @@ use crate::cartography::{Cartography, MapView, TILE_EDGE, player_xz};
 use crate::catalog::{self, Catalog, Placement, WidgetKind};
 use crate::catalog_data;
 use crate::font::{self, Glyph};
+use crate::materials::VitalIcon;
 
 #[path = "handbook.rs"]
 pub(crate) mod handbook;
@@ -85,6 +86,12 @@ const WORLD_ACTIONS: [(KeyCode, &str); 5] = [
 const RECIPE_ROWS: usize = 8;
 const STATUS_ICON_SIZE: f32 = 16.0;
 const STATUS_LIFT: f32 = 20.0;
+const HOTBAR_HEIGHT: f32 = 22.0;
+const VITAL_HEIGHT: f32 = 15.0;
+const VITAL_TOP: f32 = 53.0;
+const VITAL_BOTTOM: f32 = 34.0;
+const AUX_METER_TOP: f32 = 66.0;
+const NOTICE_TOP: f32 = 82.0;
 
 #[derive(Clone, Copy)]
 pub(crate) struct DebugView {
@@ -1923,12 +1930,27 @@ fn world_actions_origin([width, height]: [f32; 2], scale: f32, status_visible: b
     [
         (width - WORLD_ACTIONS.len() as f32 * 79.0 * scale) / 2.0,
         status_hud_base(height, scale, inventory_gui_scale([width, height]))
-            - (94.0 + STATUS_LIFT * f32::from(status_visible)) * scale,
+            - (NOTICE_TOP + 19.0 + STATUS_LIFT * f32::from(status_visible)) * scale,
     ]
 }
 
 fn status_hud_base(height: f32, scale: f32, hotbar_scale: f32) -> f32 {
-    height - (48.0 * scale).max(22.0 * hotbar_scale)
+    height - (48.0 * scale).max(HOTBAR_HEIGHT * hotbar_scale)
+}
+
+fn hotbar_frame([width, height]: [f32; 2], scale: f32) -> [f32; 4] {
+    let w = 182.0 * scale;
+    let h = HOTBAR_HEIGHT * scale;
+    [((width - w) * 0.5).floor(), height - h, w, h]
+}
+
+fn vital_columns(size: [f32; 2], hotbar_scale: f32) -> [f32; 3] {
+    let [x, _, w, _] = hotbar_frame(size, hotbar_scale);
+    let inset = 2.0 * hotbar_scale;
+    let gap = 6.0 * hotbar_scale;
+    let column = (w - 2.0 * inset - gap) * 0.5;
+    let left = x + inset;
+    [left, left + column + gap, column]
 }
 
 fn recipe_panel(width: f32, scale: f32) -> [f32; 2] {
@@ -1937,7 +1959,8 @@ fn recipe_panel(width: f32, scale: f32) -> [f32; 2] {
 }
 
 fn world_status_band([width, height]: [f32; 2], scale: f32, recipe_open: bool) -> [f32; 4] {
-    let top = status_hud_base(height, scale, inventory_gui_scale([width, height])) - 78.0 * scale;
+    let top = status_hud_base(height, scale, inventory_gui_scale([width, height]))
+        - (AUX_METER_TOP + STATUS_ICON_SIZE + 5.0) * scale;
     let recipe_bottom = 12.0 + (217.0 * scale).min(height - 24.0);
     let available = if recipe_open && top < recipe_bottom && top + STATUS_ICON_SIZE * scale > 12.0 {
         recipe_panel(width, scale)[0]
@@ -2398,13 +2421,8 @@ impl Canvas {
         pickups: [Option<(HotbarPickup, f32)>; 9],
     ) {
         let s = gui_scale;
-        let x = ((self.size[0] - 182.0 * s) * 0.5).floor();
-        let y = self.size[1] - 22.0 * s;
-        self.soft_rect(
-            [x, y, 182.0 * s, 22.0 * s],
-            2.0 * s,
-            [0.023, 0.033, 0.031, 0.92],
-        );
+        let frame @ [x, y, _, _] = hotbar_frame(self.size, s);
+        self.soft_rect(frame, 2.0 * s, [0.023, 0.033, 0.031, 0.92]);
         self.rect(x + 2.0 * s, y + s, 178.0 * s, s, [0.23, 0.29, 0.27, 0.87]);
         self.rect(
             x + 2.0 * s,
@@ -3507,6 +3525,72 @@ impl Canvas {
             [0.043, 0.055, 0.071, 0.96],
         );
         [x + s, y + s, w - 2.0 * s, h - 2.0 * s]
+    }
+
+    fn vital_bar(
+        &mut self,
+        area @ [x, y, w, h]: [f32; 4],
+        icon: VitalIcon,
+        value: f32,
+        tint: [f32; 4],
+    ) -> [f32; 4] {
+        let s = self.scale;
+        self.soft_rect([x, y + s, w, h], 2.3 * s, [0.008, 0.012, 0.018, 0.84]);
+        self.soft_rect(area, 2.3 * s, [0.064, 0.083, 0.095, 0.97]);
+        self.rect(
+            x + 2.0 * s,
+            y + 0.6 * s,
+            w - 4.0 * s,
+            s,
+            [0.42, 0.49, 0.52, 0.72],
+        );
+        self.rect(
+            x + 2.0 * s,
+            y + h - 1.5 * s,
+            w - 4.0 * s,
+            s,
+            [0.018, 0.026, 0.034, 0.93],
+        );
+
+        let icon_y = y + (h - 13.0 * s) * 0.5;
+        let tile = icon.tile();
+        self.quad(
+            [x + 3.0 * s, icon_y + 0.6 * s, 13.0 * s, 13.0 * s],
+            [0.005, 0.009, 0.013, 0.9],
+            tile,
+        );
+        self.quad([x + 3.0 * s, icon_y, 13.0 * s, 13.0 * s], tint, tile);
+
+        let label = format!("{value:.1}");
+        let label_x = x + w - 4.0 * s - self.text_width(&label);
+        let label_y = y + (h - 9.0 * s) * 0.5;
+        self.text(label_x, label_y, &label, TEXT);
+
+        self.status_track([x + 19.0 * s, y + 2.0 * s, w - 47.0 * s, h - 4.0 * s])
+    }
+
+    fn meter_fill(&mut self, [x, y, w, h]: [f32; 4], fraction: f32, color: [f32; 4]) {
+        let filled = w * fraction.clamp(0.0, 1.0);
+        if filled <= 0.0 {
+            return;
+        }
+        let bevel = (1.15 * self.scale).min(h * 0.25);
+        self.rect(x, y, filled, h, color);
+        self.rect(x, y, filled, bevel, [1.0, 1.0, 1.0, 0.28 * color[3]]);
+        self.rect(
+            x,
+            y + h - bevel,
+            filled,
+            bevel,
+            [0.012, 0.019, 0.027, 0.43 * color[3]],
+        );
+        self.rect(
+            x + filled - bevel.min(filled),
+            y + bevel,
+            bevel.min(filled),
+            h - 2.0 * bevel,
+            [1.0, 1.0, 1.0, 0.16 * color[3]],
+        );
     }
 
     fn labeled_track(&mut self, [x, y, w, h]: [f32; 4], label: &str, color: [f32; 4]) -> [f32; 4] {
@@ -4750,9 +4834,8 @@ pub fn compose(
         );
     }
 
-    let width_per_slot = ((width - 32.0) / 9.0).min(30.0 * scale);
-    let start = (width - width_per_slot * 9.0) / 2.0;
     let hotbar_scale = inventory_gui_scale([width, height]);
+    let [left, right, column] = vital_columns([width, height], hotbar_scale);
     let y = status_hud_base(height, scale, hotbar_scale);
     let status_visible = !statuses.is_empty();
     let status_lift = STATUS_LIFT * scale * f32::from(status_visible);
@@ -4767,82 +4850,64 @@ pub fn compose(
         let left = (width - text_width) / 2.0;
         canvas.rect(
             left - 5.0 * scale,
-            y - 75.0 * scale - status_lift,
+            y - NOTICE_TOP * scale - status_lift,
             text_width + 10.0 * scale,
             13.0 * scale,
             PANEL,
         );
-        canvas.text(left, y - 73.0 * scale - status_lift, notice, TEXT);
+        canvas.text(
+            left,
+            y - (NOTICE_TOP - 2.0) * scale - status_lift,
+            notice,
+            TEXT,
+        );
     }
-    let half = width_per_slot * 4.5 - 6.0;
-    let right = start + half + 12.0;
-    let meters_y = y - 31.0 * scale;
-    let [hx, hy, hw, hh] = canvas.labeled_track(
-        [start, meters_y, half, 10.0 * scale],
-        &format!("{:.1}", survival.health()),
-        [1.0, 0.77, 0.80, 1.0],
+    let upper = y - VITAL_TOP * scale;
+    let lower = y - VITAL_BOTTOM * scale;
+    let meter_height = VITAL_HEIGHT * scale;
+
+    let nutrition = survival.condition();
+    let track = canvas.vital_bar(
+        [left, upper, column, meter_height],
+        VitalIcon::Condition,
+        nutrition,
+        [0.56, 0.93, 0.54, 1.0],
     );
-    canvas.rect(
-        hx,
-        hy,
-        hw * damage_trail / 20.0,
-        hh,
-        [0.97, 0.65, 0.52, 1.0],
+    canvas.meter_fill(track, nutrition / 20.0, [0.24, 0.55, 0.27, 1.0]);
+
+    let water = f32::from(survival.hydration());
+    let track = canvas.vital_bar(
+        [right, upper, column, meter_height],
+        VitalIcon::Hydration,
+        water,
+        [0.46, 0.82, 1.0, 1.0],
     );
-    canvas.rect(
-        hx,
-        hy,
-        hw * survival.health() / 20.0,
-        hh,
-        [0.84, 0.20, 0.30, 1.0],
+    canvas.meter_fill(track, water / 20.0, [0.16, 0.49, 0.74, 1.0]);
+
+    let health = survival.health();
+    let track = canvas.vital_bar(
+        [left, lower, column, meter_height],
+        VitalIcon::Health,
+        health,
+        [1.0, 0.60, 0.66, 1.0],
     );
-    let [fx, fy, fw, fh] = canvas.labeled_track(
-        [right, meters_y, half, 10.0 * scale],
-        &format!("{:.1}", survival.food()),
-        [1.0, 0.86, 0.65, 1.0],
+    canvas.meter_fill(track, damage_trail / 20.0, [0.93, 0.58, 0.40, 1.0]);
+    canvas.meter_fill(track, health / 20.0, [0.77, 0.19, 0.30, 1.0]);
+
+    let food = survival.food();
+    let track = canvas.vital_bar(
+        [right, lower, column, meter_height],
+        VitalIcon::Food,
+        food,
+        [1.0, 0.79, 0.50, 1.0],
     );
-    canvas.rect(
-        fx,
-        fy,
-        fw * survival.food() / 20.0,
-        fh,
-        [0.78, 0.39, 0.15, 1.0],
-    );
-    canvas.rect(
-        fx,
-        fy,
-        fw * survival.saturation() / 20.0,
-        fh,
-        [1.0, 0.82, 0.47, 0.43],
-    );
-    let [cx, cy, cw, ch] = canvas.labeled_track(
-        [start, y - 43.0 * scale, half, 7.0 * scale],
-        "Condition",
-        MUTED,
-    );
-    canvas.rect(
-        cx,
-        cy,
-        cw * survival.condition() / 20.0,
-        ch,
-        [0.37, 0.62, 0.35, 1.0],
-    );
-    let [wx, wy, ww, wh] = canvas.labeled_track(
-        [right, y - 43.0 * scale, half, 7.0 * scale],
-        "Hydration",
-        MUTED,
-    );
-    canvas.rect(
-        wx,
-        wy,
-        ww * f32::from(survival.hydration()) / 20.0,
-        wh,
-        [0.23, 0.57, 0.79, 1.0],
-    );
+    canvas.meter_fill(track, food / 20.0, [0.78, 0.39, 0.15, 1.0]);
+    canvas.meter_fill(track, survival.saturation() / 20.0, [1.0, 0.83, 0.51, 0.43]);
+
     if submerged || survival.air() < 300 {
         let seconds = f32::from(survival.air()) * TICK_INTERVAL.as_secs_f32();
-        let [ax, ay, aw, ah] = canvas.labeled_track(
-            [start, y - 55.0 * scale, half, 8.0 * scale],
+        let air = canvas.labeled_track(
+            [left, y - AUX_METER_TOP * scale, column, 9.0 * scale],
             &format!("{seconds:.1}s"),
             TEXT,
         );
@@ -4851,10 +4916,15 @@ pub fn compose(
         } else {
             [0.20, 0.68, 1.0, 1.0]
         };
-        canvas.rect(ax, ay, aw * f32::from(survival.air()) / 300.0, ah, tint);
+        canvas.meter_fill(air, f32::from(survival.air()) / 300.0, tint);
     }
     if survival.burning() {
-        canvas.text(right, y - 55.0 * scale, "Burning", [1.0, 0.48, 0.25, 1.0]);
+        canvas.text(
+            right,
+            y - AUX_METER_TOP * scale,
+            "Burning",
+            [1.0, 0.48, 0.25, 1.0],
+        );
     }
     canvas.hotbar(
         &survival.inventory().slots()[..9],
@@ -5421,6 +5491,42 @@ mod icon_tests {
                 Some(InventorySlot::Bag(10))
             );
         }
+    }
+
+    #[test]
+    fn vital_bars_fit_the_hotbar_and_leave_room_for_auxiliary_status() {
+        use crate::pause::GuiScale;
+        for gui in [
+            GuiScale::ExtraSmall,
+            GuiScale::Small,
+            GuiScale::Normal,
+            GuiScale::Large,
+        ] {
+            set_gui_scale(gui);
+            for size in [
+                [320.0, 240.0],
+                [984.0, 748.0],
+                [1920.0, 1080.0],
+                [3840.0, 2160.0],
+            ] {
+                let scale = overlay_scale(size[0]);
+                let gui_scale = inventory_gui_scale(size);
+                let [hotbar_left, hotbar_top, width, _] = hotbar_frame(size, gui_scale);
+                let [left, right, column] = vital_columns(size, gui_scale);
+                assert!((left - hotbar_left - 2.0 * gui_scale).abs() < 0.001);
+                assert!((hotbar_left + width - right - column - 2.0 * gui_scale).abs() < 0.001);
+                assert!(left + column < right && column > 47.0 * scale);
+
+                let base = status_hud_base(size[1], scale, gui_scale);
+                let [_, status_top, _, status_height] = world_status_band(size, scale, false);
+                assert!(status_top + status_height < base - AUX_METER_TOP * scale);
+                assert!(base - (AUX_METER_TOP - 9.0) * scale < base - VITAL_TOP * scale);
+                assert!(base - (VITAL_TOP - VITAL_HEIGHT) * scale < base - VITAL_BOTTOM * scale);
+                assert!(base - (VITAL_BOTTOM - VITAL_HEIGHT) * scale < base - 17.0 * scale);
+                assert!(base - 5.0 * scale < hotbar_top);
+            }
+        }
+        set_gui_scale(GuiScale::Normal);
     }
 
     #[test]

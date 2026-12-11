@@ -267,7 +267,29 @@ const STATUS_ART: &[(engine_core::StatusKind, &[u8])] = &[
         visual_bytes!("engine/t0/status-malnutrition.png"),
     ),
 ];
-pub(crate) const BOWL_WOOD: u32 = STATUS_START + STATUS_ART.len() as u32;
+const VITAL_START: u32 = STATUS_START + STATUS_ART.len() as u32;
+const VITAL_ART: [&[u8]; 4] = [
+    visual_bytes!("engine/t0/vital-health.png"),
+    visual_bytes!("engine/t0/vital-food.png"),
+    visual_bytes!("engine/t0/vital-condition.png"),
+    visual_bytes!("engine/t0/vital-hydration.png"),
+];
+
+#[derive(Clone, Copy)]
+pub(crate) enum VitalIcon {
+    Health,
+    Food,
+    Condition,
+    Hydration,
+}
+
+impl VitalIcon {
+    pub(crate) const fn tile(self) -> u32 {
+        VITAL_START + self as u32
+    }
+}
+
+pub(crate) const BOWL_WOOD: u32 = VITAL_START + VITAL_ART.len() as u32;
 const BOUND_ICON_START: u32 = BOWL_WOOD + 1;
 const MEAL_SURFACE_START: u32 = BOUND_ICON_START
     + (crate::visual_assets::ICONS.len() + crate::visual_assets::LARGE_ICONS.len()) as u32;
@@ -1393,6 +1415,9 @@ fn install_opening_art(pixels: &mut [u8]) {
     install(BOWL_WOOD, visual_bytes!("textures/wooden_bowl_palette.png"));
     for (index, (_, bytes)) in STATUS_ART.iter().enumerate() {
         install(STATUS_START + index as u32, bytes);
+    }
+    for (index, bytes) in VITAL_ART.into_iter().enumerate() {
+        install(VITAL_START + index as u32, bytes);
     }
     for (face, bytes) in [
         (
