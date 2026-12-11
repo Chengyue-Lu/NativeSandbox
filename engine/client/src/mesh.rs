@@ -2818,6 +2818,21 @@ pub(crate) fn farm_table_model() -> &'static [Vertex] {
     })
 }
 
+pub(crate) fn straw_bed_inventory_model() -> Vec<Vertex> {
+    let foot = content::STRAW_BED + 4; // South, with the head on the left in the standard GUI view.
+    let mut vertices = Vec::new();
+    straw_bed_geometry(&mut vertices, [0.0, 0.0, -0.5], foot);
+    straw_bed_geometry(&mut vertices, [0.0, 0.0, 0.5], foot + 1);
+    let center = [0.5, content::vertical_bounds(foot)[1] * 0.5, 0.5];
+    for vertex in &mut vertices {
+        // Fit both halves into the standard side/top item view.
+        for (axis, pivot) in vertex.position.iter_mut().zip(center) {
+            *axis = pivot + (*axis - pivot) * 0.70;
+        }
+    }
+    vertices
+}
+
 fn straw_bed_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {
     static BED: OnceLock<Vec<Vertex>> = OnceLock::new();
     let (facing, head) = content::straw_bed(state).expect("bed block");

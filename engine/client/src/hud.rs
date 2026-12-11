@@ -487,7 +487,7 @@ impl Probe {
                 };
                 probe.icon_tile = Some(crate::materials::crop_layer(kind, stage));
             }
-            InspectionKind::Bed => probe.icon_tile = crate::materials::item_sprite(Item::StrawBed),
+            InspectionKind::Bed => probe.icon_tile = None,
             InspectionKind::Kiln => probe.name = "小陶窑".into(),
             InspectionKind::Camp(title) => {
                 probe.name = match title {
@@ -2384,7 +2384,7 @@ impl Canvas {
     fn catalog_icon(&mut self, [x, y, w, h]: catalog::Rect, item: Item) {
         let size = h * 0.79;
         let pos = [x + (w - size) * 0.5, y + (h - size) * 0.5];
-        if let Some(tile) = crate::materials::item_sprite(item) {
+        if let Some(tile) = crate::materials::inventory_sprite(Stack::new(item, 1)) {
             self.quad([pos[0], pos[1], size, size], [1.0; 4], tile);
         } else if let Some(state) = crate::materials::item_preview_block(item) {
             self.block_icon([pos[0], pos[1], size], state);
@@ -2780,6 +2780,8 @@ impl Canvas {
         use block_mesh::{RIGHT_HANDED_Y_UP_CONFIG, UnorientedQuad};
         use glam::Vec3;
         static CHEST: OnceLock<Vec<HudVertex>> = OnceLock::new();
+        static WOODEN_BOX: OnceLock<Vec<HudVertex>> = OnceLock::new();
+        static STRAW_BED: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static FARM_TABLE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         const BLOCK_STATES: usize = engine_core::content::LAST_BLOCK as usize + 1;
         static BOUND_ICONS: [OnceLock<Vec<HudVertex>>; BLOCK_STATES] =
@@ -2831,6 +2833,25 @@ impl Canvas {
             }
             OUTPUT_BIN => {
                 self.custom_block_icon([x, y, size], crate::mesh::bin_model, 0.875, &CHEST);
+                return;
+            }
+            engine_core::content::WOODEN_BOX => {
+                let zoom = size * 0.08;
+                self.custom_block_icon(
+                    [x - zoom, y - zoom, size + 2.0 * zoom],
+                    crate::mesh::wooden_box_model,
+                    engine_core::content::vertical_bounds(state)[1],
+                    &WOODEN_BOX,
+                );
+                return;
+            }
+            bed if engine_core::content::straw_bed(bed).is_some() => {
+                self.custom_block_icon(
+                    [x, y, size],
+                    crate::mesh::straw_bed_inventory_model,
+                    engine_core::content::vertical_bounds(state)[1],
+                    &STRAW_BED,
+                );
                 return;
             }
             engine_core::content::FARM_TABLE => {
@@ -3062,7 +3083,7 @@ impl Canvas {
         let gui_slot = matches!(mode, ItemIconSize::GuiSlot);
         let gui_pixel = 2.0 * self.scale;
         let icon_start = self.vertices.len();
-        if let Some(tile) = crate::materials::stack_sprite(stack) {
+        if let Some(tile) = crate::materials::inventory_sprite(stack) {
             self.quad([left, top, size, size], [1.0; 4], tile);
         } else if let Some(state) = crate::materials::stack_preview_block(stack) {
             self.block_icon([left, top, size], state);
@@ -5003,6 +5024,50 @@ mod icon_tests {
         assert!(slot.vertices.len() > 18);
         assert_eq!(slot.vertices.len(), entry.vertices.len());
         assert!(slot.vertices.iter().all(|vertex| vertex.tile == core));
+    }
+
+    #[test]
+    fn wooden_box_projects_the_closed_wooden_model_in_both_item_views() {
+        use engine_core::content::{PLANKS, WOODEN_BOX};
+        let item = Item::WoodenBox;
+        let stack = Stack::new(item, 1);
+        assert!(crate::materials::stack_sprite(stack).is_none());
+        let mut slot = canvas();
+        let mut entry = canvas();
+        let rect = [4.0, 4.0, 36.0, 36.0];
+        slot.stack(rect, stack);
+        entry.catalog_icon(rect, item);
+        assert!(slot.vertices.len() > 18);
+        assert_eq!(slot.vertices.len(), entry.vertices.len());
+        let plank = crate::materials::face_layer(PLANKS, 1);
+        assert!(entry.vertices.iter().any(|vertex| vertex.tile == plank));
+        assert_eq!(
+            crate::materials::stack_preview_block(stack),
+            Some(WOODEN_BOX)
+        );
+    }
+
+    #[test]
+    fn straw_bed_projects_both_halves_with_the_head_on_the_left() {
+        use engine_core::content::STRAW_BED;
+        let stack = Stack::new(Item::StrawBed, 1);
+        assert!(crate::materials::inventory_sprite(stack).is_none());
+        assert!(crate::materials::stack_sprite(stack).is_some());
+        let rect = [4.0, 4.0, 36.0, 36.0];
+        let mut slot = canvas();
+        let mut entry = canvas();
+        slot.stack(rect, stack);
+        entry.catalog_icon(rect, Item::StrawBed);
+        for view in [&entry, &slot] {
+            let center_x = |layer| {
+                let points: Vec<_> = view.vertices.iter().filter(|v| v.tile == layer).collect();
+                assert_eq!(points.len(), 6);
+                points.iter().map(|v| v.position[0]).sum::<f32>() / points.len() as f32
+            };
+            let foot = crate::materials::face_layer(STRAW_BED + 4, 1);
+            let head = crate::materials::face_layer(STRAW_BED + 5, 1);
+            assert!(center_x(head) < center_x(foot));
+        }
     }
 
     #[test]

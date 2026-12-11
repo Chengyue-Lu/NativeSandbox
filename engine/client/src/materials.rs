@@ -568,7 +568,8 @@ fn missing_inventory_visuals(pixels: &[u8]) -> Vec<&'static str> {
         .iter()
         .copied()
         .filter_map(|item| {
-            let available = if let Some(layer) = item_sprite(item) {
+            let stack = Stack::new(item, 1);
+            let available = if let Some(layer) = inventory_sprite(stack) {
                 let start = layer as usize * TILE_BYTES;
                 pixels
                     .get(start..start + TILE_BYTES)
@@ -601,6 +602,14 @@ pub fn stack_sprite(stack: Stack) -> Option<u32> {
         .seed_line()
         .map(|line| seed_layer(line.crop))
         .or_else(|| item_sprite(stack.item))
+}
+
+pub(crate) fn inventory_sprite(stack: Stack) -> Option<u32> {
+    // The bed uses its full model in item views. Its flat sprite remains in the carry/drop path.
+    if stack.item == Item::StrawBed {
+        return None;
+    }
+    stack_sprite(stack)
 }
 
 pub fn flow_layer(kind: FluidKind) -> u32 {
