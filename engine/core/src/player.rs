@@ -582,6 +582,9 @@ impl Player {
             BlockSample::Resident(state) if crate::fence::is_fence(state) => {
                 fence_collides(block, state)
             }
+            BlockSample::Resident(state) if crate::shelter::is_part(state) => {
+                crate::shelter::boxes(state).any(|bounds| self.overlaps_shape(block, bounds))
+            }
             BlockSample::Resident(crate::content::WOODEN_BOX) => {
                 self.overlaps_shape(block, crate::content::WOODEN_BOX_BOUNDS)
             }
@@ -716,9 +719,15 @@ impl Player {
                         return Some(hit);
                     }
                 }
-                BlockSample::Resident(state) if crate::fence::is_fence(state) => {
+                BlockSample::Resident(state)
+                    if crate::fence::is_fence(state) || crate::shelter::is_part(state) =>
+                {
                     let local = std::array::from_fn(|axis| origin[axis] - cell[axis] as f32);
-                    if let Some((_, hit)) = crate::fence::boxes(world, block, state, false)
+                    let fence = crate::fence::is_fence(state);
+                    let shapes = crate::fence::boxes(world, block, state, false)
+                        .filter(|_| fence)
+                        .chain(crate::shelter::boxes(state));
+                    if let Some((_, hit)) = shapes
                         .filter_map(|selection @ [min, max]| {
                             let (distance, face) = aim_at_shape(local, direction, min, max)?;
                             Some((

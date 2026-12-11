@@ -358,6 +358,9 @@ fn probe_item(state: BlockState) -> Option<Item> {
     if engine_core::content::is_chicken_nest(state) {
         return Some(Item::ChickenNest);
     }
+    if engine_core::shelter::is_part(state) {
+        return Some(Item::FoldingShelter);
+    }
     static BLOCK_ITEMS: std::sync::OnceLock<Vec<Option<Item>>> = std::sync::OnceLock::new();
     let items = BLOCK_ITEMS.get_or_init(|| {
         let mut items = vec![None; engine_core::content::LAST_BLOCK as usize + 1];
@@ -385,6 +388,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::SIEVE => "手筛",
         block::BUTCHER_RACK..=block::HANGING_CHICKEN => "木架钩",
         block::CHICKEN_NEST | block::CHICKEN_NEST_WITH_EGG => "鸡窝",
+        block::SHELTER_POST..=block::SHELTER_ROOF_LAST => "折叠木棚",
         block::LEAVES => "橡树树叶",
         block::BIRCH_LEAVES => "白桦树叶",
         block::SPRUCE_LEAVES => "云杉树叶",

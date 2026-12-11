@@ -3013,6 +3013,15 @@ impl Survival {
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<&'static str, &'static str> {
+        if let Some(shelter) = crate::shelter::Shelter::from_part(block, state) {
+            let edits = shelter.removal(world)?;
+            self.rules.apply(world, changed, &edits);
+            self.drop_harvest(block, state, vec![Stack::new(Item::FoldingShelter, 1)]);
+            return Ok("木棚已拆成一件掉落物");
+        }
+        let unsupported_shelter = crate::shelter::Shelter::standing_on(world, block)
+            .map(|shelter| shelter.removal(world))
+            .transpose()?;
         if offset(block, 1).is_some_and(|above| self.campfire_index(above).is_ok()) {
             return Err("Take down the campfire before removing its support");
         }
@@ -3077,7 +3086,7 @@ impl Survival {
         } else if broken_bed.is_some() {
             vec![Stack::new(Item::StrawBed, 1)]
         } else if let Some(loot) = camp_loot {
-            loot.into_iter().collect()
+            loot.into_iter().flatten().collect()
         } else if let Ok(index) = self.jar_index(block) {
             let jar = self.jars.remove(index);
             vec![Stack::new(Item::CeramicJar, 1).with_water(jar.water)]
@@ -3153,6 +3162,10 @@ impl Survival {
             });
         }
         Self::detach_butcher_rack(block, state, world, &mut edits, &mut produce);
+        if let Some(shelter_edits) = unsupported_shelter {
+            edits.extend(shelter_edits);
+            produce.push(Stack::new(Item::FoldingShelter, 1));
+        }
         let unsupported_bed =
             offset(block, 1).and_then(|above| Bed::from_part(above, world.block(above)?));
         if let Some(bed) = broken_bed.or(unsupported_bed) {
@@ -3689,6 +3702,21 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
+        if let Some(shelter) = world
+            .block(hit.block)
+            .and_then(|state| crate::shelter::Shelter::from_part(hit.block, state))
+        {
+            if self.held(slot).is_some() {
+                return Err("请空手收起木棚");
+            }
+            let edits = shelter.removal(world)?;
+            let item = Stack::new(Item::FoldingShelter, 1);
+            if self.inventory.deposit(item) != 0 {
+                return Err("背包没有空位，无法收起木棚");
+            }
+            self.rules.apply(world, changed, &edits);
+            return Ok("已整件收起木棚");
+        }
         if world.block(hit.block) == Some(crate::content::WOOD_FENCE)
             && self.can_use_lead_post(hit.block, tick)
         {
@@ -4125,6 +4153,42 @@ impl Survival {
         if held.item == Item::FarmTable {
             return Err("The old farm table cannot be placed");
         }
+        if held.item == Item::FoldingShelter {
+            if hit.face != [0, 1, 0] || !world.block(hit.block).is_some_and(is_solid) {
+                return Err("对地面顶面展开木棚");
+            }
+            let base = offset(hit.block, 1).ok_or("木棚超出建造范围")?;
+            let facing = crate::HorizontalFacing::facing_player(player.direction());
+            let shelter =
+                crate::shelter::Shelter::from_placement(base, facing).ok_or("木棚超出建造范围")?;
+            let animals: Vec<_> = self
+                .wildlife
+                .animals()
+                .iter()
+                .map(|animal| (animal.pose(tick, 0.0).feet, animal.kind.height()))
+                .collect();
+            let edits = shelter.placement(world, |at, state| {
+                crate::shelter::boxes(state).any(|bounds @ [lower, upper]| {
+                    player.overlaps_shape(at, bounds)
+                        || animals.iter().any(|&(feet, height)| {
+                            let size = [0.35, height, 0.35];
+                            (0..3).all(|axis| {
+                                let origin = at.0[axis] as f32;
+                                let base = if axis == 1 {
+                                    feet[axis]
+                                } else {
+                                    feet[axis] - size[axis]
+                                };
+                                base < origin + upper[axis]
+                                    && feet[axis] + size[axis] > origin + lower[axis]
+                            })
+                        })
+                })
+            })?;
+            self.rules.apply(world, changed, &edits);
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok(edits[0]);
+        }
         if let Some(state) = held
             .item
             .block()
@@ -4279,10 +4343,13 @@ impl Survival {
         } else {
             held.block().ok_or("Selected item is not placeable")?
         };
-        let position = if world
-            .block(hit.block)
-            .is_some_and(|state| state == FIRE || replaceable_vegetation(state))
-        {
+        let displaces_water = is_solid(state) || crate::fence::is_fence(state);
+        let position = if world.block(hit.block).is_some_and(|target| {
+            target == FIRE
+                || replaceable_vegetation(target)
+                || (displaces_water
+                    && matches!(target, crate::content::RIVER_GRASS | crate::content::KELP))
+        }) {
             Some(hit.block)
         } else {
             hit.block.checked_offset(hit.face)
@@ -4327,8 +4394,11 @@ impl Survival {
                     .animals()
                     .iter()
                     .any(|animal| animal.position == position || animal.cell_at(tick) == position))
-            || world.block(position).is_none_or(|state| {
-                !matches!(state, AIR | FIRE) && !is_flow(state) && !replaceable_vegetation(state)
+            || !world.block(position).is_some_and(|target| {
+                matches!(target, AIR | FIRE)
+                    || is_flow(target)
+                    || replaceable_vegetation(target)
+                    || (displaces_water && FluidKind::at(target) == Some(FluidKind::Water))
             })
         {
             return Err("Placement blocked");

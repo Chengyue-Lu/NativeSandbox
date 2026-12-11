@@ -76,6 +76,7 @@ impl Voxel for Cell {
                     || content::is_butcher_rack(state)
                     || content::is_trough(state)
                     || content::is_chicken_nest(state)
+                    || engine_core::shelter::is_part(state)
                     || content::placed_cup_item(state).is_some()
                     || engine_core::fence::is_fence(state)
                     || content::straw_bed(state).is_some()
@@ -1270,6 +1271,7 @@ fn add_special_geometry(
                         || content::is_butcher_rack(block)
                         || content::is_trough(block)
                         || content::is_chicken_nest(block)
+                        || engine_core::shelter::is_part(block)
                         || content::placed_cup_item(block).is_some()
                         || engine_core::fence::is_fence(block)
                         || content::straw_bed(block).is_some()
@@ -1347,6 +1349,9 @@ fn add_special_geometry(
                                     ..*vertex
                                 }
                             }));
+                        }
+                        block if engine_core::shelter::is_part(block) => {
+                            shelter_geometry(vertices, base, block);
                         }
                         content::CHICKEN_NEST | content::CHICKEN_NEST_WITH_EGG => {
                             static NEST: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -3135,6 +3140,41 @@ pub(crate) fn bound_model_or_box(
         let mut vertices = Vec::new();
         cuboid(&mut vertices, min, max, |_| true, |_| layer);
         vertices
+    }
+}
+
+fn shelter_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {
+    use engine_core::shelter::{POST_BOUNDS, ROOF_BOUNDS, is_post, roof_corner};
+    static POST: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static ROOF: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let load = |block, [min, max]: [[f32; 3]; 2]| {
+        bound_model_or_box(block, crate::materials::face_layer(block, 0), min, max)
+    };
+    let mut append = |mesh: &[Vertex], height_scale: f32| {
+        vertices.extend(mesh.iter().map(|vertex| {
+            let [x, y, z] = vertex.position;
+            Vertex {
+                position: [base[0] + x, base[1] + y * height_scale, base[2] + z],
+                ..*vertex
+            }
+        }))
+    };
+    if is_post(state) || roof_corner(state) {
+        let scale = if is_post(state) {
+            1.0
+        } else {
+            ROOF_BOUNDS[0][1]
+        };
+        append(
+            POST.get_or_init(|| load(content::SHELTER_POST, POST_BOUNDS)),
+            scale,
+        );
+    }
+    if !is_post(state) {
+        append(
+            ROOF.get_or_init(|| load(content::SHELTER_ROOF, ROOF_BOUNDS)),
+            1.0,
+        );
     }
 }
 

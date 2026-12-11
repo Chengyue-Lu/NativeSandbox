@@ -36,6 +36,8 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::FEED_TROUGH,
     engine_core::content::WATER_TROUGH,
     engine_core::content::CHICKEN_NEST,
+    engine_core::content::SHELTER_POST,
+    engine_core::content::SHELTER_ROOF,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
     Item::KilnCore,
@@ -90,6 +92,7 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::CookedPork,
     Item::CookedChicken,
     Item::StrawBed,
+    Item::FoldingShelter,
     Item::FruitPlate,
     Item::StoneFishingSpear,
     Item::FishMeat,

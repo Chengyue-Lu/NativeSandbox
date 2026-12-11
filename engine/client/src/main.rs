@@ -2942,6 +2942,10 @@ impl App {
             }
         }
         let block = target.map(|(_, state)| state);
+        if block.is_some_and(engine_core::shelter::is_part) && main.is_none() && off.is_none() {
+            self.queue_held(Hand::Main, HeldUse::Interact);
+            return;
+        }
         let usable = [main, off].map(|item| {
             item.filter(|item| {
                 (sneaking && item.placed_cup().is_some())
@@ -2979,16 +2983,19 @@ impl App {
             self.queue_held(hand, HeldUse::Place);
             return;
         }
-        if let Some(hand) = [Hand::Main, Hand::Off]
+        if let Some(water_hand) = [Hand::Main, Hand::Off]
             .into_iter()
             .zip([main, off])
             .find_map(|(hand, item)| {
                 (item == Some(Item::Cup) || (stone_age && item == Some(Item::WoodenBucket)))
                     .then_some(hand)
             })
+            && !(kind == HeldUse::Place
+                && hand == Hand::Main
+                && main.is_some_and(|item| item.block().is_some()))
             && self.game.water_target().is_some()
         {
-            self.queue_held(hand, HeldUse::Interact);
+            self.queue_held(water_hand, HeldUse::Interact);
             return;
         }
         let is_cup = |item| {

@@ -168,7 +168,7 @@ impl AnimalKind {
         }
     }
 
-    fn height(self) -> f32 {
+    pub(crate) fn height(self) -> f32 {
         match self {
             Self::Cow => 1.35,
             Self::Sheep | Self::Pig => 1.10,

@@ -38,7 +38,8 @@ pub fn emission(state: BlockState, lit_furnace: bool) -> u8 {
         TORCH => 14,
         FURNACE | MODULE_SMELTER if lit_furnace => 13,
         LAMP | FIRE => 15,
-        content::CHARCOAL_LIT | content::KILN_CORE_LIT..=content::KILN_CORE_LIT_LAST => 12,
+        content::CHARCOAL_LIT => 5,
+        content::KILN_CORE_LIT..=content::KILN_CORE_LIT_LAST => 12,
         state if content::lit_campfire(state) => 15,
         state if FluidKind::at(state) == Some(FluidKind::Lava) => 15,
         _ => 0,
@@ -59,6 +60,7 @@ fn opacity(state: BlockState) -> u8 {
         | content::SIEVE_FRAME
         | content::SIEVE => 0,
         state if content::is_farmland(state) || content::straw_bed(state).is_some() => 0,
+        state if crate::shelter::is_post(state) => 0,
         ICE => 1,
         state if content::is_leaves(state) => 1,
         state if FluidKind::at(state).is_some() => 1,
@@ -439,13 +441,19 @@ mod tests {
             ])
             .unwrap();
         assert_eq!(observe(&world), samples([0; 3], [12, 13, 14]));
-        world
-            .apply(&[BlockEdit {
-                position: far,
-                state: AIR,
-            }])
-            .unwrap();
-        assert_eq!(observe(&world), samples([0; 3], [0; 3]));
+        for (state, expected) in [
+            (content::CHARCOAL_LIT, [3, 4, 5]),
+            (content::CHARCOAL_COVER, [0; 3]),
+            (AIR, [0; 3]),
+        ] {
+            world
+                .apply(&[BlockEdit {
+                    position: far,
+                    state,
+                }])
+                .unwrap();
+            assert_eq!(observe(&world), samples([0; 3], expected));
+        }
     }
 
     #[test]

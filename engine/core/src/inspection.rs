@@ -269,6 +269,12 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         }
         return Some(view);
     }
+    if crate::shelter::is_part(state) {
+        if expanded {
+            view.text("空手右键收起木棚");
+        }
+        return Some(view);
+    }
     if content::is_chicken_nest(state) {
         let full = state == content::CHICKEN_NEST_WITH_EGG;
         view.text(if full {

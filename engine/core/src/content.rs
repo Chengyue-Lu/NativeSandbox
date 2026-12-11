@@ -221,7 +221,10 @@ pub const FEED_TROUGH: BlockState = HANGING_CHICKEN + 1;
 pub const WATER_TROUGH: BlockState = FEED_TROUGH + 1;
 pub const CHICKEN_NEST: BlockState = WATER_TROUGH + 1;
 pub const CHICKEN_NEST_WITH_EGG: BlockState = CHICKEN_NEST + 1;
-pub const LAST_BLOCK: BlockState = CHICKEN_NEST_WITH_EGG;
+pub const SHELTER_POST: BlockState = CHICKEN_NEST_WITH_EGG + 1;
+pub const SHELTER_ROOF: BlockState = SHELTER_POST + 8;
+pub const SHELTER_ROOF_LAST: BlockState = SHELTER_ROOF + 15;
+pub const LAST_BLOCK: BlockState = SHELTER_ROOF_LAST;
 
 pub const fn is_chicken_nest(state: BlockState) -> bool {
     matches!(state, CHICKEN_NEST | CHICKEN_NEST_WITH_EGG)
@@ -562,6 +565,30 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:water_trough",
     "sandbox:chicken_nest",
     "sandbox:chicken_nest_with_egg",
+    "sandbox:shelter_post",
+    "sandbox:shelter_post_1",
+    "sandbox:shelter_post_2",
+    "sandbox:shelter_post_3",
+    "sandbox:shelter_post_4",
+    "sandbox:shelter_post_5",
+    "sandbox:shelter_post_6",
+    "sandbox:shelter_post_7",
+    "sandbox:shelter_roof",
+    "sandbox:shelter_roof_1",
+    "sandbox:shelter_roof_2",
+    "sandbox:shelter_roof_3",
+    "sandbox:shelter_roof_4",
+    "sandbox:shelter_roof_5",
+    "sandbox:shelter_roof_6",
+    "sandbox:shelter_roof_7",
+    "sandbox:shelter_roof_8",
+    "sandbox:shelter_roof_9",
+    "sandbox:shelter_roof_10",
+    "sandbox:shelter_roof_11",
+    "sandbox:shelter_roof_12",
+    "sandbox:shelter_roof_13",
+    "sandbox:shelter_roof_14",
+    "sandbox:shelter_roof_15",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -715,6 +742,7 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
         WATER_TROUGH => [0.0, 8.0 / 16.0],
         CHICKEN_NEST | CHICKEN_NEST_WITH_EGG => CHICKEN_NEST_BOUNDS.map(|corner| corner[1]),
         WOODEN_BOX => WOODEN_BOX_BOUNDS.map(|corner| corner[1]),
+        SHELTER_ROOF..=SHELTER_ROOF_LAST => crate::shelter::ROOF_BOUNDS.map(|corner| corner[1]),
         SNOW => [0.0, 0.125],
         FARMLAND | FARMLAND_DAMP..=DEGRADED_FARMLAND_MAX => [0.0, 0.9375],
         STRAW_BED..=STRAW_BED_LAST => [0.0, crate::rest::BED_HEIGHT],
@@ -905,7 +933,8 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         | FEED_TROUGH
         | WATER_TROUGH
         | CHICKEN_NEST
-        | CHICKEN_NEST_WITH_EGG => 45_u16.div_ceil(axe_speed),
+        | CHICKEN_NEST_WITH_EGG
+        | SHELTER_POST..=SHELTER_ROOF_LAST => 45_u16.div_ceil(axe_speed),
         DIRT
         | GRASS
         | FARMLAND
@@ -1172,6 +1201,7 @@ items! {
     FeedTrough => ("sandbox:feed_trough", Workstation),
     WaterTrough => ("sandbox:water_trough", Workstation),
     ChickenNest => ("sandbox:chicken_nest", Workstation),
+    FoldingShelter => ("sandbox:folding_shelter", Building),
 }
 
 impl Item {
@@ -1344,6 +1374,7 @@ impl Item {
             Self::FeedTrough => "Feed trough",
             Self::WaterTrough => "Water trough",
             Self::ChickenNest => "Chicken nest",
+            Self::FoldingShelter => "Folding shelter",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1479,6 +1510,7 @@ impl Item {
             Self::FeedTrough => Some(FEED_TROUGH),
             Self::WaterTrough => Some(WATER_TROUGH),
             Self::ChickenNest => Some(CHICKEN_NEST),
+            Self::FoldingShelter => Some(SHELTER_POST),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),

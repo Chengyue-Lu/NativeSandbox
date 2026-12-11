@@ -24,6 +24,7 @@ mod player;
 mod player_status;
 mod projectile;
 mod rest;
+pub mod shelter;
 mod sieve;
 mod signals;
 mod simulation;
