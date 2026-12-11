@@ -406,7 +406,7 @@ impl StoneAgeTask {
         Self::Pottery,
         Self::ScreenClay,
     ];
-    pub const T0_GRADUATION: [Self; 2] = [Self::KilnFired, Self::Pottery];
+    pub const T0_GRADUATION: [Self; 3] = [Self::TameAnimal, Self::KilnFired, Self::Pottery];
 
     pub const ALL: [Self; 35] = [
         Self::Tool,

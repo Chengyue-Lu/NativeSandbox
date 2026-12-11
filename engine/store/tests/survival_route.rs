@@ -1877,7 +1877,7 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         assert_eq!(count(&game, fired_vessel), 0);
         wait(&mut game, 120);
         assert_eq!(progress(&game).first_pottery, Some(kiln_center));
-        assert!(progress(&game).complete());
+        assert!(!progress(&game).complete());
         assert_eq!(progress(&game).first_sown.is_some(), sow_first);
         assert_eq!(count(&game, fired_vessel), 0);
         store.save(&game).unwrap();
@@ -1888,7 +1888,7 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         if !sow_first {
             sow(&mut game);
         }
-        assert!(progress(&game).complete());
+        assert!(!progress(&game).complete());
         store.save(&game).unwrap();
         let reopen = store.load().unwrap().unwrap();
         assert_eq!(progress(&reopen), progress(&game));
@@ -2041,6 +2041,8 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
         animal(3, [12, 1, 10], None),
     ]);
     survival["wildlife"]["sequence"] = json!(3);
+    survival["stone_age_progress"]["first_fired_kiln"] = json!(table);
+    survival["stone_age_progress"]["first_pottery"] = json!(table);
     survival["vitals"]["spawn"] = json!([6, 1, 7]);
     fixture.survival = Some(serde_json::from_value(survival).unwrap());
     let mut game = Game::restore(fixture).unwrap();
@@ -2192,12 +2194,21 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     );
     use_on(&mut game, 3, Item::GrassFiber, "先将动物引入完整圈舍并关门");
     assert_eq!(count(&game, Item::GrassFiber), 3);
-    for id in [1, 2] {
-        use_on(&mut game, id, Item::GrassFiber, "已驯养");
-    }
+    let graduated = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .complete()
+    };
+    assert!(!graduated(&game));
+    use_on(&mut game, 1, Item::GrassFiber, "已驯养");
+    assert!(graduated(&game));
+    use_on(&mut game, 2, Item::GrassFiber, "已驯养");
     assert_eq!(game.survival().unwrap().animals().len(), 3);
     store.save(&game).unwrap();
     game = store.load().unwrap().unwrap();
+    assert!(graduated(&game));
     assert!(
         game.survival()
             .unwrap()

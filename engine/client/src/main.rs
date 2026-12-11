@@ -2614,17 +2614,10 @@ impl App {
                 self.handbook.select(task);
                 return;
             }
-            match task {
-                GatherSeed | SeedTrip => {
-                    if let Some(source) = progress.foraged_seed() {
-                        self.open_map_at(Some(source.source));
-                    }
-                }
-                _ => {
-                    if let Some(item) = hud::handbook::lookup_item(task) {
-                        self.open_pack_lookup(item, hud::lookup::Tab::Obtain);
-                    }
-                }
+            if matches!(task, GatherSeed | SeedTrip)
+                && let Some(source) = progress.foraged_seed()
+            {
+                self.open_map_at(Some(source.source));
             }
         }
     }
@@ -2654,6 +2647,22 @@ impl App {
                     matches!(key, KeyCode::ArrowRight | KeyCode::ArrowDown),
                 );
             }
+            KeyCode::ArrowLeft | KeyCode::ArrowRight if self.handbook.detail => {
+                self.handbook
+                    .move_item_selection(key == KeyCode::ArrowRight);
+            }
+            KeyCode::KeyR | KeyCode::KeyU if self.handbook.detail => {
+                if let Some(size) = self.window.as_ref().map(|window| window.renderer.size())
+                    && let Some(item) = self.handbook.lookup_target(size, self.cursor)
+                {
+                    let tab = if key == KeyCode::KeyR {
+                        hud::lookup::Tab::Obtain
+                    } else {
+                        hud::lookup::Tab::Uses
+                    };
+                    self.open_pack_lookup(item, tab);
+                }
+            }
             KeyCode::KeyV if !self.handbook.detail => self.handbook.toggle_filter(),
             KeyCode::KeyB => {
                 if let Some(task) = self.handbook.current(progress) {
@@ -2661,7 +2670,13 @@ impl App {
                         .push(Action::Survival(SurvivalAction::ToggleTaskFavorite(task)));
                 }
             }
-            KeyCode::Enter | KeyCode::NumpadEnter => self.handbook_action(),
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                if let Some(item) = self.handbook.focused_item() {
+                    self.open_pack_lookup(item, hud::lookup::Tab::Obtain);
+                } else {
+                    self.handbook_action();
+                }
+            }
             KeyCode::KeyM if self.handbook.chapter == hud::handbook::Chapter::Farming => {
                 self.handbook_action()
             }
@@ -2705,6 +2720,7 @@ impl App {
             Click::Fit => self.handbook.fit(window.renderer.size()),
             Click::Favorite => self.handbook_key(KeyCode::KeyB),
             Click::Action => self.handbook_action(),
+            Click::Lookup(item) => self.open_pack_lookup(item, hud::lookup::Tab::Obtain),
             Click::Back => self.handbook.detail = false,
             Click::Close => self.close_handbook(),
             Click::Pan => {
