@@ -88,10 +88,13 @@ const STATUS_ICON_SIZE: f32 = 16.0;
 const STATUS_LIFT: f32 = 20.0;
 const HOTBAR_HEIGHT: f32 = 22.0;
 const VITAL_HEIGHT: f32 = 15.0;
-const VITAL_TOP: f32 = 53.0;
-const VITAL_BOTTOM: f32 = 34.0;
-const AUX_METER_TOP: f32 = 66.0;
-const NOTICE_TOP: f32 = 82.0;
+const VITAL_BOTTOM: f32 = VITAL_HEIGHT + 2.0;
+const VITAL_TOP: f32 = VITAL_BOTTOM + VITAL_HEIGHT + 3.0;
+const HELD_LABEL_HEIGHT: f32 = 12.0;
+const HELD_LABEL_TOP: f32 = VITAL_TOP + HELD_LABEL_HEIGHT + 3.0;
+const AUX_METER_HEIGHT: f32 = 9.0;
+const AUX_METER_TOP: f32 = HELD_LABEL_TOP + AUX_METER_HEIGHT + 4.0;
+const NOTICE_TOP: f32 = AUX_METER_TOP + 16.0;
 
 #[derive(Clone, Copy)]
 pub(crate) struct DebugView {
@@ -1929,13 +1932,14 @@ pub fn control_at(
 fn world_actions_origin([width, height]: [f32; 2], scale: f32, status_visible: bool) -> [f32; 2] {
     [
         (width - WORLD_ACTIONS.len() as f32 * 79.0 * scale) / 2.0,
-        status_hud_base(height, scale, inventory_gui_scale([width, height]))
+        vitals_anchor(height, inventory_gui_scale([width, height]))
             - (NOTICE_TOP + 19.0 + STATUS_LIFT * f32::from(status_visible)) * scale,
     ]
 }
 
-fn status_hud_base(height: f32, scale: f32, hotbar_scale: f32) -> f32 {
-    height - (48.0 * scale).max(HOTBAR_HEIGHT * hotbar_scale)
+fn vitals_anchor(height: f32, hotbar_scale: f32) -> f32 {
+    // The selected-slot border rises one GUI unit above the hotbar.
+    height - (HOTBAR_HEIGHT + 1.0) * hotbar_scale
 }
 
 fn hotbar_frame([width, height]: [f32; 2], scale: f32) -> [f32; 4] {
@@ -1959,7 +1963,7 @@ fn recipe_panel(width: f32, scale: f32) -> [f32; 2] {
 }
 
 fn world_status_band([width, height]: [f32; 2], scale: f32, recipe_open: bool) -> [f32; 4] {
-    let top = status_hud_base(height, scale, inventory_gui_scale([width, height]))
+    let top = vitals_anchor(height, inventory_gui_scale([width, height]))
         - (AUX_METER_TOP + STATUS_ICON_SIZE + 5.0) * scale;
     let recipe_bottom = 12.0 + (217.0 * scale).min(height - 24.0);
     let available = if recipe_open && top < recipe_bottom && top + STATUS_ICON_SIZE * scale > 12.0 {
@@ -4836,7 +4840,7 @@ pub fn compose(
 
     let hotbar_scale = inventory_gui_scale([width, height]);
     let [left, right, column] = vital_columns([width, height], hotbar_scale);
-    let y = status_hud_base(height, scale, hotbar_scale);
+    let y = vitals_anchor(height, hotbar_scale);
     let status_visible = !statuses.is_empty();
     let status_lift = STATUS_LIFT * scale * f32::from(status_visible);
     canvas.player_statuses(
@@ -4845,7 +4849,7 @@ pub fn compose(
         world_status_band([width, height], scale, recipes.is_some()),
         None,
     );
-    if !notice.is_empty() && survival.is_alive() {
+    if debug.is_some() && !notice.is_empty() && survival.is_alive() {
         let text_width = canvas.text_width(notice).min(width - 32.0);
         let left = (width - text_width) / 2.0;
         canvas.rect(
@@ -4907,7 +4911,12 @@ pub fn compose(
     if submerged || survival.air() < 300 {
         let seconds = f32::from(survival.air()) * TICK_INTERVAL.as_secs_f32();
         let air = canvas.labeled_track(
-            [left, y - AUX_METER_TOP * scale, column, 9.0 * scale],
+            [
+                left,
+                y - AUX_METER_TOP * scale,
+                column,
+                AUX_METER_HEIGHT * scale,
+            ],
             &format!("{seconds:.1}s"),
             TEXT,
         );
@@ -4936,14 +4945,15 @@ pub fn compose(
         let label = stack.label();
         let text_width = canvas.text_width(&label);
         let left = (width - text_width) / 2.0;
+        let top = y - HELD_LABEL_TOP * scale;
         canvas.rect(
             left - 5.0 * scale,
-            y - 17.0 * scale,
+            top,
             text_width + 10.0 * scale,
-            12.0 * scale,
+            HELD_LABEL_HEIGHT * scale,
             PANEL,
         );
-        canvas.text(left, y - 16.0 * scale, &label, TEXT);
+        canvas.text(left, top + scale, &label, TEXT);
     }
     if lab_controls {
         let [x, y] = world_actions_origin([width, height], scale, status_visible);
@@ -5517,13 +5527,20 @@ mod icon_tests {
                 assert!((hotbar_left + width - right - column - 2.0 * gui_scale).abs() < 0.001);
                 assert!(left + column < right && column > 47.0 * scale);
 
-                let base = status_hud_base(size[1], scale, gui_scale);
+                let base = vitals_anchor(size[1], gui_scale);
                 let [_, status_top, _, status_height] = world_status_band(size, scale, false);
                 assert!(status_top + status_height < base - AUX_METER_TOP * scale);
-                assert!(base - (AUX_METER_TOP - 9.0) * scale < base - VITAL_TOP * scale);
+                assert!(
+                    base - (AUX_METER_TOP - AUX_METER_HEIGHT) * scale
+                        < base - HELD_LABEL_TOP * scale
+                );
+                assert!(
+                    base - (HELD_LABEL_TOP - HELD_LABEL_HEIGHT) * scale < base - VITAL_TOP * scale
+                );
                 assert!(base - (VITAL_TOP - VITAL_HEIGHT) * scale < base - VITAL_BOTTOM * scale);
-                assert!(base - (VITAL_BOTTOM - VITAL_HEIGHT) * scale < base - 17.0 * scale);
-                assert!(base - 5.0 * scale < hotbar_top);
+                let lower_edge = base - (VITAL_BOTTOM - VITAL_HEIGHT) * scale;
+                assert!((hotbar_top - lower_edge - gui_scale - 2.0 * scale).abs() < 0.001);
+                assert!(lower_edge + scale < hotbar_top - gui_scale);
             }
         }
         set_gui_scale(GuiScale::Normal);
@@ -5534,10 +5551,10 @@ mod icon_tests {
         for size in [(480, 300), (976, 730), (1920, 1080)] {
             let viewport = [size.0 as f32, size.1 as f32];
             let scale = overlay_scale(viewport[0]);
-            let base = status_hud_base(viewport[1], scale, inventory_gui_scale(viewport));
+            let base = vitals_anchor(viewport[1], inventory_gui_scale(viewport));
             for status_visible in [false, true] {
                 let [x, y] = world_actions_origin(viewport, scale, status_visible);
-                assert!(y + 14.0 * scale < base - 75.0 * scale);
+                assert!(y + 14.0 * scale < base - NOTICE_TOP * scale);
                 for (index, &(key, _)) in WORLD_ACTIONS.iter().enumerate() {
                     let pointer = PhysicalPosition::new(
                         f64::from(x + (index as f32 * 79.0 + 38.0) * scale),
@@ -5595,7 +5612,7 @@ mod icon_tests {
             let [recipe_left, _] = recipe_panel(size[0], scale);
             let recipe_bottom = 12.0 + (208.0 * scale).min(size[1] - 24.0);
             assert!(x + w <= recipe_left || y >= recipe_bottom);
-            assert!(y + h < status_hud_base(size[1], scale, gui_scale) - 55.0 * scale);
+            assert!(y + h < vitals_anchor(size[1], gui_scale) - AUX_METER_TOP * scale);
         }
     }
 
