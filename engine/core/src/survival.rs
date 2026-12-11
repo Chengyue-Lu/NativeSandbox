@@ -5279,6 +5279,9 @@ impl Survival {
             for position in self.wildlife.broken_leads(world, player, tick) {
                 self.spawn_drop(position, Stack::new(Item::GrassCord, 1), 10);
             }
+            if self.rest.sleep.is_none() {
+                self.wildlife.step_contacts(player, world, tick);
+            }
             let cell = BlockPosition(player.feet.map(|coord| coord.floor() as i32));
             let events =
                 self.wildlife

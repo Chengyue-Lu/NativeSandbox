@@ -2283,7 +2283,7 @@ pub fn animal_entities(
     use crate::animal_art::AnimalPart::*;
     let mut instances = Vec::new();
     for animal in animals {
-        let pose = animal.pose(tick, blend);
+        let pose = animal.render_pose(tick, blend);
         let [x, y, z] = pose.feet;
         if (x - player.feet[0]).abs() > 48.0 || (z - player.feet[2]).abs() > 48.0 {
             continue;
@@ -2353,7 +2353,7 @@ pub fn animal_entities(
                 y + neck * scale,
                 z - sin * 0.38 * scale,
             ];
-            append_lead(&mut instances, start, end, illumination);
+            append_lead(&mut instances, start, end, illumination, anchor.slack());
         }
         let mut part = |[px, py, pz]: [f32; 3], extent: [f32; 3], skin, bend: f32, yaw: f32| {
             let (roll_sin, roll_cos) = tilt.sin_cos();
@@ -2492,6 +2492,7 @@ fn append_lead(
     start: [f32; 3],
     end: [f32; 3],
     illumination: u32,
+    slack: f32,
 ) {
     use glam::Vec3;
     let start = Vec3::from(start);
@@ -2500,7 +2501,9 @@ fn append_lead(
     if length < 0.04 {
         return;
     }
-    let sag = (length * 0.14).min(0.45);
+    let horizontal = (end.x - start.x).hypot(end.z - start.z);
+    let loose = (1.0 - horizontal / slack).clamp(0.0, 1.0);
+    let sag = (length * 0.25).min(0.55) * loose;
     let point = |t: f32| start.lerp(end, t) - Vec3::Y * (4.0 * t * (1.0 - t) * sag);
     for index in 0..8 {
         let from = point(index as f32 / 8.0);
@@ -4070,6 +4073,17 @@ mod tests {
                 assert!((original_distance - turned_distance).abs() < 0.0001);
             }
         }
+    }
+
+    #[test]
+    fn rope_geometry_sags_only_while_there_is_slack() {
+        let rope = |distance| {
+            let mut parts = Vec::new();
+            append_lead(&mut parts, [0.0, 1.0, 0.0], [distance, 1.0, 0.0], 0, 5.0);
+            parts
+        };
+        assert!(rope(2.0).iter().any(|part| part.center[1] < 0.8));
+        assert!(rope(5.0).iter().all(|part| part.center[1] == 1.0));
     }
 
     #[test]

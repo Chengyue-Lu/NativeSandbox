@@ -2521,6 +2521,59 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
 }
 
 #[test]
+fn an_animals_contact_motion_survives_save_and_continues_after_reopen() {
+    let mut fixture = Game::stone_age_world(42).snapshot();
+    fixture.stream = None;
+    fixture.sections.clear();
+    let mut cells = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            cells[BlockPosition([x, 0, z]).split().1.offset()] = engine_core::content::DIRT;
+        }
+    }
+    fixture
+        .sections
+        .insert(BlockPosition([0, 0, 0]).split().0, cells);
+    fixture.player.feet = [7.5, 1.0, 10.0];
+    let mut survival = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
+    let cow = |id| {
+        serde_json::json!({
+            "id": id, "kind": "cow", "position": [7, 1, 6], "home": [7, 1, 6],
+            "direction": 0, "age": engine_core::WORLD_DAY_TICKS, "health": 3,
+            "product_at": 0, "fed_at": null,
+        })
+    };
+    survival["wildlife"]["animals"] = serde_json::json!([cow(1), cow(2)]);
+    survival["wildlife"]["sequence"] = serde_json::json!(2);
+    survival["vitals"]["spawn"] = serde_json::json!([7, 1, 10]);
+    fixture.survival = Some(serde_json::from_value(survival).unwrap());
+
+    let feet = |world: &Game| -> Vec<_> {
+        world
+            .survival()
+            .unwrap()
+            .animals()
+            .iter()
+            .map(|animal| animal.pose(world.tick(), 0.0).feet)
+            .collect()
+    };
+    let mut game = Game::restore(fixture).unwrap();
+    assert_eq!(feet(&game)[0], feet(&game)[1]);
+    game.step(Motion::default(), &[]);
+    assert_ne!(feet(&game)[0], feet(&game)[1]);
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let mut reopened = store.load().unwrap().unwrap();
+    assert_eq!(reopened.snapshot(), game.snapshot());
+    for _ in 0..12 {
+        game.step(Motion::default(), &[]);
+        reopened.step(Motion::default(), &[]);
+        assert_eq!(feet(&reopened), feet(&game));
+    }
+}
+
+#[test]
 fn fed_adult_chickens_lay_in_nests_independently_of_breeding() {
     use engine_core::{
         StoneAgeTask, TroughContents,

@@ -1,4 +1,5 @@
 mod activity;
+mod contact;
 mod husbandry;
 pub(crate) use husbandry::PenStatus;
 
@@ -173,6 +174,15 @@ pub enum LeadAnchor {
     Fence(BlockPosition),
 }
 
+impl LeadAnchor {
+    pub const fn slack(self) -> f32 {
+        match self {
+            Self::Player => 5.0,
+            Self::Fence(_) => 3.25,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Animal {
     pub id: u64,
@@ -180,6 +190,8 @@ pub struct Animal {
     pub position: BlockPosition,
     #[serde(default)]
     offset: [i16; 2],
+    #[serde(default, skip_serializing_if = "contact::Motion::is_idle")]
+    contact: contact::Motion,
     pub direction: u8,
     pub age: u64,
     health: u8,
@@ -280,25 +292,69 @@ impl Animal {
     ) {
         let continues_stride = self.motion.is_some_and(|motion| motion.end() == tick);
         let pose = self.pose(tick, 0.0);
+        let (from, from_offset) = self.body_location(pose.feet);
         let from_heading = (pose.heading * 1_000.0).round() as i16;
         self.motion = Some(AnimalMove {
-            from: self.position,
-            from_offset: self.offset,
+            from,
+            from_offset,
             stride_start: (pose.gait.rem_euclid(std::f32::consts::TAU) * 1_000.0) as u16,
             direction: self.direction,
             tick,
             duration,
             from_heading: Some(from_heading),
             continues_stride,
-            from_floor: foot_drop(world, self.position, self.kind),
+            from_floor: foot_drop(world, from, self.kind),
             to_floor: foot_drop(world, at, self.kind),
         });
         self.position = at;
         self.offset = offset;
+        self.contact.anchor(tick);
         self.direction = direction;
     }
 
     pub fn pose(self, tick: u64, fraction: f32) -> AnimalPose {
+        let mut pose = self.walk_pose(tick, fraction);
+        let [x, z] = self.contact.at(tick);
+        pose.feet[0] += x;
+        pose.feet[2] += z;
+        pose
+    }
+
+    pub fn render_pose(self, tick: u64, fraction: f32) -> AnimalPose {
+        let mut pose = self.walk_pose(tick, fraction);
+        let [x, z] = self.contact.interpolated(tick, fraction);
+        pose.feet[0] += x;
+        pose.feet[2] += z;
+        pose
+    }
+
+    fn body_location(self, mut feet: [f32; 3]) -> (BlockPosition, [i16; 2]) {
+        if self.kind != AnimalKind::Fish {
+            feet[1] = feet[1].ceil();
+        }
+        let offset = |axis: f32| {
+            ((axis.rem_euclid(1.0) - 0.5) * OFFSET_SCALE)
+                .round()
+                .clamp(-511.0, 511.0) as i16
+        };
+        (
+            BlockPosition(feet.map(|axis| axis.floor() as i32)),
+            [offset(feet[0]), offset(feet[2])],
+        )
+    }
+
+    fn navigator(self, tick: u64) -> Self {
+        let (position, offset) = self.body_location(self.pose(tick, 0.0).feet);
+        Self {
+            position,
+            offset,
+            motion: None,
+            contact: contact::Motion::default(),
+            ..self
+        }
+    }
+
+    fn walk_pose(self, tick: u64, fraction: f32) -> AnimalPose {
         use std::f32::consts::{FRAC_PI_2, PI, TAU};
         let point = |position: BlockPosition, offset, floor| {
             let [x, z] = horizontal_point(position, offset);
@@ -400,12 +456,12 @@ impl Animal {
         MIN_ROAM_RADIUS + (hash(seed ^ 0x6d31, x, z) % range) as i32
     }
 
-    fn outside_home(self, seed: u64) -> bool {
+    fn outside_home(self, seed: u64, tick: u64) -> bool {
         self.pen.is_none()
             && self.lead.is_none()
             && !self.domesticated
             && self.kind != AnimalKind::Fish
-            && horizontal_distance(self.position, [self.home.0[0], self.home.0[2]])
+            && horizontal_distance(self.cell_at(tick), [self.home.0[0], self.home.0[2]])
                 > self.roam_radius(seed) as u32
     }
 
@@ -473,6 +529,23 @@ impl Animal {
             && post.0[1].abs_diff(self.cell_at(tick).0[1]) <= 3
     }
 
+    fn taut_post(self, world: &World<DenseSection>, tick: u64) -> Option<FollowPoint> {
+        let Some(anchor @ LeadAnchor::Fence(post)) = self.lead else {
+            return None;
+        };
+        if world.block(post) != Some(crate::content::WOOD_FENCE) {
+            return None;
+        }
+        let [x, y, z] = post.0.map(|value| value as f32);
+        let point = [x + 0.5, y, z + 0.5];
+        let [sx, _, sz] = self.pose(tick, 0.0).feet;
+        ((sx - point[0]).hypot(sz - point[2]) > anchor.slack()).then_some(FollowPoint {
+            point,
+            gap: anchor.slack(),
+            press_fence: false,
+        })
+    }
+
     pub fn lead(self) -> Option<LeadAnchor> {
         self.lead
     }
@@ -535,6 +608,37 @@ struct WildRecovery {
 }
 
 impl Wildlife {
+    pub(crate) fn step_contacts(&mut self, player: Player, world: &World<DenseSection>, tick: u64) {
+        let next_tick = tick.saturating_add(1);
+        let [x, _, z] = player.feet.map(|axis| axis.floor() as i32);
+        for animal in &mut self.animals {
+            if animal.kind == AnimalKind::Fish
+                || horizontal_distance(animal.position, [x, z]) > 64
+                || animal.motion.is_none_or(|motion| motion.end() < next_tick)
+            {
+                continue;
+            }
+            let now = animal.cell_at(tick);
+            let next = animal.cell_at(next_tick);
+            if next != now
+                && world.block(next).is_some_and(|state| {
+                    state == crate::content::WOOD_FENCE
+                        || crate::fence::Gate::at(state).is_some_and(|gate| !gate.open)
+                        || is_solid(state)
+                })
+            {
+                let (position, offset) = animal.body_location(animal.pose(tick, 0.0).feet);
+                animal.position = position;
+                animal.offset = offset;
+                animal.motion = None;
+                animal.contact = contact::Motion::default();
+                animal.follow_retry_at = next_tick;
+                animal.roam_after = next_tick;
+            }
+        }
+        contact::advance(&mut self.animals, player, world, tick);
+    }
+
     pub(crate) fn animals(&self) -> &[Animal] {
         &self.animals
     }
@@ -562,12 +666,11 @@ impl Wildlife {
                         .into_iter()
                         .all(|value| value.unsigned_abs() < OFFSET_SCALE as u16 / 2)
                     && (animal.kind != AnimalKind::Fish || animal.lead.is_none())
+                    && animal.contact.valid()
                     && (1..=animal.kind.health()).contains(&animal.health)
-                    && animal.trough_visit.is_none_or(|visit| {
-                        animal.domesticated
-                            && visit.valid()
-                            && (visit.started.is_none() || visit.approach == animal.position)
-                    })
+                    && animal
+                        .trough_visit
+                        .is_none_or(|visit| animal.domesticated && visit.valid())
                     && animal.motion.is_none_or(|motion| {
                         motion.direction < 4
                             && (1..=100).contains(&motion.duration)
@@ -596,6 +699,7 @@ impl Wildlife {
             kind,
             position,
             offset: [0; 2],
+            contact: contact::Motion::default(),
             direction: (self.sequence % 4) as u8,
             age: if young { 0 } else { WORLD_DAY_TICKS },
             health: kind.health(),
@@ -744,11 +848,10 @@ impl Wildlife {
             if animal.lead == Some(LeadAnchor::Player) {
                 return true;
             }
-            if animal.lead.is_some()
-                || !baits
-                    .into_iter()
-                    .flatten()
-                    .any(|bait| animal.likes_bait(bait))
+            if !baits
+                .into_iter()
+                .flatten()
+                .any(|bait| animal.likes_bait(bait))
             {
                 return false;
             }
@@ -771,7 +874,10 @@ impl Wildlife {
             {
                 return false;
             }
-            if follows(animal) || animal.outside_home(seed) {
+            if follows(animal)
+                || animal.taut_post(world, tick).is_some()
+                || animal.outside_home(seed, tick)
+            {
                 return step_start >= animal.follow_retry_at;
             }
             !animal
@@ -809,8 +915,17 @@ impl Wildlife {
                 continue;
             }
             let follows_player = follows(animal);
+            let goal = follows_player
+                .then_some(FollowPoint {
+                    point: player.feet,
+                    gap: FOLLOW_GAP,
+                    press_fence: animal.lead.is_none(),
+                })
+                .or_else(|| animal.taut_post(world, tick));
             if follows_player {
                 animal.lured_at = Some(tick);
+            }
+            if goal.is_some() {
                 animal.roam_target = None;
                 animal.trough_visit = None;
                 animal.grazing_since = None;
@@ -866,6 +981,7 @@ impl Wildlife {
                         };
                         animal.motion = None;
                         animal.offset = [0; 2];
+                        animal.contact = contact::Motion::default();
                     }
                     animal.trough_visit = None;
                     animal.roam_after = step_start.saturating_add(24);
@@ -878,10 +994,13 @@ impl Wildlife {
                 continue;
             }
             animal.grazing_since = None;
+            let navigator = animal.navigator(step_start);
             let region = animal.pen.and_then(|gate| {
                 let checks = pens.entry(gate).or_insert_with(|| pens_at(world, gate));
                 if let Some(region) = checks.iter().find_map(|check| match check {
-                    PenCheck::Enclosed(region) if region.contains(&animal.position) => Some(region),
+                    PenCheck::Enclosed(region) if region.contains(&navigator.position) => {
+                        Some(region)
+                    }
                     _ => None,
                 }) {
                     return Some(region);
@@ -899,15 +1018,14 @@ impl Wildlife {
                 continue;
             }
 
-            if follows_player {
+            if let Some(goal) = goal {
                 if let Some((next, offset)) =
-                    follow_step(world, *animal, player.feet, step_start, region)
+                    follow_step(world, navigator, goal, step_start, region)
                 {
-                    let [x, z] = horizontal_point(animal.position, animal.offset);
+                    let [x, z] = horizontal_point(navigator.position, navigator.offset);
                     let [tx, tz] = horizontal_point(next, offset);
                     let distance = (tx - x).hypot(tz - z);
-                    let pace = if distance_squared(player.feet, animal.pose(tick, 0.0).feet) > 25.0
-                    {
+                    let pace = if distance_squared(goal.point, animal.pose(tick, 0.0).feet) > 25.0 {
                         3.6
                     } else {
                         FOLLOW_TICKS_PER_BLOCK
@@ -931,7 +1049,7 @@ impl Wildlife {
             let [x, _, z] = animal.position.0;
             let roll = hash(seed ^ step_start ^ animal.id.wrapping_mul(79), x, z);
             let local_pen = if animal.domesticated && region.is_none() {
-                match enclosed(world, animal.position) {
+                match enclosed(world, navigator.position) {
                     PenCheck::Enclosed(cells) => Some(cells),
                     _ => None,
                 }
@@ -947,7 +1065,7 @@ impl Wildlife {
             }
 
             let radius = animal.roam_radius(seed);
-            let returning = animal.outside_home(seed);
+            let returning = animal.outside_home(seed, step_start);
             let animal_kind = animal.kind;
             let home = [animal.home.0[0], animal.home.0[2]];
             let allowed = |at| {
@@ -972,7 +1090,7 @@ impl Wildlife {
                     && region.is_some_and(|cells| cells.contains(&visit.trough))
                     && visit.available(world, troughs, animal_kind)
             });
-            if animal.roam_target == Some(animal.position) {
+            if animal.roam_target == Some(navigator.position) {
                 animal.roam_target = None;
             }
             if returning {
@@ -1007,13 +1125,13 @@ impl Wildlife {
                     }
                     Activity::Roam => {
                         animal.roam_target =
-                            random_roam_target(*animal, region, radius, roll, &allowed);
+                            random_roam_target(navigator, region, radius, roll, &allowed);
                     }
                 }
             }
 
             if let Some(visit) = &mut animal.trough_visit
-                && visit.approach == animal.position
+                && visit.approach == navigator.position
             {
                 // Compute the turn from the finishing stride and keep the stance on its own tile.
                 let previous_heading = animal.motion.map_or(
@@ -1035,19 +1153,19 @@ impl Wildlife {
                 .map(|visit| visit.approach)
                 .or(animal.roam_target);
             if let Some(next) =
-                target.and_then(|goal| roam_waypoint(world, *animal, goal, &allowed))
+                target.and_then(|goal| roam_waypoint(world, navigator, goal, &allowed))
             {
-                let from = animal.position;
+                let from = navigator.position;
                 let jitter = [roll as i16, (roll >> 16) as i16].map(|bits| bits % 205);
                 let offset = if animal_kind != AnimalKind::Fish
                     && animal.trough_visit.is_none()
-                    && clear_fractional_route(*animal, next, jitter, &allowed)
+                    && clear_fractional_route(navigator, next, jitter, &allowed)
                 {
                     jitter
                 } else {
                     [0; 2]
                 };
-                let [x, z] = horizontal_point(from, animal.offset);
+                let [x, z] = horizontal_point(from, navigator.offset);
                 let [tx, tz] = horizontal_point(next, offset);
                 let duration = ((tx - x).hypot(tz - z) * ROAM_TICKS_PER_BLOCK).ceil() as u8;
                 if offset == [0; 2] {
@@ -1258,9 +1376,12 @@ impl Wildlife {
                     distance_squared(animal.pose(tick, 0.0).feet, player.feet)
                         > LEAD_BREAK_RANGE * LEAD_BREAK_RANGE
                 }
-                LeadAnchor::Fence(post) => world
-                    .block(post)
-                    .is_some_and(|state| state != crate::content::WOOD_FENCE),
+                LeadAnchor::Fence(post) => world.block(post).is_some_and(|state| {
+                    let [x, y, z] = post.0.map(|axis| axis as f32);
+                    state != crate::content::WOOD_FENCE
+                        || distance_squared(animal.pose(tick, 0.0).feet, [x + 0.5, y, z + 0.5])
+                            > LEAD_BREAK_RANGE * LEAD_BREAK_RANGE
+                }),
             };
             if snapped {
                 animal.lead = None;
@@ -1668,22 +1789,39 @@ fn clear_fractional_route(
     })
 }
 
+#[derive(Clone, Copy)]
+struct FollowPoint {
+    point: [f32; 3],
+    gap: f32,
+    press_fence: bool,
+}
+
 fn follow_step(
     world: &World<DenseSection>,
     animal: Animal,
-    target: [f32; 3],
+    target: FollowPoint,
     tick: u64,
     region: Option<&BTreeSet<BlockPosition>>,
 ) -> Option<(BlockPosition, [i16; 2])> {
-    let [x, y, z] = target;
+    let [x, y, z] = target.point;
     let [sx, sy, sz] = animal.pose(tick, 0.0).feet;
     let distance = (x - sx).hypot(z - sz);
-    let target_cell = BlockPosition(target.map(|axis| axis.floor() as i32));
+    let target_cell = BlockPosition(target.point.map(|axis| axis.floor() as i32));
     let across_fence = region.is_some_and(|cells| !cells.contains(&target_cell));
-    let gap = if across_fence { 0.6 } else { FOLLOW_GAP };
+    let gap = if across_fence && target.press_fence {
+        0.6
+    } else {
+        target.gap
+    };
     let floor = foot_drop(world, animal.position, animal.kind);
+    let post_limit = if let Some(LeadAnchor::Fence(post)) = animal.lead {
+        Some((post, horizontal_span(animal.position, post).max(4.0)))
+    } else {
+        None
+    };
     let allowed = |at| {
         at != target_cell
+            && post_limit.is_none_or(|(post, range)| horizontal_span(at, post) <= range)
             && valid_home(world, at, animal.kind)
             && region.is_none_or(|cells| cells.contains(&at))
     };
@@ -1745,7 +1883,7 @@ fn follow_step(
     let near = |at: BlockPosition| {
         let [ax, az] = horizontal_point(at, [0; 2]);
         at != target_cell
-            && (ax - x).hypot(az - z) <= FOLLOW_GAP
+            && (ax - x).hypot(az - z) <= gap
             && at.0[1] == target_cell.0[1]
             && walk_flat(at, target_cell, |cell| cell == target_cell || allowed(cell))
     };
@@ -1950,6 +2088,7 @@ mod tests {
             ..player
         };
         for tick in 161..=250 {
+            wildlife.step_contacts(outside, &world, tick);
             wildlife.track(
                 1122,
                 tick,
@@ -1962,14 +2101,22 @@ mod tests {
                 true,
             );
         }
-        for sheep in wildlife.animals() {
-            let [x, _, z] = sheep.pose(251, 0.0).feet;
-            assert!(
-                (x - 6.5).abs() < 0.5 && (5.0..=5.65).contains(&z),
-                "{:?}",
-                [x, z]
-            );
-        }
+        let crowd = wildlife
+            .animals()
+            .iter()
+            .map(|sheep| sheep.pose(251, 0.0).feet);
+        assert!(crowd.clone().any(|[_, _, z]| z < 5.5));
+        assert!(
+            crowd
+                .clone()
+                .all(|[x, _, z]| (x - 6.5).abs() < 1.1 && (5.0..=6.55).contains(&z))
+        );
+        assert!(
+            crowd
+                .clone()
+                .skip(1)
+                .any(|feet| distance_squared(feet, crowd.clone().next().unwrap()) > 0.04)
+        );
         world
             .apply(&[BlockEdit {
                 position: gate,
@@ -2476,7 +2623,7 @@ mod tests {
     }
 
     #[test]
-    fn tempted_animals_share_a_diagonal_route_and_can_reach_the_same_point() {
+    fn tempted_animals_can_share_a_diagonal_route_and_push_each_other_apart() {
         let world = flat_walkway();
         let mut wildlife = Wildlife::default();
         let start = BlockPosition([5, 1, 5]);
@@ -2486,7 +2633,18 @@ mod tests {
         let mut player = crate::Game::courtyard().player();
         player.feet = [10.7, 1.0, 8.9];
         let bait = Some(Stack::new(Item::DryGrass, 1));
-        for tick in 0..60 {
+        wildlife.step_contacts(player, &world, 0);
+        let first = wildlife.animals[0].pose(1, 0.0).feet;
+        let second = wildlife.animals[1].pose(1, 0.0).feet;
+        let distance = distance_squared(first, second);
+        assert!(distance > 0.0 && distance < 0.74_f32.powi(2));
+        let interpolated = wildlife.animals[0].render_pose(1, 0.5).feet;
+        assert!(
+            distance_squared(interpolated, [5.5, 1.0, 5.5])
+                < distance_squared(first, [5.5, 1.0, 5.5])
+        );
+        for tick in 1..100 {
+            wildlife.step_contacts(player, &world, tick);
             wildlife.track(
                 22,
                 tick,
@@ -2499,14 +2657,98 @@ mod tests {
                 true,
             );
         }
-        let feet = wildlife.animals[0].pose(60, 0.0).feet;
-        assert!(feet[0] > 8.0 && feet[2] > 7.0);
-        assert!(
-            wildlife
-                .animals
-                .iter()
-                .all(|animal| animal.pose(60, 0.0).feet == feet)
-        );
+        for animal in &wildlife.animals {
+            let feet = animal.pose(100, 0.0).feet;
+            assert!(feet[0] > 7.5 && feet[2] > 6.7, "{feet:?}");
+        }
+        assert!(wildlife.animals.iter().any(|animal| {
+            distance_squared(
+                wildlife.animals[0].pose(100, 0.0).feet,
+                animal.pose(100, 0.0).feet,
+            ) > 0.04
+        }));
+    }
+
+    #[test]
+    fn contact_cannot_push_animals_into_a_fence_and_a_taut_post_reels_in_idle_livestock() {
+        let mut world = flat_walkway();
+        use crate::content::WOOD_FENCE;
+        let fence = BlockPosition([6, 1, 4]);
+        let post = BlockPosition([12, 1, 8]);
+        world
+            .apply(&[fence, post].map(|position| crate::BlockEdit {
+                position,
+                state: WOOD_FENCE,
+            }))
+            .unwrap();
+        let player = Player {
+            feet: [9.5, 1.0, 4.5],
+            ..crate::Game::runtime_lab().player()
+        };
+        let mut crowd = Wildlife::default();
+        let a = crowd.spawn(AnimalKind::Cow, BlockPosition([5, 1, 4]), 0, false);
+        a.offset = [365, 0];
+        let b = crowd.spawn(AnimalKind::Cow, BlockPosition([5, 1, 4]), 0, false);
+        b.offset = [128, 0];
+        for tick in 0..24 {
+            crowd.step_contacts(player, &world, tick);
+            for animal in &crowd.animals {
+                let feet = animal.pose(tick + 1, 0.0).feet;
+                assert!(feet[0] < 6.0, "{feet:?}");
+            }
+        }
+        assert!(crowd.animals[1].pose(24, 0.0).feet[0] < 5.5);
+
+        let mut wildlife = Wildlife::default();
+        let sheep = wildlife.spawn(AnimalKind::Sheep, BlockPosition([6, 1, 8]), 0, false);
+        sheep.domesticated = true;
+        sheep.lead = Some(LeadAnchor::Fence(post));
+        sheep.roam_after = 9_000;
+        for tick in 0..90 {
+            wildlife.step_contacts(player, &world, tick);
+            wildlife.track(
+                22,
+                tick,
+                player,
+                &world,
+                |_, _| None,
+                [None; 2],
+                &mut Vec::new(),
+                &Troughs::default(),
+                true,
+            );
+        }
+        let sheep = wildlife.animals[0];
+        assert!(sheep.pose(90, 0.0).feet[0] > 8.75);
+        assert_eq!(sheep.lead(), Some(LeadAnchor::Fence(post)));
+        assert!(wildlife.valid());
+    }
+
+    #[test]
+    fn a_gate_closed_mid_stride_stops_animal_at_its_current_position() {
+        let mut world = flat_walkway();
+        let gate = BlockPosition([6, 1, 6]);
+        let start = BlockPosition([6, 1, 5]);
+        let end = BlockPosition([6, 1, 7]);
+        let mut wildlife = Wildlife::default();
+        let animal = wildlife.spawn(AnimalKind::Sheep, start, 0, false);
+        animal.move_to(&world, end, 1, 0, 10);
+        world
+            .apply(&[crate::BlockEdit {
+                position: gate,
+                state: crate::content::GATE_X,
+            }])
+            .unwrap();
+        let player = Player {
+            feet: [6.5, 1.0, 8.5],
+            ..crate::Game::runtime_lab().player()
+        };
+        for tick in 0..10 {
+            wildlife.step_contacts(player, &world, tick);
+        }
+        let animal = wildlife.animals[0];
+        assert!(animal.pose(10, 0.0).feet[2] < 6.0);
+        assert!(animal.motion.is_none());
     }
 
     #[test]

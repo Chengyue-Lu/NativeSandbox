@@ -1,0 +1,288 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Animal, AnimalKind, LeadAnchor, OFFSET_SCALE, foot_drop, horizontal_distance, valid_home,
+};
+use crate::{BlockPosition, DenseSection, Player, World, content::WOOD_FENCE, terrain::hash};
+
+const MAX_SPEED: f32 = 0.16;
+const MAX_SHIFT: f32 = 1.5;
+const DAMPING: f32 = 0.55;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) struct Motion {
+    previous: [i16; 2],
+    shift: [i16; 2],
+    velocity: [i16; 2],
+    tick: u64,
+}
+
+impl Motion {
+    pub(super) fn valid(&self) -> bool {
+        self.previous
+            .into_iter()
+            .chain(self.shift)
+            .all(|value| f32::from(value).abs() <= MAX_SHIFT * OFFSET_SCALE)
+            && self
+                .velocity
+                .into_iter()
+                .all(|value| f32::from(value).abs() <= MAX_SPEED * OFFSET_SCALE + 1.0)
+    }
+
+    pub(super) fn is_idle(&self) -> bool {
+        self.previous == [0; 2] && self.shift == [0; 2] && self.velocity == [0; 2]
+    }
+
+    pub(super) fn at(self, tick: u64) -> [f32; 2] {
+        units(if tick < self.tick {
+            self.previous
+        } else {
+            self.shift
+        })
+    }
+
+    pub(super) fn interpolated(self, tick: u64, fraction: f32) -> [f32; 2] {
+        if tick != self.tick {
+            return self.at(tick);
+        }
+        let previous = units(self.previous);
+        let shift = units(self.shift);
+        std::array::from_fn(|axis| previous[axis] + (shift[axis] - previous[axis]) * fraction)
+    }
+
+    pub(super) fn anchor(&mut self, tick: u64) {
+        self.previous = [0; 2];
+        self.shift = [0; 2];
+        self.tick = if self.is_idle() { 0 } else { tick };
+    }
+}
+
+fn units(value: [i16; 2]) -> [f32; 2] {
+    value.map(|component| f32::from(component) / OFFSET_SCALE)
+}
+
+fn fixed(value: [f32; 2]) -> [i16; 2] {
+    value.map(|component| (component * OFFSET_SCALE).round() as i16)
+}
+
+fn limit([x, z]: [f32; 2], maximum: f32) -> [f32; 2] {
+    let speed = x.hypot(z);
+    if speed > maximum {
+        [x * maximum / speed, z * maximum / speed]
+    } else {
+        [x, z]
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Body {
+    index: usize,
+    id: u64,
+    feet: [f32; 3],
+    radius: f32,
+    height: f32,
+    aquatic: bool,
+}
+
+pub(super) fn advance(
+    animals: &mut [Animal],
+    player: Player,
+    world: &World<DenseSection>,
+    tick: u64,
+) {
+    if animals.len() < 2
+        && animals
+            .iter()
+            .all(|animal| animal.lead.is_none() && animal.contact.is_idle())
+    {
+        return;
+    }
+    let [x, _, z] = player.feet.map(|axis| axis.floor() as i32);
+    let mut cells = BTreeMap::<_, Vec<Body>>::new();
+    for (index, &animal) in animals.iter().enumerate() {
+        if horizontal_distance(animal.position, [x, z]) > 64 {
+            continue;
+        }
+        let feet = animal.pose(tick, 0.0).feet;
+        let (cell, _) = animal.body_location(feet);
+        if world.block(cell).is_none() {
+            continue;
+        }
+        let [x, _, z] = cell.0;
+        let scale = animal.scale();
+        let radius = match animal.kind {
+            AnimalKind::Cow => 0.42,
+            AnimalKind::Sheep => 0.37,
+            AnimalKind::Pig => 0.35,
+            AnimalKind::Chicken => 0.22,
+            AnimalKind::Fish => 0.18,
+        };
+        let body = Body {
+            index,
+            id: animal.id,
+            feet,
+            radius: radius * scale,
+            height: animal.kind.height() * scale,
+            aquatic: animal.kind == AnimalKind::Fish,
+        };
+        cells.entry([x, z]).or_default().push(body);
+    }
+
+    let mut forces = vec![[0.0; 2]; animals.len()];
+    for (&[x, z], bucket) in &cells {
+        for &body in bucket {
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(neighbors) = cells.get(&[x + dx, z + dz]) {
+                        for &other in neighbors.iter().filter(|other| other.index > body.index) {
+                            let push = separation(body, other);
+                            for axis in 0..2 {
+                                forces[body.index][axis] += push[axis];
+                                forces[other.index][axis] -= push[axis];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let next = tick.saturating_add(1);
+    for bucket in cells.into_values() {
+        for Body { index, feet, .. } in bucket {
+            let animal = &mut animals[index];
+            let pull = leash_pull(*animal, feet, player, world);
+            for axis in 0..2 {
+                forces[index][axis] += pull[axis];
+            }
+            let contact = animal.contact;
+            let stationary = contact.previous == contact.shift
+                && contact.velocity == [0; 2]
+                && animal.motion.is_none_or(|motion| motion.end() <= tick);
+            if forces[index] != [0.0; 2] || (!contact.is_idle() && !stationary) {
+                advance_one(animal, world, feet, forces[index], next);
+            }
+        }
+    }
+}
+
+fn separation(a: Body, b: Body) -> [f32; 2] {
+    if a.aquatic != b.aquatic
+        || a.feet[1] + a.height <= b.feet[1]
+        || b.feet[1] + b.height <= a.feet[1]
+    {
+        return [0.0; 2];
+    }
+    let [x, z] = [a.feet[0] - b.feet[0], a.feet[2] - b.feet[2]];
+    let radius = a.radius + b.radius;
+    let distance = x.hypot(z);
+    if distance >= radius {
+        return [0.0; 2];
+    }
+    let direction = if distance > 0.001 {
+        [x / distance, z / distance]
+    } else {
+        let (first, second) = (a.id.min(b.id), a.id.max(b.id));
+        let angle = (hash(first ^ second.rotate_left(17), 0, 0) & 255) as f32
+            * (std::f32::consts::TAU / 256.0);
+        let sign = if a.id == first { 1.0 } else { -1.0 };
+        [angle.cos() * sign, angle.sin() * sign]
+    };
+    direction.map(|axis| axis * 0.075 * (1.0 - distance / radius))
+}
+
+fn leash_pull(
+    animal: Animal,
+    feet: [f32; 3],
+    player: Player,
+    world: &World<DenseSection>,
+) -> [f32; 2] {
+    let Some(anchor) = animal.lead else {
+        return [0.0; 2];
+    };
+    let slack = anchor.slack();
+    let point = match anchor {
+        LeadAnchor::Player => player.feet,
+        LeadAnchor::Fence(post) if world.block(post) == Some(WOOD_FENCE) => {
+            let [x, y, z] = post.0.map(|axis| axis as f32);
+            [x + 0.5, y, z + 0.5]
+        }
+        LeadAnchor::Fence(_) => return [0.0; 2],
+    };
+    let delta = [point[0] - feet[0], point[2] - feet[2]];
+    let distance = delta[0].hypot(delta[1]);
+    if distance <= slack {
+        return [0.0; 2];
+    }
+    let force = ((distance - slack) * 0.065).min(0.13);
+    delta.map(|axis| axis / distance * force)
+}
+
+fn advance_one(
+    animal: &mut Animal,
+    world: &World<DenseSection>,
+    feet: [f32; 3],
+    force: [f32; 2],
+    tick: u64,
+) {
+    let old = animal.contact.shift;
+    let shift = units(old);
+    let velocity = units(animal.contact.velocity);
+    let mut velocity = limit(
+        std::array::from_fn(|axis| velocity[axis] * DAMPING + force[axis]),
+        MAX_SPEED,
+    );
+    for axis in &mut velocity {
+        if axis.abs() < 0.002 {
+            *axis = 0.0;
+        }
+    }
+    let target = limit(
+        std::array::from_fn(|axis| shift[axis] + velocity[axis]),
+        MAX_SHIFT,
+    );
+    let base = animal.walk_pose(tick, 0.0).feet;
+    let (cell, _) = animal.body_location(base);
+    let floor = foot_drop(world, cell, animal.kind);
+    let fits = |offset: [f32; 2]| {
+        [-0.14, 0.14].into_iter().all(|dx| {
+            [-0.14, 0.14].into_iter().all(|dz| {
+                let at = BlockPosition([
+                    (base[0] + offset[0] + dx).floor() as i32,
+                    cell.0[1],
+                    (base[2] + offset[1] + dz).floor() as i32,
+                ]);
+                valid_home(world, at, animal.kind) && foot_drop(world, at, animal.kind) == floor
+            })
+        })
+    };
+    // Try sliding along a wall, then keep the current footprint if the planned step is blocked.
+    let hold = limit([feet[0] - base[0], feet[2] - base[2]], MAX_SHIFT);
+    let resolved = [
+        target,
+        [target[0], shift[1]],
+        [shift[0], target[1]],
+        shift,
+        hold,
+    ]
+    .into_iter()
+    .find(|&offset| fits(offset))
+    .unwrap_or([0.0; 2]);
+    let shift = fixed(resolved);
+    let motion = Motion {
+        previous: old,
+        shift,
+        tick,
+        velocity: std::array::from_fn(|axis| {
+            let moved = shift[axis] - old[axis];
+            let max = (MAX_SPEED * OFFSET_SCALE).round() as i16;
+            moved.clamp(-max, max)
+        }),
+    };
+    animal.contact = if motion.is_idle() {
+        Motion::default()
+    } else {
+        motion
+    };
+}
