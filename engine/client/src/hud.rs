@@ -502,7 +502,7 @@ impl Probe {
             progress: Vec::new(),
             slots: Vec::new(),
         };
-        probe.add_details(vec![format!("{status} · {stage}")], inspection.details);
+        probe.add_details(vec![format!("{status}  {stage}")], inspection.details);
         Some(probe)
     }
 
@@ -4685,11 +4685,11 @@ mod icon_tests {
         let compact = Probe::read_animal(&game, false).unwrap();
         let expanded = Probe::read_animal(&game, true).unwrap();
         assert_eq!(compact.name, "牛");
-        assert_eq!(compact.status, "已驯养 · 成体");
+        assert_eq!(compact.status, "已驯养  成体");
         assert_eq!(expanded.name, compact.name);
         assert_eq!(
             expanded.status,
-            "已驯养 · 成体\n等待闭合圈舍\n繁殖冷却 1 分 10 秒"
+            "已驯养  成体\n等待闭合圈舍\n繁殖冷却 1 分 10 秒"
         );
         assert!(expanded.slots.is_empty());
         assert!(expanded.progress.is_empty());
