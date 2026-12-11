@@ -3306,26 +3306,86 @@ pub(crate) fn bound_model_or_box(
     }
 }
 
-fn waterwheel_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], turn: bool) {
-    static WHEEL: OnceLock<Vec<Vertex>> = OnceLock::new();
-    let mesh = WHEEL.get_or_init(|| {
-        let model = serde_json::from_slice(visual_bytes!(
-            "models/t1/first_route/wooden_waterwheel/assembled.json"
+fn waterwheel_position([x, y, z]: [f32; 3], base: [f32; 3], turned: bool) -> [f32; 3] {
+    let z = z - 1.0;
+    let (x, z) = if turned { (1.0 - z, x) } else { (x, z) };
+    [base[0] + x, base[1] + y - 1.0, base[2] + z]
+}
+
+fn waterwheel_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], turned: bool) {
+    static SUPPORT: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let support = SUPPORT.get_or_init(|| {
+        vessel_geometry(visual_str!(
+            "models/t1/first_route/wooden_waterwheel/support.json"
         ))
-        .expect("authored three-block waterwheel model");
-        block_model_geometry(model)
     });
     let layer = crate::materials::face_layer(content::WOODEN_WATERWHEEL, 0);
-    vertices.extend(mesh.iter().map(|vertex| {
-        let [x, y, z] = vertex.position;
-        let z = z - 1.0;
-        let (x, z) = if turn { (1.0 - z, x) } else { (x, z) };
-        Vertex {
-            position: [base[0] + x, base[1] + y - 1.0, base[2] + z],
-            layer,
-            ..*vertex
-        }
+    vertices.extend(support.iter().map(|vertex| Vertex {
+        position: waterwheel_position(vertex.position, base, turned),
+        layer,
+        ..*vertex
     }));
+}
+
+pub fn rotating_waterwheels(
+    vertices: &mut Vec<crate::actor::ActorVertex>,
+    mode: &Survival,
+    world: &World<DenseSection>,
+    camera: Player,
+    blend: f32,
+    light: impl Fn([f32; 3]) -> f32,
+) {
+    static ROTOR: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static WITH_BUCKETS: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static SHAFT: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let layer = crate::materials::face_layer(content::WOODEN_WATERWHEEL, 0);
+    let pivot = glam::Vec3::new(0.5, 1.5, 1.5);
+    let eye = glam::Vec3::from(camera.eye());
+    let forward = glam::Vec3::from(camera.direction());
+    for rotation in mode.farm_wheels() {
+        let wheel = rotation.wheel;
+        let base = wheel.center.0.map(|c| c as f32);
+        let delta = glam::Vec3::from(base) + glam::Vec3::splat(0.5) - eye;
+        if delta.dot(forward) < -2.0
+            || !world
+                .block(wheel.center)
+                .is_some_and(engine_core::farmstead::is_waterwheel)
+        {
+            continue;
+        }
+        let rotor = if mode.wheel_buckets(wheel.center) {
+            WITH_BUCKETS.get_or_init(|| {
+                vessel_geometry(visual_str!(
+                    "models/t1/first_route/wooden_waterwheel/rotor_with_buckets.json"
+                ))
+            })
+        } else {
+            ROTOR.get_or_init(|| {
+                vessel_geometry(visual_str!(
+                    "models/t1/first_route/wooden_waterwheel/rotor.json"
+                ))
+            })
+        };
+        let shaft = SHAFT.get_or_init(|| {
+            vessel_geometry(visual_str!(
+                "models/t1/first_route/wooden_waterwheel/shaft.json"
+            ))
+        });
+        let turn = glam::Quat::from_rotation_x(-rotation.angle(blend));
+        let turned = wheel.facing == engine_core::HorizontalFacing::East;
+        let brightness = light(base.map(|coordinate| coordinate + 0.5));
+        vertices.extend(rotor.iter().chain(shaft).map(|vertex| {
+            let point = pivot + turn * (glam::Vec3::from(vertex.position) - pivot);
+            let [x, y, z] = waterwheel_position(point.to_array(), base, turned);
+            let shade = brightness * vertex.light;
+            crate::actor::ActorVertex {
+                position: [x, y, z, 1.0],
+                color: [shade, shade, shade, 1.0],
+                uv: vertex.uv,
+                tile: layer,
+            }
+        }));
+    }
 }
 
 fn shelter_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {

@@ -129,8 +129,12 @@ impl Waterwheel {
     }
 
     pub fn driven(self, world: &World<DenseSection>) -> bool {
+        self.current_direction(world) != 0
+    }
+
+    fn current_direction(self, world: &World<DenseSection>) -> i8 {
         if !self.intact(world) {
-            return false;
+            return 0;
         }
         let strength = |offset| {
             self.center
@@ -144,20 +148,52 @@ impl Waterwheel {
                 let Some(flow) = strength([0, y, z]).filter(|water| !water.source()) else {
                     continue;
                 };
-                if [-1, 1].into_iter().any(|step| {
-                    strength([0, y, z + step])
-                        .is_some_and(|neighbor| neighbor.level() != flow.level())
-                }) {
-                    return true;
+                for step in [-1, 1] {
+                    if let Some(neighbor) = strength([0, y, z + step]) {
+                        match flow.level().cmp(&neighbor.level()) {
+                            std::cmp::Ordering::Greater => return step as i8,
+                            std::cmp::Ordering::Less => return -step as i8,
+                            std::cmp::Ordering::Equal => {}
+                        }
+                    }
                 }
             }
         }
-        false
+        0
     }
 
     pub(crate) fn removal(self) -> Option<[BlockEdit; 9]> {
         self.edits()
             .map(|edits| edits.map(|edit| BlockEdit { state: AIR, ..edit }))
+    }
+}
+
+const TICKS_PER_TURN: i8 = 80;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WheelRotation {
+    pub wheel: Waterwheel,
+    phase: i8,
+    direction: i8,
+}
+
+impl WheelRotation {
+    pub(crate) fn new(wheel: Waterwheel) -> Self {
+        Self {
+            wheel,
+            phase: 0,
+            direction: 0,
+        }
+    }
+
+    pub(crate) fn advance(&mut self, world: &World<DenseSection>) {
+        self.direction = self.wheel.current_direction(world);
+        self.phase = (self.phase + self.direction).rem_euclid(TICKS_PER_TURN);
+    }
+
+    pub fn angle(self, fraction: f32) -> f32 {
+        let sub_tick = self.direction as f32 * (fraction.clamp(0.0, 1.0) - 1.0);
+        (self.phase as f32 + sub_tick) * std::f32::consts::TAU / TICKS_PER_TURN as f32
     }
 }
 

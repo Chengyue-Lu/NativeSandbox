@@ -748,6 +748,8 @@ pub struct Survival {
         skip_serializing_if = "crate::farmstead::irrigation::Irrigation::empty"
     )]
     irrigation: crate::farmstead::irrigation::Irrigation,
+    #[serde(skip)]
+    farm_wheels: Vec<crate::farmstead::WheelRotation>,
     #[serde(default)]
     bins: Vec<OutputBin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -800,6 +802,7 @@ impl Survival {
             smelter_module: None,
             rules: WorldRules::default(),
             irrigation: Default::default(),
+            farm_wheels: Vec::new(),
             bins: Vec::new(),
             hoppers: Vec::new(),
             vitals: Vitals::default(),
@@ -2167,6 +2170,17 @@ impl Survival {
         crate::farmstead::powered_load(world, at, &self.irrigation.buckets)
     }
 
+    pub fn farm_wheels(&self) -> &[crate::farmstead::WheelRotation] {
+        &self.farm_wheels
+    }
+
+    pub(crate) fn restore_farm_wheels(&mut self, wheels: Vec<crate::farmstead::Waterwheel>) {
+        self.farm_wheels = wheels
+            .into_iter()
+            .map(crate::farmstead::WheelRotation::new)
+            .collect();
+    }
+
     pub fn irrigation_tank(&self, at: BlockPosition) -> Option<(u16, u16, bool)> {
         let tank = self.irrigation.tank(at)?;
         Some((
@@ -3274,6 +3288,8 @@ impl Survival {
                 .ok_or("水轮结构尚未加载完整")?;
             let edits = wheel.removal().ok_or("水轮超出建造范围")?;
             self.rules.apply(world, changed, &edits);
+            self.farm_wheels
+                .retain(|motion| motion.wheel.center != wheel.center);
             let mut drops = vec![Stack::new(Item::WoodenWaterwheel, 1)];
             if self.irrigation.buckets.remove(&wheel.center) {
                 drops.push(Stack::new(Item::WaterwheelBuckets, 1));
@@ -4517,6 +4533,8 @@ impl Survival {
                 return Err("水轮需要三格高、三格宽的空位");
             }
             self.rules.apply(world, changed, &parts);
+            self.farm_wheels
+                .push(crate::farmstead::WheelRotation::new(wheel));
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(parts[0]);
         }
@@ -5832,6 +5850,11 @@ impl Survival {
         }
         self.statuses
             .retain(|_, expires| expires.is_none_or(|deadline| deadline > next_tick));
+        if !asleep {
+            for wheel in &mut self.farm_wheels {
+                wheel.advance(world);
+            }
+        }
         if next_tick.is_multiple_of(20) {
             if let Some(soil) = self.irrigation.pulse(world) {
                 self.stone_age_progress

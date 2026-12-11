@@ -1387,6 +1387,9 @@ impl App {
                 )
             });
         if !sleeping && let Some(mode) = self.game.survival() {
+            mesh::rotating_waterwheels(&mut avatar, mode, self.game.world(), camera, blend, |at| {
+                loaded.renderer.hand_light(at)
+            });
             avatar.extend(actor::dropped_carcasses(
                 mode.drops(),
                 camera.eye(),

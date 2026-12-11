@@ -1491,6 +1491,7 @@ impl Game {
         let mut sapling_blocks = BTreeSet::new();
         let mut bin_blocks = BTreeSet::new();
         let mut tanks = BTreeSet::new();
+        let mut wheels = Vec::new();
         let mut hopper_blocks = BTreeSet::new();
         for (section, states) in sections {
             if states.len() != SECTION_BLOCKS {
@@ -1541,6 +1542,13 @@ impl Game {
                     crate::content::WOODEN_WATER_TANK => {
                         tanks.insert(position);
                     }
+                    crate::content::WOODEN_WATERWHEEL | crate::content::WOODEN_WATERWHEEL_Z => {
+                        if let Some(wheel) =
+                            crate::farmstead::Waterwheel::from_controller(position, state)
+                        {
+                            wheels.push(wheel);
+                        }
+                    }
                     HOPPER => {
                         hopper_blocks.insert(position);
                     }
@@ -1567,6 +1575,7 @@ impl Game {
             mode.restore_food()?;
             mode.restore_farmland(&farmland_blocks)?;
             mode.restore_saplings(&sapling_blocks, tick)?;
+            mode.restore_farm_wheels(wheels);
             if !mode.valid_irrigation(&world, &tanks)
                 || !mode.valid(
                     &world,
