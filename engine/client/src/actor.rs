@@ -1334,6 +1334,26 @@ fn wooden_bowl_faces(faces: &mut Vec<Face>, joint: Mat4, surface: Option<u32>, s
 
 fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
     let joint = grip * Mat4::from_rotation_y(0.45);
+    if matches!(held.item, Item::WoodFence | Item::FenceGate) {
+        static FENCE: std::sync::OnceLock<Vec<crate::mesh::Vertex>> = std::sync::OnceLock::new();
+        let geometry = if held.item == Item::WoodFence {
+            FENCE
+                .get_or_init(|| {
+                    let mut mesh = Vec::new();
+                    let fence = Some(engine_core::content::WOOD_FENCE);
+                    crate::mesh::fence_geometry(&mut mesh, [0.0; 3], [fence, None, fence, None]);
+                    mesh
+                })
+                .as_slice()
+        } else {
+            crate::mesh::gate_model(false)
+        };
+        let point = |[x, y, z]: [f32; 3]| {
+            joint.transform_point3(Vec3::new(x - 0.5, y + 0.14, z - 0.5) * size)
+        };
+        vessel_faces(faces, geometry, point, [1.0; 3], |layer| layer);
+        return;
+    }
     if let Some(state) = held
         .block
         .filter(|&state| engine_core::content::is_trough(state))

@@ -9,7 +9,7 @@ use std::{
 use engine_core::{
     AnimalKind, AnimalSound, BlockPosition, BlockState, DamageKind, DenseSection, Player, SoundCue,
     Survival, World, WorldSound,
-    content::{FIRE, FluidKind, LAST_BLOCK, is_solid},
+    content::{FIRE, FluidKind, LAST_BLOCK, is_leaves, is_solid},
 };
 use rodio::{
     Decoder, DeviceSinkBuilder, MixerDeviceSink, Player as AudioPlayer, Source,
@@ -317,7 +317,14 @@ impl WorldAudio {
         } else {
             state
         };
-        if let Some(Some(block)) = self.blocks.get(state as usize) {
+        let sounds = |state: BlockState| self.blocks.get(state as usize).and_then(Option::as_ref);
+        let block = sounds(state).filter(|block| self.events.contains_key(block.cue(cue).0));
+        let block = block.or_else(|| {
+            is_leaves(state)
+                .then(|| sounds(engine_core::content::WILD_GRASS))
+                .flatten()
+        });
+        if let Some(block) = block {
             let (event, volume, pitch) = block.cue(cue);
             self.play(event, roll, volume, pitch);
         }

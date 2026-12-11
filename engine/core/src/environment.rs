@@ -8,6 +8,7 @@ use crate::{
 };
 
 const DRY_TICKS: u16 = 600;
+const COLD_WET_TICKS: u16 = (3 * HOUR) as u16;
 
 pub(crate) fn daylight(tick: u64) -> bool {
     let time = tick % WORLD_DAY_TICKS;
@@ -118,7 +119,8 @@ pub(crate) fn radiant_heat(
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 struct WetExposure {
-    since: u64,
+    #[serde(default)]
+    cold_ticks: u16,
     drying: u16,
     caught_cold: bool,
 }
@@ -147,12 +149,12 @@ impl Exposure {
         *self == Self::default()
     }
 
-    pub fn valid(&self, tick: u64) -> bool {
+    pub fn valid(&self) -> bool {
         (-450..=800).contains(&self.felt_tenths)
             && !(self.cold && self.warm)
             && self
                 .wet
-                .is_none_or(|wet| wet.since <= tick && wet.drying < DRY_TICKS)
+                .is_none_or(|wet| wet.cold_ticks <= COLD_WET_TICKS && wet.drying < DRY_TICKS)
     }
 
     pub fn wet(&self) -> bool {
@@ -164,10 +166,10 @@ impl Exposure {
     }
 
     pub fn adjust_temperature(&mut self, ambient: i16, radiant: i16) {
-        let penalty = if self.wet() { 8 } else { 0 };
+        let penalty = if self.wet() { 5 } else { 0 };
         let target = (ambient + radiant - penalty) * 10;
         self.felt_tenths += (target - self.felt_tenths).clamp(-10, 10);
-        self.cold = self.felt_tenths <= 80 || (self.cold && self.felt_tenths < 105);
+        self.cold = self.felt_tenths <= 40 || (self.cold && self.felt_tenths < 70);
         self.warm = self.felt_tenths >= 240 || (self.warm && self.felt_tenths > 215);
     }
 
@@ -176,7 +178,7 @@ impl Exposure {
         if soaked {
             self.wet
                 .get_or_insert(WetExposure {
-                    since: tick,
+                    cold_ticks: 0,
                     drying: 0,
                     caught_cold: false,
                 })
@@ -186,16 +188,21 @@ impl Exposure {
             return false;
         };
         let day = daylight(tick);
-        if !in_water && (day || self.warm) {
+        if !in_water && (day || self.warm || tick.is_multiple_of(3)) {
             wet.drying += if self.warm { 3 } else { 1 };
             if wet.drying >= DRY_TICKS {
                 self.wet = None;
                 return false;
             }
         }
-        if !day && tick.saturating_sub(wet.since) > HOUR && !wet.caught_cold {
-            wet.caught_cold = true;
-            return true;
+        if !self.cold {
+            wet.cold_ticks = 0;
+        } else if !wet.caught_cold {
+            wet.cold_ticks += 1;
+            if wet.cold_ticks >= COLD_WET_TICKS {
+                wet.caught_cold = true;
+                return true;
+            }
         }
         false
     }
@@ -218,21 +225,30 @@ mod tests {
     fn one_wet_spell_triggers_cold_only_after_the_hour_and_dries_with_heat() {
         let night = WORLD_DAY_TICKS / 2;
         let mut exposure = Exposure::default();
-        assert!(!exposure.advance_wet(night, true, true));
-        assert!(!exposure.advance_wet(night + HOUR, false, false));
-        assert!(exposure.advance_wet(night + HOUR + 1, false, false));
-        assert!(!exposure.advance_wet(night + HOUR + 2, true, true));
+        for offset in 0..COLD_WET_TICKS {
+            assert!(!exposure.advance_wet(night + u64::from(offset), true, true));
+        }
+        for _ in 0..20 {
+            exposure.adjust_temperature(0, 0);
+        }
+        let cold_start = night + u64::from(COLD_WET_TICKS);
+        for offset in 0..u64::from(COLD_WET_TICKS - 1) {
+            assert!(!exposure.advance_wet(cold_start + offset, true, true));
+        }
+        let ill = cold_start + u64::from(COLD_WET_TICKS - 1);
+        assert!(exposure.advance_wet(ill, true, true));
+        assert!(!exposure.advance_wet(ill + 1, true, true));
         assert!(exposure.wet());
 
-        for _ in 0..15 {
+        for _ in 0..35 {
             exposure.adjust_temperature(10, 32);
         }
         assert!(exposure.warm);
-        for offset in 3..202 {
-            assert!(!exposure.advance_wet(night + HOUR + offset, false, false));
+        for offset in 2..201 {
+            assert!(!exposure.advance_wet(ill + offset, false, false));
         }
         assert!(exposure.wet());
-        assert!(!exposure.advance_wet(night + HOUR + 202, false, false));
+        assert!(!exposure.advance_wet(ill + 201, false, false));
         assert!(!exposure.wet());
         let day = WORLD_DAY_TICKS;
         assert!(!exposure.advance_wet(day, true, true));

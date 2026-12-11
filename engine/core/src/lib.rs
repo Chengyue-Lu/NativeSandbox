@@ -77,7 +77,7 @@ pub use voxel::{
     SectionPosition, SectionStorage,
 };
 pub use weather::{Season, Weather, WeatherKind};
-pub use wildlife::{Animal, AnimalKind, AnimalPose, AnimalSound};
+pub use wildlife::{Animal, AnimalKind, AnimalPose, AnimalSound, LeadAnchor};
 pub use workbench::{
     BenchWork, CraftingInventory, CraftingStation, DragPreview, InventorySlot, SEED_BAG_SLOTS,
     SlotAction, stoneworking_grid,

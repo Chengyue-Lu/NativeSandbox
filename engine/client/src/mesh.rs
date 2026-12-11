@@ -2297,7 +2297,30 @@ pub fn animal_entities(
         };
         let scale = animal.scale();
         let young = animal.young();
-        let (sin, cos) = pose.heading.sin_cos();
+        let eye = player.eye();
+        let neck = match animal.kind {
+            AnimalKind::Cow => 0.96,
+            AnimalKind::Sheep => 0.79,
+            AnimalKind::Pig => 0.61,
+            _ => 0.45,
+        };
+        let [dx, dz] = [eye[0] - x, eye[2] - z];
+        let mut heading = pose.heading;
+        let (head_yaw, head_pitch) = if animal.looks_at_player(tick) {
+            use std::f32::consts::{PI, TAU};
+            let desired = (-dz).atan2(dx);
+            let delta = (desired - heading + PI).rem_euclid(TAU) - PI;
+            let body_turn = delta * (1.0 - pose.stride).powi(2);
+            heading += body_turn;
+            let pitch = (eye[1] - y - neck * scale)
+                .atan2(dx.hypot(dz))
+                .clamp(-0.45, 0.45);
+            ((delta - body_turn).clamp(-1.25, 1.25), pitch)
+        } else {
+            (0.0, 0.0)
+        };
+        let (sin, cos) = heading.sin_cos();
+        let gait = pose.gait.sin();
         let dip = pose.feeding.max(pose.drinking);
         let reach = dip
             * match (animal.kind, young) {
@@ -2311,11 +2334,32 @@ pub fn animal_entities(
         let x = x + reach * cos;
         let z = z - reach * sin;
         let illumination = light([x, y + 0.4 * scale, z]).packed();
+        if let Some(anchor) = animal.lead() {
+            let (sin_yaw, cos_yaw) = player.yaw.sin_cos();
+            let end = match anchor {
+                engine_core::LeadAnchor::Player => [
+                    player.feet[0] + 0.33 * cos_yaw + 0.33 * sin_yaw,
+                    player.feet[1] + 1.03,
+                    player.feet[2] + 0.33 * sin_yaw - 0.33 * cos_yaw,
+                ],
+                engine_core::LeadAnchor::Fence(post) => [
+                    post.0[0] as f32 + 0.5,
+                    post.0[1] as f32 + 0.87,
+                    post.0[2] as f32 + 0.5,
+                ],
+            };
+            let start = [
+                x + cos * 0.38 * scale,
+                y + neck * scale,
+                z - sin * 0.38 * scale,
+            ];
+            append_lead(&mut instances, start, end, illumination);
+        }
         let mut part = |[px, py, pz]: [f32; 3], extent: [f32; 3], skin, bend: f32, yaw: f32| {
             let (roll_sin, roll_cos) = tilt.sin_cos();
             let py2 = 0.22 + (py - 0.22) * roll_cos - pz * roll_sin;
             let pz2 = (py - 0.22) * roll_sin + pz * roll_cos;
-            let (part_sin, part_cos) = (pose.heading + yaw).sin_cos();
+            let (part_sin, part_cos) = (heading + yaw).sin_cos();
             instances.push(EntityInstance {
                 center: [
                     x + (px * cos + pz2 * sin) * scale,
@@ -2354,26 +2398,32 @@ pub fn animal_entities(
             }
             AnimalKind::Chicken if young => {
                 let peck = pose.grazing * (0.82 + 0.18 * (clock * 0.58).sin());
-                let lean = -0.42 * dip.max(peck);
+                let lean = head_pitch - 0.42 * dip.max(peck);
                 let drop = 0.06 * dip.max(peck);
                 let rotation = lean.sin_cos();
-                let head = |point| head_position(point, [0.0, 0.24], drop, rotation);
+                let head = |point| {
+                    swivel_head(
+                        head_position(point, [0.0, 0.24], drop, rotation),
+                        0.0,
+                        head_yaw,
+                    )
+                };
                 part(
                     head([0.0, 0.43, 0.0]),
                     [0.47, 0.47, 0.42],
                     ChickBody,
                     lean,
-                    0.0,
+                    head_yaw,
                 );
                 part(
                     head([0.27, 0.46, 0.0]),
                     [0.11, 0.10, 0.19],
                     ChickBill,
                     lean,
-                    0.0,
+                    head_yaw,
                 );
                 for side in [-1.0, 1.0] {
-                    let swing = side * pose.stride * cycle.sin() * 0.54;
+                    let swing = side * pose.stride * gait * 0.54;
                     part(
                         [swing.sin() * 0.11, 0.12, side * 0.09],
                         [0.048, 0.24, 0.048],
@@ -2396,16 +2446,17 @@ pub fn animal_entities(
             }
             AnimalKind::Chicken => {
                 let peck = pose.grazing * (0.82 + 0.18 * (clock * 0.58).sin());
-                let nod = -(pose.feeding * (0.66 + 0.13 * (clock * 0.49).sin()))
-                    .max(pose.drinking * 0.75)
-                    .max(peck * 0.88);
+                let nod = head_pitch
+                    - (pose.feeding * (0.66 + 0.13 * (clock * 0.49).sin()))
+                        .max(pose.drinking * 0.75)
+                        .max(peck * 0.88);
                 let drop = (0.13 * pose.feeding)
                     .max(0.16 * pose.drinking)
                     .max(0.31 * peck);
-                chicken_parts(pose.stride * cycle.sin() * 0.72, nod, drop, &mut part);
+                chicken_parts(pose.stride * gait * 0.72, nod, drop, head_yaw, &mut part);
             }
             kind => {
-                let stride = cycle.sin() * pose.stride * 0.53;
+                let stride = gait * pose.stride * 0.53;
                 let (feed_drop, drink_drop, browse_drop) = match kind {
                     AnimalKind::Cow => (0.44, 0.49, 0.69),
                     AnimalKind::Sheep => (0.29, 0.34, 0.46),
@@ -2418,9 +2469,11 @@ pub fn animal_entities(
                     QuadrupedPose {
                         young,
                         shorn: animal.shorn(tick),
-                        nod: -(pose.grazing * browse)
-                            .max(pose.feeding * chew)
-                            .max(pose.drinking * 0.72),
+                        head_yaw,
+                        nod: head_pitch
+                            - (pose.grazing * browse)
+                                .max(pose.feeding * chew)
+                                .max(pose.drinking * 0.72),
                         head_drop: (browse_drop * pose.grazing)
                             .max(pose.feeding * feed_drop)
                             .max(pose.drinking * drink_drop),
@@ -2432,6 +2485,48 @@ pub fn animal_entities(
         }
     }
     instances
+}
+
+fn append_lead(
+    instances: &mut Vec<EntityInstance>,
+    start: [f32; 3],
+    end: [f32; 3],
+    illumination: u32,
+) {
+    use glam::Vec3;
+    let start = Vec3::from(start);
+    let end = Vec3::from(end);
+    let length = end.distance(start);
+    if length < 0.04 {
+        return;
+    }
+    let sag = (length * 0.14).min(0.45);
+    let point = |t: f32| start.lerp(end, t) - Vec3::Y * (4.0 * t * (1.0 - t) * sag);
+    for index in 0..8 {
+        let from = point(index as f32 / 8.0);
+        let to = point((index + 1) as f32 / 8.0);
+        let delta = to - from;
+        let (sin, cos) = (-delta.z).atan2(delta.x).sin_cos();
+        instances.push(EntityInstance {
+            center: ((from + to) * 0.5).to_array(),
+            extent: [delta.length() + 0.009, 0.026, 0.026],
+            layers: [surface_layer(content::LOG, [0, 0, 1], false), 0, 0, 0],
+            phase: -1.0,
+            sprite: 4,
+            turn: [cos, sin],
+            tilt: [0.0, delta.y.atan2(delta.x.hypot(delta.z))],
+            illumination,
+        });
+    }
+}
+
+fn swivel_head([x, y, z]: [f32; 3], pivot_x: f32, yaw: f32) -> [f32; 3] {
+    let (sin, cos) = yaw.sin_cos();
+    [
+        pivot_x + (x - pivot_x) * cos + z * sin,
+        y,
+        z * cos - (x - pivot_x) * sin,
+    ]
 }
 
 fn head_position(
@@ -2453,6 +2548,7 @@ fn chicken_parts(
     stride: f32,
     nod: f32,
     drop: f32,
+    head_yaw: f32,
     mut part: impl FnMut([f32; 3], [f32; 3], crate::animal_art::AnimalPart, f32, f32),
 ) {
     use crate::animal_art::AnimalPart::*;
@@ -2464,27 +2560,33 @@ fn chicken_parts(
         0.0,
     );
     let rotation = nod.sin_cos();
-    let head = |point| head_position(point, [0.14, 0.48], drop, rotation);
+    let head = |point| {
+        swivel_head(
+            head_position(point, [0.14, 0.48], drop, rotation),
+            0.14,
+            head_yaw,
+        )
+    };
     part(
         head([0.20, 0.64, 0.0]),
         [0.20, 0.34, 0.23],
         ChickenHead,
         nod,
-        0.0,
+        head_yaw,
     );
     part(
         head([0.34, 0.62, 0.0]),
         [0.11, 0.085, 0.19],
         ChickenBill,
         nod,
-        0.0,
+        head_yaw,
     );
     part(
         head([0.28, 0.50, 0.0]),
         [0.055, 0.08, 0.08],
         ChickenWattle,
         nod,
-        0.0,
+        head_yaw,
     );
     for side in [-1.0, 1.0] {
         let step = side * stride;
@@ -2521,6 +2623,7 @@ struct QuadrupedPose {
     shorn: bool,
     nod: f32,
     head_drop: f32,
+    head_yaw: f32,
     leg_bends: [[f32; 2]; 2],
 }
 
@@ -2610,13 +2713,19 @@ fn quadruped_parts(
     let nod = pose.nod;
     let rotation = nod.sin_cos();
     let pivot = [head_x - head_extent[0] * 0.25, head_y];
-    let head_attachment = |point| head_position(point, pivot, pose.head_drop, rotation);
+    let head_attachment = |point| {
+        swivel_head(
+            head_position(point, pivot, pose.head_drop, rotation),
+            pivot[0],
+            pose.head_yaw,
+        )
+    };
     part(
         head_attachment([head_x, head_y, 0.0]),
         head_extent,
         head,
         nod,
-        0.0,
+        pose.head_yaw,
     );
     if let Some(nose) = nose {
         part(
@@ -2624,7 +2733,7 @@ fn quadruped_parts(
             [0.08, 0.13, head_extent[2] * 0.70],
             nose,
             nod + 0.02,
-            0.0,
+            pose.head_yaw,
         );
     }
     for (front_index, front) in [-1.0, 1.0].into_iter().enumerate() {
@@ -2655,7 +2764,7 @@ fn quadruped_parts(
                 [0.07, 0.13, 0.07],
                 if young { CalfHorn } else { CowHorn },
                 nod + 0.12,
-                0.0,
+                pose.head_yaw,
             );
         }
     }
@@ -2916,7 +3025,7 @@ fn posed_adult_mesh(kind: AnimalKind, pose: CarcassPose) -> Vec<Vertex> {
             CarcassPose::Carried => -0.56,
             CarcassPose::Hanging => -0.42,
         };
-        chicken_parts(stride, 0.0, 0.0, &mut part);
+        chicken_parts(stride, 0.0, 0.0, 0.0, &mut part);
     } else {
         let angles: [[f32; 2]; 2] = match pose {
             CarcassPose::Fallen => [[-14.0, -21.0], [16.0, 23.0]],
@@ -2931,6 +3040,7 @@ fn posed_adult_mesh(kind: AnimalKind, pose: CarcassPose) -> Vec<Vertex> {
                 shorn: false,
                 nod: 0.0,
                 head_drop: 0.0,
+                head_yaw: 0.0,
                 leg_bends,
             },
             part,
@@ -3920,7 +4030,7 @@ mod tests {
                 centers.insert(skin as u32, (glam::Vec3::from(center), bend));
             };
             match kind {
-                AnimalKind::Chicken => chicken_parts(0.0, nod, drop, &mut part),
+                AnimalKind::Chicken => chicken_parts(0.0, nod, drop, 0.0, &mut part),
                 _ => quadruped_parts(
                     kind,
                     QuadrupedPose {
@@ -3928,6 +4038,7 @@ mod tests {
                         shorn: false,
                         nod,
                         head_drop: drop,
+                        head_yaw: 0.0,
                         leg_bends: [[0.0; 2]; 2],
                     },
                     &mut part,

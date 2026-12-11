@@ -2840,6 +2840,16 @@ impl App {
         }
         let stone_age = self.game.is_stone_age();
         if !sneaking
+            && let Some((at, engine_core::content::WOOD_FENCE)) = target
+            && self
+                .game
+                .survival()
+                .is_some_and(|mode| mode.can_use_lead_post(at, self.game.tick()))
+        {
+            self.queue_held(Hand::Main, HeldUse::Interact);
+            return;
+        }
+        if !sneaking
             && main.is_none()
             && target
                 .is_some_and(|(_, state)| engine_core::content::placed_cup_item(state).is_some())

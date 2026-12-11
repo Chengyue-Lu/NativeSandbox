@@ -2119,6 +2119,46 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
             message,
         );
     };
+    let cords = count(&game, Item::GrassCord);
+    use_on(
+        &mut game,
+        3,
+        Item::GrassCord,
+        "已牵住动物，保持距离并引回圈内",
+    );
+    assert_eq!(count(&game, Item::GrassCord), cords - 1);
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .animals()
+            .iter()
+            .find(|animal| animal.id == 3)
+            .unwrap()
+            .lead(),
+        Some(engine_core::LeadAnchor::Player)
+    );
+    aim_animal(&mut game, 3);
+    let empty_slot = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(Option::is_none)
+        .unwrap();
+    action(
+        &mut game,
+        SurvivalAction::UseAnimal {
+            id: 3,
+            slot: empty_slot,
+        },
+        "已解开并收回草绳",
+    );
+    assert_eq!(count(&game, Item::GrassCord), cords);
     use_on(&mut game, 3, Item::ButcherKnife, "屠刀只用于自己驯养的成体");
     action(
         &mut game,
@@ -2131,8 +2171,6 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
         use_on(&mut game, id, Item::GrassFiber, "已驯养");
     }
     assert_eq!(game.survival().unwrap().animals().len(), 3);
-    let scratch = Scratch::new();
-    let mut store = WorldStore::open(&scratch.0).unwrap();
     store.save(&game).unwrap();
     game = store.load().unwrap().unwrap();
     assert!(
@@ -3367,7 +3405,10 @@ fn stone_age_immersion_and_heat_survive_sqlite() {
     assert!(status(&game, StatusKind::Wet));
     assert!(!status(&game, StatusKind::ColdIllness));
     wait(&mut game, 2);
-    assert!(status(&game, StatusKind::ColdIllness));
+    assert!(
+        !status(&game, StatusKind::ColdIllness),
+        "a brief soaking is not prolonged cold exposure"
+    );
 
     for (item, count) in [(Item::Stick, 3), (Item::Bark, 1), (Item::FireDrill, 1)] {
         game.step(
@@ -3395,10 +3436,7 @@ fn stone_age_immersion_and_heat_survive_sqlite() {
     wait(&mut game, 900);
     assert!(status(&game, StatusKind::Warm));
     assert!(!status(&game, StatusKind::Wet));
-    assert!(
-        status(&game, StatusKind::ColdIllness),
-        "drying does not erase illness"
-    );
+    assert!(!status(&game, StatusKind::ColdIllness));
 }
 
 #[test]

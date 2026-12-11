@@ -194,6 +194,13 @@ impl TimedHandwork {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct GrassRegrowth {
+    position: BlockPosition,
+    state: BlockState,
+    ready_at: u64,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Crop {
     position: BlockPosition,
@@ -668,6 +675,8 @@ pub struct Survival {
     bench_work: Vec<BenchWork>,
     #[serde(skip)]
     handwork: Option<TimedHandwork>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    grass_regrowth: Vec<GrassRegrowth>,
     #[serde(skip)]
     slaughter: Option<TimedSlaughter>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -741,6 +750,7 @@ impl Survival {
             seed_bags: SeedBags::default(),
             bench_work: Vec::new(),
             handwork: None,
+            grass_regrowth: Vec::new(),
             slaughter: None,
             drying_ware: Vec::new(),
             kilns: Vec::new(),
@@ -2082,18 +2092,21 @@ impl Survival {
         held_slot: Option<usize>,
         sounds: &mut Vec<WorldSound>,
     ) {
-        let bait = self
-            .crafting
-            .is_stone_age()
-            .then(|| held_slot.and_then(|slot| self.inventory.held(slot)))
-            .flatten();
+        let baits = if self.crafting.is_stone_age() {
+            [
+                held_slot.and_then(|slot| self.inventory.held(slot)),
+                self.crafting.offhand(),
+            ]
+        } else {
+            [None; 2]
+        };
         let eggs = self.wildlife.track(
             self.seed,
             tick,
             player,
             world,
             surface_at,
-            bait,
+            baits,
             sounds,
             &self.troughs,
             !self.crafting.is_stone_age(),
@@ -2218,7 +2231,15 @@ impl Survival {
             && (self.stone_age_progress.first_seed_trip.is_none()
                 || self.stone_age_progress.seed_sources.is_empty())
             && self.rest.valid(tick)
-            && self.exposure.valid(tick)
+            && self.exposure.valid()
+            && self
+                .grass_regrowth
+                .windows(2)
+                .all(|pair| pair[0].position < pair[1].position)
+            && self
+                .grass_regrowth
+                .iter()
+                .all(|entry| matches!(entry.state, WILD_GRASS | FERN))
             && self
                 .rest
                 .sleep
@@ -2558,154 +2579,155 @@ impl Survival {
             }
             return (Outcome::SurvivalMessage(""), None);
         }
-        let result =
-            match action {
-                SurvivalAction::Inventory { station, action } => {
-                    let bench = station.bench_position();
-                    if let Some(at) = bench
-                        && (world
-                            .block(at)
-                            .and_then(|state| CraftingStation::bench(at, state))
-                            != Some(station)
-                            || player
-                                .aim(world, Some(self))
-                                .is_none_or(|hit| hit.block != at))
-                    {
-                        Err("Workbench is outside reach")
-                    } else if self.crafting.is_stone_age()
-                        && (bench.is_some() || station == CraftingStation::Player)
-                    {
-                        let at = bench.unwrap_or_else(|| {
-                            BlockPosition(player.feet.map(|value| value.floor() as i32))
-                        });
-                        self.workbench_action(station, at, action)
-                    } else if let CraftingStation::SeedBag(id) = station {
-                        self.seed_bag_action(id, action)
-                    } else if let Some(at) = station.storage_position() {
-                        let chest = self.bins.binary_search_by_key(&at, |bin| bin.position).ok();
-                        if let Some(index) = chest
-                            && self.bins[index].lid_is_open()
-                            && self.bins[index].is_wooden_box()
-                                == matches!(station, CraftingStation::WoodenBox(_))
-                            && player
-                                .eye()
-                                .into_iter()
-                                .zip(at.0)
-                                .map(|(eye, cell)| {
-                                    let start = cell as f32;
-                                    (eye - eye.clamp(start, start + 1.0)).powi(2)
-                                })
-                                .sum::<f32>()
-                                <= 36.0
-                        {
-                            let bin = &mut self.bins[index];
-                            self.crafting
-                                .apply(&mut self.inventory, Some(bin.slots_mut()), station, action)
-                                .map(|()| {
-                                    bin.age_seeds(tick);
-                                    ""
-                                })
-                        } else {
-                            Err("Chest is outside reach or closed")
-                        }
-                    } else if let CraftingStation::Kiln(at) = station {
-                        self.kiln_inventory(station, at, action, player, world)
-                    } else if let CraftingStation::Furnace(at) = station {
-                        if player
+        let result = match action {
+            SurvivalAction::Inventory { station, action } => {
+                let bench = station.bench_position();
+                if let Some(at) = bench
+                    && (world
+                        .block(at)
+                        .and_then(|state| CraftingStation::bench(at, state))
+                        != Some(station)
+                        || player
                             .aim(world, Some(self))
-                            .is_none_or(|hit| hit.block != at)
-                        {
-                            Err("Furnace is outside reach")
-                        } else if let Ok(index) = self
-                            .furnaces
-                            .binary_search_by_key(&at, |furnace| furnace.position)
-                        {
-                            let furnace = &mut self.furnaces[index];
-                            let mut slots = furnace.slots();
-                            self.crafting
-                                .apply(&mut self.inventory, Some(&mut slots), station, action)
-                                .map(|()| {
-                                    furnace.update_slots(slots);
-                                    ""
-                                })
-                        } else {
-                            Err("Furnace is unavailable")
-                        }
-                    } else {
-                        self.crafting
-                            .apply(&mut self.inventory, None, station, action)
-                            .map(|()| "")
-                    }
-                }
-                SurvivalAction::CloseInventory | SurvivalAction::CloseChest(_) => {
-                    if let SurvivalAction::CloseChest(at) = action
-                        && let Ok(index) = self.bins.binary_search_by_key(&at, |bin| bin.position)
-                        && self.bins[index].set_lid(false, tick, world) == Ok(true)
+                            .is_none_or(|hit| hit.block != at))
+                {
+                    Err("Workbench is outside reach")
+                } else if self.crafting.is_stone_age()
+                    && (bench.is_some() || station == CraftingStation::Player)
+                {
+                    let at = bench.unwrap_or_else(|| {
+                        BlockPosition(player.feet.map(|value| value.floor() as i32))
+                    });
+                    self.workbench_action(station, at, action)
+                } else if let CraftingStation::SeedBag(id) = station {
+                    self.seed_bag_action(id, action)
+                } else if let Some(at) = station.storage_position() {
+                    let chest = self.bins.binary_search_by_key(&at, |bin| bin.position).ok();
+                    if let Some(index) = chest
+                        && self.bins[index].lid_is_open()
+                        && self.bins[index].is_wooden_box()
+                            == matches!(station, CraftingStation::WoodenBox(_))
+                        && player
+                            .eye()
+                            .into_iter()
+                            .zip(at.0)
+                            .map(|(eye, cell)| {
+                                let start = cell as f32;
+                                (eye - eye.clamp(start, start + 1.0)).powi(2)
+                            })
+                            .sum::<f32>()
+                            <= 36.0
                     {
-                        sounds.push(WorldSound {
-                            position: at,
-                            cue: SoundCue::Chest { open: false },
-                        });
+                        let bin = &mut self.bins[index];
+                        self.crafting
+                            .apply(&mut self.inventory, Some(bin.slots_mut()), station, action)
+                            .map(|()| {
+                                bin.age_seeds(tick);
+                                ""
+                            })
+                    } else {
+                        Err("Chest is outside reach or closed")
                     }
-                    let at = BlockPosition(player.feet.map(|value| value.floor() as i32));
-                    for mut stack in self.crafting.take_inputs() {
-                        stack.count = self.inventory.deposit(stack);
-                        if stack.count != 0 {
-                            self.spawn_drop(at, stack, 20);
-                        }
+                } else if let CraftingStation::Kiln(at) = station {
+                    self.kiln_inventory(station, at, action, player, world)
+                } else if let CraftingStation::Furnace(at) = station {
+                    if player
+                        .aim(world, Some(self))
+                        .is_none_or(|hit| hit.block != at)
+                    {
+                        Err("Furnace is outside reach")
+                    } else if let Ok(index) = self
+                        .furnaces
+                        .binary_search_by_key(&at, |furnace| furnace.position)
+                    {
+                        let furnace = &mut self.furnaces[index];
+                        let mut slots = furnace.slots();
+                        self.crafting
+                            .apply(&mut self.inventory, Some(&mut slots), station, action)
+                            .map(|()| {
+                                furnace.update_slots(slots);
+                                ""
+                            })
+                    } else {
+                        Err("Furnace is unavailable")
                     }
-                    Ok("")
+                } else {
+                    self.crafting
+                        .apply(&mut self.inventory, None, station, action)
+                        .map(|()| "")
                 }
-                SurvivalAction::UseCarriedJar(slot) => self.use_carried_jar(slot),
-                SurvivalAction::Craft(_) if self.crafting.is_stone_age() => {
-                    Err("Use the inventory grid or a carved workbench")
+            }
+            SurvivalAction::CloseInventory | SurvivalAction::CloseChest(_) => {
+                if let SurvivalAction::CloseChest(at) = action
+                    && let Ok(index) = self.bins.binary_search_by_key(&at, |bin| bin.position)
+                    && self.bins[index].set_lid(false, tick, world) == Ok(true)
+                {
+                    sounds.push(WorldSound {
+                        position: at,
+                        cue: SoundCue::Chest { open: false },
+                    });
                 }
-                SurvivalAction::Craft(index) => recipe_by_id(index)
+                let at = BlockPosition(player.feet.map(|value| value.floor() as i32));
+                for mut stack in self.crafting.take_inputs() {
+                    stack.count = self.inventory.deposit(stack);
+                    if stack.count != 0 {
+                        self.spawn_drop(at, stack, 20);
+                    }
+                }
+                Ok("")
+            }
+            SurvivalAction::UseCarriedJar(slot) => self.use_carried_jar(slot),
+            SurvivalAction::Craft(_) if self.crafting.is_stone_age() => {
+                Err("Use the inventory grid or a carved workbench")
+            }
+            SurvivalAction::Craft(index) => {
+                recipe_by_id(index)
                     .ok_or("No such recipe")
                     .and_then(|recipe| {
                         self.inventory.craft(recipe)?;
                         Ok(recipe.result.item.label())
-                    }),
-                SurvivalAction::Drop(slot) => self.drop_selected(slot, player, world),
-                SurvivalAction::ThrowStone(slot) => self.throw_stone(slot, player, world),
-                SurvivalAction::StrikeAnimal(id) | SurvivalAction::StrikeAnimalWith { id, .. } => {
-                    self.strike_animal(aim_player, world, id, tick, sounds)
+                    })
+            }
+            SurvivalAction::Drop(slot) => self.drop_selected(slot, player, world),
+            SurvivalAction::ThrowStone(slot) => self.throw_stone(slot, player, world),
+            SurvivalAction::StrikeAnimal(id) | SurvivalAction::StrikeAnimalWith { id, .. } => {
+                self.strike_animal(aim_player, world, id, tick, sounds)
+            }
+            SurvivalAction::UseAnimal { id, slot } => {
+                self.use_animal(aim_player, world, id, slot, tick, sounds)
+            }
+            SurvivalAction::SetSmelterModule(module) => self.set_smelter_module(module),
+            SurvivalAction::MineTarget {
+                slot,
+                position,
+                state,
+            } => {
+                if aim_player
+                    .aim(world, Some(self))
+                    .is_some_and(|hit| hit.block == position)
+                    && world.block(position) == Some(state)
+                {
+                    self.mine(slot, position, tick, world, changed)
+                } else {
+                    Err("Mining target changed")
                 }
-                SurvivalAction::UseAnimal { id, slot } => {
-                    self.use_animal(aim_player, world, id, slot, tick, sounds)
-                }
-                SurvivalAction::SetSmelterModule(module) => self.set_smelter_module(module),
-                SurvivalAction::MineTarget {
-                    slot,
-                    position,
-                    state,
-                } => {
-                    if aim_player
-                        .aim(world, Some(self))
-                        .is_some_and(|hit| hit.block == position)
-                        && world.block(position) == Some(state)
-                    {
-                        self.mine(slot, position, world, changed)
-                    } else {
-                        Err("Mining target changed")
-                    }
-                }
-                _ => match aim_player.aim(world, Some(self)) {
-                    Some(hit) => match action {
-                        SurvivalAction::Mine(slot) => self.mine(slot, hit.block, world, changed),
-                        SurvivalAction::Collect => self.collect(hit.block),
-                        SurvivalAction::ToggleFurnaceStrategy => self.toggle_furnace(hit.block),
-                        SurvivalAction::DeployModuleSmelter => self.deploy_smelter(
-                            hit.block.checked_offset(hit.face),
-                            player,
-                            world,
-                            changed,
-                        ),
-                        _ => unreachable!(),
-                    },
-                    None => Err("No target within reach"),
+            }
+            _ => match aim_player.aim(world, Some(self)) {
+                Some(hit) => match action {
+                    SurvivalAction::Mine(slot) => self.mine(slot, hit.block, tick, world, changed),
+                    SurvivalAction::Collect => self.collect(hit.block),
+                    SurvivalAction::ToggleFurnaceStrategy => self.toggle_furnace(hit.block),
+                    SurvivalAction::DeployModuleSmelter => self.deploy_smelter(
+                        hit.block.checked_offset(hit.face),
+                        player,
+                        world,
+                        changed,
+                    ),
+                    _ => unreachable!(),
                 },
-            };
+                None => Err("No target within reach"),
+            },
+        };
         (
             Outcome::SurvivalMessage(result.unwrap_or_else(|label| label)),
             None,
@@ -2927,6 +2949,7 @@ impl Survival {
         &mut self,
         slot: usize,
         block: BlockPosition,
+        tick: u64,
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<&'static str, &'static str> {
@@ -2934,6 +2957,25 @@ impl Survival {
         let held = self.inventory.held(slot).map(|stack| stack.item);
         self.mining_permission(block, state, held)?;
         let outcome = self.harvest_using(block, state, held, world, changed)?;
+        if self.crafting.is_stone_age()
+            && matches!(state, WILD_GRASS | FERN)
+            && offset(block, -1).and_then(|below| world.block(below)) == Some(GRASS)
+        {
+            let [x, y, z] = block.0;
+            let duration = 2_400 + hash(self.seed ^ tick ^ y as u64, x, z) % 1_201;
+            let entry = GrassRegrowth {
+                position: block,
+                state,
+                ready_at: tick.saturating_add(duration),
+            };
+            match self
+                .grass_regrowth
+                .binary_search_by_key(&block, |entry| entry.position)
+            {
+                Ok(index) => self.grass_regrowth[index] = entry,
+                Err(index) => self.grass_regrowth.insert(index, entry),
+            }
+        }
         if state != FIRE {
             spend_food(&mut self.food, &mut self.saturation, EXHAUSTION_POINT / 200);
             if held.is_some_and(Item::is_mining_tool) {
@@ -3314,10 +3356,13 @@ impl Survival {
             .target_animal(player, world, tick)
             .filter(|animal| animal.id == id)
             .ok_or("Animal is out of reach")?;
-        let held = self
-            .inventory
-            .held(slot)
-            .ok_or("Select animal feed or tools")?;
+        let held = self.inventory.held(slot);
+        if animal.lead().is_some() && held.is_none_or(|stack| stack.item == Item::GrassCord) {
+            self.wildlife.detach_lead(id);
+            self.return_leads(animal.cell_at(tick), 1);
+            return Ok("已解开并收回草绳");
+        }
+        let held = held.ok_or("Select animal feed or tools")?;
         match (animal.kind, held.item) {
             (AnimalKind::Fish, Item::StoneFishingSpear) if self.crafting.is_stone_age() => {
                 let fish = self
@@ -3333,8 +3378,8 @@ impl Survival {
                 Ok("Fish caught - move close to pick up")
             }
             (_, Item::GrassCord) if self.crafting.is_stone_age() => {
-                if !self.wildlife.lead_wild(id, tick) {
-                    return Err("一次只能牵引一只野生陆生成体");
+                if !self.wildlife.attach_lead(id, tick) {
+                    return Err("草绳可用于陆生家畜或野兽");
                 }
                 self.inventory.take(slot, 1);
                 Ok("已牵住动物，保持距离并引回圈内")
@@ -3403,6 +3448,19 @@ impl Survival {
             }
             _ => Err("Select the correct feed or tool"),
         }
+    }
+
+    fn return_leads(&mut self, position: BlockPosition, count: u16) {
+        let mut left = self.inventory.deposit(Stack::new(Item::GrassCord, count));
+        while left != 0 {
+            let stack_size = left.min(Item::GrassCord.capacity());
+            self.spawn_drop(position, Stack::new(Item::GrassCord, stack_size), 10);
+            left -= stack_size;
+        }
+    }
+
+    pub fn can_use_lead_post(&self, position: BlockPosition, tick: u64) -> bool {
+        self.wildlife.can_use_lead_post(position, tick)
     }
 
     fn held_mut(&mut self, slot: HeldSlot) -> &mut Option<Stack> {
@@ -3603,6 +3661,18 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
+        if world.block(hit.block) == Some(crate::content::WOOD_FENCE)
+            && self.can_use_lead_post(hit.block, tick)
+        {
+            let (tied, released) = self.wildlife.use_lead_post(hit.block, tick);
+            if tied != 0 {
+                return Ok("已把草绳系在栅栏上");
+            }
+            if released != 0 {
+                self.return_leads(hit.block, released);
+                return Ok("已从栅栏解下草绳");
+            }
+        }
         if let Some(state) = world
             .block(hit.block)
             .filter(|&state| crate::content::is_trough(state))
@@ -4714,7 +4784,7 @@ impl Survival {
         ) {
             self.statuses.insert(
                 StatusKind::ColdIllness,
-                Some(tick.saturating_add(WORLD_DAY_TICKS / 4)),
+                Some(tick.saturating_add(WORLD_DAY_TICKS / 8)),
             );
         }
         if !tick.is_multiple_of(20) {
@@ -4747,11 +4817,11 @@ impl Survival {
         let ill = self.statuses.contains_key(&StatusKind::ColdIllness);
         let resistant = self.disease_resistant();
         let extra = if self.exposure.cold {
-            EXHAUSTION_POINT / 12
+            EXHAUSTION_POINT / 24
         } else {
             0
         } + if ill {
-            EXHAUSTION_POINT / if resistant { 24 } else { 12 }
+            EXHAUSTION_POINT / if resistant { 60 } else { 36 }
         } else {
             0
         };
@@ -4760,7 +4830,7 @@ impl Survival {
             &mut self.saturation,
             extra / metabolism_divisor,
         );
-        if ill && tick.is_multiple_of(600) {
+        if ill && tick.is_multiple_of(1_200) {
             return self.vitals.cold_pulse(resistant);
         }
         None
@@ -5096,6 +5166,9 @@ impl Survival {
         let item = animal.kind.carcass().expect("slaughterable land animal");
         self.inventory.wear(work.slot);
         let at = animal.cell_at(tick);
+        if animal.lead().is_some() {
+            self.spawn_drop(at, Stack::new(Item::GrassCord, 1), 10);
+        }
         sounds.push(animal.sound(tick, AnimalSound::Death));
         let edit = BlockEdit {
             position: at,
@@ -5203,6 +5276,9 @@ impl Survival {
     ) -> ObjectActivity {
         let next_tick = tick.saturating_add(1);
         if self.crafting.is_stone_age() {
+            for position in self.wildlife.broken_leads(world, player, tick) {
+                self.spawn_drop(position, Stack::new(Item::GrassCord, 1), 10);
+            }
             let cell = BlockPosition(player.feet.map(|coord| coord.floor() as i32));
             let events =
                 self.wildlife
@@ -5242,6 +5318,31 @@ impl Survival {
             .retain(|_, expires| expires.is_none_or(|deadline| deadline > next_tick));
         for work in &mut self.bench_work {
             work.tick();
+        }
+        if tick.is_multiple_of(20) && !self.grass_regrowth.is_empty() {
+            self.grass_regrowth.retain(|entry| {
+                let Some(state) = world.block(entry.position) else {
+                    return true;
+                };
+                let Some(ground) = offset(entry.position, -1).and_then(|below| world.block(below))
+                else {
+                    return true;
+                };
+                if state != AIR || ground != GRASS {
+                    return false;
+                }
+                if tick < entry.ready_at {
+                    return true;
+                }
+                let edit = BlockEdit {
+                    position: entry.position,
+                    state: entry.state,
+                };
+                if world.fluid_at(entry.position).is_none() && world.accepts_terrain_edit(edit) {
+                    self.rules.apply(world, changed, &[edit]);
+                }
+                false
+            });
         }
         self.tick_drying_ware(tick, world, changed);
         self.tick_kilns(tick, world, changed);
@@ -6367,7 +6468,7 @@ mod tests {
                 },
             ])
             .unwrap();
-        assert!(survival.mine(8, log, &mut world, &mut changed).is_err());
+        assert!(survival.mine(8, log, 0, &mut world, &mut changed).is_err());
 
         let slot = |s: &Survival, item| {
             s.inventory
@@ -6421,7 +6522,7 @@ mod tests {
                         state,
                     }])
                     .unwrap();
-                survival.mine(35, at, &mut world, &mut changed).unwrap();
+                survival.mine(35, at, 0, &mut world, &mut changed).unwrap();
             }
         }
         collect(&mut survival);
@@ -6455,7 +6556,9 @@ mod tests {
                 )
                 .is_err()
         );
-        survival.mine(tool, log, &mut world, &mut changed).unwrap();
+        survival
+            .mine(tool, log, 0, &mut world, &mut changed)
+            .unwrap();
         collect(&mut survival);
         survival
             .place(
@@ -6954,6 +7057,47 @@ mod tests {
     }
 
     #[test]
+    fn harvested_grass_regrows_once_and_respects_replacement_blocks() {
+        let mut survival = Survival::new(0);
+        survival.begin_stone_age();
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let player = Game::runtime_lab().player();
+        let grass = BlockPosition([5, 1, 5]);
+        let fern = BlockPosition([6, 1, 5]);
+        for (position, state) in [(grass, WILD_GRASS), (fern, FERN)] {
+            world
+                .apply(&[
+                    BlockEdit {
+                        position: offset(position, -1).unwrap(),
+                        state: GRASS,
+                    },
+                    BlockEdit { position, state },
+                ])
+                .unwrap();
+        }
+        let mut changed = BTreeSet::new();
+        for position in [grass, fern] {
+            survival
+                .mine(0, position, 1, &mut world, &mut changed)
+                .unwrap();
+        }
+        assert_eq!(world.block(grass), Some(AIR));
+        assert_eq!(survival.grass_regrowth.len(), 2);
+        world
+            .apply(&[BlockEdit {
+                position: fern,
+                state: STONE,
+            }])
+            .unwrap();
+        survival.tick(2_400, player, &mut world, &mut changed);
+        assert_eq!(world.block(grass), Some(AIR));
+        survival.tick(3_620, player, &mut world, &mut changed);
+        assert_eq!(world.block(grass), Some(WILD_GRASS));
+        assert_eq!(world.block(fern), Some(STONE));
+        assert!(survival.grass_regrowth.is_empty());
+    }
+
+    #[test]
     fn harvesting_river_grass_keeps_the_water_source() {
         let mut survival = Survival::new(0);
         let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
@@ -7077,7 +7221,7 @@ mod tests {
         assert_eq!(survival.inventory.count(Item::LavaBucket), 1);
         assert_eq!(survival.inventory.count(Item::Bucket), 1);
         assert_eq!(
-            survival.mine(0, position, &mut world, &mut changed),
+            survival.mine(0, position, 0, &mut world, &mut changed),
             Err("Lava requires a container")
         );
         assert_eq!(world.block(position), Some(LAVA_SOURCE));

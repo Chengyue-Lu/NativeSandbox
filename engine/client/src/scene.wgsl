@@ -120,12 +120,12 @@ fn entity_vertex(
         let sample_uv = turn + vec2(1.0 - uv.x, uv.y) * 0.25;
         return Fragment(pv * vec4<f32>(world, 1.0), 1.0, sample_uv, layers.x, unpack_light(layers.y), world, 0.6);
     }
-    if sprite == 3u {
+    if sprite == 3u || sprite == 4u {
         let p = position * extent;
         let roll = vec3(p.x, p.y * cos(tilt.x) - p.z * sin(tilt.x), p.z * cos(tilt.x) + p.y * sin(tilt.x));
         let bend = vec3(roll.x * cos(tilt.y) - roll.y * sin(tilt.y), roll.y * cos(tilt.y) + roll.x * sin(tilt.y), roll.z);
         let world = center + vec3(bend.x * turn.x + bend.z * turn.y, bend.y, bend.z * turn.x - bend.x * turn.y);
-        return Fragment(view.projection_view * vec4<f32>(world, 1.0), light, uv, layers.x + face, unpack_light(light_levels), world, 1.0);
+        return Fragment(view.projection_view * vec4<f32>(world, 1.0), light, uv, layers.x + select(face, 0u, sprite == 4u), unpack_light(light_levels), world, 1.0);
     }
     let bob = select(0.0, 0.10 + 0.10 * sin(view.lighting.z + phase), phase >= 0.0);
     let z = select(position.z, 0.0, sprite != 0u);

@@ -444,7 +444,6 @@ impl Wildlife {
             }
             let household = &mut self.animals[index];
             household.domesticated = true;
-            household.led_until = None;
             household.herd = None;
             self.record_herd_departure(animal, now);
             return Ok(FeedResult::Tamed);

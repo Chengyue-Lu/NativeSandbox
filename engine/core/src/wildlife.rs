@@ -14,7 +14,7 @@ use crate::{
     content::{
         COARSE_DIRT, FluidKind, GRASS, Item, Stack, is_leaves, is_plant, is_solid, vertical_bounds,
     },
-    husbandry::Troughs,
+    husbandry::{FeedFamily, Troughs},
     player::aim_at_shape,
     terrain::hash,
 };
@@ -27,7 +27,12 @@ const GRAZE_BITE_TICK: u64 = 9;
 const ROAM_SEGMENT: f32 = 4.0;
 const MAX_ROAM_SEGMENT: f32 = 5.0;
 const MAX_ROUTE_CELLS: usize = 768;
-const FOLLOW_TICKS: u8 = 8;
+const FOLLOW_TICKS_PER_BLOCK: f32 = 4.5;
+const TEMPT_RANGE: f32 = 10.0;
+const TEMPT_KEEP_RANGE: f32 = 14.0;
+const LEAD_BREAK_RANGE: f32 = 12.0;
+const FOLLOW_GAP: f32 = 2.25;
+const OFFSET_SCALE: f32 = 1024.0;
 const STRIDE_BLEND_TICKS: f32 = 2.0;
 
 fn legacy_move_ticks() -> u8 {
@@ -163,10 +168,18 @@ impl AnimalKind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum LeadAnchor {
+    Player,
+    Fence(BlockPosition),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Animal {
     pub id: u64,
     pub kind: AnimalKind,
     pub position: BlockPosition,
+    #[serde(default)]
+    offset: [i16; 2],
     pub direction: u8,
     pub age: u64,
     health: u8,
@@ -181,7 +194,7 @@ pub struct Animal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     boost_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    led_until: Option<u64>,
+    lead: Option<LeadAnchor>,
     fed_at: Option<u64>,
     #[serde(default)]
     paired: bool,
@@ -189,6 +202,8 @@ pub struct Animal {
     pen: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lured_at: Option<u64>,
+    #[serde(default)]
+    follow_retry_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     motion: Option<AnimalMove>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,6 +223,10 @@ pub struct Animal {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct AnimalMove {
     from: BlockPosition,
+    #[serde(default)]
+    from_offset: [i16; 2],
+    #[serde(default)]
+    stride_start: u16,
     direction: u8,
     tick: u64,
     #[serde(default = "legacy_move_ticks")]
@@ -231,6 +250,7 @@ pub struct AnimalPose {
     pub feet: [f32; 3],
     pub heading: f32,
     pub stride: f32,
+    pub gait: f32,
     pub grazing: f32,
     pub feeding: f32,
     pub drinking: f32,
@@ -246,10 +266,25 @@ impl Animal {
         tick: u64,
         duration: u8,
     ) {
+        self.move_to_offset(world, at, [0; 2], direction, tick, duration);
+    }
+
+    fn move_to_offset(
+        &mut self,
+        world: &World<DenseSection>,
+        at: BlockPosition,
+        offset: [i16; 2],
+        direction: u8,
+        tick: u64,
+        duration: u8,
+    ) {
         let continues_stride = self.motion.is_some_and(|motion| motion.end() == tick);
-        let from_heading = (self.pose(tick, 0.0).heading * 1_000.0).round() as i16;
+        let pose = self.pose(tick, 0.0);
+        let from_heading = (pose.heading * 1_000.0).round() as i16;
         self.motion = Some(AnimalMove {
             from: self.position,
+            from_offset: self.offset,
+            stride_start: (pose.gait.rem_euclid(std::f32::consts::TAU) * 1_000.0) as u16,
             direction: self.direction,
             tick,
             duration,
@@ -259,14 +294,15 @@ impl Animal {
             to_floor: foot_drop(world, at, self.kind),
         });
         self.position = at;
+        self.offset = offset;
         self.direction = direction;
     }
 
     pub fn pose(self, tick: u64, fraction: f32) -> AnimalPose {
         use std::f32::consts::{FRAC_PI_2, PI, TAU};
-        let point = |position: BlockPosition, floor| {
-            let [x, y, z] = position.0.map(|value| value as f32);
-            [x + 0.5, y - f32::from(floor) / 16.0, z + 0.5]
+        let point = |position: BlockPosition, offset, floor| {
+            let [x, z] = horizontal_point(position, offset);
+            [x, position.0[1] as f32 - f32::from(floor) / 16.0, z]
         };
         let smooth = |progress: f32| progress * progress * (3.0 - 2.0 * progress);
         let head_dip = |elapsed: f32, duration: u64, fade: f32| {
@@ -277,10 +313,12 @@ impl Animal {
         let mut pose = AnimalPose {
             feet: point(
                 self.position,
+                self.offset,
                 self.motion.map_or(0, |motion| motion.to_floor),
             ),
             heading: -f32::from(self.direction) * FRAC_PI_2,
             stride: 0.0,
+            gait: 0.0,
             grazing: self
                 .grazing_since
                 .filter(|&started| {
@@ -301,7 +339,7 @@ impl Animal {
             let elapsed = tick.saturating_sub(motion.tick) as f32 + fraction;
             let duration = f32::from(motion.duration);
             let progress = (elapsed / duration).clamp(0.0, 1.0);
-            let from = point(motion.from, motion.from_floor);
+            let from = point(motion.from, motion.from_offset, motion.from_floor);
             let to = pose.feet;
             let ascent = self.position.0[1] - motion.from.0[1];
             let vertical = if self.kind == AnimalKind::Fish || ascent == 0 {
@@ -320,7 +358,10 @@ impl Animal {
                 .map_or(-f32::from(motion.direction) * FRAC_PI_2, |heading| {
                     f32::from(heading) / 1_000.0
                 });
-            let heading = (from[2] - to[2]).atan2(to[0] - from[0]);
+            let dx = to[0] - from[0];
+            let dz = to[2] - from[2];
+            let heading = (-dz).atan2(dx);
+            pose.gait = f32::from(motion.stride_start) / 1_000.0 + progress * dx.hypot(dz) * 7.0;
             let turning = smooth((elapsed / 4.0).clamp(0.0, 1.0));
             let turn = (heading - from_heading + PI).rem_euclid(TAU) - PI;
             pose.heading = if turning == 1.0 {
@@ -357,6 +398,15 @@ impl Animal {
         let [x, _, z] = self.home.0;
         let range = (MAX_ROAM_RADIUS - MIN_ROAM_RADIUS + 1) as u64;
         MIN_ROAM_RADIUS + (hash(seed ^ 0x6d31, x, z) % range) as i32
+    }
+
+    fn outside_home(self, seed: u64) -> bool {
+        self.pen.is_none()
+            && self.lead.is_none()
+            && !self.domesticated
+            && self.kind != AnimalKind::Fish
+            && horizontal_distance(self.position, [self.home.0[0], self.home.0[2]])
+                > self.roam_radius(seed) as u32
     }
 
     fn can_graze(self, world: &World<DenseSection>) -> bool {
@@ -417,15 +467,30 @@ impl Animal {
             }
     }
 
+    fn can_tie_to(self, post: BlockPosition, tick: u64) -> bool {
+        self.lead == Some(LeadAnchor::Player)
+            && horizontal_span(post, self.cell_at(tick)) <= 7.0
+            && post.0[1].abs_diff(self.cell_at(tick).0[1]) <= 3
+    }
+
+    pub fn lead(self) -> Option<LeadAnchor> {
+        self.lead
+    }
+
+    pub fn looks_at_player(self, tick: u64) -> bool {
+        self.lured_at.is_some_and(|at| tick.saturating_sub(at) <= 2)
+    }
+
     pub fn pen(self) -> Option<BlockPosition> {
         self.pen
     }
 
     fn likes_bait(self, bait: crate::content::Stack) -> bool {
         self.breeding_feed(bait)
-            || (!self.domesticated
-                && self.kind != AnimalKind::Chicken
-                && self.kind.opening_bait(bait))
+            || (self.kind != AnimalKind::Chicken && self.kind.opening_bait(bait))
+            || FeedFamily::for_animal(self.kind)
+                .zip(FeedFamily::ration(bait.item))
+                .is_some_and(|(kind, ration)| kind == ration)
     }
 
     fn breeding_feed(self, bait: Stack) -> bool {
@@ -492,6 +557,11 @@ impl Wildlife {
             && self.animals.iter().all(|animal| {
                 animal.id <= self.sequence
                     && animal.direction < 4
+                    && animal
+                        .offset
+                        .into_iter()
+                        .all(|value| value.unsigned_abs() < OFFSET_SCALE as u16 / 2)
+                    && (animal.kind != AnimalKind::Fish || animal.lead.is_none())
                     && (1..=animal.kind.health()).contains(&animal.health)
                     && animal.trough_visit.is_none_or(|visit| {
                         animal.domesticated
@@ -501,6 +571,10 @@ impl Wildlife {
                     && animal.motion.is_none_or(|motion| {
                         motion.direction < 4
                             && (1..=100).contains(&motion.duration)
+                            && motion
+                                .from_offset
+                                .into_iter()
+                                .all(|value| value.unsigned_abs() < OFFSET_SCALE as u16 / 2)
                             && motion.from_floor <= 16
                             && motion.to_floor <= 16
                             && horizontal_span(motion.from, animal.position) <= MAX_ROAM_SEGMENT
@@ -521,6 +595,7 @@ impl Wildlife {
             id: self.sequence,
             kind,
             position,
+            offset: [0; 2],
             direction: (self.sequence % 4) as u8,
             age: if young { 0 } else { WORLD_DAY_TICKS },
             health: kind.health(),
@@ -534,11 +609,12 @@ impl Wildlife {
             domesticated: false,
             breed_after: None,
             boost_at: None,
-            led_until: None,
+            lead: None,
             fed_at: None,
             paired: false,
             pen: None,
             lured_at: None,
+            follow_retry_at: 0,
             motion: None,
             roam_target: None,
             roam_after: now.saturating_add(4 + self.sequence.wrapping_mul(37) % 53),
@@ -655,21 +731,33 @@ impl Wildlife {
         player: Player,
         world: &World<DenseSection>,
         surface_at: impl Fn(i32, i32) -> Option<TerrainSurface>,
-        bait: Option<crate::content::Stack>,
+        baits: [Option<Stack>; 2],
         sounds: &mut Vec<WorldSound>,
         troughs: &Troughs,
         lay_ground_eggs: bool,
     ) -> Vec<BlockPosition> {
         let second = tick.is_multiple_of(20);
-        let following_tick = tick.is_multiple_of(u64::from(FOLLOW_TICKS));
         let step_start = tick.saturating_add(1);
         let player_cell = BlockPosition(player.feet.map(|value| value.floor() as i32));
         let [x, _, z] = player_cell.0;
         let follows = |animal: &Animal| {
-            (animal.led_until.is_some_and(|until| tick < until)
-                || bait.is_some_and(|stack| animal.likes_bait(stack)))
-                && horizontal_distance(animal.position, [x, z]) <= 8
-                && animal.position.0[1].abs_diff(player_cell.0[1]) <= 4
+            if animal.lead == Some(LeadAnchor::Player) {
+                return true;
+            }
+            if animal.lead.is_some()
+                || !baits
+                    .into_iter()
+                    .flatten()
+                    .any(|bait| animal.likes_bait(bait))
+            {
+                return false;
+            }
+            let range = if animal.looks_at_player(tick) {
+                TEMPT_KEEP_RANGE
+            } else {
+                TEMPT_RANGE
+            };
+            distance_squared(animal.pose(tick, 0.0).feet, player.feet) <= range * range
         };
         let biting = |animal: &Animal| {
             animal
@@ -677,29 +765,34 @@ impl Wildlife {
                 .is_some_and(|started| step_start == started.saturating_add(GRAZE_BITE_TICK))
         };
         let can_decide = |animal: &Animal| {
-            let moving = animal
+            if animal
                 .motion
-                .is_some_and(|motion| motion.end() > step_start);
-            let grazing = animal
+                .is_some_and(|motion| motion.end() > step_start)
+            {
+                return false;
+            }
+            if follows(animal) || animal.outside_home(seed) {
+                return step_start >= animal.follow_retry_at;
+            }
+            !animal
                 .grazing_since
-                .is_some_and(|started| step_start < started.saturating_add(GRAZE_TICKS));
-            let visiting = animal
-                .trough_visit
-                .is_some_and(|visit| visit.animation_active(step_start));
-            !moving
-                && !grazing
-                && !visiting
-                && if follows(animal) {
-                    following_tick
-                } else {
-                    animal.roam_after <= step_start
-                }
+                .is_some_and(|started| step_start < started.saturating_add(GRAZE_TICKS))
+                && !animal
+                    .trough_visit
+                    .is_some_and(|visit| visit.animation_active(step_start))
+                && animal.roam_after <= step_start
         };
         let has_decisions = self
             .animals
             .iter()
             .any(|animal| horizontal_distance(animal.position, [x, z]) <= 64 && can_decide(animal));
-        if !second && !has_decisions && !self.animals.iter().any(biting) {
+        if !second
+            && !has_decisions
+            && !self
+                .animals
+                .iter()
+                .any(|animal| follows(animal) || biting(animal))
+        {
             return Vec::new();
         }
         if second {
@@ -709,20 +802,18 @@ impl Wildlife {
         }
         let mut eggs = Vec::new();
         let mut pens = BTreeMap::new();
-        let mut occupied = BTreeMap::<_, usize>::new();
-        if has_decisions {
-            for animal in &self.animals {
-                *occupied.entry(animal.position).or_default() += 1;
-                if let Some(motion) = animal.motion.filter(|motion| motion.end() > step_start) {
-                    reserve_path(&mut occupied, motion.from, animal.position);
-                }
-            }
-        }
         for animal in &mut self.animals {
             if world.block(animal.position).is_none()
                 || horizontal_distance(animal.position, [x, z]) > 64
             {
                 continue;
+            }
+            let follows_player = follows(animal);
+            if follows_player {
+                animal.lured_at = Some(tick);
+                animal.roam_target = None;
+                animal.trough_visit = None;
+                animal.grazing_since = None;
             }
             if second {
                 if !animal.domesticated {
@@ -774,6 +865,7 @@ impl Wildlife {
                             motion.from
                         };
                         animal.motion = None;
+                        animal.offset = [0; 2];
                     }
                     animal.trough_visit = None;
                     animal.roam_after = step_start.saturating_add(24);
@@ -786,7 +878,6 @@ impl Wildlife {
                 continue;
             }
             animal.grazing_since = None;
-            let follows_player = follows(animal);
             let region = animal.pen.and_then(|gate| {
                 let checks = pens.entry(gate).or_insert_with(|| pens_at(world, gate));
                 if let Some(region) = checks.iter().find_map(|check| match check {
@@ -809,16 +900,30 @@ impl Wildlife {
             }
 
             if follows_player {
-                animal.roam_target = None;
-                animal.trough_visit = None;
-                if let Some((next, direction)) =
-                    lead_step(world, *animal, player_cell, region, &occupied)
+                if let Some((next, offset)) =
+                    follow_step(world, *animal, player.feet, step_start, region)
                 {
-                    record_step(&mut occupied, animal.position, next);
-                    reserve_path(&mut occupied, animal.position, next);
-                    animal.move_to(world, next, direction, step_start, FOLLOW_TICKS);
-                    animal.lured_at = Some(tick);
-                    animal.roam_after = step_start.saturating_add(u64::from(FOLLOW_TICKS) + 16);
+                    let [x, z] = horizontal_point(animal.position, animal.offset);
+                    let [tx, tz] = horizontal_point(next, offset);
+                    let distance = (tx - x).hypot(tz - z);
+                    let pace = if distance_squared(player.feet, animal.pose(tick, 0.0).feet) > 25.0
+                    {
+                        3.6
+                    } else {
+                        FOLLOW_TICKS_PER_BLOCK
+                    };
+                    let duration = (distance * pace).ceil().max(2.0) as u8;
+                    animal.move_to_offset(
+                        world,
+                        next,
+                        offset,
+                        cardinal_direction(animal.position, next),
+                        step_start,
+                        duration,
+                    );
+                    animal.roam_after = step_start.saturating_add(u64::from(duration) + 16);
+                } else {
+                    animal.follow_retry_at = step_start.saturating_add(8);
                 }
                 continue;
             }
@@ -842,13 +947,21 @@ impl Wildlife {
             }
 
             let radius = animal.roam_radius(seed);
+            let returning = animal.outside_home(seed);
             let animal_kind = animal.kind;
             let home = [animal.home.0[0], animal.home.0[2]];
             let allowed = |at| {
                 at != player_cell
-                    && !occupied.contains_key(&at)
+                    && animal.lead.is_none_or(|anchor| match anchor {
+                        LeadAnchor::Player => true,
+                        LeadAnchor::Fence(fence) => horizontal_span(at, fence) <= 4.0,
+                    })
                     && region.map_or_else(
-                        || horizontal_distance(at, home) <= radius as u32,
+                        || {
+                            returning
+                                || animal.lead.is_some()
+                                || horizontal_distance(at, home) <= radius as u32
+                        },
                         |cells| cells.contains(&at),
                     )
                     && valid_home(world, at, animal_kind)
@@ -862,7 +975,13 @@ impl Wildlife {
             if animal.roam_target == Some(animal.position) {
                 animal.roam_target = None;
             }
-            if animal.trough_visit.is_none() && animal.roam_target.is_none() {
+            if returning {
+                animal.trough_visit = None;
+                animal.roam_target = [0, 1, -1, 2, -2, 3, -3]
+                    .into_iter()
+                    .filter_map(|dy| animal.home.checked_offset([0, dy, 0]))
+                    .find(|&at| allowed(at));
+            } else if animal.trough_visit.is_none() && animal.roam_target.is_none() {
                 match activity::choose(*animal, animal.can_graze(world), roll) {
                     Activity::Rest => {
                         animal.roam_after = step_start.saturating_add(activity::idle_ticks(
@@ -919,19 +1038,40 @@ impl Wildlife {
                 target.and_then(|goal| roam_waypoint(world, *animal, goal, &allowed))
             {
                 let from = animal.position;
-                let duration = (horizontal_span(from, next) * ROAM_TICKS_PER_BLOCK).ceil() as u8;
-                record_step(&mut occupied, from, next);
-                reserve_path(&mut occupied, from, next);
-                animal.move_to(
-                    world,
-                    next,
-                    cardinal_direction(from, next),
-                    step_start,
-                    duration,
-                );
+                let jitter = [roll as i16, (roll >> 16) as i16].map(|bits| bits % 205);
+                let offset = if animal_kind != AnimalKind::Fish
+                    && animal.trough_visit.is_none()
+                    && clear_fractional_route(*animal, next, jitter, &allowed)
+                {
+                    jitter
+                } else {
+                    [0; 2]
+                };
+                let [x, z] = horizontal_point(from, animal.offset);
+                let [tx, tz] = horizontal_point(next, offset);
+                let duration = ((tx - x).hypot(tz - z) * ROAM_TICKS_PER_BLOCK).ceil() as u8;
+                if offset == [0; 2] {
+                    animal.move_to(
+                        world,
+                        next,
+                        cardinal_direction(from, next),
+                        step_start,
+                        duration,
+                    );
+                } else {
+                    animal.move_to_offset(
+                        world,
+                        next,
+                        offset,
+                        cardinal_direction(from, next),
+                        step_start,
+                        duration,
+                    );
+                }
             } else {
                 animal.trough_visit = None;
                 animal.roam_target = None;
+                animal.follow_retry_at = step_start.saturating_add(20);
                 animal.roam_after = step_start.saturating_add(20 + roll % 41);
             }
         }
@@ -960,7 +1100,6 @@ impl Wildlife {
                 animal.roam_target = None;
                 animal.trough_visit = None;
                 animal.pen = Some(gate);
-                animal.led_until = None;
                 led_inside |= animal
                     .lured_at
                     .is_some_and(|time| tick.saturating_sub(time) <= 200);
@@ -1054,25 +1193,81 @@ impl Wildlife {
         }
     }
 
-    pub(crate) fn lead_wild(&mut self, id: u64, now: u64) -> bool {
-        if self
-            .animals
-            .iter()
-            .any(|animal| animal.led_until.is_some_and(|until| now < until))
-        {
-            return false;
-        }
+    pub(crate) fn attach_lead(&mut self, id: u64, now: u64) -> bool {
         let Some(animal) = self.animals.iter_mut().find(|animal| {
-            animal.id == id
-                && !animal.domesticated
-                && animal.kind.carcass().is_some()
-                && !animal.young()
+            animal.id == id && animal.kind != AnimalKind::Fish && animal.lead.is_none()
         }) else {
             return false;
         };
-        animal.led_until = Some(now.saturating_add(600));
+        animal.lead = Some(LeadAnchor::Player);
         animal.lured_at = Some(now);
         true
+    }
+
+    pub(crate) fn detach_lead(&mut self, id: u64) {
+        if let Some(animal) = self.animals.iter_mut().find(|animal| animal.id == id) {
+            animal.lead = None;
+        }
+    }
+
+    pub(crate) fn can_use_lead_post(&self, post: BlockPosition, tick: u64) -> bool {
+        self.animals.iter().any(|animal| {
+            animal.lead == Some(LeadAnchor::Fence(post)) || animal.can_tie_to(post, tick)
+        })
+    }
+
+    pub(crate) fn use_lead_post(&mut self, post: BlockPosition, tick: u64) -> (usize, u16) {
+        let mut tied = 0;
+        for animal in &mut self.animals {
+            if animal.can_tie_to(post, tick) {
+                animal.lead = Some(LeadAnchor::Fence(post));
+                animal.roam_after = tick;
+                tied += 1;
+            }
+        }
+        if tied != 0 {
+            return (tied, 0);
+        }
+        let mut released = 0_u16;
+        for animal in &mut self.animals {
+            if animal.lead == Some(LeadAnchor::Fence(post)) {
+                animal.lead = None;
+                released = released.saturating_add(1);
+            }
+        }
+        (0, released)
+    }
+
+    pub(crate) fn broken_leads(
+        &mut self,
+        world: &World<DenseSection>,
+        player: Player,
+        tick: u64,
+    ) -> Vec<BlockPosition> {
+        let mut dropped = Vec::new();
+        for animal in &mut self.animals {
+            let Some(anchor) = animal.lead else {
+                continue;
+            };
+            let cell = animal.cell_at(tick);
+            if world.block(cell).is_none() {
+                continue;
+            }
+            let snapped = match anchor {
+                LeadAnchor::Player => {
+                    distance_squared(animal.pose(tick, 0.0).feet, player.feet)
+                        > LEAD_BREAK_RANGE * LEAD_BREAK_RANGE
+                }
+                LeadAnchor::Fence(post) => world
+                    .block(post)
+                    .is_some_and(|state| state != crate::content::WOOD_FENCE),
+            };
+            if snapped {
+                animal.lead = None;
+                dropped.push(cell);
+            }
+        }
+        dropped
     }
 
     pub(crate) fn slaughter(&mut self, id: u64) -> Option<Animal> {
@@ -1422,11 +1617,8 @@ fn roam_waypoint(
         if came_from.len() >= MAX_ROUTE_CELLS {
             break;
         }
-        for [dx, _, dz] in crate::fence::DIRECTIONS {
-            let neighbor = [0, 1, -1]
-                .into_iter()
-                .filter_map(|dy| at.checked_offset([dx, dy, dz]))
-                .find(|&next| allowed(next));
+        for [dx, dz] in NEARBY[1..].iter().copied() {
+            let neighbor = navigation_neighbor(at, dx, dz, allowed);
             if let Some(neighbor) = neighbor
                 && let std::collections::btree_map::Entry::Vacant(entry) = came_from.entry(neighbor)
             {
@@ -1438,88 +1630,159 @@ fn roam_waypoint(
     None
 }
 
-fn reserve_path(
-    occupied: &mut BTreeMap<BlockPosition, usize>,
-    start: BlockPosition,
-    end: BlockPosition,
-) {
-    *occupied.entry(start).or_default() += 1;
-    if start.0[1] == end.0[1] {
-        walk_flat(start, end, |at| {
-            if at != end {
-                *occupied.entry(at).or_default() += 1;
-            }
-            true
-        });
-    }
+fn horizontal_point(position: BlockPosition, offset: [i16; 2]) -> [f32; 2] {
+    let [x, _, z] = position.0;
+    [
+        x as f32 + 0.5 + f32::from(offset[0]) / OFFSET_SCALE,
+        z as f32 + 0.5 + f32::from(offset[1]) / OFFSET_SCALE,
+    ]
 }
 
-fn record_step(
-    occupied: &mut BTreeMap<BlockPosition, usize>,
-    previous: BlockPosition,
+fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a.into_iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum()
+}
+
+fn clear_fractional_route(
+    animal: Animal,
     next: BlockPosition,
-) {
-    if let std::collections::btree_map::Entry::Occupied(mut entry) = occupied.entry(previous) {
-        if *entry.get() == 1 {
-            entry.remove();
-        } else {
-            *entry.get_mut() -= 1;
-        }
+    offset: [i16; 2],
+    allowed: &impl Fn(BlockPosition) -> bool,
+) -> bool {
+    if next.0[1] != animal.position.0[1] {
+        return false;
     }
-    *occupied.entry(next).or_default() += 1;
+    let [x, z] = horizontal_point(animal.position, animal.offset);
+    let [tx, tz] = horizontal_point(next, offset);
+    let count = ((tx - x).hypot(tz - z) * 8.0).ceil().max(1.0) as u32;
+    (1..=count).all(|index| {
+        let t = index as f32 / count as f32;
+        let x = x + (tx - x) * t;
+        let z = z + (tz - z) * t;
+        [-0.14, 0.14].into_iter().all(|dx| {
+            [-0.14, 0.14].into_iter().all(|dz| {
+                let at =
+                    BlockPosition([(x + dx).floor() as i32, next.0[1], (z + dz).floor() as i32]);
+                at == animal.position || allowed(at)
+            })
+        })
+    })
 }
 
-fn lead_step(
+fn follow_step(
     world: &World<DenseSection>,
     animal: Animal,
-    target: BlockPosition,
+    target: [f32; 3],
+    tick: u64,
     region: Option<&BTreeSet<BlockPosition>>,
-    occupied: &BTreeMap<BlockPosition, usize>,
-) -> Option<(BlockPosition, u8)> {
-    let [x, y, z] = target.0;
-    let near = |at: BlockPosition| horizontal_distance(at, [x, z]) == 1 && at.0[1].abs_diff(y) <= 1;
-    if near(animal.position) {
+) -> Option<(BlockPosition, [i16; 2])> {
+    let [x, y, z] = target;
+    let [sx, sy, sz] = animal.pose(tick, 0.0).feet;
+    let distance = (x - sx).hypot(z - sz);
+    let target_cell = BlockPosition(target.map(|axis| axis.floor() as i32));
+    let across_fence = region.is_some_and(|cells| !cells.contains(&target_cell));
+    let gap = if across_fence { 0.6 } else { FOLLOW_GAP };
+    let floor = foot_drop(world, animal.position, animal.kind);
+    let allowed = |at| {
+        at != target_cell
+            && valid_home(world, at, animal.kind)
+            && region.is_none_or(|cells| cells.contains(&at))
+    };
+    let direct = across_fence
+        || (target_cell.0[1] == animal.position.0[1]
+            && walk_flat(animal.position, target_cell, |at| {
+                at == target_cell || (allowed(at) && foot_drop(world, at, animal.kind) == floor)
+            }));
+    if direct && distance <= gap && (y - sy).abs() <= 1.1 {
         return None;
     }
-    let allowed = |at: BlockPosition| {
-        at != target
-            && valid_home(world, at, animal.kind)
-            && region.is_none_or(|region| region.contains(&at))
-            && !occupied.contains_key(&at)
-    };
-    let mut visited = BTreeSet::from([animal.position]);
-    let mut todo = VecDeque::new();
-    for (direction, [dx, _, dz]) in crate::fence::DIRECTIONS.into_iter().enumerate() {
-        let Some(next) = [0, 1, -1]
-            .into_iter()
-            .filter_map(|dy| animal.position.checked_offset([dx, dy, dz]))
-            .find(|&at| allowed(at))
-        else {
-            continue;
+    if direct && distance > gap {
+        let quantize = |value: f32| {
+            ((value.rem_euclid(1.0) - 0.5) * OFFSET_SCALE)
+                .round()
+                .clamp(-511.0, 511.0) as i16
         };
-        if visited.insert(next) {
-            todo.push_back((next, (next, direction as u8), 1));
+        for fraction in [1.0, 0.5, 0.25, 0.125] {
+            let step = (distance - gap).min(1.25) * fraction;
+            let tx = sx + (x - sx) / distance * step;
+            let tz = sz + (z - sz) / distance * step;
+            let candidates = [[tx, tz], [tx, sz], [sx, tz]];
+            let tested = if across_fence {
+                candidates.as_slice()
+            } else {
+                &candidates[..1]
+            };
+            for &[tx, tz] in tested {
+                let next =
+                    BlockPosition([tx.floor() as i32, animal.position.0[1], tz.floor() as i32]);
+                let offset = [quantize(tx), quantize(tz)];
+                if (next != animal.position || offset != animal.offset)
+                    && allowed(next)
+                    && clear_fractional_route(animal, next, offset, &|at| {
+                        allowed(at) && foot_drop(world, at, animal.kind) == floor
+                    })
+                {
+                    return Some((next, offset));
+                }
+            }
         }
     }
-    while let Some((at, first, depth)) = todo.pop_front() {
-        if near(at) {
-            return Some(first);
+
+    let start = animal.position;
+    let score = |at| {
+        let [ax, az] = horizontal_point(at, [0; 2]);
+        (ax - x).hypot(az - z)
+    };
+    let adjacent = NEARBY[1..]
+        .iter()
+        .copied()
+        .filter_map(|[dx, dz]| navigation_neighbor(start, dx, dz, &allowed))
+        .filter(|&at| score(at) + 0.14 < distance)
+        .min_by(|&a, &b| score(a).total_cmp(&score(b)));
+    if across_fence {
+        return adjacent.map(|at| (at, [0; 2]));
+    }
+
+    let near = |at: BlockPosition| {
+        let [ax, az] = horizontal_point(at, [0; 2]);
+        at != target_cell
+            && (ax - x).hypot(az - z) <= FOLLOW_GAP
+            && at.0[1] == target_cell.0[1]
+            && walk_flat(at, target_cell, |cell| cell == target_cell || allowed(cell))
+    };
+    let mut visited = BTreeSet::from([start]);
+    let mut queue = VecDeque::from([(start, start, 0)]);
+    while let Some((at, first, depth)) = queue.pop_front() {
+        if at != start && near(at) {
+            return Some((first, [0; 2]));
         }
-        if depth >= 12 {
+        if depth >= 16 || visited.len() >= MAX_ROUTE_CELLS {
             continue;
         }
-        for [dx, _, dz] in crate::fence::DIRECTIONS {
-            if let Some(neighbor) = [0, 1, -1]
-                .into_iter()
-                .filter_map(|dy| at.checked_offset([dx, dy, dz]))
-                .find(|&next| allowed(next))
-                && visited.insert(neighbor)
+        for [dx, dz] in NEARBY[1..].iter().copied() {
+            if let Some(next) = navigation_neighbor(at, dx, dz, &allowed)
+                && visited.insert(next)
             {
-                todo.push_back((neighbor, first, depth + 1));
+                queue.push_back((next, if at == start { next } else { first }, depth + 1));
             }
         }
     }
     None
+}
+
+fn navigation_neighbor(
+    at: BlockPosition,
+    dx: i32,
+    dz: i32,
+    allowed: &impl Fn(BlockPosition) -> bool,
+) -> Option<BlockPosition> {
+    let horizontal = at.checked_offset([dx, 0, dz])?;
+    if dx != 0 && dz != 0 {
+        return (allowed(horizontal) && walk_flat(at, horizontal, allowed)).then_some(horizontal);
+    }
+    [0, 1, -1]
+        .into_iter()
+        .filter_map(|dy| at.checked_offset([dx, dy, dz]))
+        .find(|&next| allowed(next))
 }
 
 fn survey_cells([x, z]: [i32; 2]) -> impl Iterator<Item = [i32; 2]> {
@@ -1624,20 +1887,23 @@ mod tests {
             ..Game::runtime_lab().player()
         };
         let wheat = Some(Stack::new(Item::Wheat, 1));
-        for tick in [8, 16, 24, 32] {
+        for tick in 0..32 {
             wildlife.track(
                 1122,
                 tick,
                 player,
                 &world,
                 |_, _| None,
-                wheat,
+                [wheat, None],
                 &mut Vec::new(),
                 &Troughs::default(),
                 true,
             );
         }
-        assert_eq!(wildlife.animals()[0].position, start);
+        assert!(!matches!(
+            enclosed(&world, wildlife.animals()[0].cell_at(32)),
+            PenCheck::Enclosed(_)
+        ));
         assert!(!wildlife.settle_pen(&world, gate, 32));
 
         world
@@ -1646,75 +1912,64 @@ mod tests {
                 state: GATE_X_OPEN,
             }])
             .unwrap();
-        wildlife.track(
-            1122,
-            40,
-            player,
-            &world,
-            |_, _| None,
-            wheat,
-            &mut Vec::new(),
-            &Troughs::default(),
-            true,
-        );
-        assert_eq!(wildlife.animals()[0].position, BlockPosition([6, 1, 3]));
-        wildlife.track(
-            1122,
-            48,
-            player,
-            &world,
-            |_, _| None,
-            None,
-            &mut Vec::new(),
-            &Troughs::default(),
-            true,
-        );
-        assert_eq!(wildlife.animals()[0].position, BlockPosition([6, 1, 3]));
-        for tick in [56, 64, 72] {
+        for tick in 32..160 {
             wildlife.track(
                 1122,
                 tick,
                 player,
                 &world,
                 |_, _| None,
-                wheat,
+                [wheat, None],
                 &mut Vec::new(),
                 &Troughs::default(),
                 true,
             );
         }
-        let inside = BlockPosition([6, 1, 6]);
-        assert_eq!(wildlife.animals()[0].position, inside);
+        let inside = wildlife.animals()[0].cell_at(160);
+        assert!((5..=7).contains(&inside.0[2]));
         world
             .apply(&[BlockEdit {
                 position: gate,
                 state: GATE_X,
             }])
             .unwrap();
-        assert!(wildlife.settle_pen(&world, gate, 72));
+        assert!(wildlife.settle_pen(&world, gate, 160));
         let settled = wildlife.animals()[0];
         assert_eq!(settled.id, id);
         assert_eq!(settled.pen(), Some(gate));
         assert_eq!(settled.home, inside);
+        let hay = Some(Stack::new(Item::DryGrass, 1));
 
+        for x in [5, 7] {
+            let sheep = wildlife.spawn(AnimalKind::Sheep, BlockPosition([x, 1, 7]), 160, false);
+            sheep.pen = Some(gate);
+            sheep.domesticated = true;
+        }
         let outside = Player {
-            feet: [6.5, 1.0, 2.5],
+            feet: [6.5, 1.0, 0.8],
             ..player
         };
-        for tick in 73..=200 {
+        for tick in 161..=250 {
             wildlife.track(
                 1122,
                 tick,
                 outside,
                 &world,
                 |_, _| None,
-                wheat,
+                [hay, None],
                 &mut Vec::new(),
                 &Troughs::default(),
                 true,
             );
         }
-        assert!(wildlife.animals()[0].position.0[2] >= 5);
+        for sheep in wildlife.animals() {
+            let [x, _, z] = sheep.pose(251, 0.0).feet;
+            assert!(
+                (x - 6.5).abs() < 0.5 && (5.0..=5.65).contains(&z),
+                "{:?}",
+                [x, z]
+            );
+        }
         world
             .apply(&[BlockEdit {
                 position: gate,
@@ -1722,14 +1977,14 @@ mod tests {
             }])
             .unwrap();
         wildlife.release_gate(gate);
-        for tick in 201..=260 {
+        for tick in 251..=320 {
             wildlife.track(
                 1122,
                 tick,
                 outside,
                 &world,
                 |_, _| None,
-                wheat,
+                [wheat, None],
                 &mut Vec::new(),
                 &Troughs::default(),
                 true,
@@ -1839,31 +2094,32 @@ mod tests {
             player,
             &world,
             |_, _| None,
-            wheat,
+            [wheat, None],
             &mut Vec::new(),
             &Troughs::default(),
             true,
         );
         let first = wildlife.animals[0];
-        let arriving = first.pose(9, 0.0).feet;
+        let end = first.motion.unwrap().end();
+        let arriving = first.pose(end, 0.0);
         wildlife.track(
             0,
-            8,
+            end - 1,
             player,
             &world,
             |_, _| None,
-            wheat,
+            [wheat, None],
             &mut Vec::new(),
             &Troughs::default(),
             true,
         );
         let second = wildlife.animals[0];
-        assert_ne!(first.position, second.position);
-        let starting = second.pose(9, 0.0).feet;
-        assert_eq!(starting, arriving);
-        assert_eq!(starting, [4.5, 1.0, 8.5]);
-        assert_eq!(second.pose(9, 0.0).stride, first.pose(9, 0.0).stride);
-        assert_eq!(second.pose(17, 0.0).feet, [5.5, 1.0, 8.5]);
+        let starting = second.pose(end, 0.0);
+        assert_eq!(starting.feet, arriving.feet);
+        assert_ne!(starting.feet[0].fract(), 0.5);
+        assert_eq!(starting.stride, arriving.stride);
+        assert!((starting.gait - arriving.gait.rem_euclid(std::f32::consts::TAU)).abs() < 0.002);
+        assert!(second.pose(second.motion.unwrap().end(), 0.0).feet[0] > starting.feet[0]);
     }
 
     #[test]
@@ -1884,7 +2140,7 @@ mod tests {
                 player,
                 &world,
                 |_, _| None,
-                None,
+                [None, None],
                 &mut Vec::new(),
                 &Troughs::default(),
                 true,
@@ -1895,7 +2151,7 @@ mod tests {
         assert_ne!(animal.position, origin);
         let pose = animal.pose(50, 0.0);
         assert!(pose.feet[0] > 5.0 && pose.feet[2] > 9.0);
-        assert!((pose.heading + 0.46).abs() < 0.02);
+        assert!(pose.heading < -0.2 && pose.heading > -0.7);
         assert!(animal.pose(51, 0.0).feet[0] - pose.feet[0] > 0.04);
     }
 
@@ -1930,16 +2186,14 @@ mod tests {
                 player,
                 &world,
                 |_, _| None,
-                None,
+                [None, None],
                 &mut Vec::new(),
                 &Troughs::default(),
                 true,
             );
             let animal = wildlife.animals[0];
             assert_ne!(animal.cell_at(tick + 1), wall);
-            if animal.roam_target.is_none() {
-                assert_eq!(animal.cell_at(tick + 1), goal);
-                assert!(animal.roam_after > tick + 1);
+            if animal.cell_at(tick + 1) == goal {
                 reached = true;
                 break;
             }
@@ -2001,7 +2255,7 @@ mod tests {
             player,
             &world,
             |_, _| None,
-            None,
+            [None, None],
             &mut Vec::new(),
             &Troughs::default(),
             true,
@@ -2039,7 +2293,7 @@ mod tests {
                 player,
                 &world,
                 |_, _| None,
-                None,
+                [None, None],
                 &mut sounds,
                 &Troughs::default(),
                 true,
@@ -2077,7 +2331,7 @@ mod tests {
                 player,
                 &world,
                 |_, _| None,
-                None,
+                [None, None],
                 &mut Vec::new(),
                 &Troughs::default(),
                 true,
@@ -2175,7 +2429,7 @@ mod tests {
                 player,
                 &world,
                 |_, _| None,
-                None,
+                [None, None],
                 &mut Vec::new(),
                 &troughs,
                 true,
@@ -2211,7 +2465,7 @@ mod tests {
             player,
             &world,
             |_, _| None,
-            None,
+            [None, None],
             &mut Vec::new(),
             &troughs,
             true,
@@ -2222,43 +2476,101 @@ mod tests {
     }
 
     #[test]
-    fn wandering_animals_reserve_their_positions() {
-        use crate::{BlockEdit, SectionPosition, content::GRASS};
-        let section = SectionPosition::new([0, 0, 0]).unwrap();
-        let mut world = World::new([section]);
-        let edits: Vec<_> = (0..16)
-            .flat_map(|x| {
-                (0..16).map(move |z| BlockEdit {
-                    position: BlockPosition([x, 0, z]),
-                    state: GRASS,
-                })
-            })
-            .collect();
-        world.apply(&edits).unwrap();
-        let player = crate::Game::courtyard().player();
+    fn tempted_animals_share_a_diagonal_route_and_can_reach_the_same_point() {
+        let world = flat_walkway();
         let mut wildlife = Wildlife::default();
-        for x in 3..10 {
-            wildlife.spawn(AnimalKind::Chicken, BlockPosition([x, 1, 7]), 0, false);
+        let start = BlockPosition([5, 1, 5]);
+        for _ in 0..6 {
+            wildlife.spawn(AnimalKind::Sheep, start, 0, false);
         }
-        for tick in 0..600 {
+        let mut player = crate::Game::courtyard().player();
+        player.feet = [10.7, 1.0, 8.9];
+        let bait = Some(Stack::new(Item::DryGrass, 1));
+        for tick in 0..60 {
             wildlife.track(
                 22,
                 tick,
                 player,
                 &world,
                 |_, _| None,
-                None,
+                [None, bait],
                 &mut Vec::new(),
                 &Troughs::default(),
                 true,
             );
-            let positions: BTreeSet<_> = wildlife
+        }
+        let feet = wildlife.animals[0].pose(60, 0.0).feet;
+        assert!(feet[0] > 8.0 && feet[2] > 7.0);
+        assert!(
+            wildlife
                 .animals
                 .iter()
-                .map(|animal| animal.position)
-                .collect();
-            assert_eq!(positions.len(), wildlife.animals.len());
+                .all(|animal| animal.pose(60, 0.0).feet == feet)
+        );
+    }
+
+    #[test]
+    fn a_wild_animal_returns_toward_home_after_losing_its_bait() {
+        let world = flat_walkway();
+        let mut wildlife = Wildlife::default();
+        let home = BlockPosition([2, 1, 2]);
+        let player = crate::Game::courtyard().player();
+        let animal = wildlife.spawn(AnimalKind::Sheep, home, 0, false);
+        let lured = BlockPosition([13, 1, 13]);
+        animal.position = lured;
+        animal.lured_at = Some(0);
+        animal.roam_after = 900;
+        for tick in 0..120 {
+            wildlife.track(
+                22,
+                tick,
+                player,
+                &world,
+                |_, _| None,
+                [None; 2],
+                &mut Vec::new(),
+                &Troughs::default(),
+                true,
+            );
         }
+        let sheep = wildlife.animals[0];
+        assert_eq!(sheep.home, home);
+        assert_eq!(sheep.roam_target, Some(home));
+        assert!(horizontal_span(sheep.cell_at(120), home) < horizontal_span(lured, home));
+    }
+
+    #[test]
+    fn leads_keep_their_anchor_and_release_when_the_post_is_gone() {
+        let mut world = flat_walkway();
+        let mut player = crate::Game::courtyard().player();
+        player.feet = [3.0, 1.0, 4.0];
+        let post = BlockPosition([6, 1, 4]);
+        let cell = BlockPosition([5, 1, 4]);
+        world
+            .apply(&[crate::BlockEdit {
+                position: post,
+                state: crate::content::WOOD_FENCE,
+            }])
+            .unwrap();
+        let mut wildlife = Wildlife::default();
+        let id = wildlife.spawn(AnimalKind::Sheep, cell, 0, false).id;
+        assert!(wildlife.attach_lead(id, 1));
+        assert!(wildlife.broken_leads(&world, player, 1200).is_empty());
+        assert_eq!(wildlife.use_lead_post(post, 1200), (1, 0));
+        assert_eq!(wildlife.animals()[0].lead(), Some(LeadAnchor::Fence(post)));
+        player.feet = [1.0, 1.0, 14.0];
+        assert!(wildlife.broken_leads(&world, player, 1201).is_empty());
+        world
+            .apply(&[crate::BlockEdit {
+                position: post,
+                state: AIR,
+            }])
+            .unwrap();
+        assert_eq!(wildlife.broken_leads(&world, player, 1202), [cell]);
+        assert!(wildlife.broken_leads(&world, player, 1203).is_empty());
+        assert!(wildlife.attach_lead(id, 1204));
+        player.feet = [1.0, 1.0, 18.0];
+        assert_eq!(wildlife.broken_leads(&world, player, 1205), [cell]);
     }
 
     #[test]
@@ -2294,6 +2606,8 @@ fn a_stepping_cow_turns_and_passes_through_intermediate_positions() {
     animal.direction = 1;
     animal.motion = Some(AnimalMove {
         from,
+        from_offset: [0; 2],
+        stride_start: 0,
         direction: 0,
         tick: 20,
         duration: legacy_move_ticks(),

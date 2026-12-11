@@ -49,6 +49,13 @@ pub fn inspect_animal(game: &Game, expanded: bool) -> Option<AnimalInspection> {
     let mut details = Vec::new();
     if expanded {
         let now = game.tick();
+        if let Some(anchor) = animal.lead() {
+            let label = match anchor {
+                crate::LeadAnchor::Player => "草绳牵引中",
+                crate::LeadAnchor::Fence(_) => "草绳已系在栅栏",
+            };
+            details.push(InspectionDetail::Text(label.into()));
+        }
         if let Some((current, maximum)) = animal.growth_ticks() {
             details.push(InspectionDetail::Ratio {
                 label: "成长",
