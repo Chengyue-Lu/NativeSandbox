@@ -1,7 +1,7 @@
 mod activity;
 mod contact;
 mod husbandry;
-pub(crate) use husbandry::PenStatus;
+pub(crate) use husbandry::{GatePenInspection, PenStatus};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -82,6 +82,16 @@ impl AnimalKind {
             Self::Pig => "Pig",
             Self::Chicken => "Chicken",
             Self::Fish => "Freshwater fish",
+        }
+    }
+
+    pub fn chinese_name(self) -> &'static str {
+        match self {
+            Self::Cow => "牛",
+            Self::Sheep => "羊",
+            Self::Pig => "猪",
+            Self::Chicken => "鸡",
+            Self::Fish => "淡水鱼",
         }
     }
 
@@ -844,6 +854,8 @@ impl Wildlife {
         let step_start = tick.saturating_add(1);
         let player_cell = BlockPosition(player.feet.map(|value| value.floor() as i32));
         let [x, _, z] = player_cell.0;
+        let player_goal = follow_target(world, player.feet);
+        let player_room = std::cell::OnceCell::new();
         let follows = |animal: &Animal| {
             if animal.lead == Some(LeadAnchor::Player) {
                 return true;
@@ -917,7 +929,7 @@ impl Wildlife {
             let follows_player = follows(animal);
             let goal = follows_player
                 .then_some(FollowPoint {
-                    point: player.feet,
+                    point: player_goal,
                     gap: FOLLOW_GAP,
                     press_fence: animal.lead.is_none(),
                 })
@@ -1019,6 +1031,16 @@ impl Wildlife {
             }
 
             if let Some(goal) = goal {
+                let region = region.or_else(|| {
+                    if !follows_player {
+                        return None;
+                    }
+                    let check =
+                        player_room.get_or_init(|| enclosed(world, player_goal_cell(player_goal)));
+                    check
+                        .outline()
+                        .filter(|cells| cells.contains(&navigator.position))
+                });
                 if let Some((next, offset)) =
                     follow_step(world, navigator, goal, step_start, region)
                 {
@@ -1527,18 +1549,28 @@ fn valid_home(world: &World<DenseSection>, at: BlockPosition, kind: AnimalKind) 
 
 enum PenCheck {
     Enclosed(BTreeSet<BlockPosition>),
+    OpenGate(BTreeSet<BlockPosition>),
     Open,
     Unloaded,
+}
+
+impl PenCheck {
+    fn outline(&self) -> Option<&BTreeSet<BlockPosition>> {
+        match self {
+            Self::Enclosed(cells) | Self::OpenGate(cells) => Some(cells),
+            Self::Open | Self::Unloaded => None,
+        }
+    }
 }
 
 fn pens_at(world: &World<DenseSection>, gate: BlockPosition) -> [PenCheck; 2] {
     let Some(state) = world.block(gate) else {
         return [PenCheck::Unloaded, PenCheck::Unloaded];
     };
-    let Some(closed) = crate::fence::Gate::at(state).filter(|gate| !gate.open) else {
+    let Some(gate_state) = crate::fence::Gate::at(state) else {
         return [PenCheck::Open, PenCheck::Open];
     };
-    let front = closed.normal();
+    let front = gate_state.normal();
     [front, front.map(|axis| -axis)].map(|offset| {
         gate.checked_offset(offset)
             .map_or(PenCheck::Open, |start| enclosed(world, start))
@@ -1550,6 +1582,7 @@ fn enclosed(world: &World<DenseSection>, start: BlockPosition) -> PenCheck {
     let mut cells = BTreeSet::new();
     let mut todo = VecDeque::from([start]);
     let mut has_fence = false;
+    let mut has_open_gate = false;
     let mut unloaded = false;
     while let Some(at) = todo.pop_front() {
         let Some(state) = world.block(at) else {
@@ -1561,9 +1594,7 @@ fn enclosed(world: &World<DenseSection>, start: BlockPosition) -> PenCheck {
             continue;
         }
         if let Some(gate) = crate::fence::Gate::at(state) {
-            if gate.open {
-                return PenCheck::Open;
-            }
+            has_open_gate |= gate.open;
             continue;
         }
         let supported = at
@@ -1600,7 +1631,11 @@ fn enclosed(world: &World<DenseSection>, start: BlockPosition) -> PenCheck {
     if unloaded {
         PenCheck::Unloaded
     } else if has_fence && !cells.is_empty() {
-        PenCheck::Enclosed(cells)
+        if has_open_gate {
+            PenCheck::OpenGate(cells)
+        } else {
+            PenCheck::Enclosed(cells)
+        }
     } else {
         PenCheck::Open
     }
@@ -1789,6 +1824,45 @@ fn clear_fractional_route(
     })
 }
 
+fn player_goal_cell(point: [f32; 3]) -> BlockPosition {
+    BlockPosition(point.map(|axis| axis.floor() as i32))
+}
+
+/// Players can stand on the empty part of a fence tile. Move the navigation
+/// target to a walkable spot on their side of its physical shape.
+fn follow_target(world: &World<DenseSection>, point: [f32; 3]) -> [f32; 3] {
+    let cell = player_goal_cell(point);
+    let Some(state) = world.block(cell) else {
+        return point;
+    };
+    if state != crate::content::WOOD_FENCE
+        && !crate::fence::Gate::at(state).is_some_and(|gate| !gate.open)
+    {
+        return point;
+    }
+    let origin = std::array::from_fn(|axis| point[axis] - cell.0[axis] as f32);
+    crate::fence::DIRECTIONS
+        .into_iter()
+        .filter_map(|side| cell.checked_offset(side))
+        .filter(|&at| valid_home(world, at, AnimalKind::Cow))
+        .map(|at| {
+            let [x, y, z] = at.0.map(|axis| axis as f32);
+            [
+                point[0].clamp(x + 0.18, x + 0.82),
+                y,
+                point[2].clamp(z + 0.18, z + 0.82),
+            ]
+        })
+        .filter(|&goal| {
+            let delta = std::array::from_fn(|axis| goal[axis] - point[axis]);
+            !crate::fence::boxes(world, cell, state, true).any(|[min, max]| {
+                aim_at_shape(origin, delta, min, max).is_some_and(|(hit, _)| hit <= 1.0)
+            })
+        })
+        .min_by(|&a, &b| distance_squared(point, a).total_cmp(&distance_squared(point, b)))
+        .unwrap_or(point)
+}
+
 #[derive(Clone, Copy)]
 struct FollowPoint {
     point: [f32; 3],
@@ -1806,7 +1880,7 @@ fn follow_step(
     let [x, y, z] = target.point;
     let [sx, sy, sz] = animal.pose(tick, 0.0).feet;
     let distance = (x - sx).hypot(z - sz);
-    let target_cell = BlockPosition(target.point.map(|axis| axis.floor() as i32));
+    let target_cell = player_goal_cell(target.point);
     let across_fence = region.is_some_and(|cells| !cells.contains(&target_cell));
     let gap = if across_fence && target.press_fence {
         0.6
@@ -2361,6 +2435,65 @@ mod tests {
             .collect();
         world.apply(&floor).unwrap();
         world
+    }
+
+    #[test]
+    fn lured_animal_stays_on_the_players_side_of_the_fence_with_open_gate() {
+        use crate::{
+            BlockEdit,
+            content::{GATE_X_OPEN, WOOD_FENCE},
+        };
+        let mut world = flat_walkway();
+        let gate = BlockPosition([6, 1, 4]);
+        let mut perimeter = Vec::new();
+        for x in 4..=8 {
+            for z in 4..=8 {
+                if x == 4 || x == 8 || z == 4 || z == 8 {
+                    let position = BlockPosition([x, 1, z]);
+                    let state = if position == gate {
+                        GATE_X_OPEN
+                    } else {
+                        WOOD_FENCE
+                    };
+                    perimeter.push(BlockEdit { position, state });
+                }
+            }
+        }
+        world.apply(&perimeter).unwrap();
+
+        let mut player = crate::Game::courtyard().player();
+        player.feet = [8.06, 1.0, 6.50];
+        assert_eq!(
+            player_goal_cell(follow_target(&world, player.feet)),
+            BlockPosition([7, 1, 6])
+        );
+        assert_eq!(
+            player_goal_cell(follow_target(&world, [8.93, 1.0, 6.50])),
+            BlockPosition([9, 1, 6])
+        );
+        let mut wildlife = Wildlife::default();
+        wildlife.spawn(AnimalKind::Sheep, BlockPosition([5, 1, 5]), 0, false);
+
+        for tick in 0..100 {
+            wildlife.track(
+                1122,
+                tick,
+                player,
+                &world,
+                |_, _| None,
+                [Some(Stack::new(Item::DryGrass, 1)), None],
+                &mut Vec::new(),
+                &Troughs::default(),
+                true,
+            );
+            let [x, _, z] = wildlife.animals()[0].cell_at(tick + 1).0;
+            assert!((5..=7).contains(&x) && (5..=7).contains(&z));
+        }
+        let sheep = wildlife.animals()[0];
+        let goal = follow_target(&world, player.feet);
+        let reached = distance_squared(sheep.pose(100, 0.0).feet, goal).sqrt();
+        assert!(reached <= FOLLOW_GAP + 0.01, "{reached}");
+        assert!(sheep.pose(100, 0.0).feet[0] > 5.7);
     }
 
     #[test]

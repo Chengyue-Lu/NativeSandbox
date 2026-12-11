@@ -213,11 +213,8 @@ pub(crate) const GROUPS: &[Group] = &[
         section: 3,
         label: "采集与耕作",
         items: &[
-            (Item::WoodPick, "木镐", ""),
             (Item::StonePick, "石镐", "采矿 镐"),
-            (Item::WoodAxe, "木斧", ""),
             (Item::StoneAxe, "石斧", ""),
-            (Item::WoodShovel, "木锹", ""),
             (Item::StoneShovel, "石锹", ""),
             (Item::Hoe, "石锄", ""),
         ],

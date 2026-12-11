@@ -543,7 +543,7 @@ DX12 在同一会话检查了四种预设和单独导入的 PNG，覆盖背包�
 
 1.12.2 对照了背包实体随鼠标转向、基础人物关节、独立主副手换物和挥手时长。26.3 核对了 `InventoryScreen`、`HumanoidModel`、`FirstPersonHandsAndItems` 与对应渲染类中的状态结构。人物外形和动作曲线由本项目实现，参考动作增强模组跨视角共用动作状态的做法。 [1.12.2 背包实体](../references/minecraft-1.12.2/sources/client/net/minecraft/client/gui/inventory/GuiInventory.java#L92) · [1.12.2 持物渲染](../references/minecraft-1.12.2/sources/client/net/minecraft/client/renderer/ItemRenderer.java#L260) · [Not Enough Animations](https://github.com/tr7zw/NotEnoughAnimations) · [First Person Model](https://github.com/tr7zw/FirstPersonModel)
 
-第一人称持石镐、木镐和打火石走独立的物品绘制。网格按贴图轮廓生成正面、背面和侧边。取 26.3 `handheld` 和 `generated` 的持物旋转作基准，保留原版挥击的位移与转动顺序，并按本项目的视口调整比例和位置。已在 Windows DX12 核对石镐的待机、挥动和回位，以及打火石挥动点火。 [原版持物分支](../references/minecraft-1.12.2/sources/client/net/minecraft/client/renderer/ItemRenderer.java#L297) · [挥镐录像](artifacts/runs/held-pick-2026-12-10/pick-framed-swing.mp4) · [打火石录像](artifacts/runs/fire-faces-2026-12-10/igniter-use.mp4)
+第一人称持石镐和打火石走独立的物品绘制。网格按贴图轮廓生成正面、背面和侧边。取 26.3 `handheld` 和 `generated` 的持物旋转作基准，保留原版挥击的位移与转动顺序，并按本项目的视口调整比例和位置。已在 Windows DX12 核对石镐的待机、挥动和回位，以及打火石挥动点火。 [原版持物分支](../references/minecraft-1.12.2/sources/client/net/minecraft/client/renderer/ItemRenderer.java#L297) · [挥镐录像](artifacts/runs/held-pick-2026-12-10/pick-framed-swing.mp4) · [打火石录像](artifacts/runs/fire-faces-2026-12-10/igniter-use.mp4)
 
 Windows DX12 实机跑通了合成四块木板、打开 3×3 工作台、主手持镐时用副手放置、采集、交换主副手、走跑蹲跳。进食测试的饥饿值从 13 出发，提前松开后仍为 13，完成后变为 18。全工作区 121 项测试通过。 [动作录屏](artifacts/runs/player-alignment-2026-12-09/actions.mp4) · [3×3 工作台](artifacts/runs/player-alignment-2026-12-09/workbench.png) · [实机记录](artifacts/runs/player-alignment-2026-12-09/verified.json)
 
@@ -864,7 +864,7 @@ SQLite 版本 2 将液体种类及坐标写在地形索引之外，版本 1 的�
 
 ### 试玩路径
 
-1. 出生时背包为空。HUD 上可看坐标。种子 1122 的出生点附近，`x=-6, z=1` 有树，`x=-3, z=2` 和 `x=-6, z=-5` 有外露石头。先采两个原木，制作木材、木棍、木镐，再用木镐采石。
+1. 出生时背包为空。HUD 上可看坐标。种子 1122 的出生点附近，`x=-6, z=1` 有树，`x=-3, z=2` 和 `x=-6, z=-5` 有外露石头。先采两个原木，制作木材和木棍，再徒手取得首批石头。
 2. 制作石镐和熔炉。`x=4, z=2` 可采煤，`x=3, z=-2` 用石镐采铁矿。把熔炉放下，分别选铁矿与煤按 `E`，待产物栏出现铁锭后按 `R`。也可在加工中按 `F5` 并重开，检查库存、燃料与进度。
 3. 出生点周围的野草可获得种子。用石头与木棍做锄，选中它对草地或泥土按 `H`，再选种子对耕地按 `G`。湿地小麦约 24 秒成熟，干地约 40 秒，收获三份小麦可制作面包。
 

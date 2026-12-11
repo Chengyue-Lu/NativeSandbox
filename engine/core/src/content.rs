@@ -872,27 +872,21 @@ pub fn is_signal_wire(state: BlockState) -> bool {
 
 pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
     let pick_speed = match item {
-        Some(Item::WoodPick) => 2,
         Some(Item::StonePick) => 4,
         _ => 0,
     };
     let axe_speed = match item {
         Some(Item::CrudeStoneTool) => 2,
-        Some(Item::WoodAxe) => 2,
         Some(Item::StoneAxe) => 4,
         _ => 1,
     };
     let shovel_speed = match item {
-        Some(Item::WoodShovel) => 2,
         Some(Item::StoneShovel) => 4,
         _ => 1,
     };
     match state {
-        STONE | COBBLESTONE | ANDESITE | TUFF | COAL_ORE | FURNACE | MODULE_SMELTER
-            if pick_speed == 0 =>
-        {
-            1
-        }
+        STONE if pick_speed == 0 => 45,
+        COBBLESTONE | ANDESITE | TUFF | COAL_ORE | FURNACE | MODULE_SMELTER if pick_speed == 0 => 1,
         IRON_ORE if item != Some(Item::StonePick) => 1,
         STONE | COBBLESTONE | ANDESITE | TUFF => 45_u16.div_ceil(pick_speed),
         IRON_ORE | COAL_ORE => 90_u16.div_ceil(pick_speed),
@@ -994,11 +988,8 @@ items! {
     #[serde(alias = "spring")]
     Iron => ("minecraft:iron_ingot", Material),
     Furnace => ("minecraft:furnace", Workstation),
-    WoodPick => ("minecraft:wooden_pickaxe", Tool),
     StonePick => ("minecraft:stone_pickaxe", Tool),
-    WoodAxe => ("minecraft:wooden_axe", Tool),
     StoneAxe => ("minecraft:stone_axe", Tool),
-    WoodShovel => ("minecraft:wooden_shovel", Tool),
     StoneShovel => ("minecraft:stone_shovel", Tool),
     WorkHelmet => ("sandbox:work_helmet", Armor),
     WorkCoat => ("sandbox:work_coat", Armor),
@@ -1187,11 +1178,8 @@ impl Item {
     pub(crate) fn is_mining_tool(self) -> bool {
         matches!(
             self,
-            Self::WoodPick
-                | Self::StonePick
-                | Self::WoodAxe
+            Self::StonePick
                 | Self::StoneAxe
-                | Self::WoodShovel
                 | Self::StoneShovel
                 | Self::Hoe
                 | Self::CrudeStoneTool
@@ -1239,11 +1227,8 @@ impl Item {
             Self::Cobblestone => "Cobblestone",
             Self::Igniter => "Flint striker",
             Self::Stick => "Stick",
-            Self::WoodPick => "Wood pickaxe",
             Self::StonePick => "Stone pickaxe",
-            Self::WoodAxe => "Wood axe",
             Self::StoneAxe => "Stone axe",
-            Self::WoodShovel => "Wood shovel",
             Self::StoneShovel => "Stone shovel",
             Self::WorkHelmet => "Work helmet",
             Self::WorkCoat => "Work coat",
@@ -1563,7 +1548,6 @@ impl Item {
 
     pub fn durability(self) -> Option<u16> {
         match self {
-            Self::WoodPick | Self::WoodAxe | Self::WoodShovel => Some(59),
             Self::Igniter => Some(64),
             Self::CrudeStoneTool => Some(24),
             Self::StoneKnife | Self::StoneFishingSpear | Self::StoneChisel => Some(32),
@@ -2324,7 +2308,7 @@ pub struct Recipe {
 }
 
 const RETIRED_SPRING_RECIPE: usize = 8;
-const RECIPES: [Recipe; 20] = [
+const RECIPES: [Recipe; 19] = [
     Recipe {
         ingredients: &[Stack::new(Item::Log, 1)],
         result: Stack::lumber(WoodSpecies::Oak, 4),
@@ -2333,11 +2317,6 @@ const RECIPES: [Recipe; 20] = [
     Recipe {
         ingredients: &[Stack::new(Item::Lumber, 2)],
         result: Stack::new(Item::Stick, 4),
-        remainders: &[],
-    },
-    Recipe {
-        ingredients: &[Stack::new(Item::Lumber, 3), Stack::new(Item::Stick, 2)],
-        result: Stack::new(Item::WoodPick, 1),
         remainders: &[],
     },
     Recipe {
@@ -2490,7 +2469,7 @@ mod tests {
         let related: Vec<_> = recipe_entries(Some(Item::Lumber))
             .map(|(index, _)| index)
             .collect();
-        assert_eq!(related, [0, 1, 2, 7, 9, 11, 12, 16]);
+        assert_eq!(related, [0, 1, 6, 7, 10, 11, 15]);
         assert_eq!(recipe_entries(Some(Item::Sand)).count(), 0);
         assert!(recipe_by_id(RETIRED_SPRING_RECIPE).is_none());
         assert!(
@@ -2502,8 +2481,9 @@ mod tests {
     #[test]
     fn a_worn_tool_keeps_its_damage_when_removed_and_reinserted() {
         let mut bag = Inventory::default();
-        assert_eq!(bag.deposit(Stack::new(Item::WoodPick, 1)), 0);
-        for _ in 0..58 {
+        let pick = Stack::new(Item::StonePick, 1);
+        assert_eq!(bag.deposit(pick), 0);
+        for _ in 1..pick.max_durability().unwrap() {
             bag.wear(0);
         }
         let tool = bag.held(0).unwrap().single();
@@ -2517,10 +2497,10 @@ mod tests {
 
     #[test]
     fn better_tools_reduce_the_time_on_hard_blocks() {
-        assert_eq!(mining_ticks(STONE, Some(Item::WoodPick)), 23);
+        assert_eq!(mining_ticks(STONE, None), 45);
         assert_eq!(mining_ticks(STONE, Some(Item::StonePick)), 12);
         assert_eq!(mining_ticks(WILD_GRASS, None), 1);
-        assert_eq!(mining_ticks(IRON_ORE, Some(Item::WoodPick)), 1);
+        assert_eq!(mining_ticks(IRON_ORE, None), 1);
     }
 
     #[test]

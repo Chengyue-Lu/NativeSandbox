@@ -181,21 +181,27 @@ impl Troughs {
             })
     }
 
-    pub fn stock_totals(&self, cells: &BTreeSet<BlockPosition>) -> [u16; 4] {
-        let mut quantities = [0_u16; 4];
+    pub fn stock_totals(&self, cells: &BTreeSet<BlockPosition>) -> [u32; 4] {
+        let mut quantities = [0_u32; 4];
         for &at in cells {
             if let Some(contents) = self.at(at) {
                 let total = &mut quantities[contents.bin()];
-                *total = total.saturating_add(contents.points());
+                *total += u32::from(contents.points());
             }
         }
         quantities
     }
 
     pub fn available(&self, cells: &BTreeSet<BlockPosition>, needs: [u16; 3]) -> [bool; 3] {
-        let quantities = self.stock_totals(cells);
-        let enough_water = quantities[0] >= needs.iter().copied().fold(0, u16::saturating_add);
-        std::array::from_fn(|family| enough_water && quantities[family + 1] >= needs[family])
+        Self::evaluate_supply(self.stock_totals(cells), needs).1
+    }
+
+    pub(crate) fn evaluate_supply(stock: [u32; 4], needs: [u16; 3]) -> (bool, [bool; 3]) {
+        let enough_water = stock[0] >= needs.into_iter().map(u32::from).sum();
+        let supplied = std::array::from_fn(|family| {
+            enough_water && stock[family + 1] >= u32::from(needs[family])
+        });
+        (enough_water, supplied)
     }
 
     pub fn consume(&mut self, cells: &BTreeSet<BlockPosition>, needs: [u16; 3]) -> [bool; 3] {

@@ -485,16 +485,10 @@ fn probe_status(status: &str) -> &str {
 
 impl Probe {
     fn read_animal(game: &Game, details: bool) -> Option<(Self, Option<MiningProgress>)> {
-        use engine_core::{AnimalKind, inspection::inspect_animal};
+        use engine_core::inspection::inspect_animal;
         let inspection = inspect_animal(game, details)?;
         let animal = inspection.animal;
-        let name = match animal.kind {
-            AnimalKind::Cow => "牛",
-            AnimalKind::Sheep => "羊",
-            AnimalKind::Pig => "猪",
-            AnimalKind::Chicken => "鸡",
-            AnimalKind::Fish => "淡水鱼",
-        };
+        let name = animal.kind.chinese_name();
         let stage = if animal.young() { "幼体" } else { "成体" };
         let status = if animal.domesticated {
             "已驯养"

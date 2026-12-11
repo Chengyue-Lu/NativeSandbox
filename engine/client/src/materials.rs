@@ -128,11 +128,8 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::Compass, "compass_16", [176, 64, 55]),
     (Item::Seagrass, "seagrass", [82, 153, 70]),
     (Item::SeaPickle, "sea_pickle", [154, 169, 61]),
-    (Item::WoodPick, "wooden_pickaxe", [143, 99, 60]),
     (Item::StonePick, "stone_pickaxe", [137, 142, 143]),
-    (Item::WoodAxe, "wooden_axe", [143, 99, 60]),
     (Item::StoneAxe, "stone_axe", [137, 142, 143]),
-    (Item::WoodShovel, "wooden_shovel", [143, 99, 60]),
     (Item::StoneShovel, "stone_shovel", [137, 142, 143]),
     (Item::Hoe, "stone_hoe", [137, 142, 143]),
     (Item::WorkHelmet, "sandbox_work_helmet", [177, 192, 199]),
@@ -1203,9 +1200,9 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                 let pick_head = (2..6).contains(&y) && (5..13).contains(&x)
                     || (11..14).contains(&x) && (4..9).contains(&y)
                     || (4..7).contains(&x) && (4..7).contains(&y);
-                let pick = matches!(item, Item::WoodPick | Item::StonePick);
+                let pick = matches!(item, Item::StonePick);
                 let visible = match item {
-                    Item::WoodPick | Item::StonePick => shaft || pick_head,
+                    Item::StonePick => shaft || pick_head,
                     Item::Cup | Item::WaterCup => {
                         inside(3, 11, 4, 11)
                             || inside(4, 10, 11, 13)

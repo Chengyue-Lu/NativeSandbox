@@ -1968,9 +1968,9 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
         StoneAgeTask,
         content::{
             BUTCHER_RACK, BUTCHER_RACK_HOOK, COW_CARCASS, CRAFTING_TABLE, DIRT, FEED_TROUGH,
-            GATE_X, HANGING_COW, SPRING, WATER_TROUGH, WOOD_FENCE,
+            GATE_X, GATE_X_OPEN, HANGING_COW, SPRING, WATER_TROUGH, WOOD_FENCE,
         },
-        inspection::{InspectionDetail, inspect_animal},
+        inspection::{InspectionDetail, inspect_animal, inspect_block},
     };
     use serde_json::json;
 
@@ -2253,6 +2253,30 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
             .unwrap()
             .achieved(StoneAgeTask::StockTroughs)
     );
+    look(&mut game, gate, 0.72, false);
+    let hit = game.aim().unwrap();
+    let gate_reports = |game: &Game, expanded, expected: &[&str]| {
+        let view = inspect_block(game, hit, expanded).unwrap();
+        for &row in expected {
+            assert!(
+                view.details
+                    .iter()
+                    .any(|detail| matches!(detail, InspectionDetail::Text(text) if text == row)),
+                "{row}"
+            );
+        }
+    };
+    gate_reports(
+        &game,
+        false,
+        &["圈舍已闭合", "圈内 2 只", "水量 98 点", "草料 98 点"],
+    );
+    gate_reports(&game, true, &["牛 2 只  养育中 2"]);
+    let mut open = game.snapshot();
+    let (section, index) = gate.split();
+    open.sections.get_mut(&section).unwrap()[index.offset()] = GATE_X_OPEN;
+    let open = Game::restore(open).unwrap();
+    gate_reports(&open, false, &["圈舍有门未关闭", "圈内 2 只", "水量 98 点"]);
     // The first seeded draw succeeds. A dry minute pauses the existing pair.
     look(&mut game, water, 0.25, false);
     action(&mut game, SurvivalAction::Load(bucket), "已从水槽装水");
@@ -2303,6 +2327,7 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     until(&mut game, 8_400);
     assert_eq!(provision(&game, water), 90);
     assert_eq!(provision(&game, feed), 86);
+    gate_reports(&game, true, &["牛 3 只  幼体 1  繁殖冷却 2"]);
     let young = game
         .survival()
         .unwrap()
@@ -3979,7 +4004,6 @@ fn seeded_world_starter_bag_to_iron_and_a_crop_with_sqlite_reopen() {
     craft(&mut game, Item::Lumber);
     craft(&mut game, Item::Lumber);
     craft(&mut game, Item::Stick);
-    craft(&mut game, Item::WoodPick);
 
     let mut mined = 0;
     for (x, z) in [(-3, 2), (-6, -5)] {
@@ -3988,13 +4012,7 @@ fn seeded_world_starter_bag_to_iron_and_a_crop_with_sqlite_reopen() {
                 for dz in -1..=1 {
                     let position = [x + dx, y, z + dz];
                     if mined < 13 && game.world().block(BlockPosition(position)) == Some(STONE) {
-                        gather(
-                            &mut game,
-                            position,
-                            STONE,
-                            Item::Stone,
-                            Some(Item::WoodPick),
-                        );
+                        gather(&mut game, position, STONE, Item::Stone, None);
                         mined += 1;
                     }
                 }
@@ -4011,7 +4029,7 @@ fn seeded_world_starter_bag_to_iron_and_a_crop_with_sqlite_reopen() {
         [4, 6, 2],
         COAL_ORE,
         Item::Coal,
-        Some(Item::WoodPick),
+        Some(Item::StonePick),
     );
     gather(
         &mut game,
@@ -4811,6 +4829,9 @@ fn handbook_tracks_a_collected_wild_seed_until_it_is_carried_back() {
     }
     blocks[bench.split().1.offset()] = STRIPPED_LOG;
     blocks[crop.split().1.offset()] = WILD_ONION;
+    let soil = crop.checked_offset([0, -1, 0]).unwrap();
+    let open_face = soil.checked_offset([0, 0, 1]).unwrap();
+    blocks[open_face.split().1.offset()] = AIR;
     fixture.sections.insert(bench.split().0, blocks);
     let mut game = Game::restore(fixture).unwrap();
     for item in [Item::CrudeStoneTool, Item::Seeds] {
@@ -4885,11 +4906,27 @@ fn handbook_tracks_a_collected_wild_seed_until_it_is_carried_back() {
     assert!(progress(&game).foraged_seed().is_none());
     assert!(!progress(&game).achieved(StoneAgeTask::SeedTrip));
 
-    aim_from_lab_floor(&mut game, crop.0);
+    let mut view = game.snapshot();
+    view.player.feet = [12.5, 1.0, 5.75];
+    view.player.yaw = 0.0;
+    view.player.pitch = (0.60 - view.player.eye()[1]).atan2(1.75);
+    game = Game::restore(view).unwrap();
+    assert_eq!(game.aim().unwrap().block, soil);
     action(
         &mut game,
         SurvivalAction::Mine(BAG_SIZE - 1),
         "Block mined - move close to pick up",
+    );
+    assert_eq!(game.world().block(soil), Some(AIR));
+    assert_eq!(game.world().block(crop), Some(AIR));
+    let loot = game.survival().unwrap().drops();
+    assert!(
+        loot.iter()
+            .any(|drop| drop.position == crop && drop.stack.item == Item::Onion)
+    );
+    assert!(
+        loot.iter()
+            .any(|drop| drop.position == crop && drop.stack.seed_line().is_some())
     );
     assert!(progress(&game).foraged_seed().is_none());
     let scratch = Scratch::new();
@@ -4905,6 +4942,11 @@ fn handbook_tracks_a_collected_wild_seed_until_it_is_carried_back() {
     let mut game = store.load().unwrap().unwrap();
     assert_eq!(progress(&game).foraged_seed(), Some(source));
 
+    let mut view = game.snapshot();
+    view.player.feet = [12.5, 1.0, 5.75];
+    view.player.vertical_speed = 0.0;
+    view.player.horizontal_motion = [0.0; 2];
+    game = Game::restore(view).unwrap();
     for _ in 0..160 {
         if progress(&game).achieved(StoneAgeTask::SeedTrip) {
             break;

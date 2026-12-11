@@ -2,6 +2,7 @@ use crate::{
     AIR, BlockState, CropKind, Game, RayHit,
     content::{self, HOPPER, Stack},
     crop_stage_for_block,
+    wildlife::GatePenInspection,
 };
 
 pub enum InspectionKind {
@@ -140,6 +141,82 @@ impl BlockInspection {
     }
 }
 
+fn describe_gate(view: &mut BlockInspection, inspection: GatePenInspection, expanded: bool) {
+    let plots = match inspection {
+        GatePenInspection::Incomplete => return view.text("圈舍未围合"),
+        GatePenInspection::Unloaded => return view.text("圈舍边界未加载"),
+        GatePenInspection::Formed(plots) => plots,
+    };
+    let shared_gate = plots.len() > 1;
+    for plot in plots {
+        let area = if shared_gate {
+            match plot.direction {
+                [1, 0, 0] => "东侧",
+                [-1, 0, 0] => "西侧",
+                [0, 0, 1] => "南侧",
+                _ => "北侧",
+            }
+        } else {
+            ""
+        };
+        let state = if plot.closed {
+            "圈舍已闭合"
+        } else {
+            "圈舍有门未关闭"
+        };
+        view.text(format!("{area}{state}"));
+        let total: u32 = plot.animals.iter().map(|(_, count)| count.total()).sum();
+        view.text(format!("圈内 {total} 只"));
+        view.text(format!("水量 {} 点", plot.status.stock[0]));
+        let mut food = Vec::new();
+        for (index, label) in ["草料", "谷料", "杂饲"].into_iter().enumerate() {
+            let points = plot.status.stock[index + 1];
+            if points > 0 || plot.status.needs[index] > 0 {
+                food.push(format!("{label} {points} 点"));
+            }
+        }
+        view.text(if food.is_empty() {
+            "食料 0 点".into()
+        } else {
+            food.join("  ")
+        });
+        if !expanded {
+            continue;
+        }
+
+        for (kind, count) in plot.animals {
+            if count.total() == 0 {
+                continue;
+            }
+            let mut row = format!("{} {} 只", kind.chinese_name(), count.total());
+            for (label, number) in [
+                ("野生", count.wild),
+                ("幼体", count.young),
+                ("成体", count.adult),
+                ("养育中", count.raising),
+                ("繁殖冷却", count.cooldown),
+            ] {
+                if number > 0 {
+                    row.push_str(&format!("  {label} {number}"));
+                }
+            }
+            view.text(row);
+        }
+        if !plot.closed {
+            view.text("关门后恢复圈舍供给和繁殖");
+        } else if !plot.status.water_ready {
+            view.text("圈舍缺水，养育和成长暂停");
+        } else {
+            for family in crate::FeedFamily::ALL {
+                let index = family as usize;
+                if plot.status.needs[index] != 0 && !plot.status.supplied[index] {
+                    view.text(format!("缺少{}", family.label()));
+                }
+            }
+        }
+    }
+}
+
 pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockInspection> {
     let at = hit.block;
     let state = game.world().block(at)?;
@@ -175,6 +252,23 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         kind,
         details: Vec::new(),
     };
+    if let Some(gate) = crate::fence::Gate::at(state)
+        && let Some(mode) = mode.filter(|mode| mode.crafting().is_stone_age())
+    {
+        describe_gate(
+            &mut view,
+            mode.gate_pen_at(game.world(), at, game.tick()),
+            expanded,
+        );
+        if expanded {
+            view.text(if gate.open {
+                "右键关门"
+            } else {
+                "右键开门"
+            });
+        }
+        return Some(view);
+    }
     if content::is_chicken_nest(state) {
         let full = state == content::CHICKEN_NEST_WITH_EGG;
         view.text(if full {

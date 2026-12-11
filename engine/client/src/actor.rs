@@ -636,7 +636,6 @@ pub struct Face {
 
 #[derive(Default)]
 pub(crate) struct HeldItemMeshes {
-    wood: Vec<Face>,
     stone: Vec<Face>,
     stone_axe: Vec<Face>,
     stone_shovel: Vec<Face>,
@@ -666,7 +665,6 @@ impl HeldItemMeshes {
             )
         };
         Self {
-            wood: build(Item::WoodPick),
             stone: build(Item::StonePick),
             stone_axe: build(Item::StoneAxe),
             stone_shovel: build(Item::StoneShovel),
@@ -684,7 +682,6 @@ impl HeldItemMeshes {
 
     fn get(&self, item: Item) -> Option<&[Face]> {
         let faces = match item {
-            Item::WoodPick => &self.wood,
             Item::StonePick => &self.stone,
             Item::StoneAxe => &self.stone_axe,
             Item::StoneShovel => &self.stone_shovel,

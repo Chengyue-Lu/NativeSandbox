@@ -314,8 +314,8 @@ mod tests {
                 .any(|rule| rule.gets(Item::CrudeStoneTool) && rule.uses(Item::GrassCord))
         );
         assert!(!demo.iter().any(|rule| rule.gets(Item::CrudeStoneTool)));
-        assert!(demo.iter().any(|rule| rule.gets(Item::WoodPick)));
-        assert!(!stone_age.iter().any(|rule| rule.gets(Item::WoodPick)));
+        assert!(demo.iter().any(|rule| rule.gets(Item::StonePick)));
+        assert!(stone_age.iter().any(|rule| rule.gets(Item::StonePick)));
         let clay = stone_age
             .iter()
             .find(|rule| rule.gets(Item::WetAdobe))

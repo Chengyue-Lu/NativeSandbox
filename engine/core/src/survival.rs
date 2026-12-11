@@ -42,7 +42,7 @@ use crate::{
     terrain::{hash, vegetation::tree_for},
     vitals::{EXHAUSTION_POINT, FoodPoints, Points, Vitals, feed, spend_food},
     weather::precipitation_kind,
-    wildlife::{FeedResult, PenStatus, Wildlife},
+    wildlife::{FeedResult, GatePenInspection, PenStatus, Wildlife},
 };
 
 #[cfg(test)]
@@ -1605,6 +1605,15 @@ impl Survival {
         self.troughs.iter()
     }
 
+    pub(crate) fn gate_pen_at(
+        &self,
+        world: &World<DenseSection>,
+        at: BlockPosition,
+        now: u64,
+    ) -> GatePenInspection {
+        self.wildlife.gate_pen_at(world, at, now, &self.troughs)
+    }
+
     pub(crate) fn husbandry_at(
         &self,
         world: &World<DenseSection>,
@@ -2887,19 +2896,22 @@ impl Survival {
         state: BlockState,
         held: Option<Item>,
     ) -> Result<(), &'static str> {
-        if matches!(
-            state,
-            STONE
-                | COBBLESTONE
-                | ANDESITE
-                | TUFF
-                | COAL_ORE
-                | FURNACE
-                | MODULE_SMELTER
-                | OUTPUT_BIN
-                | WOODEN_BOX
-                | HOPPER
-        ) && !matches!(held, Some(Item::WoodPick | Item::StonePick))
+        let demo_starter_stone = state == STONE && !self.crafting.is_stone_age();
+        if !demo_starter_stone
+            && matches!(
+                state,
+                STONE
+                    | COBBLESTONE
+                    | ANDESITE
+                    | TUFF
+                    | COAL_ORE
+                    | FURNACE
+                    | MODULE_SMELTER
+                    | OUTPUT_BIN
+                    | WOODEN_BOX
+                    | HOPPER
+            )
+            && held != Some(Item::StonePick)
         {
             return Err("Select a pickaxe");
         }
@@ -3106,6 +3118,17 @@ impl Survival {
                 AIR
             },
         }];
+        let uprooted = offset(block, 1)
+            .and_then(|above| world.block(above).map(|state| (above, state)))
+            .filter(|&(_, state)| crate::is_wild_crop(state))
+            .map(|(above, wild)| drops_for(wild).map(|drops| (above, wild, drops)))
+            .transpose()?;
+        if let Some(&(above, _, _)) = uprooted.as_ref() {
+            edits.push(BlockEdit {
+                position: above,
+                state: AIR,
+            });
+        }
         if let Some(above) = offset(block, 1)
             && let Some(placed) = world.block(above).filter(|&state| {
                 crate::content::is_cutting_board(state)
@@ -3237,24 +3260,31 @@ impl Survival {
         {
             produce.extend(self.hoppers.remove(index).slots().iter().flatten().copied());
         }
-        let has_drops = !produce.is_empty();
-        let from_wild_crop = self.crafting.is_stone_age()
-            && self.stone_age_progress.first_seed_trip.is_none()
-            && crate::is_wild_crop(state);
-        for stack in produce {
-            let [x, y, z] = block.0;
-            let random = crate::terrain::hash(self.seed ^ self.drop_sequence ^ y as u64, x, z);
-            let drop = self.spawn_drop(block, stack, 10);
-            drop.flight = Some(Projectile::from_mined_block(block, random));
-            if from_wild_crop && stack.seed_line().is_some() {
-                drop.wild_seed_source = Some(block);
-            }
+        let has_drops = !produce.is_empty() || uprooted.is_some();
+        self.drop_harvest(block, state, produce);
+        if let Some((above, wild, drops)) = uprooted {
+            self.drop_harvest(above, wild, drops);
         }
         Ok(if has_drops {
             "Block mined - move close to pick up"
         } else {
             "Block mined"
         })
+    }
+
+    fn drop_harvest(&mut self, block: BlockPosition, state: BlockState, produce: Vec<Stack>) {
+        let from_wild_crop = self.crafting.is_stone_age()
+            && self.stone_age_progress.first_seed_trip.is_none()
+            && crate::is_wild_crop(state);
+        let [x, y, z] = block.0;
+        for stack in produce {
+            let random = hash(self.seed ^ self.drop_sequence ^ y as u64, x, z);
+            let drop = self.spawn_drop(block, stack, 10);
+            drop.flight = Some(Projectile::from_mined_block(block, random));
+            if from_wild_crop && stack.seed_line().is_some() {
+                drop.wild_seed_source = Some(block);
+            }
+        }
     }
 
     fn opening_drops(
@@ -7314,9 +7344,9 @@ mod tests {
             |field| matches!(field, InspectionDetail::Progress { fraction, .. } if *fraction == 1.0)
         ));
         let mode = game.survival().unwrap();
-        assert!(mode.mining_permission(position, STONE, None).is_err());
+        assert!(mode.mining_permission(position, COBBLESTONE, None).is_err());
         assert!(
-            mode.mining_permission(position, STONE, Some(Item::WoodPick))
+            mode.mining_permission(position, STONE, Some(Item::StonePick))
                 .is_ok()
         );
         assert!(

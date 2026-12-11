@@ -84,10 +84,39 @@ impl Husbandry {
 
 pub(crate) struct PenStatus {
     pub needs: [u16; 3],
+    pub stock: [u32; 4],
     pub supplied: [bool; 3],
     pub water_ready: bool,
     pub pairing_left: Option<u64>,
     pub waiting_for_space: bool,
+}
+
+pub(crate) enum GatePenInspection {
+    Incomplete,
+    Unloaded,
+    Formed(Vec<GatePen>),
+}
+
+#[derive(Default)]
+pub(crate) struct SpeciesCount {
+    pub wild: u32,
+    pub young: u32,
+    pub adult: u32,
+    pub raising: u32,
+    pub cooldown: u32,
+}
+
+impl SpeciesCount {
+    pub fn total(&self) -> u32 {
+        self.wild + self.young + self.adult + self.raising + self.cooldown
+    }
+}
+
+pub(crate) struct GatePen {
+    pub direction: [i32; 3],
+    pub closed: bool,
+    pub animals: [(AnimalKind, SpeciesCount); 4],
+    pub status: PenStatus,
 }
 
 struct Pen {
@@ -126,7 +155,7 @@ fn physically_enclosed(
 ) -> Option<BTreeSet<BlockPosition>> {
     match enclosed(world, at) {
         PenCheck::Enclosed(cells) => Some(cells),
-        PenCheck::Open | PenCheck::Unloaded => None,
+        PenCheck::OpenGate(_) | PenCheck::Open | PenCheck::Unloaded => None,
     }
 }
 
@@ -374,7 +403,85 @@ impl Wildlife {
     ) -> Option<PenStatus> {
         let cells = physically_enclosed(world, at)?;
         let pen = self.husbandry_pen_at(cells, now);
+        Some(self.pen_status(world, &pen, now, troughs))
+    }
+
+    pub(crate) fn gate_pen_at(
+        &self,
+        world: &World<DenseSection>,
+        gate: BlockPosition,
+        now: u64,
+        troughs: &Troughs,
+    ) -> GatePenInspection {
+        let Some(gate_state) = world.block(gate).and_then(crate::fence::Gate::at) else {
+            return GatePenInspection::Incomplete;
+        };
+        let normal = gate_state.normal();
+        let mut plots = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut unloaded = false;
+        for (direction, check) in [normal, normal.map(|axis| -axis)]
+            .into_iter()
+            .zip(pens_at(world, gate))
+        {
+            let closed = matches!(check, PenCheck::Enclosed(_));
+            let cells = match check {
+                PenCheck::Enclosed(cells) | PenCheck::OpenGate(cells) => cells,
+                PenCheck::Unloaded => {
+                    unloaded = true;
+                    continue;
+                }
+                PenCheck::Open => continue,
+            };
+            if !seen.insert(cells.first().copied()) {
+                continue;
+            }
+
+            let mut animals = SPECIES.map(|kind| (kind, SpeciesCount::default()));
+            let pen = self.husbandry_pen_with(cells, now, |animal| {
+                let Some((_, count)) = animals.iter_mut().find(|(kind, _)| *kind == animal.kind)
+                else {
+                    return false;
+                };
+                if !animal.domesticated {
+                    count.wild += 1;
+                } else if animal.young() {
+                    count.young += 1;
+                } else if self.animal_pairing_left(animal.id).is_some() {
+                    count.raising += 1;
+                } else if animal.breeding_cooldown_ticks(now).is_some() {
+                    count.cooldown += 1;
+                } else {
+                    count.adult += 1;
+                }
+                animal.domesticated
+            });
+            plots.push(GatePen {
+                direction,
+                closed,
+                animals,
+                status: self.pen_status(world, &pen, now, troughs),
+            });
+        }
+        if !plots.is_empty() {
+            GatePenInspection::Formed(plots)
+        } else if unloaded {
+            GatePenInspection::Unloaded
+        } else {
+            GatePenInspection::Incomplete
+        }
+    }
+
+    fn pen_status(
+        &self,
+        world: &World<DenseSection>,
+        pen: &Pen,
+        now: u64,
+        troughs: &Troughs,
+    ) -> PenStatus {
         let needs = pen.needs(&self.animals);
+        let stock = troughs.stock_totals(&pen.cells);
+        let (water_ready, supplied) = Troughs::evaluate_supply(stock, needs);
         let resident = |id| {
             pen.residents
                 .iter()
@@ -392,22 +499,31 @@ impl Wildlife {
             pen.occupied_cell(world, &self.occupied_cells(now), parent.kind)
                 .is_none()
         });
-        Some(PenStatus {
+        PenStatus {
             needs,
-            supplied: troughs.available(&pen.cells, needs),
-            water_ready: troughs.stock_totals(&pen.cells)[0]
-                >= needs.into_iter().fold(0, u16::saturating_add),
+            stock,
+            supplied,
+            water_ready,
             pairing_left: active.map(|pair| PAIR_TICKS - u64::from(pair.fed_ticks)),
             waiting_for_space,
-        })
+        }
     }
 
     fn husbandry_pen_at(&self, cells: BTreeSet<BlockPosition>, now: u64) -> Pen {
+        self.husbandry_pen_with(cells, now, |animal| animal.domesticated)
+    }
+
+    fn husbandry_pen_with(
+        &self,
+        cells: BTreeSet<BlockPosition>,
+        now: u64,
+        mut resident: impl FnMut(&Animal) -> bool,
+    ) -> Pen {
         let residents = self
             .animals
             .iter()
             .enumerate()
-            .filter(|(_, animal)| animal.domesticated && cells.contains(&animal.cell_at(now)))
+            .filter(|(_, animal)| cells.contains(&animal.cell_at(now)) && resident(animal))
             .map(|(index, _)| index)
             .collect();
         Pen { cells, residents }
