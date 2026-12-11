@@ -1,8 +1,8 @@
 use engine_core::CropKind;
 use engine_core::content::{
     APPLE_SAPLING, CAMPFIRE_RACK, CAMPFIRE_RACK_LIT, CUTTING_BOARD, DRY_ADOBE, Item, KILN_CORE,
-    KILN_CORE_DRY, KILN_CORE_FIRED, KILN_CORE_LIT, PLACED_CUP, PLACED_MILK_CUP, block_name,
-    block_state, catalog_items,
+    KILN_CORE_DRY, KILN_CORE_FIRED, KILN_CORE_LIT, PLACED_CUP, PLACED_MILK_CUP, SIEVE, SIEVE_FRAME,
+    block_name, block_state, catalog_items,
 };
 use engine_core::crop_stage_for_block;
 use std::{
@@ -29,6 +29,8 @@ const T0_MODELED_STATES: &[u32] = &[
     KILN_CORE_LIT,
     CAMPFIRE_RACK,
     CAMPFIRE_RACK_LIT,
+    SIEVE_FRAME,
+    SIEVE,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
     Item::KilnCore,
@@ -56,6 +58,10 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::DryJar,
     Item::DryPot,
     Item::FireDrill,
+    Item::Igniter,
+    Item::LeatherStrip,
+    Item::LeatherMesh,
+    Item::SieveFrame,
     Item::CeramicJar,
     Item::CeramicPot,
     Item::CookingRack,

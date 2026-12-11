@@ -1126,7 +1126,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     use crate::guide::{Entry, Method::Processing, Part, Phase, Role::*};
     const SOURCE: &str = "kiln.rs";
     let tinder = Part::options(Input, TINDER, 1);
-    let drill = Part::one(Tool, Item::FireDrill, 1);
+    let drill = Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1);
     let mut shell = Entry::from_rule(
         Processing,
         "Set the kiln walls",

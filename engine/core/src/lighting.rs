@@ -38,7 +38,7 @@ pub fn emission(state: BlockState, lit_furnace: bool) -> u8 {
         TORCH => 14,
         FURNACE | MODULE_SMELTER if lit_furnace => 13,
         LAMP | FIRE => 15,
-        content::CHARCOAL_LIT | content::KILN_CORE_LIT..=content::LAST_BLOCK => 12,
+        content::CHARCOAL_LIT | content::KILN_CORE_LIT..=content::KILN_CORE_LIT_LAST => 12,
         state if content::lit_campfire(state) => 15,
         state if FluidKind::at(state) == Some(FluidKind::Lava) => 15,
         _ => 0,
@@ -55,7 +55,9 @@ fn opacity(state: BlockState) -> u8 {
         | WOOD_SLAB
         | SNOW
         | content::FARM_TABLE
-        | content::STONE_MORTAR => 0,
+        | content::STONE_MORTAR
+        | content::SIEVE_FRAME
+        | content::SIEVE => 0,
         state if content::is_farmland(state) || content::straw_bed(state).is_some() => 0,
         ICE => 1,
         state if content::is_leaves(state) => 1,

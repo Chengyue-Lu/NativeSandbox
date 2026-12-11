@@ -168,7 +168,7 @@ impl CharcoalPit {
                 self.tinder = true;
                 Ok((Consume, "Dry grass loaded in the charcoal pit"))
             }
-            (Stage::Loading, Some(Item::FireDrill)) => {
+            (Stage::Loading, Some(Item::FireDrill | Item::Igniter)) => {
                 if !self.tinder || !Self::has_earth(self.position, world) || !self.accessible(world)
                 {
                     return Err("The pit needs dry grass, earth walls and a clear opening");
@@ -366,7 +366,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 Part::options(Input, PIT_WOOD, count),
                 Part::one(Input, Item::DryGrass, 1),
                 Part::one(Input, Item::Dirt, 1),
-                Part::one(Tool, Item::FireDrill, 1),
+                Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1),
                 Part::one(Product, Item::Charcoal, count),
                 Part::one(Returned, Item::Dirt, 1),
             ],

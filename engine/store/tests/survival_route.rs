@@ -1064,6 +1064,197 @@ fn stone_age_bench_resumes_a_batch_and_stops_when_the_tray_is_full() {
 }
 
 #[test]
+fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
+    use engine_core::content::{CRAFTING_TABLE, SIEVE, SIEVE_FRAME};
+
+    let table_at = BlockPosition([3, 1, 4]);
+    let floor = BlockPosition([6, 0, 4]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = GRASS;
+        }
+    }
+    blocks[table_at.split().1.offset()] = CRAFTING_TABLE;
+    fixture.sections.insert(table_at.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, count) in [
+        (Item::Leather, 1),
+        (Item::StoneKnife, 1),
+        (Item::GrassCord, 1),
+        (Item::Lumber, 3),
+        (Item::Stick, 2),
+        (Item::Gravel, 2),
+    ] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    let look = |game: &mut Game, at: BlockPosition, y: f32| {
+        let mut snapshot = game.snapshot();
+        snapshot.player.feet = [at.0[0] as f32 + 0.5, 1.0, at.0[2] as f32 + 2.75];
+        snapshot.player.vertical_speed = 0.0;
+        snapshot.player.horizontal_motion = [0.0; 2];
+        snapshot.player.yaw = 0.0;
+        snapshot.player.pitch = (y - snapshot.player.eye()[1]).atan2(2.25);
+        *game = Game::restore(snapshot).unwrap();
+        assert_eq!(game.aim().unwrap().block, at);
+    };
+    look(&mut game, table_at, 1.5);
+    let station = CraftingStation::Table(table_at);
+    let guide = engine_core::guide::entries(true, None);
+    let order = |game: &mut Game, item| {
+        let recipe = guide
+            .iter()
+            .filter(|entry| entry.gets(item))
+            .find_map(|entry| entry.transfer_for(station))
+            .unwrap();
+        let apply = |game: &mut Game, action, expected| {
+            self::action(
+                game,
+                SurvivalAction::Inventory { station, action },
+                expected,
+            );
+        };
+        apply(game, SlotAction::FillRecipe(recipe), "");
+        apply(
+            game,
+            SlotAction::Quick(InventorySlot::Result),
+            "Workbench order started",
+        );
+        advance(game, 120);
+        apply(
+            game,
+            SlotAction::Quick(InventorySlot::Result),
+            "Workbench output taken",
+        );
+    };
+    order(&mut game, Item::LeatherStrip);
+    assert_eq!(count(&game, Item::LeatherStrip), 4);
+    let knife = game
+        .survival()
+        .unwrap()
+        .crafting()
+        .grid()
+        .iter()
+        .flatten()
+        .find(|stack| stack.item == Item::StoneKnife)
+        .unwrap();
+    assert_eq!(
+        knife.remaining_durability(),
+        Some(Item::StoneKnife.durability().unwrap() - 1)
+    );
+    order(&mut game, Item::LeatherMesh);
+    order(&mut game, Item::SieveFrame);
+    assert_eq!(count(&game, Item::LeatherStrip), 2);
+
+    look(&mut game, floor, 0.95);
+    let frame_slot = slot(&game, Item::SieveFrame);
+    action(&mut game, SurvivalAction::Place(frame_slot), "Block placed");
+    let sieve = BlockPosition([6, 1, 4]);
+    assert_eq!(game.world().block(sieve), Some(SIEVE_FRAME));
+    look(&mut game, sieve, 1.72);
+    let mesh = slot(&game, Item::LeatherMesh);
+    action(&mut game, SurvivalAction::Load(mesh), "筛网已装上");
+    assert_eq!(game.world().block(sieve), Some(SIEVE));
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    look(&mut game, sieve, 1.72);
+    let gravel = slot(&game, Item::Gravel);
+    let held = Motion {
+        held_slot: Some(gravel),
+        use_held: true,
+        ..Motion::default()
+    };
+    game.step(held, &[Action::Survival(SurvivalAction::Load(gravel))]);
+    assert_eq!(
+        game.survival().unwrap().active_screening(),
+        Some((sieve, Item::Gravel))
+    );
+    for _ in 0..9 {
+        game.step(held, &[]);
+    }
+    advance(&mut game, 1);
+    assert_eq!(count(&game, Item::Gravel), 2);
+    assert_eq!(game.survival().unwrap().active_screening(), None);
+    game.step(held, &[Action::Survival(SurvivalAction::Load(gravel))]);
+    for _ in 0..36 {
+        game.step(held, &[]);
+    }
+    assert_eq!(count(&game, Item::Gravel), 1);
+    assert!(
+        game.survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .any(|drop| drop.stack.item == Item::Pebble)
+    );
+    for _ in 0..36 {
+        game.step(held, &[]);
+    }
+    assert_eq!(count(&game, Item::Gravel), 0);
+    assert_eq!(game.survival().unwrap().active_screening(), None);
+    action(&mut game, SurvivalAction::Load(BAG_SIZE - 1), "筛网已取下");
+    assert_eq!(game.world().block(sieve), Some(SIEVE_FRAME));
+    assert_eq!(count(&game, Item::LeatherMesh), 1);
+
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveDirectItem {
+            item: Item::Flint,
+            count: 1,
+        })],
+    );
+    collect_ground(&mut game, sieve.0, Item::Pebble, 0);
+    look(&mut game, table_at, 1.5);
+    order(&mut game, Item::Igniter);
+    assert_eq!(count(&game, Item::Igniter), 1);
+    assert_eq!(count(&game, Item::Iron), 0);
+    assert_eq!(Item::FireDrill.durability(), Some(8));
+    for (item, count) in [(Item::Stick, 3), (Item::Bark, 1)] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    let camp_floor = BlockPosition([9, 0, 4]);
+    look(&mut game, camp_floor, 0.95);
+    let sticks = slot(&game, Item::Stick);
+    action(&mut game, SurvivalAction::Place(sticks), "Block placed");
+    let camp = BlockPosition([9, 1, 4]);
+    look(&mut game, camp, 1.16);
+    let bark = slot(&game, Item::Bark);
+    let igniter = slot(&game, Item::Igniter);
+    action(
+        &mut game,
+        SurvivalAction::Load(bark),
+        "Campfire tinder added",
+    );
+    action(&mut game, SurvivalAction::Load(igniter), "Campfire lit");
+    assert!(engine_core::content::lit_campfire(
+        game.world().block(camp).unwrap()
+    ));
+    assert_eq!(
+        game.survival().unwrap().inventory().slots()[igniter]
+            .unwrap()
+            .remaining_durability(),
+        Some(63)
+    );
+}
+
+#[test]
 fn retired_farm_table_cannot_be_crafted_placed_or_used() {
     use engine_core::content::FARM_TABLE;
 

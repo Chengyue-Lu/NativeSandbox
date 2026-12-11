@@ -63,7 +63,9 @@ impl Voxel for Cell {
                 | YOUNG_CROP
                 | RIPE_CROP
                 | content::FARM_TABLE
-                | content::STONE_MORTAR,
+                | content::STONE_MORTAR
+                | content::SIEVE_FRAME
+                | content::SIEVE,
             ) => VoxelVisibility::Empty,
             Some(state)
                 if content::is_flower(state)
@@ -1267,6 +1269,8 @@ fn add_special_geometry(
                             FIRE | WILD_GRASS
                                 | content::FARM_TABLE
                                 | content::STONE_MORTAR
+                                | content::SIEVE_FRAME
+                                | content::SIEVE
                                 | FERN
                                 | BUSH
                                 | SEAGRASS
@@ -1294,6 +1298,12 @@ fn add_special_geometry(
                             }
                         }
                         GLASS_PANE => pane(vertices, cells, minimum, base),
+                        content::SIEVE_FRAME | content::SIEVE => {
+                            vertices.extend(sieve_model(special).iter().map(|vertex| Vertex {
+                                position: std::array::from_fn(|i| vertex.position[i] + base[i]),
+                                ..*vertex
+                            }));
+                        }
                         content::FARM_TABLE => {
                             vertices.extend(farm_table_model().iter().map(|vertex| Vertex {
                                 position: std::array::from_fn(|i| vertex.position[i] + base[i]),
@@ -2043,6 +2053,44 @@ fn cube_instance(
         tilt: [0.0; 2],
         illumination: 0,
     }
+}
+
+pub(crate) fn screening_particles(
+    at: BlockPosition,
+    material: BlockState,
+    tick: u64,
+    blend: f32,
+    progress: f32,
+    point_light: impl Fn([f32; 3]) -> u32,
+) -> impl Iterator<Item = EntityInstance> {
+    let [x, y, z] = at.0.map(|axis| axis as f32);
+    let time = (tick % 120) as f32 + blend;
+    let shake = (time * std::f32::consts::PI / 3.0).sin() * 0.035;
+    let grain_count = (12.0 - 8.0 * progress).ceil() as usize;
+    let pile_light = point_light([x + 0.5, y + 0.81, z + 0.5]);
+    let pile = (0..grain_count).map(move |index| {
+        let column = (index * 5) % 12;
+        let edge = 0.0625 + (column % 3) as f32 * 0.015625;
+        let center = [
+            x + 0.34 + (column % 4) as f32 * 0.106 + shake,
+            y + 0.75 + edge * 0.5,
+            z + 0.33 + (column / 4) as f32 * 0.145,
+        ];
+        let mut particle = cube_instance(center, edge, material, -1.0, [1.0, 0.0]);
+        particle.illumination = pile_light;
+        particle
+    });
+    pile.chain((0..4).map(move |grain| {
+        let fall = ((time + grain as f32 * 3.0) / 12.0).fract();
+        let center = [
+            x + 0.36 + grain as f32 * 0.09,
+            y + 0.70 - fall * fall * 0.68,
+            z + if grain % 2 == 0 { 0.40 } else { 0.60 },
+        ];
+        let mut particle = cube_instance(center, 0.035, material, -1.0, [1.0, 0.0]);
+        particle.illumination = point_light(center);
+        particle
+    }))
 }
 
 fn drop_bob(phase: f32, fraction: f32, sprite: bool) -> f32 {
@@ -2800,6 +2848,42 @@ impl MountedFoodMeshes {
             .find(|(entry, _)| *entry == item)
             .map_or(&[], |(_, vertices)| vertices.as_slice())
     }
+}
+
+pub(crate) fn sieve_model(state: BlockState) -> &'static [Vertex] {
+    static MODELS: OnceLock<[Vec<Vertex>; 2]> = OnceLock::new();
+    &MODELS.get_or_init(|| {
+        [content::SIEVE_FRAME, content::SIEVE].map(|state| {
+            let layer = crate::materials::face_layer(state, 0);
+            if crate::visual_assets::world_model(state).is_some() {
+                return bound_model_or_box(
+                    state,
+                    layer,
+                    [0.0625, 0.0, 0.0625],
+                    [0.9375, 0.8125, 0.9375],
+                );
+            }
+            // Simple preview geometry for development before the studio assets land.
+            let mut mesh = Vec::new();
+            let mut piece = |lo, hi| cuboid(&mut mesh, lo, hi, |_| true, |_| layer);
+            for x in [0.0625, 0.8125] {
+                for z in [0.0625, 0.8125] {
+                    piece([x, 0.0, z], [x + 0.125, 0.75, z + 0.125]);
+                }
+                piece([x, 0.6875, 0.0625], [x + 0.125, 0.8125, 0.9375]);
+            }
+            for z in [0.0625, 0.8125] {
+                piece([0.1875, 0.6875, z], [0.8125, 0.8125, z + 0.125]);
+            }
+            if state == content::SIEVE {
+                for p in [0.25, 0.375, 0.5, 0.625, 0.75] {
+                    piece([p, 0.71875, 0.1875], [p + 0.015625, 0.75, 0.8125]);
+                    piece([0.1875, 0.71875, p], [0.8125, 0.75, p + 0.015625]);
+                }
+            }
+            mesh
+        })
+    })[usize::from(state == content::SIEVE)]
 }
 
 pub(crate) fn farm_table_model() -> &'static [Vertex] {

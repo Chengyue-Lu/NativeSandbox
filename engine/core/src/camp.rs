@@ -460,7 +460,7 @@ impl Campfire {
                 self.tinder = Some(item);
                 Ok((Consume, "Campfire tinder added"))
             }
-            Item::FireDrill => {
+            Item::FireDrill | Item::Igniter => {
                 if self.lit || self.fuel == 0 || self.tinder.is_none() {
                     return Err("The unlit pile needs fuel and tinder");
                 }
@@ -706,7 +706,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         vec![
             Part::one(Input, Item::Stick, PILE_STICKS),
             Part::options(Input, TINDER, 1),
-            Part::one(Tool, Item::FireDrill, 1),
+            Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1),
         ],
     );
     fire.note = "在有支撑的地面堆木棍，放引火料后用引火具点燃。";

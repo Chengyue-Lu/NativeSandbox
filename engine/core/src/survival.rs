@@ -155,8 +155,11 @@ struct TimedHandwork {
 }
 
 impl TimedHandwork {
-    fn recipe(input: BlockState) -> Option<(BlockState, u16, &'static str)> {
+    fn recipe(input: BlockState, held: Item) -> Option<(BlockState, u16, &'static str)> {
         match input {
+            crate::content::SIEVE => {
+                crate::sieve::recipe(held).map(|rule| (input, rule.ticks, "筛分中"))
+            }
             LOG => Some((STRIPPED_LOG, 40, "Peeling log")),
             BIRCH_LOG => Some((STRIPPED_BIRCH_LOG, 40, "Peeling log")),
             STRIPPED_LOG | STRIPPED_BIRCH_LOG => {
@@ -687,17 +690,28 @@ impl Survival {
         slot: HeldSlot,
         tick: u64,
     ) -> &'static str {
-        let (_, duration, label) = TimedHandwork::recipe(state).expect("validated handwork target");
+        let tool = self
+            .held(slot)
+            .expect("validated handwork tool or material");
+        let (_, duration, label) =
+            TimedHandwork::recipe(state, tool.item).expect("validated handwork target");
         self.handwork = Some(TimedHandwork {
             position: hit.block,
             input: state,
             face: hit.face,
-            tool: self.held(slot).expect("validated handwork tool"),
+            tool,
             slot,
             started: tick,
             duration,
         });
         label
+    }
+
+    pub fn active_screening(&self) -> Option<(BlockPosition, Item)> {
+        let work = self
+            .handwork
+            .filter(|work| work.input == crate::content::SIEVE)?;
+        Some((work.position, work.tool.item))
     }
 
     pub fn drying_ware_progress(&self, position: BlockPosition) -> Option<f32> {
@@ -1053,7 +1067,7 @@ impl Survival {
             return self.take_kiln_output(index);
         }
         let result = match selected {
-            Some(Item::FireDrill) => {
+            Some(Item::FireDrill | Item::Igniter) => {
                 let message = kiln.ignite()?;
                 sounds.push(WorldSound {
                     position: kiln.center,
@@ -3198,6 +3212,70 @@ impl Survival {
         Ok(trial)
     }
 
+    fn use_sieve(
+        &mut self,
+        state: BlockState,
+        slot: HeldSlot,
+        hit: RayHit,
+        tick: u64,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        use crate::content::{SIEVE, SIEVE_FRAME};
+        let item = self.held(slot).map(|stack| stack.item);
+        let (state, message) = match (state, item) {
+            (SIEVE_FRAME, Some(Item::LeatherMesh)) => {
+                Stack::take_from(self.held_mut(slot), 1);
+                (SIEVE, "筛网已装上")
+            }
+            (SIEVE, None) => {
+                if self.inventory.deposit(Stack::new(Item::LeatherMesh, 1)) != 0 {
+                    return Err("背包没有空间收回筛网");
+                }
+                (SIEVE_FRAME, "筛网已取下")
+            }
+            (SIEVE, Some(input)) if crate::sieve::recipe(input).is_some() => {
+                if self.handwork.is_some_and(|work| {
+                    work.input == SIEVE && work.position == hit.block && work.slot == slot
+                }) {
+                    return Ok("筛分中");
+                }
+                return Ok(self.begin_handwork(hit, state, slot, tick));
+            }
+            (SIEVE_FRAME, _) => return Err("先装上皮革筛网"),
+            _ => return Err("持可筛的物料按住右键"),
+        };
+        self.rules.apply(
+            world,
+            changed,
+            &[BlockEdit {
+                position: hit.block,
+                state,
+            }],
+        );
+        Ok(message)
+    }
+
+    fn finish_screening(&mut self, work: TimedHandwork, tick: u64) {
+        let rule = crate::sieve::recipe(work.tool.item).expect("a screening job has a recipe");
+        let [x, y, z] = work.position.0;
+        let roll = hash(self.seed ^ self.drop_sequence ^ y as u64, x, z);
+        Stack::take_from(self.held_mut(work.slot), 1);
+        for stack in rule.drops(roll).into_iter().flatten() {
+            self.spawn_drop(work.position, stack, 8);
+        }
+        if let Some(tool) = self
+            .held(work.slot)
+            .filter(|stack| stack.item == work.tool.item)
+        {
+            self.handwork = Some(TimedHandwork {
+                tool,
+                started: tick,
+                ..work
+            });
+        }
+    }
+
     fn interact(
         &mut self,
         slot: HeldSlot,
@@ -3229,6 +3307,11 @@ impl Survival {
         }
         if let Ok(index) = self.campfire_index(hit.block) {
             return self.use_campfire(index, slot, world, changed, sounds);
+        }
+        if let Some(state @ (crate::content::SIEVE_FRAME | crate::content::SIEVE)) =
+            world.block(hit.block)
+        {
+            return self.use_sieve(state, slot, hit, tick, world, changed);
         }
         if let Some(state) = world
             .block(hit.block)
@@ -3299,7 +3382,7 @@ impl Survival {
             && let Some(tool) = self.held(slot)
             && matches!(tool.item, Item::CrudeStoneTool | Item::StoneAxe)
             && let Some(state) = block
-            && let Some((result, _, _)) = TimedHandwork::recipe(state)
+            && let Some((result, _, _)) = TimedHandwork::recipe(state, tool.item)
         {
             if result != crate::content::CRAFTING_TABLE && !self.placed_logs.contains(&hit.block) {
                 return Err("Chop the log and place it down before peeling");
@@ -3508,6 +3591,7 @@ impl Survival {
             || crate::content::is_cutting_board(state)
             || state == crate::content::CERAMIC_JAR
             || state == crate::content::STONE_MORTAR
+            || state == crate::content::SIEVE_FRAME
             || held.item == Item::KilnCore
             || crate::content::waymarker_direction(state).is_some()
             || wood_pile)
@@ -4316,7 +4400,11 @@ impl Survival {
             return;
         }
         self.handwork = None;
-        let Some((state, _, _)) = TimedHandwork::recipe(work.input) else {
+        if work.input == crate::content::SIEVE {
+            self.finish_screening(work, next_tick);
+            return;
+        }
+        let Some((state, _, _)) = TimedHandwork::recipe(work.input, work.tool.item) else {
             return;
         };
         if let Some(raw) = crate::content::cutting_board_input(work.input) {
@@ -4768,6 +4856,12 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     if crate::content::waymarker_direction(state).is_some() {
         return Ok(vec![Stack::new(Item::StoneWaymarker, 1)]);
     }
+    if state == crate::content::SIEVE {
+        return Ok(vec![
+            Stack::new(Item::SieveFrame, 1),
+            Stack::new(Item::LeatherMesh, 1),
+        ]);
+    }
     if crate::content::is_cutting_board(state) {
         let mut drops = vec![Stack::new(Item::CuttingBoard, 1)];
         drops.extend(crate::content::cutting_board_input(state).map(|raw| Stack::new(raw, 1)));
@@ -4954,8 +5048,9 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
     peel.variants = wood_variants
         .into_iter()
         .map(|(wood, peeled)| {
-            let (_, ticks, _) = TimedHandwork::recipe(wood.block().expect("raw log block"))
-                .expect("peeling handwork");
+            let (_, ticks, _) =
+                TimedHandwork::recipe(wood.block().expect("raw log block"), Item::CrudeStoneTool)
+                    .expect("peeling handwork");
             Variant {
                 input: vec![wood],
                 output: Stack::new(peeled, 1),
@@ -4974,7 +5069,8 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             Part::one(Product, Item::CraftingTable, 1),
         ],
     );
-    let (_, ticks, _) = TimedHandwork::recipe(STRIPPED_LOG).expect("workbench handwork");
+    let (_, ticks, _) =
+        TimedHandwork::recipe(STRIPPED_LOG, Item::CrudeStoneTool).expect("workbench handwork");
     carve.ticks = Some(ticks);
     carve.note = "用工具对准去皮木段并按住右键，在原地雕成工作台。";
     for crop in CropKind::ALL {
@@ -5157,7 +5253,8 @@ mod tests {
         assert!(peel.gets(Item::Bark));
         for variant in &peel.variants {
             let (output, ticks, _) =
-                TimedHandwork::recipe(variant.input[0].block().unwrap()).unwrap();
+                TimedHandwork::recipe(variant.input[0].block().unwrap(), Item::CrudeStoneTool)
+                    .unwrap();
             assert_eq!(variant.output.block(), Some(output));
             assert_eq!(variant.ticks, ticks);
         }

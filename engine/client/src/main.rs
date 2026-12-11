@@ -1112,6 +1112,19 @@ impl App {
         ));
         let mut drops = self.game.survival().map_or_else(Vec::new, |mode| {
             let mut instances = mesh::entities(mode.drops(), mode.projectiles(), blend);
+            if let Some((at, material)) = mode.active_screening()
+                && let Some(block) = material.block()
+                && let Some(progress) = mode.handwork_progress(at, self.game.tick())
+            {
+                instances.extend(mesh::screening_particles(
+                    at,
+                    block,
+                    self.game.tick(),
+                    blend,
+                    progress,
+                    |point| loaded.renderer.point_light(point).packed(),
+                ));
+            }
             instances.extend(mesh::animal_entities(
                 mode.animals(),
                 camera,
@@ -2537,6 +2550,7 @@ impl App {
             STONE_MORTAR => Item::StoneMortar,
             FURNACE => Item::Furnace,
             state if is_cutting_board(state) => Item::CuttingBoard,
+            engine_core::content::SIEVE_FRAME | engine_core::content::SIEVE => Item::SieveFrame,
             CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_COVER | CHARCOAL_EXPOSED => Item::Charcoal,
             _ => return None,
         };
@@ -2819,6 +2833,10 @@ impl App {
             && target.is_some_and(|(_, state)| {
                 engine_core::content::is_campfire(state)
                     || engine_core::content::is_cutting_board(state)
+                    || matches!(
+                        state,
+                        engine_core::content::SIEVE_FRAME | engine_core::content::SIEVE
+                    )
                     || engine_core::fence::Gate::at(state).is_some()
                     || engine_core::content::is_charcoal_pit(state)
                     || state == engine_core::content::CERAMIC_JAR
@@ -4189,10 +4207,10 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
 }
 
 fn kiln_hand(main: Option<Item>, off: Option<Item>, sneaking: bool) -> Option<Hand> {
-    if main == Some(Item::FireDrill) {
+    if matches!(main, Some(Item::FireDrill | Item::Igniter)) {
         return Some(Hand::Main);
     }
-    if off == Some(Item::FireDrill) && (!sneaking || main.is_none()) {
+    if matches!(off, Some(Item::FireDrill | Item::Igniter)) && (!sneaking || main.is_none()) {
         return Some(Hand::Off);
     }
     if !sneaking {

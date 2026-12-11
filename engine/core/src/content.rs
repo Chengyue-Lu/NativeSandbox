@@ -206,7 +206,10 @@ pub const KILN_CORE: BlockState = DRY_ADOBE + 1;
 pub const KILN_CORE_DRY: BlockState = KILN_CORE + 4;
 pub const KILN_CORE_FIRED: BlockState = KILN_CORE_DRY + 4;
 pub const KILN_CORE_LIT: BlockState = KILN_CORE_FIRED + 4;
-pub const LAST_BLOCK: BlockState = KILN_CORE_LIT + 3;
+pub const KILN_CORE_LIT_LAST: BlockState = KILN_CORE_LIT + 3;
+pub const SIEVE_FRAME: BlockState = KILN_CORE_LIT_LAST + 1;
+pub const SIEVE: BlockState = SIEVE_FRAME + 1;
+pub const LAST_BLOCK: BlockState = SIEVE;
 
 pub fn kiln_core(state: BlockState) -> Option<(BlockState, usize)> {
     let index = state.checked_sub(KILN_CORE)?;
@@ -486,6 +489,8 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:kiln_core_lit_east",
     "sandbox:kiln_core_lit_south",
     "sandbox:kiln_core_lit_west",
+    "sandbox:sieve_frame",
+    "sandbox:sieve",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -628,6 +633,7 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
     match state {
         WOOD_SLAB => [0.0, 0.5],
         STONE_MORTAR => [0.0, 0.625],
+        SIEVE_FRAME | SIEVE => [0.0, 0.875],
         WOODEN_BOX => WOODEN_BOX_BOUNDS.map(|corner| corner[1]),
         SNOW => [0.0, 0.125],
         FARMLAND | FARMLAND_DAMP..=DEGRADED_FARMLAND_MAX => [0.0, 0.9375],
@@ -666,6 +672,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         _ if is_flower(state) || is_sapling(state) => [[0.1, 0.0, 0.1], [0.9, 0.85, 0.9]],
         TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
         WOODEN_BOX => WOODEN_BOX_BOUNDS,
+        SIEVE_FRAME | SIEVE => [[0.0625, 0.0, 0.0625], [0.9375, 0.875, 0.9375]],
         PLACED_CUP..=PLACED_MILK_CUP => [
             [4.0 / 16.0, 0.0, 5.0 / 16.0],
             [14.0 / 16.0, 5.0 / 16.0, 11.0 / 16.0],
@@ -802,9 +809,8 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         IRON_ORE | COAL_ORE => 90_u16.div_ceil(pick_speed),
         FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
         LOG | BIRCH_LOG | STRIPPED_LOG | STRIPPED_BIRCH_LOG => 60_u16.div_ceil(axe_speed),
-        PLANKS | BIRCH_PLANKS | WOOD_SLAB | CRAFTING_TABLE | FARM_TABLE | BARREL | WOODEN_BOX => {
-            45_u16.div_ceil(axe_speed)
-        }
+        PLANKS | BIRCH_PLANKS | WOOD_SLAB | CRAFTING_TABLE | FARM_TABLE | BARREL | WOODEN_BOX
+        | SIEVE_FRAME | SIEVE => 45_u16.div_ceil(axe_speed),
         DIRT
         | GRASS
         | FARMLAND
@@ -1053,6 +1059,9 @@ items! {
     FenceGate => ("sandbox:fence_gate", Building),
     StoneHammer => ("sandbox:stone_hammer", Tool),
     StoneChisel => ("sandbox:stone_chisel", Tool),
+    LeatherStrip => ("sandbox:leather_strip", Material),
+    LeatherMesh => ("sandbox:leather_mesh", Material),
+    SieveFrame => ("sandbox:sieve_frame", Workstation),
     StoneWaymarker => ("sandbox:stone_waymarker", Building),
     StoneMortar => ("sandbox:stone_mortar", Workstation),
     CoarseFlour => ("sandbox:coarse_flour", Material),
@@ -1114,7 +1123,7 @@ impl Item {
             Self::Hopper => "Hopper",
             Self::LavaBucket => "Lava bucket",
             Self::Cobblestone => "Cobblestone",
-            Self::Igniter => "Igniter",
+            Self::Igniter => "Flint striker",
             Self::Stick => "Stick",
             Self::WoodPick => "Wood pickaxe",
             Self::StonePick => "Stone pickaxe",
@@ -1235,6 +1244,9 @@ impl Item {
             Self::DryJar => "Dry clay jar",
             Self::DryPot => "Dry cooking pot",
             Self::FireDrill => "Fire drill",
+            Self::LeatherStrip => "Leather strip",
+            Self::LeatherMesh => "Leather mesh",
+            Self::SieveFrame => "Sieve frame",
             Self::FiredAdobe => "Hardened adobe",
             Self::CeramicJar => "Clay jar",
             Self::CeramicPot => "Ceramic cooking pot",
@@ -1347,6 +1359,7 @@ impl Item {
             Self::RefractoryBrick => Some(REFRACTORY_BRICKS),
             Self::FarmTable => Some(FARM_TABLE),
             Self::CuttingBoard => Some(CUTTING_BOARD),
+            Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),
             Self::StoneWaymarker => Some(WAYMARKER_NORTH),
@@ -1413,7 +1426,7 @@ impl Item {
             Self::CrudeStoneTool => Some(24),
             Self::StoneKnife | Self::StoneFishingSpear | Self::StoneChisel => Some(32),
             Self::StoneHammer => Some(48),
-            Self::FireDrill => Some(24),
+            Self::FireDrill => Some(8),
             Self::Shears => Some(238),
             Self::StonePick | Self::StoneAxe | Self::StoneShovel | Self::Hoe => Some(131),
             _ => None,
@@ -1692,10 +1705,15 @@ impl<'de> Deserialize<'de> for Stack {
                 "item attributes must come from one representation",
             ));
         }
+        let mut attributes = stack.attributes.unwrap_or(stack.old_attributes);
+        // Old drills whose wear exceeds the new limit load with one strike left.
+        if stack.item == Item::FireDrill && (8..24).contains(&attributes.damage) {
+            attributes.damage = Item::FireDrill.durability().unwrap() - 1;
+        }
         Ok(Self {
             item: stack.item,
             count: stack.count,
-            attributes: stack.attributes.unwrap_or(stack.old_attributes),
+            attributes,
         })
     }
 }
@@ -2191,7 +2209,7 @@ const RECIPES: [Recipe; 20] = [
         remainders: &[],
     },
     Recipe {
-        ingredients: &[Stack::new(Item::Iron, 1), Stack::new(Item::Coal, 1)],
+        ingredients: &[Stack::new(Item::Flint, 1), Stack::new(Item::Pebble, 1)],
         result: Stack::new(Item::Igniter, 1),
         remainders: &[],
     },

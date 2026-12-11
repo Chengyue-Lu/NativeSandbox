@@ -339,6 +339,9 @@ fn probe_item(state: BlockState) -> Option<Item> {
     if engine_core::content::WoodSpecies::from_lumber_block(state).is_some() {
         return Some(Item::Lumber);
     }
+    if state == engine_core::content::SIEVE {
+        return Some(Item::SieveFrame);
+    }
     static BLOCK_ITEMS: std::sync::OnceLock<Vec<Option<Item>>> = std::sync::OnceLock::new();
     let items = BLOCK_ITEMS.get_or_init(|| {
         let mut items = vec![None; engine_core::content::LAST_BLOCK as usize + 1];
@@ -362,6 +365,8 @@ fn probe_block_name(state: BlockState) -> &'static str {
     }
     match state {
         OUTPUT_BIN => "箱子",
+        block::SIEVE_FRAME => "空筛架",
+        block::SIEVE => "手筛",
         block::LEAVES => "橡树树叶",
         block::BIRCH_LEAVES => "白桦树叶",
         block::SPRUCE_LEAVES => "云杉树叶",
@@ -2809,6 +2814,7 @@ impl Canvas {
         static WOODEN_BOX: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static STRAW_BED: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static FARM_TABLE: OnceLock<Vec<HudVertex>> = OnceLock::new();
+        static SIEVE_FRAME: OnceLock<Vec<HudVertex>> = OnceLock::new();
         const BLOCK_STATES: usize = engine_core::content::LAST_BLOCK as usize + 1;
         static BOUND_ICONS: [OnceLock<Vec<HudVertex>>; BLOCK_STATES] =
             [const { OnceLock::new() }; BLOCK_STATES];
@@ -2877,6 +2883,15 @@ impl Canvas {
                     crate::mesh::straw_bed_inventory_model,
                     engine_core::content::vertical_bounds(state)[1],
                     &STRAW_BED,
+                );
+                return;
+            }
+            engine_core::content::SIEVE_FRAME => {
+                self.custom_block_icon(
+                    [x, y, size],
+                    || crate::mesh::sieve_model(state),
+                    engine_core::content::vertical_bounds(state)[1],
+                    &SIEVE_FRAME,
                 );
                 return;
             }

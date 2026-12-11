@@ -147,7 +147,11 @@ pub struct BenchWork {
 
 pub(crate) fn work_ticks(item: Item) -> u16 {
     match item {
-        Item::Lumber | Item::Stick | Item::StrippedLog | Item::StrippedBirchLog => 40,
+        Item::Lumber
+        | Item::Stick
+        | Item::StrippedLog
+        | Item::StrippedBirchLog
+        | Item::LeatherStrip => 40,
         Item::OutputBin | Item::StrawBed | Item::StoneMortar => 120,
         Item::FarmTable => 120, // Duration of an order saved before retirement.
         Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox => 80,
@@ -582,6 +586,18 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             ingredients: &[One(Leather), One(Leather), One(GrassCord)],
             output: Stack::new(SeedBag, 1),
         },
+        ShapelessRecipe {
+            ingredients: &[One(Leather), One(StoneKnife)],
+            output: Stack::new(LeatherStrip, 4),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(LeatherStrip), One(LeatherStrip), One(GrassCord)],
+            output: Stack::new(LeatherMesh, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(Flint), One(Pebble)],
+            output: Stack::new(Igniter, 1),
+        },
     ]
 };
 
@@ -615,6 +631,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
         1,
     ),
     sample(&[b"##", b"& "], Item::Lumber, Item::CuttingBoard, 1),
+    sample(&[b"###", b"| |"], Item::Lumber, Item::SieveFrame, 1),
     sample(&[b"#|#", b"#|#"], Item::Lumber, Item::WoodFence, 3),
     sample(&[b"|#|", b"|#|"], Item::Lumber, Item::FenceGate, 1),
     sample(&[b" r ", b"&|&", b" | "], Item::Stone, Item::StoneHammer, 1),
@@ -1445,8 +1462,10 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
         (
             Item::Lumber | Item::Stick | Item::StrippedLog | Item::StrippedBirchLog,
             Item::CrudeStoneTool | Item::StoneAxe
-        ) | (Item::Cup | Item::Bowl, Item::StoneKnife)
-            | (Item::Pebble, Item::StoneHammer)
+        ) | (
+            Item::Cup | Item::Bowl | Item::LeatherStrip,
+            Item::StoneKnife
+        ) | (Item::Pebble, Item::StoneHammer)
             | (Item::StoneWaymarker, Item::StoneChisel)
     )
 }

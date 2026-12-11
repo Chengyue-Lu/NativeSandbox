@@ -23,6 +23,7 @@ mod player;
 mod player_status;
 mod projectile;
 mod rest;
+mod sieve;
 mod signals;
 mod simulation;
 mod smelting;
