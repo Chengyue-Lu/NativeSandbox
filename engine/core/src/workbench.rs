@@ -444,9 +444,30 @@ impl BenchWork {
                 .output
                 .is_none_or(|stack| stack.valid() && stack.can_merge(self.result))
             && self.elapsed < self.duration()
-            && (self.remaining == 0
-                || self.retired_recipe()
-                || self.inputs.result(self.station()) == Some(self.result))
+            && (self.remaining == 0 || self.retired_recipe() || self.matches_saved_recipe())
+    }
+
+    fn matches_saved_recipe(&self) -> bool {
+        if self.inputs.result(self.station()) == Some(self.result) {
+            return true;
+        }
+        if !matches!(
+            self.result.item,
+            Item::WetAdobe | Item::WetPot | Item::WetBrick
+        ) {
+            return false;
+        }
+        // Orders accepted before the sieve requirement already reserved their sand.
+        let mut inputs = self.inputs.clone();
+        for stack in inputs
+            .grid
+            .iter_mut()
+            .flatten()
+            .filter(|stack| stack.item == Item::Sand)
+        {
+            *stack = Stack::new(Item::SievedSand, stack.count);
+        }
+        inputs.result(self.station()) == Some(self.result)
     }
 }
 
@@ -571,15 +592,15 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: Stack::new(CrudeStoneTool, 1),
         },
         ShapelessRecipe {
-            ingredients: &[One(Clay), One(Clay), One(Sand)],
+            ingredients: &[One(Clay), One(Clay), One(SievedSand)],
             output: Stack::new(WetPot, 1),
         },
         ShapelessRecipe {
-            ingredients: &[One(Dirt), One(Sand), WOODEN_WATER_CUP],
+            ingredients: &[One(Dirt), One(SievedSand), WOODEN_WATER_CUP],
             output: Stack::new(WetAdobe, 2),
         },
         ShapelessRecipe {
-            ingredients: &[One(Clay), One(Sand)],
+            ingredients: &[One(Clay), One(SievedSand)],
             output: Stack::new(WetBrick, 2),
         },
         ShapelessRecipe {
@@ -1593,7 +1614,7 @@ mod tests {
             .find_map(|entry| entry.transfer_for(station))
             .unwrap();
         craft.grid[0] = Some(Stack::new(Item::GrassFiber, 4));
-        for stack in [Stack::new(Item::Sand, 2), Stack::new(Item::Dirt, 2)] {
+        for stack in [Stack::new(Item::SievedSand, 2), Stack::new(Item::Dirt, 2)] {
             assert_eq!(bag.deposit(stack), 0);
         }
         let before = (craft.clone(), bag.clone());
@@ -1738,11 +1759,34 @@ mod tests {
     }
 
     #[test]
+    fn a_preexisting_adobe_order_can_finish_after_sand_screening_is_required() {
+        let mut grid = CraftingInventory::default();
+        grid.begin_stone_age();
+        for (index, item) in [Item::Dirt, Item::SievedSand, Item::WaterCup]
+            .into_iter()
+            .enumerate()
+        {
+            grid.grid[index] = Some(Stack::new(item, 1));
+        }
+        let mut order = BenchWork::submit(BlockPosition([1, 1, 1]), &mut grid, false).unwrap();
+        order.inputs.grid[1] = Some(Stack::new(Item::Sand, 1));
+        assert!(order.valid());
+        for _ in 0..order.duration() {
+            order.tick();
+        }
+        assert_eq!(order.output, Some(Stack::new(Item::WetAdobe, 2)));
+    }
+
+    #[test]
     fn mixing_adobe_returns_only_the_cups_used_by_finished_batches() {
         let at = BlockPosition([1, 1, 1]);
         let mut grid = CraftingInventory::default();
         grid.begin_stone_age();
-        for (i, item) in [(0, Item::Dirt), (1, Item::Sand), (4, Item::WaterCup)] {
+        grid.grid[0] = Some(Stack::new(Item::Dirt, 1));
+        grid.grid[1] = Some(Stack::new(Item::Sand, 1));
+        grid.grid[4] = Some(Stack::new(Item::WaterCup, 1));
+        assert!(grid.result(CraftingStation::Table(at)).is_none());
+        for (i, item) in [(0, Item::Dirt), (1, Item::SievedSand), (4, Item::WaterCup)] {
             grid.grid[i] = Some(Stack::new(item, 2));
         }
         let mut work = BenchWork::submit(at, &mut grid, true).unwrap();
@@ -1773,7 +1817,11 @@ mod tests {
     fn adobe_output_leaves_its_empty_cup_in_the_original_grid_cell() {
         let mut grid = CraftingInventory::default();
         grid.begin_stone_age();
-        for (i, item) in [(1, Item::Dirt), (3, Item::Sand), (7, Item::BoiledWaterCup)] {
+        for (i, item) in [
+            (1, Item::Dirt),
+            (3, Item::SievedSand),
+            (7, Item::BoiledWaterCup),
+        ] {
             grid.grid[i] = Some(Stack::new(item, 1));
         }
         let mut work = BenchWork::submit(BlockPosition([1, 1, 1]), &mut grid, false).unwrap();

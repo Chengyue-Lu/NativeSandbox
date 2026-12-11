@@ -1087,6 +1087,8 @@ fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
         (Item::Lumber, 3),
         (Item::Stick, 2),
         (Item::Gravel, 2),
+        (Item::Sand, 1),
+        (Item::CoarseDirt, 1),
     ] {
         game.step(
             Motion::default(),
@@ -1169,6 +1171,35 @@ fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
     look(&mut game, sieve, 1.72);
+    for input in [Item::Sand, Item::CoarseDirt] {
+        let input_slot = slot(&game, input);
+        let held = Motion {
+            held_slot: Some(input_slot),
+            use_held: true,
+            ..Motion::default()
+        };
+        game.step(held, &[Action::Survival(SurvivalAction::Load(input_slot))]);
+        for _ in 0..30 {
+            game.step(held, &[]);
+        }
+        assert_eq!(count(&game, input), 0);
+    }
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .filter(|drop| drop.stack.item == Item::SievedSand)
+            .count(),
+        2
+    );
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .achieved(engine_core::StoneAgeTask::ScreenSand)
+    );
     let gravel = slot(&game, Item::Gravel);
     let held = Motion {
         held_slot: Some(gravel),
@@ -1243,6 +1274,13 @@ fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
         "Campfire tinder added",
     );
     action(&mut game, SurvivalAction::Load(igniter), "Campfire lit");
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .achieved(engine_core::StoneAgeTask::FlintIgnition)
+    );
     assert!(engine_core::content::lit_campfire(
         game.world().block(camp).unwrap()
     ));
@@ -1758,7 +1796,8 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         assert_eq!(count(&game, fired_vessel), 0);
         wait(&mut game, 120);
         assert_eq!(progress(&game).first_pottery, Some(kiln_center));
-        assert_eq!(progress(&game).complete(), sow_first);
+        assert!(progress(&game).complete());
+        assert_eq!(progress(&game).first_sown.is_some(), sow_first);
         assert_eq!(count(&game, fired_vessel), 0);
         store.save(&game).unwrap();
         let mut game = store.load().unwrap().unwrap();

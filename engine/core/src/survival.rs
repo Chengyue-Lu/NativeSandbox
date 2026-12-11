@@ -334,10 +334,18 @@ pub enum StoneAgeTask {
     SeedSaving = 12,
     FruitPlate = 13,
     Crossbreeding = 14,
+    ScreenSand = 15,
+    GatherSeed = 16,
+    HarvestCrop = 17,
+    ScreenGravel = 18,
+    FlintIgnition = 19,
 }
 
 impl StoneAgeTask {
-    pub const ALL: [Self; 12] = [
+    pub const T0_REQUIRED: [Self; 4] =
+        [Self::Tool, Self::Workbench, Self::ScreenSand, Self::Pottery];
+
+    pub const ALL: [Self; 17] = [
         Self::Tool,
         Self::Workbench,
         Self::Water,
@@ -350,9 +358,14 @@ impl StoneAgeTask {
         Self::Pen,
         Self::Charcoal,
         Self::Refractory,
+        Self::ScreenSand,
+        Self::GatherSeed,
+        Self::HarvestCrop,
+        Self::ScreenGravel,
+        Self::FlintIgnition,
     ];
 
-    pub(crate) const fn bit(self) -> u16 {
+    pub(crate) const fn bit(self) -> u32 {
         1 << (self as u8)
     }
 }
@@ -394,10 +407,22 @@ pub struct StoneAgeProgress {
     pub first_seed_trip: Option<SeedTrip>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     seed_sources: Vec<SeedTrip>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    favorites: u16,
+    #[serde(default, skip_serializing_if = "is_zero_mask")]
+    favorites: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_screened_sand: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_screened_gravel: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_harvest: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_flint_ignition: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "is_zero")]
     intro_read: u16,
+}
+
+fn is_zero_mask(mask: &u32) -> bool {
+    *mask == 0
 }
 
 fn is_zero(value: &u16) -> bool {
@@ -410,7 +435,7 @@ impl StoneAgeProgress {
     }
 
     pub fn complete(&self) -> bool {
-        self.first_sown.is_some() && self.first_pottery.is_some()
+        self.first_pottery.is_some()
     }
 
     pub fn achieved(&self, task: StoneAgeTask) -> bool {
@@ -431,10 +456,15 @@ impl StoneAgeProgress {
             SeedSaving => self.first_saved_seed.is_some(),
             FruitPlate => self.first_fruit_plate.is_some(),
             Crossbreeding => self.first_crossbreeding.is_some(),
+            ScreenSand => self.first_screened_sand.is_some(),
+            GatherSeed => self.foraged_seed().is_some(),
+            HarvestCrop => self.first_harvest.is_some(),
+            ScreenGravel => self.first_screened_gravel.is_some(),
+            FlintIgnition => self.first_flint_ignition.is_some(),
         }
     }
 
-    pub(crate) fn completion_mask(&self) -> u16 {
+    pub(crate) fn completion_mask(&self) -> u32 {
         StoneAgeTask::ALL
             .into_iter()
             .filter(|&task| self.achieved(task))
@@ -1990,7 +2020,7 @@ impl Survival {
             && self.seed_observations.iter().all(|entry| {
                 entry.line.valid() && entry.harvests > 0 && (1..=2).contains(&entry.largest_yield)
             })
-            && self.stone_age_progress.favorites >> (StoneAgeTask::Crossbreeding as u8 + 1) == 0
+            && self.stone_age_progress.favorites >> (StoneAgeTask::FlintIgnition as u8 + 1) == 0
             && self.stone_age_progress.seed_sources.len() <= CropKind::ALL.len()
             && (self.stone_age_progress.first_seed_trip.is_none()
                 || self.stone_age_progress.seed_sources.is_empty())
@@ -2249,7 +2279,25 @@ impl Survival {
                     {
                         self.toggle_fence_gate(hit.block, gate, player, tick, world, changed)
                     }
-                    HeldUse::Interact => self.interact(slot, hit, tick, world, changed, sounds),
+                    HeldUse::Interact => {
+                        let striker = self
+                            .held(slot)
+                            .is_some_and(|stack| stack.item == Item::Igniter);
+                        let start = sounds.len();
+                        let outcome = self.interact(slot, hit, tick, world, changed, sounds);
+                        if striker
+                            && self.crafting.is_stone_age()
+                            && outcome.is_ok()
+                            && let Some(ignition) = sounds[start..]
+                                .iter()
+                                .find(|sound| sound.cue == SoundCue::Ignite)
+                        {
+                            self.stone_age_progress
+                                .first_flint_ignition
+                                .get_or_insert(ignition.position);
+                        }
+                        outcome
+                    }
                     HeldUse::Till => self.till(slot, hit.block, world, changed).inspect(|_| {
                         sounds.push(WorldSound {
                             position: hit.block,
@@ -2780,6 +2828,7 @@ impl Survival {
                 && let Some(produce) = harvest.first().filter(|stack| stack.item != Item::Seeds)
             {
                 self.observe_harvest(line, produce.count);
+                self.stone_age_progress.first_harvest.get_or_insert(block);
             }
             harvest
         } else if self.crafting.is_stone_age()
@@ -3260,6 +3309,19 @@ impl Survival {
         let rule = crate::sieve::recipe(work.tool.item).expect("a screening job has a recipe");
         let [x, y, z] = work.position.0;
         let roll = hash(self.seed ^ self.drop_sequence ^ y as u64, x, z);
+        match rule.primary() {
+            Item::SievedSand => {
+                self.stone_age_progress
+                    .first_screened_sand
+                    .get_or_insert(work.position);
+            }
+            Item::Pebble => {
+                self.stone_age_progress
+                    .first_screened_gravel
+                    .get_or_insert(work.position);
+            }
+            _ => {}
+        }
         Stack::take_from(self.held_mut(work.slot), 1);
         for stack in rule.drops(roll).into_iter().flatten() {
             self.spawn_drop(work.position, stack, 8);

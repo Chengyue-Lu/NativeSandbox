@@ -4,30 +4,49 @@ use crate::{
 };
 
 pub(crate) struct Screening {
-    pub input: Item,
+    inputs: &'static [Item],
     pub ticks: u16,
     common: Stack,
-    rare: Stack,
-    rare_every: u64,
+    bonus: Option<(Stack, u64)>,
+    label: &'static str,
+    note: &'static str,
 }
 
-const LEATHER_SCREENING: &[Screening] = &[Screening {
-    input: Item::Gravel,
-    ticks: 36,
-    common: Stack::new(Item::Pebble, 1),
-    rare: Stack::new(Item::Flint, 1),
-    rare_every: 10,
-}];
+const LEATHER_SCREENING: &[Screening] = &[
+    Screening {
+        inputs: &[Item::Gravel],
+        ticks: 36,
+        common: Stack::new(Item::Pebble, 1),
+        bonus: Some((Stack::new(Item::Flint, 1), 10)),
+        label: "筛沙砾",
+        note: "持沙砾对准装好筛网的架子，按住右键。每份必出小石头，燧石有 10% 概率。",
+    },
+    Screening {
+        inputs: &[Item::Sand, Item::CoarseDirt],
+        ticks: 30,
+        common: Stack::new(Item::SievedSand, 1),
+        bonus: None,
+        label: "筛砂",
+        note: "持沙子或砂土对准装好筛网的架子，按住右键。筛出的细砂用于制湿土坯、砖坯和锅坯。",
+    },
+];
 
 pub(crate) fn recipe(input: Item) -> Option<&'static Screening> {
-    LEATHER_SCREENING.iter().find(|rule| rule.input == input)
+    LEATHER_SCREENING
+        .iter()
+        .find(|rule| rule.inputs.contains(&input))
 }
 
 impl Screening {
+    pub fn primary(&self) -> Item {
+        self.common.item
+    }
+
     pub fn drops(&self, roll: u64) -> [Option<Stack>; 2] {
         [
             Some(self.common),
-            roll.is_multiple_of(self.rare_every).then_some(self.rare),
+            self.bonus
+                .and_then(|(stack, one_in)| roll.is_multiple_of(one_in).then_some(stack)),
         ]
     }
 }
@@ -47,20 +66,18 @@ pub(crate) fn guide_entries(entries: &mut Vec<Entry>) {
     install.note = "持皮革筛网右键空架安装。空手右键可取回筛网。";
     entries.push(install);
     for rule in LEATHER_SCREENING {
-        let mut sieve = Entry::from_rule(
-            Method::Processing,
-            "Screen gravel",
-            "sieve.rs",
-            vec![
-                Part::one(Input, rule.input, 1),
-                Part::one(Station, Item::SieveFrame, 1),
-                Part::one(Tool, Item::LeatherMesh, 1),
-                Part::one(Product, rule.common.item, rule.common.count),
-                Part::one(Product, rule.rare.item, rule.rare.count),
-            ],
-        );
+        let mut parts = vec![
+            Part::options(Input, rule.inputs, 1),
+            Part::one(Station, Item::SieveFrame, 1),
+            Part::one(Tool, Item::LeatherMesh, 1),
+            Part::one(Product, rule.common.item, rule.common.count),
+        ];
+        if let Some((stack, _)) = rule.bonus {
+            parts.push(Part::one(Product, stack.item, stack.count));
+        }
+        let mut sieve = Entry::from_rule(Method::Processing, rule.label, "sieve.rs", parts);
         sieve.ticks = Some(rule.ticks);
-        sieve.note = "持沙砾对准装好筛网的架子，按住右键。每份必出小石头，燧石有 10% 概率。";
+        sieve.note = rule.note;
         entries.push(sieve);
     }
 }

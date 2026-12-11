@@ -14,20 +14,28 @@ use super::{ACTIVE, Canvas, MUTED, TEXT, guide_theme as theme, inside, status_in
 pub(crate) enum Chapter {
     #[default]
     Start,
-    Settlement,
+    StoneAge,
     Camp,
+    Crops,
     Farming,
 }
 
 impl Chapter {
-    const ALL: [Self; 4] = [Self::Start, Self::Settlement, Self::Camp, Self::Farming];
+    const ALL: [Self; 5] = [
+        Self::Start,
+        Self::StoneAge,
+        Self::Camp,
+        Self::Crops,
+        Self::Farming,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Start => "开始",
-            Self::Settlement => "落脚",
+            Self::StoneAge => "T0 石器时代",
             Self::Camp => "营地支线",
-            Self::Farming => "农耕",
+            Self::Crops => "农作物",
+            Self::Farming => "T1 农耕",
         }
     }
 }
@@ -40,57 +48,78 @@ struct Node {
     icon: Item,
 }
 
-use Chapter::{Camp, Settlement};
+use Chapter::{Camp, Crops, StoneAge};
 use Task::*;
-const NODES: [Node; 12] = [
+const NODES: [Node; 17] = [
     Node {
         task: Tool,
-        chapter: Settlement,
-        point: [0.0, -106.0],
+        chapter: StoneAge,
+        point: [-148.0, -56.0],
         title: "做一件小石工具",
         icon: Item::CrudeStoneTool,
     },
     Node {
         task: Workbench,
-        chapter: Settlement,
-        point: [0.0, -38.0],
+        chapter: StoneAge,
+        point: [-74.0, -56.0],
         title: "雕一张工作台",
         icon: Item::CraftingTable,
     },
     Node {
-        task: Water,
-        chapter: Settlement,
-        point: [-145.0, 34.0],
-        title: "烧第一杯水",
-        icon: Item::BoiledWaterCup,
+        task: ScreenSand,
+        chapter: StoneAge,
+        point: [0.0, -56.0],
+        title: "筛出第一份细砂",
+        icon: Item::SieveFrame,
     },
     Node {
         task: Pottery,
-        chapter: Settlement,
-        point: [0.0, 34.0],
+        chapter: StoneAge,
+        point: [74.0, -56.0],
         title: "烧出第一件陶器",
         icon: Item::CeramicJar,
     },
     Node {
-        task: SeedTrip,
-        chapter: Settlement,
-        point: [145.0, -38.0],
-        title: "带回一种野生种源",
+        task: Farming,
+        chapter: StoneAge,
+        point: [148.0, -56.0],
+        title: "进入 T1",
+        icon: Item::Hoe,
+    },
+    Node {
+        task: Water,
+        chapter: StoneAge,
+        point: [-74.0, 38.0],
+        title: "烧第一杯水",
+        icon: Item::BoiledWaterCup,
+    },
+    Node {
+        task: GatherSeed,
+        chapter: Crops,
+        point: [-115.0, -52.0],
+        title: "收集野生种子",
         icon: Item::Seeds,
     },
     Node {
         task: Sowing,
-        chapter: Settlement,
-        point: [145.0, 34.0],
+        chapter: Crops,
+        point: [0.0, -52.0],
         title: "种下第一株作物",
         icon: Item::Hoe,
     },
     Node {
-        task: Farming,
-        chapter: Settlement,
-        point: [72.0, 104.0],
-        title: "迈入农耕",
-        icon: Item::Hoe,
+        task: HarvestCrop,
+        chapter: Crops,
+        point: [115.0, -52.0],
+        title: "收获第一株作物",
+        icon: Item::Wheat,
+    },
+    Node {
+        task: SeedTrip,
+        chapter: Crops,
+        point: [-115.0, 42.0],
+        title: "把种源带回营地",
+        icon: Item::SeedBag,
     },
     Node {
         task: Fishing,
@@ -127,18 +156,83 @@ const NODES: [Node; 12] = [
         title: "引动物入圈",
         icon: Item::FenceGate,
     },
+    Node {
+        task: ScreenGravel,
+        chapter: Camp,
+        point: [140.0, -3.0],
+        title: "筛第一份沙砾",
+        icon: Item::Gravel,
+    },
+    Node {
+        task: FlintIgnition,
+        chapter: Camp,
+        point: [140.0, 78.0],
+        title: "用燧石引火",
+        icon: Item::Igniter,
+    },
 ];
-const LINKS: [(Task, Task); 9] = [
+const LINKS: [(Task, Task); 11] = [
     (Tool, Workbench),
-    (Workbench, Water),
-    (Workbench, Pottery),
-    (Workbench, Sowing),
-    (SeedTrip, Sowing),
+    (Workbench, ScreenSand),
+    (ScreenSand, Pottery),
     (Pottery, Farming),
-    (Sowing, Farming),
+    (Workbench, Water),
+    (GatherSeed, SeedTrip),
+    (GatherSeed, Sowing),
+    (Sowing, HarvestCrop),
     (Fishing, Meal),
     (Charcoal, Refractory),
+    (ScreenGravel, FlintIgnition),
 ];
+
+#[derive(Clone, Copy)]
+enum TaskFrame {
+    Main,
+    Side,
+    Graduation,
+}
+
+impl TaskFrame {
+    fn for_task(task: Task) -> Self {
+        match task {
+            Pottery | Farming => Self::Graduation,
+            task if Task::T0_REQUIRED.contains(&task) => Self::Main,
+            _ => Self::Side,
+        }
+    }
+
+    fn color(self) -> [f32; 4] {
+        match self {
+            Self::Main => [0.69, 0.53, 0.27, 1.0],
+            Self::Side => [0.28, 0.43, 0.61, 1.0],
+            Self::Graduation => [0.35, 0.64, 0.48, 1.0],
+        }
+    }
+
+    fn draw(self, canvas: &mut Canvas, area @ [x, y, w, h]: Rect, color: [f32; 4]) {
+        let s = canvas.scale;
+        match self {
+            Self::Main => canvas.rect(x, y, w, h, color),
+            Self::Side => canvas.soft_rect(area, 5.0 * s, color),
+            Self::Graduation => {
+                let corner = 6.0 * s;
+                canvas.polygon(
+                    &[
+                        [x + corner, y],
+                        [x + w - corner, y],
+                        [x + w, y + corner],
+                        [x + w, y + h - corner],
+                        [x + w - corner, y + h],
+                        [x + corner, y + h],
+                        [x, y + h - corner],
+                        [x, y + corner],
+                    ],
+                    color,
+                );
+            }
+        }
+    }
+}
 
 fn node(task: Task) -> &'static Node {
     NODES
@@ -325,7 +419,7 @@ impl View {
         let chapters = if progress.complete() {
             &Chapter::ALL[..]
         } else {
-            &Chapter::ALL[..3]
+            &Chapter::ALL[..4]
         };
         let index = chapters
             .iter()
@@ -583,10 +677,15 @@ fn center([x, y, w, h]: Rect) -> [f32; 2] {
 }
 
 fn prerequisites(task: Task) -> &'static [Task] {
-    if task == Farming {
-        &[Pottery, Sowing]
-    } else {
-        &[]
+    match task {
+        Workbench => &[Tool],
+        Water | ScreenSand => &[Workbench],
+        Pottery => &[ScreenSand],
+        Farming => &[Pottery],
+        Sowing | SeedTrip => &[GatherSeed],
+        HarvestCrop => &[Sowing],
+        FlintIgnition => &[ScreenGravel],
+        _ => &[],
     }
 }
 
@@ -678,14 +777,18 @@ pub(crate) fn lookup_item(task: Task) -> Option<Item> {
         Pen => Item::FenceGate,
         Charcoal => Item::Charcoal,
         Refractory => Item::RefractoryBrick,
-        SeedTrip | Farming | SeedSaving | FruitPlate | Crossbreeding => return None,
+        ScreenSand => Item::SievedSand,
+        HarvestCrop => Item::Wheat,
+        ScreenGravel => Item::Flint,
+        FlintIgnition => Item::Igniter,
+        GatherSeed | SeedTrip | Farming | SeedSaving | FruitPlate | Crossbreeding => return None,
     })
 }
 
 fn action_label(task: Task, progress: &StoneAgeProgress) -> Option<&'static str> {
     match task {
         Farming if progress.complete() => Some("进入农耕章"),
-        SeedTrip if progress.foraged_seed().is_some() => Some("地图定位"),
+        GatherSeed | SeedTrip if progress.foraged_seed().is_some() => Some("地图定位"),
         task if lookup_item(task).is_some() => Some("查图鉴"),
         _ => None,
     }
@@ -694,33 +797,58 @@ fn action_label(task: Task, progress: &StoneAgeProgress) -> Option<&'static str>
 fn steps(task: Task) -> &'static [&'static str] {
     match task {
         Tool => &[
-            "打树叶找木棍，采草取纤维，挖沙或沙砾找小石头。",
-            "用草纤维编草绳，再和小石头、木棍组装。",
+            "打树叶找木棍，徒手采草或蕨取草纤维，挖沙子或沙砾找小石头。",
+            "按 E 打开背包，用两格草纤维编草绳。草绳、小石头和木棍放进任意三格。",
+            "点产物槽开始计时，完成后再点一次取出小石工具。",
         ],
         Workbench => &[
-            "用小石工具砍一段原木并放到地上。",
-            "持工具对准木段，按住右键去皮，再按住右键雕成工作台。",
+            "用小石工具砍树，捡起原木后放在地上。持工具对准原木按住右键 2 秒去皮，再按住右键 4 秒雕台。",
+            "留下另一段去皮木。把它和小石工具放进格子加工成木材，用于做筛架、窑芯和器具。",
         ],
         Water => &[
-            "用石刀雕木杯，在岸边装生水。",
-            "向火堆加入小石头和生水杯。水烧开即完成。",
+            "用小石刀和木材雕木杯。站在岸上，持杯对水右键装生水。",
+            "持三根木棍对地面右键堆柴。加树皮或叶片，持简易引火具右键点火。",
+            "向火堆加入小石头和生水杯，等水烧开。夜里也可在火边取暖、晾干。",
+        ],
+        ScreenSand => &[
+            "狩猎牛、羊或猪取皮革。把一份皮革和小石刀放进合成格下单，取回四条皮革和原来的刀。",
+            "两条皮革配一份草绳做筛网。工作台上排放三块木材，中排的左右各放一根木棍做筛架。",
+            "把架子放在实地上，拿筛网右键安装。持沙子或砂土对准手筛，按住右键至落料，再捡起筛过的砂。",
         ],
         Pottery => &[
-            "三层左右列与窑芯齐平，后排只留正中一列。",
-            "阴干后先干烧定型，冷却后再放入干坯烧制。",
-            "第一件陶器冷却到可取时完成。",
+            "用泥土、筛过的砂和一杯水做湿土坯，备十二块。取一块与木材制成窑芯。",
+            "前排搭三层，每层三格，窑芯在前排正中。后排只搭一列三格，贴在前排中央后方。",
+            "阴干变色后装柴和引火料，退出窑面板，持引火具对窑芯点火干烧。",
+            "窑体定型并冷却后，装入晾干的罐坯或锅坯再烧一炉。",
+            "首件陶器冷却到可取即毕业。",
+        ],
+        GatherSeed => &[
+            "沿草地、林缘或河岸找野生植株。采下并拾取种子后会记录发现地。",
+            "用地图标出种源，之后可从任务卡定位。可带着任一种已经取得的种子开始播种。",
         ],
         SeedTrip => &[
             "从野株采到种子并拾取。",
             "将种子带回最近一次雕成的工作台八格以内。",
         ],
         Sowing => &[
-            "用石锄准备一块田，再播下种子。",
-            "附近水源有助于生长，水稻需要邻水。",
+            "持石锄对泥土或草地右键变成耕地，再持种右键播种。",
+            "普通作物可从同层附近的水获得湿度。水稻要放在同层紧邻水格的耕地。",
+        ],
+        HarvestCrop => &[
+            "对准作物可看生长阶段。等它成熟后采收，保留一部分种子继续种。",
+            "收获会记录品系的田间表现，可在背包悬停种子并按 Shift 查看。",
         ],
         Farming => &[
-            "首次播种和首次烧陶可以按任意顺序完成。",
-            "从已有的田开始收获、留种，比较近水和远水地块。",
+            "首件陶器冷却到可取时，打开「T1 农耕」继续。",
+            "可以随时从「农作物」支线找种、播种或收获。",
+        ],
+        ScreenGravel => &[
+            "持沙砾对准已装网的筛架，按住右键直至第一份筛完。",
+            "每份都会掉出小石头，另有机会筛到燧石。用地上的产物接下一步。",
+        ],
+        FlintIgnition => &[
+            "把一颗燧石和一颗小石头放入合成格，做出燧石引火器。",
+            "持它对已有燃料和引火料的火堆右键，也可对备妥的陶窑或炭坑点火。",
         ],
         Fishing => &[
             "制作石尖鱼叉，对够得着的淡水鱼使用。",
@@ -883,13 +1011,16 @@ fn intro(
         IntroTopic::Basics => [
             (
                 "开局",
-                "先找石子、草和木料，做出石器、草床和工作台。火堆能取暖，烧水和做饭需要相应器具。后续工序可查「落脚」和「营地支线」。",
+                "先找石子、草和木料。做小石工具、雕工作台、筛砂制坯，再烧成第一件陶器。按「T0 石器时代」的路线逐项做。",
             ),
             (
                 "查资料",
                 "E 打开背包，L 打开任务书，M 打开地图。在图鉴或准星对着的工位上，可用 R 查来源、U 查用途。",
             ),
-            ("", ""),
+            (
+                "怎么看任务格",
+                "金边方角是主线必做，蓝边圆角是选做，绿边切角是毕业或交接任务。阅读卡点「标记已读」，玩法卡完成实际操作后会自动打勾。作物的采集和栽种在「农作物」支线。",
+            ),
         ],
         IntroTopic::Vitals => [
             (
@@ -951,17 +1082,15 @@ fn detail(canvas: &mut Canvas, layout: &Layout, task: Task, progress: &StoneAgeP
         "已完成"
     } else if task == Farming {
         "待解锁"
-    } else if node(task).chapter == Camp {
-        "可选任务"
     } else {
-        "进行中"
+        "待完成"
     };
     canvas.text(x + 12.0 * s, y + 77.0 * s, status, ACTIVE);
     let mut top = y + 108.0 * s;
     for step in steps(task) {
         top = wrapped(canvas, [x + 12.0 * s, top, w - 24.0 * s, 0.0], step, TEXT) + 7.0 * s;
     }
-    if task == SeedTrip
+    if matches!(task, GatherSeed | SeedTrip)
         && let Some(seed) = progress.foraged_seed()
     {
         let [x0, y0, z0] = seed.source.0;
@@ -1005,34 +1134,43 @@ fn farming(canvas: &mut Canvas, layout: &Layout, game: &Game, progress: &StoneAg
     let s = layout.scale;
     let left = x + 22.0 * s;
     canvas.text(left, y + 27.0 * s, "农耕交接", ACTIVE);
-    if let (Some(field), Some(kiln)) = (progress.first_sown, progress.first_pottery) {
-        let [fx, fy, fz] = field.0;
+    if let Some(kiln) = progress.first_pottery {
         let [kx, ky, kz] = kiln.0;
-        let crop = game
-            .world()
-            .block(field)
-            .and_then(engine_core::crop_stage_for_block)
-            .and_then(|(kind, _)| crate::catalog_data::chinese_name(kind.produce()))
-            .unwrap_or("作物");
         canvas.text(
             left,
             y + 70.0 * s,
-            &format!("第一块田  {crop}   {fx}, {fy}, {fz}"),
-            TEXT,
-        );
-        canvas.text(
-            left,
-            y + 102.0 * s,
             &format!("第一座窑   {kx}, {ky}, {kz}"),
             TEXT,
         );
+        let mut next_y = y + 102.0 * s;
+        if let Some(field) = progress.first_sown {
+            let [fx, fy, fz] = field.0;
+            let crop = game
+                .world()
+                .block(field)
+                .and_then(engine_core::crop_stage_for_block)
+                .and_then(|(kind, _)| crate::catalog_data::chinese_name(kind.produce()))
+                .unwrap_or("作物");
+            canvas.text(
+                left,
+                next_y,
+                &format!("第一块田  {crop}   {fx}, {fy}, {fz}"),
+                TEXT,
+            );
+            next_y += 32.0 * s;
+        }
         wrapped(
             canvas,
-            [left, y + 144.0 * s, w - 44.0 * s, 0.0],
-            "从原田收获并留种。对比近水和远水的田，再决定在哪里开引水沟。",
+            [left, next_y, w - 44.0 * s, 0.0],
+            "现有营地可以继续使用。想种田时，从「农作物」支线找种，或回已有的田收获。再比较近水和远水地块，选一处试做引水渠。",
             MUTED,
         );
-        button(canvas, layout.action(true), "定位第一块田", true);
+        let label = if progress.first_sown.is_some() {
+            "定位第一块田"
+        } else {
+            "打开农作物支线"
+        };
+        button(canvas, layout.action(true), label, true);
     }
 }
 
@@ -1063,11 +1201,23 @@ pub(crate) fn screen(
                 .count(),
             IntroTopic::ALL.len(),
         )
+    } else if view.chapter == Chapter::StoneAge {
+        (
+            "主线",
+            Task::T0_REQUIRED
+                .iter()
+                .filter(|&&task| progress.achieved(task))
+                .count(),
+            Task::T0_REQUIRED.len(),
+        )
+    } else if view.chapter == Chapter::Farming {
+        ("时代交接", usize::from(progress.complete()), 1)
     } else {
+        let tasks = NODES.iter().filter(|node| node.chapter == view.chapter);
         (
             "已完成",
-            NODES.iter().filter(|n| progress.achieved(n.task)).count(),
-            NODES.len(),
+            tasks.clone().filter(|n| progress.achieved(n.task)).count(),
+            tasks.count(),
         )
     };
     canvas.text(
@@ -1089,7 +1239,7 @@ pub(crate) fn screen(
     canvas.guide_panel(layout.sidebar, theme::PANEL, 0.10);
     for (i, ch) in Chapter::ALL.into_iter().enumerate() {
         let label = if ch == Chapter::Farming && !progress.complete() {
-            "农耕  待解锁"
+            "T1 农耕 待解锁"
         } else {
             ch.label()
         };
@@ -1141,17 +1291,22 @@ pub(crate) fn screen(
             let selected = selected_task == Some(n.task);
             let hover = cursor.is_some_and(|p| inside(area, p));
             let done = progress.achieved(n.task);
-            let edge = if done {
-                theme::COMPLETE
-            } else if selected || hover {
-                theme::GOLD
+            let frame = TaskFrame::for_task(n.task);
+            let color = frame.color();
+            let edge = if selected || hover {
+                [
+                    color[0] * 0.75 + 0.25,
+                    color[1] * 0.75 + 0.25,
+                    color[2] * 0.75 + 0.25,
+                    1.0,
+                ]
             } else {
-                theme::ROUTE
+                color
             };
-            canvas.soft_rect(area, 3.0 * s, edge);
-            canvas.soft_rect(
+            frame.draw(&mut canvas, area, edge);
+            frame.draw(
+                &mut canvas,
                 [x + 1.5 * s, y + 1.5 * s, w - 3.0 * s, h - 3.0 * s],
-                2.0 * s,
                 if selected || hover {
                     theme::SELECTED
                 } else {
@@ -1214,7 +1369,8 @@ pub(crate) fn screen(
         layout.height - 24.0 * s,
         match view.chapter {
             Chapter::Start => "[ ] 章节   Esc 返回",
-            Chapter::Farming => "M 定位田块   [ ] 章节   Esc 返回",
+            Chapter::Farming if progress.first_sown.is_some() => "M 定位田块   [ ] 章节   Esc 返回",
+            Chapter::Farming => "M 打开农作物支线   [ ] 章节   Esc 返回",
             _ => "拖动空白处移动   滚轮缩放   [ ] 章节   B 收藏",
         },
         MUTED,
@@ -1247,7 +1403,7 @@ mod tests {
     }
 
     #[test]
-    fn map_covers_all_tasks_and_keeps_farming_behind_the_world_milestones() {
+    fn map_covers_all_tasks_and_unlocks_t1_without_sowing() {
         assert!(
             Task::ALL
                 .into_iter()
@@ -1258,8 +1414,9 @@ mod tests {
         book.select_chapter(Chapter::Farming, &progress);
         assert_eq!(book.current(&progress), Some(Farming));
         assert!(!progress.achieved(Farming));
-        progress.first_sown = Some(engine_core::BlockPosition([0, 1, 0]));
-        assert!(!progress.achieved(Farming));
+        book.select_chapter(Crops, &progress);
+        assert_eq!(book.current(&progress), Some(GatherSeed));
+        assert!(progress.first_sown.is_none());
         progress.first_pottery = Some(engine_core::BlockPosition([4, 1, 4]));
         book.select_chapter(Chapter::Farming, &progress);
         assert!(book.chapter == Chapter::Farming);
@@ -1293,7 +1450,7 @@ mod tests {
         let size = (1280, 800);
         let progress = StoneAgeProgress::default();
         let mut book = View::default();
-        book.select_chapter(Settlement, &progress);
+        book.select_chapter(StoneAge, &progress);
         let layout = Layout::new(size, false);
         let [x, y] = center(layout.node(&book, node(Tool)));
         let cursor = PhysicalPosition::new(f64::from(x), f64::from(y));

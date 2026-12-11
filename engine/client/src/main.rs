@@ -2385,7 +2385,7 @@ impl App {
     }
 
     fn handbook_action(&mut self) {
-        use engine_core::StoneAgeTask::{Farming, SeedTrip};
+        use engine_core::StoneAgeTask::{Farming, GatherSeed, SeedTrip};
         use hud::handbook::Chapter;
         let Some(progress) = self
             .game
@@ -2397,6 +2397,8 @@ impl App {
         if self.handbook.chapter == Chapter::Farming {
             if let Some(field) = progress.first_sown {
                 self.open_map_at(Some(field));
+            } else {
+                self.handbook.select_chapter(Chapter::Crops, progress);
             }
         } else if let Some(task) = self.handbook.current(progress) {
             if !self.handbook.detail {
@@ -2405,7 +2407,7 @@ impl App {
             }
             match task {
                 Farming => self.handbook.select_chapter(Chapter::Farming, progress),
-                SeedTrip => {
+                GatherSeed | SeedTrip => {
                     if let Some(source) = progress.foraged_seed() {
                         self.open_map_at(Some(source.source));
                     }
@@ -2456,7 +2458,12 @@ impl App {
                 self.handbook_action()
             }
             KeyCode::KeyM
-                if self.handbook.current(progress) == Some(engine_core::StoneAgeTask::SeedTrip) =>
+                if matches!(
+                    self.handbook.current(progress),
+                    Some(
+                        engine_core::StoneAgeTask::GatherSeed | engine_core::StoneAgeTask::SeedTrip
+                    )
+                ) =>
             {
                 if let Some(source) = progress.foraged_seed() {
                     self.open_map_at(Some(source.source));

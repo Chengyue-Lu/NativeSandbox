@@ -931,7 +931,7 @@ impl Game {
         }
     }
 
-    fn completed_task_mask(&self) -> u16 {
+    fn completed_task_mask(&self) -> u32 {
         self.survival
             .as_ref()
             .and_then(Survival::stone_age_progress)
