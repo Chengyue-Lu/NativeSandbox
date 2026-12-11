@@ -1,4 +1,4 @@
-use engine_core::StatusKind;
+use engine_core::{StatusKind, Survival};
 
 pub(super) struct StatusInfo {
     pub name: &'static str,
@@ -68,6 +68,27 @@ pub(super) fn info(kind: StatusKind) -> StatusInfo {
             "提高移动速度和跳跃高度，降低生水致病概率，并减轻受寒生病的症状。",
             "",
         ),
+        Thirsty => (
+            "口渴",
+            [0.46, 0.75, 1.0, 1.0],
+            "当前水分为 3 至 6 点。",
+            "移动速度降低 10%。水分降至 2 点时进入脱水。",
+            "喝熟水或吃能补水的食物，水分超过 6 点后解除。",
+        ),
+        Dehydrated => (
+            "脱水",
+            [1.0, 0.56, 0.40, 1.0],
+            "当前水分为 2 点或更低。",
+            "移动速度降低 20%，无法疾跑。",
+            "喝熟水。一杯能补 8 点水分，超过 6 点即可解除口渴和脱水。",
+        ),
+        Malnourished => (
+            "营养不足",
+            [0.93, 0.73, 0.43, 1.0],
+            "当前健康度不超过 6 点。",
+            "采掘所需时间增加 15%，每次自然回血量减半。",
+            "在背包悬停状态图标查看最缺的营养。按住 Shift 查看食物的详细补给，补足后健康度超过 6 点即可解除。",
+        ),
         WellRested => (
             "休息充分",
             [0.60, 0.87, 1.0, 1.0],
@@ -82,5 +103,25 @@ pub(super) fn info(kind: StatusKind) -> StatusInfo {
         trigger,
         effect,
         remedy,
+    }
+}
+
+pub(super) fn detail(kind: StatusKind, player: &Survival) -> Option<String> {
+    match kind {
+        StatusKind::Thirsty | StatusKind::Dehydrated => {
+            Some(format!("水分 {} / 20", player.hydration()))
+        }
+        StatusKind::Malnourished => {
+            let reserves = player.nutrition();
+            let lowest = reserves.into_iter().min().unwrap();
+            let missing = ["蛋白质", "脂肪", "维生素", "微量元素"]
+                .into_iter()
+                .zip(reserves)
+                .filter_map(|(name, reserve)| (reserve == lowest).then_some(name))
+                .collect::<Vec<_>>()
+                .join("、");
+            Some(format!("最缺：{missing}"))
+        }
+        _ => None,
     }
 }

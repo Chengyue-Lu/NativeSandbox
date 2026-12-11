@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{WORLD_DAY_TICKS, content::Item};
+use crate::{StatusKind, WORLD_DAY_TICKS, content::Item};
 
 const LIMIT: u8 = 20;
 
@@ -36,6 +36,18 @@ impl Nutrition {
         let limiting = self.nutrients.iter().copied().min().unwrap();
         let total: u16 = self.nutrients.iter().map(|&value| u16::from(value)).sum();
         (f32::from(limiting) + f32::from(total) / 4.0) / 2.0
+    }
+
+    pub(crate) fn hydration_status(self) -> Option<StatusKind> {
+        match self.water {
+            0..=2 => Some(StatusKind::Dehydrated),
+            3..=6 => Some(StatusKind::Thirsty),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn malnourished(self) -> bool {
+        self.condition() <= 6.0
     }
 
     pub(crate) fn benefits(self, meal: Meal) -> bool {

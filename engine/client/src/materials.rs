@@ -254,6 +254,18 @@ const STATUS_ART: &[(engine_core::StatusKind, &[u8])] = &[
         engine_core::StatusKind::WellRested,
         visual_bytes!("engine/t0/status-exhausted.png"),
     ),
+    (
+        engine_core::StatusKind::Thirsty,
+        visual_bytes!("engine/t0/status-thirsty.png"),
+    ),
+    (
+        engine_core::StatusKind::Dehydrated,
+        visual_bytes!("engine/t0/status-dehydration.png"),
+    ),
+    (
+        engine_core::StatusKind::Malnourished,
+        visual_bytes!("engine/t0/status-malnutrition.png"),
+    ),
 ];
 pub(crate) const BOWL_WOOD: u32 = STATUS_START + STATUS_ART.len() as u32;
 const BOUND_ICON_START: u32 = BOWL_WOOD + 1;

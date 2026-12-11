@@ -13,6 +13,9 @@ pub enum StatusKind {
     ColdIllness,
     Saturated,
     WellRested,
+    Thirsty,
+    Dehydrated,
+    Malnourished,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -35,10 +38,13 @@ pub enum IntroTopic {
     WaterborneIllness = 8,
     Saturated = 9,
     WellRested = 10,
+    Thirsty = 11,
+    Dehydrated = 12,
+    Malnourished = 13,
 }
 
 impl IntroTopic {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::Basics,
         Self::Vitals,
         Self::Tired,
@@ -50,6 +56,9 @@ impl IntroTopic {
         Self::WaterborneIllness,
         Self::Saturated,
         Self::WellRested,
+        Self::Thirsty,
+        Self::Dehydrated,
+        Self::Malnourished,
     ];
 
     pub(crate) const fn bit(self) -> u16 {

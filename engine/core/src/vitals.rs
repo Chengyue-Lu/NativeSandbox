@@ -221,6 +221,7 @@ impl Vitals {
         food: &mut FoodPoints,
         saturation: &mut FoodPoints,
         asleep: bool,
+        malnourished: bool,
     ) -> Option<DamageKind> {
         let starving = *food == FoodPoints::default();
         let healing = *food >= FoodPoints::whole(18) && self.health < Points::FULL;
@@ -240,15 +241,23 @@ impl Vitals {
             self.food_timer = 0;
             if starving {
                 return self.damage(Points::whole(1), DamageKind::Starve);
-            } else if fast_healing {
-                let reserved = (*saturation).min(FoodPoints::whole(6));
-                let healing = (f64::from(reserved) * 10.0 / 6.0).round() as u8;
-                self.health.gain(Points(healing));
-                spend_food(food, saturation, reserved.0 / 4);
-            } else {
-                self.health.gain(Points::whole(1));
-                spend_food(food, saturation, 6 * EXHAUSTION_POINT);
             }
+            let (healing, cost) = if fast_healing {
+                let reserved = (*saturation).min(FoodPoints::whole(6));
+                (
+                    (f64::from(reserved) * 10.0 / 6.0).round() as u8,
+                    reserved.0 / 4,
+                )
+            } else {
+                (10, 6 * EXHAUSTION_POINT)
+            };
+            let healing = if malnourished {
+                healing.div_ceil(2)
+            } else {
+                healing
+            };
+            self.health.gain(Points(healing));
+            spend_food(food, saturation, cost);
         }
         None
     }
@@ -340,11 +349,40 @@ mod tests {
         let mut food = FoodPoints::FULL;
         let mut saturation = FoodPoints::whole(5);
         for _ in 0..FAST_HEAL_INTERVAL {
-            vitals.tick_food(&mut food, &mut saturation, false);
+            vitals.tick_food(&mut food, &mut saturation, false, false);
         }
         assert_eq!(f32::from(vitals.health), 18.8);
         assert_eq!(f32::from(saturation), 3.75);
         assert_eq!(food, FoodPoints::FULL);
+    }
+
+    #[test]
+    fn malnutrition_halves_both_natural_healing_rates() {
+        for (food, saturation, interval, expected_health) in [
+            (
+                FoodPoints::whole(18),
+                FoodPoints::default(),
+                FOOD_INTERVAL,
+                18.5,
+            ),
+            (
+                FoodPoints::FULL,
+                FoodPoints::whole(5),
+                FAST_HEAL_INTERVAL,
+                18.4,
+            ),
+        ] {
+            let mut food = food;
+            let mut saturation = saturation;
+            let mut vitals = Vitals {
+                health: Points::whole(18),
+                ..Vitals::default()
+            };
+            for _ in 0..interval {
+                vitals.tick_food(&mut food, &mut saturation, false, true);
+            }
+            assert_eq!(f32::from(vitals.health), expected_health);
+        }
     }
 
     #[test]
@@ -376,14 +414,20 @@ mod tests {
         let mut food = FoodPoints::default();
         let mut saturation = FoodPoints::default();
         for _ in 0..FOOD_INTERVAL * 2 {
-            assert_eq!(vitals.tick_food(&mut food, &mut saturation, true), None);
+            assert_eq!(
+                vitals.tick_food(&mut food, &mut saturation, true, false),
+                None
+            );
         }
         assert_eq!(vitals.health, Points::FULL);
         for _ in 1..FOOD_INTERVAL {
-            assert_eq!(vitals.tick_food(&mut food, &mut saturation, false), None);
+            assert_eq!(
+                vitals.tick_food(&mut food, &mut saturation, false, false),
+                None
+            );
         }
         assert_eq!(
-            vitals.tick_food(&mut food, &mut saturation, false),
+            vitals.tick_food(&mut food, &mut saturation, false, false),
             Some(DamageKind::Starve)
         );
     }

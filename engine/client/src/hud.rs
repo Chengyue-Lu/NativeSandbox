@@ -3452,6 +3452,7 @@ impl Canvas {
     fn player_statuses(
         &mut self,
         statuses: &[ActiveStatus],
+        player: &engine_core::Survival,
         band: [f32; 4],
         cursor: Option<PhysicalPosition<f64>>,
     ) {
@@ -3466,15 +3467,19 @@ impl Canvas {
         }
         if let Some((pos, status)) = hover {
             let name = status_info::info(status.kind).name;
-            let time = status.remaining_ticks.map(|ticks| {
-                let seconds = ticks.div_ceil(1000 / TICK_INTERVAL.as_millis() as u64);
-                format!("剩余 {seconds} 秒")
-            });
-            let width = self
-                .text_width(name)
-                .max(time.as_ref().map_or(0.0, |time| self.text_width(time)))
-                + 10.0 * scale;
-            let height = if time.is_some() { 29.0 } else { 17.0 } * scale;
+            let detail = status
+                .remaining_ticks
+                .map(|ticks| {
+                    let seconds = ticks.div_ceil(1000 / TICK_INTERVAL.as_millis() as u64);
+                    format!("剩余 {seconds} 秒")
+                })
+                .or_else(|| status_info::detail(status.kind, player));
+            let width = self.text_width(name).max(
+                detail
+                    .as_deref()
+                    .map_or(0.0, |detail| self.text_width(detail)),
+            ) + 10.0 * scale;
+            let height = if detail.is_some() { 29.0 } else { 17.0 } * scale;
             let x = (pos.x as f32 + 9.0 * scale)
                 .min(self.size[0] - width - 2.0)
                 .max(2.0);
@@ -3485,8 +3490,8 @@ impl Canvas {
                 [0.021, 0.031, 0.053, 0.98],
             );
             self.text(x + 5.0 * scale, y + 4.0 * scale, name, TEXT);
-            if let Some(time) = time {
-                self.text(x + 5.0 * scale, y + 16.0 * scale, &time, MUTED);
+            if let Some(detail) = detail {
+                self.text(x + 5.0 * scale, y + 16.0 * scale, &detail, MUTED);
             }
         }
     }
@@ -4694,6 +4699,7 @@ pub fn compose(
             canvas.scale = lookup_place.scale;
             canvas.player_statuses(
                 &statuses,
+                survival,
                 band,
                 cursor.filter(|_| sidebar_cursor.is_none() && lookup_cursor.is_none()),
             );
@@ -4752,6 +4758,7 @@ pub fn compose(
     let status_lift = STATUS_LIFT * scale * f32::from(status_visible);
     canvas.player_statuses(
         &statuses,
+        survival,
         world_status_band([width, height], scale, recipes.is_some()),
         None,
     );

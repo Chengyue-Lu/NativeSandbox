@@ -1386,6 +1386,9 @@ fn intro_status(topic: IntroTopic) -> Option<StatusKind> {
         IntroTopic::WaterborneIllness => StatusKind::WaterborneIllness,
         IntroTopic::Saturated => StatusKind::Saturated,
         IntroTopic::WellRested => StatusKind::WellRested,
+        IntroTopic::Thirsty => StatusKind::Thirsty,
+        IntroTopic::Dehydrated => StatusKind::Dehydrated,
+        IntroTopic::Malnourished => StatusKind::Malnourished,
     })
 }
 
@@ -1468,7 +1471,7 @@ fn intro(
             ),
             (
                 "健康与状态",
-                "均衡进食可维持健康度。背包底部会并排显示当前状态，鼠标悬停可查看名称和有时限状态的剩余时间。",
+                "蛋白质、脂肪、维生素和微量元素共同决定健康度。背包底部显示当前状态，悬停能查看剩余时间、水分或当前最缺的营养。",
             ),
             ("", ""),
         ],

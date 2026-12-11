@@ -1905,6 +1905,22 @@ impl Survival {
         self.food == FoodPoints::FULL && self.saturation >= FoodPoints::whole(12)
     }
 
+    fn hydration_status(&self) -> Option<StatusKind> {
+        if self.crafting.is_stone_age() {
+            self.nutrition.hydration_status()
+        } else {
+            None
+        }
+    }
+
+    fn malnourished(&self) -> bool {
+        self.crafting.is_stone_age() && self.nutrition.malnourished()
+    }
+
+    pub(crate) fn can_sprint(&self) -> bool {
+        self.food > FoodPoints::whole(6) && self.hydration_status() != Some(StatusKind::Dehydrated)
+    }
+
     pub(crate) fn movement_scales(&self) -> [f32; 2] {
         if !self.crafting.is_stone_age() {
             return [1.0; 2];
@@ -1918,6 +1934,11 @@ impl Survival {
         if self.statuses.contains_key(&StatusKind::ColdIllness) {
             travel *= if self.disease_resistant() { 0.95 } else { 0.90 };
         }
+        travel *= match self.hydration_status() {
+            Some(StatusKind::Thirsty) => 0.90,
+            Some(StatusKind::Dehydrated) => 0.80,
+            _ => 1.0,
+        };
         [travel, jump]
     }
 
@@ -1934,14 +1955,17 @@ impl Survival {
     }
 
     pub fn mining_ticks(&self, state: BlockState, item: Option<Item>) -> u16 {
-        let base = u32::from(crate::content::mining_ticks(state, item));
+        let base = u64::from(crate::content::mining_ticks(state, item));
         let fatigue = [100, 110, 120][self.rest.tiredness()];
         let multiplier = if self.statuses.contains_key(&StatusKind::WellRested) {
             fatigue * 90
         } else {
             fatigue * 100
         };
-        (base * multiplier).div_ceil(10_000) as u16
+        let nutrition = if self.malnourished() { 115 } else { 100 };
+        (base * multiplier * nutrition)
+            .div_ceil(1_000_000)
+            .min(u64::from(u16::MAX)) as u16
     }
 
     pub(crate) fn start_sleep(
@@ -2018,6 +2042,8 @@ impl Survival {
             tired,
             (self.crafting.is_stone_age() && self.disease_resistant())
                 .then_some(StatusKind::Saturated),
+            self.hydration_status(),
+            self.malnourished().then_some(StatusKind::Malnourished),
         ];
         self.statuses
             .iter()
@@ -5787,8 +5813,9 @@ impl Survival {
                 self.nutrition.drain_water();
             }
             let food = if tick.is_multiple_of(u64::from(metabolism_divisor)) {
+                let malnourished = self.malnourished();
                 self.vitals
-                    .tick_food(&mut self.food, &mut self.saturation, asleep)
+                    .tick_food(&mut self.food, &mut self.saturation, asleep, malnourished)
             } else {
                 None
             };
@@ -7050,6 +7077,77 @@ mod tests {
     }
 
     #[test]
+    fn stone_age_deficiencies_follow_reserves_and_clear_with_consumption() {
+        let mut player = Survival::new(0);
+        for _ in 0..13 {
+            player.nutrition.drain_water();
+        }
+        assert_eq!(player.hydration(), 7);
+        assert_eq!(player.hydration_status(), None);
+        player.nutrition.drain_water();
+        assert_eq!(player.movement_scales(), [1.0, 1.0]);
+        assert_eq!(player.hydration_status(), None);
+
+        player.begin_stone_age();
+        assert_eq!(player.hydration_status(), Some(StatusKind::Thirsty));
+        assert_eq!(player.movement_scales(), [0.9, 1.0]);
+        assert!(player.can_sprint());
+        for _ in 0..4 {
+            player.nutrition.drain_water();
+        }
+        assert_eq!(player.hydration_status(), Some(StatusKind::Dehydrated));
+        assert_eq!(player.movement_scales(), [0.8, 1.0]);
+        assert!(!player.can_sprint());
+
+        let normal_ticks = u32::from(player.mining_ticks(STONE, Some(Item::StonePick)));
+        for step in 1..=6 {
+            let tick = step * (WORLD_DAY_TICKS / 4);
+            player.nutrition.tick(tick, 1);
+        }
+        assert_eq!(player.nutrition.condition(), 6.0);
+        assert!(player.malnourished());
+        assert_eq!(
+            u32::from(player.mining_ticks(STONE, Some(Item::StonePick))),
+            (normal_ticks * 115).div_ceil(100)
+        );
+        assert_eq!(
+            player
+                .active_statuses(0)
+                .map(|status| status.kind)
+                .collect::<Vec<_>>(),
+            [StatusKind::Dehydrated, StatusKind::Malnourished]
+        );
+        player
+            .inventory
+            .deposit(Stack::new(Item::BoiledWaterCup, 1));
+        let cup_slot = player
+            .inventory
+            .slots()
+            .iter()
+            .position(|stack| stack.is_some_and(|stack| stack.item == Item::BoiledWaterCup))
+            .unwrap();
+        player.eat(HeldSlot::Bag(cup_slot), 1).unwrap();
+        assert_eq!(player.hydration(), 8);
+        assert!(player.can_sprint());
+        assert_eq!(player.movement_scales(), [1.0, 1.0]);
+        assert!(player.malnourished());
+
+        player.inventory.deposit(Stack::new(Item::SoyPorridge, 1));
+        let bowl_slot = player
+            .inventory
+            .slots()
+            .iter()
+            .position(|stack| stack.is_some_and(|stack| stack.item == Item::SoyPorridge))
+            .unwrap();
+        player.eat(HeldSlot::Bag(bowl_slot), 2).unwrap();
+        assert!(!player.malnourished());
+        assert_eq!(
+            u32::from(player.mining_ticks(STONE, Some(Item::StonePick))),
+            normal_ticks
+        );
+    }
+
+    #[test]
     fn hunger_uses_distance_for_sprinting_and_swimming() {
         let game = Game::runtime_lab();
         let mut world = World::new(game.world().section_positions());
@@ -7067,7 +7165,7 @@ mod tests {
         let exert = |mode: &mut Survival, motion: &Movement, world: &World<DenseSection>| {
             mode.exert_movement(before, after, motion, world);
             mode.vitals
-                .tick_food(&mut mode.food, &mut mode.saturation, false);
+                .tick_food(&mut mode.food, &mut mode.saturation, false, false);
         };
         for _ in 0..80 {
             exert(&mut mode, &Movement::default(), &world);

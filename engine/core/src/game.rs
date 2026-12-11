@@ -967,7 +967,7 @@ impl Game {
             .as_ref()
             .is_none_or(|mode| mode.is_alive() && mode.sleep_session().is_none())
         {
-            motion.sprint &= self.survival.as_ref().is_none_or(|mode| mode.food() > 6.0);
+            motion.sprint &= self.survival.as_ref().is_none_or(Survival::can_sprint);
             let scales = self
                 .survival
                 .as_ref()
