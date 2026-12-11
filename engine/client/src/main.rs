@@ -2116,12 +2116,14 @@ impl App {
             if let Outcome::ChestOpened(at) = outcome {
                 if self.game.survival().is_some_and(|mode| mode.is_alive()) {
                     if self.inventory.is_none() {
-                        let station = if self.game.world().block(at) == Some(WOODEN_BOX) {
-                            CraftingStation::WoodenBox(at)
-                        } else {
-                            CraftingStation::Chest(at)
-                        };
-                        self.open_inventory(station);
+                        if let Some(station) = self
+                            .game
+                            .world()
+                            .block(at)
+                            .and_then(|state| CraftingStation::storage(at, state))
+                        {
+                            self.open_inventory(station);
+                        }
                     }
                 } else {
                     self.input
@@ -2926,8 +2928,8 @@ impl App {
     fn close_inventory(&mut self) {
         self.kiln_help = false;
         let action = match self.inventory.take() {
-            Some(CraftingStation::Chest(at) | CraftingStation::WoodenBox(at)) => {
-                SurvivalAction::CloseChest(at)
+            Some(station) if station.storage_position().is_some() => {
+                SurvivalAction::CloseChest(station.storage_position().unwrap())
             }
             _ => SurvivalAction::CloseInventory,
         };
@@ -3164,7 +3166,7 @@ impl App {
                 return;
             }
             match target {
-                Some((at, OUTPUT_BIN | WOODEN_BOX)) => {
+                Some((at, state)) if CraftingStation::storage(at, state).is_some() => {
                     self.input
                         .push(Action::Survival(SurvivalAction::OpenChest(at)));
                     return;
@@ -3412,6 +3414,7 @@ impl ApplicationHandler for App {
                     Some(
                         CraftingStation::Chest(_)
                             | CraftingStation::WoodenBox(_)
+                            | CraftingStation::GrainCabinet(_)
                             | CraftingStation::Furnace(_)
                             | CraftingStation::SeedBag(_)
                     )
@@ -4220,6 +4223,7 @@ fn choose_use(
                 CRAFTING_TABLE
                 | OUTPUT_BIN
                 | WOODEN_BOX
+                | engine_core::content::GRAIN_CABINET..=engine_core::content::GRAIN_CABINET_WEST
                 | FURNACE
                 | MODULE_SMELTER
                 | SIGNAL_SWITCH

@@ -224,7 +224,13 @@ pub const CHICKEN_NEST_WITH_EGG: BlockState = CHICKEN_NEST + 1;
 pub const SHELTER_POST: BlockState = CHICKEN_NEST_WITH_EGG + 1;
 pub const SHELTER_ROOF: BlockState = SHELTER_POST + 8;
 pub const SHELTER_ROOF_LAST: BlockState = SHELTER_ROOF + 15;
-pub const LAST_BLOCK: BlockState = SHELTER_ROOF_LAST;
+pub const GRAIN_CABINET: BlockState = SHELTER_ROOF_LAST + 1;
+pub const GRAIN_CABINET_WEST: BlockState = GRAIN_CABINET + 3;
+pub const LAST_BLOCK: BlockState = GRAIN_CABINET_WEST;
+
+pub const fn is_grain_cabinet(state: BlockState) -> bool {
+    matches!(state, GRAIN_CABINET..=GRAIN_CABINET_WEST)
+}
 
 pub const fn is_chicken_nest(state: BlockState) -> bool {
     matches!(state, CHICKEN_NEST | CHICKEN_NEST_WITH_EGG)
@@ -589,6 +595,10 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:shelter_roof_13",
     "sandbox:shelter_roof_14",
     "sandbox:shelter_roof_15",
+    "sandbox:grain_cabinet",
+    "sandbox:grain_cabinet_east",
+    "sandbox:grain_cabinet_south",
+    "sandbox:grain_cabinet_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -927,6 +937,7 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         | FARM_TABLE
         | BARREL
         | WOODEN_BOX
+        | GRAIN_CABINET..=GRAIN_CABINET_WEST
         | SIEVE_FRAME
         | SIEVE
         | BUTCHER_RACK..=HANGING_CHICKEN
@@ -1202,6 +1213,7 @@ items! {
     WaterTrough => ("sandbox:water_trough", Workstation),
     ChickenNest => ("sandbox:chicken_nest", Workstation),
     FoldingShelter => ("sandbox:folding_shelter", Building),
+    GrainCabinet => ("sandbox:grain_cabinet", Container),
 }
 
 impl Item {
@@ -1375,6 +1387,7 @@ impl Item {
             Self::WaterTrough => "Water trough",
             Self::ChickenNest => "Chicken nest",
             Self::FoldingShelter => "Folding shelter",
+            Self::GrainCabinet => "Grain cabinet",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1511,6 +1524,7 @@ impl Item {
             Self::WaterTrough => Some(WATER_TROUGH),
             Self::ChickenNest => Some(CHICKEN_NEST),
             Self::FoldingShelter => Some(SHELTER_POST),
+            Self::GrainCabinet => Some(GRAIN_CABINET),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),

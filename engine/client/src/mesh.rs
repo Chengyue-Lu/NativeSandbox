@@ -50,6 +50,7 @@ impl Voxel for Cell {
                 AIR
                 | OUTPUT_BIN
                 | content::WOODEN_BOX
+                | content::GRAIN_CABINET..=content::GRAIN_CABINET_WEST
                 | FIRE
                 | WILD_GRASS
                 | FERN
@@ -1271,6 +1272,7 @@ fn add_special_geometry(
                         || content::is_butcher_rack(block)
                         || content::is_trough(block)
                         || content::is_chicken_nest(block)
+                        || content::is_grain_cabinet(block)
                         || engine_core::shelter::is_part(block)
                         || content::placed_cup_item(block).is_some()
                         || engine_core::fence::is_fence(block)
@@ -1352,6 +1354,32 @@ fn add_special_geometry(
                         }
                         block if engine_core::shelter::is_part(block) => {
                             shelter_geometry(vertices, base, block);
+                        }
+                        block if content::is_grain_cabinet(block) => {
+                            static MODEL: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            let model = MODEL.get_or_init(|| {
+                                let model = content::GRAIN_CABINET;
+                                bound_model_or_box(
+                                    model,
+                                    surface_layer(model, [0, 1, 0], false),
+                                    [0.0; 3],
+                                    [1.0; 3],
+                                )
+                            });
+                            let facing = block - content::GRAIN_CABINET;
+                            vertices.extend(model.iter().map(|vertex| {
+                                let [x, y, z] = vertex.position;
+                                let (x, z) = match facing {
+                                    1 => (1.0 - z, x),
+                                    2 => (1.0 - x, 1.0 - z),
+                                    3 => (z, 1.0 - x),
+                                    _ => (x, z),
+                                };
+                                Vertex {
+                                    position: [base[0] + x, base[1] + y, base[2] + z],
+                                    ..*vertex
+                                }
+                            }));
                         }
                         content::CHICKEN_NEST | content::CHICKEN_NEST_WITH_EGG => {
                             static NEST: OnceLock<Vec<Vertex>> = OnceLock::new();

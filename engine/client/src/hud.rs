@@ -400,6 +400,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::BUTCHER_RACK..=block::HANGING_CHICKEN => "木架钩",
         block::CHICKEN_NEST | block::CHICKEN_NEST_WITH_EGG => "鸡窝",
         block::SHELTER_POST..=block::SHELTER_ROOF_LAST => "折叠木棚",
+        state if block::is_grain_cabinet(state) => "储粮柜",
         block::LEAVES => "橡树树叶",
         block::BIRCH_LEAVES => "白桦树叶",
         block::SPRUCE_LEAVES => "云杉树叶",
@@ -774,7 +775,7 @@ impl PackLayout {
         };
         let [width, height] = match station {
             CraftingStation::Player => [352.0, 332.0],
-            CraftingStation::WoodenBox(_) => [
+            CraftingStation::WoodenBox(_) | CraftingStation::GrainCabinet(_) => [
                 352.0,
                 (Self::storage_tops(station).1 + Self::PLAYER_SLOT + 16) as f32,
             ],
@@ -3965,6 +3966,7 @@ impl Canvas {
         if box_inventory {
             let title = match station {
                 CraftingStation::WoodenBox(_) => "木盒",
+                CraftingStation::GrainCabinet(_) => "储粮柜",
                 CraftingStation::SeedBag(_) => "种子袋  仅存种子",
                 _ => "Chest",
             };

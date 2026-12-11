@@ -41,6 +41,140 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn t1_cabinet_recipe_stores_farm_produce_and_records_only_a_real_deposit() {
+    use engine_core::content::{CRAFTING_TABLE, DIRT, is_grain_cabinet};
+
+    let bench = BlockPosition([5, 1, 9]);
+    let cabinet = BlockPosition([7, 1, 6]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[bench.split().1.offset()] = CRAFTING_TABLE;
+    fixture.sections.insert(bench.split().0, blocks);
+    fixture.player.feet = [5.5, 1.0, 6.5];
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, count) in [
+        (Item::Lumber, 7),
+        (Item::GrassCord, 1),
+        (Item::Wheat, 2),
+        (Item::Pebble, 1),
+    ] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    aim_at(&mut game, bench.0);
+    let table = CraftingStation::Table(bench);
+    let recipe = engine_core::guide::entries(true, None)
+        .iter()
+        .find(|entry| entry.gets(Item::GrainCabinet))
+        .and_then(|entry| entry.transfer_for(table))
+        .unwrap();
+    let inventory = |station, action| SurvivalAction::Inventory { station, action };
+    action(
+        &mut game,
+        inventory(table, SlotAction::FillRecipe(recipe)),
+        "",
+    );
+    let result = inventory(table, SlotAction::Quick(InventorySlot::Result));
+    action(&mut game, result, "Workbench order started");
+    for _ in 0..60 {
+        game.step(Motion::default(), &[]);
+    }
+    aim_at(&mut game, bench.0);
+    action(&mut game, result, "Workbench output taken");
+    assert_eq!(count(&game, Item::Lumber), 0);
+    let mut fixture = game.snapshot();
+    fixture.player.feet = [7.5, 2.1, 6.5];
+    fixture.player.vertical_speed = 0.0;
+    fixture.player.horizontal_motion = [0.0; 2];
+    fixture.player.pitch = -1.5;
+    game = Game::restore(fixture).unwrap();
+    let target = game.aim().unwrap();
+    assert_eq!(target.block.checked_offset(target.face), Some(cabinet));
+    let item = slot(&game, Item::GrainCabinet);
+    let placed = game.step(
+        Motion::default(),
+        &[Action::Survival(SurvivalAction::Place(item))],
+    );
+    assert!(
+        game.world().block(cabinet).is_some_and(is_grain_cabinet),
+        "{:?}",
+        placed.outcomes
+    );
+    aim_at(&mut game, cabinet.0);
+    let opened = game.step(
+        Motion::default(),
+        &[Action::Survival(SurvivalAction::OpenChest(cabinet))],
+    );
+    assert_eq!(opened.outcomes, [Outcome::ChestOpened(cabinet)]);
+    let station = CraftingStation::GrainCabinet(cabinet);
+    let pebble = slot(&game, Item::Pebble);
+    game.step(
+        Motion::default(),
+        &[Action::Survival(inventory(
+            station,
+            SlotAction::Quick(InventorySlot::Bag(pebble)),
+        ))],
+    );
+    let progress = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_grain_storage
+    };
+    assert_eq!(progress(&game), None);
+    assert_eq!(count(&game, Item::Pebble), 1);
+    assert!(
+        game.survival()
+            .unwrap()
+            .output_bin(cabinet)
+            .unwrap()
+            .slots()
+            .iter()
+            .all(Option::is_none)
+    );
+    let wheat = slot(&game, Item::Wheat);
+    action(
+        &mut game,
+        inventory(station, SlotAction::Quick(InventorySlot::Bag(wheat))),
+        "",
+    );
+    assert_eq!(count(&game, Item::Wheat), 0);
+    assert_eq!(progress(&game), Some(cabinet));
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut reopened = store.load().unwrap().unwrap();
+    assert_eq!(progress(&reopened), Some(cabinet));
+    let bin = reopened.survival().unwrap().output_bin(cabinet).unwrap();
+    assert_eq!(bin.slots().len(), 18);
+    let wheat = bin
+        .slots()
+        .iter()
+        .position(|item| item.is_some_and(|stack| stack.item == Item::Wheat && stack.count == 2))
+        .unwrap();
+    action(
+        &mut reopened,
+        inventory(station, SlotAction::Quick(InventorySlot::Chest(wheat))),
+        "",
+    );
+    assert_eq!(count(&reopened, Item::Wheat), 2);
+    assert_eq!(progress(&reopened), Some(cabinet));
+}
+
+#[test]
 fn start_handbook_reading_persists_and_is_independent_of_milestones() {
     use engine_core::IntroTopic;
 

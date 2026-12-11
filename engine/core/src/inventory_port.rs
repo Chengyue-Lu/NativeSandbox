@@ -67,6 +67,8 @@ pub struct OutputBin {
     pub position: BlockPosition,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     wooden_box: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    grain_cabinet: bool,
     #[serde(
         default,
         rename = "ingots",
@@ -87,6 +89,7 @@ impl OutputBin {
         Self {
             position,
             wooden_box: false,
+            grain_cabinet: false,
             legacy_ingots: 0,
             slots: [None; 27],
             cooldown: 0,
@@ -102,6 +105,17 @@ impl OutputBin {
         }
     }
 
+    pub(crate) fn grain_cabinet(position: BlockPosition, facing: BinFacing) -> Self {
+        Self {
+            grain_cabinet: true,
+            ..Self::new(position, facing)
+        }
+    }
+
+    pub fn is_grain_cabinet(&self) -> bool {
+        self.grain_cabinet
+    }
+
     pub fn is_wooden_box(&self) -> bool {
         self.wooden_box
     }
@@ -109,6 +123,8 @@ impl OutputBin {
     pub(crate) fn state(&self) -> crate::BlockState {
         if self.wooden_box {
             crate::content::WOODEN_BOX
+        } else if self.grain_cabinet {
+            crate::content::GRAIN_CABINET + self.facing as crate::BlockState
         } else {
             crate::content::OUTPUT_BIN
         }
@@ -137,12 +153,17 @@ impl OutputBin {
             .sum()
     }
 
+    pub(crate) fn station(&self) -> crate::CraftingStation {
+        crate::CraftingStation::storage(self.position, self.state()).expect("storage state")
+    }
+
     pub fn slots(&self) -> &[Option<Stack>] {
-        &self.slots[..if self.wooden_box { 9 } else { 27 }]
+        &self.slots[..self.station().storage_rows() * 9]
     }
 
     pub(crate) fn slots_mut(&mut self) -> &mut [Option<Stack>] {
-        &mut self.slots[..if self.wooden_box { 9 } else { 27 }]
+        let count = self.station().storage_rows() * 9;
+        &mut self.slots[..count]
     }
 
     fn empty(slots: &[Option<Stack>; 27]) -> bool {
@@ -189,6 +210,7 @@ impl OutputBin {
         }
         if open
             && !self.wooden_box
+            && !self.grain_cabinet
             && let Some(above) = self.position.checked_offset([0, 1, 0])
             && match world.sample(above) {
                 BlockSample::Resident(state) => state != HOPPER && is_solid(state),
@@ -207,8 +229,13 @@ impl OutputBin {
     }
 
     pub(crate) fn valid(&self, tick: u64) -> bool {
-        (!self.wooden_box || self.slots[9..].iter().all(Option::is_none))
-            && self.slots().iter().flatten().all(|stack| stack.valid())
+        !(self.wooden_box && self.grain_cabinet)
+            && self.slots[self.slots().len()..].iter().all(Option::is_none)
+            && self
+                .slots()
+                .iter()
+                .flatten()
+                .all(|stack| stack.valid() && self.station().accepts_storage(stack.item))
             && self.cooldown <= TRANSFER_COOLDOWN
             && self.lid.from <= LID_TICKS
             && self.lid.since <= tick
@@ -430,7 +457,10 @@ pub(crate) fn step_hoppers(
                         false
                     }
                 } else {
-                    bin.is_some_and(|bin| deposit_to(bins[bin].slots_mut(), stack.single()) == 0)
+                    bin.is_some_and(|bin| {
+                        bins[bin].station().accepts_storage(stack.item)
+                            && deposit_to(bins[bin].slots_mut(), stack.single()) == 0
+                    })
                 };
                 if accepted {
                     take_one(&mut hoppers[index].slots[slot]);

@@ -8,8 +8,8 @@ use crate::{
     SectionPosition, SectionStorage, SmelterModule, StoneAgeProgress, StoneAgeTask, Survival,
     SurvivalAction, World, WorldBounds, block_name,
     content::{
-        FROSTED_GLASS, FURNACE, FluidKind, HOPPER, Item, LAMP, MODULE_SMELTER, OUTPUT_BIN, STONE,
-        WOODEN_BOX, is_solid,
+        FROSTED_GLASS, FURNACE, FluidKind, GRAIN_CABINET, GRAIN_CABINET_WEST, HOPPER, Item, LAMP,
+        MODULE_SMELTER, OUTPUT_BIN, STONE, WOODEN_BOX, is_solid,
     },
     terrain::{self, geology},
 };
@@ -1534,7 +1534,7 @@ impl Game {
                     state if crate::content::is_sapling(state) => {
                         sapling_blocks.insert(position);
                     }
-                    OUTPUT_BIN | WOODEN_BOX => {
+                    OUTPUT_BIN | WOODEN_BOX | GRAIN_CABINET..=GRAIN_CABINET_WEST => {
                         bin_blocks.insert(position);
                     }
                     HOPPER => {

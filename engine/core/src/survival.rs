@@ -500,6 +500,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_harvest: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_grain_storage: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_flint_ignition: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "is_zero")]
     intro_read: u16,
@@ -2723,8 +2725,7 @@ impl Survival {
                     let chest = self.bins.binary_search_by_key(&at, |bin| bin.position).ok();
                     if let Some(index) = chest
                         && self.bins[index].lid_is_open()
-                        && self.bins[index].is_wooden_box()
-                            == matches!(station, CraftingStation::WoodenBox(_))
+                        && self.bins[index].station() == station
                         && player
                             .eye()
                             .into_iter()
@@ -2737,9 +2738,23 @@ impl Survival {
                             <= 36.0
                     {
                         let bin = &mut self.bins[index];
+                        let before = (bin.is_grain_cabinet()
+                            && self.stone_age_progress.first_grain_storage.is_none())
+                        .then(|| bin.slots().to_vec());
                         self.crafting
                             .apply(&mut self.inventory, Some(bin.slots_mut()), station, action)
                             .map(|()| {
+                                if let Some(before) = before
+                                    && before.into_iter().zip(bin.slots()).any(|(old, new)| {
+                                        new.is_some_and(|item| {
+                                            old.is_none_or(|old| {
+                                                !old.can_merge(item) || item.count > old.count
+                                            })
+                                        })
+                                    })
+                                {
+                                    self.stone_age_progress.first_grain_storage = Some(at);
+                                }
                                 bin.age_seeds(tick);
                                 ""
                             })
@@ -4451,6 +4466,16 @@ impl Survival {
             } else {
                 WAYMARKER_NORTH
             }
+        } else if held.item == Item::GrainCabinet {
+            if hit.face != [0, 1, 0]
+                || !world.block(hit.block).is_some_and(|floor| {
+                    is_solid(floor) && crate::content::vertical_bounds(floor)[1] == 1.0
+                })
+            {
+                return Err("储粮柜需要放在平整的实心表面");
+            }
+            crate::content::GRAIN_CABINET
+                + BinFacing::toward_player(player.direction()) as BlockState
         } else if held.item == Item::KilnCore {
             crate::content::KILN_CORE
                 + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
@@ -4623,13 +4648,17 @@ impl Survival {
         );
         match state {
             FURNACE => self.insert_furnace(Furnace::new(position, false)),
-            OUTPUT_BIN | WOODEN_BOX => {
+            OUTPUT_BIN
+            | WOODEN_BOX
+            | crate::content::GRAIN_CABINET..=crate::content::GRAIN_CABINET_WEST => {
                 let at = self.bins.partition_point(|entry| entry.position < position);
                 let facing = BinFacing::toward_player(player.direction());
-                let bin = if state == WOODEN_BOX {
-                    OutputBin::wooden_box(position, facing)
-                } else {
-                    OutputBin::new(position, facing)
+                let bin = match state {
+                    WOODEN_BOX => OutputBin::wooden_box(position, facing),
+                    state if crate::content::is_grain_cabinet(state) => {
+                        OutputBin::grain_cabinet(position, facing)
+                    }
+                    _ => OutputBin::new(position, facing),
                 };
                 self.bins.insert(at, bin);
             }
@@ -6027,6 +6056,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         FURNACE => Item::Furnace,
         OUTPUT_BIN => Item::OutputBin,
         WOODEN_BOX => Item::WoodenBox,
+        state if crate::content::is_grain_cabinet(state) => Item::GrainCabinet,
         HOPPER => Item::Hopper,
         SPRING => return Err("Water requires a container"),
         LAVA_SOURCE => return Err("Lava requires a container"),

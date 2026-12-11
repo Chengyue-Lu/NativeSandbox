@@ -17,6 +17,7 @@ pub enum CraftingStation {
     Mortar(BlockPosition),
     Chest(BlockPosition),
     WoodenBox(BlockPosition),
+    GrainCabinet(BlockPosition),
     SeedBag(NonZeroU64),
     Furnace(BlockPosition),
     Kiln(BlockPosition),
@@ -38,9 +39,18 @@ impl CraftingStation {
         }
     }
 
+    pub fn storage(at: BlockPosition, state: BlockState) -> Option<Self> {
+        match state {
+            crate::content::OUTPUT_BIN => Some(Self::Chest(at)),
+            crate::content::WOODEN_BOX => Some(Self::WoodenBox(at)),
+            state if crate::content::is_grain_cabinet(state) => Some(Self::GrainCabinet(at)),
+            _ => None,
+        }
+    }
+
     pub fn storage_position(self) -> Option<BlockPosition> {
         match self {
-            Self::Chest(at) | Self::WoodenBox(at) => Some(at),
+            Self::Chest(at) | Self::WoodenBox(at) | Self::GrainCabinet(at) => Some(at),
             _ => None,
         }
     }
@@ -49,13 +59,23 @@ impl CraftingStation {
         match self {
             Self::Chest(_) => 3,
             Self::WoodenBox(_) => 1,
+            Self::GrainCabinet(_) => 2,
             Self::SeedBag(_) => SEED_BAG_ROWS,
             _ => 0,
         }
     }
 
-    fn accepts_storage(self, item: Item) -> bool {
-        !matches!(self, Self::SeedBag(_)) || item == Item::Seeds
+    pub(crate) fn accepts_storage(self, item: Item) -> bool {
+        match self {
+            Self::SeedBag(_) => item == Item::Seeds,
+            Self::GrainCabinet(_) => {
+                item == Item::Seeds
+                    || crate::CropKind::ALL
+                        .into_iter()
+                        .any(|crop| crop.produce() == item)
+            }
+            _ => true,
+        }
     }
 
     pub fn edge(self) -> usize {
@@ -65,6 +85,7 @@ impl CraftingStation {
             Self::Table(_) | Self::FarmTable(_) => 3,
             Self::Chest(_)
             | Self::WoodenBox(_)
+            | Self::GrainCabinet(_)
             | Self::Furnace(_)
             | Self::Kiln(_)
             | Self::SeedBag(_) => 0,
@@ -677,6 +698,12 @@ const T0_PATTERNS: &[GridRecipe] = &[
     ),
     sample(&[b"#%"], Item::Lumber, Item::Stick, 2),
     sample(&[b"##", b"##"], Item::Lumber, Item::WoodenBox, 1),
+    sample(
+        &[b"p&p", b"p p", b"ppp"],
+        Item::Lumber,
+        Item::GrainCabinet,
+        1,
+    ),
     sample(
         &[b"# ", b"& ", b"||"],
         Item::Pebble,

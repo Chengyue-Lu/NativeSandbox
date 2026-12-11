@@ -530,6 +530,8 @@ pub fn status_icon(kind: engine_core::StatusKind) -> Option<u32> {
 pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
     let state = if state == engine_core::content::WOODEN_BOX {
         PLANKS
+    } else if engine_core::content::is_grain_cabinet(state) {
+        engine_core::content::GRAIN_CABINET
     } else {
         state
     };

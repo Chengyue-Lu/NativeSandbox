@@ -36,7 +36,7 @@ pub(super) const GROUPS: &[Group] = &[
                 uses: "用木料在有顶处放木柜或储粮架。柜架各自存取，先放一处就能开张。",
                 frame: TaskFrame::Main,
                 proof: Proof::Pending,
-                item: None,
+                item: Some(Item::GrainCabinet),
             },
             Card {
                 id: NodeId::Stock,
@@ -46,8 +46,8 @@ pub(super) const GROUPS: &[Group] = &[
                 obtain: "先在有顶处放柜架。陶窑烧成的带盖储罐也能接收谷物。",
                 uses: "收成入仓后，可取粮磨粉、取种扩田，也可存作饲料。",
                 frame: TaskFrame::Graduation,
-                proof: Proof::Pending,
-                item: None,
+                proof: Proof::Stock,
+                item: Some(Item::GrainCabinet),
             },
             Card {
                 id: NodeId::Scythe,

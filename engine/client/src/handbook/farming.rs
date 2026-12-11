@@ -38,6 +38,7 @@ enum Proof {
     Pending,
     Harvest,
     Sow,
+    Stock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +203,7 @@ fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
         Proof::Pending => None,
         Proof::Harvest => Some(progress.first_harvest.is_some()),
         Proof::Sow => Some(progress.first_sown.is_some()),
+        Proof::Stock => Some(progress.first_grain_storage.is_some()),
     }
 }
 
