@@ -118,6 +118,7 @@ struct Launcher {
 
 impl Launcher {
     fn new(developer: bool) -> Self {
+        hud::set_gui_scale(crate::pause::Video::load().gui_scale);
         let (worlds, notice) = match scan(Path::new(world_root(developer)), developer) {
             Ok(worlds) => (worlds, String::new()),
             Err(error) => {
@@ -662,13 +663,21 @@ impl Launcher {
                 self.last_click = None;
                 self.composition.clear();
             }
-            WindowEvent::Resized(size) => {
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(loaded) = &mut self.window {
-                    loaded.renderer.resize(size.width, size.height);
+                    loaded.sync_layout();
+                    loaded.window.request_redraw();
                 }
+                self.cursor = None;
+                self.last_click = None;
                 self.sync_ime();
             }
             WindowEvent::RedrawRequested => {
+                if self.window.as_mut().is_some_and(WindowState::sync_layout) {
+                    self.cursor = None;
+                    self.last_click = None;
+                    self.sync_ime();
+                }
                 let Some(size) = self.window.as_ref().map(|loaded| loaded.renderer.size()) else {
                     return;
                 };

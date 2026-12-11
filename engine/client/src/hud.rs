@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     sync::OnceLock,
     time::{Duration, Instant},
 };
@@ -755,9 +756,11 @@ impl PackLayout {
         let scale = if Self::aligned_slots(station) {
             inventory_gui_scale([window_width, window_height]) / 2.0
         } else {
-            (window_width / 488.0)
-                .min(window_height / 365.0)
-                .clamp(0.7, 2.15)
+            gui_scale(
+                (window_width / 488.0)
+                    .min(window_height / 365.0)
+                    .clamp(0.7, 2.15),
+            )
         };
         let [width, height] = match station {
             CraftingStation::Player => [352.0, 332.0],
@@ -946,8 +949,21 @@ pub fn pack_slot_at(
     PackLayout::new([size.0 as f32, size.1 as f32], station).slot_at(station, cursor)
 }
 
+thread_local! {
+    // Rendering and pointer hit-testing share the window event thread.
+    static GUI_SCALE: Cell<crate::pause::GuiScale> = const { Cell::new(crate::pause::GuiScale::Normal) };
+}
+
+pub(crate) fn set_gui_scale(scale: crate::pause::GuiScale) {
+    GUI_SCALE.set(scale);
+}
+
+pub(crate) fn gui_scale(base: f32) -> f32 {
+    base * GUI_SCALE.get().factor()
+}
+
 fn inventory_gui_scale([width, height]: [f32; 2]) -> f32 {
-    (width / 320.0).min(height / 240.0).floor().max(1.0)
+    gui_scale((width / 320.0).min(height / 240.0).floor().max(1.0))
 }
 
 pub(crate) fn catalog_placement((width, height): (u32, u32)) -> Placement {
@@ -971,7 +987,7 @@ pub(crate) fn lookup_placement(size: (u32, u32), station: CraftingStation) -> Pl
 }
 
 fn overlay_scale(width: f32) -> f32 {
-    (width / 535.0).floor().clamp(1.0, 2.0)
+    gui_scale((width / 535.0).floor().clamp(1.0, 2.0))
 }
 
 #[derive(Clone, Copy)]
@@ -1306,28 +1322,12 @@ pub fn minimap_overlay(
     let [left, top, w, h] = minimap_rect(size);
     let step = w / MINIMAP_DOTS as f32;
     let origin = [left + w * 0.5, top + h * 0.5];
-    let range = 3.0 * MINIMAP_DOTS as f32 / 2.0;
-    if let Some(mode) = game.survival() {
-        for animal in mode.animals() {
-            let [ax, _, az] = animal.position.0;
-            if (ax as f32 - center[0] as f32).abs() > range + 2.0
-                || (az as f32 - center[1] as f32).abs() > range + 2.0
-                || game.world().block(animal.position).is_none()
-            {
-                continue;
-            }
-            let [wx, _, wz] = animal.pose(game.tick(), blend).feet;
-            let dx = (wx - center[0] as f32) * step / 3.0;
-            let dz = (wz - center[1] as f32) * step / 3.0;
-            let at = [origin[0] + dx, origin[1] + dz];
-            if !minimap_inside(at, origin, w * 0.5 - 8.0 * s)
-                || !map.explored([wx.floor() as i32, wz.floor() as i32])
-            {
-                continue;
-            }
-            draw_minimap_portrait(&mut canvas, at, animal.kind, animal.domesticated);
-        }
-    }
+    draw_map_animals(&mut canvas, map, game, blend, |[wx, wz]| {
+        let dx = (wx - center[0] as f32) * step / 3.0;
+        let dz = (wz - center[1] as f32) * step / 3.0;
+        let at = [origin[0] + dx, origin[1] + dz];
+        minimap_inside(at, origin, w * 0.5 - 8.0 * s).then_some(at)
+    });
     let [x, z] = player_xz(player);
     let x = left + w * 0.5 + (x - center[0] as f32) / 3.0 * step;
     let z = top + h * 0.5 + (z - center[1] as f32) / 3.0 * step;
@@ -1368,7 +1368,26 @@ pub fn minimap_overlay(
     *overlay = canvas.vertices;
 }
 
-fn draw_minimap_portrait(
+fn draw_map_animals(
+    canvas: &mut Canvas,
+    map: &Cartography,
+    game: &Game,
+    blend: f32,
+    project: impl Fn([f32; 2]) -> Option<[f32; 2]>,
+) {
+    let Some(mode) = game.survival() else { return };
+    for animal in mode.animals() {
+        let [x, _, z] = animal.pose(game.tick(), blend).feet;
+        if let Some(at) = project([x, z])
+            && map.explored([x.floor() as i32, z.floor() as i32])
+            && game.world().block(animal.position).is_some()
+        {
+            draw_map_portrait(canvas, at, animal.kind, animal.domesticated);
+        }
+    }
+}
+
+fn draw_map_portrait(
     canvas: &mut Canvas,
     [x, y]: [f32; 2],
     kind: engine_core::AnimalKind,
@@ -1496,7 +1515,7 @@ pub(crate) fn map_frame(
     view: &MapView,
     map: &Cartography,
     game: &Game,
-) -> Vec<HudVertex> {
+) -> (Vec<HudVertex>, usize) {
     let viewport = [size.0 as f32, size.1 as f32];
     let [width, height] = viewport;
     let player = game.player();
@@ -1568,6 +1587,7 @@ pub(crate) fn map_frame(
         }
     }
 
+    let animal_layer = canvas.vertices.len();
     for (&position, marker) in &map.markers {
         let [x, y] = view.project(position.map(|value| value as f32 + 0.5), projection);
         if !layout.contains_map(PhysicalPosition::new(f64::from(x), f64::from(y))) {
@@ -1665,6 +1685,32 @@ pub(crate) fn map_frame(
         view.editor.is_some(),
         map.pin.is_some(),
     );
+    (canvas.vertices, animal_layer)
+}
+
+pub(crate) fn world_map_animals(
+    size: (u32, u32),
+    view: &MapView,
+    map: &Cartography,
+    game: &Game,
+) -> Vec<HudVertex> {
+    let layout = MapLayout::new(size);
+    let projection = layout.projection();
+    let [left, top, width, height] = layout.field;
+    let margin = 6.0 * layout.scale;
+    let mut canvas = Canvas {
+        size: [size.0 as f32, size.1 as f32],
+        vertices: Vec::new(),
+        scale: layout.scale,
+    };
+    draw_map_animals(&mut canvas, map, game, 1.0, |world_position| {
+        let [x, y] = view.project(world_position, projection);
+        (x >= left + margin
+            && x <= left + width - margin
+            && y >= top + margin
+            && y <= top + height - margin)
+            .then_some([x, y])
+    });
     canvas.vertices
 }
 
@@ -1968,9 +2014,12 @@ fn launcher_panel((width, height): (u32, u32), rows: usize) -> [f32; 4] {
     let width = width as f32;
     let height = height as f32;
     let panel_height = 94.0 + 29.0 * rows as f32;
-    let scale = (width / 480.0)
+    let normal = (width / 480.0)
         .min(height / (panel_height + 12.0))
         .clamp(0.7, 2.5);
+    let scale = gui_scale(normal)
+        .min((width - 24.0) / 432.0)
+        .min((height - 8.0) / panel_height);
     let x = ((width - 432.0 * scale) / 2.0).max(12.0);
     let y = ((height - panel_height * scale) / 2.0).max(4.0);
     [x, y, 432.0 * scale, scale]
@@ -2055,9 +2104,13 @@ pub fn launcher_hit(
 
 fn pause_layout((width, height): (u32, u32), rows: usize) -> [f32; 4] {
     let size = [width as f32, height as f32];
-    let scale = (size[0] / 490.0).min(size[1] / 310.0).clamp(0.75, 2.5);
+    let normal = (size[0] / 490.0).min(size[1] / 310.0).clamp(0.75, 2.5);
+    let panel_height = 94.0 + 32.0 * rows as f32;
+    let scale = gui_scale(normal)
+        .min((size[0] - 16.0) / 322.0)
+        .min((size[1] - 12.0) / panel_height);
     let w = 322.0 * scale;
-    let h = (94.0 + 32.0 * rows as f32) * scale;
+    let h = panel_height * scale;
     [(size[0] - w) * 0.5, (size[1] - h) * 0.5, w, scale]
 }
 
@@ -2081,7 +2134,7 @@ pub(crate) fn pause_hit(
     (0..rows).find_map(|index| {
         let row @ [left, _, width, _] = pause_row(layout, index);
         let decrease = menu.settings
-            && index < 2
+            && crate::pause::has_adjustment_arrows(index)
             && (left + width - 45.0 * layout[3]..left + width - 26.0 * layout[3])
                 .contains(&(cursor.x as f32));
         inside(row, cursor).then_some((index, if decrease { -1 } else { 1 }))
@@ -2131,7 +2184,7 @@ pub(crate) fn pause_screen(
             },
         );
         canvas.text(a + 9.0 * s, b + 8.0 * s, label, TEXT);
-        if menu.settings && index < 2 {
+        if menu.settings && crate::pause::has_adjustment_arrows(index) {
             canvas.text(a + width - 40.0 * s, b + 8.0 * s, "<", MUTED);
             canvas.text(a + width - 23.0 * s, b + 8.0 * s, ">", MUTED);
         } else if menu.settings && index == 2 {
@@ -2155,7 +2208,7 @@ pub(crate) fn pause_screen(
 
 pub(crate) fn entering_world(size: (u32, u32), progress: Option<(usize, usize)>) -> Vec<HudVertex> {
     let size = [size.0 as f32, size.1 as f32];
-    let s = (size[0] / 520.0).clamp(0.8, 2.0);
+    let s = gui_scale((size[0] / 520.0).clamp(0.8, 2.0));
     let mut canvas = Canvas {
         size,
         vertices: Vec::new(),
@@ -4139,15 +4192,14 @@ const REST_OPTIONS: [engine_core::SleepHours; 3] = [
     engine_core::SleepHours::Six,
 ];
 
+const REST_PANEL_HEIGHT: f32 = 208.0;
+
 fn rest_layout((width, height): (u32, u32)) -> ([f32; 2], f32, f32) {
     let (width, height) = (width as f32, height as f32);
-    let scale = overlay_scale(width);
+    let top = (height * 0.24).max(9.0);
+    let scale = overlay_scale(width).min((height - top - 8.0) / REST_PANEL_HEIGHT);
     let panel_width = (260.0 * scale).min(width - 24.0);
-    (
-        [(width - panel_width) * 0.5, (height * 0.24).max(9.0)],
-        panel_width,
-        scale,
-    )
+    ([(width - panel_width) * 0.5, top], panel_width, scale)
 }
 
 fn rest_rows(size: (u32, u32)) -> [[f32; 4]; 3] {
@@ -4215,7 +4267,7 @@ pub fn rest_panel(
         [0.012, 0.02, 0.04, 0.56]
     };
     canvas.rect(0.0, 0.0, width, height, shade);
-    canvas.rect(x, y, panel_width, 208.0 * scale, PANEL);
+    canvas.rect(x, y, panel_width, REST_PANEL_HEIGHT * scale, PANEL);
     if let Some(sleep) = sleep {
         canvas.text(left, y + 13.0 * scale, "睡眠中", ACTIVE);
         canvas.text(
@@ -4327,7 +4379,6 @@ pub fn rest_panel(
     canvas.vertices
 }
 
-pub(crate) const STATUS_PAGE: usize = 1;
 pub(crate) const STONEWORK_PAGE: usize = 3;
 
 const STONEWORK_OUTPUTS: [Item; 7] = [
@@ -4434,13 +4485,13 @@ fn t0_status_guide(
     tick: u64,
     weather: Weather,
     statuses: &[ActiveStatus],
+    top: f32,
 ) {
     let scale = canvas.scale;
     let width = (184.0 * scale).min(canvas.size[0] - 24.0);
-    let x = canvas.size[0] - width - 12.0;
-    let y = 12.0;
-    let left = x + 10.0 * scale;
-    canvas.rect(x, y, width, 144.0 * scale, PANEL);
+    let [x, y] = [12.0, top];
+    let left = x + 8.0 * scale;
+    canvas.rect(x, y, width, 122.0 * scale, [0.014, 0.024, 0.032, 0.43]);
     canvas.text(left, y + 10.0 * scale, "世界与体感", ACTIVE);
     let (day, clock) = world_clock(tick);
     let season = season_name(weather.season.unwrap_or_else(|| Season::at(tick)));
@@ -4495,7 +4546,6 @@ fn t0_status_guide(
             color,
         );
     }
-    canvas.text(left, y + 125.0 * scale, "Tab 关闭", MUTED);
 }
 
 pub fn compose(
@@ -4508,6 +4558,7 @@ pub fn compose(
     hotbar_position: f32,
     hotbar_pickups: [Option<(HotbarPickup, f32)>; 9],
     recipes: Option<(usize, Option<Item>)>,
+    climate_panel: bool,
     notice: &str,
     runtime_lab: bool,
     debug: Option<DebugView>,
@@ -4773,14 +4824,19 @@ pub fn compose(
         }
     }
 
+    if climate_panel && game.is_stone_age() && debug.is_none() {
+        let top = if return_to_launcher {
+            32.0 * scale
+        } else {
+            12.0
+        };
+        t0_status_guide(&mut canvas, survival, game.tick(), weather, &statuses, top);
+    }
+
     if let Some((STONEWORK_PAGE, item)) = recipes
         && survival.stone_age_progress().is_some()
     {
         t0_stonework_guide(&mut canvas, item);
-    } else if survival.stone_age_progress().is_some()
-        && recipes.is_some_and(|(page, _)| page == STATUS_PAGE)
-    {
-        t0_status_guide(&mut canvas, survival, game.tick(), weather, &statuses);
     } else if let Some((recipe, item)) = recipes {
         let line = 11.0 * scale;
         let [x, panel_width] = recipe_panel(width, scale);
@@ -5237,6 +5293,45 @@ mod icon_tests {
                 assert_eq!(pack_slot_at(size, station, pointer), Some(slot));
             }
         }
+    }
+
+    #[test]
+    fn gui_size_applies_to_inventory_and_hud_with_matching_pause_hit_testing() {
+        use crate::pause::{GUI_SCALE_ROW, GuiScale, Menu};
+        let size = (1500_u32, 900_u32);
+        let menu = Menu {
+            settings: true,
+            selected: GUI_SCALE_ROW,
+            restore_capture: false,
+        };
+        for selection in [
+            GuiScale::ExtraSmall,
+            GuiScale::Small,
+            GuiScale::Normal,
+            GuiScale::Large,
+        ] {
+            set_gui_scale(selection);
+            assert_eq!(
+                inventory_gui_scale([1500.0, 900.0]),
+                3.0 * selection.factor()
+            );
+            assert_eq!(overlay_scale(1500.0), 2.0 * selection.factor());
+            let layout = pause_layout(size, menu.len(true));
+            let [x, y, w, h] = pause_row(layout, GUI_SCALE_ROW);
+            let decrease =
+                PhysicalPosition::new(f64::from(x + w - 35.0 * layout[3]), f64::from(y + h / 2.0));
+            let increase =
+                PhysicalPosition::new(f64::from(x + w - 18.0 * layout[3]), f64::from(y + h / 2.0));
+            assert_eq!(
+                pause_hit(size, menu, true, decrease),
+                Some((GUI_SCALE_ROW, -1))
+            );
+            assert_eq!(
+                pause_hit(size, menu, true, increase),
+                Some((GUI_SCALE_ROW, 1))
+            );
+        }
+        set_gui_scale(GuiScale::Normal);
     }
 
     #[test]

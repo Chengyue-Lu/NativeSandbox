@@ -9,7 +9,16 @@ const WATER_CAPACITY: u8 = 2;
 pub(crate) const PILE_STICKS: u16 = 3;
 const FUEL_CAPACITY: u16 = 30;
 const IDLE_SECONDS: u16 = 45;
+pub const COOKING_RACK_SURFACE: f32 = 13.0 / 16.0;
+pub const RACK_STONE_TOP: f32 = 15.0 / 16.0;
 const CHARCOAL_UNITS: u16 = 6;
+const LOG_UNITS: u16 = 3;
+const CAMP_LOGS: [Item; 4] = [
+    Item::Log,
+    Item::BirchLog,
+    Item::StrippedLog,
+    Item::StrippedBirchLog,
+];
 const STONE_BOIL_SECONDS: u16 = 18;
 const ROAST_SECONDS: u16 = 25;
 const POT_BOIL_SECONDS: u16 = 32;
@@ -281,6 +290,8 @@ pub(crate) struct Campfire {
     pub position: BlockPosition,
     fuel: u16,
     #[serde(default)]
+    logs: [u16; CAMP_LOGS.len()],
+    #[serde(default)]
     charcoal: u16,
     tinder: Option<Item>,
     lit: bool,
@@ -291,12 +302,18 @@ pub(crate) struct Campfire {
     pot: Option<Pot>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CampRackDisplay {
+    Food(Item),
+    HeatingStone { cup: Option<Item> },
+}
+
 pub struct CampfireView {
     pub title: &'static str,
     pub status: &'static str,
     pub burn_seconds: Option<u16>,
     pub progress: Option<f32>,
-    pub contents: [Option<Stack>; 7],
+    pub contents: [Option<Stack>; 7 + CAMP_LOGS.len()],
 }
 
 impl CampfireView {
@@ -319,6 +336,7 @@ impl Campfire {
         Self {
             position,
             fuel: PILE_STICKS,
+            logs: [0; CAMP_LOGS.len()],
             charcoal: 0,
             tinder: None,
             lit: false,
@@ -386,6 +404,27 @@ impl Campfire {
         }
     }
 
+    pub fn rack_display(&self) -> Option<CampRackDisplay> {
+        if !self.rack || self.pot.is_some() {
+            return None;
+        }
+        if let Some(food) = self.grilled_food() {
+            return Some(CampRackDisplay::Food(food));
+        }
+        self.stone.then(|| CampRackDisplay::HeatingStone {
+            cup: self
+                .direct
+                .filter(|cook| cook.input == Item::WaterCup)
+                .map(|cook| {
+                    if cook.ready {
+                        Item::BoiledWaterCup
+                    } else {
+                        Item::WaterCup
+                    }
+                }),
+        })
+    }
+
     pub fn tick_second(&mut self, raining: bool) -> bool {
         if !self.lit {
             return false;
@@ -439,6 +478,8 @@ impl Campfire {
         self.idle = 0;
         if self.fuel > 0 {
             self.fuel -= 1;
+        } else if let Some(log) = self.logs.iter_mut().find(|fuel| **fuel > 0) {
+            *log -= 1;
         } else {
             self.charcoal -= 1;
         }
@@ -448,7 +489,10 @@ impl Campfire {
     }
 
     fn fuel_left(&self) -> u16 {
-        self.fuel.saturating_add(self.charcoal)
+        self.logs
+            .iter()
+            .copied()
+            .fold(self.fuel.saturating_add(self.charcoal), u16::saturating_add)
     }
 
     pub fn use_item(
@@ -465,15 +509,21 @@ impl Campfire {
                 let units = match item {
                     Item::Stick => 1,
                     Item::Charcoal => CHARCOAL_UNITS,
-                    _ => 3,
+                    _ => LOG_UNITS,
                 };
                 if self.fuel_left() + units > FUEL_CAPACITY {
                     return Err("The firewood pile is full");
                 }
-                if item == Item::Charcoal {
-                    self.charcoal += units;
-                } else {
-                    self.fuel += units;
+                match item {
+                    Item::Charcoal => self.charcoal += units,
+                    Item::Stick => self.fuel += units,
+                    log => {
+                        let index = CAMP_LOGS
+                            .iter()
+                            .position(|&variant| variant == log)
+                            .expect("firewood is a registered log");
+                        self.logs[index] += units;
+                    }
                 }
                 Ok((Consume, "Campfire fuel added"))
             }
@@ -639,15 +689,26 @@ impl Campfire {
         Ok((None, "Load fuel and tinder to light the campfire"))
     }
 
-    pub fn take_down(&self) -> Result<[Option<Stack>; 2], &'static str> {
+    pub fn take_down(&self) -> Result<Vec<Stack>, &'static str> {
         if self.rack || self.stone || self.direct.is_some() || self.tinder.is_some() {
             return Err("Remove the campfire's equipment and contents first");
         }
         let whole_charcoal = self.charcoal / CHARCOAL_UNITS;
-        Ok([
-            self.fuel_stack(),
-            (whole_charcoal != 0).then(|| Stack::new(Item::Charcoal, whole_charcoal)),
-        ])
+        let mut returned = Vec::new();
+        returned.extend(self.fuel_stack());
+        if whole_charcoal != 0 {
+            returned.push(Stack::new(Item::Charcoal, whole_charcoal));
+        }
+        returned.extend(
+            self.logs
+                .into_iter()
+                .zip(CAMP_LOGS)
+                .filter_map(|(units, log)| {
+                    let count = units / LOG_UNITS;
+                    (count != 0).then(|| Stack::new(log, count))
+                }),
+        );
+        Ok(returned)
     }
 
     fn fuel_stack(&self) -> Option<Stack> {
@@ -655,8 +716,14 @@ impl Campfire {
     }
 
     pub fn view(&self) -> CampfireView {
-        let mut contents = [None; 7];
+        let mut contents = [None; 7 + CAMP_LOGS.len()];
         contents[0] = self.fuel_stack();
+        for (slot, (units, log)) in contents[7..]
+            .iter_mut()
+            .zip(self.logs.into_iter().zip(CAMP_LOGS))
+        {
+            *slot = (units != 0).then(|| Stack::new(log, units.div_ceil(LOG_UNITS)));
+        }
         contents[6] = (self.charcoal > 0)
             .then(|| Stack::new(Item::Charcoal, self.charcoal.div_ceil(CHARCOAL_UNITS)));
         contents[1] = self.tinder.map(|item| Stack::new(item, 1));
@@ -759,7 +826,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 parts.push(Part::one(Tool, Item::Pebble, 1));
                 (
                     "Boil one cup",
-                    "先放热石，再放生水杯。熟水连杯用空手取。",
+                    "先放热石，再放生水杯。装上烤架时，热石托住杯子。熟水连杯用空手取。",
                     &[CampStation::Fire, CampStation::Rack][..],
                 )
             }
@@ -956,7 +1023,7 @@ mod tests {
             CampTransfer::Consume
         );
         assert_eq!(fire.view().burn_seconds, Some(initial + 270));
-        assert_eq!(fire.take_down().unwrap()[1], Some(charcoal));
+        assert_eq!(fire.take_down().unwrap()[1], charcoal);
         for _ in 0..=initial {
             fire.tick_second(false);
         }
@@ -964,8 +1031,70 @@ mod tests {
         for _ in 0..(IDLE_SECONDS - 1) {
             fire.tick_second(false);
         }
-        assert_eq!(fire.take_down().unwrap(), [None; 2]);
+        assert!(fire.take_down().unwrap().is_empty());
         assert!(fire.valid());
+    }
+
+    #[test]
+    fn rack_shows_the_heating_stone_and_water_cup_until_served() {
+        let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+        for item in [Item::Bark, Item::FireDrill, Item::CookingRack, Item::Pebble] {
+            fire.use_item(Some(Stack::new(item, 1))).unwrap();
+        }
+        assert_eq!(
+            fire.rack_display(),
+            Some(CampRackDisplay::HeatingStone { cup: None })
+        );
+        fire.use_item(Some(Stack::new(Item::WaterCup, 1))).unwrap();
+        assert_eq!(
+            fire.rack_display(),
+            Some(CampRackDisplay::HeatingStone {
+                cup: Some(Item::WaterCup)
+            })
+        );
+        for _ in 0..STONE_BOIL_SECONDS {
+            fire.tick_second(false);
+        }
+        assert_eq!(
+            fire.rack_display(),
+            Some(CampRackDisplay::HeatingStone {
+                cup: Some(Item::BoiledWaterCup)
+            })
+        );
+        assert_eq!(
+            fire.use_item(None).unwrap().0,
+            CampTransfer::Take(Stack::new(Item::BoiledWaterCup, 1))
+        );
+        assert_eq!(
+            fire.rack_display(),
+            Some(CampRackDisplay::HeatingStone { cup: None })
+        );
+    }
+
+    #[test]
+    fn campfire_keeps_log_types_and_only_returns_whole_unburned_logs() {
+        let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+        let oak = Stack::new(Item::Log, 1);
+        let birch = Stack::new(Item::StrippedBirchLog, 1);
+        for stack in [
+            oak,
+            birch,
+            Stack::new(Item::Bark, 1),
+            Stack::new(Item::FireDrill, 1),
+        ] {
+            fire.use_item(Some(stack)).unwrap();
+        }
+        assert_eq!(
+            fire.view().contents[0],
+            Some(Stack::new(Item::Stick, PILE_STICKS))
+        );
+        assert!(fire.view().contents.contains(&Some(oak)));
+        assert!(fire.view().contents.contains(&Some(birch)));
+        for _ in 0..(PILE_STICKS + 1) * IDLE_SECONDS {
+            fire.tick_second(false);
+        }
+        assert!(fire.view().contents.contains(&Some(oak)));
+        assert_eq!(fire.take_down().unwrap(), [birch]);
     }
 
     #[test]

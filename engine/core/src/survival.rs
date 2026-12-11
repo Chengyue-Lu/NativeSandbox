@@ -12,7 +12,7 @@ use crate::{
     SEED_BAG_SLOTS, Season, SectionPosition, SeedLine, SleepHours, SleepSession, SlotAction,
     SmelterModule, SmeltingRules, SoundCue, StatusKind, TerrainEdit, TerrainPreview,
     TerrainSurface, WORLD_DAY_TICKS, Weather, WeatherKind, World, WorldSound,
-    camp::{CampTransfer, Campfire, CampfireView, PlacedJar, WaterPortions},
+    camp::{CampRackDisplay, CampTransfer, Campfire, CampfireView, PlacedJar, WaterPortions},
     ceramics::DryingWare,
     charcoal::{CharcoalPit, CharcoalView, PitTransfer, pit_log},
     content::{
@@ -1066,7 +1066,7 @@ impl Survival {
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
         let mut trial = self.campfires[index].clone();
-        let previous_food = (trial.grilled_food(), trial.pot_meal());
+        let previous_display = (trial.rack_display(), trial.pot_meal());
         let held = self.held(slot);
         let (transfer, label) = trial.use_item(held)?;
         match transfer {
@@ -1092,7 +1092,7 @@ impl Survival {
         };
         if world.block(edit.position) != Some(edit.state) {
             self.rules.apply(world, changed, &[edit]);
-        } else if previous_food != (trial.grilled_food(), trial.pot_meal()) {
+        } else if previous_display != (trial.rack_display(), trial.pot_meal()) {
             changed.insert(edit.position.split().0);
         }
         self.campfires[index] = trial;
@@ -1207,7 +1207,7 @@ impl Survival {
                 continue;
             }
             let rain = overcast && rain_reaches(world, self.seed, tick, camp.position);
-            let previous_food = (camp.grilled_food(), camp.pot_meal());
+            let previous_display = (camp.rack_display(), camp.pot_meal());
             if camp.tick_second(rain) && self.crafting.is_stone_age() {
                 self.stone_age_progress
                     .first_boiled_water
@@ -1222,7 +1222,7 @@ impl Survival {
                         state: camp.state(),
                     }],
                 );
-            } else if (camp.grilled_food(), camp.pot_meal()) != previous_food {
+            } else if (camp.rack_display(), camp.pot_meal()) != previous_display {
                 changed.insert(camp.position.split().0);
             }
         }
@@ -2134,10 +2134,24 @@ impl Survival {
             .map(|crop| f32::from(crop.age) / f32::from(crop.line.crop.grow_ticks()))
     }
 
-    pub fn grilled_food(&self) -> impl Iterator<Item = (BlockPosition, Item)> + '_ {
+    pub fn camp_rack_displays(
+        &self,
+    ) -> impl Iterator<Item = (BlockPosition, CampRackDisplay)> + '_ {
         self.campfires
             .iter()
-            .filter_map(|camp| Some((camp.position, camp.grilled_food()?)))
+            .filter_map(|camp| Some((camp.position, camp.rack_display()?)))
+    }
+
+    pub(crate) fn rack_cup_selection(&self, at: BlockPosition) -> Option<[[f32; 3]; 2]> {
+        let camp = &self.campfires[self.campfire_index(at).ok()?];
+        let CampRackDisplay::HeatingStone { cup: Some(cup) } = camp.rack_display()? else {
+            return None;
+        };
+        let mut bounds = crate::content::selection_bounds(cup.placed_cup()?, None);
+        for corner in &mut bounds {
+            corner[1] += crate::RACK_STONE_TOP;
+        }
+        Some(bounds)
     }
 
     pub fn pot_meals(&self) -> impl Iterator<Item = (BlockPosition, Item)> + '_ {
@@ -3090,7 +3104,7 @@ impl Survival {
         } else if broken_bed.is_some() {
             vec![Stack::new(Item::StrawBed, 1)]
         } else if let Some(loot) = camp_loot {
-            loot.into_iter().flatten().collect()
+            loot
         } else if let Ok(index) = self.jar_index(block) {
             let jar = self.jars.remove(index);
             vec![Stack::new(Item::CeramicJar, 1).with_water(jar.water)]
@@ -5489,6 +5503,12 @@ impl Survival {
             {
                 continue;
             }
+            // Wheat grows on three of every four ticks without changing saved growth stages.
+            if crop.line.crop == CropKind::Wheat
+                && tick.saturating_sub(crop.planted_at).is_multiple_of(4)
+            {
+                continue;
+            }
             let before = crop.state();
             let visual_before = crop.visual_stage();
             let moisture = soil
@@ -7659,10 +7679,10 @@ mod tests {
     fn same_conditions_ripen_at_the_same_elapsed_tick() {
         use crate::content::FARMLAND_WET;
         for (seed, x, planted_at, duration) in [
-            (42, -1, 0, 480),
-            (1122, 0, 1, 480),
-            (42, 15, 24 * WORLD_DAY_TICKS, 960),
-            (1122, 16, 24 * WORLD_DAY_TICKS + 1, 960),
+            (42, -1, 0, 640),
+            (1122, 0, 1, 640),
+            (42, 15, 24 * WORLD_DAY_TICKS, 1280),
+            (1122, 16, 24 * WORLD_DAY_TICKS + 1, 1280),
         ] {
             let soil = BlockPosition([x, 1, 7]);
             let plant = offset(soil, 1).unwrap();
@@ -7708,10 +7728,10 @@ mod tests {
         let soil = BlockPosition([7, 1, 7]);
         let plant = offset(soil, 1).unwrap();
         for (state, expected) in [
-            (FARMLAND, 60),
-            (FARMLAND_DAMP, 80),
-            (FARMLAND_WET, 100),
-            (DEGRADED_FARMLAND + 7, 100),
+            (FARMLAND, 54),
+            (FARMLAND_DAMP, 72),
+            (FARMLAND_WET, 90),
+            (DEGRADED_FARMLAND + 7, 90),
         ] {
             let mut world = World::new([soil.split().0]);
             let mut mode = Survival::new(1122);
@@ -7738,7 +7758,7 @@ mod tests {
             mode.crops.push(crop);
             let player = crate::Game::courtyard().player();
             let mut changed = BTreeSet::new();
-            for tick in 0..100 {
+            for tick in 0..120 {
                 mode.tick(tick, player, &mut world, &mut changed);
             }
             assert_eq!(mode.crops[0].age, expected);

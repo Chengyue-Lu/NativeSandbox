@@ -1,8 +1,8 @@
 use crate::{
     AIR, BlockPosition, BlockSample, BlockState, DenseSection, Survival, TICK_INTERVAL, World,
     content::{
-        FIRE, FluidKind, ICE, SPRING, default_crop_stage, is_flow, is_solid, selection_bounds,
-        vertical_bounds,
+        CAMPFIRE_RACK, CAMPFIRE_RACK_LIT, FIRE, FluidKind, ICE, SPRING, default_crop_stage,
+        is_flow, is_solid, selection_bounds, vertical_bounds,
     },
     fire::FireShape,
 };
@@ -696,7 +696,26 @@ impl Player {
                         });
                     }
                 }
-                BlockSample::Resident(AIR | SPRING) => {}
+                BlockSample::Resident(AIR) => {
+                    // A cup sits above the grate and extends into the air cell above its campfire.
+                    if let Some(owner) = block.checked_offset([0, -1, 0])
+                        && matches!(world.block(owner), Some(CAMPFIRE_RACK | CAMPFIRE_RACK_LIT))
+                        && let Some(selection @ [min, max]) =
+                            survival.and_then(|mode| mode.rack_cup_selection(owner))
+                    {
+                        let local = std::array::from_fn(|axis| origin[axis] - owner.0[axis] as f32);
+                        if let Some((distance, face)) = aim_at_shape(local, direction, min, max)
+                            && distance <= 6.0
+                        {
+                            return Some(RayHit {
+                                block: owner,
+                                face,
+                                selection,
+                            });
+                        }
+                    }
+                }
+                BlockSample::Resident(SPRING) => {}
                 BlockSample::Resident(state) if is_flow(state) => {}
                 BlockSample::Resident(FIRE) => {
                     let local = std::array::from_fn(|axis| origin[axis] - cell[axis] as f32);
@@ -759,12 +778,30 @@ impl Player {
                         });
                     }
                     let local = std::array::from_fn(|axis| origin[axis] - cell[axis] as f32);
-                    if let Some((_, shape_face)) = aim_at_shape(local, direction, min, max) {
-                        return Some(RayHit {
-                            block,
-                            face: shape_face,
-                            selection,
-                        });
+                    let bounds = [selection];
+                    let cup = match state {
+                        CAMPFIRE_RACK | CAMPFIRE_RACK_LIT => {
+                            survival.and_then(|mode| mode.rack_cup_selection(block))
+                        }
+                        _ => None,
+                    };
+                    if let Some((_, hit)) = bounds
+                        .into_iter()
+                        .chain(cup)
+                        .filter_map(|selection @ [min, max]| {
+                            let (distance, face) = aim_at_shape(local, direction, min, max)?;
+                            (distance <= 6.0).then_some((
+                                distance,
+                                RayHit {
+                                    block,
+                                    face,
+                                    selection,
+                                },
+                            ))
+                        })
+                        .min_by(|(a, _), (b, _)| a.total_cmp(b))
+                    {
+                        return Some(hit);
                     }
                 }
                 BlockSample::Unresident | BlockSample::Outside => return None,

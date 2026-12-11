@@ -677,7 +677,8 @@ struct Layout {
 impl Layout {
     fn new((width, height): (u32, u32)) -> Self {
         let [width, height] = [width as f32, height as f32];
-        let s = (width / 900.0).min(height / 570.0).clamp(0.45, 2.0);
+        let normal = (width / 900.0).min(height / 570.0).clamp(0.45, 2.0);
+        let s = super::gui_scale(normal).min(height / 410.0);
         let side = 164.0 * s;
         let modal_w = (466.0 * s).min(width - 24.0 * s);
         let modal_h = (358.0 * s).min(height - 24.0 * s);
@@ -1000,7 +1001,7 @@ fn steps(task: Task) -> &'static [&'static str] {
         Water => &[
             "用小石刀和木材雕木杯。站在岸上，持杯对水右键装生水。",
             "持三根木棍对地面右键堆柴。加树皮或叶片，持简易引火具右键点火。",
-            "向火堆加入小石头和生水杯，等水烧开。夜里也可在火边取暖、晾干。",
+            "向火堆加入小石头和生水杯。装上烤架时，木杯搁在架上的热石上。水开后空手取杯。",
         ],
         WoodStock => &[
             "砍下另一段原木，放地上去皮。打开工作台，把去皮木段和小石工具放进格子，下单后取出木材。",

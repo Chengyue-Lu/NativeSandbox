@@ -67,7 +67,10 @@ pub(crate) struct Layout {
 impl Layout {
     pub(crate) fn new((w, h): (u32, u32)) -> Self {
         let [w, h] = [w as f32, h as f32];
-        let scale = (w / (WIDTH + 40.0)).min(h / (HEIGHT + 32.0)).min(2.15);
+        let normal = (w / (WIDTH + 40.0)).min(h / (HEIGHT + 32.0)).min(2.15);
+        let scale = super::gui_scale(normal)
+            .min((w - 16.0) / WIDTH)
+            .min((h - 16.0) / HEIGHT);
         Self {
             origin: [(w - WIDTH * scale) / 2.0, (h - HEIGHT * scale) / 2.0],
             scale,

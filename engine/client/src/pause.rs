@@ -7,7 +7,48 @@ use crate::view::MAX_RADIUS;
 const FILE: &str = "worlds/demo-video.json";
 const FRAME_LIMITS: [u16; 4] = [30, 60, 120, 0];
 pub(crate) const ENTRY_RADIUS: u32 = 16;
-pub(crate) const SETTINGS_BACK: usize = 4;
+pub(crate) const GUI_SCALE_ROW: usize = 4;
+pub(crate) const SETTINGS_BACK: usize = 5;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GuiScale {
+    ExtraSmall,
+    Small,
+    #[default]
+    Normal,
+    Large,
+}
+
+impl GuiScale {
+    const OPTIONS: [Self; 4] = [Self::ExtraSmall, Self::Small, Self::Normal, Self::Large];
+
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::ExtraSmall => 0.75,
+            Self::Small => 0.875,
+            Self::Normal => 1.0,
+            Self::Large => 1.2,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::ExtraSmall => "更小",
+            Self::Small => "小",
+            Self::Normal => "正常",
+            Self::Large => "大",
+        }
+    }
+
+    fn stepped(self, step: i32) -> Self {
+        Self::OPTIONS[(self as i32 + step).clamp(0, Self::OPTIONS.len() as i32 - 1) as usize]
+    }
+}
+
+pub(crate) fn has_adjustment_arrows(index: usize) -> bool {
+    index < 2 || index == GUI_SCALE_ROW
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,6 +57,8 @@ pub(crate) struct Video {
     pub frame_limit: u16,
     pub flat: bool,
     pub expanded_probe: bool,
+    pub gui_scale: GuiScale,
+    pub climate_panel: bool,
 }
 
 impl Default for Video {
@@ -25,6 +68,8 @@ impl Default for Video {
             frame_limit: 60,
             flat: false,
             expanded_probe: false,
+            gui_scale: GuiScale::Normal,
+            climate_panel: false,
         }
     }
 }
@@ -82,6 +127,7 @@ impl Video {
             } else {
                 "准星详情  潜行展开".into()
             },
+            format!("界面大小  {}", self.gui_scale.label()),
             "返回".into(),
         ]
     }
@@ -99,6 +145,7 @@ impl Video {
             }
             2 => self.flat = !self.flat,
             3 => self.expanded_probe = !self.expanded_probe,
+            GUI_SCALE_ROW => self.gui_scale = self.gui_scale.stepped(step),
             _ => (),
         }
     }
@@ -143,4 +190,19 @@ fn probe_settings_reflect_the_selected_default_and_keep_old_configurations() {
     let encoded = serde_json::to_string(&settings).unwrap();
     assert_eq!(serde_json::from_str::<Video>(&encoded).unwrap(), settings);
     assert_eq!(settings.labels()[SETTINGS_BACK], "返回");
+    assert_eq!(settings.gui_scale, GuiScale::Normal);
+    for (step, expected) in [
+        (-1, GuiScale::Small),
+        (-1, GuiScale::ExtraSmall),
+        (1, GuiScale::Small),
+        (1, GuiScale::Normal),
+        (1, GuiScale::Large),
+        (1, GuiScale::Large),
+    ] {
+        settings.adjust(GUI_SCALE_ROW, step);
+        assert_eq!(settings.gui_scale, expected);
+    }
+    settings.climate_panel = true;
+    let saved = serde_json::to_string(&settings).unwrap();
+    assert_eq!(serde_json::from_str::<Video>(&saved).unwrap(), settings);
 }

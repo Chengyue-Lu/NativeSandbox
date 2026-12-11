@@ -4112,7 +4112,7 @@ fn seeded_world_starter_bag_to_iron_and_a_crop_with_sqlite_reopen() {
     WorldStore::open(&file.0).unwrap().save(&game).unwrap();
     let mut restored = WorldStore::open(&file.0).unwrap().load().unwrap().unwrap();
     assert_eq!(before, restored.snapshot());
-    for _ in 0..798 {
+    for _ in 0..1065 {
         restored.step(Motion::default(), &[]);
     }
     assert_eq!(

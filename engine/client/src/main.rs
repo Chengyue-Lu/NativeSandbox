@@ -574,6 +574,30 @@ impl Input {
 struct WindowState {
     window: Arc<Window>,
     renderer: Renderer,
+    requested_size: Option<PhysicalSize<u32>>,
+}
+
+fn bounded_window_size(size: PhysicalSize<u32>) -> PhysicalSize<u32> {
+    let (width, height) = (u64::from(size.width), u64::from(size.height));
+    if width == 0 || height == 0 {
+        return size;
+    }
+    // Keep restored windows between 4:3 and 21:9, shrinking only the longer axis.
+    PhysicalSize::new(
+        width.min(height * 7 / 3) as u32,
+        height.min(width * 3 / 4) as u32,
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn restored_window_aspect_limits_keep_valid_and_minimized_sizes() {
+    let size = PhysicalSize::new;
+    assert_eq!(bounded_window_size(size(1060, 680)), size(1060, 680));
+    assert_eq!(bounded_window_size(size(3200, 600)), size(1400, 600));
+    assert_eq!(bounded_window_size(size(600, 1800)), size(600, 450));
+    assert_eq!(bounded_window_size(size(0, 700)), size(0, 700));
+    assert_eq!(bounded_window_size(size(1400, 600)), size(1400, 600));
 }
 
 impl WindowState {
@@ -588,7 +612,33 @@ impl WindowState {
             .with_min_inner_size(LogicalSize::new(480.0, 300.0));
         let window = Arc::new(event_loop.create_window(attributes)?);
         let renderer = Renderer::new(window.clone(), vsync)?;
-        Ok(Self { window, renderer })
+        Ok(Self {
+            window,
+            renderer,
+            requested_size: None,
+        })
+    }
+
+    fn sync_layout(&mut self) -> bool {
+        if self.window.is_minimized().unwrap_or(false) {
+            return self.renderer.resize(0, 0);
+        }
+        let mut size = self.window.inner_size();
+        if size.width != 0 && size.height != 0 && self.window.fullscreen().is_none() {
+            let bounded = bounded_window_size(size);
+            if bounded == size {
+                self.requested_size = None;
+            } else if self.requested_size != Some(bounded) {
+                self.requested_size = Some(bounded);
+                if self.window.is_maximized() {
+                    self.window.set_maximized(false);
+                }
+                if let Some(actual) = self.window.request_inner_size(bounded) {
+                    size = actual;
+                }
+            }
+        }
+        self.renderer.resize(size.width, size.height)
     }
 }
 
@@ -701,6 +751,7 @@ impl App {
     }
 
     fn attach(&mut self, mut loaded: WindowState) {
+        hud::set_gui_scale(self.video.gui_scale);
         loaded.window.set_title(self.title());
         loaded.renderer.set_render_radius(self.visible_radius());
         loaded.renderer.set_flat_lighting(self.flat_lighting);
@@ -738,6 +789,7 @@ impl App {
     }
 
     fn enter_player_world(&mut self, video: pause::Video) {
+        hud::set_gui_scale(video.gui_scale);
         self.video = video;
         self.persist_video = true;
         let view = view::Interest::around(self.game.player(), pause::ENTRY_RADIUS);
@@ -800,7 +852,9 @@ impl App {
                 self.pause_select(menu.selected, 1);
                 return;
             }
-            KeyCode::ArrowLeft | KeyCode::ArrowRight if menu.settings && menu.selected < 3 => {
+            KeyCode::ArrowLeft | KeyCode::ArrowRight
+                if menu.settings && menu.selected < pause::SETTINGS_BACK =>
+            {
                 let step = if key == KeyCode::ArrowLeft { -1 } else { 1 };
                 self.change_video(menu.selected, step);
             }
@@ -850,6 +904,16 @@ impl App {
             }
             2 => self.flat_lighting = self.video.flat,
             3 => (),
+            pause::GUI_SCALE_ROW => {
+                let size = self.window.as_ref().map(|loaded| loaded.renderer.size());
+                let before = size.map(hud::catalog_placement);
+                hud::set_gui_scale(self.video.gui_scale);
+                if let Some((before, after)) = before.zip(size.map(hud::catalog_placement)) {
+                    self.catalog.reflow(before, after);
+                }
+                self.pack_press = None;
+                self.sync_text_ime();
+            }
             _ => return,
         }
         let visible = self.visible_radius();
@@ -857,10 +921,40 @@ impl App {
             loaded.renderer.set_render_radius(visible);
             loaded.renderer.set_flat_lighting(self.flat_lighting);
         }
+        self.save_video_settings();
+    }
+
+    fn save_video_settings(&mut self) {
         if self.persist_video
             && let Err(error) = self.video.save()
         {
             self.set_message(format!("设置保存失败  {error}"));
+        }
+    }
+
+    fn sync_window_layout(&mut self, dpi_changed: bool) {
+        let Some(loaded) = &mut self.window else {
+            return;
+        };
+        let before = loaded.renderer.size();
+        let changed = loaded.sync_layout();
+        let after = loaded.renderer.size();
+        if before != after {
+            self.catalog.reflow(
+                hud::catalog_placement(before),
+                hud::catalog_placement(after),
+            );
+        }
+        if changed || dpi_changed {
+            self.cursor = None;
+            self.pack_press = None;
+            self.last_pack_click = None;
+            self.input.look = [0.0; 2];
+            self.handbook.release_drag();
+            if let Some(map) = &mut self.map_view {
+                map.dragging = false;
+            }
+            self.sync_text_ime();
         }
     }
 
@@ -1076,6 +1170,7 @@ impl App {
             self.pickup_pops
                 .map(|pop| pop.and_then(|pop| pop.amount(now))),
             self.recipes_open.then_some((self.recipe, self.recipe_item)),
+            self.video.climate_panel,
             notice,
             self.module_manifest.is_some(),
             debug,
@@ -2246,11 +2341,12 @@ impl App {
                 .input
                 .push(Action::Survival(SurvivalAction::DeployModuleSmelter)),
             KeyCode::KeyL if self.game.is_stone_age() => self.open_handbook(),
+            KeyCode::Tab if self.game.is_stone_age() => {
+                self.video.climate_panel = !self.video.climate_panel;
+                self.save_video_settings();
+            }
             KeyCode::Tab if survival => {
                 self.recipes_open = !self.recipes_open || self.recipe_item.is_some();
-                if self.game.is_stone_age() {
-                    self.recipe = hud::STATUS_PAGE;
-                }
                 self.recipe_item = None;
             }
             KeyCode::F4 if survival => {
@@ -2258,8 +2354,8 @@ impl App {
                     if let Some(item) = self.held_items()[0] {
                         self.open_pack_lookup(item, hud::lookup::Tab::Uses);
                     } else {
-                        self.recipes_open = true;
-                        self.recipe = hud::STATUS_PAGE;
+                        self.video.climate_panel = true;
+                        self.save_video_settings();
                     }
                     return;
                 }
@@ -2275,14 +2371,11 @@ impl App {
                 }
             }
             KeyCode::BracketLeft | KeyCode::BracketRight
-                if self.recipes_open && self.game.is_stone_age() =>
+                if self.game.is_stone_age() && (self.video.climate_panel || self.recipes_open) =>
             {
                 self.recipe_item = None;
-                self.recipe = if self.recipe == hud::STATUS_PAGE {
-                    hud::STONEWORK_PAGE
-                } else {
-                    hud::STATUS_PAGE
-                };
+                self.recipes_open = !self.recipes_open;
+                self.recipe = hud::STONEWORK_PAGE;
             }
             KeyCode::BracketLeft if self.recipes_open && !self.game.is_stone_age() => {
                 self.cycle_recipe(false)
@@ -3204,6 +3297,7 @@ impl ApplicationHandler for App {
                 event,
                 WindowEvent::CloseRequested
                     | WindowEvent::Resized(_)
+                    | WindowEvent::ScaleFactorChanged { .. }
                     | WindowEvent::RedrawRequested
             )
         {
@@ -3282,17 +3376,15 @@ impl ApplicationHandler for App {
                     view.dragging = false;
                 }
             }
-            WindowEvent::Resized(PhysicalSize { width, height }) => {
-                if let Some(loaded) = &mut self.window {
-                    self.catalog.reflow(
-                        hud::catalog_placement(loaded.renderer.size()),
-                        hud::catalog_placement((width, height)),
-                    );
-                    loaded.renderer.resize(width, height);
+            WindowEvent::Resized(_) => self.sync_window_layout(false),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.sync_window_layout(true);
+                if let Some(loaded) = &self.window {
+                    loaded.window.request_redraw();
                 }
-                self.sync_text_ime();
             }
             WindowEvent::RedrawRequested => {
+                self.sync_window_layout(false);
                 if let Err(error) = self.redraw(event_loop) {
                     self.failure = Some(error.to_string());
                     event_loop.exit();
@@ -4242,7 +4334,7 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
             radius: options.render_radius,
             frame_limit: 60,
             flat: options.flat_lighting,
-            ..pause::Video::default()
+            ..pause::Video::load()
         },
         persist_video: false,
         entry_capture: false,

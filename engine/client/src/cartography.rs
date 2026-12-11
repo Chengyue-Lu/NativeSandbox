@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 use engine_core::{AIR, BlockState, DenseSection, Game, Player, SectionPosition, content::*};
 use engine_store::{
@@ -321,6 +324,8 @@ pub(crate) struct MapView {
     pub message: Option<&'static str>,
     frame: Option<([u32; 2], Player, u64)>,
     vertices: Vec<HudVertex>,
+    animal_layer: Range<usize>,
+    animal_tick: Option<u64>,
 }
 
 impl MapView {
@@ -335,6 +340,8 @@ impl MapView {
             message: None,
             frame: None,
             vertices: Vec::new(),
+            animal_layer: 0..0,
+            animal_tick: None,
         }
     }
 
@@ -595,8 +602,18 @@ impl MapView {
             self.first_row = self
                 .first_row
                 .min(map.markers.len().saturating_sub(MapLayout::new(size).rows));
-            self.vertices = hud::map_frame(size, self, map, game);
+            let (vertices, layer_start) = hud::map_frame(size, self, map, game);
+            self.vertices = vertices;
+            self.animal_layer = layer_start..layer_start;
+            self.animal_tick = None;
             self.frame = Some(frame);
+        }
+        if self.animal_tick != Some(game.tick()) {
+            let animals = hud::world_map_animals(size, self, map, game);
+            let length = animals.len();
+            self.vertices.splice(self.animal_layer.clone(), animals);
+            self.animal_layer.end = self.animal_layer.start + length;
+            self.animal_tick = Some(game.tick());
         }
         &self.vertices
     }

@@ -131,7 +131,7 @@ struct Job {
     lit_furnaces: BTreeSet<BlockPosition>,
     hopper_outlets: BTreeMap<BlockPosition, [i32; 3]>,
     crop_stages: BTreeMap<BlockPosition, u8>,
-    grilled_food: BTreeMap<BlockPosition, content::Item>,
+    camp_rack: BTreeMap<BlockPosition, engine_core::CampRackDisplay>,
     pot_meals: BTreeMap<BlockPosition, content::Item>,
     trough_contents: BTreeMap<BlockPosition, TroughContents>,
     mounted_food: Arc<MountedFoodMeshes>,
@@ -688,9 +688,9 @@ impl MeshWorker {
                     .flat_map(Survival::crop_stages)
                     .filter(|(position, _)| position.split().0 == section)
                     .collect(),
-                grilled_food: survival
+                camp_rack: survival
                     .into_iter()
-                    .flat_map(Survival::grilled_food)
+                    .flat_map(Survival::camp_rack_displays)
                     .filter(|(position, _)| position.split().0 == section)
                     .collect(),
                 pot_meals: survival
@@ -1415,17 +1415,8 @@ fn add_special_geometry(
                                 block,
                                 job.pot_meals.get(&position).copied(),
                             );
-                            if let Some(&item) = job.grilled_food.get(&position) {
-                                vertices.extend(job.mounted_food.get(item).iter().map(|vertex| {
-                                    Vertex {
-                                        position: [
-                                            base[0] + 0.075 + vertex.position[0],
-                                            base[1] + 0.75 + vertex.position[1],
-                                            base[2] + vertex.position[2],
-                                        ],
-                                        ..*vertex
-                                    }
-                                }));
+                            if let Some(&display) = job.camp_rack.get(&position) {
+                                camp_rack_geometry(vertices, base, display, &job.mounted_food);
                             }
                         }
                         block if content::kiln_core(block).is_some() => {
@@ -3576,6 +3567,58 @@ fn campfire_geometry(
     }
 }
 
+fn camp_rack_geometry(
+    vertices: &mut Vec<Vertex>,
+    [x, y, z]: [f32; 3],
+    display: engine_core::CampRackDisplay,
+    mounted_food: &MountedFoodMeshes,
+) {
+    use engine_core::{COOKING_RACK_SURFACE, CampRackDisplay, RACK_STONE_TOP};
+    match display {
+        CampRackDisplay::Food(item) => {
+            vertices.extend(mounted_food.get(item).iter().map(|vertex| Vertex {
+                position: [
+                    x + 0.075 + vertex.position[0],
+                    y + COOKING_RACK_SURFACE - 1.0 / 16.0 + vertex.position[1],
+                    z + vertex.position[2],
+                ],
+                ..*vertex
+            }));
+        }
+        CampRackDisplay::HeatingStone { cup } => {
+            let middle = (COOKING_RACK_SURFACE + RACK_STONE_TOP) / 2.0;
+            for (min, max) in [
+                (
+                    [x + 0.25, y + COOKING_RACK_SURFACE, z + 0.3125],
+                    [x + 0.75, y + middle, z + 0.6875],
+                ),
+                (
+                    [x + 0.3125, y + middle, z + 0.34375],
+                    [x + 0.6875, y + RACK_STONE_TOP, z + 0.65625],
+                ),
+            ] {
+                cuboid(
+                    vertices,
+                    min,
+                    max,
+                    |_| true,
+                    |normal| surface_layer(STONE, normal, false),
+                );
+            }
+            if let Some(state) = cup.and_then(content::Item::placed_cup) {
+                vertices.extend(placed_cup_model(state).iter().map(|vertex| Vertex {
+                    position: [
+                        x + vertex.position[0],
+                        y + RACK_STONE_TOP + vertex.position[1],
+                        z + vertex.position[2],
+                    ],
+                    ..*vertex
+                }));
+            }
+        }
+    }
+}
+
 fn charcoal_geometry_present(state: BlockState) -> bool {
     matches!(
         state,
@@ -4204,7 +4247,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
-            grilled_food: BTreeMap::new(),
+            camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
@@ -4254,7 +4297,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
-            grilled_food: BTreeMap::new(),
+            camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
@@ -4296,7 +4339,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
-            grilled_food: BTreeMap::new(),
+            camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
@@ -4331,7 +4374,7 @@ mod tests {
                 lit_furnaces: BTreeSet::new(),
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
-                grilled_food: BTreeMap::new(),
+                camp_rack: BTreeMap::new(),
                 pot_meals: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_food: Arc::default(),
@@ -4387,7 +4430,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
-            grilled_food: BTreeMap::new(),
+            camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
@@ -4475,7 +4518,7 @@ mod tests {
                 lit_furnaces: BTreeSet::new(),
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
-                grilled_food: BTreeMap::new(),
+                camp_rack: BTreeMap::new(),
                 pot_meals: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_food: Arc::default(),
@@ -4541,7 +4584,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
-            grilled_food: BTreeMap::new(),
+            camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
@@ -4614,7 +4657,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
-            grilled_food: BTreeMap::new(),
+            camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
@@ -4660,7 +4703,7 @@ mod tests {
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
-            grilled_food: BTreeMap::new(),
+            camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
@@ -4716,7 +4759,7 @@ mod tests {
                 lit_furnaces: BTreeSet::new(),
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
-                grilled_food: BTreeMap::new(),
+                camp_rack: BTreeMap::new(),
                 pot_meals: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_food: Arc::default(),

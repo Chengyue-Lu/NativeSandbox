@@ -155,6 +155,7 @@ pub struct Renderer {
     animation_tick: (u64, f32),
     weather: Weather,
     minimized: bool,
+    recovering_surface: bool,
     capture_supported: bool,
     measure_present: bool,
     present_timing: PresentTiming,
@@ -548,6 +549,7 @@ impl Renderer {
             animation_tick: (0, 0.0),
             weather: Weather::CLEAR,
             minimized: size.width == 0 || size.height == 0,
+            recovering_surface: false,
             capture_supported,
             measure_present: false,
             present_timing: PresentTiming::default(),
@@ -555,15 +557,19 @@ impl Renderer {
         })
     }
 
-    pub fn resize(&mut self, width: u32, height: u32) {
-        self.minimized = width == 0 || height == 0;
-        if self.minimized {
-            return;
+    pub fn resize(&mut self, width: u32, height: u32) -> bool {
+        let minimized = width == 0 || height == 0;
+        let visibility_changed = self.minimized != minimized;
+        self.minimized = minimized;
+        if minimized || (width, height) == self.size() {
+            return visibility_changed;
         }
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
         self.depth = depth_texture(&self.device, width, height);
+        self.recovering_surface = false;
+        true
     }
 
     pub fn upload(
@@ -889,12 +895,10 @@ impl Renderer {
             self.missed_surfaces.0 += 1;
             self.missed_surfaces.1 += acquire_us;
         }
+        let suboptimal = matches!(&texture, CurrentSurfaceTexture::Suboptimal(_));
         let frame = match texture {
-            CurrentSurfaceTexture::Success(frame) => frame,
-            CurrentSurfaceTexture::Suboptimal(frame) => {
-                drop(frame);
-                self.surface.configure(&self.device, &self.config);
-                return Ok(false);
+            CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
+                frame
             }
             CurrentSurfaceTexture::Outdated => {
                 self.surface.configure(&self.device, &self.config);
@@ -907,9 +911,29 @@ impl Renderer {
             }
             CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(false),
             CurrentSurfaceTexture::Validation => {
-                return Err("render surface validation failed".into());
+                let size = self.window.inner_size();
+                if (size.width, size.height) != self.size() {
+                    self.resize(size.width, size.height);
+                    return Ok(false);
+                }
+                if self.recovering_surface {
+                    return Err("render surface validation failed after recovery".into());
+                }
+                self.recovering_surface = true;
+                self.surface = self.instance.create_surface(self.window.clone())?;
+                self.surface.configure(&self.device, &self.config);
+                return Ok(false);
             }
         };
+        self.recovering_surface = false;
+        if (frame.texture.width(), frame.texture.height()) != self.size() {
+            drop(frame);
+            let size = self.window.inner_size();
+            if !self.resize(size.width, size.height) && !self.minimized {
+                self.surface.configure(&self.device, &self.config);
+            }
+            return Ok(false);
+        }
         let width = self.config.width as f32;
         let height = self.config.height as f32;
         let (projection_view, sky_direction) =
@@ -1215,6 +1239,9 @@ impl Renderer {
         }
         if let Some((path, (buffer, stride))) = capture.zip(readback) {
             self.save_frame(path, &buffer, stride, submitted)?;
+        }
+        if suboptimal {
+            self.surface.configure(&self.device, &self.config);
         }
         Ok(true)
     }
