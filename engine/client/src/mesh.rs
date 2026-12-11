@@ -2069,7 +2069,7 @@ fn drop_instance(drop: &GroundDrop, fraction: f32) -> Option<EntityInstance> {
         Some(cube_instance(
             center,
             edge,
-            drop.stack.item.block()?,
+            drop.stack.block()?,
             phase,
             turn,
         ))

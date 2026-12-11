@@ -94,6 +94,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::Planks, "橡木木板", "Oak Planks 木板"),
             (Item::BirchLog, "白桦原木", "Birch Log"),
             (Item::BirchPlanks, "白桦木板", "Birch Planks"),
+            (Item::Lumber, "木材", "Lumber 板材"),
             (Item::Stick, "木棍", "Stick"),
         ],
     },
@@ -524,6 +525,7 @@ mod tests {
                 Item::Planks,
                 Item::BirchLog,
                 Item::BirchPlanks,
+                Item::Lumber,
                 Item::Stick
             ],
         );

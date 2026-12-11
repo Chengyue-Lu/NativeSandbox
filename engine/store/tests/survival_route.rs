@@ -744,7 +744,7 @@ fn stone_age_world_keeps_its_player_recipes_and_reports_new_tasks_once() {
 #[test]
 fn stone_age_bench_resumes_a_batch_and_stops_when_the_tray_is_full() {
     use InventorySlot::{Bag, Grid, Result};
-    use engine_core::content::CRAFTING_TABLE;
+    use engine_core::content::{BIRCH_PLANKS, CRAFTING_TABLE, WoodSpecies};
 
     let table = BlockPosition([5, 1, 8]);
     let mut fixture = Game::stone_age_world(1122).snapshot();
@@ -763,7 +763,7 @@ fn stone_age_bench_resumes_a_batch_and_stops_when_the_tray_is_full() {
     blocks[index.offset()] = CRAFTING_TABLE;
     fixture.sections.insert(section, blocks);
     let mut game = Game::restore(fixture).unwrap();
-    for (item, count) in [(Item::StrippedLog, 18), (Item::CrudeStoneTool, 1)] {
+    for (item, count) in [(Item::StrippedBirchLog, 18), (Item::CrudeStoneTool, 1)] {
         game.step(
             Motion::default(),
             &[Action::Control(ControlAction::GiveDirectItem {
@@ -782,7 +782,7 @@ fn stone_age_bench_resumes_a_batch_and_stops_when_the_tray_is_full() {
         )
         .outcomes
     };
-    for (item, index) in [(Item::StrippedLog, 0), (Item::CrudeStoneTool, 1)] {
+    for (item, index) in [(Item::StrippedBirchLog, 0), (Item::CrudeStoneTool, 1)] {
         let source = slot(&game, item);
         for cell in [Bag(source), Grid(index)] {
             let outcomes = apply(&mut game, SlotAction::Click(cell, false));
@@ -808,7 +808,10 @@ fn stone_age_bench_resumes_a_batch_and_stops_when_the_tray_is_full() {
     }
     let work = game.survival().unwrap().workbench(table).unwrap();
     assert_eq!((work.completed, work.remaining, work.elapsed), (16, 2, 0));
-    assert_eq!(work.output.unwrap().count, 64);
+    let lumber = work.output.unwrap();
+    assert_eq!(lumber.count, 64);
+    assert_eq!(lumber.wood_species(), Some(WoodSpecies::Birch));
+    assert_eq!(lumber.block(), Some(BIRCH_PLANKS));
     assert_eq!(
         apply(&mut game, SlotAction::Quick(Result)),
         [Outcome::SurvivalMessage("Workbench output taken")]
@@ -820,7 +823,7 @@ fn stone_age_bench_resumes_a_batch_and_stops_when_the_tray_is_full() {
         apply(&mut game, SlotAction::Click(Result, true)),
         [Outcome::SurvivalMessage("Workbench order cancelled")]
     );
-    assert_eq!(count(&game, Item::StrippedLog), 1);
+    assert_eq!(count(&game, Item::StrippedBirchLog), 1);
     let tool =
         game.survival().unwrap().inventory().slots()[slot(&game, Item::CrudeStoneTool)].unwrap();
     assert_eq!(tool.remaining_durability(), Some(7));
@@ -828,8 +831,90 @@ fn stone_age_bench_resumes_a_batch_and_stops_when_the_tray_is_full() {
         apply(&mut game, SlotAction::Quick(Result)),
         [Outcome::SurvivalMessage("Workbench output taken")]
     );
-    assert_eq!(count(&game, Item::Planks), 68);
+    assert_eq!(count(&game, Item::Lumber), 68);
     assert!(game.survival().unwrap().workbench(table).is_none());
+
+    let floor = [8, 0, 6];
+    aim_at(&mut game, floor);
+    assert_eq!(game.aim().unwrap().face, [0, 1, 0]);
+    let picked = slot(&game, Item::Lumber);
+    action(&mut game, SurvivalAction::Place(picked), "Block placed");
+    assert_eq!(
+        game.world().block(BlockPosition([8, 1, 6])),
+        Some(BIRCH_PLANKS)
+    );
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    gather(&mut game, [8, 1, 6], BIRCH_PLANKS, Item::Lumber, None);
+    let bag = game.survival().unwrap().inventory();
+    assert_eq!(bag.count(Item::Lumber), 68);
+    assert!(
+        bag.slots()
+            .iter()
+            .flatten()
+            .filter(|stack| stack.item == Item::Lumber)
+            .all(|stack| stack.wood_species() == Some(WoodSpecies::Birch))
+    );
+
+    let station = CraftingStation::Table(table);
+    let mut snapshot = game.snapshot();
+    snapshot.player.feet = [5.5, 1.0, 5.5];
+    snapshot.player.yaw = std::f32::consts::PI;
+    snapshot.player.pitch = -0.35;
+    snapshot.player.vertical_speed = 0.0;
+    snapshot.player.horizontal_motion = [0.0; 2];
+    let mut game = Game::restore(snapshot).unwrap();
+    let make = |game: &mut Game, item, ticks| {
+        let recipe = engine_core::guide::entries(true, None)
+            .iter()
+            .find_map(|entry| {
+                entry
+                    .gets(item)
+                    .then(|| entry.transfer_for(station))
+                    .flatten()
+            })
+            .unwrap();
+        assert_eq!(
+            apply(game, SlotAction::FillRecipe(recipe)),
+            [Outcome::SurvivalMessage("")]
+        );
+        assert_eq!(
+            apply(game, SlotAction::Click(Result, false)),
+            [Outcome::SurvivalMessage("Workbench order started")]
+        );
+        for _ in 0..ticks {
+            game.step(Motion::default(), &[]);
+        }
+        assert_eq!(
+            apply(game, SlotAction::Quick(Result)),
+            [Outcome::SurvivalMessage("Workbench output taken")]
+        );
+    };
+    make(&mut game, Item::Stick, 40);
+    for item in [Item::Pebble, Item::GrassCord] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count: 1,
+            })],
+        );
+    }
+    make(&mut game, Item::CrudeStoneTool, 60);
+    store.save(&game).unwrap();
+    let game = store.load().unwrap().unwrap();
+    let tool = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .flatten()
+        .find(|stack| {
+            stack.item == Item::CrudeStoneTool && stack.wood_species() == Some(WoodSpecies::Birch)
+        })
+        .unwrap();
+    assert_eq!(tool.remaining_durability(), Some(22));
 }
 
 #[test]
@@ -857,7 +942,7 @@ fn stone_age_farm_table_preserves_selected_soybean_and_returns_the_meal_bowl() {
     fixture.sections.insert(workbench.split().0, blocks);
     let mut game = Game::restore(fixture).unwrap();
     for (item, count) in [
-        (Item::Planks, 4),
+        (Item::Lumber, 4),
         (Item::GrassCord, 1),
         (Item::Hoe, 1),
         (Item::Bowl, 2),
@@ -929,7 +1014,7 @@ fn stone_age_farm_table_preserves_selected_soybean_and_returns_the_meal_bowl() {
 
     pose(&mut game, [5.5, 1.0, 5.5], std::f32::consts::PI, -0.35);
     let station = CraftingStation::Table(workbench);
-    move_to_grid(&mut game, station, Item::Planks, &[0, 2, 3, 5]);
+    move_to_grid(&mut game, station, Item::Lumber, &[0, 2, 3, 5]);
     move_to_grid(&mut game, station, Item::GrassCord, &[1]);
     apply(
         &mut game,
@@ -1611,7 +1696,7 @@ fn stone_age_cutting_board_reopens_loaded_and_yields_a_served_fish_stew_once() {
     snapshot.player.pitch = -0.35;
     let mut game = Game::restore(snapshot).unwrap();
     for (item, count) in [
-        (Item::Planks, 2),
+        (Item::Lumber, 2),
         (Item::GrassCord, 1),
         (Item::StoneKnife, 1),
         (Item::Fish, 1),
@@ -1648,7 +1733,7 @@ fn stone_age_cutting_board_reopens_loaded_and_yields_a_served_fish_stew_once() {
             expected,
         );
     };
-    let planks = slot(&game, Item::Planks);
+    let planks = slot(&game, Item::Lumber);
     apply(&mut game, SlotAction::Click(Bag(planks), false), "");
     for index in [0, 1] {
         apply(&mut game, SlotAction::Click(Grid(index), true), "");

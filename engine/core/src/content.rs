@@ -961,6 +961,7 @@ items! {
     Farmland => ("minecraft:farmland", Terrain),
     BirchLog => ("minecraft:birch_log", Material),
     BirchPlanks => ("minecraft:birch_planks", Material),
+    Lumber => ("sandbox:lumber", Material),
     BirchSapling => ("minecraft:birch_sapling", Plant),
     Dandelion => ("minecraft:dandelion", Plant),
     OakSapling => ("minecraft:oak_sapling", Plant),
@@ -1175,6 +1176,7 @@ impl Item {
             Self::Farmland => "Farmland",
             Self::BirchLog => "Birch log",
             Self::BirchPlanks => "Birch planks",
+            Self::Lumber => "Lumber",
             Self::BirchSapling => "Birch sapling",
             Self::Dandelion => "Dandelion",
             Self::OakSapling => "Oak sapling",
@@ -1353,6 +1355,7 @@ impl Item {
             Self::StoneWaymarker => Some(WAYMARKER_NORTH),
             Self::StoneMortar => Some(STONE_MORTAR),
             Self::BirchPlanks => Some(BIRCH_PLANKS),
+            Self::Lumber => Some(PLANKS),
             Self::BirchSapling => Some(BIRCH_SAPLING),
             Self::Dandelion => Some(DANDELION),
             Self::OakSapling => Some(OAK_SAPLING),
@@ -1421,10 +1424,28 @@ impl Item {
         }
     }
 
+    pub(crate) fn has_wooden_handle(self) -> bool {
+        matches!(
+            self,
+            Self::CrudeStoneTool
+                | Self::StonePick
+                | Self::StoneAxe
+                | Self::StoneShovel
+                | Self::Hoe
+                | Self::StoneKnife
+                | Self::StoneFishingSpear
+                | Self::StoneChisel
+                | Self::StoneHammer
+                | Self::FireDrill
+        )
+    }
+
     pub fn fuel_ticks(self) -> Option<u16> {
         match self {
             Self::Coal | Self::Charcoal => Some(1600),
-            Self::Planks | Self::Log | Self::BirchPlanks | Self::BirchLog => Some(300),
+            Self::Lumber | Self::Planks | Self::Log | Self::BirchPlanks | Self::BirchLog => {
+                Some(300)
+            }
             Self::Stick => Some(100),
             Self::WoodFence | Self::FenceGate => Some(300),
             _ => None,
@@ -1508,10 +1529,76 @@ pub fn direct_item(id: &str) -> Option<Item> {
     Item::ALL.iter().copied().find(|&item| item.id() == id)
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WoodSpecies {
+    Oak,
+    Birch,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WoodProperties {
+    /// Gameplay modifiers relative to oak, expressed as percentages.
+    pub hardness: u8,
+    pub weight: u8,
+    pub handle_durability: u8,
+}
+
+impl WoodSpecies {
+    pub const ALL: [Self; 2] = [Self::Oak, Self::Birch];
+
+    pub fn properties(self) -> WoodProperties {
+        match self {
+            Self::Oak => WoodProperties {
+                hardness: 100,
+                weight: 100,
+                handle_durability: 100,
+            },
+            Self::Birch => WoodProperties {
+                hardness: 90,
+                weight: 85,
+                handle_durability: 90,
+            },
+        }
+    }
+
+    pub fn chinese_name(self) -> &'static str {
+        match self {
+            Self::Oak => "橡木",
+            Self::Birch => "白桦",
+        }
+    }
+
+    pub fn from_leaves(state: BlockState) -> Option<Self> {
+        match state {
+            LEAVES => Some(Self::Oak),
+            BIRCH_LEAVES => Some(Self::Birch),
+            _ => None,
+        }
+    }
+
+    pub fn from_lumber_block(state: BlockState) -> Option<Self> {
+        match state {
+            PLANKS => Some(Self::Oak),
+            BIRCH_PLANKS => Some(Self::Birch),
+            _ => None,
+        }
+    }
+
+    fn lumber_block(self) -> BlockState {
+        match self {
+            Self::Oak => PLANKS,
+            Self::Birch => BIRCH_PLANKS,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ItemAttributes {
     #[serde(default, skip_serializing_if = "is_zero")]
     damage: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wood_species: Option<WoodSpecies>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed_line: Option<SeedLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1532,6 +1619,7 @@ pub enum ItemDetail {
         remaining: u16,
         maximum: u16,
     },
+    Wood(WoodSpecies),
     Seed(SeedLine),
     SoybeanLine(SeedLine),
     Drying {
@@ -1615,8 +1703,9 @@ impl Stack {
                     nutrients,
                 }),
             self.remaining_durability()
-                .zip(self.item.durability())
+                .zip(self.max_durability())
                 .map(|(remaining, maximum)| ItemDetail::Durability { remaining, maximum }),
+            self.wood_species().map(ItemDetail::Wood),
             self.seed_line().map(ItemDetail::Seed),
             (self.item == Item::Soybean)
                 .then_some(self.attributes.seed_line)
@@ -1639,12 +1728,36 @@ impl Stack {
             count,
             attributes: ItemAttributes {
                 damage: 0,
+                wood_species: None,
                 seed_line: None,
                 seed_expiry: None,
                 drying_ticks: 0,
                 water: crate::camp::WaterPortions::EMPTY,
             },
         }
+    }
+
+    pub fn wood_species(self) -> Option<WoodSpecies> {
+        self.attributes.wood_species.or(match self.item {
+            Item::Log | Item::StrippedLog | Item::Planks | Item::Lumber => Some(WoodSpecies::Oak),
+            Item::BirchLog | Item::StrippedBirchLog | Item::BirchPlanks => Some(WoodSpecies::Birch),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn with_wood_species(mut self, wood_species: WoodSpecies) -> Self {
+        debug_assert!(
+            matches!(self.item, Item::Lumber | Item::Stick) || self.item.has_wooden_handle()
+        );
+        self.attributes.wood_species = Some(wood_species);
+        self
+    }
+
+    pub fn block(self) -> Option<BlockState> {
+        if self.item == Item::Lumber {
+            return self.wood_species().map(WoodSpecies::lumber_block);
+        }
+        self.item.block()
     }
 
     pub fn seeds(line: SeedLine, count: u16) -> Self {
@@ -1695,6 +1808,7 @@ impl Stack {
     pub fn can_merge(self, other: Self) -> bool {
         self.item == other.item
             && self.attributes.damage == other.attributes.damage
+            && self.wood_species() == other.wood_species()
             && self.seed_line().or_else(|| self.soybean_line())
                 == other.seed_line().or_else(|| other.soybean_line())
             && self.attributes.drying_ticks == other.attributes.drying_ticks
@@ -1729,9 +1843,11 @@ impl Stack {
                     .item
                     .dries_in()
                     .is_some_and(|time| self.attributes.drying_ticks < time))
+            && (self.attributes.wood_species.is_none()
+                || matches!(self.item, Item::Lumber | Item::Stick)
+                || self.item.has_wooden_handle())
             && self
-                .item
-                .durability()
+                .max_durability()
                 .map_or(self.attributes.damage == 0, |limit| {
                     self.attributes.damage < limit
                 })
@@ -1755,9 +1871,21 @@ impl Stack {
         self.attributes.water
     }
 
+    pub fn max_durability(self) -> Option<u16> {
+        let base = self.item.durability()?;
+        let Some(species) = self
+            .attributes
+            .wood_species
+            .filter(|_| self.item.has_wooden_handle())
+        else {
+            return Some(base);
+        };
+        let percent = u32::from(species.properties().handle_durability);
+        Some(((u32::from(base) * percent + 50) / 100).max(1) as u16)
+    }
+
     pub fn remaining_durability(self) -> Option<u16> {
-        self.item
-            .durability()
+        self.max_durability()
             .map(|limit| limit.saturating_sub(self.attributes.damage))
     }
 
@@ -1789,7 +1917,7 @@ impl Stack {
 
     pub(crate) fn wear_entry(entry: &mut Option<Self>) {
         if let Some(stack) = entry
-            && let Some(limit) = stack.item.durability()
+            && let Some(limit) = stack.max_durability()
         {
             stack.attributes.damage += 1;
             if stack.attributes.damage >= limit {

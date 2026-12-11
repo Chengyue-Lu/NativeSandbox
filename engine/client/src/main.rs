@@ -924,9 +924,21 @@ impl App {
             .survival()
             .map_or(0.0, |mode| self.damage_trail.update(mode.health(), now));
         self.animation.look(anchor, now);
-        let held = self.held_items();
+        let stacks = self.held_stacks();
+        let held = stacks.map(|stack| stack.map(|s| s.item));
+        let rendered_items = stacks.map(|stack| {
+            stack.map(|stack| {
+                if stack.item == Item::Lumber
+                    && stack.block() == Some(engine_core::content::BIRCH_PLANKS)
+                {
+                    Item::BirchPlanks
+                } else {
+                    stack.item
+                }
+            })
+        });
         self.animation.update_items(
-            held,
+            rendered_items,
             now,
             self.inventory.is_some() || self.capture.is_some(),
         );
@@ -2648,14 +2660,17 @@ impl App {
         }
     }
 
-    fn held_items(&self) -> [Option<Item>; 2] {
+    fn held_stacks(&self) -> [Option<Stack>; 2] {
         self.game.survival().map_or([None; 2], |mode| {
             [
                 mode.inventory().slots()[self.material],
                 mode.crafting().offhand(),
             ]
-            .map(|stack| stack.map(|s| s.item))
         })
+    }
+
+    fn held_items(&self) -> [Option<Item>; 2] {
+        self.held_stacks().map(|stack| stack.map(|s| s.item))
     }
 
     fn queue_held(&mut self, hand: Hand, kind: HeldUse) {

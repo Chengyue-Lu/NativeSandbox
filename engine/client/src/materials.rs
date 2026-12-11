@@ -544,6 +544,14 @@ pub(crate) fn item_preview_block(item: Item) -> Option<BlockState> {
         .or_else(|| item.block())
 }
 
+pub(crate) fn stack_preview_block(stack: Stack) -> Option<BlockState> {
+    if stack.item == Item::Lumber {
+        stack.block()
+    } else {
+        item_preview_block(stack.item)
+    }
+}
+
 pub(crate) fn validate_inventory_visuals() -> Result<(), Box<dyn std::error::Error>> {
     let atlas = crate::resource_pack::PackSource::load_default()?;
     let missing = missing_inventory_visuals(&atlas.pixels);

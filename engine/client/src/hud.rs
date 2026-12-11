@@ -203,6 +203,21 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
             ItemDetail::Durability { remaining, maximum } => {
                 facts.push(format!("耐久  {remaining} / {maximum}"));
             }
+            ItemDetail::Wood(species) => {
+                let properties = species.properties();
+                let source = if stack.max_durability().is_some() {
+                    "木柄"
+                } else {
+                    "树种"
+                };
+                facts.push(format!("{source}  {}", species.chinese_name()));
+                if stack.item == Item::Lumber {
+                    facts.push(format!(
+                        "硬度  {}%    重量  {}%",
+                        properties.hardness, properties.weight
+                    ));
+                }
+            }
             ItemDetail::Seed(line) => {
                 let ground = if line.crop == engine_core::CropKind::Rice {
                     "紧邻水格的耕地"
@@ -488,6 +503,16 @@ impl Probe {
             }
         }
         let mut rows = Vec::new();
+        if game.is_stone_age()
+            && let Some(species) = engine_core::content::WoodSpecies::from_lumber_block(state)
+        {
+            probe.name = crate::catalog_data::chinese_name(Item::Lumber)
+                .unwrap_or("Lumber")
+                .into();
+            if details {
+                rows.push(format!("树种 {}", species.chinese_name()));
+            }
+        }
         for detail in inspection.details {
             match detail {
                 InspectionDetail::Text(text) => rows.push(probe_status(&text).into()),
@@ -3074,7 +3099,7 @@ impl Canvas {
         let icon_start = self.vertices.len();
         if let Some(tile) = crate::materials::stack_sprite(stack) {
             self.quad([left, top, size, size], [1.0; 4], tile);
-        } else if let Some(state) = crate::materials::item_preview_block(stack.item) {
+        } else if let Some(state) = crate::materials::stack_preview_block(stack) {
             self.block_icon([left, top, size], state);
         } else {
             let count = ((w - 3.0) / (8.0 * self.scale)) as usize;
@@ -3097,7 +3122,7 @@ impl Canvas {
             }
         }
         if let (Some(remaining), Some(maximum)) =
-            (stack.remaining_durability(), stack.item.durability())
+            (stack.remaining_durability(), stack.max_durability())
             && remaining < maximum
         {
             let fraction = f32::from(remaining) / f32::from(maximum);

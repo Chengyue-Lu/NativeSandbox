@@ -17,9 +17,10 @@ use crate::{
         DIRT, FARMLAND, FERN, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER,
         IRON_ORE, Inventory, Item, LAVA_SOURCE, LOG, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS,
         SAND, SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SNOW, SPRING, STONE,
-        STRIPPED_BIRCH_LOG, STRIPPED_LOG, Stack, TUFF, WILD_GRASS, WOODEN_BOX, catalog_items,
-        farmland_moisture, is_degraded_farmland, is_farmland, is_flow, is_flower, is_leaves,
-        is_sapling, is_signal_wire, is_solid, plantable_soil, recipe_by_id, replaceable_vegetation,
+        STRIPPED_BIRCH_LOG, STRIPPED_LOG, Stack, TUFF, WILD_GRASS, WOODEN_BOX, WoodSpecies,
+        catalog_items, farmland_moisture, is_degraded_farmland, is_farmland, is_flow, is_flower,
+        is_leaves, is_sapling, is_signal_wire, is_solid, plantable_soil, recipe_by_id,
+        replaceable_vegetation,
     },
     crop::{CropKind, is_cultivated_crop, is_ripe_crop},
     environment::{Exposure, air_temperature, covered, radiant_heat, rain_reaches},
@@ -2836,7 +2837,18 @@ impl Survival {
                     *misses += 1;
                     Item::T0Leaf
                 };
-            return Some(vec![Stack::new(item, 1)]);
+            let drop = Stack::new(item, 1);
+            let drop = if item == Item::Stick
+                && let Some(source) = WoodSpecies::from_leaves(state)
+            {
+                drop.with_wood_species(source)
+            } else {
+                drop
+            };
+            return Some(vec![drop]);
+        }
+        if let Some(source) = WoodSpecies::from_lumber_block(state) {
+            return Some(vec![Stack::new(Item::Lumber, 1).with_wood_species(source)]);
         }
         if matches!(state, SAND | GRAVEL) {
             let misses = &mut self.opening_finds.pebble_misses;
@@ -3324,7 +3336,7 @@ impl Survival {
             }
             .state()
         } else {
-            held.item.block().ok_or("Selected item is not placeable")?
+            held.block().ok_or("Selected item is not placeable")?
         };
         let position = if world
             .block(hit.block)
