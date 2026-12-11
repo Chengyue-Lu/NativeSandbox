@@ -3320,13 +3320,24 @@ fn stone_age_short_sleep_resumes_after_sqlite_and_advances_placed_clay() {
 
     move_view(&mut game, at_bed);
     assert_eq!(game.aim().unwrap().block, foot);
+    let set_burning = |game: &mut Game| {
+        let mut snapshot = game.snapshot();
+        let mut mode = serde_json::to_value(snapshot.survival.take().unwrap()).unwrap();
+        mode["vitals"]["burn_left"] = serde_json::json!(12);
+        mode["vitals"]["burn_wait"] = serde_json::json!(0);
+        snapshot.survival = Some(serde_json::from_value(mode).unwrap());
+        *game = Game::restore(snapshot).unwrap();
+    };
+    set_burning(&mut game);
+    let health = game.survival().unwrap().health();
     let awake_before = game.survival().unwrap().awake_ticks();
-    let started = game.tick();
+    let started = game.tick() + 1;
     assert_eq!(
         act(&mut game, SurvivalAction::Sleep(SleepHours::Two)),
         [Outcome::SurvivalMessage("Resting in the straw bed")]
     );
-    assert_eq!(game.tick_interval(), TICK_INTERVAL / 32);
+    assert_eq!(game.tick_interval(), TICK_INTERVAL / 10);
+    assert_eq!(game.survival().unwrap().health(), health);
     let position = game.player().feet;
     wait(&mut game, 229);
     game.step(
@@ -3342,7 +3353,8 @@ fn stone_age_short_sleep_resumes_after_sqlite_and_advances_placed_clay() {
     let mut store = WorldStore::open(&scratch.0).unwrap();
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
-    assert_eq!(game.tick_interval(), TICK_INTERVAL / 32);
+    assert_eq!(game.tick_interval(), TICK_INTERVAL / 10);
+    assert_eq!(game.survival().unwrap().health(), health);
     let sleep = game.survival().unwrap().sleep_session().unwrap();
     assert_eq!((sleep.started_at, sleep.wake_at), (started, started + 2000));
     let elapsed = (game.tick() - started) as u32;
@@ -3365,7 +3377,11 @@ fn stone_age_short_sleep_resumes_after_sqlite_and_advances_placed_clay() {
     let remaining = wake_at - game.tick();
     let water_before = game.survival().unwrap().hydration();
     let food_before = game.survival().unwrap().food();
-    wait(&mut game, remaining);
+    wait(&mut game, remaining - 1);
+    set_burning(&mut game);
+    assert!(game.survival().unwrap().sleep_session().is_some());
+    assert_eq!(game.step(Motion::default(), &[]).damage, None);
+    assert_eq!(game.survival().unwrap().health(), health);
     assert_eq!(game.tick(), wake_at);
     assert!(game.survival().unwrap().sleep_session().is_none());
     assert!(game.survival().unwrap().hydration() >= water_before.saturating_sub(1));

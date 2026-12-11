@@ -253,7 +253,12 @@ impl Vitals {
         None
     }
 
-    pub(crate) fn tick_fire(&mut self, wet: bool, touching: bool) -> Option<DamageKind> {
+    pub(crate) fn tick_fire(
+        &mut self,
+        wet: bool,
+        touching: bool,
+        asleep: bool,
+    ) -> Option<DamageKind> {
         if wet {
             self.burn_left = 0;
             self.burn_wait = 0;
@@ -268,7 +273,11 @@ impl Vitals {
         }
         let damage = if self.burn_wait == 0 {
             self.burn_wait = BURN_INTERVAL;
-            self.damage(Points::whole(1), DamageKind::Burn)
+            if asleep {
+                None
+            } else {
+                self.damage(Points::whole(1), DamageKind::Burn)
+            }
         } else {
             None
         };
@@ -277,7 +286,7 @@ impl Vitals {
         damage
     }
 
-    pub(crate) fn breathe(&mut self, submerged: bool) -> Option<DamageKind> {
+    pub(crate) fn breathe(&mut self, submerged: bool, asleep: bool) -> Option<DamageKind> {
         if !submerged {
             self.air = (self.air + 4).min(MAX_AIR);
             self.drown_ticks = 0;
@@ -287,7 +296,9 @@ impl Vitals {
             self.drown_ticks += 1;
             if self.drown_ticks == 20 {
                 self.drown_ticks = 0;
-                return self.damage(Points::whole(2), DamageKind::Drown);
+                if !asleep {
+                    return self.damage(Points::whole(2), DamageKind::Drown);
+                }
             }
         }
         None
@@ -334,6 +345,29 @@ mod tests {
         assert_eq!(f32::from(vitals.health), 18.8);
         assert_eq!(f32::from(saturation), 3.75);
         assert_eq!(food, FoodPoints::FULL);
+    }
+
+    #[test]
+    fn sleep_advances_fire_and_breath_timers_without_applying_damage() {
+        let mut vitals = Vitals {
+            air: 0,
+            ..Vitals::default()
+        };
+        for _ in 0..100 {
+            assert_eq!(vitals.tick_fire(false, true, true), None);
+            assert_eq!(vitals.breathe(true, true), None);
+        }
+        assert_eq!(vitals.health, Points::FULL);
+        assert!(vitals.burning());
+        assert_eq!(vitals.drown_ticks, 0);
+        for _ in 0..19 {
+            assert_eq!(vitals.breathe(true, false), None);
+        }
+        assert_eq!(vitals.breathe(true, false), Some(DamageKind::Drown));
+        for _ in 0..BURN_DURATION {
+            vitals.tick_fire(false, false, true);
+        }
+        assert!(!vitals.burning());
     }
 
     #[test]

@@ -760,9 +760,20 @@ impl App {
                 restore_capture,
             });
         }
-        self.last_update = Instant::now();
-        self.frame_due = self.last_update;
-        self.accumulated = Duration::ZERO;
+        let now = Instant::now();
+        if self
+            .game
+            .survival()
+            .is_some_and(|mode| mode.sleep_session().is_some())
+        {
+            if self.pause_menu.is_some() && !self.paused {
+                self.accumulated += now.saturating_duration_since(self.last_update);
+            }
+        } else {
+            self.accumulated = Duration::ZERO;
+        }
+        self.last_update = now;
+        self.frame_due = now;
     }
 
     fn pause_input(&mut self, key: KeyCode) {
@@ -886,7 +897,12 @@ impl App {
         {
             if let Some(loaded) = &mut self.window {
                 let size = loaded.renderer.size();
-                let mut screen = hud::rest_panel(size, &self.game, false, self.cursor);
+                let pending = if self.paused || self.pause_menu.is_some() {
+                    self.accumulated
+                } else {
+                    self.accumulated + Instant::now().saturating_duration_since(self.last_update)
+                };
+                let mut screen = hud::rest_panel(size, &self.game, false, pending, self.cursor);
                 if let Some(menu) = self.pause_menu {
                     screen.extend(hud::pause_screen(
                         size,
@@ -1108,6 +1124,7 @@ impl App {
             loaded.renderer.size(),
             &self.game,
             self.rest_menu,
+            Duration::ZERO,
             self.cursor,
         ));
         let mut drops = self.game.survival().map_or_else(Vec::new, |mode| {
@@ -1359,8 +1376,14 @@ impl App {
         let elapsed = now - self.last_update;
         self.last_update = now;
         let menu_paused = self.pause_menu.is_some() || self.rest_menu;
+        let sleeping = self
+            .game
+            .survival()
+            .is_some_and(|mode| mode.sleep_session().is_some());
         if menu_paused {
-            self.accumulated = Duration::ZERO;
+            if !sleeping {
+                self.accumulated = Duration::ZERO;
+            }
         } else if self.paused {
             if std::mem::take(&mut self.single_step) {
                 self.step_paused();
@@ -1375,11 +1398,8 @@ impl App {
                 None
             };
         if !self.paused && !menu_paused {
-            let limit = if self.game.tick_interval() < engine_core::TICK_INTERVAL {
-                engine_core::SLEEP_SPEED
-            } else {
-                8
-            };
+            // The longest sleep needs 600 ticks per second. Allow roughly 200 ms of catch-up.
+            let limit = if sleeping { 128 } else { 8 };
             for _ in 0..limit {
                 let interval = self.game.tick_interval();
                 if self.accumulated < interval {
@@ -1398,6 +1418,17 @@ impl App {
                     }
                     event_loop.exit();
                     return;
+                }
+                let still_sleeping = self
+                    .game
+                    .survival()
+                    .is_some_and(|mode| mode.sleep_session().is_some());
+                if still_sleeping != sleeping {
+                    if still_sleeping {
+                        self.accumulated = Duration::ZERO;
+                        self.last_update = Instant::now();
+                    }
+                    break;
                 }
             }
         }

@@ -1893,7 +1893,7 @@ impl Survival {
         {
             return Err("The bed needs a dry, clear and supported spot");
         }
-        self.rest.start(tick, bed, hours)?;
+        self.rest.start(tick.saturating_add(1), bed, hours)?;
         self.vitals.stop_fall();
         Ok(bed.pose())
     }
@@ -1902,11 +1902,9 @@ impl Survival {
         self.rest.sleep.take().is_some()
     }
 
-    pub(crate) fn check_sleep(&mut self, tick: u64, world: &World<DenseSection>) {
+    pub(crate) fn check_sleep(&mut self, world: &World<DenseSection>) {
         if let Some(sleep) = self.rest.sleep
-            && (!self.is_alive()
-                || !sleep.bed().intact(world)
-                || (tick.is_multiple_of(20) && self.bed_is_rained_on(sleep.bed(), tick, world)))
+            && (!self.is_alive() || !sleep.bed().intact(world))
         {
             self.wake();
         }
@@ -4830,7 +4828,7 @@ impl Survival {
             &mut self.saturation,
             extra / metabolism_divisor,
         );
-        if ill && tick.is_multiple_of(1_200) {
+        if ill && metabolism_divisor == 1 && tick.is_multiple_of(1_200) {
             return self.vitals.cold_pulse(resistant);
         }
         None
@@ -4906,7 +4904,7 @@ impl Survival {
         player: Player,
         world: &World<DenseSection>,
     ) -> Option<DamageKind> {
-        if !self.is_alive() {
+        if !self.is_alive() || self.rest.sleep.is_some() {
             return None;
         }
         if player.feet_fluid(world).is_some() {
@@ -5304,18 +5302,19 @@ impl Survival {
             }
         }
         changed.extend(self.troughs.take_dirty().into_iter().map(|at| at.split().0));
-        let mut metabolism_divisor = 1;
-        if self.crafting.is_stone_age() {
-            self.check_sleep(tick, world);
-            if self.rest.sleep.is_some() {
-                metabolism_divisor = crate::rest::SLEEP_METABOLISM_DIVISOR;
-            }
-            if self.is_alive() && self.rest.advance(next_tick) {
-                self.statuses.insert(
-                    StatusKind::WellRested,
-                    Some(next_tick.saturating_add(crate::rest::WELL_RESTED_TICKS)),
-                );
-            }
+        self.check_sleep(world);
+        // Capture sleep before advancing rest, so the final sleep tick is protected as well.
+        let asleep = self.rest.sleep.is_some();
+        let metabolism_divisor = if asleep {
+            crate::rest::SLEEP_METABOLISM_DIVISOR
+        } else {
+            1
+        };
+        if self.crafting.is_stone_age() && self.is_alive() && self.rest.advance(next_tick) {
+            self.statuses.insert(
+                StatusKind::WellRested,
+                Some(next_tick.saturating_add(crate::rest::WELL_RESTED_TICKS)),
+            );
         }
         self.statuses
             .retain(|_, expires| expires.is_none_or(|deadline| deadline > next_tick));
@@ -5569,8 +5568,8 @@ impl Survival {
                         || fluid == Some(FluidKind::Lava);
                 }
             }
-            let burn = self.vitals.tick_fire(wet, touching_fire);
-            let drown = self.vitals.breathe(player.submerged(world));
+            let burn = self.vitals.tick_fire(wet, touching_fire, asleep);
+            let drown = self.vitals.breathe(player.submerged(world), asleep);
             self.nutrition.tick(tick, metabolism_divisor);
             if tick > 0
                 && tick.is_multiple_of((WORLD_DAY_TICKS / 12) * u64::from(metabolism_divisor))
@@ -5579,19 +5578,13 @@ impl Survival {
                 self.nutrition.drain_water();
             }
             let food = if tick.is_multiple_of(u64::from(metabolism_divisor)) {
-                self.vitals.tick_food(
-                    &mut self.food,
-                    &mut self.saturation,
-                    metabolism_divisor != 1,
-                )
+                self.vitals
+                    .tick_food(&mut self.food, &mut self.saturation, asleep)
             } else {
                 None
             };
             let exposure = self.tick_exposure(tick, player, world, metabolism_divisor);
             activity.damage = food.or(drown).or(burn).or(exposure);
-            if activity.damage.is_some() {
-                self.wake();
-            }
             if !self.is_alive() {
                 self.drop_death_inventory(player);
             }

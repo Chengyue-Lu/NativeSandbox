@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -6,7 +8,7 @@ use crate::{
 };
 
 pub const BED_HEIGHT: f32 = 0.25;
-pub const SLEEP_SPEED: u32 = 32;
+pub const SLEEP_REAL_TIME: Duration = Duration::from_secs(10);
 pub(crate) const SLEEP_METABOLISM_DIVISOR: u32 = 8;
 pub(crate) const HOUR: u64 = WORLD_DAY_TICKS / 24;
 const MAX_AWAKE: u32 = 36 * HOUR as u32;
@@ -149,6 +151,18 @@ pub struct SleepSession {
 }
 
 impl SleepSession {
+    pub fn elapsed_real_time(self, tick: u64) -> Duration {
+        let span = self.wake_at - self.started_at;
+        let elapsed = tick.saturating_sub(self.started_at).min(span);
+        Duration::from_nanos(
+            (SLEEP_REAL_TIME.as_nanos() * u128::from(elapsed) / u128::from(span)) as u64,
+        )
+    }
+
+    pub(crate) fn tick_interval(self, tick: u64) -> Duration {
+        self.elapsed_real_time(tick.saturating_add(1)) - self.elapsed_real_time(tick)
+    }
+
     pub(crate) fn bed(self) -> Bed {
         self.bed
     }
@@ -195,6 +209,9 @@ impl Rest {
 
     pub fn advance(&mut self, next_tick: u64) -> bool {
         if let Some(sleep) = self.sleep {
+            if next_tick <= sleep.started_at {
+                return false;
+            }
             self.awake_ticks = self
                 .awake_ticks
                 .saturating_sub(RECOVERY_RATE)
@@ -229,6 +246,33 @@ impl Rest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_sleep_options_map_exactly_to_ten_real_seconds() {
+        for hours in [SleepHours::Two, SleepHours::Four, SleepHours::Six] {
+            let mut rest = Rest::default();
+            let start = 1234;
+            rest.start(
+                start,
+                Bed {
+                    foot: BlockPosition([0; 3]),
+                    facing: 0,
+                },
+                hours,
+            )
+            .unwrap();
+            let session = rest.sleep.unwrap();
+            let time: Duration = (start..session.wake_at)
+                .map(|tick| session.tick_interval(tick))
+                .sum();
+            assert_eq!(session.elapsed_real_time(start), Duration::ZERO);
+            assert_eq!(
+                session.elapsed_real_time(start + hours.ticks() / 2),
+                Duration::from_secs(5)
+            );
+            assert_eq!(time, SLEEP_REAL_TIME);
+        }
+    }
 
     #[test]
     fn two_hours_can_leave_fatigue_four_clears_it_and_six_grants_a_bonus() {

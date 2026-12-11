@@ -60,7 +60,7 @@ pub use multiblock::{HorizontalFacing, MultiblockBlueprint, MultiblockDefinition
 pub use player::{Motion, Player, RayHit};
 pub use player_status::{ActiveStatus, IntroTopic, StatusKind};
 pub use projectile::Projectile;
-pub use rest::{SLEEP_SPEED, SleepHours, SleepSession};
+pub use rest::{SLEEP_REAL_TIME, SleepHours, SleepSession};
 pub use simulation::{
     BlockEdit, BlockSample, EditError, Simulation, StepResult, TICK_INTERVAL, WORLD_DAY_TICKS,
     World, WorldBounds,

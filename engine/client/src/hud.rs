@@ -1,4 +1,7 @@
-use std::{sync::OnceLock, time::Instant};
+use std::{
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 use bytemuck::{Pod, Zeroable};
 use engine_core::{
@@ -3949,6 +3952,7 @@ pub fn rest_panel(
     size: (u32, u32),
     game: &Game,
     menu: bool,
+    pending: Duration,
     cursor: Option<PhysicalPosition<f64>>,
 ) -> Vec<HudVertex> {
     let sleep = game.survival().and_then(|mode| mode.sleep_session());
@@ -3976,12 +3980,7 @@ pub fn rest_panel(
     canvas.rect(0.0, 0.0, width, height, shade);
     canvas.rect(x, y, panel_width, 208.0 * scale, PANEL);
     if let Some(sleep) = sleep {
-        canvas.text(
-            left,
-            y + 13.0 * scale,
-            &format!("睡眠中 · {} 倍速", engine_core::SLEEP_SPEED),
-            ACTIVE,
-        );
+        canvas.text(left, y + 13.0 * scale, "睡眠中", ACTIVE);
         canvas.text(
             left,
             y + 34.0 * scale,
@@ -3992,8 +3991,9 @@ pub fn rest_panel(
             ),
             TEXT,
         );
-        let span = sleep.wake_at - sleep.started_at;
-        let done = game.tick().saturating_sub(sleep.started_at).min(span);
+        let elapsed = sleep.elapsed_real_time(game.tick()).saturating_add(pending);
+        let progress =
+            (elapsed.as_secs_f32() / engine_core::SLEEP_REAL_TIME.as_secs_f32()).min(1.0);
         canvas.rect(
             left,
             y + 55.0 * scale,
@@ -4004,7 +4004,7 @@ pub fn rest_panel(
         canvas.rect(
             left,
             y + 55.0 * scale,
-            (panel_width - 26.0 * scale) * done as f32 / span as f32,
+            (panel_width - 26.0 * scale) * progress,
             5.0 * scale,
             ACTIVE,
         );

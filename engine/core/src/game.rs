@@ -795,15 +795,10 @@ impl Game {
     }
 
     pub fn tick_interval(&self) -> std::time::Duration {
-        if self
-            .survival
+        self.survival
             .as_ref()
-            .is_some_and(|mode| mode.sleep_session().is_some())
-        {
-            crate::TICK_INTERVAL / crate::SLEEP_SPEED
-        } else {
-            crate::TICK_INTERVAL
-        }
+            .and_then(Survival::sleep_session)
+            .map_or(crate::TICK_INTERVAL, |sleep| sleep.tick_interval(self.tick))
     }
     pub fn relay_enabled(&self) -> bool {
         self.relay_enabled
@@ -948,7 +943,7 @@ impl Game {
             .map(Survival::drop_state)
             .unwrap_or_default();
         if let Some(mode) = &mut self.survival {
-            mode.check_sleep(self.tick, &self.world);
+            mode.check_sleep(&self.world);
         }
         // Mouse actions use the aim displayed before this tick moves the player.
         let aim_player = self.player;
