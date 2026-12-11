@@ -11,6 +11,9 @@ use crate::{
     catalog_data, font,
 };
 
+const NOTE_SCALE: f32 = 0.82;
+const NOTE_COLOR: [f32; 4] = [0.68, 0.84, 0.80, 1.0];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tab {
     Obtain,
@@ -271,6 +274,8 @@ impl Lookup {
         let button = 12.0 * s;
         let nav = 13.0 * s;
         let inner = width - 8.0 * s;
+        let text_width = inner - 4.0 * s;
+        let note_scale = font::relative_interface_scale(s, NOTE_SCALE);
         let mut view = View {
             panel,
             widgets: Vec::new(),
@@ -530,9 +535,11 @@ impl Lookup {
                                 }
                             }
                         }
-                        for line in wrap(rule.note, inner - 5.0 * s, s) {
-                            rows.push(Row::Text(line, MUTED));
-                        }
+                        rows.extend(
+                            wrap(rule.note, text_width, note_scale)
+                                .into_iter()
+                                .map(Row::Note),
+                        );
                         continue;
                     }
                     if let Some(grid) = rule.grid {
@@ -568,7 +575,7 @@ impl Lookup {
                     if !rule.phases.is_empty() {
                         rows.push(Row::Text("工序".into(), ACTIVE));
                         for &phase in &rule.phases {
-                            for line in wrap(&phase_label(phase), inner - 5.0 * s, s) {
+                            for line in wrap(&phase_label(phase), text_width, s) {
                                 rows.push(Row::Text(line, TEXT));
                             }
                         }
@@ -595,9 +602,11 @@ impl Lookup {
                             }
                         }
                     }
-                    for line in wrap(rule.note, inner - 5.0 * s, s) {
-                        rows.push(Row::Text(line, MUTED));
-                    }
+                    rows.extend(
+                        wrap(rule.note, text_width, note_scale)
+                            .into_iter()
+                            .map(Row::Note),
+                    );
                 }
             }
         }
@@ -609,7 +618,10 @@ impl Lookup {
             };
             rows.push(Row::Text(message.into(), MUTED));
         }
-        let length = rows.iter().map(|row| row.height() * s).sum::<f32>();
+        let length = rows
+            .iter()
+            .map(|row| row.height(s, note_scale))
+            .sum::<f32>();
         let body = (bottom - start).max(0.0);
         view.max_offset = (length - body).max(0.0);
         let offset = page.offset.min(view.max_offset);
@@ -624,7 +636,7 @@ impl Lookup {
         }
         let mut y = start - offset;
         for row in rows {
-            let height = row.height() * s;
+            let height = row.height(s, note_scale);
             if y >= start - 0.01 && y + height <= bottom + 0.01 {
                 let x = left + 4.0 * s;
                 match row {
@@ -728,8 +740,13 @@ impl Lookup {
                         }
                     }
                     Row::Text(label, color) => view.add(
-                        [x + 2.0 * s, y + s, inner - 4.0 * s, height],
+                        [x + 2.0 * s, y + s, text_width, height],
                         Face::Text(label, color),
+                        None,
+                    ),
+                    Row::Note(line) => view.add(
+                        [x + 2.0 * s, y + s, text_width, height],
+                        Face::Note(line, note_scale),
                         None,
                     ),
                     Row::Item(item, alternative, count) => {
@@ -1046,41 +1063,46 @@ fn item_name(item: Item) -> &'static str {
         .map_or(item.label(), |entry| entry.name)
 }
 
+fn break_between(left: char, right: char) -> bool {
+    const OPENING: &str = "([{（［【《「『〈“‘";
+    const CLOSING: &str = ")]}）］】》」』〉”’、，。！？：；…％,.!?:;%";
+    // Keep closing punctuation with the preceding text and keep ASCII words intact.
+    if OPENING.contains(left) || CLOSING.contains(right) {
+        return false;
+    }
+    left.is_whitespace() || right.is_whitespace() || !left.is_ascii() || !right.is_ascii()
+}
+
 fn wrap(text: &str, width: f32, scale: f32) -> Vec<String> {
     let mut rows = Vec::new();
-    let mut line = String::new();
-    let mut length = 0.0;
-    let space = font::interface(scale, ' ').advance;
-    for word in text.split_whitespace() {
-        let word_length = word
-            .chars()
-            .map(|ch| font::interface(scale, ch).advance)
-            .sum::<f32>();
-        if !line.is_empty() && length + space + word_length > width {
-            rows.push(std::mem::take(&mut line));
-            length = 0.0;
-        }
-        if !line.is_empty() {
-            line.push(' ');
-            length += space;
-        }
-        if word_length <= width {
-            line.push_str(word);
-            length += word_length;
-            continue;
-        }
-        for letter in word.chars() {
-            let advance = font::interface(scale, letter).advance;
-            if !line.is_empty() && length + advance > width {
-                rows.push(std::mem::take(&mut line));
-                length = 0.0;
+    for paragraph in text.lines() {
+        let mut remaining = paragraph.trim();
+        while !remaining.is_empty() {
+            let mut used = 0.0;
+            let mut fitted = 0;
+            let mut break_at = 0;
+            let mut letters = remaining.char_indices().peekable();
+            while let Some((offset, letter)) = letters.next() {
+                used += font::interface(scale, letter).advance;
+                if offset != 0 && used > width {
+                    break;
+                }
+                fitted = offset + letter.len_utf8();
+                if letters
+                    .peek()
+                    .is_some_and(|&(_, next)| break_between(letter, next))
+                {
+                    break_at = fitted;
+                }
             }
-            line.push(letter);
-            length += advance;
+            let end = if fitted == remaining.len() || break_at == 0 {
+                fitted
+            } else {
+                break_at
+            };
+            rows.push(remaining[..end].trim_end().to_owned());
+            remaining = remaining[end..].trim_start();
         }
-    }
-    if !line.is_empty() {
-        rows.push(line);
     }
     rows
 }
@@ -1096,20 +1118,23 @@ enum Row<'a> {
     Structure(engine_core::MultiblockBlueprint),
     Item(Item, bool, u16),
     Text(String, [f32; 4]),
+    Note(String),
 }
 
 impl Row<'_> {
-    fn height(&self) -> f32 {
-        match self {
+    fn height(&self, scale: f32, note_scale: f32) -> f32 {
+        let height = match self {
             Self::Grid(grid) => 4.0 + grid.edge as f32 * 12.0,
             Self::Structure(_) => 83.0,
+            Self::Note(_) => return 12.0 * note_scale,
             Self::Rule(..) | Self::Category(_) | Self::Fill(_) => 15.0,
             Self::Item(..)
             | Self::Text(..)
             | Self::Variant(_)
             | Self::Preview(..)
             | Self::GridOption(_) => 12.0,
-        }
+        };
+        height * scale
     }
 }
 
@@ -1126,6 +1151,7 @@ enum Face {
     Preview(Vec<Item>),
     Arrow,
     Text(String, [f32; 4]),
+    Note(String, f32),
     Icon(Item),
     Cell(Option<Item>),
     Structure(engine_core::MultiblockBlueprint, Option<i32>),
@@ -1256,6 +1282,11 @@ pub(super) fn draw(
                     canvas.rect(x, y, w, h, theme::SELECTED);
                 }
                 canvas.catalog_text(widget.rect, text, *color);
+            }
+            Face::Note(line, scale) => {
+                canvas.scale = *scale;
+                canvas.catalog_text(widget.rect, line, NOTE_COLOR);
+                canvas.scale = s;
             }
             Face::Rule(label, selected, icon) => {
                 canvas.rect(
@@ -1603,6 +1634,41 @@ mod tests {
                 .sum::<f32>()
                 <= 90.0
         }));
+    }
+
+    #[test]
+    fn mixed_note_uses_space_after_a_number_and_keeps_punctuation_on_the_line() {
+        let scale = font::relative_interface_scale(2.0, NOTE_SCALE);
+        let measure = |text: &str| {
+            text.chars()
+                .map(|ch| font::interface(scale, ch).advance)
+                .sum::<f32>()
+        };
+        let prefix = "一捆干草加 100 草料点。";
+        let note = format!("{prefix}牛羊共用，食槽要放在闭合圈舍内。");
+        let rows = wrap(&note, measure(prefix), scale);
+        assert_eq!(rows[0], prefix);
+        assert_eq!(rows.concat(), note);
+        assert!(rows.iter().all(|row| measure(row) <= measure(prefix)));
+
+        let note = "牛羊共用，食槽要放在圈舍内。";
+        let rows = wrap(note, measure("牛羊共用"), scale);
+        assert!(rows.iter().all(|row| !row.starts_with(['，', '。'])));
+        assert_eq!(rows.concat(), note);
+        assert_eq!(
+            wrap("每份 12.5% 木材", measure("12.5%"), scale),
+            ["每份", "12.5%", "木材"],
+        );
+    }
+
+    #[test]
+    fn lookup_notes_stay_smaller_when_the_font_hits_its_size_cap() {
+        for scale in [1.0, 2.0, 4.0, 5.0] {
+            let note_scale = font::relative_interface_scale(scale, NOTE_SCALE);
+            let note = font::interface(note_scale, '草');
+            let main = font::interface(scale, '草');
+            assert!(note.size[1] < main.size[1]);
+        }
     }
 
     #[test]

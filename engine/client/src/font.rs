@@ -148,6 +148,12 @@ fn size_index(pixels: f32) -> usize {
     (pixels.round() as usize).clamp(MIN_SIZE, MAX_SIZE) - MIN_SIZE
 }
 
+/// Relative size against the effective raster size, including the atlas size cap.
+pub(crate) fn relative_interface_scale(scale: f32, factor: f32) -> f32 {
+    let pixels = size_index(UI_SIZE * scale) + MIN_SIZE;
+    pixels as f32 * factor / UI_SIZE
+}
+
 pub(crate) fn interface(scale: f32, letter: char) -> Glyph {
     let index = size_index(UI_SIZE * scale);
     if !letter.is_ascii()
