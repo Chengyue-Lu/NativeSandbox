@@ -86,6 +86,7 @@ struct WorldRules {
 pub enum SurvivalAction {
     Respawn,
     ToggleTaskFavorite(StoneAgeTask),
+    ReadIntro(crate::IntroTopic),
     Sleep(SleepHours),
     Wake,
     Inventory {
@@ -395,6 +396,8 @@ pub struct StoneAgeProgress {
     seed_sources: Vec<SeedTrip>,
     #[serde(default, skip_serializing_if = "is_zero")]
     favorites: u16,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    intro_read: u16,
 }
 
 fn is_zero(value: &u16) -> bool {
@@ -402,6 +405,10 @@ fn is_zero(value: &u16) -> bool {
 }
 
 impl StoneAgeProgress {
+    pub fn intro_read(&self, topic: crate::IntroTopic) -> bool {
+        self.intro_read & topic.bit() != 0
+    }
+
     pub fn complete(&self) -> bool {
         self.first_sown.is_some() && self.first_pottery.is_some()
     }
@@ -2270,14 +2277,26 @@ impl Survival {
                 None,
             );
         }
-        if let SurvivalAction::ToggleTaskFavorite(task) = action {
-            let label = if self.crafting.is_stone_age() {
-                self.stone_age_progress.favorites ^= task.bit();
-                ""
-            } else {
-                "The Stone Age handbook is not active"
-            };
-            return (Outcome::SurvivalMessage(label), None);
+        if matches!(
+            action,
+            SurvivalAction::ToggleTaskFavorite(_) | SurvivalAction::ReadIntro(_)
+        ) {
+            if !self.crafting.is_stone_age() {
+                return (
+                    Outcome::SurvivalMessage("The Stone Age handbook is not active"),
+                    None,
+                );
+            }
+            match action {
+                SurvivalAction::ToggleTaskFavorite(task) => {
+                    self.stone_age_progress.favorites ^= task.bit();
+                }
+                SurvivalAction::ReadIntro(topic) => {
+                    self.stone_age_progress.intro_read |= topic.bit();
+                }
+                _ => unreachable!(),
+            }
+            return (Outcome::SurvivalMessage(""), None);
         }
         let result =
             match action {

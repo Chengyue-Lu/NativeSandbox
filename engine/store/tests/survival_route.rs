@@ -41,6 +41,27 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn start_handbook_reading_persists_and_is_independent_of_milestones() {
+    use engine_core::IntroTopic;
+
+    let file = Scratch::new();
+    let mut game = Game::stone_age_world(1122);
+    for topic in [IntroTopic::Basics, IntroTopic::Wet, IntroTopic::Wet] {
+        action(&mut game, SurvivalAction::ReadIntro(topic), "");
+    }
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let loaded = store.load().unwrap().unwrap();
+    let progress = loaded.survival().unwrap().stone_age_progress().unwrap();
+    let read: Vec<_> = IntroTopic::ALL
+        .into_iter()
+        .filter(|&topic| progress.intro_read(topic))
+        .collect();
+    assert_eq!(read, [IntroTopic::Basics, IntroTopic::Wet]);
+    assert!(!progress.complete());
+}
+
+#[test]
 fn status_preview_is_timed_and_resumes_from_sqlite() {
     use engine_core::{ActiveStatus, StatusKind};
 

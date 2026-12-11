@@ -2469,6 +2469,10 @@ impl App {
         match hud::handbook::click_at(window.renderer.size(), cursor, &self.handbook, progress) {
             Click::Chapter(chapter) => self.handbook.select_chapter(chapter, progress),
             Click::Task(task) => self.handbook.select(task),
+            Click::Read(topic) => self.handbook.intro_selected = topic,
+            Click::ConfirmRead(topic) => self
+                .input
+                .push(Action::Survival(SurvivalAction::ReadIntro(topic))),
             Click::Filter => self.handbook.toggle_filter(),
             Click::Reset => self.handbook.reset(),
             Click::Favorite => self.handbook_key(KeyCode::KeyB),

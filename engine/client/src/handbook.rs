@@ -3,24 +3,28 @@ use std::{
     time::{Duration, Instant},
 };
 
-use engine_core::{Game, StoneAgeProgress, StoneAgeTask as Task, content::Item};
+use engine_core::{
+    Game, IntroTopic, StatusKind, StoneAgeProgress, StoneAgeTask as Task, content::Item,
+};
 use winit::dpi::PhysicalPosition;
 
-use super::{ACTIVE, Canvas, MUTED, TEXT, guide_theme as theme, inside};
+use super::{ACTIVE, Canvas, MUTED, TEXT, guide_theme as theme, inside, status_info};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Chapter {
     #[default]
+    Start,
     Settlement,
     Camp,
     Farming,
 }
 
 impl Chapter {
-    const ALL: [Self; 3] = [Self::Settlement, Self::Camp, Self::Farming];
+    const ALL: [Self; 4] = [Self::Start, Self::Settlement, Self::Camp, Self::Farming];
 
     fn label(self) -> &'static str {
         match self {
+            Self::Start => "开始",
             Self::Settlement => "落脚",
             Self::Camp => "营地支线",
             Self::Farming => "农耕",
@@ -276,6 +280,7 @@ impl CompletionToasts {
 pub(crate) struct View {
     pub open: bool,
     pub selected: Task,
+    pub intro_selected: IntroTopic,
     pub detail: bool,
     pub chapter: Chapter,
     pub return_to_capture: bool,
@@ -290,8 +295,9 @@ impl Default for View {
         Self {
             open: false,
             selected: Tool,
+            intro_selected: IntroTopic::Basics,
             detail: false,
-            chapter: Settlement,
+            chapter: Chapter::default(),
             return_to_capture: false,
             favorites_only: false,
             center: [0.0; 2],
@@ -340,7 +346,7 @@ impl View {
         let chapters = if progress.complete() {
             &Chapter::ALL[..]
         } else {
-            &Chapter::ALL[..2]
+            &Chapter::ALL[..3]
         };
         let index = chapters
             .iter()
@@ -360,6 +366,16 @@ impl View {
     }
 
     pub fn move_selection(&mut self, progress: &StoneAgeProgress, forward: bool) {
+        if self.chapter == Chapter::Start {
+            let topics = IntroTopic::ALL;
+            let index = topics
+                .iter()
+                .position(|topic| *topic == self.intro_selected)
+                .unwrap_or(0);
+            let step = if forward { 1 } else { topics.len() - 1 };
+            self.intro_selected = topics[(index + step) % topics.len()];
+            return;
+        }
         let visible: Vec<_> = self.visible(progress).collect();
         if visible.is_empty() {
             return;
@@ -373,6 +389,9 @@ impl View {
     }
 
     pub fn toggle_filter(&mut self) {
+        if matches!(self.chapter, Chapter::Start | Chapter::Farming) {
+            return;
+        }
         self.favorites_only = !self.favorites_only;
         self.detail = false;
     }
@@ -405,7 +424,9 @@ impl View {
 
     pub fn zoom_at(&mut self, size: (u32, u32), cursor: PhysicalPosition<f64>, lines: f32) {
         let layout = Layout::new(size, self.detail);
-        if self.chapter == Chapter::Farming || !inside(layout.board, cursor) {
+        if matches!(self.chapter, Chapter::Start | Chapter::Farming)
+            || !inside(layout.board, cursor)
+        {
             return;
         }
         let mid = center(layout.board);
@@ -424,6 +445,8 @@ impl View {
 pub(crate) enum Click {
     Chapter(Chapter),
     Task(Task),
+    Read(IntroTopic),
+    ConfirmRead(IntroTopic),
     Favorite,
     Filter,
     Reset,
@@ -465,6 +488,30 @@ impl Layout {
             ],
             detail: [width - drawer - 6.0 * s, y, drawer, h],
         }
+    }
+
+    fn intro_row(&self, index: usize) -> Rect {
+        let [x, y, _, h] = self.board;
+        let s = self.scale;
+        let pitch = (30.0 * s).min((h - 26.0 * s) / IntroTopic::ALL.len() as f32);
+        [
+            x + 12.0 * s,
+            y + 13.0 * s + index as f32 * pitch,
+            148.0 * s,
+            pitch - 3.0 * s,
+        ]
+    }
+
+    fn intro_detail(&self) -> Rect {
+        let [x, y, w, h] = self.board;
+        let s = self.scale;
+        [x + 174.0 * s, y + 13.0 * s, w - 186.0 * s, h - 26.0 * s]
+    }
+
+    fn intro_confirm(&self) -> Rect {
+        let [x, y, w, h] = self.intro_detail();
+        let s = self.scale;
+        [x + w - 96.0 * s, y + h - 40.0 * s, 83.0 * s, 27.0 * s]
     }
 
     fn chart_scale(&self) -> f32 {
@@ -580,6 +627,18 @@ pub(crate) fn click_at(
         .find_map(|(i, ch)| inside(layout.chapter(i), cursor).then_some(ch))
     {
         return Click::Chapter(chapter);
+    }
+    if view.chapter == Chapter::Start {
+        if !progress.intro_read(view.intro_selected) && inside(layout.intro_confirm(), cursor) {
+            return Click::ConfirmRead(view.intro_selected);
+        }
+        return IntroTopic::ALL
+            .into_iter()
+            .enumerate()
+            .find_map(|(index, topic)| {
+                inside(layout.intro_row(index), cursor).then_some(Click::Read(topic))
+            })
+            .unwrap_or(Click::None);
     }
     if inside(layout.filter(), cursor) && view.chapter != Chapter::Farming {
         return Click::Filter;
@@ -780,6 +839,136 @@ fn wrapped(canvas: &mut Canvas, [x, y, w, _]: Rect, text: &str, color: [f32; 4])
     top
 }
 
+fn intro_status(topic: IntroTopic) -> Option<StatusKind> {
+    Some(match topic {
+        IntroTopic::Basics | IntroTopic::Vitals => return None,
+        IntroTopic::Tired => StatusKind::Tired,
+        IntroTopic::Exhausted => StatusKind::Exhausted,
+        IntroTopic::Wet => StatusKind::Wet,
+        IntroTopic::Chilled => StatusKind::Chilled,
+        IntroTopic::Warm => StatusKind::Warm,
+        IntroTopic::ColdIllness => StatusKind::ColdIllness,
+        IntroTopic::WaterborneIllness => StatusKind::WaterborneIllness,
+        IntroTopic::Saturated => StatusKind::Saturated,
+        IntroTopic::WellRested => StatusKind::WellRested,
+    })
+}
+
+fn intro_title(topic: IntroTopic) -> &'static str {
+    match topic {
+        IntroTopic::Basics => "落地须知",
+        IntroTopic::Vitals => "生存指标",
+        topic => status_info::info(intro_status(topic).unwrap()).name,
+    }
+}
+
+fn intro(
+    canvas: &mut Canvas,
+    layout: &Layout,
+    view: &View,
+    progress: &StoneAgeProgress,
+    cursor: Option<PhysicalPosition<f64>>,
+) {
+    let s = layout.scale;
+    for (index, topic) in IntroTopic::ALL.into_iter().enumerate() {
+        let area @ [x, y, w, h] = layout.intro_row(index);
+        let selected = view.intro_selected == topic;
+        let hover = cursor.is_some_and(|pos| inside(area, pos));
+        canvas.soft_rect(
+            area,
+            3.0 * s,
+            if selected || hover {
+                theme::SELECTED
+            } else {
+                theme::SURFACE
+            },
+        );
+        if let Some(kind) = intro_status(topic) {
+            canvas.status_icon(
+                [x + 5.0 * s, y + (h - 16.0 * s) / 2.0, 16.0 * s, 16.0 * s],
+                kind,
+            );
+        }
+        let top = y + h * 0.5 - 4.0 * s;
+        canvas.text(
+            x + 28.0 * s,
+            top,
+            intro_title(topic),
+            if selected { theme::HOVER } else { TEXT },
+        );
+        if progress.intro_read(topic) {
+            canvas.text(x + w - 27.0 * s, top, "已读", theme::COMPLETE);
+        }
+    }
+
+    let topic = view.intro_selected;
+    let panel @ [x, y, w, _] = layout.intro_detail();
+    canvas.guide_panel(panel, theme::PANEL, 0.05);
+    let left = x + 15.0 * s;
+    let width = w - 30.0 * s;
+    canvas.scale = 1.4 * s;
+    canvas.text(left, y + 17.0 * s, intro_title(topic), TEXT);
+    canvas.scale = s;
+    canvas.rect(left, y + 41.0 * s, width, s, theme::LINE);
+
+    let blocks: [(&str, &str); 3] = match topic {
+        IntroTopic::Basics => [
+            (
+                "开局",
+                "先找石子、草和木料，做出石器、草床和工作台。火堆能取暖，烧水和做饭需要相应器具。后续工序可查「落脚」和「营地支线」。",
+            ),
+            (
+                "查资料",
+                "E 打开背包，L 打开任务书，M 打开地图。在图鉴或准星对着的工位上，可用 R 查来源、U 查用途。",
+            ),
+            ("", ""),
+        ],
+        IntroTopic::Vitals => [
+            (
+                "生命、食物和水",
+                "血条表示生命。食物补饱食度和饱和度，消耗时先扣饱和度。饱食度用尽会挨饿，饮水可以补水。把生水煮开再喝。",
+            ),
+            (
+                "健康与状态",
+                "均衡进食可维持健康度。背包底部会并排显示当前状态，鼠标悬停可查看名称和有时限状态的剩余时间。",
+            ),
+            ("", ""),
+        ],
+        _ => {
+            let info = status_info::info(intro_status(topic).unwrap());
+            [
+                ("触发", info.trigger),
+                ("影响", info.effect),
+                ("处理", info.remedy),
+            ]
+        }
+    };
+    let mut top = y + 56.0 * s;
+    for (label, body) in blocks {
+        if !body.is_empty() {
+            canvas.text(left, top, label, theme::HOVER);
+            top = wrapped(canvas, [left, top + 17.0 * s, width, 0.0], body, TEXT) + 13.0 * s;
+        }
+    }
+
+    let confirm = layout.intro_confirm();
+    if progress.intro_read(topic) {
+        canvas.text(
+            confirm[0] + 8.0 * s,
+            confirm[1] + 9.0 * s,
+            "已读",
+            theme::COMPLETE,
+        );
+    } else {
+        button(
+            canvas,
+            confirm,
+            "标记已读",
+            cursor.is_some_and(|pos| inside(confirm, pos)),
+        );
+    }
+}
+
 fn detail(canvas: &mut Canvas, layout: &Layout, task: Task, progress: &StoneAgeProgress) {
     let area @ [x, y, w, h] = layout.detail;
     let s = layout.scale;
@@ -897,11 +1086,26 @@ pub(crate) fn screen(
     canvas.scale = 1.3 * s;
     canvas.text(20.0 * s, 19.0 * s, "任务书", TEXT);
     canvas.scale = s;
-    let done = NODES.iter().filter(|n| progress.achieved(n.task)).count();
+    let (label, done, total) = if view.chapter == Chapter::Start {
+        (
+            "已读",
+            IntroTopic::ALL
+                .iter()
+                .filter(|&&topic| progress.intro_read(topic))
+                .count(),
+            IntroTopic::ALL.len(),
+        )
+    } else {
+        (
+            "已完成",
+            NODES.iter().filter(|n| progress.achieved(n.task)).count(),
+            NODES.len(),
+        )
+    };
     canvas.text(
         104.0 * s,
         22.0 * s,
-        &format!("已完成 {done} / {}", NODES.len()),
+        &format!("{label} {done} / {total}"),
         MUTED,
     );
     let bar = 110.0 * s;
@@ -909,7 +1113,7 @@ pub(crate) fn screen(
     canvas.rect(
         104.0 * s,
         37.0 * s,
-        bar * done as f32 / NODES.len() as f32,
+        bar * done as f32 / total as f32,
         2.0 * s,
         theme::COMPLETE,
     );
@@ -924,7 +1128,9 @@ pub(crate) fn screen(
         button(&mut canvas, layout.chapter(i), label, view.chapter == ch);
     }
     canvas.guide_panel(layout.board, theme::BOARD, 0.11);
-    if view.chapter == Chapter::Farming {
+    if view.chapter == Chapter::Start {
+        intro(&mut canvas, &layout, view, progress, cursor);
+    } else if view.chapter == Chapter::Farming {
         farming(&mut canvas, &layout, game, progress);
     } else {
         button(
@@ -1038,10 +1244,10 @@ pub(crate) fn screen(
     canvas.text(
         20.0 * s,
         layout.height - 24.0 * s,
-        if view.chapter == Chapter::Farming {
-            "M 定位田块   [ ] 章节   Esc 返回"
-        } else {
-            "拖动空白处移动   滚轮缩放   [ ] 章节   B 收藏"
+        match view.chapter {
+            Chapter::Start => "[ ] 章节   Esc 返回",
+            Chapter::Farming => "M 定位田块   [ ] 章节   Esc 返回",
+            _ => "拖动空白处移动   滚轮缩放   [ ] 章节   B 收藏",
         },
         MUTED,
     );
@@ -1092,10 +1298,34 @@ mod tests {
     }
 
     #[test]
+    fn start_topics_and_confirmation_have_separate_actions() {
+        let size = (984, 748);
+        let layout = Layout::new(size, false);
+        let progress = StoneAgeProgress::default();
+        let book = View {
+            intro_selected: IntroTopic::Wet,
+            ..View::default()
+        };
+        assert_eq!(book.chapter, Chapter::Start);
+        for (index, topic) in IntroTopic::ALL.into_iter().enumerate() {
+            let [x, y] = center(layout.intro_row(index));
+            let cursor = PhysicalPosition::new(f64::from(x), f64::from(y));
+            assert_eq!(click_at(size, cursor, &book, &progress), Click::Read(topic));
+        }
+        let [x, y] = center(layout.intro_confirm());
+        let cursor = PhysicalPosition::new(f64::from(x), f64::from(y));
+        assert_eq!(
+            click_at(size, cursor, &book, &progress),
+            Click::ConfirmRead(IntroTopic::Wet)
+        );
+    }
+
+    #[test]
     fn node_hits_move_with_pan_and_zoom() {
         let size = (1280, 800);
         let progress = StoneAgeProgress::default();
         let mut book = View::default();
+        book.select_chapter(Settlement, &progress);
         let layout = Layout::new(size, false);
         let [x, y] = center(layout.node(&book, node(Tool)));
         let cursor = PhysicalPosition::new(f64::from(x), f64::from(y));

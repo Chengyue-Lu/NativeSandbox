@@ -20,3 +20,39 @@ pub struct ActiveStatus {
     pub kind: StatusKind,
     pub remaining_ticks: Option<u64>,
 }
+
+/// Stable progress bits for the reading cards in the Start chapter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntroTopic {
+    Basics = 0,
+    Vitals = 1,
+    Tired = 2,
+    Exhausted = 3,
+    Wet = 4,
+    Chilled = 5,
+    Warm = 6,
+    ColdIllness = 7,
+    WaterborneIllness = 8,
+    Saturated = 9,
+    WellRested = 10,
+}
+
+impl IntroTopic {
+    pub const ALL: [Self; 11] = [
+        Self::Basics,
+        Self::Vitals,
+        Self::Tired,
+        Self::Exhausted,
+        Self::Wet,
+        Self::Chilled,
+        Self::Warm,
+        Self::ColdIllness,
+        Self::WaterborneIllness,
+        Self::Saturated,
+        Self::WellRested,
+    ];
+
+    pub(crate) const fn bit(self) -> u16 {
+        1 << self as u16
+    }
+}

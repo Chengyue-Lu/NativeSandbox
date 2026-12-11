@@ -17,6 +17,8 @@ use crate::font::{self, Glyph};
 pub(crate) mod handbook;
 #[path = "lookup.rs"]
 pub(crate) mod lookup;
+#[path = "status_info.rs"]
+mod status_info;
 pub(crate) mod world_menu;
 
 #[repr(C)]
@@ -78,7 +80,6 @@ const WORLD_ACTIONS: [(KeyCode, &str); 5] = [
 ];
 const RECIPE_ROWS: usize = 8;
 const STATUS_ICON_SIZE: f32 = 16.0;
-const STATUS_CARD_HEIGHT: f32 = 18.0;
 const STATUS_LIFT: f32 = 20.0;
 
 #[derive(Clone, Copy)]
@@ -1594,8 +1595,21 @@ fn pack_status_band(size: [f32; 2]) -> Option<[f32; 4]> {
     let pack = PackLayout::new(size, CraftingStation::Player);
     let scale = pack.scale * 2.0;
     let top = pack.top + pack.height * pack.scale + 4.0 * scale;
-    let height = STATUS_CARD_HEIGHT * scale;
-    (top + height <= size[1]).then_some([pack.left, top, pack.width * pack.scale, height])
+    let height = (STATUS_ICON_SIZE * scale).min(size[1] - top - 2.0);
+    (height > 0.0).then_some([pack.left, top, pack.width * pack.scale, height])
+}
+
+fn status_slots(
+    [left, top, width, height]: [f32; 4],
+    scale: f32,
+    count: usize,
+) -> impl Iterator<Item = [f32; 4]> {
+    let units = count as f32 * STATUS_ICON_SIZE + count.saturating_sub(1) as f32 * 4.0;
+    let scale = scale.min(height / STATUS_ICON_SIZE).min(width / units);
+    let chip = STATUS_ICON_SIZE * scale;
+    let x = left + (width - units * scale) * 0.5;
+    let y = top + (height - chip) * 0.5;
+    (0..count).map(move |index| [x + index as f32 * (chip + 4.0 * scale), y, chip, chip])
 }
 
 fn recipe_page(recipe: usize, item: Option<Item>) -> usize {
@@ -2944,98 +2958,75 @@ impl Canvas {
         }
     }
 
+    fn status_icon(&mut self, area @ [x, y, size, _]: [f32; 4], kind: StatusKind) {
+        let scale = size / STATUS_ICON_SIZE;
+        let tint = status_info::info(kind).tint;
+        self.rect(x, y, area[2], area[3], PANEL);
+        self.rect(
+            x + 2.0 * scale,
+            y + 2.0 * scale,
+            size - 4.0 * scale,
+            size - 4.0 * scale,
+            [0.10, 0.23, 0.31, 1.0],
+        );
+        if let Some(tile) = crate::materials::status_icon(kind) {
+            self.quad(
+                [x + 2.5 * scale, y + 2.5 * scale, 11.0 * scale, 11.0 * scale],
+                tint,
+                tile,
+            );
+        } else {
+            for (row, w) in [1.0, 3.0, 5.0, 7.0, 5.0, 3.0, 1.0].into_iter().enumerate() {
+                self.rect(
+                    x + (STATUS_ICON_SIZE - w) * 0.5 * scale,
+                    y + (4.5 + row as f32) * scale,
+                    w * scale,
+                    scale,
+                    tint,
+                );
+            }
+        }
+    }
+
     fn player_statuses(
         &mut self,
         statuses: &[ActiveStatus],
-        [left, top, width, height]: [f32; 4],
-        detailed: bool,
+        band: [f32; 4],
+        cursor: Option<PhysicalPosition<f64>>,
     ) {
-        if statuses.is_empty() || width < STATUS_ICON_SIZE * self.scale {
-            return;
-        }
         let scale = self.scale;
-        let gap = 4.0 * scale;
-        let chip = STATUS_ICON_SIZE * scale;
-        let card = if detailed { 96.0 * scale } else { chip };
-        let capacity = ((width + gap) / (card + gap)).floor() as usize;
-        let shown = statuses.len().min(capacity);
-        let overflow = shown < statuses.len();
-        let shown = shown.saturating_sub(usize::from(overflow));
-        let count = shown + usize::from(overflow);
-        let group_width =
-            shown as f32 * card + f32::from(overflow) * chip + count.saturating_sub(1) as f32 * gap;
-        let mut x = left + (width - group_width) / 2.0;
-        for status in &statuses[..shown] {
-            self.rect(x, top, card, height, PANEL);
-            let (label, tint) = match status.kind {
-                StatusKind::Preview => ("测试状态", ACTIVE),
-                StatusKind::WaterborneIllness => ("Waterborne illness", [0.76, 0.81, 0.34, 1.0]),
-                StatusKind::Tired => ("Tired", [0.66, 0.71, 0.94, 1.0]),
-                StatusKind::Exhausted => ("Exhausted", [0.84, 0.64, 0.93, 1.0]),
-                StatusKind::Wet => ("Wet", [0.43, 0.71, 0.96, 1.0]),
-                StatusKind::Chilled => ("Cold", [0.69, 0.83, 0.96, 1.0]),
-                StatusKind::Warm => ("Warm", [1.0, 0.69, 0.35, 1.0]),
-                StatusKind::ColdIllness => ("Under the weather", [0.80, 0.83, 0.57, 1.0]),
-                StatusKind::Saturated => ("Well fed", [0.93, 0.77, 0.38, 1.0]),
-                StatusKind::WellRested => ("休息充分", [0.60, 0.87, 1.0, 1.0]),
-            };
-            let icon_y = top + (height - chip) / 2.0;
-            self.rect(
-                x + 2.0 * scale,
-                icon_y + 2.0 * scale,
-                chip - 4.0 * scale,
-                chip - 4.0 * scale,
-                [0.10, 0.23, 0.31, 1.0],
-            );
-            if let Some(tile) = crate::materials::status_icon(status.kind) {
-                self.quad(
-                    [
-                        x + 2.5 * scale,
-                        icon_y + 2.5 * scale,
-                        11.0 * scale,
-                        11.0 * scale,
-                    ],
-                    tint,
-                    tile,
-                );
-            } else {
-                for (row, w) in [1.0, 3.0, 5.0, 7.0, 5.0, 3.0, 1.0].into_iter().enumerate() {
-                    self.rect(
-                        x + (STATUS_ICON_SIZE - w) * 0.5 * scale,
-                        icon_y + (4.5 + row as f32) * scale,
-                        w * scale,
-                        scale,
-                        tint,
-                    );
-                }
+        let mut hover = None;
+        for (area, status) in status_slots(band, scale, statuses.len()).zip(statuses) {
+            self.status_icon(area, status.kind);
+            if let Some(pos) = cursor.filter(|&pos| inside(area, pos)) {
+                self.slot_hover_front(area);
+                hover = Some((pos, status));
             }
-            if detailed {
-                let text_x = x + chip + 3.0 * scale;
-                let text_y = top + 5.0 * scale;
-                let mut label_end = x + card - 4.0 * scale;
-                self.scale = 0.85 * scale;
-                if let Some(ticks) = status.remaining_ticks {
-                    let seconds = ticks.div_ceil(1000 / TICK_INTERVAL.as_millis() as u64);
-                    let time = format!("{seconds}s");
-                    let time_x = label_end - self.text_width(&time);
-                    self.text(time_x, text_y, &time, MUTED);
-                    label_end = time_x - 4.0 * scale;
-                }
-                self.catalog_text([text_x, text_y, label_end - text_x, height], label, TEXT);
-                self.scale = scale;
-            }
-            x += card + gap;
         }
-        if overflow {
-            let label = format!("+{}", statuses.len() - shown);
-            let y = top + (height - chip) / 2.0;
-            self.rect(x, y, chip, chip, PANEL);
-            self.text(
-                x + (chip - self.text_width(&label)) / 2.0,
-                y + 5.0 * scale,
-                &label,
-                MUTED,
+        if let Some((pos, status)) = hover {
+            let name = status_info::info(status.kind).name;
+            let time = status.remaining_ticks.map(|ticks| {
+                let seconds = ticks.div_ceil(1000 / TICK_INTERVAL.as_millis() as u64);
+                format!("剩余 {seconds} 秒")
+            });
+            let width = self
+                .text_width(name)
+                .max(time.as_ref().map_or(0.0, |time| self.text_width(time)))
+                + 10.0 * scale;
+            let height = if time.is_some() { 29.0 } else { 17.0 } * scale;
+            let x = (pos.x as f32 + 9.0 * scale)
+                .min(self.size[0] - width - 2.0)
+                .max(2.0);
+            let y = (band[1] - height - 3.0 * scale).max(2.0);
+            self.soft_rect(
+                [x, y, width, height],
+                2.0 * scale,
+                [0.021, 0.031, 0.053, 0.98],
             );
+            self.text(x + 5.0 * scale, y + 4.0 * scale, name, TEXT);
+            if let Some(time) = time {
+                self.text(x + 5.0 * scale, y + 16.0 * scale, &time, MUTED);
+            }
         }
     }
 
@@ -4211,13 +4202,15 @@ pub fn compose(
             let (state, authorized) = catalog;
             canvas.catalog(state, authorized, cursor);
         }
-        if player_pack {
-            if let Some(band) = pack_status_band([width, height]) {
-                canvas.scale = lookup_place.scale;
-                canvas.player_statuses(&statuses, band, true);
-            }
-        }
         lookup::draw(&mut canvas, lookup, lookup_place, station, lookup_cursor);
+        if player_pack && let Some(band) = pack_status_band([width, height]) {
+            canvas.scale = lookup_place.scale;
+            canvas.player_statuses(
+                &statuses,
+                band,
+                cursor.filter(|_| sidebar_cursor.is_none() && lookup_cursor.is_none()),
+            );
+        }
         if let Some((pos, stack)) = sidebar_cursor
             .or(lookup_cursor)
             .zip(survival.crafting().cursor())
@@ -4270,7 +4263,7 @@ pub fn compose(
     canvas.player_statuses(
         &statuses,
         world_status_band([width, height], scale, recipes.is_some()),
-        false,
+        None,
     );
     if !notice.is_empty() && survival.is_alive() {
         let text_width = canvas.text_width(notice).min(width - 32.0);
@@ -4805,6 +4798,25 @@ mod icon_tests {
                         Some(key)
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn every_status_has_a_distinct_hover_target_at_small_backpack_sizes() {
+        for size in [[320.0, 240.0], [480.0, 300.0], [984.0, 748.0]] {
+            let band = pack_status_band(size).unwrap();
+            let scale = PackLayout::new(size, CraftingStation::Player).scale * 2.0;
+            let slots: Vec<_> = status_slots(band, scale, 10).collect();
+            assert_eq!(slots.len(), 10);
+            assert!(slots[0][0] >= band[0] - 0.01);
+            assert!(slots[9][0] + slots[9][2] <= band[0] + band[2] + 0.01);
+            for (index, [x, y, w, h]) in slots.iter().copied().enumerate() {
+                let cursor = PhysicalPosition::new(f64::from(x + w / 2.0), f64::from(y + h / 2.0));
+                assert_eq!(
+                    slots.iter().position(|&area| inside(area, cursor)),
+                    Some(index)
+                );
             }
         }
     }
