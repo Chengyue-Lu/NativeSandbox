@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use engine_core::{
-    Player, TICK_INTERVAL,
+    BlockState, Player, TICK_INTERVAL,
     content::{Item, OUTPUT_BIN, Stack, vertical_bounds},
 };
 use glam::{Mat4, Quat, Vec3};
@@ -63,16 +63,38 @@ struct Travel {
     sprint: f32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct HeldItem {
+    item: Item,
+    block: Option<BlockState>,
+}
+
+impl HeldItem {
+    fn from_stack(stack: Stack) -> Self {
+        Self {
+            item: stack.item,
+            block: stack.block(),
+        }
+    }
+
+    fn sprite(self) -> Option<u32> {
+        if self.item == Item::Lumber {
+            return None;
+        }
+        materials::item_sprite(self.item)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct EquipChange {
-    old: Option<Item>,
+    old: Option<HeldItem>,
     depth: f32,
     since: Instant,
 }
 
 #[derive(Default)]
 struct Grip {
-    item: Option<Item>,
+    item: Option<HeldItem>,
     change: Option<EquipChange>,
     action: Option<(Gesture, Instant)>,
     interrupted_eat: Option<(f32, Instant)>,
@@ -93,7 +115,7 @@ fn ease(t: f32) -> f32 {
 }
 
 impl Grip {
-    fn update(&mut self, item: Option<Item>, now: Instant, snap: bool) {
+    fn update(&mut self, item: Option<HeldItem>, now: Instant, snap: bool) {
         if snap {
             self.item = item;
             self.change = None;
@@ -108,7 +130,7 @@ impl Grip {
         }
     }
 
-    fn model(&self, now: Instant) -> (Option<Item>, f32) {
+    fn model(&self, now: Instant) -> (Option<HeldItem>, f32) {
         let Some(change) = self.change else {
             return (self.item, 0.0);
         };
@@ -213,9 +235,9 @@ impl Animation {
         }
     }
 
-    pub fn update_items(&mut self, items: [Option<Item>; 2], now: Instant, snap: bool) {
+    pub fn update_items(&mut self, items: [Option<Stack>; 2], now: Instant, snap: bool) {
         for (grip, item) in self.hands.iter_mut().zip(items) {
-            grip.update(item, now, snap);
+            grip.update(item.map(HeldItem::from_stack), now, snap);
         }
     }
 
@@ -358,7 +380,7 @@ impl Animation {
             let side = hand.side();
             let grip = &self.hands[hand as usize];
             let (item, depth) = grip.model(now);
-            if let Some(mesh) = item.and_then(|item| items.get(item)) {
+            if let Some(mesh) = item.and_then(|held| items.get(held.item)) {
                 let swing = match grip.action {
                     Some((Gesture::Swing, started)) => {
                         (now.saturating_duration_since(started).as_secs_f32()
@@ -421,7 +443,7 @@ impl Animation {
                 -0.06 + strike * 0.24 + use_item * 0.16 - row * 0.14,
             );
             let held = item.map(|item| {
-                let sprite = materials::item_sprite(item).is_some();
+                let sprite = item.sprite().is_some();
                 let mount = if sprite {
                     Vec3::new(0.0, -0.022, -0.044)
                 } else {
@@ -927,7 +949,7 @@ fn arm_parts(
 pub fn preview(
     look: [f32; 2],
     equipment: &[Option<Stack>; 4],
-    held: [Option<Item>; 2],
+    held: [Option<Stack>; 2],
     skin: PlayerSkin,
 ) -> Vec<Face> {
     let [turn, tilt] = look;
@@ -938,7 +960,7 @@ pub fn preview(
         root,
         [turn * 0.55, tilt * 0.55],
         equipment,
-        held.map(|item| (item, 0.0)),
+        held.map(|item| (item.map(HeldItem::from_stack), 0.0)),
         skin,
         0.0,
         0.0,
@@ -949,7 +971,7 @@ fn avatar(
     root: Mat4,
     [turn, tilt]: [f32; 2],
     equipment: &[Option<Stack>; 4],
-    held: [(Option<Item>, f32); 2],
+    held: [(Option<HeldItem>, f32); 2],
     skin: PlayerSkin,
     stride: f32,
     crouch: f32,
@@ -1121,17 +1143,16 @@ fn wooden_cup_faces(faces: &mut Vec<Face>, joint: Mat4, item: Item, size: f32) {
     });
 }
 
-fn item_faces(faces: &mut Vec<Face>, grip: Mat4, item: Item, size: f32) {
+fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
     let joint = grip * Mat4::from_rotation_y(0.45);
     if matches!(
-        item,
+        held.item,
         Item::Cup | Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup
     ) {
-        wooden_cup_faces(faces, joint, item, size);
+        wooden_cup_faces(faces, joint, held.item, size);
         return;
     }
-    let block = item.block();
-    if let Some(tile) = materials::item_sprite(item) {
+    if let Some(tile) = held.sprite() {
         let span = size * 0.68;
         let points = [
             [-span, -size * 0.20, 0.0],
@@ -1147,7 +1168,7 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, item: Item, size: f32) {
             uv: UV,
             tile,
         });
-    } else if let Some(state) = block {
+    } else if let Some(state) = held.block {
         let edge = size * 0.50;
         let bin = state == OUTPUT_BIN;
         let height = if bin {
@@ -1229,11 +1250,15 @@ mod tests {
         }
     }
 
+    fn held(item: Item) -> HeldItem {
+        HeldItem::from_stack(Stack::new(item, 1))
+    }
+
     #[test]
     fn first_person_pick_uses_its_own_full_size_pose() {
         let now = Instant::now();
         let mut animation = Animation::default();
-        animation.update_items([Some(Item::StonePick), None], now, true);
+        animation.update_items([Some(Stack::new(Item::StonePick, 1)), None], now, true);
         let picks = HeldItemMeshes::from_pixels(&materials::default_pixels());
         let tile = materials::item_sprite(Item::StonePick).unwrap();
         for aspect in [0.80, 1.56] {
@@ -1259,7 +1284,7 @@ mod tests {
     fn igniter_is_a_separate_held_mesh_that_swings() {
         let now = Instant::now();
         let mut animation = Animation::default();
-        animation.update_items([Some(Item::Igniter), None], now, true);
+        animation.update_items([Some(Stack::new(Item::Igniter, 1)), None], now, true);
         let meshes = HeldItemMeshes::from_pixels(&materials::default_pixels());
         let view = |animation: &Animation, time| {
             animation.view_mesh(1.56, time, 0.0, &[None; 4], 1.0, &meshes)
@@ -1325,12 +1350,22 @@ mod tests {
     fn changing_one_hand_preserves_the_other_and_swaps_at_the_dip() {
         let now = Instant::now();
         let mut animation = Animation::default();
-        animation.update_items([Some(Item::Stone), Some(Item::Bread)], now, true);
-        animation.update_items([None, Some(Item::Bread)], now, false);
-        assert_eq!(animation.hands[0].model(now).0, Some(Item::Stone));
+        animation.update_items(
+            [
+                Some(Stack::new(Item::Stone, 1)),
+                Some(Stack::new(Item::Bread, 1)),
+            ],
+            now,
+            true,
+        );
+        animation.update_items([None, Some(Stack::new(Item::Bread, 1))], now, false);
+        assert_eq!(animation.hands[0].model(now).0, Some(held(Item::Stone)));
         let middle = now + Duration::from_millis(125);
         assert_eq!(animation.hands[0].model(middle), (None, 1.0));
-        assert_eq!(animation.hands[1].model(middle), (Some(Item::Bread), 0.0));
+        assert_eq!(
+            animation.hands[1].model(middle),
+            (Some(held(Item::Bread)), 0.0)
+        );
         animation.play(Hand::Off, Gesture::Eat, middle);
         assert!(
             animation.hands[1]
@@ -1345,15 +1380,15 @@ mod tests {
     fn reselecting_during_a_switch_keeps_the_visible_pose_continuous() {
         let now = Instant::now();
         let mut grip = Grip::default();
-        grip.update(Some(Item::Stone), now, true);
-        grip.update(Some(Item::Bread), now, false);
+        grip.update(Some(held(Item::Stone)), now, true);
+        grip.update(Some(held(Item::Bread)), now, false);
         let halfway = now + Duration::from_millis(67);
         let pose = grip.model(halfway);
-        grip.update(Some(Item::StonePick), halfway, false);
+        grip.update(Some(held(Item::StonePick)), halfway, false);
         assert_eq!(grip.model(halfway), pose);
         assert_eq!(
             grip.model(now + Duration::from_millis(400)),
-            (Some(Item::StonePick), 0.0)
+            (Some(held(Item::StonePick)), 0.0)
         );
     }
 
@@ -1363,7 +1398,7 @@ mod tests {
         let mut animation = Animation::default();
         let hands = animation.view_mesh(1.6, now, 0.0, &[None; 4], 1.0, &HeldItemMeshes::default());
         assert!(hands.iter().all(|v| v.position[0] > 0.0));
-        animation.update_items([None, Some(Item::Bread)], now, true);
+        animation.update_items([None, Some(Stack::new(Item::Bread, 1))], now, true);
         let hands = animation.view_mesh(1.6, now, 0.0, &[None; 4], 1.0, &HeldItemMeshes::default());
         assert!(hands.iter().any(|v| v.position[0] < 0.0));
     }
@@ -1374,7 +1409,7 @@ mod tests {
         for hand in Hand::BOTH {
             let mut animation = Animation::default();
             let mut held = [None; 2];
-            held[hand as usize] = Some(Item::Bread);
+            held[hand as usize] = Some(Stack::new(Item::Bread, 1));
             animation.update_items(held, now, true);
             animation.play(hand, Gesture::Eat, now);
             let mesh = animation.view_mesh(

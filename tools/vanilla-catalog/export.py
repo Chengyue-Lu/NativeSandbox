@@ -16,7 +16,7 @@ DEVELOPMENT = Path(__file__).resolve().parents[2]
 PROJECT = DEVELOPMENT.parent
 
 ITEM_PROTOTYPES = {
-    "stone": "Stone", "dirt": "Dirt", "oak_log": "Log", "oak_planks": "Planks",
+    "stone": "Stone", "dirt": "Dirt", "oak_log": "Log", "oak_planks": "Lumber", "birch_planks": "Lumber",
     "stick": "Stick", "coal": "Coal", "iron_ore": "IronOre", "iron_ingot": "Iron",
     "furnace": "Furnace", "wooden_pickaxe": "WoodPick", "stone_pickaxe": "StonePick",
     "stone_hoe": "Hoe", "wheat_seeds": "Seeds", "wheat": "Wheat", "bread": "Bread",

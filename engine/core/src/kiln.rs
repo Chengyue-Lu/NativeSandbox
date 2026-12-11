@@ -1153,7 +1153,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         cool,
     ];
     shell.structure = Some(KILN_STRUCTURE.blueprint());
-    shell.note = "用一块湿土坯加一块木板合成窑芯。阴干后装满燃料再从正面点火，定型冷却后再装干坯。";
+    shell.note = "用一块湿土坯和一块木材合成窑芯。阴干后装满燃料再从正面点火，定型冷却后再装干坯。";
     entries.push(shell);
 
     let mut repair = Entry::from_rule(

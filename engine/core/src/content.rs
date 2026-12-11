@@ -878,7 +878,6 @@ items! {
     Stone => ("minecraft:stone", Terrain),
     Dirt => ("minecraft:dirt", Terrain),
     Log => ("minecraft:oak_log", Material),
-    Planks => ("minecraft:oak_planks", Material),
     Stick => ("minecraft:stick", Material),
     Coal => ("minecraft:coal", Material),
     IronOre => ("minecraft:iron_ore", Material),
@@ -960,7 +959,6 @@ items! {
     Bedrock => ("minecraft:bedrock", Terrain),
     Farmland => ("minecraft:farmland", Terrain),
     BirchLog => ("minecraft:birch_log", Material),
-    BirchPlanks => ("minecraft:birch_planks", Material),
     Lumber => ("sandbox:lumber", Material),
     BirchSapling => ("minecraft:birch_sapling", Plant),
     Dandelion => ("minecraft:dandelion", Plant),
@@ -1087,16 +1085,11 @@ impl Item {
         crate::nutrition::profile(self).map(|meal| meal.nutrients)
     }
 
-    pub fn matches_material(self, expected: Self) -> bool {
-        self == expected || matches!((expected, self), (Self::Planks, Self::BirchPlanks))
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Stone => "Stone",
             Self::Dirt => "Dirt",
             Self::Log => "Log",
-            Self::Planks => "Planks",
             Self::Coal => "Coal",
             Self::IronOre => "Iron ore",
             Self::Iron => "Iron ingot",
@@ -1175,7 +1168,6 @@ impl Item {
             Self::Bedrock => "Bedrock",
             Self::Farmland => "Farmland",
             Self::BirchLog => "Birch log",
-            Self::BirchPlanks => "Birch planks",
             Self::Lumber => "Lumber",
             Self::BirchSapling => "Birch sapling",
             Self::Dandelion => "Dandelion",
@@ -1289,7 +1281,6 @@ impl Item {
             Self::Stone => Some(STONE),
             Self::Dirt => Some(DIRT),
             Self::Log => Some(LOG),
-            Self::Planks => Some(PLANKS),
             Self::IronOre => Some(IRON_ORE),
             Self::Furnace => Some(FURNACE),
             Self::Sand => Some(SAND),
@@ -1354,7 +1345,6 @@ impl Item {
             Self::FenceGate => Some(GATE_X),
             Self::StoneWaymarker => Some(WAYMARKER_NORTH),
             Self::StoneMortar => Some(STONE_MORTAR),
-            Self::BirchPlanks => Some(BIRCH_PLANKS),
             Self::Lumber => Some(PLANKS),
             Self::BirchSapling => Some(BIRCH_SAPLING),
             Self::Dandelion => Some(DANDELION),
@@ -1443,9 +1433,7 @@ impl Item {
     pub fn fuel_ticks(self) -> Option<u16> {
         match self {
             Self::Coal | Self::Charcoal => Some(1600),
-            Self::Lumber | Self::Planks | Self::Log | Self::BirchPlanks | Self::BirchLog => {
-                Some(300)
-            }
+            Self::Lumber | Self::Log | Self::BirchLog => Some(300),
             Self::Stick => Some(100),
             Self::WoodFence | Self::FenceGate => Some(300),
             _ => None,
@@ -1468,7 +1456,7 @@ pub const DIRECT_ITEMS: [(&str, Option<Item>); 60] = [
     (Item::Gravel.id(), Some(Item::Gravel)),
     (Item::Obsidian.id(), Some(Item::Obsidian)),
     (Item::Log.id(), Some(Item::Log)),
-    (Item::Planks.id(), Some(Item::Planks)),
+    (Item::Lumber.id(), Some(Item::Lumber)),
     (Item::Leaves.id(), Some(Item::Leaves)),
     (Item::ShortGrass.id(), Some(Item::ShortGrass)),
     (Item::Fern.id(), Some(Item::Fern)),
@@ -1739,10 +1727,16 @@ impl Stack {
 
     pub fn wood_species(self) -> Option<WoodSpecies> {
         self.attributes.wood_species.or(match self.item {
-            Item::Log | Item::StrippedLog | Item::Planks | Item::Lumber => Some(WoodSpecies::Oak),
-            Item::BirchLog | Item::StrippedBirchLog | Item::BirchPlanks => Some(WoodSpecies::Birch),
+            Item::Log | Item::StrippedLog | Item::Lumber => Some(WoodSpecies::Oak),
+            Item::BirchLog | Item::StrippedBirchLog => Some(WoodSpecies::Birch),
             _ => None,
         })
+    }
+
+    pub(crate) const fn lumber(species: WoodSpecies, count: u16) -> Self {
+        let mut stack = Self::new(Item::Lumber, count);
+        stack.attributes.wood_species = Some(species);
+        stack
     }
 
     pub(crate) fn with_wood_species(mut self, wood_species: WoodSpecies) -> Self {
@@ -1960,15 +1954,6 @@ impl Inventory {
             .sum()
     }
 
-    pub fn material_count(&self, expected: Item) -> u16 {
-        self.slots
-            .iter()
-            .flatten()
-            .filter(|stack| stack.item.matches_material(expected))
-            .map(|stack| stack.count)
-            .sum()
-    }
-
     pub(crate) fn valid(&self) -> bool {
         self.slots.len() == BAG_SIZE && self.slots.iter().flatten().all(|stack| stack.valid())
     }
@@ -1994,7 +1979,7 @@ impl Inventory {
     }
 
     pub(crate) fn consume(&mut self, item: Item, count: u16) -> bool {
-        if self.material_count(item) < count {
+        if self.count(item) < count {
             return false;
         }
         let mut remaining = count;
@@ -2002,7 +1987,7 @@ impl Inventory {
             let Some(stack) = self.slots[slot] else {
                 continue;
             };
-            if stack.item.matches_material(item) {
+            if stack.item == item {
                 let moved = stack.count.min(remaining);
                 self.take(slot, moved);
                 remaining -= moved;
@@ -2092,16 +2077,16 @@ const RETIRED_SPRING_RECIPE: usize = 8;
 const RECIPES: [Recipe; 20] = [
     Recipe {
         ingredients: &[Stack::new(Item::Log, 1)],
-        result: Stack::new(Item::Planks, 4),
+        result: Stack::lumber(WoodSpecies::Oak, 4),
         remainders: &[],
     },
     Recipe {
-        ingredients: &[Stack::new(Item::Planks, 2)],
+        ingredients: &[Stack::new(Item::Lumber, 2)],
         result: Stack::new(Item::Stick, 4),
         remainders: &[],
     },
     Recipe {
-        ingredients: &[Stack::new(Item::Planks, 3), Stack::new(Item::Stick, 2)],
+        ingredients: &[Stack::new(Item::Lumber, 3), Stack::new(Item::Stick, 2)],
         result: Stack::new(Item::WoodPick, 1),
         remainders: &[],
     },
@@ -2126,12 +2111,12 @@ const RECIPES: [Recipe; 20] = [
         remainders: &[],
     },
     Recipe {
-        ingredients: &[Stack::new(Item::Stone, 4), Stack::new(Item::Planks, 2)],
+        ingredients: &[Stack::new(Item::Stone, 4), Stack::new(Item::Lumber, 2)],
         result: Stack::new(Item::OutputBin, 1),
         remainders: &[],
     },
     Recipe {
-        ingredients: &[Stack::new(Item::Stone, 1), Stack::new(Item::Planks, 1)],
+        ingredients: &[Stack::new(Item::Stone, 1), Stack::new(Item::Lumber, 1)],
         result: Stack::new(Item::SignalSwitch, 1),
         remainders: &[],
     },
@@ -2144,13 +2129,13 @@ const RECIPES: [Recipe; 20] = [
         ingredients: &[
             Stack::new(Item::Stone, 4),
             Stack::new(Item::Iron, 1),
-            Stack::new(Item::Planks, 2),
+            Stack::new(Item::Lumber, 2),
         ],
         result: Stack::new(Item::Actuator, 1),
         remainders: &[],
     },
     Recipe {
-        ingredients: &[Stack::new(Item::Planks, 2)],
+        ingredients: &[Stack::new(Item::Lumber, 2)],
         result: Stack::new(Item::Cup, 1),
         remainders: &[],
     },
@@ -2171,7 +2156,7 @@ const RECIPES: [Recipe; 20] = [
     },
     Recipe {
         ingredients: &[Stack::new(Item::BirchLog, 1)],
-        result: Stack::new(Item::BirchPlanks, 4),
+        result: Stack::lumber(WoodSpecies::Birch, 4),
         remainders: &[],
     },
     Recipe {
@@ -2211,10 +2196,7 @@ pub fn recipe_entries(item: Option<Item>) -> impl Iterator<Item = (usize, &'stat
         .filter_map(move |(index, recipe)| {
             item.is_none_or(|item| {
                 recipe.result.item == item
-                    || recipe
-                        .ingredients
-                        .iter()
-                        .any(|stack| item.matches_material(stack.item))
+                    || recipe.ingredients.iter().any(|stack| stack.item == item)
                     || recipe.remainders.iter().any(|stack| stack.item == item)
             })
             .then_some((index + usize::from(index >= RETIRED_SPRING_RECIPE), recipe))
@@ -2255,10 +2237,10 @@ mod tests {
 
     #[test]
     fn recipe_query_keeps_crafting_ids_and_finds_inputs_and_outputs() {
-        let related: Vec<_> = recipe_entries(Some(Item::Planks))
+        let related: Vec<_> = recipe_entries(Some(Item::Lumber))
             .map(|(index, _)| index)
             .collect();
-        assert_eq!(related, [0, 1, 2, 7, 9, 11, 12]);
+        assert_eq!(related, [0, 1, 2, 7, 9, 11, 12, 16]);
         assert_eq!(recipe_entries(Some(Item::Sand)).count(), 0);
         assert!(recipe_by_id(RETIRED_SPRING_RECIPE).is_none());
         assert!(
@@ -2314,6 +2296,9 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn every_item_has_one_unique_round_tripping_catalog_id() {
+    assert_eq!(direct_item("sandbox:lumber"), Some(Item::Lumber));
+    assert_eq!(direct_item("minecraft:oak_planks"), None);
+    assert_eq!(direct_item("minecraft:birch_planks"), None);
     let registered: Vec<_> = catalog_items()
         .filter_map(|(id, item)| item.map(|item| (id, item)))
         .collect();

@@ -327,6 +327,9 @@ fn heat_label(celsius: f32) -> &'static str {
 }
 
 fn probe_item(state: BlockState) -> Option<Item> {
+    if engine_core::content::WoodSpecies::from_lumber_block(state).is_some() {
+        return Some(Item::Lumber);
+    }
     static BLOCK_ITEMS: std::sync::OnceLock<Vec<Option<Item>>> = std::sync::OnceLock::new();
     let items = BLOCK_ITEMS.get_or_init(|| {
         let mut items = vec![None; engine_core::content::LAST_BLOCK as usize + 1];
@@ -503,15 +506,10 @@ impl Probe {
             }
         }
         let mut rows = Vec::new();
-        if game.is_stone_age()
+        if details
             && let Some(species) = engine_core::content::WoodSpecies::from_lumber_block(state)
         {
-            probe.name = crate::catalog_data::chinese_name(Item::Lumber)
-                .unwrap_or("Lumber")
-                .into();
-            if details {
-                rows.push(format!("树种 {}", species.chinese_name()));
-            }
+            rows.push(format!("树种 {}", species.chinese_name()));
         }
         for detail in inspection.details {
             match detail {
@@ -3595,8 +3593,7 @@ impl Canvas {
                     ((pos.y as f32 - eye_y) / (88.0 * s)).atan(),
                 ]
             });
-            let held = [player.inventory().slots()[selected], work.offhand()]
-                .map(|stack| stack.map(|s| s.item));
+            let held = [player.inventory().slots()[selected], work.offhand()];
             let mut faces = crate::actor::preview(look, work.equipment(), held, skin);
             faces.retain(|face| face.normal.z > 0.0);
             let depth = |face: &crate::actor::Face| face.points.iter().map(|p| p.z).sum::<f32>();
@@ -4425,7 +4422,7 @@ pub fn compose(
             let available = entry
                 .ingredients
                 .iter()
-                .all(|needed| survival.inventory().material_count(needed.item) >= needed.count);
+                .all(|needed| survival.inventory().count(needed.item) >= needed.count);
             let line_color = if index == recipe {
                 ACTIVE
             } else if available {
@@ -4453,7 +4450,7 @@ pub fn compose(
                     &format!(
                         "{} {}/{}",
                         needed.item.label(),
-                        survival.inventory().material_count(needed.item),
+                        survival.inventory().count(needed.item),
                         needed.count,
                     ),
                     TEXT,

@@ -91,9 +91,7 @@ pub(crate) const GROUPS: &[Group] = &[
         label: "木材",
         items: &[
             (Item::Log, "橡木原木", "Oak Log 原木"),
-            (Item::Planks, "橡木木板", "Oak Planks 木板"),
             (Item::BirchLog, "白桦原木", "Birch Log"),
-            (Item::BirchPlanks, "白桦木板", "Birch Planks"),
             (Item::Lumber, "木材", "Lumber 板材 木板"),
             (Item::Stick, "木棍", "Stick"),
         ],
@@ -504,7 +502,7 @@ mod tests {
             matching("muban", Some(1), None)
                 .map(|entry| entry.item)
                 .collect::<Vec<_>>(),
-            [Item::Planks, Item::BirchPlanks, Item::Lumber],
+            [Item::Lumber],
         );
         assert!(matching("shigao", Some(1), None).next().is_none());
         assert!(matching("zzqjx", None, None).next().is_none());
@@ -520,20 +518,13 @@ mod tests {
             )
             .map(|entry| entry.item)
             .collect::<Vec<_>>(),
-            [
-                Item::Log,
-                Item::Planks,
-                Item::BirchLog,
-                Item::BirchPlanks,
-                Item::Lumber,
-                Item::Stick
-            ],
+            [Item::Log, Item::BirchLog, Item::Lumber, Item::Stick],
         );
         assert_eq!(
             matching("木板", Some(1), None)
                 .map(|entry| entry.item)
                 .collect::<Vec<_>>(),
-            [Item::Planks, Item::BirchPlanks, Item::Lumber],
+            [Item::Lumber],
         );
         assert_eq!(
             matching("iron", Some(1), None)

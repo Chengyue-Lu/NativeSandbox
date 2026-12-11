@@ -13,10 +13,10 @@ use crate::{
     ceramics::DryingWare,
     charcoal::{CharcoalPit, CharcoalView, PitTransfer, pit_log},
     content::{
-        ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, BIRCH_LOG, BIRCH_PLANKS, COAL_ORE, COBBLESTONE,
-        DIRT, FARMLAND, FERN, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER,
-        IRON_ORE, Inventory, Item, LAVA_SOURCE, LOG, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS,
-        SAND, SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SNOW, SPRING, STONE,
+        ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, BIRCH_LOG, COAL_ORE, COBBLESTONE, DIRT,
+        FARMLAND, FERN, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER, IRON_ORE,
+        Inventory, Item, LAVA_SOURCE, LOG, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS, SAND,
+        SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SNOW, SPRING, STONE,
         STRIPPED_BIRCH_LOG, STRIPPED_LOG, Stack, TUFF, WILD_GRASS, WOODEN_BOX, WoodSpecies,
         catalog_items, farmland_moisture, is_degraded_farmland, is_farmland, is_flow, is_flower,
         is_leaves, is_sapling, is_signal_wire, is_solid, plantable_soil, recipe_by_id,
@@ -1351,7 +1351,7 @@ impl Survival {
         survival.inventory.deposit(Stack::new(Item::Coal, 2));
         survival.inventory.deposit(Stack::new(Item::StonePick, 1));
         survival.inventory.deposit(Stack::new(Item::Stone, 8));
-        survival.inventory.deposit(Stack::new(Item::Planks, 2));
+        survival.inventory.deposit(Stack::new(Item::Lumber, 2));
         survival.inventory.deposit(Stack::new(Item::LavaBucket, 1));
         survival.inventory.deposit(Stack::new(Item::Igniter, 1));
         survival
@@ -2846,9 +2846,6 @@ impl Survival {
                 drop
             };
             return Some(vec![drop]);
-        }
-        if let Some(source) = WoodSpecies::from_lumber_block(state) {
-            return Some(vec![Stack::new(Item::Lumber, 1).with_wood_species(source)]);
         }
         if matches!(state, SAND | GRAVEL) {
             let misses = &mut self.opening_finds.pebble_misses;
@@ -4683,6 +4680,9 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     if let Some(tree) = tree_for(state) {
         return Ok(vec![Stack::new(tree.item, 1)]);
     }
+    if let Some(species) = WoodSpecies::from_lumber_block(state) {
+        return Ok(vec![Stack::lumber(species, 1)]);
+    }
     let item = match state {
         STONE | ANDESITE | TUFF => Item::Stone,
         COBBLESTONE => Item::Cobblestone,
@@ -4693,10 +4693,8 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         BIRCH_LOG => Item::BirchLog,
         STRIPPED_LOG => Item::StrippedLog,
         STRIPPED_BIRCH_LOG => Item::StrippedBirchLog,
-        BIRCH_PLANKS => Item::BirchPlanks,
         COAL_ORE => Item::Coal,
         IRON_ORE => Item::IronOre,
-        PLANKS => Item::Planks,
         FURNACE => Item::Furnace,
         OUTPUT_BIN => Item::OutputBin,
         WOODEN_BOX => Item::WoodenBox,
@@ -5990,7 +5988,7 @@ mod tests {
     #[test]
     fn a_spring_fills_the_selected_cup_and_crafting_returns_it() {
         let mut survival = Survival::new(0);
-        survival.inventory.deposit(Stack::new(Item::Planks, 2));
+        survival.inventory.deposit(Stack::new(Item::Lumber, 2));
         survival.inventory.deposit(Stack::new(Item::Wheat, 1));
         let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
         let spring = BlockPosition([6, 1, 6]);

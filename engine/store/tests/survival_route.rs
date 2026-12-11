@@ -891,6 +891,30 @@ fn stone_age_bench_resumes_a_batch_and_stops_when_the_tray_is_full() {
         );
     };
     make(&mut game, Item::Stick, 40);
+    let sticks = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .flatten()
+        .find(|stack| stack.item == Item::Stick)
+        .unwrap();
+    assert_eq!(
+        (sticks.count, sticks.wood_species()),
+        (2, Some(WoodSpecies::Birch))
+    );
+    let retained = game
+        .survival()
+        .unwrap()
+        .crafting()
+        .grid()
+        .iter()
+        .flatten()
+        .find(|stack| stack.item == Item::CrudeStoneTool)
+        .unwrap();
+    assert_eq!(retained.remaining_durability(), Some(6));
+    assert_eq!(count(&game, Item::Lumber), 67);
     for item in [Item::Pebble, Item::GrassCord] {
         game.step(
             Motion::default(),
@@ -2759,7 +2783,7 @@ fn open_crafting_grid_and_cursor_round_trip_before_taking_result() {
         &[Action::Survival(SurvivalAction::CloseInventory)],
     );
     assert_eq!(count(&game, Item::Log), 2);
-    assert_eq!(count(&game, Item::Planks), 6);
+    assert_eq!(count(&game, Item::Lumber), 6);
     assert!(
         game.survival()
             .unwrap()
@@ -2880,8 +2904,8 @@ fn seeded_world_starter_bag_to_iron_and_a_crop_with_sqlite_reopen() {
 
     gather(&mut game, [-6, 5, 1], LOG, Item::Log, None);
     gather(&mut game, [-6, 6, 1], LOG, Item::Log, None);
-    craft(&mut game, Item::Planks);
-    craft(&mut game, Item::Planks);
+    craft(&mut game, Item::Lumber);
+    craft(&mut game, Item::Lumber);
     craft(&mut game, Item::Stick);
     craft(&mut game, Item::WoodPick);
 

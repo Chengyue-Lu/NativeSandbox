@@ -395,7 +395,7 @@ pub fn fixture(load: Load, wide: bool) -> Result<Game> {
             } else {
                 (-24 + (shuffled % 125) as i32, if z < 8 { 4 + z } else { 4 - z })
             };
-            let item = [Item::Log, Item::Stone, Item::Planks, Item::Sand][index % 4];
+            let item = [Item::Log, Item::Stone, Item::Lumber, Item::Sand][index % 4];
             let scatter = ((index as u16).wrapping_mul(0x9e37).rotate_left(5) & 0x7f7f) + 0x4040;
             let age = if load.terrain_churn && index < 1000 && index.is_multiple_of(4) {
                 6_000 - (340 + shuffled % 950)

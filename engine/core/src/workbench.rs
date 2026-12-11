@@ -136,12 +136,7 @@ pub struct BenchWork {
 
 pub(crate) fn work_ticks(item: Item) -> u16 {
     match item {
-        Item::Lumber
-        | Item::Planks
-        | Item::BirchPlanks
-        | Item::Stick
-        | Item::StrippedLog
-        | Item::StrippedBirchLog => 40,
+        Item::Lumber | Item::Stick | Item::StrippedLog | Item::StrippedBirchLog => 40,
         Item::OutputBin | Item::StrawBed | Item::FarmTable | Item::StoneMortar => 120,
         Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox => 80,
         Item::Seeds => 40,
@@ -467,9 +462,6 @@ const FARM_SEED_INPUT: Item = Item::Soybean;
 impl GridRecipe {
     fn ingredient(&self, symbol: u8) -> Option<Ingredient> {
         Some(match symbol {
-            b'#' if self.material == Item::Planks => {
-                Ingredient::Any(&[Item::Planks, Item::BirchPlanks])
-            }
             b'#' if self.material == Item::StrippedLog => {
                 Ingredient::Any(&[Item::StrippedLog, Item::StrippedBirchLog])
             }
@@ -517,15 +509,19 @@ const fn sample(
 }
 
 const DEMO_PATTERNS: &[GridRecipe] = &[
-    sample(&[b"#"], Item::Log, Item::Planks, 4),
-    sample(&[b"#"], Item::BirchLog, Item::BirchPlanks, 4),
-    sample(&[b"#", b"#"], Item::Planks, Item::Stick, 4),
-    sample(&[b"##", b"##"], Item::Planks, Item::CraftingTable, 1),
-    sample(&[b"###", b" | ", b" | "], Item::Planks, Item::WoodPick, 1),
+    sample(&[b"#"], Item::Log, Item::Lumber, 4),
+    GridRecipe {
+        rows: &[b"#"],
+        material: Item::BirchLog,
+        output: Stack::lumber(WoodSpecies::Birch, 4),
+    },
+    sample(&[b"#", b"#"], Item::Lumber, Item::Stick, 4),
+    sample(&[b"##", b"##"], Item::Lumber, Item::CraftingTable, 1),
+    sample(&[b"###", b" | ", b" | "], Item::Lumber, Item::WoodPick, 1),
     sample(&[b"###", b" | ", b" | "], Item::Stone, Item::StonePick, 1),
-    sample(&[b"##", b"#|", b" |"], Item::Planks, Item::WoodAxe, 1),
+    sample(&[b"##", b"#|", b" |"], Item::Lumber, Item::WoodAxe, 1),
     sample(&[b"##", b"#|", b" |"], Item::Stone, Item::StoneAxe, 1),
-    sample(&[b"#", b"|", b"|"], Item::Planks, Item::WoodShovel, 1),
+    sample(&[b"#", b"|", b"|"], Item::Lumber, Item::WoodShovel, 1),
     sample(&[b"#", b"|", b"|"], Item::Stone, Item::StoneShovel, 1),
     sample(&[b"##", b" |", b" |"], Item::Stone, Item::Hoe, 1),
     sample(&[b"###", b"# #", b"###"], Item::Stone, Item::Furnace, 1),
@@ -610,7 +606,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"|&", b" |"], Item::Stick, Item::FireDrill, 1),
     sample(&[b"|||", b" & "], Item::Stick, Item::CookingRack, 1),
     sample(&[b"ddd", b"#d#"], Item::Lumber, Item::StrawBed, 1),
-    sample(&[b"#", b"#"], Item::Lumber, Item::Stick, 4),
+    sample(&[b"#%"], Item::Lumber, Item::Stick, 2),
     sample(&[b"##", b"##"], Item::Lumber, Item::WoodenBox, 1),
     sample(&[b"#&#", b"# #"], Item::Lumber, Item::FarmTable, 1),
     sample(
@@ -664,7 +660,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             let mut entry =
                 guide::grid_entry(title, rule.grid(edge), rule.output, station, duration);
             if stone_age && rule.output.item == Item::Stick {
-                entry.note = "用同树种的两块木材制作木棍，木棍继承树种。";
+                entry.note = "加工一块木材得到两根同树种木棍。工具保留，完工耗一点耐久。";
             }
             entries.push(entry);
             if stone_age && rule.output.item == Item::Cup {
@@ -990,14 +986,13 @@ impl CraftingInventory {
                 let source = inputs
                     .find(|stack| matches!(stack.item, Item::StrippedLog | Item::StrippedBirchLog))?
                     .wood_species()?;
-                Some(output.with_wood_species(source))
+                Some(Stack::lumber(source, output.count))
             }
             Item::Stick => {
-                let mut sources = inputs.filter_map(|stack| stack.wood_species());
-                let source = sources.next()?;
-                sources
-                    .all(|other| other == source)
-                    .then(|| output.with_wood_species(source))
+                let source = inputs
+                    .find(|stack| stack.item == Item::Lumber)?
+                    .wood_species()?;
+                Some(output.with_wood_species(source))
             }
             item if item.has_wooden_handle() => {
                 let handle = inputs
@@ -1171,36 +1166,9 @@ impl CraftingInventory {
             .into_iter()
             .chain(bag.slots().iter().copied())
             .collect();
-        let timber = if self.stone_age && output.items == [Item::Stick] {
-            Some(
-                WoodSpecies::ALL
-                    .into_iter()
-                    .find(|&species| {
-                        available
-                            .iter()
-                            .flatten()
-                            .filter(|stack| {
-                                stack.item == Item::Lumber && stack.wood_species() == Some(species)
-                            })
-                            .map(|stack| u32::from(stack.count))
-                            .sum::<u32>()
-                            >= 2
-                    })
-                    .ok_or("需要两块同树种的木材")?,
-            )
-        } else {
-            None
-        };
         let units: Vec<_> = available
             .iter()
             .enumerate()
-            .filter(|(_, stack)| {
-                timber.is_none_or(|species| {
-                    stack.is_some_and(|stack| {
-                        stack.item == Item::Lumber && stack.wood_species() == Some(species)
-                    })
-                })
-            })
             .flat_map(|(source, stack)| {
                 stack.iter().flat_map(move |stack| {
                     (0..stack.count.min(9)).map(move |_| (source, stack.item))
@@ -1537,7 +1505,7 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
     matches!(
         (output, tool),
         (
-            Item::Lumber | Item::StrippedLog | Item::StrippedBirchLog,
+            Item::Lumber | Item::Stick | Item::StrippedLog | Item::StrippedBirchLog,
             Item::CrudeStoneTool | Item::StoneAxe
         ) | (Item::Cup | Item::Bowl, Item::StoneKnife)
             | (Item::Pebble, Item::StoneHammer)
@@ -1703,7 +1671,7 @@ mod tests {
         let station = CraftingStation::Player;
         let recipe = guide_entries(false)
             .into_iter()
-            .filter(|entry| entry.gets(Item::Planks))
+            .filter(|entry| entry.gets(Item::Lumber))
             .find_map(|entry| entry.transfer_for(station))
             .unwrap();
         let mut craft = CraftingInventory::default();
@@ -1727,7 +1695,7 @@ mod tests {
         assert!(
             craft
                 .result(station)
-                .is_some_and(|stack| stack.item == Item::Planks)
+                .is_some_and(|stack| stack.item == Item::Lumber)
         );
     }
 
@@ -1889,16 +1857,16 @@ mod tests {
     }
 
     #[test]
-    fn birch_logs_keep_their_material_and_birch_planks_work_in_common_recipes() {
+    fn birch_logs_become_lumber_and_both_materials_work_in_demo_recipes() {
         let mut grid = CraftingInventory::default();
         grid.grid[0] = Some(Stack::new(Item::BirchLog, 1));
         assert_eq!(
             grid.result(CraftingStation::Player),
-            Some(Stack::new(Item::BirchPlanks, 4))
+            Some(Stack::lumber(WoodSpecies::Birch, 4))
         );
 
-        grid.grid[0] = Some(Stack::new(Item::BirchPlanks, 1));
-        grid.grid[3] = Some(Stack::new(Item::Planks, 1));
+        grid.grid[0] = Some(Stack::lumber(WoodSpecies::Birch, 1));
+        grid.grid[3] = Some(Stack::new(Item::Lumber, 1));
         assert_eq!(
             grid.result(CraftingStation::Player),
             Some(Stack::new(Item::Stick, 4))
@@ -1913,7 +1881,7 @@ mod tests {
         grid.cursor = Some(Stack::new(Item::Stick, 1));
         assert_eq!(
             grid.result(CraftingStation::Player),
-            Some(Stack::new(Item::Planks, 4))
+            Some(Stack::new(Item::Lumber, 4))
         );
         assert!(
             grid.apply(
@@ -1933,7 +1901,7 @@ mod tests {
             SlotAction::Quick(InventorySlot::Result),
         )
         .unwrap();
-        assert_eq!(bag.count(Item::Planks), 12);
+        assert_eq!(bag.count(Item::Lumber), 12);
         assert!(grid.is_empty());
     }
 
@@ -2027,7 +1995,7 @@ mod pack_interaction_tests {
     fn left_drag_preview_is_exact_and_leaves_odd_remainder_on_the_cursor() {
         let mut book = CraftingInventory::default();
         let mut bag = Inventory::default();
-        let wood = Item::Planks;
+        let wood = Item::Lumber;
         book.cursor = Some(Stack::new(wood, 11));
         book.grid[0] = Some(Stack::new(wood, 62));
         book.grid[1] = Some(Stack::new(Item::Stone, 1));
@@ -2128,11 +2096,23 @@ mod pack_interaction_tests {
             assert_eq!(timber.count, 4);
 
             book.grid = [None; 9];
-            book.grid[0] = Some(timber.single());
-            book.grid[3] = Some(timber.single());
+            book.grid[0] = Some(axe);
+            book.grid[1] = Some(timber.single());
             let sticks = book.result(station).unwrap();
             assert_eq!(sticks.wood_species(), Some(source));
-            assert_eq!(sticks.count, 4);
+            assert_eq!(sticks.count, 2);
+            let mut order = BenchWork::submit_at(station, &mut book, true).unwrap();
+            for _ in 0..order.duration() {
+                order.tick();
+            }
+            assert_eq!(order.output, Some(sticks));
+            let retained = order.grid()[0].unwrap();
+            assert_eq!(retained.item, axe.item);
+            assert_eq!(
+                retained.remaining_durability(),
+                axe.remaining_durability().map(|durability| durability - 1)
+            );
+            assert_eq!(order.grid()[1], None);
 
             book.grid = [None; 9];
             book.grid[0] = Some(sticks.single());
@@ -2175,15 +2155,16 @@ mod pack_interaction_tests {
         let mut bag = Inventory::default();
         assert_eq!(
             book.fill_recipe(&mut bag, station, recipe),
-            Err("需要两块同树种的木材")
+            Err("背包材料不足")
         );
-        assert_eq!(bag.deposit(birch.single()), 0);
+        assert_eq!(book.grid[0], Some(oak));
+        book.grid[0] = None;
+        assert_eq!(bag.deposit(Stack::new(Item::CrudeStoneTool, 1)), 0);
         book.fill_recipe(&mut bag, station, recipe).unwrap();
         assert_eq!(
             book.result(station).unwrap().wood_species(),
             Some(WoodSpecies::Birch)
         );
-        assert_eq!(bag.held(0), Some(oak));
     }
 
     #[test]
@@ -2191,7 +2172,7 @@ mod pack_interaction_tests {
         let mut book = CraftingInventory::default();
         let mut bag = Inventory::default();
         let station = CraftingStation::Player;
-        let wood = Item::Planks;
+        let wood = Item::Lumber;
         let template = Stack::new(wood, 1);
         book.cursor = Some(Stack::new(wood, 20));
         book.grid[0] = Some(Stack::new(wood, 12));

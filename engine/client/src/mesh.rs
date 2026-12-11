@@ -2043,7 +2043,11 @@ fn drop_instance(drop: &GroundDrop, fraction: f32) -> Option<EntityInstance> {
     let (sin, cos) = ((drop_phase + fraction * 0.1) * 0.52).sin_cos();
     let turn = [cos, sin];
     let mut phase = if flying.is_some() { -1.0 } else { drop_phase };
-    let sprite = stack_sprite(drop.stack);
+    let sprite = if drop.stack.item == content::Item::Lumber {
+        None
+    } else {
+        stack_sprite(drop.stack)
+    };
     let edge = if sprite.is_some() { 0.36 } else { 0.26 } * DROP_SCALE;
     if flying.is_none() {
         center[1] += edge * 0.5 + 0.02 - 0.5;

@@ -934,19 +934,8 @@ impl App {
         self.animation.look(anchor, now);
         let stacks = self.held_stacks();
         let held = stacks.map(|stack| stack.map(|s| s.item));
-        let rendered_items = stacks.map(|stack| {
-            stack.map(|stack| {
-                if stack.item == Item::Lumber
-                    && stack.block() == Some(engine_core::content::BIRCH_PLANKS)
-                {
-                    Item::BirchPlanks
-                } else {
-                    stack.item
-                }
-            })
-        });
         self.animation.update_items(
-            rendered_items,
+            stacks,
             now,
             self.inventory.is_some() || self.capture.is_some(),
         );
@@ -2506,6 +2495,7 @@ impl App {
         }
         let item = match state {
             state if kiln_core(state).is_some() => Item::KilnCore,
+            PLANKS | BIRCH_PLANKS => Item::Lumber,
             CRAFTING_TABLE => Item::CraftingTable,
             FARM_TABLE => Item::FarmTable,
             STONE_MORTAR => Item::StoneMortar,
@@ -2619,7 +2609,6 @@ impl App {
     }
 
     fn open_inventory(&mut self, station: CraftingStation) {
-        self.catalog.stone_age = self.game.is_stone_age();
         self.return_to_capture = self.input.captured;
         self.set_capture(false);
         self.inventory = Some(station);
