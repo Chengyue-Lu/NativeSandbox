@@ -77,7 +77,7 @@ pub(super) const NODES: &[Node] = &[
     Node::new(NodeId::Scythe, [414.0, -72.0], "镰刀收一片田"),
     Node::new(NodeId::JarShelf, [552.0, -72.0], "大陶罐入仓"),
     Node::new(NodeId::Bench, [138.0, 145.0], "高级工作台"),
-    Node::new(NodeId::Parts, [276.0, 145.0], "轮毂与短轴"),
+    Node::new(NodeId::Parts, [276.0, 145.0], "制短轴"),
     Node::new(NodeId::Wheel, [414.0, 145.0], "让水轮转起来"),
     Node::new(NodeId::Tank, [276.0, 305.0], "搭高位水箱"),
     Node::new(NodeId::Ground, [414.0, 370.0], "上游木渠"),

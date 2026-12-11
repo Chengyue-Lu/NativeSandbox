@@ -2795,12 +2795,21 @@ impl App {
         if let Some(camp) = camp {
             return Some(hud::lookup::Topic::Camp(camp));
         }
-        let item = match state {
+        let item = match oriented_farm_model(state).unwrap_or(state) {
             state if kiln_core(state).is_some() => Item::KilnCore,
             PLANKS | BIRCH_PLANKS => Item::Lumber,
             CRAFTING_TABLE => Item::CraftingTable,
             STONE_MORTAR => Item::StoneMortar,
-            state if is_grain_cabinet(state) => Item::GrainCabinet,
+            GRAIN_CABINET => Item::GrainCabinet,
+            ADVANCED_WORKBENCH => Item::AdvancedWorkbench,
+            state if engine_core::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
+            SHORT_AXLE => Item::ShortAxle,
+            WATER_MILL => Item::WaterMill,
+            WOODEN_WATER_TANK => Item::WoodenWaterTank,
+            WOODEN_FLUME => Item::WoodenFlume,
+            WOODEN_WATER_PIPE => Item::WoodenWaterPipe,
+            WOODEN_WATER_VALVE => Item::WoodenWaterValve,
+            WOODEN_SPRINKLER => Item::WoodenSprinkler,
             FURNACE => Item::Furnace,
             state if is_cutting_board(state) => Item::CuttingBoard,
             state if engine_core::content::is_butcher_rack(state) => Item::ButcherRack,

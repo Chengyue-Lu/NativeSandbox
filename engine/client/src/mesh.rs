@@ -3327,6 +3327,24 @@ fn waterwheel_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], turned: bool)
     }));
 }
 
+fn waterwheel_rotor() -> &'static [Vertex] {
+    static ROTOR: OnceLock<Vec<Vertex>> = OnceLock::new();
+    ROTOR.get_or_init(|| {
+        vessel_geometry(visual_str!(
+            "models/t1/first_route/wooden_waterwheel/rotor.json"
+        ))
+    })
+}
+
+fn waterwheel_shaft() -> &'static [Vertex] {
+    static SHAFT: OnceLock<Vec<Vertex>> = OnceLock::new();
+    SHAFT.get_or_init(|| {
+        vessel_geometry(visual_str!(
+            "models/t1/first_route/wooden_waterwheel/shaft.json"
+        ))
+    })
+}
+
 pub fn rotating_waterwheels(
     vertices: &mut Vec<crate::actor::ActorVertex>,
     mode: &Survival,
@@ -3335,9 +3353,7 @@ pub fn rotating_waterwheels(
     blend: f32,
     light: impl Fn([f32; 3]) -> f32,
 ) {
-    static ROTOR: OnceLock<Vec<Vertex>> = OnceLock::new();
     static WITH_BUCKETS: OnceLock<Vec<Vertex>> = OnceLock::new();
-    static SHAFT: OnceLock<Vec<Vertex>> = OnceLock::new();
     let layer = crate::materials::face_layer(content::WOODEN_WATERWHEEL, 0);
     let pivot = glam::Vec3::new(0.5, 1.5, 1.5);
     let eye = glam::Vec3::from(camera.eye());
@@ -3360,21 +3376,12 @@ pub fn rotating_waterwheels(
                 ))
             })
         } else {
-            ROTOR.get_or_init(|| {
-                vessel_geometry(visual_str!(
-                    "models/t1/first_route/wooden_waterwheel/rotor.json"
-                ))
-            })
+            waterwheel_rotor()
         };
-        let shaft = SHAFT.get_or_init(|| {
-            vessel_geometry(visual_str!(
-                "models/t1/first_route/wooden_waterwheel/shaft.json"
-            ))
-        });
         let turn = glam::Quat::from_rotation_x(-rotation.angle(blend));
         let turned = wheel.facing == engine_core::HorizontalFacing::East;
         let brightness = light(base.map(|coordinate| coordinate + 0.5));
-        vertices.extend(rotor.iter().chain(shaft).map(|vertex| {
+        vertices.extend(rotor.iter().chain(waterwheel_shaft()).map(|vertex| {
             let point = pivot + turn * (glam::Vec3::from(vertex.position) - pivot);
             let [x, y, z] = waterwheel_position(point.to_array(), base, turned);
             let shade = brightness * vertex.light;
@@ -3501,8 +3508,24 @@ fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
 }
 
 pub(crate) fn structure_preview_model(blueprint: engine_core::MultiblockBlueprint) -> Vec<Vertex> {
-    let occupied: BTreeSet<_> = blueprint.cells().map(|(at, _)| at).collect();
     let mut vertices = Vec::new();
+    if blueprint == engine_core::farmstead::WATERWHEEL.blueprint() {
+        let origin = [0.0; 3];
+        let layer = crate::materials::face_layer(blueprint.controller_block, 0);
+        waterwheel_geometry(&mut vertices, origin, false);
+        vertices.extend(
+            waterwheel_rotor()
+                .iter()
+                .chain(waterwheel_shaft())
+                .map(|vertex| Vertex {
+                    position: waterwheel_position(vertex.position, origin, false),
+                    layer,
+                    ..*vertex
+                }),
+        );
+        return vertices;
+    }
+    let occupied: BTreeSet<_> = blueprint.cells().map(|(at, _)| at).collect();
     for (at, state) in blueprint.cells() {
         let base = at.map(|coordinate| coordinate as f32);
         if let Some((phase, _)) = content::kiln_core(state) {

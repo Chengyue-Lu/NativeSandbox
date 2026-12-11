@@ -315,6 +315,53 @@ pub(crate) fn toggled_valve(state: BlockState) -> Option<BlockState> {
     }
 }
 
+pub(super) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
+    use crate::{
+        content::Item::*,
+        guide::{Entry, Method, Part, Role},
+    };
+    for (title, fixtures, note) in [
+        (
+            "Feed a tank from upstream",
+            &[WoodenFlume, WoodenWaterTank][..],
+            "槽首接高岸有水深的来水。连成同向直槽，逐段等高或降一格。末段朝箱，从箱侧同高或高一格接入。",
+        ),
+        (
+            "Lift water with buckets",
+            &[
+                WoodenWaterwheel,
+                WaterwheelBuckets,
+                WoodenFlume,
+                WoodenWaterTank,
+            ][..],
+            "持提水斗右键木水轮装上，空手右键取下。水轮转动时，在上缘出水端接木槽，顺轮面向外引水至箱。停轮后可继续使用箱内存水。",
+        ),
+        (
+            "Irrigate from a tank",
+            &[
+                WoodenWaterTank,
+                WoodenWaterPipe,
+                WoodenWaterValve,
+                WoodenSprinkler,
+            ][..],
+            "水箱有水，且水面比喷口高至少半格时才能喷洒。喷头装在耕地上方第三格，下方避开实心遮挡。木管按轴向接通，右键开阀。持续来水经开阀支路浇到实际耕地后，记为结业成果。",
+        ),
+    ] {
+        let mut entry = Entry::from_rule(
+            Method::Processing,
+            title,
+            "farmstead/irrigation.rs",
+            fixtures
+                .iter()
+                .copied()
+                .map(|item| Part::one(Role::Station, item, 0))
+                .collect(),
+        );
+        entry.note = note;
+        entries.push(entry);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

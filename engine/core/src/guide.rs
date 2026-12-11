@@ -139,11 +139,11 @@ impl Entry {
             && self
                 .parts
                 .iter()
-                .filter(|p| !matches!(p.role, Role::Product | Role::Input | Role::Station))
+                .filter(|p| !matches!(p.role, Role::Product | Role::Input))
                 .eq(other
                     .parts
                     .iter()
-                    .filter(|p| !matches!(p.role, Role::Product | Role::Input | Role::Station)))
+                    .filter(|p| !matches!(p.role, Role::Product | Role::Input)))
             && a.cells.map(|cell| cell.is_some()) == b.cells.map(|cell| cell.is_some())
             && self
                 .parts
@@ -192,7 +192,10 @@ impl Entry {
     }
 
     pub fn uses(&self, item: Item) -> bool {
-        (item == Item::CraftingTable && self.is_grid_crafting())
+        (item == Item::CraftingTable
+            && self
+                .transfer_for(crate::CraftingStation::Table(crate::BlockPosition([0; 3])))
+                .is_some())
             || self
                 .variants
                 .iter()
@@ -304,6 +307,62 @@ pub fn entries(stone_age: bool, smelter: Option<crate::SmelterModule>) -> Vec<En
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn farmstead_guide_preserves_power_supply_and_station_roles() {
+        let rules = entries(true, None);
+        let at = crate::BlockPosition([0; 3]);
+        for item in [
+            Item::WoodenWaterwheel,
+            Item::ShortAxle,
+            Item::WaterMill,
+            Item::WoodenWaterTank,
+            Item::WoodenFlume,
+            Item::WoodenWaterPipe,
+            Item::WoodenWaterValve,
+            Item::WoodenSprinkler,
+            Item::WaterwheelBuckets,
+        ] {
+            let recipe = rules.iter().find(|entry| entry.gets(item)).unwrap();
+            assert!(recipe.uses(Item::AdvancedWorkbench));
+            assert!(!recipe.uses(Item::CraftingTable));
+            assert_eq!(recipe.transfer_for(crate::CraftingStation::Table(at)), None);
+            assert!(
+                recipe
+                    .transfer_for(crate::CraftingStation::AdvancedTable(at))
+                    .is_some()
+            );
+        }
+        let wheel = rules
+            .iter()
+            .find(|entry| entry.uses(Item::WoodenWaterwheel) && entry.structure.is_some())
+            .unwrap();
+        assert_eq!(
+            wheel.structure,
+            Some(crate::farmstead::WATERWHEEL.blueprint())
+        );
+        let mill = rules
+            .iter()
+            .find(|entry| entry.gets(Item::CoarseFlour) && entry.uses(Item::WaterMill))
+            .unwrap();
+        assert!(mill.uses(Item::Wheat) && mill.uses(Item::ShortAxle));
+        assert!(
+            mill.transfer_for(crate::CraftingStation::WaterMill(at))
+                .is_some()
+        );
+        let routes = rules
+            .iter()
+            .filter(|entry| entry.uses(Item::WoodenWaterTank) && entry.grid.is_none());
+        let titles: Vec<_> = routes.map(|entry| entry.title).collect();
+        assert_eq!(
+            titles,
+            [
+                "Feed a tank from upstream",
+                "Lift water with buckets",
+                "Irrigate from a tank"
+            ]
+        );
+    }
 
     #[test]
     fn grain_cabinet_guide_uses_the_registered_craft_and_storage_filter() {

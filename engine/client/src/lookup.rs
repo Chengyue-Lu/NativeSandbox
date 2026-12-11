@@ -544,7 +544,10 @@ impl Lookup {
                             ));
                         }
                         for part in rule.parts.iter().filter(|part| {
-                            matches!(part.role, Role::Tool | Role::Fuel | Role::Returned)
+                            matches!(
+                                part.role,
+                                Role::Station | Role::Tool | Role::Fuel | Role::Returned
+                            )
                         }) {
                             if part.role != Role::Tool {
                                 rows.push(Row::Text(role_name(part.role).into(), ACTIVE));
@@ -1000,6 +1003,12 @@ fn rule_name(title: &'static str) -> &'static str {
         "Chicken" => "鸡",
         "Freshwater fish" => "淡水鱼",
         "Grind wheat" => "研磨小麦",
+        "Watermill wheat" => "水力磨粉",
+        "Install the wooden waterwheel" => "安装木水轮",
+        "Assist woodworking at the advanced bench" => "水轮辅助木作",
+        "Feed a tank from upstream" => "上游木槽供水",
+        "Lift water with buckets" => "用水轮提水",
+        "Irrigate from a tank" => "木箱供水喷灌",
         "Build and light a campfire" => "搭建并点燃火堆",
         "Boil one cup" => "热石烧水",
         "Boil a pot of water" => "陶锅煮水",

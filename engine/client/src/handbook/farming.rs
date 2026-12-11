@@ -618,13 +618,23 @@ mod tests {
         );
         view.farming.apply(Pick::Card(NodeId::Sort));
         assert_eq!(view.farming.guide_target(&lookup, Tab::Obtain), None);
-        for id in [NodeId::Store, NodeId::Stock] {
+        for (id, item) in [
+            (NodeId::Store, Item::GrainCabinet),
+            (NodeId::Stock, Item::GrainCabinet),
+            (NodeId::Bench, Item::AdvancedWorkbench),
+            (NodeId::Parts, Item::ShortAxle),
+            (NodeId::Wheel, Item::WoodenWaterwheel),
+            (NodeId::Tank, Item::WoodenWaterTank),
+            (NodeId::Ground, Item::WoodenFlume),
+            (NodeId::Lift, Item::WaterwheelBuckets),
+            (NodeId::Supply, Item::WoodenWaterTank),
+            (NodeId::Spray, Item::WoodenSprinkler),
+            (NodeId::Zones, Item::WoodenWaterValve),
+            (NodeId::Power, Item::WaterMill),
+        ] {
             view.farming.apply(Pick::Card(id));
             for tab in [Tab::Obtain, Tab::Uses] {
-                assert_eq!(
-                    view.farming.guide_target(&lookup, tab),
-                    Some(Item::GrainCabinet)
-                );
+                assert_eq!(view.farming.guide_target(&lookup, tab), Some(item));
             }
         }
     }

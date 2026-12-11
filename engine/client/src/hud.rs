@@ -3183,11 +3183,15 @@ impl Canvas {
                     } else if let Some((_, state)) =
                         blueprint.cells().find(|(position, _)| *position == at)
                     {
-                        self.quad(
-                            rect,
-                            [1.0; 4],
-                            crate::materials::surface_layer(state, [0, 1, 0], false),
-                        );
+                        if engine_core::farmstead::is_waterwheel(state) {
+                            self.rect(rect[0], rect[1], rect[2], rect[3], guide_theme::SELECTED);
+                        } else {
+                            self.quad(
+                                rect,
+                                [1.0; 4],
+                                crate::materials::surface_layer(state, [0, 1, 0], false),
+                            );
+                        }
                     } else {
                         self.rect(rect[0], rect[1], rect[2], rect[3], [0.035, 0.05, 0.07, 1.0]);
                     }

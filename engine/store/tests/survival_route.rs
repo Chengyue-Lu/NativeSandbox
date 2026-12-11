@@ -139,6 +139,155 @@ fn t1_watermill_pauses_on_detached_power_and_records_only_taken_output() {
 }
 
 #[test]
+fn t1_unlocks_t2_after_real_storage_milling_and_controlled_irrigation() {
+    use engine_core::{
+        StoneAgeProgress, StoneAgeTask,
+        content::{
+            DIRT, FluidKind, SHORT_AXLE, WATER_MILL, WOODEN_FLUME, WOODEN_SPRINKLER,
+            WOODEN_WATER_TANK, WOODEN_WATER_VALVE,
+        },
+        farmstead, guide,
+    };
+    use serde_json::json;
+
+    let wheel = BlockPosition([8, 3, 8]);
+    let mill = BlockPosition([10, 3, 8]);
+    let tank = BlockPosition([4, 4, 12]);
+    let valve = BlockPosition([5, 4, 12]);
+    let field = BlockPosition([6, 1, 12]);
+    let cabinet = BlockPosition([13, 1, 10]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [13.5, 2.1, 10.5];
+    fixture.player.pitch = -1.5;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    let mut put = |at: BlockPosition, state| blocks[at.split().1.offset()] = state;
+    for x in 0..16 {
+        for z in 0..16 {
+            put(BlockPosition([x, 0, z]), DIRT);
+        }
+    }
+    for (offset, state) in farmstead::WATERWHEEL.blueprint().cells() {
+        put(wheel.checked_offset(offset).unwrap(), state);
+    }
+    let water = FluidKind::Water;
+    for (at, state) in [
+        ([8, 1, 6], water.source()),
+        ([8, 1, 7], water.flow_state(7)),
+        ([9, 3, 8], SHORT_AXLE),
+        (mill.0, WATER_MILL),
+        ([2, 4, 12], water.source()),
+        ([3, 4, 12], WOODEN_FLUME),
+        (tank.0, WOODEN_WATER_TANK),
+        (valve.0, WOODEN_WATER_VALVE),
+        ([6, 4, 12], WOODEN_SPRINKLER),
+        (field.0, FARMLAND),
+    ] {
+        put(BlockPosition(at), state);
+    }
+    fixture.sections.insert(wheel.split().0, blocks);
+    let mut saved = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
+    saved["stone_age_progress"]["checkpoints"] = json!(1u64 << StoneAgeTask::TameAnimal as u8);
+    saved["stone_age_progress"]["first_fired_kiln"] = json!(cabinet);
+    saved["stone_age_progress"]["first_pottery"] = json!(cabinet);
+    saved["irrigation"] = json!({"tanks":[{"position":tank,"amount":0}], "buckets":[]});
+    fixture.survival = Some(serde_json::from_value(saved).unwrap());
+    let mut game = Game::restore(fixture).unwrap();
+    fn milestones(game: &Game) -> &StoneAgeProgress {
+        game.survival().unwrap().stone_age_progress().unwrap()
+    }
+    assert!(milestones(&game).complete());
+    assert!(!milestones(&game).farming_complete());
+    for (item, count) in [(Item::GrainCabinet, 1), (Item::Wheat, 2)] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    let cabinet_slot = slot(&game, Item::GrainCabinet);
+    let mut placement = game.snapshot();
+    placement.player.feet = [13.5, 2.1, 10.5];
+    placement.player.vertical_speed = 0.0;
+    placement.player.pitch = -1.5;
+    game = Game::restore(placement).unwrap();
+    let placed = game.step(
+        Motion::default(),
+        &[Action::Survival(SurvivalAction::Place(cabinet_slot))],
+    );
+    assert!(
+        game.world()
+            .block(cabinet)
+            .is_some_and(engine_core::content::is_grain_cabinet),
+        "{:?}",
+        placed.outcomes
+    );
+    aim_at(&mut game, cabinet.0);
+    let opened = game.step(
+        Motion::default(),
+        &[Action::Survival(SurvivalAction::OpenChest(cabinet))],
+    );
+    assert_eq!(opened.outcomes, [Outcome::ChestOpened(cabinet)]);
+    let cabinet_station = CraftingStation::GrainCabinet(cabinet);
+    let wheat = slot(&game, Item::Wheat);
+    let inventory = |station, action| SurvivalAction::Inventory { station, action };
+    action(
+        &mut game,
+        inventory(
+            cabinet_station,
+            SlotAction::Quick(InventorySlot::Bag(wheat)),
+        ),
+        "",
+    );
+    assert_eq!(milestones(&game).first_grain_storage, Some(cabinet));
+    assert!(!milestones(&game).farming_complete());
+    action(
+        &mut game,
+        inventory(cabinet_station, SlotAction::Quick(InventorySlot::Chest(0))),
+        "",
+    );
+
+    aim_at(&mut game, mill.0);
+    let mill_station = CraftingStation::WaterMill(mill);
+    let recipe = guide::entries(true, None)
+        .into_iter()
+        .find_map(|entry| entry.transfer_for(mill_station))
+        .unwrap();
+    let result = inventory(mill_station, SlotAction::Quick(InventorySlot::Result));
+    action(
+        &mut game,
+        inventory(mill_station, SlotAction::FillRecipe(recipe)),
+        "",
+    );
+    action(&mut game, result, "Workbench order started");
+    for _ in 0..100 {
+        game.step(Motion::default(), &[]);
+    }
+    assert_eq!(milestones(&game).first_powered_product, None);
+    aim_at(&mut game, mill.0);
+    action(&mut game, result, "Workbench output taken");
+    assert_eq!(milestones(&game).first_powered_product, Some(mill));
+    assert!(!milestones(&game).farming_complete());
+
+    aim_at(&mut game, valve.0);
+    action(&mut game, SurvivalAction::Load(8), "水阀已打开");
+    for _ in 0..600 {
+        if milestones(&game).farming_complete() {
+            break;
+        }
+        game.step(Motion::default(), &[]);
+    }
+    assert_eq!(milestones(&game).first_sprinkler_delivery, Some(field));
+    assert!(milestones(&game).farming_complete());
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    assert!(milestones(&store.load().unwrap().unwrap()).farming_complete());
+}
+
+#[test]
 fn t1_cabinet_recipe_stores_farm_produce_and_records_only_a_real_deposit() {
     use engine_core::content::{CRAFTING_TABLE, DIRT, is_grain_cabinet};
 

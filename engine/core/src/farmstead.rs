@@ -252,17 +252,46 @@ pub(crate) fn powered_load(
 }
 
 pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
-    use crate::guide::{Entry, Method, Part, Role};
+    use crate::{
+        CraftingStation,
+        guide::{Entry, Method, Part, Role},
+    };
+    let mill = CraftingStation::WaterMill(BlockPosition([0; 3]));
+    let mill_index = entries
+        .iter()
+        .position(|entry| entry.transfer_for(mill).is_some());
+    if let Some(index) = mill_index {
+        let entry = &mut entries[index];
+        entry.parts.extend([
+            Part::one(Role::Station, Item::WoodenWaterwheel, 1),
+            Part::one(Role::Station, Item::ShortAxle, 1),
+        ]);
+        entry.note = "用一格同轴短轴连接木水轮与石磨。水轮转动时研磨，断力时暂停，装提水斗后改供提水。完成后从产物槽取出粗麦粉。";
+    }
     let mut entry = Entry::from_rule(
         Method::Processing,
         "Install the wooden waterwheel",
         "farmstead.rs",
         vec![Part::one(Role::Station, Item::WoodenWaterwheel, 1)],
     );
-    entry.note =
-        "木轮需三格高、三格宽的净空。对实心顶面放下，轮缘旁需要有方向的流水。轴心两侧可接短轴。";
+    entry.note = "预留一面三格高、三格宽的轮面，对实心顶面放下木水轮。让流动的水经过下缘。轴心可接一格短轴，供同轴的一台机器使用。";
     entry.structure = Some(WATERWHEEL.blueprint());
+    entries.insert(mill_index.unwrap_or(entries.len()), entry);
+    let mut entry = Entry::from_rule(
+        Method::Processing,
+        "Assist woodworking at the advanced bench",
+        "farmstead.rs",
+        [
+            Item::AdvancedWorkbench,
+            Item::ShortAxle,
+            Item::WoodenWaterwheel,
+        ]
+        .map(|item| Part::one(Role::Station, item, 1))
+        .to_vec(),
+    );
+    entry.note = "高级工作台可手动作业。用一格同轴短轴接到转动的木水轮，可加快台面支持的木作订单。装上提水斗的水轮用于提水。";
     entries.push(entry);
+    irrigation::guide_entries(entries);
 }
 
 #[cfg(test)]
