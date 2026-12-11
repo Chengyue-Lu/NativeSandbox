@@ -500,27 +500,7 @@ impl Lookup {
                         {
                             rows.push(Row::Fill(id));
                         }
-                        let available: Vec<_> = [2, 3]
-                            .into_iter()
-                            .filter(|&edge| {
-                                group.iter().any(|(_, entry)| {
-                                    entry.grid.is_some_and(|grid| grid.edge == edge)
-                                })
-                            })
-                            .map(|edge| {
-                                if edge == 2 {
-                                    "随身合成"
-                                } else {
-                                    "工作台"
-                                }
-                            })
-                            .collect();
-                        rows.push(Row::Text(available.join(" / "), MUTED));
-                        let grid = group
-                            .iter()
-                            .find(|(_, entry)| entry.transfer_for(station).is_some())
-                            .map_or(rule.grid, |(_, entry)| entry.grid);
-                        if let Some(grid) = grid {
+                        if let Some(grid) = rule.grid {
                             rows.push(Row::Grid(grid));
                         }
                         if let Some(ticks) = rule
@@ -953,7 +933,7 @@ fn method_name(method: Method) -> &'static str {
     match method {
         Method::Gathering => "采集",
         Method::Drops => "生物产出",
-        Method::Crafting => "制作",
+        Method::Crafting => "合成",
         Method::Processing => "加工",
         Method::Eating => "饮食",
     }
@@ -961,8 +941,6 @@ fn method_name(method: Method) -> &'static str {
 
 fn rule_name(title: &'static str) -> &'static str {
     match title {
-        "Backpack" => "随身合成",
-        "Workbench" => "工作台",
         "Bind a small stone tool" => "绑制小石工具",
         "Carve a bowl" => "雕木碗",
         "Starting ration" => "开局口粮",
@@ -1144,6 +1122,16 @@ fn grid_options(group: &[(usize, &Entry)]) -> Vec<Vec<Part>> {
 }
 
 fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
+    if rule.is_grid_crafting()
+        && let Some(output) = rule.parts.iter().find(|part| part.role == Role::Product)
+    {
+        let name = item_name(output.items[0]);
+        return if output.count > 1 {
+            format!("制作{name} ×{}", output.count)
+        } else {
+            format!("制作{name}")
+        };
+    }
     let title = if rule.source == "crop.rs" {
         engine_core::CropKind::ALL
             .into_iter()
@@ -1167,12 +1155,7 @@ fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
     let summary = if tab == Tab::Uses
         && let Some(output) = product.and_then(|part| part.items.first())
     {
-        let output = item_name(*output);
-        if matches!(rule.title, "Workbench" | "Backpack") {
-            format!("{output} / {title}")
-        } else {
-            format!("{title} / {output}")
-        }
+        format!("{title} / {}", item_name(*output))
     } else {
         title.into()
     };
@@ -1696,7 +1679,7 @@ mod tests {
     }
 
     #[test]
-    fn bowls_fold_material_and_station_duplicates_into_one_card() {
+    fn bowls_fold_material_variants_into_one_card() {
         let mut lookup = Lookup::default();
         lookup.sync(&Game::stone_age_world(1122));
         lookup.open(Item::Bowl, Tab::Obtain);
@@ -1738,6 +1721,53 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
         );
+    }
+
+    #[test]
+    fn crafting_cards_and_transfer_are_shared_by_grid_size() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        let player = CraftingStation::Player;
+        let table = CraftingStation::Table(engine_core::BlockPosition([0; 3]));
+        let placement = Placement::new([1855.0, 1190.0], 4.0);
+        for (item, edge) in [(Item::GrassCord, 2), (Item::StoneAxe, 3)] {
+            lookup.open(item, Tab::Obtain);
+            let recipe = lookup
+                .entries
+                .iter()
+                .find(|entry| entry.gets(item) && entry.is_grid_crafting())
+                .unwrap();
+            let id = recipe.transfer.unwrap();
+            assert_eq!(recipe.grid.unwrap().edge, edge);
+            assert!(recipe.uses(Item::CraftingTable));
+            for station in [player, table] {
+                let view = lookup.view(placement, station).unwrap();
+                let cards: Vec<_> = view
+                    .widgets
+                    .iter()
+                    .filter_map(|widget| match &widget.face {
+                        Face::Rule(title, ..) => Some(title.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(cards, [format!("制作{}", item_name(item))]);
+                assert!(
+                    view.widgets.iter().any(
+                        |widget| matches!(&widget.face, Face::Text(text, _) if text == "合成")
+                    )
+                );
+                assert!(view.widgets.iter().all(|widget| !matches!(
+                    &widget.face, Face::Text(text, _) if text.contains("工作台") || text.contains("随身合成")
+                )));
+                assert_eq!(
+                    view.widgets.iter().find_map(|widget| match widget.action {
+                        Some(Action::FillRecipe(recipe)) => Some(recipe),
+                        _ => None,
+                    }),
+                    (edge == 2 || station == table).then_some(id)
+                );
+            }
+        }
     }
 
     #[test]

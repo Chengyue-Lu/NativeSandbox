@@ -714,53 +714,44 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         DEMO_PATTERNS
     };
     let mut entries = Vec::new();
-    let grids = [
-        (2, "Backpack", None),
-        (3, "Workbench", Some(Item::CraftingTable)),
-    ];
-    for (edge, title, station) in grids {
-        for rule in patterns.iter().filter(|rule| rule.fits(edge)) {
-            let duration = stone_age.then(|| work_ticks(rule.output.item));
-            let mut entry =
-                guide::grid_entry(title, rule.grid(edge), rule.output, station, duration);
-            if stone_age && rule.output.item == Item::Stick {
-                entry.note = "加工一块木材得到两根同树种木棍。工具保留，完工耗一点耐久。";
-            }
-            entries.push(entry);
-            if stone_age && rule.output.item == Item::Cup {
-                let mut bowl = guide::grid_entry(
-                    title,
-                    rule.grid(edge),
-                    Stack::new(Item::Bowl, rule.output.count),
-                    station,
-                    duration,
-                );
-                bowl.note = "下单前右键产物格，切换木杯或木碗。";
-                entries.push(bowl);
-            }
+    for rule in patterns {
+        let edge = if rule.fits(2) { 2 } else { 3 };
+        let grid = rule.grid(edge);
+        let duration = stone_age.then(|| work_ticks(rule.output.item));
+        let mut entry = guide::grid_entry("Crafting", grid, rule.output, None, duration);
+        if stone_age && rule.output.item == Item::Stick {
+            entry.note = "加工一块木材得到两根同树种木棍。工具保留，完工耗一点耐久。";
         }
-        if stone_age {
-            for rule in T0_SHAPELESS
-                .iter()
-                .filter(|rule| rule.ingredients.len() <= edge * edge)
-            {
-                let mut cells = [None; 9];
-                for (i, &ingredient) in rule.ingredients.iter().enumerate() {
-                    cells[i / edge * 3 + i % edge] = Some(ingredient);
-                }
-                let mut entry = guide::grid_entry(
-                    title,
-                    Grid { cells, edge },
-                    rule.output,
-                    station,
-                    Some(work_ticks(rule.output.item)),
-                );
-                entry.note = "无序合成，材料可放在任意格。";
-                entries.push(entry);
-            }
+        entries.push(entry);
+        if stone_age && rule.output.item == Item::Cup {
+            let mut bowl = guide::grid_entry(
+                "Crafting",
+                grid,
+                Stack::new(Item::Bowl, rule.output.count),
+                None,
+                duration,
+            );
+            bowl.note = "下单前右键产物格，切换木杯或木碗。";
+            entries.push(bowl);
         }
     }
     if stone_age {
+        for rule in T0_SHAPELESS {
+            let edge = if rule.ingredients.len() <= 4 { 2 } else { 3 };
+            let mut cells = [None; 9];
+            for (i, &ingredient) in rule.ingredients.iter().enumerate() {
+                cells[i / edge * 3 + i % edge] = Some(ingredient);
+            }
+            let mut entry = guide::grid_entry(
+                "Crafting",
+                Grid { cells, edge },
+                rule.output,
+                None,
+                Some(work_ticks(rule.output.item)),
+            );
+            entry.note = "无序合成，材料可放在任意格。";
+            entries.push(entry);
+        }
         let mut cells = [None; 9];
         cells[0] = Some(Ingredient::One(MORTAR_INPUT));
         entries.push(guide::grid_entry(

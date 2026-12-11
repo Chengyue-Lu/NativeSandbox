@@ -121,13 +121,16 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub fn is_grid_crafting(&self) -> bool {
+        self.method == Method::Crafting && self.grid.is_some()
+    }
+
     pub fn shares_grid_family(&self, other: &Self) -> bool {
         let (Some(a), Some(b)) = (self.grid, other.grid) else {
             return false;
         };
-        let portable = |entry: &Self| matches!(entry.title, "Backpack" | "Workbench");
-        portable(self)
-            && portable(other)
+        self.is_grid_crafting()
+            && other.is_grid_crafting()
             && self.source == other.source
             && self.note == other.note
             && self.ticks == other.ticks
@@ -188,9 +191,11 @@ impl Entry {
     }
 
     pub fn uses(&self, item: Item) -> bool {
-        self.variants
-            .iter()
-            .any(|variant| variant.input.contains(&item))
+        (item == Item::CraftingTable && self.is_grid_crafting())
+            || self
+                .variants
+                .iter()
+                .any(|variant| variant.input.contains(&item))
             || self.parts.iter().any(|part| {
                 matches!(
                     part.role,
@@ -200,16 +205,21 @@ impl Entry {
     }
 
     pub fn transfer_for(&self, station: crate::CraftingStation) -> Option<usize> {
-        let expected = match station {
-            crate::CraftingStation::Player => None,
-            crate::CraftingStation::Table(_) => Some(Item::CraftingTable),
-            crate::CraftingStation::Mortar(_) => Some(Item::StoneMortar),
-            _ => return None,
+        let grid = self.grid?;
+        let compatible = match station {
+            crate::CraftingStation::Player | crate::CraftingStation::Table(_) => {
+                self.is_grid_crafting() && grid.edge <= station.edge()
+            }
+            crate::CraftingStation::Mortar(_) => {
+                grid.edge == station.edge()
+                    && self
+                        .parts
+                        .iter()
+                        .any(|part| part.role == Role::Station && part.items == [Item::StoneMortar])
+            }
+            _ => false,
         };
-        let worksite = self.parts.iter().find(|part| part.role == Role::Station);
-        (self.grid?.edge == station.edge()
-            && worksite.and_then(|part| part.items.first().copied()) == expected)
-            .then_some(self.transfer?)
+        self.transfer.filter(|_| compatible)
     }
 }
 
@@ -249,7 +259,12 @@ pub(crate) fn grid_entry(
         };
         parts.push(Part::one(role, item, 1));
     }
-    let mut entry = Entry::from_rule(Method::Crafting, title, source, parts);
+    let method = if station.is_some() {
+        Method::Processing
+    } else {
+        Method::Crafting
+    };
+    let mut entry = Entry::from_rule(method, title, source, parts);
     entry.grid = Some(grid);
     entry.ticks = ticks;
     entry
@@ -419,58 +434,65 @@ mod tests {
                     .find(|part| part.role == Role::Product)
                     .unwrap();
                 let origin = BlockPosition([0; 3]);
-                let station = match recipe
-                    .parts
-                    .iter()
-                    .find(|part| part.role == Role::Station)
-                    .map(|part| part.items[0])
-                {
-                    Some(Item::CraftingTable) => CraftingStation::Table(origin),
-                    Some(Item::StoneMortar) => CraftingStation::Mortar(origin),
-                    None => CraftingStation::Player,
-                    _ => unreachable!("unsupported grid station"),
-                };
-                for alternative in [false, true] {
-                    let mut craft = crate::CraftingInventory::default();
-                    if stone_age {
-                        craft.begin_stone_age();
+                for station in [
+                    CraftingStation::Player,
+                    CraftingStation::Table(origin),
+                    CraftingStation::Mortar(origin),
+                ] {
+                    let fits = match station {
+                        CraftingStation::Player => recipe.is_grid_crafting() && grid.edge == 2,
+                        CraftingStation::Table(_) => recipe.is_grid_crafting(),
+                        _ => !recipe.is_grid_crafting(),
+                    };
+                    assert_eq!(
+                        recipe.transfer_for(station),
+                        recipe.transfer.filter(|_| fits)
+                    );
+                    if !fits {
+                        continue;
                     }
-                    let mut inventory = crate::content::Inventory::default();
-                    for (slot, choice) in grid.cells.iter().enumerate() {
-                        if let Some(ingredient) = choice {
-                            let item = if alternative {
-                                *ingredient.items().last().unwrap()
-                            } else {
-                                ingredient.items()[0]
-                            };
-                            assert_eq!(inventory.deposit(Stack::new(item, 1)), 0);
-                            let bag = inventory
-                                .slots()
-                                .iter()
-                                .position(|stack| stack.is_some_and(|s| s.item == item))
-                                .unwrap();
-                            for slot in [
-                                crate::InventorySlot::Bag(bag),
-                                crate::InventorySlot::Grid(slot),
-                            ] {
-                                craft
-                                    .apply(
-                                        &mut inventory,
-                                        None,
-                                        station,
-                                        crate::SlotAction::Click(slot, false),
-                                    )
+                    for alternative in [false, true] {
+                        let mut craft = crate::CraftingInventory::default();
+                        if stone_age {
+                            craft.begin_stone_age();
+                        }
+                        let mut inventory = crate::content::Inventory::default();
+                        for (slot, choice) in grid.cells.iter().enumerate() {
+                            if let Some(ingredient) = choice {
+                                let item = if alternative {
+                                    *ingredient.items().last().unwrap()
+                                } else {
+                                    ingredient.items()[0]
+                                };
+                                assert_eq!(inventory.deposit(Stack::new(item, 1)), 0);
+                                let bag = inventory
+                                    .slots()
+                                    .iter()
+                                    .position(|stack| stack.is_some_and(|s| s.item == item))
                                     .unwrap();
+                                for slot in [
+                                    crate::InventorySlot::Bag(bag),
+                                    crate::InventorySlot::Grid(slot),
+                                ] {
+                                    craft
+                                        .apply(
+                                            &mut inventory,
+                                            None,
+                                            station,
+                                            crate::SlotAction::Click(slot, false),
+                                        )
+                                        .unwrap();
+                                }
                             }
                         }
+                        if result.items[0] == Item::Bowl {
+                            assert!(craft.select_other_vessel(station));
+                        }
+                        let live = craft
+                            .result(station)
+                            .unwrap_or_else(|| panic!("inert diagram for {:?}", result.items[0]));
+                        assert_eq!((live.item, live.count), (result.items[0], result.count));
                     }
-                    if result.items[0] == Item::Bowl {
-                        assert!(craft.select_other_vessel(station));
-                    }
-                    let live = craft
-                        .result(station)
-                        .unwrap_or_else(|| panic!("inert diagram for {:?}", result.items[0]));
-                    assert_eq!((live.item, live.count), (result.items[0], result.count));
                 }
             }
         }
