@@ -852,6 +852,12 @@ SQLite 版本 2 将液体种类及坐标写在地形索引之外，版本 1 的�
 
 复现打包使用 `pwsh -File .\tools\package-p2.ps1 -RuntimeLab`。
 
+### T1 农耕任务书预览
+
+运行 `artifacts/runs/t1-handbook/Start-T1-Preview.cmd`，在已完成石器交接的独立预览世界按 **L**，选「T1 农耕」。53 张任务卡分为田与仓房、木作与喷灌、水轮加工、炭坑与窑、营地支线和矿样。点任务看详情，按 **R** 查获取、**U** 查用途、**Esc** 返回原卡。左栏四张卡说明交接条件。
+
+该分支接入任务界面与已有的采收、播种和铁矿石库存检查。新柜架、喷灌和水轮工位的任务显示「玩法待接入」。图鉴结构与新物品图案暂用占位。工作区可从 `cargo build --release --locked -p engine-client` 重建客户端。
+
 ## P2 原版基础玩法世界原型
 
 从统一菜单选择 `survival-p2`，或在 PowerShell 的开发目录运行 `cargo run --locked -p engine-client -- --world worlds/survival-p2.sqlite3`。新建此场景使用种子 `1122` 的 64×64 方块原型世界。点击窗口捕获鼠标。另开一份试玩存档时，可用 `cargo run --locked -p engine-client -- --world worlds/review.sqlite3 --seed 1122`。已有存档按自身内容打开，`--seed` 用于指定新世界种子。

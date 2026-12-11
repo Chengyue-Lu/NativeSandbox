@@ -2623,6 +2623,9 @@ impl App {
     }
 
     fn handbook_key(&mut self, key: KeyCode) {
+        if self.handbook.farming_key(key) {
+            return;
+        }
         if key == KeyCode::KeyL || (key == KeyCode::Escape && !self.handbook.detail) {
             self.close_handbook();
             return;
@@ -2711,6 +2714,7 @@ impl App {
         };
         match hud::handbook::click_at(window.renderer.size(), cursor, &self.handbook, progress) {
             Click::Chapter(chapter) => self.handbook.select_chapter(chapter, progress),
+            Click::Farming(pick) => self.handbook.farming.apply(pick),
             Click::Task(task) => self.handbook.select(task),
             Click::Read(topic) => self.handbook.intro_selected = topic,
             Click::ConfirmRead(topic) => self
@@ -2866,7 +2870,8 @@ impl App {
             return false;
         }
         let Some(station) = self.inventory else {
-            if self.game.survival().is_some()
+            if !self.handbook.open
+                && self.game.survival().is_some()
                 && let Some(tab) = lookup_tab(key)
                 && let Some(topic) = self.aimed_lookup()
             {

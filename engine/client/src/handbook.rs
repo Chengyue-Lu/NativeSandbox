@@ -10,6 +10,9 @@ use winit::dpi::PhysicalPosition;
 
 use super::{ACTIVE, Canvas, MUTED, TEXT, guide_theme as theme, inside, status_info};
 
+#[path = "handbook/farming.rs"]
+pub(crate) mod farming;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Chapter {
     #[default]
@@ -463,6 +466,7 @@ pub(crate) struct View {
     pub intro_selected: IntroTopic,
     pub detail: bool,
     pub chapter: Chapter,
+    pub farming: farming::View,
     pub return_to_capture: bool,
     favorites_only: bool,
     center: [f32; 2],
@@ -479,6 +483,7 @@ impl Default for View {
             intro_selected: IntroTopic::Basics,
             detail: false,
             chapter: Chapter::default(),
+            farming: farming::View::default(),
             return_to_capture: false,
             favorites_only: false,
             center: [0.0; 2],
@@ -489,6 +494,10 @@ impl Default for View {
 }
 
 impl View {
+    pub fn farming_key(&mut self, key: winit::keyboard::KeyCode) -> bool {
+        self.chapter == Chapter::Farming && self.farming.key(key)
+    }
+
     fn visible<'a>(
         &self,
         progress: &'a StoneAgeProgress,
@@ -689,6 +698,7 @@ impl View {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Click {
     Chapter(Chapter),
+    Farming(farming::Pick),
     Task(Task),
     Read(IntroTopic),
     ConfirmRead(IntroTopic),
@@ -937,6 +947,12 @@ pub(crate) fn click_at(
     if view.detail {
         return modal_click(&layout, cursor, view.selected, progress);
     }
+    if view.chapter == Chapter::Farming && view.farming.modal_open() {
+        return view
+            .farming
+            .click(&layout, cursor)
+            .map_or(Click::None, Click::Farming);
+    }
     if inside(layout.close(), cursor) {
         return Click::Close;
     }
@@ -975,7 +991,9 @@ pub(crate) fn click_at(
         return if inside(layout.action(true), cursor) {
             Click::Action
         } else {
-            Click::None
+            view.farming
+                .click(&layout, cursor)
+                .map_or(Click::None, Click::Farming)
         };
     }
     if inside(layout.fit(), cursor) {
@@ -1707,51 +1725,6 @@ fn detail(
     canvas.rect(x + 12.0 * s, y + h - 49.0 * s, w - 24.0 * s, s, theme::LINE);
 }
 
-fn farming(canvas: &mut Canvas, layout: &Layout, game: &Game, progress: &StoneAgeProgress) {
-    let [x, y, w, _] = layout.board;
-    let s = layout.scale;
-    let left = x + 22.0 * s;
-    canvas.text(left, y + 27.0 * s, "农耕交接", ACTIVE);
-    if let Some(kiln) = progress.first_fired_kiln {
-        let [kx, ky, kz] = kiln.0;
-        canvas.text(
-            left,
-            y + 70.0 * s,
-            &format!("第一座窑   {kx}, {ky}, {kz}"),
-            TEXT,
-        );
-        let mut next_y = y + 102.0 * s;
-        if let Some(field) = progress.first_sown {
-            let [fx, fy, fz] = field.0;
-            let crop = game
-                .world()
-                .block(field)
-                .and_then(engine_core::crop_stage_for_block)
-                .and_then(|(kind, _)| crate::catalog_data::chinese_name(kind.produce()))
-                .unwrap_or("作物");
-            canvas.text(
-                left,
-                next_y,
-                &format!("第一块田  {crop}   {fx}, {fy}, {fz}"),
-                TEXT,
-            );
-            next_y += 32.0 * s;
-        }
-        wrapped(
-            canvas,
-            [left, next_y, w - 44.0 * s, 0.0],
-            "现有营地可以继续使用。想种田时，从「农作物」支线找种，或回已有的田收获。再比较近水和远水地块，选一处试做引水渠。",
-            MUTED,
-        );
-        let label = if progress.first_sown.is_some() {
-            "定位第一块田"
-        } else {
-            "打开农作物支线"
-        };
-        button(canvas, layout.action(true), label, true);
-    }
-}
-
 pub(crate) fn screen(
     size: (u32, u32),
     game: &Game,
@@ -1790,14 +1763,8 @@ pub(crate) fn screen(
             Task::T0_REQUIRED.len(),
         )
     } else if view.chapter == Chapter::Farming {
-        (
-            "毕业",
-            Task::T0_GRADUATION
-                .iter()
-                .filter(|&&task| progress.achieved(task))
-                .count(),
-            Task::T0_GRADUATION.len(),
-        )
+        let (done, total) = farming::graduation_progress(game, progress);
+        ("T2 交接", done, total)
     } else {
         let tasks = NODES.iter().filter(|node| node.chapter == view.chapter);
         (
@@ -1857,7 +1824,7 @@ pub(crate) fn screen(
     if view.chapter == Chapter::Start {
         intro(&mut canvas, &layout, view, progress, cursor);
     } else if view.chapter == Chapter::Farming {
-        farming(&mut canvas, &layout, game, progress);
+        farming::draw(&mut canvas, &layout, &view.farming, game, progress);
     } else {
         button(
             &mut canvas,
@@ -1968,6 +1935,7 @@ pub(crate) fn screen(
         layout.height - 24.0 * s,
         match view.chapter {
             Chapter::Start => "[ ] 章节   Esc 返回",
+            Chapter::Farming if view.farming.modal_open() => "R 查获取   U 查用途   Esc 返回",
             Chapter::Farming if progress.first_sown.is_some() => "M 定位田块   [ ] 章节   Esc 返回",
             Chapter::Farming => "M 打开农作物支线   [ ] 章节   Esc 返回",
             _ => "拖动空白处移动   滚轮缩放   点击任务查看详情   [ ] 章节",
