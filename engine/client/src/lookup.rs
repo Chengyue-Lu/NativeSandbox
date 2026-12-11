@@ -1,7 +1,7 @@
 use engine_core::{
     CraftingStation, Game, SmelterModule,
     content::Item,
-    guide::{self, CampStation, Entry, Grid, Method, Phase, Role, Variant},
+    guide::{self, CampStation, Entry, Grid, Method, Part, Phase, Role, Variant},
 };
 use winit::dpi::PhysicalPosition;
 
@@ -78,6 +78,7 @@ pub(crate) enum Action {
     Toggle(usize),
     Layer(Option<i32>),
     Item(Item),
+    Link(Topic, Tab),
     FillRecipe(usize),
 }
 
@@ -112,8 +113,24 @@ impl Lookup {
     fn matches(entry: &Entry, topic: Topic, tab: Tab) -> bool {
         match (topic, tab) {
             (Topic::Item(item), Tab::Obtain) => entry.gets(item),
-            (Topic::Item(item), Tab::Uses) => entry.uses(item),
-            (Topic::Camp(station), _) => entry.camp_stations.contains(&station),
+            (Topic::Item(item), Tab::Uses) => {
+                entry.uses(item)
+                    || match item {
+                        Item::CookingRack => entry.camp_stations.contains(&CampStation::Rack),
+                        Item::CeramicPot => entry.camp_stations.contains(&CampStation::Pot),
+                        _ => false,
+                    }
+            }
+            (Topic::Camp(CampStation::Fire), Tab::Obtain) => entry.starts_campfire,
+            (topic @ Topic::Camp(_), Tab::Obtain) => {
+                topic.icon().is_some_and(|item| entry.gets(item))
+            }
+            (Topic::Camp(CampStation::Fire), Tab::Uses) => !entry.camp_stations.is_empty(),
+            (topic @ Topic::Camp(station), Tab::Uses) => {
+                entry.camp_stations.contains(&station)
+                    || entry.camp_stations.is_empty()
+                        && topic.icon().is_some_and(|item| entry.uses(item))
+            }
         }
     }
 
@@ -158,14 +175,15 @@ impl Lookup {
         (width >= 45.0 * s).then_some([edge - width, placement.panel[1], width, placement.panel[3]])
     }
 
-    pub fn item_at(
+    pub fn topic_at(
         &self,
         placement: Placement,
         station: CraftingStation,
         cursor: PhysicalPosition<f64>,
-    ) -> Option<Item> {
+    ) -> Option<Topic> {
         match self.view(placement, station)?.target(cursor) {
-            Some(Action::Item(item)) => Some(item),
+            Some(Action::Item(item)) => Some(Topic::Item(item)),
+            Some(Action::Link(topic, _)) => Some(topic),
             _ => None,
         }
     }
@@ -194,6 +212,7 @@ impl Lookup {
             Action::Item(item) => {
                 self.open(item, if alternative { Tab::Uses } else { Tab::Obtain })
             }
+            Action::Link(topic, tab) => self.open(topic, if alternative { Tab::Uses } else { tab }),
             Action::FillRecipe(id) => {
                 self.pending_transfer = Some(id);
                 self.transfer_feedback = None;
@@ -215,7 +234,7 @@ impl Lookup {
             return false;
         };
         if let Some(action) = view.target(cursor)
-            && (!alternative || matches!(action, Action::Item(_)))
+            && (!alternative || matches!(action, Action::Item(_) | Action::Link(_, _)))
         {
             self.activate(action, alternative);
         }
@@ -310,9 +329,6 @@ impl Lookup {
             .into_iter()
             .enumerate()
         {
-            if matches!(page.topic, Topic::Camp(_)) {
-                break;
-            }
             view.add(
                 [
                     left + 4.0 * s + index as f32 * inner * 0.5,
@@ -332,12 +348,32 @@ impl Lookup {
                 Some(Action::Tab(tab)),
             );
         }
-        let tabs = if matches!(page.topic, Topic::Camp(_)) {
-            18.0
-        } else {
-            0.0
-        };
-        let mut start = top + (if narrow { 51.0 } else { 39.0 } - tabs) * s;
+        let mut start = top + if narrow { 51.0 } else { 39.0 } * s;
+        if matches!(
+            page.topic,
+            Topic::Camp(_) | Topic::Item(Item::CookingRack | Item::CeramicPot)
+        ) {
+            let links = [
+                (CampStation::Fire, "火堆"),
+                (CampStation::Rack, "烤架"),
+                (CampStation::Pot, "陶锅"),
+            ];
+            for (index, (camp, name)) in links.into_iter().enumerate() {
+                let topic = Topic::Camp(camp);
+                let cell = inner / 3.0;
+                view.add(
+                    [
+                        left + 4.0 * s + index as f32 * cell,
+                        start,
+                        cell - s,
+                        12.0 * s,
+                    ],
+                    Face::Button(name.into(), page.topic == topic),
+                    Some(Action::Link(topic, page.tab)),
+                );
+            }
+            start += 15.0 * s;
+        }
         if let Some(feedback) = self.transfer_feedback {
             for line in wrap(feedback, inner - 3.0 * s, s) {
                 view.add(
@@ -351,22 +387,151 @@ impl Lookup {
         let bottom = top + height - 4.0 * s;
         let mut rows = Vec::new();
         for method in METHODS {
-            let mut rules = self
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, rule)| {
-                    rule.method == method && Self::matches(rule, page.topic, page.tab)
-                })
-                .peekable();
-            if rules.peek().is_none() {
+            let rules = self.entries.iter().enumerate().filter(|(_, rule)| {
+                rule.method == method && Self::matches(rule, page.topic, page.tab)
+            });
+            let mut groups: Vec<Vec<(usize, &Entry)>> = Vec::new();
+            for (index, rule) in rules {
+                if let Some(group) = groups
+                    .iter_mut()
+                    .find(|group| group[0].1.shares_grid_family(rule))
+                {
+                    group.push((index, rule));
+                } else {
+                    groups.push(vec![(index, rule)]);
+                }
+            }
+            if groups.is_empty() {
                 continue;
             }
             rows.push(Row::Category(method_name(method)));
-            for (index, rule) in rules {
-                let title = rule_title(rule, page.topic, page.tab);
-                rows.push(Row::Rule(index, title, page.expanded == Some(index)));
+            for group in groups {
+                let (index, rule) = group[0];
+                let expanded = page.expanded == Some(index);
+                let title = if group.len() > 1 {
+                    let output = rule
+                        .parts
+                        .iter()
+                        .find(|part| part.role == Role::Product)
+                        .expect("grid product");
+                    format!("制作{}", item_name(output.items[0]))
+                } else {
+                    rule_title(rule, page.topic, page.tab)
+                };
+                let icon = rule
+                    .parts
+                    .iter()
+                    .find(|part| part.role == Role::Product)
+                    .or_else(|| {
+                        rule.parts
+                            .iter()
+                            .find(|part| part.role == Role::Station || part.role == Role::Input)
+                    })
+                    .and_then(|part| part.items.first())
+                    .copied();
+                rows.push(Row::Rule(index, title, expanded, icon));
+                if !expanded && (group.len() > 1 || !rule.variants.is_empty()) {
+                    let mut previews = Vec::new();
+                    for item in group
+                        .iter()
+                        .flat_map(|(_, entry)| {
+                            entry
+                                .parts
+                                .iter()
+                                .filter(|p| matches!(p.role, Role::Input | Role::Tool))
+                                .flat_map(|p| p.items.iter().copied())
+                        })
+                        .chain(
+                            rule.variants
+                                .iter()
+                                .filter_map(|variant| variant.input.first().copied()),
+                        )
+                    {
+                        if !previews.contains(&item) {
+                            previews.push(item);
+                        }
+                    }
+                    rows.push(Row::Preview(index, previews));
+                }
                 if page.expanded == Some(index) {
+                    if group.len() > 1 {
+                        if let Some(id) = group
+                            .iter()
+                            .find_map(|(_, entry)| entry.transfer_for(station))
+                        {
+                            rows.push(Row::Fill(id));
+                        }
+                        let available: Vec<_> = [2, 3]
+                            .into_iter()
+                            .filter(|&edge| {
+                                group.iter().any(|(_, entry)| {
+                                    entry.grid.is_some_and(|grid| grid.edge == edge)
+                                })
+                            })
+                            .map(|edge| {
+                                if edge == 2 {
+                                    "随身合成"
+                                } else {
+                                    "工作台"
+                                }
+                            })
+                            .collect();
+                        rows.push(Row::Text(available.join(" / "), MUTED));
+                        let grid = group
+                            .iter()
+                            .find(|(_, entry)| entry.transfer_for(station).is_some())
+                            .map_or(rule.grid, |(_, entry)| entry.grid);
+                        if let Some(grid) = grid {
+                            rows.push(Row::Grid(grid));
+                        }
+                        if let Some(ticks) = rule
+                            .ticks
+                            .filter(|_| group.iter().all(|(_, entry)| entry.ticks == rule.ticks))
+                        {
+                            rows.push(Row::Text(
+                                format!("{:.1} 秒", f32::from(ticks) / 20.0),
+                                MUTED,
+                            ));
+                        }
+                        for part in rule.parts.iter().filter(|part| {
+                            matches!(part.role, Role::Tool | Role::Fuel | Role::Returned)
+                        }) {
+                            if part.role != Role::Tool {
+                                rows.push(Row::Text(role_name(part.role).into(), ACTIVE));
+                            }
+                            if group.iter().all(|(_, entry)| entry.parts.contains(part)) {
+                                for (index, &item) in part.items.iter().enumerate() {
+                                    rows.push(Row::Item(item, index > 0, part.count));
+                                }
+                            }
+                        }
+                        for option in grid_options(&group) {
+                            let inputs = option.iter().filter(|part| part.role == Role::Input);
+                            if inner >= 70.0 * s
+                                && option
+                                    .iter()
+                                    .filter(|part| part.role == Role::Product)
+                                    .count()
+                                    == 1
+                                && inputs.clone().all(|part| part.count == 1)
+                                && inputs.clone().map(|part| part.items.len()).sum::<usize>() <= 3
+                            {
+                                rows.push(Row::GridOption(option));
+                            } else {
+                                for part in inputs
+                                    .chain(option.iter().filter(|part| part.role == Role::Product))
+                                {
+                                    for (index, &item) in part.items.iter().enumerate() {
+                                        rows.push(Row::Item(item, index > 0, part.count));
+                                    }
+                                }
+                            }
+                        }
+                        for line in wrap(rule.note, inner - 5.0 * s, s) {
+                            rows.push(Row::Text(line, MUTED));
+                        }
+                        continue;
+                    }
                     if let Some(grid) = rule.grid {
                         if let Some(id) = rule.transfer_for(station) {
                             rows.push(Row::Fill(id));
@@ -465,11 +630,63 @@ impl Lookup {
                         Face::Text(label.into(), ACTIVE),
                         None,
                     ),
-                    Row::Rule(index, title, selected) => view.add(
+                    Row::Rule(index, title, selected, icon) => view.add(
                         [x, y, inner, height - s],
-                        Face::Rule(title, selected),
+                        Face::Rule(title, selected, icon),
                         Some(Action::Toggle(index)),
                     ),
+                    Row::Preview(index, items) => view.add(
+                        [x, y - s, inner, height],
+                        Face::Preview(items),
+                        Some(Action::Toggle(index)),
+                    ),
+                    Row::GridOption(option) => {
+                        let output_rect = [x + inner - 27.0 * s, y, 10.0 * s, height];
+                        let mut cursor = x + s;
+                        for part in option.iter().filter(|part| part.role == Role::Input) {
+                            for (i, &item) in part.items.iter().enumerate() {
+                                let gap = if i == 0 { 0.0 } else { 4.0 * s };
+                                if cursor + gap + 10.0 * s > output_rect[0] - 7.0 * s {
+                                    break;
+                                }
+                                if gap > 0.0 {
+                                    view.add(
+                                        [cursor, y, gap, height],
+                                        Face::Text("/".into(), MUTED),
+                                        None,
+                                    );
+                                }
+                                cursor += gap;
+                                view.add(
+                                    [cursor, y, 10.0 * s, height],
+                                    Face::Icon(item),
+                                    Some(Action::Item(item)),
+                                );
+                                cursor += 11.0 * s;
+                            }
+                        }
+                        let output = option
+                            .iter()
+                            .find(|part| part.role == Role::Product)
+                            .expect("grid product");
+                        view.add(
+                            [output_rect[0] - 7.0 * s, y, 7.0 * s, height],
+                            Face::Arrow,
+                            None,
+                        );
+                        view.add(
+                            output_rect,
+                            Face::Icon(output.items[0]),
+                            Some(Action::Item(output.items[0])),
+                        );
+                        if output.count > 1 {
+                            view.add(
+                                [output_rect[0] + 11.0 * s, y, 16.0 * s, height],
+                                Face::Text(format!("×{}", output.count), TEXT),
+                                None,
+                            );
+                        }
+                    }
                     Row::Fill(id) => view.add(
                         [x, y, inner, height - s],
                         Face::Button("填充配方".into(), false),
@@ -519,7 +736,7 @@ impl Lookup {
                             Face::Icon(item),
                             action,
                         );
-                        let show_count = count > 1 || count == 1 && !narrow;
+                        let show_count = count > 1;
                         let count_width = if show_count { 10.0 * s } else { 0.0 };
                         view.add(
                             [
@@ -711,6 +928,48 @@ fn rule_name(title: &'static str) -> &'static str {
     }
 }
 
+fn grid_options(group: &[(usize, &Entry)]) -> Vec<Vec<Part>> {
+    let mut options: Vec<Vec<Part>> = Vec::new();
+    for (_, entry) in group {
+        let parts: Vec<_> = entry
+            .parts
+            .iter()
+            .filter(|part| part.role != Role::Station)
+            .cloned()
+            .collect();
+        let merged = options.iter_mut().any(|option| {
+            if parts.len() != option.len() {
+                return false;
+            }
+            let mut different = option
+                .iter()
+                .zip(&parts)
+                .enumerate()
+                .filter(|(_, (a, b))| a != b);
+            let Some((index, (a, b))) = different.next() else {
+                return true;
+            };
+            if different.next().is_some()
+                || a.role != Role::Input
+                || b.role != Role::Input
+                || a.count != b.count
+            {
+                return false;
+            }
+            for &item in &parts[index].items {
+                if !option[index].items.contains(&item) {
+                    option[index].items.push(item);
+                }
+            }
+            true
+        });
+        if !merged {
+            options.push(parts);
+        }
+    }
+    options
+}
+
 fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
     let title = if rule.source == "crop.rs" {
         engine_core::CropKind::ALL
@@ -824,7 +1083,9 @@ fn wrap(text: &str, width: f32, scale: f32) -> Vec<String> {
 
 enum Row<'a> {
     Category(&'static str),
-    Rule(usize, String, bool),
+    Rule(usize, String, bool, Option<Item>),
+    Preview(usize, Vec<Item>),
+    GridOption(Vec<Part>),
     Fill(usize),
     Variant(&'a Variant),
     Grid(Grid),
@@ -839,14 +1100,19 @@ impl Row<'_> {
             Self::Grid(grid) => 4.0 + grid.edge as f32 * 12.0,
             Self::Structure(_) => 83.0,
             Self::Rule(..) | Self::Category(_) | Self::Fill(_) => 15.0,
-            Self::Item(..) | Self::Text(..) | Self::Variant(_) => 12.0,
+            Self::Item(..)
+            | Self::Text(..)
+            | Self::Variant(_)
+            | Self::Preview(..)
+            | Self::GridOption(_) => 12.0,
         }
     }
 }
 
 enum Face {
     Button(String, bool),
-    Rule(String, bool),
+    Rule(String, bool, Option<Item>),
+    Preview(Vec<Item>),
     Arrow,
     Text(String, [f32; 4]),
     Icon(Item),
@@ -926,25 +1192,79 @@ pub(super) fn draw(
                 }
                 canvas.catalog_text(widget.rect, text, *color);
             }
-            Face::Button(label, selected) | Face::Rule(label, selected) => {
+            Face::Rule(label, selected, icon) => {
+                canvas.rect(
+                    x,
+                    y,
+                    w,
+                    h,
+                    if *selected || hovered {
+                        theme::SELECTED
+                    } else {
+                        theme::SURFACE
+                    },
+                );
+                let inset = if let Some(item) = icon {
+                    canvas.catalog_icon([x + 2.0 * s, y + s, 11.0 * s, 11.0 * s], *item);
+                    15.0 * s
+                } else {
+                    3.0 * s
+                };
+                canvas.catalog_text(
+                    [x + inset, y + 2.0 * s, (w - inset - 9.0 * s).max(0.0), h],
+                    label,
+                    if *selected { theme::HOVER } else { TEXT },
+                );
+                let cx = x + w - 5.0 * s;
+                let cy = y + h * 0.5;
+                let points = if *selected {
+                    [
+                        [cx - 2.0 * s, cy - s],
+                        [cx + 2.0 * s, cy - s],
+                        [cx, cy + 2.0 * s],
+                    ]
+                } else {
+                    [
+                        [cx - s, cy - 2.0 * s],
+                        [cx - s, cy + 2.0 * s],
+                        [cx + 2.0 * s, cy],
+                    ]
+                };
+                canvas.polygon(&points, MUTED);
+            }
+            Face::Preview(items) => {
+                canvas.rect(
+                    x,
+                    y,
+                    w,
+                    h,
+                    if hovered {
+                        theme::SELECTED
+                    } else {
+                        theme::SURFACE
+                    },
+                );
+                let count = ((w - 6.0 * s) / (12.0 * s)).floor() as usize;
+                for (index, &item) in items.iter().take(count.min(5)).enumerate() {
+                    canvas.catalog_icon(
+                        [
+                            x + (3.0 + index as f32 * 12.0) * s,
+                            y + s,
+                            10.0 * s,
+                            10.0 * s,
+                        ],
+                        item,
+                    );
+                }
+            }
+            Face::Button(label, selected) => {
                 let background = if *selected || hovered {
                     theme::SELECTED
                 } else {
                     theme::SURFACE
                 };
                 canvas.rect(x, y, w, h, background);
-                let inset = if matches!(widget.face, Face::Rule(..)) {
-                    10.0
-                } else {
-                    2.0
-                };
-                if inset > 2.0 {
-                    canvas.catalog_text(
-                        [x + 2.0 * s, y + 2.0 * s, 7.0 * s, h],
-                        if *selected { "-" } else { "+" },
-                        MUTED,
-                    );
-                }
+                let inset = 2.0;
                 canvas.catalog_text(
                     [
                         x + inset * s,
@@ -1010,6 +1330,75 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bowls_fold_material_and_station_duplicates_into_one_card() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        lookup.open(Item::Bowl, Tab::Obtain);
+        let placement = Placement::new([1855.0, 1190.0], 4.0);
+        let view = lookup.view(placement, CraftingStation::Player).unwrap();
+        assert_eq!(
+            view.widgets
+                .iter()
+                .filter(|w| matches!(w.face, Face::Rule(..)))
+                .count(),
+            1
+        );
+        let candidates: Vec<_> = lookup
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.gets(Item::Bowl))
+            .collect();
+        assert!(
+            candidates
+                .iter()
+                .all(|(_, entry)| candidates[0].1.shares_grid_family(entry))
+        );
+        let amounts: Vec<_> = grid_options(&candidates)
+            .iter()
+            .map(|parts| {
+                parts
+                    .iter()
+                    .find(|part| part.role == Role::Product)
+                    .unwrap()
+                    .count
+            })
+            .collect();
+        assert_eq!(
+            amounts.len(),
+            amounts
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+        );
+    }
+
+    #[test]
+    fn camp_tabs_distinguish_acquisition_from_uses_and_link_between_sites() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        let fire = Topic::Camp(CampStation::Fire);
+        let rack = Topic::Camp(CampStation::Rack);
+        let roast = lookup
+            .entries
+            .iter()
+            .find(|entry| entry.title == "Roast on the cooking rack")
+            .unwrap();
+        assert!(Lookup::matches(roast, fire, Tab::Uses));
+        assert!(Lookup::matches(roast, rack, Tab::Uses));
+        assert!(!Lookup::matches(roast, fire, Tab::Obtain));
+        assert!(lookup.entries.iter().any(
+            |entry| Lookup::matches(entry, rack, Tab::Obtain) && entry.gets(Item::CookingRack)
+        ));
+        lookup.open(fire, Tab::Obtain);
+        lookup.activate(Action::Link(rack, Tab::Obtain), false);
+        assert_eq!(lookup.page.unwrap().topic, rack);
+        lookup.activate(Action::Back, false);
+        assert_eq!(lookup.page.unwrap().topic, fire);
+    }
+
+    #[test]
     fn workbench_uses_have_a_working_transfer_target_and_the_camp_has_one_roast_group() {
         let mut lookup = Lookup::default();
         lookup.sync(&Game::stone_age_world(1122));
@@ -1041,7 +1430,7 @@ mod tests {
             .widgets
             .iter()
             .filter_map(|widget| match &widget.face {
-                Face::Rule(title, _) => Some(title.as_str()),
+                Face::Rule(title, ..) => Some(title.as_str()),
                 _ => None,
             })
             .collect();

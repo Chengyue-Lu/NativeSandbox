@@ -105,6 +105,7 @@ pub struct Entry {
     pub transfer: Option<usize>,
     pub variants: Vec<Variant>,
     pub camp_stations: &'static [CampStation],
+    pub starts_campfire: bool,
     pub structure: Option<crate::MultiblockBlueprint>,
     pub ticks: Option<u16>,
     pub phases: Vec<Phase>,
@@ -113,6 +114,38 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub fn shares_grid_family(&self, other: &Self) -> bool {
+        let (Some(a), Some(b)) = (self.grid, other.grid) else {
+            return false;
+        };
+        let portable = |entry: &Self| matches!(entry.title, "Backpack" | "Workbench");
+        portable(self)
+            && portable(other)
+            && self.source == other.source
+            && self.note == other.note
+            && self.ticks == other.ticks
+            && self.phases == other.phases
+            && self
+                .parts
+                .iter()
+                .filter(|p| !matches!(p.role, Role::Product | Role::Input | Role::Station))
+                .eq(other
+                    .parts
+                    .iter()
+                    .filter(|p| !matches!(p.role, Role::Product | Role::Input | Role::Station)))
+            && a.cells.map(|cell| cell.is_some()) == b.cells.map(|cell| cell.is_some())
+            && self
+                .parts
+                .iter()
+                .filter(|p| p.role == Role::Product)
+                .map(|p| &p.items)
+                .eq(other
+                    .parts
+                    .iter()
+                    .filter(|p| p.role == Role::Product)
+                    .map(|p| &p.items))
+    }
+
     pub(crate) fn from_rule(
         method: Method,
         title: &'static str,
@@ -127,6 +160,7 @@ impl Entry {
             transfer: None,
             variants: Vec::new(),
             camp_stations: &[],
+            starts_campfire: false,
             structure: None,
             ticks: None,
             phases: Vec::new(),

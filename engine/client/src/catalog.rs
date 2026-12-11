@@ -285,6 +285,7 @@ pub(crate) struct Grant {
 
 #[derive(Default)]
 pub(crate) struct Catalog {
+    pub(crate) stone_age: bool,
     page: Page,
     search: Edit,
     count: Edit,
@@ -305,6 +306,13 @@ impl Catalog {
         let mut rows = Vec::new();
         let mut current_group = None;
         for entry in data::matching(&self.search.text, self.section, self.group) {
+            if match entry.item {
+                Item::Planks | Item::BirchPlanks => self.stone_age,
+                Item::Lumber => !self.stone_age,
+                _ => false,
+            } {
+                continue;
+            }
             if current_group != Some(entry.group) {
                 rows.push(Row::Heading(entry.group));
                 current_group = Some(entry.group);
@@ -1052,6 +1060,25 @@ fn next_focus(targets: &[Target], focus: Option<Target>, backwards: bool) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t0_catalog_displays_one_processed_wood_item() {
+        let mut catalog = Catalog {
+            stone_age: true,
+            ..Catalog::default()
+        };
+        catalog.search.set("木板".into());
+        let items: Vec<_> = catalog
+            .rows(8)
+            .into_iter()
+            .flat_map(|row| match row {
+                Row::Items(items) => items,
+                Row::Heading(_) => Vec::new(),
+            })
+            .collect();
+        assert!(items.contains(&Item::Lumber));
+        assert!(!items.contains(&Item::Planks) && !items.contains(&Item::BirchPlanks));
+    }
 
     fn click(state: &mut Catalog, placement: Placement, authorized: bool, target: Target) {
         let [x, y, w, h] = state

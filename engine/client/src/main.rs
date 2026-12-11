@@ -71,6 +71,14 @@ use crate::{
 };
 
 const TITLE: &str = "Native Sandbox · Mineral Courtyard";
+fn lookup_tab(key: KeyCode) -> Option<hud::lookup::Tab> {
+    match key {
+        KeyCode::KeyR => Some(hud::lookup::Tab::Obtain),
+        KeyCode::KeyU => Some(hud::lookup::Tab::Uses),
+        _ => None,
+    }
+}
+
 const SURVIVAL_TITLE: &str = "Native Sandbox · Survival prototype";
 const DEFAULT_SEED: u64 = 1122;
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
@@ -2164,13 +2172,8 @@ impl App {
             }
             KeyCode::F4 if survival => {
                 if self.game.is_stone_age() {
-                    let topic = if self.modifiers.shift_key() {
-                        self.aimed_lookup()
-                    } else {
-                        self.held_items()[0].map(|item| (item.into(), hud::lookup::Tab::Uses))
-                    };
-                    if let Some((item, tab)) = topic {
-                        self.open_pack_lookup(item, tab);
+                    if let Some(item) = self.held_items()[0] {
+                        self.open_pack_lookup(item, hud::lookup::Tab::Uses);
                     } else {
                         self.recipes_open = true;
                         self.recipe = hud::STATUS_PAGE;
@@ -2487,10 +2490,9 @@ impl App {
         }
     }
 
-    fn aimed_lookup(&self) -> Option<(hud::lookup::Topic, hud::lookup::Tab)> {
+    fn aimed_lookup(&self) -> Option<hud::lookup::Topic> {
         use engine_core::content::*;
         use engine_core::guide::CampStation;
-        use hud::lookup::Tab;
         let hit = self.game.aim()?;
         let state = self.game.world().block(hit.block)?;
         let camp = match state {
@@ -2500,21 +2502,19 @@ impl App {
             _ => None,
         };
         if let Some(camp) = camp {
-            return Some((hud::lookup::Topic::Camp(camp), Tab::Uses));
+            return Some(hud::lookup::Topic::Camp(camp));
         }
-        let (item, tab) = match state {
-            state if kiln_core(state).is_some() => (Item::KilnCore, Tab::Uses),
-            CRAFTING_TABLE => (Item::CraftingTable, Tab::Uses),
-            FARM_TABLE => (Item::FarmTable, Tab::Uses),
-            STONE_MORTAR => (Item::StoneMortar, Tab::Uses),
-            FURNACE => (Item::Furnace, Tab::Uses),
-            state if is_cutting_board(state) => (Item::CuttingBoard, Tab::Uses),
-            CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_COVER | CHARCOAL_EXPOSED => {
-                (Item::Charcoal, Tab::Obtain)
-            }
+        let item = match state {
+            state if kiln_core(state).is_some() => Item::KilnCore,
+            CRAFTING_TABLE => Item::CraftingTable,
+            FARM_TABLE => Item::FarmTable,
+            STONE_MORTAR => Item::StoneMortar,
+            FURNACE => Item::Furnace,
+            state if is_cutting_board(state) => Item::CuttingBoard,
+            CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_COVER | CHARCOAL_EXPOSED => Item::Charcoal,
             _ => return None,
         };
-        Some((item.into(), tab))
+        Some(item.into())
     }
 
     fn open_pack_lookup(&mut self, item: impl Into<hud::lookup::Topic>, tab: hud::lookup::Tab) {
@@ -2532,12 +2532,12 @@ impl App {
         }
     }
 
-    fn pointed_lookup_item(&self, station: CraftingStation) -> Option<Item> {
+    fn pointed_lookup_topic(&self, station: CraftingStation) -> Option<hud::lookup::Topic> {
         let (cursor, window) = self.cursor.zip(self.window.as_ref())?;
         let size = window.renderer.size();
         if let Some(item) =
             self.lookup
-                .item_at(hud::lookup_placement(size, station), station, cursor)
+                .topic_at(hud::lookup_placement(size, station), station, cursor)
         {
             return Some(item);
         }
@@ -2548,7 +2548,7 @@ impl App {
                 cursor,
             )
         {
-            return Some(item);
+            return Some(item.into());
         }
         let mode = self.game.survival()?;
         let crafting = mode.crafting();
@@ -2580,7 +2580,7 @@ impl App {
                 .flatten(),
             _ => None,
         };
-        item.map(|stack| stack.item)
+        item.map(|stack| stack.item.into())
     }
 
     fn lookup_key(&mut self, key: KeyCode) -> bool {
@@ -2588,6 +2588,13 @@ impl App {
             return false;
         }
         let Some(station) = self.inventory else {
+            if self.game.survival().is_some()
+                && let Some(tab) = lookup_tab(key)
+                && let Some(topic) = self.aimed_lookup()
+            {
+                self.open_pack_lookup(topic, tab);
+                return true;
+            }
             return false;
         };
         match key {
@@ -2600,16 +2607,10 @@ impl App {
                 }
             }
             KeyCode::KeyR | KeyCode::KeyU => {
-                if let Some(item) = self.pointed_lookup_item(station) {
+                if let Some(item) = self.pointed_lookup_topic(station) {
                     self.lookup.sync(&self.game);
-                    self.lookup.open(
-                        item,
-                        if key == KeyCode::KeyR {
-                            hud::lookup::Tab::Obtain
-                        } else {
-                            hud::lookup::Tab::Uses
-                        },
-                    );
+                    self.lookup
+                        .open(item, lookup_tab(key).expect("lookup shortcut"));
                 }
             }
             _ => return false,
@@ -2618,6 +2619,7 @@ impl App {
     }
 
     fn open_inventory(&mut self, station: CraftingStation) {
+        self.catalog.stone_age = self.game.is_stone_age();
         self.return_to_capture = self.input.captured;
         self.set_capture(false);
         self.inventory = Some(station);

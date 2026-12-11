@@ -1127,11 +1127,38 @@ impl CraftingInventory {
         station: CraftingStation,
         recipe: usize,
     ) -> Result<(), &'static str> {
-        let entry = guide_entries(self.stone_age)
-            .into_iter()
-            .nth(recipe)
+        let entries = guide_entries(self.stone_age);
+        let entry = entries
+            .get(recipe)
             .filter(|entry| entry.transfer_for(station) == Some(recipe))
             .ok_or("这个工位无法填充该配方")?;
+        let mut failure = "背包材料不足";
+        for (index, candidate) in std::iter::once((recipe, entry)).chain(
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != recipe),
+        ) {
+            if candidate.transfer_for(station) != Some(index)
+                || !(index == recipe || entry.shares_grid_family(candidate))
+            {
+                continue;
+            }
+            match self.try_fill_recipe(bag, station, candidate) {
+                Ok(()) => return Ok(()),
+                Err(error) if error != "背包材料不足" => failure = error,
+                Err(_) => {}
+            }
+        }
+        Err(failure)
+    }
+
+    fn try_fill_recipe(
+        &mut self,
+        bag: &mut Inventory,
+        station: CraftingStation,
+        entry: &Entry,
+    ) -> Result<(), &'static str> {
         let grid = entry.grid.expect("transferable recipe has a grid");
         let output = entry
             .parts
@@ -1570,6 +1597,65 @@ fn click(entry: &mut Option<Stack>, cursor: &mut Option<Stack>, right: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn guide_transfer_keeps_handle_material_through_the_finished_order() {
+        let station = CraftingStation::Table(BlockPosition([0; 3]));
+        let recipe = guide_entries(true)
+            .into_iter()
+            .filter(|rule| rule.gets(Item::StoneAxe))
+            .find_map(|rule| rule.transfer_for(station))
+            .unwrap();
+        let mut limits = Vec::new();
+        for species in WoodSpecies::ALL {
+            let mut crafting = CraftingInventory::default();
+            crafting.begin_stone_age();
+            let mut bag = Inventory::default();
+            for stack in [
+                Stack::new(Item::Pebble, 3),
+                Stack::new(Item::GrassCord, 1),
+                Stack::new(Item::Stick, 1).with_wood_species(species),
+            ] {
+                assert_eq!(bag.deposit(stack), 0);
+            }
+            crafting
+                .apply(&mut bag, None, station, SlotAction::FillRecipe(recipe))
+                .unwrap();
+            assert!(crafting.grid().iter().flatten().any(|stack| stack.item == Item::Stick && stack.wood_species() == Some(species)));
+            let mut order = BenchWork::submit_at(station, &mut crafting, false).unwrap();
+            for _ in 0..order.duration() {
+                order.tick();
+            }
+            let result = order.output.expect("stone axe ready after one order");
+            assert_eq!(result.item, Item::StoneAxe);
+            assert_eq!(result.wood_species(), Some(species));
+            limits.push(result.max_durability().unwrap());
+        }
+        assert_ne!(limits[0], limits[1]);
+    }
+
+    #[test]
+    fn grouped_bowl_transfer_uses_an_available_material_variant() {
+        let station = CraftingStation::Player;
+        let mut craft = CraftingInventory::default();
+        craft.begin_stone_age();
+        let recipe = guide_entries(true)
+            .into_iter()
+            .filter(|rule| rule.gets(Item::Bowl))
+            .find_map(|rule| rule.transfer_for(station))
+            .unwrap();
+        let mut bag = Inventory::default();
+        assert_eq!(bag.deposit(Stack::new(Item::StrippedBirchLog, 1)), 0);
+        assert_eq!(bag.deposit(Stack::new(Item::StoneKnife, 1)), 0);
+        craft
+            .apply(&mut bag, None, station, SlotAction::FillRecipe(recipe))
+            .unwrap();
+        assert_eq!(craft.result(station), Some(Stack::new(Item::Bowl, 2)));
+        assert_eq!(
+            craft.grid()[0].map(|stack| stack.item),
+            Some(Item::StrippedBirchLog)
+        );
+    }
+
     #[test]
     fn recipe_fill_moves_materials_as_one_transaction() {
         let station = CraftingStation::Table(BlockPosition([0; 3]));

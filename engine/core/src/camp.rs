@@ -702,6 +702,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     );
     fire.note = "在有支撑的地面堆木棍，放引火料后用引火具点燃。";
     fire.camp_stations = &[CampStation::Fire, CampStation::Rack, CampStation::Pot];
+    fire.starts_campfire = true;
     entries.push(fire);
 
     let rack = Part::one(Station, Item::CookingRack, 1);
