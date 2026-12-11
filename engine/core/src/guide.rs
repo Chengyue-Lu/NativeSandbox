@@ -207,15 +207,27 @@ impl Entry {
     pub fn transfer_for(&self, station: crate::CraftingStation) -> Option<usize> {
         let grid = self.grid?;
         let compatible = match station {
-            crate::CraftingStation::Player | crate::CraftingStation::Table(_) => {
-                self.is_grid_crafting() && grid.edge <= station.edge()
+            crate::CraftingStation::Player
+            | crate::CraftingStation::Table(_)
+            | crate::CraftingStation::AdvancedTable(_) => {
+                self.is_grid_crafting()
+                    && grid.edge <= station.edge()
+                    && (matches!(station, crate::CraftingStation::AdvancedTable(_))
+                        || !self.parts.iter().any(|part| {
+                            part.role == Role::Station && part.items == [Item::AdvancedWorkbench]
+                        }))
             }
-            crate::CraftingStation::Mortar(_) => {
+            crate::CraftingStation::Mortar(_) | crate::CraftingStation::WaterMill(_) => {
+                let item = if matches!(station, crate::CraftingStation::WaterMill(_)) {
+                    Item::WaterMill
+                } else {
+                    Item::StoneMortar
+                };
                 grid.edge == station.edge()
                     && self
                         .parts
                         .iter()
-                        .any(|part| part.role == Role::Station && part.items == [Item::StoneMortar])
+                        .any(|part| part.role == Role::Station && part.items == [item])
             }
             _ => false,
         };
@@ -283,6 +295,7 @@ pub fn entries(stone_age: bool, smelter: Option<crate::SmelterModule>) -> Vec<En
         crate::kiln::guide_entries(&mut entries);
         crate::charcoal::guide_entries(&mut entries);
         crate::sieve::guide_entries(&mut entries);
+        crate::farmstead::guide_entries(&mut entries);
     }
     entries
 }
@@ -434,15 +447,29 @@ mod tests {
                     .find(|part| part.role == Role::Product)
                     .unwrap();
                 let origin = BlockPosition([0; 3]);
+                let worksite = recipe.parts.iter().find(|part| part.role == Role::Station);
                 for station in [
                     CraftingStation::Player,
                     CraftingStation::Table(origin),
+                    CraftingStation::AdvancedTable(origin),
                     CraftingStation::Mortar(origin),
+                    CraftingStation::WaterMill(origin),
                 ] {
                     let fits = match station {
-                        CraftingStation::Player => recipe.is_grid_crafting() && grid.edge == 2,
-                        CraftingStation::Table(_) => recipe.is_grid_crafting(),
-                        _ => !recipe.is_grid_crafting(),
+                        CraftingStation::Player => {
+                            recipe.is_grid_crafting() && grid.edge == 2 && worksite.is_none()
+                        }
+                        CraftingStation::Table(_) => {
+                            recipe.is_grid_crafting() && worksite.is_none()
+                        }
+                        CraftingStation::AdvancedTable(_) => recipe.is_grid_crafting(),
+                        CraftingStation::Mortar(_) => {
+                            worksite.is_some_and(|part| part.items == [Item::StoneMortar])
+                        }
+                        CraftingStation::WaterMill(_) => {
+                            worksite.is_some_and(|part| part.items == [Item::WaterMill])
+                        }
+                        _ => unreachable!(),
                     };
                     assert_eq!(
                         recipe.transfer_for(station),

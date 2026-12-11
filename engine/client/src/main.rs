@@ -2935,7 +2935,9 @@ impl App {
         self.recipes_open = false;
         let worksite = match station {
             CraftingStation::Table(_) => Some(Item::CraftingTable),
+            CraftingStation::AdvancedTable(_) => Some(Item::AdvancedWorkbench),
             CraftingStation::Mortar(_) => Some(Item::StoneMortar),
+            CraftingStation::WaterMill(_) => Some(Item::WaterMill),
             _ => None,
         };
         if let Some(item) = worksite {
@@ -4241,6 +4243,9 @@ fn choose_use(
         match block {
             Some(
                 CRAFTING_TABLE
+                | engine_core::content::ADVANCED_WORKBENCH
+                    ..=engine_core::content::ADVANCED_WORKBENCH_WEST
+                | engine_core::content::WATER_MILL..=engine_core::content::WATER_MILL_Z
                 | OUTPUT_BIN
                 | WOODEN_BOX
                 | engine_core::content::GRAIN_CABINET..=engine_core::content::GRAIN_CABINET_WEST
@@ -4251,6 +4256,21 @@ fn choose_use(
                 | SIGNAL_SWITCH_ON,
             ) => {
                 return (Hand::Main, HeldUse::Interact);
+            }
+            Some(state)
+                if engine_core::farmstead::is_waterwheel(state)
+                    || matches!(
+                        state,
+                        engine_core::content::WOODEN_WATER_VALVE
+                            ..=engine_core::content::WOODEN_WATER_VALVE_OPEN_Z
+                    ) =>
+            {
+                let hand = if held[0].is_none() && held[1].is_some() {
+                    Hand::Off
+                } else {
+                    Hand::Main
+                };
+                return (hand, HeldUse::Interact);
             }
             Some(HOPPER) => {
                 let hand = if held[0].is_none() && held[1].is_some() {

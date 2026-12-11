@@ -401,6 +401,15 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::CHICKEN_NEST | block::CHICKEN_NEST_WITH_EGG => "鸡窝",
         block::SHELTER_POST..=block::SHELTER_ROOF_LAST => "折叠木棚",
         state if block::is_grain_cabinet(state) => "储粮柜",
+        state if block::is_advanced_workbench(state) => "高级工作台",
+        state if engine_core::farmstead::is_waterwheel(state) => "木水轮",
+        block::SHORT_AXLE | block::SHORT_AXLE_Z => "短轴",
+        state if block::is_water_mill(state) => "水力石磨",
+        block::WOODEN_WATER_TANK => "木蓄水箱",
+        block::WOODEN_FLUME..=block::WOODEN_FLUME_WEST => "木渠",
+        block::WOODEN_WATER_PIPE..=block::WOODEN_WATER_PIPE_Y => "木水管",
+        block::WOODEN_WATER_VALVE..=block::WOODEN_WATER_VALVE_OPEN_Z => "木水阀",
+        block::WOODEN_SPRINKLER..=block::WOODEN_SPRINKLER_WEST => "木喷头",
         block::LEAVES => "橡树树叶",
         block::BIRCH_LEAVES => "白桦树叶",
         block::SPRUCE_LEAVES => "云杉树叶",
@@ -831,7 +840,7 @@ impl PackLayout {
             let portable = station == CraftingStation::Player;
             let (grid_left, grid_top, result_left) = match station {
                 CraftingStation::Player => (196, 36, 308),
-                CraftingStation::Table(_) => {
+                CraftingStation::Table(_) | CraftingStation::AdvancedTable(_) => {
                     let grid_width = 2 * pitch + Self::PLAYER_SLOT;
                     let left = (self.width as usize - grid_width) / 2;
                     (left, 30, left + grid_width + 30)
@@ -4168,7 +4177,10 @@ impl Canvas {
             let result = work.result(station);
             (result, result.is_some() && bench_preview.is_some())
         };
-        let order_x = if matches!(station, CraftingStation::Table(_)) {
+        let order_x = if matches!(
+            station,
+            CraftingStation::Table(_) | CraftingStation::AdvancedTable(_)
+        ) {
             layout.slot(station, InventorySlot::Grid(0))[0]
         } else {
             x + 193.0 * s

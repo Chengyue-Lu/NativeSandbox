@@ -12,9 +12,11 @@ use crate::{
 pub enum CraftingStation {
     Player,
     Table(BlockPosition),
+    AdvancedTable(BlockPosition),
     // Identifies an order saved before the original farm table was retired.
     FarmTable(BlockPosition),
     Mortar(BlockPosition),
+    WaterMill(BlockPosition),
     Chest(BlockPosition),
     WoodenBox(BlockPosition),
     GrainCabinet(BlockPosition),
@@ -27,14 +29,20 @@ impl CraftingStation {
     pub fn bench(at: BlockPosition, state: BlockState) -> Option<Self> {
         match state {
             CRAFTING_TABLE => Some(Self::Table(at)),
+            state if crate::content::is_advanced_workbench(state) => Some(Self::AdvancedTable(at)),
             STONE_MORTAR => Some(Self::Mortar(at)),
+            state if crate::content::is_water_mill(state) => Some(Self::WaterMill(at)),
             _ => None,
         }
     }
 
     pub fn bench_position(self) -> Option<BlockPosition> {
         match self {
-            Self::Table(at) | Self::FarmTable(at) | Self::Mortar(at) => Some(at),
+            Self::Table(at)
+            | Self::AdvancedTable(at)
+            | Self::FarmTable(at)
+            | Self::Mortar(at)
+            | Self::WaterMill(at) => Some(at),
             _ => None,
         }
     }
@@ -80,9 +88,9 @@ impl CraftingStation {
 
     pub fn edge(self) -> usize {
         match self {
-            Self::Mortar(_) => 1,
+            Self::Mortar(_) | Self::WaterMill(_) => 1,
             Self::Player => 2,
-            Self::Table(_) | Self::FarmTable(_) => 3,
+            Self::Table(_) | Self::AdvancedTable(_) | Self::FarmTable(_) => 3,
             Self::Chest(_)
             | Self::WoodenBox(_)
             | Self::GrainCabinet(_)
@@ -143,6 +151,21 @@ pub struct CraftingInventory {
     carve_bowl: bool,
 }
 
+fn requires_advanced_bench(item: Item) -> bool {
+    matches!(
+        item,
+        Item::WoodenWaterwheel
+            | Item::ShortAxle
+            | Item::WaterMill
+            | Item::WoodenWaterTank
+            | Item::WoodenFlume
+            | Item::WoodenWaterPipe
+            | Item::WoodenWaterValve
+            | Item::WoodenSprinkler
+            | Item::WaterwheelBuckets
+    )
+}
+
 fn is_false(stone_age: &bool) -> bool {
     !stone_age
 }
@@ -164,6 +187,10 @@ pub struct BenchWork {
     farm: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     mortar: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    advanced: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    water_mill: bool,
 }
 
 pub(crate) fn work_ticks(item: Item) -> u16 {
@@ -176,7 +203,7 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         | Item::GrassFiber => 40,
         Item::OutputBin | Item::StrawBed | Item::StoneMortar => 120,
         Item::FarmTable => 120, // Duration of an order saved before retirement.
-        Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox => 80,
+        Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox | Item::AdvancedWorkbench => 80,
         Item::Seeds | Item::SeedBag => 40,
         Item::Cup | Item::Bowl => 80,
         Item::WetAdobe | Item::WetBrick => 80,
@@ -192,6 +219,8 @@ impl BenchWork {
             None => CraftingStation::Player,
             Some(at) if self.mortar => CraftingStation::Mortar(at),
             Some(at) if self.farm => CraftingStation::FarmTable(at),
+            Some(at) if self.advanced => CraftingStation::AdvancedTable(at),
+            Some(at) if self.water_mill => CraftingStation::WaterMill(at),
             Some(at) => CraftingStation::Table(at),
         }
     }
@@ -243,6 +272,8 @@ impl BenchWork {
             cup_return,
             farm: false,
             mortar: matches!(station, CraftingStation::Mortar(_)),
+            advanced: matches!(station, CraftingStation::AdvancedTable(_)),
+            water_mill: matches!(station, CraftingStation::WaterMill(_)),
         })
     }
 
@@ -445,8 +476,13 @@ impl BenchWork {
     }
 
     pub fn valid(&self) -> bool {
-        !(self.farm && self.mortar)
-            && (self.position.is_some() || !(self.farm || self.mortar))
+        [self.farm, self.mortar, self.advanced, self.water_mill]
+            .into_iter()
+            .filter(|&typed| typed)
+            .count()
+            <= 1
+            && (self.position.is_some()
+                || !(self.farm || self.mortar || self.advanced || self.water_mill))
             && self.inputs.is_stone_age()
             && self.inputs.valid()
             && self.result.valid()
@@ -710,7 +746,47 @@ const T0_PATTERNS: &[GridRecipe] = &[
         Item::StoneFishingSpear,
         1,
     ),
+    sample(
+        &[b"ppp", b"r&r", b"p p"],
+        Item::Lumber,
+        Item::AdvancedWorkbench,
+        1,
+    ),
+    sample(
+        &[b"p|p", b"|&|", b"p|p"],
+        Item::Lumber,
+        Item::WoodenWaterwheel,
+        1,
+    ),
     sample(&[b"##", b"& "], Item::Lumber, Item::CuttingBoard, 1),
+    sample(&[b"p|p"], Item::Lumber, Item::ShortAxle, 1),
+    sample(&[b" r ", b"p|p", b"ppp"], Item::Lumber, Item::WaterMill, 1),
+    sample(
+        &[b"p p", b"p&p", b"ppp"],
+        Item::Lumber,
+        Item::WoodenWaterTank,
+        1,
+    ),
+    sample(&[b"p p", b"p|p"], Item::Lumber, Item::WoodenFlume, 3),
+    sample(
+        &[b"ppp", b"| |", b"ppp"],
+        Item::Lumber,
+        Item::WoodenWaterPipe,
+        6,
+    ),
+    sample(
+        &[b"p p", b"|&|", b"p p"],
+        Item::Lumber,
+        Item::WoodenWaterValve,
+        1,
+    ),
+    sample(
+        &[b" p ", b"|&|", b" p "],
+        Item::Lumber,
+        Item::WoodenSprinkler,
+        1,
+    ),
+    sample(&[b"p&p", b"p p"], Item::Lumber, Item::WaterwheelBuckets, 1),
     sample(&[b"###", b"| |"], Item::Lumber, Item::SieveFrame, 1),
     sample(&[b"|#|", b"|#|"], Item::Lumber, Item::WoodFence, 3),
     sample(&[b"#|#", b"#|#"], Item::Lumber, Item::FenceGate, 1),
@@ -750,7 +826,9 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         let edge = if rule.fits(2) { 2 } else { 3 };
         let grid = rule.grid(edge);
         let duration = stone_age.then(|| work_ticks(rule.output.item));
-        let mut entry = guide::grid_entry("Crafting", grid, rule.output, None, duration);
+        let worksite = requires_advanced_bench(rule.output.item).then_some(Item::AdvancedWorkbench);
+        let mut entry = guide::grid_entry("Crafting", grid, rule.output, worksite, duration);
+        entry.method = guide::Method::Crafting;
         if stone_age && rule.output.item == Item::Stick {
             entry.note = "加工一块木材得到两根同树种木棍。工具保留，完工耗一点耐久。";
         }
@@ -791,6 +869,13 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             Grid { cells, edge: 1 },
             Stack::new(MORTAR_OUTPUT, 1),
             Some(Item::StoneMortar),
+            Some(work_ticks(MORTAR_OUTPUT)),
+        ));
+        entries.push(guide::grid_entry(
+            "Watermill wheat",
+            Grid { cells, edge: 1 },
+            Stack::new(MORTAR_OUTPUT, 1),
+            Some(Item::WaterMill),
             Some(work_ticks(MORTAR_OUTPUT)),
         ));
     }
@@ -915,7 +1000,10 @@ impl CraftingInventory {
         if matches!(station, CraftingStation::FarmTable(_)) {
             return None;
         }
-        if matches!(station, CraftingStation::Mortar(_)) {
+        if matches!(
+            station,
+            CraftingStation::Mortar(_) | CraftingStation::WaterMill(_)
+        ) {
             return (self.stone_age
                 && self.grid[0].is_some_and(|stack| stack.item == MORTAR_INPUT)
                 && self.grid[1..].iter().all(Option::is_none))
@@ -953,7 +1041,9 @@ impl CraftingInventory {
         let shaped = patterns
             .iter()
             .find(|recipe| {
-                recipe.rows.len() == height
+                (!requires_advanced_bench(recipe.output.item)
+                    || matches!(station, CraftingStation::AdvancedTable(_)))
+                    && recipe.rows.len() == height
                     && recipe.rows[0].len() == width
                     && [false, true].into_iter().any(|mirror| {
                         recipe.rows.iter().enumerate().all(|(y, row)| {

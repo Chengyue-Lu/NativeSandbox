@@ -530,10 +530,10 @@ pub fn status_icon(kind: engine_core::StatusKind) -> Option<u32> {
 pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
     let state = if state == engine_core::content::WOODEN_BOX {
         PLANKS
-    } else if engine_core::content::is_grain_cabinet(state) {
-        engine_core::content::GRAIN_CABINET
+    } else if engine_core::farmstead::is_waterwheel(state) {
+        engine_core::content::WOODEN_WATERWHEEL
     } else {
-        state
+        engine_core::content::oriented_farm_model(state).unwrap_or(state)
     };
     let state = if state <= MAX_MATERIAL_STATE {
         state

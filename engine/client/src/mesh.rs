@@ -51,6 +51,8 @@ impl Voxel for Cell {
                 | OUTPUT_BIN
                 | content::WOODEN_BOX
                 | content::GRAIN_CABINET..=content::GRAIN_CABINET_WEST
+                | content::ADVANCED_WORKBENCH..=content::ADVANCED_WORKBENCH_WEST
+                | content::WOODEN_WATERWHEEL..=content::WOODEN_SPRINKLER_WEST
                 | FIRE
                 | WILD_GRASS
                 | FERN
@@ -1272,7 +1274,11 @@ fn add_special_geometry(
                         || content::is_butcher_rack(block)
                         || content::is_trough(block)
                         || content::is_chicken_nest(block)
-                        || content::is_grain_cabinet(block)
+                        || content::oriented_farm_model(block).is_some()
+                        || matches!(
+                            block,
+                            content::WOODEN_WATERWHEEL | content::WOODEN_WATERWHEEL_Z
+                        )
                         || engine_core::shelter::is_part(block)
                         || content::placed_cup_item(block).is_some()
                         || engine_core::fence::is_fence(block)
@@ -1355,23 +1361,57 @@ fn add_special_geometry(
                         block if engine_core::shelter::is_part(block) => {
                             shelter_geometry(vertices, base, block);
                         }
-                        block if content::is_grain_cabinet(block) => {
-                            static MODEL: OnceLock<Vec<Vertex>> = OnceLock::new();
-                            let model = MODEL.get_or_init(|| {
-                                let model = content::GRAIN_CABINET;
+                        content::WOODEN_WATERWHEEL | content::WOODEN_WATERWHEEL_Z => {
+                            waterwheel_geometry(
+                                vertices,
+                                base,
+                                special == content::WOODEN_WATERWHEEL_Z,
+                            );
+                        }
+                        block if content::oriented_farm_model(block).is_some() => {
+                            static CABINET: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static BENCH: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static AXLE: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static MILL: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static TANK: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static FLUME: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static PIPE: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static VALVE: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static SPRINKLER: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            let state = content::oriented_farm_model(block).unwrap();
+                            let cache = match state {
+                                content::GRAIN_CABINET => &CABINET,
+                                content::SHORT_AXLE => &AXLE,
+                                content::WATER_MILL => &MILL,
+                                content::WOODEN_WATER_TANK => &TANK,
+                                content::WOODEN_FLUME => &FLUME,
+                                content::WOODEN_WATER_PIPE => &PIPE,
+                                content::WOODEN_WATER_VALVE => &VALVE,
+                                content::WOODEN_SPRINKLER => &SPRINKLER,
+                                _ => &BENCH,
+                            };
+                            let model = cache.get_or_init(|| {
                                 bound_model_or_box(
-                                    model,
-                                    surface_layer(model, [0, 1, 0], false),
+                                    state,
+                                    surface_layer(state, [0, 1, 0], false),
                                     [0.0; 3],
                                     [1.0; 3],
                                 )
                             });
-                            let facing = block - content::GRAIN_CABINET;
+                            let mut facing = block - state;
+                            if state == content::WOODEN_WATER_VALVE {
+                                facing %= 2;
+                            }
                             vertices.extend(model.iter().map(|vertex| {
-                                let [x, y, z] = vertex.position;
+                                let [mut x, mut y, z] = vertex.position;
+                                if block == content::WOODEN_WATER_PIPE_Y {
+                                    (x, y) = (1.0 - y, x);
+                                }
                                 let (x, z) = match facing {
                                     1 => (1.0 - z, x),
-                                    2 => (1.0 - x, 1.0 - z),
+                                    2 if block != content::WOODEN_WATER_PIPE_Y => {
+                                        (1.0 - x, 1.0 - z)
+                                    }
                                     3 => (z, 1.0 - x),
                                     _ => (x, z),
                                 };
@@ -3264,6 +3304,28 @@ pub(crate) fn bound_model_or_box(
         cuboid(&mut vertices, min, max, |_| true, |_| layer);
         vertices
     }
+}
+
+fn waterwheel_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], turn: bool) {
+    static WHEEL: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let mesh = WHEEL.get_or_init(|| {
+        let model = serde_json::from_slice(visual_bytes!(
+            "models/t1/first_route/wooden_waterwheel/assembled.json"
+        ))
+        .expect("authored three-block waterwheel model");
+        block_model_geometry(model)
+    });
+    let layer = crate::materials::face_layer(content::WOODEN_WATERWHEEL, 0);
+    vertices.extend(mesh.iter().map(|vertex| {
+        let [x, y, z] = vertex.position;
+        let z = z - 1.0;
+        let (x, z) = if turn { (1.0 - z, x) } else { (x, z) };
+        Vertex {
+            position: [base[0] + x, base[1] + y - 1.0, base[2] + z],
+            layer,
+            ..*vertex
+        }
+    }));
 }
 
 fn shelter_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {

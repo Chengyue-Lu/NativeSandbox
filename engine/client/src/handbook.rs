@@ -22,16 +22,25 @@ pub(crate) enum Chapter {
     StoneAge,
     Crops,
     Farming,
+    Artisan,
 }
 
 impl Chapter {
-    const ALL: [Self; 4] = [Self::Start, Self::StoneAge, Self::Crops, Self::Farming];
+    const ALL: [Self; 5] = [
+        Self::Start,
+        Self::StoneAge,
+        Self::Crops,
+        Self::Farming,
+        Self::Artisan,
+    ];
 
     fn visible(progress: &StoneAgeProgress) -> &'static [Self] {
-        if progress.complete() {
+        if progress.farming_complete() {
             &Self::ALL
+        } else if progress.complete() {
+            &Self::ALL[..4]
         } else {
-            &Self::ALL[..Self::ALL.len() - 1]
+            &Self::ALL[..3]
         }
     }
 
@@ -41,6 +50,7 @@ impl Chapter {
             Self::StoneAge => "T0 石器时代",
             Self::Crops => "农作物",
             Self::Farming => "T1 农耕",
+            Self::Artisan => "T2 匠作",
         }
     }
 }
@@ -804,9 +814,9 @@ impl Layout {
         let s = self.scale;
         [
             x + 8.0 * s,
-            y + (14.0 + index as f32 * 42.0) * s,
+            y + (14.0 + index as f32 * 36.0) * s,
             w - 16.0 * s,
-            33.0 * s,
+            30.0 * s,
         ]
     }
 
@@ -1014,6 +1024,9 @@ pub(crate) fn click_at(
             .find_map(|(i, task)| inside(layout.graduation(i), cursor).then_some(task))
     {
         return Click::Task(task);
+    }
+    if view.chapter == Chapter::Artisan {
+        return Click::None;
     }
     if inside(layout.filter(), cursor) && view.chapter != Chapter::Farming {
         return Click::Filter;
@@ -1803,6 +1816,8 @@ pub(crate) fn screen(
     } else if view.chapter == Chapter::Farming {
         let (done, total) = farming::graduation_progress(progress);
         ("T2 交接", done, total)
+    } else if view.chapter == Chapter::Artisan {
+        ("工坊准备", 3, 3)
     } else {
         let tasks = NODES.iter().filter(|node| node.chapter == view.chapter);
         (
@@ -1863,6 +1878,16 @@ pub(crate) fn screen(
         intro(&mut canvas, &layout, view, progress, cursor);
     } else if view.chapter == Chapter::Farming {
         farming::draw(&mut canvas, &layout, view, progress, cursor, lookup);
+    } else if view.chapter == Chapter::Artisan {
+        let [bx, by, bw, _] = layout.board;
+        let left = bx + 20.0 * s;
+        canvas.text(left, by + 26.0 * s, "从农耕营地到工坊", ACTIVE);
+        wrapped(
+            &mut canvas,
+            [left, by + 52.0 * s, bw - 40.0 * s, 0.0],
+            "仓储、喷灌与水力工序已经走通。现有土地、仓房和水轮可继续使用。按实际工单选择矿料和燃料，也可以继续扩建农耕营地。",
+            TEXT,
+        );
     } else {
         button(
             &mut canvas,
@@ -1972,7 +1997,7 @@ pub(crate) fn screen(
         20.0 * s,
         layout.height - 24.0 * s,
         match view.chapter {
-            Chapter::Start => "[ ] 章节   Esc 返回",
+            Chapter::Start | Chapter::Artisan => "[ ] 章节   Esc 返回",
             Chapter::Farming if view.farming.modal_open() => "Esc 返回",
             Chapter::Farming if farming_field(game, progress).is_some() => {
                 "拖动空白处移动   滚轮缩放   M 定位田块   [ ] 章节"
@@ -2017,6 +2042,24 @@ mod tests {
         );
         assert_eq!(toasts.frame(now + duration), Some((KilnFired, 0.0, true)));
         assert!(toasts.frame(now + duration * 2).is_none());
+    }
+
+    #[test]
+    fn t2_chapter_uses_three_farm_milestones_and_needs_no_mining_record() {
+        let at = Some(BlockPosition([3, 2, 1]));
+        let mut saved = serde_json::to_value(StoneAgeProgress::default()).unwrap();
+        saved["checkpoints"] = serde_json::json!(1u64 << Task::TameAnimal as u8);
+        let mut progress: StoneAgeProgress = serde_json::from_value(saved).unwrap();
+        progress.first_fired_kiln = at;
+        progress.first_pottery = at;
+        progress.first_grain_storage = at;
+        progress.first_powered_product = at;
+        assert!(!Chapter::visible(&progress).contains(&Chapter::Artisan));
+        progress.first_sprinkler_delivery = at;
+        assert!(Chapter::visible(&progress).contains(&Chapter::Artisan));
+        let mut view = View::default();
+        view.select_chapter(Chapter::Artisan, &progress);
+        assert_eq!(view.chapter, Chapter::Artisan);
     }
 
     #[test]

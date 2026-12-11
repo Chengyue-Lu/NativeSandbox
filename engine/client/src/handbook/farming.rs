@@ -38,6 +38,9 @@ enum Proof {
     Harvest,
     Sow,
     Stock,
+    Bench,
+    Power,
+    Irrigation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,6 +208,9 @@ fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
         Proof::Harvest => Some(progress.first_harvest.is_some()),
         Proof::Sow => Some(progress.first_sown.is_some()),
         Proof::Stock => Some(progress.first_grain_storage.is_some()),
+        Proof::Bench => Some(progress.first_advanced_workbench.is_some()),
+        Proof::Power => Some(progress.first_powered_product.is_some()),
+        Proof::Irrigation => Some(progress.first_sprinkler_delivery.is_some()),
     }
 }
 
@@ -600,6 +606,15 @@ mod tests {
         );
         assert_eq!(view.farming.guide_target(&lookup, Tab::Uses), None);
         view.farming.apply(Pick::Card(NodeId::Mill));
+        assert_eq!(
+            view.farming.guide_target(&lookup, Tab::Obtain),
+            Some(Item::WaterMill)
+        );
+        assert_eq!(
+            view.farming.guide_target(&lookup, Tab::Uses),
+            Some(Item::WaterMill)
+        );
+        view.farming.apply(Pick::Card(NodeId::Sort));
         assert_eq!(view.farming.guide_target(&lookup, Tab::Obtain), None);
     }
 }

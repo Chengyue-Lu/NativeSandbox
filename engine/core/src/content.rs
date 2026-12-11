@@ -226,7 +226,58 @@ pub const SHELTER_ROOF: BlockState = SHELTER_POST + 8;
 pub const SHELTER_ROOF_LAST: BlockState = SHELTER_ROOF + 15;
 pub const GRAIN_CABINET: BlockState = SHELTER_ROOF_LAST + 1;
 pub const GRAIN_CABINET_WEST: BlockState = GRAIN_CABINET + 3;
-pub const LAST_BLOCK: BlockState = GRAIN_CABINET_WEST;
+pub const ADVANCED_WORKBENCH: BlockState = GRAIN_CABINET_WEST + 1;
+pub const ADVANCED_WORKBENCH_WEST: BlockState = ADVANCED_WORKBENCH + 3;
+pub const WOODEN_WATERWHEEL: BlockState = ADVANCED_WORKBENCH_WEST + 1;
+pub const WOODEN_WATERWHEEL_Z: BlockState = WOODEN_WATERWHEEL + 1;
+pub const WATERWHEEL_PART: BlockState = WOODEN_WATERWHEEL_Z + 1;
+pub const WATERWHEEL_PART_Z: BlockState = WATERWHEEL_PART + 1;
+pub const SHORT_AXLE: BlockState = WATERWHEEL_PART_Z + 1;
+pub const SHORT_AXLE_Z: BlockState = SHORT_AXLE + 1;
+pub const WATER_MILL: BlockState = SHORT_AXLE_Z + 1;
+pub const WATER_MILL_Z: BlockState = WATER_MILL + 1;
+pub const WOODEN_WATER_TANK: BlockState = WATER_MILL_Z + 1;
+pub const WOODEN_FLUME: BlockState = WOODEN_WATER_TANK + 1;
+pub const WOODEN_FLUME_WEST: BlockState = WOODEN_FLUME + 3;
+pub const WOODEN_WATER_PIPE: BlockState = WOODEN_FLUME_WEST + 1;
+pub const WOODEN_WATER_PIPE_Z: BlockState = WOODEN_WATER_PIPE + 1;
+pub const WOODEN_WATER_PIPE_Y: BlockState = WOODEN_WATER_PIPE + 2;
+pub const WOODEN_WATER_VALVE: BlockState = WOODEN_WATER_PIPE_Y + 1;
+pub const WOODEN_WATER_VALVE_Z: BlockState = WOODEN_WATER_VALVE + 1;
+pub const WOODEN_WATER_VALVE_OPEN: BlockState = WOODEN_WATER_VALVE_Z + 1;
+pub const WOODEN_WATER_VALVE_OPEN_Z: BlockState = WOODEN_WATER_VALVE_OPEN + 1;
+pub const WOODEN_SPRINKLER: BlockState = WOODEN_WATER_VALVE_OPEN_Z + 1;
+pub const WOODEN_SPRINKLER_WEST: BlockState = WOODEN_SPRINKLER + 3;
+pub const LAST_BLOCK: BlockState = WOODEN_SPRINKLER_WEST;
+
+pub const fn is_water_mill(state: BlockState) -> bool {
+    matches!(state, WATER_MILL | WATER_MILL_Z)
+}
+
+pub const fn is_advanced_workbench(state: BlockState) -> bool {
+    matches!(state, ADVANCED_WORKBENCH..=ADVANCED_WORKBENCH_WEST)
+}
+
+pub const fn oriented_farm_model(state: BlockState) -> Option<BlockState> {
+    if is_grain_cabinet(state) {
+        Some(GRAIN_CABINET)
+    } else if is_advanced_workbench(state) {
+        Some(ADVANCED_WORKBENCH)
+    } else if matches!(state, SHORT_AXLE | SHORT_AXLE_Z) {
+        Some(SHORT_AXLE)
+    } else if is_water_mill(state) {
+        Some(WATER_MILL)
+    } else {
+        match state {
+            WOODEN_WATER_TANK => Some(WOODEN_WATER_TANK),
+            WOODEN_FLUME..=WOODEN_FLUME_WEST => Some(WOODEN_FLUME),
+            WOODEN_WATER_PIPE..=WOODEN_WATER_PIPE_Y => Some(WOODEN_WATER_PIPE),
+            WOODEN_WATER_VALVE..=WOODEN_WATER_VALVE_OPEN_Z => Some(WOODEN_WATER_VALVE),
+            WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => Some(WOODEN_SPRINKLER),
+            _ => None,
+        }
+    }
+}
 
 pub const fn is_grain_cabinet(state: BlockState) -> bool {
     matches!(state, GRAIN_CABINET..=GRAIN_CABINET_WEST)
@@ -599,6 +650,34 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:grain_cabinet_east",
     "sandbox:grain_cabinet_south",
     "sandbox:grain_cabinet_west",
+    "sandbox:advanced_workbench",
+    "sandbox:advanced_workbench_east",
+    "sandbox:advanced_workbench_south",
+    "sandbox:advanced_workbench_west",
+    "sandbox:wooden_waterwheel",
+    "sandbox:wooden_waterwheel_z",
+    "sandbox:wooden_waterwheel_part",
+    "sandbox:wooden_waterwheel_part_z",
+    "sandbox:short_axle",
+    "sandbox:short_axle_z",
+    "sandbox:water_mill",
+    "sandbox:water_mill_z",
+    "sandbox:wooden_water_tank",
+    "sandbox:wooden_flume",
+    "sandbox:wooden_flume_east",
+    "sandbox:wooden_flume_south",
+    "sandbox:wooden_flume_west",
+    "sandbox:wooden_water_pipe",
+    "sandbox:wooden_water_pipe_z",
+    "sandbox:wooden_water_pipe_y",
+    "sandbox:wooden_water_valve",
+    "sandbox:wooden_water_valve_z",
+    "sandbox:wooden_water_valve_open",
+    "sandbox:wooden_water_valve_open_z",
+    "sandbox:wooden_sprinkler",
+    "sandbox:wooden_sprinkler_east",
+    "sandbox:wooden_sprinkler_south",
+    "sandbox:wooden_sprinkler_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -938,6 +1017,8 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         | BARREL
         | WOODEN_BOX
         | GRAIN_CABINET..=GRAIN_CABINET_WEST
+        | ADVANCED_WORKBENCH..=ADVANCED_WORKBENCH_WEST
+        | WOODEN_WATERWHEEL..=WOODEN_SPRINKLER_WEST
         | SIEVE_FRAME
         | SIEVE
         | BUTCHER_RACK..=HANGING_CHICKEN
@@ -1214,6 +1295,16 @@ items! {
     ChickenNest => ("sandbox:chicken_nest", Workstation),
     FoldingShelter => ("sandbox:folding_shelter", Building),
     GrainCabinet => ("sandbox:grain_cabinet", Container),
+    AdvancedWorkbench => ("sandbox:advanced_workbench", Workstation),
+    WoodenWaterwheel => ("sandbox:wooden_waterwheel", Workstation),
+    ShortAxle => ("sandbox:short_axle", Building),
+    WaterMill => ("sandbox:water_mill", Workstation),
+    WoodenWaterTank => ("sandbox:wooden_water_tank", Container),
+    WoodenFlume => ("sandbox:wooden_flume", Building),
+    WoodenWaterPipe => ("sandbox:wooden_water_pipe", Building),
+    WoodenWaterValve => ("sandbox:wooden_water_valve", Workstation),
+    WoodenSprinkler => ("sandbox:wooden_sprinkler", Workstation),
+    WaterwheelBuckets => ("sandbox:waterwheel_buckets", Material),
 }
 
 impl Item {
@@ -1388,6 +1479,16 @@ impl Item {
             Self::ChickenNest => "Chicken nest",
             Self::FoldingShelter => "Folding shelter",
             Self::GrainCabinet => "Grain cabinet",
+            Self::AdvancedWorkbench => "Advanced workbench",
+            Self::WoodenWaterwheel => "Wooden waterwheel",
+            Self::ShortAxle => "Short axle",
+            Self::WaterMill => "Water mill",
+            Self::WoodenWaterTank => "Wooden water tank",
+            Self::WoodenFlume => "Wooden flume",
+            Self::WoodenWaterPipe => "Wooden water pipe",
+            Self::WoodenWaterValve => "Wooden water valve",
+            Self::WoodenSprinkler => "Wooden sprinkler",
+            Self::WaterwheelBuckets => "Waterwheel buckets",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1525,6 +1626,15 @@ impl Item {
             Self::ChickenNest => Some(CHICKEN_NEST),
             Self::FoldingShelter => Some(SHELTER_POST),
             Self::GrainCabinet => Some(GRAIN_CABINET),
+            Self::AdvancedWorkbench => Some(ADVANCED_WORKBENCH),
+            Self::WoodenWaterwheel => Some(WOODEN_WATERWHEEL),
+            Self::ShortAxle => Some(SHORT_AXLE),
+            Self::WaterMill => Some(WATER_MILL),
+            Self::WoodenWaterTank => Some(WOODEN_WATER_TANK),
+            Self::WoodenFlume => Some(WOODEN_FLUME),
+            Self::WoodenWaterPipe => Some(WOODEN_WATER_PIPE),
+            Self::WoodenWaterValve => Some(WOODEN_WATER_VALVE),
+            Self::WoodenSprinkler => Some(WOODEN_SPRINKLER),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),

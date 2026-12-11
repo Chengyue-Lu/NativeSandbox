@@ -502,6 +502,12 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_grain_storage: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_advanced_workbench: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_powered_product: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_sprinkler_delivery: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_flint_ignition: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "is_zero")]
     intro_read: u16,
@@ -564,6 +570,13 @@ impl StoneAgeProgress {
         StoneAgeTask::T0_GRADUATION
             .into_iter()
             .all(|task| self.achieved(task))
+    }
+
+    pub fn farming_complete(&self) -> bool {
+        self.complete()
+            && self.first_grain_storage.is_some()
+            && self.first_powered_product.is_some()
+            && self.first_sprinkler_delivery.is_some()
     }
 
     pub fn achieved(&self, task: StoneAgeTask) -> bool {
@@ -730,6 +743,11 @@ pub struct Survival {
     smelter_module: Option<SmelterModule>,
     #[serde(flatten)]
     rules: WorldRules,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::farmstead::irrigation::Irrigation::empty"
+    )]
+    irrigation: crate::farmstead::irrigation::Irrigation,
     #[serde(default)]
     bins: Vec<OutputBin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -781,6 +799,7 @@ impl Survival {
             legacy_walked: None,
             smelter_module: None,
             rules: WorldRules::default(),
+            irrigation: Default::default(),
             bins: Vec::new(),
             hoppers: Vec::new(),
             vitals: Vitals::default(),
@@ -1567,6 +1586,11 @@ impl Survival {
                 )?;
                 if let Some(stack) = taken {
                     self.stone_age_progress.acquire(stack.item);
+                    if matches!(station, CraftingStation::WaterMill(_)) {
+                        self.stone_age_progress
+                            .first_powered_product
+                            .get_or_insert(at);
+                    }
                     if stack.item == Item::CrudeStoneTool {
                         self.stone_age_progress.first_tool.get_or_insert(at);
                     }
@@ -2137,6 +2161,35 @@ impl Survival {
             .binary_search_by_key(&target, |bin| bin.position)
             .ok()
             .map(|index| &self.bins[index])
+    }
+
+    pub fn farm_powered(&self, world: &World<DenseSection>, at: BlockPosition) -> bool {
+        crate::farmstead::powered_load(world, at, &self.irrigation.buckets)
+    }
+
+    pub fn irrigation_tank(&self, at: BlockPosition) -> Option<(u16, u16, bool)> {
+        let tank = self.irrigation.tank(at)?;
+        Some((
+            tank.amount,
+            crate::farmstead::irrigation::TANK_CAPACITY,
+            tank.supplied,
+        ))
+    }
+
+    pub fn sprinkler_active(&self, at: BlockPosition) -> bool {
+        self.irrigation.outlets.contains(&at)
+    }
+
+    pub fn wheel_buckets(&self, at: BlockPosition) -> bool {
+        self.irrigation.buckets.contains(&at)
+    }
+
+    pub(crate) fn valid_irrigation(
+        &self,
+        world: &World<DenseSection>,
+        tanks: &BTreeSet<BlockPosition>,
+    ) -> bool {
+        self.irrigation.valid(world, tanks)
     }
 
     pub fn output_bins(&self) -> &[OutputBin] {
@@ -3216,6 +3269,18 @@ impl Survival {
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<&'static str, &'static str> {
+        if crate::farmstead::is_waterwheel(state) {
+            let wheel = crate::farmstead::Waterwheel::from_part(world, block, state)
+                .ok_or("水轮结构尚未加载完整")?;
+            let edits = wheel.removal().ok_or("水轮超出建造范围")?;
+            self.rules.apply(world, changed, &edits);
+            let mut drops = vec![Stack::new(Item::WoodenWaterwheel, 1)];
+            if self.irrigation.buckets.remove(&wheel.center) {
+                drops.push(Stack::new(Item::WaterwheelBuckets, 1));
+            }
+            self.drop_harvest(block, state, drops);
+            return Ok("木水轮已拆下");
+        }
         if let Some(shelter) = crate::shelter::Shelter::from_part(block, state) {
             let edits = shelter.removal(world)?;
             self.rules.apply(world, changed, &edits);
@@ -3444,6 +3509,9 @@ impl Survival {
             Self::refresh_kiln_core(&mut self.rules, kiln, world, changed);
         }
         self.placed_logs.remove(&block);
+        if state == crate::content::WOODEN_WATER_TANK {
+            self.irrigation.remove_tank(block);
+        }
         self.seasonal_snow.remove(&block);
         self.crops.retain(|crop| crop.position != block);
         self.saplings.retain(|sapling| sapling.position != block);
@@ -3905,6 +3973,76 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
+        let state = world.block(hit.block).ok_or("No target within reach")?;
+        if let Some(next) = crate::farmstead::irrigation::toggled_valve(state) {
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: hit.block,
+                    state: next,
+                }],
+            );
+            return Ok(if next >= crate::content::WOODEN_WATER_VALVE_OPEN {
+                "水阀已打开"
+            } else {
+                "水阀已关闭"
+            });
+        }
+        if crate::farmstead::is_waterwheel(state) {
+            let wheel = crate::farmstead::Waterwheel::from_part(world, hit.block, state)
+                .ok_or("水轮结构尚未加载完整")?;
+            if self
+                .held(slot)
+                .is_some_and(|stack| stack.item == Item::WaterwheelBuckets)
+            {
+                if !self.irrigation.buckets.insert(wheel.center) {
+                    return Err("水轮已装提水斗");
+                }
+                Stack::take_from(self.held_mut(slot), 1);
+                return Ok("已安装提水斗");
+            }
+            if self.held(slot).is_none() && self.irrigation.buckets.contains(&wheel.center) {
+                if self
+                    .inventory
+                    .deposit(Stack::new(Item::WaterwheelBuckets, 1))
+                    != 0
+                {
+                    return Err("背包没有空位");
+                }
+                self.irrigation.buckets.remove(&wheel.center);
+                return Ok("已取下提水斗");
+            }
+            return Err("持提水斗安装，或空手取下");
+        }
+        if state == crate::content::WOODEN_WATER_TANK
+            && let Some(bucket) = self
+                .held(slot)
+                .filter(|stack| stack.item == Item::WoodenBucket)
+        {
+            use crate::farmstead::irrigation::TANK_CAPACITY;
+            let tank = self.irrigation.tank_mut(hit.block).ok_or("水箱未安装")?;
+            let held = u16::from(bucket.bucket_water());
+            let capacity = u16::from(crate::husbandry::CAPACITY);
+            // A nonempty bucket pours. An empty bucket takes at most one bucketful.
+            let value = if held != 0 {
+                let moved = held.min(TANK_CAPACITY - tank.amount);
+                if moved == 0 {
+                    return Err("水箱已满");
+                }
+                tank.amount += moved;
+                held - moved
+            } else {
+                let moved = tank.amount.min(capacity);
+                if moved == 0 {
+                    return Err("水箱无水");
+                }
+                tank.amount -= moved;
+                moved
+            };
+            *self.held_mut(slot) = Some(bucket.with_bucket_water(value as u8));
+            return Ok("已转移水量");
+        }
         if let Some(shelter) = world
             .block(hit.block)
             .and_then(|state| crate::shelter::Shelter::from_part(hit.block, state))
@@ -4356,6 +4494,32 @@ impl Survival {
         if held.item == Item::FarmTable {
             return Err("The old farm table cannot be placed");
         }
+        if held.item == Item::WoodenWaterwheel {
+            if hit.face != [0, 1, 0] || !world.block(hit.block).is_some_and(is_solid) {
+                return Err("把水轮放在实心顶面");
+            }
+            let bottom = offset(hit.block, 1).ok_or("水轮超出建造范围")?;
+            let wheel = crate::farmstead::Waterwheel::from_placement(bottom, player)
+                .ok_or("水轮超出建造范围")?;
+            let parts = wheel.edits().ok_or("水轮超出建造范围")?;
+            if parts.iter().any(|&edit| {
+                !world
+                    .block(edit.position)
+                    .is_some_and(|block| block == AIR || replaceable_vegetation(block))
+                    || !world.accepts_terrain_edit(edit)
+                    || player.overlaps(edit.position)
+                    || self
+                        .wildlife
+                        .animals()
+                        .iter()
+                        .any(|animal| animal.cell_at(tick) == edit.position)
+            }) {
+                return Err("水轮需要三格高、三格宽的空位");
+            }
+            self.rules.apply(world, changed, &parts);
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok(parts[0]);
+        }
         if held.item == Item::FoldingShelter {
             if hit.face != [0, 1, 0] || !world.block(hit.block).is_some_and(is_solid) {
                 return Err("对地面顶面展开木棚");
@@ -4533,15 +4697,38 @@ impl Survival {
             } else {
                 WAYMARKER_NORTH
             }
-        } else if held.item == Item::GrainCabinet {
+        } else if held.item == Item::WoodenWaterPipe && hit.face[1] != 0 {
+            crate::content::WOODEN_WATER_PIPE_Y
+        } else if matches!(held.item, Item::WoodenFlume | Item::WoodenSprinkler) {
+            let [x, _, z] = player.direction();
+            let forward = if hit.face[1] == 0 {
+                hit.face
+            } else if x.abs() > z.abs() {
+                [if x > 0.0 { 1 } else { -1 }, 0, 0]
+            } else {
+                [0, 0, if z > 0.0 { 1 } else { -1 }]
+            };
+            let facing = crate::HorizontalFacing::ALL
+                .into_iter()
+                .find(|facing| facing.rotate([1, 0, 0]) == forward)
+                .expect("horizontal placement face");
+            held.block().expect("placeable farm equipment") + facing as BlockState
+        } else if matches!(
+            held.item,
+            Item::ShortAxle | Item::WaterMill | Item::WoodenWaterPipe | Item::WoodenWaterValve
+        ) {
+            let [x, _, z] = player.direction();
+            let along_z = hit.face[2] != 0 || (hit.face[0] == 0 && z.abs() >= x.abs());
+            held.block().expect("placeable farm equipment") + u32::from(along_z)
+        } else if matches!(held.item, Item::GrainCabinet | Item::AdvancedWorkbench) {
             if hit.face != [0, 1, 0]
                 || !world.block(hit.block).is_some_and(|floor| {
                     is_solid(floor) && crate::content::vertical_bounds(floor)[1] == 1.0
                 })
             {
-                return Err("储粮柜需要放在平整的实心表面");
+                return Err("工位需要放在平整的实心表面");
             }
-            crate::content::GRAIN_CABINET
+            held.block().expect("placeable farm equipment")
                 + BinFacing::toward_player(player.direction()) as BlockState
         } else if held.item == Item::KilnCore {
             crate::content::KILN_CORE
@@ -4715,6 +4902,12 @@ impl Survival {
         );
         match state {
             FURNACE => self.insert_furnace(Furnace::new(position, false)),
+            crate::content::WOODEN_WATER_TANK => self.irrigation.place_tank(position),
+            state if crate::content::is_advanced_workbench(state) => {
+                self.stone_age_progress
+                    .first_advanced_workbench
+                    .get_or_insert(position);
+            }
             OUTPUT_BIN
             | WOODEN_BOX
             | crate::content::GRAIN_CABINET..=crate::content::GRAIN_CABINET_WEST => {
@@ -5639,8 +5832,43 @@ impl Survival {
         }
         self.statuses
             .retain(|_, expires| expires.is_none_or(|deadline| deadline > next_tick));
+        if next_tick.is_multiple_of(20) {
+            if let Some(soil) = self.irrigation.pulse(world) {
+                self.stone_age_progress
+                    .first_sprinkler_delivery
+                    .get_or_insert(soil);
+            }
+            self.rules
+                .farmland
+                .update_sprinklers(&self.irrigation.irrigated);
+        }
         for work in &mut self.bench_work {
-            work.tick();
+            match work.station() {
+                CraftingStation::WaterMill(at) => {
+                    if crate::farmstead::powered_load(world, at, &self.irrigation.buckets) {
+                        work.tick();
+                    }
+                }
+                CraftingStation::AdvancedTable(at) => {
+                    work.tick();
+                    let woodwork = work.planned_result().is_some_and(|stack| {
+                        matches!(
+                            stack.item,
+                            Item::Lumber
+                                | Item::Stick
+                                | Item::ShortAxle
+                                | Item::WoodenWaterwheel
+                                | Item::WaterMill
+                        )
+                    });
+                    if woodwork
+                        && crate::farmstead::powered_load(world, at, &self.irrigation.buckets)
+                    {
+                        work.tick();
+                    }
+                }
+                _ => work.tick(),
+            }
         }
         if tick.is_multiple_of(20) && !self.grass_regrowth.is_empty() {
             self.grass_regrowth.retain(|entry| {
@@ -6124,6 +6352,21 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         OUTPUT_BIN => Item::OutputBin,
         WOODEN_BOX => Item::WoodenBox,
         state if crate::content::is_grain_cabinet(state) => Item::GrainCabinet,
+        state if crate::content::is_advanced_workbench(state) => Item::AdvancedWorkbench,
+        state if crate::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
+        crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z => Item::ShortAxle,
+        state if crate::content::is_water_mill(state) => Item::WaterMill,
+        crate::content::WOODEN_WATER_TANK => Item::WoodenWaterTank,
+        crate::content::WOODEN_FLUME..=crate::content::WOODEN_FLUME_WEST => Item::WoodenFlume,
+        crate::content::WOODEN_WATER_PIPE..=crate::content::WOODEN_WATER_PIPE_Y => {
+            Item::WoodenWaterPipe
+        }
+        crate::content::WOODEN_WATER_VALVE..=crate::content::WOODEN_WATER_VALVE_OPEN_Z => {
+            Item::WoodenWaterValve
+        }
+        crate::content::WOODEN_SPRINKLER..=crate::content::WOODEN_SPRINKLER_WEST => {
+            Item::WoodenSprinkler
+        }
         HOPPER => Item::Hopper,
         SPRING => return Err("Water requires a container"),
         LAVA_SOURCE => return Err("Lava requires a container"),

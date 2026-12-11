@@ -1490,6 +1490,7 @@ impl Game {
         let mut farmland_blocks = BTreeSet::new();
         let mut sapling_blocks = BTreeSet::new();
         let mut bin_blocks = BTreeSet::new();
+        let mut tanks = BTreeSet::new();
         let mut hopper_blocks = BTreeSet::new();
         for (section, states) in sections {
             if states.len() != SECTION_BLOCKS {
@@ -1537,6 +1538,9 @@ impl Game {
                     OUTPUT_BIN | WOODEN_BOX | GRAIN_CABINET..=GRAIN_CABINET_WEST => {
                         bin_blocks.insert(position);
                     }
+                    crate::content::WOODEN_WATER_TANK => {
+                        tanks.insert(position);
+                    }
                     HOPPER => {
                         hopper_blocks.insert(position);
                     }
@@ -1563,20 +1567,23 @@ impl Game {
             mode.restore_food()?;
             mode.restore_farmland(&farmland_blocks)?;
             mode.restore_saplings(&sapling_blocks, tick)?;
-            if !mode.valid(
-                &world,
-                tick,
-                &furnace_blocks,
-                &crop_blocks,
-                &bin_blocks,
-                &hopper_blocks,
-            ) {
+            if !mode.valid_irrigation(&world, &tanks)
+                || !mode.valid(
+                    &world,
+                    tick,
+                    &furnace_blocks,
+                    &crop_blocks,
+                    &bin_blocks,
+                    &hopper_blocks,
+                )
+            {
                 return Err("invalid survival inventory or world object data");
             }
         } else if !furnace_blocks.is_empty()
             || !crop_blocks.is_empty()
             || !sapling_blocks.is_empty()
             || !bin_blocks.is_empty()
+            || !tanks.is_empty()
             || !hopper_blocks.is_empty()
         {
             return Err("survival block data has no survival metadata");
