@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{BufReader, Cursor, Read, Seek},
     path::{Path, PathBuf},
@@ -62,17 +62,19 @@ impl SurfaceAnimation {
 impl PackSource {
     pub fn load_default() -> PackResult<PackPixels> {
         let mut archives = [bundled_archive()?];
-        bake_pack(&mut archives)
+        bake_pack(&mut archives, 0)
     }
 
     pub fn load(&self) -> PackResult<PackPixels> {
         let mut archives = vec![open(&self.path)?];
         if let Some(base) = &self.base {
             archives.push(open(base)?);
-        } else {
+        }
+        let external_archives = archives.len();
+        if self.base.is_none() {
             archives.push(bundled_archive()?);
         }
-        bake_pack(&mut archives)
+        bake_pack(&mut archives, external_archives)
     }
 }
 
@@ -473,7 +475,10 @@ fn bake_bin_atlas<R: Read + Seek>(
     Ok(())
 }
 
-fn bake_pack<R: Read + Seek>(archives: &mut [ZipArchive<R>]) -> PackResult<PackPixels> {
+fn bake_pack<R: Read + Seek>(
+    archives: &mut [ZipArchive<R>],
+    external_archives: usize,
+) -> PackResult<PackPixels> {
     let mut pixels = default_pixels();
     let mut models = 0;
     for (state, name, variant, lit) in [
@@ -528,7 +533,7 @@ fn bake_pack<R: Read + Seek>(archives: &mut [ZipArchive<R>]) -> PackResult<PackP
         return Err("resource archive has no supported cube models; add a base archive for texture-only packs".into());
     }
     bake_bin_atlas(archives, &mut pixels)?;
-    bake_direct_tiles(archives, &mut pixels)?;
+    bake_direct_tiles(archives, external_archives, &mut pixels)?;
     color_birch_leaves(&mut pixels);
     bake_farmland_tones(&mut pixels);
     bake_animal_skins(archives, &mut pixels)?;
@@ -640,6 +645,7 @@ fn bake_animal_skins<R: Read + Seek>(
 
 fn bake_direct_tiles<R: Read + Seek>(
     archives: &mut [ZipArchive<R>],
+    external_archives: usize,
     pixels: &mut [u8],
 ) -> PackResult<()> {
     const TEXTURES: &[(BlockState, [&str; 3])] = &[
@@ -784,12 +790,23 @@ fn bake_direct_tiles<R: Read + Seek>(
             ],
         ),
     ];
-    let mut cache = BTreeMap::new();
+    let mut default_textures = BTreeMap::new();
+    let mut explicit_textures = BTreeMap::new();
     let grass_tint = tint(archives, false)?;
+    let bound_icons: BTreeSet<_> = crate::visual_assets::ICONS
+        .iter()
+        .filter_map(|&(item, _)| item_tile(item))
+        .collect();
     let mut bake = |layer: u32, name: &str, color: [u8; 4]| -> PackResult<()> {
+        // The atlas already contains bound project icons. Only explicit packs can replace them.
+        let (cache, sources) = if bound_icons.contains(&layer) {
+            (&mut explicit_textures, &mut archives[..external_archives])
+        } else {
+            (&mut default_textures, &mut *archives)
+        };
         if !cache.contains_key(name) {
             let path = asset_path(name, "textures", "block/", "png")?;
-            let image = entry(archives, &path)?
+            let image = entry(sources, &path)?
                 .map(|bytes| png(&bytes))
                 .transpose()?;
             cache.insert(name.to_owned(), image);
@@ -1015,7 +1032,7 @@ mod tests {
             ),
         ])];
         let mut pixels = default_pixels();
-        bake_direct_tiles(&mut sources, &mut pixels).unwrap();
+        bake_direct_tiles(&mut sources, 1, &mut pixels).unwrap();
         let pixel = |layer| {
             let start = layer as usize * TILE_BYTES;
             &pixels[start..start + 4]
@@ -1084,7 +1101,7 @@ mod tests {
                 ("assets/minecraft/textures/block/iron_ore.png", &ore),
             ]),
         ];
-        let baked = bake_pack(&mut sources).unwrap();
+        let baked = bake_pack(&mut sources, 2).unwrap();
         assert_eq!(baked.models, 3);
         let fallback = default_pixels();
         let wildlife_face = |part| crate::materials::animal_tile(part) as usize * TILE_BYTES;
@@ -1117,6 +1134,32 @@ mod tests {
                 &ore_color
             );
         }
+    }
+
+    #[test]
+    fn bundled_item_texture_yields_to_project_icon_and_explicit_pack() {
+        use engine_core::content::Item;
+
+        let layer = item_tile(Item::StonePick).unwrap() as usize * TILE_BYTES;
+        let range = layer..layer + TILE_BYTES;
+        let project = crate::visual_assets::ICONS
+            .iter()
+            .find_map(|&(item, pixels)| (item == Item::StonePick).then_some(pixels))
+            .expect("shared stone pickaxe icon");
+        let default = PackSource::load_default().unwrap();
+        assert_eq!(&default.pixels[range.clone()], project);
+
+        let external_color = [99, 40, 65, 255];
+        let external = archive(&[(
+            "assets/minecraft/textures/item/stone_pickaxe.png",
+            &image(external_color),
+        )]);
+        let mut pixels = default.pixels;
+        bake_direct_tiles(&mut [external], 1, &mut pixels).unwrap();
+        assert_eq!(
+            &pixels[range],
+            external_color.repeat(TILE_EDGE.pow(2) as usize)
+        );
     }
 
     #[test]
@@ -1172,7 +1215,7 @@ mod tests {
     #[test]
     fn rejects_invalid_resource_names_and_unmapped_archives() {
         assert!(asset_path("../outside", "textures", "block/", "png").is_err());
-        assert!(bake_pack(&mut [archive(&[])]).is_err());
+        assert!(bake_pack(&mut [archive(&[])], 1).is_err());
     }
 
     #[test]
