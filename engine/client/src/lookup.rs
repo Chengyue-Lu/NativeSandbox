@@ -426,7 +426,14 @@ impl Lookup {
                     .and_then(|part| part.items.first())
                     .copied();
                 rows.push(Row::Rule(index, title, expanded, icon));
-                if !expanded && (group.len() > 1 || !rule.variants.is_empty()) {
+                if !expanded
+                    && (group.len() > 1
+                        || !rule.variants.is_empty()
+                        || rule
+                            .parts
+                            .iter()
+                            .any(|part| part.role == Role::Input && part.items.len() > 1))
+                {
                     let mut previews = Vec::new();
                     for item in group
                         .iter()
@@ -978,6 +985,9 @@ fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
     let Topic::Item(focus) = topic else {
         return title.into();
     };
+    if !rule.variants.is_empty() {
+        return title.into();
+    }
     let product = rule.parts.iter().find(|part| {
         part.role == Role::Product && (tab == Tab::Uses || part.items.contains(&focus))
     });
@@ -1389,6 +1399,33 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workbench_acquisition_has_one_carving_card_with_both_log_options() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        lookup.open(Item::CraftingTable, Tab::Obtain);
+        let placement = Placement::new([1855.0, 1190.0], 4.0);
+        let view = lookup.view(placement, CraftingStation::Player).unwrap();
+        let mut cards = view.widgets.iter().filter_map(|widget| match &widget.face {
+            Face::Rule(title, ..) => Some(title.as_str()),
+            _ => None,
+        });
+        assert_eq!(cards.next(), Some("雕制工作台"));
+        assert_eq!(cards.next(), None);
+        for material in [Item::StrippedLog, Item::StrippedBirchLog] {
+            assert!(
+                view.widgets
+                    .iter()
+                    .any(|w| matches!(w.action, Some(Action::Item(item)) if item == material))
+            );
+        }
+        assert!(
+            view.widgets
+                .iter()
+                .all(|w| !matches!(w.action, Some(Action::FillRecipe(_))))
+        );
+    }
 
     #[test]
     fn bowls_fold_material_and_station_duplicates_into_one_card() {

@@ -43,6 +43,8 @@ T0 暂无铁矿熔炼配方。铁矿石仍可采集，熔炉不会为这条配�
 
 与统一木材规则联合验收时，T0 目录仅列一种加工后的木材，搜「木板」也能找到它。图鉴填格后实际制作橡木柄和白桦柄石斧，逐一核对成品来源和最大耐久。全工作区 368 项测试通过，DX12 核对了木材获取页及展开、折叠操作。 [木材与图鉴验收](../mc_native_plan_v0.2/gameplay/t0_changes.md#木作材料与图鉴验收)
 
+T0 工作台的「获取方式」将两种去皮木段列为同一张「雕制工作台」卡的可替代材料。砍木和原地去皮也各用一张卡。原地去皮按树种显示对应的去皮木段，共用的树皮产物只标一次。 [原地木作图鉴](../mc_native_plan_v0.2/gameplay/M12_ux_tools.md#工位聚合查询与配方填充)
+
 以 `6f81894` 含最新肉类的规则验收。`cargo test --workspace --locked --quiet` 通过 359 项。DX12 用隔离窗口直接输入打开实际工作台并填入石斧配方，保存回读五个格位及背包扣量，工单尚未开始。同一验收对准火堆与烤架打开用途组，展开后看到十项共用一条 25 秒用时。 [填格实拍](artifacts/runs/station-guide-ce8eaad/workbench-filled.png) · [烤架实拍](artifacts/runs/station-guide-ce8eaad/rack-grouped.png) · [核对记录](artifacts/runs/station-guide-ce8eaad/verified.json)
 
 以 `330dd00` 核对了 T0 格位、木作、农作台、石材、火堆、炭坑、分切和制陶规则。首窑查询依次显示阴干、干烧与冷却，器坯烧制显示有效保温与可取条件。补壁、陶罐存取水、盖土和饮食后的容器返还有各自条目。工作台配方从实际格位生成，特别说明附在少数需要解释操作顺序的规则旁。运行 `cargo test --workspace --locked --quiet`，包含全部格位规则回算和六种窑批次按图鉴投料验证。 [DX12 图鉴核对](artifacts/runs/t0-lookup-audit-71935ee/verified.json) · [配方撰写约定](../mc_native_plan_v0.2/architecture/08_common_systems.md#s04-配方撰写与图鉴)

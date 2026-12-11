@@ -4727,7 +4727,13 @@ fn meal_container(item: Item, stone_age: bool) -> Option<Item> {
 }
 
 pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Entry>) {
-    use crate::guide::{Entry, Method::*, Part, Role::*};
+    use crate::guide::{Entry, Method::*, Part, Role::*, Variant};
+    let wood_variants = [
+        (Item::Log, Item::StrippedLog),
+        (Item::BirchLog, Item::StrippedBirchLog),
+    ];
+    let wood_inputs = wood_variants.map(|(log, _)| log);
+    let peeled_inputs = wood_variants.map(|(_, peeled)| peeled);
     let mut guide = |method, title, source, parts, note| {
         let mut result = Entry::from_rule(method, title, source, parts);
         result.note = note;
@@ -4815,41 +4821,45 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         guide(Gathering, title, SURVIVAL, parts, note);
     }
     let axe = Part::options(Tool, &[Item::CrudeStoneTool, Item::StoneAxe], 1);
-    for (wood, peeled) in [
-        (Item::Log, Item::StrippedLog),
-        (Item::BirchLog, Item::StrippedBirchLog),
-    ] {
-        guide(
-            Gathering,
-            "Chop natural timber",
-            SURVIVAL,
-            vec![axe.clone(), Part::one(Product, wood, 1)],
-            "砍倒树干后拾取原木。",
-        );
-        guide(
-            Processing,
-            "Peel a placed log",
-            SURVIVAL,
-            vec![
-                Part::one(Input, wood, 1),
-                axe.clone(),
-                Part::one(Product, peeled, 1),
-                Part::one(Product, Item::Bark, 1),
-            ],
-            "放下原木，用工具对准并按住右键 2 秒，从操作面掉落树皮。",
-        );
-        guide(
-            Processing,
-            "Carve a workbench",
-            SURVIVAL,
-            vec![
-                Part::one(Input, peeled, 1),
-                axe.clone(),
-                Part::one(Product, Item::CraftingTable, 1),
-            ],
-            "用工具对准去皮木段并按住右键 4 秒，在原地雕成工作台。",
-        );
-    }
+    guide(
+        Gathering,
+        "Chop natural timber",
+        SURVIVAL,
+        vec![axe.clone(), Part::options(Product, &wood_inputs, 1)],
+        "砍倒树干后拾取对应树种的原木。",
+    );
+    let mut peel = Entry::from_rule(
+        Processing,
+        "Peel a placed log",
+        SURVIVAL,
+        vec![axe.clone(), Part::one(Product, Item::Bark, 1)],
+    );
+    peel.variants = wood_variants
+        .into_iter()
+        .map(|(wood, peeled)| {
+            let (_, ticks, _) = TimedHandwork::recipe(wood.block().expect("raw log block"))
+                .expect("peeling handwork");
+            Variant {
+                input: vec![wood],
+                output: Stack::new(peeled, 1),
+                ticks,
+            }
+        })
+        .collect();
+    peel.note = "放下原木，再用工具对准并按住右键。去皮木段留在原处，树皮从操作面掉落。";
+    let mut carve = Entry::from_rule(
+        Processing,
+        "Carve a workbench",
+        SURVIVAL,
+        vec![
+            Part::options(Input, &peeled_inputs, 1),
+            axe,
+            Part::one(Product, Item::CraftingTable, 1),
+        ],
+    );
+    let (_, ticks, _) = TimedHandwork::recipe(STRIPPED_LOG).expect("workbench handwork");
+    carve.ticks = Some(ticks);
+    carve.note = "用工具对准去皮木段并按住右键，在原地雕成工作台。";
     for crop in CropKind::ALL {
         let [wild, ..] = crop.blocks();
         let products = drops_for(wild)
@@ -4964,6 +4974,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "",
         );
     }
+    entries.extend([peel, carve]);
     for &(input, outputs) in CUTTING_RECIPES {
         let mut parts = vec![
             Part::one(Input, input, 1),
@@ -4987,6 +4998,42 @@ const _: () = assert!(BAG_SIZE <= u16::MAX as usize / 64);
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn t0_world_woodwork_guides_group_options_without_crossing_their_outputs() {
+        let mut entries = Vec::new();
+        guide_entries(true, &mut entries);
+        for (title, inputs) in [
+            ("Chop natural timber", [Item::Log, Item::BirchLog]),
+            ("Peel a placed log", [Item::Log, Item::BirchLog]),
+            (
+                "Carve a workbench",
+                [Item::StrippedLog, Item::StrippedBirchLog],
+            ),
+        ] {
+            let mut matching = entries.iter().filter(|entry| entry.title == title);
+            let entry = matching.next().unwrap();
+            assert!(matching.next().is_none());
+            for input in inputs {
+                assert!(if title == "Chop natural timber" {
+                    entry.gets(input)
+                } else {
+                    entry.uses(input)
+                });
+            }
+        }
+        let peel = entries
+            .iter()
+            .find(|entry| entry.title == "Peel a placed log")
+            .unwrap();
+        assert!(peel.gets(Item::Bark));
+        for variant in &peel.variants {
+            let (output, ticks, _) =
+                TimedHandwork::recipe(variant.input[0].block().unwrap()).unwrap();
+            assert_eq!(variant.output.block(), Some(output));
+            assert_eq!(variant.ticks, ticks);
+        }
+    }
+
     #[test]
     fn living_water_only_debits_sparse_neighborhoods_across_sections() {
         let target = BlockPosition([15, 2, 6]);
