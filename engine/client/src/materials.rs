@@ -855,6 +855,9 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             engine_core::content::SHEEP_CARCASS => [196, 179, 157],
             engine_core::content::PIG_CARCASS => [180, 117, 104],
             engine_core::content::CHICKEN_CARCASS => [204, 189, 170],
+            engine_core::content::CHICKEN_NEST | engine_core::content::CHICKEN_NEST_WITH_EGG => {
+                [165, 125, 65]
+            }
             engine_core::content::FEED_TROUGH | engine_core::content::WATER_TROUGH => {
                 [147, 100, 62]
             }

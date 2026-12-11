@@ -2566,6 +2566,7 @@ impl App {
             state if is_cutting_board(state) => Item::CuttingBoard,
             state if engine_core::content::is_butcher_rack(state) => Item::ButcherRack,
             state if let Some(item) = trough_item(state) => item,
+            state if is_chicken_nest(state) => Item::ChickenNest,
             state if let Some(item) = engine_core::content::carcass_item(state) => item,
             engine_core::content::SIEVE_FRAME | engine_core::content::SIEVE => Item::SieveFrame,
             CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_COVER | CHARCOAL_EXPOSED => Item::Charcoal,
@@ -2853,6 +2854,7 @@ impl App {
                     || engine_core::content::carcass_item(state).is_some()
                     || engine_core::content::is_butcher_rack(state)
                     || engine_core::content::is_trough(state)
+                    || engine_core::content::is_chicken_nest(state)
                     || matches!(
                         state,
                         engine_core::content::SIEVE_FRAME | engine_core::content::SIEVE

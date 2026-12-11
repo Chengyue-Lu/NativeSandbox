@@ -1195,10 +1195,21 @@ impl Game {
                     &mut self.world,
                     &mut changed_sections,
                 );
+                let held = motion.held_slot.filter(|_| motion.use_held);
+                if let Some(outcome) = survival.tick_slaughter(
+                    self.tick,
+                    self.player,
+                    held,
+                    &mut self.world,
+                    &mut changed_sections,
+                    &mut sounds,
+                ) {
+                    outcomes.push(outcome);
+                }
                 survival.tick_handwork(
                     self.tick.saturating_add(1),
                     self.player,
-                    motion.held_slot.filter(|_| motion.use_held),
+                    held,
                     &mut self.world,
                     &mut changed_sections,
                 );

@@ -155,6 +155,14 @@ struct TimedHandwork {
     duration: u16,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TimedSlaughter {
+    animal: u64,
+    tool: Stack,
+    slot: usize,
+    started: u64,
+}
+
 impl TimedHandwork {
     fn recipe(input: BlockState, held: Item) -> Option<(BlockState, u16, &'static str)> {
         match input {
@@ -303,6 +311,7 @@ const LEAF_STICK_WINDOW: u8 = 3;
 const GRAVEL_PEBBLE_WINDOW: u8 = 3;
 const SAND_PEBBLE_WINDOW: u8 = 5;
 const CUTTING_TICKS: u16 = 60;
+const SLAUGHTER_TICKS: u64 = 60;
 const CUTTING_RECIPES: &[(Item, [Option<Stack>; 2])] = &[
     (Item::Fish, [Some(Stack::new(Item::FishMeat, 2)), None]),
     (
@@ -361,6 +370,7 @@ pub enum StoneAgeTask {
     ButcherLeather = 35,
     BreedAnimals = 36,
     StockTroughs = 37,
+    CollectNestEgg = 38,
 }
 
 impl StoneAgeTask {
@@ -386,7 +396,7 @@ impl StoneAgeTask {
     ];
     pub const T0_GRADUATION: [Self; 2] = [Self::KilnFired, Self::Pottery];
 
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::Tool,
         Self::Workbench,
         Self::Water,
@@ -421,6 +431,7 @@ impl StoneAgeTask {
         Self::ButcherLeather,
         Self::BreedAnimals,
         Self::StockTroughs,
+        Self::CollectNestEgg,
     ];
 
     pub(crate) const fn bit(self) -> u64 {
@@ -657,6 +668,8 @@ pub struct Survival {
     bench_work: Vec<BenchWork>,
     #[serde(skip)]
     handwork: Option<TimedHandwork>,
+    #[serde(skip)]
+    slaughter: Option<TimedSlaughter>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     drying_ware: Vec<DryingWare>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -728,6 +741,7 @@ impl Survival {
             seed_bags: SeedBags::default(),
             bench_work: Vec::new(),
             handwork: None,
+            slaughter: None,
             drying_ware: Vec::new(),
             kilns: Vec::new(),
             charcoal_pits: Vec::new(),
@@ -827,6 +841,11 @@ impl Survival {
         Some(progress.min(1.0))
     }
 
+    pub fn slaughter_progress(&self, animal: u64, tick: u64) -> Option<f32> {
+        let work = self.slaughter.filter(|work| work.animal == animal)?;
+        Some((tick.saturating_sub(work.started) as f32 / SLAUGHTER_TICKS as f32).min(1.0))
+    }
+
     fn begin_handwork(
         &mut self,
         hit: RayHit,
@@ -839,6 +858,7 @@ impl Survival {
             .expect("validated handwork tool or material");
         let (_, duration, label) =
             TimedHandwork::recipe(state, tool.item).expect("validated handwork target");
+        self.slaughter = None;
         self.handwork = Some(TimedHandwork {
             position: hit.block,
             input: state,
@@ -2076,6 +2096,7 @@ impl Survival {
             bait,
             sounds,
             &self.troughs,
+            !self.crafting.is_stone_age(),
         );
         for position in eggs {
             self.spawn_drop(position, Stack::new(Item::Egg, 1), 0);
@@ -2192,7 +2213,7 @@ impl Survival {
             && self.seed_observations.iter().all(|entry| {
                 entry.line.valid() && entry.harvests > 0 && (1..=2).contains(&entry.largest_yield)
             })
-            && self.stone_age_progress.favorites >> (StoneAgeTask::StockTroughs as u8 + 1) == 0
+            && self.stone_age_progress.favorites >> (StoneAgeTask::CollectNestEgg as u8 + 1) == 0
             && self.stone_age_progress.seed_sources.len() <= CropKind::ALL.len()
             && (self.stone_age_progress.first_seed_trip.is_none()
                 || self.stone_age_progress.seed_sources.is_empty())
@@ -2651,7 +2672,7 @@ impl Survival {
                     self.strike_animal(aim_player, world, id, tick, sounds)
                 }
                 SurvivalAction::UseAnimal { id, slot } => {
-                    self.use_animal(aim_player, world, id, slot, tick, changed, sounds)
+                    self.use_animal(aim_player, world, id, slot, tick, sounds)
                 }
                 SurvivalAction::SetSmelterModule(module) => self.set_smelter_module(module),
                 SurvivalAction::MineTarget {
@@ -3050,6 +3071,7 @@ impl Survival {
                 crate::content::is_cutting_board(state)
                     || crate::content::placed_cup_item(state).is_some()
                     || crate::content::carcass_item(state).is_some()
+                    || crate::content::is_chicken_nest(state)
             })
         {
             produce.extend(drops_for(placed)?);
@@ -3282,11 +3304,10 @@ impl Survival {
     fn use_animal(
         &mut self,
         player: Player,
-        world: &mut World<DenseSection>,
+        world: &World<DenseSection>,
         id: u64,
         slot: usize,
         tick: u64,
-        changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
         let animal = self
@@ -3319,25 +3340,20 @@ impl Survival {
                 Ok("已牵住动物，保持距离并引回圈内")
             }
             (_, Item::ButcherKnife) if self.crafting.is_stone_age() => {
-                let item = animal.kind.carcass().ok_or("鱼需要用鱼叉捕获")?;
-                let animal = self
-                    .wildlife
-                    .slaughter(id)
-                    .ok_or("屠刀只用于自己驯养的成体")?;
-                self.inventory.wear(slot);
-                let at = animal.cell_at(tick);
-                sounds.push(animal.sound(tick, AnimalSound::Death));
-                let state = item.block().expect("land carcasses are placeable");
-                let edit = BlockEdit {
-                    position: at,
-                    state,
-                };
-                if self.can_set_carcass(edit, tick, world) {
-                    self.rules.apply(world, changed, &[edit]);
-                } else {
-                    self.spawn_drop(at, Stack::new(item, 1), 10);
+                if animal.kind.carcass().is_none() {
+                    return Err("鱼需要用鱼叉捕获");
                 }
-                Ok("已屠宰，可把胴体抱到木架钩")
+                if !animal.slaughterable() {
+                    return Err("屠刀只用于自己驯养的成体");
+                }
+                self.handwork = None;
+                self.slaughter = Some(TimedSlaughter {
+                    animal: id,
+                    tool: held,
+                    slot,
+                    started: tick,
+                });
+                Ok("屠宰中")
             }
             (AnimalKind::Cow, Item::Cup) => {
                 let mut trial = self.inventory.clone();
@@ -3592,6 +3608,27 @@ impl Survival {
             .filter(|&state| crate::content::is_trough(state))
         {
             return self.use_trough(slot, hit.block, state);
+        }
+        if let Some(state) = world
+            .block(hit.block)
+            .filter(|&state| crate::content::is_chicken_nest(state))
+        {
+            if state != crate::content::CHICKEN_NEST_WITH_EGG {
+                return Err("鸡窝里还没有蛋");
+            }
+            if self.inventory.deposit(Stack::new(Item::Egg, 1)) != 0 {
+                return Err("背包没有空位");
+            }
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: hit.block,
+                    state: crate::content::CHICKEN_NEST,
+                }],
+            );
+            self.stone_age_progress.record(StoneAgeTask::CollectNestEgg);
+            return Ok("已从鸡窝取出鸡蛋");
         }
         if let Some(item) = world
             .block(hit.block)
@@ -4026,17 +4063,20 @@ impl Survival {
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(edit);
         }
-        if let Some(state) = held
-            .item
-            .block()
-            .filter(|&state| crate::content::is_trough(state))
-        {
+        if let Some(state) = held.item.block().filter(|&state| {
+            crate::content::is_trough(state) || crate::content::is_chicken_nest(state)
+        }) {
+            let is_trough = crate::content::is_trough(state);
             if hit.face != [0, 1, 0]
                 || !world.block(hit.block).is_some_and(|support| {
                     is_solid(support) && crate::content::vertical_bounds(support)[1] == 1.0
                 })
             {
-                return Err("槽需要放在平整的实心表面");
+                return Err(if is_trough {
+                    "槽需要放在平整的实心表面"
+                } else {
+                    "鸡窝需要放在平整的实心表面"
+                });
             }
             let position = offset(hit.block, 1).ok_or("Placement is outside the world")?;
             let edit = BlockEdit { position, state };
@@ -4044,17 +4084,24 @@ impl Survival {
                 .block(position)
                 .is_some_and(|state| state == AIR || replaceable_vegetation(state))
                 || !world.accepts_terrain_edit(edit)
-                || player.overlaps(position)
-                || self
-                    .wildlife
-                    .animals()
-                    .iter()
-                    .any(|animal| animal.cell_at(tick) == position)
+                || (is_trough
+                    && (player.overlaps(position)
+                        || self
+                            .wildlife
+                            .animals()
+                            .iter()
+                            .any(|animal| animal.cell_at(tick) == position)))
             {
-                return Err("槽需要空旷干燥的位置");
+                return Err(if is_trough {
+                    "槽需要空旷干燥的位置"
+                } else {
+                    "鸡窝需要干燥的放置空间"
+                });
             }
             self.rules.apply(world, changed, &[edit]);
-            self.troughs.set(position, held.trough_stock());
+            if is_trough {
+                self.troughs.set(position, held.trough_stock());
+            }
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(edit);
         }
@@ -5019,6 +5066,49 @@ impl Survival {
         }
     }
 
+    pub(crate) fn tick_slaughter(
+        &mut self,
+        tick: u64,
+        player: Player,
+        selected: Option<usize>,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+        sounds: &mut Vec<WorldSound>,
+    ) -> Option<Outcome> {
+        let work = self.slaughter?;
+        if selected != Some(work.slot)
+            || !self.is_alive()
+            || self.rest.sleep.is_some()
+            || self.inventory.held(work.slot) != Some(work.tool)
+            || self
+                .target_animal(player, world, tick)
+                .is_none_or(|animal| animal.id != work.animal || !animal.slaughterable())
+        {
+            self.slaughter = None;
+            return None;
+        }
+        if tick.saturating_add(1).saturating_sub(work.started) < SLAUGHTER_TICKS {
+            return None;
+        }
+        self.slaughter = None;
+
+        let animal = self.wildlife.slaughter(work.animal)?;
+        let item = animal.kind.carcass().expect("slaughterable land animal");
+        self.inventory.wear(work.slot);
+        let at = animal.cell_at(tick);
+        sounds.push(animal.sound(tick, AnimalSound::Death));
+        let edit = BlockEdit {
+            position: at,
+            state: item.block().expect("land carcasses are placeable"),
+        };
+        if self.can_set_carcass(edit, tick, world) {
+            self.rules.apply(world, changed, &[edit]);
+        } else {
+            self.spawn_drop(at, Stack::new(item, 1), 10);
+        }
+        Some(Outcome::SurvivalMessage("已屠宰，可把胴体抱到木架钩"))
+    }
+
     pub(crate) fn tick_handwork(
         &mut self,
         next_tick: u64,
@@ -5122,6 +5212,16 @@ impl Survival {
             }
             if events.bred {
                 self.stone_age_progress.record(StoneAgeTask::BreedAnimals);
+            }
+            for position in events.laid_eggs {
+                self.rules.apply(
+                    world,
+                    changed,
+                    &[BlockEdit {
+                        position,
+                        state: crate::content::CHICKEN_NEST_WITH_EGG,
+                    }],
+                );
             }
         }
         changed.extend(self.troughs.take_dirty().into_iter().map(|at| at.split().0));
@@ -5546,6 +5646,13 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     if let Some(item) = crate::content::carcass_item(state) {
         return Ok(vec![Stack::new(item, 1)]);
     }
+    if crate::content::is_chicken_nest(state) {
+        let mut drops = vec![Stack::new(Item::ChickenNest, 1)];
+        if state == crate::content::CHICKEN_NEST_WITH_EGG {
+            drops.push(Stack::new(Item::Egg, 1));
+        }
+        return Ok(drops);
+    }
     if crate::content::is_cutting_board(state) {
         let mut drops = vec![Stack::new(Item::CuttingBoard, 1)];
         drops.extend(crate::content::cutting_board_input(state).map(|raw| Stack::new(raw, 1)));
@@ -5859,7 +5966,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                     Part::one(Tool, Item::ButcherKnife, 1),
                     Part::one(Product, carcass, 1),
                 ],
-                "引入圈舍并首次喂食，持石屠刀右键屠宰自己驯养的成体。",
+                "引入圈舍并首次喂食，持石屠刀对准自己驯养的成体，按住右键 3 秒。",
             );
             parts.insert(0, Part::one(Input, carcass, 1));
             parts.insert(1, Part::one(Tool, Item::ButcherKnife, 1));
@@ -5869,7 +5976,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 "分切胴体",
                 "wildlife.rs",
                 parts,
-                "将整只胴体挂到木架钩上，持石屠刀按住右键分切。",
+                "将胴体挂到木架钩上，持石屠刀按住右键 3 秒，一次取出全部产物。",
             );
             continue;
         }
@@ -5891,13 +5998,26 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         ],
         "用空木杯接牛奶，再等下一轮产奶。",
     );
-    guide(
-        Drops,
-        "Pick up a laid egg",
-        "wildlife.rs",
-        vec![Part::one(Product, Item::Egg, 1)],
-        "检查母鸡活动过的地面。",
-    );
+    if stone_age {
+        guide(
+            Processing,
+            "鸡窝产蛋",
+            "wildlife/husbandry.rs",
+            vec![
+                Part::one(Station, Item::ChickenNest, 1),
+                Part::one(Product, Item::Egg, 1),
+            ],
+            "在有食槽和水槽的闭合鸡圈放鸡窝。成鸡每累计两分钟正常供养产一枚蛋，右键空出鸡窝。",
+        );
+    } else {
+        guide(
+            Drops,
+            "Pick up a laid egg",
+            "wildlife.rs",
+            vec![Part::one(Product, Item::Egg, 1)],
+            "检查母鸡活动过的地面。",
+        );
+    }
     guide(
         Processing,
         "Store water in a jar",

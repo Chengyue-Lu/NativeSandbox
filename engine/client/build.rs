@@ -35,6 +35,7 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::BUTCHER_RACK_HOOK,
     engine_core::content::FEED_TROUGH,
     engine_core::content::WATER_TROUGH,
+    engine_core::content::CHICKEN_NEST,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
     Item::KilnCore,
@@ -58,6 +59,7 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::HayBundle,
     Item::FeedTrough,
     Item::WaterTrough,
+    Item::ChickenNest,
     Item::CrudeStoneTool,
     Item::StoneKnife,
     Item::ButcherKnife,

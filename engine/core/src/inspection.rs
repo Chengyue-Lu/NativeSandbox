@@ -168,6 +168,20 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         kind,
         details: Vec::new(),
     };
+    if content::is_chicken_nest(state) {
+        let full = state == content::CHICKEN_NEST_WITH_EGG;
+        view.text(if full {
+            "有蛋  右键取蛋"
+        } else {
+            "空窝"
+        });
+        if expanded {
+            view.text("闭合鸡圈内的成鸡需有水和谷物");
+            if full {
+                view.items([Some(Stack::new(content::Item::Egg, 1))], false);
+            }
+        }
+    }
     if content::is_trough(state) {
         let stock = mode.and_then(|mode| mode.trough_view(at));
         let water = state == content::WATER_TROUGH;

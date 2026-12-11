@@ -172,6 +172,8 @@ pub struct Animal {
     health: u8,
     home: BlockPosition,
     product_at: u64,
+    #[serde(default)]
+    fed_minutes_for_egg: u8,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub domesticated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -402,6 +404,10 @@ impl Animal {
         }
     }
 
+    pub(crate) fn slaughterable(self) -> bool {
+        self.domesticated && !self.young() && self.kind.carcass().is_some()
+    }
+
     pub fn young(self) -> bool {
         self.age
             < if self.domesticated {
@@ -519,6 +525,7 @@ impl Wildlife {
             age: if young { 0 } else { WORLD_DAY_TICKS },
             health: kind.health(),
             home: position,
+            fed_minutes_for_egg: 0,
             product_at: if kind == AnimalKind::Chicken {
                 now.saturating_add(WORLD_DAY_TICKS / 8)
             } else {
@@ -651,6 +658,7 @@ impl Wildlife {
         bait: Option<crate::content::Stack>,
         sounds: &mut Vec<WorldSound>,
         troughs: &Troughs,
+        lay_ground_eggs: bool,
     ) -> Vec<BlockPosition> {
         let second = tick.is_multiple_of(20);
         let following_tick = tick.is_multiple_of(u64::from(FOLLOW_TICKS));
@@ -729,7 +737,8 @@ impl Wildlife {
                 } else if beat.is_multiple_of(29) {
                     sounds.push(animal.sound(tick, AnimalSound::Ambient));
                 }
-                if animal.kind == AnimalKind::Chicken
+                if lay_ground_eggs
+                    && animal.kind == AnimalKind::Chicken
                     && !animal.young()
                     && tick >= animal.product_at
                 {
@@ -1067,12 +1076,10 @@ impl Wildlife {
     }
 
     pub(crate) fn slaughter(&mut self, id: u64) -> Option<Animal> {
-        let index = self.animals.iter().position(|animal| {
-            animal.id == id
-                && animal.domesticated
-                && !animal.young()
-                && animal.kind.carcass().is_some()
-        })?;
+        let index = self
+            .animals
+            .iter()
+            .position(|animal| animal.id == id && animal.slaughterable())?;
         self.husbandry.remove_parent(id);
         Some(self.animals.swap_remove(index))
     }
@@ -1187,7 +1194,10 @@ fn valid_home(world: &World<DenseSection>, at: BlockPosition, kind: AnimalKind) 
     if kind == AnimalKind::Fish {
         return world.water_presence(at) == Some(true);
     }
-    (cell == AIR || is_plant(cell) || crate::fence::Gate::at(cell).is_some_and(|gate| gate.open))
+    (cell == AIR
+        || is_plant(cell)
+        || crate::content::is_chicken_nest(cell)
+        || crate::fence::Gate::at(cell).is_some_and(|gate| gate.open))
         && world.fluid_at(at).is_none()
         && at
             .checked_offset([0, -1, 0])
@@ -1252,7 +1262,10 @@ fn enclosed(world: &World<DenseSection>, start: BlockPosition) -> PenCheck {
         }
         if !matches!(clear, Some(AIR))
             || !supported.is_some_and(is_solid)
-            || !(state == AIR || is_plant(state) || crate::content::is_trough(state))
+            || !(state == AIR
+                || is_plant(state)
+                || crate::content::is_trough(state)
+                || crate::content::is_chicken_nest(state))
         {
             return PenCheck::Open;
         }
@@ -1621,6 +1634,7 @@ mod tests {
                 wheat,
                 &mut Vec::new(),
                 &Troughs::default(),
+                true,
             );
         }
         assert_eq!(wildlife.animals()[0].position, start);
@@ -1641,6 +1655,7 @@ mod tests {
             wheat,
             &mut Vec::new(),
             &Troughs::default(),
+            true,
         );
         assert_eq!(wildlife.animals()[0].position, BlockPosition([6, 1, 3]));
         wildlife.track(
@@ -1652,6 +1667,7 @@ mod tests {
             None,
             &mut Vec::new(),
             &Troughs::default(),
+            true,
         );
         assert_eq!(wildlife.animals()[0].position, BlockPosition([6, 1, 3]));
         for tick in [56, 64, 72] {
@@ -1664,6 +1680,7 @@ mod tests {
                 wheat,
                 &mut Vec::new(),
                 &Troughs::default(),
+                true,
             );
         }
         let inside = BlockPosition([6, 1, 6]);
@@ -1694,6 +1711,7 @@ mod tests {
                 wheat,
                 &mut Vec::new(),
                 &Troughs::default(),
+                true,
             );
         }
         assert!(wildlife.animals()[0].position.0[2] >= 5);
@@ -1714,6 +1732,7 @@ mod tests {
                 wheat,
                 &mut Vec::new(),
                 &Troughs::default(),
+                true,
             );
         }
         assert_eq!(wildlife.animals()[0].pen(), None);
@@ -1823,6 +1842,7 @@ mod tests {
             wheat,
             &mut Vec::new(),
             &Troughs::default(),
+            true,
         );
         let first = wildlife.animals[0];
         let arriving = first.pose(9, 0.0).feet;
@@ -1835,6 +1855,7 @@ mod tests {
             wheat,
             &mut Vec::new(),
             &Troughs::default(),
+            true,
         );
         let second = wildlife.animals[0];
         assert_ne!(first.position, second.position);
@@ -1866,6 +1887,7 @@ mod tests {
                 None,
                 &mut Vec::new(),
                 &Troughs::default(),
+                true,
             );
         }
         let animal = wildlife.animals[0];
@@ -1911,6 +1933,7 @@ mod tests {
                 None,
                 &mut Vec::new(),
                 &Troughs::default(),
+                true,
             );
             let animal = wildlife.animals[0];
             assert_ne!(animal.cell_at(tick + 1), wall);
@@ -1981,6 +2004,7 @@ mod tests {
             None,
             &mut Vec::new(),
             &Troughs::default(),
+            true,
         );
         assert!(
             wildlife
@@ -2018,6 +2042,7 @@ mod tests {
                 None,
                 &mut sounds,
                 &Troughs::default(),
+                true,
             );
         }
         assert_eq!(wildlife.animals[0].pose(8, 0.0).grazing, 1.0);
@@ -2055,6 +2080,7 @@ mod tests {
                 None,
                 &mut Vec::new(),
                 &Troughs::default(),
+                true,
             );
             assert_eq!(wildlife.animals[0].position, BlockPosition([7, 1, 5]));
             assert_eq!(wildlife.animals[0].pose(tick, 0.0).stride, 0.0);
@@ -2152,6 +2178,7 @@ mod tests {
                 None,
                 &mut Vec::new(),
                 &troughs,
+                true,
             );
             let animal = wildlife.animals[0];
             assert!(region.contains(&animal.cell_at(tick)));
@@ -2187,6 +2214,7 @@ mod tests {
             None,
             &mut Vec::new(),
             &troughs,
+            true,
         );
         assert!(wildlife.animals[0].trough_visit.is_none());
         assert_eq!(wildlife.animals[0].pose(next_second + 1, 0.0).feeding, 0.0);
@@ -2222,6 +2250,7 @@ mod tests {
                 None,
                 &mut Vec::new(),
                 &Troughs::default(),
+                true,
             );
             let positions: BTreeSet<_> = wildlife
                 .animals

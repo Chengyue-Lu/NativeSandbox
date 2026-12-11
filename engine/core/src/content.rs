@@ -219,7 +219,13 @@ pub const HANGING_COW: BlockState = BUTCHER_RACK_HOOK + 1;
 pub const HANGING_CHICKEN: BlockState = HANGING_COW + 3;
 pub const FEED_TROUGH: BlockState = HANGING_CHICKEN + 1;
 pub const WATER_TROUGH: BlockState = FEED_TROUGH + 1;
-pub const LAST_BLOCK: BlockState = WATER_TROUGH;
+pub const CHICKEN_NEST: BlockState = WATER_TROUGH + 1;
+pub const CHICKEN_NEST_WITH_EGG: BlockState = CHICKEN_NEST + 1;
+pub const LAST_BLOCK: BlockState = CHICKEN_NEST_WITH_EGG;
+
+pub const fn is_chicken_nest(state: BlockState) -> bool {
+    matches!(state, CHICKEN_NEST | CHICKEN_NEST_WITH_EGG)
+}
 
 pub const fn is_trough(state: BlockState) -> bool {
     matches!(state, FEED_TROUGH | WATER_TROUGH)
@@ -554,6 +560,8 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:hanging_chicken",
     "sandbox:feed_trough",
     "sandbox:water_trough",
+    "sandbox:chicken_nest",
+    "sandbox:chicken_nest_with_egg",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -636,6 +644,7 @@ pub fn is_solid(state: BlockState) -> bool {
         && carcass_item(state).is_none()
         && !is_butcher_rack(state)
         && !is_trough(state)
+        && !is_chicken_nest(state)
         && placed_cup_item(state).is_none()
         && !crate::fence::is_fence(state)
         && !matches!(state, CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_EXPOSED)
@@ -690,6 +699,8 @@ pub const fn is_charcoal_pit(state: BlockState) -> bool {
     matches!(state, CHARCOAL_LOGS..=CHARCOAL_EXPOSED)
 }
 
+pub const CHICKEN_NEST_BOUNDS: [[f32; 3]; 2] = [[0.125, 0.0, 0.125], [0.875, 0.25, 0.875]];
+
 pub const WOODEN_BOX_BOUNDS: [[f32; 3]; 2] = [
     [2.0 / 16.0, 0.0, 2.0 / 16.0],
     [14.0 / 16.0, 0.5, 14.0 / 16.0],
@@ -702,6 +713,7 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
         SIEVE_FRAME | SIEVE => [0.0, 0.875],
         FEED_TROUGH => [0.0, 7.0 / 16.0],
         WATER_TROUGH => [0.0, 8.0 / 16.0],
+        CHICKEN_NEST | CHICKEN_NEST_WITH_EGG => CHICKEN_NEST_BOUNDS.map(|corner| corner[1]),
         WOODEN_BOX => WOODEN_BOX_BOUNDS.map(|corner| corner[1]),
         SNOW => [0.0, 0.125],
         FARMLAND | FARMLAND_DAMP..=DEGRADED_FARMLAND_MAX => [0.0, 0.9375],
@@ -744,6 +756,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
             [1.0 / 16.0, 0.0, 3.0 / 16.0],
             [15.0 / 16.0, vertical_bounds(state)[1], 13.0 / 16.0],
         ],
+        CHICKEN_NEST | CHICKEN_NEST_WITH_EGG => CHICKEN_NEST_BOUNDS,
         SIEVE_FRAME | SIEVE => [[0.0625, 0.0, 0.0625], [0.9375, 0.875, 0.9375]],
         PLACED_CUP..=PLACED_MILK_CUP => [
             [4.0 / 16.0, 0.0, 5.0 / 16.0],
@@ -896,7 +909,9 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         | SIEVE
         | BUTCHER_RACK..=HANGING_CHICKEN
         | FEED_TROUGH
-        | WATER_TROUGH => 45_u16.div_ceil(axe_speed),
+        | WATER_TROUGH
+        | CHICKEN_NEST
+        | CHICKEN_NEST_WITH_EGG => 45_u16.div_ceil(axe_speed),
         DIRT
         | GRASS
         | FARMLAND
@@ -1165,6 +1180,7 @@ items! {
     HayBundle => ("sandbox:hay_bundle", Material),
     FeedTrough => ("sandbox:feed_trough", Workstation),
     WaterTrough => ("sandbox:water_trough", Workstation),
+    ChickenNest => ("sandbox:chicken_nest", Workstation),
 }
 
 impl Item {
@@ -1342,6 +1358,7 @@ impl Item {
             Self::HayBundle => "Hay bundle",
             Self::FeedTrough => "Feed trough",
             Self::WaterTrough => "Water trough",
+            Self::ChickenNest => "Chicken nest",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1476,6 +1493,7 @@ impl Item {
             Self::ButcherRack => Some(BUTCHER_RACK),
             Self::FeedTrough => Some(FEED_TROUGH),
             Self::WaterTrough => Some(WATER_TROUGH),
+            Self::ChickenNest => Some(CHICKEN_NEST),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),

@@ -352,6 +352,9 @@ fn probe_item(state: BlockState) -> Option<Item> {
     if engine_core::content::is_butcher_rack(state) {
         return Some(Item::ButcherRack);
     }
+    if engine_core::content::is_chicken_nest(state) {
+        return Some(Item::ChickenNest);
+    }
     static BLOCK_ITEMS: std::sync::OnceLock<Vec<Option<Item>>> = std::sync::OnceLock::new();
     let items = BLOCK_ITEMS.get_or_init(|| {
         let mut items = vec![None; engine_core::content::LAST_BLOCK as usize + 1];
@@ -378,6 +381,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::SIEVE_FRAME => "空筛架",
         block::SIEVE => "手筛",
         block::BUTCHER_RACK..=block::HANGING_CHICKEN => "木架钩",
+        block::CHICKEN_NEST | block::CHICKEN_NEST_WITH_EGG => "鸡窝",
         block::LEAVES => "橡树树叶",
         block::BIRCH_LEAVES => "白桦树叶",
         block::SPRUCE_LEAVES => "云杉树叶",
@@ -477,7 +481,7 @@ fn probe_status(status: &str) -> &str {
 }
 
 impl Probe {
-    fn read_animal(game: &Game, details: bool) -> Option<Self> {
+    fn read_animal(game: &Game, details: bool) -> Option<(Self, Option<MiningProgress>)> {
         use engine_core::{AnimalKind, inspection::inspect_animal};
         let inspection = inspect_animal(game, details)?;
         let animal = inspection.animal;
@@ -502,8 +506,17 @@ impl Probe {
             progress: Vec::new(),
             slots: Vec::new(),
         };
-        probe.add_details(vec![format!("{status}  {stage}")], inspection.details);
-        Some(probe)
+        let fraction = game.survival()?.slaughter_progress(animal.id, game.tick());
+        let mut status = vec![format!("{status}  {stage}")];
+        if fraction.is_some() {
+            status.push("屠宰中".to_owned());
+        }
+        probe.add_details(status, inspection.details);
+        let progress = fraction.map(|fraction| MiningProgress {
+            fraction,
+            blocked: false,
+        });
+        Some((probe, progress))
     }
 
     fn read(game: &Game, hit: RayHit, details: bool) -> Option<Self> {
@@ -4331,12 +4344,10 @@ pub fn compose(
         canvas.runtime_lab(survival.smelter_module());
     }
     if survival.is_alive()
-        && let Some((probe, mining)) = Probe::read_animal(game, probe_details)
-            .map(|probe| (probe, None))
-            .or_else(|| {
-                hit.and_then(|target| Probe::read(game, target, probe_details))
-                    .map(|probe| (probe, mining))
-            })
+        && let Some((probe, mining)) = Probe::read_animal(game, probe_details).or_else(|| {
+            hit.and_then(|target| Probe::read(game, target, probe_details))
+                .map(|probe| (probe, mining))
+        })
     {
         canvas.probe(
             probe,
@@ -4682,8 +4693,9 @@ mod icon_tests {
         let game = Game::restore(fixture).unwrap();
 
         assert_eq!(game.aim().unwrap().block, behind);
-        let compact = Probe::read_animal(&game, false).unwrap();
-        let expanded = Probe::read_animal(&game, true).unwrap();
+        let (compact, progress) = Probe::read_animal(&game, false).unwrap();
+        let (expanded, _) = Probe::read_animal(&game, true).unwrap();
+        assert!(progress.is_none());
         assert_eq!(compact.name, "牛");
         assert_eq!(compact.status, "已驯养  成体");
         assert_eq!(expanded.name, compact.name);

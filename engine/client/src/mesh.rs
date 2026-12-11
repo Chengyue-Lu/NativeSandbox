@@ -1346,6 +1346,25 @@ fn add_special_geometry(
                                 }
                             }));
                         }
+                        content::CHICKEN_NEST | content::CHICKEN_NEST_WITH_EGG => {
+                            static NEST: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            let nest = NEST.get_or_init(|| {
+                                let state = content::CHICKEN_NEST;
+                                let [min, max] = content::CHICKEN_NEST_BOUNDS;
+                                bound_model_or_box(
+                                    state,
+                                    surface_layer(state, [0, 1, 0], false),
+                                    min,
+                                    max,
+                                )
+                            });
+                            vertices.extend(nest.iter().map(|vertex| Vertex {
+                                position: std::array::from_fn(|axis| {
+                                    vertex.position[axis] + base[axis]
+                                }),
+                                ..*vertex
+                            }));
+                        }
                         content::FEED_TROUGH | content::WATER_TROUGH => {
                             vertices.extend(trough_model(special).iter().map(|vertex| Vertex {
                                 position: std::array::from_fn(|axis| {

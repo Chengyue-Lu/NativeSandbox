@@ -2304,12 +2304,66 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
         Item::ButcherKnife,
         "屠刀只用于自己驯养的成体",
     );
-    use_on(
-        &mut game,
-        1,
-        Item::ButcherKnife,
-        "已屠宰，可把胴体抱到木架钩",
+    aim_animal(&mut game, 1);
+    let knife = slot(&game, Item::ButcherKnife);
+    let held = Motion {
+        held_slot: Some(knife),
+        use_held: true,
+        ..Motion::default()
+    };
+    let use_knife = Action::Survival(SurvivalAction::UseAnimal { id: 1, slot: knife });
+    let durability = |game: &Game| {
+        game.survival().unwrap().inventory().slots()[knife]
+            .unwrap()
+            .remaining_durability()
+            .unwrap()
+    };
+    let initial_wear = durability(&game);
+    let start_slaughter = |game: &mut Game| {
+        assert_eq!(
+            game.step(held, &[use_knife]).outcomes,
+            [Outcome::SurvivalMessage("屠宰中")]
+        );
+    };
+    let slaughter_progress =
+        |game: &Game| game.survival().unwrap().slaughter_progress(1, game.tick());
+    start_slaughter(&mut game);
+    assert!(slaughter_progress(&game).is_some());
+    game.step(Motion::default(), &[]);
+    assert_eq!(slaughter_progress(&game), None);
+    assert_eq!(durability(&game), initial_wear);
+
+    start_slaughter(&mut game);
+    game.step(
+        Motion {
+            look: [1.2, 0.0],
+            ..held
+        },
+        &[],
     );
+    assert_eq!(slaughter_progress(&game), None);
+    assert_eq!(durability(&game), initial_wear);
+    aim_animal(&mut game, 1);
+
+    start_slaughter(&mut game);
+    for _ in 0..58 {
+        game.step(held, &[]);
+    }
+    assert!(slaughter_progress(&game).is_some_and(|fraction| fraction > 0.98));
+    assert!(
+        game.survival()
+            .unwrap()
+            .animals()
+            .iter()
+            .any(|animal| animal.id == 1)
+    );
+    assert_eq!(durability(&game), initial_wear);
+    assert_eq!(
+        game.step(held, &[]).outcomes,
+        [Outcome::SurvivalMessage("已屠宰，可把胴体抱到木架钩")]
+    );
+    assert_eq!(slaughter_progress(&game), None);
+    assert_eq!(durability(&game), initial_wear - 1);
     assert_eq!(count(&game, Item::Leather), 0);
     let body = BlockPosition([6, 1, 5]);
     assert_eq!(game.world().block(body), Some(COW_CARCASS));
@@ -2394,6 +2448,21 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
         game.step(held, &[]);
     }
     assert_eq!(game.world().block(processing), Some(BUTCHER_RACK_HOOK));
+    for (item, units) in [
+        (Item::Beef, 12),
+        (Item::RawBeefSteak, 4),
+        (Item::Leather, 2),
+    ] {
+        let drop_count: u16 = game
+            .survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .filter(|drop| drop.stack.item == item)
+            .map(|drop| drop.stack.count)
+            .sum();
+        assert_eq!(drop_count + count(&game, item), units);
+    }
     collect_ground(&mut game, base.0, Item::Leather, 0);
     assert_eq!(count(&game, Item::Leather), 2);
     let progress = game.survival().unwrap().stone_age_progress().unwrap();
@@ -2411,6 +2480,184 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     }
     assert_eq!(count(&game, Item::SieveFrame), 1);
     assert_eq!(count(&game, Item::LeatherMesh), 1);
+}
+
+#[test]
+fn fed_adult_chickens_lay_in_nests_independently_of_breeding() {
+    use engine_core::{
+        StoneAgeTask, TroughContents,
+        content::{
+            CHICKEN_NEST, CHICKEN_NEST_WITH_EGG, DIRT, FEED_TROUGH, GATE_X, WATER_TROUGH,
+            WOOD_FENCE,
+        },
+    };
+    use serde_json::json;
+
+    let gate = BlockPosition([6, 1, 4]);
+    let feed = BlockPosition([5, 1, 5]);
+    let water = BlockPosition([5, 1, 6]);
+    let nest = BlockPosition([7, 1, 6]);
+    let mut fixture = Game::stone_age_world(42).snapshot();
+    fixture.stream = None;
+    fixture.sections.clear();
+    let mut cells = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            cells[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+            if (4..=9).contains(&x)
+                && (4..=9).contains(&z)
+                && (x == 4 || x == 9 || z == 4 || z == 9)
+            {
+                let at = BlockPosition([x, 1, z]);
+                cells[at.split().1.offset()] = if at == gate { GATE_X } else { WOOD_FENCE };
+            }
+        }
+    }
+    cells[feed.split().1.offset()] = FEED_TROUGH;
+    cells[water.split().1.offset()] = WATER_TROUGH;
+    fixture.sections.insert(gate.split().0, cells);
+    fixture.player.feet = [7.5, 1.0, 8.5];
+    let mut mode = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
+    let chicken = |id, at, age| {
+        json!({
+            "id": id, "kind": "chicken", "position": at, "home": at, "direction": 0,
+            "age": age, "health": 1, "product_at": 0, "fed_at": null,
+            "pen": gate, "domesticated": true, "breed_after": 10_000,
+        })
+    };
+    mode["wildlife"]["animals"] = json!([chicken(1, [6, 1, 5], 6000), chicken(2, [7, 1, 5], 0),]);
+    mode["wildlife"]["sequence"] = json!(2);
+    mode["vitals"]["spawn"] = json!([7, 1, 8]);
+    mode["troughs"] = json!({ "stocks": [[water, TroughContents::Water(100)]] });
+    fixture.survival = Some(serde_json::from_value(mode).unwrap());
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, quantity) in [(Item::Lumber, 2), (Item::DryGrass, 1), (Item::Wheat, 1)] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count: quantity
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))],
+        );
+    }
+
+    // The one-row recipe uses the normal workbench transfer and timed craft route.
+    let station = CraftingStation::Table(BlockPosition([0, 1, 0]));
+    let recipe = engine_core::guide::entries(true, None)
+        .iter()
+        .find_map(|entry| {
+            entry
+                .gets(Item::ChickenNest)
+                .then(|| entry.transfer_for(station))
+                .flatten()
+        })
+        .expect("chicken nest recipe");
+    assert!(
+        engine_core::guide::entries(true, None)
+            .iter()
+            .any(|entry| { entry.gets(Item::Egg) && entry.uses(Item::ChickenNest) })
+    );
+    let mut view = game.snapshot();
+    view.sections.get_mut(&gate.split().0).unwrap()[BlockPosition([0, 1, 0]).split().1.offset()] =
+        engine_core::content::CRAFTING_TABLE;
+    view.player.feet = [0.5, 1.0, 2.5];
+    view.player.yaw = 0.0;
+    view.player.pitch = -0.4;
+    game = Game::restore(view).unwrap();
+    action(
+        &mut game,
+        SurvivalAction::Inventory {
+            station,
+            action: SlotAction::FillRecipe(recipe),
+        },
+        "",
+    );
+    action(
+        &mut game,
+        SurvivalAction::Inventory {
+            station,
+            action: SlotAction::Quick(InventorySlot::Result),
+        },
+        "Workbench order started",
+    );
+    advance(&mut game, 120);
+    action(
+        &mut game,
+        SurvivalAction::Inventory {
+            station,
+            action: SlotAction::Quick(InventorySlot::Result),
+        },
+        "Workbench output taken",
+    );
+
+    let look = |game: &mut Game, at: BlockPosition, y: f32| {
+        let [x, _, z] = at.0;
+        let mut view = game.snapshot();
+        view.player.feet = [x as f32 + 0.5, 1.0, z as f32 + 2.5];
+        view.player.yaw = 0.0;
+        view.player.pitch = (y - view.player.eye()[1]).atan2(2.0);
+        *game = Game::restore(view).unwrap();
+        assert_eq!(game.aim().unwrap().block, at);
+    };
+    look(&mut game, BlockPosition([7, 0, 6]), 0.99);
+    let held = slot(&game, Item::ChickenNest);
+    action(&mut game, SurvivalAction::Place(held), "Block placed");
+    assert_eq!(game.world().block(nest), Some(CHICKEN_NEST));
+    let minute = |game: &mut Game, number: u64| {
+        let mut view = game.snapshot();
+        view.tick = number * 1200 - 1;
+        *game = Game::restore(view).unwrap();
+        game.step(Motion::default(), &[]);
+    };
+    minute(&mut game, 1); // No grain.
+    assert_eq!(game.world().block(nest), Some(CHICKEN_NEST));
+    look(&mut game, feed, 1.25);
+    let grain = slot(&game, Item::Wheat);
+    action(&mut game, SurvivalAction::Load(grain), "已向食槽加料");
+    minute(&mut game, 2);
+    assert_eq!(game.world().block(nest), Some(CHICKEN_NEST));
+
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    minute(&mut game, 3);
+    assert_eq!(game.world().block(nest), Some(CHICKEN_NEST_WITH_EGG));
+    assert_eq!(count(&game, Item::Egg), 0);
+    assert!(
+        game.survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .all(|drop| drop.stack.item != Item::Egg)
+    );
+    assert!(
+        game.survival()
+            .unwrap()
+            .animals()
+            .iter()
+            .any(|animal| animal.id == 2 && animal.young())
+    );
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    look(&mut game, nest, 1.18);
+    let inspection =
+        engine_core::inspection::inspect_block(&game, game.aim().unwrap(), true).unwrap();
+    assert!(inspection.details.iter().any(|detail| matches!(detail,
+        engine_core::inspection::InspectionDetail::Items { slots, .. }
+            if slots == &[Some(engine_core::content::Stack::new(Item::Egg, 1))]
+    )));
+    action(&mut game, SurvivalAction::Load(grain), "已从鸡窝取出鸡蛋");
+    action(&mut game, SurvivalAction::Load(grain), "鸡窝里还没有蛋");
+    assert_eq!(count(&game, Item::Egg), 1);
+    assert_eq!(game.world().block(nest), Some(CHICKEN_NEST));
+    let progress = game.survival().unwrap().stone_age_progress().unwrap();
+    assert!(progress.achieved(StoneAgeTask::CollectNestEgg));
+    assert!(!progress.achieved(StoneAgeTask::BreedAnimals));
 }
 
 #[test]

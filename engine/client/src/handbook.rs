@@ -50,7 +50,7 @@ struct Node {
 
 use Chapter::{Crops, StoneAge};
 use Task::*;
-const NODES: [Node; 34] = [
+const NODES: [Node; 35] = [
     Node {
         task: Tool,
         chapter: StoneAge,
@@ -232,6 +232,13 @@ const NODES: [Node; 34] = [
         point: [106.0, 448.0],
         title: "繁殖第一只幼体",
         icon: Item::Wheat,
+    },
+    Node {
+        task: CollectNestEgg,
+        chapter: StoneAge,
+        point: [-4.0, 448.0],
+        title: "收取第一枚鸡蛋",
+        icon: Item::Egg,
     },
     Node {
         task: Charcoal,
@@ -831,7 +838,7 @@ fn prerequisites(task: Task) -> &'static [Task] {
         TameAnimal => &[Pen],
         ButcherLeather => &[TameAnimal, Knife],
         StockTroughs => &[TameAnimal],
-        BreedAnimals => &[StockTroughs],
+        BreedAnimals | CollectNestEgg => &[StockTroughs],
         SieveReady => &[ButcherLeather],
         ScreenSand | ScreenClay | ScreenGravel => &[SieveReady],
         AdobeMade => &[ScreenSand],
@@ -948,6 +955,7 @@ pub(crate) fn lookup_item(task: Task) -> Option<Item> {
         ButcherLeather => Item::ButcherKnife,
         StockTroughs => Item::FeedTrough,
         BreedAnimals => Item::Wheat,
+        CollectNestEgg => Item::ChickenNest,
         Charcoal => Item::Charcoal,
         Refractory => Item::RefractoryBrick,
         ScreenSand => Item::SievedSand,
@@ -1109,9 +1117,9 @@ fn steps(task: Task) -> &'static [&'static str] {
             "成功后显示为已驯养，换圈后仍是你的家畜。",
         ],
         ButcherLeather => &[
-            "用两颗小石头、草绳和木棍合成石屠刀。对自己驯养的成年牛、羊或猪右键，取得胴体。",
+            "用两颗小石头、草绳和木棍合成石屠刀。对准自己驯养的成年牛、羊或猪，持刀按住右键 3 秒，取得胴体。",
             "用五块木材、两根木棍和一份草绳在工作台做木架钩。空手抱起胴体，挂到木架上方。",
-            "对准挂起的胴体持石屠刀按住右键分切。拾取皮革可做筛网。",
+            "对准挂起的胴体持石屠刀按住右键 3 秒，肉和皮革一次掉出。拾取皮革可做筛网。",
         ],
         StockTroughs => &[
             "在闭合圈舍内放好食槽和水槽。用三块木材在工作台排成 U 形制作木提桶。",
@@ -1124,6 +1132,11 @@ fn steps(task: Task) -> &'static [&'static str] {
             "同圈至少放两只同种、已驯养的成体，供足食水并留出幼体空位。",
             "每圈每分钟有一次机会以 20% 概率配对。配对后养育 5 分钟产下幼体，双亲冷却 5 分钟。",
             "幼体有食水时 5 分钟成长。断供会暂停养育和成长，补足后继续。",
+        ],
+        CollectNestEgg => &[
+            "将一份干草夹在两块木材之间制作鸡窝，放入闭合鸡圈。",
+            "给已驯养的成鸡备好谷物与水。每只成鸡累计两分钟正常供养后可产一枚蛋。",
+            "每个窝能留一枚蛋，右键收取。产蛋和孵育幼体各自计时。",
         ],
         SeedSaving | FruitPlate | Crossbreeding => &[],
     }
@@ -1435,6 +1448,7 @@ fn completion_condition(task: Task) -> &'static str {
         ButcherLeather => "分切自养牛、羊或猪的胴体，产出皮革。",
         StockTroughs => "让圈内家畜完成一轮食槽和水槽供给。",
         BreedAnimals => "从供应食水的圈舍得到第一只幼体。",
+        CollectNestEgg => "从鸡窝右键收取一枚鸡蛋。",
         Charcoal => "从已冷却的炭坑收取第一批木炭。",
         Refractory => "烧成第一批高温砖并冷却到可取。",
         ScreenGravel => "用手筛完成一份沙砾。",
@@ -1971,10 +1985,12 @@ mod tests {
     fn automatic_breeding_is_an_optional_branch_after_troughs() {
         assert_eq!(prerequisites(StockTroughs), &[TameAnimal]);
         assert_eq!(prerequisites(BreedAnimals), &[StockTroughs]);
+        assert_eq!(prerequisites(CollectNestEgg), &[StockTroughs]);
         assert_eq!(prerequisites(ButcherLeather), &[TameAnimal, Knife]);
         assert_eq!(lookup_item(StockTroughs), Some(Item::FeedTrough));
         assert!(!Task::T0_REQUIRED.contains(&StockTroughs));
         assert!(!Task::T0_REQUIRED.contains(&BreedAnimals));
+        assert!(!Task::T0_REQUIRED.contains(&CollectNestEgg));
     }
 
     #[test]

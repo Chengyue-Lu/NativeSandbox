@@ -5,12 +5,13 @@ use serde::{Deserialize, Serialize};
 use super::{Animal, AnimalKind, FeedResult, PenCheck, Wildlife, enclosed, pens_at, valid_home};
 use crate::{
     BlockPosition, DenseSection, World,
-    content::{Item, Stack},
+    content::{CHICKEN_NEST, Item, Stack},
     husbandry::{FeedFamily, HusbandryEvents, Troughs},
     terrain::hash,
 };
 
 const MINUTE: u64 = 1_200;
+const FED_MINUTES_PER_EGG: u8 = 2;
 pub(super) const GROW_TICKS: u64 = 6_000;
 const PAIR_TICKS: u64 = 6_000;
 const COOLDOWN: u64 = 6_000;
@@ -168,10 +169,7 @@ impl Wildlife {
         player_cell: BlockPosition,
         mut consume: impl FnMut(&BTreeSet<BlockPosition>, [u16; 3]) -> [bool; 3],
     ) -> HusbandryEvents {
-        let mut events = HusbandryEvents {
-            supplied: false,
-            bred: false,
-        };
+        let mut events = HusbandryEvents::default();
         if !now.is_multiple_of(MINUTE) || now <= self.husbandry.last_tick {
             return events;
         }
@@ -231,10 +229,29 @@ impl Wildlife {
             events.supplied |= (0..3).any(|i| needs[i] > 0 && fed[i]);
             let is_fed =
                 |kind| FeedFamily::for_animal(kind).is_some_and(|family| fed[family as usize]);
+            let mut empty_nests = pen
+                .cells
+                .iter()
+                .copied()
+                .filter(|&at| world.block(at) == Some(CHICKEN_NEST));
             for &index in &pen.residents {
                 let animal = &mut self.animals[index];
-                if animal.young() && is_fed(animal.kind) {
+                if !is_fed(animal.kind) {
+                    continue;
+                }
+                if animal.young() {
                     animal.age = animal.age.saturating_add(MINUTE).min(GROW_TICKS);
+                } else if animal.kind == AnimalKind::Chicken {
+                    animal.fed_minutes_for_egg = animal
+                        .fed_minutes_for_egg
+                        .saturating_add(1)
+                        .min(FED_MINUTES_PER_EGG);
+                    if animal.fed_minutes_for_egg == FED_MINUTES_PER_EGG
+                        && let Some(nest) = empty_nests.next()
+                    {
+                        animal.fed_minutes_for_egg = 0;
+                        events.laid_eggs.push(nest);
+                    }
                 }
             }
 

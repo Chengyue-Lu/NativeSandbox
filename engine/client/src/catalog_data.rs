@@ -163,6 +163,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::HayBundle, "干草捆", "饲草 草料 饲料"),
             (Item::FeedTrough, "食槽", "饲养 畜牧 饲料"),
             (Item::WaterTrough, "水槽", "饮水槽 供水 畜牧"),
+            (Item::ChickenNest, "鸡窝", "鸡蛋 产蛋 畜牧"),
         ],
     },
     Group {

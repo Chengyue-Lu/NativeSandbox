@@ -122,10 +122,11 @@ impl TroughContents {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct HusbandryEvents {
     pub supplied: bool,
     pub bred: bool,
+    pub laid_eggs: Vec<BlockPosition>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
