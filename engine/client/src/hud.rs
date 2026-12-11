@@ -2787,11 +2787,21 @@ impl Canvas {
         use glam::Vec3;
         static CHEST: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static FARM_TABLE: OnceLock<Vec<HudVertex>> = OnceLock::new();
+        static KILN_CORE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static CUTTING_BOARD: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static STONE_MORTAR: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static FENCE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static GATE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         match state {
+            engine_core::content::KILN_CORE => {
+                self.custom_block_icon(
+                    [x, y, size],
+                    || crate::mesh::kiln_core_model(state),
+                    1.0,
+                    &KILN_CORE,
+                );
+                return;
+            }
             engine_core::content::WOOD_FENCE => {
                 self.custom_block_icon(
                     [x, y, size],
@@ -4962,6 +4972,32 @@ mod icon_tests {
         assert_eq!(hud.vertices.len(), 18);
         assert_eq!(hud.vertices.iter().filter(|v| v.tile == top).count(), 6);
         assert!(average_x(east) < average_x(front));
+    }
+
+    #[test]
+    fn kiln_core_projects_its_world_model_in_the_inventory_and_catalog() {
+        let state = engine_core::content::KILN_CORE;
+        let stack = Stack::new(Item::KilnCore, 1);
+        assert_eq!(crate::materials::stack_sprite(stack), None);
+        assert!(crate::materials::item_sprite(Item::Cup).is_some());
+        let core = crate::materials::face_layer(state, 0);
+        let adobe = crate::materials::face_layer(engine_core::content::WET_ADOBE, 1);
+        assert_eq!(
+            crate::materials::surface_layer(state, [0, 0, -1], false),
+            core
+        );
+        assert_eq!(
+            crate::materials::surface_layer(state, [0, 1, 0], false),
+            adobe
+        );
+        let mut slot = canvas();
+        let mut entry = canvas();
+        let rect = [4.0, 4.0, 36.0, 36.0];
+        slot.stack(rect, stack);
+        entry.catalog_icon(rect, Item::KilnCore);
+        assert!(slot.vertices.len() > 18);
+        assert_eq!(slot.vertices.len(), entry.vertices.len());
+        assert!(slot.vertices.iter().all(|vertex| vertex.tile == core));
     }
 
     #[test]

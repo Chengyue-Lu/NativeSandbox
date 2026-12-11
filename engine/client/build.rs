@@ -29,7 +29,6 @@ const T0_MODELED_STATES: &[u32] = &[
     CAMPFIRE_RACK_LIT,
 ];
 const T0_ITEM_ICONS: &[Item] = &[
-    Item::KilnCore,
     Item::Cup,
     Item::WaterCup,
     Item::BoiledWaterCup,

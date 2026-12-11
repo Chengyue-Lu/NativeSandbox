@@ -564,6 +564,18 @@ pub fn surface_layer(state: BlockState, normal: [i32; 3], lit: bool) -> u32 {
     if state == engine_core::content::CHARCOAL_COVER {
         return face_layer(engine_core::content::DIRT, normal[1]);
     }
+    if let Some((phase, direction)) = engine_core::content::kiln_core(state) {
+        let material = if normal == engine_core::HorizontalFacing::ALL[direction].front() {
+            phase
+        } else {
+            match phase {
+                engine_core::content::KILN_CORE => engine_core::content::WET_ADOBE,
+                engine_core::content::KILN_CORE_DRY => engine_core::content::DRY_ADOBE,
+                _ => engine_core::content::FIRED_ADOBE,
+            }
+        };
+        return face_layer(material, normal[1]);
+    }
     let state = if let Some(level) = farmland_moisture(state) {
         if normal[1] != 1 {
             FARMLAND

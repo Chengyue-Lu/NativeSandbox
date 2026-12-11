@@ -2630,7 +2630,7 @@ fn bound_model_or_box(state: BlockState, layer: u32, min: [f32; 3], max: [f32; 3
     }
 }
 
-fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
+pub(crate) fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
     static MODELS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
     let index = ((phase - content::KILN_CORE) / 4) as usize;
     &MODELS.get_or_init(|| {
