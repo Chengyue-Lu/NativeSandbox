@@ -2132,6 +2132,7 @@ mod pack_interaction_tests {
             match source {
                 WoodSpecies::Oak => oak = Some(timber),
                 WoodSpecies::Birch => birch = Some(timber),
+                _ => unreachable!("the test uses two lumber species"),
             }
         }
 

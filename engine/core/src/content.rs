@@ -498,7 +498,7 @@ pub fn block_state(name: &str) -> Option<BlockState> {
 }
 
 pub fn is_leaves(state: BlockState) -> bool {
-    matches!(state, LEAVES | BIRCH_LEAVES | SPRUCE_LEAVES..=ACACIA_LEAVES)
+    WoodSpecies::from_leaves(state).is_some()
 }
 
 pub fn is_flower(state: BlockState) -> bool {
@@ -1522,6 +1522,10 @@ pub fn direct_item(id: &str) -> Option<Item> {
 pub enum WoodSpecies {
     Oak,
     Birch,
+    Spruce,
+    Poplar,
+    Apple,
+    Acacia,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1533,19 +1537,26 @@ pub struct WoodProperties {
 }
 
 impl WoodSpecies {
-    pub const ALL: [Self; 2] = [Self::Oak, Self::Birch];
+    pub const ALL: [Self; 6] = [
+        Self::Oak,
+        Self::Birch,
+        Self::Spruce,
+        Self::Poplar,
+        Self::Apple,
+        Self::Acacia,
+    ];
 
     pub fn properties(self) -> WoodProperties {
         match self {
-            Self::Oak => WoodProperties {
-                hardness: 100,
-                weight: 100,
-                handle_durability: 100,
-            },
             Self::Birch => WoodProperties {
                 hardness: 90,
                 weight: 85,
                 handle_durability: 90,
+            },
+            _ => WoodProperties {
+                hardness: 100,
+                weight: 100,
+                handle_durability: 100,
             },
         }
     }
@@ -1554,6 +1565,10 @@ impl WoodSpecies {
         match self {
             Self::Oak => "橡木",
             Self::Birch => "白桦",
+            Self::Spruce => "云杉",
+            Self::Poplar => "杨木",
+            Self::Apple => "苹果木",
+            Self::Acacia => "金合欢",
         }
     }
 
@@ -1561,6 +1576,10 @@ impl WoodSpecies {
         match state {
             LEAVES => Some(Self::Oak),
             BIRCH_LEAVES => Some(Self::Birch),
+            SPRUCE_LEAVES => Some(Self::Spruce),
+            POPLAR_LEAVES => Some(Self::Poplar),
+            APPLE_LEAVES => Some(Self::Apple),
+            ACACIA_LEAVES => Some(Self::Acacia),
             _ => None,
         }
     }
@@ -1573,10 +1592,11 @@ impl WoodSpecies {
         }
     }
 
-    fn lumber_block(self) -> BlockState {
+    fn lumber_block(self) -> Option<BlockState> {
         match self {
-            Self::Oak => PLANKS,
-            Self::Birch => BIRCH_PLANKS,
+            Self::Oak => Some(PLANKS),
+            Self::Birch => Some(BIRCH_PLANKS),
+            _ => None,
         }
     }
 }
@@ -1749,7 +1769,7 @@ impl Stack {
 
     pub fn block(self) -> Option<BlockState> {
         if self.item == Item::Lumber {
-            return self.wood_species().map(WoodSpecies::lumber_block);
+            return self.wood_species().and_then(WoodSpecies::lumber_block);
         }
         self.item.block()
     }
@@ -1840,6 +1860,7 @@ impl Stack {
             && (self.attributes.wood_species.is_none()
                 || matches!(self.item, Item::Lumber | Item::Stick)
                 || self.item.has_wooden_handle())
+            && (self.item != Item::Lumber || self.block().is_some())
             && self
                 .max_durability()
                 .map_or(self.attributes.damage == 0, |limit| {

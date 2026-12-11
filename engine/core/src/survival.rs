@@ -2833,24 +2833,16 @@ impl Survival {
             };
             return Some(vec![Stack::new(item, 1)]);
         }
-        if is_leaves(state) {
+        if let Some(species) = WoodSpecies::from_leaves(state) {
             let misses = &mut self.opening_finds.stick_misses;
-            let item =
+            let drop =
                 if random % u64::from(LEAF_STICK_WINDOW) == 0 || *misses >= LEAF_STICK_WINDOW - 1 {
                     *misses = 0;
-                    Item::Stick
+                    Stack::new(Item::Stick, 1).with_wood_species(species)
                 } else {
                     *misses += 1;
-                    Item::T0Leaf
+                    Stack::new(Item::T0Leaf, 1)
                 };
-            let drop = Stack::new(item, 1);
-            let drop = if item == Item::Stick
-                && let Some(source) = WoodSpecies::from_leaves(state)
-            {
-                drop.with_wood_species(source)
-            } else {
-                drop
-            };
             return Some(vec![drop]);
         }
         if matches!(state, SAND | GRAVEL) {
@@ -5065,6 +5057,38 @@ mod tests {
 
     use super::*;
     use crate::content::{CROP, RIPE_CROP};
+
+    #[test]
+    fn every_leaf_stick_carries_its_tree_species_into_item_details() {
+        use crate::content::{
+            ACACIA_LEAVES, APPLE_LEAVES, BIRCH_LEAVES, ItemDetail, LEAVES, POPLAR_LEAVES,
+            SPRUCE_LEAVES,
+        };
+        let mut mode = Survival::new_player(1122);
+        mode.begin_stone_age();
+        for (state, species) in [
+            (LEAVES, WoodSpecies::Oak),
+            (BIRCH_LEAVES, WoodSpecies::Birch),
+            (SPRUCE_LEAVES, WoodSpecies::Spruce),
+            (POPLAR_LEAVES, WoodSpecies::Poplar),
+            (APPLE_LEAVES, WoodSpecies::Apple),
+            (ACACIA_LEAVES, WoodSpecies::Acacia),
+        ] {
+            mode.opening_finds.stick_misses = LEAF_STICK_WINDOW - 1;
+            let drops = mode
+                .opening_drops(BlockPosition([1, 2, 3]), state, None)
+                .unwrap();
+            assert_eq!(
+                drops,
+                [Stack::new(Item::Stick, 1).with_wood_species(species)]
+            );
+            assert!(
+                drops[0]
+                    .details()
+                    .any(|detail| detail == ItemDetail::Wood(species))
+            );
+        }
+    }
 
     #[test]
     fn stone_age_opening_goes_from_hand_gathering_to_the_first_crop() {

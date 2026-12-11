@@ -269,6 +269,7 @@ impl Lookup {
         let [left, top, width, height] = panel;
         let s = placement.scale;
         let button = 12.0 * s;
+        let nav = 13.0 * s;
         let inner = width - 8.0 * s;
         let mut view = View {
             panel,
@@ -279,26 +280,21 @@ impl Lookup {
         let can_back = !self.history.is_empty() || self.return_to_handbook;
         if can_back {
             view.add(
-                [left + 3.0 * s, top + 4.0 * s, button, button],
-                Face::Button("<".into(), false),
+                [left + 3.0 * s, top + 3.0 * s, nav, nav],
+                Face::Navigation(Navigation::Back),
                 Some(Action::Back),
             );
         }
         view.add(
-            [
-                left + width - button - 3.0 * s,
-                top + 4.0 * s,
-                button,
-                button,
-            ],
-            Face::Button("x".into(), false),
+            [left + width - nav - 3.0 * s, top + 3.0 * s, nav, nav],
+            Face::Navigation(Navigation::Close),
             Some(Action::Close),
         );
         let narrow = width < 83.0 * s;
         let name_x = if narrow {
             left + width * 0.5 - 6.0 * s
         } else {
-            left + if can_back { 16.0 } else { 4.0 } * s
+            left + if can_back { 18.0 } else { 4.0 } * s
         };
         let name_w = (left + width - 18.0 * s - name_x).max(0.0);
         let icon_space = if let Some(item) = page.topic.icon() {
@@ -1109,7 +1105,14 @@ impl Row<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Navigation {
+    Back,
+    Close,
+}
+
 enum Face {
+    Navigation(Navigation),
     Button(String, bool),
     Rule(String, bool, Option<Item>),
     Preview(Vec<Item>),
@@ -1146,6 +1149,59 @@ impl View {
     }
 }
 
+fn navigation_button(canvas: &mut Canvas, rect: Rect, icon: Navigation, hovered: bool) {
+    use super::guide_theme as theme;
+    let [x, y, w, h] = rect;
+    let s = canvas.scale;
+    let inset = (0.6 * s).max(1.0);
+    canvas.soft_rect(
+        rect,
+        3.0 * s,
+        if hovered {
+            theme::COMPLETE
+        } else {
+            theme::LINE
+        },
+    );
+    canvas.soft_rect(
+        [x + inset, y + inset, w - 2.0 * inset, h - 2.0 * inset],
+        2.0 * s,
+        if hovered {
+            theme::SELECTED
+        } else {
+            theme::BOARD
+        },
+    );
+
+    let center = [x + w * 0.5, y + h * 0.5];
+    let tint = if hovered { ACTIVE } else { TEXT };
+    let strokes: &[([f32; 2], [f32; 2])] = match icon {
+        Navigation::Back => &[
+            ([-3.0, 0.0], [3.0, 0.0]),
+            ([-3.0, 0.0], [-0.3, -2.7]),
+            ([-3.0, 0.0], [-0.3, 2.7]),
+        ],
+        Navigation::Close => &[([-2.5, -2.5], [2.5, 2.5]), ([-2.5, 2.5], [2.5, -2.5])],
+    };
+    for &(a, b) in strokes {
+        let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+        let half_width = (0.56 * s).max(0.62);
+        let length = dx.hypot(dy);
+        let [nx, ny] = [-dy * half_width / length, dx * half_width / length];
+        let [x0, y0] = [center[0] + a[0] * s, center[1] + a[1] * s];
+        let [x1, y1] = [center[0] + b[0] * s, center[1] + b[1] * s];
+        canvas.polygon(
+            &[
+                [x0 + nx, y0 + ny],
+                [x1 + nx, y1 + ny],
+                [x1 - nx, y1 - ny],
+                [x0 - nx, y0 - ny],
+            ],
+            tint,
+        );
+    }
+}
+
 pub(super) fn draw(
     canvas: &mut Canvas,
     lookup: &Lookup,
@@ -1174,6 +1230,7 @@ pub(super) fn draw(
         let hovered =
             widget.action.is_some() && cursor.is_some_and(|point| contains(widget.rect, point));
         match &widget.face {
+            Face::Navigation(icon) => navigation_button(canvas, widget.rect, *icon, hovered),
             Face::Arrow => {
                 let mid = y + h * 0.5;
                 canvas.rect(x + s, mid - 0.5 * s, w - 4.0 * s, s, MUTED);
@@ -1308,9 +1365,13 @@ pub(super) fn draw(
         canvas.rect(x, y, w, h, MUTED);
     }
     if let Some(pos) = cursor
-        && let Some(Action::Item(item)) = view.target(pos)
+        && let Some(name) = view.target(pos).and_then(|action| match action {
+            Action::Back => Some("返回"),
+            Action::Close => Some("关闭"),
+            Action::Item(item) => Some(item_name(item)),
+            _ => None,
+        })
     {
-        let name = item_name(item);
         let width = canvas.text_width(name) + 8.0 * s;
         let height = 14.0 * s;
         let x = (pos.x as f32 + 6.0 * s).min(canvas.size[0] - width);

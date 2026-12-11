@@ -2108,6 +2108,17 @@ impl App {
                 KeyCode::Escape if self.kiln_help => self.kiln_help = false,
                 KeyCode::Escape | KeyCode::KeyE => self.close_inventory(),
                 KeyCode::F5 => self.save_requested = true,
+                KeyCode::KeyQ => {
+                    if let Some(target @ InventorySlot::Bag(slot)) = self.hovered_slot(station)
+                        && self
+                            .game
+                            .survival()
+                            .is_some_and(|mode| mode.pack_stack_at(station, target).is_some())
+                    {
+                        self.input
+                            .push(Action::Survival(SurvivalAction::Drop(slot)));
+                    }
+                }
                 _ => {
                     if let (Some(number), Some(slot)) = (number, self.hovered_slot(station)) {
                         self.input.push(Action::Survival(SurvivalAction::Inventory {
