@@ -1351,20 +1351,21 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
         vessel_faces(faces, geometry, point, [1.0; 3], |layer| layer);
         return;
     }
-    if let Some(state) = held
-        .block
-        .filter(|&state| engine_core::content::is_trough(state))
-    {
-        let point = |[x, y, z]: [f32; 3]| {
-            joint.transform_point3(Vec3::new(x - 0.5, y + 0.14, z - 0.5) * size)
+    let block_model = held.block.and_then(|state| match state {
+        engine_core::content::SIEVE_FRAME => Some(crate::mesh::sieve_model(state)),
+        state if engine_core::content::is_trough(state) => Some(crate::mesh::trough_model(state)),
+        _ => None,
+    });
+    if let Some(model) = block_model {
+        let lift = if held.item == Item::SieveFrame {
+            0.50
+        } else {
+            0.14
         };
-        vessel_faces(
-            faces,
-            crate::mesh::trough_model(state),
-            point,
-            [1.0; 3],
-            |layer| layer,
-        );
+        let point = |[x, y, z]: [f32; 3]| {
+            joint.transform_point3(Vec3::new(x - 0.5, y + lift, z - 0.5) * size)
+        };
+        vessel_faces(faces, model, point, [1.0; 3], |layer| layer);
         return;
     }
     if matches!(
@@ -1534,6 +1535,19 @@ mod tests {
 
     fn held(item: Item) -> HeldItem {
         HeldItem::from_stack(Stack::new(item, 1))
+    }
+
+    #[test]
+    fn held_sieve_frame_uses_the_same_open_model_and_uvs_as_a_placed_frame() {
+        let model = crate::mesh::sieve_model(engine_core::content::SIEVE_FRAME);
+        let mut faces = Vec::new();
+        item_faces(&mut faces, Mat4::IDENTITY, held(Item::SieveFrame), 0.179);
+        assert!(faces.len() > 6);
+        assert_eq!(faces.len(), model.len() / 6);
+        for (actual, world) in faces.iter().zip(model.chunks_exact(6)) {
+            assert_eq!(actual.tile, world[0].layer);
+            assert_eq!(&actual.uv[..3], &[world[0].uv, world[1].uv, world[2].uv]);
+        }
     }
 
     #[test]
