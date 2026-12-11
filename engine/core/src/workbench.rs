@@ -4,9 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BlockPosition, BlockState,
-    content::{
-        CRAFTING_TABLE, FARM_TABLE, Inventory, Item, STONE_MORTAR, Stack, WoodSpecies, deposit_to,
-    },
+    content::{CRAFTING_TABLE, Inventory, Item, STONE_MORTAR, Stack, WoodSpecies, deposit_to},
     guide::{self, Entry, Grid, Ingredient},
 };
 
@@ -14,6 +12,7 @@ use crate::{
 pub enum CraftingStation {
     Player,
     Table(BlockPosition),
+    // Identifies an order saved before the original farm table was retired.
     FarmTable(BlockPosition),
     Mortar(BlockPosition),
     Chest(BlockPosition),
@@ -27,7 +26,6 @@ impl CraftingStation {
     pub fn bench(at: BlockPosition, state: BlockState) -> Option<Self> {
         match state {
             CRAFTING_TABLE => Some(Self::Table(at)),
-            FARM_TABLE => Some(Self::FarmTable(at)),
             STONE_MORTAR => Some(Self::Mortar(at)),
             _ => None,
         }
@@ -145,14 +143,13 @@ pub struct BenchWork {
     farm: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     mortar: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    crossbreeding: bool,
 }
 
 pub(crate) fn work_ticks(item: Item) -> u16 {
     match item {
         Item::Lumber | Item::Stick | Item::StrippedLog | Item::StrippedBirchLog => 40,
-        Item::OutputBin | Item::StrawBed | Item::FarmTable | Item::StoneMortar => 120,
+        Item::OutputBin | Item::StrawBed | Item::StoneMortar => 120,
+        Item::FarmTable => 120, // Duration of an order saved before retirement.
         Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox => 80,
         Item::Seeds | Item::SeedBag => 40,
         Item::Cup | Item::Bowl => 80,
@@ -195,15 +192,6 @@ impl BenchWork {
         } else {
             1
         };
-        let crossbreeding = matches!(station, CraftingStation::FarmTable(_))
-            && result
-                .seed_line()
-                .is_some_and(|line| line.parents.is_some())
-            && crafting
-                .grid
-                .iter()
-                .flatten()
-                .all(|stack| stack.item == Item::Seeds);
         let mut inputs = CraftingInventory::default();
         inputs.begin_stone_age();
         inputs.carve_bowl = crafting.carve_bowl;
@@ -227,14 +215,13 @@ impl BenchWork {
             elapsed: 0,
             byproduct_count: 0,
             cup_return,
-            farm: matches!(station, CraftingStation::FarmTable(_)),
+            farm: false,
             mortar: matches!(station, CraftingStation::Mortar(_)),
-            crossbreeding,
         })
     }
 
     pub fn tick(&mut self) {
-        if self.remaining == 0 {
+        if self.remaining == 0 || self.retired_recipe() {
             return;
         }
         let mut tray = [self.output];
@@ -256,8 +243,8 @@ impl BenchWork {
         }
     }
 
-    pub fn is_crossbreeding(&self) -> bool {
-        self.crossbreeding
+    fn retired_recipe(&self) -> bool {
+        self.farm || self.result.item == Item::FarmTable
     }
 
     pub fn duration(&self) -> u16 {
@@ -434,12 +421,6 @@ impl BenchWork {
     pub fn valid(&self) -> bool {
         !(self.farm && self.mortar)
             && (self.position.is_some() || !(self.farm || self.mortar))
-            && (!self.crossbreeding
-                || (self.farm
-                    && self
-                        .result
-                        .seed_line()
-                        .is_some_and(|line| line.parents.is_some())))
             && self.inputs.is_stone_age()
             && self.inputs.valid()
             && self.result.valid()
@@ -459,7 +440,9 @@ impl BenchWork {
                 .output
                 .is_none_or(|stack| stack.valid() && stack.can_merge(self.result))
             && self.elapsed < self.duration()
-            && (self.remaining == 0 || self.inputs.result(self.station()) == Some(self.result))
+            && (self.remaining == 0
+                || self.retired_recipe()
+                || self.inputs.result(self.station()) == Some(self.result))
     }
 }
 
@@ -469,10 +452,8 @@ struct GridRecipe {
     output: Stack,
 }
 
-const PLATE_PARTS: [Item; 3] = [Item::Strawberry, Item::Carrot, Item::Bowl];
 const MORTAR_INPUT: Item = Item::Wheat;
 const MORTAR_OUTPUT: Item = Item::CoarseFlour;
-const FARM_SEED_INPUT: Item = Item::Soybean;
 
 impl GridRecipe {
     fn ingredient(&self, symbol: u8) -> Option<Ingredient> {
@@ -627,7 +608,6 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"ddd", b"#d#"], Item::Lumber, Item::StrawBed, 1),
     sample(&[b"#%"], Item::Lumber, Item::Stick, 2),
     sample(&[b"##", b"##"], Item::Lumber, Item::WoodenBox, 1),
-    sample(&[b"#&#", b"# #"], Item::Lumber, Item::FarmTable, 1),
     sample(
         &[b"# ", b"& ", b"||"],
         Item::Pebble,
@@ -716,70 +696,15 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         }
     }
     if stone_age {
-        let diagram = |items: &[Item], edge| {
-            let mut cells = [None; 9];
-            for (i, &item) in items.iter().enumerate() {
-                cells[i / edge * 3 + i % edge] = Some(Ingredient::One(item));
-            }
-            Grid { cells, edge }
-        };
-        for (title, input, output, station, width) in [
-            (
-                "Save soybean seed",
-                &[FARM_SEED_INPUT][..],
-                Item::Seeds,
-                Item::FarmTable,
-                3,
-            ),
-            (
-                "Prepare a fruit plate",
-                &PLATE_PARTS[..],
-                Item::FruitPlate,
-                Item::FarmTable,
-                3,
-            ),
-            (
-                "Grind wheat",
-                &[MORTAR_INPUT][..],
-                MORTAR_OUTPUT,
-                Item::StoneMortar,
-                1,
-            ),
-        ] {
-            let mut entry = guide::grid_entry(
-                title,
-                diagram(input, width),
-                Stack::new(output, 1),
-                Some(station),
-                Some(work_ticks(output)),
-            );
-            if station == Item::FarmTable {
-                entry.note = if output == Item::Seeds {
-                    "任意一格放入大豆，可留同品系的种子。"
-                } else {
-                    ""
-                };
-            }
-            entries.push(entry);
-        }
-        use guide::{
-            Method::Processing,
-            Part,
-            Role::{Input, Product, Station},
-        };
-        let mut cross = Entry::from_rule(
-            Processing,
-            "农作台配种",
-            "workbench.rs",
-            vec![
-                Part::one(Input, Item::Seeds, 2),
-                Part::one(Station, Item::FarmTable, 1),
-                Part::one(Product, Item::Seeds, 1),
-            ],
-        );
-        cross.ticks = Some(work_ticks(Item::Seeds));
-        cross.note = "同种作物的两个不同品系按顺序放入，先读到的种子作为主亲本。成品保留配种记录，实际栽种和采收可揭示田间表现。";
-        entries.push(cross);
+        let mut cells = [None; 9];
+        cells[0] = Some(Ingredient::One(MORTAR_INPUT));
+        entries.push(guide::grid_entry(
+            "Grind wheat",
+            Grid { cells, edge: 1 },
+            Stack::new(MORTAR_OUTPUT, 1),
+            Some(Item::StoneMortar),
+            Some(work_ticks(MORTAR_OUTPUT)),
+        ));
     }
     for (index, entry) in entries.iter_mut().enumerate() {
         if entry.grid.is_some() {
@@ -899,35 +824,14 @@ impl CraftingInventory {
     }
 
     pub fn result(&self, station: CraftingStation) -> Option<Stack> {
+        if matches!(station, CraftingStation::FarmTable(_)) {
+            return None;
+        }
         if matches!(station, CraftingStation::Mortar(_)) {
             return (self.stone_age
                 && self.grid[0].is_some_and(|stack| stack.item == MORTAR_INPUT)
                 && self.grid[1..].iter().all(Option::is_none))
             .then_some(Stack::new(MORTAR_OUTPUT, 1));
-        }
-        if matches!(station, CraftingStation::FarmTable(_)) {
-            if !self.stone_age {
-                return None;
-            }
-            let mut ingredients = self.grid.iter().flatten().copied();
-            let first = ingredients.next()?;
-            return match (ingredients.next(), ingredients.next(), ingredients.next()) {
-                (None, None, None) if first.item == FARM_SEED_INPUT => {
-                    first.soybean_line().map(|line| Stack::seeds(line, 1))
-                }
-                (Some(second), None, None) => first
-                    .seed_line()?
-                    .cross(second.seed_line()?)
-                    .map(|line| Stack::seeds(line, 1)),
-                (Some(second), Some(third), None)
-                    if PLATE_PARTS
-                        .iter()
-                        .all(|item| [first.item, second.item, third.item].contains(item)) =>
-                {
-                    Some(Stack::new(Item::FruitPlate, 1))
-                }
-                _ => None,
-            };
         }
         let edge = station.edge();
         let mut occupied = 0;
@@ -1734,7 +1638,7 @@ mod tests {
     }
 
     #[test]
-    fn farm_cross_keeps_the_ordered_parent_record_during_timed_work() {
+    fn seed_lines_keep_ordered_parents_without_the_retired_station() {
         let field = crate::SeedLine::standard(crate::CropKind::Soybean);
         let selected = field.selected(0);
         let a = field.cross(selected).unwrap();
@@ -1750,19 +1654,23 @@ mod tests {
         crafting.begin_stone_age();
         crafting.grid[0] = Some(Stack::seeds(field, 1));
         crafting.grid[2] = Some(Stack::seeds(selected, 1));
-        let mut job = BenchWork::submit_at(station, &mut crafting, false).unwrap();
-        assert!(job.is_crossbreeding());
-        for _ in 0..17 {
-            job.tick();
+        assert!(crafting.result(station).is_none());
+        assert!(BenchWork::submit_at(station, &mut crafting, false).is_err());
+    }
+
+    #[test]
+    fn retired_farm_table_recipe_no_longer_matches_its_old_shape() {
+        let mut crafting = CraftingInventory::default();
+        crafting.begin_stone_age();
+        for index in [0, 2, 3, 5] {
+            crafting.grid[index] = Some(Stack::new(Item::Lumber, 1));
         }
-        let mut restored = job.clone();
-        assert!(restored.valid());
-        for _ in 17..restored.duration() {
-            restored.tick();
-        }
-        assert_eq!(restored.output.unwrap().seed_line(), Some(a));
-        assert!(restored.grid().iter().all(Option::is_none));
-        assert!(restored.is_crossbreeding());
+        crafting.grid[1] = Some(Stack::new(Item::GrassCord, 1));
+        assert!(
+            crafting
+                .result(CraftingStation::Table(BlockPosition([0; 3])))
+                .is_none()
+        );
     }
 
     use super::*;

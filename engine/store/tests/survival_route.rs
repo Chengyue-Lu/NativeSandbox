@@ -1064,12 +1064,68 @@ fn stone_age_bench_resumes_a_batch_and_stops_when_the_tray_is_full() {
 }
 
 #[test]
-fn stone_age_farm_table_preserves_selected_soybean_and_returns_the_meal_bowl() {
-    use InventorySlot::{Bag, Grid, Result};
-    use engine_core::content::{CRAFTING_TABLE, FARM_TABLE, RIPE_SOYBEAN, WILD_SOYBEAN};
+fn retired_farm_table_cannot_be_crafted_placed_or_used() {
+    use engine_core::content::FARM_TABLE;
 
-    let workbench = BlockPosition([5, 1, 8]);
-    let farm_table = BlockPosition([8, 1, 8]);
+    let old_table = BlockPosition([3, 1, 4]);
+    let floor = BlockPosition([6, 0, 4]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = GRASS;
+        }
+    }
+    blocks[old_table.split().1.offset()] = FARM_TABLE;
+    fixture.sections.insert(old_table.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    assert!(CraftingStation::bench(old_table, FARM_TABLE).is_none());
+    assert!(
+        !engine_core::guide::entries(true, None)
+            .iter()
+            .any(|recipe| recipe.gets(Item::FarmTable)
+                || recipe.uses(Item::FarmTable)
+                || recipe.gets(Item::FruitPlate))
+    );
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveDirectItem {
+            item: Item::FarmTable,
+            count: 1,
+        })],
+    );
+    aim_at(&mut game, floor.0);
+    let item_slot = slot(&game, Item::FarmTable);
+    action(
+        &mut game,
+        SurvivalAction::Place(item_slot),
+        "The old farm table cannot be placed",
+    );
+    assert_eq!(game.world().block(BlockPosition([6, 1, 4])), Some(AIR));
+    assert_eq!(count(&game, Item::FarmTable), 1);
+
+    aim_at(&mut game, old_table.0);
+    action(
+        &mut game,
+        SurvivalAction::Inventory {
+            station: CraftingStation::FarmTable(old_table),
+            action: SlotAction::Quick(InventorySlot::Result),
+        },
+        "Workbench is outside reach",
+    );
+    action(
+        &mut game,
+        SurvivalAction::Mine(BAG_SIZE - 1),
+        "Block mined - move close to pick up",
+    );
+    assert_eq!(game.world().block(old_table), Some(AIR));
+}
+
+#[test]
+fn stone_age_selected_soybean_harvest_keeps_its_line_across_sqlite() {
+    use engine_core::content::{RIPE_SOYBEAN, WILD_SOYBEAN};
+
     let soil = BlockPosition([9, 0, 4]);
     let crop = BlockPosition([9, 1, 4]);
     let wild = BlockPosition([4, 1, 5]);
@@ -1082,27 +1138,17 @@ fn stone_age_farm_table_preserves_selected_soybean_and_returns_the_meal_bowl() {
             blocks[BlockPosition([x, 0, z]).split().1.offset()] = GRASS;
         }
     }
-    blocks[workbench.split().1.offset()] = CRAFTING_TABLE;
     blocks[wild.split().1.offset()] = WILD_SOYBEAN;
     blocks[BlockPosition([10, 0, 4]).split().1.offset()] = engine_core::content::SPRING;
-    fixture.sections.insert(workbench.split().0, blocks);
+    fixture.sections.insert(crop.split().0, blocks);
     let mut game = Game::restore(fixture).unwrap();
-    for (item, count) in [
-        (Item::Lumber, 4),
-        (Item::GrassCord, 1),
-        (Item::Hoe, 1),
-        (Item::Bowl, 2),
-        (Item::Strawberry, 2),
-        (Item::Carrot, 2),
-    ] {
-        game.step(
-            Motion::default(),
-            &[Action::Control(ControlAction::GiveDirectItem {
-                item,
-                count,
-            })],
-        );
-    }
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveDirectItem {
+            item: Item::Hoe,
+            count: 1,
+        })],
+    );
 
     let wait = |game: &mut Game, ticks| {
         for _ in 0..ticks {
@@ -1135,51 +1181,6 @@ fn stone_age_farm_table_preserves_selected_soybean_and_returns_the_meal_bowl() {
             wait(game, 2);
         }
     };
-    let apply = |game: &mut Game, station, input, expected| {
-        action(
-            game,
-            SurvivalAction::Inventory {
-                station,
-                action: input,
-            },
-            expected,
-        );
-    };
-    let move_to_grid = |game: &mut Game, station, item, slots: &[usize]| {
-        let from = slot(game, item);
-        apply(game, station, SlotAction::Click(Bag(from), false), "");
-        for &cell in slots {
-            apply(
-                game,
-                station,
-                SlotAction::Click(Grid(cell), slots.len() > 1),
-                "",
-            );
-        }
-    };
-
-    pose(&mut game, [5.5, 1.0, 5.5], std::f32::consts::PI, -0.35);
-    let station = CraftingStation::Table(workbench);
-    move_to_grid(&mut game, station, Item::Lumber, &[0, 2, 3, 5]);
-    move_to_grid(&mut game, station, Item::GrassCord, &[1]);
-    apply(
-        &mut game,
-        station,
-        SlotAction::Quick(Result),
-        "Workbench order started",
-    );
-    wait(&mut game, 120);
-    apply(
-        &mut game,
-        station,
-        SlotAction::Quick(Result),
-        "Workbench output taken",
-    );
-    pose(&mut game, [8.5, 1.0, 6.5], std::f32::consts::PI, -0.72);
-    let table_slot = slot(&game, Item::FarmTable);
-    action(&mut game, SurvivalAction::Place(table_slot), "Block placed");
-    assert_eq!(game.world().block(farm_table), Some(FARM_TABLE));
-
     aim_at(&mut game, wild.0);
     action(
         &mut game,
@@ -1229,174 +1230,29 @@ fn stone_age_farm_table_preserves_selected_soybean_and_returns_the_meal_bowl() {
         "Block mined - move close to pick up",
     );
     pick_up(&mut game, crop);
-    let selected_soybean = game
-        .survival()
-        .unwrap()
-        .inventory()
-        .slots()
-        .iter()
-        .position(|entry| entry.is_some_and(|stack| stack.soybean_line() == Some(selected)))
-        .expect("harvested selection remains separate from the wild soybean");
-    assert_eq!(count(&game, Item::Soybean), 2);
-
-    pose(&mut game, [8.5, 1.0, 5.5], std::f32::consts::PI, -0.35);
-    let station = CraftingStation::FarmTable(farm_table);
-    for cell in [Bag(selected_soybean), Grid(7)] {
-        apply(&mut game, station, SlotAction::Click(cell, false), "");
-    }
-    let crafting = game.survival().unwrap().crafting();
-    assert_eq!(
-        crafting.result(station).unwrap().seed_line(),
-        Some(selected)
-    );
-    assert_eq!(crafting.bench_preview(station), Some((1, 40)));
-    apply(
-        &mut game,
-        station,
-        SlotAction::Quick(Result),
-        "Workbench order started",
-    );
-    wait(&mut game, 15);
-
     let scratch = Scratch::new();
     let mut store = WorldStore::open(&scratch.0).unwrap();
     store.save(&game).unwrap();
-    let mut game = store.load().unwrap().unwrap();
-    let work = game.survival().unwrap().workbench(farm_table).unwrap();
-    assert_eq!(work.elapsed, 16);
-    assert!(work.output.is_none());
-    wait(&mut game, 24);
-    apply(
-        &mut game,
-        station,
-        SlotAction::Quick(Result),
-        "Workbench output taken",
-    );
-    assert_eq!(count(&game, Item::Seeds), 3);
-    assert_eq!(count(&game, Item::Soybean), 1);
-
-    move_to_grid(&mut game, station, Item::Strawberry, &[6]);
-    move_to_grid(&mut game, station, Item::Carrot, &[2]);
-    move_to_grid(&mut game, station, Item::Bowl, &[4]);
-    assert_eq!(
-        game.survival().unwrap().crafting().bench_preview(station),
-        Some((2, 60))
-    );
-    apply(
-        &mut game,
-        station,
-        SlotAction::Quick(Result),
-        "Workbench order started",
-    );
-    wait(&mut game, 121);
-    apply(
-        &mut game,
-        station,
-        SlotAction::Quick(Result),
-        "Workbench output taken",
-    );
-    assert_eq!(count(&game, Item::FruitPlate), 2);
-    let before = game.survival().unwrap().nutrition();
-    let plate = slot(&game, Item::FruitPlate);
-    action(
-        &mut game,
-        SurvivalAction::Eat(plate),
-        "Fruit and vegetable plate eaten",
-    );
-    assert_eq!(count(&game, Item::FruitPlate), 1);
-    assert_eq!(count(&game, Item::Bowl), 1);
-    let after = game.survival().unwrap().nutrition();
-    assert_eq!(after[2], before[2].saturating_add(10).min(20));
-    assert_eq!(after[3], before[3].saturating_add(2).min(20));
-    move_to_grid(&mut game, station, Item::Soybean, &[0]);
-    apply(
-        &mut game,
-        station,
-        SlotAction::Quick(Result),
-        "Workbench order started",
-    );
-    wait(&mut game, 40);
-    apply(
-        &mut game,
-        station,
-        SlotAction::Quick(Result),
-        "Workbench output taken",
-    );
-    let seed_slot = |game: &Game, line| {
-        game.survival()
-            .unwrap()
-            .inventory()
-            .slots()
-            .iter()
-            .position(|stack| stack.and_then(|value| value.seed_line()) == Some(line))
-            .unwrap()
-    };
-    for (cell, line) in [(0, normal), (2, selected)] {
-        let source = seed_slot(&game, line);
-        apply(
-            &mut game,
-            station,
-            SlotAction::Click(Bag(source), false),
-            "",
-        );
-        apply(&mut game, station, SlotAction::Click(Grid(cell), true), "");
-        if game.survival().unwrap().crafting().cursor().is_some() {
-            apply(
-                &mut game,
-                station,
-                SlotAction::Click(Bag(source), false),
-                "",
-            );
-        }
-    }
-    let child = normal.cross(selected).unwrap();
-    assert!(game.survival().unwrap().observed_line(child).is_none());
-    apply(
-        &mut game,
-        station,
-        SlotAction::Click(Result, false),
-        "Workbench order started",
-    );
-    wait(&mut game, 17);
-    store.save(&game).unwrap();
-    let mut game = store.load().unwrap().unwrap();
-    assert!(
-        game.survival()
-            .unwrap()
-            .workbench(farm_table)
-            .unwrap()
-            .is_crossbreeding()
-    );
-    wait(&mut game, 23);
-    apply(
-        &mut game,
-        station,
-        SlotAction::Quick(Result),
-        "Workbench output taken",
-    );
-    assert_eq!(count(&game, Item::Seeds), 3);
-    assert_eq!(
-        game.survival().unwrap().inventory().slots()[seed_slot(&game, child)]
-            .unwrap()
-            .seed_line(),
-        Some(child)
-    );
-    store.save(&game).unwrap();
     let restored = store.load().unwrap().unwrap();
     assert_eq!(restored.snapshot(), game.snapshot());
-    let progress = restored.survival().unwrap().stone_age_progress().unwrap();
-    assert_eq!(progress.first_sown, Some(crop));
-    assert_eq!(progress.first_saved_seed, Some(farm_table));
-    let observation = restored
-        .survival()
-        .unwrap()
-        .observed_line(selected)
-        .unwrap();
-    assert_eq!(observation.harvests, 1);
-    assert_eq!(observation.largest_yield, 1);
-    assert_eq!(progress.first_fruit_plate, Some(farm_table));
-    assert_eq!(progress.first_crossbreeding, Some(farm_table));
-    assert!(!progress.complete());
+    let survival = restored.survival().unwrap();
+    let harvested = survival.inventory().slots().iter().flatten();
+    assert!(
+        harvested
+            .clone()
+            .any(|stack| stack.soybean_line() == Some(selected))
+    );
+    assert!(
+        harvested
+            .clone()
+            .any(|stack| stack.soybean_line() == Some(normal))
+    );
+    assert_eq!(count(&restored, Item::Soybean), 2);
+    assert_eq!(
+        survival.stone_age_progress().unwrap().first_sown,
+        Some(crop)
+    );
+    assert_eq!(survival.observed_line(selected).unwrap().harvests, 1);
 }
 
 #[test]

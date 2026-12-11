@@ -45,8 +45,8 @@ use engine_core::{
     Motion, Outcome, Player, SECTION_MATERIALS, SectionPosition, SlotAction, SurvivalAction,
     TICK_INTERVAL, block_name,
     content::{
-        CRAFTING_TABLE, FARM_TABLE, FURNACE, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN,
-        SIGNAL_SWITCH, SIGNAL_SWITCH_ON, Stack, WOODEN_BOX, is_farmland, recipe_entries,
+        CRAFTING_TABLE, FURNACE, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, SIGNAL_SWITCH,
+        SIGNAL_SWITCH_ON, Stack, WOODEN_BOX, is_farmland, recipe_entries,
     },
 };
 use engine_store::WorldStore;
@@ -2534,7 +2534,6 @@ impl App {
             state if kiln_core(state).is_some() => Item::KilnCore,
             PLANKS | BIRCH_PLANKS => Item::Lumber,
             CRAFTING_TABLE => Item::CraftingTable,
-            FARM_TABLE => Item::FarmTable,
             STONE_MORTAR => Item::StoneMortar,
             FURNACE => Item::Furnace,
             state if is_cutting_board(state) => Item::CuttingBoard,
@@ -2659,7 +2658,6 @@ impl App {
         self.recipes_open = false;
         let worksite = match station {
             CraftingStation::Table(_) => Some(Item::CraftingTable),
-            CraftingStation::FarmTable(_) => Some(Item::FarmTable),
             CraftingStation::Mortar(_) => Some(Item::StoneMortar),
             _ => None,
         };
@@ -3883,7 +3881,6 @@ fn choose_use(
         match block {
             Some(
                 CRAFTING_TABLE
-                | FARM_TABLE
                 | OUTPUT_BIN
                 | WOODEN_BOX
                 | FURNACE

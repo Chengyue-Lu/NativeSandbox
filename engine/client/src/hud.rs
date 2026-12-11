@@ -772,7 +772,7 @@ impl PackLayout {
     fn shows_player(station: CraftingStation) -> bool {
         matches!(
             station,
-            CraftingStation::Player | CraftingStation::FarmTable(_) | CraftingStation::Mortar(_)
+            CraftingStation::Player | CraftingStation::Mortar(_)
         )
     }
 
@@ -3523,7 +3523,6 @@ impl Canvas {
             let [result_x, result_y, _, result_h] = layout.slot(station, InventorySlot::Result);
             let grid_title = match station {
                 CraftingStation::Player => Some("Crafting"),
-                CraftingStation::FarmTable(_) => Some("Farm table"),
                 CraftingStation::Mortar(_) => Some("Stone mortar"),
                 _ => None,
             };
@@ -3637,14 +3636,6 @@ impl Canvas {
             {
                 self.text(order_x, baseline + 12.0 * s, "RMB: cup / bowl", text_color);
             }
-        } else if matches!(station, CraftingStation::FarmTable(_)) {
-            self.text(order_x, baseline, "Soybean for seed", text_color);
-            self.text(
-                order_x,
-                baseline + 12.0 * s,
-                "Fruit + carrot + bowl",
-                text_color,
-            );
         }
         if bench_preview.is_none()
             && bench.is_none()
@@ -4722,7 +4713,6 @@ mod icon_tests {
         for station in [
             CraftingStation::Player,
             CraftingStation::Table(engine_core::BlockPosition([0, 0, 0])),
-            CraftingStation::FarmTable(engine_core::BlockPosition([0, 0, 0])),
         ] {
             let layout = PackLayout::new([976.0, 730.0], station);
             let result = layout.slot(station, InventorySlot::Result);

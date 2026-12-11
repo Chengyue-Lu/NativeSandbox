@@ -296,7 +296,6 @@ pub(crate) const GROUPS: &[Group] = &[
         label: "工位与设备",
         items: &[
             (Item::CraftingTable, "工作台", "Crafting Table"),
-            (Item::FarmTable, "农作台", "留种 备餐"),
             (Item::WoodFence, "木栅栏", "围栏 圈养"),
             (Item::FenceGate, "木栅栏门", "圈门"),
             (Item::CuttingBoard, "分切板", "鱼片 羊肉 骨料"),
@@ -538,8 +537,9 @@ mod tests {
 
     #[test]
     fn catalog_covers_every_item_once_and_filters_names_ids_and_tags() {
-        assert_eq!(entries().len(), Item::ALL.len());
-        for item in Item::ALL {
+        assert_eq!(entries().len(), Item::ALL.len() - 1);
+        assert!(matching("农作台", None, None).next().is_none());
+        for item in Item::ALL.iter().filter(|&&item| item != Item::FarmTable) {
             assert_eq!(
                 entries().iter().filter(|entry| entry.item == *item).count(),
                 1

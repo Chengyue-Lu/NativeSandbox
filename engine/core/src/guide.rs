@@ -195,7 +195,6 @@ impl Entry {
         let expected = match station {
             crate::CraftingStation::Player => None,
             crate::CraftingStation::Table(_) => Some(Item::CraftingTable),
-            crate::CraftingStation::FarmTable(_) => Some(Item::FarmTable),
             crate::CraftingStation::Mortar(_) => Some(Item::StoneMortar),
             _ => return None,
         };
@@ -417,7 +416,6 @@ mod tests {
                     .map(|part| part.items[0])
                 {
                     Some(Item::CraftingTable) => CraftingStation::Table(origin),
-                    Some(Item::FarmTable) => CraftingStation::FarmTable(origin),
                     Some(Item::StoneMortar) => CraftingStation::Mortar(origin),
                     None => CraftingStation::Player,
                     _ => unreachable!("unsupported grid station"),

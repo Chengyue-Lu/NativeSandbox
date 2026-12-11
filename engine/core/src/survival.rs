@@ -334,7 +334,7 @@ pub enum StoneAgeTask {
 }
 
 impl StoneAgeTask {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 12] = [
         Self::Tool,
         Self::Workbench,
         Self::Water,
@@ -347,9 +347,6 @@ impl StoneAgeTask {
         Self::Pen,
         Self::Charcoal,
         Self::Refractory,
-        Self::SeedSaving,
-        Self::FruitPlate,
-        Self::Crossbreeding,
     ];
 
     pub(crate) const fn bit(self) -> u16 {
@@ -1291,7 +1288,6 @@ impl Survival {
                 "Workbench order cancelled"
             } else if start {
                 let taken = work.output;
-                let crossed_seeds = work.is_crossbreeding();
                 work.take_output(
                     &mut self.crafting,
                     &mut self.inventory,
@@ -1299,22 +1295,6 @@ impl Survival {
                 )?;
                 if taken.is_some_and(|stack| stack.item == Item::CrudeStoneTool) {
                     self.stone_age_progress.first_tool.get_or_insert(at);
-                }
-                if station == CraftingStation::FarmTable(at) {
-                    match taken.map(|stack| stack.item) {
-                        Some(Item::Seeds) => {
-                            if crossed_seeds {
-                                self.stone_age_progress
-                                    .first_crossbreeding
-                                    .get_or_insert(at);
-                            }
-                            self.stone_age_progress.first_saved_seed.get_or_insert(at);
-                        }
-                        Some(Item::FruitPlate) => {
-                            self.stone_age_progress.first_fruit_plate.get_or_insert(at);
-                        }
-                        _ => {}
-                    }
                 }
                 "Workbench output taken"
             } else {
@@ -1996,7 +1976,7 @@ impl Survival {
             && self.seed_observations.iter().all(|entry| {
                 entry.line.valid() && entry.harvests > 0 && (1..=2).contains(&entry.largest_yield)
             })
-            && self.stone_age_progress.favorites >> StoneAgeTask::ALL.len() == 0
+            && self.stone_age_progress.favorites >> (StoneAgeTask::Crossbreeding as u8 + 1) == 0
             && self.stone_age_progress.seed_sources.len() <= CropKind::ALL.len()
             && (self.stone_age_progress.first_seed_trip.is_none()
                 || self.stone_age_progress.seed_sources.is_empty())
@@ -2045,8 +2025,9 @@ impl Survival {
             && self.bench_work.iter().all(|work| {
                 work.valid()
                     && work.position.is_none_or(|at| {
-                        world.block(at).is_none_or(|state| {
-                            CraftingStation::bench(at, state) == Some(work.station())
+                        world.block(at).is_none_or(|state| match work.station() {
+                            CraftingStation::FarmTable(_) => state == crate::content::FARM_TABLE,
+                            station => CraftingStation::bench(at, state) == Some(station),
                         })
                     })
             })
@@ -3406,6 +3387,9 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<BlockEdit, &'static str> {
         let held = self.held(slot).ok_or("Selected slot is empty")?;
+        if held.item == Item::FarmTable {
+            return Err("The old farm table cannot be placed");
+        }
         if let Some(state) = held.item.placed_cup() {
             let support = world.block(hit.block).filter(|&state| {
                 is_solid(state) && crate::content::vertical_bounds(state)[1] == 1.0

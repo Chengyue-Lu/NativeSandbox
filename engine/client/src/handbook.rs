@@ -42,7 +42,7 @@ struct Node {
 
 use Chapter::{Camp, Settlement};
 use Task::*;
-const NODES: [Node; 15] = [
+const NODES: [Node; 12] = [
     Node {
         task: Tool,
         chapter: Settlement,
@@ -90,7 +90,7 @@ const NODES: [Node; 15] = [
         chapter: Settlement,
         point: [72.0, 104.0],
         title: "迈入农耕",
-        icon: Item::FarmTable,
+        icon: Item::Hoe,
     },
     Node {
         task: Fishing,
@@ -126,27 +126,6 @@ const NODES: [Node; 15] = [
         point: [140.0, -84.0],
         title: "引动物入圈",
         icon: Item::FenceGate,
-    },
-    Node {
-        task: SeedSaving,
-        chapter: Camp,
-        point: [-140.0, 82.0],
-        title: "留下大豆种子",
-        icon: Item::Soybean,
-    },
-    Node {
-        task: Crossbreeding,
-        chapter: Camp,
-        point: [0.0, 82.0],
-        title: "记录一次配种",
-        icon: Item::FarmTable,
-    },
-    Node {
-        task: FruitPlate,
-        chapter: Camp,
-        point: [140.0, 82.0],
-        title: "准备果蔬拼盘",
-        icon: Item::FruitPlate,
     },
 ];
 const LINKS: [(Task, Task); 9] = [
@@ -699,10 +678,7 @@ pub(crate) fn lookup_item(task: Task) -> Option<Item> {
         Pen => Item::FenceGate,
         Charcoal => Item::Charcoal,
         Refractory => Item::RefractoryBrick,
-        SeedSaving => Item::Seeds,
-        FruitPlate => Item::FruitPlate,
-        Crossbreeding => Item::FarmTable,
-        SeedTrip | Farming => return None,
+        SeedTrip | Farming | SeedSaving | FruitPlate | Crossbreeding => return None,
     })
 }
 
@@ -766,15 +742,7 @@ fn steps(task: Task) -> &'static [&'static str] {
             "用栅栏和门围一处圈舍。",
             "用小麦引牛羊，或用小麦种子引鸡。进入圈舍后关门。",
         ],
-        SeedSaving => &["把大豆放进农作台提交留种工单。", "完成后取出同品系种子。"],
-        FruitPlate => &[
-            "在农作台加入草莓、胡萝卜和空木碗。",
-            "提交备餐工单，完成后取出成品。",
-        ],
-        Crossbreeding => &[
-            "通过选种取得同种作物的不同品系。",
-            "按顺序放进农作台，领取记录双亲的种子。",
-        ],
+        SeedSaving | FruitPlate | Crossbreeding => &[],
     }
 }
 

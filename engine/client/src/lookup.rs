@@ -901,8 +901,6 @@ fn rule_name(title: &'static str) -> &'static str {
         "Pig" => "猪",
         "Chicken" => "鸡",
         "Freshwater fish" => "淡水鱼",
-        "Save soybean seed" => "大豆留种",
-        "Prepare a fruit plate" => "准备果蔬盘",
         "Grind wheat" => "研磨小麦",
         "Build and light a campfire" => "搭建并点燃火堆",
         "Boil one cup" => "热石烧水",
