@@ -151,6 +151,7 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::DryGrass, "dry_grass", [0; 3]),
     (Item::CrudeStoneTool, "crude_stone_tool", [0; 3]),
     (Item::StoneKnife, "stone_knife", [0; 3]),
+    (Item::ButcherKnife, "butcher_knife", [164, 164, 154]),
     (Item::CompressedBiscuit, "compressed_biscuit", [0; 3]),
     (Item::WetJar, "wet_jar", [0; 3]),
     (Item::WetPot, "wet_pot", [0; 3]),
@@ -805,6 +806,13 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
                     [[129, 90, 58], [101, 66, 45], [72, 43, 31]][farmland_tone(level)]
                 }
             }
+            engine_core::content::BUTCHER_RACK..=engine_core::content::HANGING_CHICKEN => {
+                [147, 100, 62]
+            }
+            engine_core::content::COW_CARCASS => [108, 72, 52],
+            engine_core::content::SHEEP_CARCASS => [196, 179, 157],
+            engine_core::content::PIG_CARCASS => [180, 117, 104],
+            engine_core::content::CHICKEN_CARCASS => [204, 189, 170],
             _ if state >= engine_core::content::WILD_WHEAT => match crop_stage_for_block(state) {
                 Some((CropKind::Wheat, _)) => [207, 159, 63],
                 Some((CropKind::Potato, _)) => [94, 132, 62],

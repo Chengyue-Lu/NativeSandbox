@@ -269,7 +269,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn t0_hunting_and_cutting_show_the_actual_portions_in_the_guide() {
+    fn t0_butchering_and_cutting_show_the_actual_portions_in_the_guide() {
         let rules = entries(true, None);
         let count = |title, item| {
             rules
@@ -281,12 +281,13 @@ mod tests {
                 .sum::<u16>()
         };
         for (animal, item, portions) in [
-            ("Cow", Item::Beef, 12),
-            ("Cow", Item::RawBeefSteak, 4),
-            ("Sheep", Item::Mutton, 4),
-            ("Sheep", Item::BoneInMutton, 4),
-            ("Pig", Item::Pork, 12),
-            ("Chicken", Item::RawChicken, 2),
+            ("分切胴体", Item::Beef, 12),
+            ("分切胴体", Item::RawBeefSteak, 4),
+            ("分切胴体", Item::Mutton, 4),
+            ("分切胴体", Item::BoneInMutton, 4),
+            ("分切胴体", Item::Pork, 12),
+            ("分切胴体", Item::RawChicken, 2),
+            ("Cow", Item::CowCarcass, 1),
             ("Freshwater fish", Item::Fish, 1),
         ] {
             assert_eq!(count(animal, item), portions);

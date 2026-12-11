@@ -50,7 +50,7 @@ struct Node {
 
 use Chapter::{Crops, StoneAge};
 use Task::*;
-const NODES: [Node; 30] = [
+const NODES: [Node; 33] = [
     Node {
         task: Tool,
         chapter: StoneAge,
@@ -204,6 +204,27 @@ const NODES: [Node; 30] = [
         point: [106.0, 112.0],
         title: "引动物入圈",
         icon: Item::FenceGate,
+    },
+    Node {
+        task: TameAnimal,
+        chapter: StoneAge,
+        point: [106.0, 224.0],
+        title: "第一次驯养",
+        icon: Item::GrassFiber,
+    },
+    Node {
+        task: ButcherLeather,
+        chapter: StoneAge,
+        point: [424.0, -112.0],
+        title: "从家畜取得皮革",
+        icon: Item::Leather,
+    },
+    Node {
+        task: BreedAnimals,
+        chapter: StoneAge,
+        point: [106.0, 336.0],
+        title: "繁殖第一只幼体",
+        icon: Item::Wheat,
     },
     Node {
         task: Charcoal,
@@ -800,7 +821,10 @@ fn prerequisites(task: Task) -> &'static [Task] {
         Workbench | ToolCollection => &[Tool],
         WoodStock | FireStarter | Fishing | Pen => &[Workbench],
         Knife => &[WoodStock],
-        SieveReady => &[Knife],
+        TameAnimal => &[Pen],
+        ButcherLeather => &[TameAnimal, Knife],
+        BreedAnimals => &[TameAnimal],
+        SieveReady => &[ButcherLeather],
         ScreenSand | ScreenClay | ScreenGravel => &[SieveReady],
         AdobeMade => &[ScreenSand],
         WareMade => &[ScreenClay],
@@ -912,6 +936,9 @@ pub(crate) fn lookup_item(task: Task) -> Option<Item> {
         Sowing => Item::Hoe,
         Fishing => Item::StoneFishingSpear,
         Pen => Item::FenceGate,
+        TameAnimal => Item::GrassFiber,
+        ButcherLeather => Item::ButcherKnife,
+        BreedAnimals => Item::Wheat,
         Charcoal => Item::Charcoal,
         Refractory => Item::RefractoryBrick,
         ScreenSand => Item::SievedSand,
@@ -982,7 +1009,7 @@ fn steps(task: Task) -> &'static [&'static str] {
             "持木支架对火堆右键装上。之后可在架上烤食材，也可安装烧好的陶锅。",
         ],
         SieveReady => &[
-            "取得一份皮革，与小石刀同放合成格，切成四条。刀会留下并磨损一点。",
+            "从自养的牛、羊或猪取得一份皮革，与小石刀同放合成格切成四条。",
             "两条皮革配一份草绳编网。工作台上排三块木材，中排左右各一根木棍做筛架。",
             "把筛架放在实心地面上，持筛网右键安装。空手右键可取回筛网。",
         ],
@@ -1066,7 +1093,20 @@ fn steps(task: Task) -> &'static [&'static str] {
         ],
         Pen => &[
             "用栅栏和门围一处圈舍。",
-            "用小麦引牛羊，或用小麦种子引鸡。进入圈舍后关门。",
+            "用草纤维或干草引牛羊，用野果或根菜引猪，用小麦种子引鸡。也可用草绳牵引一只。入圈后关门。",
+        ],
+        TameAnimal => &[
+            "在关好的圈舍里给成体首次喂食。牛羊可用草纤维或干草，猪可用马铃薯、胡萝卜、苹果或草莓，鸡可用种子。",
+            "成功后显示为已驯养，换圈后仍是你的家畜。",
+        ],
+        ButcherLeather => &[
+            "用两颗小石头、草绳和木棍合成石屠刀。对自己驯养的成年牛、羊或猪右键，取得胴体。",
+            "用五块木材、两根木棍和一份草绳在工作台做木架钩。空手抱起胴体，挂到木架上方。",
+            "对准挂起的胴体持石屠刀按住右键分切。拾取皮革可做筛网。",
+        ],
+        BreedAnimals => &[
+            "给同圈两只已驯养的同种成体喂食。牛羊吃小麦，猪吃马铃薯，鸡吃小麦种子。",
+            "圈内留出空位。配成后幼体留在圈内，成体要等一段时间才能再喂。",
         ],
         SeedSaving | FruitPlate | Crossbreeding => &[],
     }
@@ -1374,6 +1414,9 @@ fn completion_condition(task: Task) -> &'static str {
         CookingRack => "把木支架装到火堆上。",
         Meal => "从火堆、烤架或陶锅取出第一份热食。",
         Pen => "引动物进入圈舍并成功关门。",
+        TameAnimal => "在闭合圈舍首次喂食一只成年动物。",
+        ButcherLeather => "分切自养牛、羊或猪的胴体，产出皮革。",
+        BreedAnimals => "让两只已驯养的成体在同圈繁殖一次。",
         Charcoal => "从已冷却的炭坑收取第一批木炭。",
         Refractory => "烧成第一批高温砖并冷却到可取。",
         ScreenGravel => "用手筛完成一份沙砾。",

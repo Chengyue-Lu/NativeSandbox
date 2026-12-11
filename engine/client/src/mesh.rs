@@ -72,6 +72,8 @@ impl Voxel for Cell {
                     || content::is_sapling(state)
                     || content::is_clay_blank(state)
                     || content::is_cutting_board(state)
+                    || content::carcass_item(state).is_some()
+                    || content::is_butcher_rack(state)
                     || content::placed_cup_item(state).is_some()
                     || engine_core::fence::is_fence(state)
                     || content::straw_bed(state).is_some()
@@ -1256,6 +1258,8 @@ fn add_special_geometry(
                         || content::is_sapling(block)
                         || content::is_clay_blank(block)
                         || content::is_cutting_board(block)
+                        || content::carcass_item(block).is_some()
+                        || content::is_butcher_rack(block)
                         || content::placed_cup_item(block).is_some()
                         || engine_core::fence::is_fence(block)
                         || content::straw_bed(block).is_some()
@@ -1332,6 +1336,20 @@ fn add_special_geometry(
                                     position: [base[0] + x, base[1] + y, base[2] + z],
                                     ..*vertex
                                 }
+                            }));
+                        }
+                        block if content::is_butcher_rack(block) => {
+                            vertices.extend(butcher_rack_model(block).iter().map(|vertex| {
+                                Vertex {
+                                    position: std::array::from_fn(|i| vertex.position[i] + base[i]),
+                                    ..*vertex
+                                }
+                            }));
+                        }
+                        block if content::carcass_item(block).is_some() => {
+                            vertices.extend(carcass_model(block).iter().map(|vertex| Vertex {
+                                position: std::array::from_fn(|i| vertex.position[i] + base[i]),
+                                ..*vertex
                             }));
                         }
                         block if content::is_cutting_board(block) => {
@@ -2678,6 +2696,52 @@ pub(crate) fn stone_mortar_model() -> &'static [Vertex] {
         }
         vertices
     })
+}
+
+pub(crate) fn butcher_rack_model(state: BlockState) -> &'static [Vertex] {
+    static MODELS: OnceLock<[Vec<Vertex>; 6]> = OnceLock::new();
+    &MODELS.get_or_init(|| {
+        std::array::from_fn(|index| {
+            let block = content::BUTCHER_RACK + index as BlockState;
+            let part = if index == 0 {
+                content::BUTCHER_RACK
+            } else {
+                content::BUTCHER_RACK_HOOK
+            };
+            let mut mesh = bound_model_or_box(
+                part,
+                crate::materials::face_layer(part, 0),
+                [0.125, 0.0, 0.75],
+                [0.875, 1.0, 0.9375],
+            );
+            if let Some(carcass) = content::hanging_carcass(block) {
+                let (rise, pivot) = match carcass {
+                    content::COW_CARCASS => (-3.0, 9.0),
+                    content::CHICKEN_CARCASS => (-1.0, 8.0),
+                    _ => (-2.0, 9.0),
+                };
+                mesh.extend(carcass_model(carcass).iter().map(|vertex| {
+                    let [x, y, z] = vertex.position;
+                    Vertex {
+                        position: [x, z + rise / 16.0, pivot / 16.0 - y],
+                        ..*vertex
+                    }
+                }));
+            }
+            mesh
+        })
+    })[(state - content::BUTCHER_RACK) as usize]
+}
+
+pub(crate) fn carcass_model(state: BlockState) -> &'static [Vertex] {
+    static MODELS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
+    &MODELS.get_or_init(|| {
+        std::array::from_fn(|index| {
+            let state = content::COW_CARCASS + index as BlockState;
+            let [min, max] = content::carcass_bounds(state);
+            bound_model_or_box(state, crate::materials::face_layer(state, 0), min, max)
+        })
+    })[(state - content::COW_CARCASS) as usize]
 }
 
 pub(crate) fn bound_model_or_box(

@@ -342,6 +342,9 @@ fn probe_item(state: BlockState) -> Option<Item> {
     if state == engine_core::content::SIEVE {
         return Some(Item::SieveFrame);
     }
+    if engine_core::content::is_butcher_rack(state) {
+        return Some(Item::ButcherRack);
+    }
     static BLOCK_ITEMS: std::sync::OnceLock<Vec<Option<Item>>> = std::sync::OnceLock::new();
     let items = BLOCK_ITEMS.get_or_init(|| {
         let mut items = vec![None; engine_core::content::LAST_BLOCK as usize + 1];
@@ -367,6 +370,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         OUTPUT_BIN => "箱子",
         block::SIEVE_FRAME => "空筛架",
         block::SIEVE => "手筛",
+        block::BUTCHER_RACK..=block::HANGING_CHICKEN => "木架钩",
         block::LEAVES => "橡树树叶",
         block::BIRCH_LEAVES => "白桦树叶",
         block::SPRUCE_LEAVES => "云杉树叶",
@@ -466,6 +470,31 @@ fn probe_status(status: &str) -> &str {
 }
 
 impl Probe {
+    fn animal(animal: engine_core::Animal) -> Self {
+        use engine_core::AnimalKind;
+        let name = match animal.kind {
+            AnimalKind::Cow => "牛",
+            AnimalKind::Sheep => "羊",
+            AnimalKind::Pig => "猪",
+            AnimalKind::Chicken => "鸡",
+            AnimalKind::Fish => "淡水鱼",
+        };
+        let stage = if animal.young() { "幼体" } else { "成体" };
+        let status = if animal.domesticated {
+            "已驯养"
+        } else {
+            "野生"
+        };
+        Self {
+            state: engine_core::AIR,
+            name: name.to_owned(),
+            status: format!("{status} · {stage}"),
+            icon_tile: None,
+            progress: Vec::new(),
+            slots: Vec::new(),
+        }
+    }
+
     fn read(game: &Game, hit: RayHit, details: bool) -> Option<Self> {
         use engine_core::inspection::{InspectionDetail, InspectionKind, inspect_block};
         let inspection = inspect_block(game, hit, details)?;
@@ -520,6 +549,12 @@ impl Probe {
             }
         }
         let mut rows = Vec::new();
+        if let Some(item) = engine_core::content::hanging_carcass(state)
+            .and_then(engine_core::content::carcass_item)
+        {
+            let name = crate::catalog_data::chinese_name(item).unwrap_or(item.label());
+            rows.push(name.to_owned());
+        }
         if details
             && let Some(species) = engine_core::content::WoodSpecies::from_lumber_block(state)
         {
@@ -2451,7 +2486,9 @@ impl Canvas {
         } else {
             text
         };
-        let width = (text + 42.0 * s)
+        let show_icon = probe.state != engine_core::AIR || probe.icon_tile.is_some();
+        let inset = if show_icon { 33.0 } else { 8.0 };
+        let width = (text + (inset + 9.0) * s)
             .max((18.0 + 24.0 * columns as f32) * s)
             .min(self.size[0] - 24.0);
         let content_height =
@@ -2483,19 +2520,19 @@ impl Canvas {
                 [1.0; 4],
                 tile,
             );
-        } else {
+        } else if show_icon {
             self.block_icon([x + 4.0 * s, y + 3.0 * s, 26.0 * s], probe.state);
         }
         let has_status = !probe.status.is_empty();
         self.text(
-            x + 33.0 * s,
+            x + inset * s,
             y + if has_status { 6.0 } else { 11.0 } * s,
             &probe.name,
             TEXT,
         );
         for (index, line) in lines.enumerate() {
             self.text(
-                x + 33.0 * s,
+                x + inset * s,
                 y + (18.0 + index as f32 * 12.0) * s,
                 line,
                 MUTED,
@@ -2843,6 +2880,17 @@ impl Canvas {
             }
             block if engine_core::fence::Gate::at(block).is_some() => {
                 self.custom_block_icon([x, y, size], || crate::mesh::gate_model(false), 1.0, &GATE);
+                return;
+            }
+            block if engine_core::content::carcass_item(block).is_some() => {
+                // The studio supplies the same model used by world placement.
+                let height = engine_core::content::carcass_bounds(block)[1][1];
+                self.custom_block_icon(
+                    [x, y, size],
+                    || crate::mesh::carcass_model(block),
+                    height,
+                    &BOUND_ICONS[block as usize],
+                );
                 return;
             }
             block if engine_core::content::is_cutting_board(block) => {
@@ -4250,7 +4298,10 @@ pub fn compose(
         canvas.runtime_lab(survival.smelter_module());
     }
     if survival.is_alive()
-        && let Some(probe) = hit.and_then(|target| Probe::read(game, target, probe_details))
+        && let Some(probe) = game
+            .target_animal()
+            .map(Probe::animal)
+            .or_else(|| hit.and_then(|target| Probe::read(game, target, probe_details)))
     {
         canvas.probe(
             probe,

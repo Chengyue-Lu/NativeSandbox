@@ -209,7 +209,44 @@ pub const KILN_CORE_LIT: BlockState = KILN_CORE_FIRED + 4;
 pub const KILN_CORE_LIT_LAST: BlockState = KILN_CORE_LIT + 3;
 pub const SIEVE_FRAME: BlockState = KILN_CORE_LIT_LAST + 1;
 pub const SIEVE: BlockState = SIEVE_FRAME + 1;
-pub const LAST_BLOCK: BlockState = SIEVE;
+pub const COW_CARCASS: BlockState = SIEVE + 1;
+pub const SHEEP_CARCASS: BlockState = COW_CARCASS + 1;
+pub const PIG_CARCASS: BlockState = COW_CARCASS + 2;
+pub const CHICKEN_CARCASS: BlockState = COW_CARCASS + 3;
+pub const BUTCHER_RACK: BlockState = CHICKEN_CARCASS + 1;
+pub const BUTCHER_RACK_HOOK: BlockState = BUTCHER_RACK + 1;
+pub const HANGING_COW: BlockState = BUTCHER_RACK_HOOK + 1;
+pub const HANGING_CHICKEN: BlockState = HANGING_COW + 3;
+pub const LAST_BLOCK: BlockState = HANGING_CHICKEN;
+
+pub const fn is_butcher_rack(state: BlockState) -> bool {
+    matches!(state, BUTCHER_RACK..=HANGING_CHICKEN)
+}
+
+pub const fn hanging_carcass(state: BlockState) -> Option<BlockState> {
+    match state {
+        HANGING_COW..=HANGING_CHICKEN => Some(COW_CARCASS + (state - HANGING_COW)),
+        _ => None,
+    }
+}
+
+pub const fn carcass_item(state: BlockState) -> Option<Item> {
+    match state {
+        COW_CARCASS => Some(Item::CowCarcass),
+        SHEEP_CARCASS => Some(Item::SheepCarcass),
+        PIG_CARCASS => Some(Item::PigCarcass),
+        CHICKEN_CARCASS => Some(Item::ChickenCarcass),
+        _ => None,
+    }
+}
+
+pub const fn carcass_bounds(state: BlockState) -> [[f32; 3]; 2] {
+    if state == CHICKEN_CARCASS {
+        [[0.25, 0.0, 0.125], [0.75, 0.375, 0.875]]
+    } else {
+        [[0.0625, 0.0, 0.0], [0.9375, 0.5, 1.0]]
+    }
+}
 
 pub fn kiln_core(state: BlockState) -> Option<(BlockState, usize)> {
     let index = state.checked_sub(KILN_CORE)?;
@@ -491,6 +528,16 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:kiln_core_lit_west",
     "sandbox:sieve_frame",
     "sandbox:sieve",
+    "sandbox:cow_carcass",
+    "sandbox:sheep_carcass",
+    "sandbox:pig_carcass",
+    "sandbox:chicken_carcass",
+    "sandbox:butcher_rack",
+    "sandbox:butcher_rack_hook",
+    "sandbox:hanging_cow",
+    "sandbox:hanging_sheep",
+    "sandbox:hanging_pig",
+    "sandbox:hanging_chicken",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -570,6 +617,8 @@ pub fn is_solid(state: BlockState) -> bool {
         && !is_campfire(state)
         && state != CERAMIC_JAR
         && !is_cutting_board(state)
+        && carcass_item(state).is_none()
+        && !is_butcher_rack(state)
         && placed_cup_item(state).is_none()
         && !crate::fence::is_fence(state)
         && !matches!(state, CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_EXPOSED)
@@ -685,6 +734,10 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         WET_BRICKS | DRY_BRICKS => [[0.1875, 0.0, 0.25], [0.8125, 0.1875, 0.75]],
         CHARCOAL_LOGS | CHARCOAL_LIT => [[0.0; 3], [1.0, 0.25, 1.0]],
         CHARCOAL_EXPOSED => [[0.0; 3], [1.0, 0.25, 1.0]],
+        state if carcass_item(state).is_some() => carcass_bounds(state),
+        BUTCHER_RACK => [[0.0625, 0.0, 0.0625], [0.9375, 1.0, 0.9375]],
+        BUTCHER_RACK_HOOK => [[0.0625, 0.0, 0.0625], [0.9375, 1.0, 0.9375]],
+        HANGING_COW..=HANGING_CHICKEN => [[0.0625, 0.0, 0.0625], [0.9375, 1.0, 0.9375]],
         state if is_cutting_board(state) => [[0.0625, 0.0, 0.0625], [0.9375, 0.0625, 0.9375]],
         CAMPFIRE | CAMPFIRE_LIT => [[0.04, 0.0, 0.04], [0.96, 0.34, 0.96]],
         state if is_campfire(state) => [[0.0; 3], [1.0, 0.875, 1.0]],
@@ -809,8 +862,16 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         IRON_ORE | COAL_ORE => 90_u16.div_ceil(pick_speed),
         FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
         LOG | BIRCH_LOG | STRIPPED_LOG | STRIPPED_BIRCH_LOG => 60_u16.div_ceil(axe_speed),
-        PLANKS | BIRCH_PLANKS | WOOD_SLAB | CRAFTING_TABLE | FARM_TABLE | BARREL | WOODEN_BOX
-        | SIEVE_FRAME | SIEVE => 45_u16.div_ceil(axe_speed),
+        PLANKS
+        | BIRCH_PLANKS
+        | WOOD_SLAB
+        | CRAFTING_TABLE
+        | FARM_TABLE
+        | BARREL
+        | WOODEN_BOX
+        | SIEVE_FRAME
+        | SIEVE
+        | BUTCHER_RACK..=HANGING_CHICKEN => 45_u16.div_ceil(axe_speed),
         DIRT
         | GRASS
         | FARMLAND
@@ -1069,6 +1130,12 @@ items! {
     CoarseFlour => ("sandbox:coarse_flour", Material),
     Flatbread => ("sandbox:flatbread", Food),
     EmergencyRation => ("sandbox:emergency_ration", Food),
+    ButcherKnife => ("sandbox:butcher_knife", Tool),
+    CowCarcass => ("sandbox:cow_carcass", Material),
+    SheepCarcass => ("sandbox:sheep_carcass", Material),
+    PigCarcass => ("sandbox:pig_carcass", Material),
+    ChickenCarcass => ("sandbox:chicken_carcass", Material),
+    ButcherRack => ("sandbox:butcher_rack", Workstation),
 }
 
 impl Item {
@@ -1236,6 +1303,12 @@ impl Item {
             Self::DryGrass => "Dry grass",
             Self::CrudeStoneTool => "Small stone tool",
             Self::StoneKnife => "Small stone knife",
+            Self::ButcherKnife => "Stone butcher knife",
+            Self::CowCarcass => "Cow carcass",
+            Self::SheepCarcass => "Sheep carcass",
+            Self::PigCarcass => "Pig carcass",
+            Self::ChickenCarcass => "Chicken carcass",
+            Self::ButcherRack => "Wooden butcher rack",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1363,6 +1436,11 @@ impl Item {
             Self::RefractoryBrick => Some(REFRACTORY_BRICKS),
             Self::FarmTable => Some(FARM_TABLE),
             Self::CuttingBoard => Some(CUTTING_BOARD),
+            Self::CowCarcass => Some(COW_CARCASS),
+            Self::SheepCarcass => Some(SHEEP_CARCASS),
+            Self::PigCarcass => Some(PIG_CARCASS),
+            Self::ChickenCarcass => Some(CHICKEN_CARCASS),
+            Self::ButcherRack => Some(BUTCHER_RACK),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),
@@ -1397,7 +1475,13 @@ impl Item {
     pub fn capacity(self) -> u16 {
         match self {
             Self::Bucket | Self::Snowball => 16,
-            Self::WaterBucket | Self::CeramicJar | Self::SeedBag => 1,
+            Self::WaterBucket
+            | Self::CeramicJar
+            | Self::SeedBag
+            | Self::CowCarcass
+            | Self::SheepCarcass
+            | Self::PigCarcass
+            | Self::ChickenCarcass => 1,
             _ if self.equipment_slot().is_some() => 1,
             _ if self.durability().is_some() => 1,
             _ => 64,
@@ -1429,7 +1513,7 @@ impl Item {
             Self::Igniter => Some(64),
             Self::CrudeStoneTool => Some(24),
             Self::StoneKnife | Self::StoneFishingSpear | Self::StoneChisel => Some(32),
-            Self::StoneHammer => Some(48),
+            Self::StoneHammer | Self::ButcherKnife => Some(48),
             Self::FireDrill => Some(8),
             Self::Shears => Some(238),
             Self::StonePick | Self::StoneAxe | Self::StoneShovel | Self::Hoe => Some(131),
@@ -1447,6 +1531,7 @@ impl Item {
                 | Self::Hoe
                 | Self::StoneKnife
                 | Self::StoneFishingSpear
+                | Self::ButcherKnife
                 | Self::StoneChisel
                 | Self::StoneHammer
                 | Self::FireDrill

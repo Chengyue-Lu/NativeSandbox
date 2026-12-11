@@ -2556,6 +2556,8 @@ impl App {
             STONE_MORTAR => Item::StoneMortar,
             FURNACE => Item::Furnace,
             state if is_cutting_board(state) => Item::CuttingBoard,
+            state if engine_core::content::is_butcher_rack(state) => Item::ButcherRack,
+            state if let Some(item) = engine_core::content::carcass_item(state) => item,
             engine_core::content::SIEVE_FRAME | engine_core::content::SIEVE => Item::SieveFrame,
             CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_COVER | CHARCOAL_EXPOSED => Item::Charcoal,
             _ => return None,
@@ -2800,7 +2802,7 @@ impl App {
             return;
         }
         if let Some(animal) = self.game.target_animal() {
-            if main == Some(Item::StoneFishingSpear) {
+            if matches!(main, Some(Item::StoneFishingSpear | Item::ButcherKnife)) {
                 self.animation.swing_if_ready(Instant::now());
             }
             self.input.push(Action::Survival(SurvivalAction::UseAnimal {
@@ -2839,6 +2841,8 @@ impl App {
             && target.is_some_and(|(_, state)| {
                 engine_core::content::is_campfire(state)
                     || engine_core::content::is_cutting_board(state)
+                    || engine_core::content::carcass_item(state).is_some()
+                    || engine_core::content::is_butcher_rack(state)
                     || matches!(
                         state,
                         engine_core::content::SIEVE_FRAME | engine_core::content::SIEVE

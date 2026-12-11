@@ -1963,6 +1963,304 @@ fn stone_age_fishing_spear_catches_one_natural_fish_and_saves_the_catch() {
 }
 
 #[test]
+fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() {
+    use engine_core::{
+        StoneAgeTask,
+        content::{
+            BUTCHER_RACK, BUTCHER_RACK_HOOK, COW_CARCASS, CRAFTING_TABLE, DIRT, GATE_X,
+            HANGING_COW, WOOD_FENCE,
+        },
+    };
+    use serde_json::json;
+
+    let gate = BlockPosition([6, 1, 4]);
+    let table = BlockPosition([2, 1, 12]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.sections.clear();
+    let mut cells = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            cells[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    for x in 4..=9 {
+        for z in 4..=9 {
+            if x == 4 || x == 9 || z == 4 || z == 9 {
+                let at = BlockPosition([x, 1, z]);
+                cells[at.split().1.offset()] = if at == gate { GATE_X } else { WOOD_FENCE };
+            }
+        }
+    }
+    cells[table.split().1.offset()] = CRAFTING_TABLE;
+    fixture.sections.insert(gate.split().0, cells);
+    fixture.player.feet = [6.5, 1.0, 7.5];
+    let mut survival = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
+    let animal = |id, at: [i32; 3], pen: Option<BlockPosition>| {
+        json!({
+            "id": id, "kind": "cow", "position": at, "home": at, "direction": 0,
+            "age": engine_core::WORLD_DAY_TICKS, "health": 3, "product_at": 0,
+            "fed_at": null, "pen": pen, "roam_after": 10000,
+        })
+    };
+    survival["wildlife"]["animals"] = json!([
+        animal(1, [6, 1, 5], Some(gate)),
+        animal(2, [7, 1, 6], Some(gate)),
+        animal(3, [12, 1, 10], None),
+    ]);
+    survival["wildlife"]["sequence"] = json!(3);
+    survival["vitals"]["spawn"] = json!([6, 1, 7]);
+    fixture.survival = Some(serde_json::from_value(survival).unwrap());
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, number) in [
+        (Item::Pebble, 2),
+        (Item::GrassCord, 3),
+        (Item::Stick, 5),
+        (Item::GrassFiber, 3),
+        (Item::Wheat, 2),
+        (Item::StoneKnife, 1),
+        (Item::Lumber, 8),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count: number,
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    }
+    let craft = |game: &mut Game, item, station| {
+        let recipe = engine_core::guide::entries(true, None)
+            .iter()
+            .filter(|entry| entry.gets(item))
+            .find_map(|entry| entry.transfer_for(station))
+            .unwrap();
+        for (command, expected) in [
+            (SlotAction::FillRecipe(recipe), ""),
+            (
+                SlotAction::Quick(InventorySlot::Result),
+                "Workbench order started",
+            ),
+        ] {
+            action(
+                game,
+                SurvivalAction::Inventory {
+                    station,
+                    action: command,
+                },
+                expected,
+            );
+        }
+        advance(game, 120);
+        action(
+            game,
+            SurvivalAction::Inventory {
+                station,
+                action: SlotAction::Quick(InventorySlot::Result),
+            },
+            "Workbench output taken",
+        );
+    };
+    craft(&mut game, Item::ButcherKnife, CraftingStation::Player);
+    let bench = CraftingStation::Table(table);
+    aim_from_lab_floor(&mut game, table.0);
+    craft(&mut game, Item::ButcherRack, bench);
+
+    let aim_animal = |game: &mut Game, id| {
+        let animal = game
+            .survival()
+            .unwrap()
+            .animals()
+            .iter()
+            .find(|a| a.id == id)
+            .unwrap();
+        let [x, y, z] = animal.center_at(game.tick());
+        for [dx, dz] in [[0.0, 1.35], [0.0, -1.35], [1.35, 0.0], [-1.35, 0.0]] {
+            let mut snapshot = game.snapshot();
+            snapshot.player.feet = [x + dx, 1.0, z + dz];
+            snapshot.player.yaw = (-dx).atan2(dz);
+            snapshot.player.pitch = (y - snapshot.player.eye()[1]).atan2(dx.hypot(dz));
+            snapshot.player.vertical_speed = 0.0;
+            snapshot.player.horizontal_motion = [0.0; 2];
+            if let Ok(candidate) = Game::restore(snapshot)
+                && candidate.target_animal().is_some_and(|a| a.id == id)
+            {
+                *game = candidate;
+                return;
+            }
+        }
+        panic!("no clear view of animal {id}");
+    };
+    let use_on = |game: &mut Game, id, item, message| {
+        aim_animal(game, id);
+        let selected = slot(game, item);
+        action(
+            game,
+            SurvivalAction::UseAnimal { id, slot: selected },
+            message,
+        );
+    };
+    use_on(&mut game, 3, Item::ButcherKnife, "屠刀只用于自己驯养的成体");
+    action(
+        &mut game,
+        SurvivalAction::StrikeAnimal(3),
+        "野生动物可引诱或捕捉",
+    );
+    use_on(&mut game, 3, Item::GrassFiber, "先将动物引入完整圈舍并关门");
+    assert_eq!(count(&game, Item::GrassFiber), 3);
+    for id in [1, 2] {
+        use_on(&mut game, id, Item::GrassFiber, "已驯养");
+    }
+    assert_eq!(game.survival().unwrap().animals().len(), 3);
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    assert!(
+        game.survival()
+            .unwrap()
+            .animals()
+            .iter()
+            .filter(|animal| animal.id <= 2)
+            .all(|animal| animal.domesticated)
+    );
+
+    use_on(
+        &mut game,
+        1,
+        Item::Wheat,
+        "已喂食，可为同圈另一只同种成体喂食",
+    );
+    use_on(&mut game, 2, Item::Wheat, "圈舍迎来一只幼体");
+    let young = game
+        .survival()
+        .unwrap()
+        .animals()
+        .iter()
+        .find(|a| a.young())
+        .unwrap();
+    assert!(young.domesticated);
+    let young_id = young.id;
+    use_on(
+        &mut game,
+        young_id,
+        Item::ButcherKnife,
+        "屠刀只用于自己驯养的成体",
+    );
+    use_on(
+        &mut game,
+        1,
+        Item::ButcherKnife,
+        "已屠宰，可把胴体抱到木架钩",
+    );
+    assert_eq!(count(&game, Item::Leather), 0);
+    let body = BlockPosition([6, 1, 5]);
+    assert_eq!(game.world().block(body), Some(COW_CARCASS));
+
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    let mut view = game.snapshot();
+    view.player.feet = [6.5, 1.0, 7.5];
+    view.player.yaw = 0.0;
+    view.player.pitch = (1.28 - view.player.eye()[1]).atan2(2.0);
+    game = Game::restore(view).unwrap();
+    assert_eq!(game.aim().unwrap().block, body);
+    let empty = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(Option::is_none)
+        .unwrap();
+    action(&mut game, SurvivalAction::Load(empty), "已抱起胴体");
+    assert_eq!(game.world().block(body), Some(AIR));
+    assert_eq!(count(&game, Item::CowCarcass), 1);
+
+    let processing = BlockPosition([3, 2, 8]);
+    let base = BlockPosition([3, 1, 8]);
+    aim_from_lab_floor(&mut game, [3, 0, 8]);
+    let rack = slot(&game, Item::ButcherRack);
+    action(&mut game, SurvivalAction::Place(rack), "Block placed");
+    assert_eq!(game.world().block(base), Some(BUTCHER_RACK));
+    assert_eq!(game.world().block(processing), Some(BUTCHER_RACK_HOOK));
+    let carcass = slot(&game, Item::CowCarcass);
+    aim_from_lab_floor(&mut game, processing.0);
+    action(&mut game, SurvivalAction::Load(carcass), "胴体已挂上木架");
+    assert_eq!(game.world().block(processing), Some(HANGING_COW));
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    assert_eq!(game.world().block(processing), Some(HANGING_COW));
+    let mut dismantled = Game::restore(game.snapshot()).unwrap();
+    aim_at(&mut dismantled, base.0);
+    action(
+        &mut dismantled,
+        SurvivalAction::Mine(0),
+        "Block mined - move close to pick up",
+    );
+    assert_eq!(dismantled.world().block(base), Some(AIR));
+    assert_eq!(dismantled.world().block(processing), Some(AIR));
+    let fallen: Vec<_> = dismantled
+        .survival()
+        .unwrap()
+        .drops()
+        .iter()
+        .map(|drop| drop.stack.item)
+        .collect();
+    assert!(fallen.contains(&Item::ButcherRack) && fallen.contains(&Item::CowCarcass));
+    assert_eq!(
+        fallen
+            .iter()
+            .filter(|&&item| item == Item::CowCarcass)
+            .count(),
+        1
+    );
+    aim_from_lab_floor(&mut game, processing.0);
+    let knife = slot(&game, Item::ButcherKnife);
+    let held = Motion {
+        held_slot: Some(knife),
+        use_held: true,
+        ..Motion::default()
+    };
+    let start = |game: &mut Game| {
+        assert_eq!(
+            game.step(held, &[Action::Survival(SurvivalAction::Load(knife))])
+                .outcomes,
+            [Outcome::SurvivalMessage("分切胴体中")]
+        );
+    };
+    start(&mut game);
+    game.step(Motion::default(), &[]);
+    assert_eq!(game.world().block(processing), Some(HANGING_COW));
+    start(&mut game);
+    for _ in 0..60 {
+        game.step(held, &[]);
+    }
+    assert_eq!(game.world().block(processing), Some(BUTCHER_RACK_HOOK));
+    collect_ground(&mut game, base.0, Item::Leather, 0);
+    assert_eq!(count(&game, Item::Leather), 2);
+    let progress = game.survival().unwrap().stone_age_progress().unwrap();
+    for task in [
+        StoneAgeTask::Pen,
+        StoneAgeTask::TameAnimal,
+        StoneAgeTask::BreedAnimals,
+        StoneAgeTask::ButcherLeather,
+    ] {
+        assert!(progress.achieved(task), "{task:?}");
+    }
+    aim_from_lab_floor(&mut game, table.0);
+    for item in [Item::LeatherStrip, Item::LeatherMesh, Item::SieveFrame] {
+        craft(&mut game, item, bench);
+    }
+    assert_eq!(count(&game, Item::SieveFrame), 1);
+    assert_eq!(count(&game, Item::LeatherMesh), 1);
+}
+
+#[test]
 fn stone_age_cutting_board_reopens_loaded_and_yields_a_served_fish_stew_once() {
     use InventorySlot::{Bag, Grid, Result};
     use engine_core::content::{

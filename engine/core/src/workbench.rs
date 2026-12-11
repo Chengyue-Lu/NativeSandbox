@@ -637,6 +637,13 @@ const T0_PATTERNS: &[GridRecipe] = &[
     ),
     sample(&[b"##", b" &", b" |"], Item::Pebble, Item::Hoe, 1),
     sample(&[b"#", b"&", b"|"], Item::Pebble, Item::StoneKnife, 1),
+    sample(&[b"##", b"&|"], Item::Pebble, Item::ButcherKnife, 1),
+    sample(
+        &[b"p&p", b"| |", b"ppp"],
+        Item::Lumber,
+        Item::ButcherRack,
+        1,
+    ),
     sample(&[b"#%"], Item::Log, Item::StrippedLog, 1),
     sample(&[b"#%"], Item::BirchLog, Item::StrippedBirchLog, 1),
     sample(&[b"#%"], Item::StrippedLog, Item::Lumber, 4),

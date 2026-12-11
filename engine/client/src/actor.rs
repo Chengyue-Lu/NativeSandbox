@@ -610,6 +610,7 @@ pub(crate) struct HeldItemMeshes {
     igniter: Vec<Face>,
     crude_tool: Vec<Face>,
     stone_knife: Vec<Face>,
+    butcher_knife: Vec<Face>,
     fishing_spear: Vec<Face>,
     stone_hammer: Vec<Face>,
     stone_chisel: Vec<Face>,
@@ -632,6 +633,7 @@ impl HeldItemMeshes {
             igniter: build(Item::Igniter),
             crude_tool: build(Item::CrudeStoneTool),
             stone_knife: build(Item::StoneKnife),
+            butcher_knife: build(Item::ButcherKnife),
             fishing_spear: build(Item::StoneFishingSpear),
             stone_hammer: build(Item::StoneHammer),
             stone_chisel: build(Item::StoneChisel),
@@ -649,6 +651,7 @@ impl HeldItemMeshes {
             Item::Igniter => &self.igniter,
             Item::CrudeStoneTool => &self.crude_tool,
             Item::StoneKnife => &self.stone_knife,
+            Item::ButcherKnife => &self.butcher_knife,
             Item::StoneFishingSpear => &self.fishing_spear,
             Item::StoneHammer => &self.stone_hammer,
             Item::StoneChisel => &self.stone_chisel,
@@ -1195,6 +1198,36 @@ fn wooden_bowl_faces(faces: &mut Vec<Face>, joint: Mat4, surface: Option<u32>, s
 
 fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
     let joint = grip * Mat4::from_rotation_y(0.45);
+    if let Some(state) = held
+        .block
+        .filter(|&state| engine_core::content::carcass_item(state).is_some())
+    {
+        let scale = size
+            * if held.item == Item::ChickenCarcass {
+                1.15
+            } else {
+                1.85
+            };
+        for quad in crate::mesh::carcass_model(state).chunks_exact(6) {
+            let vertices = [quad[0], quad[1], quad[2], quad[5]];
+            let points = vertices.map(|vertex| {
+                joint.transform_point3(
+                    (Vec3::from(vertex.position) - Vec3::new(0.5, 0.27, 0.5)) * scale,
+                )
+            });
+            let normal = (points[1] - points[0])
+                .cross(points[2] - points[0])
+                .normalize_or_zero();
+            faces.push(Face {
+                points,
+                normal,
+                tint: [1.0; 3],
+                uv: vertices.map(|vertex| vertex.uv),
+                tile: quad[0].layer,
+            });
+        }
+        return;
+    }
     if matches!(
         held.item,
         Item::Cup | Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup

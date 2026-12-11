@@ -92,6 +92,42 @@ impl AnimalKind {
         ]
     }
 
+    pub(crate) fn carcass(self) -> Option<Item> {
+        match self {
+            Self::Cow => Some(Item::CowCarcass),
+            Self::Sheep => Some(Item::SheepCarcass),
+            Self::Pig => Some(Item::PigCarcass),
+            Self::Chicken => Some(Item::ChickenCarcass),
+            Self::Fish => None,
+        }
+    }
+
+    pub(crate) fn from_carcass(item: Item) -> Option<Self> {
+        [Self::Cow, Self::Sheep, Self::Pig, Self::Chicken]
+            .into_iter()
+            .find(|&kind| kind.carcass() == Some(item))
+    }
+
+    fn opening_bait(self, bait: Stack) -> bool {
+        match self {
+            Self::Cow | Self::Sheep => matches!(bait.item, Item::GrassFiber | Item::DryGrass),
+            Self::Pig => matches!(
+                bait.item,
+                Item::Potato
+                    | Item::Carrot
+                    | Item::Apple
+                    | Item::Strawberry
+                    | Item::Cabbage
+                    | Item::Tomato
+                    | Item::Cucumber
+                    | Item::Onion
+                    | Item::Watermelon
+            ),
+            Self::Chicken => bait.item == Item::Seeds && bait.seed_line().is_some(),
+            Self::Fish => false,
+        }
+    }
+
     pub(crate) fn feed(self) -> Option<Item> {
         match self {
             Self::Cow | Self::Sheep => Some(Item::Wheat),
@@ -129,6 +165,10 @@ pub struct Animal {
     health: u8,
     home: BlockPosition,
     product_at: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub domesticated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    led_until: Option<u64>,
     fed_at: Option<u64>,
     #[serde(default)]
     paired: bool,
@@ -326,12 +366,18 @@ impl Animal {
     }
 
     fn likes_bait(self, bait: crate::content::Stack) -> bool {
-        match self.kind {
-            AnimalKind::Cow | AnimalKind::Sheep => bait.item == Item::Wheat,
-            AnimalKind::Chicken => bait
-                .seed_line()
-                .is_some_and(|line| line.crop == crate::CropKind::Wheat),
-            _ => false,
+        self.breeding_feed(bait)
+            || (!self.domesticated
+                && self.kind != AnimalKind::Chicken
+                && self.kind.opening_bait(bait))
+    }
+
+    fn breeding_feed(self, bait: Stack) -> bool {
+        if self.kind == AnimalKind::Chicken {
+            bait.seed_line()
+                .is_some_and(|line| line.crop == crate::CropKind::Wheat)
+        } else {
+            self.kind.feed() == Some(bait.item)
         }
     }
 
@@ -341,6 +387,12 @@ impl Animal {
                 .fed_at
                 .is_none_or(|tick| now.saturating_sub(tick) >= 1200)
     }
+}
+
+pub(crate) enum FeedResult {
+    Tamed,
+    Fed,
+    Bred,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -415,6 +467,8 @@ impl Wildlife {
             } else {
                 now
             },
+            domesticated: false,
+            led_until: None,
             fed_at: None,
             paired: false,
             pen: None,
@@ -538,12 +592,13 @@ impl Wildlife {
         sounds: &mut Vec<WorldSound>,
     ) -> Vec<BlockPosition> {
         let second = tick.is_multiple_of(20);
-        let following_tick = tick.is_multiple_of(u64::from(FOLLOW_TICKS)) && bait.is_some();
+        let following_tick = tick.is_multiple_of(u64::from(FOLLOW_TICKS));
         let step_start = tick.saturating_add(1);
         let player_cell = BlockPosition(player.feet.map(|value| value.floor() as i32));
         let [x, _, z] = player_cell.0;
         let follows = |animal: &Animal| {
-            bait.is_some_and(|stack| animal.likes_bait(stack))
+            (animal.led_until.is_some_and(|until| tick < until)
+                || bait.is_some_and(|stack| animal.likes_bait(stack)))
                 && horizontal_distance(animal.position, [x, z]) <= 8
                 && animal.position.0[1].abs_diff(player_cell.0[1]) <= 4
         };
@@ -732,6 +787,7 @@ impl Wildlife {
                 };
                 animal.roam_target = None;
                 animal.pen = Some(gate);
+                animal.led_until = None;
                 led_inside |= animal
                     .lured_at
                     .is_some_and(|time| tick.saturating_sub(time) <= 200);
@@ -793,6 +849,11 @@ impl Wildlife {
             return None;
         }
         let animal = self.animals.swap_remove(index);
+        self.record_herd_departure(animal, tick);
+        Some(animal)
+    }
+
+    fn record_herd_departure(&mut self, animal: Animal, tick: u64) {
         if let Some(anchor) = animal.herd {
             let days = if self.animals.iter().any(|alive| alive.herd == Some(anchor)) {
                 2
@@ -816,7 +877,126 @@ impl Wildlife {
                 });
             }
         }
-        Some(animal)
+    }
+
+    pub(crate) fn lead_wild(&mut self, id: u64, now: u64) -> bool {
+        if self
+            .animals
+            .iter()
+            .any(|animal| animal.led_until.is_some_and(|until| now < until))
+        {
+            return false;
+        }
+        let Some(animal) = self.animals.iter_mut().find(|animal| {
+            animal.id == id
+                && !animal.domesticated
+                && animal.kind.carcass().is_some()
+                && !animal.young()
+        }) else {
+            return false;
+        };
+        animal.led_until = Some(now.saturating_add(600));
+        animal.lured_at = Some(now);
+        true
+    }
+
+    pub(crate) fn slaughter(&mut self, id: u64) -> Option<Animal> {
+        let index = self.animals.iter().position(|animal| {
+            animal.id == id
+                && animal.domesticated
+                && !animal.young()
+                && animal.kind.carcass().is_some()
+        })?;
+        Some(self.animals.swap_remove(index))
+    }
+
+    pub(crate) fn feed_livestock(
+        &mut self,
+        id: u64,
+        bait: Stack,
+        player_cell: BlockPosition,
+        now: u64,
+        world: &World<DenseSection>,
+    ) -> Result<FeedResult, &'static str> {
+        let index = self
+            .animals
+            .iter()
+            .position(|animal| animal.id == id)
+            .ok_or("动物已离开")?;
+        let parent = self.animals[index];
+        if parent.young() {
+            return Err("动物尚未长成");
+        }
+        let enclosed = parent
+            .pen
+            .and_then(|gate| {
+                pens_at(world, gate)
+                    .into_iter()
+                    .find_map(|check| match check {
+                        PenCheck::Enclosed(cells) if cells.contains(&parent.cell_at(now)) => {
+                            Some(cells)
+                        }
+                        _ => None,
+                    })
+            })
+            .ok_or("先将动物引入完整圈舍并关门")?;
+        if !parent.domesticated {
+            if !parent.kind.opening_bait(bait) && !parent.breeding_feed(bait) {
+                return Err("需要适合这种动物的驯养饲料");
+            }
+            let animal = &mut self.animals[index];
+            animal.domesticated = true;
+            animal.led_until = None;
+            animal.herd = None;
+            self.record_herd_departure(parent, now);
+            return Ok(FeedResult::Tamed);
+        }
+        if !parent.breeding_feed(bait) {
+            return Err("需要适合这种动物的繁殖饲料");
+        }
+        if !parent.can_feed(now) {
+            return Err("动物暂时不能再次喂食");
+        }
+        let mate = self.animals.iter().position(|animal| {
+            animal.id != id
+                && animal.domesticated
+                && !animal.young()
+                && animal.kind == parent.kind
+                && !animal.paired
+                && enclosed.contains(&animal.cell_at(now))
+                && animal
+                    .fed_at
+                    .is_some_and(|tick| now.saturating_sub(tick) < 200)
+        });
+        let birth = if let Some(mate) = mate {
+            let [x, _, z] = parent.cell_at(now).0;
+            let at = enclosed
+                .iter()
+                .copied()
+                .filter(|&at| {
+                    at != player_cell
+                        && valid_home(world, at, parent.kind)
+                        && !self
+                            .animals
+                            .iter()
+                            .any(|animal| animal.position == at || animal.cell_at(now) == at)
+                })
+                .min_by_key(|&at| horizontal_distance(at, [x, z]))
+                .ok_or("圈舍没有容纳幼体的空间")?;
+            Some((mate, at))
+        } else {
+            None
+        };
+        self.animals[index].fed_at = Some(now);
+        self.animals[index].paired = birth.is_some();
+        if let Some((mate, at)) = birth {
+            self.animals[mate].paired = true;
+            let young = self.spawn(parent.kind, at, now, true);
+            young.domesticated = true;
+            young.pen = parent.pen;
+            return Ok(FeedResult::Bred);
+        }
+        Ok(FeedResult::Fed)
     }
 
     pub(crate) fn take_product(&mut self, id: u64, kind: AnimalKind, tick: u64) -> bool {

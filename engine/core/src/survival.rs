@@ -41,7 +41,7 @@ use crate::{
     terrain::{hash, vegetation::tree_for},
     vitals::{EXHAUSTION_POINT, FoodPoints, Points, Vitals, feed, spend_food},
     weather::precipitation_kind,
-    wildlife::Wildlife,
+    wildlife::{FeedResult, Wildlife},
 };
 
 #[cfg(test)]
@@ -164,6 +164,16 @@ impl TimedHandwork {
             BIRCH_LOG => Some((STRIPPED_BIRCH_LOG, 40, "Peeling log")),
             STRIPPED_LOG | STRIPPED_BIRCH_LOG => {
                 Some((crate::content::CRAFTING_TABLE, 80, "Carving workbench"))
+            }
+            state
+                if crate::content::hanging_carcass(state).is_some()
+                    && held == Item::ButcherKnife =>
+            {
+                Some((
+                    crate::content::BUTCHER_RACK_HOOK,
+                    CUTTING_TICKS,
+                    "分切胴体中",
+                ))
             }
             crate::content::CUTTING_BOARD_FISH | crate::content::CUTTING_BOARD_MUTTON => Some((
                 crate::content::CUTTING_BOARD,
@@ -291,12 +301,6 @@ const STARTING_RATION: Stack = Stack::new(Item::CompressedBiscuit, 3);
 const LEAF_STICK_WINDOW: u8 = 3;
 const GRAVEL_PEBBLE_WINDOW: u8 = 3;
 const SAND_PEBBLE_WINDOW: u8 = 5;
-const SHEEP_TOOLS: &[Item] = &[
-    Item::CrudeStoneTool,
-    Item::StoneKnife,
-    Item::StoneAxe,
-    Item::StonePick,
-];
 const CUTTING_TICKS: u16 = 60;
 const CUTTING_RECIPES: &[(Item, [Option<Stack>; 2])] = &[
     (Item::Fish, [Some(Stack::new(Item::FishMeat, 2)), None]),
@@ -352,14 +356,20 @@ pub enum StoneAgeTask {
     KilnFired = 31,
     Knife = 32,
     ScreenClay = 33,
+    TameAnimal = 34,
+    ButcherLeather = 35,
+    BreedAnimals = 36,
 }
 
 impl StoneAgeTask {
-    pub const T0_REQUIRED: [Self; 15] = [
+    pub const T0_REQUIRED: [Self; 18] = [
         Self::Tool,
         Self::Workbench,
         Self::WoodStock,
         Self::Knife,
+        Self::Pen,
+        Self::TameAnimal,
+        Self::ButcherLeather,
         Self::FireStarter,
         Self::SieveReady,
         Self::ScreenSand,
@@ -374,7 +384,7 @@ impl StoneAgeTask {
     ];
     pub const T0_GRADUATION: [Self; 2] = [Self::KilnFired, Self::Pottery];
 
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 33] = [
         Self::Tool,
         Self::Workbench,
         Self::Water,
@@ -405,6 +415,9 @@ impl StoneAgeTask {
         Self::KilnFired,
         Self::Knife,
         Self::ScreenClay,
+        Self::TameAnimal,
+        Self::ButcherLeather,
+        Self::BreedAnimals,
     ];
 
     pub(crate) const fn bit(self) -> u64 {
@@ -2145,7 +2158,7 @@ impl Survival {
             && self.seed_observations.iter().all(|entry| {
                 entry.line.valid() && entry.harvests > 0 && (1..=2).contains(&entry.largest_yield)
             })
-            && self.stone_age_progress.favorites >> (StoneAgeTask::ScreenClay as u8 + 1) == 0
+            && self.stone_age_progress.favorites >> (StoneAgeTask::BreedAnimals as u8 + 1) == 0
             && self.stone_age_progress.seed_sources.len() <= CropKind::ALL.len()
             && (self.stone_age_progress.first_seed_trip.is_none()
                 || self.stone_age_progress.seed_sources.is_empty())
@@ -2576,14 +2589,11 @@ impl Survival {
                     }),
                 SurvivalAction::Drop(slot) => self.drop_selected(slot, player, world),
                 SurvivalAction::ThrowStone(slot) => self.throw_stone(slot, player, world),
-                SurvivalAction::StrikeAnimal(id) => {
-                    self.strike_animal(aim_player, world, id, None, tick, sounds)
-                }
-                SurvivalAction::StrikeAnimalWith { id, slot } => {
-                    self.strike_animal(aim_player, world, id, Some(slot), tick, sounds)
+                SurvivalAction::StrikeAnimal(id) | SurvivalAction::StrikeAnimalWith { id, .. } => {
+                    self.strike_animal(aim_player, world, id, tick, sounds)
                 }
                 SurvivalAction::UseAnimal { id, slot } => {
-                    self.use_animal(aim_player, world, id, slot, tick, sounds)
+                    self.use_animal(aim_player, world, id, slot, tick, changed, sounds)
                 }
                 SurvivalAction::SetSmelterModule(module) => self.set_smelter_module(module),
                 SurvivalAction::MineTarget {
@@ -2927,7 +2937,9 @@ impl Survival {
             None
         };
         let broken_bed = Bed::from_part(block, state);
-        let mut produce = if let Some(loot) = pit_loot {
+        let mut produce = if crate::content::is_butcher_rack(state) {
+            Vec::new()
+        } else if let Some(loot) = pit_loot {
             loot
         } else if broken_bed.is_some() {
             vec![Stack::new(Item::StrawBed, 1)]
@@ -2977,6 +2989,7 @@ impl Survival {
             && let Some(placed) = world.block(above).filter(|&state| {
                 crate::content::is_cutting_board(state)
                     || crate::content::placed_cup_item(state).is_some()
+                    || crate::content::carcass_item(state).is_some()
             })
         {
             produce.extend(drops_for(placed)?);
@@ -2985,6 +2998,7 @@ impl Survival {
                 state: AIR,
             });
         }
+        Self::detach_butcher_rack(block, state, world, &mut edits, &mut produce);
         let unsupported_bed =
             offset(block, 1).and_then(|above| Bed::from_part(above, world.block(above)?));
         if let Some(bed) = broken_bed.or(unsupported_bed) {
@@ -3171,7 +3185,6 @@ impl Survival {
         player: Player,
         world: &World<DenseSection>,
         id: u64,
-        slot: Option<usize>,
         tick: u64,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
@@ -3179,30 +3192,17 @@ impl Survival {
             .target_animal(player, world, tick)
             .filter(|animal| animal.id == id)
             .ok_or("Animal is out of reach")?;
-        let stone_age = self.crafting.is_stone_age();
-        if stone_age && target.kind == AnimalKind::Fish {
-            return Err("Use a stone fishing spear on the fish");
+        if self.crafting.is_stone_age() {
+            return Err(match target.kind {
+                AnimalKind::Fish => "Use a stone fishing spear on the fish",
+                _ if target.domesticated => "持石屠刀右键处理家畜",
+                _ => "野生动物可引诱或捕捉",
+            });
         }
-        let sheep_tool = if stone_age && target.kind == AnimalKind::Sheep {
-            Some(
-                slot.filter(|&slot| {
-                    self.inventory
-                        .held(slot)
-                        .is_some_and(|stack| SHEEP_TOOLS.contains(&stack.item))
-                })
-                .ok_or("Select a stone tool to harvest sheep")?,
-            )
-        } else {
-            None
-        };
         if let Some(animal) = self.wildlife.strike(id, tick) {
-            if let Some(slot) = sheep_tool {
-                self.inventory.wear(slot);
-            }
             sounds.push(animal.sound(tick, AnimalSound::Death));
-            let at = BlockPosition(animal.center_at(tick).map(|value| value.floor() as i32));
-            for stack in animal.kind.harvest(stone_age).into_iter().flatten() {
-                self.spawn_drop(at, stack, 10);
+            for stack in animal.kind.harvest(false).into_iter().flatten() {
+                self.spawn_drop(animal.cell_at(tick), stack, 10);
             }
             return Ok("Animal harvested");
         }
@@ -3213,22 +3213,22 @@ impl Survival {
     fn use_animal(
         &mut self,
         player: Player,
-        world: &World<DenseSection>,
+        world: &mut World<DenseSection>,
         id: u64,
         slot: usize,
         tick: u64,
+        changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
         let animal = self
             .target_animal(player, world, tick)
             .filter(|animal| animal.id == id)
             .ok_or("Animal is out of reach")?;
-        let item = self
+        let held = self
             .inventory
             .held(slot)
-            .ok_or("Select animal feed or tools")?
-            .item;
-        match (animal.kind, item) {
+            .ok_or("Select animal feed or tools")?;
+        match (animal.kind, held.item) {
             (AnimalKind::Fish, Item::StoneFishingSpear) if self.crafting.is_stone_age() => {
                 let fish = self
                     .wildlife
@@ -3241,6 +3241,34 @@ impl Survival {
                 }
                 self.stone_age_progress.first_fish.get_or_insert(at);
                 Ok("Fish caught - move close to pick up")
+            }
+            (_, Item::GrassCord) if self.crafting.is_stone_age() => {
+                if !self.wildlife.lead_wild(id, tick) {
+                    return Err("一次只能牵引一只野生陆生成体");
+                }
+                self.inventory.take(slot, 1);
+                Ok("已牵住动物，保持距离并引回圈内")
+            }
+            (_, Item::ButcherKnife) if self.crafting.is_stone_age() => {
+                let item = animal.kind.carcass().ok_or("鱼需要用鱼叉捕获")?;
+                let animal = self
+                    .wildlife
+                    .slaughter(id)
+                    .ok_or("屠刀只用于自己驯养的成体")?;
+                self.inventory.wear(slot);
+                let at = animal.cell_at(tick);
+                sounds.push(animal.sound(tick, AnimalSound::Death));
+                let state = item.block().expect("land carcasses are placeable");
+                let edit = BlockEdit {
+                    position: at,
+                    state,
+                };
+                if self.can_set_carcass(edit, tick, world) {
+                    self.rules.apply(world, changed, &[edit]);
+                } else {
+                    self.spawn_drop(at, Stack::new(item, 1), 10);
+                }
+                Ok("已屠宰，可把胴体抱到木架钩")
             }
             (AnimalKind::Cow, Item::Cup) => {
                 let mut trial = self.inventory.clone();
@@ -3264,6 +3292,27 @@ impl Survival {
                 self.spawn_drop(at, Stack::new(Item::Wool, 1), 10);
                 sounds.push(animal.sound(tick, AnimalSound::Shear));
                 Ok("Wool trimmed")
+            }
+            (_, _) if self.crafting.is_stone_age() => {
+                let player_cell = BlockPosition(player.feet.map(|coord| coord.floor() as i32));
+                let result = self
+                    .wildlife
+                    .feed_livestock(id, held, player_cell, tick, world)?;
+                self.inventory.take(slot, 1);
+                match result {
+                    FeedResult::Tamed => {
+                        if let Some(gate) = animal.pen() {
+                            self.stone_age_progress.first_pen.get_or_insert(gate);
+                        }
+                        self.stone_age_progress.record(StoneAgeTask::TameAnimal);
+                        Ok("已驯养")
+                    }
+                    FeedResult::Fed => Ok("已喂食，可为同圈另一只同种成体喂食"),
+                    FeedResult::Bred => {
+                        self.stone_age_progress.record(StoneAgeTask::BreedAnimals);
+                        Ok("圈舍迎来一只幼体")
+                    }
+                }
             }
             (kind, item) if kind.feed() == Some(item) => {
                 if !self.wildlife.feed(id, tick) {
@@ -3494,6 +3543,31 @@ impl Survival {
             );
             return Ok("Cup taken");
         }
+        if let Some(state) = world
+            .block(hit.block)
+            .filter(|&state| crate::content::is_butcher_rack(state))
+        {
+            return self.use_butcher_rack(hit, state, slot, tick, world, changed);
+        }
+        if let Some(state) = world.block(hit.block)
+            && let Some(carcass) = crate::content::carcass_item(state)
+        {
+            if self.held(slot).is_some() {
+                return Err("空手抱起胴体，再挂到木架钩");
+            }
+            if self.inventory.deposit(Stack::new(carcass, 1)) != 0 {
+                return Err("背包没有空位");
+            }
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: hit.block,
+                    state: AIR,
+                }],
+            );
+            return Ok("已抱起胴体");
+        }
         if let Ok(index) = self.campfire_index(hit.block) {
             return self.use_campfire(index, slot, world, changed, sounds);
         }
@@ -3649,6 +3723,126 @@ impl Survival {
         }
     }
 
+    fn use_butcher_rack(
+        &mut self,
+        hit: RayHit,
+        state: BlockState,
+        slot: HeldSlot,
+        tick: u64,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        use crate::content::{
+            BUTCHER_RACK, BUTCHER_RACK_HOOK, COW_CARCASS, HANGING_COW, carcass_item,
+            hanging_carcass,
+        };
+        if state == BUTCHER_RACK {
+            return Err("对准木架上方的钩");
+        }
+        if offset(hit.block, -1).and_then(|base| world.block(base)) != Some(BUTCHER_RACK) {
+            return Err("木架缺少底座");
+        }
+        let held = self.held(slot).map(|stack| stack.item);
+        let loaded = hanging_carcass(state).and_then(carcass_item);
+        let (new_state, message) = match (loaded, held) {
+            (Some(_), Some(Item::ButcherKnife)) => {
+                if self.handwork.is_some_and(|work| {
+                    work.position == hit.block && work.slot == slot && work.input == state
+                }) {
+                    return Ok("分切胴体中");
+                }
+                return Ok(self.begin_handwork(hit, state, slot, tick));
+            }
+            (Some(item), None) => {
+                if self.inventory.deposit(Stack::new(item, 1)) != 0 {
+                    return Err("背包没有空位");
+                }
+                (BUTCHER_RACK_HOOK, "已从钩上取下胴体")
+            }
+            (None, Some(item)) => {
+                let body = item
+                    .block()
+                    .filter(|&state| carcass_item(state).is_some())
+                    .ok_or("持整只胴体挂到木架钩上")?;
+                Stack::take_from(self.held_mut(slot), 1);
+                (HANGING_COW + (body - COW_CARCASS), "胴体已挂上木架")
+            }
+            (None, None) => return Err("木架钩是空的"),
+            (Some(_), Some(_)) => return Err("请用石屠刀分切，或空手取下胴体"),
+        };
+        self.rules.apply(
+            world,
+            changed,
+            &[BlockEdit {
+                position: hit.block,
+                state: new_state,
+            }],
+        );
+        Ok(message)
+    }
+
+    fn detach_butcher_rack(
+        position: BlockPosition,
+        state: BlockState,
+        world: &World<DenseSection>,
+        edits: &mut Vec<BlockEdit>,
+        drops: &mut Vec<Stack>,
+    ) {
+        use crate::content::{BUTCHER_RACK, carcass_item, hanging_carcass, is_butcher_rack};
+        let base = if state == BUTCHER_RACK {
+            Some(position)
+        } else if is_butcher_rack(state) {
+            offset(position, -1)
+        } else {
+            offset(position, 1).filter(|&above| world.block(above) == Some(BUTCHER_RACK))
+        };
+        let Some(base) = base else { return };
+        if world.block(base) == Some(BUTCHER_RACK) {
+            drops.push(Stack::new(Item::ButcherRack, 1));
+            if base != position {
+                edits.push(BlockEdit {
+                    position: base,
+                    state: AIR,
+                });
+            }
+        }
+        if let Some(hook) = offset(base, 1)
+            && let Some(state) = world
+                .block(hook)
+                .filter(|&state| state != BUTCHER_RACK && is_butcher_rack(state))
+        {
+            drops.extend(
+                hanging_carcass(state)
+                    .and_then(carcass_item)
+                    .map(|item| Stack::new(item, 1)),
+            );
+            if hook != position {
+                edits.push(BlockEdit {
+                    position: hook,
+                    state: AIR,
+                });
+            }
+        }
+    }
+
+    fn can_set_carcass(&self, edit: BlockEdit, tick: u64, world: &World<DenseSection>) -> bool {
+        let position = edit.position;
+        world
+            .block(position)
+            .is_some_and(|state| state == AIR || replaceable_vegetation(state))
+            && offset(position, -1)
+                .and_then(|at| world.block(at))
+                .is_some_and(|state| {
+                    is_solid(state) && crate::content::vertical_bounds(state)[1] == 1.0
+                })
+            && world.accepts_terrain_edit(edit)
+            && !self
+                .wildlife
+                .animals()
+                .iter()
+                .any(|animal| animal.cell_at(tick) == position)
+    }
+
     fn place(
         &mut self,
         slot: HeldSlot,
@@ -3661,6 +3855,26 @@ impl Survival {
         let held = self.held(slot).ok_or("Selected slot is empty")?;
         if held.item == Item::FarmTable {
             return Err("The old farm table cannot be placed");
+        }
+        if let Some(state) = held
+            .item
+            .block()
+            .filter(|&state| crate::content::carcass_item(state).is_some())
+        {
+            let support = world.block(hit.block).is_some_and(|support| {
+                is_solid(support) && crate::content::vertical_bounds(support)[1] == 1.0
+            });
+            if hit.face != [0, 1, 0] || !support {
+                return Err("胴体需要放在平整的实心表面");
+            }
+            let position = offset(hit.block, 1).ok_or("Placement is outside the world")?;
+            let edit = BlockEdit { position, state };
+            if !self.can_set_carcass(edit, tick, world) {
+                return Err("需要一处空旷干燥的位置");
+            }
+            self.rules.apply(world, changed, &[edit]);
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok(edit);
         }
         if let Some(state) = held.item.placed_cup() {
             let support = world.block(hit.block).filter(|&state| {
@@ -3677,6 +3891,45 @@ impl Survival {
             self.rules.apply(world, changed, &[edit]);
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(edit);
+        }
+        if held.item == Item::ButcherRack {
+            use crate::content::{BUTCHER_RACK, BUTCHER_RACK_HOOK};
+            if hit.face != [0, 1, 0]
+                || !world.block(hit.block).is_some_and(|state| {
+                    is_solid(state) && crate::content::vertical_bounds(state)[1] == 1.0
+                })
+            {
+                return Err("木架钩需要放在平整的实心表面");
+            }
+            let base = offset(hit.block, 1).ok_or("Placement is outside the world")?;
+            let hook = offset(base, 1).ok_or("Placement is outside the world")?;
+            let edits = [
+                BlockEdit {
+                    position: base,
+                    state: BUTCHER_RACK,
+                },
+                BlockEdit {
+                    position: hook,
+                    state: BUTCHER_RACK_HOOK,
+                },
+            ];
+            if edits.iter().any(|&edit| {
+                !world
+                    .block(edit.position)
+                    .is_some_and(|state| state == AIR || replaceable_vegetation(state))
+                    || !world.accepts_terrain_edit(edit)
+                    || player.overlaps(edit.position)
+                    || self
+                        .wildlife
+                        .animals()
+                        .iter()
+                        .any(|animal| animal.cell_at(tick) == edit.position)
+            }) {
+                return Err("木架需要两格空位");
+            }
+            self.rules.apply(world, changed, &edits);
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok(edits[0]);
         }
         let wood_pile = self.crafting.is_stone_age() && held.item == Item::Stick;
         if wood_pile && held.count < crate::camp::PILE_STICKS {
@@ -4596,7 +4849,22 @@ impl Survival {
         let Some((state, _, _)) = TimedHandwork::recipe(work.input, work.tool.item) else {
             return;
         };
-        if let Some(raw) = crate::content::cutting_board_input(work.input) {
+        if let Some(kind) = crate::content::hanging_carcass(work.input)
+            .and_then(crate::content::carcass_item)
+            .and_then(AnimalKind::from_carcass)
+        {
+            let products = kind.harvest(true);
+            if products
+                .iter()
+                .flatten()
+                .any(|stack| stack.item == Item::Leather)
+            {
+                self.stone_age_progress.record(StoneAgeTask::ButcherLeather);
+            }
+            for stack in products.into_iter().flatten() {
+                self.spawn_drop(work.position, stack, 8);
+            }
+        } else if let Some(raw) = crate::content::cutting_board_input(work.input) {
             let Ok(inventory) = self.cutting_inventory(raw, work.slot) else {
                 return;
             };
@@ -5055,6 +5323,9 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
             Stack::new(Item::LeatherMesh, 1),
         ]);
     }
+    if let Some(item) = crate::content::carcass_item(state) {
+        return Ok(vec![Stack::new(item, 1)]);
+    }
     if crate::content::is_cutting_board(state) {
         let mut drops = vec![Stack::new(Item::CuttingBoard, 1)];
         drops.extend(crate::content::cutting_board_input(state).map(|raw| Stack::new(raw, 1)));
@@ -5326,16 +5597,34 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             .flatten()
             .map(|stack| Part::one(Product, stack.item, stack.count))
             .collect();
-        let note = match kind {
-            AnimalKind::Sheep => {
-                parts.push(Part::options(Tool, SHEEP_TOOLS, 1));
-                "用石器狩猎野羊，拾取掉落物。"
-            }
-            AnimalKind::Fish => {
-                parts.push(Part::one(Tool, Item::StoneFishingSpear, 1));
-                "用鱼叉捕捉触手可及的鱼，再拾取掉落物。"
-            }
-            _ => "狩猎动物后拾取掉落物。",
+        if stone_age && let Some(carcass) = kind.carcass() {
+            guide(
+                Drops,
+                kind.label(),
+                "wildlife.rs",
+                vec![
+                    Part::one(Tool, Item::ButcherKnife, 1),
+                    Part::one(Product, carcass, 1),
+                ],
+                "引入圈舍并首次喂食，持石屠刀右键屠宰自己驯养的成体。",
+            );
+            parts.insert(0, Part::one(Input, carcass, 1));
+            parts.insert(1, Part::one(Tool, Item::ButcherKnife, 1));
+            parts.insert(2, Part::one(Station, Item::ButcherRack, 1));
+            guide(
+                Processing,
+                "分切胴体",
+                "wildlife.rs",
+                parts,
+                "将整只胴体挂到木架钩上，持石屠刀按住右键分切。",
+            );
+            continue;
+        }
+        let note = if stone_age && kind == AnimalKind::Fish {
+            parts.push(Part::one(Tool, Item::StoneFishingSpear, 1));
+            "用鱼叉捕捉触手可及的鱼，再拾取掉落物。"
+        } else {
+            "狩猎动物后拾取掉落物。"
         };
         guide(Drops, kind.label(), "wildlife.rs", parts, note);
     }
