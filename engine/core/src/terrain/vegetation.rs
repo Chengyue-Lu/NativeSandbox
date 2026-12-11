@@ -1,5 +1,7 @@
 use crate::{BlockPosition, BlockState, content::*};
 
+pub(crate) const MAX_TRUNK_HEIGHT: u16 = 8;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Tree {
     pub sapling: BlockState,
