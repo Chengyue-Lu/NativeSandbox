@@ -805,7 +805,8 @@ fn bake_direct_tiles<R: Read + Seek>(
             crate::visual_assets::WORLD_TEXTURES
                 .iter()
                 .filter_map(|&(state, _)| {
-                    engine_core::crop_stage_for_block(state).map(|_| face_layer(state, 0))
+                    (state == APPLE_SAPLING || engine_core::crop_stage_for_block(state).is_some())
+                        .then(|| face_layer(state, 0))
                 }),
         )
         .collect();
@@ -1065,7 +1066,7 @@ mod tests {
             &atlas.pixels[start..start + TILE_BYTES]
         };
         for &(state, rgba) in crate::visual_assets::WORLD_TEXTURES {
-            if engine_core::crop_stage_for_block(state).is_some() {
+            if state == APPLE_SAPLING || engine_core::crop_stage_for_block(state).is_some() {
                 let start = face_layer(state, 0) as usize * TILE_BYTES;
                 assert_eq!(&atlas.pixels[start..start + TILE_BYTES], rgba);
             }

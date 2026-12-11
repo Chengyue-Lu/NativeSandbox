@@ -1,8 +1,8 @@
 use engine_core::CropKind;
 use engine_core::content::{
-    CAMPFIRE_RACK, CAMPFIRE_RACK_LIT, CUTTING_BOARD, DRY_ADOBE, Item, KILN_CORE, KILN_CORE_DRY,
-    KILN_CORE_FIRED, KILN_CORE_LIT, PLACED_CUP, PLACED_MILK_CUP, block_name, block_state,
-    catalog_items,
+    APPLE_SAPLING, CAMPFIRE_RACK, CAMPFIRE_RACK_LIT, CUTTING_BOARD, DRY_ADOBE, Item, KILN_CORE,
+    KILN_CORE_DRY, KILN_CORE_FIRED, KILN_CORE_LIT, PLACED_CUP, PLACED_MILK_CUP, block_name,
+    block_state, catalog_items,
 };
 use engine_core::crop_stage_for_block;
 use std::{
@@ -285,8 +285,10 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         if let Some(texture) = &binding.world_texture {
             let checked = block
                 .filter(|&state| {
-                    matches!(state, DRY_ADOBE | PLACED_CUP..=PLACED_MILK_CUP)
-                        || T0_MODELED_STATES.contains(&state)
+                    matches!(
+                        state,
+                        APPLE_SAPLING | DRY_ADOBE | PLACED_CUP..=PLACED_MILK_CUP
+                    ) || T0_MODELED_STATES.contains(&state)
                         || crop_stage_for_block(state).is_some()
                 })
                 .ok_or_else(|| "this checkout has no world_texture slot for the ID".to_owned())
@@ -327,7 +329,12 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         let id = block_name(state).expect("modeled block has a registry ID");
         [(id, "world_model"), (id, "world_texture")]
     });
-    let dried = [(block_name(DRY_ADOBE).unwrap(), "world_texture")];
+    let standalone_textures = [DRY_ADOBE, APPLE_SAPLING].map(|state| {
+        (
+            block_name(state).expect("shared texture block ID"),
+            "world_texture",
+        )
+    });
     let field_crops = [
         CropKind::Rice,
         CropKind::Cabbage,
@@ -335,6 +342,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         CropKind::Tomato,
         CropKind::Cucumber,
         CropKind::Peanut,
+        CropKind::WhiteMushroom,
     ];
     let crop_textures = field_crops
         .into_iter()
@@ -349,7 +357,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         .into_iter()
         .chain(placed_cups)
         .chain(modeled)
-        .chain(dried)
+        .chain(standalone_textures)
         .chain(crop_textures)
         .chain(crop_seeds)
         .chain(meals)

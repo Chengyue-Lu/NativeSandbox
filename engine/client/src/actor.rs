@@ -604,6 +604,9 @@ pub struct Face {
 pub(crate) struct HeldItemMeshes {
     wood: Vec<Face>,
     stone: Vec<Face>,
+    stone_axe: Vec<Face>,
+    stone_shovel: Vec<Face>,
+    stone_hoe: Vec<Face>,
     igniter: Vec<Face>,
     crude_tool: Vec<Face>,
     stone_knife: Vec<Face>,
@@ -623,6 +626,9 @@ impl HeldItemMeshes {
         Self {
             wood: build(Item::WoodPick),
             stone: build(Item::StonePick),
+            stone_axe: build(Item::StoneAxe),
+            stone_shovel: build(Item::StoneShovel),
+            stone_hoe: build(Item::Hoe),
             igniter: build(Item::Igniter),
             crude_tool: build(Item::CrudeStoneTool),
             stone_knife: build(Item::StoneKnife),
@@ -637,6 +643,9 @@ impl HeldItemMeshes {
         let faces = match item {
             Item::WoodPick => &self.wood,
             Item::StonePick => &self.stone,
+            Item::StoneAxe => &self.stone_axe,
+            Item::StoneShovel => &self.stone_shovel,
+            Item::Hoe => &self.stone_hoe,
             Item::Igniter => &self.igniter,
             Item::CrudeStoneTool => &self.crude_tool,
             Item::StoneKnife => &self.stone_knife,
@@ -1312,8 +1321,16 @@ mod tests {
         assert_eq!(faces.iter().filter(|face| face.normal.z == 0.0).count(), 6);
         assert_eq!(faces[1].points[0].z - faces[0].points[0].z, 1.0 / 16.0);
         let meshes = HeldItemMeshes::from_pixels(&materials::default_pixels());
-        for item in [Item::StonePick, Item::Igniter] {
-            assert!(meshes.get(item).unwrap().len() > 8);
+        for item in [
+            Item::StonePick,
+            Item::StoneAxe,
+            Item::StoneShovel,
+            Item::Hoe,
+            Item::Igniter,
+        ] {
+            let faces = meshes.get(item).unwrap();
+            assert!(faces.len() > 8);
+            assert_eq!(faces[1].points[0].z - faces[0].points[0].z, 1.0 / 16.0);
         }
     }
 

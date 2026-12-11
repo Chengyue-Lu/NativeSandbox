@@ -1513,14 +1513,16 @@ fn install_opening_art(pixels: &mut [u8]) {
         visual_bytes!("engine/t0/campfire-icon.png").as_slice(),
     );
     for bed in engine_core::content::STRAW_BED..=engine_core::content::STRAW_BED_LAST {
+        let top = if engine_core::content::straw_bed(bed).is_some_and(|(_, head)| head) {
+            visual_bytes!("textures/straw_bed_head_top.png").as_slice()
+        } else {
+            visual_bytes!("textures/straw_bed_foot_top.png").as_slice()
+        };
         install(
             face_layer(bed, 0),
-            visual_bytes!("engine/t0/straw-bed-side.png"),
+            visual_bytes!("textures/straw_bed_edge.png"),
         );
-        install(
-            face_layer(bed, 1),
-            visual_bytes!("engine/t0/straw-bed-top.png"),
-        );
+        install(face_layer(bed, 1), top);
         install(face_layer(bed, -1), visual_bytes!("engine/t0/oak_0.png"));
     }
     for (block, side, cap) in [
