@@ -50,7 +50,7 @@ struct Node {
 
 use Chapter::{Crops, StoneAge};
 use Task::*;
-const NODES: [Node; 35] = [
+const NODES: [Node; Task::ALL.len()] = [
     Node {
         task: Tool,
         chapter: StoneAge,
@@ -94,37 +94,30 @@ const NODES: [Node; 35] = [
         icon: Item::SievedSand,
     },
     Node {
-        task: AdobeMade,
+        task: KilnParts,
         chapter: StoneAge,
         point: [848.0, 0.0],
-        title: "制窑用土坯",
-        icon: Item::WetAdobe,
-    },
-    Node {
-        task: CoreMade,
-        chapter: StoneAge,
-        point: [954.0, 0.0],
-        title: "做出陶窑芯",
+        title: "备土坯与窑芯",
         icon: Item::KilnCore,
     },
     Node {
         task: KilnBuilt,
         chapter: StoneAge,
-        point: [1060.0, 0.0],
+        point: [954.0, 0.0],
         title: "搭好第一座窑",
         icon: Item::FiredAdobe,
     },
     Node {
         task: KilnFired,
         chapter: StoneAge,
-        point: [1166.0, 0.0],
+        point: [1060.0, 0.0],
         title: "首窑干烧定型",
         icon: Item::KilnCore,
     },
     Node {
         task: Pottery,
         chapter: StoneAge,
-        point: [1272.0, 0.0],
+        point: [1166.0, 0.0],
         title: "烧成首件陶器",
         icon: Item::CeramicJar,
     },
@@ -138,14 +131,14 @@ const NODES: [Node; 35] = [
     Node {
         task: WareMade,
         chapter: StoneAge,
-        point: [954.0, -126.0],
+        point: [848.0, -126.0],
         title: "塑第一件器坯",
         icon: Item::WetJar,
     },
     Node {
         task: WareDry,
         chapter: StoneAge,
-        point: [1060.0, -126.0],
+        point: [954.0, -126.0],
         title: "晾干器坯",
         icon: Item::DryJar,
     },
@@ -917,10 +910,9 @@ fn prerequisites(task: Task) -> &'static [Task] {
         BreedAnimals | CollectNestEgg => &[StockTroughs],
         SieveReady => &[ButcherLeather],
         ScreenSand | ScreenClay | ScreenGravel => &[SieveReady],
-        AdobeMade => &[ScreenSand],
+        KilnParts => &[ScreenSand],
         WareMade => &[ScreenClay],
-        CoreMade => &[AdobeMade],
-        KilnBuilt => &[CoreMade],
+        KilnBuilt => &[KilnParts],
         KilnFired => &[KilnBuilt, FireStarter],
         WareDry => &[WareMade],
         Pottery => &[KilnFired, WareDry],
@@ -1113,8 +1105,14 @@ fn item_links(task: Task) -> &'static [Item] {
         ScreenClay => &[Item::SieveFrame, Item::Clay, Item::SievedClay],
         ScreenGravel => &[Item::SieveFrame, Item::Gravel, Item::Pebble, Item::Flint],
         FlintIgnition => &[Item::Igniter, Item::Flint, Item::Pebble],
-        AdobeMade => &[Item::WetAdobe, Item::Dirt, Item::SievedSand, Item::WaterCup],
-        CoreMade => &[Item::KilnCore, Item::WetAdobe, Item::Lumber],
+        KilnParts => &[
+            Item::WetAdobe,
+            Item::KilnCore,
+            Item::Dirt,
+            Item::SievedSand,
+            Item::WaterCup,
+            Item::Lumber,
+        ],
         KilnBuilt => &[Item::KilnCore, Item::WetAdobe],
         KilnFired => &[Item::KilnCore, Item::Log, Item::Bark, Item::FireDrill],
         WareMade => &[
@@ -1200,8 +1198,10 @@ fn steps(task: Task) -> &'static [&'static str] {
         ScreenClay => &["去浅水底挖黏土块，持原黏土对手筛按住右键。净黏土用于塑器坯。"],
         ScreenGravel => &["对手筛按住右键处理沙砾。每份都会掉小石头，另有机会得到燧石。"],
         FlintIgnition => &["装好燃料与引火料后，用燧石引火器点火。火堆、陶窑和炭坑都能登记。"],
-        AdobeMade => &["首窑要备十二块湿土坯，其中一块用于窑芯。制作时空杯留在原格。"],
-        CoreMade => &["窑芯是陶窑正面的中心，也是查看结构和打开窑面板的入口。"],
+        KilnParts => &[
+            "先备十二块湿土坯。制坯用完水后，空杯留在原格。",
+            "用一块湿土坯和一块木材做陶窑芯，剩下十一块湿土坯留作窑壳。",
+        ],
         KilnBuilt => &[
             "窑芯正面的指示会报告结构缺口。点击下方窑芯可查看图鉴里的整窑和分层图。",
             "在有遮雨的地方搭窑，便于阴干。",
@@ -1269,7 +1269,7 @@ fn route_bends(from: Task, to: Task) -> &'static [[f32; 2]] {
         (TameAnimal, StockTroughs) => &[[378.0, -252.0]],
         (StockTroughs, BreedAnimals) => &[[482.0, -348.0]],
         (SieveReady, ScreenGravel) => &[[685.0, -64.0], [685.0, -252.0]],
-        (FireStarter, KilnFired) => &[[266.0, 68.0], [1112.0, 68.0]],
+        (FireStarter, KilnFired) => &[[266.0, 68.0], [1006.0, 68.0]],
         _ => &[],
     }
 }
@@ -1530,8 +1530,7 @@ fn completion_condition(task: Task) -> &'static str {
         Knife => "制作并取出小石刀，或拾取一把小石刀。",
         SieveReady => "把皮革筛网装到已经放下的筛架上。",
         ScreenSand => "在手筛上处理完一份沙子或砂土，筛出细砂。",
-        AdobeMade => "取得湿土坯。",
-        CoreMade => "取得陶窑芯。",
+        KilnParts => "取得陶窑芯。",
         KilnBuilt => "安好窑芯和全部十一块窑壳，结构通过检查。",
         ScreenClay => "在手筛上完成一份原黏土，得到净黏土。",
         WareMade => "用筛净黏土制成并取得湿罐坯或湿锅坯。",
@@ -2131,7 +2130,10 @@ mod tests {
 
     #[test]
     fn kiln_and_vessel_blanks_follow_different_screening_branches() {
-        assert_eq!(prerequisites(AdobeMade), &[ScreenSand]);
+        assert_eq!(prerequisites(KilnParts), &[ScreenSand]);
+        assert_eq!(prerequisites(KilnBuilt), &[KilnParts]);
+        assert!(item_links(KilnParts).contains(&Item::WetAdobe));
+        assert!(item_links(KilnParts).contains(&Item::KilnCore));
         assert_eq!(prerequisites(WareMade), &[ScreenClay]);
         assert_eq!(prerequisites(ScreenClay), &[SieveReady]);
     }
@@ -2199,8 +2201,8 @@ mod tests {
             );
         }
         let main = [
-            Tool, Workbench, WoodStock, Knife, SieveReady, ScreenSand, AdobeMade, CoreMade,
-            KilnBuilt, KilnFired, Pottery,
+            Tool, Workbench, WoodStock, Knife, SieveReady, ScreenSand, KilnParts, KilnBuilt,
+            KilnFired, Pottery,
         ];
         assert!(main.windows(2).all(|pair| {
             let first = node(pair[0]).point;

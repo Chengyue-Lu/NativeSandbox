@@ -370,8 +370,7 @@ pub enum StoneAgeTask {
     Campfire = 23,
     CookingRack = 24,
     SieveReady = 25,
-    AdobeMade = 26,
-    CoreMade = 27,
+    KilnParts = 27,
     KilnBuilt = 28,
     WareMade = 29,
     WareDry = 30,
@@ -386,7 +385,7 @@ pub enum StoneAgeTask {
 }
 
 impl StoneAgeTask {
-    pub const T0_REQUIRED: [Self; 18] = [
+    pub const T0_REQUIRED: [Self; 17] = [
         Self::Tool,
         Self::Workbench,
         Self::WoodStock,
@@ -397,8 +396,7 @@ impl StoneAgeTask {
         Self::FireStarter,
         Self::SieveReady,
         Self::ScreenSand,
-        Self::AdobeMade,
-        Self::CoreMade,
+        Self::KilnParts,
         Self::KilnBuilt,
         Self::WareMade,
         Self::WareDry,
@@ -408,7 +406,7 @@ impl StoneAgeTask {
     ];
     pub const T0_GRADUATION: [Self; 3] = [Self::TameAnimal, Self::KilnFired, Self::Pottery];
 
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 34] = [
         Self::Tool,
         Self::Workbench,
         Self::Water,
@@ -431,8 +429,7 @@ impl StoneAgeTask {
         Self::Campfire,
         Self::CookingRack,
         Self::SieveReady,
-        Self::AdobeMade,
-        Self::CoreMade,
+        Self::KilnParts,
         Self::KilnBuilt,
         Self::WareMade,
         Self::WareDry,
@@ -550,8 +547,7 @@ impl StoneAgeProgress {
             Item::Lumber => WoodStock,
             Item::StoneKnife => Knife,
             Item::FireDrill | Item::Igniter => FireStarter,
-            Item::WetAdobe => AdobeMade,
-            Item::KilnCore => CoreMade,
+            Item::KilnCore => KilnParts,
             Item::WetJar | Item::WetPot => WareMade,
             _ => return,
         };
@@ -6411,6 +6407,19 @@ const _: () = assert!(BAG_SIZE <= u16::MAX as usize / 64);
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kiln_parts_task_completes_when_the_core_is_acquired() {
+        let mut progress = StoneAgeProgress::default();
+        progress.acquire(Item::WetAdobe);
+        assert!(!progress.achieved(StoneAgeTask::KilnParts));
+        assert_eq!(progress.completion_mask(), 0);
+
+        progress.acquire(Item::KilnCore);
+        assert!(progress.achieved(StoneAgeTask::KilnParts));
+        assert_eq!(progress.completion_mask(), StoneAgeTask::KilnParts.bit());
+        assert!(!progress.achieved(StoneAgeTask::KilnBuilt));
+    }
+
     #[test]
     fn t0_world_woodwork_guides_group_options_without_crossing_their_outputs() {
         let mut entries = Vec::new();
