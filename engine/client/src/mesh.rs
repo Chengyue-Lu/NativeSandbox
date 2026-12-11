@@ -134,7 +134,7 @@ struct Job {
     camp_rack: BTreeMap<BlockPosition, engine_core::CampRackDisplay>,
     pot_meals: BTreeMap<BlockPosition, content::Item>,
     trough_contents: BTreeMap<BlockPosition, TroughContents>,
-    mounted_food: Arc<MountedFoodMeshes>,
+    mounted_items: Arc<MountedItemMeshes>,
 }
 
 enum ModelLighting {
@@ -604,7 +604,7 @@ impl MeshWorker {
         world: &World<DenseSection>,
         preview: Option<TerrainPreview<'_>>,
         survival: Option<&Survival>,
-        mounted_food: &Arc<MountedFoodMeshes>,
+        mounted_items: &Arc<MountedItemMeshes>,
         mut publish: impl FnMut(SectionPosition, Vec<Vertex>, Vec<LightLevel>),
     ) -> PollStats {
         self.refresh_sky_columns(world, preview);
@@ -703,7 +703,7 @@ impl MeshWorker {
                     .flat_map(Survival::troughs)
                     .filter(|(position, _)| position.split().0 == section)
                     .collect(),
-                mounted_food: Arc::clone(mounted_food),
+                mounted_items: Arc::clone(mounted_items),
             };
             match self.jobs.try_send(job) {
                 Ok(()) => {
@@ -1398,7 +1398,7 @@ fn add_special_geometry(
                             }));
                         }
                         block if content::is_cutting_board(block) => {
-                            cutting_board_geometry(vertices, base, block, &job.mounted_food);
+                            cutting_board_geometry(vertices, base, block, &job.mounted_items);
                         }
                         content::PLACED_CUP..=content::PLACED_MILK_CUP => {
                             vertices.extend(placed_cup_model(special).iter().map(|vertex| {
@@ -1416,7 +1416,7 @@ fn add_special_geometry(
                                 job.pot_meals.get(&position).copied(),
                             );
                             if let Some(&display) = job.camp_rack.get(&position) {
-                                camp_rack_geometry(vertices, base, display, &job.mounted_food);
+                                camp_rack_geometry(vertices, base, display, &job.mounted_items);
                             }
                         }
                         block if content::kiln_core(block).is_some() => {
@@ -3300,7 +3300,7 @@ fn cutting_board_geometry(
     vertices: &mut Vec<Vertex>,
     [x, y, z]: [f32; 3],
     block: BlockState,
-    food: &MountedFoodMeshes,
+    food: &MountedItemMeshes,
 ) {
     vertices.extend(cutting_board_model().iter().map(|vertex| Vertex {
         position: [
@@ -3321,9 +3321,9 @@ fn cutting_board_geometry(
 const BOARD_FOOD: [content::Item; 2] = [content::Item::Fish, content::Item::BoneInMutton];
 
 #[derive(Default)]
-pub(crate) struct MountedFoodMeshes(Vec<(content::Item, Vec<Vertex>)>);
+pub(crate) struct MountedItemMeshes(Vec<(content::Item, Vec<Vertex>)>);
 
-impl MountedFoodMeshes {
+impl MountedItemMeshes {
     pub(crate) fn from_pixels(pixels: &[u8], large_icons: &crate::materials::LargeIcons) -> Self {
         use crate::materials::{TILE_BYTES, item_sprite, large_icon_or};
 
@@ -3331,6 +3331,7 @@ impl MountedFoodMeshes {
         for item in BOARD_FOOD
             .into_iter()
             .chain(engine_core::grill_display_items())
+            .chain([content::Item::Pebble])
         {
             if models.iter().any(|(entry, _)| *entry == item) {
                 continue;
@@ -3339,6 +3340,13 @@ impl MountedFoodMeshes {
                 continue;
             };
             let start = layer as usize * TILE_BYTES;
+            let ([x, y, z], [width, depth]) = if item == content::Item::Pebble {
+                let stone_center =
+                    (engine_core::COOKING_RACK_SURFACE + engine_core::RACK_STONE_TOP) / 2.0;
+                ([0.5, stone_center, 0.5], [0.82, 0.82])
+            } else {
+                ([0.425, 1.5 / 16.0 + 0.006, 0.495], [0.59, 0.61])
+            };
             let vertices = crate::actor::extrude_sprite(
                 layer,
                 large_icon_or(large_icons, layer, &pixels[start..start + TILE_BYTES]),
@@ -3355,11 +3363,7 @@ impl MountedFoodMeshes {
                 indices.map(|index| {
                     let p = face.points[index];
                     Vertex {
-                        position: [
-                            0.425 + p.x * 0.59,
-                            1.5 / 16.0 + 0.006 + p.z,
-                            0.495 - p.y * 0.61,
-                        ],
+                        position: [x + p.x * width, y + p.z, z - p.y * depth],
                         light,
                         uv: face.uv[index],
                         layer: face.tile,
@@ -3571,12 +3575,12 @@ fn camp_rack_geometry(
     vertices: &mut Vec<Vertex>,
     [x, y, z]: [f32; 3],
     display: engine_core::CampRackDisplay,
-    mounted_food: &MountedFoodMeshes,
+    mounted_items: &MountedItemMeshes,
 ) {
     use engine_core::{COOKING_RACK_SURFACE, CampRackDisplay, RACK_STONE_TOP};
     match display {
         CampRackDisplay::Food(item) => {
-            vertices.extend(mounted_food.get(item).iter().map(|vertex| Vertex {
+            vertices.extend(mounted_items.get(item).iter().map(|vertex| Vertex {
                 position: [
                     x + 0.075 + vertex.position[0],
                     y + COOKING_RACK_SURFACE - 1.0 / 16.0 + vertex.position[1],
@@ -3586,25 +3590,19 @@ fn camp_rack_geometry(
             }));
         }
         CampRackDisplay::HeatingStone { cup } => {
-            let middle = (COOKING_RACK_SURFACE + RACK_STONE_TOP) / 2.0;
-            for (min, max) in [
-                (
-                    [x + 0.25, y + COOKING_RACK_SURFACE, z + 0.3125],
-                    [x + 0.75, y + middle, z + 0.6875],
-                ),
-                (
-                    [x + 0.3125, y + middle, z + 0.34375],
-                    [x + 0.6875, y + RACK_STONE_TOP, z + 0.65625],
-                ),
-            ] {
-                cuboid(
-                    vertices,
-                    min,
-                    max,
-                    |_| true,
-                    |normal| surface_layer(STONE, normal, false),
-                );
-            }
+            vertices.extend(
+                mounted_items
+                    .get(content::Item::Pebble)
+                    .iter()
+                    .map(|vertex| Vertex {
+                        position: [
+                            x + vertex.position[0],
+                            y + vertex.position[1],
+                            z + vertex.position[2],
+                        ],
+                        ..*vertex
+                    }),
+            );
             if let Some(state) = cup.and_then(content::Item::placed_cup) {
                 vertices.extend(placed_cup_model(state).iter().map(|vertex| Vertex {
                     position: [
@@ -3849,7 +3847,7 @@ mod tests {
 
     #[test]
     fn cutting_board_food_has_one_pixel_thickness_and_contour_sides() {
-        let food = MountedFoodMeshes::from_pixels(
+        let food = MountedItemMeshes::from_pixels(
             &crate::materials::default_pixels(),
             &crate::materials::default_large_icons(),
         );
@@ -3876,14 +3874,14 @@ mod tests {
         tile.fill(0);
         tile[3] = 255;
         assert_eq!(
-            MountedFoodMeshes::from_pixels(&pixels, &crate::materials::LargeIcons::new())
+            MountedItemMeshes::from_pixels(&pixels, &crate::materials::LargeIcons::new())
                 .get(item)
                 .len(),
             36
         );
         pixels[start + 7] = 255;
         assert_eq!(
-            MountedFoodMeshes::from_pixels(&pixels, &crate::materials::LargeIcons::new())
+            MountedItemMeshes::from_pixels(&pixels, &crate::materials::LargeIcons::new())
                 .get(item)
                 .len(),
             48
@@ -4250,7 +4248,7 @@ mod tests {
             camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
-            mounted_food: Arc::default(),
+            mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
                 section: 0,
@@ -4300,7 +4298,7 @@ mod tests {
             camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
-            mounted_food: Arc::default(),
+            mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
                 section: 0,
@@ -4342,7 +4340,7 @@ mod tests {
             camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
-            mounted_food: Arc::default(),
+            mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
                 section: 0,
@@ -4377,7 +4375,7 @@ mod tests {
                 camp_rack: BTreeMap::new(),
                 pot_meals: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
-                mounted_food: Arc::default(),
+                mounted_items: Arc::default(),
                 section: SectionPosition::new([0, 0, 0]).unwrap(),
                 version: Version {
                     section: 0,
@@ -4433,7 +4431,7 @@ mod tests {
             camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
-            mounted_food: Arc::default(),
+            mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
                 section: 0,
@@ -4521,7 +4519,7 @@ mod tests {
                 camp_rack: BTreeMap::new(),
                 pot_meals: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
-                mounted_food: Arc::default(),
+                mounted_items: Arc::default(),
                 section,
                 version: Version {
                     section: 0,
@@ -4587,7 +4585,7 @@ mod tests {
             camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
-            mounted_food: Arc::default(),
+            mounted_items: Arc::default(),
             section,
             version: Version {
                 section: 0,
@@ -4660,7 +4658,7 @@ mod tests {
             camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
-            mounted_food: Arc::default(),
+            mounted_items: Arc::default(),
             section,
             version: Version {
                 section: 0,
@@ -4706,7 +4704,7 @@ mod tests {
             camp_rack: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
-            mounted_food: Arc::default(),
+            mounted_items: Arc::default(),
             section,
             version: Version {
                 section: 0,
@@ -4762,7 +4760,7 @@ mod tests {
                 camp_rack: BTreeMap::new(),
                 pot_meals: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
-                mounted_food: Arc::default(),
+                mounted_items: Arc::default(),
                 section: right,
                 version: Version {
                     section: 0,

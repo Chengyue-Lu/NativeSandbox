@@ -8,9 +8,9 @@ use crate::{
 const WATER_CAPACITY: u8 = 2;
 pub(crate) const PILE_STICKS: u16 = 3;
 const FUEL_CAPACITY: u16 = 30;
-const IDLE_SECONDS: u16 = 45;
+const SECONDS_PER_FUEL_UNIT: u16 = 45;
 pub const COOKING_RACK_SURFACE: f32 = 13.0 / 16.0;
-pub const RACK_STONE_TOP: f32 = 15.0 / 16.0;
+pub const RACK_STONE_TOP: f32 = COOKING_RACK_SURFACE + 1.0 / 16.0;
 const CHARCOAL_UNITS: u16 = 6;
 const LOG_UNITS: u16 = 3;
 const CAMP_LOGS: [Item; 4] = [
@@ -295,7 +295,8 @@ pub(crate) struct Campfire {
     charcoal: u16,
     tinder: Option<Item>,
     lit: bool,
-    idle: u16,
+    #[serde(rename = "idle")]
+    fuel_elapsed: u16,
     stone: bool,
     direct: Option<DirectCook>,
     rack: bool,
@@ -340,7 +341,7 @@ impl Campfire {
             charcoal: 0,
             tinder: None,
             lit: false,
-            idle: 0,
+            fuel_elapsed: 0,
             stone: false,
             direct: None,
             rack: false,
@@ -364,7 +365,7 @@ impl Campfire {
     pub fn valid(&self) -> bool {
         self.fuel_left() <= FUEL_CAPACITY
             && (!self.lit || self.fuel_left() != 0)
-            && self.idle < IDLE_SECONDS
+            && self.fuel_elapsed < SECONDS_PER_FUEL_UNIT
             && self
                 .tinder
                 .is_none_or(|item| matches!(item, Item::Bark | Item::T0Leaf))
@@ -433,6 +434,15 @@ impl Campfire {
             self.extinguish();
             return false;
         }
+        let boiled_water = self.tick_cooking();
+        self.fuel_elapsed += 1;
+        if self.fuel_elapsed == SECONDS_PER_FUEL_UNIT {
+            self.spend_fuel();
+        }
+        boiled_water
+    }
+
+    fn tick_cooking(&mut self) -> bool {
         if let Some(cook) = &mut self.direct
             && !cook.ready
             && !cook.needs_water()
@@ -441,9 +451,7 @@ impl Campfire {
             cook.elapsed += 1;
             if cook.elapsed == duration {
                 cook.ready = true;
-                let boiled_water = cook.input == Item::WaterCup;
-                self.spend_fuel();
-                return boiled_water;
+                return cook.input == Item::WaterCup;
             }
             return false;
         }
@@ -462,20 +470,14 @@ impl Campfire {
                 }
                 pot.serving = serving;
                 pot.elapsed = 0;
-                self.spend_fuel();
                 return serving.is_none();
             }
-            return false;
-        }
-        self.idle += 1;
-        if self.idle == IDLE_SECONDS {
-            self.spend_fuel();
         }
         false
     }
 
     fn spend_fuel(&mut self) {
-        self.idle = 0;
+        self.fuel_elapsed = 0;
         if self.fuel > 0 {
             self.fuel -= 1;
         } else if let Some(log) = self.logs.iter_mut().find(|fuel| **fuel > 0) {
@@ -729,7 +731,6 @@ impl Campfire {
         contents[1] = self.tinder.map(|item| Stack::new(item, 1));
         let mut progress = None;
         let mut detail = None;
-        let mut current_fuel_seconds = IDLE_SECONDS - self.idle;
         if let Some(pot) = self.pot {
             contents[2] = pot.water.stack();
             for (slot, ingredient) in contents[3..5].iter_mut().zip(pot.ingredients) {
@@ -737,7 +738,6 @@ impl Campfire {
             }
             contents[5] = pot.serving.map(|item| Stack::new(item, 1));
             if let Some((_, time)) = pot.recipe() {
-                current_fuel_seconds = time.saturating_sub(pot.elapsed);
                 progress = Some(f32::from(pot.elapsed) / f32::from(time));
             }
             if pot.serving.is_some() {
@@ -749,9 +749,6 @@ impl Campfire {
                 detail = Some("Add a cup of boiled water");
             } else {
                 progress = Some(f32::from(cook.elapsed) / f32::from(time));
-                if !cook.ready {
-                    current_fuel_seconds = time.saturating_sub(cook.elapsed);
-                }
             }
             contents[5] = Some(Stack::new(if cook.ready { output } else { cook.input }, 1));
             if cook.ready {
@@ -783,7 +780,7 @@ impl Campfire {
             status,
             burn_seconds: self
                 .lit
-                .then(|| (self.fuel_left() - 1) * IDLE_SECONDS + current_fuel_seconds),
+                .then(|| self.fuel_left() * SECONDS_PER_FUEL_UNIT - self.fuel_elapsed),
             progress,
             contents,
         }
@@ -803,8 +800,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1),
         ],
     );
-    fire.note =
-        "在有支撑的地面堆木棍，放引火料后用引火具点燃。木炭可续火，闲烧时一块可多烧四分半钟。";
+    fire.note = "在有支撑的地面堆木棍，放引火料后用引火具点燃。木炭可续火，一块可多烧四分半钟。";
     fire.camp_stations = &[CampStation::Fire, CampStation::Rack, CampStation::Pot];
     fire.starts_campfire = true;
     entries.push(fire);
@@ -1028,7 +1024,7 @@ mod tests {
             fire.tick_second(false);
         }
         assert_eq!(fire.view().burn_seconds, Some(269));
-        for _ in 0..(IDLE_SECONDS - 1) {
+        for _ in 0..(SECONDS_PER_FUEL_UNIT - 1) {
             fire.tick_second(false);
         }
         assert!(fire.take_down().unwrap().is_empty());
@@ -1090,7 +1086,7 @@ mod tests {
         );
         assert!(fire.view().contents.contains(&Some(oak)));
         assert!(fire.view().contents.contains(&Some(birch)));
-        for _ in 0..(PILE_STICKS + 1) * IDLE_SECONDS {
+        for _ in 0..(PILE_STICKS + 1) * SECONDS_PER_FUEL_UNIT {
             fire.tick_second(false);
         }
         assert!(fire.view().contents.contains(&Some(oak)));
@@ -1098,41 +1094,62 @@ mod tests {
     }
 
     #[test]
-    fn expanded_burn_duration_tracks_idle_and_cooking_until_the_fire_goes_out() {
+    fn fuel_countdown_stays_continuous_through_roasting_and_boiling() {
         let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
         assert_eq!(fire.view().burn_seconds, None);
-        for item in [Item::Bark, Item::FireDrill] {
+        let add = |fire: &mut Campfire, item| {
             fire.use_item(Some(Stack::new(item, 1))).unwrap();
+        };
+        for item in [Item::Bark, Item::FireDrill, Item::CookingRack, Item::Pebble] {
+            add(&mut fire, item);
         }
-        let initial = PILE_STICKS * IDLE_SECONDS;
-        assert_eq!(fire.view().burn_seconds, Some(initial));
-        fire.tick_second(false);
-        assert_eq!(fire.view().burn_seconds, Some(initial - 1));
+        let initial = PILE_STICKS * SECONDS_PER_FUEL_UNIT;
+        let burn = |fire: &mut Campfire, through: u16, after: u16| {
+            for seconds in (after + 1..=through).rev() {
+                let mut view = crate::inspection::BlockInspection {
+                    state: fire.state(),
+                    kind: crate::inspection::InspectionKind::Block,
+                    details: Vec::new(),
+                };
+                fire.view().describe(&mut view);
+                assert!(view.details.iter().any(|field| matches!(
+                    field,
+                    crate::inspection::InspectionDetail::Duration { seconds: shown, .. } if *shown == seconds
+                )));
+                fire.tick_second(false);
+            }
+        };
+        let before_fish = initial - 30;
+        burn(&mut fire, initial, before_fish);
 
-        assert!(fire.use_item(Some(Stack::new(Item::Potato, 1))).is_err());
-        fire.use_item(Some(Stack::new(Item::CookingRack, 1)))
-            .unwrap();
-        fire.use_item(Some(Stack::new(Item::Potato, 1))).unwrap();
-        assert_eq!(fire.grilled_food(), Some(Item::Potato));
-        let expected = (PILE_STICKS - 1) * IDLE_SECONDS + ROAST_SECONDS;
-        for seconds in (1..=expected).rev() {
-            let mut view = crate::inspection::BlockInspection {
-                state: fire.state(),
-                kind: crate::inspection::InspectionKind::Block,
-                details: Vec::new(),
-            };
-            fire.view().describe(&mut view);
-            assert!(view.details.iter().any(|field| matches!(
-                field, crate::inspection::InspectionDetail::Duration { seconds: shown, .. } if *shown == seconds
-            )));
-            fire.tick_second(false);
-        }
-        assert_eq!(fire.grilled_food(), Some(Item::BakedPotato));
+        add(&mut fire, Item::FishMeat);
+        let before_water = before_fish - ROAST_SECONDS;
+        burn(&mut fire, before_fish, before_water);
         assert!(
-            matches!(fire.use_item(None), Ok((CampTransfer::Take(stack), _)) if stack.item == Item::BakedPotato)
+            matches!(fire.use_item(None), Ok((CampTransfer::Take(stack), _)) if stack.item == Item::RoastedFishFillet)
         );
-        assert_eq!(fire.grilled_food(), None);
+
+        add(&mut fire, Item::WaterCup);
+        burn(&mut fire, before_water, before_water - STONE_BOIL_SECONDS);
+        assert!(
+            matches!(fire.use_item(None), Ok((CampTransfer::Take(stack), _)) if stack.item == Item::BoiledWaterCup)
+        );
+
+        burn(&mut fire, before_water - STONE_BOIL_SECONDS, 10);
+        add(&mut fire, Item::FishMeat);
+        burn(&mut fire, 10, 0);
         assert_eq!(fire.view().burn_seconds, None);
+        assert_eq!(fire.view().progress, Some(10.0 / f32::from(ROAST_SECONDS)));
+        fire.tick_second(false);
+        add(&mut fire, Item::Stick);
+        add(&mut fire, Item::Bark);
+        add(&mut fire, Item::FireDrill);
+        burn(
+            &mut fire,
+            SECONDS_PER_FUEL_UNIT,
+            SECONDS_PER_FUEL_UNIT - (ROAST_SECONDS - 10),
+        );
+        assert_eq!(fire.grilled_food(), Some(Item::RoastedFishFillet));
     }
 
     #[test]
