@@ -406,8 +406,8 @@ impl CompletionToasts {
         let height = 43.0 * scale;
         let x = viewport[0] - (width + 9.0 * scale) * visible;
         let y = if minimap {
-            let [_, top, _, side] = super::minimap_rect(size);
-            top + side + 8.0 * scale
+            let [_, top, _, height] = super::minimap_footer(size);
+            top + height + 6.0 * scale
         } else {
             10.0 * scale
         };

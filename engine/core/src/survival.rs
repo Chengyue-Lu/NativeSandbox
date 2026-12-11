@@ -1838,6 +1838,10 @@ impl Survival {
             .then(|| self.exposure.temperature())
     }
 
+    pub fn ambient_temperature(&self) -> Option<i16> {
+        self.exposure.ambient_temperature()
+    }
+
     fn disease_resistant(&self) -> bool {
         self.food == FoodPoints::FULL && self.saturation >= FoodPoints::whole(12)
     }
@@ -4875,7 +4879,7 @@ impl Survival {
                 tick,
                 BlockPosition(player.eye().map(|axis| axis.floor() as i32)),
             );
-        if self.exposure.advance_wet(
+        if self.exposure.advance(
             tick,
             exposed_to_rain || player.fully_submerged(world),
             in_water || exposed_to_rain,

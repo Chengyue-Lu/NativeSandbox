@@ -1064,9 +1064,11 @@ impl App {
                     .survival()?
                     .pack_drag_preview(station, press.drag_action())
             });
+        let weather = self.game.weather();
         let mut overlay = hud::compose(
             loaded.renderer.size(),
             &self.game,
+            weather,
             hit,
             self.video.expanded_probe || self.game.player().crouched,
             self.material,
@@ -1097,17 +1099,25 @@ impl App {
         );
         let minimap_visible = self.game.is_geology()
             && !self.show_debug
+            && !self.recipes_open
             && self.inventory.is_none()
             && self.pause_menu.is_none()
             && !sleeping
             && !self.rest_menu;
         if minimap_visible {
-            self.minimap
-                .append(loaded.renderer.size(), &self.map, anchor, &mut overlay);
+            self.minimap.append(
+                loaded.renderer.size(),
+                &self.map,
+                anchor,
+                &self.game,
+                blend,
+                &mut overlay,
+            );
         }
         if self.pause_menu.is_none()
             && !sleeping
             && !self.rest_menu
+            && !self.recipes_open
             && self.capture.is_none()
             && self.profile.is_none()
             && self.completion_toasts.draw(
@@ -1162,7 +1172,7 @@ impl App {
             }),
         );
         loaded.renderer.set_world_tick(self.game.tick(), blend);
-        loaded.renderer.set_weather(self.game.weather());
+        loaded.renderer.set_weather(weather);
         if let Some(menu) = self.pause_menu {
             overlay.extend(hud::pause_screen(
                 loaded.renderer.size(),

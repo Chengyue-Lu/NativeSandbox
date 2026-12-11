@@ -8,7 +8,8 @@ use crate::{
 };
 
 const DRY_TICKS: u16 = 600;
-const COLD_WET_TICKS: u16 = (6 * HOUR) as u16;
+const COLD_EXPOSURE_TICKS: u16 = (6 * HOUR) as u16;
+const DRY_COLD_THRESHOLD: i16 = -50;
 const WARM_DRY_RATE: u16 = 3;
 const CAMP_DRY_RATE: u16 = 4 * WARM_DRY_RATE;
 const CAMP_DRY_HEAT: i16 = 12;
@@ -120,18 +121,28 @@ pub(crate) fn radiant_heat(
     output * (17 - distance2) as i16 / 17
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
-struct WetExposure {
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+struct ColdExposure {
     #[serde(default)]
     cold_ticks: u16,
-    drying: u16,
     caught_cold: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+struct WetExposure {
+    drying: u16,
+    #[serde(flatten)]
+    risk: ColdExposure,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub(crate) struct Exposure {
     felt_tenths: i16,
+    #[serde(default)]
+    ambient: Option<i16>,
     wet: Option<WetExposure>,
+    #[serde(default)]
+    dry_risk: ColdExposure,
     pub cold: bool,
     pub warm: bool,
     #[serde(default)]
@@ -142,7 +153,9 @@ impl Default for Exposure {
     fn default() -> Self {
         Self {
             felt_tenths: 180,
+            ambient: None,
             wet: None,
+            dry_risk: ColdExposure::default(),
             cold: false,
             warm: false,
             drying_by_fire: false,
@@ -157,10 +170,14 @@ impl Exposure {
 
     pub fn valid(&self) -> bool {
         (-450..=800).contains(&self.felt_tenths)
-            && !(self.cold && self.warm)
             && self
-                .wet
-                .is_none_or(|wet| wet.cold_ticks <= COLD_WET_TICKS && wet.drying < DRY_TICKS)
+                .ambient
+                .is_none_or(|ambient| (-45..=45).contains(&ambient))
+            && self.dry_risk.cold_ticks <= COLD_EXPOSURE_TICKS
+            && !(self.cold && self.warm)
+            && self.wet.is_none_or(|wet| {
+                wet.risk.cold_ticks <= COLD_EXPOSURE_TICKS && wet.drying < DRY_TICKS
+            })
     }
 
     pub fn wet(&self) -> bool {
@@ -171,7 +188,12 @@ impl Exposure {
         f32::from(self.felt_tenths) / 10.0
     }
 
+    pub fn ambient_temperature(&self) -> Option<i16> {
+        self.ambient
+    }
+
     pub fn adjust_temperature(&mut self, ambient: i16, camp_heat: i16, kiln_heat: i16) {
+        self.ambient = Some(ambient);
         let penalty = if self.wet() { 5 } else { 0 };
         let target = (ambient + camp_heat.max(kiln_heat) - penalty) * 10;
         self.drying_by_fire = camp_heat >= CAMP_DRY_HEAT;
@@ -180,21 +202,16 @@ impl Exposure {
         self.warm = self.felt_tenths >= 240 || (self.warm && self.felt_tenths > 215);
     }
 
-    /// Returns true once per continuous spell of wetness.
-    pub fn advance_wet(&mut self, tick: u64, soaked: bool, in_water: bool) -> bool {
+    pub fn advance(&mut self, tick: u64, soaked: bool, in_water: bool) -> bool {
         if soaked {
             self.wet
-                .get_or_insert(WetExposure {
-                    cold_ticks: 0,
+                .get_or_insert_with(|| WetExposure {
                     drying: 0,
-                    caught_cold: false,
+                    risk: std::mem::take(&mut self.dry_risk),
                 })
                 .drying = 0;
         }
-        let Some(wet) = &mut self.wet else {
-            return false;
-        };
-        if !in_water {
+        if !in_water && let Some(wet) = &mut self.wet {
             let rate = if self.drying_by_fire {
                 CAMP_DRY_RATE
             } else if self.warm {
@@ -204,17 +221,35 @@ impl Exposure {
             };
             wet.drying += rate;
             if wet.drying >= DRY_TICKS {
+                self.dry_risk = wet.risk;
                 self.wet = None;
-                return false;
             }
         }
-        if !self.cold {
-            wet.cold_ticks = 0;
-        } else if !wet.caught_cold {
-            let rate = if self.felt_tenths <= 0 { 2 } else { 1 };
-            wet.cold_ticks = (wet.cold_ticks + rate).min(COLD_WET_TICKS);
-            if wet.cold_ticks >= COLD_WET_TICKS {
-                wet.caught_cold = true;
+
+        if let Some(wet) = &mut self.wet {
+            let rate = if self.cold {
+                if self.felt_tenths <= 0 { 2 } else { 1 }
+            } else {
+                0
+            };
+            wet.risk.advance(rate)
+        } else if self.felt_tenths <= DRY_COLD_THRESHOLD {
+            self.dry_risk.advance(1)
+        } else {
+            self.dry_risk = ColdExposure::default();
+            false
+        }
+    }
+}
+
+impl ColdExposure {
+    fn advance(&mut self, rate: u16) -> bool {
+        if rate == 0 {
+            self.cold_ticks = 0;
+        } else if !self.caught_cold {
+            self.cold_ticks = (self.cold_ticks + rate).min(COLD_EXPOSURE_TICKS);
+            if self.cold_ticks == COLD_EXPOSURE_TICKS {
+                self.caught_cold = true;
                 return true;
             }
         }
@@ -239,20 +274,20 @@ mod tests {
     fn prolonged_wet_chill_accumulates_twice_as_fast_at_freezing_temperature() {
         let night = WORLD_DAY_TICKS / 2;
         let mut exposure = Exposure::default();
-        for offset in 0..COLD_WET_TICKS {
-            assert!(!exposure.advance_wet(night + u64::from(offset), true, true));
+        for offset in 0..COLD_EXPOSURE_TICKS {
+            assert!(!exposure.advance(night + u64::from(offset), true, true));
         }
         for _ in 0..20 {
             exposure.adjust_temperature(8, 0, 0);
         }
         for start in [0, night] {
             let mut mild = exposure.clone();
-            for offset in 0..u64::from(COLD_WET_TICKS - 1) {
-                assert!(!mild.advance_wet(start + offset, true, true));
+            for offset in 0..u64::from(COLD_EXPOSURE_TICKS - 1) {
+                assert!(!mild.advance(start + offset, true, true));
             }
-            let ill = start + u64::from(COLD_WET_TICKS - 1);
-            assert!(mild.advance_wet(ill, true, true));
-            assert!(!mild.advance_wet(ill + 1, true, true));
+            let ill = start + u64::from(COLD_EXPOSURE_TICKS - 1);
+            assert!(mild.advance(ill, true, true));
+            assert!(!mild.advance(ill + 1, true, true));
             assert!(mild.wet());
 
             let mut freezing = Exposure {
@@ -260,46 +295,76 @@ mod tests {
                 cold: true,
                 ..Exposure::default()
             };
-            let severe_duration = u64::from(COLD_WET_TICKS / 2);
+            let severe_duration = u64::from(COLD_EXPOSURE_TICKS / 2);
             for offset in 0..severe_duration - 1 {
-                assert!(!freezing.advance_wet(start + offset, true, true));
+                assert!(!freezing.advance(start + offset, true, true));
             }
-            assert!(freezing.advance_wet(start + severe_duration - 1, true, true));
+            assert!(freezing.advance(start + severe_duration - 1, true, true));
         }
+    }
+
+    #[test]
+    fn severe_dry_cold_counts_and_wetness_accelerates_the_same_progress() {
+        let mut exposure = Exposure {
+            felt_tenths: -40,
+            cold: true,
+            ..Exposure::default()
+        };
+        let duration = u64::from(COLD_EXPOSURE_TICKS);
+        for tick in 0..duration {
+            assert!(!exposure.advance(tick, false, false));
+        }
+        exposure.felt_tenths = DRY_COLD_THRESHOLD;
+        for tick in duration..2 * duration - 1 {
+            assert!(!exposure.advance(tick, false, false));
+        }
+        assert!(exposure.advance(2 * duration - 1, false, false));
+        assert!(!exposure.advance(2 * duration, true, true));
+
+        let mut exposure = Exposure {
+            felt_tenths: DRY_COLD_THRESHOLD,
+            cold: true,
+            ..Exposure::default()
+        };
+        for tick in 0..duration - 2 {
+            assert!(!exposure.advance(tick, false, false));
+        }
+        assert!(exposure.advance(duration - 2, true, true));
+        assert!(!exposure.advance(duration - 1, true, true));
     }
 
     #[test]
     fn campfire_drying_is_four_times_the_ordinary_warm_rate_even_in_the_cold() {
         let night = WORLD_DAY_TICKS / 2;
         let mut exposure = Exposure::default();
-        exposure.advance_wet(night, true, true);
+        exposure.advance(night, true, true);
         exposure.adjust_temperature(0, CAMP_DRY_HEAT, 0);
         assert!(!exposure.warm);
         for offset in 1..=100 {
-            exposure.advance_wet(night + offset, true, true);
+            exposure.advance(night + offset, true, true);
         }
         assert!(exposure.wet());
 
         let dry_after = u64::from(DRY_TICKS / CAMP_DRY_RATE);
         for offset in 1..dry_after {
-            exposure.advance_wet(night + 100 + offset, false, false);
+            exposure.advance(night + 100 + offset, false, false);
         }
         assert!(exposure.wet());
-        exposure.advance_wet(night + 100 + dry_after, false, false);
+        exposure.advance(night + 100 + dry_after, false, false);
         assert!(!exposure.wet());
 
         let mut warm = Exposure::default();
-        warm.advance_wet(night, true, true);
+        warm.advance(night, true, true);
         for _ in 0..35 {
             warm.adjust_temperature(10, 0, 32);
         }
         assert!(warm.warm);
         let warm_dry_after = u64::from(DRY_TICKS / WARM_DRY_RATE);
         for offset in 1..warm_dry_after {
-            warm.advance_wet(night + offset, false, false);
+            warm.advance(night + offset, false, false);
         }
         assert!(warm.wet());
-        warm.advance_wet(night + warm_dry_after, false, false);
+        warm.advance(night + warm_dry_after, false, false);
         assert!(!warm.wet());
         assert_eq!(warm_dry_after, 4 * dry_after);
     }

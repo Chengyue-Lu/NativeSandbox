@@ -67,6 +67,31 @@ animal_parts! {
     FishFin => ("fish/salmon", 2, 1, 0, 2, 3, false),
 }
 
+pub(crate) fn minimap_portrait(kind: engine_core::AnimalKind) -> &'static [(AnimalPart, [f32; 4])] {
+    use AnimalPart::*;
+    use engine_core::AnimalKind::*;
+    // Front faces of the same head parts and textures used by the world model.
+    match kind {
+        Cow => &[
+            (CowHorn, [-4.0, -4.5, 1.5, 2.0]),
+            (CowHorn, [2.5, -4.5, 1.5, 2.0]),
+            (CowHead, [-3.5, -3.5, 7.0, 7.0]),
+            (CowNose, [-2.5, 0.5, 5.0, 2.0]),
+        ],
+        Sheep => &[(SheepHead, [-3.0, -3.0, 6.0, 6.0])],
+        Pig => &[
+            (PigHead, [-3.5, -3.5, 7.0, 7.0]),
+            (PigNose, [-2.5, 0.5, 5.0, 2.5]),
+        ],
+        Chicken => &[
+            (ChickenHead, [-2.0, -4.0, 4.0, 6.0]),
+            (ChickenWattle, [-1.0, 1.0, 2.0, 1.0]),
+            (ChickenBill, [-2.0, -1.0, 4.0, 2.0]),
+        ],
+        Fish => &[],
+    }
+}
+
 pub(crate) fn rectangles(part: SkinPart) -> [[usize; 4]; 6] {
     // Source net order follows up, down, east, north, west, south.
     // The native rig faces +X; the original sheets face -Z.

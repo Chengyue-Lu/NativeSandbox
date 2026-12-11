@@ -239,12 +239,23 @@ fn surface_color(state: BlockState) -> [u8; 3] {
         Some(FluidKind::Water) => [45, 110, 147],
         Some(FluidKind::Lava) => [212, 87, 44],
         None => match state {
-            LEAVES => [50, 95, 63],
+            state if let Some(species) = WoodSpecies::from_leaves(state) => match species {
+                WoodSpecies::Oak => [50, 95, 63],
+                WoodSpecies::Birch => [83, 123, 67],
+                WoodSpecies::Spruce => [42, 80, 65],
+                WoodSpecies::Poplar => [88, 115, 60],
+                WoodSpecies::Apple => [59, 103, 57],
+                WoodSpecies::Acacia => [108, 119, 65],
+            },
             GRASS => [99, 133, 78],
             SAND => [202, 175, 120],
             DIRT | COARSE_DIRT | PODZOL | MUD => [126, 95, 68],
             state if is_farmland(state) => [126, 95, 68],
             LOG
+            | BIRCH_LOG
+            | STRIPPED_LOG
+            | STRIPPED_BIRCH_LOG
+            | BIRCH_PLANKS
             | PLANKS
             | WOOD_SLAB
             | CRAFTING_TABLE
@@ -603,6 +614,8 @@ impl Minimap {
         size: (u32, u32),
         map: &Cartography,
         player: Player,
+        game: &Game,
+        blend: f32,
         overlay: &mut Vec<HudVertex>,
     ) {
         let center = player_xz(player).map(|coordinate| (coordinate / 3.0).floor() as i32 * 3);
@@ -612,7 +625,7 @@ impl Minimap {
             self.frame = Some(key);
         }
         overlay.extend_from_slice(&self.vertices);
-        hud::minimap_player(size, player, center, overlay);
+        hud::minimap_overlay(size, player, center, map, game, blend, overlay);
     }
 }
 
@@ -620,6 +633,26 @@ impl Minimap {
 mod tests {
     use super::*;
     use engine_core::{SECTION_BLOCKS, SectionIndex, SectionStorage};
+
+    #[test]
+    fn every_registered_tree_canopy_has_a_green_map_color() {
+        let colors = [
+            LEAVES,
+            BIRCH_LEAVES,
+            SPRUCE_LEAVES,
+            POPLAR_LEAVES,
+            APPLE_LEAVES,
+            ACACIA_LEAVES,
+        ]
+        .map(surface_color);
+        assert!(
+            colors
+                .into_iter()
+                .all(|[red, green, blue]| green > red && green > blue)
+        );
+        assert_eq!(colors.into_iter().collect::<BTreeSet<_>>().len(), 6);
+        assert_eq!(surface_color(BIRCH_LOG), surface_color(LOG));
+    }
 
     #[test]
     fn survey_keeps_old_terrain_and_only_adds_nearby_columns() {

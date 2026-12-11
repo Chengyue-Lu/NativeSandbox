@@ -5,8 +5,8 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use engine_core::{
-    ActiveStatus, BlockState, CraftingStation, Game, HotbarPickup, InventorySlot, RayHit,
-    SmelterModule, StatusKind, TICK_INTERVAL, block_name,
+    ActiveStatus, BlockState, CraftingStation, Game, HotbarPickup, InventorySlot, RayHit, Season,
+    SmelterModule, StatusKind, TICK_INTERVAL, WORLD_DAY_TICKS, Weather, WeatherKind, block_name,
     content::{FIRE, FluidKind, Item, MODULE_SMELTER, OUTPUT_BIN, Stack, is_plant, recipe_entries},
 };
 use winit::{dpi::PhysicalPosition, keyboard::KeyCode};
@@ -1133,6 +1133,71 @@ fn minimap_rect(size: (u32, u32)) -> [f32; 4] {
     [size.0 as f32 - side - 10.0 * s, 10.0 * s, side, side]
 }
 
+fn minimap_footer(size: (u32, u32)) -> [f32; 4] {
+    let [x, y, side, _] = minimap_rect(size);
+    let scale = overlay_scale(size.0 as f32);
+    [x, y + side + 4.0 * scale, side, 15.0 * scale]
+}
+
+fn world_clock(tick: u64) -> (u64, String) {
+    let within_day = tick % WORLD_DAY_TICKS;
+    let day = 1 + tick / WORLD_DAY_TICKS + u64::from(within_day >= WORLD_DAY_TICKS / 2);
+    let minute = (720 + within_day * 1_440 / WORLD_DAY_TICKS) % 1_440;
+    (day, format!("{:02}:{:02}", minute / 60, minute % 60))
+}
+
+fn season_name(season: Season) -> &'static str {
+    match season {
+        Season::Spring => "春季",
+        Season::Summer => "夏季",
+        Season::Autumn => "秋季",
+        Season::Winter => "冬季",
+    }
+}
+
+const MINIMAP_RIM_SEGMENTS: usize = 64;
+
+fn minimap_circle([x, y]: [f32; 2], radius: f32) -> [[f32; 2]; MINIMAP_RIM_SEGMENTS] {
+    std::array::from_fn(|index| {
+        let angle = std::f32::consts::TAU * index as f32 / MINIMAP_RIM_SEGMENTS as f32;
+        let (sin, cos) = angle.sin_cos();
+        [x + cos * radius, y + sin * radius]
+    })
+}
+
+fn minimap_clip(circle: &[[f32; 2]], [x, y, w, h]: [f32; 4]) -> Vec<[f32; 2]> {
+    let mut points = circle.to_vec();
+    let mut clipped = Vec::with_capacity(circle.len() + 4);
+    for (axis, line, sign) in [(0, x, 1.0), (0, x + w, -1.0), (1, y, 1.0), (1, y + h, -1.0)] {
+        clipped.clear();
+        let Some(&last) = points.last() else {
+            break;
+        };
+        let mut previous = last;
+        let mut before = (previous[axis] - line) * sign;
+        for &point in &points {
+            let after = (point[axis] - line) * sign;
+            if (before >= 0.0) != (after >= 0.0) {
+                let fraction = before / (before - after);
+                clipped.push(std::array::from_fn(|i| {
+                    previous[i] + (point[i] - previous[i]) * fraction
+                }));
+            }
+            if after >= 0.0 {
+                clipped.push(point);
+            }
+            previous = point;
+            before = after;
+        }
+        std::mem::swap(&mut points, &mut clipped);
+    }
+    points
+}
+
+fn minimap_inside([x, y]: [f32; 2], [cx, cy]: [f32; 2], radius: f32) -> bool {
+    (x - cx).powi(2) + (y - cy).powi(2) <= radius.powi(2)
+}
+
 pub fn minimap_terrain(size: (u32, u32), map: &Cartography, center: [i32; 2]) -> Vec<HudVertex> {
     let mut canvas = Canvas {
         size: [size.0 as f32, size.1 as f32],
@@ -1142,14 +1207,16 @@ pub fn minimap_terrain(size: (u32, u32), map: &Cartography, center: [i32; 2]) ->
     let [x, y, w, h] = minimap_rect(size);
     let s = canvas.scale;
     let step = w / MINIMAP_DOTS as f32;
-    canvas.rect(
-        x - s,
-        y - s,
-        w + 2.0 * s,
-        h + 2.0 * s,
-        [0.22, 0.31, 0.33, 1.0],
+    let origin = [x + w * 0.5, y + h * 0.5];
+    let radius = w * 0.5 - 1.5 * s;
+    let disk = minimap_circle(origin, radius);
+    let inside_radius = radius * (std::f32::consts::PI / MINIMAP_RIM_SEGMENTS as f32).cos();
+    canvas.polygon(
+        &minimap_circle(origin, w * 0.5 + s),
+        [0.013, 0.020, 0.028, 0.95],
     );
-    canvas.rect(x, y, w, h, [0.015, 0.028, 0.036, 0.93]);
+    canvas.polygon(&minimap_circle(origin, w * 0.5), [0.26, 0.33, 0.39, 1.0]);
+    canvas.polygon(&disk, [0.015, 0.028, 0.036, 0.94]);
     for row in 0..MINIMAP_DOTS {
         let sample = |column| {
             let [wx, wz] = [column, row].map(|index| (index as i32 - 16) * 3);
@@ -1165,13 +1232,37 @@ pub fn minimap_terrain(size: (u32, u32), map: &Cartography, center: [i32; 2]) ->
             if pixel[3] != 0 {
                 let [r, g, b] =
                     [pixel[0], pixel[1], pixel[2]].map(|value| (f32::from(value) / 255.0).powi(2));
-                canvas.rect(
+                let [left, top, width, height] = [
                     x + start as f32 * step,
                     y + row as f32 * step,
                     (end - start) as f32 * step,
                     step,
-                    [r, g, b, 1.0],
-                );
+                ];
+                let right = left + width;
+                let bottom = top + height;
+                let far_x = if (left - origin[0]).abs() > (right - origin[0]).abs() {
+                    left
+                } else {
+                    right
+                };
+                let far_y = if (top - origin[1]).abs() > (bottom - origin[1]).abs() {
+                    top
+                } else {
+                    bottom
+                };
+                let tint = [r, g, b, 1.0];
+                if minimap_inside([far_x, far_y], origin, inside_radius) {
+                    canvas.rect(left, top, width, height, tint);
+                } else if minimap_inside(
+                    [origin[0].clamp(left, right), origin[1].clamp(top, bottom)],
+                    origin,
+                    radius,
+                ) {
+                    let points = minimap_clip(&disk, [left, top, width, height]);
+                    if points.len() >= 3 {
+                        canvas.polygon(&points, tint);
+                    }
+                }
             }
             start = end;
         }
@@ -1180,7 +1271,7 @@ pub fn minimap_terrain(size: (u32, u32), map: &Cartography, center: [i32; 2]) ->
         let [mx, mz] = std::array::from_fn(|axis| {
             ((position[axis] - center[axis]) as f32 / 3.0 + 16.5) * step
         });
-        if mx > 3.0 * s && mx < w - 3.0 * s && mz > 3.0 * s && mz < h - 3.0 * s {
+        if minimap_inside([x + mx, y + mz], origin, radius - 3.0 * s) {
             canvas.rect(
                 x + mx - 1.5 * s,
                 y + mz - 1.5 * s,
@@ -1197,10 +1288,13 @@ pub fn minimap_terrain(size: (u32, u32), map: &Cartography, center: [i32; 2]) ->
     canvas.vertices
 }
 
-pub fn minimap_player(
+pub fn minimap_overlay(
     size: (u32, u32),
     player: engine_core::Player,
     center: [i32; 2],
+    map: &Cartography,
+    game: &Game,
+    blend: f32,
     overlay: &mut Vec<HudVertex>,
 ) {
     let mut canvas = Canvas {
@@ -1211,6 +1305,29 @@ pub fn minimap_player(
     let s = canvas.scale;
     let [left, top, w, h] = minimap_rect(size);
     let step = w / MINIMAP_DOTS as f32;
+    let origin = [left + w * 0.5, top + h * 0.5];
+    let range = 3.0 * MINIMAP_DOTS as f32 / 2.0;
+    if let Some(mode) = game.survival() {
+        for animal in mode.animals() {
+            let [ax, _, az] = animal.position.0;
+            if (ax as f32 - center[0] as f32).abs() > range + 2.0
+                || (az as f32 - center[1] as f32).abs() > range + 2.0
+                || game.world().block(animal.position).is_none()
+            {
+                continue;
+            }
+            let [wx, _, wz] = animal.pose(game.tick(), blend).feet;
+            let dx = (wx - center[0] as f32) * step / 3.0;
+            let dz = (wz - center[1] as f32) * step / 3.0;
+            let at = [origin[0] + dx, origin[1] + dz];
+            if !minimap_inside(at, origin, w * 0.5 - 8.0 * s)
+                || !map.explored([wx.floor() as i32, wz.floor() as i32])
+            {
+                continue;
+            }
+            draw_minimap_portrait(&mut canvas, at, animal.kind, animal.domesticated);
+        }
+    }
     let [x, z] = player_xz(player);
     let x = left + w * 0.5 + (x - center[0] as f32) / 3.0 * step;
     let z = top + h * 0.5 + (z - center[1] as f32) / 3.0 * step;
@@ -1225,8 +1342,113 @@ pub fn minimap_player(
     };
     canvas.polygon(&arrow(s * 1.25), [0.015, 0.028, 0.036, 1.0]);
     canvas.polygon(&arrow(s), [0.75, 0.95, 1.0, 1.0]);
-    canvas.text(left + 5.0 * s, top + 4.0 * s, "N", TEXT);
+    for (letter, at) in [
+        ("N", [origin[0], top + 8.0 * s]),
+        ("E", [left + w - 8.0 * s, origin[1]]),
+        ("S", [origin[0], top + h - 8.0 * s]),
+        ("W", [left + 8.0 * s, origin[1]]),
+    ] {
+        let left = at[0] - canvas.text_width(letter) * 0.5;
+        let y = at[1] - 5.0 * s;
+        canvas.text(left + s, y + s, letter, [0.024, 0.033, 0.041, 0.9]);
+        canvas.text(left, y, letter, TEXT);
+    }
+
+    let [left, y, width, height] = minimap_footer(size);
+    let (_, clock) = world_clock(game.tick());
+    let season = season_name(Season::at(game.tick()));
+    let label = format!("{clock}  {season}");
+    canvas.rect(left, y, width, height, PANEL);
+    let margin = ((width - canvas.text_width(&label)) * 0.5).max(4.0 * s);
+    canvas.catalog_text(
+        [left + margin, y + 2.0 * s, width - 2.0 * margin, height],
+        &label,
+        TEXT,
+    );
     *overlay = canvas.vertices;
+}
+
+fn draw_minimap_portrait(
+    canvas: &mut Canvas,
+    [x, y]: [f32; 2],
+    kind: engine_core::AnimalKind,
+    tame: bool,
+) {
+    const WILD_OUTLINE: [f32; 4] = [0.026, 0.021, 0.015, 1.0];
+    const TAME_OUTLINE: [f32; 4] = [0.487, 0.179, 0.045, 1.0];
+    if kind == engine_core::AnimalKind::Fish {
+        draw_minimap_fish(canvas, [x, y], WILD_OUTLINE);
+        return;
+    }
+    let s = canvas.scale;
+    let portrait = crate::animal_art::minimap_portrait(kind);
+    let outline = if tame { TAME_OUTLINE } else { WILD_OUTLINE };
+    for &(_, [ox, oy, w, h]) in portrait {
+        canvas.rect(
+            x + (ox - 1.0) * s,
+            y + (oy - 1.0) * s,
+            (w + 2.0) * s,
+            (h + 2.0) * s,
+            outline,
+        );
+    }
+    for &(part, [ox, oy, w, h]) in portrait {
+        let forward_face = crate::materials::animal_tile(part) + 3;
+        canvas.quad(
+            [x + ox * s, y + oy * s, w * s, h * s],
+            [1.0; 4],
+            forward_face,
+        );
+    }
+}
+
+fn draw_minimap_fish(canvas: &mut Canvas, [x, y]: [f32; 2], outline: [f32; 4]) {
+    use crate::animal_art::AnimalPart::{FishBody, FishHead};
+
+    // The studio's side-view mask samples its colors from the active salmon texture.
+    let rows: [(usize, &[u8]); 4] = [(4, b"b"), (2, b"gbrbb.y"), (1, b"gobrrby"), (2, b"psppp.y")];
+    let pixels = rows
+        .into_iter()
+        .enumerate()
+        .flat_map(|(row, (left, values))| {
+            values
+                .iter()
+                .copied()
+                .enumerate()
+                .filter_map(move |(column, value)| {
+                    (value != b'.')
+                        .then_some(([(left + column) as f32 - 5.0, row as f32 - 2.0], value))
+                })
+        });
+    let s = canvas.scale;
+    for ([dx, dy], _) in pixels.clone() {
+        canvas.rect(
+            x + (dx - 1.0) * s,
+            y + (dy - 1.0) * s,
+            3.0 * s,
+            3.0 * s,
+            outline,
+        );
+    }
+    for ([dx, dy], sample) in pixels {
+        let (part, side, pixel, extent) = match sample {
+            b'r' => (FishBody, 2, [3, 1], [8, 5]),
+            b'b' => (FishBody, 2, [1, 0], [8, 5]),
+            b's' => (FishBody, 2, [3, 3], [8, 5]),
+            b'p' => (FishBody, 1, [1, 4], [3, 8]),
+            b'g' => (FishHead, 2, [0, 0], [3, 4]),
+            b'o' => (FishHead, 2, [1, 1], [3, 4]),
+            _ => (FishHead, 2, [1, 0], [3, 4]),
+        };
+        let uv = std::array::from_fn(|axis| (pixel[axis] as f32 + 0.5) / extent[axis] as f32);
+        canvas.quad_uv(
+            [x + dx * s, y + dy * s, s, s],
+            [1.0; 4],
+            crate::materials::animal_tile(part) + side,
+            uv,
+            [0.0; 2],
+        );
+    }
 }
 
 fn draw_map_buttons(canvas: &mut Canvas, layout: MapLayout, editing: bool, selected: bool) {
@@ -4206,39 +4428,80 @@ fn t0_stonework_guide(canvas: &mut Canvas, item: Option<Item>) {
     );
 }
 
-fn t0_status_guide(canvas: &mut Canvas, survival: &engine_core::Survival) {
+fn t0_status_guide(
+    canvas: &mut Canvas,
+    survival: &engine_core::Survival,
+    tick: u64,
+    weather: Weather,
+    statuses: &[ActiveStatus],
+) {
     let scale = canvas.scale;
-    let [x, panel_width] = recipe_panel(canvas.size[0], scale);
+    let width = (184.0 * scale).min(canvas.size[0] - 24.0);
+    let x = canvas.size[0] - width - 12.0;
     let y = 12.0;
     let left = x + 10.0 * scale;
-    canvas.rect(x, y, panel_width, 206.0 * scale, PANEL);
-    canvas.text(left, y + 11.0 * scale, "Stone Age  /  Status", ACTIVE);
-    let temperature = survival.felt_temperature().unwrap_or(18.0);
-    canvas.text(
-        left,
-        y + 29.0 * scale,
-        &format!("体感  {}", heat_label(temperature)),
-        TEXT,
-    );
-    for (row, line) in [
-        "Wet  /  Dry in daylight or by a fire.",
-        "Cold  /  Shelter and fire save food.",
-        "Illness  /  Dry off. Recovery takes time.",
-        "Tired  /  Rest for 2 or 4 hours.",
-        "Well fed  /  Full hunger and reserve.",
-        "Raw water  /  Boil it before drinking.",
+    canvas.rect(x, y, width, 144.0 * scale, PANEL);
+    canvas.text(left, y + 10.0 * scale, "世界与体感", ACTIVE);
+    let (day, clock) = world_clock(tick);
+    let season = season_name(weather.season.unwrap_or_else(|| Season::at(tick)));
+    let sky = match weather.kind {
+        WeatherKind::Clear => "晴",
+        WeatherKind::Overcast => "多云",
+        WeatherKind::Rain if weather.thunder => "雷雨",
+        WeatherKind::Rain => "下雨",
+        WeatherKind::Snow => "下雪",
+    };
+    let ambient = survival
+        .ambient_temperature()
+        .map(|value| heat_label(f32::from(value)))
+        .unwrap_or("感知中");
+    let felt = survival
+        .felt_temperature()
+        .map(heat_label)
+        .unwrap_or("感知中");
+    let conditions: Vec<_> = statuses
+        .iter()
+        .filter_map(|status| {
+            matches!(
+                status.kind,
+                StatusKind::Wet | StatusKind::Chilled | StatusKind::Warm | StatusKind::ColdIllness
+            )
+            .then(|| status_info::info(status.kind).name)
+        })
+        .collect();
+    let climate_status = if conditions.is_empty() {
+        "平稳".to_owned()
+    } else {
+        conditions.join("  ")
+    };
+    for (index, (label, color)) in [
+        (format!("第 {day} 天  {clock}  {season}"), TEXT),
+        (format!("天气  {sky}"), TEXT),
+        (format!("环境温度  {ambient}"), TEXT),
+        (format!("个人体感  {felt}"), TEXT),
+        (format!("状态  {climate_status}"), MUTED),
     ]
     .into_iter()
     .enumerate()
     {
-        canvas.text(left, y + (55.0 + row as f32 * 19.0) * scale, line, TEXT);
+        canvas.catalog_text(
+            [
+                left,
+                y + (29.0 + index as f32 * 18.0) * scale,
+                width - 20.0 * scale,
+                15.0 * scale,
+            ],
+            &label,
+            color,
+        );
     }
-    canvas.text(left, y + 180.0 * scale, "[ ] Browse    Tab to close", MUTED);
+    canvas.text(left, y + 125.0 * scale, "Tab 关闭", MUTED);
 }
 
 pub fn compose(
     (width, height): (u32, u32),
     game: &Game,
+    weather: Weather,
     hit: Option<RayHit>,
     probe_details: bool,
     slot: usize,
@@ -4517,7 +4780,7 @@ pub fn compose(
     } else if survival.stone_age_progress().is_some()
         && recipes.is_some_and(|(page, _)| page == STATUS_PAGE)
     {
-        t0_status_guide(&mut canvas, survival);
+        t0_status_guide(&mut canvas, survival, game.tick(), weather, &statuses);
     } else if let Some((recipe, item)) = recipes {
         let line = 11.0 * scale;
         let [x, panel_width] = recipe_panel(width, scale);
@@ -4903,6 +5166,27 @@ mod icon_tests {
                 bytemuck::cast_slice::<HudVertex, u8>(&last.vertices)
             );
         }
+    }
+
+    #[test]
+    fn minimap_clips_tiles_to_the_round_rim() {
+        let disk = minimap_circle([0.0; 2], 16.0);
+        let corner = minimap_clip(&disk, [10.0, 10.0, 6.0, 6.0]);
+        assert!(corner.len() >= 3);
+        assert!(corner.iter().all(|&point| {
+            (10.0..=16.0).contains(&point[0])
+                && (10.0..=16.0).contains(&point[1])
+                && minimap_inside(point, [0.0; 2], 16.001)
+        }));
+        assert!(minimap_clip(&disk, [14.0, 14.0, 2.0, 2.0]).is_empty());
+    }
+
+    #[test]
+    fn world_clock_uses_the_simulation_noon_and_rolls_the_date_at_midnight() {
+        assert_eq!(world_clock(0), (1, "12:00".into()));
+        assert_eq!(world_clock(WORLD_DAY_TICKS / 2 - 1), (1, "23:59".into()));
+        assert_eq!(world_clock(WORLD_DAY_TICKS / 2), (2, "00:00".into()));
+        assert_eq!(world_clock(WORLD_DAY_TICKS), (2, "12:00".into()));
     }
 
     #[test]
