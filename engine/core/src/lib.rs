@@ -34,7 +34,7 @@ mod weather;
 mod wildlife;
 mod workbench;
 
-pub use camp::{CampfireView, WaterPortions, grill_display_items};
+pub use camp::{CampfireView, WaterPortions, grill_display_items, pot_meal_items};
 pub use charcoal::CharcoalView;
 pub use content::{RELAY, SECTION_MATERIALS, block_name, block_state};
 pub use crop::{CropKind, SeedLine, crop_stage_for_block, is_ripe_crop, is_wild_crop};

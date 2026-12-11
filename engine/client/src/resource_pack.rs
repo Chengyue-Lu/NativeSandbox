@@ -793,13 +793,25 @@ fn bake_direct_tiles<R: Read + Seek>(
     let mut default_textures = BTreeMap::new();
     let mut explicit_textures = BTreeMap::new();
     let grass_tint = tint(archives, false)?;
-    let bound_icons: BTreeSet<_> = crate::visual_assets::ICONS
+    let bound_layers: BTreeSet<_> = crate::visual_assets::ICONS
         .iter()
         .filter_map(|&(item, _)| item_tile(item))
+        .chain(
+            crate::visual_assets::SEED_ICONS
+                .iter()
+                .map(|&(crop, _)| seed_layer(crop)),
+        )
+        .chain(
+            crate::visual_assets::WORLD_TEXTURES
+                .iter()
+                .filter_map(|&(state, _)| {
+                    engine_core::crop_stage_for_block(state).map(|_| face_layer(state, 0))
+                }),
+        )
         .collect();
     let mut bake = |layer: u32, name: &str, color: [u8; 4]| -> PackResult<()> {
-        // The atlas already contains bound project icons. Only explicit packs can replace them.
-        let (cache, sources) = if bound_icons.contains(&layer) {
+        // The atlas already contains bound project art. Only explicit packs can replace it.
+        let (cache, sources) = if bound_layers.contains(&layer) {
             (&mut explicit_textures, &mut archives[..external_archives])
         } else {
             (&mut default_textures, &mut *archives)
@@ -951,17 +963,12 @@ fn bake_direct_tiles<R: Read + Seek>(
             for (state, texture) in states.into_iter().zip(textures) {
                 bake(face_layer(state, 0), &format!("block/{texture}"), tint)?;
             }
-            if !crate::visual_assets::SEED_ICONS
-                .iter()
-                .any(|&(bound, _)| bound == crop)
-            {
-                let seed_texture = if seed.is_empty() {
-                    "block/brown_mushroom".into()
-                } else {
-                    format!("item/{seed}")
-                };
-                bake(seed_layer(crop), &seed_texture, [255; 4])?;
-            }
+            let seed_texture = if seed.is_empty() {
+                "block/brown_mushroom".into()
+            } else {
+                format!("item/{seed}")
+            };
+            bake(seed_layer(crop), &seed_texture, [255; 4])?;
         }
         for state in states {
             let id = block_name(state).unwrap().split_once(':').unwrap().1;
@@ -1057,6 +1064,12 @@ mod tests {
             let start = crate::materials::stack_sprite(stack).unwrap() as usize * TILE_BYTES;
             &atlas.pixels[start..start + TILE_BYTES]
         };
+        for &(state, rgba) in crate::visual_assets::WORLD_TEXTURES {
+            if engine_core::crop_stage_for_block(state).is_some() {
+                let start = face_layer(state, 0) as usize * TILE_BYTES;
+                assert_eq!(&atlas.pixels[start..start + TILE_BYTES], rgba);
+            }
+        }
         for &(crop, seed) in crate::visual_assets::SEED_ICONS {
             assert_eq!(tile(Stack::seeds(SeedLine::standard(crop), 1)), seed);
             assert_ne!(tile(Stack::new(crop.produce(), 1)), seed);

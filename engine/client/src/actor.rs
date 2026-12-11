@@ -1080,12 +1080,14 @@ fn avatar(
     faces
 }
 
-fn wooden_cup_faces(faces: &mut Vec<Face>, joint: Mat4, item: Item, size: f32) {
-    let wood = |normal| materials::face_layer(engine_core::content::PLANKS, normal);
-    let point = |[x, y, z]: [f32; 3]| {
-        joint.transform_point3(Vec3::new((x - 0.5) * 1.35, y * 2.75, (z - 0.5) * 1.35) * size)
-    };
-    for face in crate::mesh::wooden_cup_model().chunks_exact(6) {
+fn vessel_faces(
+    faces: &mut Vec<Face>,
+    mesh: &[crate::mesh::Vertex],
+    point: impl Fn([f32; 3]) -> Vec3,
+    tint: [f32; 3],
+    tile: impl Fn(u32) -> u32,
+) {
+    for face in mesh.chunks_exact(6) {
         let opposite = if face[4].position == face[2].position {
             5
         } else {
@@ -1099,11 +1101,25 @@ fn wooden_cup_faces(faces: &mut Vec<Face>, joint: Mat4, item: Item, size: f32) {
         faces.push(Face {
             points,
             normal,
-            tint: [0.84, 0.68, 0.50],
+            tint,
             uv: vertices.map(|vertex| vertex.uv),
-            tile: wood(i32::from(vertices[0].layer != 0)),
+            tile: tile(vertices[0].layer),
         });
     }
+}
+
+fn wooden_cup_faces(faces: &mut Vec<Face>, joint: Mat4, item: Item, size: f32) {
+    let wood = |normal| materials::face_layer(engine_core::content::PLANKS, normal);
+    let point = |[x, y, z]: [f32; 3]| {
+        joint.transform_point3(Vec3::new((x - 0.5) * 1.35, y * 2.75, (z - 0.5) * 1.35) * size)
+    };
+    vessel_faces(
+        faces,
+        crate::mesh::wooden_cup_model(),
+        point,
+        [0.84, 0.68, 0.50],
+        |layer| wood(i32::from(layer != 0)),
+    );
     let tint = match item {
         Item::WaterCup => [0.09, 0.34, 0.55],
         Item::BoiledWaterCup => [0.19, 0.48, 0.68],
@@ -1121,6 +1137,31 @@ fn wooden_cup_faces(faces: &mut Vec<Face>, joint: Mat4, item: Item, size: f32) {
     });
 }
 
+fn wooden_bowl_faces(faces: &mut Vec<Face>, joint: Mat4, surface: Option<u32>, size: f32) {
+    let joint = joint * Mat4::from_translation(Vec3::new(0.0, -0.10, 0.48) * size);
+    let point = |[x, y, z]: [f32; 3]| {
+        joint.transform_point3(Vec3::new((x - 0.5) * 1.55, y * 1.7, (z - 0.5) * 1.55) * size)
+    };
+    vessel_faces(
+        faces,
+        crate::mesh::wooden_bowl_model(),
+        point,
+        [1.0; 3],
+        |_| materials::BOWL_WOOD,
+    );
+    if let Some(tile) = surface {
+        let [lo, hi] = [3.8 / 16.0, 12.2 / 16.0];
+        let y = 3.25 / 16.0;
+        faces.push(Face {
+            points: [[lo, y, hi], [hi, y, hi], [lo, y, lo], [hi, y, lo]].map(point),
+            normal: joint.transform_vector3(Vec3::Y).normalize(),
+            tint: [1.0; 3],
+            uv: UV,
+            tile,
+        });
+    }
+}
+
 fn item_faces(faces: &mut Vec<Face>, grip: Mat4, item: Item, size: f32) {
     let joint = grip * Mat4::from_rotation_y(0.45);
     if matches!(
@@ -1128,6 +1169,11 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, item: Item, size: f32) {
         Item::Cup | Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup
     ) {
         wooden_cup_faces(faces, joint, item, size);
+        return;
+    }
+    let meal_surface = materials::meal_surface_layer(item);
+    if item == Item::Bowl || meal_surface.is_some() {
+        wooden_bowl_faces(faces, joint, meal_surface, size);
         return;
     }
     let block = item.block();
@@ -1179,6 +1225,27 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, item: Item, size: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filled_bowls_share_the_open_wooden_mesh_and_add_their_own_surface() {
+        let mut empty = Vec::new();
+        item_faces(&mut empty, Mat4::IDENTITY, Item::Bowl, 0.2);
+        assert!(empty.len() > 6);
+        assert!(empty.iter().all(|face| face.tile == materials::BOWL_WOOD));
+        for meal in engine_core::pot_meal_items() {
+            let mut filled = Vec::new();
+            item_faces(&mut filled, Mat4::IDENTITY, meal, 0.2);
+            assert_eq!(filled.len(), empty.len() + 1);
+            for (left, right) in empty.iter().zip(&filled) {
+                assert_eq!(left.points, right.points);
+                assert_eq!(left.tile, right.tile);
+            }
+            assert_eq!(
+                Some(filled.last().unwrap().tile),
+                materials::meal_surface_layer(meal)
+            );
+        }
+    }
 
     #[test]
     fn registered_appearances_draw_pack_models_and_first_person_sleeves() {

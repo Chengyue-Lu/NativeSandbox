@@ -95,6 +95,7 @@ struct Binding {
     id: String,
     icon: Option<Asset>,
     seed_icon: Option<Asset>,
+    meal_surface: Option<Asset>,
     world_model: Option<Asset>,
     world_texture: Option<Asset>,
 }
@@ -206,6 +207,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         .collect();
     let mut icons = Vec::new();
     let mut seed_icons = Vec::new();
+    let mut meal_surfaces = Vec::new();
     let mut models = Vec::new();
     let mut textures = Vec::new();
     let mut valid = BTreeSet::new();
@@ -245,6 +247,20 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                 "seed_icon",
                 checked,
                 &mut seed_icons,
+                &mut valid,
+                &mut errors,
+            );
+        }
+        if let Some(surface) = &binding.meal_surface {
+            let checked = item
+                .filter(|&candidate| engine_core::pot_meal_items().any(|meal| meal == candidate))
+                .ok_or_else(|| "id does not name a pot recipe output".to_owned())
+                .and_then(|item| Ok((item, texture_pixels(&asset_bytes(root, surface)?)?)));
+            record(
+                id,
+                "meal_surface",
+                checked,
+                &mut meal_surfaces,
                 &mut valid,
                 &mut errors,
             );
@@ -312,11 +328,31 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         [(id, "world_model"), (id, "world_texture")]
     });
     let dried = [(block_name(DRY_ADOBE).unwrap(), "world_texture")];
+    let field_crops = [
+        CropKind::Rice,
+        CropKind::Cabbage,
+        CropKind::Bean,
+        CropKind::Tomato,
+        CropKind::Cucumber,
+        CropKind::Peanut,
+    ];
+    let crop_textures = field_crops
+        .into_iter()
+        .flat_map(CropKind::blocks)
+        .map(|state| (block_name(state).expect("crop block ID"), "world_texture"));
+    let crop_seeds = field_crops
+        .into_iter()
+        .chain([CropKind::Potato, CropKind::Carrot])
+        .map(|crop| (crop.produce().id(), "seed_icon"));
+    let meals = engine_core::pot_meal_items().map(|meal| (meal.id(), "meal_surface"));
     for (id, role) in cutting_board
         .into_iter()
         .chain(placed_cups)
         .chain(modeled)
         .chain(dried)
+        .chain(crop_textures)
+        .chain(crop_seeds)
+        .chain(meals)
     {
         if !valid.contains(&(id, role)) {
             let message = format!("Required T0 visual {id}/{role} is missing or invalid");
@@ -348,6 +384,16 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         writeln!(
             &mut table,
             "    (engine_core::CropKind::{crop:?}, include_bytes!({file:?})),",
+        )
+        .unwrap();
+    }
+    table.push_str("];\npub(crate) const MEAL_SURFACES: &[(Item, &[u8; 1024])] = &[\n");
+    for (index, (item, bytes)) in meal_surfaces.into_iter().enumerate() {
+        let file = format!("visual-meal-surface-{index}.rgba");
+        fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
+        writeln!(
+            &mut table,
+            "    (Item::{item:?}, include_bytes!({file:?})),"
         )
         .unwrap();
     }

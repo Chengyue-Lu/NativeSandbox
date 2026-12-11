@@ -839,7 +839,7 @@ impl Survival {
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
         let mut trial = self.campfires[index].clone();
-        let previous_food = trial.grilled_food();
+        let previous_food = (trial.grilled_food(), trial.pot_meal());
         let (transfer, label) = trial.use_item(self.held(slot))?;
         match transfer {
             CampTransfer::None => {}
@@ -864,7 +864,7 @@ impl Survival {
         };
         if world.block(edit.position) != Some(edit.state) {
             self.rules.apply(world, changed, &[edit]);
-        } else if previous_food != trial.grilled_food() {
+        } else if previous_food != (trial.grilled_food(), trial.pot_meal()) {
             changed.insert(edit.position.split().0);
         }
         self.campfires[index] = trial;
@@ -969,7 +969,7 @@ impl Survival {
                 continue;
             }
             let rain = overcast && rain_reaches(world, self.seed, tick, camp.position);
-            let previous_food = camp.grilled_food();
+            let previous_food = (camp.grilled_food(), camp.pot_meal());
             if camp.tick_second(rain) && self.crafting.is_stone_age() {
                 self.stone_age_progress
                     .first_boiled_water
@@ -984,7 +984,7 @@ impl Survival {
                         state: camp.state(),
                     }],
                 );
-            } else if camp.grilled_food() != previous_food {
+            } else if (camp.grilled_food(), camp.pot_meal()) != previous_food {
                 changed.insert(camp.position.split().0);
             }
         }
@@ -1793,6 +1793,12 @@ impl Survival {
         self.campfires
             .iter()
             .filter_map(|camp| Some((camp.position, camp.grilled_food()?)))
+    }
+
+    pub fn pot_meals(&self) -> impl Iterator<Item = (BlockPosition, Item)> + '_ {
+        self.campfires
+            .iter()
+            .filter_map(|camp| Some((camp.position, camp.pot_meal()?)))
     }
 
     pub fn crop_stages(&self) -> impl Iterator<Item = (BlockPosition, u8)> + '_ {

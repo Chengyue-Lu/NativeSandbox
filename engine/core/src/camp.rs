@@ -50,6 +50,10 @@ const POT_DISHES: &[([Option<Item>; 2], Item)] = &[
     ([Some(Item::FishMeat), Some(Item::Cabbage)], Item::FishStew),
 ];
 
+pub fn pot_meal_items() -> impl Iterator<Item = Item> {
+    POT_DISHES.iter().map(|&(_, item)| item)
+}
+
 pub(crate) fn is_hot_meal(item: Item) -> bool {
     DIRECT_DISHES
         .iter()
@@ -359,6 +363,11 @@ impl Campfire {
 
     pub fn extinguish(&mut self) -> bool {
         std::mem::replace(&mut self.lit, false)
+    }
+
+    pub fn pot_meal(&self) -> Option<Item> {
+        let pot = self.pot?;
+        pot.serving.or_else(|| pot.recipe()?.0)
     }
 
     pub fn grilled_food(&self) -> Option<Item> {
@@ -798,6 +807,35 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_portion_meals_remain_visible_until_served() {
+        for &(ingredients, meal) in POT_DISHES {
+            let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+            for item in [
+                Item::CookingRack,
+                Item::CeramicPot,
+                Item::WaterCup,
+                Item::Bark,
+                Item::FireDrill,
+            ] {
+                fire.use_item(Some(Stack::new(item, 1))).unwrap();
+            }
+            assert_eq!(fire.pot_meal(), None);
+            for item in ingredients.into_iter().flatten() {
+                fire.use_item(Some(Stack::new(item, 1))).unwrap();
+            }
+            assert_eq!(fire.pot_meal(), Some(meal));
+            for _ in 0..POT_MEAL_SECONDS {
+                fire.tick_second(false);
+            }
+            assert!(fire.pot.unwrap().water.is_empty());
+            assert_eq!(fire.pot_meal(), Some(meal));
+            assert!(matches!(fire.use_item(Some(Stack::new(Item::Bowl, 1))),
+                Ok((CampTransfer::Replace(stack), _)) if stack.item == meal));
+            assert_eq!(fire.pot_meal(), None);
+        }
+    }
 
     #[test]
     fn eggs_and_all_t0_meats_finish_one_portion_on_the_grate() {
