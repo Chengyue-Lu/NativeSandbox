@@ -2385,7 +2385,7 @@ impl App {
     }
 
     fn handbook_action(&mut self) {
-        use engine_core::StoneAgeTask::{Farming, GatherSeed, SeedTrip};
+        use engine_core::StoneAgeTask::{GatherSeed, SeedTrip};
         use hud::handbook::Chapter;
         let Some(progress) = self
             .game
@@ -2406,7 +2406,6 @@ impl App {
                 return;
             }
             match task {
-                Farming => self.handbook.select_chapter(Chapter::Farming, progress),
                 GatherSeed | SeedTrip => {
                     if let Some(source) = progress.foraged_seed() {
                         self.open_map_at(Some(source.source));

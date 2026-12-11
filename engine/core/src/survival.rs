@@ -326,7 +326,6 @@ pub enum StoneAgeTask {
     SeedTrip = 4,
     Pottery = 5,
     Sowing = 6,
-    Farming = 7,
     Fishing = 8,
     Pen = 9,
     Charcoal = 10,
@@ -339,13 +338,41 @@ pub enum StoneAgeTask {
     HarvestCrop = 17,
     ScreenGravel = 18,
     FlintIgnition = 19,
+    WoodStock = 20,
+    ToolCollection = 21,
+    FireStarter = 22,
+    Campfire = 23,
+    CookingRack = 24,
+    SieveReady = 25,
+    AdobeMade = 26,
+    CoreMade = 27,
+    KilnBuilt = 28,
+    WareMade = 29,
+    WareDry = 30,
+    KilnFired = 31,
+    Knife = 32,
 }
 
 impl StoneAgeTask {
-    pub const T0_REQUIRED: [Self; 4] =
-        [Self::Tool, Self::Workbench, Self::ScreenSand, Self::Pottery];
+    pub const T0_REQUIRED: [Self; 14] = [
+        Self::Tool,
+        Self::Workbench,
+        Self::WoodStock,
+        Self::Knife,
+        Self::FireStarter,
+        Self::SieveReady,
+        Self::ScreenSand,
+        Self::AdobeMade,
+        Self::CoreMade,
+        Self::KilnBuilt,
+        Self::WareMade,
+        Self::WareDry,
+        Self::KilnFired,
+        Self::Pottery,
+    ];
+    pub const T0_GRADUATION: [Self; 2] = [Self::KilnFired, Self::Pottery];
 
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 29] = [
         Self::Tool,
         Self::Workbench,
         Self::Water,
@@ -353,7 +380,6 @@ impl StoneAgeTask {
         Self::SeedTrip,
         Self::Pottery,
         Self::Sowing,
-        Self::Farming,
         Self::Fishing,
         Self::Pen,
         Self::Charcoal,
@@ -363,9 +389,22 @@ impl StoneAgeTask {
         Self::HarvestCrop,
         Self::ScreenGravel,
         Self::FlintIgnition,
+        Self::WoodStock,
+        Self::ToolCollection,
+        Self::FireStarter,
+        Self::Campfire,
+        Self::CookingRack,
+        Self::SieveReady,
+        Self::AdobeMade,
+        Self::CoreMade,
+        Self::KilnBuilt,
+        Self::WareMade,
+        Self::WareDry,
+        Self::KilnFired,
+        Self::Knife,
     ];
 
-    pub(crate) const fn bit(self) -> u32 {
+    pub(crate) const fn bit(self) -> u64 {
         1 << (self as u8)
     }
 }
@@ -381,6 +420,8 @@ pub struct StoneAgeProgress {
     pub first_sown: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pottery: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_fired_kiln: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_charcoal: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -408,7 +449,11 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     seed_sources: Vec<SeedTrip>,
     #[serde(default, skip_serializing_if = "is_zero_mask")]
-    favorites: u32,
+    favorites: u64,
+    #[serde(default, skip_serializing_if = "is_zero_mask")]
+    checkpoints: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    stone_tools: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_screened_sand: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -421,7 +466,7 @@ pub struct StoneAgeProgress {
     intro_read: u16,
 }
 
-fn is_zero_mask(mask: &u32) -> bool {
+fn is_zero_mask(mask: &u64) -> bool {
     *mask == 0
 }
 
@@ -430,12 +475,55 @@ fn is_zero(value: &u16) -> bool {
 }
 
 impl StoneAgeProgress {
+    pub const COLLECTIBLE_STONE_TOOLS: [Item; 8] = [
+        Item::StoneAxe,
+        Item::StonePick,
+        Item::StoneShovel,
+        Item::Hoe,
+        Item::StoneKnife,
+        Item::StoneHammer,
+        Item::StoneChisel,
+        Item::StoneFishingSpear,
+    ];
+
+    fn tool_bit(item: Item) -> u16 {
+        Self::COLLECTIBLE_STONE_TOOLS
+            .iter()
+            .position(|&tool| tool == item)
+            .map_or(0, |index| 1 << index)
+    }
+
+    pub fn collected_tool(&self, item: Item) -> bool {
+        self.stone_tools & Self::tool_bit(item) != 0
+    }
+
+    fn record(&mut self, task: StoneAgeTask) {
+        self.checkpoints |= task.bit();
+    }
+
+    fn acquire(&mut self, item: Item) {
+        self.stone_tools |= Self::tool_bit(item);
+        use StoneAgeTask::*;
+        let task = match item {
+            Item::Lumber => WoodStock,
+            Item::StoneKnife => Knife,
+            Item::FireDrill | Item::Igniter => FireStarter,
+            Item::WetAdobe => AdobeMade,
+            Item::KilnCore => CoreMade,
+            Item::WetJar | Item::WetPot => WareMade,
+            _ => return,
+        };
+        self.record(task);
+    }
+
     pub fn intro_read(&self, topic: crate::IntroTopic) -> bool {
         self.intro_read & topic.bit() != 0
     }
 
     pub fn complete(&self) -> bool {
-        self.first_pottery.is_some()
+        StoneAgeTask::T0_GRADUATION
+            .into_iter()
+            .all(|task| self.achieved(task))
     }
 
     pub fn achieved(&self, task: StoneAgeTask) -> bool {
@@ -448,7 +536,6 @@ impl StoneAgeProgress {
             SeedTrip => self.first_seed_trip.is_some(),
             Pottery => self.first_pottery.is_some(),
             Sowing => self.first_sown.is_some(),
-            Farming => self.complete(),
             Fishing => self.first_fish.is_some(),
             Pen => self.first_pen.is_some(),
             Charcoal => self.first_charcoal.is_some(),
@@ -461,10 +548,15 @@ impl StoneAgeProgress {
             HarvestCrop => self.first_harvest.is_some(),
             ScreenGravel => self.first_screened_gravel.is_some(),
             FlintIgnition => self.first_flint_ignition.is_some(),
+            ToolCollection => Self::COLLECTIBLE_STONE_TOOLS
+                .into_iter()
+                .all(|item| self.collected_tool(item)),
+            KilnFired => self.first_fired_kiln.is_some(),
+            _ => self.checkpoints & task.bit() != 0,
         }
     }
 
-    pub(crate) fn completion_mask(&self) -> u32 {
+    pub(crate) fn completion_mask(&self) -> u64 {
         StoneAgeTask::ALL
             .into_iter()
             .filter(|&task| self.achieved(task))
@@ -923,7 +1015,8 @@ impl Survival {
     ) -> Result<&'static str, &'static str> {
         let mut trial = self.campfires[index].clone();
         let previous_food = (trial.grilled_food(), trial.pot_meal());
-        let (transfer, label) = trial.use_item(self.held(slot))?;
+        let held = self.held(slot);
+        let (transfer, label) = trial.use_item(held)?;
         match transfer {
             CampTransfer::None => {}
             CampTransfer::Consume => Stack::take_from(self.held_mut(slot), 1),
@@ -951,6 +1044,16 @@ impl Survival {
             changed.insert(edit.position.split().0);
         }
         self.campfires[index] = trial;
+        if self.crafting.is_stone_age() {
+            if matches!(transfer, CampTransfer::WearDrill) {
+                self.stone_age_progress.record(StoneAgeTask::Campfire);
+            }
+            if matches!(transfer, CampTransfer::Consume)
+                && held.is_some_and(|stack| stack.item == Item::CookingRack)
+            {
+                self.stone_age_progress.record(StoneAgeTask::CookingRack);
+            }
+        }
         if self.crafting.is_stone_age()
             && let CampTransfer::Take(stack) | CampTransfer::Replace(stack) = transfer
             && crate::camp::is_hot_meal(stack.item)
@@ -1264,6 +1367,14 @@ impl Survival {
                 Some(KilnChange::SetWalls | KilnChange::FinishBricks { refractory: false })
                 | None => {}
             }
+            if intact {
+                self.stone_age_progress.record(StoneAgeTask::KilnBuilt);
+                if kiln.has_fired_shell() {
+                    self.stone_age_progress
+                        .first_fired_kiln
+                        .get_or_insert(kiln.center);
+                }
+            }
             Self::refresh_kiln_walls(&mut self.rules, kiln, before, world, changed);
             Self::refresh_kiln_core(&mut self.rules, kiln, world, changed);
         }
@@ -1298,6 +1409,14 @@ impl Survival {
             });
             false
         });
+        if edits.iter().any(|edit| {
+            matches!(
+                edit.state,
+                crate::content::DRY_JAR_BLOCK | crate::content::DRY_POT_BLOCK
+            )
+        }) {
+            self.stone_age_progress.record(StoneAgeTask::WareDry);
+        }
         self.rules.apply(world, changed, &edits);
     }
 
@@ -1337,8 +1456,11 @@ impl Survival {
                     &mut self.inventory,
                     matches!(action, SlotAction::Quick(_)),
                 )?;
-                if taken.is_some_and(|stack| stack.item == Item::CrudeStoneTool) {
-                    self.stone_age_progress.first_tool.get_or_insert(at);
+                if let Some(stack) = taken {
+                    self.stone_age_progress.acquire(stack.item);
+                    if stack.item == Item::CrudeStoneTool {
+                        self.stone_age_progress.first_tool.get_or_insert(at);
+                    }
                 }
                 "Workbench output taken"
             } else {
@@ -2020,7 +2142,7 @@ impl Survival {
             && self.seed_observations.iter().all(|entry| {
                 entry.line.valid() && entry.harvests > 0 && (1..=2).contains(&entry.largest_yield)
             })
-            && self.stone_age_progress.favorites >> (StoneAgeTask::FlintIgnition as u8 + 1) == 0
+            && self.stone_age_progress.favorites >> (StoneAgeTask::Knife as u8 + 1) == 0
             && self.stone_age_progress.seed_sources.len() <= CropKind::ALL.len()
             && (self.stone_age_progress.first_seed_trip.is_none()
                 || self.stone_age_progress.seed_sources.is_empty())
@@ -3275,6 +3397,7 @@ impl Survival {
         let (state, message) = match (state, item) {
             (SIEVE_FRAME, Some(Item::LeatherMesh)) => {
                 Stack::take_from(self.held_mut(slot), 1);
+                self.stone_age_progress.record(StoneAgeTask::SieveReady);
                 (SIEVE, "筛网已装上")
             }
             (SIEVE, None) => {
@@ -4598,6 +4721,7 @@ impl Survival {
         self.grow_saplings(tick, player, world, changed);
         let alive = self.is_alive();
         let hotbar_before: [_; 9] = std::array::from_fn(|slot| self.inventory.held(slot));
+        let stone_age = self.crafting.is_stone_age();
         let progress = &mut self.stone_age_progress;
         let bags = &mut self.seed_bags.contents;
         self.drops.retain_mut(|drop| {
@@ -4654,6 +4778,9 @@ impl Survival {
                 drop.stack.count = self.inventory.deposit(drop.stack);
                 let picked_up = count - drop.stack.count;
                 if picked_up != 0 {
+                    if stone_age {
+                        progress.acquire(drop.stack.item);
+                    }
                     activity.drop_pickups.push(GroundDrop {
                         stack: drop.stack.with_count(picked_up),
                         ..*drop

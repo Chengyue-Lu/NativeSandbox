@@ -1165,6 +1165,13 @@ fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
     let mesh = slot(&game, Item::LeatherMesh);
     action(&mut game, SurvivalAction::Load(mesh), "筛网已装上");
     assert_eq!(game.world().block(sieve), Some(SIEVE));
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .achieved(engine_core::StoneAgeTask::SieveReady)
+    );
 
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
@@ -1274,6 +1281,33 @@ fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
         "Campfire tinder added",
     );
     action(&mut game, SurvivalAction::Load(igniter), "Campfire lit");
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .achieved(engine_core::StoneAgeTask::Campfire)
+    );
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveDirectItem {
+            item: Item::CookingRack,
+            count: 1,
+        })],
+    );
+    let rack = slot(&game, Item::CookingRack);
+    action(
+        &mut game,
+        SurvivalAction::Load(rack),
+        "Cooking rack mounted",
+    );
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .achieved(engine_core::StoneAgeTask::CookingRack)
+    );
     assert!(
         game.survival()
             .unwrap()
@@ -1777,7 +1811,10 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         wait(&mut game, 154);
         assert_eq!(game.world().block(back_wall), Some(FIRED_ADOBE));
         assert_eq!(game.world().block(kiln_center), Some(KILN_CORE_FIRED + 2));
+        assert!(progress(&game).achieved(engine_core::StoneAgeTask::KilnBuilt));
+        assert_eq!(progress(&game).first_fired_kiln, Some(kiln_center));
         assert_eq!(progress(&game).first_pottery, None);
+        assert!(!progress(&game).complete());
         load(&mut game, dry_vessel, "Dry vessel loaded");
         for _ in 0..2 {
             load(&mut game, Item::Log, "Kiln fuel loaded");

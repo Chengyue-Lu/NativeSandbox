@@ -260,6 +260,10 @@ impl Kiln {
             .filter(|at| at.0[1] > self.center.0[1])
     }
 
+    pub fn has_fired_shell(&self) -> bool {
+        !matches!(self.stage, Stage::Drying | Stage::SetReady | Stage::Setting)
+    }
+
     pub fn wall_states(&self) -> [BlockState; SHELL_BLOCKS] {
         std::array::from_fn(|wall| {
             if let Some(repair) = &self.repair
