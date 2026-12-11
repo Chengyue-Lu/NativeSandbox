@@ -652,11 +652,18 @@ pub(crate) struct HeldItemMeshes {
 }
 
 impl HeldItemMeshes {
-    pub(crate) fn from_pixels(pixels: &[u8]) -> Self {
+    pub(crate) fn from_pixels(pixels: &[u8], large_icons: &materials::LargeIcons) -> Self {
         let build = |item| {
             let tile = materials::item_sprite(item).expect("registered held sprite");
             let start = tile as usize * materials::TILE_BYTES;
-            extrude_sprite(tile, &pixels[start..start + materials::TILE_BYTES])
+            extrude_sprite(
+                tile,
+                materials::large_icon_or(
+                    large_icons,
+                    tile,
+                    &pixels[start..start + materials::TILE_BYTES],
+                ),
+            )
         };
         Self {
             wood: build(Item::WoodPick),
@@ -697,27 +704,31 @@ impl HeldItemMeshes {
 }
 
 pub(crate) fn extrude_sprite(tile: u32, pixels: &[u8]) -> Vec<Face> {
-    const EDGE: i32 = materials::TILE_EDGE as i32;
-    const HALF_DEPTH: f32 = 0.5 / EDGE as f32;
+    const HALF_DEPTH: f32 = 0.5 / materials::TILE_EDGE as f32;
+    let edge = match pixels.len() {
+        materials::TILE_BYTES => materials::TILE_EDGE as i32,
+        materials::LARGE_ICON_BYTES => materials::LARGE_ICON_EDGE as i32,
+        _ => unreachable!("item sprite must have a supported RGBA size"),
+    };
     let opaque = |x, y| {
-        (0..EDGE).contains(&x)
-            && (0..EDGE).contains(&y)
-            && pixels[((y * EDGE + x) * 4 + 3) as usize] != 0
+        (0..edge).contains(&x)
+            && (0..edge).contains(&y)
+            && pixels[((y * edge + x) * 4 + 3) as usize] != 0
     };
     let point = |x: i32, y: i32, z| {
         Vec3::new(
-            x as f32 / EDGE as f32 - 0.5,
-            0.5 - y as f32 / EDGE as f32,
+            x as f32 / edge as f32 - 0.5,
+            0.5 - y as f32 / edge as f32,
             z,
         )
     };
     let mut faces = [-HALF_DEPTH, HALF_DEPTH]
         .map(|z| Face {
             points: [
-                point(0, EDGE, z),
-                point(EDGE, EDGE, z),
+                point(0, edge, z),
+                point(edge, edge, z),
                 point(0, 0, z),
-                point(EDGE, 0, z),
+                point(edge, 0, z),
             ],
             normal: Vec3::Z * z.signum(),
             tint: [1.0; 3],
@@ -726,14 +737,14 @@ pub(crate) fn extrude_sprite(tile: u32, pixels: &[u8]) -> Vec<Face> {
         })
         .into_iter()
         .collect::<Vec<_>>();
-    for y in 0..EDGE {
-        for x in 0..EDGE {
+    for y in 0..edge {
+        for x in 0..edge {
             if !opaque(x, y) {
                 continue;
             }
             let pixel_uv = [
-                (x as f32 + 0.5) / EDGE as f32,
-                (y as f32 + 0.5) / EDGE as f32,
+                (x as f32 + 0.5) / edge as f32,
+                (y as f32 + 0.5) / edge as f32,
             ];
             for (dx, dy, from, to, normal) in [
                 (-1, 0, [x, y], [x, y + 1], -Vec3::X),
@@ -1422,8 +1433,31 @@ mod tests {
     }
 
     #[test]
+    fn held_sprite_uses_32_texel_edges_with_the_existing_tool_depth() {
+        let mut icon = [0u8; materials::LARGE_ICON_BYTES];
+        let edge = materials::LARGE_ICON_EDGE as usize;
+        icon[(7 * edge + 5) * 4 + 3] = 255;
+        let faces = extrude_sprite(0, &icon);
+        let sides = &faces[2..];
+        assert_eq!(sides.len(), 4);
+        let extent = |dimension: usize| {
+            let coordinates = sides
+                .iter()
+                .flat_map(|face| face.points.iter().map(|point| point[dimension]));
+            coordinates.clone().fold(f32::NEG_INFINITY, f32::max)
+                - coordinates.fold(f32::INFINITY, f32::min)
+        };
+        assert_eq!(extent(0), 1.0 / 32.0);
+        assert_eq!(extent(1), 1.0 / 32.0);
+        assert_eq!(extent(2), 1.0 / 16.0);
+    }
+
+    #[test]
     fn registered_appearances_draw_pack_models_and_first_person_sleeves() {
-        let items = HeldItemMeshes::from_pixels(&materials::default_pixels());
+        let items = HeldItemMeshes::from_pixels(
+            &materials::default_pixels(),
+            &materials::default_large_icons(),
+        );
         for (index, model) in crate::character_assets::models().iter().enumerate() {
             let skin = PlayerSkin::Model(index);
             let pack = preview([0.3, -0.2], &[None; 4], [None; 2], skin);
@@ -1464,7 +1498,10 @@ mod tests {
         assert_eq!(faces.len(), 8);
         assert_eq!(faces.iter().filter(|face| face.normal.z == 0.0).count(), 6);
         assert_eq!(faces[1].points[0].z - faces[0].points[0].z, 1.0 / 16.0);
-        let meshes = HeldItemMeshes::from_pixels(&materials::default_pixels());
+        let meshes = HeldItemMeshes::from_pixels(
+            &materials::default_pixels(),
+            &materials::default_large_icons(),
+        );
         for item in [
             Item::StonePick,
             Item::StoneAxe,
@@ -1487,7 +1524,10 @@ mod tests {
         let now = Instant::now();
         let mut animation = Animation::default();
         animation.update_items([Some(Stack::new(Item::StonePick, 1)), None], now, true);
-        let picks = HeldItemMeshes::from_pixels(&materials::default_pixels());
+        let picks = HeldItemMeshes::from_pixels(
+            &materials::default_pixels(),
+            &materials::default_large_icons(),
+        );
         let tile = materials::item_sprite(Item::StonePick).unwrap();
         for aspect in [0.80, 1.56] {
             let view = animation.view_mesh(aspect, now, 0.0, &[None; 4], 1.0, &picks);
@@ -1513,7 +1553,10 @@ mod tests {
         let now = Instant::now();
         let mut animation = Animation::default();
         animation.update_items([Some(Stack::new(Item::Igniter, 1)), None], now, true);
-        let meshes = HeldItemMeshes::from_pixels(&materials::default_pixels());
+        let meshes = HeldItemMeshes::from_pixels(
+            &materials::default_pixels(),
+            &materials::default_large_icons(),
+        );
         let view = |animation: &Animation, time| {
             animation.view_mesh(1.56, time, 0.0, &[None; 4], 1.0, &meshes)
         };

@@ -23,8 +23,9 @@ use zip::{ZipArchive, result::ZipError};
 
 use crate::materials::{
     ANIMAL_TILES, BIN_BODY_FACES, BIN_LATCH, BIN_LID_FACES, CRACK_STAGES, CRACK_START, CUBE_FACES,
-    ITEM_TILES, TILE_BYTES, TILE_EDGE, bin_tile_size, color_birch_leaves, default_pixels,
-    face_layer, flow_layer, item_tile, seed_layer, surface_layer, wheat_layer,
+    ITEM_TILES, LARGE_ICON_BYTES, LARGE_ICON_EDGE, LargeIcons, TILE_BYTES, TILE_EDGE,
+    bin_tile_size, bound_icon_items, color_birch_leaves, default_large_icons, default_pixels,
+    face_layer, flow_layer, is_item_icon_layer, item_tile, seed_layer, surface_layer, wheat_layer,
 };
 
 type PackResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -40,6 +41,7 @@ pub struct PackSource {
 
 pub struct PackPixels {
     pub pixels: Vec<u8>,
+    pub(crate) large_icons: LargeIcons,
     pub models: usize,
     pub surface_animations: Vec<(Vec<u32>, SurfaceAnimation)>,
 }
@@ -480,6 +482,7 @@ fn bake_pack<R: Read + Seek>(
     external_archives: usize,
 ) -> PackResult<PackPixels> {
     let mut pixels = default_pixels();
+    let mut large_icons = default_large_icons();
     let mut models = 0;
     for (state, name, variant, lit) in [
         (STONE, "stone", "", false),
@@ -533,7 +536,7 @@ fn bake_pack<R: Read + Seek>(
         return Err("resource archive has no supported cube models; add a base archive for texture-only packs".into());
     }
     bake_bin_atlas(archives, &mut pixels)?;
-    bake_direct_tiles(archives, external_archives, &mut pixels)?;
+    bake_direct_tiles(archives, external_archives, &mut pixels, &mut large_icons)?;
     color_birch_leaves(&mut pixels);
     bake_farmland_tones(&mut pixels);
     bake_animal_skins(archives, &mut pixels)?;
@@ -569,6 +572,7 @@ fn bake_pack<R: Read + Seek>(
     }
     Ok(PackPixels {
         pixels,
+        large_icons,
         models,
         surface_animations,
     })
@@ -647,6 +651,7 @@ fn bake_direct_tiles<R: Read + Seek>(
     archives: &mut [ZipArchive<R>],
     external_archives: usize,
     pixels: &mut [u8],
+    large_icons: &mut LargeIcons,
 ) -> PackResult<()> {
     const TEXTURES: &[(BlockState, [&str; 3])] = &[
         (
@@ -793,9 +798,8 @@ fn bake_direct_tiles<R: Read + Seek>(
     let mut default_textures = BTreeMap::new();
     let mut explicit_textures = BTreeMap::new();
     let grass_tint = tint(archives, false)?;
-    let bound_layers: BTreeSet<_> = crate::visual_assets::ICONS
-        .iter()
-        .filter_map(|&(item, _)| item_tile(item))
+    let bound_layers: BTreeSet<_> = bound_icon_items()
+        .filter_map(item_tile)
         .chain(
             crate::visual_assets::SEED_ICONS
                 .iter()
@@ -829,6 +833,17 @@ fn bake_direct_tiles<R: Read + Seek>(
         };
         if image.height < image.width {
             return Err(format!("texture has no square frame: {name}").into());
+        }
+        if is_item_icon_layer(layer) {
+            if image.width == LARGE_ICON_EDGE as usize && image.height == LARGE_ICON_EDGE as usize {
+                let mut icon = Box::new([0; LARGE_ICON_BYTES]);
+                for (target, rgba) in icon.chunks_exact_mut(4).zip(&image.pixels) {
+                    target.copy_from_slice(rgba);
+                }
+                large_icons.insert(layer, icon);
+                return Ok(());
+            }
+            large_icons.remove(&layer);
         }
         let edge = TILE_EDGE as usize;
         let start = layer as usize * TILE_BYTES;
@@ -886,6 +901,16 @@ fn bake_direct_tiles<R: Read + Seek>(
         let layer = item_tile(item).expect("listed items have a tile");
         bake(layer, &format!("item/{name}"), [255; 4])?;
         bake(layer, &format!("sandbox:item/{name}"), [255; 4])?;
+    }
+    for item in
+        bound_icon_items().filter(|item| !ITEM_TILES.iter().any(|&(known, _, _)| known == *item))
+    {
+        let (namespace, name) = item.id().split_once(':').expect("registered item ID");
+        bake(
+            item_tile(item).expect("bound item layer"),
+            &format!("{namespace}:item/{name}"),
+            [255; 4],
+        )?;
     }
     for (state, name) in [
         (DANDELION, Some("dandelion")),
@@ -1045,7 +1070,7 @@ mod tests {
             ),
         ])];
         let mut pixels = default_pixels();
-        bake_direct_tiles(&mut sources, 1, &mut pixels).unwrap();
+        bake_direct_tiles(&mut sources, 1, &mut pixels, &mut LargeIcons::new()).unwrap();
         let pixel = |layer| {
             let start = layer as usize * TILE_BYTES;
             &pixels[start..start + 4]
@@ -1171,6 +1196,41 @@ mod tests {
     }
 
     #[test]
+    fn item_overrides_keep_native_32_texels_and_can_return_to_16() {
+        use engine_core::content::Item;
+
+        let layer = item_tile(Item::Igniter).unwrap();
+        let path = "assets/minecraft/textures/item/flint_and_steel.png";
+        let mut rgba = [0u8; LARGE_ICON_BYTES];
+        let odd_texel = (5 * LARGE_ICON_EDGE as usize + 3) * 4;
+        rgba[odd_texel..odd_texel + 4].copy_from_slice(&[17, 127, 251, 255]);
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, LARGE_ICON_EDGE, LARGE_ICON_EDGE);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&rgba)
+            .unwrap();
+
+        let mut large = default_large_icons();
+        let mut pixels = default_pixels();
+        bake_direct_tiles(&mut [archive(&[(path, &png)])], 1, &mut pixels, &mut large).unwrap();
+        assert_eq!(large[&layer].as_slice(), rgba);
+        let replacement = [23, 111, 63, 255];
+        bake_direct_tiles(
+            &mut [archive(&[(path, &image(replacement))])],
+            1,
+            &mut pixels,
+            &mut large,
+        )
+        .unwrap();
+        assert!(!large.contains_key(&layer));
+        let start = layer as usize * TILE_BYTES;
+        assert_eq!(&pixels[start..start + 4], &replacement);
+    }
+
+    #[test]
     fn bundled_item_texture_yields_to_project_icon_and_explicit_pack() {
         use engine_core::content::Item;
 
@@ -1189,7 +1249,7 @@ mod tests {
             &image(external_color),
         )]);
         let mut pixels = default.pixels;
-        bake_direct_tiles(&mut [external], 1, &mut pixels).unwrap();
+        bake_direct_tiles(&mut [external], 1, &mut pixels, &mut LargeIcons::new()).unwrap();
         assert_eq!(
             &pixels[range],
             external_color.repeat(TILE_EDGE.pow(2) as usize)

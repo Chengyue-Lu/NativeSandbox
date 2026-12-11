@@ -20,7 +20,10 @@ use crate::{
     font,
     hud::HudVertex,
     light,
-    materials::{self, PLAYER_SKIN_TILES, PlayerSkin, TILE_BYTES, TILE_EDGE, TILE_LAYERS},
+    materials::{
+        self, LARGE_ICON_BYTES, LARGE_ICON_EDGE, LargeIcons, PLAYER_SKIN_TILES, PlayerSkin,
+        TILE_BYTES, TILE_EDGE, TILE_LAYERS,
+    },
     mesh::{EntityInstance, MountedFoodMeshes, Vertex, bin_model, entity_cube, wooden_box_model},
     resource_pack::{PackPixels, SurfaceAnimation},
     view::{DEFAULT_RADIUS, DistanceFog, Frustum, Interest},
@@ -31,8 +34,8 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 // Keep the atlas within the portable 256-layer texture-array limit.
 const TILES_PER_SLICE: u32 = 16;
 const MATERIAL_EXTENT: wgpu::Extent3d = wgpu::Extent3d {
-    width: TILE_EDGE * TILES_PER_SLICE,
-    height: TILE_EDGE,
+    width: LARGE_ICON_EDGE * TILES_PER_SLICE,
+    height: LARGE_ICON_EDGE,
     depth_or_array_layers: (TILE_LAYERS + 2 * PLAYER_SKIN_TILES).div_ceil(TILES_PER_SLICE),
 };
 const _: () = {
@@ -274,9 +277,10 @@ impl Renderer {
             ..Default::default()
         });
         let default_tiles = materials::default_pixels();
-        upload_tiles(&queue, &tiles, &default_tiles);
-        let held_items = HeldItemMeshes::from_pixels(&default_tiles);
-        let mounted_food = Arc::new(MountedFoodMeshes::from_pixels(&default_tiles));
+        let large_icons = materials::default_large_icons();
+        upload_tiles(&queue, &tiles, &default_tiles, &large_icons);
+        let held_items = HeldItemMeshes::from_pixels(&default_tiles, &large_icons);
+        let mounted_food = Arc::new(MountedFoodMeshes::from_pixels(&default_tiles, &large_icons));
         let glyph_extent = wgpu::Extent3d {
             width: font::ATLAS_EDGE,
             height: font::ATLAS_EDGE,
@@ -323,7 +327,7 @@ impl Renderer {
             immediate_size: 0,
         });
         let scene_source = format!(
-            "const TILES_PER_SLICE: u32 = {TILES_PER_SLICE}u;\n{}",
+            "const TILES_PER_SLICE: u32 = {TILES_PER_SLICE}u;\nconst MATERIAL_TILE_EDGE: u32 = {LARGE_ICON_EDGE}u;\n{}",
             include_str!("scene.wgsl")
         );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -718,12 +722,12 @@ impl Renderer {
 
     pub fn reload_material_json(&mut self, source: &[u8]) -> GraphicResult<()> {
         let pixels = materials::parse_pixels(source)?;
-        self.replace_materials(&pixels);
+        self.replace_materials(&pixels, &materials::default_large_icons());
         Ok(())
     }
 
     pub fn apply_pack(&mut self, pack: PackPixels) {
-        self.replace_materials(&pack.pixels);
+        self.replace_materials(&pack.pixels, &pack.large_icons);
         self.surface_animations = pack
             .surface_animations
             .into_iter()
@@ -744,10 +748,10 @@ impl Renderer {
         }
     }
 
-    fn replace_materials(&mut self, pixels: &[u8]) {
-        upload_tiles(&self.queue, &self.tiles, pixels);
-        self.held_items = HeldItemMeshes::from_pixels(pixels);
-        self.mounted_food = Arc::new(MountedFoodMeshes::from_pixels(pixels));
+    fn replace_materials(&mut self, pixels: &[u8], large_icons: &LargeIcons) {
+        upload_tiles(&self.queue, &self.tiles, pixels, large_icons);
+        self.held_items = HeldItemMeshes::from_pixels(pixels, large_icons);
+        self.mounted_food = Arc::new(MountedFoodMeshes::from_pixels(pixels, large_icons));
         self.surface_animations.clear();
         self.material_revision = self.material_revision.saturating_add(1);
     }
@@ -1295,20 +1299,57 @@ impl Renderer {
     }
 }
 
-fn upload_tiles(queue: &wgpu::Queue, texture: &wgpu::Texture, pixels: &[u8]) {
+fn upload_tiles(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    pixels: &[u8],
+    large_icons: &LargeIcons,
+) {
     debug_assert_eq!(pixels.len(), TILE_LAYERS as usize * TILE_BYTES);
     for (tile, image) in pixels.chunks_exact(TILE_BYTES).enumerate() {
-        upload_tile(queue, texture, tile as u32, image);
+        let tile = tile as u32;
+        upload_tile(
+            queue,
+            texture,
+            tile,
+            materials::large_icon_or(large_icons, tile, image),
+        );
     }
 }
 
+fn expand_tile(source: &[u8]) -> [u8; LARGE_ICON_BYTES] {
+    debug_assert_eq!(source.len(), TILE_BYTES);
+    let mut output = [0; LARGE_ICON_BYTES];
+    let scale = LARGE_ICON_EDGE as usize / TILE_EDGE as usize;
+    for (y, row) in output
+        .chunks_exact_mut(LARGE_ICON_EDGE as usize * 4)
+        .enumerate()
+    {
+        let start = (y / scale) * TILE_EDGE as usize * 4;
+        let source_row = &source[start..start + TILE_EDGE as usize * 4];
+        for (x, rgba) in row.chunks_exact_mut(4).enumerate() {
+            let start = (x / scale) * 4;
+            rgba.copy_from_slice(&source_row[start..start + 4]);
+        }
+    }
+    output
+}
+
 fn upload_tile(queue: &wgpu::Queue, texture: &wgpu::Texture, tile: u32, pixels: &[u8]) {
+    let expanded;
+    let pixels = if pixels.len() == TILE_BYTES {
+        expanded = expand_tile(pixels);
+        expanded.as_slice()
+    } else {
+        debug_assert_eq!(pixels.len(), LARGE_ICON_BYTES);
+        pixels
+    };
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: 0,
             origin: wgpu::Origin3d {
-                x: (tile % TILES_PER_SLICE) * TILE_EDGE,
+                x: (tile % TILES_PER_SLICE) * LARGE_ICON_EDGE,
                 y: 0,
                 z: tile / TILES_PER_SLICE,
             },
@@ -1317,12 +1358,12 @@ fn upload_tile(queue: &wgpu::Queue, texture: &wgpu::Texture, tile: u32, pixels: 
         pixels,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(TILE_EDGE * 4),
-            rows_per_image: Some(TILE_EDGE),
+            bytes_per_row: Some(LARGE_ICON_EDGE * 4),
+            rows_per_image: Some(LARGE_ICON_EDGE),
         },
         wgpu::Extent3d {
-            width: TILE_EDGE,
-            height: TILE_EDGE,
+            width: LARGE_ICON_EDGE,
+            height: LARGE_ICON_EDGE,
             depth_or_array_layers: 1,
         },
     );

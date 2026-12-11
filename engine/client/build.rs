@@ -157,16 +157,27 @@ fn asset_bytes(root: &Path, asset: &Asset) -> Result<Vec<u8>, String> {
 }
 
 fn texture_pixels(data: &[u8]) -> Result<[u8; 1024], String> {
+    Ok(decode_rgba(data, &[16])?.try_into().expect("16×16 RGBA"))
+}
+
+fn decode_rgba(data: &[u8], sizes: &[u32]) -> Result<Vec<u8>, String> {
     let mut decoder = png::Decoder::new(Cursor::new(data));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
     let info = reader.info();
-    if (info.width, info.height) != (16, 16) {
-        return Err("atlas textures must be 16×16 PNGs".into());
+    let edge = info.width;
+    if edge != info.height || !sizes.contains(&edge) {
+        return Err(if sizes == [16] {
+            "atlas textures must be 16×16 PNGs"
+        } else {
+            "item icons must be 16×16 or 32×32 PNGs"
+        }
+        .into());
     }
-    let mut buffer = [0; 1024];
+    let length = (edge * edge * 4) as usize;
+    let mut buffer = vec![0; length];
     let frame = reader.next_frame(&mut buffer).map_err(|e| e.to_string())?;
-    let mut rgba = [0; 1024];
+    let mut rgba = vec![0; length];
     let byte_count = frame.color_type.samples();
     for (src, dst) in buffer[..frame.buffer_size()]
         .chunks_exact(byte_count)
@@ -245,7 +256,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                     if icons.iter().any(|&(prior, _)| prior == item) {
                         return Err("multiple icon IDs refer to the same item".into());
                     }
-                    let bytes = texture_pixels(&asset_bytes(root, icon)?)?;
+                    let bytes = decode_rgba(&asset_bytes(root, icon)?, &[16, 32])?;
                     Ok((item, bytes))
                 });
             record(id, "icon", checked, &mut icons, &mut valid, &mut errors);
@@ -390,15 +401,29 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         return Err(errors.join("\n"));
     }
 
-    let mut table = String::from("pub(crate) const ICONS: &[(Item, &[u8; 1024])] = &[\n");
-    for (index, (item, bytes)) in icons.into_iter().enumerate() {
-        let file = format!("visual-icon-{index}.rgba");
-        fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
+    let mut table = String::new();
+    for (constant, size) in [("ICONS", 1024), ("LARGE_ICONS", 4096)] {
         writeln!(
             &mut table,
-            "    (Item::{item:?}, include_bytes!({file:?})),"
+            "pub(crate) const {constant}: &[(Item, &[u8; {size}])] = &["
         )
         .unwrap();
+        for (index, (item, bytes)) in icons
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, bytes))| bytes.len() == size)
+        {
+            let file = format!("visual-icon-{index}.rgba");
+            fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
+            writeln!(
+                &mut table,
+                "    (Item::{item:?}, include_bytes!({file:?})),"
+            )
+            .unwrap();
+        }
+        if size == 1024 {
+            table.push_str("];\n");
+        }
     }
     table.push_str(
         "];\npub(crate) const SEED_ICONS: &[(engine_core::CropKind, &[u8; 1024])] = &[\n",

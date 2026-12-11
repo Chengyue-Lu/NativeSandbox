@@ -24,6 +24,9 @@ use engine_core::{
 };
 
 pub const TILE_EDGE: u32 = 16;
+pub(crate) const LARGE_ICON_EDGE: u32 = 32;
+pub(crate) const LARGE_ICON_BYTES: usize = (LARGE_ICON_EDGE * LARGE_ICON_EDGE * 4) as usize;
+pub(crate) type LargeIcons = std::collections::BTreeMap<u32, Box<[u8; LARGE_ICON_BYTES]>>;
 const SIDE: u32 = 0;
 const TOP: u32 = 1;
 const BOTTOM: u32 = 2;
@@ -257,7 +260,8 @@ const STATUS_ART: &[(engine_core::StatusKind, &[u8])] = &[
 ];
 pub(crate) const BOWL_WOOD: u32 = STATUS_START + STATUS_ART.len() as u32;
 const BOUND_ICON_START: u32 = BOWL_WOOD + 1;
-const MEAL_SURFACE_START: u32 = BOUND_ICON_START + crate::visual_assets::ICONS.len() as u32;
+const MEAL_SURFACE_START: u32 = BOUND_ICON_START
+    + (crate::visual_assets::ICONS.len() + crate::visual_assets::LARGE_ICONS.len()) as u32;
 pub(crate) const CHARACTER_MODEL_START: u32 =
     MEAL_SURFACE_START + crate::visual_assets::MEAL_SURFACES.len() as u32;
 pub const PLAYER_SKIN_START: u32 = CHARACTER_MODEL_START + crate::character_assets::LAYERS;
@@ -528,11 +532,43 @@ pub fn item_tile(item: Item) -> Option<u32> {
         .position(|&(entry, _, _)| item == entry)
         .map(|index| ITEM_START + index as u32)
         .or_else(|| {
-            crate::visual_assets::ICONS
-                .iter()
-                .position(|&(entry, _)| entry == item)
+            bound_icon_items()
+                .position(|entry| entry == item)
                 .map(|index| BOUND_ICON_START + index as u32)
         })
+}
+
+pub(crate) fn bound_icon_items() -> impl Iterator<Item = Item> {
+    crate::visual_assets::ICONS
+        .iter()
+        .map(|&(item, _)| item)
+        .chain(
+            crate::visual_assets::LARGE_ICONS
+                .iter()
+                .map(|&(item, _)| item),
+        )
+}
+
+pub(crate) fn is_item_icon_layer(layer: u32) -> bool {
+    (ITEM_START..CROP_START).contains(&layer)
+        || (BOUND_ICON_START..MEAL_SURFACE_START).contains(&layer)
+}
+
+pub(crate) fn default_large_icons() -> LargeIcons {
+    crate::visual_assets::LARGE_ICONS
+        .iter()
+        .map(|&(item, rgba)| (item_tile(item).expect("bound item layer"), Box::new(*rgba)))
+        .collect()
+}
+
+pub(crate) fn large_icon_or<'a>(
+    large_icons: &'a LargeIcons,
+    layer: u32,
+    base: &'a [u8],
+) -> &'a [u8] {
+    large_icons
+        .get(&layer)
+        .map_or(base, |image| image.as_slice())
 }
 
 pub fn item_sprite(item: Item) -> Option<u32> {
@@ -566,14 +602,14 @@ pub(crate) fn stack_preview_block(stack: Stack) -> Option<BlockState> {
 
 pub(crate) fn validate_inventory_visuals() -> Result<(), Box<dyn std::error::Error>> {
     let atlas = crate::resource_pack::PackSource::load_default()?;
-    let missing = missing_inventory_visuals(&atlas.pixels);
+    let missing = missing_inventory_visuals(&atlas.pixels, &atlas.large_icons);
     if !missing.is_empty() {
         return Err(format!("Missing inventory icon or model: {}", missing.join(", ")).into());
     }
     Ok(())
 }
 
-fn missing_inventory_visuals(pixels: &[u8]) -> Vec<&'static str> {
+fn missing_inventory_visuals(pixels: &[u8], large_icons: &LargeIcons) -> Vec<&'static str> {
     Item::ALL
         .iter()
         .copied()
@@ -581,9 +617,11 @@ fn missing_inventory_visuals(pixels: &[u8]) -> Vec<&'static str> {
             let stack = Stack::new(item, 1);
             let available = if let Some(layer) = inventory_sprite(stack) {
                 let start = layer as usize * TILE_BYTES;
-                pixels
-                    .get(start..start + TILE_BYTES)
-                    .is_some_and(|tile| tile.chunks_exact(4).any(|rgba| rgba[3] != 0))
+                pixels.get(start..start + TILE_BYTES).is_some_and(|tile| {
+                    large_icon_or(large_icons, layer, tile)
+                        .chunks_exact(4)
+                        .any(|rgba| rgba[3] != 0)
+                })
             } else {
                 item_preview_block(item).is_some()
             };
@@ -1718,10 +1756,13 @@ mod tests {
     #[test]
     fn inventory_visual_check_detects_a_missing_icon() {
         let mut atlas = crate::resource_pack::PackSource::load_default().unwrap();
-        assert!(missing_inventory_visuals(&atlas.pixels).is_empty());
+        assert!(missing_inventory_visuals(&atlas.pixels, &atlas.large_icons).is_empty());
         let start = item_sprite(Item::Bread).unwrap() as usize * TILE_BYTES;
         atlas.pixels[start..start + TILE_BYTES].fill(0);
-        assert!(missing_inventory_visuals(&atlas.pixels).contains(&Item::Bread.id()));
+        assert!(
+            missing_inventory_visuals(&atlas.pixels, &atlas.large_icons)
+                .contains(&Item::Bread.id())
+        );
     }
 
     #[test]

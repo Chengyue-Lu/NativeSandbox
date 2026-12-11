@@ -3081,8 +3081,8 @@ const BOARD_FOOD: [content::Item; 2] = [content::Item::Fish, content::Item::Bone
 pub(crate) struct MountedFoodMeshes(Vec<(content::Item, Vec<Vertex>)>);
 
 impl MountedFoodMeshes {
-    pub(crate) fn from_pixels(pixels: &[u8]) -> Self {
-        use crate::materials::{TILE_BYTES, item_sprite};
+    pub(crate) fn from_pixels(pixels: &[u8], large_icons: &crate::materials::LargeIcons) -> Self {
+        use crate::materials::{TILE_BYTES, item_sprite, large_icon_or};
 
         let mut models = Vec::new();
         for item in BOARD_FOOD
@@ -3096,32 +3096,35 @@ impl MountedFoodMeshes {
                 continue;
             };
             let start = layer as usize * TILE_BYTES;
-            let vertices = crate::actor::extrude_sprite(layer, &pixels[start..start + TILE_BYTES])
-                .into_iter()
-                .flat_map(|face| {
-                    let [a, b, c, _] = face.points;
-                    let light = if face.normal.z > 0.0 { 1.0 } else { 0.75 };
-                    let indices = if (b - a).cross(c - a).dot(face.normal) < 0.0 {
-                        [0, 2, 1, 2, 3, 1]
-                    } else {
-                        crate::actor::TRIANGLES
-                    };
-                    indices.map(|index| {
-                        let p = face.points[index];
-                        Vertex {
-                            position: [
-                                0.425 + p.x * 0.59,
-                                1.5 / 16.0 + 0.006 + p.z,
-                                0.495 - p.y * 0.61,
-                            ],
-                            light,
-                            uv: face.uv[index],
-                            layer: face.tile,
-                            light_levels: 0,
-                        }
-                    })
+            let vertices = crate::actor::extrude_sprite(
+                layer,
+                large_icon_or(large_icons, layer, &pixels[start..start + TILE_BYTES]),
+            )
+            .into_iter()
+            .flat_map(|face| {
+                let [a, b, c, _] = face.points;
+                let light = if face.normal.z > 0.0 { 1.0 } else { 0.75 };
+                let indices = if (b - a).cross(c - a).dot(face.normal) < 0.0 {
+                    [0, 2, 1, 2, 3, 1]
+                } else {
+                    crate::actor::TRIANGLES
+                };
+                indices.map(|index| {
+                    let p = face.points[index];
+                    Vertex {
+                        position: [
+                            0.425 + p.x * 0.59,
+                            1.5 / 16.0 + 0.006 + p.z,
+                            0.495 - p.y * 0.61,
+                        ],
+                        light,
+                        uv: face.uv[index],
+                        layer: face.tile,
+                        light_levels: 0,
+                    }
                 })
-                .collect();
+            })
+            .collect();
             models.push((item, vertices));
         }
         Self(models)
@@ -3551,7 +3554,10 @@ mod tests {
 
     #[test]
     fn cutting_board_food_has_one_pixel_thickness_and_contour_sides() {
-        let food = MountedFoodMeshes::from_pixels(&crate::materials::default_pixels());
+        let food = MountedFoodMeshes::from_pixels(
+            &crate::materials::default_pixels(),
+            &crate::materials::default_large_icons(),
+        );
         for item in BOARD_FOOD {
             let vertices = food.get(item);
             let bottom = 1.0 / 16.0 + 0.006;
@@ -3574,9 +3580,19 @@ mod tests {
         let tile = &mut pixels[start..start + crate::materials::TILE_BYTES];
         tile.fill(0);
         tile[3] = 255;
-        assert_eq!(MountedFoodMeshes::from_pixels(&pixels).get(item).len(), 36);
+        assert_eq!(
+            MountedFoodMeshes::from_pixels(&pixels, &crate::materials::LargeIcons::new())
+                .get(item)
+                .len(),
+            36
+        );
         pixels[start + 7] = 255;
-        assert_eq!(MountedFoodMeshes::from_pixels(&pixels).get(item).len(), 48);
+        assert_eq!(
+            MountedFoodMeshes::from_pixels(&pixels, &crate::materials::LargeIcons::new())
+                .get(item)
+                .len(),
+            48
+        );
     }
 
     #[test]
