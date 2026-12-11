@@ -1,7 +1,7 @@
 use engine_core::{
     CraftingStation, Game, SmelterModule,
     content::Item,
-    guide::{self, CampStation, Entry, Grid, Method, Part, Phase, Role, Variant},
+    guide::{self, CampStation, Entry, Grid, KilnBatch, Method, Part, Phase, Role, Variant},
 };
 use winit::dpi::PhysicalPosition;
 
@@ -393,10 +393,13 @@ impl Lookup {
             });
             let mut groups: Vec<Vec<(usize, &Entry)>> = Vec::new();
             for (index, rule) in rules {
-                if let Some(group) = groups
-                    .iter_mut()
-                    .find(|group| group[0].1.shares_grid_family(rule))
-                {
+                if let Some(group) = groups.iter_mut().find(|group| {
+                    let first = group[0].1;
+                    first.shares_grid_family(rule)
+                        || first.kiln_batch.is_some()
+                            && first.kiln_batch == rule.kiln_batch
+                            && first.source == rule.source
+                }) {
                     group.push((index, rule));
                 } else {
                     groups.push(vec![(index, rule)]);
@@ -409,7 +412,13 @@ impl Lookup {
             for group in groups {
                 let (index, rule) = group[0];
                 let expanded = page.expanded == Some(index);
-                let title = if group.len() > 1 {
+                let title = if let Some(batch) = rule.kiln_batch {
+                    match batch {
+                        KilnBatch::Pottery => "烧制陶器",
+                        KilnBatch::Bricks => "烧制砖块",
+                    }
+                    .into()
+                } else if group.len() > 1 {
                     let output = rule
                         .parts
                         .iter()
@@ -432,7 +441,8 @@ impl Lookup {
                     .copied();
                 rows.push(Row::Rule(index, title, expanded, icon));
                 if !expanded
-                    && (group.len() > 1
+                    && (rule.kiln_batch.is_some()
+                        || group.len() > 1
                         || !rule.variants.is_empty()
                         || rule
                             .parts
@@ -440,28 +450,49 @@ impl Lookup {
                             .any(|part| part.role == Role::Input && part.items.len() > 1))
                 {
                     let mut previews = Vec::new();
-                    for item in group
-                        .iter()
-                        .flat_map(|(_, entry)| {
-                            entry
-                                .parts
-                                .iter()
-                                .filter(|p| matches!(p.role, Role::Input | Role::Tool))
-                                .flat_map(|p| p.items.iter().copied())
-                        })
-                        .chain(
-                            rule.variants
-                                .iter()
-                                .filter_map(|variant| variant.input.first().copied()),
-                        )
-                    {
-                        if !previews.contains(&item) {
-                            previews.push(item);
+                    if rule.kiln_batch.is_some() {
+                        for role in [Role::Input, Role::Fuel] {
+                            for (_, batch) in &group {
+                                if let Some(item) = batch
+                                    .parts
+                                    .iter()
+                                    .find(|part| part.role == role)
+                                    .and_then(|part| part.items.first())
+                                    .copied()
+                                    && !previews.contains(&item)
+                                {
+                                    previews.push(item);
+                                }
+                            }
+                        }
+                    } else {
+                        for item in group
+                            .iter()
+                            .flat_map(|(_, entry)| {
+                                entry
+                                    .parts
+                                    .iter()
+                                    .filter(|p| matches!(p.role, Role::Input | Role::Tool))
+                                    .flat_map(|p| p.items.iter().copied())
+                            })
+                            .chain(
+                                rule.variants
+                                    .iter()
+                                    .filter_map(|variant| variant.input.first().copied()),
+                            )
+                        {
+                            if !previews.contains(&item) {
+                                previews.push(item);
+                            }
                         }
                     }
                     rows.push(Row::Preview(index, previews));
                 }
                 if page.expanded == Some(index) {
+                    if rule.kiln_batch.is_some() {
+                        kiln_rows(&mut rows, &group, text_width, note_scale);
+                        continue;
+                    }
                     if group.len() > 1 {
                         if let Some(id) = group
                             .iter()
@@ -702,6 +733,36 @@ impl Lookup {
                             );
                         }
                     }
+                    Row::Batch(input, output) => {
+                        let gap = 7.0 * s;
+                        let cell = (inner - gap) * 0.5;
+                        view.add([x + cell, y, gap, height], Face::Arrow, None);
+                        for (left, part) in [(x, input), (x + cell + gap, output)] {
+                            let Some(&item) = part.items.first() else {
+                                continue;
+                            };
+                            let action = Some(Action::Item(item));
+                            let count = (part.count > 1).then(|| format!("×{}", part.count));
+                            let count_width =
+                                count.as_deref().map_or(0.0, |label| advance(label, s));
+                            let icon_width = (cell - count_width - s).clamp(4.0 * s, 10.0 * s);
+                            view.add([left, y, icon_width, height], Face::Icon(item), action);
+                            if cell >= 28.0 * s {
+                                view.add(
+                                    [left + 11.0 * s, y, cell - 11.0 * s - count_width, height],
+                                    Face::Text(item_name(item).into(), TEXT),
+                                    action,
+                                );
+                            }
+                            if let Some(count) = count {
+                                view.add(
+                                    [left + cell - count_width, y, count_width, height],
+                                    Face::Text(count, TEXT),
+                                    action,
+                                );
+                            }
+                        }
+                    }
                     Row::Fill(id) => view.add(
                         [x, y, inner, height - s],
                         Face::Button("填充配方".into(), false),
@@ -756,8 +817,8 @@ impl Lookup {
                             Face::Icon(item),
                             action,
                         );
-                        let show_count = count > 1;
-                        let count_width = if show_count { 10.0 * s } else { 0.0 };
+                        let count = (count > 1).then(|| count.to_string());
+                        let count_width = count.as_deref().map_or(0.0, |label| advance(label, s));
                         view.add(
                             [
                                 x + 15.0 * s,
@@ -775,10 +836,10 @@ impl Lookup {
                             ),
                             action,
                         );
-                        if show_count {
+                        if let Some(count) = count {
                             view.add(
                                 [x + inner - count_width, y + s, count_width, 11.0 * s],
-                                Face::Text(count.to_string(), MUTED),
+                                Face::Text(count, MUTED),
                                 action,
                             );
                         }
@@ -946,6 +1007,100 @@ fn rule_name(title: &'static str) -> &'static str {
     }
 }
 
+fn kiln_rows<'a>(rows: &mut Vec<Row<'a>>, group: &[(usize, &'a Entry)], width: f32, scale: f32) {
+    let first = group[0].1;
+    let common_cool = first.phases.iter().copied().find(|phase| {
+        matches!(phase, Phase::Cool { .. })
+            && group.iter().all(|(_, rule)| rule.phases.contains(phase))
+    });
+    let part = |rule: &'a Entry, role| {
+        rule.parts
+            .iter()
+            .find(|part| part.role == role)
+            .expect("kiln batch part")
+    };
+    for batch in group.chunk_by(|(_, lhs), (_, rhs)| {
+        part(lhs, Role::Input) == part(rhs, Role::Input)
+            && part(lhs, Role::Product) == part(rhs, Role::Product)
+    }) {
+        let rule = batch[0].1;
+        rows.push(Row::Batch(
+            part(rule, Role::Input),
+            part(rule, Role::Product),
+        ));
+        for alternatives in batch.chunk_by(|(_, lhs), (_, rhs)| {
+            part(lhs, Role::Fuel).count == part(rhs, Role::Fuel).count && lhs.phases == rhs.phases
+        }) {
+            let rule = alternatives[0].1;
+            let fuels: Vec<_> = alternatives
+                .iter()
+                .map(|(_, entry)| {
+                    let fuel = part(entry, Role::Fuel);
+                    if fuel.items.len() > 1 {
+                        "原木"
+                    } else {
+                        item_name(fuel.items[0])
+                    }
+                })
+                .collect();
+            let mut condition = format!("{} ×{}", fuels.join("或"), part(rule, Role::Fuel).count);
+            for &phase in &rule.phases {
+                if Some(phase) != common_cool {
+                    condition.push_str(" / ");
+                    match phase {
+                        Phase::Hold {
+                            seconds,
+                            min_celsius,
+                        } => {
+                            let stage = firing_stage(min_celsius);
+                            condition.push_str(&format!("{stage} {seconds}秒"));
+                        }
+                        _ => condition.push_str(&phase_label(phase)),
+                    }
+                }
+            }
+            rows.extend(wrap(&condition, width, scale).into_iter().map(Row::Note));
+        }
+    }
+    if let Some(cool) = common_cool {
+        rows.extend(
+            wrap(&phase_label(cool), width, scale)
+                .into_iter()
+                .map(Row::Note),
+        );
+    }
+    rows.push(Row::Category("共用条件"));
+    // The leading input is the unfired piece. Remaining non-fuel requirements are shared.
+    for part in first
+        .parts
+        .iter()
+        .skip(1)
+        .filter(|part| !matches!(part.role, Role::Product | Role::Fuel))
+    {
+        for (index, &item) in part.items.iter().enumerate() {
+            rows.push(Row::Item(item, index != 0, part.count));
+        }
+    }
+    let mut fuels = Vec::new();
+    let mut notes = Vec::new();
+    for (_, rule) in group {
+        if !rule.note.is_empty() && !notes.contains(&rule.note) {
+            notes.push(rule.note);
+        }
+        for part in rule.parts.iter().filter(|part| part.role == Role::Fuel) {
+            if !fuels.contains(&part) {
+                fuels.push(part);
+                for (index, &item) in part.items.iter().enumerate() {
+                    rows.push(Row::Item(item, index != 0, part.count));
+                }
+            }
+        }
+    }
+    for note in notes {
+        rows.extend(wrap(note, width, scale).into_iter().map(Row::Note));
+    }
+}
+
 fn grid_options(group: &[(usize, &Entry)]) -> Vec<Vec<Part>> {
     let mut options: Vec<Vec<Part>> = Vec::new();
     for (_, entry) in group {
@@ -1000,7 +1155,9 @@ fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
     let Topic::Item(focus) = topic else {
         return title.into();
     };
-    if !rule.variants.is_empty() {
+    if !rule.variants.is_empty()
+        || matches!(rule.title, "Set the kiln walls" | "Repair a kiln wall")
+    {
         return title.into();
     }
     let product = rule.parts.iter().find(|part| {
@@ -1025,6 +1182,14 @@ fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
     }
 }
 
+fn firing_stage(min_celsius: u16) -> &'static str {
+    if min_celsius >= 800 {
+        "高温档"
+    } else {
+        "烧成档"
+    }
+}
+
 fn phase_label(phase: Phase) -> String {
     match phase {
         Phase::AirDry { seconds } => format!("阴干 {seconds} 秒"),
@@ -1034,11 +1199,7 @@ fn phase_label(phase: Phase) -> String {
             seconds,
             min_celsius,
         } => {
-            let stage = if min_celsius >= 800 {
-                "高温档"
-            } else {
-                "烧成温档"
-            };
+            let stage = firing_stage(min_celsius);
             format!("{stage}保温 {seconds} 秒")
         }
         Phase::Cool { .. } => "冷却到可操作后继续".into(),
@@ -1061,6 +1222,12 @@ fn item_name(item: Item) -> &'static str {
         .iter()
         .find(|entry| entry.item == item)
         .map_or(item.label(), |entry| entry.name)
+}
+
+fn advance(text: &str, scale: f32) -> f32 {
+    text.chars()
+        .map(|letter| font::interface(scale, letter).advance)
+        .sum()
 }
 
 fn break_between(left: char, right: char) -> bool {
@@ -1112,6 +1279,7 @@ enum Row<'a> {
     Rule(usize, String, bool, Option<Item>),
     Preview(usize, Vec<Item>),
     GridOption(Vec<Part>),
+    Batch(&'a Part, &'a Part),
     Fill(usize),
     Variant(&'a Variant),
     Grid(Grid),
@@ -1131,6 +1299,7 @@ impl Row<'_> {
             Self::Item(..)
             | Self::Text(..)
             | Self::Variant(_)
+            | Self::Batch(..)
             | Self::Preview(..)
             | Self::GridOption(_) => 12.0,
         };
@@ -1428,6 +1597,76 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kiln_firing_groups_keep_fuel_and_batch_details_after_lookup_filtering() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        lookup.open(Item::FireDrill, Tab::Uses);
+        lookup.page.as_mut().unwrap().expanded = None;
+        let view = lookup
+            .view(
+                Placement::new([1855.0, 1190.0], 4.0),
+                CraftingStation::Player,
+            )
+            .unwrap();
+        let titles: Vec<_> = view
+            .widgets
+            .iter()
+            .filter_map(|widget| match &widget.face {
+                Face::Rule(title, ..) => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        for expected in ["窑壁定型", "修补窑壁", "烧制陶器", "烧制砖块"] {
+            assert_eq!(
+                titles.iter().filter(|&&title| title == expected).count(),
+                1,
+                "{expected}"
+            );
+        }
+
+        let select = |label, item, tab| {
+            lookup
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, rule)| {
+                    rule.kiln_batch == Some(label) && Lookup::matches(rule, Topic::Item(item), tab)
+                })
+                .collect::<Vec<_>>()
+        };
+        let jar = select(KilnBatch::Pottery, Item::CeramicJar, Tab::Obtain);
+        assert_eq!(jar.len(), 2);
+        let mut rows = Vec::new();
+        kiln_rows(&mut rows, &jar, 500.0, 4.0);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| matches!(row, Row::Batch(_, _)))
+                .count(),
+            1
+        );
+        assert!(
+            rows.iter().any(
+                |row| matches!(row, Row::Note(text) if text == "原木或木炭 ×3 / 烧成档 300秒")
+            )
+        );
+
+        let refractory = select(KilnBatch::Bricks, Item::Charcoal, Tab::Uses);
+        assert_eq!(refractory.len(), 1);
+        let mut rows = Vec::new();
+        kiln_rows(&mut rows, &refractory, 500.0, 4.0);
+        assert!(
+            rows.iter()
+                .any(|row| matches!(row, Row::Batch(input, output)
+            if input.items == [Item::DryBrick] && input.count == 2
+                && output.items == [Item::RefractoryBrick] && output.count == 2))
+        );
+        assert!(
+            rows.iter()
+                .any(|row| matches!(row, Row::Note(text) if text == "木炭 ×3 / 高温档 330秒"))
+        );
+    }
 
     #[test]
     fn workbench_acquisition_has_one_carving_card_with_both_log_options() {

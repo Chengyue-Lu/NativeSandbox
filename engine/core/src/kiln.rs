@@ -1127,7 +1127,7 @@ mod tests {
 }
 
 pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
-    use crate::guide::{Entry, Method::Processing, Part, Phase, Role::*};
+    use crate::guide::{Entry, KilnBatch, Method::Processing, Part, Phase, Role::*};
     const SOURCE: &str = "kiln.rs";
     let tinder = Part::options(Input, TINDER, 1);
     let drill = Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1);
@@ -1221,13 +1221,18 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             SOURCE,
             vec![
                 Part::one(Input, input, quantity),
-                Part::one(Station, Item::FiredAdobe, 5),
+                Part::one(Station, Item::FiredAdobe, SHELL_BLOCKS as u16),
                 tinder.clone(),
                 drill.clone(),
                 fuel,
                 Part::one(Product, output, quantity),
             ],
         );
+        entry.kiln_batch = Some(if brick {
+            KilnBatch::Bricks
+        } else {
+            KilnBatch::Pottery
+        });
         entry.phases = vec![
             Phase::Hold {
                 seconds: firing_duration(Some(input), refractory),

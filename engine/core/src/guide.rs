@@ -96,10 +96,17 @@ pub struct Variant {
     pub ticks: u16,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KilnBatch {
+    Pottery,
+    Bricks,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub method: Method,
     pub title: &'static str,
+    pub kiln_batch: Option<KilnBatch>,
     pub parts: Vec<Part>,
     pub grid: Option<Grid>,
     pub transfer: Option<usize>,
@@ -155,6 +162,7 @@ impl Entry {
         Self {
             method,
             title,
+            kiln_batch: None,
             parts,
             grid: None,
             transfer: None,
