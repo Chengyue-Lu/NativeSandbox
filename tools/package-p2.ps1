@@ -43,6 +43,9 @@ try {
     $env:MC_PIXEL_CHECK_PROFILE = if ($StoneAgeDemo) { 't0' } else { 'dev' }
     cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --release --locked --target $architecture -p engine-client
     if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed' }
+    $client = Join-Path $workspace "target\$architecture\release\engine-client.exe"
+    & $client --check-item-visuals
+    if ($LASTEXITCODE -ne 0) { throw 'Inventory visual validation failed' }
 
     $dependencyTree = @(cargo tree --locked --target $architecture -p engine-client -e normal,build --prefix none --format '{p}')
     if ($LASTEXITCODE -ne 0) { throw 'Could not resolve Windows dependency notices' }
@@ -53,7 +56,7 @@ try {
     } | Sort-Object -Unique
 
     $null = New-Item -ItemType Directory -Path $notices, $destination -Force
-    Copy-Item -LiteralPath (Join-Path $workspace "target\$architecture\release\engine-client.exe") -Destination $package
+    Copy-Item -LiteralPath $client -Destination $package
 
     @"
 @echo off

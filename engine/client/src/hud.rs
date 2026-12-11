@@ -2392,7 +2392,7 @@ impl Canvas {
         let pos = [x + (w - size) * 0.5, y + (h - size) * 0.5];
         if let Some(tile) = crate::materials::item_sprite(item) {
             self.quad([pos[0], pos[1], size, size], [1.0; 4], tile);
-        } else if let Some(state) = item.block() {
+        } else if let Some(state) = crate::materials::item_preview_block(item) {
             self.block_icon([pos[0], pos[1], size], state);
         } else {
             self.catalog_text(
@@ -2787,21 +2787,14 @@ impl Canvas {
         use glam::Vec3;
         static CHEST: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static FARM_TABLE: OnceLock<Vec<HudVertex>> = OnceLock::new();
-        static KILN_CORE: OnceLock<Vec<HudVertex>> = OnceLock::new();
+        const BLOCK_STATES: usize = engine_core::content::LAST_BLOCK as usize + 1;
+        static BOUND_ICONS: [OnceLock<Vec<HudVertex>>; BLOCK_STATES] =
+            [const { OnceLock::new() }; BLOCK_STATES];
         static CUTTING_BOARD: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static STONE_MORTAR: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static FENCE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static GATE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         match state {
-            engine_core::content::KILN_CORE => {
-                self.custom_block_icon(
-                    [x, y, size],
-                    || crate::mesh::kiln_core_model(state),
-                    1.0,
-                    &KILN_CORE,
-                );
-                return;
-            }
             engine_core::content::WOOD_FENCE => {
                 self.custom_block_icon(
                     [x, y, size],
@@ -2857,8 +2850,24 @@ impl Canvas {
             }
             _ => {}
         }
-        let rotation = Self::icon_rotation();
         let height = engine_core::content::vertical_bounds(state)[1];
+        if crate::visual_assets::world_model(state).is_some() {
+            self.custom_block_icon(
+                [x, y, size],
+                || {
+                    crate::mesh::bound_model_or_box(
+                        state,
+                        crate::materials::face_layer(state, 0),
+                        [0.0; 3],
+                        [1.0, height, 1.0],
+                    )
+                },
+                height,
+                &BOUND_ICONS[state as usize],
+            );
+            return;
+        }
+        let rotation = Self::icon_rotation();
         let quad = UnorientedQuad {
             minimum: [0; 3],
             width: 1,
@@ -3061,7 +3070,7 @@ impl Canvas {
         let icon_start = self.vertices.len();
         if let Some(tile) = crate::materials::stack_sprite(stack) {
             self.quad([left, top, size, size], [1.0; 4], tile);
-        } else if let Some(state) = stack.item.block() {
+        } else if let Some(state) = crate::materials::item_preview_block(stack.item) {
             self.block_icon([left, top, size], state);
         } else {
             let count = ((w - 3.0) / (8.0 * self.scale)) as usize;

@@ -4133,6 +4133,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return control::run_cli(std::env::args_os().skip(2)).map_err(Into::into);
     }
+    if std::env::args_os().len() == 2
+        && std::env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == "--check-item-visuals")
+    {
+        materials::validate_inventory_visuals()?;
+        println!("Inventory visuals verified");
+        return Ok(());
+    }
     if std::env::args_os().len() == 1 {
         return launcher::run(false);
     }

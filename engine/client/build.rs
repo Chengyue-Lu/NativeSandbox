@@ -28,7 +28,8 @@ const T0_MODELED_STATES: &[u32] = &[
     CAMPFIRE_RACK,
     CAMPFIRE_RACK_LIT,
 ];
-const T0_ITEM_ICONS: &[Item] = &[
+const T0_ITEM_VISUALS: &[Item] = &[
+    Item::KilnCore,
     Item::Cup,
     Item::WaterCup,
     Item::BoiledWaterCup,
@@ -266,7 +267,19 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         let id = block_name(state).expect("placed cup has a registry ID");
         [(id, "world_model"), (id, "world_texture")]
     });
-    let icons_required = T0_ITEM_ICONS.iter().map(|&item| (item.id(), "icon"));
+    for &item in T0_ITEM_VISUALS {
+        let id = item.id();
+        let has_model = valid.contains(&(id, "world_model"))
+            || item
+                .block()
+                .and_then(block_name)
+                .is_some_and(|block| valid.contains(&(block, "world_model")));
+        if !valid.contains(&(id, "icon")) && !has_model {
+            let message = format!("Required T0 item {id} needs an icon or an inventory model");
+            println!("cargo:warning={message}");
+            missing.push(message);
+        }
+    }
     let cutting_board = [(
         block_name(CUTTING_BOARD).expect("cutting board has a block ID"),
         "world_model",
@@ -276,8 +289,8 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         [(id, "world_model"), (id, "world_texture")]
     });
     let dried = [(block_name(DRY_ADOBE).unwrap(), "world_texture")];
-    for (id, role) in icons_required
-        .chain(cutting_board)
+    for (id, role) in cutting_board
+        .into_iter()
         .chain(placed_cups)
         .chain(modeled)
         .chain(dried)

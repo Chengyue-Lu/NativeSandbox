@@ -538,6 +538,39 @@ pub fn item_sprite(item: Item) -> Option<u32> {
     })
 }
 
+pub(crate) fn item_preview_block(item: Item) -> Option<BlockState> {
+    block_state(item.id())
+        .filter(|&state| crate::visual_assets::world_model(state).is_some())
+        .or_else(|| item.block())
+}
+
+pub(crate) fn validate_inventory_visuals() -> Result<(), Box<dyn std::error::Error>> {
+    let atlas = crate::resource_pack::PackSource::load_default()?;
+    let missing = missing_inventory_visuals(&atlas.pixels);
+    if !missing.is_empty() {
+        return Err(format!("Missing inventory icon or model: {}", missing.join(", ")).into());
+    }
+    Ok(())
+}
+
+fn missing_inventory_visuals(pixels: &[u8]) -> Vec<&'static str> {
+    Item::ALL
+        .iter()
+        .copied()
+        .filter_map(|item| {
+            let available = if let Some(layer) = item_sprite(item) {
+                let start = layer as usize * TILE_BYTES;
+                pixels
+                    .get(start..start + TILE_BYTES)
+                    .is_some_and(|tile| tile.chunks_exact(4).any(|rgba| rgba[3] != 0))
+            } else {
+                item_preview_block(item).is_some()
+            };
+            (!available).then_some(item.id())
+        })
+        .collect()
+}
+
 pub fn seed_layer(crop: CropKind) -> u32 {
     if crop == CropKind::Wheat {
         item_tile(Item::Seeds).expect("wheat seed tile")
@@ -1618,6 +1651,15 @@ mod tests {
         assert!(tile(&edited, LEAVES, 0).chunks_exact(4).any(|p| p[3] == 0));
         assert!(parse_pixels(br#"{"sandbox:log":{"left":[1,2,3]}}"#).is_err());
         assert!(parse_pixels(br#"{"sandbox:unknown":{"top":[1,2,3]}}"#).is_err());
+    }
+
+    #[test]
+    fn inventory_visual_check_detects_a_missing_icon() {
+        let mut atlas = crate::resource_pack::PackSource::load_default().unwrap();
+        assert!(missing_inventory_visuals(&atlas.pixels).is_empty());
+        let start = item_sprite(Item::Bread).unwrap() as usize * TILE_BYTES;
+        atlas.pixels[start..start + TILE_BYTES].fill(0);
+        assert!(missing_inventory_visuals(&atlas.pixels).contains(&Item::Bread.id()));
     }
 
     #[test]

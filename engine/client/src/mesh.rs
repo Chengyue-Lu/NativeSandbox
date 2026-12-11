@@ -2613,7 +2613,12 @@ pub(crate) fn stone_mortar_model() -> &'static [Vertex] {
     })
 }
 
-fn bound_model_or_box(state: BlockState, layer: u32, min: [f32; 3], max: [f32; 3]) -> Vec<Vertex> {
+pub(crate) fn bound_model_or_box(
+    state: BlockState,
+    layer: u32,
+    min: [f32; 3],
+    max: [f32; 3],
+) -> Vec<Vertex> {
     if let Some(model) = crate::visual_assets::world_model(state)
         .and_then(|source| serde_json::from_slice::<crate::block_model::BlockModel>(source).ok())
         .filter(crate::block_model::BlockModel::is_drawable)
@@ -2630,7 +2635,7 @@ fn bound_model_or_box(state: BlockState, layer: u32, min: [f32; 3], max: [f32; 3
     }
 }
 
-pub(crate) fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
+fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
     static MODELS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
     let index = ((phase - content::KILN_CORE) / 4) as usize;
     &MODELS.get_or_init(|| {
