@@ -1,3 +1,4 @@
+mod river_network;
 mod stone_age;
 pub(crate) use stone_age::stone_age_spawn;
 
@@ -38,6 +39,7 @@ pub(crate) enum Profile {
     Climate,
     CropPatches,
     MeadowCabbage,
+    RiverNetwork,
 }
 
 impl Profile {
@@ -59,13 +61,19 @@ impl Profile {
                 | Self::Climate
                 | Self::CropPatches
                 | Self::MeadowCabbage
+                | Self::RiverNetwork
         )
     }
 
     fn has_flora(self) -> bool {
         matches!(
             self,
-            Self::Flora | Self::Crops | Self::Climate | Self::CropPatches | Self::MeadowCabbage
+            Self::Flora
+                | Self::Crops
+                | Self::Climate
+                | Self::CropPatches
+                | Self::MeadowCabbage
+                | Self::RiverNetwork
         )
     }
 
@@ -74,13 +82,18 @@ impl Profile {
     }
 
     fn has_crop_patches(self) -> bool {
-        matches!(self, Self::CropPatches | Self::MeadowCabbage)
+        matches!(
+            self,
+            Self::CropPatches | Self::MeadowCabbage | Self::RiverNetwork
+        )
     }
 
     pub(crate) fn bounds(self) -> WorldBounds {
         let (radius, ceiling) = match self {
             Self::First => (2048, 79),
-            Self::Climate | Self::CropPatches | Self::MeadowCabbage => (4096, 191),
+            Self::Climate | Self::CropPatches | Self::MeadowCabbage | Self::RiverNetwork => {
+                (4096, 191)
+            }
             _ => (4096, 111),
         };
         WorldBounds::new(
@@ -93,7 +106,7 @@ impl Profile {
     pub(crate) fn surface_sections(self) -> std::ops::RangeInclusive<i32> {
         match self {
             Self::First => 1..=3,
-            Self::Climate | Self::CropPatches | Self::MeadowCabbage => 1..=10,
+            Self::Climate | Self::CropPatches | Self::MeadowCabbage | Self::RiverNetwork => 1..=10,
             _ => 1..=5,
         }
     }
@@ -101,7 +114,7 @@ impl Profile {
     pub(crate) fn ceiling_section(self) -> i32 {
         match self {
             Self::First => 4,
-            Self::Climate | Self::CropPatches | Self::MeadowCabbage => 11,
+            Self::Climate | Self::CropPatches | Self::MeadowCabbage | Self::RiverNetwork => 11,
             _ => 6,
         }
     }
@@ -234,7 +247,14 @@ fn first_column(seed: u64, x: i32, z: i32) -> Column {
     }
 }
 
-fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
+fn strip_river(
+    seed: u64,
+    profile: Profile,
+    x: i32,
+    z: i32,
+    upland: i32,
+    terrace: i32,
+) -> RiverTerrain {
     let rotate = |v: i32| (v * 181).div_euclid(256);
     let (across, along) = match hash(seed, 0, 0) & 3 {
         0 => (x, z),
@@ -260,30 +280,9 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
     let valley = offset.abs();
     let half_width = 3 + smooth_noise(river ^ 0xc513, 0, along, 145, 12);
     let side = if offset < 0 { 0x51b3 } else { 0xa7c5 };
-    let highland = (2 * smooth_noise(seed ^ 0x4092, x, z, 860, 101)
-        + smooth_noise(seed ^ 0x68ca, x, z, 382, 101))
-        / 3;
-    let terrace = (highland - 49).clamp(0, 20);
     let bank_width = 19 + smooth_noise(river ^ side, 0, along, 190, 37) + terrace / 3;
     let bed = RIVER_LEVEL - 2 - smooth_noise(river ^ 0xbe00, 0, along, 110, 5);
     let shoulder = (valley - half_width).clamp(0, bank_width);
-    let hilliness = 4 + smooth_noise(seed ^ 0x2aba, x, z, 740, 20);
-    let lowland = 29
-        + smooth_noise(seed ^ 0xde65, x, z, 410, 22)
-        + smooth_noise(seed ^ 0xa285, x, z, 78, 15) * hilliness / 20
-        + smooth_noise(seed ^ 0x5e29, x, z, 24, 5)
-        + (smooth_noise(seed ^ 0x19e3, x, z, 210, 23) - 13).max(0);
-    let highland_top =
-        69 + smooth_noise(seed ^ 0xabfe, x, z, 296, 13) + smooth_noise(seed ^ 0xaf03, x, z, 76, 5);
-    let mountain_rise = if profile.has_climate() {
-        let strength = (highland - 64).clamp(0, 25);
-        let ridge = 27 - (smooth_noise(seed ^ 0xcb03, x, z, 154, 55) - 27).abs();
-        let local_peaks = smooth_noise(seed ^ 0x579c, x, z, 40, 14);
-        strength * (ridge + 12 + local_peaks) / 16
-    } else {
-        0
-    };
-    let upland = (lowland * (20 - terrace) + highland_top * terrace) / 20 + mountain_rise;
     let relief = (upland - bed) * shoulder * (2 * bank_width - shoulder) / bank_width.pow(2);
     let canyon_top = bed + relief;
     let shelves = !matches!(profile, Profile::First | Profile::Varied);
@@ -332,9 +331,61 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
         top
     };
 
-    let landform = if floodplain {
+    let near_bank = shoulder < bank_width * 3 / 4;
+    RiverTerrain {
+        top,
+        distance: valley,
+        floodplain,
+        near_bank,
+        valley: near_bank && (!shelves || canyon_weight >= 5),
+        bank_slope: shoulder < bank_width,
+        steep_bank: (upland - bed) * 2 > bank_width * 3,
+        sediment_reach: true,
+    }
+}
+
+struct RiverTerrain {
+    top: i32,
+    distance: i32,
+    floodplain: bool,
+    near_bank: bool,
+    valley: bool,
+    bank_slope: bool,
+    steep_bank: bool,
+    sediment_reach: bool,
+}
+
+fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
+    let highland = (2 * smooth_noise(seed ^ 0x4092, x, z, 860, 101)
+        + smooth_noise(seed ^ 0x68ca, x, z, 382, 101))
+        / 3;
+    let terrace = (highland - 49).clamp(0, 20);
+    let hilliness = 4 + smooth_noise(seed ^ 0x2aba, x, z, 740, 20);
+    let lowland = 29
+        + smooth_noise(seed ^ 0xde65, x, z, 410, 22)
+        + smooth_noise(seed ^ 0xa285, x, z, 78, 15) * hilliness / 20
+        + smooth_noise(seed ^ 0x5e29, x, z, 24, 5)
+        + (smooth_noise(seed ^ 0x19e3, x, z, 210, 23) - 13).max(0);
+    let highland_top =
+        69 + smooth_noise(seed ^ 0xabfe, x, z, 296, 13) + smooth_noise(seed ^ 0xaf03, x, z, 76, 5);
+    let mountain_rise = if profile.has_climate() {
+        let strength = (highland - 64).clamp(0, 25);
+        let ridge = 27 - (smooth_noise(seed ^ 0xcb03, x, z, 154, 55) - 27).abs();
+        let local_peaks = smooth_noise(seed ^ 0x579c, x, z, 40, 14);
+        strength * (ridge + 12 + local_peaks) / 16
+    } else {
+        0
+    };
+    let upland = (lowland * (20 - terrace) + highland_top * terrace) / 20 + mountain_rise;
+    let river = if profile == Profile::RiverNetwork {
+        river_network::channel(seed, x, z, upland)
+    } else {
+        strip_river(seed, profile, x, z, upland, terrace)
+    };
+    let top = river.top;
+    let landform = if river.floodplain {
         Landform::Floodplain
-    } else if shoulder < bank_width * 3 / 4 && (!shelves || canyon_weight >= 5) {
+    } else if river.valley {
         Landform::Valley
     } else if mountain_rise > 0 && top >= 84 {
         Landform::Mountain
@@ -350,7 +401,7 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
     let heat = base_heat - (top - 46).max(0) / 2;
     let moisture =
         smooth_noise(seed ^ 0xdb73, x, z, 345, 61) + smooth_noise(seed ^ 0x3a5b, x, z, 108, 19);
-    let biome = if top <= RIVER_LEVEL + 5 && (floodplain || shoulder < bank_width * 3 / 4) {
+    let biome = if top <= RIVER_LEVEL + 5 && (river.floodplain || river.near_bank) {
         SurfaceBiome::Riverside
     } else if profile.has_climate() && top >= 112 {
         if base_heat < 45 {
@@ -376,9 +427,8 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
 
     let silt = smooth_noise(seed ^ 0x7ab5, x, z, 34, 13);
     let soil = smooth_noise(seed ^ 0xee3d, x, z, 62, 6);
-    let exposed =
-        !floodplain && shoulder < bank_width && (soil < 2 || (upland - bed) * 2 > bank_width * 3);
-    let sediment_line = if floodplain {
+    let exposed = !river.floodplain && river.bank_slope && (soil < 2 || river.steep_bank);
+    let sediment_line = if river.floodplain {
         RIVER_LEVEL + silt / 6
     } else {
         RIVER_LEVEL + 2 + silt / 4
@@ -404,7 +454,7 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
             GRAVEL
         };
         (sediment, 1 + (silt + clay) % 3)
-    } else if top <= sediment_line {
+    } else if river.sediment_reach && top <= sediment_line {
         (if silt < 7 { SAND } else { GRAVEL }, 1 + silt % 3)
     } else if biome == SurfaceBiome::Desert {
         (if soil <= 1 { GRAVEL } else { SAND }, 2 + soil)
@@ -427,7 +477,7 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
     let seam = tuff_top + thickness / 2 + smooth_noise(seed ^ 0x8ae5, x, z, 53, 7) - 3;
     Column {
         top,
-        valley,
+        valley: river.distance,
         seam,
         beds: Some(Beds {
             cover,
@@ -1017,7 +1067,7 @@ fn crop_site(seed: u64, profile: Profile, x: i32, z: i32) -> &'static [crate::Cr
     match local.beds.unwrap().biome {
         SurfaceBiome::Meadow if ground == GRASS => {
             if smooth_noise(seed ^ 0xb10a, x, z, 27, 25) >= 12 {
-                if profile == Profile::MeadowCabbage {
+                if matches!(profile, Profile::MeadowCabbage | Profile::RiverNetwork) {
                     &[Wheat, Wheat, Wheat, Bean, Strawberry, Cabbage]
                 } else {
                     &[Wheat, Wheat, Wheat, Bean, Strawberry]

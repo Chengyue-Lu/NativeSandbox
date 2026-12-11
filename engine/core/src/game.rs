@@ -274,7 +274,8 @@ const FLORA_GENERATOR_VERSION: u8 = 10;
 const WILD_CROPS_GENERATOR_VERSION: u8 = 11;
 const CLIMATE_GENERATOR_VERSION: u8 = 12;
 const GEOLOGY_GENERATOR_VERSION: u8 = 13;
-const STONE_AGE_GENERATOR_VERSION: u8 = 14;
+const MEADOW_CABBAGE_GENERATOR_VERSION: u8 = 14;
+const STONE_AGE_GENERATOR_VERSION: u8 = 15;
 
 impl StreamState {
     fn geology_profile(&self) -> Option<geology::Profile> {
@@ -291,7 +292,8 @@ impl StreamState {
             WILD_CROPS_GENERATOR_VERSION => Some(geology::Profile::Crops),
             CLIMATE_GENERATOR_VERSION => Some(geology::Profile::Climate),
             GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::CropPatches),
-            STONE_AGE_GENERATOR_VERSION => Some(geology::Profile::MeadowCabbage),
+            MEADOW_CABBAGE_GENERATOR_VERSION => Some(geology::Profile::MeadowCabbage),
+            STONE_AGE_GENERATOR_VERSION => Some(geology::Profile::RiverNetwork),
             _ => None,
         }
     }
@@ -607,7 +609,7 @@ impl Game {
     }
 
     pub fn stone_age_world(seed: u64) -> Self {
-        let profile = geology::Profile::MeadowCabbage;
+        let profile = geology::Profile::RiverNetwork;
         let mut game = Self::new_streaming_world(
             seed,
             STONE_AGE_GENERATOR_VERSION,
@@ -1442,6 +1444,7 @@ impl Game {
                 WILD_CROPS_GENERATOR_VERSION,
                 CLIMATE_GENERATOR_VERSION,
                 GEOLOGY_GENERATOR_VERSION,
+                MEADOW_CABBAGE_GENERATOR_VERSION,
                 STONE_AGE_GENERATOR_VERSION,
             ]
             .contains(&state.generator_version)

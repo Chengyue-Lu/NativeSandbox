@@ -4,8 +4,8 @@ use crate::{
     AIR, BlockPosition, BlockState, CropKind, DenseSection, Player, SectionPosition,
     SectionStorage,
     content::{
-        BIRCH_LOG, CLAY, DIRT, FERN, GRASS, GRAVEL, LOG, SAND, SNOW, SPRING, WILD_GRASS, is_leaves,
-        is_solid,
+        BIRCH_LOG, CLAY, COARSE_DIRT, DIRT, FERN, GRASS, GRAVEL, LOG, SAND, SNOW, SPRING,
+        WILD_GRASS, is_leaves, is_plant, is_solid,
     },
     crop_stage_for_block, is_wild_crop,
 };
@@ -20,43 +20,21 @@ pub(crate) fn stone_age_spawn(seed: u64, profile: Profile) -> Player {
     let original = spawn(seed, profile);
     let [x, _, z] = original.feet.map(|v| v.floor() as i32);
     let mut survey = Survey::new(seed, profile);
-    if survey.close_to_water([x, z])
-        && let Some(bank) = survey.supplied_from([x, z])
-    {
-        return player_at(seed, profile, x, z, survey.column([x, z]).top, Some(bank));
+    let camp = if survey.close_to_water([x, z]) {
+        survey.supplied_from([x, z]).map(|bank| ([x, z], bank))
+    } else {
+        None
     }
-
-    // Test the closest promising shelf first. The coarse search only proposes start cells.
-    let mut candidates = Vec::new();
-    for dz in (-768..=768).step_by(16) {
-        for dx in (-768..=768).step_by(16) {
-            let site = [x + dx, z + dz];
-            let local = survey.column(site);
-            if (RIVER_LEVEL..=RIVER_LEVEL + 8).contains(&local.top)
-                && matches!(local.block(local.top), GRASS | SAND | GRAVEL)
-            {
-                candidates.push((dx * dx + dz * dz, site));
-            }
-        }
-    }
-    candidates.sort_unstable();
-    let mut tested = HashMap::<_, u8>::new();
-    let distinct_banks = candidates.into_iter().filter(|&(_, [x, z])| {
-        let count = tested
-            .entry([x.div_euclid(64), z.div_euclid(64)])
-            .or_default();
-        if *count == 3 {
-            return false;
-        }
-        *count += 1;
-        true
-    });
-    for (_, site @ [x, z]) in distinct_banks.take(72) {
-        if let Some(bank) = survey.supplied_from(site) {
-            return player_at(seed, profile, x, z, survey.column(site).top, Some(bank));
-        }
-    }
-    original
+    .or_else(|| survey.find_camp([x, z]));
+    let Some((site, bank)) = camp else {
+        return original;
+    };
+    let ([x, z], bank) = if profile == Profile::RiverNetwork {
+        survey.camp_near_leather(site).unwrap_or((site, bank))
+    } else {
+        (site, bank)
+    };
+    player_at(seed, profile, x, z, survey.column([x, z]).top, Some(bank))
 }
 
 struct Survey {
@@ -103,6 +81,85 @@ impl Survey {
         })
     }
 
+    fn find_camp(&mut self, [x, z]: [i32; 2]) -> Option<([i32; 2], [i32; 2])> {
+        // Test the closest promising shelf first. The coarse search only proposes start cells.
+        let network = self.profile == Profile::RiverNetwork;
+        let spacing = if network { 8 } else { 16 };
+        let per_region = if network { 5 } else { 3 };
+        let mut candidates = Vec::new();
+        for dz in (-768..=768).step_by(spacing) {
+            for dx in (-768..=768).step_by(spacing) {
+                let site = [x + dx, z + dz];
+                let local = self.column(site);
+                if (RIVER_LEVEL..=RIVER_LEVEL + 8).contains(&local.top)
+                    && matches!(local.block(local.top), GRASS | SAND | GRAVEL)
+                {
+                    candidates.push((dx * dx + dz * dz, site));
+                }
+            }
+        }
+        candidates.sort_unstable();
+        let mut tested = HashMap::<_, u8>::new();
+        let distinct_banks = candidates.into_iter().filter(|&(_, [x, z])| {
+            let count = tested
+                .entry([x.div_euclid(64), z.div_euclid(64)])
+                .or_default();
+            if *count == per_region {
+                return false;
+            }
+            *count += 1;
+            true
+        });
+        distinct_banks
+            .take(if network { 144 } else { 72 })
+            .find_map(|(_, site)| self.supplied_from(site).map(|bank| (site, bank)))
+    }
+
+    fn camp_near_leather(&mut self, [x, z]: [i32; 2]) -> Option<([i32; 2], [i32; 2])> {
+        if self.has_leather_habitat([x, z]) {
+            return None;
+        }
+        // Prefer naturally occurring herds before sending players further from water and clay.
+        let mut nearby: Vec<_> = (-96..=96)
+            .step_by(16)
+            .flat_map(|dx| {
+                (-96..=96)
+                    .step_by(16)
+                    .map(move |dz| (dx * dx + dz * dz, [x + dx, z + dz]))
+            })
+            .collect();
+        nearby.sort_unstable();
+        let mut checked = 0;
+        for (_, site) in nearby {
+            let local = self.column(site);
+            if !local.wet() && self.has_leather_habitat(site) && self.close_to_water(site) {
+                checked += 1;
+                if let Some(bank) = self.supplied_from(site) {
+                    return Some((site, bank));
+                }
+                if checked == 12 {
+                    break;
+                }
+            }
+        }
+        None
+    }
+
+    fn has_leather_habitat(&mut self, site: [i32; 2]) -> bool {
+        crate::wildlife::leather_habitat_near(self.seed, site, |at| {
+            let local = self.column(at);
+            let y = local.top;
+            if local.wet() || !matches!(local.block(y), GRASS | COARSE_DIRT) {
+                return None;
+            }
+            let feet = self.block(at, y + 1);
+            (matches!(self.block(at, y), GRASS | COARSE_DIRT)
+                && (feet == AIR || is_plant(feet))
+                && self.block(at, y + 2) == AIR)
+                .then(|| local.beds.unwrap().biome)
+        })
+    }
+
     fn walkable(&mut self, at: [i32; 2], height: i32) -> bool {
         height >= RIVER_LEVEL
             && is_solid(self.block(at, height))
@@ -133,7 +190,8 @@ impl Survey {
             let ground = self.block(at, y);
             let surface = self.block(at, y + 1);
             fibers += usize::from(matches!(surface, WILD_GRASS | FERN));
-            sand |= ground == SAND;
+            sand |=
+                ground == SAND || (self.profile == Profile::RiverNetwork && ground == COARSE_DIRT);
             pebbles += if ground == GRAVEL {
                 5
             } else if ground == SAND {
@@ -187,7 +245,7 @@ impl Survey {
                 && pebbles >= 60
                 && sand
                 && edible
-                && seeds
+                && (seeds || self.profile == Profile::RiverNetwork)
                 && soil
                 && bank.is_some()
             {
@@ -224,6 +282,21 @@ impl Survey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn river_network_openings_keep_walkable_stone_age_materials() {
+        let profile = Profile::RiverNetwork;
+        let mut unsupplied = Vec::new();
+        for seed in (0..=16).chain([20, 42, 1122]) {
+            let player = stone_age_spawn(seed, profile);
+            let [x, _, z] = player.feet.map(|coord| coord.floor() as i32);
+            let mut survey = Survey::new(seed, profile);
+            if survey.supplied_from([x, z]).is_none() {
+                unsupplied.push((seed, x, z));
+            }
+        }
+        assert!(unsupplied.is_empty(), "unsupplied openings: {unsupplied:?}");
+    }
 
     #[test]
     fn stone_age_moves_snowfield_openings_to_supplied_walkable_camps() {

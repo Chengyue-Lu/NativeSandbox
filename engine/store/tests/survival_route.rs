@@ -1947,8 +1947,11 @@ fn stone_age_fishing_spear_catches_one_natural_fish_and_saves_the_catch() {
         Some(fish.position)
     );
     let wet = catches[0].center();
-    game.review_pose([wet[0], wet[1] - 0.4, wet[2]], 0.0, 0.0)
-        .unwrap();
+    // Enter pickup range from above the catch, where the riverbed can support the player.
+    assert!([0.0, 0.5, 1.0].into_iter().any(|rise| {
+        game.review_pose([wet[0], wet[1] + rise, wet[2]], 0.0, 0.0)
+            .is_ok()
+    }));
     for _ in 0..40 {
         game.step(Motion::default(), &[]);
     }

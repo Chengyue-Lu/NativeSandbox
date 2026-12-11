@@ -450,58 +450,52 @@ impl Wildlife {
         surface_at: &impl Fn(i32, i32) -> Option<TerrainSurface>,
         occupied: &mut BTreeSet<BlockPosition>,
     ) {
-        for cell_x in x.div_euclid(16) - 2..=x.div_euclid(16) + 2 {
-            for cell_z in z.div_euclid(16) - 2..=z.div_euclid(16) + 2 {
-                let cell = [cell_x, cell_z];
-                if self.surveyed.contains(&cell) {
-                    continue;
-                }
-                let roll = hash(seed ^ 0x61fa, cell_x, cell_z);
-                let habitat_roll = (roll >> 24) % 100;
-                let try_fish = hash(seed ^ 0x20ef, cell_x, cell_z).is_multiple_of(2);
-                if habitat_roll >= 10 && !try_fish {
-                    self.surveyed.insert(cell);
-                    continue;
-                }
-                let mut land = None;
-                let mut fish = None;
-                let mut ready = true;
-                for offset in 0..8 {
-                    let x = cell_x * 16 + (roll.wrapping_add(offset * 5) % 16) as i32;
-                    let z = cell_z * 16 + (((roll >> 8) + offset * 3) % 16) as i32;
-                    let Some(surface) = surface_at(x, z) else {
-                        continue;
-                    };
-                    let at = BlockPosition([x, surface.height + 1, z]);
-                    if [-1, 0, 1].into_iter().any(|dy| {
-                        at.checked_offset([0, dy, 0])
-                            .and_then(|spot| world.block(spot))
-                            .is_none()
-                    }) {
-                        ready = false;
-                        break;
-                    }
-                    if try_fish && surface.wet && valid_spawn(world, at, AnimalKind::Fish) {
-                        fish.get_or_insert(at);
-                    } else if !surface.wet
-                        && let Some((kind, count)) = land_group(surface.biome, habitat_roll, roll)
-                        && valid_spawn(world, at, kind)
-                    {
-                        land.get_or_insert((kind, at, count));
-                    }
-                }
-                if !ready {
-                    continue;
-                }
+        for cell @ [cell_x, cell_z] in survey_cells([x, z]) {
+            if self.surveyed.contains(&cell) {
+                continue;
+            }
+            let (roll, habitat_roll) = survey_roll(seed, cell);
+            let try_fish = hash(seed ^ 0x20ef, cell_x, cell_z).is_multiple_of(2);
+            if habitat_roll >= 10 && !try_fish {
                 self.surveyed.insert(cell);
-                let fish = fish.map(|at| (AnimalKind::Fish, at, 1 + ((roll >> 32) % 5) as usize));
-                for (kind, anchor, count) in land.into_iter().chain(fish) {
-                    for at in spawn_sites(world, surface_at, anchor, kind)
-                        .filter(|at| occupied.insert(*at))
-                        .take(count)
-                    {
-                        self.spawn_herd_member(kind, at, anchor, tick);
-                    }
+                continue;
+            }
+            let mut land = None;
+            let mut fish = None;
+            let mut ready = true;
+            for [x, z] in survey_sites(cell, roll) {
+                let Some(surface) = surface_at(x, z) else {
+                    continue;
+                };
+                let at = BlockPosition([x, surface.height + 1, z]);
+                if [-1, 0, 1].into_iter().any(|dy| {
+                    at.checked_offset([0, dy, 0])
+                        .and_then(|spot| world.block(spot))
+                        .is_none()
+                }) {
+                    ready = false;
+                    break;
+                }
+                if try_fish && surface.wet && valid_spawn(world, at, AnimalKind::Fish) {
+                    fish.get_or_insert(at);
+                } else if !surface.wet
+                    && let Some((kind, count)) = land_group(surface.biome, habitat_roll, roll)
+                    && valid_spawn(world, at, kind)
+                {
+                    land.get_or_insert((kind, at, count));
+                }
+            }
+            if !ready {
+                continue;
+            }
+            self.surveyed.insert(cell);
+            let fish = fish.map(|at| (AnimalKind::Fish, at, 1 + ((roll >> 32) % 5) as usize));
+            for (kind, anchor, count) in land.into_iter().chain(fish) {
+                for at in spawn_sites(world, surface_at, anchor, kind)
+                    .filter(|at| occupied.insert(*at))
+                    .take(count)
+                {
+                    self.spawn_herd_member(kind, at, anchor, tick);
                 }
             }
         }
@@ -1255,6 +1249,44 @@ fn lead_step(
         }
     }
     None
+}
+
+fn survey_cells([x, z]: [i32; 2]) -> impl Iterator<Item = [i32; 2]> {
+    let [cx, cz] = [x.div_euclid(16), z.div_euclid(16)];
+    (cx - 2..=cx + 2).flat_map(move |x| (cz - 2..=cz + 2).map(move |z| [x, z]))
+}
+
+fn survey_roll(seed: u64, [cx, cz]: [i32; 2]) -> (u64, u64) {
+    let roll = hash(seed ^ 0x61fa, cx, cz);
+    (roll, (roll >> 24) % 100)
+}
+
+fn survey_sites([cx, cz]: [i32; 2], roll: u64) -> impl Iterator<Item = [i32; 2]> {
+    (0..8).map(move |offset| {
+        [
+            cx * 16 + (roll.wrapping_add(offset * 5) % 16) as i32,
+            cz * 16 + (((roll >> 8) + offset * 3) % 16) as i32,
+        ]
+    })
+}
+
+pub(crate) fn leather_habitat_near(
+    seed: u64,
+    location: [i32; 2],
+    mut dry_ground: impl FnMut([i32; 2]) -> Option<SurfaceBiome>,
+) -> bool {
+    survey_cells(location).any(|cell| {
+        let (roll, chance) = survey_roll(seed, cell);
+        chance < 10
+            && survey_sites(cell, roll)
+                .find_map(|site| land_group(dry_ground(site)?, chance, roll))
+                .is_some_and(|(kind, _)| {
+                    kind.harvest(true)
+                        .into_iter()
+                        .flatten()
+                        .any(|stack| stack.item == Item::Leather)
+                })
+    })
 }
 
 fn land_group(biome: SurfaceBiome, chance: u64, roll: u64) -> Option<(AnimalKind, usize)> {
