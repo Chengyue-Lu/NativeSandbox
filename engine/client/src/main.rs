@@ -2181,14 +2181,11 @@ impl App {
             return None;
         }
         let mode = self.game.survival()?;
-        let blocked = mode
-            .mining_permission(target.0, target.1, target.3)
-            .is_err();
-        let total = if blocked {
+        let duration = mode.mining_duration(self.game.world(), target.0, target.1, target.2);
+        let blocked = duration.is_err();
+        let total = duration.unwrap_or_else(|_| {
             (u128::from(BLOCKED_MINE_SECONDS) * 1_000 / TICK_INTERVAL.as_millis()) as u16
-        } else {
-            mode.mining_ticks(target.1, target.3)
-        };
+        });
         if total == 1 {
             self.mining = None;
             return Some((hit, target.1, false));
@@ -2196,7 +2193,7 @@ impl App {
         if let Some(work) = self
             .mining
             .as_mut()
-            .filter(|work| work.target == target && work.blocked == blocked)
+            .filter(|work| work.target == target && work.blocked == blocked && work.total == total)
         {
             if work.advance() {
                 self.mining = None;

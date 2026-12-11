@@ -1940,6 +1940,20 @@ impl Survival {
         [travel, jump]
     }
 
+    pub fn mining_duration(
+        &self,
+        world: &World<DenseSection>,
+        block: BlockPosition,
+        state: BlockState,
+        slot: usize,
+    ) -> Result<u16, &'static str> {
+        let tool = self.inventory.held(slot);
+        let blocks = self.mining_block_count(world, block, state, tool)?;
+        Ok(self
+            .mining_ticks(state, tool.map(|stack| stack.item))
+            .saturating_mul(blocks))
+    }
+
     pub fn awake_hours(&self) -> f32 {
         self.rest.awake_ticks as f32 / crate::rest::HOUR as f32
     }
@@ -3091,6 +3105,50 @@ impl Survival {
         .unwrap_or(Err("No harvestable block"))
     }
 
+    fn mining_block_count(
+        &self,
+        world: &World<DenseSection>,
+        base: BlockPosition,
+        state: BlockState,
+        tool: Option<Stack>,
+    ) -> Result<u16, &'static str> {
+        let held = tool.map(|stack| stack.item);
+        self.mining_permission(base, state, held)?;
+        if !self.crafting.is_stone_age()
+            || held != Some(Item::StoneAxe)
+            || !matches!(state, LOG | BIRCH_LOG)
+            || self.placed_logs.contains(&base)
+            || !offset(base, -1)
+                .and_then(|soil| world.block(soil))
+                .is_some_and(plantable_soil)
+        {
+            return Ok(1);
+        }
+
+        let mut top = base;
+        let mut blocks = 1;
+        // Natural and planted trees currently have one vertical trunk. The canopy
+        // can overlap neighboring trees, so it does not identify trunk ownership.
+        while blocks < crate::terrain::vegetation::MAX_TRUNK_HEIGHT {
+            let above = offset(top, 1).ok_or("Tree is too high")?;
+            match world.sample(above) {
+                crate::BlockSample::Resident(log)
+                    if log == state && !self.placed_logs.contains(&above) =>
+                {
+                    top = above;
+                    blocks += 1;
+                }
+                crate::BlockSample::Unresident => return Err("Wait for the tree to load"),
+                _ => break,
+            }
+        }
+        self.mining_permission(top, state, held)?;
+        if tool.and_then(Stack::remaining_durability).unwrap_or(0) < blocks {
+            return Err("The stone axe needs enough durability for the trunk");
+        }
+        Ok(blocks)
+    }
+
     fn mine(
         &mut self,
         slot: usize,
@@ -3100,9 +3158,15 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<&'static str, &'static str> {
         let state = world.block(block).ok_or("No target within reach")?;
-        let held = self.inventory.held(slot).map(|stack| stack.item);
-        self.mining_permission(block, state, held)?;
-        let outcome = self.harvest_using(block, state, held, world, changed)?;
+        let tool = self.inventory.held(slot);
+        let held = tool.map(|stack| stack.item);
+        let blocks = self.mining_block_count(world, block, state, tool)?;
+        let mut outcome = "";
+        // Starting at the top lets normal mining handle anything supported by the trunk.
+        for height in (0..blocks).rev() {
+            let trunk = offset(block, i32::from(height)).expect("checked trunk");
+            outcome = self.harvest_using(trunk, state, held, block, world, changed)?;
+        }
         if self.crafting.is_stone_age()
             && matches!(state, WILD_GRASS | FERN)
             && offset(block, -1).and_then(|below| world.block(below)) == Some(GRASS)
@@ -3125,10 +3189,12 @@ impl Survival {
         if state != FIRE {
             spend_food(&mut self.food, &mut self.saturation, EXHAUSTION_POINT / 200);
             if held.is_some_and(Item::is_mining_tool) {
-                self.inventory.wear(slot);
+                for _ in 0..blocks {
+                    self.inventory.wear(slot);
+                }
             }
         }
-        Ok(outcome)
+        Ok(if blocks > 1 { "Tree felled" } else { outcome })
     }
 
     fn harvest(
@@ -3138,7 +3204,7 @@ impl Survival {
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<&'static str, &'static str> {
-        self.harvest_using(block, state, None, world, changed)
+        self.harvest_using(block, state, None, block, world, changed)
     }
 
     fn harvest_using(
@@ -3146,6 +3212,7 @@ impl Survival {
         block: BlockPosition,
         state: BlockState,
         tool: Option<Item>,
+        drop_at: BlockPosition,
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<&'static str, &'static str> {
@@ -3410,7 +3477,7 @@ impl Survival {
             produce.extend(self.hoppers.remove(index).slots().iter().flatten().copied());
         }
         let has_drops = !produce.is_empty() || uprooted.is_some();
-        self.drop_harvest(block, state, produce);
+        self.drop_harvest(drop_at, state, produce);
         if let Some((above, wild, drops)) = uprooted {
             self.drop_harvest(above, wild, drops);
         }
@@ -6437,6 +6504,119 @@ const _: () = assert!(BAG_SIZE <= u16::MAX as usize / 64);
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stone_axe_fells_one_trunk_across_sections_at_its_base() {
+        let base = BlockPosition([5, 14, 5]);
+        let neighbor = BlockPosition([6, 14, 5]);
+        let placed = BlockPosition([5, 18, 5]);
+        let mut world = World::new([0, 1].map(|y| SectionPosition::new([0, y, 0]).unwrap()));
+        let mut edits = Vec::new();
+        for root in [base, neighbor] {
+            edits.push(BlockEdit {
+                position: offset(root, -1).unwrap(),
+                state: GRASS,
+            });
+            edits.extend((0..4).map(|dy| BlockEdit {
+                position: offset(root, dy).unwrap(),
+                state: BIRCH_LOG,
+            }));
+        }
+        edits.push(BlockEdit {
+            position: placed,
+            state: BIRCH_LOG,
+        });
+        world.apply(&edits).unwrap();
+
+        let mut mode = Survival::new(1122);
+        mode.begin_stone_age();
+        mode.placed_logs.insert(placed);
+        let single = mode.mining_ticks(BIRCH_LOG, Some(Item::StoneAxe));
+        let axe_slot = 1;
+        let short_axe = Stack::catalog_item(Item::StoneAxe, Some(3));
+        *mode.inventory.slot_mut(axe_slot).unwrap() = short_axe;
+        let mut changed = BTreeSet::new();
+        assert!(
+            mode.mine(axe_slot, base, 5, &mut world, &mut changed)
+                .is_err()
+        );
+        assert!(changed.is_empty());
+        assert!(mode.drops().is_empty());
+        assert_eq!(mode.inventory.held(axe_slot), short_axe);
+        assert_eq!(world.block(base), Some(BIRCH_LOG));
+
+        let ready_axe = Stack::catalog_item(Item::StoneAxe, Some(6));
+        *mode.inventory.slot_mut(axe_slot).unwrap() = ready_axe;
+        assert_eq!(
+            mode.mining_duration(&world, base, BIRCH_LOG, axe_slot),
+            Ok(4 * single)
+        );
+        assert_eq!(
+            mode.mining_duration(&world, offset(base, 1).unwrap(), BIRCH_LOG, axe_slot),
+            Ok(single)
+        );
+        assert_eq!(
+            mode.mine(axe_slot, base, 6, &mut world, &mut changed),
+            Ok("Tree felled")
+        );
+        assert_eq!(changed.len(), 2);
+        for dy in 0..4 {
+            assert_eq!(world.block(offset(base, dy).unwrap()), Some(AIR));
+            assert_eq!(world.block(offset(neighbor, dy).unwrap()), Some(BIRCH_LOG));
+        }
+        assert_eq!(world.block(placed), Some(BIRCH_LOG));
+        assert_eq!(
+            mode.inventory
+                .held(axe_slot)
+                .unwrap()
+                .remaining_durability(),
+            Some(2)
+        );
+        assert_eq!(mode.drops().len(), 4);
+        assert!(
+            mode.drops()
+                .iter()
+                .all(|drop| drop.position == base && drop.stack.item == Item::BirchLog)
+        );
+    }
+
+    #[test]
+    fn the_small_stone_tool_and_placed_timber_still_mine_one_block() {
+        let base = BlockPosition([5, 1, 5]);
+        let edits = [
+            BlockEdit {
+                position: offset(base, -1).unwrap(),
+                state: GRASS,
+            },
+            BlockEdit {
+                position: base,
+                state: LOG,
+            },
+            BlockEdit {
+                position: offset(base, 1).unwrap(),
+                state: LOG,
+            },
+        ];
+        let mut mode = Survival::new(1122);
+        mode.begin_stone_age();
+        let slot = 1;
+        let cases = [(Item::CrudeStoneTool, false), (Item::StoneAxe, true)];
+        for (tool, placed) in cases {
+            let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+            world.apply(&edits).unwrap();
+            *mode.inventory.slot_mut(slot).unwrap() = Some(Stack::new(tool, 1));
+            if placed {
+                mode.placed_logs.insert(base);
+            }
+            mode.mine(slot, base, 5, &mut world, &mut BTreeSet::new())
+                .unwrap();
+            assert_eq!(world.block(offset(base, 1).unwrap()), Some(LOG));
+            assert_eq!(
+                mode.inventory.held(slot).unwrap().remaining_durability(),
+                Some(tool.durability().unwrap() - 1)
+            );
+        }
+    }
+
     #[test]
     fn kiln_parts_task_completes_when_the_core_is_acquired() {
         let mut progress = StoneAgeProgress::default();
