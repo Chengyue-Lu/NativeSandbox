@@ -273,6 +273,78 @@ fn t1_cabinet_recipe_stores_farm_produce_and_records_only_a_real_deposit() {
 }
 
 #[test]
+fn stone_axe_mines_a_natural_trunk_through_the_player_action_and_reopens_once() {
+    use engine_core::content::{BIRCH_LEAVES, BIRCH_LOG, DIRT};
+
+    let base = BlockPosition([7, 1, 6]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    for dy in 0..6 {
+        let block = base.checked_offset([0, dy, 0]).unwrap();
+        blocks[block.split().1.offset()] = BIRCH_LOG;
+    }
+    let foliage = base.checked_offset([0, 6, 0]).unwrap();
+    blocks[foliage.split().1.offset()] = BIRCH_LEAVES;
+    fixture.sections.insert(base.split().0, blocks);
+    fixture.player.feet = [7.5, 1.0, 9.5];
+    let mut game = Game::restore(fixture).unwrap();
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveDirectItem {
+            item: Item::StoneAxe,
+            count: 1,
+        })],
+    );
+    aim_at(&mut game, base.0);
+    let axe = slot(&game, Item::StoneAxe);
+    let mode = game.survival().unwrap();
+    assert_eq!(
+        mode.mining_duration(game.world(), base, BIRCH_LOG, axe),
+        Ok(90)
+    );
+    action(&mut game, SurvivalAction::Mine(axe), "Tree felled");
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let reopened = store.load().unwrap().unwrap();
+    let survival = reopened.survival().unwrap();
+    assert_eq!(
+        survival
+            .drops()
+            .iter()
+            .map(|drop| u32::from(drop.stack.count))
+            .sum::<u32>(),
+        6
+    );
+    assert!(
+        survival
+            .drops()
+            .iter()
+            .all(|drop| drop.stack.item == Item::BirchLog)
+    );
+    for dy in 0..6 {
+        assert_eq!(
+            reopened
+                .world()
+                .block(base.checked_offset([0, dy, 0]).unwrap()),
+            Some(AIR)
+        );
+    }
+    assert_eq!(
+        survival.inventory().slots()[axe]
+            .unwrap()
+            .remaining_durability(),
+        Some(Item::StoneAxe.durability().unwrap() - 6)
+    );
+}
+
+#[test]
 fn start_handbook_reading_persists_and_is_independent_of_milestones() {
     use engine_core::IntroTopic;
 
