@@ -2889,6 +2889,11 @@ impl Canvas {
     }
 
     fn block_icon(&mut self, [x, y, size]: [f32; 3], state: engine_core::BlockState) {
+        let state = if engine_core::content::is_chicken_nest(state) {
+            engine_core::content::CHICKEN_NEST
+        } else {
+            state
+        };
         use block_mesh::{RIGHT_HANDED_Y_UP_CONFIG, UnorientedQuad};
         use glam::Vec3;
         static CHEST: OnceLock<Vec<HudVertex>> = OnceLock::new();

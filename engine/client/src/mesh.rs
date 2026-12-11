@@ -75,6 +75,7 @@ impl Voxel for Cell {
                     || content::carcass_item(state).is_some()
                     || content::is_butcher_rack(state)
                     || content::is_trough(state)
+                    || content::is_chicken_nest(state)
                     || content::placed_cup_item(state).is_some()
                     || engine_core::fence::is_fence(state)
                     || content::straw_bed(state).is_some()
@@ -1268,6 +1269,7 @@ fn add_special_geometry(
                         || content::carcass_item(block).is_some()
                         || content::is_butcher_rack(block)
                         || content::is_trough(block)
+                        || content::is_chicken_nest(block)
                         || content::placed_cup_item(block).is_some()
                         || engine_core::fence::is_fence(block)
                         || content::straw_bed(block).is_some()
@@ -4149,6 +4151,61 @@ mod tests {
             .filter(|v| crate::materials::is_blended_layer(v.layer));
         assert!(water.clone().any(|v| v.position[0] == 2.0));
         assert!(water.clone().any(|v| v.position[0] == 3.0));
+    }
+
+    #[test]
+    fn chicken_nest_keeps_its_model_and_the_floor_in_both_states() {
+        let build_nest = |state| {
+            let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
+            let at = [PADDING + 2; 3];
+            cells[Halo::linearize(at) as usize] = Cell(Some(state));
+            cells[Halo::linearize(offset_cell(at, [0, -1, 0])) as usize] = Cell(Some(STONE));
+            build_vertices(&Job {
+                finite_water: None,
+                queued: None,
+                lit_furnaces: BTreeSet::new(),
+                hopper_outlets: BTreeMap::new(),
+                crop_stages: BTreeMap::new(),
+                grilled_food: BTreeMap::new(),
+                pot_meals: BTreeMap::new(),
+                trough_contents: BTreeMap::new(),
+                mounted_food: Arc::default(),
+                section: SectionPosition::new([0, 0, 0]).unwrap(),
+                version: Version {
+                    section: 0,
+                    resources: 0,
+                },
+                sky: vec![SkyColumn::UNKNOWN; (EDGE * EDGE) as usize],
+                world_bounds: None,
+                cells,
+            })
+        };
+        let nest_layer = surface_layer(content::CHICKEN_NEST, [0, 1, 0], false);
+        let floor_layer = surface_layer(STONE, [0, 1, 0], false);
+        let mut models = Vec::new();
+        for state in [content::CHICKEN_NEST, content::CHICKEN_NEST_WITH_EGG] {
+            let vertices = build_nest(state);
+            assert!(vertices.chunks_exact(6).any(|face| {
+                face.iter()
+                    .all(|v| v.position[1] == 2.0 && v.layer == floor_layer)
+            }));
+            let model: Vec<_> = vertices
+                .into_iter()
+                .filter(|v| v.layer == nest_layer)
+                .collect();
+            assert!(!model.is_empty());
+            assert_eq!(
+                mesh_bounds(&model),
+                content::CHICKEN_NEST_BOUNDS.map(|corner| corner.map(|axis| axis + 2.0))
+            );
+            models.push(
+                model
+                    .into_iter()
+                    .map(|v| (v.position, v.uv))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(models[0], models[1]);
     }
 
     #[test]
