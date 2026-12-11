@@ -2133,12 +2133,32 @@ pub(crate) fn pause_hit(
     let layout = pause_layout(size, rows);
     (0..rows).find_map(|index| {
         let row @ [left, _, width, _] = pause_row(layout, index);
-        let decrease = menu.settings
+        let decrease = menu.page == crate::pause::Page::Video
             && crate::pause::has_adjustment_arrows(index)
             && (left + width - 45.0 * layout[3]..left + width - 26.0 * layout[3])
                 .contains(&(cursor.x as f32));
         inside(row, cursor).then_some((index, if decrease { -1 } else { 1 }))
     })
+}
+
+fn pause_volume_track(layout: [f32; 4], channel: crate::audio::VolumeChannel) -> [f32; 4] {
+    let [x, y, width, height] = pause_row(layout, channel as usize);
+    let scale = layout[3];
+    [x + 116.0 * scale, y, width - 171.0 * scale, height]
+}
+
+pub(crate) fn pause_volume_at(
+    size: (u32, u32),
+    channel: crate::audio::VolumeChannel,
+    cursor: PhysicalPosition<f64>,
+    allow_outside: bool,
+) -> Option<u8> {
+    let layout = pause_layout(size, crate::audio::VolumeChannel::ALL.len() + 1);
+    let track @ [x, _, width, _] = pause_volume_track(layout, channel);
+    let level = ((cursor.x as f32 - x) / width * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u8;
+    (allow_outside || inside(track, cursor)).then_some(level)
 }
 
 pub(crate) fn pause_screen(
@@ -2165,10 +2185,10 @@ pub(crate) fn pause_screen(
     canvas.text(
         x + 16.0 * s,
         y + 16.0 * s,
-        if menu.settings {
-            "画面设置"
-        } else {
-            "游戏已暂停"
+        match menu.page {
+            crate::pause::Page::Pause => "游戏已暂停",
+            crate::pause::Page::Video => "画面设置",
+            crate::pause::Page::Audio => "音量设置",
         },
         TEXT,
     );
@@ -2184,10 +2204,38 @@ pub(crate) fn pause_screen(
             },
         );
         canvas.text(a + 9.0 * s, b + 8.0 * s, label, TEXT);
-        if menu.settings && crate::pause::has_adjustment_arrows(index) {
+        if menu.page == crate::pause::Page::Audio
+            && let Some(&channel) = crate::audio::VolumeChannel::ALL.get(index)
+        {
+            let [track_x, _, track_width, _] = pause_volume_track(layout, channel);
+            let level = video.volumes.level(channel);
+            let fill = track_width * f32::from(level) / 100.0;
+            canvas.soft_rect(
+                [track_x, b + 12.0 * s, track_width, 3.0 * s],
+                1.0 * s,
+                PANEL,
+            );
+            if level != 0 {
+                canvas.soft_rect([track_x, b + 12.0 * s, fill, 3.0 * s], 1.0 * s, ACTIVE);
+            }
+            canvas.soft_rect(
+                [track_x + fill - 2.0 * s, b + 8.0 * s, 4.0 * s, 11.0 * s],
+                s,
+                TEXT,
+            );
+            let percent = format!("{level}%");
+            canvas.text(
+                a + width - 10.0 * s - canvas.text_width(&percent),
+                b + 8.0 * s,
+                &percent,
+                MUTED,
+            );
+        } else if menu.page == crate::pause::Page::Video
+            && crate::pause::has_adjustment_arrows(index)
+        {
             canvas.text(a + width - 40.0 * s, b + 8.0 * s, "<", MUTED);
             canvas.text(a + width - 23.0 * s, b + 8.0 * s, ">", MUTED);
-        } else if menu.settings && index == 2 {
+        } else if menu.page == crate::pause::Page::Video && index == 2 {
             canvas.text(
                 a + width - 10.0 * s - canvas.text_width("切换"),
                 b + 8.0 * s,
@@ -2197,8 +2245,13 @@ pub(crate) fn pause_screen(
         }
     }
     let after = y + (52.0 + 32.0 * rows.len() as f32) * s;
-    if menu.settings {
-        canvas.text(x + 16.0 * s, after, "左右键调整，Enter 选择", MUTED);
+    let help = match menu.page {
+        crate::pause::Page::Pause => None,
+        crate::pause::Page::Video => Some("左右键调整，Enter 选择"),
+        crate::pause::Page::Audio => Some("拖动滑块或用左右键调整"),
+    };
+    if let Some(help) = help {
+        canvas.text(x + 16.0 * s, after, help, MUTED);
     }
     if !notice.is_empty() {
         canvas.text(x + 16.0 * s, after + 15.0 * s, notice, ACTIVE);
@@ -5300,7 +5353,7 @@ mod icon_tests {
         use crate::pause::{GUI_SCALE_ROW, GuiScale, Menu};
         let size = (1500_u32, 900_u32);
         let menu = Menu {
-            settings: true,
+            page: crate::pause::Page::Video,
             selected: GUI_SCALE_ROW,
             restore_capture: false,
         };

@@ -944,7 +944,7 @@ fn rule_name(title: &'static str) -> &'static str {
         "Bind a small stone tool" => "绑制小石工具",
         "Carve a bowl" => "雕木碗",
         "Starting ration" => "开局口粮",
-        "Gather grass fibers" => "采集草纤维",
+        "Gather grass fibers" => "采草取得植物纤维",
         "Cut dry grass" => "割取干草",
         "Break tree leaves" => "采集树叶掉落物",
         "Dig gravel or sand" => "挖沙砾或沙子",

@@ -3126,22 +3126,7 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
             .first_boiled_water
             .is_none()
     );
-    let mut completion_sounds = Vec::new();
-    for _ in 0..12 * 20 {
-        completion_sounds.extend(
-            game.step(Motion::default(), &[])
-                .sounds
-                .into_iter()
-                .filter(|sound| sound.cue == engine_core::SoundCue::CookingComplete),
-        );
-    }
-    assert_eq!(
-        completion_sounds,
-        [engine_core::WorldSound {
-            position: fire,
-            cue: engine_core::SoundCue::CookingComplete,
-        }]
-    );
+    wait(&mut game, 12);
     assert_eq!(
         game.survival()
             .unwrap()

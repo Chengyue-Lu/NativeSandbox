@@ -2,7 +2,10 @@ use std::{fs, io, path::Path, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use crate::view::MAX_RADIUS;
+use crate::{
+    audio::{VolumeChannel, Volumes},
+    view::MAX_RADIUS,
+};
 
 const FILE: &str = "worlds/demo-video.json";
 const FRAME_LIMITS: [u16; 4] = [30, 60, 120, 0];
@@ -59,6 +62,7 @@ pub(crate) struct Video {
     pub expanded_probe: bool,
     pub gui_scale: GuiScale,
     pub climate_panel: bool,
+    pub volumes: Volumes,
 }
 
 impl Default for Video {
@@ -70,6 +74,7 @@ impl Default for Video {
             expanded_probe: false,
             gui_scale: GuiScale::Normal,
             climate_panel: false,
+            volumes: Volumes::default(),
         }
     }
 }
@@ -81,6 +86,7 @@ impl Video {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         settings.radius = settings.radius.clamp(2, MAX_RADIUS);
+        settings.volumes.clamp();
         if !FRAME_LIMITS.contains(&settings.frame_limit) {
             settings.frame_limit = Self::default().frame_limit;
         }
@@ -151,31 +157,45 @@ impl Video {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Page {
+    Pause,
+    Video,
+    Audio,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Menu {
-    pub settings: bool,
+    pub page: Page,
     pub selected: usize,
     pub restore_capture: bool,
 }
 
 impl Menu {
     pub fn len(self, can_return: bool) -> usize {
-        if self.settings {
-            SETTINGS_BACK + 1
-        } else {
-            2 + usize::from(can_return)
+        match self.page {
+            Page::Pause => 3 + usize::from(can_return),
+            Page::Video => SETTINGS_BACK + 1,
+            Page::Audio => VolumeChannel::ALL.len() + 1,
         }
     }
 
     pub fn rows(self, video: Video, can_return: bool) -> Vec<String> {
-        if self.settings {
-            return video.labels().into_iter().collect();
+        match self.page {
+            Page::Video => video.labels().into_iter().collect(),
+            Page::Audio => VolumeChannel::ALL
+                .into_iter()
+                .map(|channel| channel.label().into())
+                .chain(["返回".into()])
+                .collect(),
+            Page::Pause => {
+                let mut rows = vec!["继续游戏".into(), "设置".into(), "音量".into()];
+                if can_return {
+                    rows.push("保存并返回主界面".into());
+                }
+                rows
+            }
         }
-        let mut rows = vec!["继续游戏".into(), "设置".into()];
-        if can_return {
-            rows.push("保存并返回主界面".into());
-        }
-        rows
     }
 }
 

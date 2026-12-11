@@ -102,7 +102,7 @@ pub(crate) const GROUPS: &[Group] = &[
         section: 1,
         label: "开局与石器",
         items: &[
-            (Item::GrassFiber, "草纤维", ""),
+            (Item::GrassFiber, "植物纤维", "草纤维 Grass fiber 树皮纤维"),
             (Item::GrassCord, "草绳", ""),
             (Item::Pebble, "小石头", "石子"),
             (Item::T0Leaf, "叶片", "树叶"),

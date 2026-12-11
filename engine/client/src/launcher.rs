@@ -118,7 +118,8 @@ struct Launcher {
 
 impl Launcher {
     fn new(developer: bool) -> Self {
-        hud::set_gui_scale(crate::pause::Video::load().gui_scale);
+        let video = crate::pause::Video::load();
+        hud::set_gui_scale(video.gui_scale);
         let (worlds, notice) = match scan(Path::new(world_root(developer)), developer) {
             Ok(worlds) => (worlds, String::new()),
             Err(error) => {
@@ -129,7 +130,7 @@ impl Launcher {
         Self {
             window: None,
             session: None,
-            audio: WorldAudio::open_reference(),
+            audio: WorldAudio::open_reference(video.volumes),
             developer,
             worlds,
             active_world: None,
@@ -510,6 +511,7 @@ impl Launcher {
                 }
                 app.audio = self.audio.take();
                 if let Some(audio) = &mut app.audio {
+                    audio.set_volumes(app.video.volumes);
                     audio.music_context(app.game.survival().is_some());
                 }
                 self.active_world = Some(world);

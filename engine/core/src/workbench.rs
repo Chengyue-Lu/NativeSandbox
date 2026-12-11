@@ -151,7 +151,8 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         | Item::Stick
         | Item::StrippedLog
         | Item::StrippedBirchLog
-        | Item::LeatherStrip => 40,
+        | Item::LeatherStrip
+        | Item::GrassFiber => 40,
         Item::OutputBin | Item::StrawBed | Item::StoneMortar => 120,
         Item::FarmTable => 120, // Duration of an order saved before retirement.
         Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox => 80,
@@ -583,6 +584,10 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
         ShapelessRecipe {
             ingredients: &[One(GrassFiber), One(GrassFiber)],
             output: Stack::new(GrassCord, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(Bark), Ingredient::Any(&[CrudeStoneTool, StoneKnife])],
+            output: Stack::new(GrassFiber, 2),
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1504,7 +1509,8 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
         ) | (
             Item::Cup | Item::Bowl | Item::LeatherStrip,
             Item::StoneKnife
-        ) | (Item::Pebble, Item::StoneHammer)
+        ) | (Item::GrassFiber, Item::CrudeStoneTool | Item::StoneKnife)
+            | (Item::Pebble, Item::StoneHammer)
             | (Item::StoneWaymarker, Item::StoneChisel)
     )
 }
@@ -2119,6 +2125,40 @@ mod pack_interaction_tests {
             assert_eq!(book.stack_at(&bag, None, station, slot), Some(stack));
         }
         assert_eq!(book.cursor, plan.cursor);
+    }
+
+    #[test]
+    fn bark_fiber_uses_either_tool_and_can_be_woven_into_cord() {
+        for (station, tool) in [
+            (CraftingStation::Player, Item::CrudeStoneTool),
+            (
+                CraftingStation::Table(BlockPosition([4, 1, 4])),
+                Item::StoneKnife,
+            ),
+        ] {
+            let mut book = CraftingInventory::default();
+            book.begin_stone_age();
+            book.grid[0] = Some(Stack::new(Item::Bark, 1));
+            book.grid[4] = Some(Stack::new(tool, 1));
+            let mut order = BenchWork::submit_at(station, &mut book, false).unwrap();
+            assert_eq!(order.duration(), 40);
+            for _ in 0..40 {
+                order.tick();
+            }
+            assert_eq!(order.output, Some(Stack::new(Item::GrassFiber, 2)));
+            assert!(order.grid()[0].is_none());
+            assert_eq!(
+                order.grid()[4].unwrap().remaining_durability(),
+                tool.durability().map(|value| value - 1)
+            );
+
+            let mut cord = CraftingInventory::default();
+            cord.begin_stone_age();
+            for index in [0, 4] {
+                cord.grid[index] = Some(Stack::new(Item::GrassFiber, 1));
+            }
+            assert_eq!(cord.result(station), Some(Stack::new(Item::GrassCord, 1)));
+        }
     }
 
     #[test]

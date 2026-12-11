@@ -2994,6 +2994,110 @@ fn carcass_species(state: BlockState) -> AnimalKind {
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct VaporInstance {
+    center: [f32; 3],
+    size: f32,
+    opacity: f32,
+    steam: f32,
+    pattern: f32,
+}
+
+pub(crate) fn campfire_vapor(
+    sources: impl Iterator<Item = (BlockPosition, engine_core::CampVapor)>,
+    world: &World<DenseSection>,
+    viewer: Player,
+    tick: u64,
+    blend: f32,
+) -> Vec<VaporInstance> {
+    use engine_core::{CampVapor, RACK_STONE_TOP, content};
+    use glam::Vec3;
+    const MAX_DISTANCE: f32 = 28.0;
+    let eye = Vec3::from_slice(&viewer.eye());
+    let mut visible = Vec::new();
+    for (at, vapor) in sources {
+        if world.block(at).is_none() {
+            continue;
+        }
+        let [x, y, z] = at.0.map(|axis| axis as f32);
+        let base = Vec3::new(x + 0.5, y, z + 0.5);
+        let distance = eye.distance_squared(base);
+        if distance <= MAX_DISTANCE * MAX_DISTANCE {
+            visible.push((distance, at, base, vapor));
+        }
+    }
+    visible.sort_unstable_by(|left, right| left.0.total_cmp(&right.0));
+    let mut particles = Vec::new();
+    for (_, at, mut origin, vapor) in visible.into_iter().take(64) {
+        let (steam, interval, lifetime, rise, width, alpha) = match vapor {
+            CampVapor::Smoke { mounted } => {
+                origin.y += 0.44;
+                if mounted {
+                    origin.x -= 0.28;
+                    origin.z += 0.24;
+                }
+                (0.0, 13, 100, 2.8, 0.86, 0.38)
+            }
+            CampVapor::CupSteam { rack } => {
+                origin.x -= 0.04;
+                origin.y += if rack {
+                    RACK_STONE_TOP + 4.0 / 16.0
+                } else {
+                    0.50
+                };
+                (1.0, 9, 37, 0.84, 0.32, 0.38)
+            }
+            CampVapor::PotSteam => {
+                origin.y += 0.70;
+                (1.0, 8, 45, 0.97, 0.48, 0.42)
+            }
+        };
+        let seed = at.0.into_iter().fold(0u64, |value, axis| {
+            value.wrapping_mul(51_517).wrapping_add(axis as u64)
+        });
+        let clock = tick.wrapping_add(seed % interval);
+        let remaining_rise = (1..=4)
+            .filter_map(|delta| at.checked_offset([0, delta, 0]))
+            .find_map(|cell| match world.block(cell) {
+                Some(state) if content::is_solid(state) => {
+                    Some(cell.0[1] as f32 + content::vertical_bounds(state)[0])
+                }
+                None => Some(cell.0[1] as f32),
+                _ => None,
+            })
+            .map_or(rise, |ceiling| (ceiling - origin.y).clamp(0.0, rise));
+        for puff in 0..=lifetime / interval {
+            let age = ((clock % interval + puff * interval) as f32 + blend) / lifetime as f32;
+            if age >= 1.0 || age * rise >= remaining_rise {
+                continue;
+            }
+            let noise = seed
+                .wrapping_add((clock / interval).wrapping_sub(puff))
+                .wrapping_mul(2_654_435_761);
+            let offset = (noise >> 16 & 255) as f32 / 255.0 - 0.5;
+            let mut center = origin;
+            center.x += offset * (0.13 + age * (0.55 - 0.30 * steam));
+            center.y += age * rise;
+            center.z += age * (0.19 - 0.12 * steam) + offset * 0.12;
+            let fade =
+                (age * 9.0).min(1.0) * (1.0 - age) * ((remaining_rise - age * rise) * 3.0).min(1.0);
+            particles.push(VaporInstance {
+                center: center.to_array(),
+                size: width * (0.38 + age * 0.95),
+                opacity: alpha * fade,
+                steam,
+                pattern: (noise >> 25 & 31) as f32,
+            });
+        }
+    }
+    particles.sort_unstable_by(|left, right| {
+        eye.distance_squared(Vec3::from_slice(&right.center))
+            .total_cmp(&eye.distance_squared(Vec3::from_slice(&left.center)))
+    });
+    particles
+}
+
 #[derive(Clone, Copy)]
 enum CarcassPose {
     Fallen,

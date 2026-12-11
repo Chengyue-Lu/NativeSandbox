@@ -1355,7 +1355,7 @@ impl Item {
             Self::WhiteMushroom => "White mushroom",
             Self::Kelp => "Kelp",
             Self::RicePorridge => "Rice porridge",
-            Self::GrassFiber => "Grass fiber",
+            Self::GrassFiber => "Plant fiber",
             Self::GrassCord => "Grass cord",
             Self::Pebble => "Pebble",
             Self::T0Leaf => "Leaf",

@@ -13,8 +13,8 @@ use crate::{
     SmelterModule, SmeltingRules, SoundCue, StatusKind, TerrainEdit, TerrainPreview,
     TerrainSurface, WORLD_DAY_TICKS, Weather, WeatherKind, World, WorldSound,
     camp::{
-        CampCompletion, CampRackDisplay, CampTransfer, Campfire, CampfireView, PlacedJar,
-        WaterPortions,
+        CampCompletion, CampRackDisplay, CampTransfer, CampVapor, Campfire, CampfireView,
+        PlacedJar, WaterPortions,
     },
     ceramics::DryingWare,
     charcoal::{CharcoalPit, CharcoalView, PitTransfer, pit_log},
@@ -65,7 +65,6 @@ pub(crate) struct ObjectActivity {
     pub hotbar_pickups: [Option<HotbarPickup>; 9],
     pub drop_pickups: Vec<GroundDrop>,
     pub damage: Option<DamageKind>,
-    pub sounds: Vec<WorldSound>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1084,7 +1083,9 @@ impl Survival {
         let (transfer, label) = trial.use_item(held)?;
         match transfer {
             CampTransfer::None => {}
-            CampTransfer::Consume => Stack::take_from(self.held_mut(slot), 1),
+            CampTransfer::Consume | CampTransfer::AddFood => {
+                Stack::take_from(self.held_mut(slot), 1)
+            }
             CampTransfer::Replace(stack) => self.replace_held(slot, stack)?,
             CampTransfer::Take(stack) => {
                 if self.inventory.deposit(stack) != 0 {
@@ -1098,6 +1099,12 @@ impl Survival {
                     cue: SoundCue::Ignite,
                 });
             }
+        }
+        if transfer == CampTransfer::AddFood {
+            sounds.push(WorldSound {
+                position: trial.position,
+                cue: SoundCue::CookingFoodPlaced,
+            });
         }
         let edit = BlockEdit {
             position: trial.position,
@@ -1243,7 +1250,6 @@ impl Survival {
         tick: u64,
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
-        sounds: &mut Vec<WorldSound>,
     ) {
         if self.campfires.is_empty() || !tick.is_multiple_of(CAMP_SECOND_TICKS) {
             return;
@@ -1259,10 +1265,7 @@ impl Survival {
             let rain = overcast && rain_reaches(world, self.seed, tick, camp.position);
             let previous_display = (camp.rack_display(), camp.pot_meal());
             if let Some(completed) = camp.tick_second(rain) {
-                sounds.push(WorldSound {
-                    position: camp.position,
-                    cue: SoundCue::CookingComplete,
-                });
+                camp.mark_steaming(tick);
                 if completed == CampCompletion::Water && self.crafting.is_stone_age() {
                     self.stone_age_progress
                         .first_boiled_water
@@ -2188,6 +2191,18 @@ impl Survival {
             .iter()
             .find(|crop| crop.position == at)
             .map(|crop| f32::from(crop.age) / f32::from(crop.line.crop.grow_ticks()))
+    }
+
+    pub fn campfire_vapors(
+        &self,
+        tick: u64,
+    ) -> impl Iterator<Item = (BlockPosition, CampVapor)> + '_ {
+        self.campfires.iter().flat_map(move |camp| {
+            camp.vapors(tick)
+                .into_iter()
+                .flatten()
+                .map(|vapor| (camp.position, vapor))
+        })
     }
 
     pub fn camp_rack_displays(
@@ -5536,8 +5551,7 @@ impl Survival {
         }
         self.tick_drying_ware(tick, world, changed);
         self.tick_kilns(tick, world, changed);
-        let mut sounds = Vec::new();
-        self.tick_campfires(tick, world, changed, &mut sounds);
+        self.tick_campfires(tick, world, changed);
         self.tick_charcoal(tick, world, changed);
         let smelting = self.smelting_rules();
         for furnace in &mut self.furnaces {
@@ -5559,7 +5573,6 @@ impl Survival {
         );
         let mut activity = ObjectActivity {
             hopper_moves,
-            sounds,
             ..Default::default()
         };
         let winter = self.climate_enabled && Season::at(tick) == Season::Winter;

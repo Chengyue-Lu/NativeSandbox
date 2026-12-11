@@ -24,7 +24,10 @@ use crate::{
         self, LARGE_ICON_BYTES, LARGE_ICON_EDGE, LargeIcons, PLAYER_SKIN_TILES, PlayerSkin,
         TILE_BYTES, TILE_EDGE, TILE_LAYERS,
     },
-    mesh::{EntityInstance, MountedItemMeshes, Vertex, bin_model, entity_cube, wooden_box_model},
+    mesh::{
+        EntityInstance, MountedItemMeshes, VaporInstance, Vertex, bin_model, entity_cube,
+        wooden_box_model,
+    },
     resource_pack::{PackPixels, SurfaceAnimation},
     view::{DEFAULT_RADIUS, DistanceFog, Frustum, Interest},
 };
@@ -118,6 +121,8 @@ pub struct Renderer {
     box_vertices: u32,
     translucent: wgpu::RenderPipeline,
     precipitation: wgpu::RenderPipeline,
+    vapor: wgpu::RenderPipeline,
+    vapor_buffer: DynamicBuffer,
     precipitation_buffer: DynamicBuffer,
     precipitation_columns: Vec<[f32; 4]>,
     precipitation_sample: Option<([i32; 3], u64)>,
@@ -459,6 +464,17 @@ impl Renderer {
             &precipitation_layout,
             PassDepth::ReadOnlyDoubleSided,
         );
+        let vapor_layout = [wgpu::VertexBufferLayout {
+            array_stride: size_of::<VaporInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+        }];
+        let vapor = pipeline(
+            "vapor_vertex",
+            "vapor_fragment",
+            &vapor_layout,
+            PassDepth::ReadOnlyDoubleSided,
+        );
         let crosshair = pipeline(
             "crosshair_vertex",
             "crosshair_fragment",
@@ -512,6 +528,8 @@ impl Renderer {
             box_vertices,
             translucent,
             precipitation,
+            vapor,
+            vapor_buffer: DynamicBuffer::default(),
             precipitation_buffer: DynamicBuffer::default(),
             precipitation_columns: Vec::new(),
             precipitation_sample: None,
@@ -782,6 +800,7 @@ impl Renderer {
             &[],
             &[],
             &[],
+            &[],
             None,
             false,
         )
@@ -800,6 +819,7 @@ impl Renderer {
         avatar_vertices: &[ActorVertex],
         drops: &[EntityInstance],
         bins: &[OutputBin],
+        vapor: &[VaporInstance],
         capture: Option<&Path>,
         crosshair: bool,
     ) -> GraphicResult<bool> {
@@ -815,6 +835,7 @@ impl Renderer {
             avatar_vertices,
             drops,
             bins,
+            vapor,
             capture,
             crosshair,
         )
@@ -872,6 +893,7 @@ impl Renderer {
         avatar_vertices: &[ActorVertex],
         drops: &[EntityInstance],
         bins: &[OutputBin],
+        vapor: &[VaporInstance],
         capture: Option<&Path>,
         crosshair: bool,
     ) -> GraphicResult<bool> {
@@ -1018,6 +1040,7 @@ impl Renderer {
             .avatar_buffer
             .write(&self.device, &self.queue, avatar_vertices);
         let drops = self.drop_buffer.write(&self.device, &self.queue, drops);
+        let vapor = self.vapor_buffer.write(&self.device, &self.queue, vapor);
         let precipitation = player.and_then(|_| {
             self.precipitation_buffer
                 .write(&self.device, &self.queue, &self.precipitation_columns)
@@ -1178,6 +1201,11 @@ impl Renderer {
                     pass.set_pipeline(&self.translucent);
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw(0..count, 0..1);
+                }
+                if let Some((buffer, count)) = vapor {
+                    pass.set_pipeline(&self.vapor);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..6, 0..count);
                 }
                 if let Some((buffer, count)) = precipitation {
                     pass.set_pipeline(&self.precipitation);

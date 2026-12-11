@@ -670,6 +670,7 @@ struct App {
     return_to_launcher: bool,
     return_requested: bool,
     pause_menu: Option<pause::Menu>,
+    volume_drag: Option<audio::VolumeChannel>,
     video: pause::Video,
     persist_video: bool,
     entry_capture: bool,
@@ -807,7 +808,7 @@ impl App {
                 self.tick(None);
             }
             self.pause_menu = Some(pause::Menu {
-                settings: false,
+                page: pause::Page::Pause,
                 selected: 0,
                 restore_capture,
             });
@@ -833,12 +834,17 @@ impl App {
             return;
         };
         if key == KeyCode::Escape {
-            if menu.settings {
-                menu.settings = false;
-                menu.selected = 0;
-                self.pause_menu = Some(menu);
-            } else {
+            self.finish_volume_drag();
+            if menu.page == pause::Page::Pause {
                 self.toggle_pause_menu();
+            } else {
+                menu.selected = if menu.page == pause::Page::Audio {
+                    2
+                } else {
+                    1
+                };
+                menu.page = pause::Page::Pause;
+                self.pause_menu = Some(menu);
             }
             return;
         }
@@ -852,11 +858,21 @@ impl App {
                 self.pause_select(menu.selected, 1);
                 return;
             }
-            KeyCode::ArrowLeft | KeyCode::ArrowRight
-                if menu.settings && menu.selected < pause::SETTINGS_BACK =>
-            {
+            KeyCode::ArrowLeft | KeyCode::ArrowRight => {
                 let step = if key == KeyCode::ArrowLeft { -1 } else { 1 };
-                self.change_video(menu.selected, step);
+                match menu.page {
+                    pause::Page::Video if menu.selected < pause::SETTINGS_BACK => {
+                        self.change_video(menu.selected, step)
+                    }
+                    pause::Page::Audio => {
+                        if let Some(&channel) = audio::VolumeChannel::ALL.get(menu.selected) {
+                            let current = i32::from(self.video.volumes.level(channel));
+                            self.set_volume(channel, (current + step * 5).clamp(0, 100) as u8);
+                            self.save_audio_settings();
+                        }
+                    }
+                    _ => (),
+                }
             }
             KeyCode::F5 => self.save_requested = true,
             _ => (),
@@ -871,23 +887,54 @@ impl App {
         menu.selected = index;
         self.pause_menu = Some(menu);
         self.button_sound();
-        if menu.settings {
-            if index == pause::SETTINGS_BACK {
-                self.pause_input(KeyCode::Escape);
-            } else {
-                self.change_video(index, step);
-            }
-        } else {
-            match index {
+        match menu.page {
+            pause::Page::Video if index < pause::SETTINGS_BACK => self.change_video(index, step),
+            pause::Page::Audio if index < audio::VolumeChannel::ALL.len() => (),
+            pause::Page::Audio | pause::Page::Video => self.pause_input(KeyCode::Escape),
+            pause::Page::Pause => match index {
                 0 => self.toggle_pause_menu(),
-                1 => {
-                    menu.settings = true;
+                1 | 2 => {
+                    menu.page = if index == 1 {
+                        pause::Page::Video
+                    } else {
+                        pause::Page::Audio
+                    };
                     menu.selected = 0;
                     self.pause_menu = Some(menu);
                 }
-                2 if self.return_to_launcher => self.return_requested = true,
+                3 if self.return_to_launcher => self.return_requested = true,
                 _ => (),
+            },
+        }
+    }
+
+    fn set_volume(&mut self, channel: audio::VolumeChannel, level: u8) {
+        if self.video.volumes.level(channel) == level {
+            return;
+        }
+        self.video.volumes.set(channel, level);
+        if let Some(audio) = &self.audio {
+            audio.set_volumes(self.video.volumes);
+        }
+    }
+
+    fn save_audio_settings(&mut self) {
+        let settings = if self.persist_video {
+            self.video
+        } else {
+            pause::Video {
+                volumes: self.video.volumes,
+                ..pause::Video::load()
             }
+        };
+        if let Err(error) = settings.save() {
+            self.set_message(format!("设置保存失败  {error}"));
+        }
+    }
+
+    fn finish_volume_drag(&mut self) {
+        if self.volume_drag.take().is_some() {
+            self.save_audio_settings();
         }
     }
 
@@ -1345,6 +1392,15 @@ impl App {
                 |at| loaded.renderer.hand_light(at),
             ));
         }
+        let vapor = self.game.survival().map_or_else(Vec::new, |mode| {
+            mesh::campfire_vapor(
+                mode.campfire_vapors(self.game.tick()),
+                self.game.world(),
+                camera,
+                self.game.tick(),
+                blend,
+            )
+        });
         let shown = loaded.renderer.draw(
             self.game.world(),
             camera,
@@ -1374,6 +1430,7 @@ impl App {
             &avatar,
             &drops,
             self.game.survival().map_or(&[], |mode| mode.output_bins()),
+            &vapor,
             capture_path,
             !sleeping
                 && self.pause_menu.is_none()
@@ -3323,6 +3380,7 @@ impl ApplicationHandler for App {
         }
         match event {
             WindowEvent::CloseRequested => {
+                self.finish_volume_drag();
                 if self.capture.is_some() || self.profile.is_some() {
                     event_loop.exit();
                     return;
@@ -3344,6 +3402,7 @@ impl ApplicationHandler for App {
                 self.save_requested = true;
             }
             WindowEvent::Focused(false) => {
+                self.finish_volume_drag();
                 self.handbook.release_drag();
                 self.modifiers = ModifiersState::empty();
                 self.pack_press = None;
@@ -3364,6 +3423,13 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                if let Some(channel) = self.volume_drag
+                    && let Some(window) = &self.window
+                    && let Some(level) =
+                        hud::pause_volume_at(window.renderer.size(), channel, position, true)
+                {
+                    self.set_volume(channel, level);
+                }
                 if self.handbook.open
                     && self.map_view.is_none()
                     && let Some(loaded) = &self.window
@@ -3509,10 +3575,15 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
                 if self.mesh.is_entering() => {}
             WindowEvent::MouseInput { state, button, .. } if self.pause_menu.is_some() => {
-                if state == ElementState::Pressed
-                    && button == MouseButton::Left
-                    && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
-                    && let Some(menu) = self.pause_menu
+                if button != MouseButton::Left {
+                    return;
+                }
+                if state == ElementState::Released {
+                    self.finish_volume_drag();
+                    return;
+                }
+                if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
+                    && let Some(mut menu) = self.pause_menu
                     && let Some((index, step)) = hud::pause_hit(
                         loaded.renderer.size(),
                         menu,
@@ -3520,7 +3591,18 @@ impl ApplicationHandler for App {
                         cursor,
                     )
                 {
-                    self.pause_select(index, step);
+                    if menu.page == pause::Page::Audio
+                        && let Some(&channel) = audio::VolumeChannel::ALL.get(index)
+                        && let Some(level) =
+                            hud::pause_volume_at(loaded.renderer.size(), channel, cursor, false)
+                    {
+                        menu.selected = index;
+                        self.pause_menu = Some(menu);
+                        self.set_volume(channel, level);
+                        self.volume_drag = Some(channel);
+                    } else {
+                        self.pause_select(index, step);
+                    }
                 }
             }
             WindowEvent::MouseWheel { .. } if self.pause_menu.is_some() => {}
@@ -4286,8 +4368,9 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
     if options.debug && game.survival().is_none() && game.world().finite_water().is_none() {
         return Err("debug controls require a survival world or finite water lab".into());
     }
+    let saved_video = pause::Video::load();
     let audio = (standalone && options.capture_path.is_none() && game.survival().is_some())
-        .then(audio::WorldAudio::open_reference)
+        .then(|| audio::WorldAudio::open_reference(saved_video.volumes))
         .flatten();
     if options.streaming && !game.is_streaming() {
         return Err("use a new or existing streaming world for --streaming".into());
@@ -4348,11 +4431,12 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         return_to_launcher: false,
         return_requested: false,
         pause_menu: None,
+        volume_drag: None,
         video: pause::Video {
             radius: options.render_radius,
             frame_limit: 60,
             flat: options.flat_lighting,
-            ..pause::Video::load()
+            ..saved_video
         },
         persist_video: false,
         entry_capture: false,

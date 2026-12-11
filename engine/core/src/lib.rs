@@ -38,7 +38,7 @@ mod wildlife;
 mod workbench;
 
 pub use camp::{
-    COOKING_RACK_SURFACE, CampRackDisplay, CampfireView, RACK_STONE_TOP, WaterPortions,
+    COOKING_RACK_SURFACE, CampRackDisplay, CampVapor, CampfireView, RACK_STONE_TOP, WaterPortions,
     grill_display_items, pot_meal_items,
 };
 pub use charcoal::CharcoalView;

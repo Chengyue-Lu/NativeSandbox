@@ -238,6 +238,44 @@ fn precipitation_fragment(pixel: PrecipitationFragment) -> @location(0) vec4<f32
     return vec4(tint * (0.45 + view.lighting.x * 0.55), opacity);
 }
 
+struct VaporPixel {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) info: vec3<f32>,
+}
+
+@vertex
+fn vapor_vertex(
+    @builtin(vertex_index) index: u32,
+    @location(0) center: vec3<f32>,
+    @location(1) particle: vec4<f32>,
+) -> VaporPixel {
+    let corners = array<vec2<f32>, 6>(
+        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0),
+        vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+    );
+    let uv = corners[index];
+    let pv = view.projection_view;
+    let right = normalize(vec3(pv[0].x, pv[1].x, pv[2].x));
+    let up = normalize(vec3(pv[0].y, pv[1].y, pv[2].y));
+    let point = center + (right * uv.x + up * uv.y * (0.86 + 0.55 * particle.z)) * particle.x * 0.5;
+    return VaporPixel(pv * vec4(point, 1.0), uv, particle.yzw);
+}
+
+@fragment
+fn vapor_fragment(pixel: VaporPixel) -> @location(0) vec4<f32> {
+    let texel = floor(pixel.uv * 10.0 + 0.5) / 10.0;
+    let sway = sin(pixel.info.z * 2.1) * 0.2;
+    let lobe = min(
+        length((texel - vec2(sway, 0.12)) * vec2(1.15, 1.20)),
+        length((texel - vec2(-sway - 0.16, -0.16)) * vec2(1.40, 1.50)),
+    );
+    let grain = fract(sin(dot(texel + vec2(pixel.info.z), vec2(41.3, 79.5))) * 4373.7);
+    let alpha = pixel.info.x * (1.0 - smoothstep(0.38, 0.93, lobe + grain * 0.16));
+    let shade = mix(vec3(0.44, 0.42, 0.38), vec3(0.88, 0.94, 0.98), pixel.info.y);
+    return vec4(shade * (0.36 + view.lighting.x * 0.64), alpha);
+}
+
 fn world_color(pixel: Fragment, crack_normal: vec3<f32>) -> vec4<f32> {
     let ray = pixel.world - view.fog_camera.xyz;
     let range_sq = dot(ray.xz, ray.xz);
