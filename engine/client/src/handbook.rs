@@ -628,11 +628,11 @@ impl View {
         self.detail = false;
     }
 
-    fn reset(&mut self) {
-        self.center = if self.chapter == StoneAge {
-            [-232.0, -22.0]
-        } else {
-            [0.0; 2]
+    pub fn reset(&mut self) {
+        self.center = match self.chapter {
+            StoneAge => [-232.0, -22.0],
+            Chapter::Farming => farming::START_CENTER,
+            _ => [0.0; 2],
         };
         self.zoom = 1.0;
         self.release_drag();
@@ -643,14 +643,24 @@ impl View {
         let [low, high] = chart_bounds(self.chapter);
         let width = high[0] - low[0] + 100.0;
         let height = high[1] - low[1] + 120.0;
-        let scale = (layout.board[2] / width).min(layout.board[3] / height);
-        self.center = std::array::from_fn(|i| -(low[i] + high[i]) * 0.5);
+        let viewport = if self.chapter == Chapter::Farming {
+            farming::map_area(&layout)
+        } else {
+            layout.board
+        };
+        let scale = (viewport[2] / width).min(viewport[3] / height);
         self.zoom = (scale / layout.chart_scale(self.chapter)).clamp(0.25, 1.4);
+        let scale = layout.chart_scale(self.chapter) * self.zoom;
+        let board_center = center(layout.board);
+        let viewport_center = center(viewport);
+        self.center = std::array::from_fn(|i| {
+            -(low[i] + high[i]) * 0.5 + (viewport_center[i] - board_center[i]) / scale
+        });
         self.release_drag();
     }
 
     pub fn start_drag(&mut self, cursor: PhysicalPosition<f64>) {
-        if !self.detail {
+        if !self.detail && !(self.chapter == Chapter::Farming && self.farming.modal_open()) {
             self.drag = Some(cursor);
         }
     }
@@ -674,7 +684,9 @@ impl View {
     pub fn zoom_at(&mut self, size: (u32, u32), cursor: PhysicalPosition<f64>, lines: f32) {
         let layout = Layout::new(size);
         if self.detail
-            || matches!(self.chapter, Chapter::Start | Chapter::Farming)
+            || self.chapter == Chapter::Start
+            || (self.chapter == Chapter::Farming
+                && (self.farming.modal_open() || !inside(farming::map_area(&layout), cursor)))
             || !inside(layout.board, cursor)
         {
             return;
@@ -699,6 +711,7 @@ impl View {
 pub(crate) enum Click {
     Chapter(Chapter),
     Farming(farming::Pick),
+    FarmingHome,
     Task(Task),
     Read(IntroTopic),
     ConfirmRead(IntroTopic),
@@ -773,10 +786,10 @@ impl Layout {
     }
 
     fn chart_scale(&self, chapter: Chapter) -> f32 {
-        let [width, height] = if chapter == StoneAge {
-            [520.0, 384.0]
-        } else {
-            [390.0, 280.0]
+        let [width, height] = match chapter {
+            StoneAge => [520.0, 384.0],
+            Chapter::Farming => [960.0, 720.0],
+            _ => [390.0, 280.0],
         };
         (self.board[2] / width)
             .min(self.board[3] / height)
@@ -824,8 +837,8 @@ impl Layout {
         [x + 12.0 * s, y + h - 39.0 * s, 78.0 * s, 27.0 * s]
     }
 
-    fn action(&self, farming: bool) -> Rect {
-        let [x, y, w, h] = if farming { self.board } else { self.detail };
+    fn action(&self) -> Rect {
+        let [x, y, w, h] = self.detail;
         let s = self.scale;
         [x + w - 136.0 * s, y + h - 39.0 * s, 124.0 * s, 27.0 * s]
     }
@@ -897,6 +910,9 @@ fn center([x, y, w, h]: Rect) -> [f32; 2] {
 }
 
 fn chart_bounds(chapter: Chapter) -> [[f32; 2]; 2] {
+    if chapter == Chapter::Farming {
+        return farming::bounds();
+    }
     let points = NODES
         .iter()
         .filter(|node| node.chapter == chapter)
@@ -950,7 +966,7 @@ pub(crate) fn click_at(
     if view.chapter == Chapter::Farming && view.farming.modal_open() {
         return view
             .farming
-            .click(&layout, cursor)
+            .click(&layout, view, cursor)
             .map_or(Click::None, Click::Farming);
     }
     if inside(layout.close(), cursor) {
@@ -988,12 +1004,18 @@ pub(crate) fn click_at(
         return Click::Filter;
     }
     if view.chapter == Chapter::Farming {
-        return if inside(layout.action(true), cursor) {
+        return if inside(layout.fit(), cursor) {
+            Click::Fit
+        } else if inside(farming::home_button(&layout), cursor) {
+            Click::FarmingHome
+        } else if farming::entry_at(&layout, view, cursor) {
             Click::Action
+        } else if let Some(pick) = view.farming.click(&layout, view, cursor) {
+            Click::Farming(pick)
+        } else if inside(farming::map_area(&layout), cursor) {
+            Click::Pan
         } else {
-            view.farming
-                .click(&layout, cursor)
-                .map_or(Click::None, Click::Farming)
+            Click::None
         };
     }
     if inside(layout.fit(), cursor) {
@@ -1025,7 +1047,7 @@ fn modal_click(
     if let Some(item) = layout.item_at(task, cursor) {
         return Click::Lookup(item);
     }
-    if action_label(task, progress).is_some() && inside(layout.action(false), cursor) {
+    if action_label(task, progress).is_some() && inside(layout.action(), cursor) {
         return Click::Action;
     }
     prerequisites(task)
@@ -1720,7 +1742,7 @@ fn detail(
         progress.favorite(task),
     );
     if let Some(label) = action_label(task, progress) {
-        button(canvas, layout.action(false), label, true);
+        button(canvas, layout.action(), label, true);
     }
     canvas.rect(x + 12.0 * s, y + h - 49.0 * s, w - 24.0 * s, s, theme::LINE);
 }
@@ -1824,7 +1846,7 @@ pub(crate) fn screen(
     if view.chapter == Chapter::Start {
         intro(&mut canvas, &layout, view, progress, cursor);
     } else if view.chapter == Chapter::Farming {
-        farming::draw(&mut canvas, &layout, &view.farming, game, progress);
+        farming::draw(&mut canvas, &layout, view, game, progress, cursor);
     } else {
         button(
             &mut canvas,
@@ -1936,8 +1958,10 @@ pub(crate) fn screen(
         match view.chapter {
             Chapter::Start => "[ ] 章节   Esc 返回",
             Chapter::Farming if view.farming.modal_open() => "R 查获取   U 查用途   Esc 返回",
-            Chapter::Farming if progress.first_sown.is_some() => "M 定位田块   [ ] 章节   Esc 返回",
-            Chapter::Farming => "M 打开农作物支线   [ ] 章节   Esc 返回",
+            Chapter::Farming if progress.first_sown.is_some() => {
+                "拖动空白处移动   滚轮缩放   M 定位田块   [ ] 章节"
+            }
+            Chapter::Farming => "拖动空白处移动   滚轮缩放   M 查种源   [ ] 章节",
             _ => "拖动空白处移动   滚轮缩放   点击任务查看详情   [ ] 章节",
         },
         MUTED,
@@ -2060,7 +2084,7 @@ mod tests {
 
         let position = layout.node(&view, node(KilnFired));
         view.select(KilnFired);
-        let [x, y] = center(layout.action(false));
+        let [x, y] = center(layout.action());
         assert_eq!(
             click_at(
                 size,

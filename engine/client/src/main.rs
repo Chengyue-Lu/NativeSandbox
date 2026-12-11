@@ -2715,6 +2715,7 @@ impl App {
         match hud::handbook::click_at(window.renderer.size(), cursor, &self.handbook, progress) {
             Click::Chapter(chapter) => self.handbook.select_chapter(chapter, progress),
             Click::Farming(pick) => self.handbook.farming.apply(pick),
+            Click::FarmingHome => self.handbook.reset(),
             Click::Task(task) => self.handbook.select(task),
             Click::Read(topic) => self.handbook.intro_selected = topic,
             Click::ConfirmRead(topic) => self

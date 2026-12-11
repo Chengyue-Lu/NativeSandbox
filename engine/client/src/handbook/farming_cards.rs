@@ -1,12 +1,12 @@
-use super::{Card, Group, Proof, TaskFrame};
+use super::{Card, Group, NodeId, Proof, TaskFrame};
 use engine_core::content::Item;
 
 pub(super) const GROUPS: &[Group] = &[
     Group {
-        title: "田与仓房",
         glyph: "田",
         cards: &[
             Card {
+                id: NodeId::Harvest,
                 title: "收一茬成熟作物",
                 condition: "实际采收过一株成熟作物。",
                 steps: "回原田手收，没种过可转「农作物」。记录一次自己的成熟收成。",
@@ -17,6 +17,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: Some(Item::Wheat),
             },
             Card {
+                id: NodeId::Sow,
                 title: "播下一畦",
                 condition: "已有一次成功播种。",
                 steps: "用手头的种子在耕地播种；收成留出的种子可用来扩种。已有播种记录可承接。",
@@ -27,6 +28,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: Some(Item::Hoe),
             },
             Card {
+                id: NodeId::Store,
                 title: "设一个储粮点",
                 condition: "",
                 steps: "用木料在有顶处放木柜或储粮架。柜架各自存取，先放一处就能开张。",
@@ -37,6 +39,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Stock,
                 title: "把收成存进仓",
                 condition: "仓储设施成功接收一次可用农产。",
                 steps: "把要播种、要磨或要喂的农产放到柜架或带盖大罐。看到入库成功即可。下次收成和领料由营地需要决定。",
@@ -47,6 +50,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Scythe,
                 title: "用镰刀收一片田",
                 condition: "",
                 steps: "对成熟田挥一次。实际获得范围内的作物，原株归零复长，留种株手收。",
@@ -57,6 +61,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::JarShelf,
                 title: "把大陶罐摆进仓",
                 condition: "",
                 steps: "放下带盖大罐，实际存入待磨的谷物，再取用一份。",
@@ -69,10 +74,10 @@ pub(super) const GROUPS: &[Group] = &[
         ],
     },
     Group {
-        title: "木作与喷灌",
         glyph: "渠",
         cards: &[
             Card {
+                id: NodeId::Bench,
                 title: "做高级工作台",
                 condition: "",
                 steps: "在现有台用木石料和草绳制作，领出并放下。",
@@ -83,6 +88,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Parts,
                 title: "做第一组轮毂和短轴",
                 condition: "",
                 steps: "查轮毂与短轴的获取，在台面手制一套，先领到能装的部件。",
@@ -93,6 +99,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Wheel,
                 title: "让木水轮转起来",
                 condition: "",
                 steps: "到河边找有向流水，使其推动叶板，并查看轴端在转。",
@@ -103,6 +110,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Tank,
                 title: "搭高位蓄水箱",
                 condition: "",
                 steps: "先相对田面预留喷头和水头高度，放箱后查看进出口。",
@@ -113,26 +121,29 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Ground,
                 title: "沿木槽引来上游水",
                 condition: "",
                 steps: "沿有落差的上游架槽，查看出水能到箱口。",
                 obtain: "来水二选一",
                 uses: "沿有落差的上游架槽，查看出水能到箱口。",
-                frame: TaskFrame::Main,
+                frame: TaskFrame::Side,
                 proof: Proof::Pending,
                 item: None,
             },
             Card {
+                id: NodeId::Lift,
                 title: "装提水斗抬水",
                 condition: "",
                 steps: "给转动的轮装斗，观察水被抬高，能从高端流进短槽。",
                 obtain: "来水二选一、木水轮",
                 uses: "给转动的轮装斗，观察水被抬高，能从高端流进短槽。",
-                frame: TaskFrame::Main,
+                frame: TaskFrame::Side,
                 proof: Proof::Pending,
                 item: None,
             },
             Card {
+                id: NodeId::Supply,
                 title: "确认箱里持续进水",
                 condition: "",
                 steps: "接上木槽或提水口，查看箱体在补水，水位高于拟装的喷头。",
@@ -143,6 +154,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Spray,
                 title: "接通第一只喷头",
                 condition: "",
                 steps: "在田面上方第三格装头，接管开阀，从喷头查实际受水格。",
@@ -153,6 +165,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Zones,
                 title: "让两区实际受水",
                 condition: "同一水箱的两个带阀支路分别浇到不同的耕地。",
                 steps: "从同箱再接一支管与独立阀，确认两个出口各喷到至少一格耕地。可关一支给另一畦集中浇水。",
@@ -165,10 +178,10 @@ pub(super) const GROUPS: &[Group] = &[
         ],
     },
     Group {
-        title: "水轮加工",
         glyph: "轮",
         cards: &[
             Card {
+                id: NodeId::Axle,
                 title: "给一台机器接上短轴",
                 condition: "",
                 steps: "把选中的设备放到轴旁，检查轮在转、工位实际受力。下列机器各有自己的卡。",
@@ -179,6 +192,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Mill,
                 title: "在石磨领一批粗麦粉",
                 condition: "",
                 steps: "向水力石磨投麦，取出粗麦粉，可去火堆做麦饼。",
@@ -189,6 +203,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Sort,
                 title: "用风选机分出净种",
                 condition: "",
                 steps: "投入混杂种，分别收净种与瘪种。净种可复播，瘪种可作堆肥来料。",
@@ -199,6 +214,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Thresh,
                 title: "脱一批谷粒",
                 condition: "",
                 steps: "给脱粒台投图鉴标注的谷物，领出净粒。普通小麦的现有留种入口可继续用。",
@@ -209,6 +225,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::WorkPowered,
                 title: "让高级工作台带载做件",
                 condition: "",
                 steps: "接台面的动力位，用受力时段完成一件受支持的木作订单。仍逐件出料。",
@@ -219,6 +236,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Saw,
                 title: "把原木送进木料机",
                 condition: "",
                 steps: "从木材或木棍选一种订单，上整段原木，分别领主产物和树皮。",
@@ -229,6 +247,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Mix,
                 title: "用搅拌机备一批砖泥",
                 condition: "",
                 steps: "选普通或耐热配比，领对应砖泥，送去填石模。",
@@ -239,6 +258,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Power,
                 title: "取出水力成品",
                 condition: "从实际由水轮驱动完成的工单里取到一次成品。",
                 steps: "从实际受水轮驱动的工序取出成品。粗麦粉能做麦饼，木件能装机，砖泥能填模。剩料什么时候再加工由用量决定。",
@@ -251,10 +271,10 @@ pub(super) const GROUPS: &[Group] = &[
         ],
     },
     Group {
-        title: "炭坑与窑",
         glyph: "窑",
         cards: &[
             Card {
+                id: NodeId::Pit,
                 title: "搭一座砖砌大炭坑",
                 condition: "",
                 steps: "按炭坑图鉴的结构砌炉床、围壁和炉门，查看可装料。",
@@ -265,6 +285,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::CoalOut,
                 title: "收一整炉木炭",
                 condition: "",
                 steps: "由装料口放原木和引火料，点火、冷却后集中取炭。",
@@ -275,6 +296,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Mold,
                 title: "刻一副四联石模",
                 condition: "",
                 steps: "用石凿在整石上刻出四个砖槽，取出能搬运的模具。",
@@ -285,6 +307,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Fill,
                 title: "把砖泥填进石模",
                 condition: "",
                 steps: "用一种配比填满并刮平，得到带砖种的湿模。",
@@ -295,6 +318,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Dryer,
                 title: "搭低温烘干炉",
                 condition: "",
                 steps: "按图鉴搭低火炉体，预留整模的放置位；首版结构随原型校准。",
@@ -305,6 +329,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Dry,
                 title: "整模烘干并脱模",
                 condition: "",
                 steps: "放入低温烘干炉，到能脱模时一次取干坯和空模。还可选避雨晾干。",
@@ -315,6 +340,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Kiln,
                 title: "搭第一座大陶窑",
                 condition: "",
                 steps: "用普通砖和已有高温砖搭带火膛的窑室，从窑口查看装位。",
@@ -325,6 +351,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Jar,
                 title: "烧成带盖大陶罐",
                 condition: "",
                 steps: "把已阴干的罐体与盖装入窑，用炭火达到工况，冷却后取成品。",
@@ -335,6 +362,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Brick,
                 title: "烧一批对应配比的砖",
                 condition: "",
                 steps: "按普通或耐热配比换干坯和燃料，从窑口验成品。砖可用来扩窑、修仓或铺路。",
@@ -345,6 +373,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Bellows,
                 title: "给窑接上水力风箱",
                 condition: "",
                 steps: "在短轴接好的风箱上观察送风，再完成一炉需要较稳定工况的实际烧制。",
@@ -355,6 +384,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Warm,
                 title: "给冷处的一片田供暖",
                 condition: "",
                 steps: "在冷时段点炉，从炉或田格查看范围内减速得到补偿。",
@@ -365,6 +395,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Lime,
                 title: "用石灰做一段铺面",
                 condition: "",
                 steps: "烧一批石灰并拌砂浆，把做出的预制路段铺到营地动线上。",
@@ -375,6 +406,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Copper,
                 title: "把铜刃装上木工工具",
                 condition: "",
                 steps: "熔出少量铜做可换刀头，装上后完成一次实际开槽或钻孔。",
@@ -387,10 +419,10 @@ pub(super) const GROUPS: &[Group] = &[
         ],
     },
     Group {
-        title: "营地支线",
         glyph: "车",
         cards: &[
             Card {
+                id: NodeId::Cart,
                 title: "把木车装起来",
                 condition: "",
                 steps: "用轮毂、木轮和车架组装，确认车可拖行。",
@@ -401,6 +433,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Haul,
                 title: "运回一车原料",
                 condition: "",
                 steps: "在田边、树林或窑场装货，拖到工位或仓房卸货。",
@@ -411,6 +444,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Road,
                 title: "铺一段常走的砖路",
                 condition: "",
                 steps: "选仓到田或窑的常用路铺一段，脚踩铺面可观察移速。",
@@ -421,6 +455,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Trough,
                 title: "给水槽接上补水",
                 condition: "",
                 steps: "从有水处接水到一只水槽，观察牲畜喝掉水后得到补充。",
@@ -431,6 +466,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Parents,
                 title: "在农作台选一组亲本",
                 condition: "",
                 steps: "用双格农作台查看品系、选出配种方案，并实际播下所得种。",
@@ -441,6 +477,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Paper,
                 title: "抄一张纸",
                 condition: "",
                 steps: "捣浆后用木框滤出湿纸，移到避雨架晾干。",
@@ -451,6 +488,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Records,
                 title: "把一组试种写下来",
                 condition: "",
                 steps: "把纸笔装上台，保存两处田或两批种的结果。炭笔可由成品木炭提供原料。",
@@ -461,6 +499,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Kitchen,
                 title: "在厨台做一次配餐",
                 condition: "",
                 steps: "查一组当地可凑的搭配，领出一份实际可用的餐食。",
@@ -471,6 +510,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Cheese,
                 title: "用滤布做出一份鲜奶酪",
                 condition: "",
                 steps: "在陶锅凝乳后取用滤布，滤出并领取成品。",
@@ -481,6 +521,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Cotton,
                 title: "纺出一股棉线",
                 condition: "",
                 steps: "分开棉籽和棉絮，用纺锭把留下的絮纺线。",
@@ -491,6 +532,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Loom,
                 title: "在织机织一块布",
                 condition: "",
                 steps: "织出第一块布，可用来做运粮袋或滤布。",
@@ -501,6 +543,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Cane,
                 title: "压一杯蔗汁",
                 condition: "",
                 steps: "留带节茎段继续种，投入剩余甘蔗并用容器接汁。",
@@ -511,6 +554,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::Sugar,
                 title: "把蔗汁收浓成粗糖",
                 condition: "",
                 steps: "加热收浓后冷却取糖，尝试做一份果酱或厨台甜食。",
@@ -521,6 +565,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: None,
             },
             Card {
+                id: NodeId::DryFood,
                 title: "上一架菜干",
                 condition: "",
                 steps: "在避雨架上晾一批菜或种源，观察干成后入仓。",
@@ -533,10 +578,10 @@ pub(super) const GROUPS: &[Group] = &[
         ],
     },
     Group {
-        title: "矿样",
         glyph: "矿",
         cards: &[
             Card {
+                id: NodeId::Ore,
                 title: "从露头采铁矿",
                 condition: "备有铁矿样，可直接承接。",
                 steps: "带石镐看裸露岩面和浅洞，发现铁矿可用 M 标记，再取一份带回。已有样品可直接备矿。",
@@ -547,6 +592,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: Some(Item::IronOre),
             },
             Card {
+                id: NodeId::Reserve,
                 title: "留一份矿样",
                 condition: "备有一份铁矿石。当前预览检查背包和快捷栏。",
                 steps: "样品可在背包或已登记的容器。查书时确认下一阶段有样可用。",
@@ -557,6 +603,7 @@ pub(super) const GROUPS: &[Group] = &[
                 item: Some(Item::IronOre),
             },
             Card {
+                id: NodeId::Coal,
                 title: "标记一处煤层",
                 condition: "",
                 steps: "在地图注上煤层位置，T2 再回来找成批采选的位置。",
