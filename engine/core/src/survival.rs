@@ -12,7 +12,10 @@ use crate::{
     SEED_BAG_SLOTS, Season, SectionPosition, SeedLine, SleepHours, SleepSession, SlotAction,
     SmelterModule, SmeltingRules, SoundCue, StatusKind, TerrainEdit, TerrainPreview,
     TerrainSurface, WORLD_DAY_TICKS, Weather, WeatherKind, World, WorldSound,
-    camp::{CampRackDisplay, CampTransfer, Campfire, CampfireView, PlacedJar, WaterPortions},
+    camp::{
+        CampCompletion, CampRackDisplay, CampTransfer, Campfire, CampfireView, PlacedJar,
+        WaterPortions,
+    },
     ceramics::DryingWare,
     charcoal::{CharcoalPit, CharcoalView, PitTransfer, pit_log},
     content::{
@@ -51,6 +54,7 @@ const SAPLING_CHECK_TICKS: u64 = 20;
 const SAPLING_GROW_TICKS: u64 = 2 * WORLD_DAY_TICKS;
 const LEGACY_SAPLING_AGE_LIMIT: u64 = 600;
 const DROP_LIFETIME: u16 = 6_000;
+const CAMP_SECOND_TICKS: u64 = 20;
 const MAX_PROJECTILES: usize = 256;
 
 #[derive(Default)]
@@ -61,6 +65,7 @@ pub(crate) struct ObjectActivity {
     pub hotbar_pickups: [Option<HotbarPickup>; 9],
     pub drop_pickups: Vec<GroundDrop>,
     pub damage: Option<DamageKind>,
+    pub sounds: Vec<WorldSound>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -113,6 +118,7 @@ pub enum SurvivalAction {
     Eat(usize),
     UseOffhand(HeldUse),
     UseCarriedJar(usize),
+    RetrieveCampFuel(BlockPosition),
     Drop(usize),
     ThrowStone(usize),
     StrikeAnimal(u64),
@@ -940,6 +946,13 @@ impl Survival {
             .map(|index| self.campfires[index].view())
     }
 
+    pub fn campfire_progress(&self, at: BlockPosition, tick: u64, blend: f32) -> Option<f32> {
+        let camp = &self.campfires[self.campfire_index(at).ok()?];
+        let ticks_since_update = tick.saturating_sub(1) % CAMP_SECOND_TICKS;
+        let second_fraction = (ticks_since_update as f32 + blend) / CAMP_SECOND_TICKS as f32;
+        camp.cooking_progress(second_fraction)
+    }
+
     pub fn charcoal_pit(
         &self,
         at: BlockPosition,
@@ -1117,6 +1130,42 @@ impl Survival {
         Ok(label)
     }
 
+    fn retrieve_camp_fuel(
+        &mut self,
+        at: BlockPosition,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        let index = self
+            .campfire_index(at)
+            .map_err(|_| "Wood pile is unavailable")?;
+        let mut fire = self.campfires[index].clone();
+        let stacks = fire.withdraw_fuel();
+        if stacks.is_empty() {
+            return Err("No unused campfire fuel");
+        }
+        let mut inventory = self.inventory.clone();
+        if stacks
+            .into_iter()
+            .any(|stack| inventory.deposit(stack) != 0)
+        {
+            return Err("Inventory is full");
+        }
+        if fire.state() != self.campfires[index].state() {
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: at,
+                    state: fire.state(),
+                }],
+            );
+        }
+        self.campfires[index] = fire;
+        self.inventory = inventory;
+        Ok("Campfire fuel collected")
+    }
+
     fn use_jar(
         &mut self,
         index: usize,
@@ -1194,8 +1243,9 @@ impl Survival {
         tick: u64,
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
+        sounds: &mut Vec<WorldSound>,
     ) {
-        if self.campfires.is_empty() || !tick.is_multiple_of(20) {
+        if self.campfires.is_empty() || !tick.is_multiple_of(CAMP_SECOND_TICKS) {
             return;
         }
         let overcast = Weather::at(self.seed, tick).kind == WeatherKind::Overcast;
@@ -1208,10 +1258,16 @@ impl Survival {
             }
             let rain = overcast && rain_reaches(world, self.seed, tick, camp.position);
             let previous_display = (camp.rack_display(), camp.pot_meal());
-            if camp.tick_second(rain) && self.crafting.is_stone_age() {
-                self.stone_age_progress
-                    .first_boiled_water
-                    .get_or_insert(camp.position);
+            if let Some(completed) = camp.tick_second(rain) {
+                sounds.push(WorldSound {
+                    position: camp.position,
+                    cue: SoundCue::CookingComplete,
+                });
+                if completed == CampCompletion::Water && self.crafting.is_stone_age() {
+                    self.stone_age_progress
+                        .first_boiled_water
+                        .get_or_insert(camp.position);
+                }
             }
             if camp.state() != previous {
                 self.rules.apply(
@@ -2722,6 +2778,16 @@ impl Survival {
                 self.use_animal(aim_player, world, id, slot, tick, sounds)
             }
             SurvivalAction::SetSmelterModule(module) => self.set_smelter_module(module),
+            SurvivalAction::RetrieveCampFuel(at) => {
+                if aim_player
+                    .aim(world, Some(self))
+                    .is_some_and(|hit| hit.block == at)
+                {
+                    self.retrieve_camp_fuel(at, world, changed)
+                } else {
+                    Err("Campfire is outside reach")
+                }
+            }
             SurvivalAction::MineTarget {
                 slot,
                 position,
@@ -5470,7 +5536,8 @@ impl Survival {
         }
         self.tick_drying_ware(tick, world, changed);
         self.tick_kilns(tick, world, changed);
-        self.tick_campfires(tick, world, changed);
+        let mut sounds = Vec::new();
+        self.tick_campfires(tick, world, changed, &mut sounds);
         self.tick_charcoal(tick, world, changed);
         let smelting = self.smelting_rules();
         for furnace in &mut self.furnaces {
@@ -5492,6 +5559,7 @@ impl Survival {
         );
         let mut activity = ObjectActivity {
             hopper_moves,
+            sounds,
             ..Default::default()
         };
         let winter = self.climate_enabled && Season::at(tick) == Season::Winter;

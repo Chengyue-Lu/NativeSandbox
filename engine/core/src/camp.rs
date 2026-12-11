@@ -309,6 +309,12 @@ pub enum CampRackDisplay {
     HeatingStone { cup: Option<Item> },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CampCompletion {
+    Water,
+    Food,
+}
+
 pub struct CampfireView {
     pub title: &'static str,
     pub status: &'static str,
@@ -327,7 +333,6 @@ impl CampfireView {
                     seconds,
                 });
         }
-        view.progress(None, self.progress);
         view.items(self.contents, false);
     }
 }
@@ -426,23 +431,23 @@ impl Campfire {
         })
     }
 
-    pub fn tick_second(&mut self, raining: bool) -> bool {
+    pub fn tick_second(&mut self, raining: bool) -> Option<CampCompletion> {
         if !self.lit {
-            return false;
+            return None;
         }
         if raining {
             self.extinguish();
-            return false;
+            return None;
         }
-        let boiled_water = self.tick_cooking();
+        let completed = self.tick_cooking();
         self.fuel_elapsed += 1;
         if self.fuel_elapsed == SECONDS_PER_FUEL_UNIT {
             self.spend_fuel();
         }
-        boiled_water
+        completed
     }
 
-    fn tick_cooking(&mut self) -> bool {
+    fn tick_cooking(&mut self) -> Option<CampCompletion> {
         if let Some(cook) = &mut self.direct
             && !cook.ready
             && !cook.needs_water()
@@ -451,9 +456,13 @@ impl Campfire {
             cook.elapsed += 1;
             if cook.elapsed == duration {
                 cook.ready = true;
-                return cook.input == Item::WaterCup;
+                return Some(if cook.input == Item::WaterCup {
+                    CampCompletion::Water
+                } else {
+                    CampCompletion::Food
+                });
             }
-            return false;
+            return None;
         }
         if let Some(pot) = &mut self.pot
             && let Some((serving, duration)) = pot.recipe()
@@ -470,10 +479,32 @@ impl Campfire {
                 }
                 pot.serving = serving;
                 pot.elapsed = 0;
-                return serving.is_none();
+                return Some(if serving.is_none() {
+                    CampCompletion::Water
+                } else {
+                    CampCompletion::Food
+                });
             }
         }
-        false
+        None
+    }
+
+    pub(crate) fn cooking_progress(&self, second_fraction: f32) -> Option<f32> {
+        let (elapsed, duration) = if let Some(cook) = self.direct {
+            if cook.needs_water() {
+                return None;
+            }
+            (cook.elapsed, DirectCook::recipe(cook.input)?.1)
+        } else {
+            let pot = self.pot?;
+            (pot.elapsed, pot.recipe()?.1)
+        };
+        let extra = if self.lit && elapsed < duration {
+            second_fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Some((f32::from(elapsed) + extra) / f32::from(duration))
     }
 
     fn spend_fuel(&mut self) {
@@ -638,20 +669,12 @@ impl Campfire {
             let (output, _) = DirectCook::recipe(cook.input).expect("direct cooking recipe");
             return Ok((Take(Stack::new(output, 1)), "Food or water taken"));
         }
-        if self.grilled_food().is_some()
-            && let Some(cook) = self.direct.filter(|cook| !cook.watered)
-        {
-            self.direct = Option::None;
-            return Ok((
-                Take(Stack::new(cook.input, 1)),
-                "Unfinished food taken from rack",
-            ));
-        }
-        if self.extinguish() {
-            return Ok((None, "Campfire extinguished"));
-        }
         if self.direct.is_some_and(|cook| cook.watered) {
-            return Err("Relight the campfire to finish the flatbread");
+            return Err(if self.lit {
+                "Flatbread is still cooking"
+            } else {
+                "Relight the campfire to finish the flatbread"
+            });
         }
         if let Some(cook) = self.direct.take() {
             return Ok((
@@ -685,32 +708,51 @@ impl Campfire {
                 return Ok((Take(Stack::new(item, 1)), label));
             }
         }
-        if let Some(tinder) = self.tinder.take() {
-            return Ok((Take(Stack::new(tinder, 1)), "Tinder taken"));
-        }
-        Ok((None, "Load fuel and tinder to light the campfire"))
+        Ok((
+            None,
+            if self.lit {
+                "Campfire is lit"
+            } else {
+                "Load fuel and tinder to light the campfire"
+            },
+        ))
     }
 
     pub fn take_down(&self) -> Result<Vec<Stack>, &'static str> {
         if self.rack || self.stone || self.direct.is_some() || self.tinder.is_some() {
             return Err("Remove the campfire's equipment and contents first");
         }
-        let whole_charcoal = self.charcoal / CHARCOAL_UNITS;
+        Ok(self.clone().withdraw_fuel())
+    }
+
+    pub(crate) fn withdraw_fuel(&mut self) -> Vec<Stack> {
+        let mut burning = self.fuel_elapsed != 0;
         let mut returned = Vec::new();
-        returned.extend(self.fuel_stack());
-        if whole_charcoal != 0 {
-            returned.push(Stack::new(Item::Charcoal, whole_charcoal));
+        let fuels = [(Item::Stick, &mut self.fuel, 1)]
+            .into_iter()
+            .chain(
+                CAMP_LOGS
+                    .into_iter()
+                    .zip(&mut self.logs)
+                    .map(|(item, fuel)| (item, fuel, LOG_UNITS)),
+            )
+            .chain([(Item::Charcoal, &mut self.charcoal, CHARCOAL_UNITS)]);
+        for (item, fuel, units_per_item) in fuels {
+            if *fuel == 0 {
+                continue;
+            }
+            let reserved = u16::from(std::mem::take(&mut burning));
+            let count = (*fuel - reserved) / units_per_item;
+            if count != 0 {
+                *fuel -= count * units_per_item;
+                returned.push(Stack::new(item, count));
+            }
         }
-        returned.extend(
-            self.logs
-                .into_iter()
-                .zip(CAMP_LOGS)
-                .filter_map(|(units, log)| {
-                    let count = units / LOG_UNITS;
-                    (count != 0).then(|| Stack::new(log, count))
-                }),
-        );
-        Ok(returned)
+        returned.extend(self.tinder.take().map(|item| Stack::new(item, 1)));
+        if self.fuel_left() == 0 {
+            self.extinguish();
+        }
+        returned
     }
 
     fn fuel_stack(&self) -> Option<Stack> {
@@ -729,7 +771,7 @@ impl Campfire {
         contents[6] = (self.charcoal > 0)
             .then(|| Stack::new(Item::Charcoal, self.charcoal.div_ceil(CHARCOAL_UNITS)));
         contents[1] = self.tinder.map(|item| Stack::new(item, 1));
-        let mut progress = None;
+        let progress = self.cooking_progress(0.0);
         let mut detail = None;
         if let Some(pot) = self.pot {
             contents[2] = pot.water.stack();
@@ -737,18 +779,13 @@ impl Campfire {
                 *slot = ingredient.map(|item| pot.ingredient_stack(item));
             }
             contents[5] = pot.serving.map(|item| Stack::new(item, 1));
-            if let Some((_, time)) = pot.recipe() {
-                progress = Some(f32::from(pot.elapsed) / f32::from(time));
-            }
             if pot.serving.is_some() {
                 detail = Some("Meal ready");
             }
         } else if let Some(cook) = self.direct {
-            let (output, time) = DirectCook::recipe(cook.input).expect("direct cooking recipe");
+            let (output, _) = DirectCook::recipe(cook.input).expect("direct cooking recipe");
             if cook.needs_water() {
                 detail = Some("Add a cup of boiled water");
-            } else {
-                progress = Some(f32::from(cook.elapsed) / f32::from(time));
             }
             contents[5] = Some(Stack::new(if cook.ready { output } else { cook.input }, 1));
             if cook.ready {
@@ -800,7 +837,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1),
         ],
     );
-    fire.note = "在有支撑的地面堆木棍，放引火料后用引火具点燃。木炭可续火，一块可多烧四分半钟。";
+    fire.note = "在有支撑的地面堆木棍，放引火料后用引火具点燃。木炭可续火，一块可多烧四分半钟。按住 Shift 右键取回完整燃料。";
     fire.camp_stations = &[CampStation::Fire, CampStation::Rack, CampStation::Pot];
     fire.starts_campfire = true;
     entries.push(fire);
@@ -1150,6 +1187,56 @@ mod tests {
             SECONDS_PER_FUEL_UNIT - (ROAST_SECONDS - 10),
         );
         assert_eq!(fire.grilled_food(), Some(Item::RoastedFishFillet));
+    }
+
+    #[test]
+    fn a_cooking_batch_emits_one_completion_and_interpolates_progress() {
+        let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+        for item in [
+            Item::Bark,
+            Item::FireDrill,
+            Item::CookingRack,
+            Item::FishMeat,
+        ] {
+            fire.use_item(Some(Stack::new(item, 1))).unwrap();
+        }
+        assert_eq!(
+            fire.cooking_progress(0.25),
+            Some(0.25 / f32::from(ROAST_SECONDS))
+        );
+        assert_eq!(
+            fire.cooking_progress(0.75),
+            Some(0.75 / f32::from(ROAST_SECONDS))
+        );
+        for _ in 0..ROAST_SECONDS - 1 {
+            assert_eq!(fire.tick_second(false), None);
+        }
+        assert_eq!(fire.tick_second(false), Some(CampCompletion::Food));
+        assert_eq!(fire.cooking_progress(0.5), Some(1.0));
+        assert_eq!(fire.tick_second(false), None);
+    }
+
+    #[test]
+    fn fuel_withdrawal_reclaims_whole_items_without_reclaiming_the_burning_one() {
+        let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+        for item in [Item::Bark, Item::FireDrill, Item::Charcoal, Item::Log] {
+            fire.use_item(Some(Stack::new(item, 1))).unwrap();
+        }
+        fire.tick_second(false);
+        assert_eq!(
+            fire.use_item(None),
+            Ok((CampTransfer::None, "Campfire is lit"))
+        );
+        assert_eq!(
+            fire.withdraw_fuel(),
+            [
+                Stack::new(Item::Stick, 2),
+                Stack::new(Item::Log, 1),
+                Stack::new(Item::Charcoal, 1),
+            ]
+        );
+        assert_eq!(fire.view().burn_seconds, Some(SECONDS_PER_FUEL_UNIT - 1));
+        assert!(fire.withdraw_fuel().is_empty());
     }
 
     #[test]

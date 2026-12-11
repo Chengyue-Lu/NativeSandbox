@@ -439,6 +439,13 @@ impl WorldAudio {
                     )
                 }
                 SoundCue::Ignite => ("item.flintandsteel.use", 1.0, 0.8 + self.unit() * 0.4),
+                SoundCue::CookingComplete => {
+                    if self.events.contains_key("block.brewing_stand.brew") {
+                        ("block.brewing_stand.brew", 0.55, 1.12)
+                    } else {
+                        ("block.lava.pop", 0.45, 1.3)
+                    }
+                }
                 SoundCue::Till => ("item.hoe.till", 1.0, 1.0),
                 SoundCue::FillCup => ("item.bucket.fill", 0.7, 1.05),
                 SoundCue::PourLava => ("item.bucket.empty_lava", 1.0, 1.0),

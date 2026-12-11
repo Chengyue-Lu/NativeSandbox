@@ -92,6 +92,7 @@ pub enum SoundCue {
     Lever { powered: bool },
     Actuator { extended: bool },
     Ignite,
+    CookingComplete,
     Till,
     FillCup,
     PourLava,
@@ -1273,6 +1274,7 @@ impl Game {
         }
         self.tick = self.tick.saturating_add(1);
         let newly_completed = self.completed_task_mask() & !completed_before;
+        sounds.extend(objects.sounds);
         GameStep {
             changed_sections,
             water_presence_changed,

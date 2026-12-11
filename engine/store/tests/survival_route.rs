@@ -3106,7 +3106,7 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
     let before = camp(&game).progress.unwrap();
     assert!(before > 0.25 && before < 0.5);
     assert_eq!(
-        act(&mut game, SurvivalAction::Load(BAG_SIZE - 1)),
+        act(&mut game, SurvivalAction::Mine(BAG_SIZE - 1)),
         [Outcome::SurvivalMessage("Campfire extinguished")]
     );
     let scratch = Scratch::new();
@@ -3126,7 +3126,22 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
             .first_boiled_water
             .is_none()
     );
-    wait(&mut game, 12);
+    let mut completion_sounds = Vec::new();
+    for _ in 0..12 * 20 {
+        completion_sounds.extend(
+            game.step(Motion::default(), &[])
+                .sounds
+                .into_iter()
+                .filter(|sound| sound.cue == engine_core::SoundCue::CookingComplete),
+        );
+    }
+    assert_eq!(
+        completion_sounds,
+        [engine_core::WorldSound {
+            position: fire,
+            cue: engine_core::SoundCue::CookingComplete,
+        }]
+    );
     assert_eq!(
         game.survival()
             .unwrap()
@@ -4996,7 +5011,7 @@ fn stoneworking_orders_reopen_and_turn_wheat_into_flatbread_once() {
     );
     action(
         &mut game,
-        SurvivalAction::Load(empty),
+        SurvivalAction::Mine(empty),
         "Campfire extinguished",
     );
     assert_eq!(count(&game, Item::Flatbread), 1);

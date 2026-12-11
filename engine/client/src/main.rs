@@ -1140,6 +1140,16 @@ impl App {
                     fraction,
                     blocked: false,
                 })
+            })
+            .or_else(|| {
+                let fraction =
+                    self.game
+                        .survival()?
+                        .campfire_progress(hit?.block, self.game.tick(), blend)?;
+                Some(hud::MiningProgress {
+                    fraction,
+                    blocked: false,
+                })
             });
         let notice = if self.show_debug
             || self.paused
@@ -2940,6 +2950,23 @@ impl App {
             return;
         }
         let [main, off] = self.held_items();
+        let aim = self.game.aim();
+        let target = aim.and_then(|hit| {
+            self.game
+                .world()
+                .block(hit.block)
+                .map(|state| (hit.block, state))
+        });
+        let sneaking = self.input.keys.contains(&KeyCode::ShiftLeft)
+            || self.input.keys.contains(&KeyCode::ShiftRight);
+        if sneaking
+            && let Some((at, state)) = target
+            && engine_core::content::is_campfire(state)
+        {
+            self.input
+                .push(Action::Survival(SurvivalAction::RetrieveCampFuel(at)));
+            return;
+        }
         if main == Some(Item::SeedBag) {
             self.input
                 .push(Action::Survival(SurvivalAction::OpenSeedBag(self.material)));
@@ -2955,15 +2982,6 @@ impl App {
             }));
             return;
         }
-        let aim = self.game.aim();
-        let target = aim.and_then(|hit| {
-            self.game
-                .world()
-                .block(hit.block)
-                .map(|state| (hit.block, state))
-        });
-        let sneaking = self.input.keys.contains(&KeyCode::ShiftLeft)
-            || self.input.keys.contains(&KeyCode::ShiftRight);
         if !sneaking
             && target.is_some_and(|(_, state)| engine_core::content::straw_bed(state).is_some())
         {

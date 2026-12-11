@@ -15,7 +15,7 @@ ASSETS = DEVELOPMENT / "target/reference-assets"
 OUTPUT = ASSETS / "world-audio"
 BLOCK_ROLES = ("step", "fall", "hit", "break", "place")
 EXTRA_EVENTS = (
-    "block.fire.extinguish",
+    "block.fire.extinguish", "block.brewing_stand.brew",
     "entity.item.pickup", "entity.generic.eat", "entity.player.burp",
     "block.chest.open", "block.chest.close",
     "item.flintandsteel.use", "item.hoe.till", "item.bucket.fill", "item.bucket.empty_lava",
