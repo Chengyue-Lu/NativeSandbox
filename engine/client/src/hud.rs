@@ -212,6 +212,13 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
             ItemDetail::Durability { remaining, maximum } => {
                 facts.push(format!("耐久  {remaining} / {maximum}"));
             }
+            ItemDetail::Quantity {
+                label,
+                current,
+                maximum,
+            } => {
+                facts.push(format!("{label}  {current} / {maximum}"));
+            }
             ItemDetail::Wood(species) => {
                 let properties = species.properties();
                 let source = if stack.max_durability().is_some() {
@@ -470,8 +477,10 @@ fn probe_status(status: &str) -> &str {
 }
 
 impl Probe {
-    fn animal(animal: engine_core::Animal) -> Self {
-        use engine_core::AnimalKind;
+    fn read_animal(game: &Game, details: bool) -> Option<Self> {
+        use engine_core::{AnimalKind, inspection::inspect_animal};
+        let inspection = inspect_animal(game, details)?;
+        let animal = inspection.animal;
         let name = match animal.kind {
             AnimalKind::Cow => "牛",
             AnimalKind::Sheep => "羊",
@@ -485,18 +494,20 @@ impl Probe {
         } else {
             "野生"
         };
-        Self {
+        let mut probe = Self {
             state: engine_core::AIR,
             name: name.to_owned(),
-            status: format!("{status} · {stage}"),
+            status: String::new(),
             icon_tile: None,
             progress: Vec::new(),
             slots: Vec::new(),
-        }
+        };
+        probe.add_details(vec![format!("{status} · {stage}")], inspection.details);
+        Some(probe)
     }
 
     fn read(game: &Game, hit: RayHit, details: bool) -> Option<Self> {
-        use engine_core::inspection::{InspectionDetail, InspectionKind, inspect_block};
+        use engine_core::inspection::{InspectionKind, inspect_block};
         let inspection = inspect_block(game, hit, details)?;
         let state = inspection.state;
         let mut probe = Self {
@@ -561,7 +572,17 @@ impl Probe {
         {
             rows.push(format!("树种 {}", species.chinese_name()));
         }
-        for detail in inspection.details {
+        probe.add_details(rows, inspection.details);
+        Some(probe)
+    }
+
+    fn add_details(
+        &mut self,
+        mut rows: Vec<String>,
+        details: Vec<engine_core::inspection::InspectionDetail>,
+    ) {
+        use engine_core::inspection::InspectionDetail;
+        for detail in details {
             match detail {
                 InspectionDetail::Text(text) => rows.push(probe_status(&text).into()),
                 InspectionDetail::Ratio {
@@ -593,13 +614,13 @@ impl Probe {
                             (fraction * 100.0).floor() as u8
                         ));
                     }
-                    probe.progress.push(fraction);
+                    self.progress.push(fraction);
                 }
                 InspectionDetail::Items {
                     slots,
                     furnace_roles,
                 } => {
-                    probe.slots.extend(
+                    self.slots.extend(
                         slots
                             .into_iter()
                             .enumerate()
@@ -608,8 +629,7 @@ impl Probe {
                 }
             }
         }
-        probe.status = rows.join("\n");
-        Some(probe)
+        self.status = rows.join("\n");
     }
 }
 
@@ -4311,10 +4331,12 @@ pub fn compose(
         canvas.runtime_lab(survival.smelter_module());
     }
     if survival.is_alive()
-        && let Some(probe) = game
-            .target_animal()
-            .map(Probe::animal)
-            .or_else(|| hit.and_then(|target| Probe::read(game, target, probe_details)))
+        && let Some((probe, mining)) = Probe::read_animal(game, probe_details)
+            .map(|probe| (probe, None))
+            .or_else(|| {
+                hit.and_then(|target| Probe::read(game, target, probe_details))
+                    .map(|probe| (probe, mining))
+            })
     {
         canvas.probe(
             probe,
@@ -4627,6 +4649,50 @@ mod icon_tests {
                 .zip(working.iter().filter(|v| v.tile != u32::MAX))
                 .all(|(a, b)| a.position == b.position && a.tile == b.tile)
         );
+    }
+
+    #[test]
+    fn animal_probe_keeps_compact_status_and_expands_aimed_livestock_details() {
+        use engine_core::{AIR, BlockPosition, SECTION_BLOCKS, WORLD_DAY_TICKS, content::DIRT};
+
+        let mut fixture = Game::stone_age_world(1122).snapshot();
+        fixture.stream = None;
+        fixture.sections.clear();
+        let mut cells = vec![AIR; SECTION_BLOCKS];
+        for x in 0..16 {
+            for z in 0..16 {
+                cells[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+            }
+        }
+        let behind = BlockPosition([6, 1, 4]);
+        cells[behind.split().1.offset()] = STONE;
+        fixture.sections.insert(behind.split().0, cells);
+        fixture.player.feet = [6.5, 1.0, 7.5];
+        fixture.player.yaw = 0.0;
+        fixture.player.pitch = -0.41;
+        let mut survival = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
+        survival["wildlife"]["animals"] = serde_json::json!([{
+            "id": 1, "kind": "cow", "position": [6, 1, 5], "home": [6, 1, 5],
+            "direction": 0, "age": WORLD_DAY_TICKS, "health": 3, "product_at": 0,
+            "fed_at": null, "domesticated": true, "breed_after": 1400, "roam_after": 10000,
+        }]);
+        survival["wildlife"]["sequence"] = serde_json::json!(1);
+        survival["vitals"]["spawn"] = serde_json::json!([6, 1, 7]);
+        fixture.survival = Some(serde_json::from_value(survival).unwrap());
+        let game = Game::restore(fixture).unwrap();
+
+        assert_eq!(game.aim().unwrap().block, behind);
+        let compact = Probe::read_animal(&game, false).unwrap();
+        let expanded = Probe::read_animal(&game, true).unwrap();
+        assert_eq!(compact.name, "牛");
+        assert_eq!(compact.status, "已驯养 · 成体");
+        assert_eq!(expanded.name, compact.name);
+        assert_eq!(
+            expanded.status,
+            "已驯养 · 成体\n等待闭合圈舍\n繁殖冷却 1 分 10 秒"
+        );
+        assert!(expanded.slots.is_empty());
+        assert!(expanded.progress.is_empty());
     }
 
     #[test]

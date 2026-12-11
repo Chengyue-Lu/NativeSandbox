@@ -1967,14 +1967,18 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     use engine_core::{
         StoneAgeTask,
         content::{
-            BUTCHER_RACK, BUTCHER_RACK_HOOK, COW_CARCASS, CRAFTING_TABLE, DIRT, GATE_X,
-            HANGING_COW, WOOD_FENCE,
+            BUTCHER_RACK, BUTCHER_RACK_HOOK, COW_CARCASS, CRAFTING_TABLE, DIRT, FEED_TROUGH,
+            GATE_X, HANGING_COW, SPRING, WATER_TROUGH, WOOD_FENCE,
         },
+        inspection::{InspectionDetail, inspect_animal},
     };
     use serde_json::json;
 
     let gate = BlockPosition([6, 1, 4]);
     let table = BlockPosition([2, 1, 12]);
+    let feed = BlockPosition([5, 1, 7]);
+    let water = BlockPosition([8, 1, 7]);
+    let source = BlockPosition([1, 0, 8]);
     let mut fixture = Game::stone_age_world(1122).snapshot();
     fixture.stream = None;
     fixture.sections.clear();
@@ -1993,6 +1997,7 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
         }
     }
     cells[table.split().1.offset()] = CRAFTING_TABLE;
+    cells[source.split().1.offset()] = SPRING;
     fixture.sections.insert(gate.split().0, cells);
     fixture.player.feet = [6.5, 1.0, 7.5];
     let mut survival = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
@@ -2014,12 +2019,12 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     let mut game = Game::restore(fixture).unwrap();
     for (item, number) in [
         (Item::Pebble, 2),
-        (Item::GrassCord, 3),
+        (Item::GrassCord, 5),
         (Item::Stick, 5),
         (Item::GrassFiber, 3),
-        (Item::Wheat, 2),
+        (Item::DryGrass, 4),
         (Item::StoneKnife, 1),
-        (Item::Lumber, 8),
+        (Item::Lumber, 21),
     ] {
         assert_eq!(
             game.step(
@@ -2068,7 +2073,15 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     craft(&mut game, Item::ButcherKnife, CraftingStation::Player);
     let bench = CraftingStation::Table(table);
     aim_from_lab_floor(&mut game, table.0);
-    craft(&mut game, Item::ButcherRack, bench);
+    for item in [
+        Item::ButcherRack,
+        Item::WoodenBucket,
+        Item::FeedTrough,
+        Item::WaterTrough,
+        Item::HayBundle,
+    ] {
+        craft(&mut game, item, bench);
+    }
 
     let aim_animal = |game: &mut Game, id| {
         let animal = game
@@ -2129,13 +2142,114 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
             .all(|animal| animal.domesticated)
     );
 
-    use_on(
-        &mut game,
-        1,
-        Item::Wheat,
-        "已喂食，可为同圈另一只同种成体喂食",
+    let look = |game: &mut Game, at: BlockPosition, height: f32, placed: bool| {
+        let [x, y, z] = at.0;
+        for [dx, dz] in [
+            [0.0_f32, -1.3],
+            [0.0, 1.3],
+            [1.3, 0.0],
+            [-1.3, 0.0],
+            [0.5, -0.9],
+        ] {
+            let mut view = game.snapshot();
+            view.player.feet = [x as f32 + 0.5 + dx, 1.0, z as f32 + 0.5 + dz];
+            view.player.vertical_speed = 0.0;
+            view.player.horizontal_motion = [0.0; 2];
+            view.player.yaw = (-dx).atan2(dz);
+            view.player.pitch = (y as f32 + height - view.player.eye()[1]).atan2(dx.hypot(dz));
+            if let Ok(candidate) = Game::restore(view)
+                && candidate
+                    .aim()
+                    .is_some_and(|hit| hit.block == at && (!placed || hit.face == [0, 1, 0]))
+            {
+                *game = candidate;
+                return;
+            }
+        }
+        panic!("no line of sight to {at:?}");
+    };
+    for (at, item, state) in [
+        (feed, Item::FeedTrough, FEED_TROUGH),
+        (water, Item::WaterTrough, WATER_TROUGH),
+    ] {
+        look(&mut game, at.checked_offset([0, -1, 0]).unwrap(), 1.0, true);
+        let held = slot(&game, item);
+        action(&mut game, SurvivalAction::Place(held), "Block placed");
+        assert_eq!(game.world().block(at), Some(state));
+    }
+    look(&mut game, feed, 0.24, false);
+    let hay = slot(&game, Item::HayBundle);
+    action(&mut game, SurvivalAction::Load(hay), "已向食槽加料");
+    let bucket = slot(&game, Item::WoodenBucket);
+    let mut view = game.snapshot();
+    view.player.feet = [1.5, 1.0, 10.0];
+    view.player.yaw = 0.0;
+    view.player.pitch = (0.72 - view.player.eye()[1]).atan2(1.5);
+    game = Game::restore(view).unwrap();
+    assert_eq!(game.water_target(), Some(source));
+    action(&mut game, SurvivalAction::Load(bucket), "木提桶已装满水");
+    assert_eq!(game.world().block(source), Some(AIR));
+    look(&mut game, water, 0.25, false);
+    action(&mut game, SurvivalAction::Load(bucket), "已向水槽补水");
+    let provision = |game: &Game, at| {
+        game.survival()
+            .unwrap()
+            .trough_view(at)
+            .map_or(0, |stock| stock.points())
+    };
+    assert_eq!(provision(&game, feed), 100);
+    assert_eq!(provision(&game, water), 100);
+    let until = |game: &mut Game, tick: u64| {
+        let remaining = (tick - game.tick()) as u16;
+        advance(game, remaining);
+    };
+    until(&mut game, 1_200);
+    assert_eq!(provision(&game, feed), 98);
+    assert_eq!(provision(&game, water), 98);
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .achieved(StoneAgeTask::StockTroughs)
     );
-    use_on(&mut game, 2, Item::Wheat, "圈舍迎来一只幼体");
+    // The first seeded draw succeeds. A dry minute pauses the existing pair.
+    look(&mut game, water, 0.25, false);
+    action(&mut game, SurvivalAction::Load(bucket), "已从水槽装水");
+    until(&mut game, 2_400);
+    assert_eq!(provision(&game, feed), 96);
+    assert_eq!(provision(&game, water), 0);
+    aim_animal(&mut game, 1);
+    let brief = inspect_animal(&game, false).unwrap();
+    assert!(brief.animal.domesticated && brief.details.is_empty());
+    let details = inspect_animal(&game, true).unwrap().details;
+    assert!(
+        details
+            .iter()
+            .any(|d| matches!(d, InspectionDetail::Text(message) if message == "缺水"))
+    );
+    assert!(details.iter().any(|d| matches!(
+        d,
+        InspectionDetail::Duration {
+            label: "养育剩余",
+            seconds: 300,
+        }
+    )));
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    assert_eq!(
+        game.survival().unwrap().inventory().slots()[bucket]
+            .unwrap()
+            .bucket_water(),
+        98
+    );
+    look(&mut game, water, 0.25, false);
+    action(&mut game, SurvivalAction::Load(bucket), "已向水槽补水");
+    until(&mut game, 7_200);
+    assert_eq!(game.survival().unwrap().animals().len(), 3);
+    until(&mut game, 8_400);
+    assert_eq!(provision(&game, water), 88);
+    assert_eq!(provision(&game, feed), 86);
     let young = game
         .survival()
         .unwrap()
@@ -2145,6 +2259,30 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
         .unwrap();
     assert!(young.domesticated);
     let young_id = young.id;
+    aim_animal(&mut game, young_id);
+    let details = inspect_animal(&game, true).unwrap().details;
+    assert!(details.iter().any(|d| matches!(
+        d,
+        InspectionDetail::Ratio {
+            label: "成长",
+            current: 0,
+            maximum: 100,
+        }
+    )));
+    aim_animal(&mut game, 2);
+    assert!(
+        inspect_animal(&game, true)
+            .unwrap()
+            .details
+            .iter()
+            .any(|d| matches!(
+                d,
+                InspectionDetail::Duration {
+                    label: "繁殖冷却",
+                    seconds: 300,
+                }
+            ))
+    );
     use_on(
         &mut game,
         young_id,

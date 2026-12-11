@@ -588,6 +588,16 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: Stack::new(GrassCord, 1),
         },
         ShapelessRecipe {
+            ingredients: &[
+                One(DryGrass),
+                One(DryGrass),
+                One(DryGrass),
+                One(DryGrass),
+                One(GrassCord),
+            ],
+            output: Stack::new(HayBundle, 1),
+        },
+        ShapelessRecipe {
             ingredients: &[One(Pebble), One(Stick), One(GrassCord)],
             output: Stack::new(CrudeStoneTool, 1),
         },
@@ -638,6 +648,9 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"##", b" &", b" |"], Item::Pebble, Item::Hoe, 1),
     sample(&[b"#", b"&", b"|"], Item::Pebble, Item::StoneKnife, 1),
     sample(&[b"##", b"&|"], Item::Pebble, Item::ButcherKnife, 1),
+    sample(&[b"# #", b" # "], Item::Lumber, Item::WoodenBucket, 1),
+    sample(&[b"# #", b"###"], Item::Lumber, Item::FeedTrough, 1),
+    sample(&[b"#&#", b"###"], Item::Lumber, Item::WaterTrough, 1),
     sample(
         &[b"p&p", b"| |", b"ppp"],
         Item::Lumber,

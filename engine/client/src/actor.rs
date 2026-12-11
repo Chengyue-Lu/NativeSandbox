@@ -1323,6 +1323,22 @@ fn wooden_bowl_faces(faces: &mut Vec<Face>, joint: Mat4, surface: Option<u32>, s
 
 fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
     let joint = grip * Mat4::from_rotation_y(0.45);
+    if let Some(state) = held
+        .block
+        .filter(|&state| engine_core::content::is_trough(state))
+    {
+        let point = |[x, y, z]: [f32; 3]| {
+            joint.transform_point3(Vec3::new(x - 0.5, y + 0.14, z - 0.5) * size)
+        };
+        vessel_faces(
+            faces,
+            crate::mesh::trough_model(state),
+            point,
+            [1.0; 3],
+            |layer| layer,
+        );
+        return;
+    }
     if matches!(
         held.item,
         Item::Cup | Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup

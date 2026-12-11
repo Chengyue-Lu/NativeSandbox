@@ -13,6 +13,7 @@ mod fluid_state;
 mod game;
 mod gravity;
 pub mod guide;
+mod husbandry;
 pub mod inspection;
 mod inventory_port;
 mod kiln;
@@ -52,6 +53,7 @@ pub use game::{
     Action, ControlAction, Game, GameSnapshot, GameStep, Outcome, SoundCue, StreamState,
     TerrainEdit, TerrainPreview, WorldSound,
 };
+pub use husbandry::{FeedFamily, TroughContents};
 pub use inventory_port::{BinFacing, Hopper, OutputBin};
 pub use kiln::{KILN_STRUCTURE, KilnView};
 pub use multiblock::{HorizontalFacing, MultiblockBlueprint, MultiblockDefinition, MultiblockPort};

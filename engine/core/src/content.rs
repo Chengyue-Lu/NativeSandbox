@@ -217,7 +217,21 @@ pub const BUTCHER_RACK: BlockState = CHICKEN_CARCASS + 1;
 pub const BUTCHER_RACK_HOOK: BlockState = BUTCHER_RACK + 1;
 pub const HANGING_COW: BlockState = BUTCHER_RACK_HOOK + 1;
 pub const HANGING_CHICKEN: BlockState = HANGING_COW + 3;
-pub const LAST_BLOCK: BlockState = HANGING_CHICKEN;
+pub const FEED_TROUGH: BlockState = HANGING_CHICKEN + 1;
+pub const WATER_TROUGH: BlockState = FEED_TROUGH + 1;
+pub const LAST_BLOCK: BlockState = WATER_TROUGH;
+
+pub const fn is_trough(state: BlockState) -> bool {
+    matches!(state, FEED_TROUGH | WATER_TROUGH)
+}
+
+pub const fn trough_item(state: BlockState) -> Option<Item> {
+    match state {
+        FEED_TROUGH => Some(Item::FeedTrough),
+        WATER_TROUGH => Some(Item::WaterTrough),
+        _ => None,
+    }
+}
 
 pub const fn is_butcher_rack(state: BlockState) -> bool {
     matches!(state, BUTCHER_RACK..=HANGING_CHICKEN)
@@ -538,6 +552,8 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:hanging_sheep",
     "sandbox:hanging_pig",
     "sandbox:hanging_chicken",
+    "sandbox:feed_trough",
+    "sandbox:water_trough",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -619,6 +635,7 @@ pub fn is_solid(state: BlockState) -> bool {
         && !is_cutting_board(state)
         && carcass_item(state).is_none()
         && !is_butcher_rack(state)
+        && !is_trough(state)
         && placed_cup_item(state).is_none()
         && !crate::fence::is_fence(state)
         && !matches!(state, CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_EXPOSED)
@@ -683,6 +700,8 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
         WOOD_SLAB => [0.0, 0.5],
         STONE_MORTAR => [0.0, 0.625],
         SIEVE_FRAME | SIEVE => [0.0, 0.875],
+        FEED_TROUGH => [0.0, 7.0 / 16.0],
+        WATER_TROUGH => [0.0, 8.0 / 16.0],
         WOODEN_BOX => WOODEN_BOX_BOUNDS.map(|corner| corner[1]),
         SNOW => [0.0, 0.125],
         FARMLAND | FARMLAND_DAMP..=DEGRADED_FARMLAND_MAX => [0.0, 0.9375],
@@ -721,6 +740,10 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         _ if is_flower(state) || is_sapling(state) => [[0.1, 0.0, 0.1], [0.9, 0.85, 0.9]],
         TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
         WOODEN_BOX => WOODEN_BOX_BOUNDS,
+        FEED_TROUGH | WATER_TROUGH => [
+            [1.0 / 16.0, 0.0, 3.0 / 16.0],
+            [15.0 / 16.0, vertical_bounds(state)[1], 13.0 / 16.0],
+        ],
         SIEVE_FRAME | SIEVE => [[0.0625, 0.0, 0.0625], [0.9375, 0.875, 0.9375]],
         PLACED_CUP..=PLACED_MILK_CUP => [
             [4.0 / 16.0, 0.0, 5.0 / 16.0],
@@ -871,7 +894,9 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         | WOODEN_BOX
         | SIEVE_FRAME
         | SIEVE
-        | BUTCHER_RACK..=HANGING_CHICKEN => 45_u16.div_ceil(axe_speed),
+        | BUTCHER_RACK..=HANGING_CHICKEN
+        | FEED_TROUGH
+        | WATER_TROUGH => 45_u16.div_ceil(axe_speed),
         DIRT
         | GRASS
         | FARMLAND
@@ -1136,6 +1161,10 @@ items! {
     PigCarcass => ("sandbox:pig_carcass", Material),
     ChickenCarcass => ("sandbox:chicken_carcass", Material),
     ButcherRack => ("sandbox:butcher_rack", Workstation),
+    WoodenBucket => ("sandbox:wooden_bucket", Container),
+    HayBundle => ("sandbox:hay_bundle", Material),
+    FeedTrough => ("sandbox:feed_trough", Workstation),
+    WaterTrough => ("sandbox:water_trough", Workstation),
 }
 
 impl Item {
@@ -1309,6 +1338,10 @@ impl Item {
             Self::PigCarcass => "Pig carcass",
             Self::ChickenCarcass => "Chicken carcass",
             Self::ButcherRack => "Wooden butcher rack",
+            Self::WoodenBucket => "Wooden pail",
+            Self::HayBundle => "Hay bundle",
+            Self::FeedTrough => "Feed trough",
+            Self::WaterTrough => "Water trough",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1441,6 +1474,8 @@ impl Item {
             Self::PigCarcass => Some(PIG_CARCASS),
             Self::ChickenCarcass => Some(CHICKEN_CARCASS),
             Self::ButcherRack => Some(BUTCHER_RACK),
+            Self::FeedTrough => Some(FEED_TROUGH),
+            Self::WaterTrough => Some(WATER_TROUGH),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),
@@ -1475,6 +1510,7 @@ impl Item {
     pub fn capacity(self) -> u16 {
         match self {
             Self::Bucket | Self::Snowball => 16,
+            Self::WoodenBucket | Self::FeedTrough | Self::WaterTrough => 1,
             Self::WaterBucket
             | Self::CeramicJar
             | Self::SeedBag
@@ -1725,6 +1761,10 @@ pub struct ItemAttributes {
     drying_ticks: u16,
     #[serde(default, skip_serializing_if = "crate::camp::WaterPortions::is_empty")]
     water: crate::camp::WaterPortions,
+    #[serde(default, skip_serializing_if = "crate::husbandry::is_empty_bucket")]
+    bucket_water: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trough: Option<crate::TroughContents>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1745,6 +1785,11 @@ pub enum ItemDetail {
         total: u16,
     },
     JarContents(crate::camp::WaterPortions),
+    Quantity {
+        label: &'static str,
+        current: u8,
+        maximum: u8,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -1840,6 +1885,16 @@ impl Stack {
             }),
             (!self.attributes.water.is_empty())
                 .then_some(ItemDetail::JarContents(self.attributes.water)),
+            (self.item == Item::WoodenBucket).then_some(ItemDetail::Quantity {
+                label: "水量",
+                current: self.bucket_water(),
+                maximum: crate::husbandry::CAPACITY,
+            }),
+            self.trough_stock().map(|stock| ItemDetail::Quantity {
+                label: stock.label(),
+                current: stock.points(),
+                maximum: crate::husbandry::CAPACITY,
+            }),
         ]
         .into_iter()
         .flatten()
@@ -1857,6 +1912,8 @@ impl Stack {
                 seed_expiry: None,
                 drying_ticks: 0,
                 water: crate::camp::WaterPortions::EMPTY,
+                bucket_water: 0,
+                trough: None,
             },
         }
     }
@@ -1979,6 +2036,13 @@ impl Stack {
             && self.count <= self.item.capacity()
             && self.attributes.water.valid()
             && (self.attributes.water.is_empty() || self.item == Item::CeramicJar)
+            && self.bucket_water() <= crate::husbandry::CAPACITY
+            && (self.bucket_water() == 0 || self.item == Item::WoodenBucket)
+            && self.trough_stock().is_none_or(|stock| {
+                self.item
+                    .block()
+                    .is_some_and(|state| stock.valid_for(state))
+            })
             && (self.attributes.drying_ticks == 0
                 || self
                     .item
@@ -2007,6 +2071,26 @@ impl Stack {
     pub(crate) fn with_water(mut self, water: crate::camp::WaterPortions) -> Self {
         self.attributes.water = water;
         self
+    }
+
+    pub fn bucket_water(self) -> u8 {
+        self.attributes.bucket_water
+    }
+
+    pub(crate) fn with_bucket_water(mut self, amount: u8) -> Self {
+        debug_assert_eq!(self.item, Item::WoodenBucket);
+        debug_assert!(amount <= crate::husbandry::CAPACITY);
+        self.attributes.bucket_water = amount;
+        self
+    }
+
+    pub(crate) fn with_trough_stock(mut self, stock: Option<crate::TroughContents>) -> Self {
+        self.attributes.trough = stock;
+        self
+    }
+
+    pub(crate) fn trough_stock(self) -> Option<crate::TroughContents> {
+        self.attributes.trough
     }
 
     pub fn water_portions(self) -> crate::camp::WaterPortions {

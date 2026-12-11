@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AIR, BlockEdit, BlockPosition, BlockSample, BlockState, DenseSection, SectionPosition, World,
-    content::{COBBLESTONE, FIRE, FluidKind, is_flow},
+    content::{COBBLESTONE, FIRE, FluidKind, is_flow, is_solid},
 };
 
 const UPDATES_PER_TICK: usize = 1_024;
@@ -666,6 +666,20 @@ fn resolve(
     if !passable(current) {
         return Some(Change::Keep);
     }
+    if current_kind != Some(FluidKind::Lava)
+        && offers[1..]
+            .iter()
+            .flatten()
+            .filter(|offer| offer.source && offer.kind == Some(FluidKind::Water))
+            .take(2)
+            .count()
+            == 2
+    {
+        let below = sample(world, position, DOWN)?;
+        if is_solid(below) || FluidKind::Water.is_source(below) {
+            return Some(Change::Flow(FluidKind::Water, FluidKind::Water.source()));
+        }
+    }
     let (kind, level) = if let Some(kind) = current_kind {
         (kind, supply(world, position, kind, offers, spread)?)
     } else {
@@ -1257,6 +1271,77 @@ mod tests {
             ),
             Some(FluidKind::FULL - 1)
         );
+    }
+
+    #[test]
+    fn two_neighboring_sources_renew_supported_water_but_never_lava() {
+        let target = BlockPosition([15, 2, 6]);
+        let left = target.checked_offset(HORIZONTAL[0]).unwrap();
+        let right = target.checked_offset(HORIZONTAL[3]).unwrap();
+        let below = target.checked_offset(DOWN).unwrap();
+        let mut world = World::new([target.split().0, right.split().0]);
+        let renews = |world: &World<DenseSection>| {
+            matches!(
+                resolve(
+                    world,
+                    target,
+                    AIR,
+                    false,
+                    sample_offers(world, target),
+                    &mut BTreeMap::new(),
+                ),
+                Some(Change::Flow(FluidKind::Water, SPRING))
+            )
+        };
+        world
+            .apply(&[
+                BlockEdit {
+                    position: left,
+                    state: SPRING,
+                },
+                BlockEdit {
+                    position: right,
+                    state: SPRING,
+                },
+            ])
+            .unwrap();
+        assert!(!renews(&world));
+        for support in [STONE, SPRING] {
+            world
+                .apply(&[BlockEdit {
+                    position: below,
+                    state: support,
+                }])
+                .unwrap();
+            assert!(renews(&world));
+        }
+        world
+            .apply(&[
+                BlockEdit {
+                    position: left,
+                    state: LAVA_SOURCE,
+                },
+                BlockEdit {
+                    position: right,
+                    state: LAVA_SOURCE,
+                },
+                BlockEdit {
+                    position: below,
+                    state: STONE,
+                },
+            ])
+            .unwrap();
+        assert!(!matches!(
+            resolve(
+                &world,
+                target,
+                AIR,
+                true,
+                sample_offers(&world, target),
+                &mut BTreeMap::new()
+            ),
+            Some(Change::Flow(FluidKind::Lava, LAVA_SOURCE))
+        ));
     }
 
     #[test]

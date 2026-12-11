@@ -157,6 +157,16 @@ pub(crate) const GROUPS: &[Group] = &[
     },
     Group {
         section: 1,
+        label: "圈养用品",
+        items: &[
+            (Item::WoodenBucket, "木提桶", "水桶 取水 供水"),
+            (Item::HayBundle, "干草捆", "饲草 草料 饲料"),
+            (Item::FeedTrough, "食槽", "饲养 畜牧 饲料"),
+            (Item::WaterTrough, "水槽", "饮水槽 供水 畜牧"),
+        ],
+    },
+    Group {
+        section: 1,
         label: "矿物与燃料",
         items: &[
             (Item::Coal, "煤炭", "Coal"),

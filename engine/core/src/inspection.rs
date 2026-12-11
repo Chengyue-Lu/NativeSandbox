@@ -39,6 +39,60 @@ pub enum InspectionDetail {
     },
 }
 
+pub struct AnimalInspection {
+    pub animal: crate::Animal,
+    pub details: Vec<InspectionDetail>,
+}
+
+pub fn inspect_animal(game: &Game, expanded: bool) -> Option<AnimalInspection> {
+    let animal = game.target_animal()?;
+    let mut details = Vec::new();
+    if expanded {
+        let now = game.tick();
+        if let Some((current, maximum)) = animal.growth_ticks() {
+            details.push(InspectionDetail::Ratio {
+                label: "成长",
+                current: (100 * current / maximum) as u32,
+                maximum: 100,
+            });
+        }
+        if let Some(mode) = game.survival()
+            && mode.crafting().is_stone_age()
+            && let Some(family) = crate::FeedFamily::for_animal(animal.kind)
+        {
+            if !animal.domesticated {
+                details.push(InspectionDetail::Text(
+                    "可用饲料引诱，入圈后首次喂食可驯养".into(),
+                ));
+            } else {
+                let status = mode.husbandry_at(game.world(), animal.cell_at(now), now);
+                let supply = match &status {
+                    None => "等待闭合圈舍",
+                    Some(pen) if !pen.water_ready => "缺水",
+                    Some(pen) if !pen.supplied[family as usize] => "缺适用饲料",
+                    Some(_) => "食水充足",
+                };
+                details.push(InspectionDetail::Text(supply.into()));
+                if let Some(left) = mode.animal_pairing_left(animal.id) {
+                    details.push(InspectionDetail::Duration {
+                        label: "养育剩余",
+                        seconds: left.div_ceil(20) as u16,
+                    });
+                    if status.as_ref().is_some_and(|pen| pen.waiting_for_space) {
+                        details.push(InspectionDetail::Text("等待幼体落位".into()));
+                    }
+                } else if let Some(left) = animal.breeding_cooldown_ticks(now) {
+                    details.push(InspectionDetail::Duration {
+                        label: "繁殖冷却",
+                        seconds: left.div_ceil(20) as u16,
+                    });
+                }
+            }
+        }
+    }
+    Some(AnimalInspection { animal, details })
+}
+
 pub struct BlockInspection {
     pub state: BlockState,
     pub kind: InspectionKind,
@@ -114,6 +168,60 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         kind,
         details: Vec::new(),
     };
+    if content::is_trough(state) {
+        let stock = mode.and_then(|mode| mode.trough_view(at));
+        let water = state == content::WATER_TROUGH;
+        view.details.push(InspectionDetail::Ratio {
+            label: stock.map_or(
+                if water { "水量" } else { "空食槽" },
+                crate::TroughContents::label,
+            ),
+            current: stock.map_or(0, |stock| u32::from(stock.points())),
+            maximum: u32::from(crate::husbandry::CAPACITY),
+        });
+        if expanded && let Some(mode) = mode {
+            if let Some(pen) = mode.husbandry_at(game.world(), at, game.tick()) {
+                let need = match stock {
+                    Some(crate::TroughContents::Feed { family, .. }) => pen.needs[family as usize],
+                    _ if water => pen.needs.iter().copied().sum(),
+                    _ => 0,
+                };
+                if let Some(stock) = stock
+                    && need > 0
+                {
+                    view.text(format!(
+                        "本槽可供约 {} 分钟",
+                        u16::from(stock.points()) / need
+                    ));
+                }
+                if pen.needs.iter().all(|&num| num == 0) {
+                    view.text("圈内暂无已驯养动物");
+                }
+                if let Some(left) = pen.pairing_left {
+                    view.details.push(InspectionDetail::Duration {
+                        label: "养育剩余（供给充足时）",
+                        seconds: left.div_ceil(20) as u16,
+                    });
+                }
+                if pen.waiting_for_space {
+                    view.text("等待幼体落位");
+                }
+                if !pen.water_ready {
+                    view.text("圈舍缺水，养育和成长暂停");
+                } else {
+                    for family in crate::FeedFamily::ALL {
+                        let index = family as usize;
+                        if pen.needs[index] != 0 && !pen.supplied[index] {
+                            view.text(format!("缺少{}", family.label()));
+                        }
+                    }
+                }
+            } else {
+                view.text("放在可达的闭合圈舍内");
+            }
+        }
+        return Some(view);
+    }
     if matches!(view.kind, InspectionKind::Kiln)
         && let Some(mode) = mode
     {

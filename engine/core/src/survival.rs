@@ -31,6 +31,7 @@ use crate::{
     fire::{self, FireActivity, FireTicks},
     fluid::{FluidActivity, FluidTicks},
     gravity::SandTicks,
+    husbandry::{CAPACITY as TROUGH_CAPACITY, FeedFamily, TroughContents, Troughs},
     inventory_port::step_hoppers,
     kiln::{Kiln, KilnChange, KilnView},
     nutrition::{self, Nutrition},
@@ -41,7 +42,7 @@ use crate::{
     terrain::{hash, vegetation::tree_for},
     vitals::{EXHAUSTION_POINT, FoodPoints, Points, Vitals, feed, spend_food},
     weather::precipitation_kind,
-    wildlife::{FeedResult, Wildlife},
+    wildlife::{FeedResult, PenStatus, Wildlife},
 };
 
 #[cfg(test)]
@@ -359,6 +360,7 @@ pub enum StoneAgeTask {
     TameAnimal = 34,
     ButcherLeather = 35,
     BreedAnimals = 36,
+    StockTroughs = 37,
 }
 
 impl StoneAgeTask {
@@ -384,7 +386,7 @@ impl StoneAgeTask {
     ];
     pub const T0_GRADUATION: [Self; 2] = [Self::KilnFired, Self::Pottery];
 
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::Tool,
         Self::Workbench,
         Self::Water,
@@ -418,6 +420,7 @@ impl StoneAgeTask {
         Self::TameAnimal,
         Self::ButcherLeather,
         Self::BreedAnimals,
+        Self::StockTroughs,
     ];
 
     pub(crate) const fn bit(self) -> u64 {
@@ -678,6 +681,8 @@ pub struct Survival {
     climate_enabled: bool,
     #[serde(default)]
     wildlife: Wildlife,
+    #[serde(default, skip_serializing_if = "Troughs::is_empty")]
+    troughs: Troughs,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     seasonal_snow: BTreeSet<BlockPosition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -736,6 +741,7 @@ impl Survival {
             wild_seed_sources: false,
             climate_enabled: false,
             wildlife: Wildlife::default(),
+            troughs: Troughs::default(),
             seasonal_snow: BTreeSet::new(),
             fruit_picked: Vec::new(),
             saplings: Vec::new(),
@@ -1561,6 +1567,27 @@ impl Survival {
         survival
     }
 
+    pub fn trough_view(&self, at: BlockPosition) -> Option<TroughContents> {
+        self.troughs.at(at)
+    }
+
+    pub fn troughs(&self) -> impl Iterator<Item = (BlockPosition, TroughContents)> + '_ {
+        self.troughs.iter()
+    }
+
+    pub(crate) fn husbandry_at(
+        &self,
+        world: &World<DenseSection>,
+        at: BlockPosition,
+        now: u64,
+    ) -> Option<PenStatus> {
+        self.wildlife.husbandry_at(world, at, now, &self.troughs)
+    }
+
+    pub(crate) fn animal_pairing_left(&self, id: u64) -> Option<u64> {
+        self.wildlife.animal_pairing_left(id)
+    }
+
     pub fn inventory(&self) -> &Inventory {
         &self.inventory
     }
@@ -2158,7 +2185,7 @@ impl Survival {
             && self.seed_observations.iter().all(|entry| {
                 entry.line.valid() && entry.harvests > 0 && (1..=2).contains(&entry.largest_yield)
             })
-            && self.stone_age_progress.favorites >> (StoneAgeTask::BreedAnimals as u8 + 1) == 0
+            && self.stone_age_progress.favorites >> (StoneAgeTask::StockTroughs as u8 + 1) == 0
             && self.stone_age_progress.seed_sources.len() <= CropKind::ALL.len()
             && (self.stone_age_progress.first_seed_trip.is_none()
                 || self.stone_age_progress.seed_sources.is_empty())
@@ -2223,6 +2250,7 @@ impl Survival {
             && self.saturation <= self.food
             && self.nutrition.valid()
             && self.wildlife.valid()
+            && self.troughs.valid(world)
             && &furnaces == furnace_blocks
             && furnaces.len() == self.furnaces.len()
             && &crops == crop_blocks
@@ -2355,6 +2383,29 @@ impl Survival {
                         });
                     }
                 })
+            } else if kind == HeldUse::Interact
+                && self.held(slot).is_some_and(|stack| {
+                    stack.item == Item::WoodenBucket
+                        && stack.bucket_water() < crate::husbandry::CAPACITY
+                })
+                && let Some(position) = aim_player.water_target(world, Some(self))
+            {
+                let source = if world.block(position) == Some(SPRING) {
+                    Some(position)
+                } else {
+                    aim_player.water_source_target(world, Some(self))
+                };
+                source
+                    .ok_or("木提桶需要从空旷的水源格取水")
+                    .and_then(|source| {
+                        self.fill_wooden_bucket(slot, source, world, changed)
+                            .inspect(|_| {
+                                sounds.push(WorldSound {
+                                    position: source,
+                                    cue: SoundCue::FillCup,
+                                });
+                            })
+                    })
             } else if kind == HeldUse::Interact
                 && self.held(slot).is_some_and(|stack| stack.item == Item::Cup)
                 && let Some(position) = aim_player.water_target(world, Some(self))
@@ -2937,7 +2988,9 @@ impl Survival {
             None
         };
         let broken_bed = Bed::from_part(block, state);
-        let mut produce = if crate::content::is_butcher_rack(state) {
+        let mut produce = if let Some(item) = crate::content::trough_item(state) {
+            vec![self.pack_trough(block, item)]
+        } else if crate::content::is_butcher_rack(state) {
             Vec::new()
         } else if let Some(loot) = pit_loot {
             loot
@@ -2993,6 +3046,15 @@ impl Survival {
             })
         {
             produce.extend(drops_for(placed)?);
+            edits.push(BlockEdit {
+                position: above,
+                state: AIR,
+            });
+        }
+        if let Some(above) = offset(block, 1)
+            && let Some(item) = world.block(above).and_then(crate::content::trough_item)
+        {
+            produce.push(self.pack_trough(above, item));
             edits.push(BlockEdit {
                 position: above,
                 state: AIR,
@@ -3294,10 +3356,9 @@ impl Survival {
                 Ok("Wool trimmed")
             }
             (_, _) if self.crafting.is_stone_age() => {
-                let player_cell = BlockPosition(player.feet.map(|coord| coord.floor() as i32));
                 let result = self
                     .wildlife
-                    .feed_livestock(id, held, player_cell, tick, world)?;
+                    .feed_livestock(id, held, tick, world, &self.troughs)?;
                 self.inventory.take(slot, 1);
                 match result {
                     FeedResult::Tamed => {
@@ -3307,11 +3368,7 @@ impl Survival {
                         self.stone_age_progress.record(StoneAgeTask::TameAnimal);
                         Ok("已驯养")
                     }
-                    FeedResult::Fed => Ok("已喂食，可为同圈另一只同种成体喂食"),
-                    FeedResult::Bred => {
-                        self.stone_age_progress.record(StoneAgeTask::BreedAnimals);
-                        Ok("圈舍迎来一只幼体")
-                    }
+                    FeedResult::Boosted => Ok("幼体加餐完成，成长提前 30 秒"),
                 }
             }
             (kind, item) if kind.feed() == Some(item) => {
@@ -3523,6 +3580,12 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
+        if let Some(state) = world
+            .block(hit.block)
+            .filter(|&state| crate::content::is_trough(state))
+        {
+            return self.use_trough(slot, hit.block, state);
+        }
         if let Some(item) = world
             .block(hit.block)
             .and_then(crate::content::placed_cup_item)
@@ -3719,6 +3782,7 @@ impl Survival {
                 });
                 Ok("Fire ignited")
             }
+            Some(Item::WoodenBucket) => self.pour_wooden_bucket(slot, hit, world, changed, sounds),
             _ => self.load(slot, hit.block),
         }
     }
@@ -3825,6 +3889,67 @@ impl Survival {
         }
     }
 
+    fn pack_trough(&mut self, at: BlockPosition, item: Item) -> Stack {
+        let stock = self.troughs.at(at);
+        self.troughs.set(at, None);
+        Stack::new(item, 1).with_trough_stock(stock)
+    }
+
+    fn use_trough(
+        &mut self,
+        slot: HeldSlot,
+        at: BlockPosition,
+        state: BlockState,
+    ) -> Result<&'static str, &'static str> {
+        let stock = self.troughs.at(at);
+        let Some(held) = self.held(slot) else {
+            return Ok(if stock.is_some() {
+                "槽内尚有存量"
+            } else {
+                "槽是空的"
+            });
+        };
+        let current = stock.map_or(0, TroughContents::points);
+        if state == crate::content::WATER_TROUGH {
+            if held.item != Item::WoodenBucket {
+                return Err("用木提桶装取水");
+            }
+            let water = held.bucket_water();
+            let (stored, carried, message) = if water == 0 {
+                if current == 0 {
+                    return Err("水槽是空的");
+                }
+                (0, current, "已从水槽装水")
+            } else {
+                let transferred = water.min(TROUGH_CAPACITY - current);
+                if transferred == 0 {
+                    return Err("水槽已满");
+                }
+                (current + transferred, water - transferred, "已向水槽补水")
+            };
+            *self.held_mut(slot) = Some(held.with_bucket_water(carried));
+            self.troughs
+                .set(at, (stored != 0).then_some(TroughContents::Water(stored)));
+            return Ok(message);
+        }
+        let (family, added) = FeedFamily::ration(held.item).ok_or("可放干草捆、谷物或根菜")?;
+        if let Some(TroughContents::Feed {
+            family: present, ..
+        }) = stock
+            && present != family
+        {
+            return Err("这个食槽已有另一种口粮");
+        }
+        let points = current + added;
+        if points > TROUGH_CAPACITY {
+            return Err("食槽装不下一份口粮");
+        }
+        Stack::take_from(self.held_mut(slot), 1);
+        self.troughs
+            .set(at, Some(TroughContents::Feed { family, points }));
+        Ok("已向食槽加料")
+    }
+
     fn can_set_carcass(&self, edit: BlockEdit, tick: u64, world: &World<DenseSection>) -> bool {
         let position = edit.position;
         world
@@ -3889,6 +4014,38 @@ impl Survival {
                 return Err("The cup needs a clear, dry spot");
             }
             self.rules.apply(world, changed, &[edit]);
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok(edit);
+        }
+        if let Some(state) = held
+            .item
+            .block()
+            .filter(|&state| crate::content::is_trough(state))
+        {
+            if hit.face != [0, 1, 0]
+                || !world.block(hit.block).is_some_and(|support| {
+                    is_solid(support) && crate::content::vertical_bounds(support)[1] == 1.0
+                })
+            {
+                return Err("槽需要放在平整的实心表面");
+            }
+            let position = offset(hit.block, 1).ok_or("Placement is outside the world")?;
+            let edit = BlockEdit { position, state };
+            if !world
+                .block(position)
+                .is_some_and(|state| state == AIR || replaceable_vegetation(state))
+                || !world.accepts_terrain_edit(edit)
+                || player.overlaps(position)
+                || self
+                    .wildlife
+                    .animals()
+                    .iter()
+                    .any(|animal| animal.cell_at(tick) == position)
+            {
+                return Err("槽需要空旷干燥的位置");
+            }
+            self.rules.apply(world, changed, &[edit]);
+            self.troughs.set(position, held.trough_stock());
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(edit);
         }
@@ -4368,9 +4525,11 @@ impl Survival {
         at: BlockPosition,
         collect: impl FnOnce(&mut Self) -> Result<&'static str, &'static str>,
     ) -> Result<&'static str, &'static str> {
-        if !self.crafting.is_stone_age() {
+        if !self.crafting.is_stone_age() || world.finite_water().is_none() {
             return collect(self);
         }
+
+        // The finite-water lab retains its measurement rules.
         let mut wet = 0;
         let mut unknown = false;
         for dx in -1..=1 {
@@ -4393,39 +4552,78 @@ impl Survival {
         if unknown {
             return Err("Wait for the shore to load");
         }
-        if let Some(water) = world.finite_water() {
-            if water.units(at) < crate::WATER_UNITS_PER_DOSE {
-                return Err("Not enough water for a cup");
-            }
-            let result = collect(self)?;
-            world.take_living_water(at);
-            self.rules.farmland.notice_water_presence(&[at]);
-            changed.insert(at.split().0);
-            Ok(result)
-        } else {
-            let liquid = world
-                .fluid_at(at)
-                .filter(|fluid| fluid.kind() == FluidKind::Water)
-                .ok_or("Not enough water for a cup")?;
-            if world.terrain_block(at) != Some(AIR) {
-                return Err("Choose an open part of the water");
-            }
-            let result = collect(self)?;
-            let remainder = liquid.level() - 1;
-            self.rules.apply(
-                world,
-                changed,
-                &[BlockEdit {
-                    position: at,
-                    state: if remainder == 0 {
-                        AIR
-                    } else {
-                        FluidKind::Water.flow_state(u32::from(remainder))
-                    },
-                }],
-            );
-            Ok(result)
+        let water = world.finite_water().expect("finite water lab");
+        if water.units(at) < crate::WATER_UNITS_PER_DOSE {
+            return Err("Not enough water for a cup");
         }
+        let result = collect(self)?;
+        world.take_living_water(at);
+        self.rules.farmland.notice_water_presence(&[at]);
+        changed.insert(at.split().0);
+        Ok(result)
+    }
+
+    fn fill_wooden_bucket(
+        &mut self,
+        slot: HeldSlot,
+        position: BlockPosition,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        let bucket = self.held(slot).ok_or("请拿起木提桶")?;
+        if bucket.bucket_water() == crate::husbandry::CAPACITY {
+            return Err("木提桶已满");
+        }
+        if world.block(position) != Some(SPRING) || world.finite_water().is_some() {
+            return Err("木提桶需要从空旷的水源格取水");
+        }
+
+        self.replace_held(slot, bucket.with_bucket_water(crate::husbandry::CAPACITY))?;
+        self.rules.apply(
+            world,
+            changed,
+            &[BlockEdit {
+                position,
+                state: AIR,
+            }],
+        );
+        Ok("木提桶已装满水")
+    }
+
+    fn pour_wooden_bucket(
+        &mut self,
+        slot: HeldSlot,
+        hit: RayHit,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+        sounds: &mut Vec<WorldSound>,
+    ) -> Result<&'static str, &'static str> {
+        let bucket = self.held(slot).ok_or("请拿起木提桶")?;
+        if bucket.bucket_water() != crate::husbandry::CAPACITY {
+            return Err("倒出水源需要一满木提桶");
+        }
+        let position = hit
+            .block
+            .checked_offset(hit.face)
+            .ok_or("水源超出世界边界")?;
+        let edit = BlockEdit {
+            position,
+            state: SPRING,
+        };
+        let available = world.block(position).is_some_and(|state| {
+            matches!(state, AIR | FIRE) || FluidKind::flowing(state) == Some(FluidKind::Water)
+        });
+        if !available || !world.accepts_terrain_edit(edit) {
+            return Err("水源需要一个空格或流水格");
+        }
+
+        self.replace_held(slot, bucket.with_bucket_water(0))?;
+        self.rules.apply(world, changed, &[edit]);
+        sounds.push(WorldSound {
+            position,
+            cue: SoundCue::FillCup,
+        });
+        Ok("已倒出水源")
     }
 
     fn fill_cup(&mut self, slot: HeldSlot) -> Result<&'static str, &'static str> {
@@ -4905,6 +5103,19 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
     ) -> ObjectActivity {
         let next_tick = tick.saturating_add(1);
+        if self.crafting.is_stone_age() {
+            let cell = BlockPosition(player.feet.map(|coord| coord.floor() as i32));
+            let events =
+                self.wildlife
+                    .tick_husbandry(world, next_tick, self.seed, cell, &mut self.troughs);
+            if events.supplied {
+                self.stone_age_progress.record(StoneAgeTask::StockTroughs);
+            }
+            if events.bred {
+                self.stone_age_progress.record(StoneAgeTask::BreedAnimals);
+            }
+        }
+        changed.extend(self.troughs.take_dirty().into_iter().map(|at| at.split().0));
         let mut metabolism_divisor = 1;
         if self.crafting.is_stone_age() {
             self.check_sleep(tick, world);
@@ -5584,6 +5795,39 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "主手持种子袋右键打开。上方 18 格存放种子，下方是背包，支持 Shift 快速转移。",
         );
     }
+    if stone_age {
+        guide(
+            Processing,
+            "给圈舍补水",
+            SURVIVAL,
+            vec![
+                Part::one(Tool, Item::WoodenBucket, 1),
+                Part::one(Station, Item::WaterTrough, 1),
+            ],
+            "手持木提桶从水源格取水，再对水槽右键倒水。圈内每只家畜每分钟消耗一水点。",
+        );
+        for family in FeedFamily::ALL {
+            let items: &'static [Item] = match family {
+                FeedFamily::Hay => &[Item::HayBundle],
+                FeedFamily::Grain => &[Item::Wheat, Item::Rice],
+                FeedFamily::Mash => &[Item::Potato, Item::Carrot],
+            };
+            guide(
+                Processing,
+                family.label(),
+                SURVIVAL,
+                vec![
+                    Part::options(Input, items, 1),
+                    Part::one(Station, Item::FeedTrough, 1),
+                ],
+                match family {
+                    FeedFamily::Hay => "一捆干草加 100 草料点。牛羊共用，食槽要放在闭合圈舍内。",
+                    FeedFamily::Grain => "一份谷物加 25 谷料点。鸡在闭合圈舍内消费谷料。",
+                    FeedFamily::Mash => "一份根菜加 25 杂饲点。猪在闭合圈舍内消费杂饲。",
+                },
+            );
+        }
+    }
     for kind in [
         AnimalKind::Cow,
         AnimalKind::Sheep,
@@ -5743,7 +5987,126 @@ mod tests {
     }
 
     #[test]
-    fn living_water_only_debits_sparse_neighborhoods_across_sections() {
+    fn wooden_bucket_moves_a_source_and_supported_neighbors_regenerate_it() {
+        let mut mode = Survival::new(1122);
+        mode.begin_stone_age();
+        assert_eq!(mode.inventory.deposit(Stack::new(Item::WoodenBucket, 1)), 0);
+        let slot = mode
+            .inventory
+            .slots()
+            .iter()
+            .position(|stack| stack.is_some_and(|stack| stack.item == Item::WoodenBucket))
+            .unwrap();
+        let source = BlockPosition([5, 1, 4]);
+        let player = Player {
+            feet: [5.5, 1.0, 5.5],
+            yaw: 0.0,
+            pitch: -0.78,
+            ..crate::Game::runtime_lab().player()
+        };
+        let mut world = World::new([source.split().0]);
+        let supports = (4..=7).flat_map(|x| {
+            (3..=6).map(move |z| BlockEdit {
+                position: BlockPosition([x, 0, z]),
+                state: STONE,
+            })
+        });
+        let sources = (4..=6).map(|x| BlockEdit {
+            position: BlockPosition([x, 1, 4]),
+            state: SPRING,
+        });
+        world
+            .apply(&supports.chain(sources).collect::<Vec<_>>())
+            .unwrap();
+        let mut changed = BTreeSet::new();
+        let mut sounds = Vec::new();
+        let bucket = |mode: &Survival| mode.inventory.held(slot).unwrap();
+        let running = FluidKind::Water.flow_state(4);
+        world
+            .apply(&[BlockEdit {
+                position: source,
+                state: running,
+            }])
+            .unwrap();
+        assert_eq!(player.water_target(&world, Some(&mode)), Some(source));
+        let (not_a_source, _) = mode.execute(
+            SurvivalAction::Load(slot),
+            0,
+            player,
+            player,
+            &mut world,
+            (&mut changed, &mut sounds),
+        );
+        assert_eq!(
+            not_a_source,
+            Outcome::SurvivalMessage("木提桶需要从空旷的水源格取水")
+        );
+        assert_eq!(bucket(&mode).bucket_water(), 0);
+        assert_eq!(mode.inventory.deposit(Stack::new(Item::Cup, 1)), 0);
+        let cup_slot = mode
+            .inventory
+            .slots()
+            .iter()
+            .position(|slot| slot.is_some_and(|stack| stack.item == Item::Cup))
+            .unwrap();
+        let (cup, _) = mode.execute(
+            SurvivalAction::Load(cup_slot),
+            0,
+            player,
+            player,
+            &mut world,
+            (&mut changed, &mut sounds),
+        );
+        assert_eq!(cup, Outcome::SurvivalMessage("Cup filled"));
+        assert_eq!(world.block(source), Some(running));
+        world
+            .apply(&[BlockEdit {
+                position: source,
+                state: SPRING,
+            }])
+            .unwrap();
+
+        let (taken, _) = mode.execute(
+            SurvivalAction::Load(slot),
+            0,
+            player,
+            player,
+            &mut world,
+            (&mut changed, &mut sounds),
+        );
+        assert_eq!(taken, Outcome::SurvivalMessage("木提桶已装满水"));
+        assert_eq!(bucket(&mode).bucket_water(), 100);
+        assert_eq!(world.block(source), Some(AIR));
+        assert!(changed.contains(&source.split().0));
+        for tick in 1..=6 {
+            mode.tick_world_rules(tick, player, &mut world, &mut changed, &[], &mut sounds);
+        }
+        assert_eq!(world.block(source), Some(SPRING));
+
+        // Pour into a dry cell by using the top of a nearby solid block.
+        let pour = BlockPosition([5, 1, 6]);
+        let mut backing = player;
+        backing.yaw = std::f32::consts::PI;
+        backing.pitch = -0.995;
+        assert_eq!(
+            backing.aim(&world, Some(&mode)).unwrap().block,
+            BlockPosition([5, 0, 6])
+        );
+        let (poured, _) = mode.execute(
+            SurvivalAction::Load(slot),
+            7,
+            backing,
+            backing,
+            &mut world,
+            (&mut changed, &mut sounds),
+        );
+        assert_eq!(poured, Outcome::SurvivalMessage("已倒出水源"));
+        assert_eq!(world.block(pour), Some(SPRING));
+        assert_eq!(bucket(&mode).bucket_water(), 0);
+    }
+
+    #[test]
+    fn living_water_only_debits_in_the_finite_lab_with_sparse_neighbors() {
         let target = BlockPosition([15, 2, 6]);
         let near = [
             BlockPosition([16, 2, 6]),
@@ -5795,7 +6158,7 @@ mod tests {
                     )),
                     Ok("Cup filled")
                 );
-                assert_eq!(world.water_presence(target), Some(count == 3));
+                assert_eq!(world.water_presence(target), Some(!finite || count == 3));
                 if let Some(water) = world.finite_water() {
                     assert_eq!(
                         water.balance().collected,
@@ -7502,7 +7865,12 @@ mod tests {
         target.player.pitch = (-1.04_f32).atan2(3.0);
         let mut game = Game::restore(target).unwrap();
         assert_ne!(game.aim().map(|hit| hit.block), Some(source));
-        assert_eq!(game.water_target(), Some(source));
+        assert_eq!(game.water_target(), Some(BlockPosition([-1, 1, 10])));
+        assert_eq!(
+            game.player()
+                .water_source_target(game.world(), game.survival()),
+            Some(source)
+        );
         let mine = game.step(
             Motion::default(),
             &[Action::Survival(SurvivalAction::MineTarget {

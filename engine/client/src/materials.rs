@@ -616,11 +616,10 @@ pub fn stack_sprite(stack: Stack) -> Option<u32> {
 
 pub(crate) fn inventory_sprite(stack: Stack) -> Option<u32> {
     if stack.item == Item::StrawBed
-        || stack
-            .item
-            .block()
-            .and_then(engine_core::content::carcass_item)
-            .is_some()
+        || stack.item.block().is_some_and(|state| {
+            engine_core::content::carcass_item(state).is_some()
+                || engine_core::content::is_trough(state)
+        })
     {
         return None;
     }
@@ -818,6 +817,9 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             engine_core::content::SHEEP_CARCASS => [196, 179, 157],
             engine_core::content::PIG_CARCASS => [180, 117, 104],
             engine_core::content::CHICKEN_CARCASS => [204, 189, 170],
+            engine_core::content::FEED_TROUGH | engine_core::content::WATER_TROUGH => {
+                [147, 100, 62]
+            }
             _ if state >= engine_core::content::WILD_WHEAT => match crop_stage_for_block(state) {
                 Some((CropKind::Wheat, _)) => [207, 159, 63],
                 Some((CropKind::Potato, _)) => [94, 132, 62],

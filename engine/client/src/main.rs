@@ -2565,6 +2565,7 @@ impl App {
             FURNACE => Item::Furnace,
             state if is_cutting_board(state) => Item::CuttingBoard,
             state if engine_core::content::is_butcher_rack(state) => Item::ButcherRack,
+            state if let Some(item) = trough_item(state) => item,
             state if let Some(item) = engine_core::content::carcass_item(state) => item,
             engine_core::content::SIEVE_FRAME | engine_core::content::SIEVE => Item::SieveFrame,
             CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_COVER | CHARCOAL_EXPOSED => Item::Charcoal,
@@ -2748,7 +2749,7 @@ impl App {
                 || item.and_then(Item::block).is_some()
                 || (item == Some(Item::Stick) && self.game.is_stone_age())))
             || (kind == HeldUse::Interact
-                && item == Some(Item::Cup)
+                && matches!(item, Some(Item::Cup | Item::WoodenBucket))
                 && self.game.water_target().is_some())
         {
             self.animation.play(hand, Gesture::Use, Instant::now());
@@ -2851,6 +2852,7 @@ impl App {
                     || engine_core::content::is_cutting_board(state)
                     || engine_core::content::carcass_item(state).is_some()
                     || engine_core::content::is_butcher_rack(state)
+                    || engine_core::content::is_trough(state)
                     || matches!(
                         state,
                         engine_core::content::SIEVE_FRAME | engine_core::content::SIEVE
@@ -2937,7 +2939,10 @@ impl App {
         if let Some(hand) = [Hand::Main, Hand::Off]
             .into_iter()
             .zip([main, off])
-            .find_map(|(hand, item)| (item == Some(Item::Cup)).then_some(hand))
+            .find_map(|(hand, item)| {
+                (item == Some(Item::Cup) || (stone_age && item == Some(Item::WoodenBucket)))
+                    .then_some(hand)
+            })
             && self.game.water_target().is_some()
         {
             self.queue_held(hand, HeldUse::Interact);
@@ -3866,6 +3871,28 @@ mod tests {
     }
 
     #[test]
+    fn wooden_bucket_uses_world_interaction_from_either_hand() {
+        assert_eq!(
+            choose_use(
+                Some(engine_core::content::STONE),
+                false,
+                false,
+                [Some(Item::WoodenBucket), None]
+            ),
+            (Hand::Main, HeldUse::Interact),
+        );
+        assert_eq!(
+            choose_use(
+                Some(engine_core::content::STONE),
+                false,
+                false,
+                [None, Some(Item::WoodenBucket)]
+            ),
+            (Hand::Off, HeldUse::Interact),
+        );
+    }
+
+    #[test]
     fn sneak_placement_with_a_hopper_bypasses_container_interaction() {
         for block in [OUTPUT_BIN, HOPPER, FURNACE, MODULE_SMELTER] {
             let hopper = Some(Item::Hopper);
@@ -3953,6 +3980,7 @@ fn choose_use(
                 Item::CrudeStoneTool | Item::StoneAxe,
             ) => HeldUse::Interact,
             (Some(_), Item::LavaBucket) => HeldUse::Place,
+            (Some(_), Item::WoodenBucket) => HeldUse::Interact,
             (Some(engine_core::content::DIRT | engine_core::content::GRASS), Item::Hoe) => {
                 HeldUse::Till
             }

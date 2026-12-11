@@ -21,7 +21,7 @@ use engine_core::Player;
 use engine_core::{
     AIR, Animal, AnimalKind, BlockPosition, BlockState, CropKind, DenseSection, FireShape,
     GroundDrop, Projectile, RayHit, SECTION_EDGE, SectionPosition, Survival, TerrainPreview,
-    WATER_CAPACITY, World, WorldBounds,
+    TroughContents, WATER_CAPACITY, World, WorldBounds,
     content::{
         self, BUSH, CROP, FARMLAND, FERN, FIRE, FROSTED_GLASS, FluidKind, GLASS, GLASS_PANE,
         HOPPER, ICE, OUTPUT_BIN, RIPE_CROP, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, STONE,
@@ -74,6 +74,7 @@ impl Voxel for Cell {
                     || content::is_cutting_board(state)
                     || content::carcass_item(state).is_some()
                     || content::is_butcher_rack(state)
+                    || content::is_trough(state)
                     || content::placed_cup_item(state).is_some()
                     || engine_core::fence::is_fence(state)
                     || content::straw_bed(state).is_some()
@@ -130,6 +131,7 @@ struct Job {
     crop_stages: BTreeMap<BlockPosition, u8>,
     grilled_food: BTreeMap<BlockPosition, content::Item>,
     pot_meals: BTreeMap<BlockPosition, content::Item>,
+    trough_contents: BTreeMap<BlockPosition, TroughContents>,
     mounted_food: Arc<MountedFoodMeshes>,
 }
 
@@ -692,6 +694,11 @@ impl MeshWorker {
                 pot_meals: survival
                     .into_iter()
                     .flat_map(Survival::pot_meals)
+                    .filter(|(position, _)| position.split().0 == section)
+                    .collect(),
+                trough_contents: survival
+                    .into_iter()
+                    .flat_map(Survival::troughs)
                     .filter(|(position, _)| position.split().0 == section)
                     .collect(),
                 mounted_food: Arc::clone(mounted_food),
@@ -1260,6 +1267,7 @@ fn add_special_geometry(
                         || content::is_cutting_board(block)
                         || content::carcass_item(block).is_some()
                         || content::is_butcher_rack(block)
+                        || content::is_trough(block)
                         || content::placed_cup_item(block).is_some()
                         || engine_core::fence::is_fence(block)
                         || content::straw_bed(block).is_some()
@@ -1337,6 +1345,17 @@ fn add_special_geometry(
                                     ..*vertex
                                 }
                             }));
+                        }
+                        content::FEED_TROUGH | content::WATER_TROUGH => {
+                            vertices.extend(trough_model(special).iter().map(|vertex| Vertex {
+                                position: std::array::from_fn(|axis| {
+                                    vertex.position[axis] + base[axis]
+                                }),
+                                ..*vertex
+                            }));
+                            if let Some(&contents) = job.trough_contents.get(&position) {
+                                trough_contents_geometry(vertices, base, contents);
+                            }
                         }
                         block if content::is_butcher_rack(block) => {
                             vertices.extend(butcher_rack_model(block).iter().map(|vertex| {
@@ -2908,6 +2927,66 @@ pub(crate) fn bound_model_or_box(
     }
 }
 
+pub(crate) fn trough_model(state: BlockState) -> &'static [Vertex] {
+    static FEED: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static WATER: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let model = if state == content::WATER_TROUGH {
+        &WATER
+    } else {
+        &FEED
+    };
+    model.get_or_init(|| {
+        bound_model_or_box(
+            state,
+            surface_layer(state, [0, 1, 0], false),
+            [1.0 / 16.0, 0.0, 3.0 / 16.0],
+            [15.0 / 16.0, content::vertical_bounds(state)[1], 13.0 / 16.0],
+        )
+    })
+}
+
+fn trough_contents_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], contents: TroughContents) {
+    use engine_core::FeedFamily;
+    let quantity = contents.points();
+    if quantity == 0 {
+        return;
+    }
+    let (top, layer, region) = match contents {
+        TroughContents::Water(_) => (
+            7.5,
+            surface_layer(FluidKind::Water.source(), [0, 1, 0], false),
+            [0.0, 0.0, 16.0, 16.0],
+        ),
+        TroughContents::Feed { family, .. } => (
+            5.75,
+            surface_layer(content::FEED_TROUGH, [0, 1, 0], false),
+            match family {
+                FeedFamily::Hay => [0.5, 4.5, 3.5, 7.5],
+                FeedFamily::Grain => [4.5, 4.5, 7.5, 7.5],
+                FeedFamily::Mash => [8.5, 4.5, 11.5, 7.5],
+            },
+        ),
+    };
+    let [x, y, z] = base;
+    let height = y + (3.15 + (top - 3.15) * f32::from(quantity) / 100.0) / 16.0;
+    let start = vertices.len();
+    cuboid(
+        vertices,
+        [x + 3.125 / 16.0, height, z + 5.125 / 16.0],
+        [x + 12.875 / 16.0, height, z + 10.875 / 16.0],
+        |normal| normal == [0, 1, 0],
+        |_| layer,
+    );
+    let [left, top, right, bottom] = region;
+    for vertex in &mut vertices[start..] {
+        let [u, v] = vertex.uv;
+        vertex.uv = [
+            (left + u * (right - left)) / 16.0,
+            (top + v * (bottom - top)) / 16.0,
+        ];
+    }
+}
+
 fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
     static MODELS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
     let index = ((phase - content::KILN_CORE) / 4) as usize;
@@ -3717,6 +3796,35 @@ mod tests {
     }
 
     #[test]
+    fn trough_fill_uses_stock_height_and_current_material() {
+        let fill = |contents| {
+            let mut vertices = Vec::new();
+            trough_contents_geometry(&mut vertices, [1.0, 2.0, 3.0], contents);
+            vertices
+        };
+        assert!(fill(TroughContents::Water(0)).is_empty());
+        let low = fill(TroughContents::Water(25));
+        let high = fill(TroughContents::Water(100));
+        assert_eq!(low.len(), 6);
+        assert_eq!(high.len(), low.len());
+        assert!(
+            low.iter()
+                .all(|vertex| vertex.position[1] < high[0].position[1]
+                    && crate::materials::is_blended_layer(vertex.layer))
+        );
+        assert_eq!(high[0].position[1], 2.0 + 7.5 / 16.0);
+        let feed = fill(TroughContents::Feed {
+            family: engine_core::FeedFamily::Grain,
+            points: 100,
+        });
+        assert_eq!(feed[0].position[1], 2.0 + 5.75 / 16.0);
+        assert!(
+            feed.iter()
+                .all(|vertex| !crate::materials::is_blended_layer(vertex.layer))
+        );
+    }
+
+    #[test]
     fn bin_body_has_four_unsplit_outer_faces_and_a_matching_lid_footprint() {
         let model = bin_model();
         let low = 1.0 / 16.0;
@@ -3755,6 +3863,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
+            trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
@@ -3804,6 +3913,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
+            trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
@@ -3845,6 +3955,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
+            trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
@@ -3880,6 +3991,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
+            trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
             version: Version {
@@ -3967,6 +4079,7 @@ mod tests {
                 crop_stages: BTreeMap::new(),
                 grilled_food: BTreeMap::new(),
                 pot_meals: BTreeMap::new(),
+                trough_contents: BTreeMap::new(),
                 mounted_food: Arc::default(),
                 section,
                 version: Version {
@@ -4032,6 +4145,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
+            trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
             section,
             version: Version {
@@ -4104,6 +4218,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
+            trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
             section,
             version: Version {
@@ -4149,6 +4264,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             grilled_food: BTreeMap::new(),
             pot_meals: BTreeMap::new(),
+            trough_contents: BTreeMap::new(),
             mounted_food: Arc::default(),
             section,
             version: Version {
@@ -4204,6 +4320,7 @@ mod tests {
                 crop_stages: BTreeMap::new(),
                 grilled_food: BTreeMap::new(),
                 pot_meals: BTreeMap::new(),
+                trough_contents: BTreeMap::new(),
                 mounted_food: Arc::default(),
                 section: right,
                 version: Version {

@@ -50,7 +50,7 @@ struct Node {
 
 use Chapter::{Crops, StoneAge};
 use Task::*;
-const NODES: [Node; 33] = [
+const NODES: [Node; 34] = [
     Node {
         task: Tool,
         chapter: StoneAge,
@@ -215,14 +215,21 @@ const NODES: [Node; 33] = [
     Node {
         task: ButcherLeather,
         chapter: StoneAge,
-        point: [424.0, -112.0],
+        point: [318.0, -112.0],
         title: "从家畜取得皮革",
         icon: Item::Leather,
     },
     Node {
-        task: BreedAnimals,
+        task: StockTroughs,
         chapter: StoneAge,
         point: [106.0, 336.0],
+        title: "配齐食槽和水槽",
+        icon: Item::FeedTrough,
+    },
+    Node {
+        task: BreedAnimals,
+        chapter: StoneAge,
+        point: [106.0, 448.0],
         title: "繁殖第一只幼体",
         icon: Item::Wheat,
     },
@@ -823,7 +830,8 @@ fn prerequisites(task: Task) -> &'static [Task] {
         Knife => &[WoodStock],
         TameAnimal => &[Pen],
         ButcherLeather => &[TameAnimal, Knife],
-        BreedAnimals => &[TameAnimal],
+        StockTroughs => &[TameAnimal],
+        BreedAnimals => &[StockTroughs],
         SieveReady => &[ButcherLeather],
         ScreenSand | ScreenClay | ScreenGravel => &[SieveReady],
         AdobeMade => &[ScreenSand],
@@ -938,6 +946,7 @@ pub(crate) fn lookup_item(task: Task) -> Option<Item> {
         Pen => Item::FenceGate,
         TameAnimal => Item::GrassFiber,
         ButcherLeather => Item::ButcherKnife,
+        StockTroughs => Item::FeedTrough,
         BreedAnimals => Item::Wheat,
         Charcoal => Item::Charcoal,
         Refractory => Item::RefractoryBrick,
@@ -1104,9 +1113,16 @@ fn steps(task: Task) -> &'static [&'static str] {
             "用五块木材、两根木棍和一份草绳在工作台做木架钩。空手抱起胴体，挂到木架上方。",
             "对准挂起的胴体持石屠刀按住右键分切。拾取皮革可做筛网。",
         ],
+        StockTroughs => &[
+            "在闭合圈舍内放好食槽和水槽。用三块木材在工作台排成 U 形制作木提桶。",
+            "手持木提桶对水源右键取水，再对水槽右键补水。一满桶是 100 水点。",
+            "牛羊吃干草捆（四份干草加一条草绳）。鸡吃小麦或米粒，猪吃马铃薯或胡萝卜。",
+            "手持口粮对食槽右键添料。每只动物每分钟各用 1 水点和 1 饲料点。",
+        ],
         BreedAnimals => &[
-            "给同圈两只已驯养的同种成体喂食。牛羊吃小麦，猪吃马铃薯，鸡吃小麦种子。",
-            "圈内留出空位。配成后幼体留在圈内，成体要等一段时间才能再喂。",
+            "同圈至少放两只同种、已驯养的成体，供足食水并留出幼体空位。",
+            "每圈每分钟有一次机会以 20% 概率配对。配对后养育 5 分钟产下幼体，双亲冷却 5 分钟。",
+            "幼体有食水时 5 分钟成长。断供会暂停养育和成长，补足后继续。",
         ],
         SeedSaving | FruitPlate | Crossbreeding => &[],
     }
@@ -1416,7 +1432,8 @@ fn completion_condition(task: Task) -> &'static str {
         Pen => "引动物进入圈舍并成功关门。",
         TameAnimal => "在闭合圈舍首次喂食一只成年动物。",
         ButcherLeather => "分切自养牛、羊或猪的胴体，产出皮革。",
-        BreedAnimals => "让两只已驯养的成体在同圈繁殖一次。",
+        StockTroughs => "让圈内家畜完成一轮食槽和水槽供给。",
+        BreedAnimals => "从供应食水的圈舍得到第一只幼体。",
         Charcoal => "从已冷却的炭坑收取第一批木炭。",
         Refractory => "烧成第一批高温砖并冷却到可取。",
         ScreenGravel => "用手筛完成一份沙砾。",
@@ -1947,6 +1964,16 @@ mod tests {
         assert_eq!(prerequisites(AdobeMade), &[ScreenSand]);
         assert_eq!(prerequisites(WareMade), &[ScreenClay]);
         assert_eq!(prerequisites(ScreenClay), &[SieveReady]);
+    }
+
+    #[test]
+    fn automatic_breeding_is_an_optional_branch_after_troughs() {
+        assert_eq!(prerequisites(StockTroughs), &[TameAnimal]);
+        assert_eq!(prerequisites(BreedAnimals), &[StockTroughs]);
+        assert_eq!(prerequisites(ButcherLeather), &[TameAnimal, Knife]);
+        assert_eq!(lookup_item(StockTroughs), Some(Item::FeedTrough));
+        assert!(!Task::T0_REQUIRED.contains(&StockTroughs));
+        assert!(!Task::T0_REQUIRED.contains(&BreedAnimals));
     }
 
     #[test]

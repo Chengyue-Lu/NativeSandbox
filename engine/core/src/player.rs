@@ -68,6 +68,12 @@ pub struct RayHit {
     pub selection: [[f32; 3]; 2],
 }
 
+#[derive(Clone, Copy)]
+enum TargetWater {
+    Accessible,
+    ExposedSource,
+}
+
 impl Player {
     pub fn eye(self) -> [f32; 3] {
         let height = if self.swimming {
@@ -614,7 +620,7 @@ impl Player {
         world: &World<DenseSection>,
         survival: Option<&Survival>,
     ) -> Option<RayHit> {
-        self.trace(world, survival, false)
+        self.trace(world, survival, None)
     }
 
     pub(crate) fn water_target(
@@ -622,17 +628,24 @@ impl Player {
         world: &World<DenseSection>,
         survival: Option<&Survival>,
     ) -> Option<BlockPosition> {
-        let hit = self.trace(world, survival, true)?;
-        FluidKind::Water
-            .is_source(world.block(hit.block)?)
-            .then_some(hit.block)
+        let hit = self.trace(world, survival, Some(TargetWater::Accessible))?;
+        (world.water_presence(hit.block) == Some(true)).then_some(hit.block)
+    }
+
+    pub(crate) fn water_source_target(
+        self,
+        world: &World<DenseSection>,
+        survival: Option<&Survival>,
+    ) -> Option<BlockPosition> {
+        let hit = self.trace(world, survival, Some(TargetWater::ExposedSource))?;
+        (world.block(hit.block) == Some(SPRING)).then_some(hit.block)
     }
 
     fn trace(
         self,
         world: &World<DenseSection>,
         survival: Option<&Survival>,
-        source_water: bool,
+        target_water: Option<TargetWater>,
     ) -> Option<RayHit> {
         let origin = self.eye();
         let direction = self.direction();
@@ -651,9 +664,37 @@ impl Player {
         loop {
             let block = BlockPosition(cell);
             match world.sample(block) {
-                BlockSample::Resident(AIR) => {}
                 BlockSample::Resident(state)
-                    if is_flow(state) || (state == SPRING && !source_water) => {}
+                    if target_water.is_some_and(|target| match target {
+                        TargetWater::Accessible => world.water_presence(block) == Some(true),
+                        TargetWater::ExposedSource => state == SPRING,
+                    }) =>
+                {
+                    let fluid = world.fluid_at(block)?;
+                    let height = if block
+                        .checked_offset([0, 1, 0])
+                        .is_some_and(|above| world.water_presence(above) == Some(true))
+                    {
+                        1.0
+                    } else if let Some(water) = world.finite_water() {
+                        f32::from(water.units(block)) / f32::from(crate::WATER_CAPACITY)
+                    } else {
+                        f32::from(fluid.level()) / 9.0
+                    };
+                    let selection = [[0.0; 3], [1.0, height, 1.0]];
+                    let local = std::array::from_fn(|axis| origin[axis] - cell[axis] as f32);
+                    if let Some((_, face)) =
+                        aim_at_shape(local, direction, selection[0], selection[1])
+                    {
+                        return Some(RayHit {
+                            block,
+                            face,
+                            selection,
+                        });
+                    }
+                }
+                BlockSample::Resident(AIR | SPRING) => {}
+                BlockSample::Resident(state) if is_flow(state) => {}
                 BlockSample::Resident(FIRE) => {
                     let local = std::array::from_fn(|axis| origin[axis] - cell[axis] as f32);
                     if let Some((_, hit)) = FireShape::at(world, block)
@@ -700,24 +741,7 @@ impl Player {
                             .and_then(|mode| mode.crop_stage(block))
                             .unwrap_or(stage)
                     });
-                    let selection @ [min, max] =
-                        if source_water && FluidKind::Water.is_source(state) {
-                            [
-                                [0.0; 3],
-                                [
-                                    1.0,
-                                    liquid_height(
-                                        world,
-                                        block,
-                                        FluidKind::Water,
-                                        FluidKind::Water.strength(state) as u8,
-                                    ),
-                                    1.0,
-                                ],
-                            ]
-                        } else {
-                            selection_bounds(state, stage)
-                        };
+                    let selection @ [min, max] = selection_bounds(state, stage);
                     if min == [0.0; 3] && max == [1.0; 3] {
                         return Some(RayHit {
                             block,
