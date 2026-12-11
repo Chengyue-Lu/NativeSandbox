@@ -1,4 +1,4 @@
-use engine_core::{Game, StoneAgeProgress, content::Item};
+use engine_core::{StoneAgeProgress, content::Item};
 use winit::{dpi::PhysicalPosition, keyboard::KeyCode};
 
 use super::{
@@ -38,7 +38,6 @@ enum Proof {
     Pending,
     Harvest,
     Sow,
-    Ore,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,9 +123,9 @@ fn graduation_cards() -> impl Iterator<Item = &'static Card> {
         .filter(|card| matches!(card.frame, TaskFrame::Graduation))
 }
 
-pub(super) fn graduation_progress(game: &Game, progress: &StoneAgeProgress) -> (usize, usize) {
+pub(super) fn graduation_progress(progress: &StoneAgeProgress) -> (usize, usize) {
     graduation_cards().fold((0, 0), |(done, total), card| {
-        let achieved = status(card.proof, game, progress) == Some(true);
+        let achieved = status(card.proof, progress) == Some(true);
         (done + usize::from(achieved), total + 1)
     })
 }
@@ -198,15 +197,11 @@ fn guide_button(layout: &Layout, uses: bool) -> Rect {
     ]
 }
 
-fn status(proof: Proof, game: &Game, progress: &StoneAgeProgress) -> Option<bool> {
+fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
     match proof {
         Proof::Pending => None,
         Proof::Harvest => Some(progress.first_harvest.is_some()),
         Proof::Sow => Some(progress.first_sown.is_some()),
-        Proof::Ore => Some(
-            game.survival()
-                .is_some_and(|mode| mode.inventory().count(Item::IronOre) > 0),
-        ),
     }
 }
 
@@ -214,7 +209,6 @@ pub(super) fn draw(
     canvas: &mut Canvas,
     layout: &Layout,
     book: &super::View,
-    game: &Game,
     progress: &StoneAgeProgress,
     cursor: Option<PhysicalPosition<f64>>,
 ) {
@@ -227,7 +221,7 @@ pub(super) fn draw(
             canvas,
             layout.graduation(index),
             card.title,
-            status(card.proof, game, progress) == Some(true),
+            status(card.proof, progress) == Some(true),
         );
     }
     let [x, y, _, _] = layout.board;
@@ -252,7 +246,7 @@ pub(super) fn draw(
             map::node(card.id),
             card.frame,
             hover == Some(card.id),
-            status(card.proof, game, progress) == Some(true),
+            status(card.proof, progress) == Some(true),
         );
     }
     draw_node(
@@ -270,7 +264,7 @@ pub(super) fn draw(
         .card
         .and_then(|id| all_cards().find(|(card, _)| card.id == id))
     {
-        draw_detail(canvas, layout, view, card, glyph, game, progress);
+        draw_detail(canvas, layout, view, card, glyph, progress);
     }
 }
 
@@ -400,7 +394,6 @@ fn draw_detail(
     view: &View,
     card: &Card,
     glyph: &str,
-    game: &Game,
     progress: &StoneAgeProgress,
 ) {
     let area @ [x, y, w, h] = layout.detail;
@@ -444,7 +437,7 @@ fn draw_detail(
         Some(false) => ("获取  图鉴占位", card.obtain),
         Some(true) => ("用途  图鉴占位", card.uses),
         None => {
-            let status = match status(card.proof, game, progress) {
+            let status = match status(card.proof, progress) {
                 None => "玩法待接入",
                 Some(true) => "已完成",
                 Some(false) => "待完成",
@@ -518,7 +511,7 @@ mod tests {
         }
         assert_eq!(
             graduation_cards().map(|card| card.id).collect::<Vec<_>>(),
-            [NodeId::Stock, NodeId::Zones, NodeId::Power, NodeId::Reserve,]
+            [NodeId::Stock, NodeId::Spray, NodeId::Power]
         );
         assert!(
             graduation_cards()

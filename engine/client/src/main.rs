@@ -2604,7 +2604,7 @@ impl App {
             return;
         };
         if self.handbook.chapter == Chapter::Farming {
-            if let Some(field) = progress.first_sown {
+            if let Some(field) = hud::handbook::farming_field(&self.game, progress) {
                 self.open_map_at(Some(field));
             } else {
                 self.handbook.select_chapter(Chapter::Crops, progress);

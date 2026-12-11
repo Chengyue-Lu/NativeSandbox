@@ -53,7 +53,6 @@ pub(crate) enum NodeId {
     Sugar,
     DryFood,
     Ore,
-    Reserve,
     Coal,
 }
 
@@ -84,8 +83,8 @@ pub(super) const NODES: &[Node] = &[
     Node::new(NodeId::Ground, [414.0, 370.0], "上游木渠"),
     Node::new(NodeId::Lift, [414.0, 225.0], "水轮提水"),
     Node::new(NodeId::Supply, [552.0, 305.0], "确认持续进水"),
-    Node::new(NodeId::Spray, [690.0, 305.0], "接第一只喷头"),
-    Node::new(NodeId::Zones, [828.0, 305.0], "两区实际受水"),
+    Node::new(NodeId::Spray, [690.0, 305.0], "一畦实际受水"),
+    Node::new(NodeId::Zones, [828.0, 305.0], "扩建两区喷灌"),
     Node::new(NodeId::Axle, [552.0, 145.0], "给机器接短轴"),
     Node::new(NodeId::Mill, [690.0, 64.0], "石磨出麦粉"),
     Node::new(NodeId::Sort, [828.0, 64.0], "风选出净种"),
@@ -122,7 +121,6 @@ pub(super) const NODES: &[Node] = &[
     Node::new(NodeId::Sugar, [828.0, -310.0], "收浓成粗糖"),
     Node::new(NodeId::DryFood, [552.0, -232.0], "晾一架菜干"),
     Node::new(NodeId::Ore, [138.0, 443.0], "从露头采铁"),
-    Node::new(NodeId::Reserve, [414.0, 443.0], "留一份矿样"),
     Node::new(NodeId::Coal, [276.0, 510.0], "标记煤层"),
 ];
 
@@ -161,7 +159,12 @@ pub(super) const ROUTES: &[Route] = &[
     Route::main(NodeId::Bench, NodeId::Parts, &[]),
     Route::main(NodeId::Parts, NodeId::Wheel, &[]),
     Route::main(NodeId::Wheel, NodeId::Axle, &[]),
-    Route::main(NodeId::Axle, NodeId::Power, &[]),
+    Route::main(
+        NodeId::Axle,
+        NodeId::Mill,
+        &[[613.0, 145.0], [613.0, 106.0], [690.0, 106.0]],
+    ),
+    Route::main(NodeId::Mill, NodeId::Power, &[]),
     Route::main(
         NodeId::Bench,
         NodeId::Tank,
@@ -169,10 +172,9 @@ pub(super) const ROUTES: &[Route] = &[
     ),
     Route::main(NodeId::Tank, NodeId::Supply, &[]),
     Route::main(NodeId::Supply, NodeId::Spray, &[]),
-    Route::main(NodeId::Spray, NodeId::Zones, &[]),
-    Route::main(NodeId::Start, NodeId::Ore, &[[0.0, 443.0]]),
-    Route::main(NodeId::Ore, NodeId::Reserve, &[]),
-    Route::side(NodeId::Store, NodeId::Sow, &[]),
+    Route::side(NodeId::Spray, NodeId::Zones, &[]),
+    Route::side(NodeId::Start, NodeId::Ore, &[[0.0, 443.0]]),
+    Route::side(NodeId::Start, NodeId::Sow, &[[62.0, -38.0], [62.0, -72.0]]),
     Route::side(NodeId::Sow, NodeId::Harvest, &[]),
     Route::side(NodeId::Harvest, NodeId::Scythe, &[]),
     Route::side(
@@ -240,11 +242,6 @@ pub(super) const ROUTES: &[Route] = &[
         &[[485.0, 225.0], [485.0, 305.0]],
     ),
     Route::side(NodeId::Spray, NodeId::Trough, &[]),
-    Route::side(
-        NodeId::Axle,
-        NodeId::Mill,
-        &[[613.0, 145.0], [613.0, 106.0], [690.0, 106.0]],
-    ),
     Route::side(
         NodeId::Axle,
         NodeId::Sort,

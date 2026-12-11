@@ -4,7 +4,9 @@ use std::{
 };
 
 use engine_core::{
-    Game, IntroTopic, StatusKind, StoneAgeProgress, StoneAgeTask as Task, content::Item,
+    BlockPosition, BlockSample, Game, IntroTopic, StatusKind, StoneAgeProgress,
+    StoneAgeTask as Task,
+    content::{Item, is_farmland},
 };
 use winit::dpi::PhysicalPosition;
 
@@ -909,6 +911,19 @@ fn center([x, y, w, h]: Rect) -> [f32; 2] {
     [x + w * 0.5, y + h * 0.5]
 }
 
+pub(crate) fn farming_field(game: &Game, progress: &StoneAgeProgress) -> Option<BlockPosition> {
+    let field @ BlockPosition([x, y, z]) = progress.first_sown?;
+    if game.survival()?.crop_growth_at(field).is_some() {
+        return Some(field);
+    }
+    let soil = BlockPosition([x, y.checked_sub(1)?, z]);
+    match game.world().sample(soil) {
+        BlockSample::Resident(state) if is_farmland(state) => Some(field),
+        BlockSample::Unresident => Some(field),
+        _ => None,
+    }
+}
+
 fn chart_bounds(chapter: Chapter) -> [[f32; 2]; 2] {
     if chapter == Chapter::Farming {
         return farming::bounds();
@@ -1785,7 +1800,7 @@ pub(crate) fn screen(
             Task::T0_REQUIRED.len(),
         )
     } else if view.chapter == Chapter::Farming {
-        let (done, total) = farming::graduation_progress(game, progress);
+        let (done, total) = farming::graduation_progress(progress);
         ("T2 交接", done, total)
     } else {
         let tasks = NODES.iter().filter(|node| node.chapter == view.chapter);
@@ -1846,7 +1861,7 @@ pub(crate) fn screen(
     if view.chapter == Chapter::Start {
         intro(&mut canvas, &layout, view, progress, cursor);
     } else if view.chapter == Chapter::Farming {
-        farming::draw(&mut canvas, &layout, view, game, progress, cursor);
+        farming::draw(&mut canvas, &layout, view, progress, cursor);
     } else {
         button(
             &mut canvas,
@@ -1958,7 +1973,7 @@ pub(crate) fn screen(
         match view.chapter {
             Chapter::Start => "[ ] 章节   Esc 返回",
             Chapter::Farming if view.farming.modal_open() => "R 查获取   U 查用途   Esc 返回",
-            Chapter::Farming if progress.first_sown.is_some() => {
+            Chapter::Farming if farming_field(game, progress).is_some() => {
                 "拖动空白处移动   滚轮缩放   M 定位田块   [ ] 章节"
             }
             Chapter::Farming => "拖动空白处移动   滚轮缩放   M 查种源   [ ] 章节",
@@ -2001,6 +2016,32 @@ mod tests {
         );
         assert_eq!(toasts.frame(now + duration), Some((KilnFired, 0.0, true)));
         assert!(toasts.frame(now + duration * 2).is_none());
+    }
+
+    #[test]
+    fn farming_handoff_can_locate_fallow_or_unloaded_fields_but_skips_removed_ones() {
+        use engine_core::content::{DIRT, FARMLAND};
+
+        let game = Game::stone_age_world(1122);
+        let [x, y, z] = game.player().feet.map(|axis| axis.floor() as i32);
+        let field = BlockPosition([x, y, z]);
+        let soil = BlockPosition([x, y - 1, z]);
+        let mut progress = StoneAgeProgress::default();
+        assert_eq!(farming_field(&game, &progress), None);
+
+        progress.first_sown = Some(field);
+        let with_soil = |state| {
+            let mut snapshot = game.snapshot();
+            let (page, cell) = soil.split();
+            snapshot.sections.get_mut(&page).unwrap()[cell.offset()] = state;
+            Game::restore(snapshot).unwrap()
+        };
+        assert_eq!(farming_field(&with_soil(FARMLAND), &progress), Some(field));
+        assert_eq!(farming_field(&with_soil(DIRT), &progress), None);
+
+        let far_field = BlockPosition([x + 1024, y, z]);
+        progress.first_sown = Some(far_field);
+        assert_eq!(farming_field(&game, &progress), Some(far_field));
     }
 
     #[test]
