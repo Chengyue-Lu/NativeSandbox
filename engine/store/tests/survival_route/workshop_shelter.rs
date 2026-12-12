@@ -40,14 +40,6 @@ fn an_independent_workshop_shelter_places_as_one_body_and_stays_passable() {
     }
 
     let book = engine_core::guide::entries(true, None);
-    let preview = book
-        .iter()
-        .find_map(|entry| {
-            entry
-                .structure
-                .filter(|layout| layout.controller_item == Item::WorkshopShelter)
-        })
-        .unwrap();
     let station = CraftingStation::AdvancedTable(bench);
     let recipe = book
         .iter()
@@ -111,8 +103,23 @@ fn an_independent_workshop_shelter_places_as_one_body_and_stays_passable() {
             .block(top)
             .is_some_and(|state| state >= WORKSHOP_SHELTER_ROOF)
     );
-    assert_eq!(preview.cells().count(), 48);
-    for (offset, state) in preview.cells() {
+    let expected_cells = || {
+        let corners = [[0, 0], [5, 0], [0, 5], [5, 5]];
+        let posts = (0..3).flat_map(move |y| {
+            corners.into_iter().enumerate().map(move |(index, [x, z])| {
+                (
+                    [x, y, z],
+                    WORKSHOP_SHELTER_POST + (4 * y) as u32 + index as u32,
+                )
+            })
+        });
+        let roof = (0..6).flat_map(|z| {
+            (0..6).map(move |x| ([x, 3, z], WORKSHOP_SHELTER_ROOF + (6 * z + x) as u32))
+        });
+        posts.chain(roof)
+    };
+    assert_eq!(expected_cells().count(), 48);
+    for (offset, state) in expected_cells() {
         assert_eq!(
             game.world().block(corner.checked_offset(offset).unwrap()),
             Some(state)
@@ -257,7 +264,7 @@ fn an_independent_workshop_shelter_places_as_one_body_and_stays_passable() {
             .count(),
         1
     );
-    assert!(preview.cells().all(|(offset, _)| {
+    assert!(expected_cells().all(|(offset, _)| {
         reopened
             .world()
             .block(corner.checked_offset(offset).unwrap())
