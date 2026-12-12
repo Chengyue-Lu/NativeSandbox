@@ -260,7 +260,15 @@ pub const WILD_SUGAR_CANE: BlockState = RIPE_COTTON + 1;
 pub const SUGAR_CANE_CROP: BlockState = WILD_SUGAR_CANE + 1;
 pub const YOUNG_SUGAR_CANE: BlockState = SUGAR_CANE_CROP + 1;
 pub const RIPE_SUGAR_CANE: BlockState = SUGAR_CANE_CROP + 2;
-pub const LAST_BLOCK: BlockState = RIPE_SUGAR_CANE;
+pub const WIDE_WATER_PIPE: BlockState = RIPE_SUGAR_CANE + 1;
+pub const WIDE_WATER_PIPE_Z: BlockState = WIDE_WATER_PIPE + 1;
+pub const WIDE_WATER_PIPE_Y: BlockState = WIDE_WATER_PIPE + 2;
+pub const WOODEN_WATER_JUNCTION: BlockState = WIDE_WATER_PIPE_Y + 1;
+pub const WOODEN_WATER_JUNCTION_WEST: BlockState = WOODEN_WATER_JUNCTION + 3;
+pub const WOODEN_DAM_GATE: BlockState = WOODEN_WATER_JUNCTION_WEST + 1;
+pub const WOODEN_DAM_GATE_WEST: BlockState = WOODEN_DAM_GATE + 3;
+pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
+const _: () = assert!(LAST_BLOCK == WOODEN_DAM_GATE_WEST);
 
 pub const fn is_water_mill(state: BlockState) -> bool {
     matches!(state, WATER_MILL | WATER_MILL_Z)
@@ -287,6 +295,9 @@ pub const fn oriented_farm_model(state: BlockState) -> Option<BlockState> {
             WOODEN_WATER_VALVE..=WOODEN_WATER_VALVE_OPEN_Z => Some(WOODEN_WATER_VALVE),
             WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => Some(WOODEN_SPRINKLER),
             WOOD_TIMBER_MACHINE..=WOOD_TIMBER_MACHINE_WEST => Some(WOOD_TIMBER_MACHINE),
+            WIDE_WATER_PIPE..=WIDE_WATER_PIPE_Y => Some(WIDE_WATER_PIPE),
+            WOODEN_WATER_JUNCTION..=WOODEN_WATER_JUNCTION_WEST => Some(WOODEN_WATER_JUNCTION),
+            WOODEN_DAM_GATE..=WOODEN_DAM_GATE_WEST => Some(WOODEN_DAM_GATE),
             _ => None,
         }
     }
@@ -367,7 +378,7 @@ const WATER_FLOW_STATES: [BlockState; 8] = [
     FALLING_WATER,
 ];
 
-const NAMES: [&str; LAST_BLOCK as usize + 1] = [
+const NAMES: &[&str] = &[
     "sandbox:air",
     "sandbox:slate",
     "sandbox:chalk",
@@ -707,6 +718,17 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:sugar_cane_crop",
     "sandbox:young_sugar_cane",
     "sandbox:ripe_sugar_cane",
+    "sandbox:wide_wooden_water_pipe",
+    "sandbox:wide_wooden_water_pipe_z",
+    "sandbox:wide_wooden_water_pipe_y",
+    "sandbox:wooden_water_junction",
+    "sandbox:wooden_water_junction_east",
+    "sandbox:wooden_water_junction_south",
+    "sandbox:wooden_water_junction_west",
+    "sandbox:wooden_dam_gate",
+    "sandbox:wooden_dam_gate_east",
+    "sandbox:wooden_dam_gate_south",
+    "sandbox:wooden_dam_gate_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1049,6 +1071,7 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         | GRAIN_CABINET..=GRAIN_CABINET_WEST
         | ADVANCED_WORKBENCH..=ADVANCED_WORKBENCH_WEST
         | WOODEN_WATERWHEEL..=WOOD_TIMBER_MACHINE_PART_WEST
+        | WIDE_WATER_PIPE..=WOODEN_DAM_GATE_WEST
         | SIEVE_FRAME
         | SIEVE
         | BUTCHER_RACK..=HANGING_CHICKEN
@@ -1340,6 +1363,10 @@ items! {
     CottonBoll => ("sandbox:cotton_boll", Produce),
     CottonLint => ("sandbox:cotton_lint", Material),
     SugarCane => ("sandbox:sugar_cane", Plant),
+    WideWoodenWaterPipe => ("sandbox:wide_wooden_water_pipe", Building),
+    WoodenWaterJunction => ("sandbox:wooden_water_junction", Workstation),
+    WoodenDamGate => ("sandbox:wooden_dam_gate", Workstation),
+    WoodenDamKit => ("sandbox:wooden_dam_kit", Workstation),
 }
 
 impl Item {
@@ -1542,6 +1569,10 @@ impl Item {
             Self::CottonBoll => "Cotton boll",
             Self::CottonLint => "Cotton lint",
             Self::SugarCane => "Sugar cane stem",
+            Self::WideWoodenWaterPipe => "Wide wooden pipe",
+            Self::WoodenWaterJunction => "Wooden water junction",
+            Self::WoodenDamGate => "Wooden dam gate",
+            Self::WoodenDamKit => "Wooden dam kit",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1689,6 +1720,9 @@ impl Item {
             Self::WoodenWaterValve => Some(WOODEN_WATER_VALVE),
             Self::WoodenSprinkler => Some(WOODEN_SPRINKLER),
             Self::WoodTimberMachine => Some(WOOD_TIMBER_MACHINE),
+            Self::WideWoodenWaterPipe => Some(WIDE_WATER_PIPE),
+            Self::WoodenWaterJunction => Some(WOODEN_WATER_JUNCTION),
+            Self::WoodenDamGate => Some(WOODEN_DAM_GATE),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),

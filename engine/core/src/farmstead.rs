@@ -6,7 +6,10 @@ use crate::{
     },
 };
 
+pub mod dam;
+mod hydraulics;
 pub(crate) mod irrigation;
+pub use irrigation::FlowReading;
 pub mod timber;
 
 pub static WATERWHEEL: MultiblockDefinition<8> = MultiblockDefinition {
@@ -301,6 +304,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     entry.note = "高级工作台可手动作业。用一格同轴短轴接到转动的木水轮，可加快台面支持的木作订单。装上提水斗的水轮用于提水。";
     entries.push(entry);
     timber::guide_structure(entries);
+    dam::guide_entries(entries);
     irrigation::guide_entries(entries);
 }
 

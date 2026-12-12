@@ -1,0 +1,226 @@
+use crate::{
+    BlockEdit, BlockPosition, BlockState, DenseSection, HorizontalFacing, MultiblockDefinition,
+    MultiblockPort, World,
+    content::{BIRCH_PLANKS, FluidKind, Item, PLANKS, WOODEN_DAM_GATE, WOODEN_DAM_GATE_WEST},
+    guide::{Entry, Method, Part, Role},
+};
+
+pub static DAM: MultiblockDefinition<5> = MultiblockDefinition {
+    id: "sandbox:wooden_dam_gate",
+    controller_block: WOODEN_DAM_GATE,
+    controller_item: Item::WoodenDamGate,
+    shell_block: PLANKS,
+    shell: [[-1, 0, 0], [1, 0, 0], [-1, 1, 0], [0, 1, 0], [1, 1, 0]],
+    ports: &[
+        MultiblockPort {
+            id: "intake",
+            offset: [0; 3],
+            face: [0, 0, -1],
+            requires_air: false,
+        },
+        MultiblockPort {
+            id: "downstream",
+            offset: [0; 3],
+            face: [0, 0, 1],
+            requires_air: false,
+        },
+        MultiblockPort {
+            id: "side_west",
+            offset: [-1, 0, 0],
+            face: [-1, 0, 0],
+            requires_air: false,
+        },
+        MultiblockPort {
+            id: "side_east",
+            offset: [1, 0, 0],
+            face: [1, 0, 0],
+            requires_air: false,
+        },
+    ],
+};
+
+const MAX_HALF_WIDTH: i32 = 3;
+const MAX_HEIGHT: i32 = 4;
+const FULL_REFERENCE_FLOW: u32 = 24;
+
+pub const fn is_gate(state: BlockState) -> bool {
+    matches!(state, WOODEN_DAM_GATE..=WOODEN_DAM_GATE_WEST)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Dam {
+    pub gate: BlockPosition,
+    pub facing: HorizontalFacing,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DamReading {
+    pub width: u8,
+    pub height: u8,
+    pub wetted: u8,
+    pub supply: u32,
+    pub outflow_elevation: i64,
+}
+
+impl Dam {
+    pub(crate) fn from_gate(world: &World<DenseSection>, gate: BlockPosition) -> Option<Self> {
+        let state = world.block(gate)?;
+        is_gate(state).then(|| Self {
+            gate,
+            facing: HorizontalFacing::ALL[(state - WOODEN_DAM_GATE) as usize],
+        })
+    }
+
+    pub(crate) fn edits(self) -> Option<[BlockEdit; 6]> {
+        let mut parts = [BlockEdit {
+            position: self.gate,
+            state: WOODEN_DAM_GATE + self.facing as BlockState,
+        }; 6];
+        for (edit, position) in parts[1..]
+            .iter_mut()
+            .zip(DAM.shell_cells(self.gate, self.facing)?)
+        {
+            *edit = BlockEdit {
+                position,
+                state: PLANKS,
+            };
+        }
+        Some(parts)
+    }
+
+    fn position(self, offset: [i32; 3]) -> Option<BlockPosition> {
+        self.gate.checked_offset(self.facing.rotate(offset))
+    }
+
+    pub(crate) fn read(self, world: &World<DenseSection>) -> Option<DamReading> {
+        let wall = |x, y| {
+            self.position([x, y, 0])
+                .and_then(|at| world.block(at))
+                .is_some_and(|state| matches!(state, PLANKS | BIRCH_PLANKS))
+        };
+        if DAM.shell.iter().any(|&[x, y, _]| !wall(x, y)) {
+            return None;
+        }
+        let mut half_width = 1;
+        for width in 2..=MAX_HALF_WIDTH {
+            if ![0, 1]
+                .into_iter()
+                .all(|y| wall(-width, y) && wall(width, y))
+            {
+                break;
+            }
+            half_width = width;
+        }
+        let mut height = 2;
+        for y in 2..MAX_HEIGHT {
+            if !(-half_width..=half_width).all(|x| wall(x, y)) {
+                break;
+            }
+            height += 1;
+        }
+        let width = 2 * half_width + 1;
+        let wetted = (0..height)
+            .flat_map(|y| (-half_width..=half_width).map(move |x| [x, y, -1]))
+            .filter_map(|at| self.position(at))
+            .filter(|&at| {
+                world.fluid_at(at).is_some_and(|water| {
+                    water.kind() == FluidKind::Water && u32::from(water.level()) == FluidKind::FULL
+                })
+            })
+            .count() as u8;
+        let full_area = (width * height) as f64;
+        let supply = (f64::from(FULL_REFERENCE_FLOW)
+            * (full_area / 6.0)
+            * (f64::from(wetted) / full_area).sqrt())
+        .round() as u32;
+        Some(DamReading {
+            width: width as u8,
+            height: height as u8,
+            wetted,
+            supply,
+            outflow_elevation: i64::from(self.gate.0[1]) + i64::from(height),
+        })
+    }
+
+    pub(crate) fn ports(self, read: DamReading) -> impl Iterator<Item = (BlockPosition, [i32; 3])> {
+        let half_width = i32::from(read.width / 2);
+        let height = i32::from(read.height);
+        let down = (0..height)
+            .flat_map(move |y| (-half_width..=half_width).map(move |x| ([x, y, 0], [0, 0, 1])));
+        let sides = (0..height).flat_map(move |y| {
+            [
+                ([-half_width, y, 0], [-1, 0, 0]),
+                ([half_width, y, 0], [1, 0, 0]),
+            ]
+        });
+        down.chain(sides).filter_map(move |(offset, face)| {
+            Some((self.position(offset)?, self.facing.rotate(face)))
+        })
+    }
+}
+
+pub(super) fn guide_entries(entries: &mut Vec<Entry>) {
+    let mut entry = Entry::from_rule(
+        Method::Processing,
+        "搭建木制水坝",
+        "farmstead/dam.rs",
+        vec![
+            Part::options(Role::Tool, &[Item::WoodenDamGate, Item::WoodenDamKit], 1),
+            Part::one(Role::Station, Item::WoodenWaterValve, 1),
+            Part::one(Role::Station, Item::WoodenWaterPipe, 1),
+        ],
+    );
+    entry.structure = Some(DAM.blueprint());
+    entry.note = "预制件一次落成三宽两高的坝，也可用坝芯与木材手搭同形。水面对正面，侧面或背面可接管。扩大完整坝面会提高受水量与可用高度。";
+    entries.push(entry);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SectionPosition;
+
+    #[test]
+    fn fixed_projection_and_hand_built_wall_measure_the_same_received_water() {
+        let gate = BlockPosition([6, 3, 6]);
+        let dam = Dam {
+            gate,
+            facing: HorizontalFacing::East,
+        };
+        let mut built = World::new([SectionPosition::new([0; 3]).unwrap()]);
+        let mut manual = World::new([SectionPosition::new([0; 3]).unwrap()]);
+        built.apply(&dam.edits().unwrap()).unwrap();
+        for (local, state) in DAM.blueprint().cells() {
+            manual
+                .apply(&[BlockEdit {
+                    position: dam.position(local).unwrap(),
+                    state: if local == [0; 3] {
+                        state + dam.facing as BlockState
+                    } else {
+                        BIRCH_PLANKS
+                    },
+                }])
+                .unwrap();
+        }
+        let inlet = [-1, 0, 1].map(|x| BlockEdit {
+            position: dam.position([x, 0, -1]).unwrap(),
+            state: FluidKind::Water.source(),
+        });
+        built.apply(&inlet).unwrap();
+        manual.apply(&inlet).unwrap();
+        let size = built.section_positions().count();
+        let measured = dam.read(&built).unwrap();
+        assert_eq!(measured, dam.read(&manual).unwrap());
+        assert_eq!(
+            (
+                measured.width,
+                measured.height,
+                measured.wetted,
+                measured.outflow_elevation
+            ),
+            (3, 2, 3, 5)
+        );
+        assert_eq!(measured.supply, 17);
+        assert_eq!(built.section_positions().count(), size);
+    }
+}

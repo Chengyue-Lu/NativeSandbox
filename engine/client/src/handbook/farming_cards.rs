@@ -354,11 +354,16 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::Dam,
                 title: "选一个坝址并造坝",
-                condition: "同型整建和手搭可识别出同样的供水量和标高。",
-                steps: "用水端增多后，再量河宽与有效受水面。查坝口实得与高度，先给一路真实的用水点。",
+                condition: "成功建造一座有有效迎水面的水坝。",
+                steps: "按图鉴手搭，或用预制件一次落成。让正面迎水，侧面或背面接管，检查坝芯水量与高度。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::WoodenFlume, Item::WoodenWaterValve],
+                proof: Proof::WorkingDam,
+                items: &[
+                    Item::WoodenDamGate,
+                    Item::WoodenDamKit,
+                    Item::WoodenWaterJunction,
+                    Item::WoodenWaterValve,
+                ],
             },
             Card {
                 id: NodeId::Tailwater,

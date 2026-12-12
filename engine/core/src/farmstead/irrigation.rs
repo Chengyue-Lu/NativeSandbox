@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +13,15 @@ use crate::{
     husbandry::Troughs,
 };
 
-use super::Waterwheel;
+use super::{
+    Waterwheel,
+    dam::{Dam, DamReading, is_gate},
+    hydraulics::{Node, distribute, reachability},
+};
+use crate::content::{
+    WIDE_WATER_PIPE, WIDE_WATER_PIPE_Y, WIDE_WATER_PIPE_Z, WOODEN_WATER_JUNCTION,
+    WOODEN_WATER_JUNCTION_WEST,
+};
 
 const NEIGHBORS: [[i32; 3]; 6] = [
     [-1, 0, 0],
@@ -32,6 +40,8 @@ const HEAD_MINIMUM: i64 = HEAD_UNITS / 2;
 const SURFACE_BOTTOM: i64 = 200; // The inside of the authored tank is just above 3/16.
 const SURFACE_TOP: i64 = 880;
 const TROUGH_FLOW_PER_SECOND: u16 = 6;
+const NARROW_LIMIT: u32 = 12;
+const WIDE_LIMIT: u32 = 24;
 
 fn surface_offset(amount: u16) -> i64 {
     SURFACE_BOTTOM + (SURFACE_TOP - SURFACE_BOTTOM) * i64::from(amount) / i64::from(TANK_CAPACITY)
@@ -42,13 +52,8 @@ impl Tank {
         surface_offset(self.amount) as f32 / HEAD_UNITS as f32
     }
 
-    fn reaches(self, end: Outlet) -> bool {
-        let rise = i64::from(end.position.0[1]) - i64::from(self.position.0[1]);
-        let port = match end.kind {
-            OutletKind::Sprinkler => HEAD_UNITS / 8,
-            OutletKind::Trough => HEAD_UNITS / 4,
-        };
-        surface_offset(self.amount) - (rise * HEAD_UNITS + port) >= HEAD_MINIMUM
+    fn head(self) -> i64 {
+        head_at(self.position) + surface_offset(self.amount)
     }
 }
 
@@ -72,6 +77,24 @@ pub(crate) struct Delivery {
     pub trough: Option<BlockPosition>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FlowReading {
+    pub received: u32,
+    pub requested: u32,
+    pub reachable: bool,
+}
+
+#[derive(Default)]
+struct SourceDelivery {
+    consumed: u16,
+    outlets: BTreeSet<BlockPosition>,
+    fields: BTreeSet<BlockPosition>,
+}
+
+fn head_at(at: BlockPosition) -> i64 {
+    i64::from(at.0[1]) * HEAD_UNITS
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Tank {
     pub position: BlockPosition,
@@ -84,6 +107,12 @@ pub(crate) struct Tank {
 pub(crate) struct Irrigation {
     pub tanks: Vec<Tank>,
     pub buckets: BTreeSet<BlockPosition>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub dams: BTreeSet<BlockPosition>,
+    #[serde(skip)]
+    pub dam_readings: BTreeMap<BlockPosition, DamReading>,
+    #[serde(skip)]
+    pub flow_readings: BTreeMap<BlockPosition, FlowReading>,
     #[serde(skip)]
     pub outlets: BTreeSet<BlockPosition>,
     #[serde(skip)]
@@ -92,7 +121,7 @@ pub(crate) struct Irrigation {
 
 impl Irrigation {
     pub fn empty(&self) -> bool {
-        self.tanks.is_empty() && self.buckets.is_empty()
+        self.tanks.is_empty() && self.buckets.is_empty() && self.dams.is_empty()
     }
 
     pub fn tank(&self, position: BlockPosition) -> Option<Tank> {
@@ -135,12 +164,18 @@ impl Irrigation {
         }
     }
 
-    pub fn valid(&self, world: &World<DenseSection>, tanks: &BTreeSet<BlockPosition>) -> bool {
+    pub fn valid(
+        &self,
+        world: &World<DenseSection>,
+        tanks: &BTreeSet<BlockPosition>,
+        dams: &BTreeSet<BlockPosition>,
+    ) -> bool {
         self.tanks
             .iter()
             .map(|tank| tank.position)
             .eq(tanks.iter().copied())
             && self.tanks.iter().all(|tank| tank.amount <= TANK_CAPACITY)
+            && &self.dams == dams
             && self.buckets.iter().all(|&at| {
                 world
                     .block(at)
@@ -152,8 +187,12 @@ impl Irrigation {
     pub fn pulse(&mut self, world: &World<DenseSection>, troughs: &mut Troughs) -> Delivery {
         self.outlets.clear();
         self.irrigated.clear();
+        self.dam_readings.clear();
+        self.flow_readings.clear();
         let mut delivered = Delivery::default();
-        for tank in &mut self.tanks {
+
+        for index in 0..self.tanks.len() {
+            let tank = &mut self.tanks[index];
             tank.supplied = supply(world, tank.position, &self.buckets);
             if tank.supplied {
                 tank.amount = tank
@@ -161,67 +200,154 @@ impl Irrigation {
                     .saturating_add(FILL_PER_SECOND)
                     .min(TANK_CAPACITY);
             }
-            if tank.amount == 0 || world.block(tank.position) != Some(WOODEN_WATER_TANK) {
+            let tank = *tank;
+            if tank.amount != 0 && world.block(tank.position) == Some(WOODEN_WATER_TANK) {
+                let ports = NEIGHBORS.map(|face| (tank.position, face));
+                let budget = Source {
+                    at: tank.position,
+                    limit: u32::from(tank.amount),
+                    height: tank.head(),
+                    continuous: tank.supplied,
+                };
+                let used = self.deliver(world, ports, budget, troughs, &mut delivered);
+                self.tanks[index].amount -= used;
+            }
+        }
+
+        let dams = self.dams.clone();
+        for at in dams {
+            let Some(dam) = Dam::from_gate(world, at) else {
+                continue;
+            };
+            let Some(reading) = dam.read(world) else {
+                continue;
+            };
+            self.dam_readings.insert(at, reading);
+            if reading.supply != 0 {
+                let budget = Source {
+                    at,
+                    limit: reading.supply,
+                    height: reading.outflow_elevation * HEAD_UNITS,
+                    continuous: true,
+                };
+                self.deliver(world, dam.ports(reading), budget, troughs, &mut delivered);
+            }
+        }
+        delivered
+    }
+
+    fn deliver(
+        &mut self,
+        world: &World<DenseSection>,
+        ports: impl IntoIterator<Item = (BlockPosition, [i32; 3])>,
+        source: Source,
+        troughs: &mut Troughs,
+        delivered: &mut Delivery,
+    ) -> u16 {
+        let mut tree = network(world, source.at, ports);
+        let mut grounds = BTreeMap::new();
+        let mut requested_soils = BTreeSet::new();
+        let reachable = reachability(&tree.nodes, source.height);
+        for (index, port) in tree.ports.iter().enumerate().skip(1) {
+            if !reachable[index] {
                 continue;
             }
-            let mut zones: Vec<(BlockPosition, Vec<BlockPosition>)> = Vec::new();
-            for outlet in connected_outlets(world, tank.position) {
-                if !tank.reaches(outlet) || self.outlets.contains(&outlet.position) {
-                    continue;
+            let Some(terminal) = port.outlet else {
+                continue;
+            };
+            tree.nodes[index].demand = match terminal.kind {
+                OutletKind::Sprinkler => {
+                    let footprint: Vec<_> = coverage(world, terminal.position).collect();
+                    let soils: Vec<_> = footprint
+                        .iter()
+                        .copied()
+                        .filter(|soil| {
+                            !self.irrigated.contains(soil) && requested_soils.insert(*soil)
+                        })
+                        .collect();
+                    let demand = soils.len() as u32;
+                    grounds.insert(index, (soils, footprint));
+                    demand
                 }
-                match outlet.kind {
-                    OutletKind::Trough => {
-                        let stock = troughs
-                            .at(outlet.position)
-                            .unwrap_or(TroughContents::Water(0));
-                        if !matches!(stock, TroughContents::Water(_)) {
-                            continue;
+                OutletKind::Trough => {
+                    let stock = troughs
+                        .at(terminal.position)
+                        .unwrap_or(TroughContents::Water(0));
+                    u32::from((stock.capacity() - stock.points()).min(TROUGH_FLOW_PER_SECOND))
+                }
+            };
+        }
+        let plan = distribute(&tree.nodes, source.limit, source.height);
+        let mut result = SourceDelivery::default();
+        let mut zones: Vec<(BlockPosition, Vec<BlockPosition>)> = Vec::new();
+
+        for (index, port) in tree.ports.iter().enumerate() {
+            let reading = FlowReading {
+                received: plan.supplied[index],
+                requested: plan.requested[index],
+                reachable: plan.reachable[index],
+            };
+            for position in &port.cells {
+                self.flow_readings.entry(*position).or_insert(reading);
+            }
+            let Some(terminal) = port.outlet.filter(|_| reading.received != 0) else {
+                continue;
+            };
+            match terminal.kind {
+                OutletKind::Trough => {
+                    let stock = troughs
+                        .at(terminal.position)
+                        .unwrap_or(TroughContents::Water(0));
+                    if !matches!(stock, TroughContents::Water(_)) {
+                        continue;
+                    }
+                    let received = (reading.received as u16).min(stock.capacity() - stock.points());
+                    if received != 0 {
+                        troughs.set(
+                            terminal.position,
+                            Some(TroughContents::Water(stock.points() + received)),
+                        );
+                        result.consumed += received;
+                        delivered.trough.get_or_insert(terminal.position);
+                    }
+                }
+                OutletKind::Sprinkler => {
+                    let (soils, footprint) =
+                        grounds.remove(&index).expect("outlet has eligible fields");
+                    let mut received = 0;
+                    for soil in soils {
+                        if received == reading.received {
+                            break;
                         }
-                        let transfer = (stock.capacity() - stock.points())
-                            .min(tank.amount)
-                            .min(TROUGH_FLOW_PER_SECOND);
-                        if transfer > 0 {
-                            troughs.set(
-                                outlet.position,
-                                Some(TroughContents::Water(stock.points() + transfer)),
-                            );
-                            tank.amount -= transfer;
-                            delivered.trough.get_or_insert(outlet.position);
+                        if result.fields.insert(soil) {
+                            received += 1;
+                            result.consumed += 1;
+                            result.outlets.insert(terminal.position);
+                            if source.continuous && terminal.valve.is_some() {
+                                delivered.field.get_or_insert(soil);
+                            }
                         }
                     }
-                    OutletKind::Sprinkler => {
-                        let footprint: Vec<_> = coverage(world, outlet.position).collect();
-                        for &soil in &footprint {
-                            if tank.amount == 0 {
-                                break;
-                            }
-                            if self.irrigated.insert(soil) {
-                                tank.amount -= 1;
-                                self.outlets.insert(outlet.position);
-                                if tank.supplied && outlet.valve.is_some() {
-                                    delivered.field.get_or_insert(soil);
-                                }
-                            }
+                    if let Some(valve) = terminal.valve
+                        && received != 0
+                        && source.continuous
+                        && delivered.zones.is_none()
+                    {
+                        if zones.iter().any(|(other_valve, other)| {
+                            *other_valve != valve
+                                && other.iter().any(|at| !footprint.contains(at))
+                                && footprint.iter().any(|at| !other.contains(at))
+                        }) {
+                            delivered.zones = Some(source.at);
                         }
-                        if let Some(valve) = outlet.valve
-                            && self.outlets.contains(&outlet.position)
-                            && tank.supplied
-                            && delivered.zones.is_none()
-                        {
-                            if zones.iter().any(|(other_valve, other)| {
-                                *other_valve != valve
-                                    && other.iter().any(|at| !footprint.contains(at))
-                                    && footprint.iter().any(|at| !other.contains(at))
-                            }) {
-                                delivered.zones = Some(tank.position);
-                            }
-                            zones.push((valve, footprint));
-                        }
+                        zones.push((valve, footprint));
                     }
                 }
             }
         }
-        delivered
+        self.outlets.extend(result.outlets);
+        self.irrigated.extend(result.fields);
+        result.consumed
     }
 }
 
@@ -309,9 +435,13 @@ fn has_port(state: BlockState, direction: [i32; 3]) -> bool {
     match state {
         WOODEN_WATER_TANK => true,
         WATER_TROUGH => direction[1] == 0,
-        WOODEN_WATER_PIPE | WOODEN_WATER_VALVE_OPEN => direction[0] != 0,
-        WOODEN_WATER_PIPE_Z | WOODEN_WATER_VALVE_OPEN_Z => direction[2] != 0,
-        WOODEN_WATER_PIPE_Y => direction[1] != 0,
+        WOODEN_WATER_PIPE | WIDE_WATER_PIPE | WOODEN_WATER_VALVE_OPEN => direction[0] != 0,
+        WOODEN_WATER_PIPE_Z | WIDE_WATER_PIPE_Z | WOODEN_WATER_VALVE_OPEN_Z => direction[2] != 0,
+        WOODEN_WATER_PIPE_Y | WIDE_WATER_PIPE_Y => direction[1] != 0,
+        WOODEN_WATER_JUNCTION..=WOODEN_WATER_JUNCTION_WEST => {
+            let facing = HorizontalFacing::ALL[(state - WOODEN_WATER_JUNCTION) as usize];
+            direction[1] == 0 && direction != facing.front()
+        }
         WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => {
             HorizontalFacing::ALL[(state - WOODEN_SPRINKLER) as usize].rotate([-1, 0, 0])
                 == direction
@@ -320,53 +450,122 @@ fn has_port(state: BlockState, direction: [i32; 3]) -> bool {
     }
 }
 
-fn connected_outlets(world: &World<DenseSection>, tank: BlockPosition) -> Vec<Outlet> {
-    let mut outlets = Vec::new();
-    let mut queue = VecDeque::from([(tank, WOODEN_WATER_TANK, None)]);
-    let mut visited = BTreeSet::from([tank]);
-    while let Some((position, state, valve)) = queue.pop_front() {
-        let kind = match state {
-            WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => Some(OutletKind::Sprinkler),
-            WATER_TROUGH => Some(OutletKind::Trough),
-            _ => None,
-        };
-        if let Some(kind) = kind {
-            outlets.push(Outlet {
-                position,
-                valve,
-                kind,
-            });
-            continue;
-        }
-        for step in NEIGHBORS {
-            if !has_port(state, step) {
-                continue;
-            }
-            let Some(next) = position.checked_offset(step) else {
-                continue;
+#[derive(Clone, Copy)]
+struct Source {
+    at: BlockPosition,
+    limit: u32,
+    height: i64,
+    continuous: bool,
+}
+
+struct Connection {
+    cells: Vec<BlockPosition>,
+    outlet: Option<Outlet>,
+}
+
+struct PipeNetwork {
+    nodes: Vec<Node>,
+    ports: Vec<Connection>,
+}
+
+fn network(
+    world: &World<DenseSection>,
+    source: BlockPosition,
+    ports: impl IntoIterator<Item = (BlockPosition, [i32; 3])>,
+) -> PipeNetwork {
+    let mut tree = PipeNetwork {
+        nodes: vec![Node {
+            parent: None,
+            limit: u32::MAX,
+            elevation: i64::MIN,
+            drop: 0,
+            demand: 0,
+        }],
+        ports: vec![Connection {
+            cells: vec![source],
+            outlet: None,
+        }],
+    };
+    let mut visited = BTreeSet::from([source]);
+    let mut queue = VecDeque::new();
+    for (at, face) in ports {
+        queue.push_back((0, at, face, None));
+    }
+    while let Some((parent, inlet, direction, valve)) = queue.pop_front() {
+        let mut cursor = inlet;
+        let mut cells = Vec::new();
+        let mut limit = u32::MAX;
+        let mut elevation = i64::MIN;
+        let mut end = None;
+        // Along a straight run, only its highest point and narrowest cell affect demand.
+        while visited.len() < MAX_PIPE_NODES {
+            let Some(at) = cursor.checked_offset(direction) else {
+                break;
             };
-            let Some(next_state) = world
-                .block(next)
-                .filter(|&state| state != WOODEN_WATER_TANK)
+            let Some(state) = world
+                .block(at)
+                .filter(|&state| state != WOODEN_WATER_TANK && !is_gate(state))
             else {
-                continue;
+                break;
             };
-            if has_port(next_state, step.map(|n| -n))
-                && visited.len() < MAX_PIPE_NODES
-                && visited.insert(next)
-            {
-                let next_valve = valve.or_else(|| {
-                    matches!(
-                        next_state,
-                        WOODEN_WATER_VALVE_OPEN | WOODEN_WATER_VALVE_OPEN_Z
-                    )
-                    .then_some(next)
-                });
-                queue.push_back((next, next_state, next_valve));
+            if !has_port(state, direction.map(|axis| -axis)) || !visited.insert(at) {
+                break;
+            }
+            cells.push(at);
+            let port_head = match state {
+                WATER_TROUGH => HEAD_UNITS / 4 + HEAD_MINIMUM,
+                WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => HEAD_UNITS / 8 + HEAD_MINIMUM,
+                _ => 7 * HEAD_UNITS / 16,
+            };
+            elevation = elevation.max(head_at(at) + port_head);
+            let through = matches!(state,
+                WOODEN_WATER_PIPE..=WOODEN_WATER_PIPE_Y | WIDE_WATER_PIPE..=WIDE_WATER_PIPE_Y);
+            limit = limit.min(
+                if matches!(state, WOODEN_WATER_PIPE..=WOODEN_WATER_PIPE_Y) {
+                    NARROW_LIMIT
+                } else {
+                    WIDE_LIMIT
+                },
+            );
+            if through {
+                cursor = at;
+            } else {
+                end = Some((at, state));
+                break;
+            }
+        }
+        let Some((at, state)) = end else { continue };
+        let valve = valve.or_else(|| {
+            matches!(state, WOODEN_WATER_VALVE_OPEN | WOODEN_WATER_VALVE_OPEN_Z).then_some(at)
+        });
+        let outlet = match state {
+            WATER_TROUGH => Some(OutletKind::Trough),
+            WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => Some(OutletKind::Sprinkler),
+            _ => None,
+        }
+        .map(|kind| Outlet {
+            position: at,
+            valve,
+            kind,
+        });
+        let index = tree.nodes.len();
+        tree.nodes.push(Node {
+            parent: Some(parent),
+            limit,
+            elevation,
+            drop: 0,
+            demand: 0,
+        });
+        tree.ports.push(Connection { cells, outlet });
+        if outlet.is_none() {
+            for face in NEIGHBORS {
+                if has_port(state, face) && face != direction.map(|n| -n) {
+                    queue.push_back((index, at, face, valve));
+                }
             }
         }
     }
-    outlets
+    tree
 }
 
 fn coverage(
@@ -602,6 +801,68 @@ mod tests {
             .unwrap();
         assert_eq!(farm.pulse(&world, &mut troughs).zones, None);
         assert_eq!(farm.outlets, BTreeSet::from([west]));
+    }
+
+    #[test]
+    fn a_wetted_dam_runs_both_outlets_through_a_common_pipe_and_uses_each_soil_once() {
+        let mut world = level_world();
+        let at = BlockPosition([4, 3, 3]);
+        let dam = Dam {
+            gate: at,
+            facing: HorizontalFacing::North,
+        };
+        world.apply(&dam.edits().unwrap()).unwrap();
+        let junction = BlockPosition([4, 4, 5]);
+        let mut terrain = vec![
+            BlockEdit {
+                position: BlockPosition([4, 3, 2]),
+                state: FluidKind::Water.source(),
+            },
+            BlockEdit {
+                position: BlockPosition([4, 4, 4]),
+                state: WOODEN_WATER_PIPE_Z,
+            },
+            BlockEdit {
+                position: junction,
+                state: WOODEN_WATER_JUNCTION + 2,
+            },
+            BlockEdit {
+                position: BlockPosition([5, 4, 5]),
+                state: WOODEN_SPRINKLER,
+            },
+            BlockEdit {
+                position: BlockPosition([3, 4, 5]),
+                state: WOODEN_SPRINKLER + 2,
+            },
+        ];
+        for x in 2..=6 {
+            for z in 4..=6 {
+                terrain.push(BlockEdit {
+                    position: BlockPosition([x, 1, z]),
+                    state: FARMLAND,
+                });
+            }
+        }
+        world.apply(&terrain).unwrap();
+        let mut farm = Irrigation::default();
+        let mut troughs = Troughs::default();
+        farm.dams.insert(at);
+        let proof = farm.pulse(&world, &mut troughs);
+        assert_eq!(proof.field, None); // Finished hydraulic route has no control valve.
+        assert_eq!(farm.dam_readings[&at].supply, 10);
+        assert_eq!(farm.flow_readings[&junction].received, 10);
+        assert_eq!(farm.irrigated.len(), 10);
+        assert_eq!(farm.outlets.len(), 2);
+
+        world
+            .apply(&[BlockEdit {
+                position: BlockPosition([4, 3, 2]),
+                state: AIR,
+            }])
+            .unwrap();
+        farm.pulse(&world, &mut troughs);
+        assert!(farm.irrigated.is_empty());
+        assert_eq!(farm.dam_readings[&at].supply, 0);
     }
 
     #[test]

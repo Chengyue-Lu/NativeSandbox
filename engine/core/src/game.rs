@@ -1497,6 +1497,7 @@ impl Game {
         let mut sapling_blocks = BTreeSet::new();
         let mut bin_blocks = BTreeSet::new();
         let mut tanks = BTreeSet::new();
+        let mut dams = BTreeSet::new();
         let mut wheels = Vec::new();
         let mut hopper_blocks = BTreeSet::new();
         for (section, states) in sections {
@@ -1548,6 +1549,9 @@ impl Game {
                     crate::content::WOODEN_WATER_TANK => {
                         tanks.insert(position);
                     }
+                    state if crate::farmstead::dam::is_gate(state) => {
+                        dams.insert(position);
+                    }
                     crate::content::WOODEN_WATERWHEEL | crate::content::WOODEN_WATERWHEEL_Z => {
                         if let Some(wheel) =
                             crate::farmstead::Waterwheel::from_controller(position, state)
@@ -1582,7 +1586,7 @@ impl Game {
             mode.restore_farmland(&farmland_blocks)?;
             mode.restore_saplings(&sapling_blocks, tick)?;
             mode.restore_farm_wheels(wheels);
-            if !mode.valid_irrigation(&world, &tanks)
+            if !mode.valid_irrigation(&world, &tanks, &dams)
                 || !mode.valid(
                     &world,
                     tick,
@@ -1599,6 +1603,7 @@ impl Game {
             || !sapling_blocks.is_empty()
             || !bin_blocks.is_empty()
             || !tanks.is_empty()
+            || !dams.is_empty()
             || !hopper_blocks.is_empty()
         {
             return Err("survival block data has no survival metadata");

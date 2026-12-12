@@ -2817,6 +2817,9 @@ impl App {
             WOODEN_WATER_TANK => Item::WoodenWaterTank,
             WOODEN_FLUME => Item::WoodenFlume,
             WOODEN_WATER_PIPE => Item::WoodenWaterPipe,
+            WIDE_WATER_PIPE => Item::WideWoodenWaterPipe,
+            WOODEN_WATER_JUNCTION => Item::WoodenWaterJunction,
+            WOODEN_DAM_GATE => Item::WoodenDamGate,
             WOODEN_WATER_VALVE => Item::WoodenWaterValve,
             WOODEN_SPRINKLER => Item::WoodenSprinkler,
             FURNACE => Item::Furnace,
@@ -4358,7 +4361,7 @@ fn choose_use(
             }
             (Some(state), Item::Hoe) if engine_core::is_ripe_crop(state) => HeldUse::Interact,
             (_, item) if hungry && item.is_food() => HeldUse::Eat,
-            (Some(_), _) if item.block().is_some() => HeldUse::Place,
+            (Some(_), _) if item.block().is_some() || item == Item::WoodenDamKit => HeldUse::Place,
             _ => continue,
         };
         return (hand, kind);

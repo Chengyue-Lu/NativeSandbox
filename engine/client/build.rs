@@ -44,6 +44,9 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::SHORT_AXLE,
     engine_core::content::WATER_MILL,
     engine_core::content::WOOD_TIMBER_MACHINE,
+    engine_core::content::WOODEN_WATER_JUNCTION,
+    engine_core::content::WIDE_WATER_PIPE,
+    engine_core::content::WOODEN_DAM_GATE,
     engine_core::content::WOODEN_WATER_TANK,
     engine_core::content::WOODEN_FLUME,
     engine_core::content::WOODEN_WATER_PIPE,
@@ -119,6 +122,10 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::WaterwheelBuckets,
     Item::WoodenWheelHub,
     Item::WoodTimberMachine,
+    Item::WoodenWaterJunction,
+    Item::WideWoodenWaterPipe,
+    Item::WoodenDamGate,
+    Item::WoodenDamKit,
 ];
 
 #[derive(Default, serde::Deserialize)]

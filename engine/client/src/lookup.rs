@@ -1019,6 +1019,7 @@ fn rule_name(title: &'static str) -> &'static str {
         "Watermill wheat" => "水力磨粉",
         "Install the wooden waterwheel" => "安装木水轮",
         "Assist woodworking at the advanced bench" => "水轮辅助木作",
+        "Supply drinking water to a trough" => "木管给牲畜水槽补水",
         "Feed a tank from upstream" => "上游木槽供水",
         "Lift water with buckets" => "用水轮提水",
         "Irrigate from a tank" => "木箱供水喷灌",

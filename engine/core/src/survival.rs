@@ -566,6 +566,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_plumbed_trough: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_operating_dam: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_flint_ignition: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "is_zero")]
     intro_read: u16,
@@ -2274,6 +2276,32 @@ impl Survival {
         ))
     }
 
+    pub fn dam_reading(&self, at: BlockPosition) -> Option<crate::farmstead::dam::DamReading> {
+        self.irrigation.dam_readings.get(&at).copied()
+    }
+
+    pub fn active_dams(
+        &self,
+    ) -> impl Iterator<Item = (BlockPosition, crate::farmstead::dam::DamReading)> + '_ {
+        self.irrigation
+            .dam_readings
+            .iter()
+            .filter(|(_, reading)| reading.supply > 0)
+            .map(|(&at, &reading)| (at, reading))
+    }
+
+    pub fn flowing_pipe_cells(&self) -> impl Iterator<Item = BlockPosition> + '_ {
+        self.irrigation
+            .flow_readings
+            .iter()
+            .filter(|(_, reading)| reading.received > 0)
+            .map(|(&at, _)| at)
+    }
+
+    pub fn pipe_flow(&self, at: BlockPosition) -> Option<crate::farmstead::FlowReading> {
+        self.irrigation.flow_readings.get(&at).copied()
+    }
+
     pub fn tank_surfaces(&self) -> impl Iterator<Item = (BlockPosition, f32)> + '_ {
         self.irrigation
             .tanks
@@ -2298,8 +2326,9 @@ impl Survival {
         &self,
         world: &World<DenseSection>,
         tanks: &BTreeSet<BlockPosition>,
+        dams: &BTreeSet<BlockPosition>,
     ) -> bool {
-        self.irrigation.valid(world, tanks)
+        self.irrigation.valid(world, tanks, dams)
     }
 
     pub fn output_bins(&self) -> &[OutputBin] {
@@ -3714,6 +3743,9 @@ impl Survival {
         if state == crate::content::WOODEN_WATER_TANK {
             self.irrigation.remove_tank(block);
         }
+        if crate::farmstead::dam::is_gate(state) {
+            self.irrigation.dams.remove(&block);
+        }
         self.seasonal_snow.remove(&block);
         self.crops.retain(|crop| crop.position != block);
         self.saplings.retain(|sapling| sapling.position != block);
@@ -4739,6 +4771,40 @@ impl Survival {
                 _ => "This retired workstation cannot be placed",
             });
         }
+        if held.item == Item::WoodenDamKit {
+            if hit.face != [0, 1, 0] || !world.block(hit.block).is_some_and(is_solid) {
+                return Err("把预制坝放在实心河床顶面");
+            }
+            let gate = offset(hit.block, 1).ok_or("水坝超出建造范围")?;
+            let dam = crate::farmstead::dam::Dam {
+                gate,
+                facing: crate::HorizontalFacing::facing_player(player.direction()),
+            };
+            let edits = dam.edits().ok_or("水坝超出建造范围")?;
+            if edits.iter().any(|&edit| {
+                !world.block(edit.position).is_some_and(|state| {
+                    state == AIR
+                        || replaceable_vegetation(state)
+                        || FluidKind::at(state) == Some(FluidKind::Water)
+                }) || !world.accepts_terrain_edit(edit)
+                    || player.overlaps(edit.position)
+                    || self
+                        .wildlife
+                        .animals()
+                        .iter()
+                        .any(|animal| animal.cell_at(tick) == edit.position)
+            }) || edits[..3].iter().any(|edit| {
+                !offset(edit.position, -1)
+                    .and_then(|below| world.block(below))
+                    .is_some_and(is_solid)
+            }) {
+                return Err("预制坝需要三格实心河床和两格高的净空");
+            }
+            self.rules.apply(world, changed, &edits);
+            self.irrigation.dams.insert(gate);
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok(edits[0]);
+        }
         if held.item == Item::WoodTimberMachine {
             let at = hit
                 .block
@@ -4985,8 +5051,13 @@ impl Survival {
             } else {
                 WAYMARKER_NORTH
             }
-        } else if held.item == Item::WoodenWaterPipe && hit.face[1] != 0 {
-            crate::content::WOODEN_WATER_PIPE_Y
+        } else if held.item == Item::WoodenDamGate || held.item == Item::WoodenWaterJunction {
+            held.block().expect("rotatable water fitting")
+                + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
+        } else if matches!(held.item, Item::WoodenWaterPipe | Item::WideWoodenWaterPipe)
+            && hit.face[1] != 0
+        {
+            held.block().expect("rotatable pipe") + 2
         } else if matches!(held.item, Item::WoodenFlume | Item::WoodenSprinkler) {
             let [x, _, z] = player.direction();
             let forward = if hit.face[1] == 0 {
@@ -5003,7 +5074,11 @@ impl Survival {
             held.block().expect("placeable farm equipment") + facing as BlockState
         } else if matches!(
             held.item,
-            Item::ShortAxle | Item::WaterMill | Item::WoodenWaterPipe | Item::WoodenWaterValve
+            Item::ShortAxle
+                | Item::WaterMill
+                | Item::WoodenWaterPipe
+                | Item::WideWoodenWaterPipe
+                | Item::WoodenWaterValve
         ) {
             let [x, _, z] = player.direction();
             let along_z = hit.face[2] != 0 || (hit.face[0] == 0 && z.abs() >= x.abs());
@@ -5190,6 +5265,9 @@ impl Survival {
         match state {
             FURNACE => self.insert_furnace(Furnace::new(position, false)),
             crate::content::WOODEN_WATER_TANK => self.irrigation.place_tank(position),
+            state if crate::farmstead::dam::is_gate(state) => {
+                self.irrigation.dams.insert(position);
+            }
             state if crate::content::is_advanced_workbench(state) => {
                 self.stone_age_progress
                     .first_advanced_workbench
@@ -6140,6 +6218,14 @@ impl Survival {
             if let Some(trough) = delivery.trough {
                 progress.first_plumbed_trough.get_or_insert(trough);
             }
+            if let Some((&at, _)) = self
+                .irrigation
+                .dam_readings
+                .iter()
+                .find(|(_, reading)| reading.supply > 0)
+            {
+                progress.first_operating_dam.get_or_insert(at);
+            }
             self.rules
                 .farmland
                 .update_sprinklers(&self.irrigation.irrigated);
@@ -6654,6 +6740,13 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z => Item::ShortAxle,
         state if crate::content::is_water_mill(state) => Item::WaterMill,
         state if crate::farmstead::timber::is_part(state) => Item::WoodTimberMachine,
+        crate::content::WIDE_WATER_PIPE..=crate::content::WIDE_WATER_PIPE_Y => {
+            Item::WideWoodenWaterPipe
+        }
+        crate::content::WOODEN_WATER_JUNCTION..=crate::content::WOODEN_WATER_JUNCTION_WEST => {
+            Item::WoodenWaterJunction
+        }
+        state if crate::farmstead::dam::is_gate(state) => Item::WoodenDamGate,
         crate::content::WOODEN_WATER_TANK => Item::WoodenWaterTank,
         crate::content::WOODEN_FLUME..=crate::content::WOODEN_FLUME_WEST => Item::WoodenFlume,
         crate::content::WOODEN_WATER_PIPE..=crate::content::WOODEN_WATER_PIPE_Y => {

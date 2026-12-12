@@ -41,6 +41,123 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() {
+    use engine_core::content::{
+        ADVANCED_WORKBENCH, DIRT, FluidKind, WOODEN_SPRINKLER, WOODEN_WATER_VALVE_Z,
+    };
+    let gate = BlockPosition([6, 3, 6]);
+    let valve = BlockPosition([6, 4, 7]);
+    let field = BlockPosition([6, 1, 8]);
+    let bench = BlockPosition([10, 1, 10]);
+    let mut snapshot = Game::stone_age_world(1122).snapshot();
+    snapshot.stream = None;
+    snapshot.player.feet = [10.5, 1.0, 12.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    let mut put = |at: BlockPosition, state| blocks[at.split().1.offset()] = state;
+    for x in 0..16 {
+        for z in 0..16 {
+            put(BlockPosition([x, 0, z]), DIRT);
+        }
+    }
+    for dx in -1..=1 {
+        put(gate.checked_offset([dx, -1, 0]).unwrap(), DIRT);
+    }
+    put(bench, ADVANCED_WORKBENCH);
+    put(
+        gate.checked_offset([0, 0, -1]).unwrap(),
+        FluidKind::Water.source(),
+    );
+    put(valve, WOODEN_WATER_VALVE_Z);
+    put(BlockPosition([6, 4, 8]), WOODEN_SPRINKLER + 1);
+    put(field, DIRT);
+    snapshot.sections.insert(gate.split().0, blocks);
+    let mut game = Game::restore(snapshot).unwrap();
+    for (item, count) in [
+        (Item::Lumber, 10),
+        (Item::Stick, 2),
+        (Item::GrassCord, 1),
+        (Item::Hoe, 1),
+    ] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    let station = CraftingStation::AdvancedTable(bench);
+    let command = |action| SurvivalAction::Inventory { station, action };
+    let entries = engine_core::guide::entries(true, None);
+    for part in [Item::WoodenDamGate, Item::WoodenDamKit] {
+        aim_at(&mut game, bench.0);
+        let recipe = entries
+            .iter()
+            .filter(|r| r.gets(part))
+            .find_map(|r| r.transfer_for(station))
+            .unwrap();
+        action(&mut game, command(SlotAction::FillRecipe(recipe)), "");
+        action(
+            &mut game,
+            command(SlotAction::Quick(InventorySlot::Result)),
+            "Workbench order started",
+        );
+        advance(&mut game, 70);
+        aim_at(&mut game, bench.0);
+        action(
+            &mut game,
+            command(SlotAction::Quick(InventorySlot::Result)),
+            "Workbench output taken",
+        );
+    }
+
+    let held = slot(&game, Item::WoodenDamKit);
+    let mut view = game.snapshot();
+    view.player.feet = [6.5, 4.1, 5.4];
+    view.player.yaw = std::f32::consts::PI;
+    view.player.pitch = -1.30;
+    game = Game::restore(view).unwrap();
+    let hit = game.aim().unwrap();
+    assert_eq!(hit.block.checked_offset(hit.face), Some(gate));
+    action(&mut game, SurvivalAction::Place(held), "Block placed");
+    assert_eq!(count(&game, Item::WoodenDamKit), 0);
+
+    let hoe = slot(&game, Item::Hoe);
+    aim_at(&mut game, field.0);
+    action(&mut game, SurvivalAction::Till(hoe), "Soil tilled");
+    advance(&mut game, 22);
+    let mode = game.survival().unwrap();
+    assert!(mode.dam_reading(gate).is_some_and(|dam| dam.supply > 0));
+    assert_eq!(
+        mode.stone_age_progress().unwrap().first_sprinkler_delivery,
+        None
+    );
+    aim_at(&mut game, valve.0);
+    action(&mut game, SurvivalAction::Load(BAG_SIZE - 1), "水阀已打开");
+    advance(&mut game, 30);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_sprinkler_delivery,
+        Some(field)
+    );
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    advance(&mut game, 25);
+    let mode = game.survival().unwrap();
+    assert_eq!(
+        mode.stone_age_progress().unwrap().first_operating_dam,
+        Some(gate)
+    );
+    assert!(mode.sprinkler_active(BlockPosition([6, 4, 8])));
+}
+
+#[test]
 fn t1_timber_machine_keeps_log_origin_and_only_credits_collected_powered_output() {
     use engine_core::{
         content::{DIRT, FluidKind, SHORT_AXLE, Stack, WoodSpecies},

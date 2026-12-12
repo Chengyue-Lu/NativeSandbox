@@ -252,6 +252,33 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         kind,
         details: Vec::new(),
     };
+    if crate::farmstead::dam::is_gate(state) {
+        if let Some(reading) = mode.and_then(|mode| mode.dam_reading(at)) {
+            view.text(format!(
+                "坝宽 {}　高 {}　出水标高 {}",
+                reading.width, reading.height, reading.outflow_elevation
+            ));
+            if expanded {
+                view.text(format!(
+                    "有效迎水面 {}　可用水量 {}",
+                    reading.wetted, reading.supply
+                ));
+            }
+        } else {
+            view.text("坝体未成型，检查同层两侧和上方木料");
+        }
+    }
+    if expanded && let Some(flow) = mode.and_then(|mode| mode.pipe_flow(at)) {
+        if !flow.reachable {
+            view.text("水头不足");
+        } else {
+            view.details.push(InspectionDetail::Ratio {
+                label: "供水",
+                current: flow.received,
+                maximum: flow.requested,
+            });
+        }
+    }
     if let Some((water, capacity, supplied)) = mode.and_then(|mode| mode.irrigation_tank(at)) {
         view.details.push(InspectionDetail::Ratio {
             label: "水箱水量",

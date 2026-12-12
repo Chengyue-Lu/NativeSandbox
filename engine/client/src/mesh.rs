@@ -53,6 +53,7 @@ impl Voxel for Cell {
                 | content::GRAIN_CABINET..=content::GRAIN_CABINET_WEST
                 | content::ADVANCED_WORKBENCH..=content::ADVANCED_WORKBENCH_WEST
                 | content::WOODEN_WATERWHEEL..=content::WOOD_TIMBER_MACHINE_PART_WEST
+                | content::WIDE_WATER_PIPE..=content::WOODEN_DAM_GATE_WEST
                 | FIRE
                 | WILD_GRASS
                 | FERN
@@ -1380,6 +1381,9 @@ fn add_special_geometry(
                             static OPEN_VALVE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static SPRINKLER: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static TIMBER: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static WIDE_PIPE: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static JUNCTION: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static DAM_GATE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             let state = content::oriented_farm_model(block).unwrap();
                             let cache = match state {
                                 content::GRAIN_CABINET => &CABINET,
@@ -1396,6 +1400,9 @@ fn add_special_geometry(
                                 content::WOODEN_WATER_VALVE => &VALVE,
                                 content::WOODEN_SPRINKLER => &SPRINKLER,
                                 content::WOOD_TIMBER_MACHINE => &TIMBER,
+                                content::WIDE_WATER_PIPE => &WIDE_PIPE,
+                                content::WOODEN_WATER_JUNCTION => &JUNCTION,
+                                content::WOODEN_DAM_GATE => &DAM_GATE,
                                 _ => &BENCH,
                             };
                             let model = cache.get_or_init(|| {
@@ -1421,14 +1428,16 @@ fn add_special_geometry(
                             }
                             vertices.extend(model.iter().map(|vertex| {
                                 let [mut x, mut y, z] = vertex.position;
-                                if block == content::WOODEN_WATER_PIPE_Y {
+                                let upright_pipe = matches!(
+                                    block,
+                                    content::WOODEN_WATER_PIPE_Y | content::WIDE_WATER_PIPE_Y
+                                );
+                                if upright_pipe {
                                     (x, y) = (1.0 - y, x);
                                 }
                                 let (x, z) = match facing {
                                     1 => (1.0 - z, x),
-                                    2 if block != content::WOODEN_WATER_PIPE_Y => {
-                                        (1.0 - x, 1.0 - z)
-                                    }
+                                    2 if !upright_pipe => (1.0 - x, 1.0 - z),
                                     3 => (z, 1.0 - x),
                                     _ => (x, z),
                                 };
@@ -3367,6 +3376,60 @@ pub(crate) fn farm_water(
                 water_tile,
             );
         }
+    }
+    for (dam, reading) in mode.active_dams() {
+        let Some(base) = visible(dam, 80.0) else {
+            continue;
+        };
+        let Some(state) = world
+            .block(dam)
+            .filter(|&state| engine_core::farmstead::dam::is_gate(state))
+        else {
+            continue;
+        };
+        let face = engine_core::HorizontalFacing::ALL[(state - content::WOODEN_DAM_GATE) as usize];
+        let [x, _, z] = face.rotate([1, 0, 0]);
+        let side = Vec3::new(x as f32, 0.0, z as f32);
+        let [x, _, z] = face.front();
+        let front = Vec3::new(x as f32, 0.0, z as f32);
+        let middle = base + Vec3::new(0.5, 0.08, 0.5) + front * 0.505;
+        let crest = middle + Vec3::Y * (f32::from(reading.height) - 0.12);
+        let half = side * (f32::from(reading.width) * 0.5 - 0.08);
+        let intensity = light((crest + front * 0.10).to_array());
+        quad(
+            [middle - half, crest - half, crest + half, middle + half],
+            [intensity * 0.57, intensity * 0.80, intensity, 0.55],
+            water_tile,
+        );
+    }
+    for at in mode.flowing_pipe_cells() {
+        let Some(base) = visible(at, 42.0) else {
+            continue;
+        };
+        let Some(state) = world.block(at) else {
+            continue;
+        };
+        let (u, v) = match state {
+            content::WOODEN_WATER_PIPE | content::WOODEN_WATER_VALVE_OPEN => (Vec3::X, Vec3::Z),
+            content::WOODEN_WATER_PIPE_Z | content::WOODEN_WATER_VALVE_OPEN_Z => (Vec3::Z, Vec3::X),
+            content::WIDE_WATER_PIPE => (Vec3::X, Vec3::Z),
+            content::WIDE_WATER_PIPE_Z => (Vec3::Z, Vec3::X),
+            _ => continue,
+        };
+        let start = base + Vec3::new(0.5, 0.75, 0.5);
+        let length = u * 0.34;
+        let width = v * 0.024;
+        let shade = light(start.to_array());
+        quad(
+            [
+                start - length - width,
+                start - length + width,
+                start + length + width,
+                start + length - width,
+            ],
+            [shade * 0.24, shade * 0.67, shade * 0.88, 0.66],
+            u32::MAX,
+        );
     }
     let right = Vec3::new(-facing.z, 0.0, facing.x).normalize_or_zero() * 0.023;
     for sprinkler in mode.active_sprinklers() {

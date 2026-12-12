@@ -171,6 +171,10 @@ fn requires_advanced_bench(item: Item) -> bool {
             | Item::WaterwheelBuckets
             | Item::WoodenWheelHub
             | Item::WoodTimberMachine
+            | Item::WideWoodenWaterPipe
+            | Item::WoodenWaterJunction
+            | Item::WoodenDamGate
+            | Item::WoodenDamKit
     )
 }
 
@@ -602,6 +606,7 @@ impl GridRecipe {
             b'|' => Ingredient::One(Item::Stick),
             b'&' => Ingredient::One(Item::GrassCord),
             b'@' => Ingredient::One(Item::WoodenWheelHub),
+            b'g' => Ingredient::One(Item::WoodenDamGate),
             b'%' => Ingredient::Any(&[Item::CrudeStoneTool, Item::StoneAxe]),
             b'!' => Ingredient::One(Item::StoneKnife),
             b'd' => Ingredient::One(Item::DryGrass),
@@ -850,6 +855,25 @@ const T0_PATTERNS: &[GridRecipe] = &[
         1,
     ),
     sample(&[b"p&p", b"p p"], Item::Lumber, Item::WaterwheelBuckets, 1),
+    sample(
+        &[b"ppp", b"   ", b"ppp"],
+        Item::Lumber,
+        Item::WideWoodenWaterPipe,
+        3,
+    ),
+    sample(
+        &[b" | ", b"p&p", b" p "],
+        Item::Lumber,
+        Item::WoodenWaterJunction,
+        1,
+    ),
+    sample(
+        &[b"p p", b"|&|", b"ppp"],
+        Item::Lumber,
+        Item::WoodenDamGate,
+        1,
+    ),
+    sample(&[b"ppp", b"pgp"], Item::Lumber, Item::WoodenDamKit, 1),
     sample(&[b"###", b"| |"], Item::Lumber, Item::SieveFrame, 1),
     sample(&[b"|#|", b"|#|"], Item::Lumber, Item::WoodFence, 3),
     sample(&[b"#|#", b"#|#"], Item::Lumber, Item::FenceGate, 1),
