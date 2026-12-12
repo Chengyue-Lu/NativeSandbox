@@ -3530,7 +3530,7 @@ pub(crate) fn campfire_vapor(
     tick: u64,
     blend: f32,
 ) -> Vec<VaporInstance> {
-    use engine_core::{CampVapor, RACK_STONE_TOP, content};
+    use engine_core::{COOKING_RACK_SURFACE, CampVapor, content};
     use glam::Vec3;
     const MAX_DISTANCE: f32 = 28.0;
     let eye = Vec3::from_slice(&viewer.eye());
@@ -3562,13 +3562,9 @@ pub(crate) fn campfire_vapor(
                 }
                 (0.0, 13, 100, 2.8, 0.86, 0.38)
             }
-            CampVapor::CupSteam { rack } => {
+            CampVapor::CupSteam => {
                 origin.x -= 0.04;
-                origin.y += if rack {
-                    RACK_STONE_TOP + 4.0 / 16.0
-                } else {
-                    0.50
-                };
+                origin.y += COOKING_RACK_SURFACE + 4.0 / 16.0;
                 (1.0, 9, 37, 0.84, 0.32, 0.38)
             }
             CampVapor::PotSteam => {
@@ -4701,7 +4697,6 @@ impl MountedItemMeshes {
             .into_iter()
             .chain(engine_core::grill_display_items())
             .chain(engine_core::preservation::display_items())
-            .chain([content::Item::Pebble])
         {
             if models.iter().any(|(entry, _)| *entry == item) {
                 continue;
@@ -4710,13 +4705,8 @@ impl MountedItemMeshes {
                 continue;
             };
             let start = layer as usize * TILE_BYTES;
-            let ([x, y, z], [width, depth]) = if item == content::Item::Pebble {
-                let stone_center =
-                    (engine_core::COOKING_RACK_SURFACE + engine_core::RACK_STONE_TOP) / 2.0;
-                ([0.5, stone_center, 0.5], [0.82, 0.82])
-            } else {
-                ([0.425, 1.5 / 16.0 + 0.006, 0.495], [0.59, 0.61])
-            };
+            let [x, y, z] = [0.425, 1.5 / 16.0 + 0.006, 0.495];
+            let [width, depth] = [0.59, 0.61];
             let vertices = crate::actor::extrude_sprite(
                 layer,
                 large_icon_or(large_icons, layer, &pixels[start..start + TILE_BYTES]),
@@ -5136,7 +5126,7 @@ fn camp_rack_geometry(
     display: engine_core::CampRackDisplay,
     mounted_items: &MountedItemMeshes,
 ) {
-    use engine_core::{COOKING_RACK_SURFACE, CampRackDisplay, RACK_STONE_TOP};
+    use engine_core::{COOKING_RACK_SURFACE, CampRackDisplay};
     match display {
         CampRackDisplay::Food(item) => {
             vertices.extend(mounted_items.get(item).iter().map(|vertex| Vertex {
@@ -5148,25 +5138,12 @@ fn camp_rack_geometry(
                 ..*vertex
             }));
         }
-        CampRackDisplay::HeatingStone { cup } => {
-            vertices.extend(
-                mounted_items
-                    .get(content::Item::Pebble)
-                    .iter()
-                    .map(|vertex| Vertex {
-                        position: [
-                            x + vertex.position[0],
-                            y + vertex.position[1],
-                            z + vertex.position[2],
-                        ],
-                        ..*vertex
-                    }),
-            );
-            if let Some(state) = cup.and_then(content::Item::placed_cup) {
+        CampRackDisplay::Cup(item) => {
+            if let Some(state) = item.placed_cup() {
                 vertices.extend(placed_cup_model(state).iter().map(|vertex| Vertex {
                     position: [
                         x + vertex.position[0],
-                        y + RACK_STONE_TOP + vertex.position[1],
+                        y + COOKING_RACK_SURFACE + vertex.position[1],
                         z + vertex.position[2],
                     ],
                     ..*vertex

@@ -143,6 +143,7 @@ pub enum SurvivalAction {
     UseOffhand(HeldUse),
     UseCarriedJar(usize),
     RetrieveCampFuel(BlockPosition),
+    CampfireShortcut(usize),
     Drop(usize),
     ThrowStone(usize),
     StrikeAnimal(u64),
@@ -2032,6 +2033,7 @@ impl Survival {
         &mut self,
         index: usize,
         slot: HeldSlot,
+        rack_action: bool,
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
@@ -2046,7 +2048,11 @@ impl Survival {
         {
             return Err("Leave the space above the stove clear for the pot");
         }
-        let (transfer, label) = trial.use_with_food(held, &self.inventory.food)?;
+        let (transfer, label) = if rack_action {
+            trial.use_rack(held)?
+        } else {
+            trial.use_with_food(held, &self.inventory.food)?
+        };
         if transfer == CampTransfer::AddFood
             || matches!(transfer, CampTransfer::Replace(_))
                 && held.is_some_and(|stack| {
@@ -2140,6 +2146,46 @@ impl Survival {
             }
         }
         Ok(label)
+    }
+
+    fn campfire_shortcut(
+        &mut self,
+        slot: usize,
+        aim: Player,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+        sounds: &mut Vec<WorldSound>,
+    ) -> Result<&'static str, &'static str> {
+        if slot >= BAG_SIZE {
+            return Err("Invalid inventory slot");
+        }
+        let hit = aim.aim(world, Some(self)).ok_or("Aim at the campfire")?;
+        let index = self
+            .campfire_index(hit.block)
+            .map_err(|_| "Aim at the campfire")?;
+        let slot = HeldSlot::Bag(slot);
+        let holding_rack = self
+            .held(slot)
+            .is_some_and(|stack| stack.item == Item::CookingRack);
+        let aiming_at_rack = self.campfires[index].has_rack()
+            && hit
+                .face
+                .iter()
+                .position(|&normal| normal != 0)
+                .is_some_and(|axis| {
+                    let side = usize::from(hit.face[axis] > 0);
+                    let plane = hit.block.0[axis] as f32 + hit.selection[side][axis];
+                    let eye = aim.eye();
+                    let ray = aim.direction();
+                    let distance = (plane - eye[axis]) / ray[axis];
+                    let height = eye[1] + ray[1] * distance - hit.block.0[1] as f32;
+                    height > crate::content::selection_bounds(crate::content::CAMPFIRE, None)[1][1]
+                });
+        if holding_rack || aiming_at_rack {
+            self.use_campfire(index, slot, true, world, changed, sounds)
+        } else {
+            self.retrieve_camp_fuel(hit.block, world, changed)
+        }
     }
 
     fn retrieve_camp_fuel(
@@ -4284,12 +4330,12 @@ impl Survival {
 
     pub(crate) fn rack_cup_selection(&self, at: BlockPosition) -> Option<[[f32; 3]; 2]> {
         let camp = &self.campfires[self.campfire_index(at).ok()?];
-        let CampRackDisplay::HeatingStone { cup: Some(cup) } = camp.rack_display()? else {
+        let CampRackDisplay::Cup(cup) = camp.rack_display()? else {
             return None;
         };
         let mut bounds = crate::content::selection_bounds(cup.placed_cup()?, None);
         for corner in &mut bounds {
-            corner[1] += crate::RACK_STONE_TOP;
+            corner[1] += crate::COOKING_RACK_SURFACE;
         }
         Some(bounds)
     }
@@ -5288,6 +5334,9 @@ impl Survival {
                 self.use_animal(aim_player, world, id, slot, tick, sounds)
             }
             SurvivalAction::SetSmelterModule(module) => self.set_smelter_module(module),
+            SurvivalAction::CampfireShortcut(slot) => {
+                self.campfire_shortcut(slot, aim_player, world, changed, sounds)
+            }
             SurvivalAction::RetrieveCampFuel(at) => {
                 if aim_player
                     .aim(world, Some(self))
@@ -7399,7 +7448,7 @@ impl Survival {
             return self.use_drying_rack(hit.block, slot, changed);
         }
         if let Ok(index) = self.campfire_index(hit.block) {
-            return self.use_campfire(index, slot, world, changed, sounds);
+            return self.use_campfire(index, slot, false, world, changed, sounds);
         }
         if crate::content::is_brick_mold(state) {
             return self.use_brick_mold(slot, hit.block, world, changed);

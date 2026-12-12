@@ -2942,7 +2942,7 @@ fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
     let rack = slot(&game, Item::CookingRack);
     action(
         &mut game,
-        SurvivalAction::Load(rack),
+        SurvivalAction::CampfireShortcut(rack),
         "Cooking rack mounted",
     );
     assert!(
@@ -4590,7 +4590,7 @@ fn stone_age_cutting_board_reopens_loaded_and_yields_a_served_fish_stew_once() {
     load(&mut game, Item::Log, "Campfire fuel added");
     load(&mut game, Item::Bark, "Campfire tinder added");
     load(&mut game, Item::FireDrill, "Campfire lit");
-    load(&mut game, Item::CookingRack, "Cooking rack mounted");
+    mount_cooking_rack(&mut game);
     load(&mut game, Item::CeramicPot, "Cooking pot mounted");
     load(&mut game, Item::WaterCup, "Water poured into pot");
     load(&mut game, Item::FishMeat, "Ingredient added to pot");
@@ -4711,8 +4711,22 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
     assert_eq!(count(&game, Item::Stick), 0);
     assert_eq!(game.world().block(fire), Some(CAMPFIRE));
     assert_eq!(game.aim().unwrap().block, fire);
-    use_item(&mut game, Item::Pebble, "Heating stone placed");
-    use_item(&mut game, Item::WaterCup, "Placed over the fire");
+    use_item(
+        &mut game,
+        Item::Pebble,
+        "This item has no use at the campfire",
+    );
+    use_item(&mut game, Item::WaterCup, "先在火堆上装烤架");
+    assert_eq!(count(&game, Item::Pebble), 1);
+    assert_eq!(count(&game, Item::WaterCup), 4);
+    use_item(&mut game, Item::CookingRack, "蹲下右键装烤架");
+    assert_eq!(count(&game, Item::CookingRack), 1);
+    mount_cooking_rack(&mut game);
+    use_item(
+        &mut game,
+        Item::WaterCup,
+        "Water cup placed on cooking rack",
+    );
     use_item(&mut game, Item::Bark, "Campfire tinder added");
     use_item(&mut game, Item::FireDrill, "Campfire lit");
     wait(&mut game, 7);
@@ -4765,10 +4779,45 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
         [Outcome::SurvivalMessage("Food or water taken")]
     );
     assert_eq!(count(&game, Item::BoiledWaterCup), 1);
-    assert_eq!(camp(&game).contents[2].unwrap().item, Item::Pebble);
+    assert!(camp(&game).contents[2].is_none());
+    assert_eq!(count(&game, Item::CookingRack), 0);
+    action(
+        &mut game,
+        SurvivalAction::Load(BAG_SIZE - 1),
+        "Campfire is lit",
+    );
+    assert_eq!(count(&game, Item::CookingRack), 0);
 
     use_item(&mut game, Item::Log, "Campfire fuel added");
-    use_item(&mut game, Item::CookingRack, "Cooking rack mounted");
+    let prior_view = game.player();
+    let [x, y, z] = fire.0.map(|value| value as f32);
+    let mut view = engine_core::Player {
+        feet: [x + 0.5, y, z + 2.5],
+        yaw: 0.0,
+        ..prior_view
+    };
+    view.pitch = (y + 0.85 - view.eye()[1]).atan2(2.0);
+    move_view(&mut game, view);
+    assert_eq!(game.aim().unwrap().block, fire);
+    action(
+        &mut game,
+        SurvivalAction::CampfireShortcut(BAG_SIZE - 1),
+        "Cooking rack removed",
+    );
+    assert_eq!(count(&game, Item::CookingRack), 1);
+    view.pitch = (y + 0.10 - view.eye()[1]).atan2(1.52);
+    move_view(&mut game, view);
+    assert_eq!(game.aim().unwrap().block, fire);
+    mount_cooking_rack(&mut game);
+    assert_eq!(game.aim().unwrap().block, fire);
+    assert!(matches!(
+        act(&mut game, SurvivalAction::CampfireShortcut(BAG_SIZE - 1)).as_slice(),
+        [Outcome::SurvivalMessage("Campfire fuel collected")]
+    ));
+    assert_eq!(count(&game, Item::CookingRack), 0);
+    assert_eq!(count(&game, Item::Log), 1);
+    use_item(&mut game, Item::Log, "Campfire fuel added");
+    move_view(&mut game, prior_view);
     use_item(&mut game, Item::CeramicPot, "Cooking pot mounted");
     assert_eq!(game.world().block(fire), Some(CAMPFIRE_POT_LIT));
     use_item(&mut game, Item::WaterCup, "Water poured into pot");
@@ -4837,13 +4886,19 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
         "boiled water 1/2"
     );
     let cup = slot(&game, Item::Cup);
-    act(
-        &mut game,
-        SurvivalAction::Inventory {
-            station: CraftingStation::Player,
-            action: SlotAction::Swap(InventorySlot::Offhand, cup),
-        },
-    );
+    for action in [
+        SlotAction::Click(InventorySlot::Bag(cup), false),
+        SlotAction::Click(InventorySlot::Offhand, true),
+        SlotAction::Click(InventorySlot::Bag(cup), false),
+    ] {
+        act(
+            &mut game,
+            SurvivalAction::Inventory {
+                station: CraftingStation::Player,
+                action,
+            },
+        );
+    }
     let jar = slot(&game, Item::CeramicJar);
     assert_eq!(
         act(&mut game, SurvivalAction::UseCarriedJar(jar)),
@@ -5487,7 +5542,8 @@ fn textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work() {
     );
     place_at(&mut game, fire, Item::Stick);
     use_at(&mut game, fire, Item::Log, "Campfire fuel added");
-    use_at(&mut game, fire, Item::CookingRack, "Cooking rack mounted");
+    aim_at(&mut game, fire.0);
+    mount_cooking_rack(&mut game);
     use_at(&mut game, fire, Item::CeramicPot, "Cooking pot mounted");
     use_at(&mut game, fire, Item::CaneJuiceCup, "蔗汁已倒入陶锅");
     assert_eq!(count(&game, Item::Cup), 1);
@@ -7567,6 +7623,15 @@ fn action(game: &mut Game, action: SurvivalAction, expected: &str) {
     assert_eq!(*message, expected, "{action:?}");
 }
 
+fn mount_cooking_rack(game: &mut Game) {
+    let rack = slot(game, Item::CookingRack);
+    action(
+        game,
+        SurvivalAction::CampfireShortcut(rack),
+        "Cooking rack mounted",
+    );
+}
+
 fn aim_at(game: &mut Game, position: [i32; 3]) {
     let [x, y, z] = position.map(|value| value as f32 + 0.5);
     for [dx, dz] in [
@@ -8691,12 +8756,8 @@ fn stonework_reopens_and_a_retired_mortar_returns_flour_without_processing_more(
     load(&mut game, Item::Log, "Campfire fuel added");
     load(&mut game, Item::Bark, "Campfire tinder added");
     load(&mut game, Item::FireDrill, "Campfire lit");
-    load(
-        &mut game,
-        Item::CoarseFlour,
-        "Mount a cooking rack before roasting food",
-    );
-    load(&mut game, Item::CookingRack, "Cooking rack mounted");
+    load(&mut game, Item::CoarseFlour, "先在火堆上装烤架");
+    mount_cooking_rack(&mut game);
     load(&mut game, Item::CoarseFlour, "Food placed on cooking rack");
     load(&mut game, Item::WaterCup, "Use a cup of boiled water");
     advance(&mut game, 100);

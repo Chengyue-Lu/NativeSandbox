@@ -1,4 +1,4 @@
-use super::{Scratch, action, advance, aim_at, count, slot};
+use super::{Scratch, action, advance, aim_at, count, mount_cooking_rack, slot};
 use engine_core::{
     AIR, Action, BlockPosition, ControlAction, CraftingStation, FieldAchievement, Game,
     HorizontalFacing, InventorySlot, Motion, Outcome, Player, SECTION_BLOCKS, SlotAction,
@@ -284,9 +284,10 @@ fn farm_ration_processes_twenty_harvest_units_and_counts_only_the_pressed_biscui
     make(&mut game, press, Item::PeanutOil);
     assert_eq!(count(&game, Item::PeanutOilCake), 1);
 
+    aim_at(&mut game, FIRE.0);
+    mount_cooking_rack(&mut game);
     for (item, message) in [
         (Item::Log, "Campfire fuel added"),
-        (Item::CookingRack, "Cooking rack mounted"),
         (Item::Bark, "Campfire tinder added"),
         (Item::FireDrill, "Campfire lit"),
         (Item::Potato, "Food placed on cooking rack"),
@@ -475,9 +476,10 @@ fn everyday_cooking_serves_all_eight_dishes_and_returns_the_used_bowl() {
         make(&mut game, kitchen, item);
     }
 
+    aim_at(&mut game, FIRE.0);
+    mount_cooking_rack(&mut game);
     for (item, message) in [
         (Item::Log, "Campfire fuel added"),
-        (Item::CookingRack, "Cooking rack mounted"),
         (Item::Bark, "Campfire tinder added"),
         (Item::FireDrill, "Campfire lit"),
         (Item::CeramicPot, "Cooking pot mounted"),

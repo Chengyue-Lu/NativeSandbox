@@ -58,7 +58,7 @@ mod wildlife;
 mod workbench;
 
 pub use camp::{
-    COOKING_RACK_SURFACE, CampPotDisplay, CampRackDisplay, CampVapor, CampfireView, RACK_STONE_TOP,
+    COOKING_RACK_SURFACE, CampPotDisplay, CampRackDisplay, CampVapor, CampfireView,
     STOVE_POT_OFFSET, WaterPortions, grill_display_items, pot_meal_items, pot_surface_items,
 };
 pub use cart::WoodenCart;
