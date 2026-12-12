@@ -6117,7 +6117,7 @@ impl Survival {
             let at = hit.block;
             let stock = self.lamps.get(at).ok_or("陶油灯尚未安装")?;
             match self.held(slot).map(|stack| stack.item) {
-                Some(Item::RenderedAnimalOil) => {
+                Some(Item::RenderedAnimalOil | Item::PeanutOil) => {
                     use crate::lamp::{CAPACITY_SECONDS, SECONDS_PER_CUP};
                     if stock.seconds > CAPACITY_SECONDS - SECONDS_PER_CUP {
                         return Err("灯内余油较多");

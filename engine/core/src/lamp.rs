@@ -174,7 +174,7 @@ pub(crate) fn guide(entries: &mut Vec<Entry>) {
         "lamp.rs",
         vec![
             Part::one(Role::Station, Item::ClayOilLamp, 1),
-            Part::one(Role::Input, Item::RenderedAnimalOil, 1),
+            Part::options(Role::Input, &[Item::RenderedAnimalOil, Item::PeanutOil], 1),
             Part::options(Role::Tool, &[Item::FireDrill, Item::Igniter], 1),
             Part::one(Role::Returned, Item::Cup, 1),
         ],
