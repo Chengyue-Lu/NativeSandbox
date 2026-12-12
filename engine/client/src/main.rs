@@ -32,6 +32,7 @@ mod player_skin;
 mod profile;
 mod render;
 mod resource_pack;
+mod terrain_queue;
 mod view;
 mod visual_assets;
 mod worldgen_bench;
@@ -85,6 +86,14 @@ fn lookup_tab(key: KeyCode) -> Option<hud::lookup::Tab> {
 const SURVIVAL_TITLE: &str = "Native Sandbox · Survival prototype";
 const DEFAULT_SEED: u64 = 1122;
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const ENTRY_PLAY_RADIUS: u32 = 3;
+const NEW_WORLD_PREVIEW_RADIUS: u32 = 32;
+
+#[derive(Clone, Copy)]
+enum EntryBenchmarkTarget {
+    MeshRadius(u32),
+    PlayerDefault,
+}
 
 struct Options {
     world: PathBuf,
@@ -110,7 +119,7 @@ struct Options {
     profile: Option<(PathBuf, u64)>,
     profile_actions: Option<PathBuf>,
     profile_fixed_camera: bool,
-    benchmark_entry: Option<u32>,
+    benchmark_entry: Option<EntryBenchmarkTarget>,
 }
 
 impl Options {
@@ -202,13 +211,17 @@ impl Options {
                 Some("--profile-fixed-camera") => profile_fixed_camera = true,
                 Some("--benchmark-entry") if benchmark_entry.is_none() => {
                     let edge = engine_core::SECTION_EDGE as u32;
-                    benchmark_entry = Some(
-                        arguments.next()
-                            .and_then(|value| value.to_str()?.parse::<u32>().ok())
+                    let value = arguments
+                        .next()
+                        .ok_or("--benchmark-entry needs a block radius or default")?;
+                    benchmark_entry = Some(if value == "default" {
+                        EntryBenchmarkTarget::PlayerDefault
+                    } else {
+                        let radius = value.to_str().and_then(|value| value.parse::<u32>().ok())
                             .filter(|radius| (edge..=1024).contains(radius) && radius % edge == 0)
-                            .map(|radius| radius / edge)
-                            .ok_or("--benchmark-entry needs a block radius divisible by 16 (16..=1024)")?,
-                    );
+                            .ok_or("--benchmark-entry needs a block radius divisible by 16 (16..=1024)")?;
+                        EntryBenchmarkTarget::MeshRadius(radius / edge)
+                    });
                 }
                 Some("--courtyard") => courtyard = true,
                 Some("--runtime-lab") => runtime_lab = true,
@@ -277,7 +290,7 @@ impl Options {
                 }
                 _ => {
                     return Err(
-                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology | --stone-age] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--perspective first|rear|front] [--player-skin explorer|prospector|technician|steve|PNG] [--smoke | --capture-frame PNG | --profile CSV SECONDS]",
+                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology | --stone-age] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--perspective first|rear|front] [--player-skin explorer|prospector|technician|steve|PNG] [--smoke | --capture-frame PNG | --profile CSV SECONDS | --benchmark-entry BLOCKS|default]",
                     );
                 }
             }
@@ -840,7 +853,7 @@ impl App {
         }
     }
 
-    fn enter_player_world(&mut self, video: pause::Video) {
+    fn enter_player_world(&mut self, video: pause::Video, new_world: bool) {
         hud::set_gui_scale(video.gui_scale);
         self.video = video;
         self.persist_video = true;
@@ -849,8 +862,22 @@ impl App {
         if self.entry_benchmark.is_some() {
             self.mesh.benchmark();
         }
-        self.mesh
-            .begin_entry(self.game.world(), self.game.terrain_preview(), view);
+        self.mesh.begin_entry(
+            self.game.world(),
+            self.game.terrain_preview(),
+            view,
+            ENTRY_PLAY_RADIUS,
+        );
+        let player_default = self
+            .entry_benchmark
+            .as_ref()
+            .is_none_or(|bench| bench.player_default);
+        if new_world && player_default && self.game.terrain_preview().is_some() {
+            self.mesh.warm_surroundings(view::Interest::around(
+                self.game.player(),
+                NEW_WORLD_PREVIEW_RADIUS.max(video.radius),
+            ));
+        }
         if let Some(bench) = &mut self.entry_benchmark {
             bench.stage("entry_plan", plan);
         }
@@ -1256,12 +1283,9 @@ impl App {
         {
             return Err("reference frame not ready before timeout".into());
         }
-        let loading = self.mesh.is_entering();
-        let radius = if loading {
-            self.render_radius.max(self.entry_radius)
-        } else {
-            self.render_radius
-        };
+        let radius = self
+            .render_radius
+            .max(self.mesh.entry_radius().unwrap_or(0));
         let view = view::Interest::around(camera, radius);
         self.mesh.set_camera_focus(camera);
         let preview = self.game.terrain_preview();
@@ -1311,20 +1335,24 @@ impl App {
                 return Ok(());
             }
             println!(
-                "Entry ready: {} surface sections at radius {} blocks",
+                "Entry ready: {} sections at radius {} blocks",
                 total,
-                self.entry_radius * engine_core::SECTION_EDGE as u32
+                self.entry_radius.min(ENTRY_PLAY_RADIUS) * engine_core::SECTION_EDGE as u32
             );
-            self.mesh.finish_entry();
+            self.mesh.allow_play();
             let survey = Timer::start(benchmark);
             self.map
                 .observe(&self.game, self.mesh.preview_pages(), true);
             if let Some(bench) = &mut self.entry_benchmark {
-                bench.entry(total);
                 bench.stage("first_map_survey", survey);
             } else {
                 self.entry_capture = true;
             }
+        }
+        if let Some(total) = self.mesh.finish_entry()
+            && let Some(bench) = &mut self.entry_benchmark
+        {
+            bench.entry(total);
         }
         let hit = self.game.target_hanging_apple().or_else(|| self.game.aim());
         let mining = self.mining.as_ref().filter(|work| {
@@ -1683,13 +1711,14 @@ impl App {
                 now,
             )?;
         }
-        if shown
-            && let Some(bench) = &mut self.entry_benchmark
-            && bench.frame(true)?
-        {
-            self.entry_benchmark = None;
-            event_loop.exit();
-            return Ok(());
+        if shown && let Some(bench) = &mut self.entry_benchmark {
+            let full = self.mesh.entry_radius().is_none()
+                && (!bench.player_default || self.mesh.warm_ready() && self.mesh.view_ready());
+            if bench.frame(full, self.mesh.prepared_columns())? {
+                self.entry_benchmark = None;
+                event_loop.exit();
+                return Ok(());
+            }
         }
         if shown && capture_ready {
             if let Some((path, _)) = self.capture.take() {
@@ -5080,7 +5109,10 @@ mod smoke {
 }
 
 fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::error::Error>> {
-    let mut entry_benchmark = options.benchmark_entry.map(EntryBenchmark::new);
+    let mut entry_benchmark = options.benchmark_entry.map(|target| match target {
+        EntryBenchmarkTarget::MeshRadius(radius) => EntryBenchmark::new(radius, false),
+        EntryBenchmarkTarget::PlayerDefault => EntryBenchmark::new(NEW_WORLD_PREVIEW_RADIUS, true),
+    });
     let benchmark = entry_benchmark.is_some();
     let setup = Timer::start(benchmark);
     let steve_skin = match player_skin::steve_path() {
@@ -5174,6 +5206,9 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         println!("Resource profile 26.3: {} cube models", pack.models);
     }
     let mut mesh = MeshWorker::new(game.world().section_positions())?;
+    if game.terrain_preview().is_some() {
+        mesh.enable_preview()?;
+    }
     mesh.set_lit_furnaces(
         game.survival()
             .into_iter()
@@ -5229,7 +5264,10 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         },
         persist_video: false,
         entry_capture: false,
-        entry_radius: options.benchmark_entry.unwrap_or(pause::ENTRY_RADIUS),
+        entry_radius: match options.benchmark_entry {
+            Some(EntryBenchmarkTarget::MeshRadius(radius)) => radius,
+            _ => ENTRY_PLAY_RADIUS,
+        },
         entry_benchmark,
         input: Input::default(),
         material: 0,
@@ -5365,7 +5403,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.store.save(&app.game)?;
         let bench = app.entry_benchmark.as_mut().unwrap();
         bench.stage("first_save", saving);
-        app.enter_player_world(app.video);
+        app.enter_player_world(app.video, true);
     }
     EventLoop::new()?.run_app(&mut app)?;
     if let Some(error) = app.failure {

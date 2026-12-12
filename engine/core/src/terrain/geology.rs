@@ -4,7 +4,7 @@ pub(crate) use stone_age::stone_age_spawn;
 
 use crate::{
     AIR, BlockPosition, BlockState, DenseSection, Player, SECTION_EDGE, SectionPosition,
-    SectionStorage, WorldBounds,
+    WorldBounds,
     content::{
         ANDESITE, BIRCH_LEAVES, BIRCH_LOG, BUSH, CLAY, COAL_ORE, COARSE_DIRT, CORNFLOWER, DAISY,
         DANDELION, DIRT, FERN, FOUNDATION, GENTIAN, GRASS, GRAVEL, IRIS, IRON_ORE, LEAVES,
@@ -12,6 +12,9 @@ use crate::{
         WILD_GRASS, is_leaves,
     },
 };
+
+#[cfg(test)]
+use crate::SectionStorage;
 
 use super::{
     allows_sparse_tree, hash, tree_at,
@@ -670,25 +673,56 @@ fn rock_at(column: Column, point: BlockPosition, caves: &[Shape]) -> BlockState 
 // The tallest generated tree adds eight cells above its root at ground + 1.
 const TREE_TOP_OFFSET: i32 = 9;
 
-pub(crate) fn surface_mesh_sections(
+/// Shared heights, biome and beds for the vertical pages of one horizontal chunk.
+pub(crate) struct ColumnTerrain {
     seed: u64,
     profile: Profile,
-    [sx, sz]: [i32; 2],
-) -> std::ops::RangeInclusive<i32> {
-    let [x0, z0] = [sx * SECTION_EDGE, sz * SECTION_EDGE];
-    let mut lowest = i32::MAX;
-    let mut highest = RIVER_LEVEL;
-    // Tree crowns can come from anchors two columns outside the page.
-    for x in x0 - 2..x0 + SECTION_EDGE + 2 {
-        for z in z0 - 2..z0 + SECTION_EDGE + 2 {
-            let terrain = column(seed, profile, x, z);
-            lowest = lowest.min(terrain.top);
-            highest = highest.max(terrain.top + TREE_TOP_OFFSET);
+    origin: [i32; 2],
+    columns: [[Column; SECTION_EDGE as usize]; SECTION_EDGE as usize],
+}
+
+impl ColumnTerrain {
+    pub(crate) fn new(seed: u64, profile: Profile, [sx, sz]: [i32; 2]) -> Self {
+        let [x0, z0] = [sx * SECTION_EDGE, sz * SECTION_EDGE];
+        Self {
+            seed,
+            profile,
+            origin: [x0, z0],
+            columns: std::array::from_fn(|x| {
+                std::array::from_fn(|z| column(seed, profile, x0 + x as i32, z0 + z as i32))
+            }),
         }
     }
-    let surface = profile.surface_sections();
-    (lowest.div_euclid(SECTION_EDGE) - 1).max(*surface.start())
-        ..=highest.div_euclid(SECTION_EDGE).min(*surface.end())
+
+    fn sample(&self, x: i32, z: i32) -> Column {
+        let [x0, z0] = self.origin;
+        self.columns
+            .get((x - x0) as usize)
+            .and_then(|row| row.get((z - z0) as usize))
+            .copied()
+            .unwrap_or_else(|| column(self.seed, self.profile, x, z))
+    }
+
+    pub(crate) fn surface_mesh_sections(&self) -> std::ops::RangeInclusive<i32> {
+        let [x0, z0] = self.origin;
+        let mut lowest = i32::MAX;
+        let mut highest = RIVER_LEVEL;
+        // Tree crowns extend two cells horizontally, including across a chunk boundary.
+        for x in x0 - 2..x0 + SECTION_EDGE + 2 {
+            for z in z0 - 2..z0 + SECTION_EDGE + 2 {
+                let terrain = self.sample(x, z);
+                lowest = lowest.min(terrain.top);
+                highest = highest.max(terrain.top + TREE_TOP_OFFSET);
+            }
+        }
+        let surface = self.profile.surface_sections();
+        (lowest.div_euclid(SECTION_EDGE) - 1).max(*surface.start())
+            ..=highest.div_euclid(SECTION_EDGE).min(*surface.end())
+    }
+
+    pub(crate) fn section(&self, y: i32, sparse: bool) -> DenseSection {
+        section_from_columns(self, y, sparse)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -753,10 +787,24 @@ pub(crate) fn section(
     pos: SectionPosition,
     sparse: bool,
 ) -> DenseSection {
-    let [x0, y0, z0] = pos.origin().0;
+    let [x, y, z] = pos.coordinates();
+    if y > *profile.surface_sections().end() {
+        return DenseSection::default();
+    }
+    ColumnTerrain::new(seed, profile, [x, z]).section(y, sparse)
+}
+
+fn section_from_columns(terrain: &ColumnTerrain, sy: i32, sparse: bool) -> DenseSection {
+    let ColumnTerrain {
+        seed,
+        profile,
+        origin: [x0, z0],
+        ..
+    } = *terrain;
+    let y0 = sy * SECTION_EDGE;
     let [x1, y1, z1] = [x0, y0, z0].map(|v| v + SECTION_EDGE);
     let mut section = DenseSection::default();
-    if pos.coordinates()[1] > *profile.surface_sections().end() {
+    if sy > *profile.surface_sections().end() {
         return section;
     }
     let caves: Vec<_> = cells([x0, z0], [x1 - 1, z1 - 1], CAVE_CELL)
@@ -770,21 +818,8 @@ pub(crate) fn section(
                 .filter_map(move |[x, z]| deposit(seed, profile, x, z, size))
         })
         .collect();
-    let mut put = |x, y, z, state| {
-        let (target, index) = BlockPosition([x, y, z]).split();
-        if target == pos
-            && (!profile.has_forests()
-                || !is_leaves(state)
-                || section.get(index) == AIR
-                || is_leaves(section.get(index)))
-        {
-            section.set(index, state);
-        }
-    };
-    let columns: [[Column; SECTION_EDGE as usize]; SECTION_EDGE as usize] =
-        std::array::from_fn(|x| {
-            std::array::from_fn(|z| column(seed, profile, x0 + x as i32, z0 + z as i32))
-        });
+    let columns = &terrain.columns;
+    let width = SECTION_EDGE as usize;
     let patches = (profile.has_crop_patches()
         && columns
             .iter()
@@ -794,28 +829,32 @@ pub(crate) fn section(
     for x in x0..x1 {
         for z in z0..z1 {
             let column = columns[(x - x0) as usize][(z - z0) as usize];
-            let sediment = ShallowDeposit::at(seed, profile, x, z, column.top);
-            for y in y0..y1.min(column.top.max(RIVER_LEVEL) + 1) {
-                let point = BlockPosition([x, y, z]);
-                let rock = rock_at(column, point, &caves);
-                let state = if rock != AIR
-                    && rock != SPRING
-                    && rock != FOUNDATION
-                    && deposits
-                        .iter()
-                        .any(|deposit| deposit.ore_at(point, column, rock))
-                {
-                    IRON_ORE
-                } else {
-                    sediment.host(rock, y)
-                };
-                if state != AIR {
-                    put(x, y, z, state);
+            let horizontal = (x - x0) as usize + (z - z0) as usize * width;
+            let end = y1.min(column.top.max(RIVER_LEVEL) + 1);
+            if y0 < end {
+                let sediment = ShallowDeposit::at(seed, profile, x, z, column.top);
+                let data = section.states_mut();
+                for y in y0..end {
+                    let point = BlockPosition([x, y, z]);
+                    let rock = rock_at(column, point, &caves);
+                    let state = if rock != AIR
+                        && rock != SPRING
+                        && rock != FOUNDATION
+                        && deposits
+                            .iter()
+                            .any(|deposit| deposit.ore_at(point, column, rock))
+                    {
+                        IRON_ORE
+                    } else {
+                        sediment.host(rock, y)
+                    };
+                    data[horizontal + (y - y0) as usize * width * width] = state;
                 }
             }
             if !(y0..y1).contains(&(column.top + 1)) {
                 continue;
             }
+            let plant_index = horizontal + (column.top + 1 - y0) as usize * width * width;
             let top = BlockPosition([x, column.top, z]);
             let ground = rock_at(column, top, &caves);
             let roll = hash(seed ^ 0xc1e9, x, z);
@@ -875,7 +914,7 @@ pub(crate) fn section(
                 } else {
                     RIVER_GRASS
                 };
-                put(x, column.top + 1, z, plant);
+                section.states_mut()[plant_index] = plant;
             } else if plant != AIR
                 && !column.wet()
                 && ground != AIR
@@ -883,16 +922,25 @@ pub(crate) fn section(
                     .iter()
                     .any(|deposit| deposit.ore_at(top, column, ground))
             {
-                put(x, column.top + 1, z, plant);
+                section.states_mut()[plant_index] = plant;
             }
         }
     }
-    if profile.surface_sections().contains(&pos.coordinates()[1]) {
+    let mut put = |x, y, z, state| {
+        if (x0..x1).contains(&x) && (y0..y1).contains(&y) && (z0..z1).contains(&z) {
+            let index = (x - x0) as usize + width * ((z - z0) as usize + width * (y - y0) as usize);
+            let current = section.states()[index];
+            if !profile.has_forests() || !is_leaves(state) || current == AIR || is_leaves(current) {
+                section.states_mut()[index] = state;
+            }
+        }
+    };
+    if profile.surface_sections().contains(&sy) {
         if profile == Profile::Vegetation || profile.has_riverbanks() {
             let tree_cell = if profile.has_forests() { 6 } else { 7 };
             for [cell_x, cell_z] in cells([x0 - 2, z0 - 2], [x1 + 1, z1 + 1], tree_cell) {
                 let (x, z, roll) = vegetation_anchor(seed, cell_x, cell_z, tree_cell);
-                let local = column(seed, profile, x, z);
+                let local = terrain.sample(x, z);
                 if local.top + TREE_TOP_OFFSET < y0 || local.top + 1 >= y1 {
                     continue;
                 }
@@ -968,7 +1016,7 @@ pub(crate) fn section(
         }
         for x in (x0 - 2..x1 + 2).filter(|x| x.rem_euclid(5) == 3) {
             for z in (z0 - 2..z1 + 2).filter(|z| z.rem_euclid(5) == 3) {
-                let column = column(seed, profile, x, z);
+                let column = terrain.sample(x, z);
                 let tree_roll = hash(seed ^ 0x186d, x, z);
                 let forest = if profile == Profile::First {
                     column.valley > 34 && tree_roll.is_multiple_of(4)

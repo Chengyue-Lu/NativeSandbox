@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import statistics
 import subprocess
-import sys
 import time
 
 import psutil
@@ -105,16 +104,20 @@ def run_probe(command, folder, timeout, is_client):
         raise RuntimeError(f"{folder}: exit code {status}\n" + "\n".join(lines[-15:]))
     report = next(json.loads(line[len(prefix):]) for line in reversed(lines)
                   if line.startswith(prefix + "{"))
-    active = samples
-    if is_client:
-        active = [sample for sample in samples if sample[0] <= report["complete_ms"]]
+    report.update(resource_peaks(samples))
+    return report
+
+
+def resource_peaks(samples):
+    """Summarize process-lifetime samples, whose clock starts before engine entry."""
+    peaks = {}
     for i, name in enumerate(("cpu_percent_of_host", "working_set_bytes", "commit_bytes",
                               "gpu_local_bytes", "gpu_busy_percent"), 1):
-        values = [sample[i] for sample in active if sample[i] is not None]
-        report["peak_" + name] = max(values, default=None)
+        values = [sample[i] for sample in samples if sample[i] is not None]
+        peaks["peak_" + name] = max(values, default=None)
         if i in (1, 5):
-            report["median_" + name] = statistics.median(values) if values else None
-    return report
+            peaks["median_" + name] = statistics.median(values) if values else None
+    return peaks
 
 
 def frames(samples):
@@ -131,7 +134,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--build", type=Path, default=ROOT / "target" / "release")
-    parser.add_argument("--mode", choices=["core", "client", "both"], default="both")
+    parser.add_argument("--mode", choices=["core", "client", "both", "default"], default="both")
     parser.add_argument("--radii", nargs="+", type=int, choices=RADII, default=RADII)
     parser.add_argument("--threads", nargs="+", type=int, default=THREADS)
     parser.add_argument("--seed", type=int, default=1122)
@@ -143,7 +146,7 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     with (output / "results.jsonl").open("w", encoding="utf-8") as result:
         for repeat in range(args.repeats):
-            for radius in args.radii:
+            for radius in (("default",) if args.mode == "default" else args.radii):
                 tag = f"r{radius}-{repeat + 1}"
                 probes = []
                 if args.mode in ("both", "core"):
@@ -152,12 +155,13 @@ def main():
                         build / "examples" / "worldgen_bench.exe", str(radius),
                         str(workers), str(args.seed), order], False)
                         for workers in args.threads)
-                if args.mode in ("both", "client"):
+                if args.mode in ("both", "client", "default"):
                     folder = f"client-{tag}"
+                    render_radius = 16 if radius == "default" else min(radius // 16, 16)
                     probes.append((folder, [
                         build / "engine-client.exe", "--world", output / folder / "world.sqlite3",
                         "--stone-age", "--seed", str(args.seed),
-                        "--benchmark-entry", str(radius), "--render-radius", str(min(radius // 16, 16)),
+                        "--benchmark-entry", str(radius), "--render-radius", str(render_radius),
                         "--frame-limit", "60", "--player-skin", "explorer"], True))
                 for name, command, is_client in probes:
                     report = run_probe(command, output / name, args.timeout, is_client)

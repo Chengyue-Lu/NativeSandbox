@@ -508,7 +508,7 @@ impl Launcher {
                 app.attach(loaded);
                 app.return_to_launcher = true;
                 if !self.developer {
-                    app.enter_player_world(video);
+                    app.enter_player_world(video, new_name.is_some());
                 }
                 app.audio = self.audio.take();
                 if let Some(audio) = &mut app.audio {

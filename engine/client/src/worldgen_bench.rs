@@ -65,6 +65,7 @@ impl std::ops::AddAssign for MeshWork {
 
 pub(crate) struct EntryBenchmark {
     pub(crate) radius: u32,
+    pub(crate) player_default: bool,
     pub(crate) mesh: MeshWork,
     pub(crate) upload: Work,
     start: Instant,
@@ -77,12 +78,14 @@ pub(crate) struct EntryBenchmark {
     steady_frames_us: Vec<u64>,
     initial_sections: usize,
     entry_sections: Option<usize>,
+    prepared_columns: Option<usize>,
 }
 
 impl EntryBenchmark {
-    pub(crate) fn new(radius: u32) -> Self {
+    pub(crate) fn new(radius: u32, player_default: bool) -> Self {
         Self {
             radius,
+            player_default,
             mesh: MeshWork::default(),
             upload: Work::default(),
             start: Instant::now(),
@@ -95,6 +98,7 @@ impl EntryBenchmark {
             steady_frames_us: Vec::new(),
             initial_sections: 0,
             entry_sections: None,
+            prepared_columns: None,
         }
     }
 
@@ -110,13 +114,14 @@ impl EntryBenchmark {
         self.entry_sections = Some(sections);
     }
 
-    pub(crate) fn frame(&mut self, full: bool) -> io::Result<bool> {
+    pub(crate) fn frame(&mut self, full: bool, prepared_columns: usize) -> io::Result<bool> {
         let now = Instant::now();
         let since_start = now - self.start;
         self.playable
             .get_or_insert_with(|| (since_start, self.cpu.elapsed()));
         if full && self.complete.is_none() {
             self.complete = Some((since_start, self.cpu.elapsed()));
+            self.prepared_columns = Some(prepared_columns);
         }
         if let Some(last) = self.last_frame.replace(now) {
             let frames = if self.complete.is_some() {
@@ -135,7 +140,9 @@ impl EntryBenchmark {
         let (playable, playable_cpu) = self.playable.expect("frame was presented");
         let report = serde_json::json!({
             "radius_blocks": self.radius * engine_core::SECTION_EDGE as u32,
+            "player_default": self.player_default,
             "initial_sections": self.initial_sections,
+            "prepared_columns_including_halo": self.prepared_columns,
             "entry_sections": self.entry_sections,
             "playable_ms": playable.as_secs_f64() * 1e3,
             "playable_process_cpu_ms": playable_cpu.as_secs_f64() * 1e3,

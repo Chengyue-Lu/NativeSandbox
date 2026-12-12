@@ -78,17 +78,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                         for &[x, z] in batch {
                             let wall = Instant::now();
                             let cpu = ThreadTime::now();
-                            let heights = preview.surface_mesh_sections([x, z]);
+                            let prepared = preview.column([x, z]).unwrap().prepare();
+                            let heights = prepared.surface_mesh_sections();
                             work.bounds_cpu_us += cpu.elapsed().as_micros();
                             work.bounds_us += wall.elapsed().as_micros();
                             let wall = Instant::now();
                             let cpu = ThreadTime::now();
-                            let data: Vec<_> = heights
-                                .map(|y| {
-                                    let pos = SectionPosition::new([x, y, z]).unwrap();
-                                    (y, preview.section(pos).unwrap())
-                                })
-                                .collect();
+                            let data: Vec<_> =
+                                heights.map(|y| (y, prepared.section(y).unwrap())).collect();
                             work.pages_cpu_us += cpu.elapsed().as_micros();
                             work.pages_us += wall.elapsed().as_micros();
                             pages += data.len();

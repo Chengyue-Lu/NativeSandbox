@@ -1,5 +1,6 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, BinaryHeap},
+    ops::RangeInclusive,
     sync::{
         Arc, Mutex, OnceLock,
         mpsc::{self, Receiver, SyncSender, TrySendError},
@@ -172,7 +173,10 @@ struct LitModel {
     lighting: ModelLighting,
 }
 
-use crate::worldgen_bench::{MeshWork, Timer};
+use crate::{
+    terrain_queue::{self, PreviewColumn, PreviewQueue},
+    worldgen_bench::{MeshWork, Timer},
+};
 
 struct Mesh {
     section: SectionPosition,
@@ -181,6 +185,48 @@ struct Mesh {
     light: Vec<LightLevel>,
     queued: Option<Instant>,
     benchmark: MeshWork,
+}
+
+struct Entry {
+    view: Interest,
+    near: Interest,
+    playable: bool,
+    columns: BTreeSet<[i32; 2]>,
+    near_columns: usize,
+    targets: BTreeSet<SectionPosition>,
+    remaining: BTreeSet<SectionPosition>,
+    near_total: usize,
+    near_remaining: usize,
+}
+
+impl Entry {
+    fn add(&mut self, section: SectionPosition, cached: &BTreeSet<SectionPosition>) {
+        if !self.targets.insert(section) {
+            return;
+        }
+        let near = self.near.includes(section);
+        self.near_total += usize::from(near);
+        if !cached.contains(&section) {
+            self.remaining.insert(section);
+            self.near_remaining += usize::from(near);
+        }
+    }
+
+    fn mesh_ready(&mut self, section: SectionPosition) {
+        if self.remaining.remove(&section) && self.near.includes(section) {
+            self.near_remaining -= 1;
+        }
+    }
+
+    fn terrain_ready(&mut self, column: &PreviewColumn, cached: &BTreeSet<SectionPosition>) {
+        if self.columns.remove(&column.position) {
+            self.near_columns -= usize::from(terrain_queue::includes(self.near, column.position));
+            let [x, z] = column.position;
+            for y in column.surface.clone() {
+                self.add(SectionPosition::new([x, y, z]).unwrap(), cached);
+            }
+        }
+    }
 }
 
 pub struct MeshWorker {
@@ -194,7 +240,7 @@ pub struct MeshWorker {
     lit_furnaces: BTreeSet<BlockPosition>,
     interest: Option<Interest>,
     focus: Option<(i32, [f32; 2])>,
-    entry_targets: Option<BTreeSet<SectionPosition>>,
+    entry: Option<Entry>,
     worker_count: usize,
     cached: BTreeSet<SectionPosition>,
     outside_since: BTreeMap<SectionPosition, Instant>,
@@ -203,6 +249,9 @@ pub struct MeshWorker {
     preview_key: Option<(Interest, u64)>,
     preview_targets: BTreeSet<SectionPosition>,
     preview_pages: BTreeMap<SectionPosition, DenseSection>,
+    preview_columns: BTreeMap<[i32; 2], RangeInclusive<i32>>,
+    preview_queue: Option<PreviewQueue>,
+    warm: Option<Interest>,
     sky_columns: BTreeMap<[i32; 2], [SkyColumn; SKY_COLUMN_COUNT]>,
     dirty_sky_columns: BTreeSet<[i32; 2]>,
 }
@@ -231,7 +280,7 @@ impl MeshWorker {
             })
             .collect();
         let worker_count = thread::available_parallelism().map_or(1, |count| count.get().min(4));
-        let (jobs, waiting) = mpsc::sync_channel::<Job>(worker_count * 2);
+        let (jobs, waiting) = mpsc::sync_channel::<Job>(worker_count * 3);
         let waiting = Arc::new(Mutex::new(waiting));
         let (finished, completed) = mpsc::channel();
         for index in 0..worker_count {
@@ -270,7 +319,7 @@ impl MeshWorker {
             lit_furnaces: BTreeSet::new(),
             interest: None,
             focus: None,
-            entry_targets: None,
+            entry: None,
             worker_count,
             cached: BTreeSet::new(),
             outside_since: BTreeMap::new(),
@@ -279,6 +328,9 @@ impl MeshWorker {
             preview_key: None,
             preview_targets: BTreeSet::new(),
             preview_pages: BTreeMap::new(),
+            preview_columns: BTreeMap::new(),
+            preview_queue: None,
+            warm: None,
             sky_columns: BTreeMap::new(),
             dirty_sky_columns: BTreeSet::new(),
         })
@@ -342,7 +394,10 @@ impl MeshWorker {
             let Some(previous) = self.sky_columns.get_mut(&[x, z]) else {
                 continue;
             };
-            let current = lighting::sky_columns(world, preview, [x, z]);
+            let top = self.preview_columns.get(&[x, z]).map(|span| *span.end());
+            let current = lighting::sky_columns_cached(world, preview, [x, z], top, |position| {
+                self.preview_pages.get(&position)
+            });
             let changed = previous
                 .iter()
                 .zip(current)
@@ -430,63 +485,87 @@ impl MeshWorker {
         self.focus = Some((y, [x, z]));
     }
 
+    pub(crate) fn enable_preview(&mut self) -> std::io::Result<()> {
+        self.preview_queue = Some(PreviewQueue::new()?);
+        Ok(())
+    }
+
+    pub(crate) fn warm_surroundings(&mut self, view: Interest) {
+        self.warm = Some(view);
+    }
+
     pub fn begin_entry(
         &mut self,
         world: &World<DenseSection>,
         preview: Option<TerrainPreview<'_>>,
         view: Interest,
+        near_radius: u32,
     ) {
-        let mut targets: BTreeSet<_> = world
+        let near = Interest {
+            radius: near_radius.min(view.radius),
+            ..view
+        };
+        let columns: BTreeSet<_> = preview
+            .into_iter()
+            .flat_map(|preview| {
+                terrain_queue::columns(view).filter(move |&column| preview.column(column).is_some())
+            })
+            .collect();
+        let mut entry = Entry {
+            view,
+            near,
+            playable: false,
+            near_columns: columns
+                .iter()
+                .filter(|&&column| terrain_queue::includes(near, column))
+                .count(),
+            columns,
+            targets: BTreeSet::new(),
+            remaining: BTreeSet::new(),
+            near_total: 0,
+            near_remaining: 0,
+        };
+        for section in world
             .section_positions()
             .filter(|&section| view.includes(section))
-            .collect();
-        if let Some(preview) = preview {
-            let radius = view.radius as i32;
-            let [cx, cz] = view.center;
-            for x in cx - radius..=cx + radius {
-                for z in cz - radius..=cz + radius {
-                    let Some(probe) =
-                        SectionPosition::new([x, *preview.surface_sections().start(), z])
-                    else {
-                        continue;
-                    };
-                    if !preview.contains(probe) {
-                        continue;
-                    }
-                    for y in preview.surface_mesh_sections([x, z]) {
-                        if let Some(section) = SectionPosition::new([x, y, z])
-                            && preview.contains(section)
-                        {
-                            targets.insert(section);
-                        }
-                    }
-                }
-            }
+        {
+            entry.add(section, &self.cached);
         }
-        self.entry_targets = Some(targets);
+        self.entry = Some(entry);
     }
 
     pub fn is_entering(&self) -> bool {
-        self.entry_targets.is_some()
+        self.entry.as_ref().is_some_and(|entry| !entry.playable)
     }
 
     pub fn entry_progress(&self) -> Option<(usize, usize)> {
-        let targets = self.entry_targets.as_ref()?;
+        let entry = self.entry.as_ref().filter(|entry| !entry.playable)?;
         Some((
-            targets
-                .iter()
-                .filter(|&section| self.cached.contains(section))
-                .count(),
-            targets.len(),
+            entry.near_total - entry.near_remaining,
+            entry.near_total + entry.near_columns,
         ))
+    }
+
+    pub(crate) fn allow_play(&mut self) {
+        if let Some(entry) = &mut self.entry {
+            entry.playable = true;
+        }
     }
 
     pub fn preview_pages(&self) -> &BTreeMap<SectionPosition, DenseSection> {
         &self.preview_pages
     }
 
-    pub fn finish_entry(&mut self) {
-        self.entry_targets = None;
+    pub(crate) fn finish_entry(&mut self) -> Option<usize> {
+        let entry = self.entry.as_ref()?;
+        if entry.playable && entry.columns.is_empty() && entry.remaining.is_empty() {
+            return self.entry.take().map(|entry| entry.targets.len());
+        }
+        None
+    }
+
+    pub(crate) fn entry_radius(&self) -> Option<u32> {
+        self.entry.as_ref().map(|entry| entry.view.radius)
     }
 
     pub fn set_view(&mut self, view: Interest) -> Vec<SectionPosition> {
@@ -509,6 +588,7 @@ impl MeshWorker {
         }
         if self.preview_key.is_some_and(|(_, old)| old != key.1) {
             self.preview_pages.clear();
+            self.preview_columns.clear();
             self.sky_columns.clear();
             self.section_version += 1;
             for &section in &self.preview_targets {
@@ -519,22 +599,43 @@ impl MeshWorker {
             }
         }
         self.preview_key = Some(key);
-        self.preview_pages
-            .retain(|&section, _| view.priority(section).0 <= view.radius + 2);
-        self.sky_columns.retain(|&[x, z], _| {
-            x.abs_diff(view.center[0]).max(z.abs_diff(view.center[1])) <= view.radius + 2
+        let visible = Interest {
+            radius: view.radius + 1,
+            ..view
+        };
+        if let Some(warm) = self.warm
+            && !terrain_queue::includes(warm, view.center)
+        {
+            self.warm = None;
+        }
+        let warm = self.warm;
+        let keep = Interest {
+            radius: view.radius + 2,
+            ..view
+        };
+        let keep_column = |column| {
+            terrain_queue::includes(keep, column)
+                || warm.is_some_and(|warm| terrain_queue::includes(warm, column))
+        };
+        self.preview_pages.retain(|section, _| {
+            let [x, _, z] = section.coordinates();
+            keep_column([x, z])
         });
-        let radius = view.radius as i32 + 1;
-        let [cx, cz] = view.center;
-        let targets: BTreeSet<_> = (cx - radius..=cx + radius)
-            .flat_map(|x| {
-                (cz - radius..=cz + radius).flat_map(move |z| {
-                    preview
-                        .surface_sections()
-                        .filter_map(move |y| SectionPosition::new([x, y, z]))
-                })
+        self.preview_columns
+            .retain(|&column, _| keep_column(column));
+        self.sky_columns
+            .retain(|&column, _| terrain_queue::includes(keep, column));
+        if let Some(queue) = &mut self.preview_queue {
+            queue.plan(visible, warm, preview, &self.preview_columns);
+        }
+        let targets: BTreeSet<_> = self
+            .preview_columns
+            .iter()
+            .filter(|&(&column, _)| terrain_queue::includes(visible, column))
+            .flat_map(|(&[x, z], surface)| {
+                (*preview.surface_sections().start()..=*surface.end())
+                    .map(move |y| SectionPosition::new([x, y, z]).unwrap())
             })
-            .filter(|&section| preview.contains(section))
             .collect();
         let mut evicted = Vec::new();
         for &section in self.preview_targets.difference(&targets) {
@@ -586,36 +687,152 @@ impl MeshWorker {
         evicted
     }
 
-    fn next_section(&self) -> Option<SectionPosition> {
-        if let Some(view) = self.interest {
-            self.pending
-                .iter()
-                .copied()
-                .filter(|&section| {
-                    view.includes(section)
-                        && self
-                            .entry_targets
-                            .as_ref()
-                            .is_none_or(|targets| targets.contains(&section))
+    fn section_priority(&self, section: SectionPosition) -> (u32, u32, SectionPosition) {
+        self.interest.map_or((0, 0, section), |view| {
+            let (distance, lateral, _) = view.priority(section);
+            let weight = self.focus.map_or(0, |(height, [forward_x, forward_z])| {
+                let [x, y, z] = section.coordinates();
+                let dx = (x - view.center[0]) as f32;
+                let dz = (z - view.center[1]) as f32;
+                let offscreen = dx * forward_x + dz * forward_z < distance as f32 * 0.25;
+                6 * y.abs_diff(height) + u32::from(offscreen && distance > 0) * 8
+            });
+            (4 * distance + weight, lateral, section)
+        })
+    }
+
+    fn ready_to_mesh(&self, section: SectionPosition, terrain: Option<TerrainPreview<'_>>) -> bool {
+        self.interest.is_none_or(|view| view.includes(section))
+            && terrain.is_none_or(|preview| {
+                let [x, _, z] = section.coordinates();
+                (x - 1..=x + 1).all(|x| {
+                    (z - 1..=z + 1).all(|z| {
+                        self.preview_columns.contains_key(&[x, z])
+                            || preview.column([x, z]).is_none()
+                    })
                 })
-                .min_by_key(|&section| {
-                    let (distance, lateral, _) = view.priority(section);
-                    let weight = self.focus.map_or(0, |(height, [forward_x, forward_z])| {
-                        let [x, y, z] = section.coordinates();
-                        let dx = (x - view.center[0]) as f32;
-                        let dz = (z - view.center[1]) as f32;
-                        let offscreen = dx * forward_x + dz * forward_z < distance as f32 * 0.25;
-                        6 * y.abs_diff(height) + u32::from(offscreen && distance > 0) * 8
-                    });
-                    (4 * distance + weight, lateral, section)
-                })
-        } else {
-            self.pending.first().copied()
+            })
+    }
+
+    fn next_sections(
+        &self,
+        limit: usize,
+        terrain: Option<TerrainPreview<'_>>,
+    ) -> Vec<SectionPosition> {
+        if limit == 0 {
+            return Vec::new();
         }
+        if self.interest.is_none() {
+            return self.pending.iter().copied().take(limit).collect();
+        }
+        let waiting = self
+            .entry
+            .as_ref()
+            .map_or(&self.pending, |entry| &entry.remaining);
+        let mut ranked = BinaryHeap::with_capacity(limit);
+        for &section in waiting {
+            let priority = self.section_priority(section);
+            if (ranked.len() < limit || ranked.peek().is_some_and(|last| priority < *last))
+                && (self.entry.is_none() || self.pending.contains(&section))
+                && self.ready_to_mesh(section, terrain)
+            {
+                if ranked.len() == limit {
+                    ranked.pop();
+                }
+                ranked.push(priority);
+            }
+        }
+        ranked
+            .into_sorted_vec()
+            .into_iter()
+            .map(|(_, _, section)| section)
+            .collect()
     }
 
     pub fn view_ready(&self) -> bool {
-        self.outstanding == 0 && self.next_section().is_none()
+        self.outstanding == 0
+            && self.interest.is_none_or(|view| {
+                !self.pending.iter().any(|&section| view.includes(section))
+                    && self.preview_queue.as_ref().is_none_or(|queue| {
+                        !queue.has_work_in(Interest {
+                            radius: view.radius + 1,
+                            ..view
+                        })
+                    })
+            })
+    }
+
+    pub(crate) fn warm_ready(&self) -> bool {
+        self.warm.is_none_or(|view| {
+            self.preview_queue
+                .as_ref()
+                .is_none_or(|queue| !queue.has_work_in(view))
+        })
+    }
+
+    pub(crate) fn prepared_columns(&self) -> usize {
+        self.preview_columns.len()
+    }
+
+    fn publish_preview(&mut self, preview: TerrainPreview<'_>, column: PreviewColumn) {
+        if let Some(entry) = &mut self.entry {
+            entry.terrain_ready(&column, &self.cached);
+        }
+        let [x, z] = column.position;
+        if self.preview_key.is_some_and(|(view, _)| {
+            terrain_queue::includes(
+                Interest {
+                    radius: view.radius + 1,
+                    ..view
+                },
+                column.position,
+            )
+        }) {
+            for y in *preview.surface_sections().start()..=*column.surface.end() {
+                let section = SectionPosition::new([x, y, z]).unwrap();
+                self.preview_targets.insert(section);
+                if let std::collections::btree_map::Entry::Vacant(slot) =
+                    self.versions.entry(section)
+                {
+                    slot.insert(Version {
+                        section: self.section_version,
+                        resources: self.resource_version,
+                    });
+                    self.pending.insert(section);
+                }
+            }
+        }
+        self.preview_columns.insert(column.position, column.surface);
+        self.preview_pages.extend(column.pages);
+    }
+
+    fn poll_preview(&mut self, preview: TerrainPreview<'_>) -> crate::worldgen_bench::Work {
+        let mut timing = crate::worldgen_bench::Work::default();
+        let Some((view, _)) = self.preview_key else {
+            return timing;
+        };
+        let entering = self.is_entering();
+        let visible = Interest {
+            radius: view.radius + 1,
+            ..view
+        };
+        while let Some((revision, column)) =
+            self.preview_queue.as_mut().and_then(PreviewQueue::receive)
+        {
+            timing += column.work;
+            if revision == preview.revision()
+                && (terrain_queue::includes(visible, column.position)
+                    || self
+                        .warm
+                        .is_some_and(|view| terrain_queue::includes(view, column.position)))
+            {
+                self.publish_preview(preview, column);
+            }
+        }
+        if let Some(queue) = &mut self.preview_queue {
+            queue.queue(preview, &self.preview_columns, self.benchmark, entering);
+        }
+        timing
     }
 
     pub fn queue_sizes(&self) -> (usize, usize) {
@@ -643,14 +860,20 @@ impl MeshWorker {
         mounted_items: &Arc<MountedItemMeshes>,
         mut publish: impl FnMut(SectionPosition, Vec<Vertex>, Vec<LightLevel>),
     ) -> PollStats {
-        self.refresh_sky_columns(world, preview);
         let mut stats = PollStats::default();
+        if let Some(preview) = preview {
+            stats.benchmark.preview += self.poll_preview(preview);
+        }
+        self.refresh_sky_columns(world, preview);
         while let Ok(mesh) = self.completed.try_recv() {
             self.outstanding -= 1;
             stats.benchmark += mesh.benchmark;
             if self.is_current(&mesh) {
                 if self.interest.is_none_or(|view| view.keeps(mesh.section)) {
                     self.cached.insert(mesh.section);
+                    if let Some(entry) = &mut self.entry {
+                        entry.mesh_ready(mesh.section);
+                    }
                     if let Some(queued) = mesh.queued {
                         stats.max_result_age_us = stats
                             .max_result_age_us
@@ -665,13 +888,24 @@ impl MeshWorker {
                 stats.stale += 1;
             }
         }
-        let loading = self.entry_targets.is_some();
-        let capacity = if loading { self.worker_count * 2 } else { 2 };
-        let dispatch_until = Instant::now() + Duration::from_millis(10);
-        while self.outstanding < capacity
-            && (!loading || stats.queued == 0 || Instant::now() < dispatch_until)
-            && let Some(section) = self.next_section()
-        {
+        let loading = self.is_entering();
+        let capacity = if preview.is_some() {
+            self.worker_count * 3
+        } else if loading {
+            self.worker_count * 2
+        } else {
+            2
+        };
+        let dispatch_until = Instant::now()
+            + if loading {
+                Duration::from_millis(10)
+            } else {
+                Duration::from_millis(3)
+            };
+        for section in self.next_sections(capacity.saturating_sub(self.outstanding), preview) {
+            if stats.queued > 0 && Instant::now() >= dispatch_until {
+                break;
+            }
             let generating = Timer::start(self.benchmark);
             if let Some(preview) = preview {
                 let [x, y, z] = section.coordinates();
@@ -682,8 +916,17 @@ impl MeshWorker {
                                 && world.section(pos).is_none()
                                 && let std::collections::btree_map::Entry::Vacant(slot) =
                                     self.preview_pages.entry(pos)
-                                && let Some(page) = preview.section(pos)
+                                && preview.contains(pos)
                             {
+                                let above_surface = self
+                                    .preview_columns
+                                    .get(&[x + dx, z + dz])
+                                    .is_some_and(|surface| y + dy > *surface.end());
+                                let page = if above_surface {
+                                    DenseSection::default()
+                                } else {
+                                    preview.section(pos).expect("contained preview page")
+                                };
                                 slot.insert(page);
                             }
                         }
@@ -783,10 +1026,12 @@ impl MeshWorker {
         for dx in -1..=1 {
             for dz in -1..=1 {
                 let key = [sx + dx, sz + dz];
-                let column = self
-                    .sky_columns
-                    .entry(key)
-                    .or_insert_with(|| lighting::sky_columns(world, preview, key));
+                let column = self.sky_columns.entry(key).or_insert_with(|| {
+                    let top = self.preview_columns.get(&key).map(|span| *span.end());
+                    lighting::sky_columns_cached(world, preview, key, top, |position| {
+                        self.preview_pages.get(&position)
+                    })
+                });
                 let x0 = dx * SECTION_EDGE + PADDING as i32;
                 let z0 = dz * SECTION_EDGE + PADDING as i32;
                 let start = x0.max(0);
@@ -6407,7 +6652,7 @@ mod tests {
         };
         let old_right = Mesh {
             queued: None,
-            benchmark: false,
+            benchmark: MeshWork::default(),
             section: right,
             version: worker.versions[&right],
             vertices: Vec::new(),
@@ -6434,25 +6679,45 @@ mod tests {
         assert!(!worker.is_current(&old_left));
     }
     #[test]
-    fn entry_waits_for_every_selected_surface_mesh() {
+    fn entry_waits_for_near_terrain_and_mesh_before_releasing_input() {
         let game = engine_core::Game::stone_age_world(1122);
         let world = game.world();
-        let view = Interest::around(game.player(), 1);
+        let preview = game.terrain_preview().unwrap();
+        let view = Interest::around(game.player(), 2);
         let mut worker = MeshWorker::new(world.section_positions()).unwrap();
-        worker.begin_entry(world, game.terrain_preview(), view);
-        let targets = worker.entry_targets.clone().unwrap();
-        let &last = targets.last().unwrap();
-        worker
-            .cached
-            .extend(targets.iter().copied().filter(|&section| section != last));
-        assert_eq!(
-            worker.entry_progress(),
-            Some((targets.len() - 1, targets.len()))
-        );
-        worker.cached.insert(last);
-        assert_eq!(
-            worker.entry_progress(),
-            Some((targets.len(), targets.len()))
+        worker.begin_entry(world, Some(preview), view, 0);
+        let entry = worker.entry.as_mut().unwrap();
+        let residents: Vec<_> = entry.targets.iter().copied().collect();
+        for section in residents {
+            entry.mesh_ready(section);
+        }
+        let center = view.center;
+        assert_eq!(entry.near_columns, 1);
+        let column = PreviewColumn {
+            position: center,
+            surface: preview.surface_mesh_sections(center),
+            pages: Vec::new(),
+            work: Default::default(),
+        };
+        worker.publish_preview(preview, column);
+        let entry = worker.entry.as_mut().unwrap();
+        let near: Vec<_> = entry
+            .remaining
+            .iter()
+            .filter(|&&pos| entry.near.includes(pos))
+            .copied()
+            .collect();
+        for section in near {
+            entry.mesh_ready(section);
+        }
+        let (ready, total) = worker.entry_progress().unwrap();
+        assert_eq!(ready, total);
+        assert!(worker.is_entering());
+        worker.allow_play();
+        assert!(!worker.is_entering());
+        assert!(
+            worker.finish_entry().is_none(),
+            "outer terrain is still being prepared"
         );
     }
 
@@ -6476,11 +6741,11 @@ mod tests {
                 radius: 0,
             });
             assert_eq!(
-                observer_a.next_section(),
+                observer_a.next_sections(1, None).first().copied(),
                 Some(if x < 0 { left } else { right })
             );
             assert_eq!(
-                observer_b.next_section(),
+                observer_b.next_sections(1, None).first().copied(),
                 Some(if x < 0 { right } else { left })
             );
             world.step(Motion::default(), &[]);

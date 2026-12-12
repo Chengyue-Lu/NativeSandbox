@@ -128,7 +128,18 @@ pub const SKY_COLUMN_COUNT: usize = (SECTION_EDGE * SECTION_EDGE) as usize;
 pub fn sky_columns(
     world: &World<DenseSection>,
     preview: Option<TerrainPreview<'_>>,
+    column: [i32; 2],
+) -> [SkyColumn; SKY_COLUMN_COUNT] {
+    sky_columns_cached(world, preview, column, None, |_| None)
+}
+
+/// Skip known empty generated pages and reuse cached terrain. Live pages and their fluids take precedence.
+pub fn sky_columns_cached<'a>(
+    world: &World<DenseSection>,
+    preview: Option<TerrainPreview<'_>>,
     [sx, sz]: [i32; 2],
+    generated_top: Option<i32>,
+    cached: impl Fn(SectionPosition) -> Option<&'a DenseSection>,
 ) -> [SkyColumn; SKY_COLUMN_COUNT] {
     let Some(bounds) = world.bounds() else {
         return [SkyColumn::UNKNOWN; SKY_COLUMN_COUNT];
@@ -146,10 +157,14 @@ pub fn sky_columns(
             break;
         };
         let resident = world.section(pos);
-        if resident.is_none() && preview.is_some_and(|source| source.is_empty_above_ground(pos)) {
+        if resident.is_none()
+            && (generated_top.is_some_and(|top| sy > top)
+                || preview.is_some_and(|source| source.is_empty_above_ground(pos)))
+        {
             continue;
         }
-        let generated = if resident.is_none() {
+        let available = resident.or_else(|| cached(pos));
+        let generated = if available.is_none() {
             preview.and_then(|source| source.section(pos))
         } else {
             None
@@ -157,7 +172,7 @@ pub fn sky_columns(
         let y0 = pos.origin().0[1];
         let low = min.max(y0);
         let high = max.min(y0 + SECTION_EDGE - 1);
-        let Some(page) = resident.or(generated.as_ref()) else {
+        let Some(page) = available.or(generated.as_ref()) else {
             for (sample, open) in result.iter_mut().zip(open) {
                 if open {
                     *sample = SkyColumn {
@@ -168,8 +183,11 @@ pub fn sky_columns(
             }
             break;
         };
-        let data = page.states();
         let fluids = world.section_fluids(pos);
+        if page.is_implicit_air() && fluids.is_none() {
+            continue;
+        }
+        let data = page.states();
         for y in (low..=high).rev() {
             let offset = (y - y0) as usize * SKY_COLUMN_COUNT;
             for z in 0..width {
