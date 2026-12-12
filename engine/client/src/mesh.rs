@@ -149,6 +149,7 @@ struct Job {
     sky: Vec<SkyColumn>,
     world_bounds: Option<WorldBounds>,
     queued: Option<Instant>,
+    benchmark: bool,
     lit_furnaces: BTreeSet<BlockPosition>,
     hopper_outlets: BTreeMap<BlockPosition, [i32; 3]>,
     crop_stages: BTreeMap<BlockPosition, u8>,
@@ -171,12 +172,15 @@ struct LitModel {
     lighting: ModelLighting,
 }
 
+use crate::worldgen_bench::{MeshWork, Timer};
+
 struct Mesh {
     section: SectionPosition,
     version: Version,
     vertices: Vec<Vertex>,
     light: Vec<LightLevel>,
     queued: Option<Instant>,
+    benchmark: MeshWork,
 }
 
 pub struct MeshWorker {
@@ -195,6 +199,7 @@ pub struct MeshWorker {
     cached: BTreeSet<SectionPosition>,
     outside_since: BTreeMap<SectionPosition, Instant>,
     measure_timing: bool,
+    benchmark: bool,
     preview_key: Option<(Interest, u64)>,
     preview_targets: BTreeSet<SectionPosition>,
     preview_pages: BTreeMap<SectionPosition, DenseSection>,
@@ -207,6 +212,7 @@ pub struct PollStats {
     pub stale: usize,
     pub queued: usize,
     pub max_result_age_us: u64,
+    pub(crate) benchmark: MeshWork,
 }
 
 impl MeshWorker {
@@ -237,13 +243,15 @@ impl MeshWorker {
                     loop {
                         let job = waiting.lock().expect("mesh receiver").recv();
                         let Ok(job) = job else { break };
-                        let (vertices, light) = build(&job);
+                        let mut benchmark = MeshWork::default();
+                        let (vertices, light) = build_measured(&job, &mut benchmark);
                         let mesh = Mesh {
                             section: job.section,
                             version: job.version,
                             vertices,
                             light,
                             queued: job.queued,
+                            benchmark,
                         };
                         if finished.send(mesh).is_err() {
                             break;
@@ -267,6 +275,7 @@ impl MeshWorker {
             cached: BTreeSet::new(),
             outside_since: BTreeMap::new(),
             measure_timing: false,
+            benchmark: false,
             preview_key: None,
             preview_targets: BTreeSet::new(),
             preview_pages: BTreeMap::new(),
@@ -622,6 +631,10 @@ impl MeshWorker {
         self.measure_timing = true;
     }
 
+    pub(crate) fn benchmark(&mut self) {
+        self.benchmark = true;
+    }
+
     pub fn poll(
         &mut self,
         world: &World<DenseSection>,
@@ -634,6 +647,7 @@ impl MeshWorker {
         let mut stats = PollStats::default();
         while let Ok(mesh) = self.completed.try_recv() {
             self.outstanding -= 1;
+            stats.benchmark += mesh.benchmark;
             if self.is_current(&mesh) {
                 if self.interest.is_none_or(|view| view.keeps(mesh.section)) {
                     self.cached.insert(mesh.section);
@@ -658,6 +672,7 @@ impl MeshWorker {
             && (!loading || stats.queued == 0 || Instant::now() < dispatch_until)
             && let Some(section) = self.next_section()
         {
+            let generating = Timer::start(self.benchmark);
             if let Some(preview) = preview {
                 let [x, y, z] = section.coordinates();
                 for dx in -1..=1 {
@@ -675,14 +690,21 @@ impl MeshWorker {
                     }
                 }
             }
+            stats.benchmark.preview += Timer::stop(generating);
+            let capturing = Timer::start(self.benchmark);
             let mut cells = capture_cells(world, &self.preview_pages, section);
             let finite_water = capture_finite_water(world, section, &mut cells);
+            stats.benchmark.capture += Timer::stop(capturing);
+            let sky_query = Timer::start(self.benchmark);
+            let sky = self.capture_sky(world, preview, section);
+            stats.benchmark.sky += Timer::stop(sky_query);
             let job = Job {
                 section,
                 version: self.versions[&section],
                 cells,
                 finite_water,
-                sky: self.capture_sky(world, preview, section),
+                sky,
+                benchmark: self.benchmark,
                 world_bounds: world.bounds(),
                 queued: self.measure_timing.then(Instant::now),
                 lit_furnaces: self
@@ -877,7 +899,13 @@ fn capture_finite_water(
     Some(depths)
 }
 
+#[cfg(test)]
 fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
+    build_measured(job, &mut MeshWork::default())
+}
+
+fn build_measured(job: &Job, times: &mut MeshWork) -> (Vec<Vertex>, Vec<LightLevel>) {
+    let meshing = Timer::start(job.benchmark);
     let faces = RIGHT_HANDED_Y_UP_CONFIG.faces;
     let mut output = UnitQuadBuffer::new();
     visible_block_faces(
@@ -892,9 +920,11 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
     let origin = job.section.origin().0;
     let mut lit_models = Vec::new();
     add_special_geometry(job, &mut output, &mut vertices, &mut lit_models);
+    times.mesh += Timer::stop(meshing);
     if vertices.is_empty() && output.num_quads() == 0 {
         return (vertices, Vec::new());
     }
+    let lighting = Timer::start(job.benchmark);
     let levels = lighting::propagate(EDGE as usize, |index| {
         let [x, y, z] = Halo::delinearize(index as u32);
         let y_world = origin[1] + y as i32 - PADDING as i32;
@@ -921,6 +951,8 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
             emission,
         }
     });
+    times.lighting += Timer::stop(lighting);
+    let meshing = Timer::start(job.benchmark);
     for vertex in &mut vertices {
         let sample = std::array::from_fn(|axis| {
             (vertex.position[axis].floor() as i32 - origin[axis] + PADDING as i32) as u32
@@ -1081,6 +1113,7 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
             section_light.extend_from_slice(&levels[start..start + SECTION_EDGE as usize]);
         }
     }
+    times.mesh += Timer::stop(meshing);
     (vertices, section_light)
 }
 
@@ -5720,6 +5753,7 @@ mod tests {
             let vertices = build_vertices(&Job {
                 finite_water: None,
                 queued: None,
+                benchmark: false,
                 lit_furnaces: BTreeSet::new(),
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
@@ -5760,6 +5794,7 @@ mod tests {
         let vertices = build_vertices(&Job {
             finite_water: None,
             queued: None,
+            benchmark: false,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
@@ -5811,6 +5846,7 @@ mod tests {
         let vertices = build_vertices(&Job {
             finite_water: None,
             queued: None,
+            benchmark: false,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
@@ -5854,6 +5890,7 @@ mod tests {
         let vertices = build_vertices(&Job {
             finite_water: None,
             queued: None,
+            benchmark: false,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
@@ -5890,6 +5927,7 @@ mod tests {
             build_vertices(&Job {
                 finite_water: None,
                 queued: None,
+                benchmark: false,
                 lit_furnaces: BTreeSet::new(),
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
@@ -5947,6 +5985,7 @@ mod tests {
         let vertices = build_vertices(&Job {
             finite_water: None,
             queued: None,
+            benchmark: false,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
@@ -6036,6 +6075,7 @@ mod tests {
             let vertices = build_vertices(&Job {
                 finite_water: None,
                 queued: None,
+                benchmark: false,
                 lit_furnaces: BTreeSet::new(),
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
@@ -6103,6 +6143,7 @@ mod tests {
         let vertices = build_vertices(&Job {
             finite_water: None,
             queued: None,
+            benchmark: false,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
@@ -6177,6 +6218,7 @@ mod tests {
         let vertices = build_vertices(&Job {
             finite_water: None,
             queued: None,
+            benchmark: false,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
@@ -6224,6 +6266,7 @@ mod tests {
         let vertices = build_vertices(&Job {
             finite_water: None,
             queued: None,
+            benchmark: false,
             lit_furnaces: BTreeSet::new(),
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
@@ -6281,6 +6324,7 @@ mod tests {
             build_vertices(&Job {
                 finite_water: None,
                 queued: None,
+                benchmark: false,
                 lit_furnaces: BTreeSet::new(),
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
@@ -6328,6 +6372,7 @@ mod tests {
         let mut worker = MeshWorker::new([left, right]).unwrap();
         let stale = Mesh {
             queued: None,
+            benchmark: MeshWork::default(),
             section: left,
             version: worker.versions[&left],
             vertices: Vec::new(),
@@ -6354,6 +6399,7 @@ mod tests {
         let mut worker = MeshWorker::new([left, right, diagonal, far]).unwrap();
         let old_left = Mesh {
             queued: None,
+            benchmark: MeshWork::default(),
             section: left,
             version: worker.versions[&left],
             vertices: Vec::new(),
@@ -6361,6 +6407,7 @@ mod tests {
         };
         let old_right = Mesh {
             queued: None,
+            benchmark: false,
             section: right,
             version: worker.versions[&right],
             vertices: Vec::new(),

@@ -488,6 +488,7 @@ impl Launcher {
             profile: None,
             profile_actions: None,
             profile_fixed_camera: false,
+            benchmark_entry: None,
         };
         match open_world(options, false) {
             Ok(mut app) => {
