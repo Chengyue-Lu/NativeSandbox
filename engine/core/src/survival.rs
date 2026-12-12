@@ -57,7 +57,7 @@ mod farming_tasks;
 mod field_achievements;
 pub use carrying::CarryLoad;
 pub(crate) use carrying::backpack_guide;
-pub use farming_tasks::{FarmingTask, FarmingTaskInfo, FarmingTaskKind, GRAIN_RESERVE};
+pub use farming_tasks::{FarmingTask, GRAIN_RESERVE};
 pub use field_achievements::FieldAchievement;
 
 #[cfg(test)]
@@ -104,6 +104,7 @@ pub enum SurvivalAction {
     Respawn,
     ToggleTaskFavorite(StoneAgeTask),
     ReadIntro(crate::IntroTopic),
+    ConfirmFarmResearchGuide,
     Sleep(SleepHours),
     Wake,
     Inventory {
@@ -530,6 +531,8 @@ pub enum StoneAgeTask {
     BreedAnimals = 36,
     StockTroughs = 37,
     CollectNestEgg = 38,
+    T0Waterskin = 39,
+    T0Manure = 40,
 }
 
 impl StoneAgeTask {
@@ -554,7 +557,7 @@ impl StoneAgeTask {
     ];
     pub const T0_GRADUATION: [Self; 3] = [Self::TameAnimal, Self::KilnFired, Self::Pottery];
 
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 34] = [
         Self::Tool,
         Self::Workbench,
         Self::Water,
@@ -587,6 +590,8 @@ impl StoneAgeTask {
         Self::BreedAnimals,
         Self::StockTroughs,
         Self::CollectNestEgg,
+        Self::T0Waterskin,
+        Self::T0Manure,
     ];
 
     pub(crate) const fn bit(self) -> u64 {
@@ -911,11 +916,13 @@ impl StoneAgeProgress {
                 .into_iter()
                 .all(|item| self.collected_tool(item)),
             KilnFired => self.first_fired_kiln.is_some(),
+            T0Waterskin => self.farming_task_achieved(FarmingTask::Waterbag),
+            T0Manure => self.first_manure.is_some(),
             _ => self.checkpoints & task.bit() != 0,
         }
     }
 
-    pub(crate) fn completion_mask(&self) -> u64 {
+    pub fn completion_mask(&self) -> u64 {
         StoneAgeTask::ALL
             .into_iter()
             .filter(|&task| self.achieved(task))
@@ -2019,6 +2026,9 @@ impl Survival {
                 self.stone_age_progress
                     .first_brick_dryer
                     .get_or_insert(position);
+                if dryer.dried_mold() {
+                    self.stone_age_progress.record_farming(FarmingTask::Dryer);
+                }
             }
             let state = dryer.state(intact);
             if Some(state) != old {
@@ -3039,13 +3049,10 @@ impl Survival {
                     if threshed {
                         let progress = &mut self.stone_age_progress;
                         progress.first_wheat_threshed.get_or_insert(at);
-                        progress.record_farming(
-                            if matches!(station, CraftingStation::WaterThresher(_)) {
-                                FarmingTask::AutoThresh
-                            } else {
-                                FarmingTask::Thresh
-                            },
-                        );
+                        progress.record_farming(FarmingTask::Thresh);
+                        if matches!(station, CraftingStation::WaterThresher(_)) {
+                            progress.record_farming(FarmingTask::AutoThresh);
+                        }
                     }
                     if cleaned {
                         self.stone_age_progress.record_farming(FarmingTask::Wind);
@@ -5078,6 +5085,17 @@ impl Survival {
                 Outcome::SurvivalMessage(result.unwrap_or_else(|label| label)),
                 None,
             );
+        }
+        if action == SurvivalAction::ConfirmFarmResearchGuide {
+            let progress = &mut self.stone_age_progress;
+            if self.crafting.is_stone_age()
+                && progress.complete()
+                && progress.farming_task_achieved(FarmingTask::ResearchDesk)
+                && progress.farming_task_achieved(FarmingTask::Paper)
+            {
+                progress.record_farming(FarmingTask::Research);
+            }
+            return (Outcome::SurvivalMessage(""), None);
         }
         if matches!(
             action,
@@ -7174,7 +7192,6 @@ impl Survival {
             if let Some(stack) = held {
                 let taken = bin.add(stack, tick)?;
                 Stack::take_from(self.held_mut(slot), taken);
-                self.stone_age_progress.record_farming(FarmingTask::Compost);
                 return Ok("已放入堆肥余料");
             }
             let ready = bin.ready_count(tick);
@@ -7190,6 +7207,8 @@ impl Survival {
                 return Err("背包没有空间取原肥");
             }
             bin.take(taken);
+            self.stone_age_progress
+                .record_farming(FarmingTask::CompostCollected);
             return Ok("已取出原肥");
         }
         if crate::farmstead::mixing::mixer_facing(state).is_some() {
@@ -9064,8 +9083,12 @@ impl Survival {
                 && self.crafting.is_stone_age()
             {
                 self.stone_age_progress.drank_from_waterskin = true;
-                self.stone_age_progress.drank_from_durable_waterskin |=
-                    held.item == Item::DurableWaterskin;
+                if held.item == Item::Waterskin {
+                    self.stone_age_progress
+                        .record_farming(FarmingTask::Waterbag);
+                } else {
+                    self.stone_age_progress.drank_from_durable_waterskin = true;
+                }
             }
         } else if let Some(container) = meal_container(serving, self.crafting.is_stone_age()) {
             self.replace_held(slot, Stack::new(container, 1))?;
@@ -9950,6 +9973,9 @@ impl Survival {
             if delivery.watered_trees {
                 progress.record_farming(FarmingTask::Root);
             }
+            if !self.irrigation.dam_readings.is_empty() {
+                progress.record_farming(FarmingTask::DamMaterials);
+            }
             if let Some((&at, _)) = self
                 .irrigation
                 .dam_readings
@@ -10221,7 +10247,21 @@ impl Survival {
             self.field_optimal = optimal;
             self.stone_age_progress
                 .record_field(FieldAchievement::Optimal, optimal);
+            if self.crafting.backpack().is_some() {
+                self.stone_age_progress
+                    .record_farming(FarmingTask::BackpackEquipped);
+            }
             if next_tick.is_multiple_of(20) {
+                if !self
+                    .stone_age_progress
+                    .farming_task_achieved(FarmingTask::GateCore)
+                    && self.inventory.count(Item::WoodenDamGate) > 0
+                    && self.inventory.count(Item::RoughMasonry)
+                        >= crate::farmstead::dam::DAM.shell.len() as u16
+                {
+                    self.stone_age_progress
+                        .record_farming(FarmingTask::DamMaterials);
+                }
                 self.record_field_stocks();
                 self.record_field_storage();
             } else if hopper_moves != 0 {

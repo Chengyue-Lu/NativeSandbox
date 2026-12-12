@@ -120,6 +120,71 @@ fn place_on_top(game: &mut Game, at: BlockPosition, item: Item) {
 }
 
 #[test]
+fn reading_the_research_guide_requires_actual_preparation_and_persists_without_starting_research() {
+    use engine_core::{FarmingTask, StoneAgeTask};
+    use serde_json::json;
+
+    let (game, desk) = setup();
+    let mut snapshot = game.snapshot();
+    let mut mode = serde_json::to_value(snapshot.survival.take().unwrap()).unwrap();
+    // This fixture begins at the farming chapter boundary. The two preparations below are live.
+    mode["stone_age_progress"]["checkpoints"] = json!(1_u64 << StoneAgeTask::TameAnimal as u8);
+    mode["stone_age_progress"]["first_fired_kiln"] = json!(desk);
+    mode["stone_age_progress"]["first_pottery"] = json!(desk);
+    snapshot.survival = Some(serde_json::from_value(mode).unwrap());
+    let mut game = Game::restore(snapshot).unwrap();
+    let bench = desk.checked_offset([-4, 0, 0]).unwrap();
+    supplies(&mut game, Item::AdvancedWorkbench, 1);
+    place_on_top(&mut game, bench, Item::AdvancedWorkbench);
+    let station = CraftingStation::AdvancedTable(bench);
+    let rules = guide::entries_for_profile(true, None, true);
+    let read = SurvivalAction::ConfirmFarmResearchGuide;
+    let done = |game: &Game, task| game.survival().unwrap().farming_task_achieved(task);
+    action(&mut game, read, "");
+    assert!(!done(&game, FarmingTask::Research));
+    craft_registered(&mut game, bench, recipe(&rules, station, Item::PaperAndPen));
+    assert!(done(&game, FarmingTask::Paper));
+    action(&mut game, read, "");
+    assert!(!done(&game, FarmingTask::Research));
+
+    craft_registered(
+        &mut game,
+        bench,
+        recipe(&rules, station, Item::BreedingTable),
+    );
+    assert!(!done(&game, FarmingTask::ResearchDesk));
+    place_on_top(&mut game, desk, Item::BreedingTable);
+    assert!(done(&game, FarmingTask::ResearchDesk));
+    assert!(!done(&game, FarmingTask::Research));
+    action(&mut game, read, "");
+    action(&mut game, read, "");
+    assert!(done(&game, FarmingTask::Research));
+    assert_eq!(count(&game, Item::PaperAndPen), 1);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .research_status(Project::Waterwheel, game.tick()),
+        None,
+    );
+
+    let model = Scratch::new();
+    let mut store = WorldStore::open(&model.0).unwrap();
+    store.save(&game).unwrap();
+    let mut same = store.load().unwrap().unwrap();
+    assert!(done(&same, FarmingTask::Research));
+    let wheel = recipe(&rules, station, Item::WoodenWaterwheel);
+    aim_at(&mut same, bench.0);
+    action(
+        &mut same,
+        bench_action(
+            station,
+            SlotAction::FillRecipe(wheel.transfer_for(station).unwrap()),
+        ),
+        "请先在农作台完成对应研究",
+    );
+}
+
+#[test]
 fn forestry_world_requires_a_live_water_observation_and_a_saved_research_order() {
     let (mut game, base) = setup();
     assert!(game.survival().unwrap().research_enabled());

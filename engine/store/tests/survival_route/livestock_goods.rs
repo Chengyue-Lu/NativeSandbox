@@ -3,7 +3,8 @@ use engine_core::{
     AIR, Action, BlockPosition, ControlAction, CraftingStation, Game, InventorySlot, Motion,
     Outcome, SECTION_BLOCKS, SlotAction, SurvivalAction, TroughContents, WORLD_DAY_TICKS,
     content::{
-        ADVANCED_WORKBENCH, BAG_SIZE, DIRT, FEED_TROUGH, GATE_X, Item, WATER_TROUGH, WOOD_FENCE,
+        ADVANCED_WORKBENCH, BAG_SIZE, CRAFTING_TABLE, DIRT, FEED_TROUGH, GATE_X, Item,
+        WATER_TROUGH, WOOD_FENCE,
     },
     livestock_goods::TanningVat,
 };
@@ -11,6 +12,7 @@ use engine_store::WorldStore;
 use serde_json::json;
 
 const TAILORING_BENCH: BlockPosition = BlockPosition([13, 1, 10]);
+const ORDINARY_TABLE: BlockPosition = BlockPosition([13, 1, 12]);
 
 fn camp(pen: bool) -> Game {
     let mut snapshot = Game::stone_age_world(1122).snapshot();
@@ -24,6 +26,7 @@ fn camp(pen: bool) -> Game {
         }
     }
     put(TAILORING_BENCH.0, ADVANCED_WORKBENCH);
+    put(ORDINARY_TABLE.0, CRAFTING_TABLE);
     let mut mode = serde_json::to_value(snapshot.survival.take().unwrap()).unwrap();
     mode["climate_enabled"] = json!(false);
     mode["nutrition"]["water"] = json!(8);
@@ -139,7 +142,7 @@ fn paid_husbandry_stocks_one_manure_tray_and_composts_after_reopen() {
     craft(
         &mut game,
         Item::ManureTray,
-        CraftingStation::AdvancedTable(TAILORING_BENCH),
+        CraftingStation::Table(ORDINARY_TABLE),
         60,
     );
     give(&mut game, Item::ManureTray, 1);
@@ -174,6 +177,13 @@ fn paid_husbandry_stocks_one_manure_tray_and_composts_after_reopen() {
 
     use_item(&mut game, trays[0], None, "已收取圈肥");
     assert_eq!(count(&game, Item::Manure), 1);
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .achieved(engine_core::StoneAgeTask::T0Manure)
+    );
     assert_eq!(portions(&game), [0, 0]);
     assert_eq!(
         game.survival()
@@ -240,7 +250,7 @@ fn shear_regrowth_and_shared_wool_workstations_make_a_wearable_warm_layer() {
         craft(
             &mut game,
             Item::WoolYarn,
-            CraftingStation::AdvancedTable(TAILORING_BENCH),
+            CraftingStation::Table(ORDINARY_TABLE),
             80,
         );
     }

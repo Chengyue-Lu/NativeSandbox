@@ -70,6 +70,17 @@ pub(super) fn draw_legend(canvas: &mut Canvas, layout: &Layout, shared: bool) {
     }
 }
 
+pub(super) fn reveal(next: impl Fn(u128) -> u128) -> u128 {
+    let mut visible = 0;
+    loop {
+        let expanded = visible | next(visible);
+        if expanded == visible {
+            return visible;
+        }
+        visible = expanded;
+    }
+}
+
 pub(super) fn draw_routes<Id: Copy + Eq>(
     canvas: &mut Canvas,
     layout: &Layout,

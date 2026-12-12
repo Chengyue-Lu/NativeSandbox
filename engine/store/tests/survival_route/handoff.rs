@@ -585,6 +585,7 @@ fn farming_handoff_requires_five_live_milestones_instead_of_original_three() {
     assert!(!milestones(&game).farming_complete());
     action(&mut game, hand, "Charcoal collected");
     assert!(milestones(&game).farming_complete());
+    assert!(!milestones(&game).farming_task_achieved(FarmingTask::Research));
     let mut game = reopen(&mut store, &game);
     assert!(milestones(&game).farming_complete());
     assert!(

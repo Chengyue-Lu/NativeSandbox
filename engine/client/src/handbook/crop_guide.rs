@@ -188,6 +188,7 @@ pub(super) fn click(
     view: &View,
     progress: &StoneAgeProgress,
     cursor: PhysicalPosition<f64>,
+    route_visible: bool,
 ) -> Option<Pick> {
     if let Some((panel, ..)) = tabs(layout)
         .into_iter()
@@ -213,7 +214,7 @@ pub(super) fn click(
         progress
             .seed_source(view.crop)
             .map(|seed| Pick::Source(seed.source)),
-        progress.complete().then_some(Pick::Route),
+        (route_visible && progress.complete()).then_some(Pick::Route),
     ];
     layout
         .controls
@@ -229,6 +230,7 @@ pub(super) fn draw(
     game: &Game,
     progress: &StoneAgeProgress,
     cursor: Option<PhysicalPosition<f64>>,
+    route_visible: bool,
 ) {
     for (panel, area, title) in tabs(layout) {
         button(canvas, area, title, view.panel == panel);
@@ -324,7 +326,7 @@ pub(super) fn draw(
         Some("查收成"),
         Some("查用途"),
         progress.seed_source(crop).map(|_| "定位种源"),
-        progress.complete().then_some("生产路线"),
+        (route_visible && progress.complete()).then_some("生产路线"),
     ]) {
         if let Some(caption) = caption {
             button(canvas, area, caption, false);
@@ -434,7 +436,7 @@ mod tests {
                 let point = PhysicalPosition::new(f64::from(x), f64::from(y));
                 assert!(inside(layout.board, point), "{crop:?}, {size:?}");
                 assert_eq!(
-                    click(&layout, &view, &progress, point),
+                    click(&layout, &view, &progress, point, false),
                     Some(Pick::Crop(crop))
                 );
             }
@@ -444,7 +446,8 @@ mod tests {
                     &layout,
                     &view,
                     &progress,
-                    PhysicalPosition::new(f64::from(x), f64::from(y))
+                    PhysicalPosition::new(f64::from(x), f64::from(y)),
+                    false,
                 ),
                 None
             );

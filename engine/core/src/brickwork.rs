@@ -335,6 +335,10 @@ impl Dryer {
         self.cool().then(|| self.mold?.product()).flatten()
     }
 
+    pub fn dried_mold(&self) -> bool {
+        self.mold.is_some_and(MoldBatch::dry)
+    }
+
     pub fn take_mold(&mut self) {
         self.mold = None;
     }

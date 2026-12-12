@@ -3,6 +3,24 @@ use super::{Chapter, Item, Node, Route, RouteKind, StoneId, StoneNote, Task, Tas
 
 pub(super) const NODES: &[Node] = &[
     Node {
+        id: StoneId::Task(Task::T0Waterskin),
+        chapter: Chapter::StoneAge,
+        point: [1140.0, -174.0],
+        title: "普通水袋",
+        body: "用皮条做四杯水袋。装进熟水，再从普通水袋喝一口。",
+        icon: Item::Waterskin,
+        frame: TaskFrame::Side,
+    },
+    Node {
+        id: StoneId::Task(Task::T0Manure),
+        chapter: Chapter::StoneAge,
+        point: [678.0, -510.0],
+        title: "圈肥",
+        body: "在食水充足的闭合圈舍摆集肥托盘，积好后空手取一次圈肥。",
+        icon: Item::ManureTray,
+        frame: TaskFrame::Side,
+    },
+    Node {
         id: StoneId::Task(Task::Tool),
         chapter: Chapter::StoneAge,
         point: [0.0, 0.0],
@@ -329,6 +347,20 @@ pub(super) const NODES: &[Node] = &[
 ];
 
 pub(super) const ROUTES: &[Route<StoneId>] = &[
+    Route {
+        from: StoneId::Task(Task::ButcherLeather),
+        to: StoneId::Task(Task::T0Waterskin),
+        kind: RouteKind::Side,
+        points: &[[942.0, -174.0], [1103.0, -174.0]],
+        note: "",
+    },
+    Route {
+        from: StoneId::Task(Task::StockTroughs),
+        to: StoneId::Task(Task::T0Manure),
+        kind: RouteKind::Side,
+        points: &[[678.0, -385.0], [678.0, -456.0]],
+        note: "",
+    },
     Route {
         from: StoneId::Task(Task::Tool),
         to: StoneId::Task(Task::Workbench),

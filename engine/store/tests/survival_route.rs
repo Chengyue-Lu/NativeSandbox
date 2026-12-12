@@ -260,6 +260,17 @@ fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() 
         }
     }
 
+    assert!(
+        game.survival()
+            .unwrap()
+            .farming_task_achieved(engine_core::FarmingTask::GateCore)
+    );
+    assert!(
+        !game
+            .survival()
+            .unwrap()
+            .farming_task_achieved(engine_core::FarmingTask::Dam)
+    );
     let held = slot(&game, Item::WoodenDamKit);
     let mut view = game.snapshot();
     view.player.feet = [6.5, 4.1, 5.4];
@@ -4899,7 +4910,7 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
 fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
     use engine_core::{
         CropKind, SeedLine,
-        content::{ADVANCED_WORKBENCH, DEGRADED_FARMLAND, DIRT, RIPE_CARROT},
+        content::{CRAFTING_TABLE, DEGRADED_FARMLAND, DIRT, RIPE_CARROT},
         guide,
     };
     use serde_json::json;
@@ -4940,7 +4951,7 @@ fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
             blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
         }
     }
-    blocks[station.split().1.offset()] = ADVANCED_WORKBENCH;
+    blocks[station.split().1.offset()] = CRAFTING_TABLE;
     for (at, _, _, state) in plants {
         let soil = at.checked_offset([0, -1, 0]).unwrap();
         blocks[soil.split().1.offset()] = if at == neighbor {
@@ -4976,11 +4987,11 @@ fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
         ));
     }
     aim_at(&mut game, station.0);
-    let site = CraftingStation::AdvancedTable(station);
+    let site = CraftingStation::Table(station);
     let rule = guide::entries(true, None)
         .into_iter()
         .find(|entry| entry.gets(Item::StoneScythe) && entry.transfer_for(site).is_some())
-        .expect("the actual advanced-bench recipe");
+        .expect("the ordinary workbench recipe");
     assert!(rule.transfer_for(CraftingStation::Player).is_none());
     let work = |action| SurvivalAction::Inventory {
         station: site,
@@ -5734,7 +5745,7 @@ fn sugar_cane_stem_plants_only_beside_real_water_and_regrows_after_harvest() {
 
 #[test]
 fn t1_stove_crafts_and_boils_a_batch_that_a_waterskin_keeps_through_reopen() {
-    use engine_core::content::{ADVANCED_WORKBENCH, DIRT, SPRING, lit_campfire, stove_has_pot};
+    use engine_core::content::{CRAFTING_TABLE, DIRT, SPRING, lit_campfire, stove_has_pot};
 
     let table = BlockPosition([3, 1, 6]);
     let stove = BlockPosition([5, 1, 6]);
@@ -5751,7 +5762,7 @@ fn t1_stove_crafts_and_boils_a_batch_that_a_waterskin_keeps_through_reopen() {
             blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
         }
     }
-    blocks[table.split().1.offset()] = ADVANCED_WORKBENCH;
+    blocks[table.split().1.offset()] = CRAFTING_TABLE;
     blocks[source.split().1.offset()] = SPRING;
     fixture.sections.insert(stove.split().0, blocks);
     let mut game = Game::restore(fixture).unwrap();
@@ -5783,7 +5794,7 @@ fn t1_stove_crafts_and_boils_a_batch_that_a_waterskin_keeps_through_reopen() {
     }
 
     let guides = engine_core::guide::entries(true, None);
-    let station = CraftingStation::AdvancedTable(table);
+    let station = CraftingStation::Table(table);
     for item in [Item::StoneStove, Item::Waterskin] {
         aim_at(&mut game, table.0);
         let recipe = guides
@@ -5868,6 +5879,7 @@ fn t1_stove_crafts_and_boils_a_batch_that_a_waterskin_keeps_through_reopen() {
             .clone()
     };
     advance(&mut game, 240);
+    assert!(!progress(&game).achieved(engine_core::StoneAgeTask::T0Waterskin));
     assert!(progress(&game).first_stove_job.is_none());
     let path = Scratch::new();
     let mut store = WorldStore::open(&path.0).unwrap();
@@ -5889,6 +5901,7 @@ fn t1_stove_crafts_and_boils_a_batch_that_a_waterskin_keeps_through_reopen() {
     assert_eq!(held(&game, Item::Waterskin).water_portions().amount(), 4);
     action(&mut game, SurvivalAction::Eat(skin), "Boiled water drunk");
     assert!(progress(&game).drank_from_waterskin);
+    assert!(progress(&game).achieved(engine_core::StoneAgeTask::T0Waterskin));
     let saved = held(&game, Item::Waterskin);
     assert_eq!(saved.water_portions().amount(), 3);
     assert!(saved.water_portions().is_boiled());
@@ -6621,6 +6634,18 @@ fn brick_molds_air_dry_or_heat_dry_and_return_typed_blanks_and_the_mold() {
     };
     look(&mut game, front);
     assert_eq!(game.aim().unwrap().block, dryer);
+    assert!(
+        !game
+            .survival()
+            .unwrap()
+            .farming_task_achieved(engine_core::FarmingTask::Mold)
+    );
+    assert!(
+        !game
+            .survival()
+            .unwrap()
+            .farming_task_achieved(engine_core::FarmingTask::Dryer)
+    );
     load(&mut game, Item::BrickMold, "湿模已放入");
     load(&mut game, Item::Log, "柴火已放入");
     load(&mut game, Item::Bark, "引火料已放入");
@@ -6637,7 +6662,23 @@ fn brick_molds_air_dry_or_heat_dry_and_return_typed_blanks_and_the_mold() {
     game = store.load().unwrap().unwrap();
     assert_eq!(count(&game, Item::DryBrick), 0);
     advance(&mut game, 20 * 65);
+    assert!(
+        game.survival()
+            .unwrap()
+            .farming_task_achieved(engine_core::FarmingTask::Dryer)
+    );
+    assert!(
+        !game
+            .survival()
+            .unwrap()
+            .farming_task_achieved(engine_core::FarmingTask::Mold)
+    );
     action(&mut game, SurvivalAction::Load(empty), "已领取干坯与空模");
+    assert!(
+        game.survival()
+            .unwrap()
+            .farming_task_achieved(engine_core::FarmingTask::Mold)
+    );
     assert_eq!(count(&game, Item::BrickMold), 1);
     assert_eq!(count(&game, Item::DryBrick), 4);
     assert!(!game.survival().unwrap().mold_batch(mold_a).unwrap().dry());

@@ -328,10 +328,13 @@ impl Entry {
             | crate::CraftingStation::AdvancedTable(_) => {
                 self.is_grid_crafting()
                     && grid.edge <= station.edge()
-                    && (matches!(station, crate::CraftingStation::AdvancedTable(_))
-                        || !self.parts.iter().any(|part| {
-                            part.role == Role::Station && part.items == [Item::AdvancedWorkbench]
-                        }))
+                    && self
+                        .parts
+                        .iter()
+                        .filter(|part| part.role == Role::Station)
+                        .flat_map(|part| part.items.iter().copied())
+                        .filter_map(crate::workbench::BenchAccess::from_worksite)
+                        .all(|access| station.allows_bench_recipe(access))
             }
             crate::CraftingStation::Kitchen(_) => {
                 grid.edge <= station.edge()
@@ -846,7 +849,8 @@ mod tests {
                             recipe.is_grid_crafting() && grid.edge == 2 && worksite.is_none()
                         }
                         CraftingStation::Table(_) => {
-                            recipe.is_grid_crafting() && worksite.is_none()
+                            recipe.is_grid_crafting()
+                                && worksite.is_none_or(|part| part.items == [Item::CraftingTable])
                         }
                         CraftingStation::AdvancedTable(_) => recipe.is_grid_crafting(),
                         CraftingStation::WaterMill(_) => {

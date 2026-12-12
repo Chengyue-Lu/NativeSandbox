@@ -1277,12 +1277,11 @@ impl App {
             return Ok(());
         }
         if self.handbook.open
-            && let Some(progress) = self
-                .game
-                .survival()
-                .and_then(|mode| mode.stone_age_progress())
+            && let Some(mode) = self.game.survival()
+            && let Some(progress) = mode.stone_age_progress()
             && let Some(loaded) = &mut self.window
         {
+            self.handbook.sync_tasks(mode, loaded.renderer.size());
             self.lookup.sync(&self.game);
             let screen = hud::handbook::screen(
                 loaded.renderer.size(),
@@ -2244,8 +2243,20 @@ impl App {
                 .filter_map(|drop| mesh::PickupFlight::new(drop, tick))
                 .take(capacity),
         );
-        self.completion_toasts
-            .enqueue(step.completed_tasks.iter().copied());
+        if !step.completed_tasks.is_empty()
+            && let Some(progress) = self
+                .game
+                .survival()
+                .and_then(|mode| mode.stone_age_progress())
+        {
+            self.handbook.sync_stone(progress);
+            self.completion_toasts.enqueue(
+                step.completed_tasks
+                    .iter()
+                    .copied()
+                    .filter(|&task| self.handbook.stone_task_revealed(task)),
+            );
+        }
         if !self.rest_menu
             && self
                 .game
@@ -3342,14 +3353,14 @@ impl App {
         let Some((cursor, window)) = self.cursor.zip(self.window.as_ref()) else {
             return;
         };
-        let Some(progress) = self
-            .game
-            .survival()
-            .and_then(|mode| mode.stone_age_progress())
-        else {
+        let Some(mode) = self.game.survival() else {
+            return;
+        };
+        let Some(progress) = mode.stone_age_progress() else {
             return;
         };
         let size = window.renderer.size();
+        self.handbook.sync_tasks(mode, size);
         let target = hud::handbook::click_at(size, cursor, &self.handbook, progress);
         if state == ElementState::Pressed {
             if target == Click::Pan {
@@ -3376,6 +3387,9 @@ impl App {
                     self.open_farming_lookup(hud::lookup::Tab::Uses);
                 }
             }
+            Click::Farming(hud::handbook::farming::Pick::ConfirmResearch) => self
+                .input
+                .push(Action::Survival(SurvivalAction::ConfirmFarmResearchGuide)),
             Click::Farming(pick) => self.handbook.farming.apply(pick),
             Click::Home => self.handbook.reset(),
             Click::LocateField => {
@@ -3391,7 +3405,7 @@ impl App {
                 .input
                 .push(Action::Survival(SurvivalAction::ReadIntro(topic))),
             Click::Filter => self.handbook.toggle_filter(),
-            Click::Fit => self.handbook.fit(window.renderer.size()),
+            Click::Fit => self.handbook.fit(size, progress),
             Click::Favorite => self.handbook_key(KeyCode::KeyB),
             Click::Lookup(item) => self.open_pack_lookup(item, hud::lookup::Tab::Obtain),
             Click::Back => self.handbook.detail = false,

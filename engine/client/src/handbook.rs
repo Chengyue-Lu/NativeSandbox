@@ -5,7 +5,7 @@ use std::{
 
 use engine_core::{
     BlockPosition, BlockSample, FieldAchievement, Game, IntroTopic, StatusKind, StoneAgeProgress,
-    StoneAgeTask as Task,
+    StoneAgeTask as Task, Survival,
     content::{Item, is_farmland},
 };
 use winit::dpi::PhysicalPosition;
@@ -79,6 +79,14 @@ pub(crate) enum StoneNote {
 }
 
 impl StoneId {
+    fn bit(self) -> u128 {
+        let index = match self {
+            Self::Task(task) => task as u8,
+            Self::Note(note) => 64 + note as u8,
+        };
+        1_u128 << index
+    }
+
     fn task(self) -> Option<Task> {
         match self {
             Self::Task(task) => Some(task),
@@ -111,6 +119,7 @@ enum TaskFrame {
     Main,
     Side,
     Graduation,
+    Research,
 }
 
 impl TaskFrame {
@@ -118,6 +127,7 @@ impl TaskFrame {
         match self {
             Self::Main => [0.69, 0.53, 0.27, 1.0],
             Self::Side => [0.28, 0.43, 0.61, 1.0],
+            Self::Research => [0.34, 0.75, 0.68, 1.0],
             Self::Graduation => [0.35, 0.64, 0.48, 1.0],
         }
     }
@@ -125,7 +135,7 @@ impl TaskFrame {
     fn draw(self, canvas: &mut Canvas, area @ [x, y, w, h]: Rect, color: [f32; 4]) {
         let s = canvas.scale;
         match self {
-            Self::Main => canvas.rect(x, y, w, h, color),
+            Self::Main | Self::Research => canvas.rect(x, y, w, h, color),
             Self::Side => canvas.soft_rect(area, 5.0 * s, color),
             Self::Graduation => {
                 let corner = 6.0 * s;
@@ -275,6 +285,9 @@ pub(crate) struct View {
     crops: crop_guide::View,
     pub return_to_capture: bool,
     favorites_only: bool,
+    stone_done: u64,
+    stone_revealed: u128,
+    farming_home: bool,
     center: [f32; 2],
     zoom: f32,
     drag: Option<PhysicalPosition<f64>>,
@@ -293,6 +306,9 @@ impl Default for View {
             crops: crop_guide::View::default(),
             return_to_capture: false,
             favorites_only: false,
+            stone_done: 0,
+            stone_revealed: reveal_stone(0),
+            farming_home: false,
             center: [0.0; 2],
             zoom: 1.0,
             drag: None,
@@ -318,10 +334,54 @@ impl View {
     }
 
     pub fn open_crop_route(&mut self, progress: &StoneAgeProgress) {
-        if progress.complete() {
+        if progress.complete() && self.farming.crop_route_visible(self.crops.crop) {
             self.select_chapter(Chapter::Farming, progress);
-            self.center = self.farming.open_crop_route(self.crops.crop);
+            if let Some(center) = self.farming.open_crop_route(self.crops.crop) {
+                self.center = center;
+                self.farming_home = false;
+            }
         }
+    }
+
+    pub fn sync_tasks(&mut self, survival: &Survival, size: (u32, u32)) {
+        if let Some(progress) = survival.stone_age_progress() {
+            self.sync_stone(progress);
+        }
+        self.farming.sync(survival);
+        self.frame_home(size);
+    }
+
+    pub(crate) fn sync_stone(&mut self, progress: &StoneAgeProgress) {
+        let done = progress.completion_mask();
+        if self.stone_done != done {
+            self.stone_done = done;
+            self.stone_revealed = reveal_stone(done);
+            if self.chapter == StoneAge && !self.stone_revealed(self.selected) {
+                self.detail = false;
+            }
+        }
+    }
+
+    fn stone_revealed(&self, id: StoneId) -> bool {
+        self.stone_revealed & id.bit() != 0
+    }
+
+    pub fn stone_task_revealed(&self, task: Task) -> bool {
+        self.stone_revealed(task.into())
+    }
+
+    fn visible_stone_routes(&self, progress: &StoneAgeProgress) -> Vec<Route<StoneId>> {
+        stone_routes(self.chapter)
+            .iter()
+            .copied()
+            .filter(|route| {
+                [route.from, route.to].into_iter().all(|id| {
+                    self.stone_revealed(id)
+                        && (!self.favorites_only
+                            || id.task().is_some_and(|task| progress.favorite(task)))
+                })
+            })
+            .collect()
     }
 
     pub fn farming_key(&mut self, key: winit::keyboard::KeyCode) -> bool {
@@ -334,8 +394,10 @@ impl View {
     ) -> impl Iterator<Item = &'static Node> + Clone + use<'a> {
         let chapter = self.chapter;
         let favorites = self.favorites_only;
+        let revealed = self.stone_revealed;
         NODES.iter().filter(move |entry| {
             entry.chapter == chapter
+                && revealed & entry.id.bit() != 0
                 && (!favorites || entry.id.task().is_some_and(|task| progress.favorite(task)))
         })
     }
@@ -366,6 +428,7 @@ impl View {
         if !Chapter::visible(progress).contains(&chapter) {
             return;
         }
+        self.sync_stone(progress);
         self.chapter = chapter;
         self.detail = false;
         self.farming.apply(farming::Pick::Back);
@@ -388,6 +451,9 @@ impl View {
     pub fn select(&mut self, id: impl Into<StoneId>) {
         let id = id.into();
         let chapter = node(id).chapter;
+        if chapter == StoneAge && !self.stone_revealed(id) {
+            return;
+        }
         if self.chapter != chapter {
             self.chapter = chapter;
             self.reset();
@@ -479,17 +545,43 @@ impl View {
 
     pub fn reset(&mut self) {
         self.center = match self.chapter {
-            StoneAge => [-520.0, 18.0],
-            Chapter::Farming => farming::START_CENTER,
+            StoneAge => [0.0, 18.0],
             _ => [0.0; 2],
         };
+        self.farming_home = self.chapter == Chapter::Farming;
         self.zoom = 1.0;
         self.release_drag();
     }
 
-    pub fn fit(&mut self, size: (u32, u32)) {
+    fn frame_home(&mut self, size: (u32, u32)) {
+        if std::mem::take(&mut self.farming_home) {
+            self.fit_bounds(size, farming::home_bounds());
+        }
+    }
+
+    pub fn fit(&mut self, size: (u32, u32), progress: &StoneAgeProgress) {
+        self.farming_home = false;
+        let bounds = if self.chapter == Chapter::Farming {
+            self.farming.bounds(self.favorites_only)
+        } else {
+            let mut nodes = self.visible(progress).peekable();
+            nodes.peek().is_some().then(|| {
+                point_bounds(
+                    nodes.map(|node| node.point).chain(
+                        self.visible_stone_routes(progress)
+                            .iter()
+                            .flat_map(|route| route.points.iter().copied()),
+                    ),
+                )
+            })
+        };
+        if let Some(bounds) = bounds {
+            self.fit_bounds(size, bounds);
+        }
+    }
+
+    fn fit_bounds(&mut self, size: (u32, u32), [low, high]: [[f32; 2]; 2]) {
         let layout = Layout::new(size);
-        let [low, high] = chart_bounds(self.chapter);
         let width = high[0] - low[0] + 100.0;
         let height = high[1] - low[1] + 120.0;
         let viewport = layout.graph_area();
@@ -540,11 +632,24 @@ impl View {
         let old = self.zoom;
         self.zoom = (old * 1.18_f32.powf(lines.clamp(-3.0, 3.0))).clamp(0.12, 2.15);
         let adjustment = (self.zoom.recip() - old.recip()) / layout.chart_scale(self.chapter);
-        self.shift_center(offset.map(|axis| axis * adjustment));
+        for (center, offset) in self.center.iter_mut().zip(offset) {
+            *center += offset * adjustment;
+        }
     }
 
     fn shift_center(&mut self, delta: [f32; 2]) {
-        let [low, high] = chart_bounds(self.chapter);
+        let [low, high] = if self.chapter == Chapter::Farming {
+            self.farming
+                .bounds(self.favorites_only)
+                .unwrap_or_else(farming::home_bounds)
+        } else {
+            point_bounds(
+                NODES
+                    .iter()
+                    .filter(|entry| entry.chapter == self.chapter && self.stone_revealed(entry.id))
+                    .map(|entry| entry.point),
+            )
+        };
         self.center = std::array::from_fn(|i| {
             (self.center[i] + delta[i]).clamp(-high[i] - 150.0, -low[i] + 150.0)
         });
@@ -781,24 +886,30 @@ pub(crate) fn farming_field(game: &Game, progress: &StoneAgeProgress) -> Option<
     }
 }
 
-fn chart_bounds(chapter: Chapter) -> [[f32; 2]; 2] {
-    if chapter == Chapter::Farming {
-        return farming::bounds();
-    }
-    let points = NODES
-        .iter()
-        .filter(|node| node.chapter == chapter)
-        .map(|node| node.point)
-        .chain(
-            stone_routes(chapter)
-                .iter()
-                .flat_map(|route| route.points.iter().copied()),
-        );
-    point_bounds(points)
+fn reveal_stone(done: u64) -> u128 {
+    graph::reveal(|shown| {
+        NODES
+            .iter()
+            .filter(|node| {
+                node.chapter == StoneAge
+                    && stone_data::ROUTES
+                        .iter()
+                        .filter(|route| route.kind != RouteKind::Use && route.to == node.id)
+                        .all(|route| {
+                            shown & route.from.bit() != 0
+                                && route
+                                    .from
+                                    .task()
+                                    .is_none_or(|task| done & (1_u64 << task as u8) != 0)
+                        })
+            })
+            .fold(0, |bits, node| bits | node.id.bit())
+    })
 }
 
-fn point_bounds(points: impl Iterator<Item = [f32; 2]>) -> [[f32; 2]; 2] {
-    points.fold([[0.0_f32; 2]; 2], |[low, high], point| {
+fn point_bounds(mut points: impl Iterator<Item = [f32; 2]>) -> [[f32; 2]; 2] {
+    let first = points.next().unwrap_or([0.0; 2]);
+    points.fold([first; 2], |[low, high], point| {
         [
             std::array::from_fn(|i| low[i].min(point[i])),
             std::array::from_fn(|i| high[i].max(point[i])),
@@ -833,7 +944,12 @@ pub(crate) fn click_at(
 ) -> Click {
     let layout = Layout::new(size);
     if view.detail {
-        return modal_click(&layout, cursor, view.selected);
+        return modal_click(
+            &layout,
+            cursor,
+            view.selected,
+            &view.visible_stone_routes(progress),
+        );
     }
     if view.chapter == Chapter::Farming && view.farming.modal_open() {
         return view
@@ -868,13 +984,22 @@ pub(crate) fn click_at(
         && let Some(task) = Task::T0_GRADUATION
             .into_iter()
             .enumerate()
-            .find_map(|(i, task)| inside(layout.graduation(i), cursor).then_some(task))
+            .find_map(|(i, task)| {
+                (view.stone_task_revealed(task) && inside(layout.graduation(i), cursor))
+                    .then_some(task)
+            })
     {
         return Click::Task(task.into());
     }
     if view.chapter == Crops {
-        return crop_guide::click(&layout, &view.crops, progress, cursor)
-            .map_or(Click::None, Click::Crops);
+        return crop_guide::click(
+            &layout,
+            &view.crops,
+            progress,
+            cursor,
+            view.farming.crop_route_visible(view.crops.crop),
+        )
+        .map_or(Click::None, Click::Crops);
     }
     if view.chapter == Chapter::Artisan {
         return Click::None;
@@ -907,7 +1032,12 @@ pub(crate) fn click_at(
     stone_hover(&layout, view, progress, cursor).map_or(Click::Pan, Click::Task)
 }
 
-fn modal_click(layout: &Layout, cursor: PhysicalPosition<f64>, id: StoneId) -> Click {
+fn modal_click(
+    layout: &Layout,
+    cursor: PhysicalPosition<f64>,
+    id: StoneId,
+    routes: &[Route<StoneId>],
+) -> Click {
     if !inside(layout.detail, cursor) || inside(layout.back(), cursor) {
         return Click::Back;
     }
@@ -917,8 +1047,7 @@ fn modal_click(layout: &Layout, cursor: PhysicalPosition<f64>, id: StoneId) -> C
     if let Some(item) = layout.item_at(id, cursor) {
         return Click::Lookup(item);
     }
-    graph::related_at(layout, stone_routes(node(id).chapter), id, cursor)
-        .map_or(Click::None, Click::Task)
+    graph::related_at(layout, routes, id, cursor).map_or(Click::None, Click::Task)
 }
 
 fn item_links(id: impl Into<StoneId>) -> &'static [Item] {
@@ -962,6 +1091,13 @@ fn item_links(id: impl Into<StoneId>) -> &'static [Item] {
         ],
         TameAnimal => &[Item::GrassFiber, Item::DryGrass, Item::Potato, Item::Seeds],
         ButcherLeather => &[Item::Leather, Item::ButcherKnife, Item::ButcherRack],
+        T0Waterskin => &[Item::Waterskin, Item::LeatherStrip, Item::BoiledWaterCup],
+        T0Manure => &[
+            Item::ManureTray,
+            Item::Manure,
+            Item::FeedTrough,
+            Item::WaterTrough,
+        ],
         StockTroughs => &[
             Item::FeedTrough,
             Item::WaterTrough,
@@ -1314,6 +1450,7 @@ fn detail(
     cursor: Option<PhysicalPosition<f64>>,
     focused: Option<Item>,
     controls: crate::bindings::Bindings,
+    routes: &[Route<StoneId>],
 ) {
     use crate::bindings::Control;
     let [x, y, w, _] = layout.detail;
@@ -1380,7 +1517,7 @@ fn detail(
     graph::draw_related(
         canvas,
         layout,
-        stone_routes(entry.chapter),
+        routes,
         id,
         |id| node(id).title,
         achieved,
@@ -1535,12 +1672,14 @@ pub(crate) fn screen(
             ACTIVE,
         );
         for (i, task) in Task::T0_GRADUATION.into_iter().enumerate() {
-            button(
-                &mut canvas,
-                layout.graduation(i),
-                node(task).title,
-                progress.achieved(task),
-            );
+            if view.stone_task_revealed(task) {
+                button(
+                    &mut canvas,
+                    layout.graduation(i),
+                    node(task).title,
+                    progress.achieved(task),
+                );
+            }
         }
     }
     canvas.guide_panel(layout.board, theme::BOARD, 0.11);
@@ -1576,13 +1715,20 @@ pub(crate) fn screen(
     if view.chapter == Chapter::Start {
         intro(&mut canvas, game, &layout, view, progress, cursor, controls);
     } else if view.chapter == Crops {
-        crop_guide::draw(&mut canvas, &layout, &view.crops, game, progress, cursor);
+        crop_guide::draw(
+            &mut canvas,
+            &layout,
+            &view.crops,
+            game,
+            progress,
+            cursor,
+            view.farming.crop_route_visible(view.crops.crop),
+        );
     } else if view.chapter == Chapter::Farming {
         farming::draw(
             &mut canvas,
             &layout,
             view,
-            (progress, game.survival()),
             cursor,
             lookup,
             controls,
@@ -1640,6 +1786,7 @@ pub(crate) fn screen(
             cursor,
             view.focused_item(),
             controls,
+            &view.visible_stone_routes(progress),
         );
     }
     canvas.vertices
@@ -1787,13 +1934,55 @@ mod tests {
     }
 
     #[test]
+    fn t0_reveals_actual_prerequisites_and_keeps_early_branch_results() {
+        let completed = |tasks: &[Task]| {
+            tasks
+                .iter()
+                .fold(0, |bits, &task| bits | (1_u64 << task as u8))
+        };
+        let visible = |bits, task: Task| reveal_stone(bits) & StoneId::from(task).bit() != 0;
+        assert_eq!(reveal_stone(0), StoneId::from(Tool).bit());
+        let early = completed(&[StockTroughs, T0Manure, ButcherLeather]);
+        assert_eq!(reveal_stone(early), reveal_stone(0));
+        let pen = early | completed(&[Tool, Workbench, Pen, TameAnimal]);
+        assert!(visible(pen, StockTroughs));
+        assert!(visible(pen, T0Manure));
+        assert!(!visible(pen, ButcherLeather));
+        assert!(!visible(pen, T0Waterskin));
+        let leather = pen | completed(&[WoodStock, Knife]);
+        assert!(visible(leather, T0Waterskin));
+        assert!(visible(leather, SieveReady));
+        let fire = completed(&[Tool, Workbench, FireStarter, Campfire]);
+        assert!(visible(fire, Water));
+        assert!(
+            NODES
+                .iter()
+                .filter(|entry| entry.chapter == StoneAge)
+                .all(|entry| reveal_stone(u64::MAX) & entry.id.bit() != 0)
+        );
+
+        let progress = StoneAgeProgress::default();
+        let mut view = View::default();
+        view.select_chapter(StoneAge, &progress);
+        let size = (1280, 720);
+        view.fit(size, &progress);
+        let layout = Layout::new(size);
+        let [x, y] = center(layout.graduation(0));
+        let point = PhysicalPosition::new(x as f64, y as f64);
+        assert_eq!(click_at(size, point, &view, &progress), Click::None);
+        assert!(view.visible(&progress).all(|entry| entry.id == Tool.into()));
+        assert!(view.visible_stone_routes(&progress).is_empty());
+    }
+
+    #[test]
     fn task_modal_dismisses_without_moving_the_chart_or_opening_a_chapter() {
         let size = (1280, 800);
         let layout = Layout::new(size);
         let progress = StoneAgeProgress::default();
         let mut view = View::default();
         view.select_chapter(StoneAge, &progress);
-        view.fit(size);
+        view.stone_revealed = reveal_stone(u64::MAX);
+        view.fit(size, &progress);
         let [x, y] = center(layout.node(&view, node(KilnFired).point));
         let anchor = PhysicalPosition::new(f64::from(x), f64::from(y));
         view.zoom_at(size, anchor, 1.0);
@@ -1842,13 +2031,15 @@ mod tests {
                 .iter()
                 .any(|r| r.from == from.into() && r.to == to.into())
         };
-        assert_eq!(nodes.len(), 36);
-        assert_eq!(routes.len(), 38);
+        assert_eq!(nodes.len(), 38);
+        assert_eq!(routes.len(), 40);
         assert!(links(ScreenSand, KilnParts));
         assert!(links(ScreenClay, WareMade));
         assert!(links(TameAnimal, StockTroughs));
         assert!(links(StockTroughs, BreedAnimals));
         assert!(links(StockTroughs, CollectNestEgg));
+        assert!(links(StockTroughs, T0Manure));
+        assert!(links(ButcherLeather, T0Waterskin));
         assert!(links(Sowing, HarvestCrop));
         assert!(item_links(KilnParts).contains(&Item::WetAdobe));
         assert!(item_links(KilnParts).contains(&Item::KilnCore));
@@ -1880,9 +2071,10 @@ mod tests {
         let progress = StoneAgeProgress::default();
         let mut view = View::default();
         view.select_chapter(StoneAge, &progress);
+        view.stone_revealed = reveal_stone(u64::MAX);
         for size in [(320, 240), (984, 748), (1855, 1190)] {
             let layout = Layout::new(size);
-            view.fit(size);
+            view.fit(size, &progress);
             assert!(
                 view.visible(&progress)
                     .all(|entry| layout.node_fits(layout.node(&view, entry.point)))

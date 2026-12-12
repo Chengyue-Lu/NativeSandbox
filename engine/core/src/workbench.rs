@@ -183,8 +183,12 @@ impl CraftingStation {
         matches!(self, Self::Player | Self::Table(_) | Self::AdvancedTable(_))
     }
 
-    fn allows_bench_recipe(self, advanced_bench: bool) -> bool {
-        !advanced_bench || matches!(self, Self::AdvancedTable(_))
+    pub(crate) fn allows_bench_recipe(self, access: BenchAccess) -> bool {
+        match access {
+            BenchAccess::Grid => self.hand_threshes(),
+            BenchAccess::Table => matches!(self, Self::Table(_) | Self::AdvancedTable(_)),
+            BenchAccess::Advanced => matches!(self, Self::AdvancedTable(_)),
+        }
     }
 
     pub fn has_grid_slot(self, index: usize) -> bool {
@@ -1151,16 +1155,46 @@ impl BenchWork {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum BenchAccess {
+    Grid,
+    Table,
+    Advanced,
+}
+
+impl BenchAccess {
+    pub(crate) const fn from_worksite(item: Item) -> Option<Self> {
+        match item {
+            Item::CraftingTable => Some(Self::Table),
+            Item::AdvancedWorkbench => Some(Self::Advanced),
+            _ => None,
+        }
+    }
+
+    const fn worksite(self) -> Option<Item> {
+        match self {
+            Self::Grid => None,
+            Self::Table => Some(Item::CraftingTable),
+            Self::Advanced => Some(Item::AdvancedWorkbench),
+        }
+    }
+}
+
 struct GridRecipe {
     rows: &'static [&'static [u8]],
     material: Item,
     output: Stack,
-    advanced_bench: bool,
+    access: BenchAccess,
 }
 
 impl GridRecipe {
+    const fn on_table(mut self) -> Self {
+        self.access = BenchAccess::Table;
+        self
+    }
+
     const fn advanced(mut self) -> Self {
-        self.advanced_bench = true;
+        self.access = BenchAccess::Advanced;
         self
     }
 
@@ -1218,7 +1252,7 @@ const fn sample(
         rows,
         material,
         output: Stack::new(output, count),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     }
 }
 
@@ -1228,7 +1262,7 @@ const DEMO_PATTERNS: &[GridRecipe] = &[
         rows: &[b"#"],
         material: Item::BirchLog,
         output: Stack::lumber(WoodSpecies::Birch, 4),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     sample(&[b"#", b"#"], Item::Lumber, Item::Stick, 4),
     sample(&[b"##", b"##"], Item::Lumber, Item::CraftingTable, 1),
@@ -1247,7 +1281,7 @@ const DEMO_PATTERNS: &[GridRecipe] = &[
 struct ShapelessRecipe {
     ingredients: &'static [Ingredient],
     output: Stack,
-    advanced_bench: bool,
+    access: BenchAccess,
 }
 
 impl ShapelessRecipe {
@@ -1273,19 +1307,19 @@ const WOODEN_WATER_CUP: Ingredient = Ingredient::Any(&[Item::WaterCup, Item::Boi
 const COTTON_LOOM_RECIPE: ShapelessRecipe = ShapelessRecipe {
     ingredients: &[Ingredient::One(Item::CottonThread); 2],
     output: Stack::new(Item::CottonCloth, 1),
-    advanced_bench: false,
+    access: BenchAccess::Grid,
 };
 
 const WOOL_LOOM_RECIPE: ShapelessRecipe = ShapelessRecipe {
     ingredients: &[Ingredient::One(Item::WoolYarn); 2],
     output: Stack::new(Item::WoolCloth, 1),
-    advanced_bench: false,
+    access: BenchAccess::Grid,
 };
 
 const CANE_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
     ingredients: &[Ingredient::One(Item::SugarCane), Ingredient::One(Item::Cup)],
     output: Stack::new(Item::CaneJuiceCup, 1),
-    advanced_bench: false,
+    access: BenchAccess::Grid,
 };
 const PEANUT_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
     ingredients: &[
@@ -1293,7 +1327,7 @@ const PEANUT_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
         Ingredient::One(Item::Cup),
     ],
     output: Stack::new(Item::PeanutOil, 1),
-    advanced_bench: false,
+    access: BenchAccess::Grid,
 };
 
 const COTTONSEED_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
@@ -1302,7 +1336,7 @@ const COTTONSEED_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
         Ingredient::One(Item::Cup),
     ],
     output: Stack::new(Item::CottonseedOil, 1),
-    advanced_bench: false,
+    access: BenchAccess::Grid,
 };
 
 const RATION_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
@@ -1311,7 +1345,7 @@ const RATION_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
         Ingredient::One(Item::CottonCloth),
     ],
     output: Stack::new(Item::CompressedBiscuit, 1),
-    advanced_bench: false,
+    access: BenchAccess::Grid,
 };
 
 fn press_recipes(filtered: bool) -> &'static [&'static ShapelessRecipe] {
@@ -1363,7 +1397,7 @@ const MILLING_RECIPES: &[([Option<Item>; 2], Item)] = &[
 const WINNOW_RECIPE: ShapelessRecipe = ShapelessRecipe {
     ingredients: &[Ingredient::One(Item::MixedSeedBatch)],
     output: Stack::seeds(SeedLine::standard(CropKind::Wheat), 1),
-    advanced_bench: false,
+    access: BenchAccess::Grid,
 };
 
 const T0_SHAPELESS: &[ShapelessRecipe] = {
@@ -1377,7 +1411,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassFiber),
             ],
             output: Stack::new(WoodSpecies::Oak.sapling(), 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1386,7 +1420,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassFiber),
             ],
             output: Stack::new(WoodSpecies::Birch.sapling(), 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1395,7 +1429,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassFiber),
             ],
             output: Stack::new(WoodSpecies::Spruce.sapling(), 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1404,7 +1438,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassFiber),
             ],
             output: Stack::new(WoodSpecies::Poplar.sapling(), 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1413,7 +1447,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassFiber),
             ],
             output: Stack::new(WoodSpecies::Apple.sapling(), 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1422,23 +1456,23 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassFiber),
             ],
             output: Stack::new(WoodSpecies::Acacia.sapling(), 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         WINNOW_RECIPE,
         ShapelessRecipe {
             ingredients: &[One(GrassFiber), One(GrassFiber)],
             output: Stack::new(GrassCord, 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[One(SieveFrame), One(GrassFiber), One(GrassFiber)],
             output: Stack::new(FlourScreen, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(CottonBoll)],
             output: Stack::seeds(SeedLine::standard(CropKind::Cotton), 2),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1447,42 +1481,42 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 WOODEN_WATER_CUP,
             ],
             output: Stack::new(FiberPaper, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(Bark), One(Bark), One(StoneHammer), WOODEN_WATER_CUP],
             output: Stack::new(FiberPaper, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(Stick), One(Pebble), One(Lumber)],
             output: Stack::new(HandSpindle, 1),
-            advanced_bench: true,
+            access: BenchAccess::Table,
         },
         ShapelessRecipe {
             ingredients: &[One(CottonLint), One(HandSpindle)],
             output: Stack::new(CottonThread, 1),
-            advanced_bench: true,
+            access: BenchAccess::Table,
         },
         ShapelessRecipe {
             ingredients: &[One(Wool), One(HandSpindle)],
             output: Stack::new(WoolYarn, 1),
-            advanced_bench: true,
+            access: BenchAccess::Table,
         },
         ShapelessRecipe {
             ingredients: &[One(WoolCloth), One(WoolCloth), One(WoolYarn)],
             output: Stack::new(WoolCoat, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(CottonCloth), One(StoneKnife)],
             output: Stack::new(FilterCloth, 1),
-            advanced_bench: true,
+            access: BenchAccess::Table,
         },
         ShapelessRecipe {
             ingredients: &[One(CottonCloth), One(CottonCloth), One(CottonThread)],
             output: Stack::new(GrainSack, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1494,32 +1528,32 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(LeatherStrip),
             ],
             output: Stack::new(CottonBackpack, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(Strawberry), One(RawSugar)],
             output: Stack::new(SugaredStrawberries, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(Stick), One(Charcoal)],
             output: Stack::new(WritingStylus, 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[One(FiberPaper), One(WritingStylus)],
             output: Stack::new(PaperAndPen, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(WheatSheaf)],
             output: Stack::new(ChaffedWheat, 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[One(Bark), Ingredient::Any(&[CrudeStoneTool, StoneKnife])],
             output: Stack::new(GrassFiber, 2),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1530,22 +1564,22 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassCord),
             ],
             output: Stack::new(HayBundle, 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[One(Pebble), One(Stick), One(GrassCord)],
             output: Stack::new(CrudeStoneTool, 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[One(SievedClay)],
             output: Stack::new(WetJar, 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[One(SievedClay), One(SievedClay), One(SievedSand)],
             output: Stack::new(WetPot, 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1556,22 +1590,22 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(SievedSand),
             ],
             output: Stack::new(WetLargeGrainJar, 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[One(Dirt), One(SievedSand), WOODEN_WATER_CUP],
             output: Stack::new(WetAdobe, 2),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[One(SievedClay), One(SievedSand)],
             output: Stack::new(WetBrick, 2),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[One(FiredBrick), One(StoneHammer)],
             output: Stack::new(CrushedCeramic, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1581,7 +1615,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 WOODEN_WATER_CUP,
             ],
             output: crate::brickwork::BrickKind::Common.wet_batch(),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1591,7 +1625,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 WOODEN_WATER_CUP,
             ],
             output: crate::brickwork::BrickKind::Refractory.wet_batch(),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1602,12 +1636,12 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 WOODEN_WATER_CUP,
             ],
             output: crate::brickwork::BrickKind::Paving.wet_batch(),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(FiredBrick), One(SievedClay)],
             output: Stack::new(Item::CastingCrucible, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1616,32 +1650,32 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(Item::NativeCopper),
             ],
             output: Stack::new(Item::ChargedCrucible, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(Item::Quicklime), WOODEN_WATER_CUP],
             output: Stack::new(Item::SlakedLime, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(Item::LimeMortar), One(FiredBrick), One(FiredBrick)],
             output: Stack::new(Item::MortaredBricks, 2),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(Leather), One(Leather), One(GrassCord)],
             output: Stack::new(SeedBag, 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[Ingredient::Any(&[Leather, DriedHide]), One(StoneKnife)],
             output: Stack::new(LeatherStrip, 4),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[One(LeatherStrip), One(LeatherStrip), One(GrassCord)],
             output: Stack::new(LeatherMesh, 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1651,7 +1685,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(Stick),
             ],
             output: Stack::new(Waterskin, 1),
-            advanced_bench: true,
+            access: BenchAccess::Table,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1661,27 +1695,27 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(StoneKnife),
             ],
             output: Stack::new(DurableWaterskin, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(Lumber), One(Lumber), One(Stick)],
             output: Stack::new(ManureTray, 1),
-            advanced_bench: true,
+            access: BenchAccess::Table,
         },
         ShapelessRecipe {
             ingredients: &[One(Lumber), One(Lumber), One(Lumber), One(GrassCord)],
             output: Stack::new(TanningVat, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(FiredBrick), One(FiredBrick), One(RefractoryBrick)],
             output: Stack::new(BrickOven, 1),
-            advanced_bench: true,
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(Flint), One(Pebble)],
             output: Stack::new(Igniter, 1),
-            advanced_bench: false,
+            access: BenchAccess::Grid,
         },
     ]
 };
@@ -1711,12 +1745,12 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::Any(&[Item::Carrot, Item::Cucumber, Item::Tomato, Item::Cabbage]),
         ],
         output: Stack::new(Item::FruitPlate, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     ShapelessRecipe {
         ingredients: &[Ingredient::One(Item::FineFlour), WOODEN_WATER_CUP],
         output: Stack::new(Item::WheatDough, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1726,17 +1760,17 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             COOKING_OIL,
         ],
         output: Stack::new(Item::StrawberryPastryDough, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     ShapelessRecipe {
         ingredients: &[Ingredient::One(Item::Bowl), STAPLES, GARDEN, COOKED_PROTEIN],
         output: Stack::new(Item::HomestyleMeal, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     ShapelessRecipe {
         ingredients: &[Ingredient::One(Item::SoyPorridge), STAPLES, GARDEN],
         output: Stack::new(Item::HomestyleMeal, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1745,7 +1779,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::BakedPotato),
         ],
         output: Stack::new(Item::GrainPotatoDough, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1757,7 +1791,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::WhiteMushroom),
         ],
         output: Stack::new(Item::VegetableMushroomMix, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1769,7 +1803,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::BoiledWaterCup),
         ],
         output: Stack::new(Item::RationDough, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1778,7 +1812,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::Bowl),
         ],
         output: Stack::new(Item::GrainPotatoMash, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1788,7 +1822,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::Bowl),
         ],
         output: Stack::new(Item::SweetBeanMash, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1797,7 +1831,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::PeanutOil),
         ],
         output: Stack::new(Item::BeanFlatbreadDough, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1806,7 +1840,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::PeanutOil),
         ],
         output: Stack::new(Item::VegetableCrispDough, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1814,7 +1848,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::ConcentratedFruitPaste),
         ],
         output: Stack::new(Item::JamBread, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1822,7 +1856,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::ConcentratedFruitPaste),
         ],
         output: Stack::new(Item::JamFreshCheese, 1),
-        advanced_bench: false,
+        access: BenchAccess::Grid,
     },
 ];
 
@@ -1898,7 +1932,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b" d ", b"r#r"], Item::FiredBrick, Item::ClayOilLamp, 1).advanced(),
     sample(&[b"#%"], Item::Lumber, Item::Stick, 2),
     sample(&[b"##", b"##"], Item::Lumber, Item::WoodenBox, 1),
-    sample(&[b"p&p", b" p "], Item::Lumber, Item::MealBox, 1).advanced(),
+    sample(&[b"p&p", b" p "], Item::Lumber, Item::MealBox, 1).on_table(),
     sample(
         &[b"| |", b"ppp", b"| |"],
         Item::Lumber,
@@ -2030,7 +2064,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
         1,
     )
     .advanced(),
-    sample(&[b"rrr", b"rcr"], Item::Stone, Item::RoughMasonry, 5).advanced(),
+    sample(&[b"rrr", b"rcr"], Item::Stone, Item::RoughMasonry, 5).on_table(),
     sample(&[b"###", b"#g#"], Item::RoughMasonry, Item::WoodenDamKit, 1).advanced(),
     sample(
         &[b"##&", b"  |", b"  |"],
@@ -2038,7 +2072,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
         Item::StoneScythe,
         1,
     )
-    .advanced(),
+    .on_table(),
     sample(
         &[b"###", b" r "],
         Item::FiredBrick,
@@ -2046,9 +2080,9 @@ const T0_PATTERNS: &[GridRecipe] = &[
         1,
     )
     .advanced(),
-    sample(&[b"r r", b"r r", b"rrr"], Item::Stone, Item::StoneStove, 1).advanced(),
+    sample(&[b"r r", b"r r", b"rrr"], Item::Stone, Item::StoneStove, 1).on_table(),
     sample(&[b"#r#"], Item::FiredBrick, Item::LargeKilnCore, 1).advanced(),
-    sample(&[b"|&|", b"p p"], Item::Lumber, Item::DryingRack, 1).advanced(),
+    sample(&[b"|&|", b"p p"], Item::Lumber, Item::DryingRack, 1).on_table(),
     sample(
         &[b"r#r", b"r r", b" r "],
         Item::FiredBrick,
@@ -2063,7 +2097,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
         1,
     )
     .advanced(),
-    sample(&[b"p p", b"ppp", b"& &"], Item::Lumber, Item::CompostBin, 1).advanced(),
+    sample(&[b"p p", b"ppp", b"& &"], Item::Lumber, Item::CompostBin, 1).on_table(),
     sample(&[b"r@r", b"p|p", b"ppp"], Item::Lumber, Item::WaterMixer, 1).advanced(),
     sample(
         &[b"p&p", b"ppp", b"p&p"],
@@ -2081,8 +2115,8 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"rh"], Item::Stone, Item::Pebble, 2),
     sample(&[b"rc"], Item::Stone, Item::StoneWaymarker, 1),
     sample(&[b"#&", b" |"], Item::CopperToolTip, Item::CopperChisel, 1).advanced(),
-    sample(&[b"#c"], Item::StrippedLog, Item::WoodenFlume, 1).advanced(),
-    sample(&[b"r", b"c"], Item::Stone, Item::BrickMold, 1).advanced(),
+    sample(&[b"#c"], Item::StrippedLog, Item::WoodenFlume, 1).on_table(),
+    sample(&[b"r", b"c"], Item::Stone, Item::BrickMold, 1).on_table(),
 ];
 
 /// Shape displayed for the Stone Age stoneworking orders at the workbench.
@@ -2109,7 +2143,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         let edge = if rule.fits(2) { 2 } else { 3 };
         let grid = rule.grid(edge);
         let duration = stone_age.then(|| work_ticks(rule.output.item));
-        let worksite = rule.advanced_bench.then_some(Item::AdvancedWorkbench);
+        let worksite = rule.access.worksite();
         let mut entry = guide::grid_entry("Crafting", grid, rule.output, worksite, duration);
         entry.method = guide::Method::Crafting;
         if stone_age && rule.output.item == Item::WorkshopShelter {
@@ -2144,7 +2178,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             let is_propagation = WoodSpecies::for_sapling(rule.output.item).is_some();
             let is_thresh = rule.output.item == Item::ChaffedWheat;
             let is_winnow = rule.ingredients == WINNOW_RECIPE.ingredients;
-            let worksite = rule.advanced_bench.then_some(Item::AdvancedWorkbench);
+            let worksite = rule.access.worksite();
             let mut entry = guide::grid_entry(
                 if is_propagation {
                     "扦插制苗"
@@ -2776,7 +2810,7 @@ impl CraftingInventory {
         let shaped = patterns
             .iter()
             .find(|recipe| {
-                station.allows_bench_recipe(recipe.advanced_bench)
+                station.allows_bench_recipe(recipe.access)
                     && recipe.rows.len() == height
                     && recipe.rows[0].len() == width
                     && [false, true].into_iter().any(|mirror| {
@@ -2809,7 +2843,7 @@ impl CraftingInventory {
             T0_SHAPELESS
                 .iter()
                 .find(|recipe| {
-                    station.allows_bench_recipe(recipe.advanced_bench)
+                    station.allows_bench_recipe(recipe.access)
                         && recipe.matches(&self.grid, occupied)
                 })
                 .map(|recipe| recipe.output)
@@ -3741,7 +3775,6 @@ mod tests {
         for item in [
             Item::GrainCabinet,
             Item::KitchenTable,
-            Item::HandSpindle,
             Item::BrickDryerCore,
             Item::WoodenWaterwheel,
             Item::FiberPaper,
@@ -3777,6 +3810,58 @@ mod tests {
                     .is_ok()
             );
         }
+
+        for item in [
+            Item::StoneScythe,
+            Item::Waterskin,
+            Item::ManureTray,
+            Item::StoneStove,
+            Item::DryingRack,
+            Item::MealBox,
+            Item::HandSpindle,
+            Item::CottonThread,
+            Item::WoolYarn,
+            Item::FilterCloth,
+            Item::CompostBin,
+            Item::BrickMold,
+            Item::WoodenFlume,
+            Item::RoughMasonry,
+        ] {
+            let (id, entry) = recipes
+                .iter()
+                .enumerate()
+                .find(|(_, entry)| {
+                    entry.gets(item) && (item != Item::WoodenFlume || entry.uses(Item::StrippedLog))
+                })
+                .unwrap();
+            let pocket = CraftingStation::Player;
+            assert_eq!(entry.transfer_for(pocket), None);
+            for station in [basic, advanced] {
+                assert_eq!(entry.transfer_for(station), Some(id));
+                let mut craft = CraftingInventory::default();
+                craft.begin_stone_age();
+                let mut bag = Inventory::default();
+                for part in entry.grid.unwrap().cells.into_iter().flatten() {
+                    assert_eq!(bag.deposit(part.sample()), 0);
+                }
+                assert!(craft.fill_recipe(&mut bag, pocket, id).is_err());
+                assert!(craft.fill_recipe(&mut bag, station, id).is_ok());
+                assert_eq!(craft.result(pocket), None);
+                assert_eq!(craft.result(station).unwrap().item, item);
+                let order = BenchWork::submit_at(station, &mut craft, true).unwrap();
+                assert_eq!(order.result.item, item);
+            }
+        }
+        let assembled_channel = recipes
+            .iter()
+            .find(|entry| {
+                entry.gets(Item::WoodenFlume)
+                    && entry.uses(Item::Lumber)
+                    && !entry.uses(Item::StrippedLog)
+            })
+            .unwrap();
+        assert_eq!(assembled_channel.transfer_for(basic), None);
+        assert!(assembled_channel.transfer_for(advanced).is_some());
 
         let entry = recipes
             .iter()
