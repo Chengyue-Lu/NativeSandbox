@@ -51,6 +51,7 @@ impl Voxel for Cell {
                 | OUTPUT_BIN
                 | content::WOODEN_BOX
                 | content::GRAIN_CABINET..=content::GRAIN_CABINET_WEST
+                | content::CELLAR_SHELF..=content::CELLAR_SHELF_WEST
                 | content::ADVANCED_WORKBENCH..=content::ADVANCED_WORKBENCH_WEST
                 | content::WOODEN_WATERWHEEL..=content::WOOD_TIMBER_MACHINE_PART_WEST
                 | content::WIDE_WATER_PIPE..=content::WOODEN_DAM_GATE_WEST
@@ -1398,6 +1399,7 @@ fn add_special_geometry(
                         }
                         block if content::oriented_farm_model(block).is_some() => {
                             static CABINET: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static CELLAR_SHELF: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static BENCH: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static AXLE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static MILL: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -1420,6 +1422,7 @@ fn add_special_geometry(
                             let state = content::oriented_farm_model(block).unwrap();
                             let cache = match state {
                                 content::GRAIN_CABINET => &CABINET,
+                                content::CELLAR_SHELF => &CELLAR_SHELF,
                                 content::SHORT_AXLE => &AXLE,
                                 content::WATER_MILL => &MILL,
                                 content::WATER_THRESHER => &THRESHER,
@@ -1459,7 +1462,12 @@ fn add_special_geometry(
                                     }
                                     return model;
                                 }
-                                bound_model_or_box(state, layer, [0.0; 3], [1.0; 3])
+                                let [min, max] = if engine_core::cellar::is_shelf(state) {
+                                    engine_core::cellar::shelf_bounds(state)
+                                } else {
+                                    [[0.0; 3], [1.0; 3]]
+                                };
+                                bound_model_or_box(state, layer, min, max)
                             });
                             let mut facing = block - state;
                             if state == content::WOODEN_WATER_VALVE {

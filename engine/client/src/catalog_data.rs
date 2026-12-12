@@ -135,6 +135,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::StrawBed, "简易草床", "草席 睡眠"),
             (Item::FoldingShelter, "折叠木棚", "营地 避雨 庇护 顶盖"),
             (Item::GrainCabinet, "储粮柜", "农耕 仓储 种子"),
+            (Item::CellarShelf, "窖架", "覆土地窖 食物 仓储"),
             (Item::AdvancedWorkbench, "高级工作台", "木作 工装"),
             (Item::WoodenWaterwheel, "木水轮", "水力 提水 轮毂"),
             (Item::ShortAxle, "短轴", "水力 木轴"),

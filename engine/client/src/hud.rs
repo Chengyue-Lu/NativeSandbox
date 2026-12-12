@@ -421,6 +421,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::CHICKEN_NEST | block::CHICKEN_NEST_WITH_EGG => "鸡窝",
         block::SHELTER_POST..=block::SHELTER_ROOF_LAST => "折叠木棚",
         state if block::is_grain_cabinet(state) => "储粮柜",
+        state if engine_core::cellar::is_shelf(state) => "窖架",
         state if block::is_advanced_workbench(state) => "高级工作台",
         state if engine_core::farmstead::is_waterwheel(state) => "木水轮",
         block::SHORT_AXLE | block::SHORT_AXLE_Z => "短轴",
@@ -826,7 +827,8 @@ impl PackLayout {
             CraftingStation::Player => [352.0, 332.0],
             CraftingStation::WoodenBox(_)
             | CraftingStation::GrainCabinet(_)
-            | CraftingStation::KitchenDrawer(_) => [
+            | CraftingStation::KitchenDrawer(_)
+            | CraftingStation::CellarShelf(_) => [
                 352.0,
                 (Self::storage_tops(station).1 + Self::PLAYER_SLOT + 16) as f32,
             ],
@@ -4073,6 +4075,7 @@ impl Canvas {
                 CraftingStation::WoodenBox(_) => "木盒",
                 CraftingStation::GrainCabinet(_) => "储粮柜",
                 CraftingStation::KitchenDrawer(_) => "厨台抽屉",
+                CraftingStation::CellarShelf(_) => "窖架",
                 CraftingStation::SeedBag(_) => "种子袋  仅存种子",
                 _ => "Chest",
             };

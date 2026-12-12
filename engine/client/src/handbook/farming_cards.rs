@@ -492,11 +492,11 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::Cellar,
                 title: "挖一处覆土地窖",
-                condition: "覆土小室、入口和窖架形成可用的窖藏。",
-                steps: "找一处方便取用的地下位置。做出覆土、入口和架位，从架上查看是否识别为窖藏。",
+                condition: "右键打开一处已成型覆土地窖的窖架。",
+                steps: "给小室盖上土。入口上下留两格，用实心门框围边，在下格安木栅栏门。窖架会提示缺少的条件。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::Dirt],
+                proof: Proof::Cellar,
+                items: &[Item::CellarShelf, Item::Dirt, Item::FenceGate],
             },
             Card {
                 id: NodeId::Preserve,

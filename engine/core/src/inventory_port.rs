@@ -71,6 +71,8 @@ pub struct OutputBin {
     grain_cabinet: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     kitchen_drawer: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cellar_shelf: bool,
     #[serde(
         default,
         rename = "ingots",
@@ -93,6 +95,7 @@ impl OutputBin {
             wooden_box: false,
             grain_cabinet: false,
             kitchen_drawer: false,
+            cellar_shelf: false,
             legacy_ingots: 0,
             slots: [None; 27],
             cooldown: 0,
@@ -122,6 +125,17 @@ impl OutputBin {
         }
     }
 
+    pub(crate) fn cellar_shelf(position: BlockPosition, facing: BinFacing) -> Self {
+        Self {
+            cellar_shelf: true,
+            ..Self::new(position, facing)
+        }
+    }
+
+    pub fn is_cellar_shelf(&self) -> bool {
+        self.cellar_shelf
+    }
+
     pub fn is_kitchen_drawer(&self) -> bool {
         self.kitchen_drawer
     }
@@ -144,6 +158,8 @@ impl OutputBin {
                 open: self.lid.open,
             }
             .state(crate::HorizontalFacing::ALL[self.facing as usize])
+        } else if self.cellar_shelf {
+            crate::content::CELLAR_SHELF + self.facing as crate::BlockState
         } else {
             crate::content::OUTPUT_BIN
         }
@@ -217,6 +233,7 @@ impl OutputBin {
             && !self.wooden_box
             && !self.grain_cabinet
             && !self.kitchen_drawer
+            && !self.cellar_shelf
             && let Some(above) = self.position.checked_offset([0, 1, 0])
             && match world.sample(above) {
                 BlockSample::Resident(state) => state != HOPPER && is_solid(state),
@@ -235,7 +252,10 @@ impl OutputBin {
     }
 
     pub(crate) fn valid(&self, tick: u64) -> bool {
-        u8::from(self.wooden_box) + u8::from(self.grain_cabinet) + u8::from(self.kitchen_drawer)
+        u8::from(self.wooden_box)
+            + u8::from(self.grain_cabinet)
+            + u8::from(self.kitchen_drawer)
+            + u8::from(self.cellar_shelf)
             <= 1
             && self.slots[self.slots().len()..].iter().all(Option::is_none)
             && self
@@ -274,7 +294,7 @@ impl OutputBin {
     }
 
     pub(crate) fn tick(&mut self, furnaces: &mut [Furnace], rules: SmeltingRules) {
-        if self.wooden_box {
+        if self.wooden_box || self.cellar_shelf {
             return;
         }
         self.cooldown = self.cooldown.saturating_sub(1);

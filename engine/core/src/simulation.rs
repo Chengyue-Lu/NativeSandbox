@@ -190,6 +190,7 @@ pub struct World<S> {
     edited: Option<BTreeSet<SectionPosition>>,
     finite_water: Option<FiniteWater>,
     pipe_revision: u64,
+    cellars: crate::cellar::SurveyCache,
 }
 
 impl<S: SectionStorage> World<S> {
@@ -209,6 +210,7 @@ impl<S: SectionStorage> World<S> {
             edited: None,
             finite_water: None,
             pipe_revision: 0,
+            cellars: Default::default(),
         }
     }
 
@@ -232,6 +234,7 @@ impl<S: SectionStorage> World<S> {
             edited: None,
             finite_water: None,
             pipe_revision: 0,
+            cellars: Default::default(),
         })
     }
 
@@ -250,6 +253,7 @@ impl<S: SectionStorage> World<S> {
             && let std::collections::btree_map::Entry::Vacant(entry) = self.sections.entry(position)
         {
             entry.insert(WorldSection::generated(storage));
+            self.cellars.invalidate();
             self.pipe_revision = self.pipe_revision.wrapping_add(1);
             true
         } else {
@@ -259,12 +263,17 @@ impl<S: SectionStorage> World<S> {
 
     pub(crate) fn remove_section(&mut self, position: SectionPosition) {
         if self.sections.remove(&position).is_some() {
+            self.cellars.invalidate();
             self.pipe_revision = self.pipe_revision.wrapping_add(1);
         }
     }
 
     pub(crate) fn pipe_revision(&self) -> u64 {
         self.pipe_revision
+    }
+
+    pub fn cellar_survey(&self, shelf: BlockPosition) -> crate::cellar::Survey {
+        self.cellars.get(self, shelf)
     }
 
     pub fn bounds(&self) -> Option<WorldBounds> {
@@ -513,6 +522,7 @@ impl<S: SectionStorage> World<S> {
 
         let mut dirty = BTreeSet::new();
         let mut water_topology_changed = false;
+        let mut cellar_changed = false;
         for edit in edits {
             let (section, index) = edit.position.split();
             let storage = self
@@ -524,6 +534,11 @@ impl<S: SectionStorage> World<S> {
                 continue;
             }
             water_topology_changed |= (before == AIR) != (edit.state == AIR);
+            if self.cellars.is_cached() {
+                cellar_changed |= crate::cellar::shell(before) != crate::cellar::shell(edit.state)
+                    || (before == AIR) != (edit.state == AIR)
+                    || crate::cellar::is_shelf(before) != crate::cellar::is_shelf(edit.state);
+            }
             if crate::farmstead::irrigation::is_network_cell(before)
                 || crate::farmstead::irrigation::is_network_cell(edit.state)
             {
@@ -547,6 +562,9 @@ impl<S: SectionStorage> World<S> {
                     dirty.insert(neighbor);
                 }
             }
+        }
+        if cellar_changed {
+            self.cellars.invalidate();
         }
         if water_topology_changed && let Some(water) = &mut self.finite_water {
             water.terrain_changed();

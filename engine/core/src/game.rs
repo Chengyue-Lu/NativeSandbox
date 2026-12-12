@@ -1547,7 +1547,7 @@ impl Game {
                     OUTPUT_BIN | WOODEN_BOX | GRAIN_CABINET..=GRAIN_CABINET_WEST => {
                         bin_blocks.insert(position);
                     }
-                    state if crate::kitchen::is_drawer(state) => {
+                    state if crate::kitchen::is_drawer(state) || crate::cellar::is_shelf(state) => {
                         bin_blocks.insert(position);
                     }
                     state if crate::kitchen::is_kitchen(state) => {

@@ -307,6 +307,12 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             });
         }
     }
+    if crate::cellar::is_shelf(state) {
+        view.text(game.world().cellar_survey(at).label());
+        if expanded {
+            view.text("右键打开窖架");
+        }
+    }
     if state == content::DRYING_RACK {
         let seed = mode.map(|mode| mode.seed()).unwrap_or(1122);
         let (_, humidity) = crate::environment::air_conditions(seed, game.tick(), at, false);

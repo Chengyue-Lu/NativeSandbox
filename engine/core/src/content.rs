@@ -292,8 +292,10 @@ pub const WATER_MIXER_WEST: BlockState = WATER_MIXER + 3;
 pub const FERTILIZER_VAT: BlockState = WATER_MIXER_WEST + 1;
 pub const FERTILIZER_VAT_LAST: BlockState = FERTILIZER_VAT + 7;
 pub const DRYING_RACK: BlockState = FERTILIZER_VAT_LAST + 1;
+pub const CELLAR_SHELF: BlockState = DRYING_RACK + 1;
+pub const CELLAR_SHELF_WEST: BlockState = CELLAR_SHELF + 3;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == DRYING_RACK);
+const _: () = assert!(LAST_BLOCK == CELLAR_SHELF_WEST);
 
 pub const fn is_stone_stove(state: BlockState) -> bool {
     matches!(state, STONE_STOVE..=STOVE_LAST)
@@ -334,6 +336,8 @@ pub const fn is_advanced_workbench(state: BlockState) -> bool {
 pub const fn oriented_farm_model(state: BlockState) -> Option<BlockState> {
     if is_grain_cabinet(state) {
         Some(GRAIN_CABINET)
+    } else if crate::cellar::is_shelf(state) {
+        Some(CELLAR_SHELF)
     } else if is_advanced_workbench(state) {
         Some(ADVANCED_WORKBENCH)
     } else if matches!(state, SHORT_AXLE | SHORT_AXLE_Z) {
@@ -879,6 +883,10 @@ const NAMES: &[&str] = &[
     "sandbox:fertilizer_vat_yz",
     "sandbox:fertilizer_vat_xyz",
     "sandbox:drying_rack",
+    "sandbox:cellar_shelf",
+    "sandbox:cellar_shelf_east",
+    "sandbox:cellar_shelf_south",
+    "sandbox:cellar_shelf_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1088,6 +1096,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
             [15.0 / 16.0, vertical_bounds(state)[1], 13.0 / 16.0],
         ],
         CHICKEN_NEST | CHICKEN_NEST_WITH_EGG => CHICKEN_NEST_BOUNDS,
+        CELLAR_SHELF..=CELLAR_SHELF_WEST => crate::cellar::shelf_bounds(state),
         DRYING_RACK => [
             [1.0 / 16.0, 0.0, 2.0 / 16.0],
             [15.0 / 16.0, vertical_bounds(state)[1], 14.0 / 16.0],
@@ -1550,6 +1559,7 @@ items! {
     WaterMixer => ("sandbox:water_mixer", Workstation),
     FertilizerVat => ("sandbox:fertilizer_vat", Container),
     DryingRack => ("sandbox:drying_rack", Workstation),
+    CellarShelf => ("sandbox:cellar_shelf", Container),
     DriedVegetables => ("sandbox:dried_vegetables", Food),
 }
 
@@ -1774,6 +1784,7 @@ impl Item {
             Self::WaterMixer => "Water-powered mixer",
             Self::FertilizerVat => "Fertilizer vat",
             Self::DryingRack => "Drying rack",
+            Self::CellarShelf => "Cellar shelf",
             Self::DriedVegetables => "Dried vegetables",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
@@ -1935,6 +1946,7 @@ impl Item {
             Self::WaterMixer => Some(WATER_MIXER),
             Self::FertilizerVat => Some(FERTILIZER_VAT),
             Self::DryingRack => Some(DRYING_RACK),
+            Self::CellarShelf => Some(CELLAR_SHELF),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),

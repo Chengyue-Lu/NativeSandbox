@@ -562,6 +562,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_dried_food: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_cellar_shelf: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pen: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_tool: Option<BlockPosition>,
@@ -3060,6 +3062,15 @@ impl Survival {
                             position: at,
                             cue: SoundCue::Chest { open: true },
                         });
+                    }
+                    if self.bins[index].is_cellar_shelf()
+                        && self.crafting.is_stone_age()
+                        && matches!(
+                            world.cellar_survey(at),
+                            crate::cellar::Survey::Formed { .. }
+                        )
+                    {
+                        self.stone_age_progress.first_cellar_shelf.get_or_insert(at);
                     }
                     Outcome::ChestOpened(at)
                 }
@@ -5899,7 +5910,10 @@ impl Survival {
             let [x, _, z] = player.direction();
             let along_z = hit.face[2] != 0 || (hit.face[0] == 0 && z.abs() >= x.abs());
             held.block().expect("placeable farm equipment") + u32::from(along_z)
-        } else if matches!(held.item, Item::GrainCabinet | Item::AdvancedWorkbench) {
+        } else if matches!(
+            held.item,
+            Item::GrainCabinet | Item::AdvancedWorkbench | Item::CellarShelf
+        ) {
             if hit.face != [0, 1, 0]
                 || !world.block(hit.block).is_some_and(|floor| {
                     is_solid(floor) && crate::content::vertical_bounds(floor)[1] == 1.0
@@ -5979,7 +5993,9 @@ impl Survival {
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(parts[0]);
         }
-        let touches_player = if state == WOODEN_BOX {
+        let touches_player = if crate::cellar::is_shelf(state) {
+            player.overlaps_shape(position, crate::cellar::shelf_bounds(state))
+        } else if state == WOODEN_BOX {
             player.overlaps_shape(position, crate::content::WOODEN_BOX_BOUNDS)
         } else {
             player.overlaps(position)
@@ -6013,7 +6029,10 @@ impl Survival {
             || state == crate::content::CERAMIC_JAR
             || state == crate::content::SIEVE_FRAME
             || held.item == Item::KilnCore
-            || matches!(held.item, Item::StoneStove | Item::DryingRack)
+            || matches!(
+                held.item,
+                Item::StoneStove | Item::DryingRack | Item::CellarShelf
+            )
             || crate::content::waymarker_direction(state).is_some()
             || wood_pile)
             && !offset(position, -1)
@@ -6141,11 +6160,15 @@ impl Survival {
             }
             OUTPUT_BIN
             | WOODEN_BOX
+            | crate::content::CELLAR_SHELF..=crate::content::CELLAR_SHELF_WEST
             | crate::content::GRAIN_CABINET..=crate::content::GRAIN_CABINET_WEST => {
                 let at = self.bins.partition_point(|entry| entry.position < position);
                 let facing = BinFacing::toward_player(player.direction());
                 let bin = match state {
                     WOODEN_BOX => OutputBin::wooden_box(position, facing),
+                    state if crate::cellar::is_shelf(state) => {
+                        OutputBin::cellar_shelf(position, facing)
+                    }
                     state if crate::content::is_grain_cabinet(state) => {
                         OutputBin::grain_cabinet(position, facing)
                     }
@@ -7677,6 +7700,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         WOODEN_BOX => Item::WoodenBox,
         state if crate::content::is_grain_cabinet(state) => Item::GrainCabinet,
         crate::content::DRYING_RACK => Item::DryingRack,
+        state if crate::cellar::is_shelf(state) => Item::CellarShelf,
         state if crate::content::is_advanced_workbench(state) => Item::AdvancedWorkbench,
         state if crate::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
         crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z => Item::ShortAxle,

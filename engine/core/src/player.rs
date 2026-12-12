@@ -585,6 +585,9 @@ impl Player {
             BlockSample::Resident(state) if crate::shelter::is_part(state) => {
                 crate::shelter::boxes(state).any(|bounds| self.overlaps_shape(block, bounds))
             }
+            BlockSample::Resident(state) if crate::cellar::is_shelf(state) => {
+                self.overlaps_shape(block, crate::cellar::shelf_bounds(state))
+            }
             BlockSample::Resident(crate::content::WOODEN_BOX) => {
                 self.overlaps_shape(block, crate::content::WOODEN_BOX_BOUNDS)
             }

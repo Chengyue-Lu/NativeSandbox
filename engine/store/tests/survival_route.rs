@@ -7463,6 +7463,132 @@ fn stack_uses_the_registry_id_and_nested_attributes_without_losing_old_data() {
 }
 
 #[test]
+fn cellar_shelf_recognizes_the_room_and_preserves_actual_inventory() {
+    use engine_core::{
+        cellar::Survey,
+        content::{CELLAR_SHELF, DIRT, GATE_X, Stack},
+    };
+
+    let act = |game: &mut Game, event| {
+        game.step(Motion::default(), &[Action::Survival(event)])
+            .outcomes[0]
+            .clone()
+    };
+    let shelf = BlockPosition([6, 1, 6]);
+    let gate = BlockPosition([7, 1, 4]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.tick = 5400;
+    fixture.player.feet = [6.5, 1.0, 8.25];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    let mut block = |at: [i32; 3], state| {
+        blocks[BlockPosition(at).split().1.offset()] = state;
+    };
+    for x in 4..=10 {
+        for z in 4..=10 {
+            for y in 0..=3 {
+                if [0, 3].contains(&y) || [4, 10].contains(&x) || [4, 10].contains(&z) {
+                    block([x, y, z], DIRT);
+                }
+            }
+        }
+    }
+    block(gate.0, GATE_X);
+    block([7, 2, 4], AIR);
+    fixture.sections.insert(shelf.split().0, blocks);
+
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, count) in [(Item::CellarShelf, 1), (Item::Beef, 3), (Item::Stone, 1)] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    }
+    aim_at(&mut game, [6, 0, 6]);
+    let place = slot(&game, Item::CellarShelf);
+    action(&mut game, SurvivalAction::Place(place), "Block placed");
+    let state = game.world().block(shelf).unwrap();
+    assert!(engine_core::cellar::is_shelf(state));
+    assert_ne!(state, CELLAR_SHELF);
+    assert_eq!(
+        game.world().cellar_survey(shelf),
+        Survey::Formed { entrance: gate }
+    );
+    aim_at(&mut game, shelf.0);
+    assert_eq!(
+        act(&mut game, SurvivalAction::OpenChest(shelf)),
+        Outcome::ChestOpened(shelf)
+    );
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_cellar_shelf,
+        Some(shelf)
+    );
+
+    let station = CraftingStation::CellarShelf(shelf);
+    let beef = slot(&game, Item::Beef);
+    let stone = slot(&game, Item::Stone);
+    let put = |slot| SurvivalAction::Inventory {
+        station,
+        action: SlotAction::Quick(InventorySlot::Bag(slot)),
+    };
+    action(&mut game, put(stone), "窖架用来存食物");
+    assert_eq!(count(&game, Item::Stone), 1);
+    action(&mut game, put(beef), "");
+    assert_eq!(count(&game, Item::Beef), 0);
+    let stock = |game: &Game| game.survival().unwrap().output_bin(shelf).unwrap().slots()[0];
+    assert_eq!(stock(&game), Some(Stack::new(Item::Beef, 3)));
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(stock(&game), Some(Stack::new(Item::Beef, 3)));
+    assert_eq!(
+        game.world().cellar_survey(shelf),
+        Survey::Formed { entrance: gate }
+    );
+
+    let close = SurvivalAction::CloseChest(shelf);
+    act(&mut game, close);
+    let hole = [6, 3, 8];
+    aim_at(&mut game, hole);
+    act(&mut game, SurvivalAction::Mine(BAG_SIZE - 1));
+    assert_eq!(game.world().block(BlockPosition(hole)), Some(AIR));
+    assert!(!matches!(
+        game.world().cellar_survey(shelf),
+        Survey::Formed { .. }
+    ));
+    assert_eq!(stock(&game), Some(Stack::new(Item::Beef, 3)));
+
+    aim_at(&mut game, shelf.0);
+    assert_eq!(
+        act(&mut game, SurvivalAction::OpenChest(shelf)),
+        Outcome::ChestOpened(shelf)
+    );
+    action(
+        &mut game,
+        SurvivalAction::Inventory {
+            station,
+            action: SlotAction::Quick(InventorySlot::Chest(0)),
+        },
+        "",
+    );
+    assert_eq!(stock(&game), None);
+    assert_eq!(count(&game, Item::Beef), 3);
+}
+
+#[test]
 fn drying_rack_keeps_progress_and_gives_one_collectible_batch() {
     use engine_core::content::{CRAFTING_TABLE, DIRT, DRYING_RACK};
 

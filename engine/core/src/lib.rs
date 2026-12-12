@@ -1,4 +1,7 @@
+#![recursion_limit = "256"]
+
 mod camp;
+pub mod cellar;
 mod ceramics;
 mod charcoal;
 pub mod content;

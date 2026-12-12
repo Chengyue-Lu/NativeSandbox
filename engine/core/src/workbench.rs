@@ -26,6 +26,7 @@ pub enum CraftingStation {
     WoodenBox(BlockPosition),
     GrainCabinet(BlockPosition),
     KitchenDrawer(BlockPosition),
+    CellarShelf(BlockPosition),
     SeedBag(NonZeroU64),
     Furnace(BlockPosition),
     Kiln(BlockPosition),
@@ -65,6 +66,7 @@ impl CraftingStation {
         match state {
             crate::content::OUTPUT_BIN => Some(Self::Chest(at)),
             crate::content::WOODEN_BOX => Some(Self::WoodenBox(at)),
+            state if crate::cellar::is_shelf(state) => Some(Self::CellarShelf(at)),
             state if crate::content::is_grain_cabinet(state) => Some(Self::GrainCabinet(at)),
             state if crate::kitchen::is_drawer(state) => Some(Self::KitchenDrawer(at)),
             _ => None,
@@ -76,7 +78,8 @@ impl CraftingStation {
             Self::Chest(at)
             | Self::WoodenBox(at)
             | Self::GrainCabinet(at)
-            | Self::KitchenDrawer(at) => Some(at),
+            | Self::KitchenDrawer(at)
+            | Self::CellarShelf(at) => Some(at),
             _ => None,
         }
     }
@@ -85,7 +88,7 @@ impl CraftingStation {
         match self {
             Self::Chest(_) => 3,
             Self::WoodenBox(_) | Self::KitchenDrawer(_) => 1,
-            Self::GrainCabinet(_) => 2,
+            Self::GrainCabinet(_) | Self::CellarShelf(_) => 2,
             Self::SeedBag(_) => SEED_BAG_ROWS,
             _ => 0,
         }
@@ -95,6 +98,7 @@ impl CraftingStation {
         match self {
             Self::SeedBag(_) => item == Item::Seeds,
             Self::KitchenDrawer(_) => crate::kitchen::stores(item),
+            Self::CellarShelf(_) => crate::cellar::stores(item),
             Self::GrainCabinet(_) => {
                 matches!(item, Item::Seeds | Item::DriedVegetables)
                     || crate::CropKind::ALL
@@ -110,6 +114,7 @@ impl CraftingStation {
             Self::SeedBag(_) => "种子袋只能装种子",
             Self::GrainCabinet(_) => "储粮柜可存种子和农产",
             Self::KitchenDrawer(_) => "厨台抽屉可存食材和器具",
+            Self::CellarShelf(_) => "窖架用来存食物",
             _ => "这个格位无法存入该物品",
         }
     }
@@ -126,6 +131,7 @@ impl CraftingStation {
             | Self::WoodenBox(_)
             | Self::GrainCabinet(_)
             | Self::KitchenDrawer(_)
+            | Self::CellarShelf(_)
             | Self::Furnace(_)
             | Self::Kiln(_)
             | Self::SeedBag(_) => 0,
@@ -948,6 +954,12 @@ const T0_PATTERNS: &[GridRecipe] = &[
     ),
     sample(&[b"#%"], Item::Lumber, Item::Stick, 2),
     sample(&[b"##", b"##"], Item::Lumber, Item::WoodenBox, 1),
+    sample(
+        &[b"| |", b"ppp", b"| |"],
+        Item::Lumber,
+        Item::CellarShelf,
+        1,
+    ),
     sample(
         &[b"p&p", b"p p", b"ppp"],
         Item::Lumber,

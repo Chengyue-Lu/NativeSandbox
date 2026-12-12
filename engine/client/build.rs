@@ -69,6 +69,7 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::WATER_MIXER,
     engine_core::content::FERTILIZER_VAT,
     engine_core::content::DRYING_RACK,
+    engine_core::content::CELLAR_SHELF,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
     Item::KilnCore,

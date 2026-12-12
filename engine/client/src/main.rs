@@ -2852,6 +2852,7 @@ impl App {
             state if let Some(item) = trough_item(state) => item,
             state if is_chicken_nest(state) => Item::ChickenNest,
             DRYING_RACK => Item::DryingRack,
+            state if engine_core::cellar::is_shelf(state) => Item::CellarShelf,
             state if let Some(item) = engine_core::content::carcass_item(state) => item,
             engine_core::content::SIEVE_FRAME | engine_core::content::SIEVE => Item::SieveFrame,
             CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_COVER | CHARCOAL_EXPOSED => Item::Charcoal,
@@ -4361,6 +4362,7 @@ fn choose_use(
                     ..=engine_core::content::WOOD_TIMBER_MACHINE_PART_WEST
                 | OUTPUT_BIN
                 | WOODEN_BOX
+                | engine_core::content::CELLAR_SHELF..=engine_core::content::CELLAR_SHELF_WEST
                 | engine_core::content::GRAIN_CABINET..=engine_core::content::GRAIN_CABINET_WEST
                 | FURNACE
                 | MODULE_SMELTER
