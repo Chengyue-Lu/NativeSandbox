@@ -95,6 +95,15 @@ impl AnimalKind {
         }
     }
 
+    pub(crate) fn fat(self) -> Option<Stack> {
+        let count = match self {
+            Self::Cow | Self::Pig => 2,
+            Self::Sheep => 1,
+            Self::Chicken | Self::Fish => return None,
+        };
+        Some(Stack::new(Item::RawAnimalFat, count))
+    }
+
     pub(crate) fn harvest(self, stone_age: bool) -> [Option<Stack>; 3] {
         let (meat, t0_count, cut) = match self {
             Self::Cow => (Item::Beef, 12, Some(Stack::new(Item::RawBeefSteak, 4))),

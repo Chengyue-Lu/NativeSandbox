@@ -130,10 +130,104 @@ fn an_independent_workshop_shelter_places_as_one_body_and_stays_passable() {
         Some(corner)
     );
 
+    let lamp = top.checked_offset([0, -1, 0]).unwrap();
+    let stove = at(9, 1, 9);
+    for item in [
+        Item::ClayOilLamp,
+        Item::StoneStove,
+        Item::CeramicPot,
+        Item::RawAnimalFat,
+        Item::Log,
+        Item::Bark,
+        Item::FireDrill,
+        Item::Cup,
+    ] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count: 1,
+            })],
+        );
+    }
+    let mut scene = game.snapshot();
+    scene.player.feet = [9.5, 2.35, 9.5];
+    scene.player.yaw = 0.0;
+    scene.player.pitch = -1.55;
+    scene.player.vertical_speed = 0.0;
+    game = Game::restore(scene).unwrap();
+    assert_eq!(game.aim().unwrap().block, at(9, 0, 9));
+    let held = slot(&game, Item::StoneStove);
+    action(&mut game, SurvivalAction::Place(held), "Block placed");
+    aim_at(&mut game, stove.0);
+    let use_station = |game: &mut Game, station: BlockPosition, item, expected| {
+        aim_at(game, station.0);
+        let held = slot(game, item);
+        action(game, SurvivalAction::Load(held), expected);
+    };
+    use_station(&mut game, stove, Item::CeramicPot, "Cooking pot mounted");
+    use_station(&mut game, stove, Item::RawAnimalFat, "动物脂肪已放进陶锅");
+    use_station(&mut game, stove, Item::Cup, "The vessel is empty");
+    use_station(&mut game, stove, Item::Log, "Campfire fuel added");
+    use_station(&mut game, stove, Item::Bark, "Campfire tinder added");
+    use_station(&mut game, stove, Item::FireDrill, "Campfire lit");
+    advance(&mut game, 620);
+    aim_at(&mut game, stove.0);
+    use_station(&mut game, stove, Item::Cup, "已用木杯取出动物油");
+    assert_eq!(count(&game, Item::RenderedAnimalOil), 1);
+
+    let mut scene = game.snapshot();
+    scene.player.feet = [8.5, 1.0, 8.5];
+    scene.player.yaw = 0.0;
+    scene.player.pitch = 1.55;
+    scene.player.vertical_speed = 0.0;
+    game = Game::restore(scene).unwrap();
+    assert_eq!(game.aim().unwrap().block, top);
+    assert_eq!(game.aim().unwrap().face, [0, -1, 0]);
+    let held = slot(&game, Item::ClayOilLamp);
+    action(&mut game, SurvivalAction::Place(held), "Block placed");
+    assert!(
+        engine_core::lamp::LampState::for_block(game.world().block(lamp).unwrap())
+            .unwrap()
+            .hanging
+    );
+    aim_at(&mut game, lamp.0);
+    use_station(
+        &mut game,
+        lamp,
+        Item::RenderedAnimalOil,
+        "已加灯油并返还木杯",
+    );
+    assert_eq!(game.survival().unwrap().oil_lamp_seconds(lamp), Some(300));
+    assert_eq!(count(&game, Item::Cup), 1);
+    use_station(&mut game, lamp, Item::FireDrill, "陶油灯已点燃");
+    let lit = game.world().block(lamp).unwrap();
+    assert_eq!(engine_core::lighting::emission(lit, false), 10);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_rendered_animal_oil,
+        Some(stove)
+    );
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_lit_oil_lamp,
+        Some(lamp)
+    );
+
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
     store.save(&game).unwrap();
     let mut reopened = store.load().unwrap().unwrap();
+    assert_eq!(reopened.world().block(lamp), Some(lit));
+    let oil = reopened.survival().unwrap().oil_lamp_seconds(lamp).unwrap();
+    advance(&mut reopened, 21);
+    assert!(reopened.survival().unwrap().oil_lamp_seconds(lamp).unwrap() < oil);
     aim_at(&mut reopened, corner.0);
     action(
         &mut reopened,
@@ -165,6 +259,15 @@ fn an_independent_workshop_shelter_places_as_one_body_and_stays_passable() {
             .world()
             .block(corner.checked_offset(offset).unwrap())
             == Some(AIR)
+    }));
+    advance(&mut reopened, 20);
+    assert_eq!(reopened.world().block(lamp), Some(AIR));
+    assert!(reopened.survival().unwrap().drops().iter().any(|drop| {
+        drop.stack.item == Item::ClayOilLamp
+            && drop.stack.details().any(|detail| matches!(
+                detail,
+                engine_core::content::ItemDetail::Quantity { current, .. } if current > 0 && current < 300
+            ))
     }));
     assert_eq!(WORKSHOP_SHELTER_LAST - WORKSHOP_SHELTER_POST + 1, 48);
 }

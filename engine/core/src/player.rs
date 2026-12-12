@@ -756,6 +756,7 @@ impl Player {
                 BlockSample::Resident(state)
                     if crate::fence::is_fence(state)
                         || crate::shelter::is_part(state)
+                        || crate::lamp::is_lamp(state)
                         || crate::kitchen::is_kitchen(state) =>
                 {
                     let local = std::array::from_fn(|axis| origin[axis] - cell[axis] as f32);
@@ -763,6 +764,7 @@ impl Player {
                     let shapes = crate::fence::boxes(world, block, state, false)
                         .filter(|_| fence)
                         .chain(crate::shelter::boxes(state))
+                        .chain(crate::lamp::LampState::for_block(state).map(|lamp| lamp.bounds()))
                         .chain(crate::kitchen::selection_boxes(state));
                     if let Some((_, hit)) = shapes
                         .filter_map(|selection @ [min, max]| {

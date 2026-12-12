@@ -323,8 +323,12 @@ pub const LARGE_GRAIN_JAR_OPEN: BlockState = LARGE_GRAIN_JAR + 1;
 pub const WORKSHOP_SHELTER_POST: BlockState = LARGE_GRAIN_JAR_OPEN + 1;
 pub const WORKSHOP_SHELTER_ROOF: BlockState = WORKSHOP_SHELTER_POST + 12;
 pub const WORKSHOP_SHELTER_LAST: BlockState = WORKSHOP_SHELTER_ROOF + 35;
+pub const CLAY_OIL_LAMP: BlockState = WORKSHOP_SHELTER_LAST + 1;
+pub const CLAY_OIL_LAMP_HANGING: BlockState = CLAY_OIL_LAMP + 4;
+pub const CLAY_OIL_LAMP_LIT: BlockState = CLAY_OIL_LAMP + 8;
+pub const CLAY_OIL_LAMP_LAST: BlockState = CLAY_OIL_LAMP + 15;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == WORKSHOP_SHELTER_LAST);
+const _: () = assert!(LAST_BLOCK == CLAY_OIL_LAMP_LAST);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -1042,6 +1046,22 @@ const NAMES: &[&str] = &[
     "sandbox:workshop_shelter_roof_4_6",
     "sandbox:workshop_shelter_roof_5_6",
     "sandbox:workshop_shelter_roof_6_6",
+    "sandbox:clay_oil_lamp",
+    "sandbox:clay_oil_lamp_east",
+    "sandbox:clay_oil_lamp_south",
+    "sandbox:clay_oil_lamp_west",
+    "sandbox:clay_oil_lamp_hanging",
+    "sandbox:clay_oil_lamp_hanging_east",
+    "sandbox:clay_oil_lamp_hanging_south",
+    "sandbox:clay_oil_lamp_hanging_west",
+    "sandbox:clay_oil_lamp_lit",
+    "sandbox:clay_oil_lamp_lit_east",
+    "sandbox:clay_oil_lamp_lit_south",
+    "sandbox:clay_oil_lamp_lit_west",
+    "sandbox:clay_oil_lamp_hanging_lit",
+    "sandbox:clay_oil_lamp_hanging_lit_east",
+    "sandbox:clay_oil_lamp_hanging_lit_south",
+    "sandbox:clay_oil_lamp_hanging_lit_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1118,6 +1138,7 @@ pub fn is_plant(state: BlockState) -> bool {
 pub fn is_solid(state: BlockState) -> bool {
     !matches!(state, AIR | FIRE | SEA_PICKLE | TORCH)
         && !is_plant(state)
+        && !crate::lamp::is_lamp(state)
         && !is_clay_blank(state)
         && !is_brick_mold(state)
         && (!is_campfire(state) || is_stone_stove(state))
@@ -1705,6 +1726,9 @@ items! {
     ChickenNest => ("sandbox:chicken_nest", Workstation),
     FoldingShelter => ("sandbox:folding_shelter", Building),
     WorkshopShelter => ("sandbox:workshop_shelter", Building),
+    ClayOilLamp => ("sandbox:clay_oil_lamp", Building),
+    RawAnimalFat => ("sandbox:raw_animal_fat", Material),
+    RenderedAnimalOil => ("sandbox:rendered_animal_oil", Material),
     GrainCabinet => ("sandbox:grain_cabinet", Container),
     AdvancedWorkbench => ("sandbox:advanced_workbench", Workstation),
     WoodenWaterwheel => ("sandbox:wooden_waterwheel", Workstation),
@@ -1951,6 +1975,9 @@ impl Item {
             Self::ChickenNest => "Chicken nest",
             Self::FoldingShelter => "Folding shelter",
             Self::WorkshopShelter => "Tall workshop shelter",
+            Self::ClayOilLamp => "Clay oil lamp",
+            Self::RawAnimalFat => "Raw animal fat",
+            Self::RenderedAnimalOil => "Rendered animal oil",
             Self::GrainCabinet => "Grain cabinet",
             Self::AdvancedWorkbench => "Advanced workbench",
             Self::WoodenWaterwheel => "Wooden waterwheel",
@@ -2152,6 +2179,7 @@ impl Item {
             Self::ChickenNest => Some(CHICKEN_NEST),
             Self::FoldingShelter => Some(SHELTER_POST),
             Self::WorkshopShelter => Some(WORKSHOP_SHELTER_POST),
+            Self::ClayOilLamp => Some(CLAY_OIL_LAMP),
             Self::GrainCabinet => Some(GRAIN_CABINET),
             Self::AdvancedWorkbench => Some(ADVANCED_WORKBENCH),
             Self::WoodenWaterwheel => Some(WOODEN_WATERWHEEL),
@@ -2224,7 +2252,11 @@ impl Item {
     pub fn capacity(self) -> u16 {
         match self {
             Self::Bucket | Self::Snowball => 16,
-            Self::WoodenBucket | Self::FeedTrough | Self::WaterTrough | Self::BrickMold => 1,
+            Self::WoodenBucket
+            | Self::FeedTrough
+            | Self::WaterTrough
+            | Self::BrickMold
+            | Self::ClayOilLamp => 1,
             Self::WaterBucket
             | Self::CeramicJar
             | Self::Waterskin
@@ -2505,6 +2537,8 @@ pub struct ItemAttributes {
     mold: Option<crate::brickwork::MoldBatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     food_batch: Option<crate::food_freshness::BatchSlice>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    lamp_oil: u16,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2623,6 +2657,11 @@ impl Stack {
                 .map(|(remaining, maximum)| ItemDetail::Durability { remaining, maximum }),
             self.wood_species().map(ItemDetail::Wood),
             self.brick_kind().map(ItemDetail::BrickKind),
+            (self.item == Item::ClayOilLamp).then_some(ItemDetail::Quantity {
+                label: "灯油余时（秒）",
+                current: self.lamp_oil(),
+                maximum: crate::lamp::CAPACITY_SECONDS,
+            }),
             self.mold_batch().map(|batch| ItemDetail::Quantity {
                 label: "石模装量",
                 current: u16::from(batch.count),
@@ -2691,6 +2730,7 @@ impl Stack {
                 },
                 mold: None,
                 food_batch: None,
+                lamp_oil: 0,
             },
         }
     }
@@ -2874,14 +2914,18 @@ impl Stack {
     }
 
     pub(crate) fn valid(self) -> bool {
-        self.attributes.seed_line.is_none_or(|line| {
-            line.valid()
-                && ((self.item == Item::Seeds && line.crop.planting_item() == Item::Seeds)
-                    || self.item.produce_line_crop() == Some(line.crop))
-        }) && self
-            .attributes
-            .sheaf_yield
-            .is_none_or(|yield_| self.item == Item::WheatSheaf && yield_.valid())
+        (self.attributes.lamp_oil == 0
+            || self.item == Item::ClayOilLamp
+                && self.attributes.lamp_oil <= crate::lamp::CAPACITY_SECONDS)
+            && self.attributes.seed_line.is_none_or(|line| {
+                line.valid()
+                    && ((self.item == Item::Seeds && line.crop.planting_item() == Item::Seeds)
+                        || self.item.produce_line_crop() == Some(line.crop))
+            })
+            && self
+                .attributes
+                .sheaf_yield
+                .is_none_or(|yield_| self.item == Item::WheatSheaf && yield_.valid())
             && (self.attributes.seed_bag_id.is_none() || self.item == Item::SeedBag)
             && (self.attributes.notebook_id.is_none() || self.item == Item::PaperAndPen)
             && self.count > 0
@@ -2950,6 +2994,15 @@ impl Stack {
 
     pub(crate) fn with_drying_ticks(mut self, drying_ticks: u16) -> Self {
         self.attributes.drying_ticks = drying_ticks;
+        self
+    }
+
+    pub(crate) const fn lamp_oil(self) -> u16 {
+        self.attributes.lamp_oil
+    }
+
+    pub(crate) const fn with_lamp_oil(mut self, seconds: u16) -> Self {
+        self.attributes.lamp_oil = seconds;
         self
     }
 

@@ -2855,6 +2855,7 @@ impl App {
             PLANKS | BIRCH_PLANKS => Item::Lumber,
             CRAFTING_TABLE => Item::CraftingTable,
             state if let Some(shelter) = engine_core::shelter::item_for(state) => shelter,
+            state if engine_core::lamp::is_lamp(state) => Item::ClayOilLamp,
             GRAIN_CABINET => Item::GrainCabinet,
             state if is_large_grain_jar(state) => Item::LargeGrainJar,
             WET_GRAIN_JAR => Item::WetLargeGrainJar,
@@ -4461,6 +4462,7 @@ fn choose_use(
             Some(state)
                 if engine_core::farmstead::is_waterwheel(state)
                     || engine_core::farmstead::heat::is_heater(state)
+                    || engine_core::lamp::is_lamp(state)
                     || engine_core::farmstead::mixing::mixer_facing(state).is_some()
                     || state == engine_core::content::COMPOST_BIN
                     || matches!(

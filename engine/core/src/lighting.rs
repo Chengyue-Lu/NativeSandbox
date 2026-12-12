@@ -36,6 +36,7 @@ impl LightLevel {
 pub fn emission(state: BlockState, lit_furnace: bool) -> u8 {
     match state {
         TORCH => 14,
+        content::CLAY_OIL_LAMP_LIT..=content::CLAY_OIL_LAMP_LAST => 10,
         content::FIELD_HEATER_LIT..=content::FIELD_HEATER_LAST => 8,
         FURNACE | MODULE_SMELTER if lit_furnace => 13,
         LAMP | FIRE => 15,

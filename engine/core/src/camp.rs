@@ -33,6 +33,7 @@ const STONE_BOIL_SECONDS: u16 = 18;
 const ROAST_SECONDS: u16 = 25;
 const POT_BOIL_SECONDS: u16 = 32;
 const POT_MEAL_SECONDS: u16 = 35;
+const FAT_RENDER_SECONDS: u16 = 30;
 const CANE_REDUCTION_SECONDS: u16 = 36;
 const SUGAR_COOL_SECONDS: u16 = 8;
 const CAMP_FUEL: &[Item] = &[
@@ -78,7 +79,7 @@ pub fn pot_meal_items() -> impl Iterator<Item = Item> {
 }
 
 pub fn pot_surface_items() -> impl Iterator<Item = Item> {
-    pot_meal_items().chain([Item::CaneJuiceCup, Item::RawSugar])
+    pot_meal_items().chain([Item::CaneJuiceCup, Item::RawSugar, Item::RenderedAnimalOil])
 }
 
 pub(crate) fn is_hot_meal(item: Item) -> bool {
@@ -243,6 +244,8 @@ struct Pot {
     serving: Option<Item>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     cane_juice: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    animal_fat: bool,
     #[serde(default, skip_serializing_if = "sugar_is_cool")]
     sugar_cooling: u16,
 }
@@ -288,6 +291,9 @@ impl Pot {
         if self.cane_juice {
             return Some((Some(Item::RawSugar), CANE_REDUCTION_SECONDS));
         }
+        if self.animal_fat {
+            return Some((Some(Item::RenderedAnimalOil), FAT_RENDER_SECONDS));
+        }
         if self.water.is_empty() {
             return None;
         }
@@ -309,8 +315,8 @@ impl Pot {
 
     fn add_ingredient(&mut self, stack: Stack) -> Result<(), &'static str> {
         let item = stack.item;
-        if self.cane_juice {
-            return Err("先把蔗汁收浓或倒回杯中");
+        if self.cane_juice || self.animal_fat {
+            return Err("陶锅已有加工中的原料");
         }
         if self.serving.is_some() {
             return Err("Serve the cooked food first");
@@ -348,16 +354,19 @@ impl Pot {
             && self.ingredients == [None; 2]
             && self.serving.is_none()
             && !self.cane_juice
+            && !self.animal_fat
     }
 
     fn valid(self, capacity: u8, boil_minimum: u8) -> bool {
         self.water.valid(capacity)
             && Self::accepts(self.ingredients)
-            && (!self.cane_juice
+            && !(self.cane_juice && self.animal_fat)
+            && (!(self.cane_juice || self.animal_fat)
                 || self.water.is_empty() && self.ingredients == [None; 2] && self.serving.is_none())
             && (self.sugar_cooling == 0
                 || self.serving == Some(Item::RawSugar) && self.sugar_cooling <= SUGAR_COOL_SECONDS)
-            && (self.serving != Some(Item::RawSugar) || self.water.is_empty())
+            && (!matches!(self.serving, Some(Item::RawSugar | Item::RenderedAnimalOil))
+                || self.water.is_empty())
             && self.soybean_line.is_none_or(|line| {
                 line.valid()
                     && line.crop == CropKind::Soybean
@@ -371,6 +380,7 @@ impl Pot {
                         | Item::SoyPorridge
                         | Item::FishStew
                         | Item::RawSugar
+                        | Item::RenderedAnimalOil
                 )
             })
             && (self.serving.is_none() || self.ingredients == [None; 2])
@@ -751,6 +761,12 @@ impl Campfire {
                     pot.sugar_cooling = SUGAR_COOL_SECONDS;
                     return Some(CampCompletion::Reduction);
                 }
+                if pot.animal_fat {
+                    pot.animal_fat = false;
+                    pot.serving = serving;
+                    pot.elapsed = 0;
+                    return Some(CampCompletion::Reduction);
+                }
                 if serving.is_some() {
                     pot.ingredients = [None; 2];
                     pot.ingredient_batches = [None; 2];
@@ -937,6 +953,20 @@ impl Campfire {
         let capacity = self.pot_capacity();
         let pot = self.pot.as_mut().expect("mounted pot");
         match stack.item {
+            Item::RawAnimalFat => {
+                if !pot.empty() {
+                    return Err("请先清空陶锅");
+                }
+                pot.animal_fat = true;
+                Ok((AddFood, "动物脂肪已放进陶锅"))
+            }
+            Item::Cup if pot.serving == Some(Item::RenderedAnimalOil) => {
+                pot.serving = None;
+                Ok((
+                    Replace(Stack::new(Item::RenderedAnimalOil, 1)),
+                    "已用木杯取出动物油",
+                ))
+            }
             Item::CaneJuiceCup => {
                 if !pot.empty() {
                     return Err("请先清空陶锅");
@@ -949,7 +979,11 @@ impl Campfire {
                 pot.elapsed = 0;
                 Ok((Replace(Stack::new(Item::CaneJuiceCup, 1)), "蔗汁已盛回木杯"))
             }
-            item if WATER_CUPS.contains(&item) && pot.serving.is_none() && !pot.cane_juice => {
+            item if WATER_CUPS.contains(&item)
+                && pot.serving.is_none()
+                && !pot.cane_juice
+                && !pot.animal_fat =>
+            {
                 pot.water.fill(stack.item, capacity, true)?;
                 pot.elapsed = 0;
                 Ok((Replace(Stack::new(Item::Cup, 1)), "Water poured into pot"))
@@ -973,7 +1007,7 @@ impl Campfire {
                 };
                 Ok((Replace(stack.with_water(water)), label))
             }
-            Item::WoodenBucket if pot.serving.is_none() && !pot.cane_juice => {
+            Item::WoodenBucket if pot.serving.is_none() && !pot.cane_juice && !pot.animal_fat => {
                 let stock = stack.bucket_water();
                 let portions =
                     (stock / BUCKET_POINTS_PER_CUP).min(capacity.saturating_sub(pot.water.amount));
@@ -992,6 +1026,9 @@ impl Campfire {
                 ))
             }
             Item::Bowl => {
+                if pot.serving == Some(Item::RenderedAnimalOil) {
+                    return Err("用木杯取出动物油");
+                }
                 if pot.serving == Some(Item::RawSugar) {
                     return Err("粗糖冷却后用空手取");
                 }
@@ -1024,6 +1061,17 @@ impl Campfire {
             return Ok((Take(cook.stack()), "Unfinished food or water taken"));
         }
         if let Some(pot) = &mut self.pot {
+            if pot.animal_fat {
+                pot.animal_fat = false;
+                pot.elapsed = 0;
+                return Ok((
+                    Take(Stack::new(Item::RawAnimalFat, 1)),
+                    "已取回未炼的动物脂肪",
+                ));
+            }
+            if pot.serving == Some(Item::RenderedAnimalOil) {
+                return Err("用木杯取出动物油");
+            }
             if pot.serving == Some(Item::RawSugar) {
                 if pot.sugar_cooling != 0 {
                     return Err("粗糖正在冷却");
@@ -1146,7 +1194,11 @@ impl Campfire {
             contents[5] = pot
                 .serving
                 .map(|item| with_batch(Stack::new(item, 1), pot.meal_batch));
-            if pot.cane_juice {
+            if pot.animal_fat {
+                detail = Some("正在炼动物油");
+            } else if pot.serving == Some(Item::RenderedAnimalOil) {
+                detail = Some("用木杯取出动物油");
+            } else if pot.cane_juice {
                 detail = Some("正在收浓蔗汁");
             } else if pot.serving == Some(Item::RawSugar) {
                 detail = Some(if pot.sugar_cooling == 0 {
@@ -1398,6 +1450,22 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     sugar.ticks = Some((CANE_REDUCTION_SECONDS + SUGAR_COOL_SECONDS) * 20);
     sugar.note = "把一杯蔗汁倒进空陶锅，木杯当场返还。火灭后停止熬煮，复火后继续。收浓后等粗糖冷却，再空手领取。";
     entries.push(sugar);
+    let mut oil = Entry::from_rule(
+        Processing,
+        "陶锅炼动物油",
+        SOURCE,
+        vec![
+            Part::options(Station, &[Item::CookingRack, Item::StoneStove], 1),
+            Part::one(Station, Item::CeramicPot, 1),
+            Part::one(Input, Item::RawAnimalFat, 1),
+            Part::one(Input, Item::Cup, 1),
+            Part::one(Product, Item::RenderedAnimalOil, 1),
+        ],
+    );
+    oil.camp_stations = &[CampStation::Pot];
+    oil.ticks = Some(FAT_RENDER_SECONDS * 20);
+    oil.note = "把脂肪放进空陶锅，有效加热后用空木杯取油。停火保留进度。";
+    entries.push(oil);
 }
 
 #[cfg(test)]

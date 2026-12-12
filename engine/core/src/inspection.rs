@@ -343,6 +343,19 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             _ => {}
         }
     }
+    if let Some(lamp) = crate::lamp::LampState::for_block(state) {
+        view.text(if lamp.lit {
+            "空手右键熄灯"
+        } else {
+            "添油后用引火具点灯"
+        });
+        if expanded && let Some(seconds) = mode.and_then(|mode| mode.oil_lamp_seconds(at)) {
+            view.details.push(InspectionDetail::Duration {
+                label: "灯油余时",
+                seconds,
+            });
+        }
+    }
     if let Some((filled, remaining)) = mode.and_then(|mode| mode.compost_status(at, game.tick())) {
         match remaining {
             None => view.text(format!("已投 {} / 4 份", filled)),

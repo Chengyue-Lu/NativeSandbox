@@ -25,6 +25,7 @@ pub mod inspection;
 mod inventory_port;
 mod kiln;
 pub mod kitchen;
+pub mod lamp;
 pub mod large_kiln;
 pub mod lighting;
 mod multiblock;

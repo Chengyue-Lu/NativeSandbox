@@ -666,6 +666,10 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_workshop_shelter: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_rendered_animal_oil: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_lit_oil_lamp: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_flint_ignition: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "is_zero")]
     intro_read: u16,
@@ -921,6 +925,8 @@ pub struct Survival {
         skip_serializing_if = "crate::farmstead::heat::FieldHeat::is_empty"
     )]
     field_heat: crate::farmstead::heat::FieldHeat,
+    #[serde(default, skip_serializing_if = "crate::lamp::Lamps::is_empty")]
+    lamps: crate::lamp::Lamps,
     #[serde(
         default,
         skip_serializing_if = "crate::farmstead::mixing::Mixing::is_empty"
@@ -988,6 +994,7 @@ impl Survival {
             rules: WorldRules::default(),
             irrigation: Default::default(),
             field_heat: Default::default(),
+            lamps: Default::default(),
             mixing: Default::default(),
             farm_wheels: Vec::new(),
             bins: Vec::new(),
@@ -1702,6 +1709,10 @@ impl Survival {
                 progress.first_hot_meal.get_or_insert(edit.position);
             } else if stack.item == Item::RawSugar {
                 progress.first_raw_sugar.get_or_insert(edit.position);
+            } else if stack.item == Item::RenderedAnimalOil {
+                progress
+                    .first_rendered_animal_oil
+                    .get_or_insert(edit.position);
             }
         }
         Ok(label)
@@ -3129,6 +3140,10 @@ impl Survival {
         self.irrigation.flow_readings.get(&at).copied()
     }
 
+    pub fn oil_lamp_seconds(&self, at: BlockPosition) -> Option<u16> {
+        self.lamps.get(at).map(|lamp| lamp.seconds)
+    }
+
     pub fn compost_status(&self, at: BlockPosition, now: u64) -> Option<(u8, Option<u64>)> {
         let bin = self.mixing.composter(at)?;
         Some((bin.scraps(), bin.ready_at.map(|at| at.saturating_sub(now))))
@@ -3476,6 +3491,7 @@ impl Survival {
                 || self.stone_age_progress.seed_sources.is_empty())
             && self.rest.valid(tick)
             && self.field_heat.valid(world, tick)
+            && self.lamps.valid(world)
             && self.mixing.valid(world)
             && self.exposure.valid()
             && self
@@ -3764,6 +3780,7 @@ impl Survival {
                 .and_then(|hit| world.block(hit.block))
                 .is_some_and(|state| {
                     state == crate::content::COMPOST_BIN
+                        || crate::lamp::is_lamp(state)
                         || crate::farmstead::mixing::mixer_facing(state).is_some()
                         || crate::farmstead::irrigation::toggled_valve(state).is_some()
                 });
@@ -5009,7 +5026,9 @@ impl Survival {
             None
         };
         let broken_bed = Bed::from_part(block, state);
-        let mut produce = if let Some(item) = crate::content::trough_item(state) {
+        let mut produce = if crate::lamp::is_lamp(state) {
+            vec![self.lamps.remove(block)]
+        } else if let Some(item) = crate::content::trough_item(state) {
             vec![self.pack_trough(block, item)]
         } else if crate::content::is_butcher_rack(state) {
             Vec::new()
@@ -5835,6 +5854,50 @@ impl Survival {
             return Ok("已浇湿耕地");
         }
         let state = world.block(hit.block).ok_or("No target within reach")?;
+        if let Some(lamp) = crate::lamp::LampState::for_block(state) {
+            let at = hit.block;
+            let stock = self.lamps.get(at).ok_or("陶油灯尚未安装")?;
+            match self.held(slot).map(|stack| stack.item) {
+                Some(Item::RenderedAnimalOil) => {
+                    use crate::lamp::{CAPACITY_SECONDS, SECONDS_PER_CUP};
+                    if stock.seconds > CAPACITY_SECONDS - SECONDS_PER_CUP {
+                        return Err("灯内余油较多");
+                    }
+                    self.replace_held(slot, Stack::new(Item::Cup, 1))?;
+                    self.lamps.get_mut(at).expect("lamp exists").seconds += SECONDS_PER_CUP;
+                    return Ok("已加灯油并返还木杯");
+                }
+                Some(Item::FireDrill | Item::Igniter) if !lamp.lit && stock.seconds != 0 => {
+                    self.rules.apply(
+                        world,
+                        changed,
+                        &[BlockEdit {
+                            position: at,
+                            state: crate::lamp::LampState { lit: true, ..lamp }.block(),
+                        }],
+                    );
+                    Stack::wear_entry(self.held_mut(slot));
+                    self.stone_age_progress.first_lit_oil_lamp.get_or_insert(at);
+                    sounds.push(WorldSound {
+                        position: at,
+                        cue: SoundCue::Ignite,
+                    });
+                    return Ok("陶油灯已点燃");
+                }
+                None if lamp.lit => {
+                    self.rules.apply(
+                        world,
+                        changed,
+                        &[BlockEdit {
+                            position: at,
+                            state: crate::lamp::LampState { lit: false, ..lamp }.block(),
+                        }],
+                    );
+                    return Ok("陶油灯已熄灭");
+                }
+                _ => return Err("添油后用引火具点灯，空手可熄灯"),
+            }
+        }
         if self.crafting.is_stone_age()
             && self
                 .held(slot)
@@ -6787,6 +6850,44 @@ impl Survival {
                 .push(crate::farmstead::WheelRotation::new(wheel));
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(parts[0]);
+        }
+        if held.item == Item::ClayOilLamp {
+            if hit.face[1] == 0 {
+                return Err("可在台面摆灯，或从下方挂灯");
+            }
+            let at = hit
+                .block
+                .checked_offset(hit.face)
+                .ok_or("陶油灯超出建造范围")?;
+            let lamp = crate::lamp::LampState {
+                facing: crate::HorizontalFacing::facing_player(player.direction()),
+                hanging: hit.face[1] < 0,
+                lit: false,
+            };
+            if lamp.support(at, world) != Some(true) {
+                return Err("陶油灯需要实心台面或可承托的横梁");
+            }
+            let edit = BlockEdit {
+                position: at,
+                state: lamp.block(),
+            };
+            if !world
+                .block(at)
+                .is_some_and(|state| state == AIR || replaceable_vegetation(state))
+                || !world.accepts_terrain_edit(edit)
+                || player.overlaps_shape(at, lamp.bounds())
+                || self
+                    .wildlife
+                    .animals()
+                    .iter()
+                    .any(|animal| animal.cell_at(tick) == at)
+            {
+                return Err("陶油灯的安装位置被占用");
+            }
+            self.rules.apply(world, changed, &[edit]);
+            self.lamps.place(at, held.lamp_oil());
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok(edit);
         }
         if matches!(held.item, Item::FoldingShelter | Item::WorkshopShelter) {
             if hit.face != [0, 1, 0] || !world.block(hit.block).is_some_and(is_solid) {
@@ -8181,7 +8282,7 @@ impl Survival {
             {
                 self.stone_age_progress.record(StoneAgeTask::ButcherLeather);
             }
-            for stack in products.into_iter().flatten() {
+            for stack in products.into_iter().flatten().chain(kind.fat()) {
                 self.spawn_drop(work.position, stack, 8);
             }
         } else if let Some(raw) = crate::content::cutting_board_input(work.input) {
@@ -8391,6 +8492,15 @@ impl Survival {
                 }
                 false
             });
+        }
+        if tick.is_multiple_of(20) && !self.lamps.is_empty() {
+            let mut edits = Vec::new();
+            let mut dropped = Vec::new();
+            self.lamps.tick(world, &mut edits, &mut dropped);
+            self.rules.apply(world, changed, &edits);
+            for (at, lamp) in dropped {
+                self.spawn_drop(at, lamp, 10);
+            }
         }
         self.tick_drying_ware(tick, world, changed);
         self.tick_drying_racks(tick, world, changed);
@@ -9297,10 +9407,12 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         AnimalKind::Chicken,
         AnimalKind::Fish,
     ] {
+        let fat = if stone_age { kind.fat() } else { None };
         let mut parts: Vec<_> = kind
             .harvest(stone_age)
             .into_iter()
             .flatten()
+            .chain(fat)
             .map(|stack| Part::one(Product, stack.item, stack.count))
             .collect();
         if stone_age && let Some(carcass) = kind.carcass() {

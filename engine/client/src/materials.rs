@@ -561,6 +561,8 @@ pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
         } else {
             engine_core::content::SHELTER_ROOF
         }
+    } else if let Some(lamp) = engine_core::lamp::LampState::for_block(state) {
+        lamp.model()
     } else if state == engine_core::content::WOODEN_BOX {
         PLANKS
     } else if state == engine_core::content::LARGE_GRAIN_JAR_OPEN {

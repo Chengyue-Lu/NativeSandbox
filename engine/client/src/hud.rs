@@ -409,6 +409,9 @@ fn probe_item(state: BlockState) -> Option<Item> {
     if let Some(item) = engine_core::shelter::item_for(state) {
         return Some(item);
     }
+    if engine_core::lamp::is_lamp(state) {
+        return Some(Item::ClayOilLamp);
+    }
     static BLOCK_ITEMS: std::sync::OnceLock<Vec<Option<Item>>> = std::sync::OnceLock::new();
     let items = BLOCK_ITEMS.get_or_init(|| {
         let mut items = vec![None; engine_core::content::LAST_BLOCK as usize + 1];
@@ -438,6 +441,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::CHICKEN_NEST | block::CHICKEN_NEST_WITH_EGG => "鸡窝",
         block::SHELTER_POST..=block::SHELTER_ROOF_LAST => "折叠木棚",
         block::WORKSHOP_SHELTER_POST..=block::WORKSHOP_SHELTER_LAST => "高作业棚",
+        block::CLAY_OIL_LAMP..=block::CLAY_OIL_LAMP_LAST => "陶油灯",
         state if block::is_grain_cabinet(state) => "储粮柜",
         state if engine_core::cellar::is_shelf(state) => "窖架",
         state if block::is_large_grain_jar(state) => "带盖大陶罐",

@@ -60,6 +60,7 @@ impl Voxel for Cell {
                 | content::WATER_THRESHER..=content::WATER_THRESHER_Z
                 | content::LARGE_KILN_CORE..=content::LARGE_KILN_CORE_LAST
                 | content::BRICK_MOLD..=content::BRICK_DRYER_CORE_LAST
+                | content::CLAY_OIL_LAMP..=content::CLAY_OIL_LAMP_LAST
                 | content::BREEDING_TABLE..=content::BREEDING_TABLE_PART_WEST
                 | content::WOODEN_LOOM..=content::WOODEN_PRESS_FILTERED_WEST
                 | FIRE
@@ -1303,6 +1304,7 @@ fn add_special_geometry(
                             content::WOODEN_WATERWHEEL | content::WOODEN_WATERWHEEL_Z
                         )
                         || engine_core::shelter::is_part(block)
+                        || engine_core::lamp::is_lamp(block)
                         || content::placed_cup_item(block).is_some()
                         || engine_core::fence::is_fence(block)
                         || content::straw_bed(block).is_some()
@@ -1394,6 +1396,11 @@ fn add_special_geometry(
                                     ..*vertex
                                 }
                             }));
+                        }
+                        block
+                            if let Some(lamp) = engine_core::lamp::LampState::for_block(block) =>
+                        {
+                            oil_lamp_geometry(vertices, base, lamp);
                         }
                         block if engine_core::shelter::is_part(block) => {
                             shelter_geometry(vertices, base, block);
@@ -3925,6 +3932,56 @@ pub fn rotating_waterwheels(
                 tile: layer,
             }
         }));
+    }
+}
+
+fn oil_lamp_geometry(
+    vertices: &mut Vec<Vertex>,
+    base: [f32; 3],
+    lamp: engine_core::lamp::LampState,
+) {
+    static STANDING: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static HANGING: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let cell = lamp.model();
+    let cache = if lamp.hanging { &HANGING } else { &STANDING };
+    let model = cache.get_or_init(|| {
+        bound_model_or_box(
+            cell,
+            surface_layer(cell, [0, 1, 0], false),
+            [0.18, 0.0, 0.12],
+            [0.82, 0.44, 0.88],
+        )
+    });
+    let anchored = |[x, y, z]: [f32; 3]| {
+        let (x, z) = match lamp.facing {
+            engine_core::HorizontalFacing::North => (x, z),
+            engine_core::HorizontalFacing::East => (1.0 - z, x),
+            engine_core::HorizontalFacing::South => (1.0 - x, 1.0 - z),
+            engine_core::HorizontalFacing::West => (z, 1.0 - x),
+        };
+        [base[0] + x, base[1] + y, base[2] + z]
+    };
+    vertices.extend(model.iter().map(|vertex| Vertex {
+        position: anchored(vertex.position),
+        ..*vertex
+    }));
+    if lamp.lit {
+        let mid = [0.5, 7.0 / 16.0, 3.0 / 16.0];
+        let layer = surface_layer(FIRE, [0, 0, 1], true);
+        for [dx, dz] in [[0.075, 0.0], [0.0, 0.075]] {
+            let [x, y, z] = mid;
+            cutout_plane(
+                vertices,
+                [
+                    [x - dx, y, z - dz],
+                    [x + dx, y, z + dz],
+                    [x - dx, y + 0.19, z - dz],
+                    [x + dx, y + 0.19, z + dz],
+                ]
+                .map(anchored),
+                layer,
+            );
+        }
     }
 }
 
