@@ -3526,6 +3526,11 @@ impl Survival {
                         .copied()
                         .flat_map(crate::oven::BrickOven::contents),
                 )
+                .chain(
+                    self.mixing
+                        .filled_composters()
+                        .flat_map(|bin| bin.contents()),
+                )
                 .chain(self.drops.iter().map(|drop| drop.stack))
                 .chain(self.exposed_food.iter().map(|food| food.stack))
                 .chain(
@@ -3834,7 +3839,17 @@ impl Survival {
 
     pub fn compost_status(&self, at: BlockPosition, now: u64) -> Option<(u8, Option<u64>)> {
         let bin = self.mixing.composter(at)?;
-        Some((bin.scraps(), bin.ready_at.map(|at| at.saturating_sub(now))))
+        Some((
+            (bin.units() / crate::farmstead::mixing::UNITS_PER_STRAW) as u8,
+            bin.next_ready().map(|at| at.saturating_sub(now)),
+        ))
+    }
+
+    pub(crate) fn compost_bin(
+        &self,
+        at: BlockPosition,
+    ) -> Option<&crate::farmstead::mixing::Composter> {
+        self.mixing.composter(at)
     }
 
     pub(crate) fn mixer_details(
@@ -6728,7 +6743,7 @@ impl Survival {
             let at = hit.block;
             let stock = self.lamps.get(at).ok_or("陶油灯尚未安装")?;
             match self.held(slot).map(|stack| stack.item) {
-                Some(Item::RenderedAnimalOil | Item::PeanutOil) => {
+                Some(oil) if crate::lamp::OILS.contains(&oil) => {
                     use crate::lamp::{CAPACITY_SECONDS, SECONDS_PER_CUP};
                     if stock.seconds > CAPACITY_SECONDS - SECONDS_PER_CUP {
                         return Err("灯内余油较多");
@@ -6785,23 +6800,25 @@ impl Survival {
                 .mixing
                 .composter_mut(hit.block)
                 .ok_or("堆肥箱尚未安装")?;
-            if held.is_none() && bin.ready(tick) {
-                if self.inventory.deposit(Stack::new(Item::RawCompost, 1)) != 0 {
-                    return Err("背包没有空间取原肥");
-                }
-                bin.clear();
-                return Ok("已取出原肥");
-            }
-            if let Some(stack) = held.filter(|stack| bin.accepts(stack.item)) {
-                bin.add(stack, tick);
-                Stack::take_from(self.held_mut(slot), 1);
+            if let Some(stack) = held {
+                let taken = bin.add(stack, tick)?;
+                Stack::take_from(self.held_mut(slot), taken);
                 return Ok("已放入堆肥余料");
             }
-            return Err(if bin.ready_at.is_some() {
-                "等待熟成后空手取用"
-            } else {
-                "用植物余料或圈肥备四份堆肥料"
-            });
+            let ready = bin.ready_count(tick);
+            if ready == 0 {
+                return Err(if bin.next_ready().is_some() {
+                    "等待熟成后空手取用"
+                } else {
+                    "混合余料凑足四份长秆的用量"
+                });
+            }
+            let taken = ready - self.inventory.deposit(Stack::new(Item::RawCompost, ready));
+            if taken == 0 {
+                return Err("背包没有空间取原肥");
+            }
+            bin.take(taken);
+            return Ok("已取出原肥");
         }
         if crate::farmstead::mixing::mixer_facing(state).is_some() {
             use crate::farmstead::mixing::MixOrder;
@@ -7456,7 +7473,20 @@ impl Survival {
             self.troughs.set(at, Some(filled));
             return Ok("已向水槽补水");
         }
-        let family = FeedFamily::ration(held.item).ok_or("可放干草捆、谷物或根菜")?;
+        let (family, consumed) = if held
+            .seed_line()
+            .is_some_and(|line| matches!(line.crop, CropKind::Wheat | CropKind::Rice))
+        {
+            (FeedFamily::Grain, crate::husbandry::SEEDS_PER_RATION)
+        } else {
+            (
+                FeedFamily::ration(held.item).ok_or("可放干草捆、谷物、麦稻种子或根菜")?,
+                1,
+            )
+        };
+        if held.count < consumed {
+            return Err("一份谷料需要同一批的四粒麦种或稻种");
+        }
         let current = match stock {
             None => TroughContents::Feed { family, points: 0 },
             Some(
@@ -7467,7 +7497,7 @@ impl Survival {
             _ => return Err("这个食槽已有另一种口粮"),
         };
         let filled = current.replenish().ok_or("食槽剩余空间不足半份")?;
-        Stack::take_from(self.held_mut(slot), 1);
+        Stack::take_from(self.held_mut(slot), consumed);
         self.troughs.set(at, Some(filled));
         Ok("已向食槽加料")
     }
@@ -10559,6 +10589,16 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             ],
             "手持木提桶从水源格取水，再对水槽右键倒水。圈内每只家畜每分钟消耗一水点。",
         );
+        guide(
+            Processing,
+            "余种作鸡料",
+            SURVIVAL,
+            vec![
+                Part::one(Input, Item::Seeds, crate::husbandry::SEEDS_PER_RATION),
+                Part::one(Station, Item::FeedTrough, 1),
+            ],
+            "手持选好的麦种或稻种对食槽右键，四粒同品系种子补一份谷料。",
+        );
         for family in FeedFamily::ALL {
             let items: &'static [Item] = match family {
                 FeedFamily::Hay => &[Item::HayBundle],
@@ -10575,8 +10615,8 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 ],
                 match family {
                     FeedFamily::Hay => "一捆干草加 100 草料点。牛羊共用，食槽要放在闭合圈舍内。",
-                    FeedFamily::Grain => "一份谷物加 25 谷料点。鸡在闭合圈舍内消费谷料。",
-                    FeedFamily::Mash => "一份根菜加 25 杂饲点。猪在闭合圈舍内消费杂饲。",
+                    FeedFamily::Grain => "一份谷物加 20 谷料点。鸡在闭合圈舍内消费谷料。",
+                    FeedFamily::Mash => "一份根菜加 20 杂饲点。猪在闭合圈舍内消费杂饲。",
                 },
             );
         }

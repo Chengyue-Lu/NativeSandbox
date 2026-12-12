@@ -367,3 +367,222 @@ fn tanning_keeps_both_work_stages_and_the_eight_cup_waterskin_through_reload() {
             .drank_from_durable_waterskin
     );
 }
+
+#[test]
+fn mixed_compost_counts_entire_stacks_and_keeps_the_last_half_stalk_on_reload() {
+    let mut game = camp(false);
+    let bin = [8, 1, 6];
+    give(&mut game, Item::CompostBin, 1);
+    give(&mut game, Item::LongStraw, 2);
+    give(&mut game, Item::WheatBran, 5);
+    give(&mut game, Item::Seeds, 28);
+    place(&mut game, bin, Item::CompostBin);
+    use_item(&mut game, bin, Some(Item::LongStraw), "已放入堆肥余料");
+    use_item(&mut game, bin, Some(Item::WheatBran), "已放入堆肥余料");
+    assert_eq!(count(&game, Item::LongStraw), 0);
+    assert_eq!(count(&game, Item::WheatBran), 0);
+    advance(&mut game, 1200);
+    use_item(&mut game, bin, None, "已取出原肥");
+    assert_eq!(count(&game, Item::RawCompost), 1);
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(
+        game.survival().unwrap().compost_fills().collect::<Vec<_>>(),
+        [BlockPosition(bin)]
+    );
+    use_item(&mut game, bin, Some(Item::Seeds), "已放入堆肥余料");
+    assert_eq!(count(&game, Item::Seeds), 0);
+    advance(&mut game, 1200);
+    use_item(&mut game, bin, None, "已取出原肥");
+    assert_eq!(count(&game, Item::RawCompost), 2);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .compost_status(BlockPosition(bin), game.tick()),
+        Some((0, None))
+    );
+}
+
+#[test]
+fn grain_seeds_are_selected_by_hand_and_each_full_ration_fills_twenty_points() {
+    use engine_core::{CropKind, SeedLine, content::Stack};
+    let mut view = camp(false).snapshot();
+    let rice = SeedLine::standard(CropKind::Rice);
+    let mut mode = serde_json::to_value(view.survival.take().unwrap()).unwrap();
+    mode["inventory"]["slots"][9] = json!(Stack::seeds(rice, 7));
+    mode["inventory"]["slots"][10] = json!(Stack::seeds(SeedLine::standard(CropKind::Carrot), 4));
+    view.survival = Some(serde_json::from_value(mode).unwrap());
+    let mut game = Game::restore(view).unwrap();
+    let grain = [7, 1, 6];
+    let mash = [9, 1, 6];
+    for at in [grain, mash] {
+        give(&mut game, Item::FeedTrough, 1);
+        place(&mut game, at, Item::FeedTrough);
+    }
+    let points = |game: &Game, at| {
+        game.survival()
+            .unwrap()
+            .trough_view(BlockPosition(at))
+            .unwrap()
+            .points()
+    };
+    aim_down(&mut game, grain);
+    action(
+        &mut game,
+        SurvivalAction::Load(10),
+        "可放干草捆、谷物、麦稻种子或根菜",
+    );
+    action(&mut game, SurvivalAction::Load(9), "已向食槽加料");
+    assert_eq!(points(&game, grain), 20);
+    action(
+        &mut game,
+        SurvivalAction::Load(9),
+        "一份谷料需要同一批的四粒麦种或稻种",
+    );
+    assert_eq!(
+        game.survival().unwrap().inventory().slots()[9],
+        Some(Stack::seeds(rice, 3))
+    );
+    assert_eq!(count(&game, Item::Seeds), 7);
+    give(&mut game, Item::Wheat, 4);
+    for _ in 0..3 {
+        use_item(&mut game, grain, Some(Item::Wheat), "已向食槽加料");
+    }
+    assert_eq!(points(&game, grain), 80);
+    use_item(&mut game, grain, Some(Item::Wheat), "食槽剩余空间不足半份");
+    assert_eq!(count(&game, Item::Wheat), 1);
+    give(&mut game, Item::Carrot, 1);
+    use_item(&mut game, mash, Some(Item::Carrot), "已向食槽加料");
+    assert_eq!(points(&game, mash), 20);
+}
+
+#[test]
+fn selected_cotton_seeds_survive_cancellation_then_make_lamp_oil_and_return_the_cup() {
+    use engine_core::{CropKind, SeedLine};
+    let mut game = camp(false);
+    let press = BlockPosition([7, 1, 6]);
+    let lamp = [9, 1, 6];
+    let station = CraftingStation::WoodenPress(press, true);
+    for (item, amount) in [
+        (Item::CottonBoll, 4),
+        (Item::Seeds, 8),
+        (Item::Cup, 1),
+        (Item::WoodenPress, 1),
+        (Item::FilterCloth, 1),
+        (Item::ClayOilLamp, 1),
+    ] {
+        give(&mut game, item, amount);
+    }
+    for _ in 0..4 {
+        craft(&mut game, Item::CottonLint, CraftingStation::Player, 40);
+    }
+    assert_eq!(count(&game, Item::CottonLint), 4);
+    assert_eq!(count(&game, Item::Seeds), 16);
+    place(&mut game, press.0, Item::WoodenPress);
+    place(&mut game, lamp, Item::ClayOilLamp);
+    use_item(
+        &mut game,
+        press.0,
+        Some(Item::FilterCloth),
+        "滤布已装入木榨",
+    );
+    let apply = |game: &mut Game, event, message| {
+        aim_at(game, press.0);
+        action(
+            game,
+            SurvivalAction::Inventory {
+                station,
+                action: event,
+            },
+            message,
+        );
+    };
+    let catalog = engine_core::guide::entries(true, None);
+    let (id, rule) = catalog
+        .iter()
+        .enumerate()
+        .find(|(_, entry)| entry.gets(Item::CottonseedOil))
+        .unwrap();
+    assert!(rule.transfer_for(station).is_none());
+    assert!(
+        rule.parts
+            .iter()
+            .any(|part| part.items == [Item::Seeds] && part.count == 8)
+    );
+    apply(
+        &mut game,
+        SlotAction::FillRecipe(id),
+        "这个工位无法填充该配方",
+    );
+    assert_eq!(count(&game, Item::Seeds), 16);
+    let submit = |game: &mut Game| {
+        let cotton = game
+            .survival()
+            .unwrap()
+            .inventory()
+            .slots()
+            .iter()
+            .position(|slot| {
+                slot.is_some_and(|stack| {
+                    stack.seed_line() == Some(SeedLine::standard(CropKind::Cotton))
+                })
+            })
+            .unwrap();
+        let cup = slot(game, Item::Cup);
+        for (i, source) in [cotton, cup].into_iter().enumerate() {
+            apply(
+                game,
+                SlotAction::Click(InventorySlot::Bag(source), false),
+                "",
+            );
+            apply(game, SlotAction::Click(InventorySlot::Grid(i), false), "");
+        }
+        apply(
+            game,
+            SlotAction::Quick(InventorySlot::Result),
+            "Workbench order started",
+        );
+    };
+    submit(&mut game);
+    advance(&mut game, 45);
+    apply(
+        &mut game,
+        SlotAction::Click(InventorySlot::Result, true),
+        "Workbench order cancelled",
+    );
+    assert_eq!(count(&game, Item::Seeds), 16);
+    assert_eq!(count(&game, Item::Cup), 1);
+    submit(&mut game);
+    advance(&mut game, 120);
+    apply(
+        &mut game,
+        SlotAction::Quick(InventorySlot::Result),
+        "Workbench output taken",
+    );
+    assert_eq!(count(&game, Item::CottonseedOil), 1);
+    assert_eq!(count(&game, Item::PeanutOilCake), 0);
+    assert_eq!(count(&game, Item::Seeds), 8);
+    assert_eq!(
+        game.survival().unwrap().inventory().slots()[slot(&game, Item::Seeds)]
+            .unwrap()
+            .seed_line(),
+        Some(SeedLine::default())
+    );
+    use_item(
+        &mut game,
+        lamp,
+        Some(Item::CottonseedOil),
+        "已加灯油并返还木杯",
+    );
+    assert_eq!(count(&game, Item::Cup), 1);
+    assert_eq!(count(&game, Item::CottonseedOil), 0);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .oil_lamp_seconds(BlockPosition(lamp)),
+        Some(300)
+    );
+}

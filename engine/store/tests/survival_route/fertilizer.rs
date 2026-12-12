@@ -114,9 +114,8 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
 
     aim_at(&mut game, bin.0);
     let scraps = slot(&game, Item::GrassFiber);
-    for _ in 0..4 {
-        action(&mut game, SurvivalAction::Load(scraps), "已放入堆肥余料");
-    }
+    action(&mut game, SurvivalAction::Load(scraps), "已放入堆肥余料");
+    assert_eq!(count(&game, Item::GrassFiber), 0);
     advance(&mut game, 1200);
     aim_at(&mut game, bin.0);
     action(&mut game, SurvivalAction::Load(BAG_SIZE - 1), "已取出原肥");

@@ -1300,6 +1300,7 @@ fn wooden_cup_faces(faces: &mut Vec<Face>, joint: Mat4, item: Item, size: f32) {
         Item::CaneJuiceCup => [0.72, 0.68, 0.37],
         Item::RenderedAnimalOil => [0.80, 0.58, 0.23],
         Item::PeanutOil => [0.94, 0.64, 0.26],
+        Item::CottonseedOil => [0.79, 0.70, 0.27],
         _ => return,
     };
     let [lo, hi] = [4.5 / 16.0, 11.5 / 16.0];
@@ -1386,6 +1387,7 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
             | Item::CaneJuiceCup
             | Item::RenderedAnimalOil
             | Item::PeanutOil
+            | Item::CottonseedOil
     ) {
         wooden_cup_faces(faces, joint, held.item, size);
         return;

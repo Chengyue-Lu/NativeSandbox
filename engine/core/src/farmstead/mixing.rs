@@ -13,7 +13,9 @@ use crate::{
 
 use super::{RATED_WHEEL_FLOW, irrigation::Irrigation, power_for_load};
 
-const COMPOST_INPUTS: u8 = 4;
+pub(crate) const UNITS_PER_STRAW: u16 = 8;
+const BATCH_UNITS: u16 = 4 * UNITS_PER_STRAW;
+const COMPOST_CAPACITY: u16 = 64;
 const COMPOST_TICKS: u64 = 20 * 60;
 const MIX_WATER: u16 = 10;
 const MIX_TICKS: u16 = 160;
@@ -87,41 +89,110 @@ pub fn vat_controller(world: &World<DenseSection>, at: BlockPosition) -> Option<
     .then_some(root)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub(crate) struct Composter {
     pub at: BlockPosition,
-    inputs: [Option<Stack>; COMPOST_INPUTS as usize],
-    pub ready_at: Option<u64>,
+    inputs: Vec<Option<Stack>>,
+    // Deadline of the last complete batch. Partial contributions have no timer.
+    #[serde(rename = "ready_at")]
+    last_ready_at: Option<u64>,
 }
 
 impl Composter {
-    pub(crate) fn scraps(self) -> u8 {
-        self.inputs.iter().flatten().count() as u8
+    pub(crate) fn contents(&self) -> impl Iterator<Item = Stack> + '_ {
+        self.inputs.iter().flatten().copied()
     }
 
-    pub(crate) fn accepts(&self, item: Item) -> bool {
-        self.scraps() < COMPOST_INPUTS && compost_input(item)
+    fn count(&self) -> u16 {
+        self.contents().map(|stack| stack.count).sum()
     }
 
-    pub(crate) fn add(&mut self, stack: Stack, tick: u64) {
-        let slot = self
+    pub(crate) fn units(&self) -> u16 {
+        self.contents()
+            .map(|stack| stack.count * compost_units(stack.item))
+            .sum()
+    }
+
+    fn batches(&self) -> u16 {
+        self.units() / BATCH_UNITS
+    }
+
+    pub(crate) fn next_ready(&self) -> Option<u64> {
+        let end = self.last_ready_at?;
+        Some(end.saturating_sub(u64::from(self.batches() - 1) * COMPOST_TICKS))
+    }
+
+    pub(crate) fn ready_count(&self, tick: u64) -> u16 {
+        let Some(first) = self.next_ready().filter(|&first| first <= tick) else {
+            return 0;
+        };
+        (1 + (tick - first) / COMPOST_TICKS).min(u64::from(self.batches())) as u16
+    }
+
+    pub(crate) fn add(&mut self, stack: Stack, tick: u64) -> Result<u16, &'static str> {
+        let units = compost_units(stack.item);
+        if units == 0 {
+            return Err("可投入秆叶、圈肥、麸皮或选定的余种");
+        }
+        let count = stack.count.min(COMPOST_CAPACITY - self.count());
+        if count == 0 {
+            return Err("堆肥箱已满，待原肥熟成后收取");
+        }
+        let before = self.batches();
+        self.inputs.retain(Option::is_some);
+        self.inputs.push(Some(stack.with_count(count)));
+        let added = self.batches() - before;
+        if added != 0 {
+            let start = self.last_ready_at.unwrap_or(tick).max(tick);
+            self.last_ready_at = Some(start.saturating_add(u64::from(added) * COMPOST_TICKS));
+        }
+        Ok(count)
+    }
+
+    pub(crate) fn take(&mut self, batches: u16) {
+        // Whole stalks, half-value bran and seeds divide the batch exactly when
+        // drawn in descending order. Leftovers stay as their original item stacks.
+        let mut due = batches * BATCH_UNITS;
+        // A later load cannot replace material that had already finished fermenting.
+        let mut available = 0;
+        let end = self
             .inputs
-            .iter_mut()
-            .find(|slot| slot.is_none())
-            .expect("compost input capacity checked");
-        *slot = Some(stack.with_count(1));
-        if self.scraps() == COMPOST_INPUTS {
-            self.ready_at = Some(tick.saturating_add(COMPOST_TICKS));
+            .iter()
+            .position(|slot| {
+                if let Some(stack) = slot {
+                    available += stack.count * compost_units(stack.item);
+                }
+                available >= due
+            })
+            .expect("ready compost is backed by real inputs");
+        let batch = &mut self.inputs[..=end];
+        batch.sort_by_key(|entry| {
+            std::cmp::Reverse(entry.map_or(0, |stack| compost_units(stack.item)))
+        });
+        for slot in batch {
+            let Some(stack) = *slot else { continue };
+            let units = compost_units(stack.item);
+            let used = stack.count.min(due / units);
+            Stack::take_from(slot, used);
+            due -= used * units;
+            if due == 0 {
+                break;
+            }
+        }
+        debug_assert_eq!(due, 0);
+        self.inputs.retain(Option::is_some);
+        if self.batches() == 0 {
+            self.last_ready_at = None;
         }
     }
 
-    pub(crate) fn ready(self, tick: u64) -> bool {
-        self.ready_at.is_some_and(|ready| tick >= ready)
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.inputs.fill(None);
-        self.ready_at = None;
+    fn valid(&self) -> bool {
+        self.inputs.len() <= usize::from(COMPOST_CAPACITY)
+            && self
+                .contents()
+                .all(|stack| stack.valid() && compost_units(stack.item) != 0)
+            && self.count() <= COMPOST_CAPACITY
+            && (self.last_ready_at.is_some() == (self.batches() != 0))
     }
 }
 
@@ -134,15 +205,19 @@ const COMPOSTABLES: &[Item] = &[
     Item::Cabbage,
     Item::Carrot,
     Item::Bean,
-    Item::WheatBran,
     Item::SoyPulp,
     Item::PotatoPulp,
     Item::PeanutOilCake,
     Item::WheatChaff,
 ];
 
-fn compost_input(item: Item) -> bool {
-    COMPOSTABLES.contains(&item)
+fn compost_units(item: Item) -> u16 {
+    match item {
+        Item::WheatBran => UNITS_PER_STRAW / 2,
+        Item::Seeds => 1,
+        _ if COMPOSTABLES.contains(&item) => UNITS_PER_STRAW,
+        _ => 0,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -425,8 +500,8 @@ impl Mixing {
                     index,
                     Composter {
                         at,
-                        inputs: [None; COMPOST_INPUTS as usize],
-                        ready_at: None,
+                        inputs: Vec::new(),
+                        last_ready_at: None,
                     },
                 );
             }
@@ -454,18 +529,17 @@ impl Mixing {
         }
     }
 
-    pub(crate) fn filled_composters(&self) -> impl Iterator<Item = Composter> + '_ {
+    pub(crate) fn filled_composters(&self) -> impl Iterator<Item = &Composter> + '_ {
         self.composters
             .iter()
-            .copied()
-            .filter(|bin| bin.scraps() != 0)
+            .filter(|bin| bin.contents().next().is_some())
     }
 
-    pub(crate) fn composter(&self, at: BlockPosition) -> Option<Composter> {
+    pub(crate) fn composter(&self, at: BlockPosition) -> Option<&Composter> {
         self.composters
             .binary_search_by_key(&at, |stock| stock.at)
             .ok()
-            .map(|index| self.composters[index])
+            .map(|index| &self.composters[index])
     }
 
     pub(crate) fn composter_mut(&mut self, at: BlockPosition) -> Option<&mut Composter> {
@@ -635,13 +709,7 @@ impl Mixing {
             && self.mixers.windows(2).all(|pair| pair[0].at < pair[1].at)
             && self.vats.windows(2).all(|pair| pair[0].at < pair[1].at)
             && self.composters.iter().all(|bin| {
-                world.block(bin.at).is_none_or(|state| state == COMPOST_BIN)
-                    && bin
-                        .inputs
-                        .iter()
-                        .flatten()
-                        .all(|stack| stack.count == 1 && compost_input(stack.item) && stack.valid())
-                    && (bin.ready_at.is_some() == (bin.scraps() == COMPOST_INPUTS))
+                world.block(bin.at).is_none_or(|state| state == COMPOST_BIN) && bin.valid()
             })
             && self.mixers.iter().all(|mixer| {
                 world
@@ -779,20 +847,29 @@ impl Mixing {
 }
 
 pub(super) fn guide(entries: &mut Vec<Entry>) {
-    let mut compost = Entry::from_rule(
-        Method::Processing,
-        "用余料或圈肥堆出原肥",
-        "farmstead/mixing.rs",
-        vec![
-            Part::one(Role::Station, Item::CompostBin, 1),
-            Part::options(Role::Input, COMPOSTABLES, u16::from(COMPOST_INPUTS)),
-            Part::one(Role::Product, Item::RawCompost, 1),
-        ],
-    );
-    compost.note =
-        "投入四份可混用的余料，完成后空手取原肥。整收麦稻可取长秆，留茬时可回收筛粉的麸皮。";
-    compost.ticks = Some(COMPOST_TICKS as u16);
-    entries.push(compost);
+    for (title, ingredients) in [
+        ("用余料或圈肥堆出原肥", COMPOSTABLES),
+        ("用麦麸堆肥", &[Item::WheatBran][..]),
+        ("用余种堆肥", &[Item::Seeds][..]),
+    ] {
+        let mut compost = Entry::from_rule(
+            Method::Processing,
+            title,
+            "farmstead/mixing.rs",
+            vec![
+                Part::one(Role::Station, Item::CompostBin, 1),
+                Part::options(
+                    Role::Input,
+                    ingredients,
+                    BATCH_UNITS / compost_units(ingredients[0]),
+                ),
+                Part::one(Role::Product, Item::RawCompost, 1),
+            ],
+        );
+        compost.note = "手持选好的余料右键整叠投入，最多存 64 件。可混装，每两份麦麸或八粒种子折一份长秆。凑足四份连续堆肥，零头留箱，空手收取。";
+        compost.ticks = Some(COMPOST_TICKS as u16);
+        entries.push(compost);
+    }
     let mut mother = Entry::from_rule(
         Method::Processing,
         "水力搅拌肥液",
@@ -902,6 +979,33 @@ mod tests {
         },
         farmstead::RoutedWheel,
     };
+
+    #[test]
+    fn bulk_compost_preserves_oldest_input_and_restarts_after_an_idle_gap() {
+        let mut mixes = Mixing::default();
+        mixes.place(ROOT, COMPOST_BIN);
+        let bin = mixes.composter_mut(ROOT).unwrap();
+        assert_eq!(bin.add(Stack::new(Item::Seeds, 32), 0), Ok(32));
+        assert_eq!(
+            bin.add(Stack::new(Item::LongStraw, 64), 5 * COMPOST_TICKS),
+            Ok(32)
+        );
+        assert_eq!(bin.ready_count(5 * COMPOST_TICKS), 1);
+        assert!(
+            bin.add(Stack::new(Item::LongStraw, 1), 5 * COMPOST_TICKS)
+                .is_err()
+        );
+        bin.take(1);
+        assert_eq!(
+            bin.contents().collect::<Vec<_>>(),
+            [Stack::new(Item::LongStraw, 32)]
+        );
+        assert_eq!(bin.ready_count(6 * COMPOST_TICKS - 1), 0);
+        assert_eq!(bin.ready_count(6 * COMPOST_TICKS), 1);
+        assert_eq!(bin.ready_count(13 * COMPOST_TICKS), 8);
+        bin.take(8);
+        assert!(bin.next_ready().is_none() && bin.valid());
+    }
 
     // A horizontal main at z=7. Each (x, sign) branch feeds a 3x3 plot to
     // its north or south. The far end can also have a second clean-water tank.
@@ -1260,14 +1364,11 @@ mod tests {
             .unwrap();
         mixes.place(composter, COMPOST_BIN);
         let bin = mixes.composter_mut(composter).unwrap();
-        assert!(bin.accepts(Item::CaneFiber));
-        for _ in 0..COMPOST_INPUTS {
-            assert!(bin.accepts(Item::LongStraw));
-            bin.add(Stack::new(Item::LongStraw, 1), 40);
-        }
-        assert!(!bin.ready(39 + COMPOST_TICKS));
-        assert!(bin.ready(40 + COMPOST_TICKS));
-        bin.clear();
+        assert_eq!(bin.add(Stack::new(Item::CaneFiber, 1), 40), Ok(1));
+        assert_eq!(bin.add(Stack::new(Item::LongStraw, 3), 40), Ok(3));
+        assert_eq!(bin.ready_count(39 + COMPOST_TICKS), 0);
+        assert_eq!(bin.ready_count(40 + COMPOST_TICKS), 1);
+        bin.take(1);
 
         let work = mixes.mixer_mut(mixer).unwrap();
         work.compost = 1;

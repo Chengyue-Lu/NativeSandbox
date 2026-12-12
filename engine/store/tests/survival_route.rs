@@ -5241,7 +5241,7 @@ fn textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work() {
         (Item::Bark, 2),
         (Item::FireDrill, 1),
         (Item::Strawberry, 1),
-        (Item::Peanut, 1),
+        (Item::Peanut, 4),
     ] {
         assert!(matches!(
             game.step(
@@ -5510,7 +5510,7 @@ fn textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work() {
     }
     assert_eq!(game.survival().unwrap().crafting().result(bare), None);
     action(&mut game, SurvivalAction::CloseInventory, "");
-    assert_eq!(count(&game, Item::Peanut), 1);
+    assert_eq!(count(&game, Item::Peanut), 4);
     assert_eq!(count(&game, Item::Cup), 2);
 
     use_at(&mut game, press, Item::FilterCloth, "滤布已装入木榨");

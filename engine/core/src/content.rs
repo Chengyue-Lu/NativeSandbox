@@ -1945,6 +1945,7 @@ items! {
     StrippedAcaciaLog => ("sandbox:stripped_acacia", Material),
     TreeCutting => ("sandbox:tree_cutting", Plant),
     RootWaterOutlet => ("sandbox:root_water_outlet", Workstation),
+    CottonseedOil => ("sandbox:cottonseed_oil", Material),
 }
 
 impl Item {
@@ -2230,6 +2231,7 @@ impl Item {
             Self::WoodenPress => "Wooden press",
             Self::CaneJuiceCup => "Cup of cane juice",
             Self::PeanutOil => "Cup of peanut oil",
+            Self::CottonseedOil => "Cup of cottonseed oil",
             Self::PeanutOilCake => "Peanut oil cake",
             Self::CaneFiber => "Pressed cane fiber",
             Self::RawSugar => "Raw cane sugar",

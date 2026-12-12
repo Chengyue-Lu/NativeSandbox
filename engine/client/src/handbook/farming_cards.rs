@@ -423,7 +423,7 @@ pub(super) const GROUPS: &[Group] = &[
                 id: NodeId::Fertilizer,
                 title: "母液首次入缸",
                 condition: "搅拌产出的母液第一次进入肥液木缸。",
-                steps: "四份长秆、麸皮或圈肥可混合堆肥。取原肥放入搅拌机，接清水和短轴，空手开工，木缸接液。",
+                steps: "四根长秆或八份麸皮可堆出一份原肥，也可混装。取原肥放入搅拌机，接清水和短轴，空手开工，木缸接液。",
                 frame: TaskFrame::Side,
                 proof: Proof::MotherLiquid,
                 items: &[
@@ -658,7 +658,7 @@ pub(super) const GROUPS: &[Group] = &[
                 id: NodeId::Oil,
                 title: "压一份花生油",
                 condition: "领出食用油和可回肥的油饼。",
-                steps: "先给木榨装滤布，放入花生和空木杯。领走杯装油和油饼，油饼可以堆肥。",
+                steps: "木榨装好滤布后，在两格分别放四份花生和一个空杯。领油时取回油饼，可拿去堆肥。",
                 frame: TaskFrame::Side,
                 proof: Proof::PeanutOil,
                 items: &[

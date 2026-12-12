@@ -372,16 +372,21 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             });
         }
     }
-    if let Some((filled, remaining)) = mode.and_then(|mode| mode.compost_status(at, game.tick())) {
-        match remaining {
-            None => view.text(format!("已投 {} / 4 份", filled)),
-            Some(0) => view.text("原肥已熟成，空手取用"),
-            Some(ticks) => {
-                view.details.push(InspectionDetail::Duration {
-                    label: "熟成余时",
-                    seconds: ticks.div_ceil(20) as u16,
-                });
-            }
+    if let Some(bin) = mode.and_then(|mode| mode.compost_bin(at)) {
+        let scale = crate::farmstead::mixing::UNITS_PER_STRAW;
+        let units = bin.units();
+        let ready = bin.ready_count(game.tick());
+        if ready != 0 {
+            view.text(format!("空手取原肥 ×{ready}"));
+        } else if let Some(at) = bin.next_ready() {
+            view.details.push(InspectionDetail::Duration {
+                label: "熟成余时",
+                seconds: at.saturating_sub(game.tick()).div_ceil(20) as u16,
+            });
+        }
+        if bin.next_ready().is_none() || expanded {
+            let equivalent = f32::from(units) / f32::from(scale);
+            view.text(format!("折合长秆 {equivalent} 份，每 4 份一批"));
         }
     }
     if let Some(mixer) = mode.and_then(|mode| mode.mixer_details(at)) {

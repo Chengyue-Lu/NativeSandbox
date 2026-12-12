@@ -201,6 +201,7 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::WoodenPress,
     Item::CaneJuiceCup,
     Item::PeanutOil,
+    Item::CottonseedOil,
     Item::PeanutOilCake,
     Item::CaneFiber,
     Item::RawSugar,

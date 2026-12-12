@@ -1018,8 +1018,7 @@ impl Lookup {
                     Row::Grid(grid) => {
                         for iy in 0..grid.edge {
                             for ix in 0..grid.edge {
-                                let item =
-                                    grid.cells[iy * 3 + ix].map(|ingredient| ingredient.items()[0]);
+                                let cell = grid.cells[iy * 3 + ix];
                                 view.add(
                                     [
                                         x + (2.0 + ix as f32 * 12.0) * s,
@@ -1027,8 +1026,8 @@ impl Lookup {
                                         11.0 * s,
                                         11.0 * s,
                                     ],
-                                    Face::Cell(item),
-                                    item.map(Action::Item),
+                                    Face::Cell(cell),
+                                    cell.map(|ingredient| Action::Item(ingredient.items()[0])),
                                 );
                             }
                         }
@@ -1623,7 +1622,7 @@ enum Face {
     Text(String, [f32; 4]),
     Note(String, f32),
     Icon(Item),
-    Cell(Option<Item>),
+    Cell(Option<guide::Ingredient>),
     Structure(engine_core::MultiblockBlueprint, Option<i32>),
 }
 
@@ -1867,8 +1866,17 @@ pub(super) fn draw(
                         theme::RECESS
                     },
                 );
-                if let Some(item) = item {
-                    canvas.catalog_icon(widget.rect, *item);
+                if let Some(ingredient) = item {
+                    if ingredient.count() > 1 {
+                        canvas.stack_with_size(
+                            widget.rect,
+                            ingredient.sample(),
+                            super::ItemIconSize::Compact,
+                            None,
+                        );
+                    } else {
+                        canvas.catalog_icon(widget.rect, ingredient.items()[0]);
+                    }
                 }
             }
             Face::Structure(blueprint, layer) => {

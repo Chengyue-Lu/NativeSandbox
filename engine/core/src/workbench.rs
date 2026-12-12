@@ -399,7 +399,11 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::HandSpindle | Item::FilterCloth => 40,
         Item::CottonThread | Item::WoolYarn => 80,
         Item::WoolCloth | Item::WoolCoat | Item::DurableWaterskin => 120,
-        Item::CottonCloth | Item::CaneJuiceCup | Item::PeanutOil | Item::WoodenLoom => 120,
+        Item::CottonCloth
+        | Item::CaneJuiceCup
+        | Item::PeanutOil
+        | Item::CottonseedOil
+        | Item::WoodenLoom => 120,
         _ => 60,
     }
 }
@@ -954,9 +958,9 @@ impl BenchWork {
             && match self.press_filter {
                 Some(filtered) => {
                     press_recipes(filtered)
-                        .into_iter()
-                        .flatten()
+                        .iter()
                         .any(|recipe| recipe.output == self.result)
+                        && self.remaining <= self.inputs.batch_count(self.station(), self.result)
                         && self.secondary_result == press_residue(self.result, filtered)
                 }
                 None if self.winnows_seeds() => {
@@ -1170,15 +1174,44 @@ const CANE_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
     output: Stack::new(Item::CaneJuiceCup, 1),
 };
 const PEANUT_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
-    ingredients: &[Ingredient::One(Item::Peanut), Ingredient::One(Item::Cup)],
+    ingredients: &[
+        Ingredient::Counted(Item::Peanut, 4),
+        Ingredient::One(Item::Cup),
+    ],
     output: Stack::new(Item::PeanutOil, 1),
 };
 
-fn press_recipes(filtered: bool) -> [Option<&'static ShapelessRecipe>; 2] {
-    [
-        Some(&CANE_PRESS_RECIPE),
-        filtered.then_some(&PEANUT_PRESS_RECIPE),
-    ]
+const COTTONSEED_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
+    ingredients: &[
+        Ingredient::SelectedSeeds(CropKind::Cotton, 8),
+        Ingredient::One(Item::Cup),
+    ],
+    output: Stack::new(Item::CottonseedOil, 1),
+};
+
+fn press_recipes(filtered: bool) -> &'static [&'static ShapelessRecipe] {
+    if filtered {
+        &[
+            &CANE_PRESS_RECIPE,
+            &PEANUT_PRESS_RECIPE,
+            &COTTONSEED_PRESS_RECIPE,
+        ]
+    } else {
+        &[&CANE_PRESS_RECIPE]
+    }
+}
+
+fn units_per_input(output: Item, input: Item) -> u16 {
+    press_recipes(true)
+        .iter()
+        .find(|recipe| recipe.output.item == output)
+        .and_then(|recipe| {
+            recipe
+                .ingredients
+                .iter()
+                .find(|ingredient| ingredient.matches(input))
+        })
+        .map_or(1, |ingredient| ingredient.count())
 }
 
 fn press_residue(result: Stack, filtered: bool) -> Option<Stack> {
@@ -1896,7 +1929,13 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 &PEANUT_PRESS_RECIPE,
                 Item::WoodenPress,
                 "压花生油",
-                "先把滤布装进空闲木榨，再放花生和空木杯。取油时一并领取油饼，滤布留在榨内。",
+                "装好滤布，把四份花生叠在一格，另一格放空杯。取油时一并领取油饼，滤布留在榨内。",
+            ),
+            (
+                &COTTONSEED_PRESS_RECIPE,
+                Item::WoodenPress,
+                "压棉籽油",
+                "先装滤布。手动选一批棉籽，八粒叠在一格，另一格放空杯。棉籽油可给陶油灯添油，返还空杯。",
             ),
         ] {
             let mut cells = [None; 9];
@@ -1910,7 +1949,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 Some(station),
                 Some(work_ticks(rule.output.item)),
             );
-            if rule.output.item == Item::PeanutOil {
+            if matches!(rule.output.item, Item::PeanutOil | Item::CottonseedOil) {
                 entry
                     .parts
                     .push(guide::Part::one(guide::Role::Tool, Item::FilterCloth, 1));
@@ -2083,7 +2122,12 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         }
     }
     for (index, entry) in entries.iter_mut().enumerate() {
-        if entry.grid.is_some() {
+        if entry.grid.is_some_and(|grid| {
+            grid.cells
+                .iter()
+                .flatten()
+                .all(|ingredient| !matches!(ingredient, Ingredient::SelectedSeeds(..)))
+        }) {
             entry.transfer = Some(index);
         }
     }
@@ -2140,7 +2184,7 @@ impl CraftingInventory {
                 if self.stone_age && keeps_tool(result.item, stack.item) {
                     stack.remaining_durability().unwrap_or(0)
                 } else {
-                    stack.count
+                    stack.count / units_per_input(result.item, stack.item)
                 }
             })
             .min()
@@ -2354,14 +2398,14 @@ impl CraftingInventory {
         if min[0] == 3 {
             return None;
         }
-        if let Some(recipes) = match station {
-            CraftingStation::Loom(_) => Some([Some(&COTTON_LOOM_RECIPE), Some(&WOOL_LOOM_RECIPE)]),
+        let machine_rules: Option<&[&ShapelessRecipe]> = match station {
+            CraftingStation::Loom(_) => Some(&[&COTTON_LOOM_RECIPE, &WOOL_LOOM_RECIPE]),
             CraftingStation::WoodenPress(_, filtered) => Some(press_recipes(filtered)),
             _ => None,
-        } {
+        };
+        if let Some(recipes) = machine_rules {
             return recipes
-                .into_iter()
-                .flatten()
+                .iter()
                 .find(|recipe| self.stone_age && recipe.matches(&self.grid, occupied))
                 .map(|recipe| recipe.output);
         }
@@ -2655,20 +2699,24 @@ impl CraftingInventory {
             .collect();
         let mut assigned = vec![None; units.len()];
         for (cell, ingredient) in grid.cells.iter().enumerate() {
-            if ingredient.is_some()
-                && !match_recipe_cell(
+            let Some(ingredient) = ingredient else {
+                continue;
+            };
+            for _ in 0..ingredient.count() {
+                if !match_recipe_cell(
                     cell,
                     &grid,
                     &units,
                     &mut assigned,
                     &mut vec![false; units.len()],
-                )
-            {
-                return Err("背包材料不足");
+                ) {
+                    return Err("背包材料不足");
+                }
             }
         }
 
         let mut trial = self.clone();
+        let mut next_bag = bag.clone();
         trial.grid.fill(None);
         trial.carve_bowl = output.items == [Item::Bowl];
         if matches!(station, CraftingStation::TimberMachine(_))
@@ -2680,12 +2728,18 @@ impl CraftingInventory {
         for ((source, _), target) in units.into_iter().zip(assigned) {
             if let Some(cell) = target {
                 let stack = available[source].expect("matching reserves existing units");
-                trial.grid[cell] = Some(stack.with_count(1));
+                if next_bag.food.deposit_into(
+                    std::slice::from_mut(&mut trial.grid[cell]),
+                    stack.single(),
+                    Storage::Carried,
+                ) != 0
+                {
+                    return Err("同格原料需要可合并的物品");
+                }
                 Stack::take_from(&mut available[source], 1);
             }
         }
 
-        let mut next_bag = bag.clone();
         for (index, stack) in available[grid_len..].iter().copied().enumerate() {
             *next_bag
                 .slot_mut(index)
@@ -3051,13 +3105,14 @@ impl CraftingInventory {
                     Stack::wear_entry(slot);
                     continue;
                 }
-                Stack::take_from(slot, 1);
+                let units = units_per_input(output, stack.item);
+                Stack::take_from(slot, units);
             }
         }
     }
 }
 
-// Each available unit serves one slot. Reassign a previous match when alternatives overlap.
+// Each available unit serves one portion of a slot. Reassign a previous match when alternatives overlap.
 fn match_recipe_cell(
     cell: usize,
     grid: &Grid,
@@ -3067,7 +3122,7 @@ fn match_recipe_cell(
 ) -> bool {
     let ingredient = grid.cells[cell].expect("only filled cells are matched");
     for (unit, &(_, stack)) in units.iter().enumerate() {
-        if seen[unit] || !ingredient.accepts(stack) {
+        if seen[unit] || !ingredient.accepts_kind(stack) {
             continue;
         }
         seen[unit] = true;
@@ -3202,6 +3257,45 @@ mod tests {
         assert!(!station.has_grid_slot(3));
         craft.grid[3] = Some(Stack::seeds(first, 1));
         assert!(craft.result(station).is_none());
+    }
+
+    #[test]
+    fn press_fill_joins_peanuts_across_stacks_and_reserves_whole_batches_only() {
+        let press = CraftingStation::WoodenPress(BlockPosition([0; 3]), true);
+        let id = guide_entries(true)
+            .iter()
+            .filter(|entry| entry.gets(Item::PeanutOil))
+            .find_map(|entry| entry.transfer_for(press))
+            .unwrap();
+        let mut craft = CraftingInventory::default();
+        craft.begin_stone_age();
+        let mut bag = Inventory::default();
+        bag.deposit(Stack::new(Item::Peanut, 3));
+        bag.deposit(Stack::new(Item::Cup, 3));
+        let before = bag.clone();
+        assert_eq!(craft.fill_recipe(&mut bag, press, id), Err("背包材料不足"));
+        assert_eq!(bag, before);
+        *bag.slot_mut(5).unwrap() = Some(Stack::new(Item::Peanut, 6));
+        craft.fill_recipe(&mut bag, press, id).unwrap();
+        assert_eq!(craft.grid[0], Some(Stack::new(Item::Peanut, 4)));
+        assert_eq!(craft.grid[1], Some(Stack::new(Item::Cup, 1)));
+        assert_eq!(bag.count(Item::Peanut), 5);
+        assert_eq!(bag.count(Item::Cup), 2);
+        craft.grid[0] = Some(Stack::new(Item::Peanut, 9));
+        craft.grid[1] = Some(Stack::new(Item::Cup, 3));
+        assert_eq!(craft.bench_preview(press), Some((2, 120)));
+        let mut order = BenchWork::submit_at(press, &mut craft, true).unwrap();
+        for _ in 0..240 {
+            order.tick();
+        }
+        assert!(order.valid());
+        assert_eq!(order.output, Some(Stack::new(Item::PeanutOil, 2)));
+        assert_eq!(
+            order.byproduct_stack(),
+            Some(Stack::new(Item::PeanutOilCake, 2))
+        );
+        assert_eq!(order.grid()[0], Some(Stack::new(Item::Peanut, 1)));
+        assert_eq!(order.grid()[1], Some(Stack::new(Item::Cup, 1)));
     }
 
     #[test]

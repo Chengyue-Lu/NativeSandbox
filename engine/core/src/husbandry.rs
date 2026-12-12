@@ -11,6 +11,7 @@ pub(crate) const CAPACITY: u8 = 100;
 const TROUGH_PORTIONS: u16 = 4;
 pub(crate) const ANIMAL_MINUTES_PER_MANURE: u16 = 4;
 pub(crate) const MANURE_CAPACITY: u16 = 8;
+pub(crate) const SEEDS_PER_RATION: u16 = 4;
 
 pub(crate) fn is_empty_bucket(value: &u8) -> bool {
     *value == 0
@@ -56,7 +57,7 @@ impl FeedFamily {
     pub fn portion_points(self) -> u16 {
         match self {
             Self::Hay => u16::from(CAPACITY),
-            Self::Grain | Self::Mash => 25,
+            Self::Grain | Self::Mash => 20,
         }
     }
 }

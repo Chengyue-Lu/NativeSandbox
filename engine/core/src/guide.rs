@@ -6,6 +6,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ingredient {
     One(Item),
+    Counted(Item, u16),
+    SelectedSeeds(crate::CropKind, u16),
     Any(&'static [Item]),
     TreeCutting(WoodSpecies),
 }
@@ -13,9 +15,27 @@ pub enum Ingredient {
 impl Ingredient {
     pub fn items(&self) -> &[Item] {
         match self {
-            Self::One(item) => std::slice::from_ref(item),
+            Self::One(item) | Self::Counted(item, _) => std::slice::from_ref(item),
+            Self::SelectedSeeds(_, _) => &[Item::Seeds],
             Self::Any(items) => items,
             Self::TreeCutting(_) => &[Item::TreeCutting],
+        }
+    }
+
+    pub fn count(self) -> u16 {
+        match self {
+            Self::Counted(_, count) | Self::SelectedSeeds(_, count) => count,
+            _ => 1,
+        }
+    }
+
+    pub fn sample(self) -> Stack {
+        match self {
+            Self::SelectedSeeds(crop, count) => {
+                Stack::seeds(crate::SeedLine::standard(crop), count)
+            }
+            Self::TreeCutting(species) => Stack::tree_cutting(species, 1),
+            _ => Stack::new(self.items()[0], self.count()),
         }
     }
 
@@ -23,8 +43,9 @@ impl Ingredient {
         self.items().contains(&item)
     }
 
-    pub fn accepts(&self, stack: Stack) -> bool {
-        match *self {
+    pub(crate) fn accepts_kind(self, stack: Stack) -> bool {
+        match self {
+            Self::SelectedSeeds(crop, _) => stack.seed_line().is_some_and(|line| line.crop == crop),
             Self::TreeCutting(species) => {
                 stack.item == Item::TreeCutting && stack.wood_species() == Some(species)
             }
@@ -32,20 +53,8 @@ impl Ingredient {
         }
     }
 
-    pub fn sample(&self, last: bool) -> Stack {
-        if let Self::TreeCutting(species) = *self {
-            Stack::tree_cutting(species, 1)
-        } else {
-            let items = self.items();
-            Stack::new(
-                if last {
-                    items[items.len() - 1]
-                } else {
-                    items[0]
-                },
-                1,
-            )
-        }
+    pub(crate) fn accepts(self, stack: Stack) -> bool {
+        stack.count >= self.count() && self.accepts_kind(stack)
     }
 }
 
@@ -362,9 +371,9 @@ pub(crate) fn grid_entry(
             .iter_mut()
             .find(|part| part.role == role && part.items == cell.items())
         {
-            part.count += 1;
+            part.count += cell.count();
         } else {
-            parts.push(Part::options(role, cell.items(), 1));
+            parts.push(Part::options(role, cell.items(), cell.count()));
         }
     }
     if let Some(station) = station {
@@ -691,7 +700,9 @@ mod tests {
                         }
                         CraftingStation::WoodenPress(_, filtered) => {
                             worksite.is_some_and(|part| part.items == [Item::WoodenPress])
-                                && (filtered || !recipe.gets(Item::PeanutOil))
+                                && (filtered
+                                    || !(recipe.gets(Item::PeanutOil)
+                                        || recipe.gets(Item::CottonseedOil)))
                         }
                         _ => unreachable!(),
                     };
@@ -710,9 +721,17 @@ mod tests {
                         let mut inventory = crate::content::Inventory::default();
                         for (slot, choice) in grid.cells.iter().enumerate() {
                             if let Some(ingredient) = choice {
-                                let source = ingredient.sample(alternative);
-                                let item = source.item;
-                                assert_eq!(inventory.deposit(source), 0);
+                                let item = if alternative {
+                                    *ingredient.items().last().unwrap()
+                                } else {
+                                    ingredient.items()[0]
+                                };
+                                let stack = if ingredient.items().len() == 1 {
+                                    ingredient.sample()
+                                } else {
+                                    Stack::new(item, ingredient.count())
+                                };
+                                assert_eq!(inventory.deposit(stack), 0);
                                 let bag = inventory
                                     .slots()
                                     .iter()

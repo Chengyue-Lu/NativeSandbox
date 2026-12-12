@@ -234,12 +234,11 @@ fn harvest(game: &mut Game, fields: &[BlockPosition], product: Item) -> u16 {
 }
 
 fn start_compost(game: &mut Game, material: Item) {
-    assert_eq!(count(game, material), 4);
+    let amount = if material == Item::WheatBran { 8 } else { 4 };
+    assert_eq!(count(game, material), amount);
     aim_at(game, BIN.0);
     let index = slot(game, material);
-    for _ in 0..4 {
-        action(game, SurvivalAction::Load(index), "已放入堆肥余料");
-    }
+    action(game, SurvivalAction::Load(index), "已放入堆肥余料");
     assert_eq!(count(game, material), 0);
     assert_eq!(
         game.survival()
@@ -548,7 +547,7 @@ fn stubble_wheat_branches_into_bran_compost_for_a_separate_strawberry_plot() {
     mill_order(&mut game, CraftingStation::Player, Item::FlourScreen);
     assert_eq!(count(&game, Item::GrassFiber), 0);
     assert!(game.survival().unwrap().farm_powered(game.world(), mill));
-    for batch in 1..=4 {
+    for batch in 1..=8 {
         mill_order(
             &mut game,
             CraftingStation::WaterMill(mill),
@@ -563,7 +562,7 @@ fn stubble_wheat_branches_into_bran_compost_for_a_separate_strawberry_plot() {
     }
     let screen =
         game.survival().unwrap().inventory().slots()[slot(&game, Item::FlourScreen)].unwrap();
-    assert_eq!(screen.remaining_durability(), Some(60));
+    assert_eq!(screen.remaining_durability(), Some(56));
     start_compost(&mut game, Item::WheatBran);
     finish_batch(&mut game);
     let field: Vec<_> = plots().collect();
@@ -617,7 +616,7 @@ fn stubble_wheat_branches_into_bran_compost_for_a_separate_strawberry_plot() {
         Some(100)
     );
     println!(
-        "Stubble: {grain} wheat, 4 grain milled and sifted to 4 fine flour + 4 bran, 4 bran composted and mixed to 10 mother liquid."
+        "Stubble: {grain} wheat, 8 grain milled and sifted to 8 fine flour + 8 bran, 8 bran composted and mixed to 10 mother liquid."
     );
     println!(
         "External 5% berry field versus water only: {fed:?} vs {plain:?}; verified cell by cell after SQLite reload and reverse harvest, 1 portion remains."
