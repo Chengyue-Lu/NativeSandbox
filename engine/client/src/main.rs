@@ -2835,6 +2835,7 @@ impl App {
             SHORT_AXLE => Item::ShortAxle,
             state if engine_core::content::is_water_mill(state) => Item::WaterMill,
             state if engine_core::content::is_water_thresher(state) => Item::WaterThresher,
+            state if engine_core::farmstead::breeding::is_part(state) => Item::BreedingTable,
             state if engine_core::farmstead::timber::is_part(state) => Item::WoodTimberMachine,
             WOODEN_WATER_TANK => Item::WoodenWaterTank,
             WOODEN_FLUME => Item::WoodenFlume,
@@ -2995,6 +2996,7 @@ impl App {
             CraftingStation::AdvancedTable(_) => Some(Item::AdvancedWorkbench),
             CraftingStation::WaterMill(_) => Some(Item::WaterMill),
             CraftingStation::WaterThresher(_) => Some(Item::WaterThresher),
+            CraftingStation::BreedingTable(_) => Some(Item::BreedingTable),
             CraftingStation::TimberMachine(_) => Some(Item::WoodTimberMachine),
             CraftingStation::Kitchen(_) => Some(Item::KitchenTable),
             _ => None,
@@ -3276,6 +3278,24 @@ impl App {
             })
         {
             self.queue_held(Hand::Main, HeldUse::Interact);
+            return;
+        }
+        if stone_age
+            && !sneaking
+            && let Some((at, state)) = target
+            && engine_core::farmstead::breeding::is_part(state)
+        {
+            match (main, off) {
+                (Some(Item::PaperAndPen), _) => self.queue_held(Hand::Main, HeldUse::Interact),
+                (None, Some(Item::PaperAndPen)) => self.queue_held(Hand::Off, HeldUse::Interact),
+                _ => {
+                    if let Some(controller) =
+                        engine_core::farmstead::breeding::controller_at(self.game.world(), at)
+                    {
+                        self.open_inventory(CraftingStation::BreedingTable(controller));
+                    }
+                }
+            }
             return;
         }
         let usable = self.held_stacks().map(|stack| {

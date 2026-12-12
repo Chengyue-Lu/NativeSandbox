@@ -202,6 +202,9 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::SugarCane, "sugar_cane", [131, 158, 65]),
     (Item::WheatSheaf, "wheat_sheaf", [182, 143, 55]),
     (Item::LongStraw, "long_straw", [208, 170, 71]),
+    (Item::FiberPaper, "paper", [221, 213, 182]),
+    (Item::WritingStylus, "writing_stylus", [128, 89, 53]),
+    (Item::PaperAndPen, "paper_and_pen", [200, 178, 139]),
 ];
 const CROP_START: u32 = ITEM_START + ITEM_TILES.len() as u32;
 const IGNITER_PIXELS: [&[u8; 16]; 16] = [

@@ -8,6 +8,7 @@ use crate::{
     },
 };
 
+pub mod breeding;
 pub mod dam;
 pub mod heat;
 mod hydraulics;
@@ -382,6 +383,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     dam::guide_entries(entries);
     heat::guide(entries);
     mixing::guide(entries);
+    breeding::guide_structure(entries);
     irrigation::guide_entries(entries);
 }
 

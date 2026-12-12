@@ -569,6 +569,318 @@ fn t1_watermill_pauses_on_detached_power_and_records_only_taken_output() {
 }
 
 #[test]
+fn farm_table_breeds_without_paper_and_notebook_follows_real_field_trial_after_move() {
+    use engine_core::{
+        SeedLine,
+        content::{
+            ADVANCED_WORKBENCH, BREEDING_TABLE, BREEDING_TABLE_PART, DIRT, SPRING, Stack,
+            farmland_moisture,
+        },
+        farmstead::breeding,
+        guide,
+    };
+    use serde_json::json;
+
+    let advanced = BlockPosition([5, 1, 11]);
+    let original = BlockPosition([7, 1, 8]);
+    let annex = BlockPosition([8, 1, 8]);
+    let relocated = BlockPosition([10, 1, 8]);
+    let soil = BlockPosition([5, 1, 6]);
+    let plant = soil.checked_offset([0, 1, 0]).unwrap();
+    let parent_a = SeedLine::default();
+    let parent_b: SeedLine =
+        serde_json::from_value(json!({"crop":"wheat", "selection":1})).unwrap();
+    let child = parent_a.cross(parent_b).unwrap();
+    assert_ne!(child, parent_a);
+    assert_ne!(child, parent_b);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [7.5, 1.0, 12.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    for (at, state) in [
+        (advanced, ADVANCED_WORKBENCH),
+        (soil, DIRT),
+        (BlockPosition([4, 1, 6]), SPRING),
+    ] {
+        blocks[at.split().1.offset()] = state;
+    }
+    fixture.sections.insert(advanced.split().0, blocks);
+    let mut mode = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
+    // Two orders with the same pair are used to distinguish an unrecorded and a recorded offspring.
+    for (slot, line) in [(9, parent_a), (10, parent_b)] {
+        mode["inventory"]["slots"][slot] = json!(Stack::seeds(line, 2));
+    }
+    fixture.survival = Some(serde_json::from_value(mode).unwrap());
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, count) in [
+        (Item::Lumber, 4),
+        (Item::Stone, 2),
+        (Item::GrassCord, 1),
+        (Item::SugarCane, 1),
+        (Item::WaterCup, 1),
+        (Item::StoneHammer, 1),
+        (Item::Stick, 1),
+        (Item::Charcoal, 1),
+        (Item::Hoe, 1),
+    ] {
+        assert!(matches!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })]
+            )
+            .outcomes
+            .as_slice(),
+            [Outcome::Control(Ok(_))]
+        ));
+    }
+
+    let make =
+        |game: &mut Game, output: Item, station: CraftingStation, at: Option<BlockPosition>| {
+            let recipe = guide::entries(true, None)
+                .into_iter()
+                .filter(|entry| entry.gets(output))
+                .find_map(|entry| entry.transfer_for(station))
+                .unwrap_or_else(|| panic!("Recipe for {output:?} should work at {station:?}"));
+            if let Some(at) = at {
+                aim_at(game, at.0);
+            }
+            let inv = |action| SurvivalAction::Inventory { station, action };
+            let take = inv(SlotAction::Quick(InventorySlot::Result));
+            action(game, inv(SlotAction::FillRecipe(recipe)), "");
+            action(game, take, "Workbench order started");
+            advance(game, 170);
+            if let Some(at) = at {
+                aim_at(game, at.0);
+            }
+            action(game, take, "Workbench output taken");
+            // Return a retained tool and the empty cup from their original input slots.
+            action(game, SurvivalAction::CloseInventory, "");
+        };
+    make(
+        &mut game,
+        Item::BreedingTable,
+        CraftingStation::AdvancedTable(advanced),
+        Some(advanced),
+    );
+
+    let place = |game: &mut Game, at: BlockPosition| {
+        let mut view = game.snapshot();
+        let [x, y, z] = at.0;
+        view.player.feet = [x as f32 + 0.5, y as f32 + 1.7, z as f32 - 0.45];
+        view.player.yaw = std::f32::consts::PI;
+        view.player.pitch = -1.32;
+        view.player.vertical_speed = 0.0;
+        view.player.horizontal_motion = [0.0; 2];
+        *game = Game::restore(view).unwrap();
+        let hit = game.aim().unwrap();
+        assert_eq!(hit.face, [0, 1, 0]);
+        assert_eq!(hit.block.checked_offset(hit.face), Some(at));
+        let table = slot(game, Item::BreedingTable);
+        action(game, SurvivalAction::Place(table), "Block placed");
+    };
+    place(&mut game, original);
+    assert_eq!(game.world().block(original), Some(BREEDING_TABLE));
+    assert_eq!(game.world().block(annex), Some(BREEDING_TABLE_PART));
+    assert_eq!(breeding::controller_at(game.world(), annex), Some(original));
+
+    let stand_at_desk = |game: &mut Game, part: BlockPosition| {
+        let [x, y, z] = part.0;
+        let mut view = game.snapshot();
+        view.player.feet = [x as f32 + 0.5, y as f32, z as f32 + 2.9];
+        view.player.yaw = 0.0;
+        view.player.pitch = -0.34;
+        view.player.vertical_speed = 0.0;
+        view.player.horizontal_motion = [0.0; 2];
+        *game = Game::restore(view).unwrap();
+        assert_eq!(game.aim().map(|hit| hit.block), Some(part));
+    };
+    let cross = |game: &mut Game, from: BlockPosition| {
+        let inv = |action| SurvivalAction::Inventory {
+            station: CraftingStation::BreedingTable(original),
+            action,
+        };
+        stand_at_desk(game, from);
+        for (parent, index) in [(parent_a, 0), (parent_b, 1)] {
+            let bag = game
+                .survival()
+                .unwrap()
+                .inventory()
+                .slots()
+                .iter()
+                .position(|stack| stack.is_some_and(|stack| stack.seed_line() == Some(parent)))
+                .unwrap();
+            action(
+                game,
+                inv(SlotAction::Click(InventorySlot::Bag(bag), false)),
+                "",
+            );
+            action(
+                game,
+                inv(SlotAction::Click(InventorySlot::Grid(index), false)),
+                "",
+            );
+        }
+        let take = inv(SlotAction::Click(InventorySlot::Result, false));
+        action(game, take, "Workbench order started");
+        advance(game, 41);
+        stand_at_desk(game, from);
+        action(
+            game,
+            inv(SlotAction::Quick(InventorySlot::Result)),
+            "Workbench output taken",
+        );
+        action(game, SurvivalAction::CloseInventory, "");
+    };
+    cross(&mut game, annex);
+    assert!(game.survival().unwrap().breeding_trials(original).is_none());
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_crossbreeding,
+        Some(original)
+    );
+    assert!(
+        game.survival()
+            .unwrap()
+            .inventory()
+            .slots()
+            .contains(&Some(Stack::seeds(child, 1)))
+    );
+
+    let hammer_slot = slot(&game, Item::StoneHammer);
+    let hammer = game.survival().unwrap().inventory().slots()[hammer_slot]
+        .unwrap()
+        .remaining_durability()
+        .unwrap();
+    make(
+        &mut game,
+        Item::FiberPaper,
+        CraftingStation::AdvancedTable(advanced),
+        Some(advanced),
+    );
+    assert_eq!(count(&game, Item::SugarCane), 0);
+    assert_eq!(count(&game, Item::WaterCup), 0);
+    assert_eq!(count(&game, Item::Cup), 1);
+    let hammer_slot = slot(&game, Item::StoneHammer);
+    assert_eq!(
+        game.survival().unwrap().inventory().slots()[hammer_slot]
+            .unwrap()
+            .remaining_durability(),
+        Some(hammer - 1)
+    );
+    make(
+        &mut game,
+        Item::WritingStylus,
+        CraftingStation::Player,
+        None,
+    );
+    make(&mut game, Item::PaperAndPen, CraftingStation::Player, None);
+    aim_at(&mut game, annex.0);
+    let writing_set = slot(&game, Item::PaperAndPen);
+    action(
+        &mut game,
+        SurvivalAction::Load(writing_set),
+        "农作台已装入纸笔",
+    );
+    assert!(
+        game.world()
+            .block(original)
+            .is_some_and(breeding::is_recording)
+    );
+    cross(&mut game, original);
+
+    let trials = game.survival().unwrap().breeding_trials(original).unwrap();
+    assert_eq!(trials.len(), 1);
+    assert_eq!(trials[0].parents, [parent_a, parent_b]);
+    assert_eq!(trials[0].offspring, child);
+    assert_eq!(trials[0].planting, None);
+    assert_eq!(trials[0].harvest, None);
+
+    aim_at(&mut game, soil.0);
+    let hoe = slot(&game, Item::Hoe);
+    action(&mut game, SurvivalAction::Till(hoe), "Soil tilled");
+    advance(&mut game, 403);
+    aim_at(&mut game, soil.0);
+    let seed_slot = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(|stack| stack.is_some_and(|stack| stack.seed_line() == Some(child)))
+        .unwrap();
+    let moisture = farmland_moisture(game.world().block(soil).unwrap()).unwrap();
+    action(&mut game, SurvivalAction::Sow(seed_slot), "Seeds planted");
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    let report = game.survival().unwrap().breeding_trials(original).unwrap()[0];
+    let planted = report.planting.unwrap();
+    assert_eq!(planted.at, plant);
+    assert_eq!(planted.conditions.moisture, moisture);
+    assert_eq!(report.harvest, None);
+
+    advance(&mut game, 3100);
+    gather(&mut game, plant.0, RIPE_CROP, Item::Wheat, None);
+    let completed = game.survival().unwrap().breeding_trials(original).unwrap()[0];
+    assert_eq!(completed.harvest.unwrap().units, 1);
+    assert_eq!(completed.harvest.unwrap().conditions.moisture, 4);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_recorded_trial,
+        Some(original)
+    );
+
+    aim_at(&mut game, annex.0);
+    action(
+        &mut game,
+        SurvivalAction::Mine(BAG_SIZE - 1),
+        "农作台已整件收回",
+    );
+    assert_eq!(game.world().block(original), Some(AIR));
+    assert_eq!(game.world().block(annex), Some(AIR));
+    collect_ground(&mut game, annex.0, Item::BreedingTable, 0);
+    if count(&game, Item::PaperAndPen) == 0 {
+        collect_ground(&mut game, annex.0, Item::PaperAndPen, 0);
+    }
+    assert!(
+        game.survival().unwrap().inventory().slots()[slot(&game, Item::PaperAndPen)]
+            .unwrap()
+            .notebook_id()
+            .is_some()
+    );
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    place(&mut game, relocated);
+    aim_at(&mut game, relocated.0);
+    let writing_set = slot(&game, Item::PaperAndPen);
+    action(
+        &mut game,
+        SurvivalAction::Load(writing_set),
+        "农作台已装入纸笔",
+    );
+    assert_eq!(
+        game.survival().unwrap().breeding_trials(relocated),
+        Some(&[completed][..])
+    );
+    assert_eq!(game.survival().unwrap().breeding_trials(original), None);
+}
+
+#[test]
 fn t1_water_thresher_retains_three_outputs_when_power_is_lost_and_restored() {
     use engine_core::{
         content::{DIRT, FluidKind, SHORT_AXLE, WATER_THRESHER},

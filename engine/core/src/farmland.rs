@@ -74,6 +74,10 @@ impl Farmland {
         self.plots.is_empty()
     }
 
+    pub(crate) fn receives_sprinkler(&self, position: BlockPosition) -> bool {
+        self.sprinklers.contains(&position)
+    }
+
     pub(crate) fn update_sprinklers(&mut self, coverage: &BTreeSet<BlockPosition>) {
         for soil in self.sprinklers.symmetric_difference(coverage) {
             if let Ok(index) = self.plots.binary_search_by_key(soil, |plot| plot.position) {

@@ -304,8 +304,14 @@ pub const BRICK_DRYER_CORE_LIT_LAST: BlockState = BRICK_DRYER_CORE_LIT + 3;
 pub const BRICK_DRYER_CORE_WET: BlockState = BRICK_DRYER_CORE_LIT_LAST + 1;
 pub const BRICK_DRYER_CORE_DRY: BlockState = BRICK_DRYER_CORE_WET + 4;
 pub const BRICK_DRYER_CORE_LAST: BlockState = BRICK_DRYER_CORE_DRY + 3;
+pub const BREEDING_TABLE: BlockState = BRICK_DRYER_CORE_LAST + 1;
+pub const BREEDING_TABLE_WEST: BlockState = BREEDING_TABLE + 3;
+pub const BREEDING_TABLE_RECORDING: BlockState = BREEDING_TABLE + 4;
+pub const BREEDING_TABLE_RECORDING_WEST: BlockState = BREEDING_TABLE_RECORDING + 3;
+pub const BREEDING_TABLE_PART: BlockState = BREEDING_TABLE_RECORDING + 4;
+pub const BREEDING_TABLE_PART_WEST: BlockState = BREEDING_TABLE_PART + 3;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == BRICK_DRYER_CORE_LAST);
+const _: () = assert!(LAST_BLOCK == BREEDING_TABLE_PART_WEST);
 
 pub const fn is_stone_stove(state: BlockState) -> bool {
     matches!(state, STONE_STOVE..=STOVE_LAST)
@@ -936,6 +942,18 @@ const NAMES: &[&str] = &[
     "sandbox:brick_dryer_core_dry_east",
     "sandbox:brick_dryer_core_dry_south",
     "sandbox:brick_dryer_core_dry_west",
+    "sandbox:breeding_table",
+    "sandbox:breeding_table_east",
+    "sandbox:breeding_table_south",
+    "sandbox:breeding_table_west",
+    "sandbox:breeding_table_recording",
+    "sandbox:breeding_table_recording_east",
+    "sandbox:breeding_table_recording_south",
+    "sandbox:breeding_table_recording_west",
+    "sandbox:breeding_table_part",
+    "sandbox:breeding_table_part_east",
+    "sandbox:breeding_table_part_south",
+    "sandbox:breeding_table_part_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1095,6 +1113,7 @@ pub const WOODEN_BOX_BOUNDS: [[f32; 3]; 2] = [
 
 pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
     match state {
+        BREEDING_TABLE..=BREEDING_TABLE_PART_WEST => [0.0, 15.0 / 16.0],
         WOOD_SLAB => [0.0, 0.5],
         STONE_MORTAR => [0.0, 0.625],
         BRICK_MOLD..=BRICK_MOLD_LAST => [0.0, 0.25],
@@ -1615,6 +1634,10 @@ items! {
     BrickMold => ("sandbox:brick_mold", Workstation),
     BrickMud => ("sandbox:brick_mud", Material),
     BrickDryerCore => ("sandbox:brick_dryer_core", Workstation),
+    BreedingTable => ("sandbox:breeding_table", Workstation),
+    FiberPaper => ("sandbox:paper", Material),
+    WritingStylus => ("sandbox:writing_stylus", Tool),
+    PaperAndPen => ("sandbox:paper_and_pen", Tool),
 }
 
 impl Item {
@@ -1843,6 +1866,10 @@ impl Item {
             Self::BrickMold => "Four-cavity stone mold",
             Self::BrickMud => "Mixed brick clay",
             Self::BrickDryerCore => "Brick drying oven core",
+            Self::BreedingTable => "Breeding table",
+            Self::FiberPaper => "Fiber paper",
+            Self::WritingStylus => "Charcoal stylus",
+            Self::PaperAndPen => "Paper and pen",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1985,6 +2012,7 @@ impl Item {
             Self::ShortAxle => Some(SHORT_AXLE),
             Self::WaterMill => Some(WATER_MILL),
             Self::WaterThresher => Some(WATER_THRESHER),
+            Self::BreedingTable => Some(BREEDING_TABLE),
             Self::WoodenWaterTank => Some(WOODEN_WATER_TANK),
             Self::WoodenFlume => Some(WOODEN_FLUME),
             Self::WoodenWaterPipe => Some(WOODEN_WATER_PIPE),
@@ -2053,6 +2081,7 @@ impl Item {
             | Self::CeramicJar
             | Self::Waterskin
             | Self::SeedBag
+            | Self::PaperAndPen
             | Self::CowCarcass
             | Self::SheepCarcass
             | Self::PigCarcass
@@ -2308,6 +2337,8 @@ pub struct ItemAttributes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed_bag_id: Option<NonZeroU64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    notebook_id: Option<NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     seed_line: Option<SeedLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sheaf_yield: Option<SheafYield>,
@@ -2495,6 +2526,7 @@ impl Stack {
                 damage: 0,
                 wood_species: None,
                 seed_bag_id: None,
+                notebook_id: None,
                 seed_line: None,
                 sheaf_yield: None,
                 drying_ticks: 0,
@@ -2509,6 +2541,16 @@ impl Stack {
                 mold: None,
             },
         }
+    }
+
+    pub fn notebook_id(self) -> Option<NonZeroU64> {
+        self.attributes.notebook_id
+    }
+
+    pub(crate) fn with_notebook_id(mut self, id: NonZeroU64) -> Self {
+        debug_assert_eq!(self.item, Item::PaperAndPen);
+        self.attributes.notebook_id = Some(id);
+        self
     }
 
     pub fn seed_bag_id(self) -> Option<NonZeroU64> {
@@ -2631,6 +2673,7 @@ impl Stack {
             && self.attributes.damage == other.attributes.damage
             && self.wood_species() == other.wood_species()
             && self.seed_bag_id() == other.seed_bag_id()
+            && self.notebook_id() == other.notebook_id()
             && self.seed_line().or_else(|| self.produce_line())
                 == other.seed_line().or_else(|| other.produce_line())
             && self.sheaf_yield() == other.sheaf_yield()
@@ -2669,6 +2712,7 @@ impl Stack {
             .sheaf_yield
             .is_none_or(|yield_| self.item == Item::WheatSheaf && yield_.valid())
             && (self.attributes.seed_bag_id.is_none() || self.item == Item::SeedBag)
+            && (self.attributes.notebook_id.is_none() || self.item == Item::PaperAndPen)
             && self.count > 0
             && self.count <= self.item.capacity()
             && self

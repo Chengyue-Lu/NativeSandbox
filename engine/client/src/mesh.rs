@@ -60,6 +60,7 @@ impl Voxel for Cell {
                 | content::WATER_THRESHER..=content::WATER_THRESHER_Z
                 | content::LARGE_KILN_CORE..=content::LARGE_KILN_CORE_LAST
                 | content::BRICK_MOLD..=content::BRICK_DRYER_CORE_LAST
+                | content::BREEDING_TABLE..=content::BREEDING_TABLE_PART_WEST
                 | FIRE
                 | WILD_GRASS
                 | FERN
@@ -1293,6 +1294,7 @@ fn add_special_geometry(
                         || content::is_trough(block)
                         || content::is_chicken_nest(block)
                         || content::oriented_farm_model(block).is_some()
+                        || engine_core::farmstead::breeding::is_controller(block)
                         || matches!(
                             block,
                             content::WOODEN_WATERWHEEL | content::WOODEN_WATERWHEEL_Z
@@ -1399,6 +1401,37 @@ fn add_special_geometry(
                                 base,
                                 special == content::WOODEN_WATERWHEEL_Z,
                             );
+                        }
+                        block if engine_core::farmstead::breeding::is_controller(block) => {
+                            static BARE: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static RECORDING: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            let (canonical, model) =
+                                if engine_core::farmstead::breeding::is_recording(block) {
+                                    (content::BREEDING_TABLE_RECORDING, &RECORDING)
+                                } else {
+                                    (content::BREEDING_TABLE, &BARE)
+                                };
+                            let vertices_for_table = model.get_or_init(|| {
+                                bound_model_or_box(
+                                    canonical,
+                                    surface_layer(canonical, [0, 1, 0], false),
+                                    [0.0625, 0.0, 0.0625],
+                                    [1.9375, 0.9375, 0.9375],
+                                )
+                            });
+                            vertices.extend(vertices_for_table.iter().map(|vertex| {
+                                let [x, y, z] = vertex.position;
+                                let (x, z) = match block - canonical {
+                                    1 => (1.0 - z, x),
+                                    2 => (1.0 - x, 1.0 - z),
+                                    3 => (z, 1.0 - x),
+                                    _ => (x, z),
+                                };
+                                Vertex {
+                                    position: [base[0] + x, base[1] + y, base[2] + z],
+                                    ..*vertex
+                                }
+                            }));
                         }
                         block if content::oriented_farm_model(block).is_some() => {
                             static CABINET: OnceLock<Vec<Vertex>> = OnceLock::new();

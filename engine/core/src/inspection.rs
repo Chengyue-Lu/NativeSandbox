@@ -399,6 +399,26 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         }
         return Some(view);
     }
+    if crate::farmstead::breeding::is_part(state) {
+        if let Some(controller) = crate::farmstead::breeding::controller_at(game.world(), at) {
+            if let Some(trials) = mode.and_then(|mode| mode.breeding_trials(controller)) {
+                view.text("纸笔已装入");
+                if expanded {
+                    view.text(format!(
+                        "已完成试种 {}",
+                        trials
+                            .iter()
+                            .filter(|trial| trial.harvest.is_some())
+                            .count()
+                    ));
+                }
+            } else {
+                view.text("可选亲，持纸笔右键启用试种记录");
+            }
+        } else {
+            view.text("农作台结构未完整加载");
+        }
+    }
     if let Some((water, capacity, supplied)) = mode.and_then(|mode| mode.irrigation_tank(at)) {
         view.details.push(InspectionDetail::Ratio {
             label: "水箱水量",

@@ -32,6 +32,9 @@ use crate::{
     crop::{CropKind, is_cultivated_crop, is_ripe_crop},
     environment::{Exposure, air_temperature, covered, radiant_heat, rain_reaches},
     farmland::Farmland,
+    farmstead::breeding::{
+        self, DeskNotes, FieldConditions, SeedTrial, TrialHarvest, TrialPlanting,
+    },
     fire::{self, FireActivity, FireTicks},
     fluid::{FluidActivity, FluidTicks},
     gravity::SandTicks,
@@ -553,6 +556,10 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_crossbreeding: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_recorded_trial: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_fiber_paper: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fruit_plate: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fish: Option<BlockPosition>,
@@ -802,6 +809,8 @@ pub struct Survival {
     stone_age_progress: StoneAgeProgress,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     seed_observations: Vec<SeedObservation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    breeding_notes: Vec<DeskNotes>,
     #[serde(default, skip_serializing_if = "SeedBags::unopened")]
     seed_bags: SeedBags,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -903,6 +912,7 @@ impl Survival {
             placed_logs: BTreeSet::new(),
             stone_age_progress: StoneAgeProgress::default(),
             seed_observations: Vec::new(),
+            breeding_notes: Vec::new(),
             seed_bags: SeedBags::default(),
             bench_work: Vec::new(),
             handwork: None,
@@ -964,6 +974,107 @@ impl Survival {
             .iter()
             .find(|observation| observation.line == line)
             .copied()
+    }
+
+    pub fn breeding_trials(&self, controller: BlockPosition) -> Option<&[SeedTrial]> {
+        self.breeding_notes
+            .iter()
+            .find(|desk| desk.controller == Some(controller))
+            .map(|desk| desk.trials.as_slice())
+    }
+
+    fn field_conditions(
+        &self,
+        plant: BlockPosition,
+        world: &World<DenseSection>,
+    ) -> Option<FieldConditions> {
+        let soil = offset(plant, -1)?;
+        let state = world.block(soil)?;
+        Some(FieldConditions {
+            moisture: farmland_moisture(state)?,
+            irrigated: self.rules.farmland.receives_sprinkler(soil),
+            degraded: is_degraded_farmland(state),
+            fertilizer_dose: Some(self.mixing.soil_dose(soil)),
+        })
+    }
+
+    fn record_trial_planting(
+        &mut self,
+        line: SeedLine,
+        at: BlockPosition,
+        tick: u64,
+        world: &World<DenseSection>,
+    ) {
+        let Some(conditions) = self.field_conditions(at, world) else {
+            return;
+        };
+        let Some((desk, _)) = self
+            .breeding_notes
+            .iter_mut()
+            .filter_map(|desk| {
+                let controller = desk.controller?;
+                if !desk
+                    .trials
+                    .iter()
+                    .any(|trial| trial.offspring == line && trial.planting.is_none())
+                {
+                    return None;
+                }
+                let distance = controller
+                    .0
+                    .into_iter()
+                    .zip(at.0)
+                    .map(|(a, b)| u64::from(a.abs_diff(b)))
+                    .sum::<u64>();
+                Some((desk, distance))
+            })
+            .min_by_key(|(_, distance)| *distance)
+        else {
+            return;
+        };
+        if let Some(trial) = desk
+            .trials
+            .iter_mut()
+            .find(|trial| trial.offspring == line && trial.planting.is_none())
+        {
+            trial.planting = Some(TrialPlanting {
+                at,
+                tick,
+                conditions,
+            });
+        }
+    }
+
+    fn observe_crop_harvest(
+        &mut self,
+        line: SeedLine,
+        units: u16,
+        at: BlockPosition,
+        planted_at: u64,
+        world: &World<DenseSection>,
+    ) {
+        self.observe_harvest(line, units);
+        let Some(conditions) = self.field_conditions(at, world) else {
+            return;
+        };
+        for desk in &mut self.breeding_notes {
+            let Some(controller) = desk.controller else {
+                continue;
+            };
+            for trial in &mut desk.trials {
+                if trial.harvest.is_none()
+                    && trial.offspring == line
+                    && trial
+                        .planting
+                        .is_some_and(|planting| planting.at == at && planting.tick == planted_at)
+                {
+                    trial.harvest = Some(TrialHarvest { units, conditions });
+                    self.stone_age_progress
+                        .first_recorded_trial
+                        .get_or_insert(controller);
+                }
+            }
+        }
     }
 
     fn observe_harvest(&mut self, line: SeedLine, yield_count: u16) {
@@ -2111,6 +2222,7 @@ impl Survival {
             } else if start {
                 let taken = work.output;
                 let threshed = work.threshes_wheat();
+                let parents = work.crossing_parents();
                 work.take_output(
                     &mut self.crafting,
                     &mut self.inventory,
@@ -2118,6 +2230,26 @@ impl Survival {
                 )?;
                 if let Some(stack) = taken {
                     self.stone_age_progress.acquire(stack.item);
+                    if stack.item == Item::FiberPaper {
+                        self.stone_age_progress.first_fiber_paper.get_or_insert(at);
+                    }
+                    if let (Some(parents), Some(offspring)) = (parents, stack.seed_line()) {
+                        self.stone_age_progress
+                            .first_crossbreeding
+                            .get_or_insert(at);
+                        if let Some(desk) = self
+                            .breeding_notes
+                            .iter_mut()
+                            .find(|desk| desk.controller == Some(at))
+                        {
+                            desk.trials.extend((0..stack.count).map(|_| SeedTrial {
+                                parents,
+                                offspring,
+                                planting: None,
+                                harvest: None,
+                            }));
+                        }
+                    }
                     if threshed {
                         self.stone_age_progress
                             .first_wheat_threshed
@@ -3093,6 +3225,15 @@ impl Survival {
             && self.seed_observations.iter().all(|entry| {
                 entry.line.valid() && entry.harvests > 0 && (1..=2).contains(&entry.largest_yield)
             })
+            && self
+                .breeding_notes
+                .windows(2)
+                .all(|pair| pair[0].id < pair[1].id)
+            && self.breeding_notes.iter().all(|desk| {
+                desk.controller
+                    .is_none_or(|at| world.block(at).is_none_or(breeding::is_recording))
+                    && desk.trials.iter().all(|trial| trial.valid(tick))
+            })
             && self.stone_age_progress.favorites >> (StoneAgeTask::CollectNestEgg as u8 + 1) == 0
             && self.stone_age_progress.seed_sources.len() <= CropKind::ALL.len()
             && (self.stone_age_progress.first_seed_trip.is_none()
@@ -3544,16 +3685,21 @@ impl Survival {
                         .block(at)
                         .and_then(|state| CraftingStation::bench(at, state))
                         != Some(station)
-                        || player.aim(world, Some(self)).is_none_or(|hit| {
-                            if matches!(station, CraftingStation::TimberMachine(_)) {
-                                crate::farmstead::timber::controller_at(world, hit.block)
-                                    != Some(at)
-                            } else if matches!(station, CraftingStation::Kitchen(_)) {
-                                crate::kitchen::Kitchen::station(world, hit) != Some(station)
-                            } else {
-                                hit.block != at
-                            }
-                        }))
+                        || player
+                            .aim(world, Some(self))
+                            .is_none_or(|hit| match station {
+                                CraftingStation::TimberMachine(_) => {
+                                    crate::farmstead::timber::controller_at(world, hit.block)
+                                        != Some(at)
+                                }
+                                CraftingStation::BreedingTable(_) => {
+                                    breeding::controller_at(world, hit.block) != Some(at)
+                                }
+                                CraftingStation::Kitchen(_) => {
+                                    crate::kitchen::Kitchen::station(world, hit) != Some(station)
+                                }
+                                _ => hit.block != at,
+                            }))
                 {
                     Err("Workbench is outside reach")
                 } else if self.crafting.is_stone_age()
@@ -4152,17 +4298,17 @@ impl Survival {
                 .and_then(|soil| world.block(soil))
                 .is_some_and(is_degraded_farmland);
             let line = crop.line;
+            let planted_at = crop.planted_at;
             let mut produce = cultivated_produce(line, degraded);
             if let Some(soil) = offset(at, -1) {
                 produce.count +=
                     u16::from(self.mixing.soil_dose(soil) == crate::farmstead::mixing::FULL_DOSE);
-                self.mixing.clear_dose(soil);
             }
             let state = match cut {
                 ScytheCut::Stubble(_) => {
                     crop.regrow();
                     let state = crop.state();
-                    self.observe_harvest(line, produce.count);
+                    self.observe_crop_harvest(line, produce.count, at, planted_at, world);
                     self.drop_harvest(at, kind.blocks()[3], vec![produce]);
                     state
                 }
@@ -4177,6 +4323,9 @@ impl Survival {
                     AIR
                 }
             };
+            if let Some(soil) = offset(at, -1) {
+                self.mixing.clear_dose(soil);
+            }
             edits.push(BlockEdit {
                 position: at,
                 state,
@@ -4324,6 +4473,19 @@ impl Survival {
             self.drop_harvest(block, state, drops);
             return Ok("Kitchen table taken down");
         }
+        if breeding::is_part(state) {
+            let desk = breeding::Installation::at(world, block).ok_or("农作台需要两格均已加载")?;
+            let edits = desk.removal().ok_or("农作台超出建造范围")?;
+            if edits.iter().any(|edit| {
+                offset(edit.position, 1).is_some_and(|above| self.campfire_index(above).is_ok())
+            }) {
+                return Err("先收起台面上的火堆");
+            }
+            self.rules.apply(world, changed, &edits);
+            let drops = self.release_breeding_desk(desk);
+            self.drop_harvest(drop_at, state, drops);
+            return Ok("农作台已整件收回");
+        }
         if crate::farmstead::is_waterwheel(state) {
             let wheel = crate::farmstead::Waterwheel::from_part(world, block, state)
                 .ok_or("水轮结构尚未加载完整")?;
@@ -4375,6 +4537,20 @@ impl Survival {
         } else {
             (block, state)
         };
+        let supported_desk = offset(block, 1)
+            .filter(|&above| world.block(above).is_some_and(breeding::is_part))
+            .map(|part| {
+                let desk =
+                    breeding::Installation::at(world, part).ok_or("农作台需要两格均已加载")?;
+                let edits = desk.removal().ok_or("农作台超出建造范围")?;
+                if edits.iter().any(|edit| {
+                    offset(edit.position, 1).is_some_and(|above| self.campfire_index(above).is_ok())
+                }) {
+                    return Err("先收起台面上的火堆");
+                }
+                Ok((desk, edits))
+            })
+            .transpose()?;
         let unsupported_shelter = crate::shelter::Shelter::standing_on(world, block)
             .map(|shelter| shelter.removal(world))
             .transpose()?;
@@ -4472,6 +4648,7 @@ impl Survival {
                 .and_then(|at| world.block(at))
                 .is_some_and(is_degraded_farmland);
             let line = crop.line;
+            let planted_at = crop.planted_at;
             let fertilized = offset(block, -1).is_some_and(|soil| {
                 self.mixing.soil_dose(soil) == crate::farmstead::mixing::FULL_DOSE
             });
@@ -4479,7 +4656,7 @@ impl Survival {
             if self.crafting.is_stone_age()
                 && let Some(produce) = harvest.first().filter(|stack| stack.item != Item::Seeds)
             {
-                self.observe_harvest(line, produce.count);
+                self.observe_crop_harvest(line, produce.count, block, planted_at, world);
                 self.stone_age_progress.first_harvest.get_or_insert(block);
             }
             harvest
@@ -4508,6 +4685,10 @@ impl Survival {
                 position: part.position,
                 state: AIR,
             }));
+        }
+        if let Some((desk, desk_edits)) = supported_desk {
+            edits.extend(desk_edits);
+            produce.extend(self.release_breeding_desk(desk));
         }
         let uprooted = offset(block, 1)
             .and_then(|above| world.block(above).map(|state| (above, state)))
@@ -4698,6 +4879,32 @@ impl Survival {
         } else {
             "Block mined"
         })
+    }
+
+    fn release_breeding_desk(&mut self, desk: breeding::Installation) -> Vec<Stack> {
+        let mut drops = vec![Stack::new(Item::BreedingTable, 1)];
+        if desk.recording {
+            let mut kit = Stack::new(Item::PaperAndPen, 1);
+            if let Some(notes) = self
+                .breeding_notes
+                .iter_mut()
+                .find(|notes| notes.controller == Some(desk.controller))
+            {
+                notes.controller = None;
+                kit = kit.with_notebook_id(notes.id);
+            }
+            drops.push(kit);
+        }
+        if let Some(index) = self
+            .bench_work
+            .iter()
+            .position(|work| work.station() == CraftingStation::BreedingTable(desk.controller))
+        {
+            let mut work = self.bench_work.remove(index);
+            drops.extend(work.cancel());
+            drops.extend(work.output);
+        }
+        drops
     }
 
     fn drop_harvest(&mut self, block: BlockPosition, state: BlockState, produce: Vec<Stack>) {
@@ -5242,6 +5449,46 @@ impl Survival {
                 Some(Item::Charcoal) => return Err("暖炉储炭已满"),
                 _ => return Err("给暖炉添木炭后用引火工具点火"),
             }
+        }
+        if let Some(kit) = self
+            .held(slot)
+            .filter(|held| held.item == Item::PaperAndPen)
+            && breeding::is_part(state)
+        {
+            let mut desk =
+                breeding::Installation::at(world, hit.block).ok_or("农作台需要两格均已加载")?;
+            if desk.recording {
+                return Err("农作台已装有纸笔");
+            }
+            desk.recording = true;
+            let edits = desk.parts().ok_or("农作台超出建造范围")?;
+            if let Some(id) = kit.notebook_id() {
+                let index = self
+                    .breeding_notes
+                    .binary_search_by_key(&id, |notes| notes.id)
+                    .map_err(|_| "这套纸笔找不到原始试种记录")?;
+                let notes = &mut self.breeding_notes[index];
+                if notes.controller.is_some() {
+                    return Err("这份试种记录已在另一台使用");
+                }
+                notes.controller = Some(desk.controller);
+            } else {
+                let next = self
+                    .breeding_notes
+                    .last()
+                    .map_or(0, |notes| notes.id.get())
+                    .checked_add(1)
+                    .and_then(NonZeroU64::new)
+                    .ok_or("无法分配新的试种记录")?;
+                self.breeding_notes.push(DeskNotes {
+                    id: next,
+                    controller: Some(desk.controller),
+                    trials: Vec::new(),
+                });
+            }
+            self.rules.apply(world, changed, &edits);
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok("农作台已装入纸笔");
         }
         if let Some(next) = crate::farmstead::irrigation::toggled_valve(state) {
             self.rules.apply(
@@ -5802,6 +6049,37 @@ impl Survival {
                 Item::FarmTable => "The old farm table cannot be placed",
                 _ => "This retired workstation cannot be placed",
             });
+        }
+        if held.item == Item::BreedingTable {
+            if hit.face != [0, 1, 0] {
+                return Err("对准实心顶面放下农作台");
+            }
+            let at = offset(hit.block, 1).ok_or("农作台超出建造范围")?;
+            let parts = breeding::Installation::toward(at, player)
+                .parts()
+                .ok_or("农作台超出建造范围")?;
+            if parts.iter().any(|&edit| {
+                !offset(edit.position, -1)
+                    .and_then(|at| world.block(at))
+                    .is_some_and(|floor| {
+                        is_solid(floor) && crate::content::vertical_bounds(floor)[1] == 1.0
+                    })
+                    || !world
+                        .block(edit.position)
+                        .is_some_and(|block| block == AIR || replaceable_vegetation(block))
+                    || !world.accepts_terrain_edit(edit)
+                    || player.overlaps(edit.position)
+                    || self
+                        .wildlife
+                        .animals()
+                        .iter()
+                        .any(|animal| animal.cell_at(tick) == edit.position)
+            }) {
+                return Err("农作台需要水平两格净空和实心顶面支撑");
+            }
+            self.rules.apply(world, changed, &parts);
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok(parts[0]);
         }
         if held.item == Item::WoodenDamKit {
             if hit.face != [0, 1, 0] || !world.block(hit.block).is_some_and(is_solid) {
@@ -6643,6 +6921,7 @@ impl Survival {
         Stack::take_from(self.held_mut(slot), 1);
         self.crops.push(crop);
         if self.crafting.is_stone_age() {
+            self.record_trial_planting(line, position, tick, world);
             self.stone_age_progress.first_sown.get_or_insert(position);
         }
         Ok(edit)
@@ -8033,6 +8312,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
             Item::WoodenWaterJunction
         }
         state if crate::farmstead::dam::is_gate(state) => Item::WoodenDamGate,
+        state if breeding::is_part(state) => Item::BreedingTable,
         crate::content::WOODEN_WATER_TANK => Item::WoodenWaterTank,
         crate::content::COMPOST_BIN => Item::CompostBin,
         state if crate::farmstead::mixing::mixer_facing(state).is_some() => Item::WaterMixer,

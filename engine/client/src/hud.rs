@@ -434,6 +434,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::SHORT_AXLE | block::SHORT_AXLE_Z => "短轴",
         state if block::is_water_mill(state) => "水力石磨",
         state if block::is_water_thresher(state) => "水力脱粒机",
+        state if engine_core::farmstead::breeding::is_part(state) => "农作台",
         block::WOODEN_WATER_TANK => "木蓄水箱",
         block::COMPOST_BIN => "堆肥箱",
         block::WATER_MIXER..=block::WATER_MIXER_WEST => "水力搅拌机",
@@ -893,6 +894,7 @@ impl PackLayout {
             let portable = station == CraftingStation::Player;
             let (grid_left, grid_top, result_left) = match station {
                 CraftingStation::Player => (196, 36, 308),
+                CraftingStation::BreedingTable(_) => (188, 48, 307),
                 CraftingStation::Table(_)
                 | CraftingStation::AdvancedTable(_)
                 | CraftingStation::Kitchen(_) => {
@@ -910,6 +912,9 @@ impl PackLayout {
                 InventorySlot::Equipment(i) => (16, 16 + i * pitch),
                 InventorySlot::Offhand => (154, 124),
                 InventorySlot::Result if portable => (308, 56),
+                InventorySlot::Result if matches!(station, CraftingStation::BreedingTable(_)) => {
+                    (result_left, grid_top)
+                }
                 InventorySlot::Result => (result_left, grid_top + (edge - 1) * pitch / 2),
                 _ => unreachable!("Slot is outside the aligned inventory layout"),
             };
@@ -945,7 +950,6 @@ impl PackLayout {
     }
 
     fn slots(station: CraftingStation) -> impl Iterator<Item = InventorySlot> {
-        let edge = station.edge();
         let storage_slots = station.storage_rows() * 9;
         let furnace = matches!(station, CraftingStation::Furnace(_));
         let kiln = matches!(station, CraftingStation::Kiln(_));
@@ -957,7 +961,7 @@ impl PackLayout {
             .chain((0..if kiln || furnace { 3 } else { 0 }).map(InventorySlot::Furnace))
             .chain(
                 (0..9)
-                    .filter(move |i| i / 3 < edge && i % 3 < edge)
+                    .filter(move |&slot| station.has_grid_slot(slot))
                     .map(InventorySlot::Grid),
             )
             .chain((0..if player_slots { 4 } else { 0 }).map(InventorySlot::Equipment))
@@ -4252,6 +4256,70 @@ impl Canvas {
                 ],
                 progress,
             );
+        }
+        if let CraftingStation::BreedingTable(at) = station {
+            let ink = [0.14, 0.14, 0.12, 1.0];
+            let labels = ["亲本甲", "亲本乙"];
+            for (index, label) in labels.into_iter().enumerate() {
+                let [sx, sy, ..] = layout.slot(station, InventorySlot::Grid(index));
+                self.text(sx, sy - 15.0 * s, label, ink);
+            }
+            let left = x + 15.0 * s;
+            self.text(left, y + 15.0 * s, "试种记录", ink);
+            if let Some(trials) = player.breeding_trials(at) {
+                if trials.is_empty() {
+                    self.text(left, y + 36.0 * s, "领出后代时生成试样", ink);
+                }
+                let planted = trials.iter().rev().filter(|trial| trial.planting.is_some());
+                let pending = trials.iter().rev().filter(|trial| trial.planting.is_none());
+                for (index, trial) in planted.chain(pending).take(2).enumerate() {
+                    let line_y = y + (38.0 + index as f32 * 53.0) * s;
+                    let species = crate::catalog_data::chinese_name(trial.offspring.crop.produce())
+                        .unwrap_or(trial.offspring.crop.label());
+                    self.text(
+                        left,
+                        line_y,
+                        &format!("{species}　{:04X}", trial.offspring.identity() & 0xffff),
+                        ink,
+                    );
+                    if let Some(planting) = trial.planting {
+                        let [px, _, pz] = planting.at.0;
+                        self.text(
+                            left,
+                            line_y + 13.0 * s,
+                            &format!("播种 {px}, {pz}　湿 {}", planting.conditions.moisture),
+                            ink,
+                        );
+                    } else {
+                        self.text(left, line_y + 13.0 * s, "待播种", ink);
+                    }
+                    if let Some(harvest) = trial.harvest {
+                        let fertilizer = harvest
+                            .conditions
+                            .fertilizer_dose
+                            .map_or_else(|| "肥未记".to_owned(), |dose| format!("肥 {dose}"));
+                        self.text(
+                            left,
+                            line_y + 26.0 * s,
+                            &format!(
+                                "收成 {}　湿 {}　{fertilizer}",
+                                harvest.units, harvest.conditions.moisture
+                            ),
+                            ink,
+                        );
+                        let water = if harvest.conditions.irrigated {
+                            "采收时有喷灌"
+                        } else {
+                            "采收时无喷灌"
+                        };
+                        self.text(left, line_y + 39.0 * s, water, ink);
+                    } else if trial.planting.is_some() {
+                        self.text(left, line_y + 26.0 * s, "待成熟采收", ink);
+                    }
+                }
+            } else {
+                self.text(left, y + 36.0 * s, "装入纸笔即可记录", ink);
+            }
         }
         if PackLayout::shows_player(station) {
             let [equipment_x, preview_y, slot_width, _] =
