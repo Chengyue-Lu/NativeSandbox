@@ -2521,7 +2521,7 @@ pub(crate) fn pause_screen(
     canvas.vertices
 }
 
-pub(crate) fn entering_world(size: (u32, u32)) -> Vec<HudVertex> {
+pub(crate) fn entering_world(size: (u32, u32), progress: f32) -> Vec<HudVertex> {
     let size = [size.0 as f32, size.1 as f32];
     let s = gui_scale((size[0] / 520.0).clamp(0.8, 2.0));
     let mut canvas = Canvas {
@@ -2530,17 +2530,27 @@ pub(crate) fn entering_world(size: (u32, u32)) -> Vec<HudVertex> {
         scale: s,
     };
     let dirt = crate::materials::surface_layer(engine_core::content::DIRT, [0, 1, 0], false);
+    canvas.rect(0.0, 0.0, size[0], size[1], [0.024, 0.019, 0.016, 1.0]);
     canvas.tiled_quad(
         [0.0, 0.0, size[0], size[1]],
-        [0.43, 0.39, 0.35, 1.0],
+        [0.47, 0.40, 0.34, 0.42],
         dirt,
         (48.0 * s).max(36.0),
     );
     let label = "加载中...";
     let x = (size[0] - canvas.text_width(label)) * 0.5;
-    let y = size[1] * 0.5 - 6.0 * s;
+    let y = size[1] * 0.5 - 15.0 * s;
     canvas.text(x + 1.0, y + 1.0, label, [0.04, 0.03, 0.02, 1.0]);
     canvas.text(x, y, label, TEXT);
+
+    let width = (176.0 * s).min(size[0] * 0.74);
+    let bar_x = (size[0] - width) * 0.5;
+    let bar_y = y + 23.0 * s;
+    canvas.soft_rect([bar_x, bar_y, width, 5.0 * s], s, [0.12, 0.10, 0.086, 1.0]);
+    if progress > 0.0 {
+        let fill = (width - 2.0 * s) * progress.clamp(0.0, 1.0);
+        canvas.rect(bar_x + s, bar_y + s, fill, 3.0 * s, ACTIVE);
+    }
     canvas.vertices
 }
 

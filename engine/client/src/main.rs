@@ -1300,7 +1300,8 @@ impl App {
         );
         if let Some((ready, total)) = self.mesh.entry_progress() {
             if ready < total {
-                let screen = hud::entering_world(loaded.renderer.size());
+                let progress = ready as f32 / total as f32;
+                let screen = hud::entering_world(loaded.renderer.size(), progress);
                 loaded.renderer.draw_menu(&screen)?;
                 return Ok(());
             }

@@ -451,7 +451,7 @@ impl Launcher {
             && let Some(loaded) = &mut self.window
         {
             crate::font::begin_frame();
-            let overlay = hud::entering_world(loaded.renderer.size());
+            let overlay = hud::entering_world(loaded.renderer.size(), 0.0);
             if let Err(error) = loaded.renderer.draw_menu(&overlay) {
                 self.notice = error.to_string();
                 return;
