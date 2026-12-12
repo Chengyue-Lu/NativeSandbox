@@ -416,6 +416,7 @@ impl Lookup {
                         || first.kiln_batch.is_some()
                             && first.kiln_batch == rule.kiln_batch
                             && first.source == rule.source
+                        || is_timber_order(first) && is_timber_order(rule)
                 }) {
                     group.push((index, rule));
                 } else {
@@ -429,7 +430,10 @@ impl Lookup {
             for group in groups {
                 let (index, rule) = group[0];
                 let expanded = page.expanded == Some(index);
-                let title = if let Some(batch) = rule.kiln_batch {
+                let timber = is_timber_order(rule);
+                let title = if timber {
+                    rule.title.into()
+                } else if let Some(batch) = rule.kiln_batch {
                     match batch {
                         KilnBatch::Pottery => "烧制陶器",
                         KilnBatch::Bricks => "烧制砖块",
@@ -445,17 +449,20 @@ impl Lookup {
                 } else {
                     rule_title(rule, page.topic, page.tab)
                 };
-                let icon = rule
-                    .parts
-                    .iter()
-                    .find(|part| part.role == Role::Product)
-                    .or_else(|| {
-                        rule.parts
-                            .iter()
-                            .find(|part| part.role == Role::Station || part.role == Role::Input)
-                    })
-                    .and_then(|part| part.items.first())
-                    .copied();
+                let icon = if timber {
+                    Some(Item::WoodTimberMachine)
+                } else {
+                    rule.parts
+                        .iter()
+                        .find(|part| part.role == Role::Product)
+                        .or_else(|| {
+                            rule.parts
+                                .iter()
+                                .find(|part| part.role == Role::Station || part.role == Role::Input)
+                        })
+                        .and_then(|part| part.items.first())
+                        .copied()
+                };
                 rows.push(Row::Rule(index, title, expanded, icon));
                 if !expanded
                     && (rule.kiln_batch.is_some()
@@ -506,6 +513,17 @@ impl Lookup {
                     rows.push(Row::Preview(index, previews));
                 }
                 if page.expanded == Some(index) {
+                    if timber {
+                        timber_rows(
+                            &mut rows,
+                            &group,
+                            station,
+                            text_width,
+                            note_scale,
+                            inner >= 90.0 * s,
+                        );
+                        continue;
+                    }
                     if rule.kiln_batch.is_some() {
                         kiln_rows(&mut rows, &group, text_width, note_scale);
                         continue;
@@ -538,7 +556,7 @@ impl Lookup {
                             .iter()
                             .find_map(|(_, entry)| entry.transfer_for(station))
                         {
-                            rows.push(Row::Fill(id));
+                            rows.push(Row::Fill(id, "填充配方"));
                         }
                         if let Some(grid) = rule.grid {
                             rows.push(Row::Grid(grid));
@@ -598,7 +616,7 @@ impl Lookup {
                     }
                     if let Some(grid) = rule.grid {
                         if let Some(id) = rule.transfer_for(station) {
-                            rows.push(Row::Fill(id));
+                            rows.push(Row::Fill(id, "填充配方"));
                         }
                         rows.push(Row::Grid(grid));
                     }
@@ -800,9 +818,78 @@ impl Lookup {
                             }
                         }
                     }
-                    Row::Fill(id) => view.add(
+                    Row::TimberMode(product, ticks) => {
+                        let time = format!("{:.1} 秒", f32::from(ticks) / 20.0);
+                        let time_width = advance(&time, s);
+                        let item = product.items[0];
+                        let label_width = (inner - 15.0 * s - time_width).max(0.0);
+                        let mut label = item_name(item).to_owned();
+                        if product.count > 1 {
+                            let count = format!("×{}", product.count);
+                            label = format!("{label} {count}");
+                            if advance(&label, s) > label_width {
+                                label = count;
+                            }
+                        }
+                        let action = Some(Action::Item(item));
+                        view.add([x, y, 11.0 * s, height], Face::Icon(item), action);
+                        view.add(
+                            [x + 12.0 * s, y, label_width, height],
+                            Face::Text(label, ACTIVE),
+                            action,
+                        );
+                        view.add(
+                            [x + inner - time_width, y, time_width, height],
+                            Face::Text(time, MUTED),
+                            None,
+                        );
+                    }
+                    Row::TimberInput(inputs, byproduct, fill) => {
+                        let mut icon_space = inner;
+                        if let Some((id, label)) = fill {
+                            let button = advance(label, s) + 6.0 * s;
+                            icon_space -= button + 4.0 * s;
+                            view.add(
+                                [x + inner - button, y, button, height - s],
+                                Face::Button(label.into(), false),
+                                Some(Action::FillRecipe(id)),
+                            );
+                        }
+                        let columns = inputs.len() + if byproduct.is_some() { 2 } else { 0 };
+                        let pitch = (icon_space / columns as f32).min(OPTION_PITCH * s);
+                        let icon_width = pitch - s;
+                        for (index, &item) in inputs.iter().enumerate() {
+                            view.add(
+                                [x + pitch * index as f32, y, icon_width, height],
+                                Face::Icon(item),
+                                Some(Action::Item(item)),
+                            );
+                        }
+                        if let Some(part) = byproduct {
+                            let at = x + inputs.len() as f32 * pitch;
+                            let item = part.items[0];
+                            view.add([at, y, pitch, height], Face::Arrow, None);
+                            view.add(
+                                [at + pitch, y, icon_width, height],
+                                Face::Icon(item),
+                                Some(Action::Item(item)),
+                            );
+                            if part.count > 1 {
+                                let count = format!("×{}", part.count);
+                                let count_width = advance(&count, s);
+                                if at + 2.0 * pitch + count_width <= x + icon_space {
+                                    view.add(
+                                        [at + 2.0 * pitch, y, count_width, height],
+                                        Face::Text(count, TEXT),
+                                        None,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Row::Fill(id, label) => view.add(
                         [x, y, inner, height - s],
-                        Face::Button("填充配方".into(), false),
+                        Face::Button(label.into(), false),
                         Some(Action::FillRecipe(id)),
                     ),
                     Row::Variant(variant) => {
@@ -1047,6 +1134,74 @@ fn rule_name(title: &'static str) -> &'static str {
         "Consume and keep the container" => "饮食后返容器",
         "Smelt iron" => "熔炼铁矿",
         _ => title,
+    }
+}
+
+fn is_timber_order(entry: &Entry) -> bool {
+    entry
+        .transfer_for(CraftingStation::TimberMachine(engine_core::BlockPosition(
+            [0; 3],
+        )))
+        .is_some()
+}
+
+fn timber_product(entry: &Entry) -> &Part {
+    entry
+        .parts
+        .iter()
+        .find(|part| part.role == Role::Product)
+        .expect("timber order product")
+}
+
+fn timber_rows<'a>(
+    rows: &mut Vec<Row<'a>>,
+    group: &[(usize, &'a Entry)],
+    station: CraftingStation,
+    width: f32,
+    scale: f32,
+    inline_fill: bool,
+) {
+    rows.extend(
+        wrap(group[0].1.note, width, scale)
+            .into_iter()
+            .map(Row::Note),
+    );
+    for order in group.chunk_by(|(_, a), (_, b)| timber_product(a) == timber_product(b)) {
+        let rule = order[0].1;
+        rows.push(Row::TimberMode(
+            timber_product(rule),
+            rule.ticks.expect("timber order duration"),
+        ));
+        for (_, rule) in order {
+            let input = rule
+                .parts
+                .iter()
+                .find(|part| part.role == Role::Input)
+                .expect("timber order input");
+            let byproduct = rule
+                .parts
+                .iter()
+                .filter(|part| part.role == Role::Product)
+                .nth(1);
+            let fill = rule.transfer_for(station).map(|id| {
+                (
+                    id,
+                    if byproduct.is_some() {
+                        "填入带皮"
+                    } else {
+                        "填入去皮"
+                    },
+                )
+            });
+            rows.push(Row::TimberInput(
+                &input.items,
+                byproduct,
+                fill.filter(|_| inline_fill),
+            ));
+            if let Some((id, label)) = fill.filter(|_| !inline_fill) {
+                rows.push(Row::Fill(id, label));
+            }
+        }
     }
 }
 
@@ -1330,7 +1485,9 @@ enum Row<'a> {
     ItemOptions(&'a [Item]),
     GridOption(Vec<Part>),
     Batch(&'a Part, &'a Part, bool),
-    Fill(usize),
+    Fill(usize, &'static str),
+    TimberMode(&'a Part, u16),
+    TimberInput(&'a [Item], Option<&'a Part>, Option<(usize, &'static str)>),
     Variant(&'a Variant),
     Grid(Grid),
     Structure(engine_core::MultiblockBlueprint),
@@ -1345,13 +1502,15 @@ impl Row<'_> {
             Self::Grid(grid) => 4.0 + grid.edge as f32 * 12.0,
             Self::Structure(_) => 83.0,
             Self::Note(_) => return 12.0 * note_scale,
-            Self::Rule(..) | Self::Category(_) | Self::Fill(_) => 15.0,
+            Self::Rule(..) | Self::Category(_) | Self::Fill(..) => 15.0,
             Self::Item(..)
             | Self::Text(..)
             | Self::Variant(_)
             | Self::Batch(..)
             | Self::Preview(..)
             | Self::ItemOptions(_)
+            | Self::TimberMode(..)
+            | Self::TimberInput(..)
             | Self::GridOption(_) => 12.0,
         };
         height * scale
@@ -1648,6 +1807,78 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timber_orders_group_by_output_and_keep_source_specific_fill_actions() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        let station = CraftingStation::TimberMachine(engine_core::BlockPosition([0; 3]));
+        lookup.open(Item::WoodTimberMachine, Tab::Uses);
+        let view = lookup
+            .view(Placement::new([1855.0, 1190.0], 4.0), station)
+            .unwrap();
+        assert_eq!(view.widgets.iter().filter(|widget|
+            matches!(&widget.face, Face::Rule(title, ..) if title == "水力木料加工")).count(), 1);
+        for (item, tab, expected_modes, expected_with_bark, expected_stripped) in [
+            (Item::WoodTimberMachine, Tab::Uses, 3, 3, 3),
+            (Item::Stick, Tab::Obtain, 1, 1, 1),
+            (Item::Bark, Tab::Obtain, 3, 3, 0),
+            (Item::StrippedBirchLog, Tab::Uses, 3, 0, 3),
+        ] {
+            let entries: Vec<_> = lookup
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| {
+                    is_timber_order(entry) && Lookup::matches(entry, Topic::Item(item), tab)
+                })
+                .collect();
+            let mut rows = Vec::new();
+            timber_rows(&mut rows, &entries, station, 500.0, 4.0, false);
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| matches!(r, Row::TimberMode(..)))
+                    .count(),
+                expected_modes
+            );
+            let bark = rows
+                .iter()
+                .filter(|r| {
+                    matches!(r, Row::TimberInput(_, Some(part), _)
+                if part.items == [Item::Bark] && part.count == 1)
+                })
+                .count();
+            let stripped = rows
+                .iter()
+                .filter(|r| matches!(r, Row::TimberInput(_, None, _)))
+                .count();
+            assert_eq!((bark, stripped), (expected_with_bark, expected_stripped));
+            let fills: Vec<_> = rows
+                .iter()
+                .filter_map(|row| match row {
+                    Row::Fill(id, _) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                fills,
+                entries
+                    .iter()
+                    .filter_map(|(_, entry)| entry.transfer_for(station))
+                    .collect::<Vec<_>>()
+            );
+            let mut backpack = Vec::new();
+            timber_rows(
+                &mut backpack,
+                &entries,
+                CraftingStation::Player,
+                500.0,
+                4.0,
+                true,
+            );
+            assert!(backpack.iter().all(|r| !matches!(r, Row::Fill(..))));
+        }
+    }
 
     #[test]
     fn retired_workstations_leave_the_current_flour_query_untouched() {

@@ -41,6 +41,7 @@ enum Proof {
     Stock,
     Bench,
     Power,
+    Timber,
     Irrigation,
     IrrigationZones,
     PlumbedTrough,
@@ -250,6 +251,7 @@ fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
         Proof::Stock => Some(progress.first_grain_storage.is_some()),
         Proof::Bench => Some(progress.first_advanced_workbench.is_some()),
         Proof::Power => Some(progress.first_powered_product.is_some()),
+        Proof::Timber => Some(progress.first_timber_product.is_some()),
         Proof::Irrigation => Some(progress.first_sprinkler_delivery.is_some()),
         Proof::IrrigationZones => Some(progress.first_irrigation_zones.is_some()),
         Proof::PlumbedTrough => Some(progress.first_plumbed_trough.is_some()),
@@ -788,11 +790,21 @@ mod tests {
             (NodeId::Spray, Item::WoodenSprinkler),
             (NodeId::Zones, Item::WoodenWaterValve),
             (NodeId::Power, Item::WaterMill),
+            (NodeId::Saw, Item::WoodTimberMachine),
         ] {
             view.farming.apply(Pick::Card(id));
             for tab in [Tab::Obtain, Tab::Uses] {
                 assert_eq!(view.farming.guide_target(&lookup, tab), Some(item));
             }
         }
+    }
+
+    #[test]
+    fn only_the_machine_output_marks_the_timber_card_complete() {
+        let mut progress = StoneAgeProgress::default();
+        progress.first_powered_product = Some(engine_core::BlockPosition([1, 2, 3]));
+        assert_eq!(status(Proof::Timber, &progress), Some(false));
+        progress.first_timber_product = Some(engine_core::BlockPosition([4, 2, 3]));
+        assert_eq!(status(Proof::Timber, &progress), Some(true));
     }
 }
