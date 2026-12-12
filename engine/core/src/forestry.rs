@@ -32,9 +32,36 @@ pub(crate) fn growth_rate(
 
 use crate::{
     AIR, BlockEdit, BlockPosition, BlockSample, BlockState, DenseSection, World,
-    content::{LOG, WoodSpecies},
+    content::{Item, LOG, WoodSpecies},
+    guide::{Entry, Method, Part, Role},
+    research::Project,
     terrain::{hash, vegetation::tree_for},
 };
+
+pub(crate) fn guide_entries(entries: &mut Vec<Entry>) {
+    let mut mulch = Entry::from_rule(
+        Method::Processing,
+        "用树皮覆盖根土",
+        "forestry.rs",
+        vec![Part::one(Role::Input, Item::Bark, 2)],
+    );
+    mulch.research = Some(Project::RootIrrigation);
+    mulch.note = "手持树皮右键已栽下的树苗。一次覆盖在后续供水时帮助生长。";
+    entries.push(mulch);
+
+    let mut water = Entry::from_rule(
+        Method::Processing,
+        "给树苗根灌",
+        "forestry.rs",
+        vec![
+            Part::one(Role::Station, Item::RootWaterOutlet, 1),
+            Part::one(Role::Station, Item::WoodenWaterPipe, 0),
+        ],
+    );
+    water.research = Some(Project::RootIrrigation);
+    water.note = "接入清水管线，给同层附近仍在生长的树苗供水。一处根灌口同时至多照料四株。";
+    entries.push(water);
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct LeafDecay {

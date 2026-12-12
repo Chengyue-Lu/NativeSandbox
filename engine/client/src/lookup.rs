@@ -2,6 +2,7 @@ use engine_core::{
     CraftingStation, Game, SmelterModule, TICK_INTERVAL,
     content::Item,
     guide::{self, CampStation, Entry, Grid, KilnBatch, Method, Part, Phase, Role, Variant},
+    research::{self, Project, STUDIES, Status, Unlock},
 };
 use winit::dpi::PhysicalPosition;
 
@@ -35,7 +36,7 @@ struct Page {
     topic: Topic,
     tab: Tab,
     expanded: Option<usize>,
-    offset: f32,
+    offset: Option<f32>,
     layer: Option<i32>,
 }
 
@@ -79,11 +80,12 @@ impl Topic {
 pub(crate) struct Lookup {
     world: Option<(bool, Option<SmelterModule>, bool)>,
     research: Option<u16>,
+    research_status: [Option<Status>; STUDIES.len()],
     entries: Vec<Entry>,
     page: Option<Page>,
     history: Vec<Page>,
-    pub return_to_handbook: bool,
-    pub back_to_handbook: bool,
+    pub return_to_parent: bool,
+    pub back_to_parent: bool,
     pub pending_transfer: Option<usize>,
     pub transfer_feedback: Option<&'static str>,
 }
@@ -102,9 +104,11 @@ pub(crate) enum Action {
 
 impl Lookup {
     pub fn sync(&mut self, game: &Game) {
-        self.research = game
-            .survival()
-            .and_then(|mode| mode.crafting().research_mask());
+        let mode = game.survival();
+        self.research = mode.and_then(|mode| mode.crafting().research_mask());
+        self.research_status = std::array::from_fn(|index| {
+            mode.and_then(|mode| mode.research_status(STUDIES[index].project, game.tick()))
+        });
         let world = (
             game.is_stone_age(),
             game.survival().and_then(|mode| mode.smelter_module()),
@@ -136,7 +140,7 @@ impl Lookup {
     pub fn close(&mut self) {
         self.page = None;
         self.history.clear();
-        self.back_to_handbook = false;
+        self.back_to_parent = false;
         self.pending_transfer = None;
         self.transfer_feedback = None;
     }
@@ -178,7 +182,7 @@ impl Lookup {
             topic,
             tab,
             expanded,
-            offset: 0.0,
+            offset: Some(0.0),
             layer: None,
         }
     }
@@ -199,6 +203,47 @@ impl Lookup {
         }
         self.transfer_feedback = None;
         self.page = Some(self.start(topic, tab));
+    }
+
+    pub(crate) fn open_research_result(&mut self, unlock: Unlock) -> bool {
+        let (item, tab, project) = match unlock {
+            Unlock::Item(item) => (item, Tab::Obtain, Project::for_recipe(item, false)),
+            Unlock::BarkPaper => (Item::FiberPaper, Tab::Obtain, Some(Project::BarkPaper)),
+            Unlock::Mulch => (Item::Bark, Tab::Uses, Some(Project::RootIrrigation)),
+        };
+        let topic = Topic::Item(item);
+        if topic.is_retired() {
+            return false;
+        }
+        let Some(index) = self.entries.iter().position(|entry| {
+            Self::matches(entry, topic, tab)
+                && (tab == Tab::Uses || entry.grid.is_some())
+                && entry.required_research() == project
+        }) else {
+            return false;
+        };
+        self.open(topic, tab);
+        self.pending_transfer = None;
+        self.transfer_feedback = None;
+        if let Some(page) = &mut self.page {
+            page.expanded = Some(index);
+            page.offset = None;
+            page.layer = None;
+        }
+        true
+    }
+
+    fn research_note(&self, project: Project) -> Option<String> {
+        self.research?;
+        let study = project.study();
+        let title = study.title;
+        Some(match self.research_status[project as usize] {
+            Some(Status::Complete) => format!("已研究  {title}"),
+            Some(Status::Waiting) => format!("已记录，待研究  {title}"),
+            Some(Status::Running { seconds }) => format!("研究中  {title}，剩余 {seconds} 秒"),
+            Some(Status::Paused { seconds }) => format!("研究暂停  {title}，剩余 {seconds} 秒"),
+            None => format!("未观察  {title}（{}）", study.observation.label()),
+        })
     }
 
     pub fn panel(&self, placement: Placement) -> Option<Rect> {
@@ -229,7 +274,7 @@ impl Lookup {
                 if let Some(back) = self.history.pop() {
                     self.page = Some(back);
                 } else {
-                    self.back_to_handbook = self.return_to_handbook;
+                    self.back_to_parent = self.return_to_parent;
                 }
             }
             Action::Close => self.close(),
@@ -270,6 +315,11 @@ impl Lookup {
         if let Some(action) = view.target(cursor)
             && (!alternative || matches!(action, Action::Item(_) | Action::Link(_, _)))
         {
+            if matches!(action, Action::Toggle(_))
+                && let Some(page) = &mut self.page
+            {
+                page.offset = Some(view.offset);
+            }
             self.activate(action, alternative);
         }
         true
@@ -292,7 +342,7 @@ impl Lookup {
             && let Some(page) = &mut self.page
         {
             page.offset =
-                (page.offset + 23.0 * placement.scale * lines).clamp(0.0, view.max_offset);
+                Some((view.offset + 23.0 * placement.scale * lines).clamp(0.0, view.max_offset));
         }
         true
     }
@@ -311,9 +361,10 @@ impl Lookup {
             panel,
             widgets: Vec::new(),
             max_offset: 0.0,
+            offset: 0.0,
             thumb: None,
         };
-        let can_back = !self.history.is_empty() || self.return_to_handbook;
+        let can_back = !self.history.is_empty() || self.return_to_parent;
         if can_back {
             view.add(
                 [left + 3.0 * s, top + 3.0 * s, nav, nav],
@@ -568,23 +619,12 @@ impl Lookup {
                         continue;
                     }
                     let available = |rule: &Entry| {
-                        rule.required_research().is_none_or(|project| {
-                            engine_core::research::available(self.research, project)
-                        })
+                        rule.required_research()
+                            .is_none_or(|project| research::available(self.research, project))
                     };
-                    if let Some(project) = rule.required_research()
-                        && self.research.is_some()
+                    if let Some(label) =
+                        rule.required_research().and_then(|p| self.research_note(p))
                     {
-                        let study = project.study();
-                        let label = if available(rule) {
-                            format!("已研究  {}", study.title)
-                        } else {
-                            format!(
-                                "用纸笔记录{}，在农作台研究{}。",
-                                study.observation.label(),
-                                study.title
-                            )
-                        };
                         rows.extend(
                             wrap(&label, text_width, note_scale)
                                 .into_iter()
@@ -745,7 +785,16 @@ impl Lookup {
             .sum::<f32>();
         let body = (bottom - start).max(0.0);
         view.max_offset = (length - body).max(0.0);
-        let offset = page.offset.min(view.max_offset);
+        let offset = page.offset.unwrap_or_else(|| {
+            rows.iter()
+                .take_while(
+                    |row| !matches!(row, Row::Rule(index, ..) if Some(*index) == page.expanded),
+                )
+                .map(|row| row.height(s, note_scale))
+                .sum()
+        });
+        view.offset = offset.min(view.max_offset);
+        let offset = view.offset;
         if view.max_offset > 0.0 {
             let handle = (body * body / length).max(9.0 * s).min(body);
             view.thumb = Some([
@@ -1637,6 +1686,7 @@ struct View {
     panel: Rect,
     widgets: Vec<Widget>,
     max_offset: f32,
+    offset: f32,
     thumb: Option<Rect>,
 }
 
@@ -2356,6 +2406,91 @@ mod tests {
     }
 
     #[test]
+    fn research_results_open_the_registered_recipe_or_use_at_the_top() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        let placement = Placement::new([984.0, 748.0], 2.0);
+        for study in STUDIES {
+            for &unlock in study.unlocks {
+                lookup.close();
+                assert!(lookup.open_research_result(unlock), "{unlock:?}");
+                let page = lookup.page.unwrap();
+                let index = page.expanded.unwrap();
+                let entry = &lookup.entries[index];
+                let expected = match unlock {
+                    Unlock::Item(item) => (item, Tab::Obtain),
+                    Unlock::BarkPaper => (Item::FiberPaper, Tab::Obtain),
+                    Unlock::Mulch => (Item::Bark, Tab::Uses),
+                };
+                assert_eq!((page.topic, page.tab), (expected.0.into(), expected.1));
+                assert_eq!(entry.required_research(), Some(study.project));
+                if matches!(unlock, Unlock::BarkPaper) {
+                    assert!(entry.uses(Item::Bark));
+                    assert!(!entry.uses(Item::SugarCane));
+                }
+                if matches!(unlock, Unlock::Mulch) {
+                    assert_eq!(entry.title, "用树皮覆盖根土");
+                }
+                let station = CraftingStation::AdvancedTable(engine_core::BlockPosition([0; 3]));
+                let view = lookup.view(placement, station).unwrap();
+                assert!(view.widgets.iter().any(|widget| {
+                    matches!(&widget.face, Face::Rule(_, true, _))
+                        && matches!(widget.action, Some(Action::Toggle(i)) if i == index)
+                }));
+                assert!(
+                    !view
+                        .widgets
+                        .iter()
+                        .any(|widget| { matches!(widget.action, Some(Action::FillRecipe(_))) })
+                );
+                assert!(lookup.pending_transfer.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn research_note_and_manual_fill_follow_real_notebook_progress() {
+        let project = Project::BarkPaper;
+        let mut lookup = Lookup::default();
+        let placement = Placement::new([1600.0, 900.0], 2.0);
+        let station = CraftingStation::AdvancedTable(engine_core::BlockPosition([0; 3]));
+        let no_transfers = |lookup: &Lookup| {
+            !lookup
+                .view(placement, station)
+                .unwrap()
+                .widgets
+                .iter()
+                .any(|widget| matches!(widget.action, Some(Action::FillRecipe(_))))
+        };
+        let game = Game::stone_age_world(1122);
+        lookup.sync(&game);
+        lookup.open(Item::FiberPaper, Tab::Obtain);
+        assert!(lookup.research_note(project).unwrap().starts_with("未观察"));
+        let sugar = &lookup.entries[lookup.page.unwrap().expanded.unwrap()];
+        assert!(sugar.uses(Item::SugarCane));
+        assert!(sugar.required_research().is_none());
+        assert!(!no_transfers(&lookup));
+
+        assert!(lookup.open_research_result(Unlock::BarkPaper));
+        assert!(no_transfers(&lookup));
+        for (completed, prefix) in [(false, "已记录，待研究"), (true, "已研究")] {
+            let mut snapshot = game.snapshot();
+            // Only the persisted notebook differs between these two UI fixtures.
+            let mut mode = serde_json::to_value(snapshot.survival.take().unwrap()).unwrap();
+            mode["farm_research"] = serde_json::json!({
+                "observed": 1_u16 << project.study().observation as u16,
+                "completed": if completed { 1_u16 << project as u16 } else { 0 },
+                "orders": []
+            });
+            snapshot.survival = Some(serde_json::from_value(mode).unwrap());
+            lookup.sync(&Game::restore(snapshot).unwrap());
+            assert!(lookup.research_note(project).unwrap().starts_with(prefix));
+            assert_eq!(no_transfers(&lookup), !completed);
+            assert!(lookup.pending_transfer.is_none());
+        }
+    }
+
+    #[test]
     fn farm_desk_shows_research_and_placement_without_assembly_controls() {
         let mut lookup = Lookup::default();
         lookup.sync(&Game::stone_age_world(1122));
@@ -2501,7 +2636,7 @@ mod tests {
             let scroll = PhysicalPosition::new(f64::from(x + 4.0), f64::from(y + 40.0));
             assert!(lookup.scroll(p, CraftingStation::Player, scroll, 2.0));
             let page = lookup.page.unwrap();
-            assert!(page.offset > 0.0);
+            assert!(page.offset.is_some_and(|offset| offset > 0.0));
             lookup.activate(Action::Item(Item::CrudeStoneTool), false);
             assert_eq!(lookup.page.unwrap().tab, Tab::Obtain);
             lookup.activate(Action::Back, false);

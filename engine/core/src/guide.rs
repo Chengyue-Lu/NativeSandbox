@@ -176,6 +176,7 @@ pub enum KilnBatch {
 pub struct Entry {
     pub method: Method,
     pub title: &'static str,
+    pub(crate) research: Option<crate::research::Project>,
     /// Brick batch input and product counts are the same maximum, with a minimum of one.
     pub kiln_batch: Option<KilnBatch>,
     pub parts: Vec<Part>,
@@ -205,6 +206,7 @@ impl Entry {
             && other.is_grid_crafting()
             && self.source == other.source
             && self.note == other.note
+            && self.required_research() == other.required_research()
             && self.ticks == other.ticks
             && self.phases == other.phases
             && self
@@ -237,6 +239,7 @@ impl Entry {
         Self {
             method,
             title,
+            research: None,
             kiln_batch: None,
             parts,
             grid: None,
@@ -288,6 +291,9 @@ impl Entry {
     }
 
     pub fn required_research(&self) -> Option<crate::research::Project> {
+        if self.research.is_some() {
+            return self.research;
+        }
         let grid = self.grid?;
         let bark = grid
             .cells
@@ -425,6 +431,7 @@ pub fn entries_for_profile(
         crate::charcoal::guide_entries(&mut entries);
         crate::sieve::guide_entries(&mut entries);
         crate::farmstead::guide_entries(&mut entries, has_research);
+        crate::forestry::guide_entries(&mut entries);
         crate::kitchen::guide_entries(&mut entries);
         crate::shelter::guide(&mut entries);
         crate::lamp::guide(&mut entries);
@@ -550,9 +557,66 @@ mod tests {
             .unwrap();
         assert!(dam.parts.iter().any(|part| {
             part.role == Role::Input
-                && part.items == [Item::Lumber]
+                && part.items == [Item::RoughMasonry]
                 && usize::from(part.count) == crate::farmstead::dam::DAM.shell.len()
         }));
+    }
+
+    #[test]
+    fn stone_dam_guide_lists_the_same_masonry_for_the_kit_and_hand_assembly() {
+        let rules = entries_for_profile(true, None, true);
+        let quarry: Vec<_> = rules
+            .iter()
+            .filter(|rule| rule.gets(Item::RoughMasonry))
+            .collect();
+        for stone in [Item::Stone, Item::Cobblestone] {
+            assert!(quarry.iter().any(|rule| rule.uses(stone)));
+        }
+        for rule in quarry {
+            for (role, item, count) in [
+                (Role::Product, Item::RoughMasonry, 5),
+                (Role::Tool, Item::StoneChisel, 1),
+            ] {
+                assert!(rule.parts.iter().any(|part| {
+                    part.role == role && part.items.contains(&item) && part.count == count
+                }));
+            }
+            let stones: u16 = rule
+                .parts
+                .iter()
+                .filter(|part| {
+                    part.role == Role::Input
+                        && part
+                            .items
+                            .iter()
+                            .all(|item| matches!(item, Item::Stone | Item::Cobblestone))
+                })
+                .map(|part| part.count)
+                .sum();
+            assert_eq!(stones, 5);
+        }
+
+        let kit = rules
+            .iter()
+            .find(|rule| rule.gets(Item::WoodenDamKit))
+            .unwrap();
+        assert!(kit.uses(Item::WoodenDamGate));
+        assert!(kit.structure.is_none());
+        let built = rules
+            .iter()
+            .find(|rule| rule.structure == Some(crate::farmstead::dam::DAM.blueprint()))
+            .unwrap();
+        for rule in [kit, built] {
+            assert!(rule.parts.iter().any(|part| {
+                part.role == Role::Input
+                    && part.items == [Item::RoughMasonry]
+                    && usize::from(part.count) == crate::farmstead::dam::DAM.shell.len()
+            }));
+        }
+        assert_eq!(
+            built.structure.unwrap().shell_block,
+            crate::content::ROUGH_MASONRY
+        );
     }
 
     #[test]
