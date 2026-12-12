@@ -170,6 +170,21 @@ impl View {
         true
     }
 
+    pub(super) fn open_crop_route(&mut self, crop: engine_core::CropKind) -> [f32; 2] {
+        use engine_core::CropKind::*;
+        let id = match crop {
+            Wheat => NodeId::Mill,
+            Potato | Soybean => NodeId::WetMill,
+            Cotton => NodeId::Cotton,
+            SugarCane => NodeId::Cane,
+            Peanut => NodeId::Oil,
+            Rice | Bean | Cabbage | Carrot | Tomato | Cucumber | Onion | WhiteMushroom
+            | Strawberry | Watermelon => NodeId::DailyMeal,
+        };
+        self.apply(Pick::Card(id));
+        card(id).point.map(|axis| -axis)
+    }
+
     pub(crate) fn modal_open(&self) -> bool {
         self.card.is_some()
     }

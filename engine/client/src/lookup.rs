@@ -268,6 +268,21 @@ impl Lookup {
         true
     }
 
+    pub(crate) fn focus_crop(&mut self, crop: engine_core::CropKind, cultivated: bool) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        if let Some(index) = self.entries.iter().position(|entry| {
+            entry.source == "crop.rs"
+                && entry.title == crop.label()
+                && entry.uses(crop.planting_item()) == cultivated
+                && Self::matches(entry, page.topic, page.tab)
+        }) {
+            page.expanded = Some(index);
+            page.offset = None;
+        }
+    }
+
     fn research_note(&self, project: Project) -> Option<String> {
         self.research?;
         let study = project.study();

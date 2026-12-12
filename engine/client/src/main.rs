@@ -3038,7 +3038,6 @@ impl App {
     }
 
     fn handbook_action(&mut self) {
-        use engine_core::StoneAgeTask::{GatherSeed, SeedTrip};
         use hud::handbook::Chapter;
         let Some(progress) = self
             .game
@@ -3053,12 +3052,46 @@ impl App {
             } else {
                 self.handbook.select_chapter(Chapter::Crops, progress);
             }
+        } else if self.handbook.viewing_cultivation() {
+            if let Some(seed) = progress.seed_source(self.handbook.selected_crop()) {
+                self.open_map_at(Some(seed.source));
+            }
         } else if !self.handbook.detail {
             self.handbook.open_selected(progress);
-        } else if matches!(self.handbook.current(progress), Some(GatherSeed | SeedTrip))
-            && let Some(source) = progress.foraged_seed()
-        {
-            self.open_map_at(Some(source.source));
+        }
+    }
+
+    fn handbook_crop_pick(&mut self, pick: hud::handbook::crop_guide::Pick) {
+        use hud::handbook::crop_guide::Pick;
+        use hud::lookup::Tab;
+        let crop = self.handbook.selected_crop();
+        match pick {
+            Pick::Panel(panel) => self.handbook.crop_panel(panel),
+            Pick::Crop(crop) => self.handbook.select_crop(crop),
+            Pick::Seed => {
+                let item = if crop == engine_core::CropKind::Cotton {
+                    Item::CottonBoll
+                } else {
+                    crop.planting_item()
+                };
+                self.open_pack_lookup(item, Tab::Obtain);
+                self.lookup.focus_crop(crop, false);
+            }
+            Pick::Harvest => {
+                self.open_pack_lookup(crop.produce(), Tab::Obtain);
+                self.lookup.focus_crop(crop, true);
+            }
+            Pick::Uses => self.open_pack_lookup(crop.produce(), Tab::Uses),
+            Pick::Source(at) => self.open_map_at(Some(at)),
+            Pick::Route => {
+                if let Some(progress) = self
+                    .game
+                    .survival()
+                    .and_then(|mode| mode.stone_age_progress())
+                {
+                    self.handbook.open_crop_route(progress);
+                }
+            }
         }
     }
 
@@ -3068,6 +3101,16 @@ impl App {
             && let Some(tab) = lookup_tab(key)
         {
             self.open_farming_lookup(tab);
+            return;
+        }
+        if self.handbook.viewing_cultivation()
+            && let Some(tab) = lookup_tab(key)
+        {
+            use hud::handbook::crop_guide::Pick;
+            self.handbook_crop_pick(match tab {
+                hud::lookup::Tab::Obtain => Pick::Harvest,
+                hud::lookup::Tab::Uses => Pick::Uses,
+            });
             return;
         }
         if self.handbook.farming_key(key) {
@@ -3127,20 +3170,11 @@ impl App {
                     self.handbook_action();
                 }
             }
-            KeyCode::KeyM if self.handbook.chapter == hud::handbook::Chapter::Farming => {
-                self.handbook_action()
-            }
             KeyCode::KeyM
-                if matches!(
-                    self.handbook.current(progress),
-                    Some(
-                        engine_core::StoneAgeTask::GatherSeed | engine_core::StoneAgeTask::SeedTrip
-                    )
-                ) =>
+                if self.handbook.chapter == hud::handbook::Chapter::Farming
+                    || self.handbook.viewing_cultivation() =>
             {
-                if let Some(source) = progress.foraged_seed() {
-                    self.open_map_at(Some(source.source));
-                }
+                self.handbook_action();
             }
             KeyCode::F5 => self.save_requested = true,
             _ => (),
@@ -3177,6 +3211,7 @@ impl App {
         }
         match target {
             Click::Chapter(chapter) => self.handbook.select_chapter(chapter, progress),
+            Click::Crops(pick) => self.handbook_crop_pick(pick),
             Click::Farming(hud::handbook::farming::Pick::Guide(tab)) => {
                 if !self.open_farming_lookup(tab) {
                     return;
@@ -3205,7 +3240,6 @@ impl App {
             Click::Filter => self.handbook.toggle_filter(),
             Click::Fit => self.handbook.fit(window.renderer.size()),
             Click::Favorite => self.handbook_key(KeyCode::KeyB),
-            Click::Action => self.handbook_action(),
             Click::Lookup(item) => self.open_pack_lookup(item, hud::lookup::Tab::Obtain),
             Click::Back => self.handbook.detail = false,
             Click::Close => self.close_handbook(),

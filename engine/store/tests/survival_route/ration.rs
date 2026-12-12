@@ -1,7 +1,8 @@
 use super::{Scratch, action, advance, aim_at, count, slot};
 use engine_core::{
-    AIR, Action, BlockPosition, ControlAction, CraftingStation, Game, HorizontalFacing,
-    InventorySlot, Motion, Outcome, Player, SECTION_BLOCKS, SlotAction, SurvivalAction,
+    AIR, Action, BlockPosition, ControlAction, CraftingStation, FieldAchievement, Game,
+    HorizontalFacing, InventorySlot, Motion, Outcome, Player, SECTION_BLOCKS, SlotAction,
+    SurvivalAction,
     content::{DIRT, FluidKind, Item, SHORT_AXLE, WATER_MILL, wooden_press_filter},
     farmstead::WATERWHEEL,
     guide, oven,
@@ -397,6 +398,14 @@ fn farm_ration_processes_twenty_harvest_units_and_counts_only_the_pressed_biscui
     );
     assert_eq!(begin_order(&mut game, press, Item::CompressedBiscuit), 1200);
     advance(&mut game, 1201);
+    assert_eq!(count(&game, Item::CompressedBiscuit), 3);
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .field_achieved(FieldAchievement::PackedRation)
+    );
     get_order(&mut game, press);
     assert_eq!(count(&game, Item::CompressedBiscuit), 4);
     assert_eq!(
@@ -412,7 +421,109 @@ fn farm_ration_processes_twenty_harvest_units_and_counts_only_the_pressed_biscui
         Some(true)
     );
     assert!(plants.iter().all(|&(item, _)| count(&game, item) == 0));
+    store.save(&game).unwrap();
+    let reopened = store.load().unwrap().unwrap();
+    assert!(
+        reopened
+            .survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .field_achieved(FieldAchievement::PackedRation)
+    );
     println!(
         "Twenty crop units through all stations; 2 cups returned on reloaded dough, 1 pressed biscuit"
     );
+}
+
+#[test]
+fn everyday_cooking_serves_all_eight_dishes_and_returns_the_used_bowl() {
+    let mut game = setup();
+    for (item, quantity) in [
+        (Item::CookedBeanFlour, 2),
+        (Item::GrainPotatoFlour, 2),
+        (Item::VegetableMushroomFlour, 2),
+        (Item::DriedVegetableMushrooms, 1),
+        (Item::FishMeat, 1),
+        (Item::RawSugar, 1),
+        (Item::WaterCup, 2),
+        (Item::BoiledWaterCup, 2),
+        (Item::Bowl, 4),
+        (Item::WheatDough, 2),
+        (Item::PeanutOil, 2),
+        (Item::Bread, 1),
+        (Item::ConcentratedFruitPaste, 2),
+        (Item::FreshCheese, 1),
+        (Item::CeramicPot, 1),
+        (Item::CookingRack, 1),
+        (Item::Log, 5),
+        (Item::Bark, 2),
+        (Item::FireDrill, 1),
+    ] {
+        supply(&mut game, item, quantity);
+    }
+
+    let kitchen = CraftingStation::Kitchen(KITCHEN);
+    for item in [
+        Item::GrainPotatoMash,
+        Item::SweetBeanMash,
+        Item::JamBread,
+        Item::JamFreshCheese,
+        Item::BeanFlatbreadDough,
+        Item::VegetableCrispDough,
+    ] {
+        make(&mut game, kitchen, item);
+    }
+
+    for (item, message) in [
+        (Item::Log, "Campfire fuel added"),
+        (Item::CookingRack, "Cooking rack mounted"),
+        (Item::Bark, "Campfire tinder added"),
+        (Item::FireDrill, "Campfire lit"),
+        (Item::CeramicPot, "Cooking pot mounted"),
+    ] {
+        use_fire(&mut game, item, message);
+    }
+    for (inputs, soup) in [
+        (
+            [Item::GrainPotatoFlour, Item::VegetableMushroomFlour],
+            Item::VegetableMushroomSoup,
+        ),
+        (
+            [Item::DriedVegetableMushrooms, Item::FishMeat],
+            Item::FishVegetableSoup,
+        ),
+    ] {
+        use_fire(&mut game, Item::WaterCup, "Water poured into pot");
+        for item in inputs {
+            use_fire(&mut game, item, "Ingredient added to pot");
+        }
+        wait_for_meal(&mut game, soup);
+        use_fire(&mut game, Item::Bowl, "Meal served");
+        assert_eq!(count(&game, soup), 1);
+    }
+
+    face_oven(&mut game);
+    for (item, message) in [
+        (Item::Log, "砖炉已装一份燃料"),
+        (Item::Log, "砖炉已装一份燃料"),
+        (Item::Bark, "砖炉已装引火料"),
+        (Item::FireDrill, "砖炉已点燃"),
+    ] {
+        let hand = slot(&game, item);
+        action(&mut game, SurvivalAction::Load(hand), message);
+    }
+    bake(&mut game, Item::BeanFlatbreadDough, Item::BeanFlatbread, 50);
+    bake(
+        &mut game,
+        Item::VegetableCrispDough,
+        Item::VegetableCrisp,
+        50,
+    );
+
+    assert_eq!(count(&game, Item::Bowl), 0);
+    let hand = slot(&game, Item::FishVegetableSoup);
+    action(&mut game, SurvivalAction::Eat(hand), "喝下什锦鱼汤");
+    assert_eq!(count(&game, Item::Bowl), 1);
+    println!("Eight distinct meals made via their own stations, soup returns exactly one bowl");
 }

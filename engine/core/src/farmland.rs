@@ -102,6 +102,17 @@ impl Farmland {
         self.plots.is_empty() && self.fertility.is_empty()
     }
 
+    pub(crate) fn rich_count(&self) -> u32 {
+        self.fertility
+            .rich_positions()
+            .filter(|position| {
+                self.plots
+                    .binary_search_by_key(position, |plot| plot.position)
+                    .is_ok()
+            })
+            .count() as u32
+    }
+
     pub(crate) fn receives_sprinkler(&self, position: BlockPosition) -> bool {
         self.sprinklers.contains(&position)
     }

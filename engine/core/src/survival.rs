@@ -53,8 +53,10 @@ use crate::{
 };
 
 mod carrying;
+mod field_achievements;
 pub use carrying::CarryLoad;
 pub(crate) use carrying::backpack_guide;
+pub use field_achievements::FieldAchievement;
 
 #[cfg(test)]
 const GROW_TICKS: u16 = CropKind::Wheat.grow_ticks();
@@ -544,12 +546,11 @@ impl StoneAgeTask {
     ];
     pub const T0_GRADUATION: [Self; 3] = [Self::TameAnimal, Self::KilnFired, Self::Pottery];
 
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 32] = [
         Self::Tool,
         Self::Workbench,
         Self::Water,
         Self::Meal,
-        Self::SeedTrip,
         Self::Pottery,
         Self::Sowing,
         Self::Fishing,
@@ -557,7 +558,6 @@ impl StoneAgeTask {
         Self::Charcoal,
         Self::Refractory,
         Self::ScreenSand,
-        Self::GatherSeed,
         Self::HarvestCrop,
         Self::ScreenGravel,
         Self::FlintIgnition,
@@ -659,6 +659,8 @@ pub struct StoneAgeProgress {
     pub first_peanut_oil: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_biscuit_press: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "is_zero_byte")]
+    field_achievements: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fruit_plate: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -807,6 +809,10 @@ fn is_zero_mask(mask: &u64) -> bool {
     *mask == 0
 }
 
+fn is_zero_byte(value: &u8) -> bool {
+    *value == 0
+}
+
 fn is_zero(value: &u16) -> bool {
     *value == 0
 }
@@ -908,6 +914,28 @@ impl StoneAgeProgress {
 
     pub fn favorite(&self, task: StoneAgeTask) -> bool {
         self.favorites & task.bit() != 0
+    }
+
+    pub fn field_achieved(&self, achievement: FieldAchievement) -> bool {
+        if achievement == FieldAchievement::PackedRation {
+            self.first_biscuit_press.is_some()
+        } else {
+            self.field_achievements & achievement.bit() != 0
+        }
+    }
+
+    fn record_field(&mut self, achievement: FieldAchievement, count: u32) {
+        if count >= achievement.goal() {
+            self.field_achievements |= achievement.bit();
+        }
+    }
+
+    pub fn seed_source(&self, crop: CropKind) -> Option<SeedTrip> {
+        self.seed_sources
+            .iter()
+            .copied()
+            .find(|seed| seed.crop == crop)
+            .or_else(|| self.first_seed_trip.filter(|seed| seed.crop == crop))
     }
 
     pub fn foraged_seed(&self) -> Option<SeedTrip> {
@@ -1023,6 +1051,10 @@ pub struct Survival {
     decaying_leaves: std::collections::VecDeque<crate::forestry::LeafDecay>,
     #[serde(default, skip_serializing_if = "StoneAgeProgress::empty")]
     stone_age_progress: StoneAgeProgress,
+    #[serde(skip)]
+    field_watered: u32,
+    #[serde(skip)]
+    field_optimal: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     seed_observations: Vec<SeedObservation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1158,6 +1190,8 @@ impl Survival {
             placed_leaves: BTreeSet::new(),
             decaying_leaves: Default::default(),
             stone_age_progress: StoneAgeProgress::default(),
+            field_watered: 0,
+            field_optimal: 0,
             seed_observations: Vec::new(),
             breeding_notes: Vec::new(),
             portable_stores: PortableStores::default(),
@@ -2958,11 +2992,6 @@ impl Survival {
                         Item::PeanutOil => {
                             progress.first_peanut_oil.get_or_insert(at);
                         }
-                        Item::CompressedBiscuit
-                            if matches!(station, CraftingStation::WoodenPress(_, _)) =>
-                        {
-                            progress.first_biscuit_press.get_or_insert(at);
-                        }
                         _ => {}
                     }
                     if let (Some(parents), Some(offspring)) = (parents, stack.seed_line()) {
@@ -3623,6 +3652,8 @@ impl Survival {
 
     pub(crate) fn snapshot_with_live_food(&self) -> Self {
         let mut saved = self.clone();
+        saved.field_watered = 0;
+        saved.field_optimal = 0;
         if saved.inventory.food.needs_compaction() {
             let held = self
                 .inventory
@@ -4392,8 +4423,8 @@ impl Survival {
             })
             && self.stone_age_progress.favorites >> (StoneAgeTask::CollectNestEgg as u8 + 1) == 0
             && self.stone_age_progress.seed_sources.len() <= CropKind::ALL.len()
-            && (self.stone_age_progress.first_seed_trip.is_none()
-                || self.stone_age_progress.seed_sources.is_empty())
+            && self.stone_age_progress.field_achievements >> FieldAchievement::PackedRation as u8
+                == 0
             && self.rest.valid(tick)
             && self.field_heat.valid(world, tick)
             && self.lamps.valid(world)
@@ -5109,7 +5140,8 @@ impl Survival {
                             || (bin.is_large_grain_jar()
                                 && self.stone_age_progress.first_grain_jar_storage.is_none()))
                         .then(|| bin.slots().to_vec());
-                        self.crafting
+                        let result = self
+                            .crafting
                             .apply_at(
                                 &mut self.inventory,
                                 Some(bin.slots_mut()),
@@ -5155,7 +5187,11 @@ impl Survival {
                                     }
                                 }
                                 ""
-                            })
+                            });
+                        if grain_store && result.is_ok() {
+                            self.record_field_storage();
+                        }
+                        result
                     } else {
                         Err("Chest is outside reach or closed")
                     }
@@ -6493,9 +6529,7 @@ impl Survival {
     }
 
     fn drop_harvest(&mut self, block: BlockPosition, state: BlockState, produce: Vec<Stack>) {
-        let from_wild_crop = self.crafting.is_stone_age()
-            && self.stone_age_progress.first_seed_trip.is_none()
-            && crate::is_wild_crop(state);
+        let from_wild_crop = self.crafting.is_stone_age() && crate::is_wild_crop(state);
         let [x, y, z] = block.0;
         for stack in produce {
             let random = hash(self.seed ^ self.drop_sequence ^ y as u64, x, z);
@@ -9799,7 +9833,9 @@ impl Survival {
                     }
                 }
             }
+            self.field_watered = delivery.valved_plots;
             let progress = &mut self.stone_age_progress;
+            progress.record_field(FieldAchievement::Irrigated, self.field_watered);
             if let Some(tank) = delivery.gravity_fill {
                 progress.first_gravity_fill.get_or_insert(tank);
             }
@@ -9891,6 +9927,17 @@ impl Survival {
                             .get_or_insert(at);
                     }
                 }
+                CraftingStation::WoodenPress(at, _) => {
+                    work.tick_with_food(&mut self.inventory.food);
+                    if work
+                        .output
+                        .is_some_and(|stack| stack.item == Item::CompressedBiscuit)
+                    {
+                        self.stone_age_progress
+                            .first_biscuit_press
+                            .get_or_insert(at);
+                    }
+                }
                 _ => work.tick_with_food(&mut self.inventory.food),
             }
         }
@@ -9968,6 +10015,7 @@ impl Survival {
             self.rules.apply(world, changed, &expired_heaters);
         }
         let winter = self.climate_enabled && Season::at(tick) == Season::Winter;
+        let mut optimal = 0;
         for crop in &mut self.crops {
             let kind = crop.line.crop;
             if crop.age == kind.grow_ticks() {
@@ -10017,6 +10065,16 @@ impl Survival {
                     hash(season_seed, x, z),
                 ));
                 crop.ripe_soil_moisture = Some(soil_moisture);
+            } else if start == crate::soil::RICH
+                && (!winter || warmed)
+                && moisture >= 6
+                && !crop.moisture_samples.is_empty()
+                && crop.moisture_samples.rounded(moisture) == 7
+                && field.is_some_and(|(soil, _)| {
+                    self.mixing.soil_dose(soil) == crate::farmstead::mixing::FULL_DOSE
+                })
+            {
+                optimal += 1;
             }
             if warmed {
                 self.stone_age_progress
@@ -10034,6 +10092,17 @@ impl Survival {
                 );
             } else if visual_before != crop.visual_stage() {
                 changed.insert(crop.position.split().0);
+            }
+        }
+        if self.crafting.is_stone_age() {
+            self.field_optimal = optimal;
+            self.stone_age_progress
+                .record_field(FieldAchievement::Optimal, optimal);
+            if next_tick.is_multiple_of(20) {
+                self.record_field_stocks();
+                self.record_field_storage();
+            } else if hopper_moves != 0 {
+                self.record_field_storage();
             }
         }
         let leaves = crate::forestry::decay(
@@ -10120,13 +10189,9 @@ impl Survival {
                         stack: original.with_count(picked_up),
                         ..*drop
                     });
-                    if progress.first_seed_trip.is_none()
-                        && let Some(source) = drop.wild_seed_source
-                        && let Some(seed) = seed_source_line(drop.stack)
-                        && !progress
-                            .seed_sources
-                            .iter()
-                            .any(|entry| entry.crop == seed.crop)
+                    if let Some(source) = drop.wild_seed_source
+                        && let Some(seed) = seed_source_line(original)
+                        && progress.seed_source(seed.crop).is_none()
                     {
                         progress.seed_sources.push(SeedTrip {
                             crop: seed.crop,
@@ -10137,37 +10202,6 @@ impl Survival {
             }
             drop.stack.count != 0
         });
-        if alive
-            && progress.first_seed_trip.is_none()
-            && let Some(site) = progress.workbench_site
-            && world.block(site) == Some(crate::content::CRAFTING_TABLE)
-            && player
-                .feet
-                .into_iter()
-                .zip(site.0)
-                .map(|(feet, cell)| (feet - (cell as f32 + 0.5)).powi(2))
-                .sum::<f32>()
-                <= 64.0
-            && !progress.seed_sources.is_empty()
-            && let Some(found) = self
-                .inventory
-                .slots()
-                .iter()
-                .copied()
-                .chain([self.crafting.offhand()])
-                .flatten()
-                .filter_map(Stack::planting_line)
-                .find_map(|line| {
-                    progress
-                        .seed_sources
-                        .iter()
-                        .copied()
-                        .find(|seed| seed.crop == line.crop)
-                })
-        {
-            progress.first_seed_trip = Some(found);
-            progress.seed_sources.clear();
-        }
         activity.hotbar_pickups = std::array::from_fn(|slot| {
             let after = self.inventory.held(slot)?;
             match hotbar_before[slot] {
@@ -10791,7 +10825,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             Part::one(Input, Item::WaterCup, 1),
             Part::one(Returned, Item::Cup, 1),
         ],
-        "持杯装生水右键耕地或已播种的作物。湿度升两级，返还空杯。湿透后浇水不再耗水。",
+        "持杯装生水右键耕地或已播种的作物。湿度升两级，最高到 5。返还空杯，湿度 5 及以上不耗水。",
     );
     for crop in CropKind::ALL {
         let [wild, ..] = crop.blocks();

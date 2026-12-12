@@ -2374,14 +2374,6 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                     }
                 }
             }
-            if matches!(
-                rule.output.item,
-                Item::GrainPotatoMash | Item::SweetBeanMash
-            ) {
-                entry
-                    .parts
-                    .push(guide::Part::one(guide::Role::Returned, Item::Bowl, 1));
-            }
             entries.push(entry);
         }
     }

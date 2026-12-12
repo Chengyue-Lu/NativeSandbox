@@ -326,24 +326,6 @@ pub(super) const NODES: &[Node] = &[
         icon: Item::WheatSheaf,
         frame: TaskFrame::Side,
     },
-    Node {
-        id: StoneId::Task(Task::GatherSeed),
-        chapter: Chapter::Crops,
-        point: [-124.0, 0.0],
-        title: "野外寻种",
-        body: "采下野生植株，拾起种子。",
-        icon: Item::Seeds,
-        frame: TaskFrame::Side,
-    },
-    Node {
-        id: StoneId::Task(Task::SeedTrip),
-        chapter: Chapter::Crops,
-        point: [124.0, 0.0],
-        title: "种源回营",
-        body: "带着采到的种子回到工作台八格以内。",
-        icon: Item::SeedBag,
-        frame: TaskFrame::Side,
-    },
 ];
 
 pub(super) const ROUTES: &[Route<StoneId>] = &[

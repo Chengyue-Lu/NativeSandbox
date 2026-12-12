@@ -27,6 +27,12 @@ impl Fertility {
         self.0.binary_search_by_key(&at, |&(position, _)| position)
     }
 
+    pub(crate) fn rich_positions(&self) -> impl Iterator<Item = BlockPosition> + '_ {
+        self.0
+            .iter()
+            .filter_map(|&(position, level)| (level == RICH).then_some(position))
+    }
+
     pub(crate) fn get(&self, at: BlockPosition, state: BlockState) -> u8 {
         self.find(at).map_or_else(
             |_| {

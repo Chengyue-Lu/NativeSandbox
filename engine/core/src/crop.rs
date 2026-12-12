@@ -124,11 +124,12 @@ impl CropKind {
         }
     }
 
-    pub(crate) fn growth_rate(self, moisture: u8, winter: bool, depleted: bool) -> u32 {
+    /// Real seconds at natural fertility in a season without cold penalties.
+    pub const fn normal_growth_seconds(self, moisture: u8) -> Option<u16> {
         if moisture == 0 {
-            return 0;
+            return None;
         }
-        let seconds = if self.requires_adjacent_water() {
+        Some(if self.requires_adjacent_water() {
             300
         } else {
             let wheat = match moisture {
@@ -138,13 +139,20 @@ impl CropKind {
                 4..=5 => 150,
                 _ => 120,
             };
-            if self == Self::Wheat {
+            if matches!(self, Self::Wheat) {
                 wheat
             } else {
                 2 * wheat
             }
+        })
+    }
+
+    pub(crate) fn growth_rate(self, moisture: u8, winter: bool, depleted: bool) -> u32 {
+        let Some(seconds) = self.normal_growth_seconds(moisture) else {
+            return 0;
         };
-        let ticks = seconds * if depleted { 30 } else { 20 } * if winter { 2 } else { 1 };
+        let ticks =
+            u32::from(seconds) * if depleted { 30 } else { 20 } * if winter { 2 } else { 1 };
         u32::from(self.grow_ticks()) * GROWTH_SCALE / ticks
     }
 

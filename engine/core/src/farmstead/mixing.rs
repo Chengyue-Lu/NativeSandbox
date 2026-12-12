@@ -499,6 +499,32 @@ pub(crate) struct Mixing {
 }
 
 impl Mixing {
+    #[cfg(test)]
+    pub(crate) fn with_field_reservations(
+        at: BlockPosition,
+        mother: u16,
+        soils: Vec<BlockPosition>,
+    ) -> Self {
+        let reserved = FULL_DOSE * soils.len() as u16;
+        assert!(mother >= reserved);
+        Self {
+            vats: vec![Vat {
+                at,
+                mother,
+                reserved,
+            }],
+            doses: soils
+                .into_iter()
+                .map(|soil| Dose {
+                    soil,
+                    received: FULL_DOSE,
+                    source: Some(at),
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.composters.is_empty()
             && self.mixers.is_empty()

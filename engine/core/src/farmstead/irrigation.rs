@@ -87,6 +87,7 @@ pub(crate) struct Delivery {
     pub gravity_fill: Option<BlockPosition>,
     pub lifted_fill: Option<BlockPosition>,
     pub field: Option<BlockPosition>,
+    pub valved_plots: u32,
     pub zones: Option<BlockPosition>,
     pub trough: Option<BlockPosition>,
     pub tailwater: Option<BlockPosition>,
@@ -526,6 +527,7 @@ impl Irrigation {
                             }
                             if source.continuous && terminal.valve.is_some() {
                                 delivered.field.get_or_insert(soil);
+                                delivered.valved_plots += 1;
                             }
                         }
                     }
@@ -1243,6 +1245,7 @@ mod tests {
         farm.tank_mut(tank).unwrap().amount = TANK_CAPACITY;
         let delivery = farm.pulse(&world, &mut troughs, &mut mixes);
         assert_eq!(delivery.zones, Some(tank));
+        assert_eq!(delivery.valved_plots, 2);
         assert_eq!(delivery.trough, None);
         assert_eq!(farm.outlets, BTreeSet::from([west, east]));
         assert_eq!(farm.tank(tank).unwrap().amount, TANK_CAPACITY - 2);
@@ -1257,6 +1260,7 @@ mod tests {
             .unwrap();
         let delivery = farm.pulse(&world, &mut troughs, &mut mixes);
         assert_eq!(delivery.zones, None);
+        assert_eq!(delivery.valved_plots, 1);
         assert_eq!(delivery.trough, Some(trough));
         assert_eq!(farm.outlets, BTreeSet::from([east]));
         assert_eq!(troughs.at(trough), Some(TroughContents::Water(capacity)));

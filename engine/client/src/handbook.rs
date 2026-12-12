@@ -4,7 +4,7 @@ use std::{
 };
 
 use engine_core::{
-    BlockPosition, BlockSample, Game, IntroTopic, StatusKind, StoneAgeProgress,
+    BlockPosition, BlockSample, FieldAchievement, Game, IntroTopic, StatusKind, StoneAgeProgress,
     StoneAgeTask as Task,
     content::{Item, is_farmland},
 };
@@ -12,6 +12,8 @@ use winit::dpi::PhysicalPosition;
 
 use super::{ACTIVE, Canvas, MUTED, TEXT, guide_theme as theme, inside, status_info};
 
+#[path = "handbook/crop_guide.rs"]
+pub(crate) mod crop_guide;
 #[path = "handbook/farming.rs"]
 pub(crate) mod farming;
 #[path = "handbook/graph.rs"]
@@ -270,6 +272,7 @@ pub(crate) struct View {
     pub detail: bool,
     pub chapter: Chapter,
     pub farming: farming::View,
+    crops: crop_guide::View,
     pub return_to_capture: bool,
     favorites_only: bool,
     center: [f32; 2],
@@ -287,6 +290,7 @@ impl Default for View {
             detail: false,
             chapter: Chapter::default(),
             farming: farming::View::default(),
+            crops: crop_guide::View::default(),
             return_to_capture: false,
             favorites_only: false,
             center: [0.0; 2],
@@ -297,6 +301,29 @@ impl Default for View {
 }
 
 impl View {
+    pub fn select_crop(&mut self, crop: engine_core::CropKind) {
+        self.crops.crop = crop;
+    }
+
+    pub fn crop_panel(&mut self, panel: crop_guide::Panel) {
+        self.crops.panel = panel;
+    }
+
+    pub fn selected_crop(&self) -> engine_core::CropKind {
+        self.crops.crop
+    }
+
+    pub fn viewing_cultivation(&self) -> bool {
+        self.chapter == Crops && self.crops.panel == crop_guide::Panel::Cultivation
+    }
+
+    pub fn open_crop_route(&mut self, progress: &StoneAgeProgress) {
+        if progress.complete() {
+            self.select_chapter(Chapter::Farming, progress);
+            self.center = self.farming.open_crop_route(self.crops.crop);
+        }
+    }
+
     pub fn farming_key(&mut self, key: winit::keyboard::KeyCode) -> bool {
         self.chapter == Chapter::Farming && self.farming.key(key)
     }
@@ -414,6 +441,12 @@ impl View {
     }
 
     pub fn move_selection(&mut self, progress: &StoneAgeProgress, forward: bool) {
+        if self.chapter == Crops {
+            if self.viewing_cultivation() {
+                self.crops.crop = crop_guide::shift_crop(self.crops.crop, forward);
+            }
+            return;
+        }
         if self.chapter == Chapter::Start {
             let topics = IntroTopic::ALL;
             let index = topics
@@ -437,7 +470,7 @@ impl View {
     }
 
     pub fn toggle_filter(&mut self) {
-        if matches!(self.chapter, Chapter::Start | Chapter::Artisan) {
+        if matches!(self.chapter, Chapter::Start | Chapter::Artisan | Crops) {
             return;
         }
         self.favorites_only = !self.favorites_only;
@@ -496,7 +529,7 @@ impl View {
     pub fn zoom_at(&mut self, size: (u32, u32), cursor: PhysicalPosition<f64>, lines: f32) {
         let layout = Layout::new(size);
         if self.detail
-            || self.chapter == Chapter::Start
+            || matches!(self.chapter, Chapter::Start | Crops)
             || (self.chapter == Chapter::Farming && self.farming.modal_open())
             || !inside(layout.graph_area(), cursor)
         {
@@ -522,6 +555,7 @@ impl View {
 pub(crate) enum Click {
     Chapter(Chapter),
     Farming(farming::Pick),
+    Crops(crop_guide::Pick),
     Home,
     LocateField,
     Task(StoneId),
@@ -530,7 +564,6 @@ pub(crate) enum Click {
     Favorite,
     Filter,
     Fit,
-    Action,
     Lookup(Item),
     Back,
     Close,
@@ -666,12 +699,6 @@ impl Layout {
         [x + 12.0 * s, y + h - 39.0 * s, 78.0 * s, 27.0 * s]
     }
 
-    fn action(&self) -> Rect {
-        let [x, y, w, h] = self.detail;
-        let s = self.scale;
-        [x + w - 136.0 * s, y + h - 39.0 * s, 124.0 * s, 27.0 * s]
-    }
-
     fn graph_area(&self) -> Rect {
         let [x, y, w, h] = self.board;
         let s = self.scale;
@@ -779,18 +806,9 @@ fn point_bounds(points: impl Iterator<Item = [f32; 2]>) -> [[f32; 2]; 2] {
     })
 }
 
-const CROP_ROUTES: &[Route<StoneId>] = &[Route {
-    from: StoneId::Task(GatherSeed),
-    to: StoneId::Task(SeedTrip),
-    kind: RouteKind::Side,
-    points: &[[-89.0, 0.0], [89.0, 0.0]],
-    note: "",
-}];
-
 fn stone_routes(chapter: Chapter) -> &'static [Route<StoneId>] {
     match chapter {
         StoneAge => stone_data::ROUTES,
-        Crops => CROP_ROUTES,
         _ => &[],
     }
 }
@@ -815,7 +833,7 @@ pub(crate) fn click_at(
 ) -> Click {
     let layout = Layout::new(size);
     if view.detail {
-        return modal_click(&layout, cursor, view.selected, progress);
+        return modal_click(&layout, cursor, view.selected);
     }
     if view.chapter == Chapter::Farming && view.farming.modal_open() {
         return view
@@ -854,6 +872,10 @@ pub(crate) fn click_at(
     {
         return Click::Task(task.into());
     }
+    if view.chapter == Crops {
+        return crop_guide::click(&layout, &view.crops, progress, cursor)
+            .map_or(Click::None, Click::Crops);
+    }
     if view.chapter == Chapter::Artisan {
         return Click::None;
     }
@@ -885,22 +907,12 @@ pub(crate) fn click_at(
     stone_hover(&layout, view, progress, cursor).map_or(Click::Pan, Click::Task)
 }
 
-fn modal_click(
-    layout: &Layout,
-    cursor: PhysicalPosition<f64>,
-    id: StoneId,
-    progress: &StoneAgeProgress,
-) -> Click {
+fn modal_click(layout: &Layout, cursor: PhysicalPosition<f64>, id: StoneId) -> Click {
     if !inside(layout.detail, cursor) || inside(layout.back(), cursor) {
         return Click::Back;
     }
-    if let Some(task) = id.task() {
-        if inside(layout.favorite(), cursor) {
-            return Click::Favorite;
-        }
-        if action_label(task, progress).is_some() && inside(layout.action(), cursor) {
-            return Click::Action;
-        }
+    if id.task().is_some() && inside(layout.favorite(), cursor) {
+        return Click::Favorite;
     }
     if let Some(item) = layout.item_at(id, cursor) {
         return Click::Lookup(item);
@@ -1036,17 +1048,10 @@ fn item_links(id: impl Into<StoneId>) -> &'static [Item] {
             Item::RefractoryBrick,
         ],
         ToolCollection => &StoneAgeProgress::COLLECTIBLE_STONE_TOOLS,
-        GatherSeed | SeedTrip => &[Item::Seeds, Item::SeedBag],
         Sowing => &[Item::Hoe, Item::Seeds, Item::Farmland],
         HarvestCrop => &[Item::Wheat, Item::Seeds],
-        SeedSaving | FruitPlate | Crossbreeding => &[],
+        SeedSaving | GatherSeed | SeedTrip | FruitPlate | Crossbreeding => &[],
     }
-}
-
-fn action_label(task: Task, progress: &StoneAgeProgress) -> Option<&'static str> {
-    matches!(task, GatherSeed | SeedTrip)
-        .then_some("地图定位")
-        .filter(|_| progress.foraged_seed().is_some())
 }
 
 fn button(canvas: &mut Canvas, area @ [x, y, _, h]: Rect, label: &str, active: bool) {
@@ -1392,18 +1397,6 @@ fn detail(
             },
             progress.favorite(task),
         );
-        if let Some(label) = action_label(task, progress) {
-            if let Some(seed) = progress.foraged_seed() {
-                let [x0, y0, z0] = seed.source.0;
-                canvas.text(
-                    x + 105.0 * s,
-                    layout.action()[1] + 8.0 * s,
-                    &format!("种源  {x0}, {y0}, {z0}"),
-                    ACTIVE,
-                );
-            }
-            button(canvas, layout.action(), label, true);
-        }
     }
 }
 
@@ -1493,15 +1486,11 @@ pub(crate) fn screen(
     } else if view.chapter == Chapter::Artisan {
         ("工坊准备", 3, 3)
     } else {
-        let tasks = NODES.iter().filter(|node| node.chapter == view.chapter);
-        (
-            "已完成",
-            tasks
-                .clone()
-                .filter(|n| n.id.task().is_some_and(|task| progress.achieved(task)))
-                .count(),
-            tasks.count(),
-        )
+        let done = FieldAchievement::ALL
+            .iter()
+            .filter(|&&kind| progress.field_achieved(kind))
+            .count();
+        ("田间成就", done, FieldAchievement::ALL.len())
     };
     canvas.text(
         104.0 * s,
@@ -1551,7 +1540,7 @@ pub(crate) fn screen(
         }
     }
     canvas.guide_panel(layout.board, theme::BOARD, 0.11);
-    if matches!(view.chapter, StoneAge | Crops | Chapter::Farming) {
+    if matches!(view.chapter, StoneAge | Chapter::Farming) {
         button(
             &mut canvas,
             layout.filter(),
@@ -1566,7 +1555,7 @@ pub(crate) fn screen(
         button(&mut canvas, layout.fit(), "全图", false);
     }
     let help = match view.chapter {
-        Chapter::Start | Chapter::Artisan => "[ ] 章节   Esc 返回".into(),
+        Chapter::Start | Chapter::Artisan | Crops => "[ ] 章节   Esc 返回".into(),
         Chapter::Farming if view.farming.modal_open() => "Esc 返回".into(),
         Chapter::Farming => {
             let action = if farming_field(game, progress).is_some() {
@@ -1582,6 +1571,8 @@ pub(crate) fn screen(
     canvas.text(20.0 * s, layout.height - 24.0 * s, &help, MUTED);
     if view.chapter == Chapter::Start {
         intro(&mut canvas, game, &layout, view, progress, cursor, controls);
+    } else if view.chapter == Crops {
+        crop_guide::draw(&mut canvas, &layout, &view.crops, game, progress, cursor);
     } else if view.chapter == Chapter::Farming {
         farming::draw(
             &mut canvas,
@@ -1713,7 +1704,9 @@ mod tests {
         assert_eq!(click_at(size, t1_tab, &book, &progress), Click::None);
 
         book.select_chapter(Crops, &progress);
-        assert_eq!(book.current(&progress), Some(GatherSeed));
+        assert!(book.viewing_cultivation());
+        assert_eq!(book.selected_crop(), engine_core::CropKind::Wheat);
+        assert_eq!(book.current(&progress), None);
         assert!(progress.first_sown.is_none());
         let kiln = Some(engine_core::BlockPosition([4, 1, 4]));
         progress.first_pottery = kiln;
@@ -1776,16 +1769,6 @@ mod tests {
 
         let position = layout.node(&view, node(KilnFired).point);
         view.select(KilnFired);
-        let [x, y] = center(layout.action());
-        assert_eq!(
-            click_at(
-                size,
-                PhysicalPosition::new(f64::from(x), f64::from(y)),
-                &view,
-                &progress
-            ),
-            Click::None
-        );
         for (index, &item) in item_links(KilnFired).iter().enumerate() {
             let [x, y] = center(layout.item_slot(index));
             let cursor = PhysicalPosition::new(f64::from(x), f64::from(y));

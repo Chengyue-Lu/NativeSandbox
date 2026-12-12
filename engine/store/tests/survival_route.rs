@@ -8746,7 +8746,7 @@ fn stonework_reopens_and_a_retired_mortar_returns_flour_without_processing_more(
 }
 
 #[test]
-fn handbook_tracks_a_collected_wild_seed_until_it_is_carried_back() {
+fn handbook_remembers_collected_wild_seed_without_a_return_trip_task() {
     use engine_core::{
         CropKind, StoneAgeTask,
         content::{DIRT, STRIPPED_LOG, WILD_ONION},
@@ -8780,11 +8780,6 @@ fn handbook_tracks_a_collected_wild_seed_until_it_is_carried_back() {
         );
         assert_eq!(result.outcomes, [Outcome::Control(Ok(item.label()))]);
     }
-    action(
-        &mut game,
-        SurvivalAction::ToggleTaskFavorite(StoneAgeTask::SeedTrip),
-        "",
-    );
     aim_from_lab_floor(&mut game, bench.0);
     let tool = slot(&game, Item::CrudeStoneTool);
     let hold = Motion {
@@ -8873,6 +8868,8 @@ fn handbook_tracks_a_collected_wild_seed_until_it_is_carried_back() {
     let source = progress(&game).foraged_seed().unwrap();
     assert_eq!(source.crop, CropKind::Onion);
     assert_eq!(source.source, crop);
+    assert_eq!(progress(&game).seed_source(CropKind::Onion), Some(source));
+    assert_eq!(progress(&game).seed_source(CropKind::Wheat), None);
     assert!(!progress(&game).achieved(StoneAgeTask::SeedTrip));
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
@@ -8884,9 +8881,6 @@ fn handbook_tracks_a_collected_wild_seed_until_it_is_carried_back() {
     view.player.horizontal_motion = [0.0; 2];
     game = Game::restore(view).unwrap();
     for _ in 0..160 {
-        if progress(&game).achieved(StoneAgeTask::SeedTrip) {
-            break;
-        }
         let player = game.player();
         let dx = 4.5 - player.feet[0];
         let dz = 10.5 - player.feet[2];
@@ -8900,19 +8894,11 @@ fn handbook_tracks_a_collected_wild_seed_until_it_is_carried_back() {
             &[],
         );
     }
-    assert_eq!(progress(&game).first_seed_trip, Some(source));
-    assert!(progress(&game).favorite(StoneAgeTask::SeedTrip));
+    assert!(!progress(&game).achieved(StoneAgeTask::SeedTrip));
     store.save(&game).unwrap();
-    let mut game = store.load().unwrap().unwrap();
-    assert_eq!(progress(&game).first_seed_trip, Some(source));
-    assert!(progress(&game).favorite(StoneAgeTask::SeedTrip));
-    action(
-        &mut game,
-        SurvivalAction::ToggleTaskFavorite(StoneAgeTask::SeedTrip),
-        "",
-    );
-    assert!(!progress(&game).favorite(StoneAgeTask::SeedTrip));
-    assert_eq!(progress(&game).first_seed_trip, Some(source));
+    let game = store.load().unwrap().unwrap();
+    assert_eq!(progress(&game).seed_source(CropKind::Onion), Some(source));
+    assert!(!progress(&game).achieved(StoneAgeTask::SeedTrip));
 }
 
 #[test]
