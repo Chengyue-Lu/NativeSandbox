@@ -78,6 +78,7 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::BRICK_MOLD,
     engine_core::content::BRICK_DRYER_CORE,
     engine_core::content::BRICK_DRYER_CORE_LIT,
+    engine_core::content::LARGE_GRAIN_JAR,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
     Item::KilnCore,
@@ -111,6 +112,8 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::WetPot,
     Item::DryJar,
     Item::DryPot,
+    Item::WetLargeGrainJar,
+    Item::DryLargeGrainJar,
     Item::FireDrill,
     Item::Igniter,
     Item::LeatherStrip,
@@ -166,6 +169,9 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::RawSugar,
     Item::SugaredStrawberries,
     Item::WoodenWheelHub,
+    Item::WoodenWheel,
+    Item::WoodenCartFrame,
+    Item::WoodenCart,
     Item::WoodTimberMachine,
     Item::WoodenWaterJunction,
     Item::WideWoodenWaterPipe,

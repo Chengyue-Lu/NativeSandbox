@@ -557,6 +557,12 @@ pub fn status_icon(kind: engine_core::StatusKind) -> Option<u32> {
 pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
     let state = if state == engine_core::content::WOODEN_BOX {
         PLANKS
+    } else if state == engine_core::content::LARGE_GRAIN_JAR_OPEN {
+        engine_core::content::LARGE_GRAIN_JAR
+    } else if state == engine_core::content::WET_GRAIN_JAR {
+        engine_core::content::WET_JAR_BLOCK
+    } else if state == engine_core::content::DRY_GRAIN_JAR {
+        engine_core::content::DRY_JAR_BLOCK
     } else if engine_core::farmstead::is_waterwheel(state) {
         engine_core::content::WOODEN_WATERWHEEL
     } else if engine_core::farmstead::timber::is_part(state) {

@@ -105,6 +105,11 @@ pub enum SurvivalAction {
     CloseInventory,
     OpenChest(BlockPosition),
     OpenSeedBag(usize),
+    PackWoodenCart(u64),
+    UseWoodenCart {
+        id: u64,
+        hitch: bool,
+    },
     CloseChest(BlockPosition),
     Mine(usize),
     MineTarget {
@@ -614,6 +619,14 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_grain_storage: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_grain_jar_storage: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_fired_grain_jar: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_cart_placed: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_cart_hauled: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_advanced_workbench: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_powered_product: Option<BlockPosition>,
@@ -904,6 +917,8 @@ pub struct Survival {
     farm_wheels: Vec<crate::farmstead::WheelRotation>,
     #[serde(default)]
     bins: Vec<OutputBin>,
+    #[serde(default, skip_serializing_if = "crate::cart::Carts::is_empty")]
+    carts: crate::cart::Carts,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hoppers: Vec<Hopper>,
     #[serde(default)]
@@ -962,6 +977,7 @@ impl Survival {
             mixing: Default::default(),
             farm_wheels: Vec::new(),
             bins: Vec::new(),
+            carts: Default::default(),
             hoppers: Vec::new(),
             vitals: Vitals::default(),
             statuses: BTreeMap::new(),
@@ -1942,6 +1958,11 @@ impl Survival {
         }
         self.inventory = inventory;
         kiln.take_output();
+        if output.item == Item::LargeGrainJar {
+            self.stone_age_progress
+                .first_fired_grain_jar
+                .get_or_insert(kiln.center);
+        }
         Ok(
             if matches!(output.item, Item::FiredBrick | Item::RefractoryBrick) {
                 if kiln.is_large() {
@@ -2480,6 +2501,9 @@ impl Survival {
     fn storage_slots(&self, station: CraftingStation) -> Option<&[Option<Stack>]> {
         if let CraftingStation::SeedBag(id) = station {
             return self.seed_bag_slots(id).map(|slots| slots.as_slice());
+        }
+        if let CraftingStation::WoodenCart(id) = station {
+            return self.carts.slots(id);
         }
         station
             .storage_position()
@@ -3045,6 +3069,7 @@ impl Survival {
             .iter_mut()
             .skip(shard)
             .step_by(shards)
+            .filter(|bin| !bin.toggles_block_state())
             .map(|bin| usize::from(bin.set_lid(open, tick, world) == Ok(true)))
             .sum()
     }
@@ -3067,6 +3092,26 @@ impl Survival {
 
     pub fn animals(&self) -> &[Animal] {
         self.wildlife.animals()
+    }
+
+    pub fn wooden_carts(&self) -> impl Iterator<Item = (u64, &crate::WoodenCart)> {
+        self.carts.iter()
+    }
+
+    pub fn towing_cart(&self) -> Option<u64> {
+        self.carts.towing()
+    }
+
+    pub(crate) fn target_wooden_cart(
+        &self,
+        player: Player,
+        world: &World<DenseSection>,
+    ) -> Option<u64> {
+        if self.carts.is_empty() {
+            return None;
+        }
+        self.carts
+            .target(player, world, player.aim(world, Some(self)))
     }
 
     pub(crate) fn target_animal(
@@ -3252,6 +3297,7 @@ impl Survival {
         self.inventory.valid()
             && self.crafting.valid()
             && self.seed_bags.valid()
+            && self.carts.valid()
             && self.seed_observations.iter().all(|entry| {
                 entry.line.valid() && entry.harvests > 0 && (1..=2).contains(&entry.largest_yield)
             })
@@ -3452,6 +3498,19 @@ impl Survival {
             };
             return (outcome, None);
         }
+        if let SurvivalAction::UseWoodenCart { id, hitch } = action {
+            let outcome = if self.target_wooden_cart(aim_player, world) != Some(id) {
+                Outcome::SurvivalMessage("木车超出可操作范围")
+            } else if hitch {
+                Outcome::SurvivalMessage(self.carts.toggle(id).unwrap_or_else(|error| error))
+            } else {
+                match self.carts.open(id) {
+                    Ok(()) => Outcome::WoodenCartOpened(id),
+                    Err(label) => Outcome::SurvivalMessage(label),
+                }
+            };
+            return (outcome, None);
+        }
         if let SurvivalAction::OpenChest(at) = action {
             let Some(hit) = aim_player
                 .aim(world, Some(self))
@@ -3474,7 +3533,7 @@ impl Survival {
             let outcome = match self.bins[index].set_lid(true, tick, world) {
                 Ok(opened) => {
                     if opened {
-                        if self.bins[index].is_kitchen_drawer() {
+                        if self.bins[index].toggles_block_state() {
                             let state = self.bins[index].state();
                             self.rules.apply(
                                 world,
@@ -3609,6 +3668,17 @@ impl Survival {
                 }
             } else if let Some(hit) = aim {
                 match kind {
+                    HeldUse::Place
+                        if self
+                            .held(slot)
+                            .is_some_and(|stack| stack.item == Item::WoodenCart) =>
+                    {
+                        self.carts.place(player, hit, world).map(|at| {
+                            Stack::take_from(self.held_mut(slot), 1);
+                            self.stone_age_progress.first_cart_placed.get_or_insert(at);
+                            "木车已放置"
+                        })
+                    }
                     HeldUse::Place => {
                         return match self.place(slot, hit, player, tick, world, changed) {
                             Ok(edit) => {
@@ -3777,6 +3847,21 @@ impl Survival {
                     self.workbench_action(station, at, action)
                 } else if let CraftingStation::SeedBag(id) = station {
                     self.seed_bag_action(id, action)
+                } else if let CraftingStation::WoodenCart(id) = station {
+                    let Some(cart) = self.carts.opened(id, player) else {
+                        return (Outcome::SurvivalMessage("木车未打开或不在附近"), None);
+                    };
+                    let before = cart.load_count();
+                    self.crafting
+                        .apply(&mut self.inventory, Some(cart.cargo_mut()), station, action)
+                        .map(|()| {
+                            if cart.record_loading(before) {
+                                self.stone_age_progress
+                                    .first_cart_hauled
+                                    .get_or_insert(cart.cell());
+                            }
+                            ""
+                        })
                 } else if let Some(at) = station.storage_position() {
                     let chest = self.bins.binary_search_by_key(&at, |bin| bin.position).ok();
                     if let Some(index) = chest
@@ -3794,8 +3879,11 @@ impl Survival {
                             <= 36.0
                     {
                         let bin = &mut self.bins[index];
-                        let before = (bin.is_grain_cabinet()
+                        let grain_store = bin.is_grain_cabinet() || bin.is_large_grain_jar();
+                        let before = ((grain_store
                             && self.stone_age_progress.first_grain_storage.is_none())
+                            || (bin.is_large_grain_jar()
+                                && self.stone_age_progress.first_grain_jar_storage.is_none()))
                         .then(|| bin.slots().to_vec());
                         self.crafting
                             .apply(&mut self.inventory, Some(bin.slots_mut()), station, action)
@@ -3809,7 +3897,14 @@ impl Survival {
                                         })
                                     })
                                 {
-                                    self.stone_age_progress.first_grain_storage = Some(at);
+                                    self.stone_age_progress
+                                        .first_grain_storage
+                                        .get_or_insert(at);
+                                    if bin.is_large_grain_jar() {
+                                        self.stone_age_progress
+                                            .first_grain_jar_storage
+                                            .get_or_insert(at);
+                                    }
                                 }
                                 ""
                             })
@@ -3846,11 +3941,12 @@ impl Survival {
                 }
             }
             SurvivalAction::CloseInventory | SurvivalAction::CloseChest(_) => {
+                self.carts.close();
                 if let SurvivalAction::CloseChest(at) = action
                     && let Ok(index) = self.bins.binary_search_by_key(&at, |bin| bin.position)
                     && self.bins[index].set_lid(false, tick, world) == Ok(true)
                 {
-                    if self.bins[index].is_kitchen_drawer() {
+                    if self.bins[index].toggles_block_state() {
                         let state = self.bins[index].state();
                         self.rules.apply(
                             world,
@@ -3874,6 +3970,18 @@ impl Survival {
                     }
                 }
                 Ok("")
+            }
+            SurvivalAction::PackWoodenCart(id) => {
+                if self.target_wooden_cart(aim_player, world) != Some(id) {
+                    Err("木车超出可操作范围")
+                } else if let Err(error) = self.carts.can_pack(id) {
+                    Err(error)
+                } else if self.inventory.deposit(Stack::new(Item::WoodenCart, 1)) != 0 {
+                    Err("背包已满")
+                } else {
+                    self.carts.remove(id);
+                    Ok("已收回木车")
+                }
             }
             SurvivalAction::UseCarriedJar(slot) => self.use_carried_jar(slot),
             SurvivalAction::Craft(_) if self.crafting.is_stone_age() => {
@@ -6716,6 +6824,11 @@ impl Survival {
             player.overlaps_shape(position, crate::cellar::shelf_bounds(state))
         } else if state == WOODEN_BOX {
             player.overlaps_shape(position, crate::content::WOODEN_BOX_BOUNDS)
+        } else if matches!(
+            state,
+            crate::content::WET_GRAIN_JAR..=crate::content::LARGE_GRAIN_JAR_OPEN
+        ) {
+            player.overlaps_shape(position, crate::content::GRAIN_JAR_BOUNDS)
         } else {
             player.overlaps(position)
         };
@@ -6746,6 +6859,7 @@ impl Survival {
             || crate::farmstead::heat::is_heater(state)
             || crate::content::is_cutting_board(state)
             || state == crate::content::CERAMIC_JAR
+            || crate::content::is_large_grain_jar(state)
             || state == crate::content::SIEVE_FRAME
             || held.item == Item::KilnCore
             || matches!(
@@ -6759,6 +6873,18 @@ impl Survival {
                 .is_some_and(is_solid)
         {
             return Err("This needs a level surface");
+        }
+        if matches!(
+            state,
+            crate::content::WET_GRAIN_JAR..=crate::content::LARGE_GRAIN_JAR_OPEN
+        ) && !position
+            .checked_offset([0, -1, 0])
+            .and_then(|below| world.block(below))
+            .is_some_and(|below| {
+                is_solid(below) && crate::content::vertical_bounds(below)[1] == 1.0
+            })
+        {
+            return Err("大陶罐需要完整、平坦的实心顶面");
         }
         let edit = BlockEdit { position, state };
         if !world.accepts_terrain_edit(edit) {
@@ -6898,6 +7024,7 @@ impl Survival {
             OUTPUT_BIN
             | WOODEN_BOX
             | crate::content::CELLAR_SHELF..=crate::content::CELLAR_SHELF_WEST
+            | crate::content::LARGE_GRAIN_JAR
             | crate::content::GRAIN_CABINET..=crate::content::GRAIN_CABINET_WEST => {
                 let at = self.bins.partition_point(|entry| entry.position < position);
                 let facing = BinFacing::toward_player(player.direction());
@@ -6906,6 +7033,7 @@ impl Survival {
                     state if crate::cellar::is_shelf(state) => {
                         OutputBin::cellar_shelf(position, facing)
                     }
+                    crate::content::LARGE_GRAIN_JAR => OutputBin::large_grain_jar(position),
                     state if crate::content::is_grain_cabinet(state) => {
                         OutputBin::grain_cabinet(position, facing)
                     }
@@ -7834,6 +7962,12 @@ impl Survival {
         self.check_sleep(world);
         // Capture sleep before advancing rest, so the final sleep tick is protected as well.
         let asleep = self.rest.sleep.is_some();
+        if !self.is_alive() {
+            self.carts.detach();
+            self.carts.close();
+        } else if !asleep {
+            self.carts.advance(player, world);
+        }
         let metabolism_divisor = if asleep {
             crate::rest::SLEEP_METABOLISM_DIVISOR
         } else {
@@ -8351,6 +8485,16 @@ fn has_adjacent_crop_water(world: &World<DenseSection>, soil: BlockPosition) -> 
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
+    use crate::content::{DRY_GRAIN_JAR, WET_GRAIN_JAR, is_large_grain_jar};
+    if is_large_grain_jar(state) {
+        return Ok(vec![Stack::new(Item::LargeGrainJar, 1)]);
+    }
+    if state == WET_GRAIN_JAR {
+        return Ok(vec![Stack::new(Item::WetLargeGrainJar, 1)]);
+    }
+    if state == DRY_GRAIN_JAR {
+        return Ok(vec![Stack::new(Item::DryLargeGrainJar, 1)]);
+    }
     if crate::content::large_kiln_core(state).is_some() {
         return Ok(vec![Stack::new(Item::LargeKilnCore, 1)]);
     }
@@ -8770,6 +8914,29 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 Part::options(Input, &accepted, 0),
             ],
             "将储粮柜放在平整实心方块的顶面，右键打开。按住 Shift 点击可快速存取。",
+        );
+        guide(
+            Storage,
+            "牵引木车与装卸",
+            SURVIVAL,
+            vec![Part::one(Station, Item::WoodenCart, 1)],
+            "对着空旷平地放下木车。右键停好的车可打开 18 格货箱。关箱后 Shift 加右键牵引，再对车 Shift 加右键停车。空车可 Shift 加左键收回。先留出平整、可转弯的运输通道。",
+        );
+        let grain_jar = CraftingStation::LargeGrainJar(BlockPosition([0; 3]));
+        let dry_goods: Vec<_> = Item::ALL
+            .iter()
+            .copied()
+            .filter(|&item| grain_jar.accepts_storage(item))
+            .collect();
+        guide(
+            Storage,
+            "大陶罐存取干粮",
+            SURVIVAL,
+            vec![
+                Part::one(Station, Item::LargeGrainJar, 1),
+                Part::options(Input, &dry_goods, 0),
+            ],
+            "将大陶罐放到完整实心顶面，右键开盖。27 格可存种批、干谷、豆和粗粉，支持 Shift 快速存取。",
         );
         guide(
             Processing,

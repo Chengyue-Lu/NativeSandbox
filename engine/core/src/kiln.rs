@@ -23,7 +23,7 @@ fn firing_duration(vessel: Option<Item>, refractory: bool) -> u16 {
     match (vessel, refractory) {
         (Some(Item::DryBrick), true) => 180,
         (Some(Item::DryBrick), false) => 120,
-        (Some(Item::DryPot), _) => 350,
+        (Some(Item::DryPot | Item::DryLargeGrainJar), _) => 350,
         _ => 300,
     }
 }
@@ -33,6 +33,7 @@ fn fired_output(vessel: Item, refractory: bool) -> Item {
         Item::DryBrick if refractory => Item::RefractoryBrick,
         Item::DryBrick => Item::FiredBrick,
         Item::DryPot => Item::CeramicPot,
+        Item::DryLargeGrainJar => Item::LargeGrainJar,
         _ => Item::CeramicJar,
     }
 }
@@ -512,6 +513,11 @@ impl Kiln {
         self.burning = false;
     }
 
+    fn fits_ceramic(&self, item: Item) -> bool {
+        matches!(item, Item::DryJar | Item::DryPot | Item::DryBrick)
+            || (self.is_large() && item == Item::DryLargeGrainJar)
+    }
+
     pub fn valid(&self) -> bool {
         HorizontalFacing::from_front(self.front).is_some()
             && self
@@ -545,13 +551,9 @@ impl Kiln {
                 .tinder
                 .is_none_or(|tinder| matches!(tinder, Item::Bark | Item::T0Leaf))
             && match self.stage {
-                Stage::Ready => self.vessel.is_none_or(|item| {
-                    matches!(item, Item::DryJar | Item::DryPot | Item::DryBrick)
-                }),
+                Stage::Ready => self.vessel.is_none_or(|item| self.fits_ceramic(item)),
                 Stage::Firing | Stage::Cooling | Stage::Finished => {
-                    self.vessel.is_some_and(|item| {
-                        matches!(item, Item::DryJar | Item::DryPot | Item::DryBrick)
-                    })
+                    self.vessel.is_some_and(|item| self.fits_ceramic(item))
                 }
                 _ => self.vessel.is_none(),
             }
@@ -561,7 +563,7 @@ impl Kiln {
         match item {
             Item::Log | Item::BirchLog | Item::Charcoal => Some(0),
             Item::Bark | Item::T0Leaf => Some(1),
-            Item::DryJar | Item::DryPot | Item::DryBrick => Some(2),
+            Item::DryJar | Item::DryPot | Item::DryLargeGrainJar | Item::DryBrick => Some(2),
             _ => None,
         }
     }
@@ -604,7 +606,10 @@ impl Kiln {
                 self.tinder = Some(item);
                 Ok("Kiln tinder loaded")
             }
-            Item::DryJar | Item::DryPot => {
+            Item::DryJar | Item::DryPot | Item::DryLargeGrainJar => {
+                if !self.fits_ceramic(item) {
+                    return Err("大罐坯需要使用大陶窑");
+                }
                 if self.stage != Stage::Ready || self.vessel.is_some() {
                     return Err("The kiln must be set, cool and empty");
                 }
@@ -1551,7 +1556,12 @@ fn firing_guide(
         (Item::DryPot, true),
         (Item::DryBrick, false),
         (Item::DryBrick, true),
+        (Item::DryLargeGrainJar, false),
+        (Item::DryLargeGrainJar, true),
     ] {
+        if input == Item::DryLargeGrainJar && !large {
+            continue;
+        }
         let brick = input == Item::DryBrick;
         let refractory = brick && charcoal;
         let quantity = if brick { u16::from(brick_limit) } else { 1 };

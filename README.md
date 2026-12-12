@@ -874,6 +874,8 @@ SQLite 版本 2 将液体种类及坐标写在地形索引之外，版本 1 的�
 
 水轮和木管的用途页可反查水力搅拌。搅拌条目从工单读取用水、母液产量和额定工时。「母液首次入缸」任务卡可查原肥获取与用途，第一批母液进入肥液木缸时点亮。
 
+木车由高级工作台制作轮毂、车轮、车架后组装。对准平整地面摆放，停稳后可右键打开 18 格货箱，按 Shift 加右键牵引或停车，空车可按 Shift 加左键收起。路线要留足转弯空间。带盖大陶罐用四份筛净黏土和一份细砂塑形，避雨阴干 4 分钟，再用大陶窑烧成。放好后右键开盖，在 27 格内存种批、干谷、豆和粗粉。真实存粮可记入仓。运行 engine-store 的 `cart_crafts_tows_and_preserves_cargo_across_a_save` 与 `grain_jar_dries_fires_and_keeps_only_dry_goods` 测试可回放实际制作、装运、烧制与回读。
+
 ## P2 原版基础玩法世界原型
 
 从统一菜单选择 `survival-p2`，或在 PowerShell 的开发目录运行 `cargo run --locked -p engine-client -- --world worlds/survival-p2.sqlite3`。新建此场景使用种子 `1122` 的 64×64 方块原型世界。点击窗口捕获鼠标。另开一份试玩存档时，可用 `cargo run --locked -p engine-client -- --world worlds/review.sqlite3 --seed 1122`。已有存档按自身内容打开，`--seed` 用于指定新世界种子。

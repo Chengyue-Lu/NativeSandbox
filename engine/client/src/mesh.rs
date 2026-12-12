@@ -84,6 +84,7 @@ impl Voxel for Cell {
                 if content::is_flower(state)
                     || content::is_sapling(state)
                     || content::is_clay_blank(state)
+                    || content::is_large_grain_jar(state)
                     || content::is_cutting_board(state)
                     || content::carcass_item(state).is_some()
                     || content::is_butcher_rack(state)
@@ -1289,6 +1290,7 @@ fn add_special_geometry(
                     content::is_flower(block)
                         || content::is_sapling(block)
                         || content::is_clay_blank(block)
+                        || content::is_large_grain_jar(block)
                         || content::is_cutting_board(block)
                         || content::carcass_item(block).is_some()
                         || content::is_butcher_rack(block)
@@ -1722,6 +1724,23 @@ fn add_special_geometry(
                                 cell: minimum,
                                 lighting: ModelLighting::Bed,
                             });
+                        }
+                        content::WET_GRAIN_JAR
+                        | content::DRY_GRAIN_JAR
+                        | content::LARGE_GRAIN_JAR
+                        | content::LARGE_GRAIN_JAR_OPEN => {
+                            let start = vertices.len();
+                            grain_jar_geometry(vertices, base, special);
+                            if content::is_large_grain_jar(special) {
+                                lit_models.push(LitModel {
+                                    vertices: start..vertices.len(),
+                                    cell: minimum,
+                                    lighting: ModelLighting::Recessed {
+                                        front: [0, 1, 0],
+                                        emission: 0,
+                                    },
+                                });
+                            }
                         }
                         block if content::is_clay_blank(block) || block == content::CERAMIC_JAR => {
                             clay_blank(vertices, base, block)
@@ -3776,6 +3795,89 @@ pub fn mark_wheat_cut(vertices: &mut Vec<crate::actor::ActorVertex>, cells: &[Bl
     }
 }
 
+pub fn wooden_carts(
+    vertices: &mut Vec<crate::actor::ActorVertex>,
+    mode: &Survival,
+    world: &World<DenseSection>,
+    camera: Player,
+    blend: f32,
+    light: impl Fn([f32; 3]) -> f32,
+) {
+    static BODY: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static LEFT: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static RIGHT: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static STAND: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static CARGO: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let layer = crate::materials::face_layer(content::WOODEN_WATERWHEEL, 0);
+    let eye = glam::Vec3::from(camera.eye());
+    let forward = glam::Vec3::from(camera.direction());
+    for (id, cart) in mode.wooden_carts() {
+        let (center, yaw, wheel_turn) = cart.render_pose(blend);
+        let delta = glam::Vec3::from(center) - eye;
+        if delta.dot(forward) < -2.0 || world.block(cart.cell()).is_none() {
+            continue;
+        }
+        let position = glam::Vec3::from(center);
+        let rotation = glam::Quat::from_rotation_y(yaw);
+        let anchor = glam::Vec3::new(0.5, 0.0, 1.0);
+        let light_level = light(center);
+        let put = |vertex: &Vertex, point: glam::Vec3| {
+            let world = position + rotation * (point - anchor);
+            let shade = light_level * vertex.light;
+            crate::actor::ActorVertex {
+                position: world.extend(1.0).to_array(),
+                color: [shade, shade, shade, 1.0],
+                uv: vertex.uv,
+                tile: layer,
+            }
+        };
+        let body = BODY.get_or_init(|| {
+            vessel_geometry(visual_str!("models/t1/workshop/wooden_cart/body.json"))
+        });
+        let stand = (mode.towing_cart() != Some(id)).then(|| {
+            STAND.get_or_init(|| {
+                vessel_geometry(visual_str!(
+                    "models/t1/workshop/wooden_cart/park_stand.json"
+                ))
+            })
+        });
+        let cargo = cart.cargo().iter().any(Option::is_some).then(|| {
+            CARGO.get_or_init(|| {
+                vessel_geometry(visual_str!(
+                    "models/t1/workshop/wooden_cart/cargo_demo.json"
+                ))
+            })
+        });
+        vertices.extend(
+            body.iter()
+                .chain(stand.into_iter().flatten())
+                .chain(cargo.into_iter().flatten())
+                .map(|vertex| put(vertex, glam::Vec3::from(vertex.position))),
+        );
+
+        let tires = [
+            LEFT.get_or_init(|| {
+                vessel_geometry(visual_str!(
+                    "models/t1/workshop/wooden_cart/wheel_left.json"
+                ))
+            }),
+            RIGHT.get_or_init(|| {
+                vessel_geometry(visual_str!(
+                    "models/t1/workshop/wooden_cart/wheel_right.json"
+                ))
+            }),
+        ];
+        let spin = glam::Quat::from_rotation_x(-wheel_turn);
+        for (wheel, x) in tires.into_iter().zip([2.0, 14.0]) {
+            let hub = glam::Vec3::new(x, 5.0, 19.0) / 16.0;
+            vertices.extend(wheel.iter().map(|vertex| {
+                let rotated = hub + spin * (glam::Vec3::from(vertex.position) - hub);
+                put(vertex, rotated)
+            }));
+        }
+    }
+}
+
 pub fn rotating_waterwheels(
     vertices: &mut Vec<crate::actor::ActorVertex>,
     mode: &Survival,
@@ -4358,6 +4460,25 @@ fn kitchen_geometry(
             position: std::array::from_fn(|i| base[i] + rotated[i]),
             ..*vertex
         }
+    }));
+}
+
+fn grain_jar_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {
+    static CLOSED: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static OPEN: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let [min, max] = content::GRAIN_JAR_BOUNDS;
+    let model = if state == content::LARGE_GRAIN_JAR_OPEN {
+        OPEN.get_or_init(|| {
+            vessel_geometry(visual_str!("models/t1/workshop/large_grain_jar/open.json"))
+        })
+    } else {
+        CLOSED.get_or_init(|| bound_model_or_box(content::LARGE_GRAIN_JAR, 0, min, max))
+    };
+    let layer = crate::materials::face_layer(state, 0);
+    vertices.extend(model.iter().map(|vertex| Vertex {
+        position: std::array::from_fn(|axis| base[axis] + vertex.position[axis]),
+        layer,
+        ..*vertex
     }));
 }
 
@@ -5224,13 +5345,15 @@ mod tests {
     }
 
     #[test]
-    fn textile_workstation_interiors_pick_up_outside_skylight() {
+    fn recessed_models_pick_up_outside_skylight() {
         let section = SectionPosition::new([0, 0, 0]).unwrap();
         let bounds =
             engine_core::WorldBounds::new(BlockPosition([0; 3]), BlockPosition([15; 3])).unwrap();
         let world = World::<DenseSection>::with_bounds(bounds, [section]).unwrap();
         let sky = lighting::sky_columns(&world, None, [0, 0])[0];
         for (canonical, state) in [
+            (content::LARGE_GRAIN_JAR, content::LARGE_GRAIN_JAR),
+            (content::LARGE_GRAIN_JAR, content::LARGE_GRAIN_JAR_OPEN),
             (content::WOODEN_LOOM, content::WOODEN_LOOM),
             (content::WOODEN_PRESS, content::WOODEN_PRESS + 1),
             (
@@ -5260,9 +5383,14 @@ mod tests {
                 world_bounds: Some(bounds),
                 cells,
             });
-            let layer = surface_layer(canonical, [0, 1, 0], false);
+            let normal = if content::is_large_grain_jar(canonical) {
+                [0, 0, 1]
+            } else {
+                [0, 1, 0]
+            };
+            let layer = surface_layer(canonical, normal, false);
             let model: Vec<_> = vertices.iter().filter(|v| v.layer == layer).collect();
-            assert!(!model.is_empty());
+            assert!(!model.is_empty(), "visual for state {state}");
             assert!(model.iter().all(|v| v.light_levels & (63 << 6) != 0));
         }
     }

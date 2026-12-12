@@ -1401,6 +1401,9 @@ impl App {
             mesh::rotating_waterwheels(&mut avatar, mode, self.game.world(), camera, blend, |at| {
                 loaded.renderer.hand_light(at)
             });
+            mesh::wooden_carts(&mut avatar, mode, self.game.world(), camera, blend, |at| {
+                loaded.renderer.hand_light(at)
+            });
             mesh::farm_water(
                 &mut avatar,
                 mode,
@@ -2138,6 +2141,12 @@ impl App {
             {
                 self.open_inventory(CraftingStation::SeedBag(id));
             }
+            if let Outcome::WoodenCartOpened(id) = outcome
+                && self.inventory.is_none()
+                && self.game.survival().is_some_and(|mode| mode.is_alive())
+            {
+                self.open_inventory(CraftingStation::WoodenCart(id));
+            }
             if let Outcome::ChestOpened(at) = outcome {
                 if self.game.survival().is_some_and(|mode| mode.is_alive()) {
                     if self.inventory.is_none() {
@@ -2171,6 +2180,19 @@ impl App {
                 .survival()
                 .is_some_and(|mode| mode.sleep_session().is_some())
         {
+            self.mining = None;
+            return None;
+        }
+        if (tapped || self.input.mine_held)
+            && let Some(id) = self.game.target_wooden_cart()
+        {
+            if tapped
+                && (self.input.keys.contains(&KeyCode::ShiftLeft)
+                    || self.input.keys.contains(&KeyCode::ShiftRight))
+            {
+                self.input
+                    .push(Action::Survival(SurvivalAction::PackWoodenCart(id)));
+            }
             self.mining = None;
             return None;
         }
@@ -2804,6 +2826,9 @@ impl App {
     fn aimed_lookup(&self) -> Option<hud::lookup::Topic> {
         use engine_core::content::*;
         use engine_core::guide::CampStation;
+        if self.game.target_wooden_cart().is_some() {
+            return Some(Item::WoodenCart.into());
+        }
         let hit = self.game.aim()?;
         let state = self.game.world().block(hit.block)?;
         if is_stone_stove(state) {
@@ -2830,6 +2855,9 @@ impl App {
             PLANKS | BIRCH_PLANKS => Item::Lumber,
             CRAFTING_TABLE => Item::CraftingTable,
             GRAIN_CABINET => Item::GrainCabinet,
+            state if is_large_grain_jar(state) => Item::LargeGrainJar,
+            WET_GRAIN_JAR => Item::WetLargeGrainJar,
+            DRY_GRAIN_JAR => Item::DryLargeGrainJar,
             ADVANCED_WORKBENCH => Item::AdvancedWorkbench,
             state if engine_core::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
             SHORT_AXLE => Item::ShortAxle,
@@ -3138,6 +3166,14 @@ impl App {
         {
             self.input
                 .push(Action::Survival(SurvivalAction::RetrieveCampFuel(at)));
+            return;
+        }
+        if let Some(id) = self.game.target_wooden_cart() {
+            self.input
+                .push(Action::Survival(SurvivalAction::UseWoodenCart {
+                    id,
+                    hitch: sneaking,
+                }));
             return;
         }
         if main == Some(Item::SeedBag) {
@@ -3592,6 +3628,8 @@ impl ApplicationHandler for App {
                         CraftingStation::Chest(_)
                             | CraftingStation::WoodenBox(_)
                             | CraftingStation::GrainCabinet(_)
+                            | CraftingStation::LargeGrainJar(_)
+                            | CraftingStation::WoodenCart(_)
                             | CraftingStation::Furnace(_)
                             | CraftingStation::SeedBag(_)
                     )
@@ -4410,6 +4448,7 @@ fn choose_use(
                 | WOODEN_BOX
                 | engine_core::content::CELLAR_SHELF..=engine_core::content::CELLAR_SHELF_WEST
                 | engine_core::content::GRAIN_CABINET..=engine_core::content::GRAIN_CABINET_WEST
+                | engine_core::content::LARGE_GRAIN_JAR..=engine_core::content::LARGE_GRAIN_JAR_OPEN
                 | FURNACE
                 | MODULE_SMELTER
                 | SIGNAL_SWITCH
@@ -4474,7 +4513,12 @@ fn choose_use(
             }
             (Some(state), Item::Hoe) if engine_core::is_ripe_crop(state) => HeldUse::Interact,
             (_, item) if hungry && (item.is_food() || item == Item::Waterskin) => HeldUse::Eat,
-            (Some(_), _) if item.block().is_some() || item == Item::WoodenDamKit => HeldUse::Place,
+            (Some(_), _)
+                if item.block().is_some()
+                    || matches!(item, Item::WoodenDamKit | Item::WoodenCart) =>
+            {
+                HeldUse::Place
+            }
             _ => continue,
         };
         return (hand, kind);
@@ -4497,7 +4541,7 @@ fn message(outcome: Outcome) -> String {
         Outcome::RelayCount(count) => format!("relay count {count}"),
         Outcome::SurvivalMessage(label) => label.into(),
         Outcome::ChestOpened(_) => "Chest opened".into(),
-        Outcome::SeedBagOpened(_) => String::new(),
+        Outcome::SeedBagOpened(_) | Outcome::WoodenCartOpened(_) => String::new(),
         Outcome::Control(Ok(label) | Err(label)) => label.into(),
         Outcome::BinLids { open, changed } => format!(
             "{changed} output bins {}",
@@ -4760,6 +4804,7 @@ fn kiln_hand(main: Option<Item>, off: Option<Item>, sneaking: bool) -> Option<Ha
             | Item::T0Leaf
             | Item::DryJar
             | Item::DryPot
+            | Item::DryLargeGrainJar
             | Item::DryBrick,
         )
         | None => Some(if main.is_none() && off.is_some() {

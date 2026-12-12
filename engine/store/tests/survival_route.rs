@@ -8929,3 +8929,452 @@ fn t1_kitchen_keeps_two_parts_drawer_and_reserved_meals_through_save() {
         1
     );
 }
+
+#[test]
+fn cart_crafts_tows_and_preserves_cargo_across_a_save() {
+    use engine_core::content::{ADVANCED_WORKBENCH, DIRT};
+
+    let bench = BlockPosition([4, 1, 8]);
+    let ground = BlockPosition([7, 0, 8]);
+    let barrier = BlockPosition([7, 1, 7]);
+    let table = CraftingStation::AdvancedTable(bench);
+    let mut snapshot = Game::stone_age_world(1122).snapshot();
+    snapshot.stream = None;
+    snapshot.sections.clear();
+    for page_z in 0..2 {
+        let page = engine_core::SectionPosition::new([0, 0, page_z]).unwrap();
+        let mut terrain = vec![AIR; SECTION_BLOCKS];
+        for x in 0..16 {
+            for z in (page_z * 16)..((page_z + 1) * 16) {
+                terrain[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+            }
+        }
+        snapshot.sections.insert(page, terrain);
+    }
+    for (at, state) in [(bench, ADVANCED_WORKBENCH), (barrier, STONE)] {
+        let (page, cell) = at.split();
+        snapshot.sections.get_mut(&page).unwrap()[cell.offset()] = state;
+    }
+    snapshot.player.feet = [4.5, 1.0, 10.5];
+    let mut mode = serde_json::to_value(snapshot.survival.take().unwrap()).unwrap();
+    mode["vitals"]["spawn"] = serde_json::json!([4, 1, 10]);
+    snapshot.survival = Some(serde_json::from_value(mode).unwrap());
+    let mut game = Game::restore(snapshot).unwrap();
+    for (item, count) in [
+        (Item::Lumber, 17),
+        (Item::Stone, 2),
+        (Item::GrassCord, 1),
+        (Item::Wheat, 17),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })],
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    }
+    for item in [
+        Item::WoodenWheelHub,
+        Item::WoodenWheelHub,
+        Item::WoodenWheel,
+        Item::WoodenWheel,
+        Item::WoodenCartFrame,
+        Item::WoodenCart,
+    ] {
+        aim_at(&mut game, bench.0);
+        let recipe = engine_core::guide::entries(true, None)
+            .iter()
+            .find_map(|entry| {
+                entry
+                    .gets(item)
+                    .then(|| entry.transfer_for(table))
+                    .flatten()
+            })
+            .unwrap();
+        let work = |action| SurvivalAction::Inventory {
+            station: table,
+            action,
+        };
+        action(&mut game, work(SlotAction::FillRecipe(recipe)), "");
+        action(
+            &mut game,
+            work(SlotAction::Quick(InventorySlot::Result)),
+            "Workbench order started",
+        );
+        advance(&mut game, 200);
+        aim_at(&mut game, bench.0);
+        action(
+            &mut game,
+            work(SlotAction::Quick(InventorySlot::Result)),
+            "Workbench output taken",
+        );
+    }
+
+    aim_from_lab_floor(&mut game, ground.0);
+    let selected = slot(&game, Item::WoodenCart);
+    action(
+        &mut game,
+        SurvivalAction::Place(selected),
+        "木车需要两格空旷、齐平的实地",
+    );
+    assert_eq!(count(&game, Item::WoodenCart), 1);
+    let mut snapshot = game.snapshot();
+    snapshot.sections.get_mut(&barrier.split().0).unwrap()[barrier.split().1.offset()] = AIR;
+    game = Game::restore(snapshot).unwrap();
+    action(&mut game, SurvivalAction::Place(selected), "木车已放置");
+    assert_eq!(count(&game, Item::WoodenCart), 0);
+    let get_pose = |game: &Game| {
+        let mode = game.survival().unwrap();
+        let (id, cart) = mode.wooden_carts().next().unwrap();
+        (id, cart.render_pose(1.0))
+    };
+    let aim_cart = |game: &mut Game| {
+        let (id, (center, _, _)) = get_pose(game);
+        let mut snapshot = game.snapshot();
+        snapshot.player.feet = [center[0], center[1], center[2] + 2.65];
+        snapshot.player.yaw = 0.0;
+        snapshot.player.pitch = (center[1] + 0.38 - snapshot.player.eye()[1]).atan2(2.65);
+        snapshot.player.horizontal_motion = [0.0; 2];
+        snapshot.player.vertical_speed = 0.0;
+        *game = Game::restore(snapshot).unwrap();
+        assert_eq!(game.target_wooden_cart(), Some(id));
+    };
+
+    aim_cart(&mut game);
+    let (id, (origin, _, _)) = get_pose(&game);
+    let open = SurvivalAction::UseWoodenCart { id, hitch: false };
+    let toggle = SurvivalAction::UseWoodenCart { id, hitch: true };
+    let quick = |slot| SurvivalAction::Inventory {
+        station: CraftingStation::WoodenCart(id),
+        action: SlotAction::Quick(slot),
+    };
+    assert_eq!(
+        game.step(Motion::default(), &[Action::Survival(open)])
+            .outcomes,
+        [Outcome::WoodenCartOpened(id)]
+    );
+    let wheat = slot(&game, Item::Wheat);
+    action(&mut game, quick(InventorySlot::Bag(wheat)), "");
+    assert_eq!(count(&game, Item::Wheat), 0);
+    action(
+        &mut game,
+        SurvivalAction::PackWoodenCart(id),
+        "停稳并卸完货才能收回木车",
+    );
+    action(&mut game, SurvivalAction::CloseInventory, "");
+    action(&mut game, toggle, "开始牵引木车");
+    action(&mut game, open, "停好木车再装卸");
+    action(
+        &mut game,
+        quick(InventorySlot::Chest(0)),
+        "木车未打开或不在附近",
+    );
+
+    game.step(
+        Motion {
+            look: [std::f32::consts::PI, 0.0],
+            ..Motion::default()
+        },
+        &[],
+    );
+    for _ in 0..32 {
+        game.step(
+            Motion {
+                forward: 1.0,
+                ..Motion::default()
+            },
+            &[],
+        );
+    }
+    aim_cart(&mut game);
+    action(&mut game, toggle, "已停好木车");
+    let (center, _, spin) = get_pose(&game).1;
+    assert!(center[2] - origin[2] >= 4.0, "{origin:?} -> {center:?}");
+    assert_ne!(spin, 0.0);
+    let snap = game.snapshot();
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(game.snapshot(), snap);
+    assert_eq!(get_pose(&game).1.0, center);
+    assert_eq!(game.survival().unwrap().towing_cart(), None);
+    action(
+        &mut game,
+        quick(InventorySlot::Chest(0)),
+        "木车未打开或不在附近",
+    );
+    aim_cart(&mut game);
+    assert_eq!(
+        game.step(Motion::default(), &[Action::Survival(open)])
+            .outcomes,
+        [Outcome::WoodenCartOpened(id)]
+    );
+    let mode = game.survival().unwrap();
+    let progress = mode.stone_age_progress().unwrap();
+    assert!(progress.first_cart_placed.is_some());
+    assert!(progress.first_cart_hauled.is_none());
+    assert!(progress.first_grain_storage.is_none());
+    let (_, cart) = mode.wooden_carts().next().unwrap();
+    assert_eq!(cart.cargo().len(), 18);
+    assert_eq!(cart.cargo()[0].unwrap().count, 17);
+    assert_eq!(cart.cargo()[0].unwrap().item, Item::Wheat);
+
+    action(&mut game, quick(InventorySlot::Chest(0)), "");
+    assert_eq!(count(&game, Item::Wheat), 17);
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_cart_hauled
+            .is_some()
+    );
+    action(&mut game, SurvivalAction::CloseInventory, "");
+    action(&mut game, SurvivalAction::PackWoodenCart(id), "已收回木车");
+    assert_eq!(count(&game, Item::WoodenCart), 1);
+    assert!(game.survival().unwrap().wooden_carts().next().is_none());
+}
+
+#[test]
+fn grain_jar_dries_fires_and_keeps_only_dry_goods() {
+    use engine_core::{
+        HorizontalFacing, Player,
+        content::{
+            CRAFTING_TABLE, DIRT, DRY_GRAIN_JAR, LARGE_GRAIN_JAR, LARGE_GRAIN_JAR_OPEN,
+            WET_GRAIN_JAR,
+        },
+        large_kiln::Chamber,
+    };
+
+    let bench = BlockPosition([4, 1, 13]);
+    let shade_ground = BlockPosition([4, 0, 7]);
+    let kiln = BlockPosition([11, 2, 6]);
+    let facing = HorizontalFacing::South;
+    let mut snapshot = Game::stone_age_world(1122).snapshot();
+    snapshot.stream = None;
+    let mut ground = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            ground[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    let roof = shade_ground.checked_offset([0, 6, 0]).unwrap();
+    ground[roof.split().1.offset()] = DIRT;
+    ground[bench.split().1.offset()] = CRAFTING_TABLE;
+    for (part, state) in Chamber::One.blueprint().cells().skip(1) {
+        if part != [0, 1, 0] {
+            let at = kiln.checked_offset(facing.rotate(part)).unwrap();
+            ground[at.split().1.offset()] = state;
+        }
+    }
+    snapshot.sections.insert(bench.split().0, ground);
+    snapshot.player.feet = [4.5, 1.0, 11.5];
+    let pose = snapshot.player;
+    let mut mode = serde_json::to_value(snapshot.survival.take().unwrap()).unwrap();
+    mode["vitals"]["spawn"] = serde_json::json!([4, 1, 11]);
+    snapshot.survival = Some(serde_json::from_value(mode).unwrap());
+    let mut game = Game::restore(snapshot).unwrap();
+    for (item, count) in [
+        (Item::SievedClay, 4),
+        (Item::SievedSand, 1),
+        (Item::LargeKilnCore, 1),
+        (Item::FiredBrick, 1),
+        (Item::Charcoal, 3),
+        (Item::Bark, 1),
+        (Item::FireDrill, 1),
+        (Item::Wheat, 7),
+        (Item::Seeds, 1),
+        (Item::Carrot, 1),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    }
+    aim_at(&mut game, bench.0);
+    let table = CraftingStation::Table(bench);
+    let order = engine_core::guide::entries(true, None)
+        .iter()
+        .filter(|entry| entry.gets(Item::WetLargeGrainJar))
+        .find_map(|entry| entry.transfer_for(table))
+        .unwrap();
+    let craft = |action| SurvivalAction::Inventory {
+        station: table,
+        action,
+    };
+    action(&mut game, craft(SlotAction::FillRecipe(order)), "");
+    action(
+        &mut game,
+        craft(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench order started",
+    );
+    advance(&mut game, 160);
+    aim_at(&mut game, bench.0);
+    action(
+        &mut game,
+        craft(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench output taken",
+    );
+    let place = |game: &mut Game, item| {
+        let held = slot(game, item);
+        action(game, SurvivalAction::Place(held), "Block placed");
+    };
+    let dried_position = shade_ground.checked_offset([0, 1, 0]).unwrap();
+    aim_from_lab_floor(&mut game, shade_ground.0);
+    place(&mut game, Item::WetLargeGrainJar);
+    assert_eq!(game.world().block(dried_position), Some(WET_GRAIN_JAR));
+    advance(&mut game, 2_400);
+
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(game.world().block(dried_position), Some(WET_GRAIN_JAR));
+    assert!(
+        game.survival()
+            .unwrap()
+            .drying_ware_progress(dried_position)
+            .unwrap()
+            > 0.45
+    );
+    advance(&mut game, 2_420);
+    assert_eq!(game.world().block(dried_position), Some(DRY_GRAIN_JAR));
+    gather(
+        &mut game,
+        dried_position.0,
+        DRY_GRAIN_JAR,
+        Item::DryLargeGrainJar,
+        None,
+    );
+    assert_eq!(count(&game, Item::DryLargeGrainJar), 1);
+
+    let look = |game: &mut Game, player: Player| {
+        let mut snapshot = game.snapshot();
+        snapshot.player = player;
+        *game = Game::restore(snapshot).unwrap();
+    };
+    let top = Player {
+        feet: [11.5, 5.0, 6.5],
+        pitch: -1.5,
+        yaw: 0.0,
+        ..pose
+    };
+    let front = Player {
+        feet: [11.5, 1.0, 9.5],
+        pitch: 0.0,
+        yaw: 0.0,
+        ..pose
+    };
+    look(&mut game, top);
+    place(&mut game, Item::LargeKilnCore);
+    look(&mut game, top);
+    place(&mut game, Item::FiredBrick);
+    look(&mut game, front);
+    advance(&mut game, 20);
+    let load = |game: &mut Game, item, label| {
+        let held = slot(game, item);
+        action(game, SurvivalAction::Load(held), label);
+    };
+    load(&mut game, Item::DryLargeGrainJar, "Dry vessel loaded");
+    for _ in 0..3 {
+        load(&mut game, Item::Charcoal, "Kiln fuel loaded");
+    }
+    load(&mut game, Item::Bark, "Kiln tinder loaded");
+    load(&mut game, Item::FireDrill, "Kiln lit");
+    advance(&mut game, 12_000);
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_fired_grain_jar
+            .is_none()
+    );
+    let take = SurvivalAction::Inventory {
+        station: CraftingStation::Kiln(kiln),
+        action: SlotAction::Quick(InventorySlot::Furnace(2)),
+    };
+    action(&mut game, take, "Ceramic vessel taken");
+    assert_eq!(count(&game, Item::LargeGrainJar), 1);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_fired_grain_jar,
+        Some(kiln)
+    );
+
+    aim_from_lab_floor(&mut game, shade_ground.0);
+    place(&mut game, Item::LargeGrainJar);
+    assert_eq!(game.world().block(dried_position), Some(LARGE_GRAIN_JAR));
+    aim_at(&mut game, dried_position.0);
+    let open = SurvivalAction::OpenChest(dried_position);
+    assert_eq!(
+        game.step(Motion::default(), &[Action::Survival(open)])
+            .outcomes,
+        [Outcome::ChestOpened(dried_position)]
+    );
+    assert_eq!(
+        game.world().block(dried_position),
+        Some(LARGE_GRAIN_JAR_OPEN)
+    );
+    let quick = |slot| SurvivalAction::Inventory {
+        station: CraftingStation::LargeGrainJar(dried_position),
+        action: SlotAction::Quick(slot),
+    };
+    let carrot = slot(&game, Item::Carrot);
+    let wheat = slot(&game, Item::Wheat);
+    let seeds = slot(&game, Item::Seeds);
+    let seed_line = game.survival().unwrap().inventory().slots()[seeds]
+        .unwrap()
+        .seed_line();
+    action(
+        &mut game,
+        quick(InventorySlot::Bag(carrot)),
+        "大罐可存种批、干谷、豆和粗粉",
+    );
+    assert_eq!(count(&game, Item::Carrot), 1);
+    action(&mut game, quick(InventorySlot::Bag(wheat)), "");
+    action(&mut game, quick(InventorySlot::Bag(seeds)), "");
+    action(&mut game, SurvivalAction::CloseChest(dried_position), "");
+    assert_eq!(game.world().block(dried_position), Some(LARGE_GRAIN_JAR));
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    let mode = game.survival().unwrap();
+    let progress = mode.stone_age_progress().unwrap();
+    assert_eq!(progress.first_grain_jar_storage, Some(dried_position));
+    assert_eq!(progress.first_grain_storage, Some(dried_position));
+    let bin = mode.output_bin(dried_position).unwrap();
+    assert!(!bin.lid_is_open());
+    assert_eq!(bin.slots().len(), 27);
+    assert_eq!(
+        (bin.slots()[0].unwrap().item, bin.slots()[0].unwrap().count),
+        (Item::Wheat, 7)
+    );
+    assert_eq!(bin.slots()[1].unwrap().seed_line(), seed_line);
+
+    aim_at(&mut game, dried_position.0);
+    assert_eq!(
+        game.step(Motion::default(), &[Action::Survival(open)])
+            .outcomes,
+        [Outcome::ChestOpened(dried_position)]
+    );
+    action(&mut game, quick(InventorySlot::Chest(0)), "");
+    action(&mut game, quick(InventorySlot::Chest(1)), "");
+    assert_eq!(count(&game, Item::Wheat), 7);
+    assert_eq!(count(&game, Item::Seeds), 1);
+}

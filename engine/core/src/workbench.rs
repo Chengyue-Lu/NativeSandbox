@@ -28,9 +28,11 @@ pub enum CraftingStation {
     Chest(BlockPosition),
     WoodenBox(BlockPosition),
     GrainCabinet(BlockPosition),
+    LargeGrainJar(BlockPosition),
     KitchenDrawer(BlockPosition),
     CellarShelf(BlockPosition),
     SeedBag(NonZeroU64),
+    WoodenCart(u64),
     Furnace(BlockPosition),
     Kiln(BlockPosition),
 }
@@ -79,6 +81,7 @@ impl CraftingStation {
             crate::content::WOODEN_BOX => Some(Self::WoodenBox(at)),
             state if crate::cellar::is_shelf(state) => Some(Self::CellarShelf(at)),
             state if crate::content::is_grain_cabinet(state) => Some(Self::GrainCabinet(at)),
+            state if crate::content::is_large_grain_jar(state) => Some(Self::LargeGrainJar(at)),
             state if crate::kitchen::is_drawer(state) => Some(Self::KitchenDrawer(at)),
             _ => None,
         }
@@ -89,6 +92,7 @@ impl CraftingStation {
             Self::Chest(at)
             | Self::WoodenBox(at)
             | Self::GrainCabinet(at)
+            | Self::LargeGrainJar(at)
             | Self::KitchenDrawer(at)
             | Self::CellarShelf(at) => Some(at),
             _ => None,
@@ -97,9 +101,10 @@ impl CraftingStation {
 
     pub fn storage_rows(self) -> usize {
         match self {
-            Self::Chest(_) => 3,
+            Self::Chest(_) | Self::LargeGrainJar(_) => 3,
             Self::WoodenBox(_) | Self::KitchenDrawer(_) => 1,
             Self::GrainCabinet(_) | Self::CellarShelf(_) => 2,
+            Self::WoodenCart(_) => crate::cart::CART_SLOTS / 9,
             Self::SeedBag(_) => SEED_BAG_ROWS,
             _ => 0,
         }
@@ -110,6 +115,16 @@ impl CraftingStation {
             Self::SeedBag(_) => item == Item::Seeds,
             Self::KitchenDrawer(_) => crate::kitchen::stores(item),
             Self::CellarShelf(_) => crate::cellar::stores(item),
+            Self::LargeGrainJar(_) => matches!(
+                item,
+                Item::Seeds
+                    | Item::Wheat
+                    | Item::Rice
+                    | Item::Soybean
+                    | Item::Bean
+                    | Item::Peanut
+                    | Item::CoarseFlour
+            ),
             Self::GrainCabinet(_) => {
                 matches!(item, Item::Seeds | Item::DriedVegetables)
                     || crate::CropKind::ALL
@@ -124,6 +139,7 @@ impl CraftingStation {
         match self {
             Self::SeedBag(_) => "种子袋只能装种子",
             Self::GrainCabinet(_) => "储粮柜可存种子和农产",
+            Self::LargeGrainJar(_) => "大罐可存种批、干谷、豆和粗粉",
             Self::KitchenDrawer(_) => "厨台抽屉可存食材和器具",
             Self::CellarShelf(_) => "窖架用来存食物",
             _ => "这个格位无法存入该物品",
@@ -152,11 +168,13 @@ impl CraftingStation {
             Self::Chest(_)
             | Self::WoodenBox(_)
             | Self::GrainCabinet(_)
+            | Self::LargeGrainJar(_)
             | Self::KitchenDrawer(_)
             | Self::CellarShelf(_)
             | Self::Furnace(_)
             | Self::Kiln(_)
-            | Self::SeedBag(_) => 0,
+            | Self::SeedBag(_)
+            | Self::WoodenCart(_) => 0,
         }
     }
 }
@@ -226,6 +244,9 @@ fn requires_advanced_bench(item: Item) -> bool {
             | Item::WoodenSprinkler
             | Item::WaterwheelBuckets
             | Item::WoodenWheelHub
+            | Item::WoodenWheel
+            | Item::WoodenCartFrame
+            | Item::WoodenCart
             | Item::WoodTimberMachine
             | Item::WideWoodenWaterPipe
             | Item::WoodenWaterJunction
@@ -313,7 +334,7 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::BrickMold => 120,
         Item::KitchenTable => 100,
         Item::WetJar => 100,
-        Item::WetPot | Item::FiberPaper | Item::WoodenPress => 160,
+        Item::WetPot | Item::WetLargeGrainJar | Item::FiberPaper | Item::WoodenPress => 160,
         Item::HandSpindle | Item::FilterCloth => 40,
         Item::CottonThread => 80,
         Item::CottonCloth | Item::CaneJuiceCup | Item::WoodenLoom => 120,
@@ -808,6 +829,8 @@ impl GridRecipe {
             b'|' => Ingredient::One(Item::Stick),
             b'&' => Ingredient::One(Item::GrassCord),
             b'@' => Ingredient::One(Item::WoodenWheelHub),
+            b'w' => Ingredient::One(Item::WoodenWheel),
+            b'f' => Ingredient::One(Item::WoodenCartFrame),
             b'g' => Ingredient::One(Item::WoodenDamGate),
             b'%' => Ingredient::Any(&[Item::CrudeStoneTool, Item::StoneAxe]),
             b'!' => Ingredient::One(Item::StoneKnife),
@@ -978,6 +1001,16 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: Stack::new(WetPot, 1),
         },
         ShapelessRecipe {
+            ingredients: &[
+                One(SievedClay),
+                One(SievedClay),
+                One(SievedClay),
+                One(SievedClay),
+                One(SievedSand),
+            ],
+            output: Stack::new(WetLargeGrainJar, 1),
+        },
+        ShapelessRecipe {
             ingredients: &[One(Dirt), One(SievedSand), WOODEN_WATER_CUP],
             output: Stack::new(WetAdobe, 2),
         },
@@ -1138,6 +1171,19 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"##", b"& "], Item::Lumber, Item::CuttingBoard, 1),
     sample(&[b"p|p"], Item::Lumber, Item::ShortAxle, 1),
     sample(&[b"p p", b" r "], Item::Lumber, Item::WoodenWheelHub, 1),
+    sample(
+        &[b" p ", b"p@p", b" p "],
+        Item::Lumber,
+        Item::WoodenWheel,
+        1,
+    ),
+    sample(
+        &[b"p p", b"ppp", b" & "],
+        Item::Lumber,
+        Item::WoodenCartFrame,
+        1,
+    ),
+    sample(&[b"wfw"], Item::Lumber, Item::WoodenCart, 1),
     sample(
         &[b"p@p", b"r p", b"p&p"],
         Item::Lumber,

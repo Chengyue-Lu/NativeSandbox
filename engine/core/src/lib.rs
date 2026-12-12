@@ -2,6 +2,7 @@
 
 pub mod brickwork;
 mod camp;
+mod cart;
 pub mod cellar;
 mod ceramics;
 mod charcoal;
@@ -49,6 +50,7 @@ pub use camp::{
     COOKING_RACK_SURFACE, CampPotDisplay, CampRackDisplay, CampVapor, CampfireView, RACK_STONE_TOP,
     STOVE_POT_OFFSET, WaterPortions, grill_display_items, pot_meal_items, pot_surface_items,
 };
+pub use cart::WoodenCart;
 pub use charcoal::{BRICK_CHARCOAL_PIT_STRUCTURE, CharcoalView};
 pub use content::{RELAY, SECTION_MATERIALS, block_name, block_state};
 pub use crop::{

@@ -462,10 +462,13 @@ impl Player {
                     if !is_solid(state) || contact_y as f32 + vertical_bounds(state)[1] <= below {
                         return false;
                     }
-                    if state != crate::content::WOODEN_BOX {
-                        return true;
-                    }
-                    let [lower, upper] = crate::content::WOODEN_BOX_BOUNDS;
+                    let [lower, upper] = match state {
+                        crate::content::WOODEN_BOX => crate::content::WOODEN_BOX_BOUNDS,
+                        state if crate::content::is_large_grain_jar(state) => {
+                            crate::content::GRAIN_JAR_BOUNDS
+                        }
+                        _ => return true,
+                    };
                     [0, 2].into_iter().all(|axis| {
                         let origin = position.0[axis] as f32;
                         min[axis] < origin + upper[axis] && max[axis] > origin + lower[axis]
@@ -590,6 +593,9 @@ impl Player {
             }
             BlockSample::Resident(crate::content::WOODEN_BOX) => {
                 self.overlaps_shape(block, crate::content::WOODEN_BOX_BOUNDS)
+            }
+            BlockSample::Resident(state) if crate::content::is_large_grain_jar(state) => {
+                self.overlaps_shape(block, crate::content::GRAIN_JAR_BOUNDS)
             }
             BlockSample::Resident(state) => {
                 let [floor, ceiling] = vertical_bounds(state);

@@ -73,6 +73,8 @@ pub struct OutputBin {
     kitchen_drawer: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     cellar_shelf: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    large_grain_jar: bool,
     #[serde(
         default,
         rename = "ingots",
@@ -96,6 +98,7 @@ impl OutputBin {
             grain_cabinet: false,
             kitchen_drawer: false,
             cellar_shelf: false,
+            large_grain_jar: false,
             legacy_ingots: 0,
             slots: [None; 27],
             cooldown: 0,
@@ -136,6 +139,21 @@ impl OutputBin {
         self.cellar_shelf
     }
 
+    pub(crate) fn large_grain_jar(position: BlockPosition) -> Self {
+        Self {
+            large_grain_jar: true,
+            ..Self::new(position, BinFacing::North)
+        }
+    }
+
+    pub fn is_large_grain_jar(&self) -> bool {
+        self.large_grain_jar
+    }
+
+    pub(crate) fn toggles_block_state(&self) -> bool {
+        self.is_kitchen_drawer() || self.is_large_grain_jar()
+    }
+
     pub fn is_kitchen_drawer(&self) -> bool {
         self.kitchen_drawer
     }
@@ -153,6 +171,12 @@ impl OutputBin {
             crate::content::WOODEN_BOX
         } else if self.grain_cabinet {
             crate::content::GRAIN_CABINET + self.facing as crate::BlockState
+        } else if self.large_grain_jar {
+            if self.lid.open {
+                crate::content::LARGE_GRAIN_JAR_OPEN
+            } else {
+                crate::content::LARGE_GRAIN_JAR
+            }
         } else if self.kitchen_drawer {
             crate::kitchen::Part::Drawer {
                 open: self.lid.open,
@@ -256,6 +280,7 @@ impl OutputBin {
             + u8::from(self.grain_cabinet)
             + u8::from(self.kitchen_drawer)
             + u8::from(self.cellar_shelf)
+            + u8::from(self.large_grain_jar)
             <= 1
             && self.slots[self.slots().len()..].iter().all(Option::is_none)
             && self

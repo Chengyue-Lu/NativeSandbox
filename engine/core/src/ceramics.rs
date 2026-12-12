@@ -5,6 +5,7 @@ use crate::{BlockPosition, BlockState, DenseSection, World, content::Item};
 const FORMS: &[(Item, Item)] = &[
     (Item::WetJar, Item::DryJar),
     (Item::WetPot, Item::DryPot),
+    (Item::WetLargeGrainJar, Item::DryLargeGrainJar),
     (Item::WetBrick, Item::DryBrick),
 ];
 

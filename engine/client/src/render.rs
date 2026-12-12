@@ -1059,6 +1059,7 @@ impl Renderer {
         if let Some(interest) = interest {
             for bin in bins {
                 if bin.is_grain_cabinet()
+                    || bin.is_large_grain_jar()
                     || bin.is_kitchen_drawer()
                     || !interest.includes(bin.position.split().0)
                 {

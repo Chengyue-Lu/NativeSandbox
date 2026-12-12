@@ -81,6 +81,7 @@ pub enum Outcome {
     RelayCount(u64),
     SurvivalMessage(&'static str),
     ChestOpened(BlockPosition),
+    WoodenCartOpened(u64),
     SeedBagOpened(std::num::NonZeroU64),
     Control(Result<&'static str, &'static str>),
     BinLids { open: bool, changed: usize },
@@ -816,6 +817,12 @@ impl Game {
         self.player.aim(&self.world, self.survival.as_ref())
     }
 
+    pub fn target_wooden_cart(&self) -> Option<u64> {
+        self.survival
+            .as_ref()?
+            .target_wooden_cart(self.player, &self.world)
+    }
+
     pub fn target_animal(&self) -> Option<crate::Animal> {
         self.survival
             .as_ref()?
@@ -1547,7 +1554,11 @@ impl Game {
                     OUTPUT_BIN | WOODEN_BOX | GRAIN_CABINET..=GRAIN_CABINET_WEST => {
                         bin_blocks.insert(position);
                     }
-                    state if crate::kitchen::is_drawer(state) || crate::cellar::is_shelf(state) => {
+                    state
+                        if crate::kitchen::is_drawer(state)
+                            || crate::cellar::is_shelf(state)
+                            || crate::content::is_large_grain_jar(state) =>
+                    {
                         bin_blocks.insert(position);
                     }
                     state if crate::kitchen::is_kitchen(state) => {

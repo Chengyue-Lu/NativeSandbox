@@ -381,6 +381,9 @@ fn probe_item(state: BlockState) -> Option<Item> {
     if engine_core::content::brick_dryer_core(state).is_some() {
         return Some(Item::BrickDryerCore);
     }
+    if engine_core::content::is_large_grain_jar(state) {
+        return Some(Item::LargeGrainJar);
+    }
     if engine_core::content::large_kiln_core(state).is_some() {
         return Some(Item::LargeKilnCore);
     }
@@ -429,6 +432,9 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::SHELTER_POST..=block::SHELTER_ROOF_LAST => "折叠木棚",
         state if block::is_grain_cabinet(state) => "储粮柜",
         state if engine_core::cellar::is_shelf(state) => "窖架",
+        state if block::is_large_grain_jar(state) => "带盖大陶罐",
+        block::WET_GRAIN_JAR => "大陶罐湿坯",
+        block::DRY_GRAIN_JAR => "大陶罐干坯",
         state if block::is_advanced_workbench(state) => "高级工作台",
         state if engine_core::farmstead::is_waterwheel(state) => "木水轮",
         block::SHORT_AXLE | block::SHORT_AXLE_Z => "短轴",
@@ -547,6 +553,38 @@ fn probe_status(status: &str) -> &str {
 }
 
 impl Probe {
+    fn read_wooden_cart(game: &Game, details: bool) -> Option<(Self, Option<MiningProgress>)> {
+        let id = game.target_wooden_cart()?;
+        let mode = game.survival()?;
+        let (_, cart) = mode
+            .wooden_carts()
+            .find(|(candidate, _)| *candidate == id)?;
+        let towed = mode.towing_cart() == Some(id);
+        let mut probe = Self {
+            state: engine_core::AIR,
+            name: "木车".into(),
+            status: if towed { "牵引中" } else { "已停车" }.into(),
+            icon_tile: crate::materials::inventory_sprite(Stack::new(Item::WoodenCart, 1)),
+            progress: Vec::new(),
+            slots: Vec::new(),
+        };
+        if details {
+            probe.status = if towed {
+                "牵引中  Shift 右键停车"
+            } else {
+                "右键装卸  Shift 右键牵引"
+            }
+            .into();
+            probe.slots = cart
+                .cargo()
+                .iter()
+                .flatten()
+                .map(|&stack| (Some(stack), None))
+                .collect();
+        }
+        Some((probe, None))
+    }
+
     fn read_animal(game: &Game, details: bool) -> Option<(Self, Option<MiningProgress>)> {
         use engine_core::inspection::inspect_animal;
         let inspection = inspect_animal(game, details)?;
@@ -837,6 +875,8 @@ impl PackLayout {
             CraftingStation::Player => [352.0, 332.0],
             CraftingStation::WoodenBox(_)
             | CraftingStation::GrainCabinet(_)
+            | CraftingStation::LargeGrainJar(_)
+            | CraftingStation::WoodenCart(_)
             | CraftingStation::KitchenDrawer(_)
             | CraftingStation::CellarShelf(_) => [
                 352.0,
@@ -4099,6 +4139,8 @@ impl Canvas {
             let title = match station {
                 CraftingStation::WoodenBox(_) => "木盒",
                 CraftingStation::GrainCabinet(_) => "储粮柜",
+                CraftingStation::LargeGrainJar(_) => "带盖大陶罐",
+                CraftingStation::WoodenCart(_) => "木车货箱",
                 CraftingStation::KitchenDrawer(_) => "厨台抽屉",
                 CraftingStation::CellarShelf(_) => "窖架",
                 CraftingStation::SeedBag(_) => "种子袋  仅存种子",
@@ -5054,10 +5096,12 @@ pub fn compose(
         canvas.runtime_lab(survival.smelter_module());
     }
     if survival.is_alive()
-        && let Some((probe, mining)) = Probe::read_animal(game, probe_details).or_else(|| {
-            hit.and_then(|target| Probe::read(game, target, probe_details))
-                .map(|probe| (probe, mining))
-        })
+        && let Some((probe, mining)) = Probe::read_wooden_cart(game, probe_details)
+            .or_else(|| Probe::read_animal(game, probe_details))
+            .or_else(|| {
+                hit.and_then(|target| Probe::read(game, target, probe_details))
+                    .map(|probe| (probe, mining))
+            })
     {
         canvas.probe(
             probe,

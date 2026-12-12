@@ -316,8 +316,12 @@ pub const WOODEN_PRESS: BlockState = WOODEN_LOOM_WEST + 1;
 pub const WOODEN_PRESS_WEST: BlockState = WOODEN_PRESS + 3;
 pub const WOODEN_PRESS_FILTERED: BlockState = WOODEN_PRESS_WEST + 1;
 pub const WOODEN_PRESS_FILTERED_WEST: BlockState = WOODEN_PRESS_FILTERED + 3;
+pub const WET_GRAIN_JAR: BlockState = WOODEN_PRESS_FILTERED_WEST + 1;
+pub const DRY_GRAIN_JAR: BlockState = WET_GRAIN_JAR + 1;
+pub const LARGE_GRAIN_JAR: BlockState = DRY_GRAIN_JAR + 1;
+pub const LARGE_GRAIN_JAR_OPEN: BlockState = LARGE_GRAIN_JAR + 1;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(WOODEN_PRESS_FILTERED_WEST == LAST_BLOCK);
+const _: () = assert!(LAST_BLOCK == LARGE_GRAIN_JAR_OPEN);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -983,6 +987,10 @@ const NAMES: &[&str] = &[
     "sandbox:wooden_press_filtered_east",
     "sandbox:wooden_press_filtered_south",
     "sandbox:wooden_press_filtered_west",
+    "sandbox:wet_large_grain_jar",
+    "sandbox:dry_large_grain_jar",
+    "sandbox:large_grain_jar",
+    "sandbox:large_grain_jar_open",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1112,10 +1120,21 @@ pub const fn lit_campfire(state: BlockState) -> bool {
     ) || (is_stone_stove(state) && (state - STONE_STOVE) % 2 == 1)
 }
 
+pub const fn is_large_grain_jar(state: BlockState) -> bool {
+    matches!(state, LARGE_GRAIN_JAR | LARGE_GRAIN_JAR_OPEN)
+}
+
 pub fn is_clay_blank(state: BlockState) -> bool {
     matches!(
         state,
-        WET_JAR_BLOCK | WET_POT_BLOCK | DRY_JAR_BLOCK | DRY_POT_BLOCK | WET_BRICKS | DRY_BRICKS
+        WET_JAR_BLOCK
+            | WET_POT_BLOCK
+            | DRY_JAR_BLOCK
+            | DRY_POT_BLOCK
+            | WET_GRAIN_JAR
+            | DRY_GRAIN_JAR
+            | WET_BRICKS
+            | DRY_BRICKS
     )
 }
 
@@ -1134,6 +1153,11 @@ pub fn brick_charcoal_pit(state: BlockState) -> Option<(BlockState, crate::Horiz
 }
 
 pub const CHICKEN_NEST_BOUNDS: [[f32; 3]; 2] = [[0.125, 0.0, 0.125], [0.875, 0.25, 0.875]];
+
+pub const GRAIN_JAR_BOUNDS: [[f32; 3]; 2] = [
+    [1.0 / 16.0, 0.0, 1.0 / 16.0],
+    [15.0 / 16.0, 1.0, 15.0 / 16.0],
+];
 
 pub const WOODEN_BOX_BOUNDS: [[f32; 3]; 2] = [
     [2.0 / 16.0, 0.0, 2.0 / 16.0],
@@ -1190,6 +1214,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         _ if is_flower(state) || is_sapling(state) => [[0.1, 0.0, 0.1], [0.9, 0.85, 0.9]],
         TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
         WOODEN_BOX => WOODEN_BOX_BOUNDS,
+        WET_GRAIN_JAR..=LARGE_GRAIN_JAR_OPEN => GRAIN_JAR_BOUNDS,
         FEED_TROUGH | WATER_TROUGH => [
             [1.0 / 16.0, 0.0, 3.0 / 16.0],
             [15.0 / 16.0, vertical_bounds(state)[1], 13.0 / 16.0],
@@ -1570,6 +1595,9 @@ items! {
     WetPot => ("sandbox:wet_pot", Container),
     DryJar => ("sandbox:dry_jar", Container),
     DryPot => ("sandbox:dry_pot", Container),
+    WetLargeGrainJar => ("sandbox:wet_large_grain_jar", Container),
+    DryLargeGrainJar => ("sandbox:dry_large_grain_jar", Container),
+    LargeGrainJar => ("sandbox:large_grain_jar", Container),
     FireDrill => ("sandbox:fire_drill", Tool),
     FiredAdobe => ("sandbox:fired_adobe", Building),
     CeramicJar => ("sandbox:clay_jar", Container),
@@ -1634,6 +1662,9 @@ items! {
     WoodenSprinkler => ("sandbox:wooden_sprinkler", Workstation),
     WaterwheelBuckets => ("sandbox:waterwheel_buckets", Material),
     WoodenWheelHub => ("sandbox:wooden_wheel_hub", Material),
+    WoodenWheel => ("sandbox:wooden_wheel", Material),
+    WoodenCartFrame => ("sandbox:wooden_cart_frame", Material),
+    WoodenCart => ("sandbox:wooden_cart", Workstation),
     WoodTimberMachine => ("sandbox:wood_timber_machine", Workstation),
     CottonBoll => ("sandbox:cotton_boll", Produce),
     CottonLint => ("sandbox:cotton_lint", Material),
@@ -1876,6 +1907,9 @@ impl Item {
             Self::WoodenSprinkler => "Wooden sprinkler",
             Self::WaterwheelBuckets => "Waterwheel buckets",
             Self::WoodenWheelHub => "Wooden wheel hub",
+            Self::WoodenWheel => "Wooden wheel",
+            Self::WoodenCartFrame => "Wooden cart frame",
+            Self::WoodenCart => "Wooden cart",
             Self::WoodTimberMachine => "Water-powered timber machine",
             Self::CottonBoll => "Cotton boll",
             Self::CottonLint => "Cotton lint",
@@ -1928,6 +1962,9 @@ impl Item {
             Self::WetPot => "Wet cooking pot",
             Self::DryJar => "Dry clay jar",
             Self::DryPot => "Dry cooking pot",
+            Self::WetLargeGrainJar => "Wet grain jar blank",
+            Self::DryLargeGrainJar => "Dry grain jar blank",
+            Self::LargeGrainJar => "Lidded grain jar",
             Self::FireDrill => "Fire drill",
             Self::LeatherStrip => "Leather strip",
             Self::LeatherMesh => "Leather mesh",
@@ -2037,6 +2074,9 @@ impl Item {
             Self::WetPot => Some(WET_POT_BLOCK),
             Self::DryJar => Some(DRY_JAR_BLOCK),
             Self::DryPot => Some(DRY_POT_BLOCK),
+            Self::WetLargeGrainJar => Some(WET_GRAIN_JAR),
+            Self::DryLargeGrainJar => Some(DRY_GRAIN_JAR),
+            Self::LargeGrainJar => Some(LARGE_GRAIN_JAR),
             Self::FiredAdobe => Some(FIRED_ADOBE),
             Self::CeramicJar => Some(CERAMIC_JAR),
             Self::StrawBed => Some(STRAW_BED),
@@ -2148,6 +2188,7 @@ impl Item {
             Self::WetJar => Some(2400),
             Self::WetPot => Some(3600),
             Self::WetBrick => Some(3600),
+            Self::WetLargeGrainJar => Some(4800),
             _ => None,
         }
     }
