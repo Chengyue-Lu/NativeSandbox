@@ -587,6 +587,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first_farm_note: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_research_desk: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first_farm_study: bool,
     pub first_sown: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7775,6 +7777,9 @@ impl Survival {
                 return Err("农作台需要水平两格净空和实心顶面支撑");
             }
             self.rules.apply(world, changed, &parts);
+            if self.research_enabled() {
+                self.stone_age_progress.first_research_desk = true;
+            }
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(parts[0]);
         }

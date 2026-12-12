@@ -53,8 +53,9 @@ enum Proof {
     WheatSheaf,
     Thresh,
     WinnowedSeeds,
-    FarmNote,
-    FarmStudy,
+    ResearchDesk,
+    FlowNote,
+    WaterwheelStudy,
     FiberPaper,
     CottonThread,
     WovenCloth,
@@ -226,7 +227,7 @@ fn graduation_cards() -> impl Iterator<Item = &'static Card> {
 
 pub(super) fn graduation_progress(progress: &StoneAgeProgress) -> (usize, usize) {
     graduation_cards().fold((0, 0), |(done, total), card| {
-        let achieved = status(card.proof, progress);
+        let achieved = status(card.proof, progress, None);
         (done + usize::from(achieved), total + 1)
     })
 }
@@ -309,13 +310,15 @@ fn guide_button(layout: &Layout, tab: Tab) -> Rect {
     ]
 }
 
-fn status(proof: Proof, progress: &StoneAgeProgress) -> bool {
+fn status(
+    proof: Proof,
+    progress: &StoneAgeProgress,
+    waterwheel_study: Option<engine_core::research::Status>,
+) -> bool {
     match proof {
         Proof::CabinetPlaced => progress.first_grain_cabinet.is_some(),
         Proof::WheelParts => {
-            progress.first_wheel_hub.is_some()
-                && progress.first_wheel_built.is_some()
-                && progress.first_axle_built.is_some()
+            progress.first_wheel_hub.is_some() && progress.first_axle_built.is_some()
         }
         Proof::TurningWheel => progress.first_turning_wheel.is_some(),
         Proof::DrivenLoad => progress.first_driven_load.is_some(),
@@ -338,8 +341,9 @@ fn status(proof: Proof, progress: &StoneAgeProgress) -> bool {
         Proof::WheatSheaf => progress.first_wheat_sheaf.is_some(),
         Proof::Thresh => progress.first_wheat_threshed.is_some(),
         Proof::WinnowedSeeds => progress.first_seed_winnowed.is_some(),
-        Proof::FarmNote => progress.first_farm_note,
-        Proof::FarmStudy => progress.first_farm_study,
+        Proof::ResearchDesk => progress.first_research_desk || progress.first_farm_study,
+        Proof::FlowNote => waterwheel_study.is_some(),
+        Proof::WaterwheelStudy => waterwheel_study == Some(engine_core::research::Status::Complete),
         Proof::FiberPaper => progress.first_fiber_paper.is_some(),
         Proof::CottonThread => progress.first_cotton_thread.is_some(),
         Proof::WovenCloth => progress.first_woven_cloth.is_some(),
@@ -404,7 +408,7 @@ pub(super) fn draw(
     canvas: &mut Canvas,
     layout: &Layout,
     book: &super::View,
-    progress: &StoneAgeProgress,
+    (progress, waterwheel_study): (&StoneAgeProgress, Option<engine_core::research::Status>),
     cursor: Option<PhysicalPosition<f64>>,
     lookup: &Lookup,
     controls: crate::bindings::Bindings,
@@ -418,7 +422,7 @@ pub(super) fn draw(
             canvas,
             layout.graduation(index),
             card.title,
-            status(card.proof, progress),
+            status(card.proof, progress, waterwheel_study),
         );
     }
     let [x, y, _, _] = layout.board;
@@ -447,7 +451,7 @@ pub(super) fn draw(
             map::node(card.id),
             card.frame,
             hover == Some(card.id),
-            status(card.proof, progress),
+            status(card.proof, progress, waterwheel_study),
         );
     }
     draw_node(
@@ -468,7 +472,7 @@ pub(super) fn draw(
             layout,
             card,
             group,
-            progress,
+            status(card.proof, progress, waterwheel_study),
             view.selected_item,
             links,
             controls,
@@ -637,7 +641,7 @@ fn draw_detail(
     layout: &Layout,
     card: &Card,
     group: &str,
-    progress: &StoneAgeProgress,
+    done: bool,
     selected_item: usize,
     links: [bool; 2],
     controls: crate::bindings::Bindings,
@@ -665,7 +669,7 @@ fn draw_detail(
     canvas.text(left, y + 29.0 * s, card.title, TEXT);
     canvas.scale = s;
     canvas.rect(left, y + 49.0 * s, width, s, theme::LINE);
-    let (status, tint) = if status(card.proof, progress) {
+    let (status, tint) = if done {
         ("已完成", theme::COMPLETE)
     } else {
         ("待完成", MUTED)
@@ -1006,18 +1010,18 @@ mod tests {
                 Some(Item::RawCompost)
             );
         }
-        assert!(!status(Proof::MotherLiquid, &progress));
+        assert!(!status(Proof::MotherLiquid, &progress, None));
         progress.first_fertilizer_vat = Some(engine_core::BlockPosition([1, 2, 3]));
-        assert!(status(Proof::MotherLiquid, &progress));
-        assert!(!status(Proof::FertilizedSoil, &progress));
+        assert!(status(Proof::MotherLiquid, &progress, None));
+        assert!(!status(Proof::FertilizedSoil, &progress, None));
     }
 
     #[test]
     fn only_the_machine_output_marks_the_timber_card_complete() {
         let mut progress = StoneAgeProgress::default();
         progress.first_powered_product = Some(engine_core::BlockPosition([1, 2, 3]));
-        assert!(!status(Proof::Timber, &progress));
+        assert!(!status(Proof::Timber, &progress, None));
         progress.first_timber_product = Some(engine_core::BlockPosition([4, 2, 3]));
-        assert!(status(Proof::Timber, &progress));
+        assert!(status(Proof::Timber, &progress, None));
     }
 }

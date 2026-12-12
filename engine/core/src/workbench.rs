@@ -1839,6 +1839,9 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         if stone_age && rule.output.item == Item::Stick {
             entry.note = "加工一块木材得到两根同树种木棍。工具保留，完工耗一点耐久。";
         }
+        if rule.output.item == Item::RoughMasonry {
+            entry.note = "整石和圆石可以混用。每单出五块粗砌石，石凿保留并扣一点耐久。";
+        }
         entries.push(entry);
         if stone_age && rule.output.item == Item::Cup {
             let mut bowl = guide::grid_entry(

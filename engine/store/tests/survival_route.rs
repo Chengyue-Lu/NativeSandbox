@@ -166,7 +166,8 @@ fn t1_a_charcoal_heater_restores_growth_only_inside_its_cold_field() {
 #[test]
 fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() {
     use engine_core::content::{
-        ADVANCED_WORKBENCH, DIRT, FluidKind, WOODEN_SPRINKLER, WOODEN_WATER_VALVE_Z,
+        ADVANCED_WORKBENCH, DIRT, FluidKind, ROUGH_MASONRY, WOODEN_DAM_GATE, WOODEN_SPRINKLER,
+        WOODEN_WATER_VALVE_Z,
     };
     let gate = BlockPosition([6, 3, 6]);
     let valve = BlockPosition([6, 4, 7]);
@@ -196,7 +197,11 @@ fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() 
     snapshot.sections.insert(gate.split().0, blocks);
     let mut game = Game::restore(snapshot).unwrap();
     for (item, count) in [
-        (Item::Lumber, 10),
+        (Item::Lumber, 5),
+        (Item::Stone, 3),
+        (Item::Cobblestone, 2),
+        (Item::StoneChisel, 1),
+        (Item::StonePick, 1),
         (Item::Stick, 2),
         (Item::GrassCord, 1),
         (Item::Hoe, 1),
@@ -212,7 +217,7 @@ fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() 
     let station = CraftingStation::AdvancedTable(bench);
     let command = |action| SurvivalAction::Inventory { station, action };
     let entries = engine_core::guide::entries(true, None);
-    for part in [Item::WoodenDamGate, Item::WoodenDamKit] {
+    for part in [Item::RoughMasonry, Item::WoodenDamGate, Item::WoodenDamKit] {
         aim_at(&mut game, bench.0);
         let recipe = entries
             .iter()
@@ -232,6 +237,19 @@ fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() 
             command(SlotAction::Quick(InventorySlot::Result)),
             "Workbench output taken",
         );
+        if part == Item::RoughMasonry {
+            assert_eq!(count(&game, Item::RoughMasonry), 5);
+            assert_eq!(count(&game, Item::Stone), 0);
+            assert_eq!(count(&game, Item::Cobblestone), 0);
+            action(&mut game, SurvivalAction::CloseInventory, "");
+            let chisel = game.survival().unwrap().inventory().slots()
+                [slot(&game, Item::StoneChisel)]
+            .unwrap();
+            assert_eq!(
+                chisel.remaining_durability(),
+                Item::StoneChisel.durability().map(|n| n - 1)
+            );
+        }
     }
 
     let held = slot(&game, Item::WoodenDamKit);
@@ -244,6 +262,17 @@ fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() 
     assert_eq!(hit.block.checked_offset(hit.face), Some(gate));
     action(&mut game, SurvivalAction::Place(held), "Block placed");
     assert_eq!(count(&game, Item::WoodenDamKit), 0);
+    assert_eq!(count(&game, Item::RoughMasonry), 0);
+    let direction = engine_core::HorizontalFacing::ALL
+        [(game.world().block(gate).unwrap() - WOODEN_DAM_GATE) as usize];
+    let shell = engine_core::farmstead::dam::DAM
+        .shell_cells(gate, direction)
+        .unwrap();
+    assert!(
+        shell
+            .iter()
+            .all(|&at| game.world().block(at) == Some(ROUGH_MASONRY))
+    );
 
     let hoe = slot(&game, Item::Hoe);
     aim_at(&mut game, field.0);
@@ -278,6 +307,26 @@ fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() 
         Some(gate)
     );
     assert!(mode.sprinkler_active(BlockPosition([6, 4, 8])));
+
+    let pickaxe = slot(&game, Item::StonePick);
+    for (i, at) in shell.iter().chain([&gate]).enumerate() {
+        aim_at(&mut game, at.0);
+        let item = if at == &gate {
+            Item::WoodenDamGate
+        } else {
+            Item::RoughMasonry
+        };
+        let before = if at == &gate { 0 } else { i as u16 };
+        action(
+            &mut game,
+            SurvivalAction::Mine(pickaxe),
+            "Block mined - move close to pick up",
+        );
+        collect_ground(&mut game, at.0, item, before);
+        assert_eq!(count(&game, item), before + 1);
+    }
+    assert_eq!(count(&game, Item::RoughMasonry), 5);
+    assert_eq!(count(&game, Item::WoodenDamKit), 0);
 }
 
 #[test]

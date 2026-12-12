@@ -400,7 +400,7 @@ impl Book {
         }
         let Some(index) = self.selected else {
             page.header(false, "");
-            page.center(118., 125., "持纸笔记录后，课题会显示在这里。", BROWN);
+            page.center(118., 125., "手持纸笔，试着记录流动的水。", BROWN);
             return;
         };
         let (study, status) = self.studies[index];

@@ -1226,7 +1226,10 @@ fn steps(task: Task) -> &'static [&'static str] {
             "在合成格点产物下单，计时结束后再次点击领取。",
         ],
         Workbench => &["把原木放在地上，用小石工具按住右键去皮，再对去皮木段按住右键雕成工作台。"],
-        WoodStock => &["把去皮木段加工成木材。木材也能加工成同树种的木棍。"],
+        WoodStock => &[
+            "把去皮木段加工成木材，再劈成同树种的木棍。",
+            "有石斧后可从天然树干基部整伐，收原木和叶枝。也可用小石刀剪带芽叶枝，配木棍和植物纤维扦插。",
+        ],
         Knife => &["小石刀可切皮革、割干草，也可雕木杯和木碗。"],
         ToolCollection => &["制作后领取或拾取石器即可登记，绿色图标表示已收集。"],
         Pen => &[
@@ -1258,7 +1261,9 @@ fn steps(task: Task) -> &'static [&'static str] {
         CookingRack => {
             &["木支架安装到火堆上，可烤食材或挂陶锅。要从烧水切换到烤食物，先用空手取下热石。"]
         }
-        Water => &["持木杯到岸边取水。把小石头和生水杯放到火堆上，水开后用空手取回。"],
+        Water => &[
+            "持空木杯对准岸边可达的淡水取水。给火堆装烤架，先放小石头，再放生水杯。水开后空手取回。",
+        ],
         Fishing => &["持石尖鱼叉对够得着的淡水鱼使用。整鱼能直接烤，也能分切处理。"],
         Meal => &["在烤架或陶锅做一份热食，熟成后领取。"],
         SieveReady => &["切好的皮革可编筛网。先放筛架，再持网右键装上，空手可取网。"],
@@ -1276,9 +1281,9 @@ fn steps(task: Task) -> &'static [&'static str] {
         ],
         WareMade => &["第一炉可选罐坯或锅坯。先做湿坯，然后放下晾干。"],
         WareDry => &["湿坯要放在有支撑、能避雨的地方。对准查看进度，干透再收回备烧。"],
-        KilnFired => {
-            &["窑壳阴干变色后从窑口装料，关面板再用引火具对窑芯点火。等冷却到可以装坯再开下一炉。"]
-        }
+        KilnFired => &[
+            "窑壳阴干变色后，在窑口装满两段原木，并放一份树皮或叶片。关面板后从外面点火。完成干烧并冷却后才装干器坯。",
+        ],
         Pottery => &[
             "窑定型并冷却后装干坯，再从面板外点火。走木柴路线时记得升温过程中补柴。等成品冷却到可取。",
         ],
@@ -1287,9 +1292,7 @@ fn steps(task: Task) -> &'static [&'static str] {
         GatherSeed => &["在草地、林缘和河岸找野生植株。采到并拾取种子后，可从此处定位种源。"],
         SeedTrip => &["把野采种子带到最近一次雕成的工作台八格以内。"],
         Sowing => &["持锄右键耕地，再持种右键播种。水稻需要同一层紧邻水格。"],
-        HarvestCrop => {
-            &["对准作物可看进度。成熟后采收，悬停回收的种子并按 Shift 可看观察到的性状。"]
-        }
+        HarvestCrop => &["对准作物可看进度。等作物成熟再采收，留出同种种子，以便下一茬复播。"],
         SeedSaving | FruitPlate | Crossbreeding => &[],
     }
 }
@@ -1909,7 +1912,12 @@ pub(crate) fn screen(
             &mut canvas,
             &layout,
             view,
-            progress,
+            (
+                progress,
+                game.survival().and_then(|mode| {
+                    mode.research_status(engine_core::research::Project::Waterwheel, game.tick())
+                }),
+            ),
             cursor,
             lookup,
             controls,

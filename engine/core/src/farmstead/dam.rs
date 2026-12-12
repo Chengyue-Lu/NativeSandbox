@@ -242,4 +242,68 @@ mod tests {
         assert_eq!(measured.supply, 17);
         assert_eq!(built.section_positions().count(), size);
     }
+
+    #[test]
+    fn masonry_ignores_natural_stone_and_legacy_dams_can_be_replaced_piece_by_piece() {
+        let gate = BlockPosition([8, 3, 8]);
+        let dam = Dam {
+            gate,
+            facing: HorizontalFacing::East,
+        };
+        let mut world = World::new([SectionPosition::new([0; 3]).unwrap()]);
+        let place = |local, state| BlockEdit {
+            position: dam.position(local).unwrap(),
+            state,
+        };
+        world.apply(&dam.edits().unwrap()).unwrap();
+
+        for y in 0..2 {
+            world
+                .apply(&[
+                    place([-2, y, 0], crate::content::STONE),
+                    place([2, y, 0], crate::content::COBBLESTONE),
+                ])
+                .unwrap();
+        }
+        assert_eq!(dam.read(&world).unwrap().width, 3);
+
+        let mut edits = Vec::new();
+        for y in 0..4 {
+            for x in -3..=3 {
+                if [x, y] != [0, 0] {
+                    edits.push(place([x, y, 0], ROUGH_MASONRY));
+                }
+                edits.push(place([x, y, -1], FluidKind::Water.source()));
+            }
+        }
+        world.apply(&edits).unwrap();
+        let full = dam.read(&world).unwrap();
+        assert_eq!(
+            (
+                full.width,
+                full.height,
+                full.wetted,
+                full.supply,
+                full.outflow_elevation
+            ),
+            (7, 4, 28, 112, 7)
+        );
+        assert!(dam.ports(full).any(|(at, face)| {
+            at == dam.position([3, 3, 0]).unwrap() && face == dam.facing.rotate([1, 0, 0])
+        }));
+
+        for edit in &mut edits {
+            if edit.state == ROUGH_MASONRY {
+                edit.state = BIRCH_PLANKS;
+            }
+        }
+        world.apply(&edits).unwrap();
+        assert_eq!(dam.read(&world), Some(full));
+        for local in DAM.shell {
+            world.apply(&[place(local, ROUGH_MASONRY)]).unwrap();
+            assert!(dam.read(&world).is_some());
+        }
+        let swapped = dam.read(&world).unwrap();
+        assert_eq!((swapped.width, swapped.height), (3, 2));
+    }
 }
