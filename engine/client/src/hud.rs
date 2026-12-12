@@ -230,6 +230,24 @@ fn item_tooltip(
                 recovery: [food, saturation, water],
                 nutrients: [protein, fat, vitamins, minerals],
             } => {
+                let meal = player
+                    .meal_preview(stack)
+                    .expect("food has a serving profile");
+                let description = match meal.group {
+                    engine_core::FoodGroup::Water => "饮水不计餐次".to_owned(),
+                    engine_core::FoodGroup::Mixed => "跨类配餐，解除偏食，可连续吃".to_owned(),
+                    group if meal.reduced() => {
+                        format!("{}偏食，本份饱和度减半（原 +{saturation}）", group.label())
+                    }
+                    group if meal.prior > 0 => {
+                        format!(
+                            "{}已连吃 {} 份，第四份起饱和度减半",
+                            group.label(),
+                            meal.prior
+                        )
+                    }
+                    group => format!("{}，同类第四份起饱和度减半", group.label()),
+                };
                 lines.extend([
                     TooltipLine {
                         text: String::new(),
@@ -237,7 +255,7 @@ fn item_tooltip(
                         size: 0.40,
                     },
                     TooltipLine {
-                        text: format!("饱食度 +{food}   饱和度 +{saturation}"),
+                        text: format!("饱食度 +{food}   饱和度 +{}", meal.saturation()),
                         color: [1.0, 0.76, 0.48, 1.0],
                         size: 1.0,
                     },
@@ -247,6 +265,15 @@ fn item_tooltip(
                         size: 1.0,
                     },
                 ]);
+                lines.push(TooltipLine {
+                    text: description,
+                    color: if meal.reduced() {
+                        [1.0, 0.56, 0.38, 1.0]
+                    } else {
+                        MUTED
+                    },
+                    size: 0.9,
+                });
                 facts.push(format!(
                     "蛋白 {protein}  脂肪 {fat}  维生素 {vitamins}  微量元素 {minerals}"
                 ));
@@ -4207,12 +4234,9 @@ impl Canvas {
         cursor: Option<PhysicalPosition<f64>>,
         hurt: f32,
         skin: crate::materials::PlayerSkin,
-        details: bool,
         drag: Option<&engine_core::DragPreview>,
-    ) {
-        let Some(player) = game.survival() else {
-            return;
-        };
+    ) -> Option<(Stack, f32)> {
+        let player = game.survival()?;
         let work = player.crafting();
         let bench = player.craft_order(station);
         let furnace = match station {
@@ -4735,35 +4759,57 @@ impl Canvas {
                 self.text(left + 5.0 * s, top + 3.0 * s, &label, TEXT);
             } else if let Some(stack) = work.cursor() {
                 self.stack([cx - 10.0 * s, cy - 12.0 * s, 28.0 * s, 28.0 * s], stack);
-            } else if let Some((stack, slot)) = hover {
-                let lines = item_tooltip(player, stack, details, station, slot);
-                let width = lines
-                    .iter()
-                    .map(|line| {
-                        self.scale = s * line.size;
-                        self.text_width(&line.text)
-                    })
-                    .fold(0.0, f32::max)
-                    + 10.0 * s;
-                let height = (8.0 + 11.0 * lines.iter().map(|line| line.size).sum::<f32>()) * s;
-                let x = (cx + 16.0 * s).min(self.size[0] - width - 2.0);
-                let y = (cy + 11.0 * s).min(self.size[1] - height - s);
-                self.soft_rect([x, y, width, height], 2.0 * s, [0.17, 0.30, 0.26, 1.0]);
-                self.soft_rect(
-                    [x + s, y + s, width - 2.0 * s, height - 2.0 * s],
-                    s,
-                    [0.021, 0.031, 0.035, 0.98],
-                );
-                let mut top = y + 5.0 * s;
-                for line in lines {
-                    self.scale = s * line.size;
-                    if !line.text.is_empty() {
-                        self.text(x + 5.0 * s, top, &line.text, line.color);
-                    }
-                    top += 11.0 * self.scale;
-                }
-                self.scale = s;
             }
+        }
+        self.scale = old_scale;
+        hover
+            .filter(|_| drag.is_none() && work.cursor().is_none())
+            .map(|stack| (stack, s))
+    }
+
+    fn stack_tooltip(
+        &mut self,
+        player: &engine_core::Survival,
+        stack: Stack,
+        pos: PhysicalPosition<f64>,
+        details: bool,
+        s: f32,
+    ) {
+        let (cx, cy) = (pos.x as f32, pos.y as f32);
+        let old_scale = self.scale;
+        let lines = item_tooltip(player, stack, details);
+        let width = lines
+            .iter()
+            .map(|line| {
+                self.scale = s * line.size;
+                self.text_width(&line.text)
+            })
+            .fold(0.0, f32::max)
+            + 10.0 * s;
+        let height = (8.0 + 11.0 * lines.iter().map(|line| line.size).sum::<f32>()) * s;
+        let x = if cx + width + 17.0 * s <= self.size[0] {
+            cx + 16.0 * s
+        } else {
+            (cx - width - 16.0 * s).max(s)
+        };
+        let y = if cy + height + 12.0 * s <= self.size[1] {
+            cy + 11.0 * s
+        } else {
+            (cy - height - 11.0 * s).max(s)
+        };
+        self.soft_rect([x, y, width, height], 2.0 * s, [0.17, 0.30, 0.26, 1.0]);
+        self.soft_rect(
+            [x + s, y + s, width - 2.0 * s, height - 2.0 * s],
+            s,
+            [0.021, 0.031, 0.035, 0.98],
+        );
+        let mut top = y + 5.0 * s;
+        for line in lines {
+            self.scale = s * line.size;
+            if !line.text.is_empty() {
+                self.text(x + 5.0 * s, top, &line.text, line.color);
+            }
+            top += 11.0 * self.scale;
         }
         self.scale = old_scale;
     }
@@ -5202,14 +5248,13 @@ pub fn compose(
         let player_pack = station == CraftingStation::Player;
         let catalog_open = has_catalog(station);
         let sidebar_cursor = cursor.filter(|&pos| catalog_open && lookup_place.contains(pos));
-        canvas.pack(
+        let tooltip = canvas.pack(
             game,
             station,
             slot,
             cursor.filter(|_| sidebar_cursor.is_none() && lookup_cursor.is_none()),
             hurt,
             skin,
-            details,
             drag,
         );
         if catalog_open {
@@ -5232,6 +5277,10 @@ pub fn compose(
                 band,
                 cursor.filter(|_| sidebar_cursor.is_none() && lookup_cursor.is_none()),
             );
+        }
+        // Draw the hovered stack above both sidebars and the status strip.
+        if let Some((pos, (stack, s))) = cursor.zip(tooltip) {
+            canvas.stack_tooltip(survival, stack, pos, details, s);
         }
         if let Some((pos, stack)) = sidebar_cursor
             .or(lookup_cursor)
@@ -5792,26 +5841,8 @@ mod icon_tests {
         ] {
             let mut first = canvas();
             let mut last = canvas();
-            first.pack(
-                &game,
-                station,
-                7,
-                None,
-                0.0,
-                Default::default(),
-                false,
-                None,
-            );
-            last.pack(
-                &game,
-                station,
-                8,
-                None,
-                0.0,
-                Default::default(),
-                false,
-                None,
-            );
+            first.pack(&game, station, 7, None, 0.0, Default::default(), None);
+            last.pack(&game, station, 8, None, 0.0, Default::default(), None);
             assert_eq!(
                 bytemuck::cast_slice::<HudVertex, u8>(&first.vertices),
                 bytemuck::cast_slice::<HudVertex, u8>(&last.vertices)
@@ -6126,16 +6157,7 @@ mod icon_tests {
             )],
         );
         let mut pack = canvas();
-        pack.pack(
-            &game,
-            station,
-            0,
-            None,
-            0.0,
-            Default::default(),
-            false,
-            None,
-        );
+        pack.pack(&game, station, 0, None, 0.0, Default::default(), None);
         let [pack_x, pack_y, _, _] =
             PackLayout::new(pack.size, station).slot(station, InventorySlot::Bag(9));
         let screen_position = |v: &HudVertex, size: [f32; 2]| {
@@ -6485,4 +6507,56 @@ fn shift_tooltip_uses_registered_item_properties_and_observed_seed_information()
     assert!(detail.iter().any(|line| line.text.contains("紧邻水格")));
     assert!(detail.iter().any(|line| line.text.contains("采收成熟作物")));
     assert!(detail.iter().all(|line| !line.text.contains("丰产迹象")));
+}
+
+#[cfg(test)]
+#[test]
+fn food_tooltip_previews_the_actual_next_serving_without_eating_it() {
+    use engine_core::{Action, ControlAction, Motion, SurvivalAction};
+    let mut game = Game::stone_age_world(1122);
+    let item = Item::Flatbread;
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveDirectItem {
+            item,
+            count: 4,
+        })],
+    );
+    let slot = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(|slot| slot.is_some_and(|s| s.item == item))
+        .unwrap();
+    for _ in 0..3 {
+        game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::Eat(slot))],
+        );
+    }
+    let player = game.survival().unwrap();
+    let stack = player.inventory().slots()[slot].unwrap();
+    for _ in 0..2 {
+        let lines = item_tooltip(player, stack, true);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.text == "饱食度 +4   饱和度 +2.5")
+        );
+        assert!(lines.iter().any(|line| line.text.contains("偏食")));
+    }
+    let mixed = item_tooltip(player, Stack::new(Item::HomestyleMeal, 1), true);
+    assert!(
+        mixed
+            .iter()
+            .any(|line| line.text == "饱食度 +10   饱和度 +10")
+    );
+    assert!(mixed.iter().any(|line| line.text.contains("解除偏食")));
+    assert!(
+        item_tooltip(player, stack, false)
+            .iter()
+            .all(|line| !line.text.contains("饱和度"))
+    );
 }

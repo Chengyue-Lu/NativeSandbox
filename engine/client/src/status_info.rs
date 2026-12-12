@@ -106,22 +106,22 @@ pub(super) fn info(kind: StatusKind) -> StatusInfo {
     }
 }
 
+pub(super) fn lowest_nutrients(reserves: [u8; 4]) -> String {
+    let lowest = reserves.into_iter().min().unwrap();
+    ["蛋白质", "脂肪", "维生素", "微量元素"]
+        .into_iter()
+        .zip(reserves)
+        .filter_map(|(name, reserve)| (reserve == lowest).then_some(name))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
 pub(super) fn detail(kind: StatusKind, player: &Survival) -> Option<String> {
     match kind {
         StatusKind::Thirsty | StatusKind::Dehydrated => {
             Some(format!("水分 {} / 20", player.hydration()))
         }
-        StatusKind::Malnourished => {
-            let reserves = player.nutrition();
-            let lowest = reserves.into_iter().min().unwrap();
-            let missing = ["蛋白质", "脂肪", "维生素", "微量元素"]
-                .into_iter()
-                .zip(reserves)
-                .filter_map(|(name, reserve)| (reserve == lowest).then_some(name))
-                .collect::<Vec<_>>()
-                .join("、");
-            Some(format!("最缺：{missing}"))
-        }
+        StatusKind::Malnourished => Some(format!("最缺：{}", lowest_nutrients(player.nutrition()))),
         _ => None,
     }
 }

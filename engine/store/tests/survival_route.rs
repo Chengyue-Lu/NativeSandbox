@@ -27,6 +27,8 @@ mod livestock_goods;
 mod milling;
 #[path = "survival_route/mixed_farm.rs"]
 mod mixed_farm;
+#[path = "survival_route/nutrition.rs"]
+mod nutrition;
 #[path = "survival_route/wheat_harvest.rs"]
 mod wheat_harvest;
 #[path = "survival_route/winnowing.rs"]
@@ -9818,8 +9820,50 @@ fn t1_kitchen_keeps_two_parts_drawer_and_reserved_meals_through_save() {
     assert_eq!(progress.first_kitchen_table, Some(anchor));
     assert_eq!(progress.first_homestyle_meal, Some(anchor));
     assert_eq!(progress.first_powered_product, None);
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    let meals = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .flatten()
+        .filter(|stack| stack.item == Item::HomestyleMeal)
+        .collect::<Vec<_>>();
+    assert_eq!(meals.len(), 2, "different nutrition must not merge");
+    let mut contents = meals
+        .iter()
+        .map(|stack| {
+            stack
+                .details()
+                .find_map(|detail| match detail {
+                    engine_core::content::ItemDetail::Food {
+                        recovery,
+                        nutrients,
+                    } => {
+                        assert_eq!(recovery, [10, 10, 2]);
+                        Some(nutrients)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let first = contents[0];
+    contents.sort();
+    assert_eq!(
+        contents,
+        [[5, 3, 9, 4], [6, 4, 8, 6]],
+        "potato and carrot with egg or soy porridge"
+    );
+    let mut expected = game.survival().unwrap().nutrition();
+    for (reserve, gain) in expected.iter_mut().zip(first) {
+        *reserve = (*reserve + gain).min(20);
+    }
     let meal = slot(&game, Item::HomestyleMeal);
     action(&mut game, SurvivalAction::Eat(meal), "Homestyle meal eaten");
+    assert_eq!(game.survival().unwrap().nutrition(), expected);
     assert_eq!(count(&game, Item::Bowl), 2);
 
     aim_top(&mut game);

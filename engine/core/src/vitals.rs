@@ -75,6 +75,10 @@ impl FoodPoints {
         Self(value as u32 * FOOD_POINT)
     }
 
+    pub(crate) fn half(self) -> Self {
+        Self(self.0 / 2)
+    }
+
     fn drain(&mut self, units: u32) -> u32 {
         let remainder = units.saturating_sub(self.0);
         self.0 = self.0.saturating_sub(units);
@@ -106,9 +110,14 @@ impl TryFrom<f64> for FoodPoints {
     }
 }
 
-pub(crate) fn feed(food: &mut FoodPoints, saturation: &mut FoodPoints, food_gain: u8, reserve: u8) {
+pub(crate) fn feed(
+    food: &mut FoodPoints,
+    saturation: &mut FoodPoints,
+    food_gain: u8,
+    reserve: FoodPoints,
+) {
     food.0 = (food.0 + u32::from(food_gain) * FOOD_POINT).min(FoodPoints::FULL.0);
-    saturation.0 = (saturation.0 + u32::from(reserve) * FOOD_POINT).min(food.0);
+    saturation.0 = (saturation.0 + reserve.0).min(food.0);
 }
 
 pub(crate) fn spend_food(food: &mut FoodPoints, saturation: &mut FoodPoints, units: u32) {
@@ -334,7 +343,7 @@ mod tests {
         assert_eq!(saturation, FoodPoints::default());
         spend_food(&mut food, &mut saturation, EXHAUSTION_POINT / 20);
         assert_eq!(f64::from(food), 13.2875);
-        feed(&mut food, &mut saturation, 5, 6);
+        feed(&mut food, &mut saturation, 5, FoodPoints::whole(6));
         assert_eq!(f64::from(food), 18.2875);
         assert_eq!(f64::from(saturation), 6.0);
         assert!(Points::try_from(13.71).is_err());

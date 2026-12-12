@@ -1470,6 +1470,7 @@ fn intro_title(topic: IntroTopic) -> &'static str {
 
 fn intro(
     canvas: &mut Canvas,
+    game: &Game,
     layout: &Layout,
     view: &View,
     progress: &StoneAgeProgress,
@@ -1510,6 +1511,7 @@ fn intro(
     }
 
     let topic = view.intro_selected;
+    let reserves;
     let panel @ [x, y, w, _] = layout.intro_detail();
     canvas.guide_panel(panel, theme::PANEL, 0.05);
     let left = x + 15.0 * s;
@@ -1540,29 +1542,39 @@ fn intro(
             ),
             (
                 "健康度与营养",
-                "底部四条中，左上是健康度。蛋白质、脂肪、维生素和微量元素各有 0 至 20 点。先算四项平均值，再和最低的一项取平均，就是健康度。降到 6 或以下会营养不足。按住 Shift 悬停食物可查补给量，左侧「生存指标」有搭配示例。",
+                "左上是健康度。蛋白质、脂肪、维生素和微量元素各有 0 至 20 点，最低项和四项均值取平均就是健康度。降到 6 或以下会营养不足。同类连吃到第四份，饱和度补充减半。按 Shift 悬停食物查看本份补给，点「生存指标」查看短板和搭配建议。",
             ),
             ("查资料", &information),
             ("怎么看任务格", &grammar),
         ],
-        IntroTopic::Vitals => [
-            (
-                "生命、食物和水",
-                "左下红条是生命，右下橙条是饱食度，橙条内的浅色层是饱和度，消耗时先扣饱和度。右上蓝条是水分。把生水煮开再喝。",
-            ),
-            (
-                "健康度怎么算",
-                "蛋白质、脂肪、维生素和微量元素各有 0 至 20 点储备。健康度等于「最低项 + 四项平均」再除以 2。例如 12、12、12、4 的平均值是 10，健康度为 7。每清醒 6 个游戏小时，四项各降 1 点。",
-            ),
-            (
-                "营养不足怎么处理",
-                "健康度降到 6 或以下时，采掘耗时增加 15%，每次自然回血量减半。背包下方悬停「营养不足」图标可看最低项，按住 Shift 悬停食物可查补给量。补到健康度超过 6 即解除。",
-            ),
-            (
-                "食物怎么搭配",
-                "鱼肉和鸡蛋补蛋白质，花生和豆粥补脂肪，卷心菜和草莓补维生素，海带和豆粥补微量元素。开局的压缩饼干可补满四项。",
-            ),
-        ],
+        IntroTopic::Vitals => {
+            let player = game.survival().expect("stone age handbook");
+            let amounts @ [protein, fat, vitamins, trace] = player.nutrition();
+            let lowest = if amounts == [protein; 4] {
+                "四项持平".to_owned()
+            } else {
+                format!("最低项为{}", status_info::lowest_nutrients(amounts))
+            };
+            reserves = format!(
+                "蛋白质 {protein}  脂肪 {fat}  维生素 {vitamins}  微量元素 {trace}。{lowest}。健康度 {:.1}。每清醒 6 个游戏小时，各项降 1 点。健康度不超过 6 时采掘耗时增加 15%，自然回血减半。",
+                player.condition()
+            );
+            [
+                (
+                    "生命、食物和水",
+                    "左下红条是生命，右下橙条是饱食度，橙条内的浅色层是饱和度，消耗时先扣饱和度。右上蓝条是水分。把生水煮开再喝。",
+                ),
+                ("当前营养", &reserves),
+                (
+                    "食物怎么搭配",
+                    "主食搭配豆麦粥或花生，补蛋白质、脂肪和微量元素，果蔬补维生素。鱼、肉、蛋奶也能补蛋白质。家常饭补 10 饱食、10 饱和，四项营养随食材变化。",
+                ),
+                (
+                    "偏食",
+                    "面包、麦饼和纯麦粥算同类。连续吃同类，从第四份起饱和度补充减半，饱食和四项营养照常。换类或吃跨类配餐就能解除。喝水不计餐次，家常饭可连续吃。",
+                ),
+            ]
+        }
         _ => {
             let info = status_info::info(intro_status(topic).unwrap());
             [
@@ -1891,7 +1903,7 @@ pub(crate) fn screen(
     }
     canvas.guide_panel(layout.board, theme::BOARD, 0.11);
     if view.chapter == Chapter::Start {
-        intro(&mut canvas, &layout, view, progress, cursor, controls);
+        intro(&mut canvas, game, &layout, view, progress, cursor, controls);
     } else if view.chapter == Chapter::Farming {
         farming::draw(
             &mut canvas,

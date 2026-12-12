@@ -82,6 +82,7 @@ pub use husbandry::{FeedFamily, TroughContents};
 pub use inventory_port::{BinFacing, Hopper, OutputBin};
 pub use kiln::{KILN_STRUCTURE, KilnView};
 pub use multiblock::{HorizontalFacing, MultiblockBlueprint, MultiblockDefinition, MultiblockPort};
+pub use nutrition::{FoodGroup, MealPreview};
 pub use player::{Motion, Player, RayHit};
 pub use player_status::{ActiveStatus, IntroTopic, StatusKind};
 pub use projectile::Projectile;

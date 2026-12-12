@@ -1969,12 +1969,12 @@ impl Item {
         crate::nutrition::profile(self).is_some()
     }
 
-    /// Protein, fat, vitamins and micronutrients gained per portion.
-    /// Hunger, saturation and hydration gained by consuming one item.
+    /// Base hunger, saturation and hydration gained by consuming one item.
     pub fn food_recovery(self) -> Option<[u8; 3]> {
         crate::nutrition::profile(self).map(|meal| [meal.food, meal.saturation, meal.water])
     }
 
+    /// Base protein, fat, vitamins and trace elements. Prepared stacks can vary.
     pub fn nutrients(self) -> Option<[u8; 4]> {
         crate::nutrition::profile(self).map(|meal| meal.nutrients)
     }
@@ -2910,6 +2910,8 @@ pub struct ItemAttributes {
     mold: Option<crate::brickwork::MoldBatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     food_batch: Option<crate::food_freshness::BatchSlice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meal_nutrients: Option<[u8; 4]>,
     #[serde(default, skip_serializing_if = "is_zero")]
     lamp_oil: u16,
 }
@@ -3018,13 +3020,10 @@ impl Stack {
 
     pub fn details(self) -> impl Iterator<Item = ItemDetail> {
         [
-            self.item
-                .food_recovery()
-                .zip(self.item.nutrients())
-                .map(|(recovery, nutrients)| ItemDetail::Food {
-                    recovery,
-                    nutrients,
-                }),
+            self.meal().map(|meal| ItemDetail::Food {
+                recovery: [meal.food, meal.saturation, meal.water],
+                nutrients: meal.nutrients,
+            }),
             self.remaining_durability()
                 .zip(self.max_durability())
                 .map(|(remaining, maximum)| ItemDetail::Durability { remaining, maximum }),
@@ -3107,6 +3106,7 @@ impl Stack {
                 },
                 mold: None,
                 food_batch: None,
+                meal_nutrients: None,
                 lamp_oil: 0,
             },
         }
@@ -3120,6 +3120,20 @@ impl Stack {
         debug_assert_eq!(self.item, Item::PaperAndPen);
         self.attributes.notebook_id = Some(id);
         self
+    }
+
+    pub(crate) fn with_meal_nutrients(mut self, nutrients: [u8; 4]) -> Self {
+        debug_assert_eq!(self.item, Item::HomestyleMeal);
+        self.attributes.meal_nutrients = Some(nutrients);
+        self
+    }
+
+    pub(crate) fn meal(self) -> Option<crate::nutrition::Meal> {
+        let mut serving = crate::nutrition::profile(self.consumed_item())?;
+        if let Some(nutrients) = self.attributes.meal_nutrients {
+            serving.nutrients = nutrients;
+        }
+        Some(serving)
     }
 
     pub(crate) fn food_batch(self) -> Option<crate::food_freshness::BatchSlice> {
@@ -3288,6 +3302,7 @@ impl Stack {
 
     pub fn can_merge(self, other: Self) -> bool {
         self.item == other.item
+            && self.attributes.meal_nutrients == other.attributes.meal_nutrients
             && self.attributes.damage == other.attributes.damage
             && self.wood_species() == other.wood_species()
             && self.storage_id() == other.storage_id()
@@ -3324,6 +3339,9 @@ impl Stack {
         (self.attributes.lamp_oil == 0
             || self.item == Item::ClayOilLamp
                 && self.attributes.lamp_oil <= crate::lamp::CAPACITY_SECONDS)
+            && self.attributes.meal_nutrients.is_none_or(|values| {
+                self.item == Item::HomestyleMeal && values.into_iter().all(|n| n <= 20)
+            })
             && self.attributes.seed_line.is_none_or(|line| {
                 line.valid()
                     && ((self.item == Item::Seeds && line.crop.planting_item() == Item::Seeds)

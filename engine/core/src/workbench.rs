@@ -2137,7 +2137,9 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 Item::StrawberryPastryDough => {
                     "在厨台用小麦面团、草莓、粗糖和一杯花生油或炼好的动物油备料。空杯留在原格，点心坯送砖炉。"
                 }
-                _ => "在厨台配好熟主食、蔬果和熟荤菜。豆麦粥可以带原碗入菜。吃完家常饭后收回木碗。",
+                _ => {
+                    "用熟主食、蔬果和熟荤菜配餐，也可用豆麦粥带碗入菜。四项营养按每份食材相加，吃完收回木碗。"
+                }
             };
             entries.push(entry);
         }
@@ -2406,7 +2408,7 @@ impl CraftingInventory {
                     KITCHEN_RECIPES
                         .iter()
                         .find(|recipe| recipe.matches(&self.grid, occupied))
-                        .map(|recipe| recipe.output)
+                        .and_then(|recipe| self.inherited_result(recipe.output))
                 })
                 .flatten();
         }
@@ -2508,6 +2510,16 @@ impl CraftingInventory {
     fn inherited_result(&self, output: Stack) -> Option<Stack> {
         let mut inputs = self.grid.iter().flatten();
         match output.item {
+            Item::HomestyleMeal => {
+                // One ingredient per occupied cell, even for a queued batch of meals.
+                let mut nutrients = [0u8; 4];
+                for serving in inputs.filter_map(|stack| stack.meal()) {
+                    for (sum, amount) in nutrients.iter_mut().zip(serving.nutrients) {
+                        *sum = (*sum + amount).min(20);
+                    }
+                }
+                Some(output.with_meal_nutrients(nutrients))
+            }
             Item::Wheat => self
                 .thresh_product()
                 .map(|[grain, ..]| grain)
@@ -3358,6 +3370,24 @@ mod tests {
         );
         assert_eq!(order.grid()[0], Some(Stack::new(Item::Peanut, 1)));
         assert_eq!(order.grid()[1], Some(Stack::new(Item::Cup, 1)));
+    }
+
+    #[test]
+    fn kitchen_side_dish_changes_one_portion_even_with_multiple_inputs() {
+        let mut craft = CraftingInventory::default();
+        craft.begin_stone_age();
+        let kitchen = CraftingStation::Kitchen(BlockPosition([1, 1, 1]));
+        craft.grid[0] = Some(Stack::new(Item::BakedPotato, 2));
+        craft.grid[1] = Some(Stack::new(Item::SoyPorridge, 2));
+        craft.grid[3] = Some(Stack::new(Item::Carrot, 2));
+        let carrot = craft.result(kitchen).unwrap();
+        assert_eq!(carrot.meal().unwrap().nutrients, [6, 4, 8, 6]);
+        craft.grid[3] = Some(Stack::new(Item::Tomato, 2));
+        let tomato = craft.result(kitchen).unwrap();
+        assert_eq!(tomato.meal().unwrap().nutrients, [6, 4, 7, 5]);
+        assert!(!tomato.can_merge(carrot));
+        craft.grid.swap(0, 1);
+        assert_eq!(craft.result(kitchen), Some(tomato));
     }
 
     #[test]

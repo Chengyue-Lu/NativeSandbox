@@ -3502,14 +3502,22 @@ impl Survival {
                     .any(|cell| rain_reaches(world, self.seed, tick, cell))
             })
     }
-    pub fn can_consume(&self, item: Item) -> bool {
-        self.is_alive()
-            && nutrition::profile(item).is_some_and(|meal| {
-                (meal.food > 0 && self.food < FoodPoints::FULL) || self.nutrition.benefits(meal)
-            })
+    pub fn meal_preview(&self, stack: Stack) -> Option<crate::MealPreview> {
+        stack.meal().map(|meal| self.nutrition.preview(meal))
     }
+
+    fn can_eat(&self, meal: nutrition::Meal) -> bool {
+        self.is_alive()
+            && ((meal.food > 0 && self.food < FoodPoints::FULL) || self.nutrition.benefits(meal))
+    }
+
+    pub fn can_consume(&self, item: Item) -> bool {
+        nutrition::profile(item).is_some_and(|meal| self.can_eat(meal))
+    }
+
     pub fn can_consume_stack(&self, stack: Stack) -> bool {
-        self.inventory.food.fresh_enough(stack) && self.can_consume(stack.consumed_item())
+        self.inventory.food.fresh_enough(stack)
+            && stack.meal().is_some_and(|meal| self.can_eat(meal))
     }
 
     pub(crate) fn snapshot_with_live_food(&self) -> Self {
@@ -8739,8 +8747,8 @@ impl Survival {
             return Err("这份食物已经腐败");
         }
         let serving = held.consumed_item();
-        let meal = nutrition::profile(serving).ok_or("Select food or a filled waterskin")?;
-        if !self.can_consume(serving) {
+        let meal = held.meal().ok_or("Select food or a filled waterskin")?;
+        if !self.can_eat(meal) {
             return Err("Food or water meter is full");
         }
         if held.item.is_waterskin() {
@@ -8757,13 +8765,8 @@ impl Survival {
         } else {
             Stack::take_from(self.held_mut(slot), 1);
         }
-        feed(
-            &mut self.food,
-            &mut self.saturation,
-            meal.food,
-            meal.saturation,
-        );
-        self.nutrition.consume(meal);
+        let reserve = self.nutrition.consume(meal);
+        feed(&mut self.food, &mut self.saturation, meal.food, reserve);
         if self.crafting.is_stone_age() && serving == Item::WaterCup {
             self.raw_drink(tick);
         }
