@@ -247,6 +247,11 @@ struct Crop {
     harvest: Option<Harvest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     starting_fertility: Option<u8>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::crop::MoistureSamples::is_empty"
+    )]
+    moisture_samples: crate::crop::MoistureSamples,
     #[serde(default)]
     line: SeedLine,
     #[serde(default)]
@@ -336,6 +341,7 @@ impl Crop {
             growth_fraction: CropFraction::default(),
             harvest: None,
             starting_fertility: None,
+            moisture_samples: crate::crop::MoistureSamples::default(),
             line,
             planted_at,
         }
@@ -4538,6 +4544,7 @@ impl Survival {
                     && crop
                         .starting_fertility
                         .is_none_or(|value| value <= crate::soil::RICH)
+                    && crop.moisture_samples.valid(crop.planted_at, tick)
                     && crop.line.valid()
                     && crop.harvest.is_none_or(|yield_| {
                         crop.age == crop.line.crop.grow_ticks() && yield_.valid(crop.line)
@@ -6911,7 +6918,8 @@ impl Survival {
         {
             let state = world.block(soil).expect("watering target is loaded");
             let moisture = farmland_moisture(state).expect("watering target is farmland");
-            if moisture == 7 {
+            let limit = crate::farmland::SURFACE_WATER_LIMIT;
+            if moisture >= limit {
                 return Err("耕地已湿透");
             }
             self.replace_held(slot, Stack::new(Item::Cup, 1))?;
@@ -6921,7 +6929,7 @@ impl Survival {
                 &[BlockEdit {
                     position: soil,
                     state: farmland_state(
-                        (moisture + HAND_WATER_LEVELS).min(7),
+                        (moisture + HAND_WATER_LEVELS).min(limit),
                         is_degraded_farmland(state),
                     ),
                 }],
@@ -9912,29 +9920,39 @@ impl Survival {
         }
         let winter = self.climate_enabled && Season::at(tick) == Season::Winter;
         for crop in &mut self.crops {
-            let soil = offset(crop.position, -1);
-            if crop.age == crop.line.crop.grow_ticks()
-                || (crop.line.crop.requires_adjacent_water()
-                    && !soil.is_some_and(|soil| has_adjacent_crop_water(world, soil)))
-            {
+            let kind = crop.line.crop;
+            if crop.age == kind.grow_ticks() {
                 continue;
             }
-            let before = crop.state();
-            let visual_before = crop.visual_stage();
+            let soil = offset(crop.position, -1);
             let ground = soil.and_then(|at| world.block(at));
-            let moisture = ground.and_then(farmland_moisture).unwrap_or(0);
-            let warmed = winter && self.field_heat.covers(crop.position);
             let field = soil.zip(ground).filter(|&(_, state)| is_farmland(state));
+            let soil_moisture = ground.and_then(farmland_moisture).unwrap_or(0);
+            let moisture = if kind.requires_adjacent_water() {
+                if soil.is_some_and(|soil| has_adjacent_crop_water(world, soil)) {
+                    7
+                } else {
+                    0
+                }
+            } else {
+                soil_moisture
+            };
+            let elapsed = next_tick.saturating_sub(crop.planted_at);
+            if elapsed != 0 && elapsed.is_multiple_of(crate::crop::TICKS_PER_CROP_SECOND) {
+                crop.moisture_samples.add(moisture);
+            }
             let start = *crop.starting_fertility.get_or_insert_with(|| {
                 field.map_or(crate::soil::NATURAL, |(at, state)| {
                     self.rules.farmland.fertility.get(at, state)
                 })
             });
-            crop.advance_growth(crop.line.crop.growth_rate(
-                moisture,
-                winter && !warmed,
-                start == 0,
-            ));
+            if moisture == 0 {
+                continue;
+            }
+            let before = crop.state();
+            let visual_before = crop.visual_stage();
+            let warmed = winter && self.field_heat.covers(crop.position);
+            crop.advance_growth(kind.growth_rate(moisture, winter && !warmed, start == 0));
             if crop.age == crop.line.crop.grow_ticks() {
                 let [x, y, z] = crop.position.0;
                 let season_seed = self.seed
@@ -9945,17 +9963,13 @@ impl Survival {
                 crop.harvest = Some(Harvest::for_plant(
                     crop.line,
                     start,
-                    if crop.line.crop.requires_adjacent_water() {
-                        7
-                    } else {
-                        moisture
-                    },
+                    crop.moisture_samples.rounded(moisture),
                     dose,
                     hash(season_seed, x, z),
                 ));
                 if let Some((at, state)) = field {
                     let current = self.rules.farmland.fertility.get(at, state);
-                    let next = crate::soil::after_crop(current, crop.line.crop, moisture, dose);
+                    let next = crate::soil::after_crop(current, kind, soil_moisture, dose);
                     self.rules.farmland.fertility.set(at, next);
                     if is_degraded_farmland(state) != (next == 0) {
                         self.rules.apply(
@@ -9963,7 +9977,7 @@ impl Survival {
                             changed,
                             &[BlockEdit {
                                 position: at,
-                                state: farmland_state(moisture, next == 0),
+                                state: farmland_state(soil_moisture, next == 0),
                             }],
                         );
                     }
@@ -12412,6 +12426,7 @@ mod tests {
             growth_fraction: CropFraction::default(),
             harvest: None,
             starting_fertility: None,
+            moisture_samples: crate::crop::MoistureSamples::default(),
             line: SeedLine::standard(CropKind::Wheat),
             planted_at: 0,
         };
@@ -12741,6 +12756,7 @@ mod tests {
                 growth_fraction: CropFraction::default(),
                 harvest: None,
                 starting_fertility: None,
+                moisture_samples: crate::crop::MoistureSamples::default(),
                 line: SeedLine::default(),
                 planted_at,
             });
@@ -12770,7 +12786,7 @@ mod tests {
     }
 
     #[test]
-    fn late_hand_watering_changes_the_maturity_sample_but_cannot_reroll_ripe_wheat() {
+    fn last_second_hand_watering_and_ripe_watering_keep_the_normal_wheat_band() {
         let player = crate::Game::courtyard().player();
         let patch: Vec<_> = (4..12)
             .flat_map(|x| (4..12).map(move |z| BlockPosition([x, 2, z])))
@@ -12843,15 +12859,80 @@ mod tests {
         let (hand, _) = simulate(4, Some(2980));
         let (ordinary, plain) = simulate(4, None);
         let (late, watered) = simulate(4, Some(3000));
-        assert_eq!((irrigated, hand, ordinary, late), (2400, 2996, 3000, 3000));
+        assert_eq!((irrigated, hand, ordinary, late), (2400, 3000, 3000, 3000));
         assert_eq!(plain, watered);
+    }
+
+    #[test]
+    fn rice_samples_zero_while_paused_and_freezes_at_maturity() {
+        let soil = BlockPosition([7, 1, 7]);
+        let plant = offset(soil, 1).unwrap();
+        let channel = soil.checked_offset([1, 0, 0]).unwrap();
+        let mut world = World::new([soil.split().0]);
+        let mut mode = Survival::new(1122);
+        let crop = Crop::new(plant, SeedLine::standard(CropKind::Rice), 0);
+        world
+            .apply(&[
+                BlockEdit {
+                    position: soil,
+                    state: farmland_state(7, false),
+                },
+                BlockEdit {
+                    position: plant,
+                    state: crop.state(),
+                },
+                BlockEdit {
+                    position: channel,
+                    state: crate::content::SPRING,
+                },
+            ])
+            .unwrap();
+        mode.crops.push(crop);
+        let player = crate::Game::courtyard().player();
+        let mut changed = BTreeSet::new();
+        for tick in 0..5980 {
+            mode.tick(tick, player, &mut world, &mut changed);
+        }
+        let state = (mode.crops[0].age, mode.crops[0].growth_fraction);
+        assert!(mode.crops[0].harvest.is_none());
+        world
+            .apply(&[BlockEdit {
+                position: channel,
+                state: AIR,
+            }])
+            .unwrap();
+        let dry_until = 5980 + WORLD_DAY_TICKS / 2;
+        for tick in 5980..dry_until {
+            mode.tick(tick, player, &mut world, &mut changed);
+        }
+        assert_eq!((mode.crops[0].age, mode.crops[0].growth_fraction), state);
+        assert_eq!(mode.crops[0].moisture_samples.rounded(7), 3);
+        world
+            .apply(&[BlockEdit {
+                position: channel,
+                state: crate::content::SPRING,
+            }])
+            .unwrap();
+        for tick in dry_until..dry_until + 20 {
+            mode.tick(tick, player, &mut world, &mut changed);
+        }
+        let resolved = mode.crops[0].clone();
+        assert_eq!(resolved.moisture_samples.rounded(7), 3);
+        assert!(resolved.harvest.is_some());
+        for tick in dry_until + 20..dry_until + 120 {
+            mode.tick(tick, player, &mut world, &mut changed);
+        }
+        assert_eq!(mode.crops[0], resolved);
+        mode.crops[0].regrow(dry_until + 120);
+        assert!(mode.crops[0].moisture_samples.is_empty());
+        assert!(mode.crops[0].harvest.is_none());
     }
 
     #[test]
     fn soil_moisture_sets_growth_rate_and_degradation_sets_yield() {
         let soil = BlockPosition([7, 1, 7]);
         let plant = offset(soil, 1).unwrap();
-        let expected = [10, 12, 13, 16, 19, 19, 24, 24];
+        let expected = [0, 12, 13, 16, 19, 19, 24, 24];
         for (state, expected) in expected
             .into_iter()
             .enumerate()
@@ -12866,6 +12947,7 @@ mod tests {
                 growth_fraction: CropFraction::default(),
                 harvest: None,
                 starting_fertility: None,
+                moisture_samples: crate::crop::MoistureSamples::default(),
                 line: SeedLine::default(),
                 planted_at: 0,
             };
@@ -13186,6 +13268,7 @@ mod tests {
                 growth_fraction: CropFraction::default(),
                 harvest: None,
                 starting_fertility: None,
+                moisture_samples: crate::crop::MoistureSamples::default(),
                 line: SeedLine::default(),
                 planted_at: 0,
             };

@@ -20,6 +20,38 @@ use crate::{
 // Smallest common scale for the six moisture bands, winter, depleted soil
 // and the thousandths of an age unit already stored in crop snapshots.
 pub(crate) const GROWTH_SCALE: u32 = 378_000;
+pub(crate) const TICKS_PER_CROP_SECOND: u64 = 20;
+
+/// Two integers keep each completed second at equal weight, including drought.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct MoistureSamples {
+    sum: u64,
+    count: u64,
+}
+
+impl MoistureSamples {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    pub(crate) fn valid(self, planted_at: u64, tick: u64) -> bool {
+        self.count <= tick.saturating_sub(planted_at) / TICKS_PER_CROP_SECOND
+            && self.sum <= self.count * 7
+    }
+
+    pub(crate) fn add(&mut self, moisture: u8) {
+        self.sum += u64::from(moisture);
+        self.count += 1;
+    }
+
+    pub(crate) fn rounded(self, current: u8) -> u8 {
+        if self.is_empty() {
+            current
+        } else {
+            self.sum.div_ceil(self.count) as u8
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,11 +125,13 @@ impl CropKind {
     }
 
     pub(crate) fn growth_rate(self, moisture: u8, winter: bool, depleted: bool) -> u32 {
+        if moisture == 0 {
+            return 0;
+        }
         let seconds = if self.requires_adjacent_water() {
             300
         } else {
             let wheat = match moisture {
-                0 => 270,
                 1 => 240,
                 2 => 210,
                 3 => 180,
@@ -361,7 +395,7 @@ impl Harvest {
         let degraded = fertility == 0;
         let base = if degraded {
             (low + extra).saturating_sub(1).max(1)
-        } else if fertility == crate::soil::RICH {
+        } else if fertility == crate::soil::RICH && moisture >= 6 {
             high + u16::from(line.abundant)
         } else {
             low + extra + u16::from(line.abundant)
@@ -513,10 +547,9 @@ mod tests {
     #[test]
     fn every_climate_and_soil_combination_reaches_the_exact_maturity_tick() {
         for crop in CropKind::ALL {
-            for (moisture, wheat) in [270, 240, 210, 180, 150, 150, 120, 120]
-                .into_iter()
-                .enumerate()
-            {
+            assert_eq!(crop.growth_rate(0, false, false), 0);
+            assert_eq!(crop.growth_rate(0, true, true), 0);
+            for (moisture, wheat) in [240, 210, 180, 150, 150, 120, 120].into_iter().enumerate() {
                 let seconds = match crop {
                     CropKind::Wheat => wheat,
                     CropKind::Rice | CropKind::SugarCane => 300,
@@ -528,7 +561,7 @@ mod tests {
                     (false, true, 30),
                     (true, true, 60),
                 ] {
-                    let rate = crop.growth_rate(moisture as u8, winter, depleted);
+                    let rate = crop.growth_rate(moisture as u8 + 1, winter, depleted);
                     assert_eq!(
                         rate * seconds * ticks_per_second,
                         u32::from(crop.grow_ticks()) * GROWTH_SCALE
@@ -539,16 +572,46 @@ mod tests {
     }
 
     #[test]
+    fn moisture_rounds_once_and_only_the_high_band_guarantees_the_rich_yield() {
+        let mut water = MoistureSamples::default();
+        assert_eq!(water.rounded(4), 4);
+        for _ in 0..100 {
+            water.add(5);
+        }
+        let line = SeedLine::standard(CropKind::Wheat);
+        let rich = crate::soil::RICH;
+        assert_eq!(water.rounded(7), 5);
+        assert_eq!(
+            Harvest::for_plant(line, rich, water.rounded(7), 0, 0).units,
+            2
+        );
+        water.add(6);
+        assert_eq!(water.rounded(5), 6);
+        assert_eq!(
+            Harvest::for_plant(line, rich, water.rounded(5), 0, 0).units,
+            3
+        );
+        assert_eq!(
+            Harvest::for_plant(line, crate::soil::NATURAL, 7, 0, 0).units,
+            2
+        );
+        for _ in 0..600 {
+            water.add(0);
+        }
+        assert_eq!(water.rounded(7), 1);
+    }
+
+    #[test]
     fn rich_soil_guarantees_the_upper_band_before_the_fertilizer_bonus() {
         for crop in CropKind::ALL {
             let line = SeedLine::standard(crop);
             let maximum = crop.yield_range()[1];
             assert_eq!(
-                Harvest::for_plant(line, crate::soil::RICH, 0, 0, 0).units,
+                Harvest::for_plant(line, crate::soil::RICH, 6, 0, 0).units,
                 maximum
             );
             assert_eq!(
-                Harvest::for_plant(line, crate::soil::RICH, 0, 400, 0).units,
+                Harvest::for_plant(line, crate::soil::RICH, 7, 400, 0).units,
                 maximum + 1
             );
         }

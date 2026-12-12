@@ -5945,7 +5945,7 @@ fn stone_age_waters_wheat_by_hand_and_reopens_a_short_sleep_without_losing_growt
     aim_at(&mut game, plant.0);
     let cup = slot(&game, Item::WaterCup);
     action(&mut game, SurvivalAction::Load(cup), "已浇湿耕地");
-    assert_eq!(moisture(&game), 6);
+    assert_eq!(moisture(&game), 5);
     assert_eq!(count(&game, Item::WaterCup), 0);
     assert_eq!(count(&game, Item::Cup), 1);
 

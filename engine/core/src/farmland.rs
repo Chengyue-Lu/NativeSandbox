@@ -16,6 +16,15 @@ use crate::{
 
 const HOUR: u64 = WORLD_DAY_TICKS / 24;
 const WET_STEP_TICKS: u64 = 100;
+pub(crate) const SURFACE_WATER_LIMIT: u8 = 5;
+
+fn dry_step_ticks(level: u8) -> u64 {
+    match level {
+        6.. => 200,
+        4..=5 => 600,
+        _ => 1_800,
+    }
+}
 const PASSIVE_WATER_TARGETS: [u8; 4] = [4, 2, 1, 1];
 const WATER_REACH: i32 = PASSIVE_WATER_TARGETS.len() as i32;
 
@@ -46,6 +55,8 @@ pub(crate) struct Farmland {
     water_edits: BTreeSet<BlockPosition>,
     #[serde(skip)]
     sprinklers: BTreeSet<BlockPosition>,
+    #[serde(default)]
+    storming: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -54,7 +65,11 @@ struct Plot {
     next_check: u64,
     last_dry_sample: Option<u64>,
     #[serde(default)]
+    drying_ticks: u64,
+    #[serde(default)]
     last_wet_sample: Option<u64>,
+    #[serde(default)]
+    saturated_since: Option<u64>,
     dry_since: Option<u64>,
     wet_fallow_since: Option<u64>,
 }
@@ -65,9 +80,19 @@ impl Plot {
             position,
             next_check: 0,
             last_dry_sample: None,
+            drying_ticks: 0,
             last_wet_sample: None,
+            saturated_since: None,
             dry_since: None,
             wet_fallow_since: None,
+        }
+    }
+
+    fn pause_drying(&mut self, tick: u64) {
+        if let Some(started) = self.last_dry_sample.take() {
+            self.drying_ticks = self
+                .drying_ticks
+                .saturating_add(tick.saturating_sub(started));
         }
     }
 }
@@ -98,6 +123,9 @@ impl Farmland {
             let plot = &mut self.plots[index];
             plot.next_check = 0;
             plot.last_dry_sample = Some(tick);
+            plot.drying_ticks = 0;
+            plot.last_wet_sample = None;
+            plot.saturated_since = None;
             plot.dry_since = None;
         }
     }
@@ -192,11 +220,14 @@ impl Farmland {
             return edits;
         }
         let storm = rain_terrain.filter(|_| Weather::at(seed, tick).kind == WeatherKind::Overcast);
+        let rain_changed = self.storming != storm.is_some();
+        self.storming = storm.is_some();
         let mut rain_pages = BTreeMap::new();
         let water_edits = std::mem::take(&mut self.water_edits);
         for plot in &mut self.plots {
             let [x, y, z] = plot.position.0;
             if tick < plot.next_check
+                && !rain_changed
                 && !water_edits.iter().any(|at| {
                     at.0[1] == y
                         && at.0[0].abs_diff(x).max(at.0[2].abs_diff(z)) <= WATER_REACH as u32
@@ -205,6 +236,11 @@ impl Farmland {
                 continue;
             }
             let Some(state) = world.block(plot.position) else {
+                plot.last_dry_sample = None;
+                plot.last_wet_sample = None;
+                plot.saturated_since = None;
+                plot.dry_since = None;
+                plot.wet_fallow_since = None;
                 continue;
             };
             let Some(level) = farmland_moisture(state) else {
@@ -221,50 +257,78 @@ impl Farmland {
                     && exposed(world, Some(terrain), plot.position, &mut rain_pages)
             });
             let irrigated = self.sprinklers.contains(&plot.position);
-            let (target, interval) = if rain || irrigated {
+            let (target, interval) = if irrigated {
                 (7, WET_STEP_TICKS)
+            } else if rain {
+                (SURFACE_WATER_LIMIT, WET_STEP_TICKS)
             } else {
                 water.target()
             };
-            let can_dry = !water.uncertain && !rain && !irrigated;
+            let can_dry = !irrigated && (rain || !water.uncertain);
             let mut new_level = level;
-            if level < target {
-                plot.last_dry_sample = None;
-                let sample = plot.last_wet_sample.get_or_insert(tick);
-                if tick.saturating_sub(*sample) >= interval {
-                    *sample = tick;
-                    new_level += 1;
+            if level > target && can_dry {
+                plot.last_wet_sample = None;
+                plot.saturated_since = None;
+                let start = *plot.last_dry_sample.get_or_insert(tick);
+                let elapsed = plot.drying_ticks.saturating_add(tick.saturating_sub(start));
+                let duration = dry_step_ticks(level);
+                if elapsed >= duration {
+                    new_level -= 1;
+                    plot.drying_ticks = 0;
+                    plot.last_dry_sample = (new_level > target).then_some(tick);
+                    if new_level > target {
+                        plot.next_check = plot
+                            .next_check
+                            .min(tick.saturating_add(dry_step_ticks(new_level)));
+                    }
+                } else {
+                    plot.next_check = plot.next_check.min(tick.saturating_add(duration - elapsed));
                 }
-                if new_level < target {
-                    plot.next_check = plot.next_check.min(sample.saturating_add(interval));
+            } else {
+                plot.pause_drying(tick);
+                if level < target {
+                    let sample = *plot.last_wet_sample.get_or_insert(tick);
+                    if tick.saturating_sub(sample) >= interval {
+                        new_level += 1;
+                        plot.drying_ticks = 0;
+                        plot.last_wet_sample = (new_level < target).then_some(tick);
+                    }
+                    if let Some(sample) = plot.last_wet_sample {
+                        plot.next_check = plot.next_check.min(sample.saturating_add(interval));
+                    }
                 } else {
                     plot.last_wet_sample = None;
                 }
-            } else {
-                plot.last_wet_sample = None;
-                if level > target && can_dry {
-                    let sample = plot.last_dry_sample.get_or_insert(tick);
-                    if tick.saturating_sub(*sample) >= HOUR {
-                        *sample = tick;
-                        new_level -= 1;
+                // A brief pulse only pauses drying. At full moisture a complete
+                // watering step replenishes the remainder of the same band.
+                if irrigated && level == 7 && plot.drying_ticks != 0 {
+                    let start = *plot.saturated_since.get_or_insert(tick);
+                    let replenished = start.saturating_add(WET_STEP_TICKS);
+                    if tick >= replenished {
+                        plot.drying_ticks = 0;
+                        plot.saturated_since = None;
+                    } else {
+                        plot.next_check = plot.next_check.min(replenished);
                     }
-                    plot.next_check = plot.next_check.min(sample.saturating_add(HOUR));
                 } else {
-                    plot.last_dry_sample = None;
+                    plot.saturated_since = None;
                 }
             }
 
             let mut reserve = fertility;
             if new_level == 0 && target == 0 && can_dry {
                 let dry = *plot.dry_since.get_or_insert(tick);
-                if tick.saturating_sub(dry) >= WORLD_DAY_TICKS / 2 {
+                let degrade_at = dry.saturating_add(WORLD_DAY_TICKS / 2);
+                if tick >= degrade_at {
                     reserve = 0;
+                } else {
+                    plot.next_check = plot.next_check.min(degrade_at);
                 }
             } else {
                 plot.dry_since = None;
             }
             let fallow = reserve < NATURAL
-                && target > 0
+                && new_level > 0
                 && plot
                     .position
                     .checked_offset([0, 1, 0])
@@ -380,9 +444,9 @@ mod tests {
         advance(&mut soil, &mut world, 800..1401);
         assert_eq!(levels(&world), [4, 2, 7, 1, 0]);
         soil.update_sprinklers(&BTreeSet::new());
-        advance(&mut soil, &mut world, 1401..1401 + HOUR);
+        advance(&mut soil, &mut world, 1401..1401 + dry_step_ticks(7));
         assert_eq!(levels(&world), [4, 2, 7, 1, 0]);
-        advance(&mut soil, &mut world, 1401 + HOUR..1402 + 7 * HOUR);
+        advance(&mut soil, &mut world, 1401 + dry_step_ticks(7)..8402);
         assert_eq!(levels(&world), [4, 2, 1, 1, 0]);
     }
 
@@ -416,6 +480,90 @@ mod tests {
                 state: farmland_state(1, false)
             }]
         );
+    }
+
+    #[test]
+    fn full_soil_takes_350_seconds_to_dry_and_recovers_after_one_sprinkler_step() {
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let at = BlockPosition([7, 7, 7]);
+        edit(&mut world, at, farmland_state(7, false));
+        let mut fields = Farmland::default();
+        fields.restore(&BTreeSet::from([at])).unwrap();
+        let step = |fields: &mut Farmland, world: &mut World<DenseSection>, tick| {
+            world.apply(&fields.tick(world, tick, 0, None)).unwrap();
+            world.block(at).unwrap()
+        };
+        for (seconds, level) in [
+            (0, 7),
+            (10, 6),
+            (20, 5),
+            (50, 4),
+            (80, 3),
+            (170, 2),
+            (260, 1),
+            (350, 0),
+        ] {
+            assert_eq!(
+                step(&mut fields, &mut world, seconds * 20),
+                farmland_state(level, false)
+            );
+        }
+        let running = (fields.clone(), world.block(at));
+        assert_eq!(
+            step(&mut fields, &mut world, 950 * 20),
+            farmland_state(0, true)
+        );
+        fields = running.0;
+        edit(&mut world, at, running.1.unwrap());
+        fields.update_sprinklers(&BTreeSet::from([at]));
+        for (tick, level) in [(12000, 0), (12099, 0), (12100, 1)] {
+            assert_eq!(
+                step(&mut fields, &mut world, tick),
+                farmland_state(level, false)
+            );
+        }
+    }
+
+    #[test]
+    fn brief_sprinkler_pulses_pause_the_same_drying_step() {
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let at = BlockPosition([7, 7, 7]);
+        edit(&mut world, at, farmland_state(7, false));
+        let mut fields = Farmland::default();
+        fields.restore(&BTreeSet::from([at])).unwrap();
+        let pulse = BTreeSet::from([at]);
+        let step = |fields: &mut Farmland, world: &mut World<DenseSection>, tick| {
+            world.apply(&fields.tick(world, tick, 0, None)).unwrap();
+            farmland_moisture(world.block(at).unwrap()).unwrap()
+        };
+        assert_eq!(step(&mut fields, &mut world, 0), 7);
+        for tick in [150, 190] {
+            fields.update_sprinklers(&pulse);
+            assert_eq!(step(&mut fields, &mut world, tick), 7);
+            fields.update_sprinklers(&BTreeSet::new());
+            assert_eq!(step(&mut fields, &mut world, tick + 20), 7);
+        }
+        assert_eq!(step(&mut fields, &mut world, 239), 7);
+        assert_eq!(step(&mut fields, &mut world, 240), 6);
+    }
+
+    #[test]
+    fn rain_allows_excess_sprinkler_water_to_drain_to_its_own_cap() {
+        let game = Game::geology_world(1122);
+        let mut world = World::new([SectionPosition::new([0, 4, 0]).unwrap()]);
+        let at = BlockPosition([6, 70, 6]);
+        edit(&mut world, at, farmland_state(7, false));
+        let mut fields = Farmland::default();
+        fields.restore(&BTreeSet::from([at])).unwrap();
+        let storm = (1..32)
+            .map(|window| window * 6000 + 200)
+            .find(|&tick| Weather::at(1122, tick).kind == WeatherKind::Overcast)
+            .unwrap();
+        for (delay, level) in [(0, 7), (199, 7), (200, 6), (399, 6), (400, 5), (1400, 5)] {
+            let edits = fields.tick(&world, storm + delay, 1122, game.terrain_preview());
+            world.apply(&edits).unwrap();
+            assert_eq!(world.block(at), Some(farmland_state(level, false)));
+        }
     }
 
     #[test]
@@ -453,13 +601,17 @@ mod tests {
             step(&mut soil, &mut world, drained_at),
             farmland_state(4, false)
         );
-        for hour in 1..16 {
+        for (ticks, level) in [(600, 3), (2400, 2), (4200, 1), (6000, 0)] {
             assert_eq!(
-                step(&mut soil, &mut world, drained_at + hour * HOUR),
-                farmland_state(4_u8.saturating_sub(hour as u8), false)
+                step(&mut soil, &mut world, drained_at + ticks),
+                farmland_state(level, false)
             );
         }
-        let degraded = drained_at + 16 * HOUR;
+        let degraded = drained_at + 6000 + WORLD_DAY_TICKS / 2;
+        assert_eq!(
+            step(&mut soil, &mut world, degraded - 1),
+            farmland_state(0, false)
+        );
         assert_eq!(
             step(&mut soil, &mut world, degraded),
             farmland_state(0, true)
