@@ -49,6 +49,8 @@ enum Proof {
     WorkingDam,
     BrickPit,
     LargeCharcoal,
+    Stove,
+    Waterskin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,6 +264,8 @@ fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
         Proof::WorkingDam => Some(progress.first_operating_dam.is_some()),
         Proof::BrickPit => Some(progress.first_brick_charcoal_pit.is_some()),
         Proof::LargeCharcoal => Some(progress.first_large_charcoal.is_some()),
+        Proof::Stove => Some(progress.first_stove_job.is_some()),
+        Proof::Waterskin => Some(progress.drank_from_waterskin),
     }
 }
 
@@ -797,6 +801,8 @@ mod tests {
             (NodeId::Zones, Item::WoodenWaterValve),
             (NodeId::Power, Item::WaterMill),
             (NodeId::Saw, Item::WoodTimberMachine),
+            (NodeId::StoneStove, Item::StoneStove),
+            (NodeId::Waterbag, Item::Waterskin),
         ] {
             view.farming.apply(Pick::Card(id));
             for tab in [Tab::Obtain, Tab::Uses] {
