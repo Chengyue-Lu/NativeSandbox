@@ -1,0 +1,406 @@
+use super::{Scratch, action, advance, aim_at, count, slot};
+use engine_core::{
+    AIR, Action, BlockPosition, ControlAction, CropKind, Game, Motion, Outcome, SECTION_BLOCKS,
+    SeedLine, SurvivalAction,
+    content::{
+        BAG_SIZE, DIRT, FluidKind, Item, SHORT_AXLE, Stack, WOODEN_FLUME, WOODEN_SPRINKLER,
+        WOODEN_WATER_JUNCTION, WOODEN_WATER_PIPE, WOODEN_WATER_PIPE_Z, WOODEN_WATER_VALVE_Z,
+        farmland_moisture,
+    },
+    farmstead::WATERWHEEL,
+    is_ripe_crop,
+};
+use engine_store::WorldStore;
+use serde_json::json;
+
+const BIN: BlockPosition = BlockPosition([14, 1, 5]);
+const MIXER: BlockPosition = BlockPosition([10, 4, 8]);
+const VAT: BlockPosition = BlockPosition([10, 4, 10]);
+const TANK: BlockPosition = BlockPosition([10, 5, 9]);
+const INLET: BlockPosition = BlockPosition([10, 4, 6]);
+const VALVE: BlockPosition = BlockPosition([13, 4, 11]);
+const SPRINKLER: BlockPosition = BlockPosition([13, 4, 12]);
+const EMPTY: usize = BAG_SIZE - 1;
+const WHEAT: [BlockPosition; 4] = [
+    BlockPosition([12, 1, 11]),
+    BlockPosition([12, 1, 13]),
+    BlockPosition([14, 1, 11]),
+    BlockPosition([14, 1, 13]),
+];
+const BERRIES: [BlockPosition; 5] = [
+    BlockPosition([13, 1, 11]),
+    BlockPosition([12, 1, 12]),
+    BlockPosition([13, 1, 12]),
+    BlockPosition([14, 1, 12]),
+    BlockPosition([13, 1, 13]),
+];
+
+fn plots() -> impl Iterator<Item = BlockPosition> {
+    WHEAT.into_iter().chain(BERRIES)
+}
+
+fn mixed_farm() -> Game {
+    let mut view = Game::stone_age_world(1122).snapshot();
+    view.stream = None;
+    view.player.feet = [13.5, 1.0, 5.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    let mut put = |at: BlockPosition, state| blocks[at.split().1.offset()] = state;
+    for x in 0..16 {
+        for z in 0..16 {
+            put(BlockPosition([x, 0, z]), DIRT);
+        }
+    }
+    for field in plots() {
+        put(field, DIRT);
+    }
+    // The mixer has its own gravity feed behind it. At the front its outlet joins
+    // the vat and the second elevated water line leading to the metering valve.
+    let water = FluidKind::Water;
+    for (position, state) in [
+        ([8, 2, 6], water.source()),
+        ([8, 2, 7], water.flow_state(6)),
+        ([9, 4, 8], SHORT_AXLE),
+        ([8, 4, 6], water.source()),
+        ([9, 4, 6], WOODEN_FLUME),
+        ([10, 4, 7], WOODEN_WATER_PIPE_Z),
+        ([10, 3, 6], DIRT),
+        ([10, 3, 8], DIRT),
+        ([11, 3, 8], DIRT),
+        ([12, 3, 8], DIRT),
+        ([10, 3, 10], DIRT),
+        ([11, 3, 10], DIRT),
+        ([10, 3, 11], DIRT),
+        ([11, 3, 11], DIRT),
+        ([10, 4, 9], WOODEN_WATER_JUNCTION + 3),
+        ([11, 4, 9], WOODEN_WATER_PIPE),
+        ([12, 4, 9], WOODEN_WATER_PIPE),
+        ([13, 4, 9], WOODEN_WATER_JUNCTION + 1),
+        ([13, 4, 10], WOODEN_WATER_PIPE_Z),
+        ([12, 5, 9], water.source()),
+        ([11, 5, 9], WOODEN_FLUME + 2),
+        (VALVE.0, WOODEN_WATER_VALVE_Z),
+        (SPRINKLER.0, WOODEN_SPRINKLER + 1),
+    ] {
+        put(BlockPosition(position), state);
+    }
+    for (offset, state) in WATERWHEEL.blueprint().cells() {
+        put(
+            BlockPosition([8, 4, 8]).checked_offset(offset).unwrap(),
+            state,
+        );
+    }
+    view.sections.insert(VAT.split().0, blocks);
+    let mut survival = serde_json::to_value(view.survival.take().unwrap()).unwrap();
+    survival["inventory"]["slots"][9] = json!(Stack::seeds(SeedLine::default(), 4));
+    survival["inventory"]["slots"][10] =
+        json!(Stack::seeds(SeedLine::standard(CropKind::Strawberry), 5));
+    view.survival = Some(serde_json::from_value(survival).unwrap());
+    let mut game = Game::restore(view).unwrap();
+    for (item, count) in [
+        (Item::CompostBin, 1),
+        (Item::WaterMixer, 1),
+        (Item::FertilizerVat, 1),
+        (Item::WoodenWaterTank, 2),
+        (Item::Hoe, 1),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))],
+        );
+    }
+    for (at, item) in [
+        (BIN, Item::CompostBin),
+        (VAT, Item::FertilizerVat),
+        (MIXER, Item::WaterMixer),
+        (INLET, Item::WoodenWaterTank),
+        (TANK, Item::WoodenWaterTank),
+    ] {
+        let [x, y, z] = at.0.map(|n| n as f32);
+        let mut view = game.snapshot();
+        view.player.feet = [x + 0.5, y + 2.2, z + 0.5];
+        view.player.pitch = -1.5;
+        view.player.yaw = 0.0;
+        view.player.vertical_speed = 0.0;
+        game = Game::restore(view).unwrap();
+        let support = game.aim().unwrap();
+        assert_eq!(support.block.checked_offset(support.face), Some(at));
+        let index = slot(&game, item);
+        action(&mut game, SurvivalAction::Place(index), "Block placed");
+    }
+    let hoe = slot(&game, Item::Hoe);
+    for field in plots() {
+        stand_over(&mut game, field);
+        action(&mut game, SurvivalAction::Till(hoe), "Soil tilled");
+    }
+    aim_at(&mut game, VALVE.0);
+    action(&mut game, SurvivalAction::Load(EMPTY), "水阀已打开");
+    advance(&mut game, 740);
+    let mode = game.survival().unwrap();
+    let flow = mode.pipe_flow(SPRINKLER).unwrap();
+    assert_eq!((flow.requested, flow.received), (9, 9));
+    assert_eq!(mode.fertilizer_ratio(VALVE), 0);
+    assert!(mode.farm_powered(game.world(), MIXER));
+    assert_eq!(mode.fertilizer_amount(VAT), Some(0));
+    for field in plots() {
+        assert!(
+            game.world()
+                .block(field)
+                .and_then(farmland_moisture)
+                .unwrap()
+                >= 6
+        );
+    }
+    game
+}
+
+fn stand_over(game: &mut Game, field: BlockPosition) {
+    let [x, _, z] = field.0.map(|v| v as f32);
+    let mut view = game.snapshot();
+    view.player.feet = [x + 0.5, 2.0, z + 0.5];
+    view.player.pitch = -1.5;
+    view.player.yaw = 0.0;
+    view.player.crouched = false;
+    view.player.vertical_speed = 0.0;
+    *game = Game::restore(view).unwrap();
+}
+
+fn sow(game: &mut Game, fields: &[BlockPosition], crop: CropKind) {
+    let previous = count(game, Item::Seeds);
+    for &field in fields {
+        let index = game
+            .survival()
+            .unwrap()
+            .inventory()
+            .slots()
+            .iter()
+            .position(|stack| {
+                stack.is_some_and(|stack| stack.seed_line() == Some(SeedLine::standard(crop)))
+            })
+            .unwrap();
+        stand_over(game, field);
+        assert_eq!(game.aim().unwrap().block, field);
+        action(game, SurvivalAction::Sow(index), "Seeds planted");
+    }
+    assert_eq!(previous - count(game, Item::Seeds), fields.len() as u16);
+}
+
+fn wait_for_crop(game: &mut Game, fields: &[BlockPosition]) {
+    for _ in 0..=310 {
+        if fields.iter().all(|at| {
+            game.world()
+                .block(at.checked_offset([0, 1, 0]).unwrap())
+                .is_some_and(is_ripe_crop)
+        }) {
+            return;
+        }
+        advance(game, 20);
+    }
+    panic!("Crops did not mature with an active sprinkler");
+}
+
+fn harvest(game: &mut Game, fields: &[BlockPosition], product: Item) -> u16 {
+    let before = count(game, product);
+    let seeds = count(game, Item::Seeds);
+    let straw = count(game, Item::LongStraw);
+    for &field in fields {
+        stand_over(game, field);
+        let hit = game.aim().unwrap();
+        assert_eq!(hit.block, field.checked_offset([0, 1, 0]).unwrap());
+        action(
+            game,
+            SurvivalAction::Mine(EMPTY),
+            "Block mined - move close to pick up",
+        );
+        advance(game, 16);
+        assert!(game.survival().unwrap().drops().is_empty());
+    }
+    assert_eq!(count(game, Item::Seeds) - seeds, 2 * fields.len() as u16);
+    let expected_straw = if product == Item::Wheat {
+        fields.len() as u16
+    } else {
+        0
+    };
+    assert_eq!(count(game, Item::LongStraw) - straw, expected_straw);
+    count(game, product) - before
+}
+
+fn start_compost(game: &mut Game) {
+    assert_eq!(count(game, Item::LongStraw), 4);
+    aim_at(game, BIN.0);
+    let index = slot(game, Item::LongStraw);
+    for _ in 0..4 {
+        action(game, SurvivalAction::Load(index), "已放入堆肥余料");
+    }
+    assert_eq!(count(game, Item::LongStraw), 0);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .compost_status(BIN, game.tick())
+            .unwrap()
+            .0,
+        4
+    );
+}
+
+fn finish_batch(game: &mut Game) {
+    let (_, remaining) = game
+        .survival()
+        .unwrap()
+        .compost_status(BIN, game.tick())
+        .unwrap();
+    advance(game, remaining.unwrap() as u16);
+    aim_at(game, BIN.0);
+    action(game, SurvivalAction::Load(EMPTY), "已取出原肥");
+    assert_eq!(count(game, Item::RawCompost), 1);
+    aim_at(game, MIXER.0);
+    let compost = slot(game, Item::RawCompost);
+    action(game, SurvivalAction::Load(compost), "已向搅拌机投原肥");
+    assert_eq!(count(game, Item::RawCompost), 0);
+    let before = game.survival().unwrap().mixer_status(MIXER).unwrap().0;
+    let stored = game.survival().unwrap().fertilizer_amount(VAT).unwrap();
+    assert!(game.survival().unwrap().farm_powered(game.world(), MIXER));
+    assert!(before >= 10);
+    action(game, SurvivalAction::Load(EMPTY), "已启动肥液工单");
+    advance(game, 159);
+    let mode = game.survival().unwrap();
+    assert_eq!(
+        mode.mixer_status(MIXER).unwrap(),
+        (before - 10, 0, 0, false)
+    );
+    assert_eq!(mode.fertilizer_amount(VAT), Some(stored + 1000));
+    assert!(mode.is_alive());
+}
+
+#[test]
+fn mixed_farm_recycles_straw_in_time_for_replanted_wheat_and_five_berries() {
+    let mut game = mixed_farm();
+    let planted = game.tick();
+    sow(&mut game, &WHEAT, CropKind::Wheat);
+    sow(&mut game, &BERRIES, CropKind::Strawberry);
+    assert_eq!(count(&game, Item::Seeds), 0);
+    wait_for_crop(&mut game, &WHEAT);
+    let first = game.tick();
+    let wheat = harvest(&mut game, &WHEAT, Item::Wheat);
+    assert!((8..=12).contains(&wheat));
+    assert!(BERRIES.iter().all(|at| {
+        let fruit = at.checked_offset([0, 1, 0]).unwrap();
+        game.survival().unwrap().crop_growth_at(fruit).unwrap() < 1.0
+    }));
+    start_compost(&mut game);
+    sow(&mut game, &WHEAT, CropKind::Wheat);
+    let resown = game.tick();
+    finish_batch(&mut game);
+    let mixed = game.tick();
+    let until_next_pulse = 20 - (game.tick() % 20) as u16;
+    advance(&mut game, until_next_pulse);
+    let mut view = game.snapshot();
+    view.player.crouched = true;
+    game = Game::restore(view).unwrap();
+    aim_at(&mut game, VALVE.0);
+    let changed = game.step(
+        Motion {
+            sneak: true,
+            ..Default::default()
+        },
+        &[Action::Survival(SurvivalAction::Load(EMPTY))],
+    );
+    assert_eq!(
+        changed.outcomes,
+        [Outcome::SurvivalMessage("支路母液比例 5%")]
+    );
+    // After eight pulses, every field received 0.4 mother liquid. Shut the valve
+    // and reload while it is closed. Neither the pause nor the reload renews the quota.
+    let run_pulses = |game: &mut Game, pulses| {
+        for _ in 0..pulses {
+            advance(game, 20);
+            let flow = game.survival().unwrap().pipe_flow(SPRINKLER).unwrap();
+            assert_eq!((flow.requested, flow.received), (9, 9));
+        }
+    };
+    run_pulses(&mut game, 8);
+    assert_eq!(game.survival().unwrap().fertilizer_amount(VAT), Some(640));
+    aim_at(&mut game, VALVE.0);
+    action(&mut game, SurvivalAction::Load(EMPTY), "水阀已关闭");
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    advance(&mut game, 5 * 20);
+    let paused = game.survival().unwrap();
+    assert!(!paused.sprinkler_active(SPRINKLER));
+    assert_eq!(paused.fertilizer_amount(VAT), Some(640));
+    assert!(plots().all(|field| paused.fertilizer_dose(field).0 == 40));
+    aim_at(&mut game, VALVE.0);
+    action(&mut game, SurvivalAction::Load(EMPTY), "水阀已打开");
+    run_pulses(&mut game, 12);
+    let served = game.tick();
+    assert_eq!(game.survival().unwrap().fertilizer_ratio(VALVE), 5);
+    let mode = game.survival().unwrap();
+    assert_eq!(mode.fertilizer_amount(VAT), Some(100));
+    for field in plots() {
+        assert_eq!(mode.fertilizer_dose(field).0, 100);
+        assert!(
+            mode.crop_growth_at(field.checked_offset([0, 1, 0]).unwrap())
+                .unwrap()
+                < 1.0
+        );
+    }
+
+    wait_for_crop(&mut game, &WHEAT);
+    wait_for_crop(&mut game, &BERRIES);
+    let second = game.tick();
+    let next_wheat = harvest(&mut game, &WHEAT, Item::Wheat);
+    assert!((8..=16).contains(&next_wheat));
+    let fruit = harvest(&mut game, &BERRIES, Item::Strawberry);
+    assert!((15..=35).contains(&fruit));
+    assert_eq!(count(&game, Item::Seeds), 22);
+    assert_eq!(game.survival().unwrap().fertilizer_amount(VAT), Some(100));
+    assert!(plots().all(|field| game.survival().unwrap().fertilizer_dose(field).0 == 0));
+    start_compost(&mut game);
+    sow(&mut game, &WHEAT, CropKind::Wheat);
+    advance(&mut game, 10 * 20);
+    let mode = game.survival().unwrap();
+    assert_eq!(mode.fertilizer_amount(VAT), Some(0));
+    let partial = WHEAT.map(|at| mode.fertilizer_dose(at).0);
+    assert!(partial.iter().all(|received| (1..100).contains(received)));
+    assert_eq!(partial.into_iter().sum::<u16>(), 100);
+    println!(
+        "Remaining 1 portion split over four replanted wheat cells in hundredths: {partial:?}"
+    );
+    finish_batch(&mut game);
+    stand_over(&mut game, WHEAT[0]);
+    advance(&mut game, 21 * 20);
+    let mode = game.survival().unwrap();
+    assert_eq!(mode.fertilizer_amount(VAT), Some(700));
+    for field in WHEAT {
+        assert_eq!(mode.fertilizer_dose(field).0, 100);
+    }
+    assert!(BERRIES.iter().all(|&at| mode.fertilizer_dose(at).0 == 0));
+    assert!(mode.is_alive());
+    assert_eq!(count(&game, Item::Seeds), 18);
+    assert_eq!(count(&game, Item::Wheat), wheat + next_wheat);
+    assert_eq!(count(&game, Item::Strawberry), fruit);
+    assert_eq!(count(&game, Item::LongStraw), 0);
+    assert_eq!(count(&game, Item::RawCompost), 0);
+    println!(
+        "Clear-water first wheat at {} ticks ({wheat} grain), replanted at {}, first mother liquid at {}. Second wheat + berries at {} ticks ({next_wheat} grain + {fruit} berries).",
+        first - planted,
+        resown - planted,
+        mixed - planted,
+        second - planted
+    );
+    println!(
+        "At 5%, 20 x 9 delivered portions = 171 water + 9 mother liquid; 5 s valve cutoff with SQLite restart. All nine supplied {} ticks before harvest.",
+        second - served
+    );
+    println!(
+        "Recycled 8 straw into 2 batches with 20 fresh water; delivered 9 + 4 portions, 7 left in the vat."
+    );
+}

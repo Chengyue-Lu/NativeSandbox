@@ -23,6 +23,8 @@ mod handoff;
 mod livestock_goods;
 #[path = "survival_route/milling.rs"]
 mod milling;
+#[path = "survival_route/mixed_farm.rs"]
+mod mixed_farm;
 #[path = "survival_route/winnowing.rs"]
 mod winnowing;
 #[path = "survival_route/workshop_shelter.rs"]
