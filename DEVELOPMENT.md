@@ -54,6 +54,8 @@ python -X utf8 tools/pressure/run.py --help
 
 用隔离的测试实例复现输入与动作，避免向桌面全局发送按键。新存档、回放和帧时间记录归入本 worktree 的 `worlds/`、`target/` 或 `artifacts/runs/`。单次压力测试记录视距、内存上限、采样时段以及帧时间和模拟 Tick 两类结果。
 
+运行性能的同场 A/B 使用 [runtime.py](tools/pressure/runtime.py)。脚本创建新夹具，交替启动两个 Release 客户端，保存重开并比较权威数据。默认有 15 秒预热、60 秒采样和三轮对照，按需开启 GPU 时间戳。分配诊断使用独立的 `--features allocation-profile` 构建。 [运行性能审计、指标与命令](docs/runtime-performance.md)
+
 ## 字体和参考资源
 
 界面文本与数字由 [字形图集](engine/client/src/font.rs) 统一绘制。拉丁文字和数量用 DejaVu Sans 常规与粗体，中文用内嵌的 Sandbox Catalog Sans。验收图、图表和字幕也从 [项目字体目录](../MC_Pixel_Studio/assets/engine) 取字。字体变更和许可一起评审。正式资源、内置回退与字体均从上一级项目的 [MC_Pixel_Studio/assets](../MC_Pixel_Studio/assets/README.md) 读取，构建时固定嵌入。开发时可用 `--resource-pack 26.3` 加载固定的 26.3 参考档案或兼容 ZIP。外部字体资源包、机器上的系统字体和临时下载的字体不进入界面或验收流程。
