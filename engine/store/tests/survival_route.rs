@@ -19,6 +19,8 @@ use engine_store::WorldStore;
 mod carrying;
 #[path = "survival_route/fertilizer.rs"]
 mod fertilizer;
+#[path = "survival_route/forestry.rs"]
+mod forestry;
 #[path = "survival_route/handoff.rs"]
 mod handoff;
 #[path = "survival_route/livestock_goods.rs"]
