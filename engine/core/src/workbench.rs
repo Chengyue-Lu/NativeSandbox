@@ -483,7 +483,7 @@ impl BenchWork {
         };
         let cup_return = if recipe_byproduct(result) == Some(Item::Cup) {
             let filled_cup = if result.item == Item::StrawberryPastryDough {
-                Ingredient::One(Item::PeanutOil)
+                COOKING_OIL
             } else {
                 WOODEN_WATER_CUP
             };
@@ -1074,6 +1074,7 @@ impl GridRecipe {
             b'%' => Ingredient::Any(&[Item::CrudeStoneTool, Item::StoneAxe]),
             b'!' => Ingredient::One(Item::StoneKnife),
             b'd' => Ingredient::One(Item::DryGrass),
+            b't' => Ingredient::Any(&[Item::Lumber, Item::LongStraw]),
             b'p' => Ingredient::One(Item::Lumber),
             b' ' => return None,
             _ => unreachable!("unrecognized recipe symbol"),
@@ -1410,6 +1411,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
     ]
 };
 
+const COOKING_OIL: Ingredient = Ingredient::Any(&[Item::PeanutOil, Item::RenderedAnimalOil]);
 const STAPLES: Ingredient = Ingredient::Any(&[Item::BakedPotato, Item::Flatbread]);
 const GARDEN: Ingredient = Ingredient::Any(&[
     Item::Carrot,
@@ -1436,7 +1438,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::WheatDough),
             Ingredient::One(Item::Strawberry),
             Ingredient::One(Item::RawSugar),
-            Ingredient::One(Item::PeanutOil),
+            COOKING_OIL,
         ],
         output: Stack::new(Item::StrawberryPastryDough, 1),
     },
@@ -1501,7 +1503,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
         1,
     ),
     sample(
-        &[b"ppp", b"#&#", b"p&p"],
+        &[b"ttt", b"#&#", b"p&p"],
         Item::StrippedLog,
         Item::WorkshopShelter,
         1,
@@ -1701,6 +1703,9 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         let worksite = requires_advanced_bench(rule.output.item).then_some(Item::AdvancedWorkbench);
         let mut entry = guide::grid_entry("Crafting", grid, rule.output, worksite, duration);
         entry.method = guide::Method::Crafting;
+        if stone_age && rule.output.item == Item::WorkshopShelter {
+            entry.note = "棚顶三格可用木材或长秆。下方支架仍需去皮木段、木材和草绳。";
+        }
         if stone_age && rule.output.item == Item::Stick {
             entry.note = "加工一块木材得到两根同树种木棍。工具保留，完工耗一点耐久。";
         }
@@ -2007,7 +2012,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                     "在厨台用细麦粉和一杯水揉面，完工后空杯留在原格。将面团送砖炉烘烤。"
                 }
                 Item::StrawberryPastryDough => {
-                    "把小麦面团、草莓、粗糖和花生油送厨台备料。使用油后空杯留在原格，点心坯送砖炉。"
+                    "在厨台用小麦面团、草莓、粗糖和一杯花生油或炼好的动物油备料。空杯留在原格，点心坯送砖炉。"
                 }
                 _ => "在厨台配好熟主食、蔬果和熟荤菜。豆麦粥可以带原碗入菜。吃完家常饭后收回木碗。",
             };

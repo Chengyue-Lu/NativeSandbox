@@ -24,7 +24,8 @@ fn an_independent_workshop_shelter_places_as_one_body_and_stays_passable() {
     scene.sections.insert(bench.split().0, blocks);
     let mut game = Game::restore(scene).unwrap();
     for (item, count) in [
-        (Item::Lumber, 5),
+        (Item::Lumber, 2),
+        (Item::LongStraw, 3),
         (Item::GrassCord, 2),
         (Item::StrippedLog, 2),
         (Item::StoneAxe, 1),
@@ -69,6 +70,8 @@ fn an_independent_workshop_shelter_places_as_one_body_and_stays_passable() {
         "Workbench output taken",
     );
 
+    assert_eq!(count(&game, Item::LongStraw), 0);
+    assert_eq!(count(&game, Item::Lumber), 0);
     let place_stance = |game: &mut Game| {
         let mut scene = game.snapshot();
         scene.player.feet = [8.5, 2.5, 7.5];

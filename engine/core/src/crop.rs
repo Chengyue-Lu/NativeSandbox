@@ -361,11 +361,12 @@ impl Harvest {
         } else {
             low + extra + u16::from(line.abundant)
         };
-        let fertilized = ((roll >> 32) as u16) % 800 < fertilizer_chance(dose);
+        let fertilized =
+            u32::from((roll >> 32) as u16) * 800 < u32::from(fertilizer_chance(dose)) * 65536;
         let residue = line
             .crop
             .harvest_residue()
-            .is_some_and(|(_, chance)| (roll >> 48) % 100 < u64::from(chance));
+            .is_some_and(|(_, chance)| (roll >> 48) * 100 < u64::from(chance) * 65536);
         Self {
             units: base + u16::from(fertilized),
             degraded,

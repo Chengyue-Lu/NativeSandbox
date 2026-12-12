@@ -53,6 +53,7 @@ fn grow_nine_plants(line: SeedLine) -> Game {
     let mut mode = serde_json::to_value(snapshot.survival.take().unwrap()).unwrap();
     mode["inventory"]["slots"][9] = json!(Stack::seeds(line, 9));
     mode["inventory"]["slots"][10] = json!(Stack::new(Item::StoneScythe, 1));
+    mode["inventory"]["slots"][12] = json!(Stack::new(Item::Hoe, 1));
     if line.abundant {
         // Start with a full supply circuit and unplanted soil. Only actual pulses can fertilize it.
         let tank = BlockPosition([2, 5, 6]);
@@ -109,7 +110,12 @@ fn grow_nine_plants(line: SeedLine) -> Game {
     );
     assert_eq!(count(&game, Item::Seeds), 0);
     assert!(field().all(|at| game.world().block(at) == Some(CROP)));
-    advance(&mut game, 6_000);
+    for _ in 0..6_000 {
+        if field().all(|at| game.world().block(at) == Some(RIPE_CROP)) {
+            break;
+        }
+        advance(&mut game, 1);
+    }
     assert!(field().all(|at| game.world().block(at) == Some(RIPE_CROP)));
     if line.abundant {
         let mode = game.survival().unwrap();
@@ -255,6 +261,29 @@ fn wheat_harvest_conserves_each_plant_across_pull_stubble_and_both_threshers() {
         check_grain_seed_straw(&pulled, line, total);
         if line.abundant {
             assert!(each.contains(&5));
+            let mut selected = store.load().unwrap().unwrap();
+            aim_at(&mut selected, CENTER.0);
+            let hoe = slot(&selected, Item::Hoe);
+            action(
+                &mut selected,
+                SurvivalAction::Load(hoe),
+                "Selected seeds - move close to pick up",
+            );
+            assert_eq!(selected.world().block(CENTER), Some(AIR));
+            let mode = selected.survival().unwrap();
+            assert_eq!(mode.fertilizer_application(soil(CENTER)), (0, 0));
+            assert!(
+                field()
+                    .filter(|&at| at != CENTER)
+                    .all(|at| mode.fertilizer_dose(soil(at)).0 == 400)
+            );
+            assert_eq!(
+                mode.drops()
+                    .iter()
+                    .filter(|drop| drop.stack.item == Item::Seeds)
+                    .count(),
+                1
+            );
         } else {
             let mut watered = store.load().unwrap().unwrap();
             for at in field() {

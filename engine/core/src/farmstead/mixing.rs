@@ -265,6 +265,9 @@ impl Mixer {
         if self.active {
             return Err("搅拌工单完成后才能切换");
         }
+        if self.product.is_some() || self.mother != 0 {
+            return Err("先取出固体成品或排空机内母液");
+        }
         self.order = match self.order {
             MixOrder::Fertilizer => MixOrder::CommonBrick,
             MixOrder::CommonBrick => MixOrder::RefractoryBrick,

@@ -8438,7 +8438,7 @@ impl Survival {
         if crop.line.crop.planting_item() != Item::Seeds {
             return Err("Use cane stems for planting");
         }
-        if tick.saturating_sub(crop.planted_at) < WORLD_DAY_TICKS / 4 {
+        if crop.age != crop.line.crop.grow_ticks() {
             return Err("Wait until the crop is ready for seed selection");
         }
         let [x, y, z] = position.0;
@@ -11140,22 +11140,16 @@ mod tests {
             .unwrap();
         assert_eq!(world.block(root), Some(crate::content::SOYBEAN_CROP));
         assert_eq!(survival.crops[0].line, line);
-        survival.crops[0].age = CropKind::Soybean.grow_ticks();
-        assert_eq!(survival.crops[0].harvest(false)[1].seed_line(), Some(line));
         assert_eq!(survival.inventory.deposit(Stack::new(Item::Hoe, 1)), 0);
         assert!(
             survival
                 .select_crop(HeldSlot::Bag(0), root, 26, &mut world, &mut changed)
                 .is_err()
         );
+        survival.crops[0].age = CropKind::Soybean.grow_ticks();
+        assert_eq!(survival.crops[0].harvest(false)[1].seed_line(), Some(line));
         survival
-            .select_crop(
-                HeldSlot::Bag(0),
-                root,
-                25 + WORLD_DAY_TICKS / 4,
-                &mut world,
-                &mut changed,
-            )
+            .select_crop(HeldSlot::Bag(0), root, 27, &mut world, &mut changed)
             .unwrap();
         assert_eq!(world.block(root), Some(AIR));
         let selected = survival.drops.last().unwrap().stack.seed_line().unwrap();
@@ -12128,6 +12122,84 @@ mod tests {
             assert_eq!(mode.crops[0].age, GROW_TICKS);
             assert_eq!(world.block(plant), Some(crate::content::RIPE_CROP));
         }
+    }
+
+    #[test]
+    fn late_hand_watering_changes_the_maturity_sample_but_cannot_reroll_ripe_wheat() {
+        let player = crate::Game::courtyard().player();
+        let patch: Vec<_> = (4..12)
+            .flat_map(|x| (4..12).map(move |z| BlockPosition([x, 2, z])))
+            .collect();
+        // Hold the soil moisture at the tested levels so only the time
+        // of watering changes. The normal crop clock and hand action run.
+        let simulate = |initial_moisture, water_at| {
+            let mut world = World::new([patch[0].split().0]);
+            let mut mode = Survival::new(1122);
+            mode.begin_stone_age();
+            let mut changed = BTreeSet::new();
+            for &position in &patch {
+                mode.crops.push(Crop::new(position, SeedLine::default(), 0));
+                world
+                    .apply(&[
+                        BlockEdit {
+                            position: offset(position, -1).unwrap(),
+                            state: farmland_state(initial_moisture, false),
+                        },
+                        BlockEdit {
+                            position,
+                            state: CROP,
+                        },
+                    ])
+                    .unwrap();
+            }
+            let mut ripe = None;
+            let mut sounds = Vec::new();
+            for tick in 0..=3000 {
+                if water_at == Some(tick) {
+                    for &position in &patch {
+                        *mode.inventory.slot_mut(0).unwrap() = Some(Stack::new(Item::WaterCup, 1));
+                        let hit = RayHit {
+                            block: position,
+                            face: [0, 1, 0],
+                            selection: [[0.0; 3], [1.0; 3]],
+                        };
+                        assert_eq!(
+                            mode.interact(
+                                HeldSlot::Bag(0),
+                                hit,
+                                tick,
+                                &mut world,
+                                &mut changed,
+                                &mut sounds
+                            ),
+                            Ok("已浇湿耕地")
+                        );
+                        assert_eq!(mode.inventory.held(0).unwrap().item, Item::Cup);
+                    }
+                }
+                mode.tick(tick, player, &mut world, &mut changed);
+                if mode.crops[0].harvest.is_some() {
+                    ripe.get_or_insert(tick + 1);
+                }
+            }
+            let grain: Vec<_> = mode
+                .crops
+                .iter()
+                .map(|crop| crop.harvest.unwrap().units)
+                .collect();
+            let three = grain.iter().filter(|&&n| n == 3).count();
+            let elapsed = ripe.unwrap();
+            println!(
+                "64 wheat plots, initial moisture {initial_moisture}, hand water {water_at:?}, mature in {elapsed} ticks, {three} upper yields"
+            );
+            (elapsed, grain)
+        };
+        let (irrigated, _) = simulate(6, None);
+        let (hand, _) = simulate(4, Some(2980));
+        let (ordinary, plain) = simulate(4, None);
+        let (late, watered) = simulate(4, Some(3000));
+        assert_eq!((irrigated, hand, ordinary, late), (2728, 2999, 3000, 3000));
+        assert_eq!(plain, watered);
     }
 
     #[test]

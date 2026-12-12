@@ -2667,9 +2667,8 @@ struct SheafYield {
 impl SheafYield {
     const STANDARD: Self = Self { grain: 1, seeds: 2 };
 
-    fn valid(self) -> bool {
-        (1..=CropKind::Wheat.yield_range()[1] + 2).contains(&self.grain)
-            && (1..=2).contains(&self.seeds)
+    fn valid(self, line: SeedLine) -> bool {
+        (1..=line.max_yield(self.seeds == 1)).contains(&self.grain) && (1..=2).contains(&self.seeds)
     }
 }
 
@@ -3103,10 +3102,10 @@ impl Stack {
                     && ((self.item == Item::Seeds && line.crop.planting_item() == Item::Seeds)
                         || self.item.produce_line_crop() == Some(line.crop))
             })
-            && self
-                .attributes
-                .sheaf_yield
-                .is_none_or(|yield_| self.item == Item::WheatSheaf && yield_.valid())
+            && self.attributes.sheaf_yield.is_none_or(|yield_| {
+                self.item == Item::WheatSheaf
+                    && self.produce_line().is_some_and(|line| yield_.valid(line))
+            })
             && (self.storage_id().is_none()
                 || matches!(self.item, Item::SeedBag | Item::MealBox | Item::GrainSack))
             && (self.attributes.notebook_id.is_none() || self.item == Item::PaperAndPen)

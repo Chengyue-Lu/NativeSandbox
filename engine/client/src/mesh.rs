@@ -5661,11 +5661,18 @@ mod tests {
         let section = SectionPosition::new([0, 0, 0]).unwrap();
         let bounds =
             engine_core::WorldBounds::new(BlockPosition([0; 3]), BlockPosition([15; 3])).unwrap();
-        let world = World::<DenseSection>::with_bounds(bounds, [section]).unwrap();
-        let sky = lighting::sky_columns(&world, None, [0, 0])[0];
+        let mut sim = engine_core::Simulation::new(
+            World::<DenseSection>::with_bounds(bounds, [section]).unwrap(),
+        );
         for (canonical, state) in [
             (content::LARGE_GRAIN_JAR, content::LARGE_GRAIN_JAR),
             (content::LARGE_GRAIN_JAR, content::LARGE_GRAIN_JAR_OPEN),
+            (content::WATER_MILL, content::WATER_MILL_Z),
+            (content::WOODEN_WATER_PIPE, content::WOODEN_WATER_PIPE_Y),
+            (content::GRAIN_CABINET, content::GRAIN_CABINET_WEST),
+            (content::DRYING_RACK, content::DRYING_RACK),
+            (content::CELLAR_SHELF, content::CELLAR_SHELF),
+            (content::ADVANCED_WORKBENCH, content::ADVANCED_WORKBENCH),
             (content::WOODEN_LOOM, content::WOODEN_LOOM),
             (content::WOODEN_PRESS, content::WOODEN_PRESS + 1),
             (
@@ -5673,6 +5680,14 @@ mod tests {
                 content::WOODEN_PRESS_FILTERED_WEST,
             ),
         ] {
+            sim.step(&[engine_core::BlockEdit {
+                position: BlockPosition([3; 3]),
+                state,
+            }])
+            .unwrap();
+            let columns = lighting::sky_columns(sim.world(), None, [0, 0]);
+            let mut sky = vec![columns[0]; (EDGE * EDGE) as usize];
+            sky[((PADDING + 3) * (EDGE + 1)) as usize] = columns[(3 + 3 * SECTION_EDGE) as usize];
             let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
             cells[Halo::linearize([PADDING + 3; 3]) as usize] = Cell(Some(state));
             let vertices = build_vertices(&Job {
@@ -5691,19 +5706,23 @@ mod tests {
                     section: 0,
                     resources: 0,
                 },
-                sky: vec![sky; (EDGE * EDGE) as usize],
+                sky,
                 world_bounds: Some(bounds),
                 cells,
             });
-            let normal = if content::is_large_grain_jar(canonical) {
-                [0, 0, 1]
-            } else {
-                [0, 1, 0]
-            };
+            let normal =
+                if content::is_large_grain_jar(canonical) || canonical == content::DRYING_RACK {
+                    [0, 0, 1]
+                } else {
+                    [0, 1, 0]
+                };
             let layer = surface_layer(canonical, normal, false);
             let model: Vec<_> = vertices.iter().filter(|v| v.layer == layer).collect();
             assert!(!model.is_empty(), "visual for state {state}");
-            assert!(model.iter().all(|v| v.light_levels & (63 << 6) != 0));
+            assert!(
+                model.iter().all(|v| v.light_levels & (63 << 6) != 0),
+                "unlit faces on {state}"
+            );
         }
     }
 
