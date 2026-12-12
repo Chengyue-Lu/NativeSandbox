@@ -1811,10 +1811,10 @@ mod tests {
         let add = |fire: &mut Campfire, item| {
             fire.use_item(Some(Stack::new(item, 1))).unwrap();
         };
-        for item in [Item::Bark, Item::FireDrill, Item::CookingRack] {
+        for item in [Item::Log, Item::Bark, Item::FireDrill, Item::CookingRack] {
             add(&mut fire, item);
         }
-        let initial = PILE_STICKS * SECONDS_PER_FUEL_UNIT;
+        let initial = (PILE_STICKS + LOG_UNITS) * SECONDS_PER_FUEL_UNIT;
         let burn = |fire: &mut Campfire, through: u16, after: u16| {
             for seconds in (after + 1..=through).rev() {
                 let mut view = crate::inspection::BlockInspection {
@@ -1858,12 +1858,13 @@ mod tests {
         assert_eq!(fire.view().progress, Some(10.0 / f32::from(ROAST_SECONDS)));
         fire.tick_second(false);
         add(&mut fire, Item::Stick);
+        add(&mut fire, Item::Stick);
         add(&mut fire, Item::Bark);
         add(&mut fire, Item::FireDrill);
         burn(
             &mut fire,
-            SECONDS_PER_FUEL_UNIT,
-            SECONDS_PER_FUEL_UNIT - (ROAST_SECONDS - 10),
+            2 * SECONDS_PER_FUEL_UNIT,
+            2 * SECONDS_PER_FUEL_UNIT - (ROAST_SECONDS - 10),
         );
         assert_eq!(fire.grilled_food(), Some(Item::RoastedFishFillet));
     }

@@ -1046,6 +1046,79 @@ mod tests {
     }
 
     #[test]
+    fn roots_use_clean_water_take_four_at_most_and_rotate_partial_supply() {
+        let mut world = level_world();
+        let tank = BlockPosition([3, 4, 5]);
+        let valve = BlockPosition([4, 4, 5]);
+        let outlet = BlockPosition([5, 4, 5]);
+        let trees = BTreeSet::from([
+            BlockPosition([4, 5, 4]),
+            BlockPosition([4, 5, 6]),
+            BlockPosition([5, 5, 6]),
+            BlockPosition([6, 5, 5]),
+            BlockPosition([7, 5, 7]),
+        ]);
+        world
+            .apply(&[
+                BlockEdit {
+                    position: tank,
+                    state: WOODEN_WATER_TANK,
+                },
+                BlockEdit {
+                    position: valve,
+                    state: WOODEN_WATER_VALVE_OPEN,
+                },
+                BlockEdit {
+                    position: outlet,
+                    state: crate::content::ROOT_WATER_OUTLET,
+                },
+            ])
+            .unwrap();
+        let mut net = Irrigation::default();
+        net.place_tank(tank);
+        let mut troughs = Troughs::default();
+        let mut mixes = Mixing::default();
+        net.tank_mut(tank).unwrap().amount = 10;
+        let full = net.pulse_worksites(
+            &world,
+            &mut troughs,
+            &mut mixes,
+            BTreeMap::new(),
+            trees.clone(),
+            0,
+        );
+        assert!(full.field.is_none());
+        assert!(full.fertilized.is_none());
+        assert_eq!(net.watered_roots.len(), 4);
+        assert_eq!(net.tank(tank).unwrap().amount, 6);
+        let mut selected = BTreeSet::new();
+        for step in 0..4 {
+            net.tank_mut(tank).unwrap().amount = 1;
+            net.pulse_worksites(
+                &world,
+                &mut troughs,
+                &mut mixes,
+                BTreeMap::new(),
+                trees.clone(),
+                step,
+            );
+            assert_eq!(net.watered_roots.len(), 1);
+            selected.extend(net.watered_roots.iter().copied());
+        }
+        assert_eq!(selected.len(), 4);
+        world
+            .apply(&[BlockEdit {
+                position: valve,
+                state: WOODEN_WATER_VALVE,
+            }])
+            .unwrap();
+        net.tank_mut(tank).unwrap().amount = 10;
+        net.pulse_worksites(&world, &mut troughs, &mut mixes, BTreeMap::new(), trees, 5);
+        assert!(net.watered_roots.is_empty());
+        assert_eq!(net.tank(tank).unwrap().amount, 10);
+    }
+
+    #[test]
     fn pipe_topology_stays_cached_across_soil_edits_and_rebuilds_at_a_valve() {
         let mut world = level_world();
         let tank = BlockPosition([6, 4, 6]);

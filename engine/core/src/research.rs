@@ -384,3 +384,81 @@ impl Notebook {
 pub fn available(mask: Option<u16>, project: Project) -> bool {
     mask.is_none_or(|mask| Notebook::allows(mask, project))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AIR, BlockEdit, SectionPosition, content::BREEDING_TABLE};
+
+    #[test]
+    fn research_moves_from_observation_to_completion_without_double_spending() {
+        let desk = BlockPosition([4, 2, 4]);
+        let other = BlockPosition([8, 2, 4]);
+        let mut world = World::new([SectionPosition::new([0; 3]).unwrap()]);
+        world
+            .apply(&[
+                BlockEdit {
+                    position: desk,
+                    state: BREEDING_TABLE,
+                },
+                BlockEdit {
+                    position: other,
+                    state: BREEDING_TABLE,
+                },
+            ])
+            .unwrap();
+        let mut book = Notebook::default();
+        let mut inventory = Inventory::default();
+        assert!(
+            book.start(Project::Waterwheel, desk, 0, &mut inventory)
+                .is_err()
+        );
+        assert!(book.record(Observation::FlowingWater));
+        assert!(!book.record(Observation::FlowingWater));
+        assert!(
+            book.start(Project::Waterwheel, desk, 0, &mut inventory)
+                .is_err()
+        );
+        for (item, count) in [(Item::Lumber, 2), (Item::Stick, 2), (Item::PaperAndPen, 1)] {
+            assert_eq!(inventory.deposit(Stack::new(item, count)), 0);
+        }
+        assert!(
+            book.start(Project::Waterwheel, desk, 0, &mut inventory)
+                .is_ok()
+        );
+        assert!(
+            book.start(Project::Waterwheel, other, 1, &mut inventory)
+                .is_err()
+        );
+        world
+            .apply(&[BlockEdit {
+                position: desk,
+                state: AIR,
+            }])
+            .unwrap();
+        assert!(!book.advance(&world, 800));
+        assert_eq!(
+            book.status(Project::Waterwheel, 900),
+            Status::Paused { seconds: 80 }
+        );
+        assert!(book.valid(&world, 3_000));
+        assert_eq!(
+            book.start(Project::Waterwheel, other, 3_000, &mut inventory),
+            Ok("已继续研究")
+        );
+        assert!(!book.advance(&world, 4599));
+        assert!(book.advance(&world, 4600));
+        assert_eq!(book.status(Project::Waterwheel, 4600), Status::Complete);
+        assert_eq!(
+            inventory
+                .slots()
+                .iter()
+                .flatten()
+                .map(|stack| stack.item)
+                .collect::<Vec<_>>(),
+            [Item::PaperAndPen]
+        );
+        assert!(available(Some(book.completed()), Project::Waterwheel));
+        assert!(!available(Some(book.completed()), Project::FlourMill));
+    }
+}

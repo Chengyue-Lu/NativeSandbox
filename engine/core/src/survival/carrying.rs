@@ -86,7 +86,7 @@ impl CarryLoad {
         use Item::*;
         let quantity = u32::from(stack.count) * if reduced { 1 } else { 2 };
         match stack.item {
-            Log | BirchLog | StrippedLog | StrippedBirchLog => self.timber += 6 * quantity,
+            item if item.is_log() => self.timber += 6 * quantity,
             Coal | IronOre | NativeCopper | Iron | CopperIngot | GoldIngot => {
                 self.minerals += 6 * quantity
             }
