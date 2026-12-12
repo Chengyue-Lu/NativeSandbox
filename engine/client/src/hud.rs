@@ -2525,7 +2525,7 @@ pub(crate) fn pause_screen(
     let help = match menu.page {
         crate::pause::Page::Pause => (menu.selected == crate::pause::CHEATS_ROW
             && world.catalog_cheats.is_some())
-        .then(|| "开启后可在背包右侧的物品图鉴领取物品".into()),
+        .then(|| "开启后，在图鉴物品上按 Shift + 左键领取 1 件".into()),
         crate::pause::Page::Video => Some("左右键调整，Enter 选择".into()),
         crate::pause::Page::Audio => Some("拖动滑块或用左右键调整".into()),
         crate::pause::Page::Bindings(keys) => Some(keys.prompt()),
@@ -3140,13 +3140,25 @@ impl Canvas {
                 .find(|entry| entry.item == item)
         {
             let english = item.label();
-            let w = self.text_width(entry.name).max(self.text_width(english)) + 8.0 * s;
-            let h = 24.0 * s;
+            let quick = authorized.then(|| match state.quick_grant_feedback(item) {
+                Some((label, true)) => (label, ACTIVE),
+                Some((label, false)) => (label, [1.0, 0.56, 0.39, 1.0]),
+                None => ("Shift + 左键领取 1 件", MUTED),
+            });
+            let w = self
+                .text_width(entry.name)
+                .max(self.text_width(english))
+                .max(quick.map_or(0.0, |(label, _)| self.text_width(label)))
+                + 8.0 * s;
+            let h = if quick.is_some() { 34.0 * s } else { 24.0 * s };
             let x = (pos.x as f32 + 9.0 * s).min(self.size[0] - w - s);
             let y = (pos.y as f32 + 10.0 * s).min(self.size[1] - h - s);
             self.soft_rect([x, y, w, h], 2.0 * s, guide_theme::RECESS);
             self.text(x + 4.0 * s, y + 3.0 * s, entry.name, TEXT);
             self.text(x + 4.0 * s, y + 13.0 * s, english, MUTED);
+            if let Some((label, color)) = quick {
+                self.text(x + 4.0 * s, y + 23.0 * s, label, color);
+            }
         }
         self.scale = old_scale;
     }

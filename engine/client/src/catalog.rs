@@ -281,6 +281,16 @@ pub(crate) struct Grant {
     pub remaining: Option<u16>,
 }
 
+impl Grant {
+    fn one(item: Item) -> Self {
+        Self {
+            item,
+            count: 1,
+            remaining: None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Catalog {
     page: Page,
@@ -582,7 +592,9 @@ impl Catalog {
                 }
             }
         }
-        if let Some((label, success)) = self.feedback {
+        if matches!(self.page, Page::Details(_) | Page::Customize(_))
+            && let Some((label, success)) = self.feedback
+        {
             let y = if w < 95.0 {
                 202.0
             } else if matches!(self.page, Page::Customize(_)) {
@@ -603,6 +615,7 @@ impl Catalog {
         &mut self,
         p: Placement,
         authorized: bool,
+        quick: bool,
         origin: PhysicalPosition<f64>,
         cursor: PhysicalPosition<f64>,
     ) -> bool {
@@ -613,12 +626,25 @@ impl Catalog {
             .find(|widget| contains(widget.rect, cursor))
             .filter(|widget| contains(widget.rect, origin))
             .and_then(Widget::target);
-        if let Some(target) = target {
-            self.activate(target);
-            true
+        let Some(target) = target else {
+            return false;
+        };
+        if authorized
+            && quick
+            && let Target::Item(item) = target
+        {
+            self.focus = Some(target);
+            self.composition.clear();
+            self.queue(Grant::one(item));
         } else {
-            false
+            self.activate(target);
         }
+        true
+    }
+
+    pub(crate) fn quick_grant_feedback(&self, item: Item) -> Option<(&'static str, bool)> {
+        self.feedback
+            .filter(|_| self.focus == Some(Target::Item(item)))
     }
 
     pub(crate) fn item_at(
@@ -717,6 +743,7 @@ impl Catalog {
                 self.focus = Some(Target::Categories);
             }
             Target::Item(item) => {
+                self.feedback = None;
                 self.pending_lookup = Some(item);
             }
             Target::Inspect(item) => {
@@ -739,11 +766,7 @@ impl Catalog {
             }
             Target::Give => {
                 if let Page::Details(item) = self.page {
-                    self.queue(Grant {
-                        item,
-                        count: 1,
-                        remaining: None,
-                    });
+                    self.queue(Grant::one(item));
                 }
             }
             Target::Confirm => {
@@ -1066,7 +1089,7 @@ mod tests {
             .unwrap()
             .rect;
         let cursor = PhysicalPosition::new((x + w / 2.0).into(), (y + h / 2.0).into());
-        assert!(state.click(placement, authorized, cursor, cursor));
+        assert!(state.click(placement, authorized, false, cursor, cursor));
     }
 
     #[test]
@@ -1193,10 +1216,48 @@ mod tests {
                 PhysicalPosition::new(f64::from(x + w * 0.5), f64::from(y + h * 0.5))
             })
             .collect();
-        assert!(!catalog.click(layout, false, first_two[0], first_two[1]));
+        assert!(!catalog.click(layout, false, false, first_two[0], first_two[1]));
+        assert!(!catalog.click(layout, true, true, first_two[0], first_two[1]));
+        assert!(catalog.pending.is_none());
         assert!(catalog.pending_lookup.is_none());
-        assert!(catalog.click(layout, false, first_two[1], first_two[1]));
+        assert!(catalog.click(layout, false, false, first_two[1], first_two[1]));
         assert!(catalog.pending_lookup.is_some());
+    }
+
+    #[test]
+    fn shift_click_grants_one_default_item_without_navigating_when_authorized() {
+        let layout = Placement::new([960.0, 640.0], 2.0);
+        let mut catalog = Catalog::default();
+        catalog.search.set("石镐".into());
+        let [x, y, w, h] = catalog
+            .view(layout, true)
+            .widgets
+            .iter()
+            .find(|widget| widget.target() == Some(Target::Item(Item::StonePick)))
+            .unwrap()
+            .rect;
+        let cursor = PhysicalPosition::new(f64::from(x + w * 0.5), f64::from(y + h * 0.5));
+
+        for (authorized, quick) in [(false, true), (true, false)] {
+            assert!(catalog.click(layout, authorized, quick, cursor, cursor));
+            assert!(catalog.pending.is_none());
+            assert_eq!(catalog.pending_lookup.take(), Some(Item::StonePick));
+        }
+        assert!(catalog.click(layout, true, true, cursor, cursor));
+        let grant = catalog.pending.take().unwrap();
+        assert_eq!(
+            (grant.item, grant.count, grant.remaining),
+            (Item::StonePick, 1, None)
+        );
+        assert!(catalog.pending_lookup.is_none());
+        assert!(matches!(catalog.page, Page::Browse));
+        assert_eq!(catalog.search.text, "石镐");
+        catalog.finish(Err("Inventory is full"));
+        assert_eq!(
+            catalog.quick_grant_feedback(Item::StonePick),
+            Some(("背包空间不足", false))
+        );
+        assert_eq!(catalog.quick_grant_feedback(Item::Lumber), None);
     }
 
     #[test]

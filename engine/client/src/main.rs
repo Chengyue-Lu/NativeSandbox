@@ -2946,7 +2946,13 @@ impl App {
                         self.lookup.open(item, hud::lookup::Tab::Uses);
                         self.button_sound();
                     }
-                } else if self.catalog.click(placement, authorized, origin, cursor) {
+                } else if self.catalog.click(
+                    placement,
+                    authorized,
+                    self.modifiers.shift_key(),
+                    origin,
+                    cursor,
+                ) {
                     self.open_catalog_lookup();
                     self.button_sound();
                 }
