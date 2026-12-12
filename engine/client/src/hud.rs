@@ -275,7 +275,7 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
             }
             ItemDetail::CropLine(line) => append_seed_observations(player, line, &mut facts),
             ItemDetail::SheafYield { grain, seeds } => {
-                facts.push(format!("每捆脱粒  麦粮 {grain} · 麦种 {seeds} · 长秆 1"));
+                facts.push(format!("每捆脱粒  麦粮 {grain}  麦种 {seeds}  长秆 1"));
             }
             ItemDetail::BrickKind(kind) => facts.push(format!("砖种 {}", kind.label())),
             ItemDetail::Drying { elapsed, total } => {
@@ -4377,10 +4377,10 @@ impl Canvas {
                         self.text(left, line_y + 13.0 * s, "待播种", ink);
                     }
                     if let Some(harvest) = trial.harvest {
-                        let fertilizer = harvest
-                            .conditions
-                            .fertilizer_dose
-                            .map_or_else(|| "肥未记".to_owned(), |dose| format!("肥 {dose}"));
+                        let fertilizer = harvest.conditions.fertilizer_dose.map_or_else(
+                            || "肥未记".to_owned(),
+                            |dose| format!("母液 {:.2}", f32::from(dose) / 100.0),
+                        );
                         self.text(
                             left,
                             line_y + 26.0 * s,

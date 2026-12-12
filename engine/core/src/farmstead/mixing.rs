@@ -20,7 +20,7 @@ const MIX_TICKS: u16 = 160;
 const MIX_CAPACITY: u16 = 100;
 pub(crate) const VAT_CAPACITY: u16 = 400;
 pub(crate) const LIQUID_UNIT: u16 = 100;
-const MIXED_LIMIT: u16 = 20 * LIQUID_UNIT;
+pub(crate) const MIXED_LIMIT: u16 = 20 * LIQUID_UNIT;
 pub(crate) const FULL_DOSE: u16 = 4 * LIQUID_UNIT;
 const VALVE_RATIOS: [u8; 4] = [0, 5, 10, 20];
 const INPUT_RESERVE: u8 = 4;
@@ -537,10 +537,17 @@ impl Mixing {
         !self.settings.is_empty()
     }
 
-    pub(crate) fn soil_dose(&self, soil: BlockPosition) -> u16 {
+    pub(crate) fn application(&self, soil: BlockPosition) -> (u16, u16) {
         self.doses
             .binary_search_by_key(&soil, |dose| dose.soil)
-            .map_or(0, |index| self.doses[index].received)
+            .map_or((0, 0), |index| {
+                let dose = self.doses[index];
+                (dose.received, dose.mixed)
+            })
+    }
+
+    pub(crate) fn soil_dose(&self, soil: BlockPosition) -> u16 {
+        self.application(soil).0
     }
 
     pub(crate) fn clear_dose(&mut self, soil: BlockPosition) {
@@ -560,10 +567,7 @@ impl Mixing {
         if percent == 0 || !crate::is_cultivated_crop(crop) || crate::is_ripe_crop(crop) {
             return None;
         }
-        let mixed = self
-            .doses
-            .binary_search_by_key(&soil, |dose| dose.soil)
-            .map_or(0, |index| self.doses[index].mixed);
+        let (_, mixed) = self.application(soil);
         let dilution = LIQUID_UNIT / u16::from(percent);
         // A watered cell receives one unit per pulse. Any unmeterable remainder is clean water.
         let requested = (MIXED_LIMIT - mixed).min(LIQUID_UNIT) / dilution;
@@ -782,7 +786,8 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
             Part::one(Role::Product, Item::RawCompost, 1),
         ],
     );
-    compost.note = "把适用的余料逐份投入堆肥箱，完成后空手取用。";
+    compost.note =
+        "投入四份可混用的余料，完成后空手取原肥。整收麦稻可取长秆，留茬时可回收筛粉的麸皮。";
     compost.ticks = Some(COMPOST_TICKS as u16);
     entries.push(compost);
     let mut mother = Entry::from_rule(
@@ -879,7 +884,7 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
             Part::one(Role::Station, Item::WoodenSprinkler, 1),
         ],
     );
-    dose.note = "肥液缸接在阀门上游。空手蹲下右键切换 5%、10%、20% 和清水。生长期每格每茬最多兑肥 20 份，三档分别消耗 1、2、4 份母液。缺肥时补清水，换档只影响剩余额度。";
+    dose.note = "肥液缸接在阀门上游。空手蹲下右键切换 5%、10%、20% 和清水。生长期每格每茬最多兑肥 20 份，三档分别消耗 1、2、4 份母液。缺肥时补清水。每格实得 1、2、4 份母液时，分别有 50%、75%、100% 的机会额外收一份主产物。";
     entries.push(dose);
 }
 

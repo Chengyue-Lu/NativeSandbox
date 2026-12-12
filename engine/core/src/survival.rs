@@ -3754,6 +3754,11 @@ impl Survival {
         )
     }
 
+    /// Actual mother liquid and treated water, both in hundredths of a unit.
+    pub fn fertilizer_application(&self, soil: BlockPosition) -> (u16, u16) {
+        self.mixing.application(soil)
+    }
+
     pub fn compost_fills(&self) -> impl Iterator<Item = BlockPosition> + '_ {
         self.mixing.filled_composters().map(|bin| bin.at)
     }

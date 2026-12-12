@@ -508,13 +508,16 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             Some(at).filter(|_| content::is_farmland(state))
         };
         if let Some(soil) = soil {
-            let (applied, full) = mode.fertilizer_dose(soil);
+            let (applied, mixed) = mode.fertilizer_application(soil);
             if applied != 0 {
-                view.details.push(InspectionDetail::Ratio {
-                    label: "本茬有效施肥",
-                    current: u32::from(applied),
-                    maximum: u32::from(full),
-                });
+                use crate::farmstead::mixing::{LIQUID_UNIT, MIXED_LIMIT};
+                let volume = |amount| f32::from(amount) / f32::from(LIQUID_UNIT);
+                view.text(format!(
+                    "本茬母液 {:.2}  已兑肥 {:.2}/{}",
+                    volume(applied),
+                    volume(mixed),
+                    MIXED_LIMIT / LIQUID_UNIT
+                ));
             }
         }
     }

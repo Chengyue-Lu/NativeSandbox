@@ -232,9 +232,10 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     // The first pulses used 5%, the rest 20%. Only the unused
     // irrigation volume is still eligible after changing the ratio.
     assert_eq!(maximum, 400);
-    assert!(dose < maximum && dose > 300);
+    assert_eq!(dose, 370);
+    assert_eq!(mode.fertilizer_application(soil), (370, 2000));
     assert_eq!(mode.fertilizer_amount(vat), Some(1000 - dose));
-    assert_eq!(mode.fertilizer_dose(clear_soil).0, 0);
+    assert_eq!(mode.fertilizer_application(clear_soil), (0, 0));
     let moisture = |at| {
         reopened
             .world()
@@ -252,7 +253,10 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
         let grain = count(&reopened, Item::Wheat) - wheat;
         assert!(allowed.contains(&grain));
         assert_eq!(count(&reopened, Item::Seeds) - seeds, 2);
-        assert_eq!(reopened.survival().unwrap().fertilizer_dose(field).0, 0);
+        assert_eq!(
+            reopened.survival().unwrap().fertilizer_application(field),
+            (0, 0)
+        );
         println!("Mature wheat at {:?}: {grain} grain, 2 seeds", field.0);
     }
     println!("Same seed and soil moisture. Actual mother liquid in hundredths: 0 and {dose}");
