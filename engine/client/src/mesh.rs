@@ -1516,6 +1516,7 @@ fn add_special_geometry(
                             if state == content::WOODEN_WATER_VALVE {
                                 facing %= 2;
                             }
+                            let start = vertices.len();
                             vertices.extend(model.iter().map(|vertex| {
                                 let [mut x, mut y, z] = vertex.position;
                                 let upright_pipe = matches!(
@@ -1536,6 +1537,24 @@ fn add_special_geometry(
                                     ..*vertex
                                 }
                             }));
+                            if matches!(
+                                state,
+                                content::WOODEN_LOOM
+                                    | content::WOODEN_PRESS
+                                    | content::WOODEN_PRESS_FILTERED
+                            ) {
+                                // The hollow workstation's own cell blocks light for gameplay.
+                                // Its recessed faces receive light from the open working side.
+                                lit_models.push(LitModel {
+                                    vertices: start..vertices.len(),
+                                    cell: minimum,
+                                    lighting: ModelLighting::Recessed {
+                                        front: engine_core::HorizontalFacing::ALL[facing as usize]
+                                            .front(),
+                                        emission: 0,
+                                    },
+                                });
+                            }
                         }
                         content::CHICKEN_NEST | content::CHICKEN_NEST_WITH_EGG => {
                             static NEST: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -5202,6 +5221,49 @@ mod tests {
                 .iter()
                 .any(|v| v.light_levels == 1 << 20 && v.position == [low, 0.875, low])
         );
+    }
+
+    #[test]
+    fn textile_workstation_interiors_pick_up_outside_skylight() {
+        let section = SectionPosition::new([0, 0, 0]).unwrap();
+        let bounds =
+            engine_core::WorldBounds::new(BlockPosition([0; 3]), BlockPosition([15; 3])).unwrap();
+        let world = World::<DenseSection>::with_bounds(bounds, [section]).unwrap();
+        let sky = lighting::sky_columns(&world, None, [0, 0])[0];
+        for (canonical, state) in [
+            (content::WOODEN_LOOM, content::WOODEN_LOOM),
+            (content::WOODEN_PRESS, content::WOODEN_PRESS + 1),
+            (
+                content::WOODEN_PRESS_FILTERED,
+                content::WOODEN_PRESS_FILTERED_WEST,
+            ),
+        ] {
+            let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
+            cells[Halo::linearize([PADDING + 3; 3]) as usize] = Cell(Some(state));
+            let vertices = build_vertices(&Job {
+                finite_water: None,
+                queued: None,
+                lit_furnaces: BTreeSet::new(),
+                hopper_outlets: BTreeMap::new(),
+                crop_stages: BTreeMap::new(),
+                camp_rack: BTreeMap::new(),
+                pot_meals: BTreeMap::new(),
+                trough_contents: BTreeMap::new(),
+                mounted_items: Arc::default(),
+                section,
+                version: Version {
+                    section: 0,
+                    resources: 0,
+                },
+                sky: vec![sky; (EDGE * EDGE) as usize],
+                world_bounds: Some(bounds),
+                cells,
+            });
+            let layer = surface_layer(canonical, [0, 1, 0], false);
+            let model: Vec<_> = vertices.iter().filter(|v| v.layer == layer).collect();
+            assert!(!model.is_empty());
+            assert!(model.iter().all(|v| v.light_levels & (63 << 6) != 0));
+        }
     }
 
     #[test]
