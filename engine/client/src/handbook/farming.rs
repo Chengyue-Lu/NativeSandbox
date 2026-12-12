@@ -14,11 +14,11 @@ mod map;
 use cards::GROUPS;
 use map::{NODES, Node, NodeId, ROUTES, Route};
 
-pub(super) const START_CENTER: [f32; 2] = [-410.0, -196.0];
+pub(super) const START_CENTER: [f32; 2] = [-438.0, -20.0];
 const SIDE_ROUTE: [f32; 4] = [0.36, 0.60, 0.79, 1.0];
 
 struct Group {
-    glyph: &'static str,
+    name: &'static str,
     cards: &'static [Card],
 }
 
@@ -29,7 +29,7 @@ struct Card {
     steps: &'static str,
     frame: TaskFrame,
     proof: Proof,
-    item: Option<Item>,
+    items: &'static [Item],
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +47,7 @@ enum Proof {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pick {
     Card(NodeId),
+    Item(usize),
     Guide(Tab),
     Back,
 }
@@ -54,12 +55,17 @@ pub(crate) enum Pick {
 #[derive(Default)]
 pub(crate) struct View {
     card: Option<NodeId>,
+    selected_item: usize,
 }
 
 impl View {
     pub(crate) fn apply(&mut self, pick: Pick) {
         match pick {
-            Pick::Card(id) => self.card = Some(id),
+            Pick::Card(id) => {
+                self.card = Some(id);
+                self.selected_item = 0;
+            }
+            Pick::Item(index) => self.selected_item = index,
             Pick::Guide(_) => {}
             Pick::Back => self.card = None,
         }
@@ -71,6 +77,19 @@ impl View {
         }
         match key {
             KeyCode::Escape | KeyCode::Backspace => self.apply(Pick::Back),
+            KeyCode::ArrowLeft | KeyCode::ArrowRight => {
+                if let Some((card, _)) = self.selected_card()
+                    && !card.items.is_empty()
+                {
+                    let count = card.items.len();
+                    let step = if key == KeyCode::ArrowRight {
+                        1
+                    } else {
+                        count - 1
+                    };
+                    self.selected_item = (self.selected_item + step) % count;
+                }
+            }
             KeyCode::KeyR | KeyCode::KeyU | KeyCode::KeyL | KeyCode::F5 => return false,
             _ => {}
         }
@@ -87,7 +106,7 @@ impl View {
     }
 
     pub(crate) fn guide_target(&self, lookup: &Lookup, tab: Tab) -> Option<Item> {
-        let item = self.selected_card()?.0.item?;
+        let &item = self.selected_card()?.0.items.get(self.selected_item)?;
         lookup.has_entries(item, tab).then_some(item)
     }
 
@@ -101,9 +120,15 @@ impl View {
             if inside(layout.back(), cursor) || !inside(layout.detail, cursor) {
                 return Some(Pick::Back);
             }
+            let (card, _) = self.selected_card()?;
+            if let Some(index) =
+                (0..card.items.len()).find(|&index| inside(item_slot(layout, index), cursor))
+            {
+                return Some(Pick::Item(index));
+            }
             return [Tab::Obtain, Tab::Uses]
                 .into_iter()
-                .find(|&tab| inside(guide_button(layout, tab), cursor))
+                .find(|&tab| !card.items.is_empty() && inside(guide_button(layout, tab), cursor))
                 .map(Pick::Guide);
         }
         for (index, card) in graduation_cards().enumerate() {
@@ -120,7 +145,7 @@ impl View {
 fn all_cards() -> impl Iterator<Item = (&'static Card, &'static str)> {
     GROUPS
         .iter()
-        .flat_map(|group| group.cards.iter().map(|card| (card, group.glyph)))
+        .flat_map(|group| group.cards.iter().map(|card| (card, group.name)))
 }
 
 fn graduation_cards() -> impl Iterator<Item = &'static Card> {
@@ -192,6 +217,17 @@ pub(super) fn entry_at(layout: &Layout, view: &super::View, cursor: PhysicalPosi
     hovered_node(layout, view, cursor) == Some(NodeId::Start)
 }
 
+fn item_slot(layout: &Layout, index: usize) -> Rect {
+    let [x, y, _, h] = layout.detail;
+    let s = layout.scale;
+    [
+        x + (16.0 + 33.0 * index as f32) * s,
+        y + h - 81.0 * s,
+        28.0 * s,
+        28.0 * s,
+    ]
+}
+
 fn guide_button(layout: &Layout, tab: Tab) -> Rect {
     let [x, y, _, h] = layout.detail;
     let s = layout.scale;
@@ -236,11 +272,12 @@ pub(super) fn draw(
         );
     }
     let [x, y, _, _] = layout.board;
-    canvas.text(x + 12.0 * s, y + 12.0 * s, "实线  主路线", theme::GOLD);
+    let sequence = "实线  同路线顺序";
+    canvas.text(x + 12.0 * s, y + 12.0 * s, sequence, theme::GOLD);
     canvas.text(
-        x + 109.0 * s,
+        x + 26.0 * s + canvas.text_width(sequence),
         y + 12.0 * s,
-        "虚线  选做或可选走法",
+        "虚线  选做或替代",
         SIDE_ROUTE,
     );
     let hover = cursor
@@ -248,6 +285,9 @@ pub(super) fn draw(
         .and_then(|cursor| hovered_node(layout, book, cursor));
     for route in ROUTES {
         draw_route(canvas, layout, book, route, hover == Some(route.from));
+    }
+    for group in GROUPS {
+        draw_group_heading(canvas, layout, book, group);
     }
     for (card, _) in all_cards() {
         draw_node(
@@ -271,10 +311,34 @@ pub(super) fn draw(
     );
     button(canvas, home_button(layout), "回入口", false);
     button(canvas, layout.fit(), "全图", false);
-    if let Some((card, glyph)) = view.selected_card() {
+    if let Some((card, group)) = view.selected_card() {
         let links = [Tab::Obtain, Tab::Uses].map(|tab| view.guide_target(lookup, tab).is_some());
-        draw_detail(canvas, layout, card, glyph, progress, links);
+        draw_detail(
+            canvas,
+            layout,
+            card,
+            group,
+            progress,
+            view.selected_item,
+            links,
+        );
     }
+}
+
+fn draw_group_heading(canvas: &mut Canvas, layout: &Layout, book: &super::View, group: &Group) {
+    let [x, y, _, _] = node_area(layout, book, map::node(group.cards[0].id));
+    let scale = (layout.chart_scale(book.chapter) * book.zoom).min(layout.scale);
+    canvas.scale = scale;
+    let area = [
+        x,
+        y - 15.0 * scale,
+        canvas.text_width(group.name),
+        14.0 * scale,
+    ];
+    if node_visible(layout, area) {
+        canvas.text(area[0], area[1], group.name, ACTIVE);
+    }
+    canvas.scale = layout.scale;
 }
 
 fn draw_node(
@@ -307,18 +371,24 @@ fn draw_node(
             theme::SURFACE
         },
     );
-    canvas.scale = scale * 0.92;
-    let label_width = canvas.text_width(node.label);
-    canvas.text(
-        x + (w - label_width) * 0.5,
-        y + h * 0.5 - 5.0 * canvas.scale,
-        node.label,
-        if done || node.id == NodeId::Start {
-            ACTIVE
-        } else {
-            TEXT
-        },
-    );
+    if h >= 11.0 {
+        canvas.scale = scale * 0.92;
+        let label_width = canvas.text_width(node.label).min(w - 6.0 * scale);
+        canvas.catalog_text(
+            [
+                x + (w - label_width) * 0.5,
+                y + h * 0.5 - 5.0 * canvas.scale,
+                label_width,
+                h,
+            ],
+            node.label,
+            if done || node.id == NodeId::Start {
+                ACTIVE
+            } else {
+                TEXT
+            },
+        );
+    }
     canvas.scale = layout.scale;
 }
 
@@ -401,8 +471,9 @@ fn draw_detail(
     canvas: &mut Canvas,
     layout: &Layout,
     card: &Card,
-    glyph: &str,
+    group: &str,
     progress: &StoneAgeProgress,
+    selected_item: usize,
     links: [bool; 2],
 ) {
     let area @ [x, y, w, h] = layout.detail;
@@ -421,45 +492,66 @@ fn draw_detail(
     );
     canvas.guide_panel(area, [0.02, 0.031, 0.054, 1.0], 0.035);
     button(canvas, layout.back(), "关闭", false);
-    let icon = [x + 16.0 * s, y + 13.0 * s, 27.0 * s, 27.0 * s];
-    if let Some(item) = card.item {
-        canvas.catalog_icon(icon, item);
-    } else {
-        canvas.soft_rect(icon, 4.0 * s, theme::SELECTED);
-        canvas.text(icon[0] + 7.0 * s, icon[1] + 7.0 * s, glyph, ACTIVE);
-    }
-    canvas.scale = 1.3 * s;
-    canvas.text(x + 53.0 * s, y + 20.0 * s, card.title, TEXT);
-    canvas.scale = s;
     let left = x + 16.0 * s;
     let width = w - 32.0 * s;
-    let status = match status(card.proof, progress) {
-        None if matches!(card.proof, Proof::Guidance) => "按指引操作",
-        None => "玩法待接入",
-        Some(true) => "已完成",
-        Some(false) => "待完成",
+    canvas.text(left, y + 11.0 * s, group, MUTED);
+    canvas.scale = 1.3 * s;
+    canvas.text(left, y + 29.0 * s, card.title, TEXT);
+    canvas.scale = s;
+    canvas.rect(left, y + 49.0 * s, width, s, theme::LINE);
+    let (status, tint) = match status(card.proof, progress) {
+        None if matches!(card.proof, Proof::Guidance) => ("按指引操作", MUTED),
+        None => ("玩法待接入", MUTED),
+        Some(true) => ("已完成", theme::COMPLETE),
+        Some(false) => ("待完成", MUTED),
     };
-    canvas.text(left, y + 57.0 * s, status, ACTIVE);
-    if !card.condition.is_empty() {
-        canvas.text(left, y + 86.0 * s, "完成条件", ACTIVE);
-        wrapped(
-            canvas,
-            [left, y + 107.0 * s, width, 0.0],
-            card.condition,
-            TEXT,
-        );
-    }
-    let guide_y = y + 166.0 * s;
+    canvas.text(left, y + 64.0 * s, "完成条件", ACTIVE);
+    canvas.text(
+        x + w - 16.0 * s - canvas.text_width(status),
+        y + 64.0 * s,
+        status,
+        tint,
+    );
+    let bottom = wrapped(
+        canvas,
+        [left, y + 84.0 * s, width, 0.0],
+        card.condition,
+        TEXT,
+    );
+    let guide_y = bottom + 18.0 * s;
     canvas.text(left, guide_y, "操作指引", ACTIVE);
     wrapped(
         canvas,
-        [left, guide_y + 23.0 * s, width, 0.0],
+        [left, guide_y + 20.0 * s, width, 0.0],
         card.steps,
         TEXT,
     );
+    let Some(&item) = card.items.get(selected_item) else {
+        return;
+    };
+    let item_name = crate::catalog_data::chinese_name(item).unwrap_or_else(|| item.label());
+    canvas.text(left, y + h - 101.0 * s, item_name, ACTIVE);
+    let choose = "选择物品查询";
+    canvas.text(
+        x + w - 16.0 * s - canvas.text_width(choose),
+        y + h - 101.0 * s,
+        choose,
+        MUTED,
+    );
+    for (index, &item) in card.items.iter().enumerate() {
+        let slot @ [ix, iy, _, _] = item_slot(layout, index);
+        canvas.soft_rect(slot, 3.0 * s, theme::LINE);
+        let tint = if index == selected_item {
+            theme::SELECTED
+        } else {
+            theme::SURFACE
+        };
+        canvas.soft_rect([ix + s, iy + s, 26.0 * s, 26.0 * s], 2.0 * s, tint);
+        canvas.catalog_icon([ix + 4.0 * s, iy + 4.0 * s, 20.0 * s, 20.0 * s], item);
+    }
     for ((tab, available, pending), ready) in [
-        (Tab::Obtain, "R  查获取", "获取待接入"),
-        (Tab::Uses, "U  查用途", "用途待接入"),
+        (Tab::Obtain, "R  查获取", "暂无获取条目"),
+        (Tab::Uses, "U  查用途", "暂无用途条目"),
     ]
     .into_iter()
     .zip(links)
@@ -506,13 +598,38 @@ mod tests {
             );
         }
         assert!(reachable.into_iter().all(|value| value));
+        let roots: Vec<_> = ROUTES
+            .iter()
+            .filter(|route| route.from == NodeId::Start)
+            .map(|route| (route.to, route.side))
+            .collect();
+        assert_eq!(
+            roots,
+            [
+                (NodeId::Sow, false),
+                (NodeId::Bench, false),
+                (NodeId::Tank, false),
+                (NodeId::StoneStove, false),
+                (NodeId::SmallKiln, false),
+                (NodeId::Ore, true),
+            ]
+        );
+        for route in ROUTES.iter().filter(|route| route.from != NodeId::Start) {
+            assert!(
+                GROUPS.iter().any(|group| {
+                    group.cards.iter().any(|card| card.id == route.from)
+                        && group.cards.iter().any(|card| card.id == route.to)
+                }),
+                "Cross-route materials are listed on their related item guides"
+            );
+        }
         assert_eq!(all_cards().count() + 1, NODES.len());
         for (card, _) in all_cards() {
             assert_eq!(map::node(card.id).id, card.id);
         }
         assert_eq!(
             graduation_cards().map(|card| card.id).collect::<Vec<_>>(),
-            [NodeId::Stock, NodeId::Spray, NodeId::Power]
+            [NodeId::Stock, NodeId::Power, NodeId::Spray]
         );
         assert!(
             graduation_cards()
@@ -532,6 +649,20 @@ mod tests {
                 click_at(size, point(start), &view, &progress),
                 Click::Action
             );
+            for group in &GROUPS[..5] {
+                let first = &group.cards[0];
+                assert_eq!(
+                    click_at(
+                        size,
+                        point(node_area(&layout, &view, map::node(first.id))),
+                        &view,
+                        &progress,
+                    ),
+                    Click::Farming(Pick::Card(first.id)),
+                    "default view should expose the start of {}",
+                    group.name,
+                );
+            }
             for (index, goal) in graduation_cards().enumerate() {
                 assert!(node_visible(
                     &layout,
@@ -616,8 +747,28 @@ mod tests {
             view.farming.guide_target(&lookup, Tab::Uses),
             Some(Item::WaterMill)
         );
-        view.farming.apply(Pick::Card(NodeId::Sort));
+        view.farming.apply(Pick::Card(NodeId::Cotton));
         assert_eq!(view.farming.guide_target(&lookup, Tab::Obtain), None);
+        view.farming.apply(Pick::Card(NodeId::Mill));
+        assert_eq!(
+            click_at(
+                size,
+                point(item_slot(&layout, 1)),
+                &view,
+                &StoneAgeProgress::default()
+            ),
+            Click::Farming(Pick::Item(1)),
+        );
+        view.farming.apply(Pick::Item(1));
+        assert_eq!(
+            view.farming.guide_target(&lookup, Tab::Uses),
+            Some(Item::Wheat)
+        );
+        assert!(view.farming.key(KeyCode::ArrowLeft));
+        assert_eq!(
+            view.farming.guide_target(&lookup, Tab::Uses),
+            Some(Item::WaterMill)
+        );
         for (id, item) in [
             (NodeId::Store, Item::GrainCabinet),
             (NodeId::Stock, Item::GrainCabinet),

@@ -800,7 +800,7 @@ impl Layout {
     fn chart_scale(&self, chapter: Chapter) -> f32 {
         let [width, height] = match chapter {
             StoneAge => [520.0, 384.0],
-            Chapter::Farming => [960.0, 720.0],
+            Chapter::Farming => [960.0, 845.0],
             _ => [390.0, 280.0],
         };
         (self.board[2] / width)
