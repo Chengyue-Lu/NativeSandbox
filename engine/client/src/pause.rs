@@ -10,7 +10,7 @@ use crate::{
 
 const FILE: &str = "worlds/demo-video.json";
 const FRAME_LIMITS: [u16; 4] = [30, 60, 120, 0];
-pub(crate) const ENTRY_RADIUS: u32 = 16;
+const DEFAULT_RENDER_RADIUS: u32 = 16;
 pub(crate) const GUI_SCALE_ROW: usize = 4;
 pub(crate) const BINDINGS_ROW: usize = GUI_SCALE_ROW + 1;
 pub(crate) const SETTINGS_BACK: usize = BINDINGS_ROW + 1;
@@ -72,7 +72,7 @@ pub(crate) struct Video {
 impl Default for Video {
     fn default() -> Self {
         Self {
-            radius: ENTRY_RADIUS,
+            radius: DEFAULT_RENDER_RADIUS,
             frame_limit: 60,
             flat: false,
             expanded_probe: false,
