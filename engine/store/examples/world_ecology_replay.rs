@@ -65,9 +65,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .into_iter()
     .enumerate()
     {
-        for day in 0..8 {
+        // A storm can start and end between two daily samples.
+        for half_day in 0..16 {
             let mut snapshot = game.snapshot();
-            snapshot.tick = (index as u64 * 8 + day) * WORLD_DAY_TICKS + 1_600;
+            snapshot.tick = (index as u64 * 16 + half_day) * (WORLD_DAY_TICKS / 2) + 1_600;
             game = Game::restore(snapshot)?;
             if season != Season::Winter || game.weather().kind == WeatherKind::Snow {
                 break;
