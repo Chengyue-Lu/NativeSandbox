@@ -18,6 +18,7 @@ use winit::window::Window;
 use crate::{
     actor::{ActorVertex, HeldItemMeshes},
     font,
+    gpu_profile::GpuProfile,
     hud::HudVertex,
     light,
     materials::{
@@ -28,6 +29,7 @@ use crate::{
         EntityInstance, MountedItemMeshes, VaporInstance, Vertex, bin_model, entity_cube,
         wooden_box_model,
     },
+    profile::{self, FrameStamp},
     resource_pack::{PackPixels, SurfaceAnimation},
     view::{DEFAULT_RADIUS, DistanceFog, Frustum, Interest},
 };
@@ -83,6 +85,21 @@ pub struct PresentTiming {
     pub submit_present_us: u64,
     pub surface_misses: u64,
     pub failed_acquire_us: u64,
+    pub prepare_us: u64,
+    pub cull_us: u64,
+    pub blend_us: u64,
+    pub encode_us: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct FrameWork {
+    pub draws: u64,
+    pub instances: u64,
+    pub triangles: u64,
+    pub buffer_creates: u64,
+    pub vertex_upload_bytes: u64,
+    pub section_upload_bytes: u64,
+    pub blend_upload_bytes: u64,
 }
 
 #[repr(C)]
@@ -165,20 +182,27 @@ pub struct Renderer {
     measure_present: bool,
     present_timing: PresentTiming,
     missed_surfaces: (u64, u64),
+    gpu_profile: Option<GpuProfile>,
+    frame_work: FrameWork,
+    section_traffic: (u64, u64),
 }
 
 impl Renderer {
-    pub fn new(window: Arc<Window>, vsync: bool) -> GraphicResult<Self> {
+    pub fn new(
+        window: Arc<Window>,
+        vsync: bool,
+        profile: profile::WindowConfig,
+    ) -> GraphicResult<Self> {
         if let Some(requested) = wgpu::Backends::from_env() {
             let available = requested & (wgpu::Backends::DX12 | wgpu::Backends::VULKAN);
             if available.is_empty() {
                 return Err("WGPU_BACKEND must select dx12 or vulkan for this client".into());
             }
-            return Self::with_backend(window, available, vsync);
+            return Self::with_backend(window, available, vsync, profile);
         }
-        match Self::with_backend(window.clone(), wgpu::Backends::DX12, vsync) {
+        match Self::with_backend(window.clone(), wgpu::Backends::DX12, vsync, profile) {
             Ok(renderer) => Ok(renderer),
-            Err(dx12) => Self::with_backend(window, wgpu::Backends::VULKAN, vsync)
+            Err(dx12) => Self::with_backend(window, wgpu::Backends::VULKAN, vsync, profile)
                 .map_err(|vulkan| format!("DX12: {dx12}; Vulkan: {vulkan}").into()),
         }
     }
@@ -187,6 +211,7 @@ impl Renderer {
         window: Arc<Window>,
         backends: wgpu::Backends,
         vsync: bool,
+        profile: profile::WindowConfig,
     ) -> GraphicResult<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
@@ -198,8 +223,21 @@ impl Renderer {
             compatible_surface: Some(&surface),
             ..Default::default()
         }))?;
+        let timestamp_query =
+            profile.gpu && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        if profile.gpu && !timestamp_query {
+            eprintln!("GPU timestamps unavailable on the selected adapter");
+        }
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: if timestamp_query {
+                    wgpu::Features::TIMESTAMP_QUERY
+                } else {
+                    wgpu::Features::empty()
+                },
+                ..Default::default()
+            }))?;
+        let gpu_profile = timestamp_query.then(|| GpuProfile::new(&device, &queue));
         let size = window.inner_size();
         let capture_supported = surface
             .get_capabilities(&adapter)
@@ -211,6 +249,15 @@ impl Renderer {
         if vsync {
             config.present_mode = wgpu::PresentMode::Fifo;
             config.desired_maximum_frame_latency = 1;
+        } else if profile.uncapped {
+            if !surface
+                .get_capabilities(&adapter)
+                .present_modes
+                .contains(&wgpu::PresentMode::Immediate)
+            {
+                return Err("Immediate presentation is unavailable on this adapter".into());
+            }
+            config.present_mode = wgpu::PresentMode::Immediate;
         }
         surface.configure(&device, &config);
         let depth = depth_texture(&device, config.width, config.height);
@@ -572,6 +619,9 @@ impl Renderer {
             measure_present: false,
             present_timing: PresentTiming::default(),
             missed_surfaces: (0, 0),
+            gpu_profile,
+            frame_work: FrameWork::default(),
+            section_traffic: (0, 0),
         })
     }
 
@@ -630,6 +680,12 @@ impl Renderer {
                 .collect();
             (blended, centers)
         });
+        if self.measure_present
+            && let Some((_, vertices)) = &solid
+        {
+            self.section_traffic.0 += 1;
+            self.section_traffic.1 += u64::from(*vertices) * size_of::<Vertex>() as u64;
+        }
         let geometry = SectionGeometry {
             solid,
             blended,
@@ -718,6 +774,17 @@ impl Renderer {
         self.present_timing
     }
 
+    pub fn frame_work(&self) -> FrameWork {
+        self.frame_work
+    }
+
+    pub fn collect_gpu(&mut self, profile: &mut profile::Profile) -> std::io::Result<()> {
+        if let Some(gpu) = &mut self.gpu_profile {
+            gpu.collect(&self.device, |stamp, micros| profile.gpu(stamp, micros))?;
+        }
+        Ok(())
+    }
+
     pub fn view_stats(&self) -> (usize, usize, u64) {
         (
             self.sections.len(),
@@ -803,6 +870,7 @@ impl Renderer {
             &[],
             None,
             false,
+            None,
         )
     }
 
@@ -822,6 +890,7 @@ impl Renderer {
         vapor: &[VaporInstance],
         capture: Option<&Path>,
         crosshair: bool,
+        stamp: Option<FrameStamp>,
     ) -> GraphicResult<bool> {
         self.update_precipitation(world, player, submerged);
         self.draw_frame(
@@ -838,6 +907,7 @@ impl Renderer {
             vapor,
             capture,
             crosshair,
+            stamp,
         )
     }
 
@@ -896,6 +966,7 @@ impl Renderer {
         vapor: &[VaporInstance],
         capture: Option<&Path>,
         crosshair: bool,
+        stamp: Option<FrameStamp>,
     ) -> GraphicResult<bool> {
         if self.minimized {
             return Ok(false);
@@ -956,6 +1027,9 @@ impl Renderer {
             }
             return Ok(false);
         }
+        let prepare_start = self.measure_present.then(Instant::now);
+        let gpu_sample =
+            stamp.and_then(|stamp| Some((self.gpu_profile.as_mut()?.reserve()?, stamp)));
         let width = self.config.width as f32;
         let height = self.config.height as f32;
         let (projection_view, sky_direction) =
@@ -1096,6 +1170,7 @@ impl Renderer {
         let bins = self
             .bin_buffer
             .write(&self.device, &self.queue, &self.bin_instances);
+        let cull_start = self.measure_present.then(Instant::now);
         let visible: Vec<_> = self
             .sections
             .iter()
@@ -1107,6 +1182,8 @@ impl Renderer {
             })
             .collect();
         self.visible_sections = visible.len();
+        let cull_us = profile::elapsed_us(cull_start);
+        let blend_start = self.measure_present.then(Instant::now);
         self.blend_vertices.clear();
         if let Some(player) = player {
             let eye = Vec3::from_slice(&player.eye());
@@ -1133,6 +1210,58 @@ impl Renderer {
         let blend = self
             .blend_buffer
             .write(&self.device, &self.queue, &self.blend_vertices);
+        let blend_us = profile::elapsed_us(blend_start);
+        let mut work = FrameWork::default();
+        if self.measure_present {
+            let mut draw = |vertices: u32, instances: u32| {
+                work.draws += 1;
+                work.triangles += u64::from(vertices / 3) * u64::from(instances);
+            };
+            if player.is_some() {
+                draw(3, 1);
+                for (_, count) in visible.iter().filter_map(|section| section.solid.as_ref()) {
+                    draw(*count, 1);
+                }
+                if let Some((_, count)) = bins {
+                    if chest_count != 0 {
+                        draw(self.bin_vertices, chest_count);
+                    }
+                    if chest_count < count {
+                        draw(self.box_vertices - self.bin_vertices, count - chest_count);
+                    }
+                }
+                for (batch, vertices) in [(drops, 36), (vapor, 6), (precipitation, 6)] {
+                    if let Some((_, count)) = batch {
+                        draw(vertices, count);
+                    }
+                }
+                for (_, count) in [avatar, blend].into_iter().flatten() {
+                    draw(count, 1);
+                }
+                if selected.is_some() {
+                    draw(72, 1);
+                }
+                work.instances = [bins, drops, vapor, precipitation]
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, count)| u64::from(count))
+                    .sum();
+            }
+            // Hands and HUD each issue one draw, even when sharing a render pass.
+            work.draws += u64::from(hands.is_some()) + u64::from(hud.is_some());
+            work.triangles += [hands, hud]
+                .into_iter()
+                .flatten()
+                .map(|(_, count)| u64::from(count / 3))
+                .sum::<u64>();
+            if crosshair && capture.is_none() {
+                work.draws += 1;
+                work.triangles += 4;
+            }
+        }
+        let prepare_us = profile::elapsed_us(prepare_start);
+        let encode_start = self.measure_present.then(Instant::now);
+        let timestamps = self.gpu_profile.as_ref().filter(|_| gpu_sample.is_some());
         let draw_overlay = |pass: &mut wgpu::RenderPass<'_>| {
             if let Some((buffer, count)) = hud {
                 pass.set_pipeline(&self.hud);
@@ -1168,6 +1297,7 @@ impl Renderer {
                         store: wgpu::StoreOp::Discard,
                     }),
                 }),
+                timestamp_writes: timestamps.map(|gpu| gpu.timestamps(true, hands.is_none())),
                 ..Default::default()
             });
             pass.set_bind_group(0, &self.binding, &[]);
@@ -1246,6 +1376,7 @@ impl Renderer {
                         store: wgpu::StoreOp::Discard,
                     }),
                 }),
+                timestamp_writes: timestamps.map(|gpu| gpu.timestamps(false, true)),
                 ..Default::default()
             });
             pass.set_bind_group(0, &self.binding, &[]);
@@ -1257,8 +1388,13 @@ impl Renderer {
         let readback = capture
             .map(|_| self.copy_frame(&mut encoder, &frame.texture))
             .transpose()?;
+        if let Some((gpu, (slot, stamp))) = timestamps.zip(gpu_sample) {
+            gpu.resolve(&mut encoder, slot, stamp);
+        }
+        let command = encoder.finish();
+        let encode_us = profile::elapsed_us(encode_start);
         let submit_start = self.measure_present.then(Instant::now);
-        let submitted = self.queue.submit([encoder.finish()]);
+        let submitted = self.queue.submit([command]);
         self.window.pre_present_notify();
         frame.present();
         if let Some(start) = submit_start {
@@ -1268,7 +1404,30 @@ impl Renderer {
                 submit_present_us: start.elapsed().as_micros() as u64,
                 surface_misses,
                 failed_acquire_us,
+                prepare_us,
+                cull_us,
+                blend_us,
+                encode_us,
             };
+            (work.buffer_creates, work.section_upload_bytes) =
+                std::mem::take(&mut self.section_traffic);
+            work.blend_upload_bytes = self.blend_buffer.traffic.1;
+            work.vertex_upload_bytes = work.section_upload_bytes;
+            for buffer in [
+                &mut self.hud_buffer,
+                &mut self.hand_buffer,
+                &mut self.avatar_buffer,
+                &mut self.drop_buffer,
+                &mut self.vapor_buffer,
+                &mut self.precipitation_buffer,
+                &mut self.bin_buffer,
+                &mut self.blend_buffer,
+            ] {
+                let (creates, bytes) = std::mem::take(&mut buffer.traffic);
+                work.buffer_creates += creates;
+                work.vertex_upload_bytes += bytes;
+            }
+            self.frame_work = work;
         }
         if let Some((path, (buffer, stride))) = capture.zip(readback) {
             self.save_frame(path, &buffer, stride, submitted)?;
@@ -1433,6 +1592,7 @@ fn upload_tile(queue: &wgpu::Queue, texture: &wgpu::Texture, tile: u32, pixels: 
 struct DynamicBuffer {
     buffer: Option<wgpu::Buffer>,
     capacity: u64,
+    traffic: (u64, u64),
 }
 
 impl DynamicBuffer {
@@ -1448,6 +1608,7 @@ impl DynamicBuffer {
         let data = bytemuck::cast_slice(vertices);
         let length = data.len() as u64;
         if self.capacity < length {
+            self.traffic.0 += 1;
             self.capacity = length.next_power_of_two();
             self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("dynamic vertices"),
@@ -1458,6 +1619,7 @@ impl DynamicBuffer {
         }
         let buffer = self.buffer.as_ref().expect("vertex storage was allocated");
         queue.write_buffer(buffer, 0, data);
+        self.traffic.1 = self.traffic.1.saturating_add(length);
         Some((buffer, vertices.len() as u32))
     }
 }

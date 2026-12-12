@@ -113,7 +113,7 @@ def cap_memory(kernel, process_handle):
     return job
 
 
-def profile_process(arguments, folder, seconds, *, cap=False):
+def profile_process(arguments, folder, seconds, *, cap=False, backend="dx12"):
     kernel = c.WinDLL("kernel32")
     kernel.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)
     kernel.OpenProcess.restype = w.HANDLE
@@ -128,7 +128,7 @@ def profile_process(arguments, folder, seconds, *, cap=False):
         out.writerow(("seconds_from_launch", "working_set", "private_commit", "wddm_local_usage"))
         start = time.monotonic()
         with subprocess.Popen(
-            arguments, cwd=ROOT, env={**os.environ, "WGPU_BACKEND": "dx12"},
+            arguments, cwd=ROOT, env={**os.environ, "WGPU_BACKEND": backend},
             stdout=log, stderr=subprocess.STDOUT,
         ) as process:
             raw_handle = kernel.OpenProcess(0x1101 if cap else 0x1000, False, process.pid)

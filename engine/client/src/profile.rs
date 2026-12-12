@@ -18,10 +18,50 @@ use crate::{mesh::MeshWorker, render::Renderer};
 
 pub const WARMUP: u64 = 15;
 const EMPTY_FLUID_COLUMNS: &str = ",,,,,,,,,";
+const HEADER: &str = "event,elapsed_us,tick,present_interval_us,tick_us,backlog,width,height,cached,visible,vertex_bytes,wanted,in_flight,queued,discarded,max_result_age_us,upload_us,hopper_moves,fluid_edits,blended_faces,redraw_us,acquire_us,submit_present_us,surface_misses,failed_acquire_us,terrain_placed,terrain_removed,water_edits,lava_edits,fluid_reactions,drops_spawned,drops_removed,drops_burned,drops_expired,bin_lids_opened,bin_lids_closed,fluid_pending,visible_bins,moving_lids,bin_upload_bytes,fires_spread,fires_extinguished,fires_expired,fluid_examined,fluid_unchanged,fluid_ready,fluid_missing_terrain,fluid_scheduled,fluid_due,fluid_max_ready_wait_ticks,fluid_max_overdue_ticks,fluid_skipped_notices";
+const DETAILS: &str = "render_prepare_us,cull_us,blend_us,encode_us,draw_calls,instances,triangles,vertex_buffer_creates,vertex_upload_bytes,section_upload_bytes,blend_upload_bytes,mesh_poll_us,sky_columns_us,mesh_capture_us,mesh_jobs_completed,mesh_queue_work_us,mesh_build_work_us,mesh_light_work_us,mesh_result_wait_us,tick_prepare_us,stream_load_us,player_movement_us,world_rules_us,actions_us,finite_fluids_us,relays_us,objects_us,wildlife_snow_us,stream_evict_us,event_us";
+const EMPTY_DETAILS: &str = ",,,,,,,,,,,,,,,,,,,,,,,,,,,,,,";
+const EMPTY_FRAME_FIELDS: &str = ",,,,,,,,,,,,,,,,,,,";
+const EMPTY_TICK_AND_EVENT_FIELDS: &str = ",,,,,,,,,,,";
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct WindowConfig {
+    pub size: Option<winit::dpi::PhysicalSize<u32>>,
+    pub gpu: bool,
+    pub uncapped: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct FrameStamp {
+    tick: u64,
+    elapsed_us: u128,
+}
+
+pub fn elapsed_us(start: Option<Instant>) -> u64 {
+    start.map_or(0, |at| at.elapsed().as_micros() as u64)
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Route {
+    #[default]
+    Walk,
+    Sprint,
+    Stationary,
+    Clean,
+}
+
+#[derive(Clone, Copy)]
+pub enum ClientEvent {
+    Save,
+    ReloadMaterials,
+    Inventory(bool),
+}
 
 enum ReplayAction {
     Apply(ControlAction),
     RemoveSource(BlockPosition),
+    ToggleRelay,
+    Client(ClientEvent),
 }
 
 pub struct Profile {
@@ -29,7 +69,7 @@ pub struct Profile {
     start: Instant,
     last_present: Instant,
     pub through_tick: u64,
-    pub fixed_camera: bool,
+    pub route: Route,
     terrain: BTreeMap<u64, Vec<ReplayAction>>,
 }
 
@@ -39,7 +79,7 @@ impl Profile {
         seconds: u64,
         tick: u64,
         terrain: Option<&Path>,
-        fixed_camera: bool,
+        route: Route,
     ) -> io::Result<Self> {
         let ticks = (WARMUP + seconds) * (1_000 / TICK_INTERVAL.as_millis() as u64);
         let through_tick = tick
@@ -51,17 +91,14 @@ impl Profile {
         )?;
         let mut output =
             BufWriter::new(OpenOptions::new().write(true).create_new(true).open(path)?);
-        writeln!(
-            output,
-            "event,elapsed_us,tick,present_interval_us,tick_us,backlog,width,height,cached,visible,vertex_bytes,wanted,in_flight,queued,discarded,max_result_age_us,upload_us,hopper_moves,fluid_edits,blended_faces,redraw_us,acquire_us,submit_present_us,surface_misses,failed_acquire_us,terrain_placed,terrain_removed,water_edits,lava_edits,fluid_reactions,drops_spawned,drops_removed,drops_burned,drops_expired,bin_lids_opened,bin_lids_closed,fluid_pending,visible_bins,moving_lids,bin_upload_bytes,fires_spread,fires_extinguished,fires_expired,fluid_examined,fluid_unchanged,fluid_ready,fluid_missing_terrain,fluid_scheduled,fluid_due,fluid_max_ready_wait_ticks,fluid_max_overdue_ticks,fluid_skipped_notices"
-        )?;
+        writeln!(output, "{HEADER},{DETAILS}")?;
         let now = Instant::now();
         Ok(Self {
             output,
             start: now,
             last_present: now,
             through_tick,
-            fixed_camera,
+            route,
             terrain,
         })
     }
@@ -71,23 +108,33 @@ impl Profile {
         self.last_present = now;
     }
 
-    pub fn append_actions(&mut self, game: &Game, actions: &mut Vec<Action>) {
-        if let Some(entries) = self.terrain.remove(&game.tick()) {
-            actions.extend(entries.into_iter().filter_map(|entry| {
-                let action = match entry {
-                    ReplayAction::Apply(action) => action,
-                    ReplayAction::RemoveSource(position) => {
-                        if !matches!(game.world().block(position), Some(SPRING | LAVA_SOURCE)) {
-                            return None;
-                        }
-                        ControlAction::EditTerrain(TerrainEdit::Set(BlockEdit {
-                            position,
-                            state: AIR,
-                        }))
+    pub fn append_actions(&mut self, game: &Game, actions: &mut Vec<Action>) -> Vec<ClientEvent> {
+        let mut client = Vec::new();
+        for entry in self.terrain.remove(&game.tick()).into_iter().flatten() {
+            match entry {
+                ReplayAction::Apply(action) => actions.push(Action::Control(action)),
+                ReplayAction::ToggleRelay => actions.push(Action::ToggleRelay),
+                ReplayAction::Client(event) => client.push(event),
+                ReplayAction::RemoveSource(position) => {
+                    if matches!(game.world().block(position), Some(SPRING | LAVA_SOURCE)) {
+                        actions.push(Action::Control(ControlAction::EditTerrain(
+                            TerrainEdit::Set(BlockEdit {
+                                position,
+                                state: AIR,
+                            }),
+                        )));
                     }
-                };
-                Some(Action::Control(action))
-            }));
+                }
+            }
+        }
+        client
+    }
+
+    pub fn motion(&self, tick: u64, player: Player, turns: bool) -> Motion {
+        if matches!(self.route, Route::Clean | Route::Stationary) {
+            Motion::default()
+        } else {
+            motion(tick, player, turns, self.route == Route::Sprint)
         }
     }
 
@@ -98,7 +145,7 @@ impl Profile {
         backlog: u128,
         step: &GameStep,
     ) -> io::Result<()> {
-        writeln!(
+        write!(
             self.output,
             "tick,{},{tick},,{elapsed_us},{backlog},,,,,,,,,,,,{},{},,,,,,,{},{},{},{},{},{},{},{},{},{},{},{},,,,{},{},{},{},{},{},{},{},{},{},{},{}",
             self.start.elapsed().as_micros(),
@@ -128,7 +175,24 @@ impl Profile {
             step.fluids.max_ready_wait,
             step.fluids.max_overdue_wait,
             step.fluids.skipped_notices,
-        )
+        )?;
+        write!(self.output, "{EMPTY_FRAME_FIELDS}")?;
+        let timing = &step.timings;
+        for value in [
+            timing.prepare_us,
+            timing.stream_load_us,
+            timing.movement_us,
+            timing.world_rules_us,
+            timing.actions_us,
+            timing.finite_fluids_us,
+            timing.relays_us,
+            timing.objects_us,
+            timing.wildlife_snow_us,
+            timing.stream_evict_us,
+        ] {
+            write!(self.output, ",{value}")?;
+        }
+        writeln!(self.output, ",")
     }
 
     pub fn frame(
@@ -147,7 +211,7 @@ impl Profile {
         let (wanted, in_flight) = mesh.queue_sizes();
         let timing = renderer.present_timing();
         let (visible_bins, moving_lids, bin_upload_bytes) = renderer.bin_stats();
-        writeln!(
+        write!(
             self.output,
             "frame,{},{tick},{},,,{width},{height},{cached},{visible},{vertex_bytes},{wanted},{in_flight},{},{},{},{},,,{},{},{},{},{},{},,,,,,,,,,,,,{visible_bins},{moving_lids},{bin_upload_bytes},,,{EMPTY_FLUID_COLUMNS}",
             (now - self.start).as_micros(),
@@ -162,7 +226,51 @@ impl Profile {
             timing.submit_present_us,
             timing.surface_misses,
             timing.failed_acquire_us,
-        )
+        )?;
+        let draw = renderer.frame_work();
+        for value in [
+            timing.prepare_us,
+            timing.cull_us,
+            timing.blend_us,
+            timing.encode_us,
+            draw.draws,
+            draw.instances,
+            draw.triangles,
+            draw.buffer_creates,
+            draw.vertex_upload_bytes,
+            draw.section_upload_bytes,
+            draw.blend_upload_bytes,
+            work.poll_us,
+            work.sky_columns_us,
+            work.capture_us,
+            work.completed as u64,
+            work.queue_work_us,
+            work.build_work_us,
+            work.light_work_us,
+            work.result_wait_us,
+        ] {
+            write!(self.output, ",{value}")?;
+        }
+        writeln!(self.output, "{EMPTY_TICK_AND_EVENT_FIELDS}")
+    }
+
+    pub fn stamp(&self, tick: u64) -> FrameStamp {
+        FrameStamp {
+            tick,
+            elapsed_us: self.start.elapsed().as_micros(),
+        }
+    }
+
+    pub fn gpu(&mut self, stamp: FrameStamp, micros: f64) -> io::Result<()> {
+        self.duration_event("gpu", stamp, micros)
+    }
+
+    pub fn duration_event(&mut self, name: &str, stamp: FrameStamp, micros: f64) -> io::Result<()> {
+        write!(self.output, "{name},{},{}", stamp.elapsed_us, stamp.tick)?;
+        for _ in 3..HEADER.split(',').count() + DETAILS.split(',').count() {
+            write!(self.output, ",")?;
+        }
+        writeln!(self.output, "{micros:.3}")
     }
 
     pub fn finish(&mut self) -> io::Result<()> {
@@ -172,7 +280,7 @@ impl Profile {
     pub fn visibility(&mut self, event: &str, tick: u64, state: bool) -> io::Result<()> {
         writeln!(
             self.output,
-            "{event},{},{tick},{}{}{EMPTY_FLUID_COLUMNS}",
+            "{event},{},{tick},{}{}{EMPTY_FLUID_COLUMNS}{EMPTY_DETAILS}",
             self.start.elapsed().as_micros(),
             u8::from(state),
             ",".repeat(39),
@@ -200,7 +308,26 @@ fn read_terrain(
                 "terrain replay Tick is outside the profile",
             ));
         }
-        let action = if matches!(operation.as_str(), "bins-open" | "bins-close") {
+        let client = match operation.as_str() {
+            "save" => Some(ClientEvent::Save),
+            "reload-materials" => Some(ClientEvent::ReloadMaterials),
+            "inventory-open" => Some(ClientEvent::Inventory(true)),
+            "inventory-close" => Some(ClientEvent::Inventory(false)),
+            _ => None,
+        };
+        let action = if let Some(event) = client {
+            if !coords.is_empty() {
+                return Err(io::Error::other(
+                    "client replay event must have empty coordinates",
+                ));
+            }
+            ReplayAction::Client(event)
+        } else if operation == "relay-toggle" {
+            if !coords.is_empty() {
+                return Err(io::Error::other("relay toggle must have empty coordinates"));
+            }
+            ReplayAction::ToggleRelay
+        } else if matches!(operation.as_str(), "bins-open" | "bins-close") {
             let [shard, shards] = coords.as_slice() else {
                 return Err(io::Error::other("bin replay needs shard and shard count"));
             };
@@ -265,7 +392,7 @@ fn read_terrain(
     Ok(replay)
 }
 
-pub fn motion(tick: u64, player: Player, turns: bool) -> Motion {
+fn motion(tick: u64, player: Player, turns: bool, sprint: bool) -> Motion {
     let leg = tick % 1152;
     let yaw = if leg < 576 { FRAC_PI_2 } else { PI + FRAC_PI_2 };
     let walk = f32::from(leg % 576 < 500);
@@ -283,12 +410,14 @@ pub fn motion(tick: u64, player: Player, turns: bool) -> Motion {
         return Motion {
             forward: walk * cosine,
             right: -walk * sine,
+            sprint,
             look: [heading - player.yaw, -0.12 - player.pitch],
             ..Default::default()
         };
     }
     Motion {
         forward: walk,
+        sprint,
         look: [yaw - player.yaw, -0.12 - player.pitch],
         ..Default::default()
     }

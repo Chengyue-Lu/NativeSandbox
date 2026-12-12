@@ -22,6 +22,7 @@ mod character_assets;
 mod character_model;
 mod control;
 mod font;
+mod gpu_profile;
 mod hud;
 mod launcher;
 mod light;
@@ -107,7 +108,8 @@ struct Options {
     capture_path: Option<PathBuf>,
     profile: Option<(PathBuf, u64)>,
     profile_actions: Option<PathBuf>,
-    profile_fixed_camera: bool,
+    profile_route: profile::Route,
+    profile_window: profile::WindowConfig,
 }
 
 impl Options {
@@ -136,7 +138,8 @@ impl Options {
         let mut capture_path = None;
         let mut profile = None;
         let mut profile_actions = None;
-        let mut profile_fixed_camera = false;
+        let mut profile_route = profile::Route::default();
+        let mut profile_window = profile::WindowConfig::default();
         while let Some(argument) = arguments.next() {
             match argument.to_str() {
                 Some("--world") if world.is_none() => {
@@ -195,7 +198,32 @@ impl Options {
                             .ok_or("--profile-actions needs a terrain replay file")?,
                     ));
                 }
-                Some("--profile-fixed-camera") => profile_fixed_camera = true,
+                Some("--profile-fixed-camera") => profile_route = profile::Route::Clean,
+                Some("--profile-route") => {
+                    profile_route =
+                        match arguments.next().as_deref().and_then(|value| value.to_str()) {
+                            Some("walk") => profile::Route::Walk,
+                            Some("sprint") => profile::Route::Sprint,
+                            Some("stationary") => profile::Route::Stationary,
+                            _ => return Err("--profile-route needs walk, sprint or stationary"),
+                        };
+                }
+                Some("--profile-gpu") => profile_window.gpu = true,
+                Some("--profile-uncapped") => profile_window.uncapped = true,
+                Some("--profile-size") if profile_window.size.is_none() => {
+                    let mut dimension = || {
+                        arguments
+                            .next()
+                            .and_then(|size| size.to_str()?.parse::<u32>().ok())
+                            .filter(|&size| (1..=8192).contains(&size))
+                            .ok_or("--profile-size needs physical WIDTH HEIGHT")
+                    };
+                    let size = PhysicalSize::new(dimension()?, dimension()?);
+                    if bounded_window_size(size) != size {
+                        return Err("--profile-size needs an aspect ratio between 4:3 and 21:9");
+                    }
+                    profile_window.size = Some(size);
+                }
                 Some("--courtyard") => courtyard = true,
                 Some("--runtime-lab") => runtime_lab = true,
                 Some("--streaming") => streaming = true,
@@ -263,7 +291,7 @@ impl Options {
                 }
                 _ => {
                     return Err(
-                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology | --stone-age] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--perspective first|rear|front] [--player-skin explorer|prospector|technician|steve|PNG] [--smoke | --capture-frame PNG | --profile CSV SECONDS]",
+                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology | --stone-age] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--perspective first|rear|front] [--player-skin explorer|prospector|technician|steve|PNG] [--smoke | --capture-frame PNG | --profile CSV SECONDS] [--profile-actions JSON] [--profile-fixed-camera | --profile-route walk|sprint|stationary] [--profile-size WIDTH HEIGHT] [--profile-gpu] [--profile-uncapped]",
                     );
                 }
             }
@@ -291,8 +319,14 @@ impl Options {
         if profile_actions.is_some() && profile.is_none() {
             return Err("--profile-actions requires --profile");
         }
-        if profile_fixed_camera && profile.is_none() {
-            return Err("--profile-fixed-camera requires --profile");
+        if (profile_route != profile::Route::default()
+            || profile_window != profile::WindowConfig::default())
+            && profile.is_none()
+        {
+            return Err("profile options require --profile");
+        }
+        if profile_window.uncapped && (vsync || !frame_interval.is_zero()) {
+            return Err("--profile-uncapped requires --frame-limit 0 and immediate presentation");
         }
         if courtyard && seed.is_some() {
             return Err("--seed is for survival worlds");
@@ -354,7 +388,8 @@ impl Options {
             capture_path,
             profile,
             profile_actions,
-            profile_fixed_camera,
+            profile_route,
+            profile_window,
         })
     }
 }
@@ -628,13 +663,17 @@ impl WindowState {
         event_loop: &ActiveEventLoop,
         title: &str,
         vsync: bool,
+        profile: profile::WindowConfig,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let attributes = Window::default_attributes()
+        let mut attributes = Window::default_attributes()
             .with_title(title)
             .with_inner_size(LogicalSize::new(1060.0, 680.0))
             .with_min_inner_size(LogicalSize::new(480.0, 300.0));
+        if let Some(size) = profile.size {
+            attributes = attributes.with_inner_size(size);
+        }
         let window = Arc::new(event_loop.create_window(attributes)?);
-        let renderer = Renderer::new(window.clone(), vsync)?;
+        let renderer = Renderer::new(window.clone(), vsync, profile)?;
         Ok(Self {
             window,
             renderer,
@@ -687,6 +726,7 @@ struct App {
     flat_lighting: bool,
     capture: Option<(PathBuf, Instant)>,
     profile: Option<profile::Profile>,
+    profile_window: profile::WindowConfig,
     window: Option<WindowState>,
     cursor: Option<PhysicalPosition<f64>>,
     modifiers: ModifiersState,
@@ -1479,8 +1519,11 @@ impl App {
             .filter(|_| self.mesh.view_ready() && loaded.renderer.has_geometry())
             .map(|(path, _)| path.as_path());
         let capture_ready = capture_path.is_some();
-        let clean_view =
-            self.capture.is_some() || self.profile.as_ref().is_some_and(|p| p.fixed_camera);
+        let clean_view = self.capture.is_some()
+            || self
+                .profile
+                .as_ref()
+                .is_some_and(|p| p.route == profile::Route::Clean);
         let hands = if self.perspective == Perspective::First
             && !clean_view
             && !sleeping
@@ -1613,6 +1656,11 @@ impl App {
                 && !self.rest_menu
                 && self.inventory.is_none()
                 && self.perspective != Perspective::Front,
+            self.profile.as_ref().and_then(|profile| {
+                self.profile_window
+                    .gpu
+                    .then(|| profile.stamp(self.game.tick()))
+            }),
         )?;
         if shown && self.show_debug {
             let presented = Instant::now();
@@ -1630,6 +1678,7 @@ impl App {
                 upload,
                 now,
             )?;
+            loaded.renderer.collect_gpu(profile)?;
         }
         if shown && capture_ready {
             if let Some((path, _)) = self.capture.take() {
@@ -2013,9 +2062,9 @@ impl App {
             None
         };
         actions.extend(control_action);
-        if let Some(profile) = &mut self.profile {
-            profile.append_actions(&self.game, &mut actions);
-        }
+        let profile_events = self.profile.as_mut().map_or_else(Vec::new, |profile| {
+            profile.append_actions(&self.game, &mut actions)
+        });
         if self.profile.is_some()
             && self.view_radius.is_some()
             && self.game.survival().is_some_and(|mode| {
@@ -2027,11 +2076,7 @@ impl App {
         }
         let previous = self.game.player();
         let mut motion = if let Some(profile) = &self.profile {
-            if profile.fixed_camera {
-                Motion::default()
-            } else {
-                profile::motion(self.game.tick(), previous, self.view_radius.is_some())
-            }
+            profile.motion(self.game.tick(), previous, self.view_radius.is_some())
         } else {
             if self.rest_menu {
                 Motion::default()
@@ -2044,7 +2089,11 @@ impl App {
         if self.inventory.is_none() && self.map_view.is_none() && !self.rest_menu {
             motion.held_slot = Some(self.material);
         }
-        let step = self.game.step(motion, &actions);
+        let step = if self.profile.is_some() {
+            self.game.step_profiled(motion, &actions)
+        } else {
+            self.game.step(motion, &actions)
+        };
         let tick = self.game.tick();
         self.pickup_flights.retain(|flight| flight.active(tick));
         let capacity = mesh::PickupFlight::LIMIT - self.pickup_flights.len();
@@ -2200,6 +2249,9 @@ impl App {
             )
         {
             self.failure = Some(error.to_string());
+        }
+        for event in profile_events {
+            self.apply_profile_event(event);
         }
         if self.controller.is_some() {
             if self
@@ -3887,12 +3939,71 @@ impl App {
         }
     }
 
+    fn apply_profile_event(&mut self, event: profile::ClientEvent) {
+        let start = Instant::now();
+        let tick = self.game.tick();
+        let stamp = self.profile.as_ref().expect("active replay").stamp(tick);
+        let name = match event {
+            profile::ClientEvent::Save => {
+                self.save_requested = true;
+                return;
+            }
+            profile::ClientEvent::ReloadMaterials => {
+                if let Err(error) = self.reload_materials(None) {
+                    self.failure = Some(error);
+                    return;
+                }
+                "reload"
+            }
+            profile::ClientEvent::Inventory(open) => {
+                if open {
+                    self.open_inventory(CraftingStation::Player);
+                } else {
+                    self.close_inventory();
+                }
+                if open {
+                    "inventory_open"
+                } else {
+                    "inventory_close"
+                }
+            }
+        };
+        if let Err(error) = self
+            .profile
+            .as_mut()
+            .expect("active replay")
+            .duration_event(name, stamp, start.elapsed().as_secs_f64() * 1e6)
+        {
+            self.failure = Some(error.to_string());
+        }
+    }
+
     fn save(&mut self) -> bool {
-        match self.store.save_with_map_markers(
+        let timing = self
+            .profile
+            .as_ref()
+            .map(|profile| (Instant::now(), profile.stamp(self.game.tick())));
+        let result = self.store.save_with_map_markers(
             &self.game,
             self.map.dirty_tiles(),
             self.map.marker_update(),
-        ) {
+        );
+        if let Some((start, stamp)) = timing
+            && let Some(profile) = &mut self.profile
+        {
+            let event = if result.is_ok() {
+                "save"
+            } else {
+                "save_failed"
+            };
+            if let Err(error) =
+                profile.duration_event(event, stamp, start.elapsed().as_secs_f64() * 1e6)
+            {
+                self.failure = Some(error.to_string());
+                return false;
+            }
+        }
+        match result {
             Ok(revision) => {
                 self.map.mark_saved();
                 self.set_message(format!("saved #{revision} at tick {}", self.game.tick()));
@@ -3913,7 +4024,7 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        match WindowState::open(event_loop, self.title(), self.vsync) {
+        match WindowState::open(event_loop, self.title(), self.vsync, self.profile_window) {
             Ok(loaded) => self.attach(loaded),
             Err(error) => {
                 self.failure = Some(error.to_string());
@@ -5104,7 +5215,7 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
                 seconds,
                 game.tick(),
                 options.profile_actions.as_deref(),
-                options.profile_fixed_camera,
+                options.profile_route,
             )
         })
         .transpose()?;
@@ -5126,6 +5237,7 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         render_radius: options.render_radius,
         view_radius: options.view_radius,
         frame_interval: options.frame_interval,
+        profile_window: options.profile_window,
         vsync: options.vsync,
         flat_lighting: options.flat_lighting,
         window: None,

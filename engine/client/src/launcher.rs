@@ -487,7 +487,8 @@ impl Launcher {
             capture_path: None,
             profile: None,
             profile_actions: None,
-            profile_fixed_camera: false,
+            profile_route: Default::default(),
+            profile_window: Default::default(),
         };
         match open_world(options, false) {
             Ok(mut app) => {
@@ -774,7 +775,7 @@ impl ApplicationHandler for Launcher {
         if self.window.is_some() || self.session.is_some() {
             return;
         }
-        match WindowState::open(event_loop, TITLE, false) {
+        match WindowState::open(event_loop, TITLE, false, Default::default()) {
             Ok(loaded) => {
                 loaded.window.request_redraw();
                 self.window = Some(loaded);
