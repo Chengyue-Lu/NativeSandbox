@@ -8479,6 +8479,184 @@ fn stack_uses_the_registry_id_and_nested_attributes_without_losing_old_data() {
 }
 
 #[test]
+fn fresh_cheese_requires_heat_then_filter_drain_and_returns_cup_and_cloth() {
+    use engine_core::{
+        content::DIRT,
+        dairy::{CURD_SECONDS, DRAIN_SECONDS},
+    };
+    let stove = BlockPosition([5, 1, 6]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.tick = 5400;
+    fixture.player.feet = [5.5, 1.0, 8.25];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    fixture.sections.insert(stove.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, count) in [
+        (Item::StoneStove, 1),
+        (Item::CeramicPot, 1),
+        (Item::MilkCup, 2),
+        (Item::Apple, 1),
+        (Item::FilterCloth, 1),
+        (Item::Log, 1),
+        (Item::Bark, 1),
+        (Item::FireDrill, 1),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    }
+    aim_at(&mut game, [5, 0, 6]);
+    let place = slot(&game, Item::StoneStove);
+    action(&mut game, SurvivalAction::Place(place), "Block placed");
+    let use_at = |game: &mut Game, item, message| {
+        aim_at(game, stove.0);
+        let held = slot(game, item);
+        action(game, SurvivalAction::Load(held), message);
+    };
+    use_at(&mut game, Item::CeramicPot, "Cooking pot mounted");
+    let mut aged = game.snapshot();
+    aged.tick += engine_core::WORLD_DAY_TICKS / 2;
+    let mut game = Game::restore(aged).unwrap();
+    advance(&mut game, 1);
+
+    let stored =
+        |game: &Game, item| game.survival().unwrap().inventory().slots()[slot(game, item)].unwrap();
+    let reading = |game: &Game, item| {
+        game.survival()
+            .unwrap()
+            .food_freshness(stored(game, item))
+            .unwrap()
+    };
+    let milk_age = reading(&game, Item::MilkCup).spoilage;
+    assert!((35..75).contains(&milk_age));
+    use_at(&mut game, Item::MilkCup, "牛奶倒入陶锅，空杯已返还");
+    assert_eq!(count(&game, Item::Cup), 1);
+    assert_eq!(count(&game, Item::MilkCup), 1);
+    use_at(&mut game, Item::FilterCloth, "锅中牛奶，加入苹果");
+    assert_eq!(count(&game, Item::FilterCloth), 1);
+    use_at(&mut game, Item::Apple, "苹果已加入牛奶");
+    let view = |game: &Game| game.survival().unwrap().campfire(stove).unwrap();
+    assert_eq!(view(&game).progress, Some(0.0));
+    advance(&mut game, 45);
+    assert_eq!(view(&game).progress, Some(0.0));
+
+    use_at(&mut game, Item::Log, "Campfire fuel added");
+    use_at(&mut game, Item::Bark, "Campfire tinder added");
+    use_at(&mut game, Item::FireDrill, "Campfire lit");
+    advance(&mut game, CURD_SECONDS * 20 + 20);
+    assert_eq!(view(&game).status, "凝乳成型，装滤布");
+    aim_at(&mut game, stove.0);
+    action(
+        &mut game,
+        SurvivalAction::Mine(BAG_SIZE - 1),
+        "Campfire extinguished",
+    );
+    assert!(
+        !game
+            .world()
+            .block(stove)
+            .is_some_and(engine_core::content::lit_campfire)
+    );
+
+    use_at(&mut game, Item::FilterCloth, "已装滤布，开始沥水");
+    assert_eq!(count(&game, Item::FilterCloth), 0);
+    advance(&mut game, DRAIN_SECONDS * 10);
+    let progress = view(&game).progress;
+    assert!(progress.is_some_and(|value| (0.35..0.65).contains(&value)));
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(view(&game).progress, progress);
+    assert_eq!(count(&game, Item::FreshCheese), 0);
+    advance(&mut game, DRAIN_SECONDS * 20);
+    assert_eq!(view(&game).status, "鲜奶酪已成，用空手取出");
+    let mut blocked = Game::restore(game.snapshot()).unwrap();
+    let empty_slots = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .inventory()
+            .slots()
+            .iter()
+            .filter(|x| x.is_none())
+            .count()
+    };
+    while empty_slots(&blocked) > 1 {
+        let outcome = blocked.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item: Item::Dirt,
+                count: 64,
+            })],
+        );
+        assert_eq!(outcome.outcomes, [Outcome::Control(Ok(Item::Dirt.label()))]);
+    }
+    let only_empty = blocked
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(Option::is_none)
+        .unwrap();
+    aim_at(&mut blocked, stove.0);
+    action(
+        &mut blocked,
+        SurvivalAction::Load(only_empty),
+        "背包需要给奶酪和滤布留位置",
+    );
+    assert_eq!(count(&blocked, Item::FreshCheese), 0);
+    assert_eq!(count(&blocked, Item::FilterCloth), 0);
+    assert_eq!(view(&blocked).status, "鲜奶酪已成，用空手取出");
+
+    aim_at(&mut game, stove.0);
+    action(
+        &mut game,
+        SurvivalAction::Load(BAG_SIZE - 1),
+        "已取鲜奶酪和滤布",
+    );
+    assert_eq!(count(&game, Item::FilterCloth), 1);
+    assert_eq!(count(&game, Item::FreshCheese), 1);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_fresh_cheese,
+        Some(stove)
+    );
+    assert!((milk_age..=milk_age + 6).contains(&reading(&game, Item::FreshCheese).spoilage));
+    let cheese = slot(&game, Item::FreshCheese);
+    action(&mut game, SurvivalAction::Eat(cheese), "Fresh cheese eaten");
+
+    let mut spoiled = game.snapshot();
+    spoiled.tick += engine_core::WORLD_DAY_TICKS;
+    let mut game = Game::restore(spoiled).unwrap();
+    advance(&mut game, 1);
+    assert_eq!(
+        reading(&game, Item::MilkCup).stage,
+        engine_core::food_freshness::Stage::Spoiled
+    );
+    use_at(&mut game, Item::MilkCup, "腐败食材无法烹煮");
+    assert_eq!(count(&game, Item::MilkCup), 1);
+    assert_eq!(count(&game, Item::Cup), 1);
+}
+
+#[test]
 fn grain_sack_moves_three_stacks_of_one_dry_grain_through_sqlite_and_into_the_cabinet() {
     use engine_core::content::{CRAFTING_TABLE, DIRT};
     let bench = BlockPosition([6, 1, 6]);

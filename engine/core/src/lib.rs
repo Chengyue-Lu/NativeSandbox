@@ -8,6 +8,7 @@ mod ceramics;
 mod charcoal;
 pub mod content;
 mod crop;
+pub mod dairy;
 mod environment;
 mod farmland;
 pub mod farmstead;

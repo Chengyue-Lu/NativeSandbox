@@ -423,6 +423,7 @@ pub(crate) const GROUPS: &[Group] = &[
         items: &[
             (Item::WoodenBox, "木盒", "滑盖 储物盒 收纳"),
             (Item::MealBox, "餐盒", "随身装盒 熟食 盒饭"),
+            (Item::FreshCheese, "鲜奶酪", "牛奶 凝乳 滤布"),
             (Item::GrainSack, "粮袋", "棉布 干粮 干料 周转"),
             (Item::SeedBag, "种子袋", "种子 储存 背包"),
             (Item::Leather, "皮革", "兽皮 皮料 Leather"),

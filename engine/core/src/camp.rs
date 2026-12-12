@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BlockPosition, BlockState, CropKind, HorizontalFacing, SeedLine,
     content::{self, CAMPFIRE, Item, Stack},
+    dairy::{CURD_SECONDS, DRAIN_SECONDS, Dairy},
 };
 
 const CAMP_POT_CAPACITY: u8 = 2;
@@ -195,6 +196,7 @@ pub(crate) enum CampTransfer {
     AddFood,
     Replace(Stack),
     Take(Stack),
+    TakePair([Stack; 2]),
     WearDrill,
 }
 
@@ -248,6 +250,8 @@ struct Pot {
     animal_fat: bool,
     #[serde(default, skip_serializing_if = "sugar_is_cool")]
     sugar_cooling: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dairy: Option<Dairy>,
 }
 
 fn sugar_is_cool(seconds: &u16) -> bool {
@@ -285,7 +289,7 @@ impl Pot {
     }
 
     fn recipe(self, boil_minimum: u8) -> Option<(Option<Item>, u16)> {
-        if self.serving.is_some() {
+        if self.serving.is_some() || self.dairy.is_some() {
             return None;
         }
         if self.cane_juice {
@@ -355,10 +359,19 @@ impl Pot {
             && self.serving.is_none()
             && !self.cane_juice
             && !self.animal_fat
+            && self.dairy.is_none()
     }
 
     fn valid(self, capacity: u8, boil_minimum: u8) -> bool {
         self.water.valid(capacity)
+            && self.dairy.is_none_or(|dairy| {
+                dairy.valid()
+                    && self.water.is_empty()
+                    && self.ingredients == [None; 2]
+                    && self.serving.is_none()
+                    && !self.cane_juice
+                    && !self.animal_fat
+            })
             && Self::accepts(self.ingredients)
             && !(self.cane_juice && self.animal_fat)
             && (!(self.cane_juice || self.animal_fat)
@@ -424,6 +437,7 @@ pub(crate) enum CampCompletion {
     Water,
     Food,
     Reduction,
+    Curds,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -438,6 +452,7 @@ pub struct CampPotDisplay {
     pub water: WaterPortions,
     pub capacity: u8,
     pub meal: Option<Item>,
+    pub dairy: bool,
 }
 
 pub struct CampfireView {
@@ -452,7 +467,7 @@ pub struct CampfireView {
 impl CampfireView {
     pub(crate) fn describe(self, view: &mut crate::inspection::BlockInspection) {
         view.text(self.status);
-        if let Some(pot) = self.stove_pot {
+        if let Some(pot) = self.stove_pot.filter(|pot| !pot.dairy) {
             view.details
                 .push(crate::inspection::InspectionDetail::Ratio {
                     label: if pot.water.is_boiled() {
@@ -582,7 +597,8 @@ impl Campfire {
         Some(CampPotDisplay {
             water: pot.water,
             capacity: self.pot_capacity(),
-            meal: self.pot_meal(),
+            dairy: pot.dairy.is_some(),
+            meal: self.pot_meal().or(pot.dairy.map(|_| Item::RicePorridge)),
         })
     }
 
@@ -646,7 +662,10 @@ impl Campfire {
     }
 
     pub(crate) fn needs_time(&self) -> bool {
-        self.lit || self.pot.is_some_and(|pot| pot.sugar_cooling != 0)
+        self.lit
+            || self.pot.is_some_and(|pot| {
+                pot.sugar_cooling != 0 || pot.dairy.is_some_and(Dairy::active_drain)
+            })
     }
 
     #[cfg(test)]
@@ -656,6 +675,10 @@ impl Campfire {
 
     pub(crate) fn tag_ingredient(&mut self, stack: Stack) {
         if let Some(pot) = &mut self.pot {
+            if let Some(dairy) = &mut pot.dairy {
+                dairy.tag(stack);
+                return;
+            }
             let slot = if pot.ingredients[1].is_some() { 1 } else { 0 };
             pot.ingredient_batches[slot] = stack.food_batch();
         } else if let Some(cook) = &mut self.direct {
@@ -677,6 +700,12 @@ impl Campfire {
         ]
         .into_iter()
         .flatten()
+        .chain(
+            self.pot
+                .and_then(|pot| pot.dairy)
+                .into_iter()
+                .flat_map(Dairy::inputs),
+        )
     }
 
     pub(crate) fn food_valid(&self, book: &crate::food_freshness::FoodBook) -> bool {
@@ -689,6 +718,13 @@ impl Campfire {
         book: &mut crate::food_freshness::FoodBook,
     ) -> Option<CampCompletion> {
         use crate::food_freshness::Storage;
+        let original_milk = self.pot.and_then(|pot| pot.dairy).map(Dairy::food);
+        if let Some(dairy) = self.pot.as_mut().and_then(|pot| pot.dairy.as_mut())
+            && dairy.active_drain()
+            && dairy.fresh(book)
+        {
+            dairy.drain();
+        }
         let can_cook = self
             .direct
             .is_none_or(|cook| cook.ready || book.fresh_enough(cook.stack()))
@@ -696,6 +732,7 @@ impl Campfire {
                 (0..2)
                     .filter_map(|slot| pot.ingredient_stack(slot))
                     .all(|stack| book.fresh_enough(stack))
+                    && pot.dairy.is_none_or(|dairy| dairy.fresh(book))
             });
         let completed = self.step_second(raining, can_cook);
         if completed == Some(CampCompletion::Food) {
@@ -707,6 +744,13 @@ impl Campfire {
             {
                 pot.meal_batch = book.relocate(Stack::new(item, 1), storage).food_batch();
             }
+        }
+        if completed == Some(CampCompletion::Curds)
+            && let Some(dairy) = self.pot.as_mut().and_then(|pot| pot.dairy.as_mut())
+            && let Some(milk) = original_milk
+        {
+            let cheese = book.prepare_raw(milk, dairy.food());
+            dairy.tag(book.relocate(cheese, Storage::Air(self.position)));
         }
         completed
     }
@@ -747,6 +791,9 @@ impl Campfire {
                 });
             }
             return None;
+        }
+        if let Some(dairy) = self.pot.as_mut().and_then(|pot| pot.dairy.as_mut()) {
+            return dairy.heat().then_some(CampCompletion::Curds);
         }
         let boil_minimum = self.boil_minimum();
         if let Some(pot) = &mut self.pot
@@ -796,6 +843,9 @@ impl Campfire {
             (cook.elapsed, DirectCook::recipe(cook.input)?.1, self.lit)
         } else {
             let pot = self.pot?;
+            if let Some(dairy) = pot.dairy {
+                return dairy.progress(self.lit, second_fraction);
+            }
             let total = CANE_REDUCTION_SECONDS + SUGAR_COOL_SECONDS;
             if pot.sugar_cooling != 0 {
                 (total - pot.sugar_cooling, total, true)
@@ -832,6 +882,29 @@ impl Campfire {
             .iter()
             .copied()
             .fold(self.fuel.saturating_add(self.charcoal), u16::saturating_add)
+    }
+
+    pub(crate) fn spoiled_dairy(&self, book: &crate::food_freshness::FoodBook) -> bool {
+        self.pot
+            .and_then(|pot| pot.dairy)
+            .is_some_and(|dairy| !dairy.ready() && !dairy.fresh(book))
+    }
+
+    pub(crate) fn use_with_food(
+        &mut self,
+        held: Option<Stack>,
+        book: &crate::food_freshness::FoodBook,
+    ) -> Result<(CampTransfer, &'static str), &'static str> {
+        if self.spoiled_dairy(book)
+            && let Some(pot) = &mut self.pot
+        {
+            return if held.is_none() {
+                Ok(Dairy::discard(&mut pot.dairy))
+            } else {
+                Err("锅中牛奶或凝乳已腐败，用空手清锅")
+            };
+        }
+        self.use_item(held)
     }
 
     pub fn use_item(
@@ -952,7 +1025,18 @@ impl Campfire {
         use CampTransfer::{AddFood, Replace};
         let capacity = self.pot_capacity();
         let pot = self.pot.as_mut().expect("mounted pot");
+        if pot.dairy.is_some() {
+            return Dairy::interact(&mut pot.dairy, Some(stack));
+        }
         match stack.item {
+            Item::MilkCup if pot.empty() => {
+                pot.dairy = Some(Dairy::milk(stack));
+                Ok((
+                    Replace(Stack::new(Item::Cup, 1)),
+                    "牛奶倒入陶锅，空杯已返还",
+                ))
+            }
+            Item::MilkCup => Err("需要空陶锅接牛奶"),
             Item::RawAnimalFat => {
                 if !pot.empty() {
                     return Err("请先清空陶锅");
@@ -1061,6 +1145,9 @@ impl Campfire {
             return Ok((Take(cook.stack()), "Unfinished food or water taken"));
         }
         if let Some(pot) = &mut self.pot {
+            if pot.dairy.is_some() {
+                return Dairy::interact(&mut pot.dairy, Option::None);
+            }
             if pot.animal_fat {
                 pot.animal_fat = false;
                 pot.elapsed = 0;
@@ -1209,6 +1296,15 @@ impl Campfire {
             } else if pot.serving.is_some() {
                 detail = Some("Meal ready");
             }
+            if let Some(dairy) = pot.dairy {
+                for (slot, stack) in contents[2..4].iter_mut().zip(dairy.inputs()) {
+                    *slot = Some(stack);
+                }
+                if dairy.filter_present() {
+                    contents[4] = Some(Stack::new(Item::FilterCloth, 1));
+                }
+                detail = Some(dairy.label());
+            }
         } else if let Some(cook) = self.direct {
             if cook.needs_water() {
                 detail = Some("Add a cup of boiled water");
@@ -1320,6 +1416,23 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     }
     entries.push(roast);
     let pot = Part::one(Station, Item::CeramicPot, 1);
+    let mut cheese = Entry::from_rule(
+        Processing,
+        "做鲜奶酪",
+        SOURCE,
+        vec![
+            pot.clone(),
+            Part::one(Input, Item::MilkCup, 1),
+            Part::one(Input, Item::Apple, 1),
+            Part::one(Tool, Item::FilterCloth, 1),
+            Part::one(Returned, Item::Cup, 1),
+            Part::one(Product, Item::FreshCheese, 1),
+        ],
+    );
+    cheese.note = "将牛奶倒入空陶锅，空杯立即返还。加苹果，点火凝乳。装滤布后可熄火等待沥水，空手一起取出鲜奶酪和滤布。";
+    cheese.ticks = Some((CURD_SECONDS + DRAIN_SECONDS) * 20);
+    cheese.camp_stations = &[CampStation::Pot];
+    entries.push(cheese);
     let mut boil = Entry::from_rule(
         Processing,
         "Boil a pot of water",

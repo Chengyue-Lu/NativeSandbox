@@ -208,6 +208,7 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::Waterskin,
     Item::HomestyleMeal,
     Item::MealBox,
+    Item::FreshCheese,
     Item::GrainSack,
     Item::RawCompost,
     Item::DriedVegetables,

@@ -7,6 +7,7 @@ pub const CAPACITY: u16 = 4;
 
 pub(crate) fn accepts(item: Item) -> bool {
     item == Item::HomestyleMeal
+        || item == Item::FreshCheese
         || item == Item::Flatbread
         || item == Item::SugaredStrawberries
         || crate::camp::is_hot_meal(item)

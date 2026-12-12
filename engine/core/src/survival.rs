@@ -622,6 +622,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first_packed_meal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_fresh_cheese: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pen: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_tool: Option<BlockPosition>,
@@ -1359,13 +1361,20 @@ impl Survival {
     }
 
     pub fn campfire(&self, at: BlockPosition) -> Option<CampfireView> {
-        self.campfire_index(at)
-            .ok()
-            .map(|index| self.campfires[index].view())
+        let camp = &self.campfires[self.campfire_index(at).ok()?];
+        let mut view = camp.view();
+        if camp.spoiled_dairy(&self.inventory.food) {
+            view.status = "锅中牛奶或凝乳已腐败，用空手清锅";
+            view.progress = None;
+        }
+        Some(view)
     }
 
     pub fn campfire_progress(&self, at: BlockPosition, tick: u64, blend: f32) -> Option<f32> {
         let camp = &self.campfires[self.campfire_index(at).ok()?];
+        if camp.spoiled_dairy(&self.inventory.food) {
+            return None;
+        }
         let ticks_since_update = tick.saturating_sub(1) % CAMP_SECOND_TICKS;
         let second_fraction = (ticks_since_update as f32 + blend) / CAMP_SECOND_TICKS as f32;
         camp.cooking_progress(second_fraction)
@@ -1740,8 +1749,11 @@ impl Survival {
         {
             return Err("Leave the space above the stove clear for the pot");
         }
-        let (transfer, label) = trial.use_item(held)?;
-        if transfer == CampTransfer::AddFood {
+        let (transfer, label) = trial.use_with_food(held, &self.inventory.food)?;
+        if transfer == CampTransfer::AddFood
+            || matches!(transfer, CampTransfer::Replace(_))
+                && held.is_some_and(|stack| stack.item == Item::MilkCup)
+        {
             let input = held.expect("cooking ingredient is held");
             if !self.inventory.food.fresh_enough(input) {
                 return Err("腐败食材无法烹煮");
@@ -1761,6 +1773,20 @@ impl Survival {
             CampTransfer::Take(stack) => {
                 if self.inventory.deposit(stack) != 0 {
                     return Err("Inventory is full");
+                }
+            }
+            CampTransfer::TakePair(stacks) => {
+                let mut bag = self.inventory.clone();
+                if stacks.into_iter().any(|stack| bag.deposit(stack) != 0) {
+                    return Err("背包需要给奶酪和滤布留位置");
+                }
+                self.inventory = bag;
+                if self.crafting.is_stone_age()
+                    && stacks.iter().any(|stack| stack.item == Item::FreshCheese)
+                {
+                    self.stone_age_progress
+                        .first_fresh_cheese
+                        .get_or_insert(trial.position);
                 }
             }
             CampTransfer::WearDrill => {
