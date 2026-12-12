@@ -116,7 +116,9 @@ impl BlendedBatch {
             for (position, mesh) in sources {
                 self.sources.push((position, mesh.revision));
                 self.centers.extend_from_slice(&mesh.centers);
-                self.vertices.extend_from_slice(&mesh.vertices);
+                // The previous path submitted only complete six-vertex faces.
+                self.vertices
+                    .extend_from_slice(&mesh.vertices[..mesh.centers.len() * 6]);
             }
             self.vertex_buffer.write(device, queue, &self.vertices);
             self.pose = None;
