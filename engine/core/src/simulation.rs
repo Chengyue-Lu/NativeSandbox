@@ -189,6 +189,7 @@ pub struct World<S> {
     sections: BTreeMap<SectionPosition, WorldSection<S>>,
     edited: Option<BTreeSet<SectionPosition>>,
     finite_water: Option<FiniteWater>,
+    pipe_revision: u64,
 }
 
 impl<S: SectionStorage> World<S> {
@@ -207,6 +208,7 @@ impl<S: SectionStorage> World<S> {
             sections,
             edited: None,
             finite_water: None,
+            pipe_revision: 0,
         }
     }
 
@@ -229,6 +231,7 @@ impl<S: SectionStorage> World<S> {
             sections,
             edited: None,
             finite_water: None,
+            pipe_revision: 0,
         })
     }
 
@@ -247,6 +250,7 @@ impl<S: SectionStorage> World<S> {
             && let std::collections::btree_map::Entry::Vacant(entry) = self.sections.entry(position)
         {
             entry.insert(WorldSection::generated(storage));
+            self.pipe_revision = self.pipe_revision.wrapping_add(1);
             true
         } else {
             false
@@ -254,7 +258,13 @@ impl<S: SectionStorage> World<S> {
     }
 
     pub(crate) fn remove_section(&mut self, position: SectionPosition) {
-        self.sections.remove(&position);
+        if self.sections.remove(&position).is_some() {
+            self.pipe_revision = self.pipe_revision.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn pipe_revision(&self) -> u64 {
+        self.pipe_revision
     }
 
     pub fn bounds(&self) -> Option<WorldBounds> {
@@ -514,6 +524,11 @@ impl<S: SectionStorage> World<S> {
                 continue;
             }
             water_topology_changed |= (before == AIR) != (edit.state == AIR);
+            if crate::farmstead::irrigation::is_network_cell(before)
+                || crate::farmstead::irrigation::is_network_cell(edit.state)
+            {
+                self.pipe_revision = self.pipe_revision.wrapping_add(1);
+            }
             storage.set(index, edit.state);
             if let Some(edited) = &mut self.edited {
                 edited.insert(section);

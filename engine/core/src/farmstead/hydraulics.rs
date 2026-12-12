@@ -1,6 +1,6 @@
 /// A source's acyclic distribution network. Parents precede their children;
 /// parser code collapses a run of identical through-pipes to one connection.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Node {
     pub parent: Option<usize>,
     pub limit: u32,

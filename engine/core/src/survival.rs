@@ -3992,7 +3992,7 @@ impl Survival {
             self.irrigation.remove_tank(block);
         }
         if crate::farmstead::dam::is_gate(state) {
-            self.irrigation.dams.remove(&block);
+            self.irrigation.remove_dam(block);
         }
         self.seasonal_snow.remove(&block);
         self.crops.retain(|crop| crop.position != block);

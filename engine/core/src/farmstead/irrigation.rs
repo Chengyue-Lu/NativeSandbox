@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -63,7 +66,7 @@ enum OutletKind {
     Trough,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Outlet {
     position: BlockPosition,
     valve: Option<BlockPosition>,
@@ -117,6 +120,8 @@ pub(crate) struct Irrigation {
     #[serde(skip)]
     pub routed_wheels: BTreeMap<BlockPosition, RoutedWheel>,
     #[serde(skip)]
+    circuits: BTreeMap<BlockPosition, CachedNetwork>,
+    #[serde(skip)]
     pub outlets: BTreeSet<BlockPosition>,
     #[serde(skip)]
     pub irrigated: BTreeSet<BlockPosition>,
@@ -164,7 +169,13 @@ impl Irrigation {
             .binary_search_by_key(&position, |tank| tank.position)
         {
             self.tanks.remove(index);
+            self.circuits.remove(&position);
         }
+    }
+
+    pub fn remove_dam(&mut self, at: BlockPosition) {
+        self.dams.remove(&at);
+        self.circuits.remove(&at);
     }
 
     pub fn valid(
@@ -248,18 +259,24 @@ impl Irrigation {
         troughs: &mut Troughs,
         delivered: &mut Delivery,
     ) -> u16 {
-        let mut tree = network(world, source.at, ports, &self.buckets, &self.routed_wheels);
+        let tree = self.circuit(world, source.at, ports);
+        let mut nodes = tree.nodes.clone();
         let mut grounds = BTreeMap::new();
         let mut requested_soils = BTreeSet::new();
-        let reachable = reachability(&tree.nodes, source.height);
+        let reachable = reachability(&nodes, source.height);
         for (index, port) in tree.ports.iter().enumerate().skip(1) {
             if !reachable[index] {
                 continue;
             }
+            if let Some((wheel, _)) = port.wheel
+                && wheel.attached_load(world).is_some()
+            {
+                nodes[index].demand = u32::from(RATED_WHEEL_FLOW);
+            }
             let Some(terminal) = port.outlet else {
                 continue;
             };
-            tree.nodes[index].demand = match terminal.kind {
+            nodes[index].demand = match terminal.kind {
                 OutletKind::Sprinkler => {
                     let footprint: Vec<_> = coverage(world, terminal.position).collect();
                     let soils: Vec<_> = footprint
@@ -281,10 +298,10 @@ impl Irrigation {
                 }
             };
         }
-        let plan = distribute(&tree.nodes, source.limit, source.height);
+        let plan = distribute(&nodes, source.limit, source.height);
         let mut result = SourceDelivery::default();
-        let mut downstream = vec![0; tree.nodes.len()];
-        for (index, node) in tree.nodes.iter().enumerate() {
+        let mut downstream = vec![0; nodes.len()];
+        for (index, node) in nodes.iter().enumerate() {
             if let Some(parent) = node.parent {
                 downstream[parent] += plan.supplied[index];
             }
@@ -380,6 +397,46 @@ impl Irrigation {
         self.irrigated.extend(result.fields);
         result.consumed
     }
+
+    fn circuit(
+        &mut self,
+        world: &World<DenseSection>,
+        source: BlockPosition,
+        ports: impl IntoIterator<Item = (BlockPosition, [i32; 3])>,
+    ) -> Arc<PipeNetwork> {
+        let ports: Vec<_> = ports.into_iter().collect();
+        let excluded: BTreeSet<_> = self
+            .buckets
+            .iter()
+            .copied()
+            .chain(self.routed_wheels.keys().copied())
+            .collect();
+        let revision = world.pipe_revision();
+        if let Some(entry) = self.circuits.get(&source)
+            && (entry.revision, &entry.ports, &entry.excluded) == (revision, &ports, &excluded)
+        {
+            return Arc::clone(&entry.tree);
+        }
+        let tree = Arc::new(network(world, source, ports.iter().copied(), &excluded));
+        self.circuits.insert(
+            source,
+            CachedNetwork {
+                revision,
+                ports,
+                excluded,
+                tree: Arc::clone(&tree),
+            },
+        );
+        tree
+    }
+}
+
+pub(crate) fn is_network_cell(state: BlockState) -> bool {
+    matches!(
+        state,
+        WATER_TROUGH | WOODEN_WATER_TANK..=WOODEN_SPRINKLER_WEST | WIDE_WATER_PIPE..=WOODEN_WATER_JUNCTION_WEST
+    ) || super::is_waterwheel(state)
+        || is_gate(state)
 }
 
 fn flume_flow(state: BlockState) -> Option<[i32; 3]> {
@@ -471,7 +528,7 @@ fn has_port(state: BlockState, direction: [i32; 3]) -> bool {
         WOODEN_WATER_PIPE_Y | WIDE_WATER_PIPE_Y => direction[1] != 0,
         WOODEN_WATER_JUNCTION..=WOODEN_WATER_JUNCTION_WEST => {
             let facing = HorizontalFacing::ALL[(state - WOODEN_WATER_JUNCTION) as usize];
-            direction[1] == 0 && direction != facing.front()
+            direction != facing.front()
         }
         WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => {
             HorizontalFacing::ALL[(state - WOODEN_SPRINKLER) as usize].rotate([-1, 0, 0])
@@ -489,6 +546,7 @@ struct Source {
     continuous: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct Connection {
     cells: Vec<BlockPosition>,
     outlet: Option<Outlet>,
@@ -496,17 +554,25 @@ struct Connection {
     upstream_wheel: Option<Waterwheel>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct PipeNetwork {
     nodes: Vec<Node>,
     ports: Vec<Connection>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CachedNetwork {
+    revision: u64,
+    ports: Vec<(BlockPosition, [i32; 3])>,
+    excluded: BTreeSet<BlockPosition>,
+    tree: Arc<PipeNetwork>,
 }
 
 fn network(
     world: &World<DenseSection>,
     source: BlockPosition,
     ports: impl IntoIterator<Item = (BlockPosition, [i32; 3])>,
-    buckets: &BTreeSet<BlockPosition>,
-    already_routed: &BTreeMap<BlockPosition, RoutedWheel>,
+    excluded: &BTreeSet<BlockPosition>,
 ) -> PipeNetwork {
     let mut tree = PipeNetwork {
         nodes: vec![Node {
@@ -549,10 +615,7 @@ fn network(
             };
             if let Some((wheel, exit, flow)) = Waterwheel::pipe_passage(world, at, state, direction)
             {
-                if !buckets.contains(&wheel.center)
-                    && !already_routed.contains_key(&wheel.center)
-                    && wheels.insert(wheel.center)
-                {
+                if !excluded.contains(&wheel.center) && wheels.insert(wheel.center) {
                     cells.extend([at, wheel.center, exit]);
                     visited.extend([at, exit]);
                     elevation = elevation.max(head_at(at) + HEAD_MINIMUM);
@@ -612,12 +675,7 @@ fn network(
             } else {
                 0
             },
-            demand: if wheel_port.is_some_and(|(wheel, _, _)| wheel.attached_load(world).is_some())
-            {
-                u32::from(RATED_WHEEL_FLOW)
-            } else {
-                0
-            },
+            demand: 0,
         });
         tree.ports.push(Connection {
             cells,
@@ -728,6 +786,42 @@ mod tests {
 
     fn level_world() -> World<DenseSection> {
         World::new([SectionPosition::new([0; 3]).unwrap()])
+    }
+
+    #[test]
+    fn pipe_topology_stays_cached_across_soil_edits_and_rebuilds_at_a_valve() {
+        let mut world = level_world();
+        let tank = BlockPosition([6, 4, 6]);
+        let valve = BlockPosition([7, 4, 6]);
+        for (position, state) in [
+            (tank, WOODEN_WATER_TANK),
+            (valve, WOODEN_WATER_VALVE_OPEN),
+            (BlockPosition([8, 4, 6]), WOODEN_SPRINKLER),
+        ] {
+            world.apply(&[BlockEdit { position, state }]).unwrap();
+        }
+        let ports = [(tank, [1, 0, 0])];
+        let mut farm = Irrigation::default();
+        let live = farm.circuit(&world, tank, ports);
+        assert_eq!(live.nodes.len(), 3);
+
+        world
+            .apply(&[BlockEdit {
+                position: BlockPosition([8, 1, 6]),
+                state: FARMLAND,
+            }])
+            .unwrap();
+        assert!(Arc::ptr_eq(&live, &farm.circuit(&world, tank, ports)));
+
+        world
+            .apply(&[BlockEdit {
+                position: valve,
+                state: WOODEN_WATER_VALVE,
+            }])
+            .unwrap();
+        let closed = farm.circuit(&world, tank, ports);
+        assert!(!Arc::ptr_eq(&live, &closed));
+        assert_eq!(closed.nodes.len(), 1);
     }
 
     #[test]

@@ -1437,7 +1437,7 @@ fn add_special_geometry(
                                     content::WOODEN_WATER_PIPE_Y | content::WIDE_WATER_PIPE_Y
                                 );
                                 if upright_pipe {
-                                    (x, y) = (1.0 - y, x);
+                                    (x, y) = (15.0 / 16.0 - y, x);
                                 }
                                 let (x, z) = match facing {
                                     1 => (1.0 - z, x),
