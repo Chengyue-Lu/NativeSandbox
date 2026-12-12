@@ -13,13 +13,13 @@
 | 面生成与光照 | 客户端用 block-mesh 生成单位面，另处理特殊形状。每顶点 32 字节，光照打包为位字段。网格任务做邻域光照传播。面剔除覆盖标准方块及叶片、玻璃、流体和部分高度方块。 [网格构建](../engine/client/src/mesh.rs#L1264) |
 | 可见性和提交 | 按水平范围、距离和视锥取分段，实心分段各自绑定并绘制，分段离开区域后按宽限期淘汰。旧透明路径每帧重排并上传顶点，静止画面也会产生相同工作。 [Renderer::draw_frame](../engine/client/src/render.rs#L1065) |
 | 动态对象 | 掉落物、箱盖、天气和蒸汽已实例化。箱体和部分附件由分段烘焙。牲畜部件由 CPU 生成实例，水轮、风箱、木车和人物的部件顶点走动态缓冲。箱盖每帧全体扫描后按视锥筛选。 [动物实例](../engine/client/src/mesh.rs#L3112) · [水轮](../engine/client/src/mesh.rs#L4571) |
-| 世界状态和线程 | 窗口线程推进常态 50 ms 的权威 Tick，并在同一线程准备画面。输入、Tick 提交与保存由它持有。网格任务接收捕获的副本，经有界队列分派，接收端用一个互斥锁共享。后台网格构建无需访问世界写锁。 [App::update](../engine/client/src/main.rs#L1885) · [MeshWorker::new](../engine/client/src/mesh.rs#L305) |
-| 流式与任务预算 | Tick 补载权威页。后台线程按列生成地表，画面线程准备邻页缺口、天空列、网格输入及 GPU 上传。预览优先近处，网格按距离、高度和朝向排序。进入游戏后每帧派工目标为 3 ms，存档和重载仍同步。 [权威页](../engine/core/src/game.rs#L419) · [预览页](../engine/client/src/mesh.rs#L622) |
+| 世界状态和线程 | 窗口线程推进常态 50 ms 的权威 Tick，并在同一线程准备画面。输入、Tick 提交与保存由它持有。网格任务接收捕获的副本，经有界队列分派，接收端用一个互斥锁共享。后台网格构建无需访问世界写锁。 [App::update](../engine/client/src/main.rs#L1885) · [MeshWorker::new](../engine/client/src/mesh.rs#L296) |
+| 流式与任务预算 | Tick 补载权威页。后台线程按列生成地表，画面线程准备邻页缺口、天空列、网格输入及 GPU 上传。预览优先近处，网格按距离、高度和朝向排序。进入游戏后每帧派工目标为 3 ms，存档和重载仍同步。 [权威页](../engine/core/src/game.rs#L419) · [预览页](../engine/client/src/mesh.rs#L613) |
 | 数据布局 | 世界按分段坐标索引页面。空页共享只读数据，分配后的分段放 4,096 个连续 u32 状态，流体和果点另存。每份网格任务复制带光照邻域的数据及模型输入。 [World](../engine/core/src/simulation.rs#L199) · [DenseSection](../engine/core/src/voxel.rs#L80) · [capture_cells](../engine/client/src/mesh.rs#L1163) |
-| 工业与物流 | 熔炉已有运行队列。物流通过按位置索引的端口、有序漏斗访问和冷却期，仍逐项判断漏斗能否传输。水工工位按周期汇集工单和树苗请求、批量结算实际水量。 [库存接口](../engine/core/src/inventory_port.rs#L321) · [水工结算](../engine/core/src/farmstead/irrigation.rs#L265) |
-| 规则与实体 | 普通流体、火和信号有按到期和脏状态处理的路径，有限流体有单独队列。农业、畜牧和工位各用自己的状态和时间，动物有局部活动与接触检查。统一高密度实体 broad phase 属于后续采样。 [世界规则](../engine/core/src/survival.rs#L9333) · [工位和生物](../engine/core/src/survival.rs#L9638) |
+| 工业与物流 | 熔炉已有运行队列。物流通过按位置索引的端口、有序漏斗访问和冷却期，仍逐项判断漏斗能否传输。水工工位按周期汇集工单和树苗请求、批量结算实际水量。 [库存接口](../engine/core/src/inventory_port.rs#L321) · [水工结算](../engine/core/src/farmstead/irrigation.rs#L250) |
+| 规则与实体 | 普通流体、火和信号有按到期和脏状态处理的路径，有限流体有单独队列。农业、畜牧和工位各用自己的状态和时间，动物有局部活动与接触检查。统一高密度实体 broad phase 属于后续采样。 [世界规则](../engine/core/src/survival.rs#L9424) · [工位和生物](../engine/core/src/survival.rs#L9729) |
 | 地图和界面 | 小地图和大地图有增量缓存，图鉴按状态同步，字形复用图集，HUD 走统一顶点批。物品目录已按可见行生成格子，筛选与分组行仍从当前目录建立。 [小地图](../engine/client/src/cartography.rs#L651) · [图鉴](../engine/client/src/lookup.rs#L121) · [目录可见行](../engine/client/src/catalog.rs#L424) |
-| 保存与重载 | 保存调用同步建快照、编码和提交带修订号检查的 SQLite 事务。数据库可跳过相同分段的写入，扫描和编码仍发生。重载在窗口线程读取、解析、应用图集，再刷新网格的资源版本。 [保存事务](../engine/store/src/lib.rs#L402) · [资源重载](../engine/client/src/main.rs#L4165) |
+| 保存与重载 | 保存调用同步建快照、编码和提交带修订号检查的 SQLite 事务。数据库可跳过相同分段的写入，扫描和编码仍发生。重载在窗口线程读取、解析、应用图集，再刷新网格的资源版本。 [保存事务](../engine/store/src/lib.rs#L402) · [资源重载](../engine/client/src/main.rs#L4199) |
 | 首方功能开关 | 中继器在进入遍历前检查开关，关闭时 `use_relay` 拒绝专项交互，方块与计数照常保存。其他功能各自持有规则和状态。 [Tick](../engine/core/src/game.rs#L1080) · [交互](../engine/core/src/game.rs#L1552) |
 | Release | Workspace 固定 Rust 1.96.1 和锁定依赖。未定义局部 Release profile，使用 Cargo 默认设置。本轮构建读取工作室共用资产，DX12 和 Vulkan 来自同一个可执行文件。 [Cargo.toml](../Cargo.toml) |
 

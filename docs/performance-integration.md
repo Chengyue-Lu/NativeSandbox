@@ -1,15 +1,25 @@
 # 冷启动与运行性能联合验收
 
-交付分支 `codex/performance-integration` 从主线 `1895f38` 建立。主开发核对时以这条分支为合并对象。它已包含冷启动 `06365fa` 和运行性能 `d4bea3e` 的全部提交。引擎联测点为 `78d0522`，随后 `4420b61` 修正生态回放的采样时点。数据见[联合验收结果](performance-integration-results.json)，独立专项的先前 A/B 分别保存在[冷启动报告](worldgen-performance.md)和[运行性能报告](runtime-performance.md)。
+请核对并合并 `codex/performance-delivery`。交付版已纳入主线的农耕更新 `185e32d` 和入场修复 `72aa7ef`，包含冷启动 `06365fa`、运行性能 `d4bea3e` 及原联合候选 `a3d4062`。
+
+## 交付复验
+
+- 交付代码 `e6579d9` 适配主线新增的入场目标检查。相邻列决定的下层网格在异步生成时加入派工集合。入场完成后重新计算预览范围，释放仅入场需要的页。种子 1122、区块 `[-9, 15]` 的回归覆盖入队和释放。 [回归](../engine/client/src/mesh.rs#L6949)
+- 格式检查和全工作区 629 项 Release 测试通过。默认 DX12 冷启动复验一轮，首个可游玩帧 0.856 秒，完整准备 5.532 秒，地形列 4,225 个。SQLite 重开得到 Tick 0、90 个驻留分段。交付工作区原始记录位于 `artifacts/runs/perf-delivery/entry.log` 和 `cold-entry/results.jsonl`。
+- 农耕更新合入后的 `891ba28` 已跑通生态回放。此后引擎代码仅调整客户端网格。构建报告 `sandbox:wood_fence/world_texture` 尚无槽位，另一个反馈分支 `399a669` 涉及这项接入。
+
+## 原联合基准
+
+以下数据以 `1895f38` 为主线对照。引擎联测点为 `78d0522`，随后 `4420b61` 修正生态回放的采样时点。数据见[联合验收结果](performance-integration-results.json)，独立专项的先前 A/B 分别保存在[冷启动报告](worldgen-performance.md)和[运行性能报告](runtime-performance.md)。
 
 ## 主开发核对范围
 
 | 交接点 | 解决方式 | 代码入口 |
 | --- | --- | --- |
-| 主线的河床和落沙与后台预览 | 共享地形列计算最低湿润河床，首次发布与再次进入视野共用同一网格范围。保留主线的水层检查，并在快照中去掉由实例绘制的下落沙块。 | [地形包络](../engine/core/src/terrain/geology.rs#L706) · [预览目标](../engine/client/src/mesh.rs#L48) · [网格输入](../engine/client/src/mesh.rs#L921) |
+| 主线的河床和落沙与后台预览 | 共享地形列计算最低湿润河床，入场目标和常规预览各自保留所需的网格页。保留主线的水层检查，并在快照中去掉由实例绘制的下落沙块。 | [地形包络](../engine/core/src/terrain/geology.rs#L706) · [预览目标](../engine/client/src/mesh.rs#L48) · [网格输入](../engine/client/src/mesh.rs#L921) |
 | 首帧与持续运行 | 默认菜单在近区 48 格目标就绪后开放操作。新世界继续准备半径 512 格的数据，默认画面半径 256 格。后台返回分段时刷新可见透明几何的版本，相机移动会重排索引。 | [进入世界](../engine/client/src/main.rs#L912) · [地形队列](../engine/client/src/terrain_queue.rs#L50) · [透明批次](../engine/client/src/render.rs#L89) |
 | 光照与测量 | 天光优先读取驻留页和流体，随后用缓存地形。光照传播使用注册表查表。两个基准共用一处传播计时，运行分析另记 job 排队、执行和接收等待。冷启动和世界内回放分别运行。 | [天光](../engine/core/src/lighting.rs) · [网格计时](../engine/client/src/mesh.rs#L1264) · [GPU 读回](../engine/client/src/gpu_profile.rs#L62) |
-| 游戏状态与回放 | 主线的重叠清理和角色接触继续在相同的 Tick 阶段执行。回放专用的信号开关复用原生状态更新。分配计数使用单独的 Cargo feature。 | [权威推进](../engine/core/src/game.rs#L1080) · [信号更新](../engine/core/src/survival.rs#L5389) · [回放](../engine/client/src/profile.rs) |
+| 游戏状态与回放 | 主线的重叠清理和角色接触继续在相同的 Tick 阶段执行。回放专用的信号开关复用原生状态更新。分配计数使用单独的 Cargo feature。 | [权威推进](../engine/core/src/game.rs#L1080) · [信号更新](../engine/core/src/survival.rs#L5444) · [回放](../engine/client/src/profile.rs) |
 
 ## 2026-12-13 联合结果
 
@@ -62,4 +72,4 @@ python -X utf8 tools/pressure/runtime.py target/review/vulkan --case constructio
 
 需要复现主线地形对照时，在本检出目录下将 `1895f38` 归档解到独立的 `target` 子目录，按[冷启动说明](worldgen-performance.md#基准与复现)连接同一组资产。对照侧仅从 `a044da6` 取 `Cargo.lock`、两份引擎包清单 `engine/core/Cargo.toml`、`engine/client/Cargo.toml` 和 `engine/core/examples/worldgen_bench.rs`，编译后用 `worldgen.py --build <参考版的 target/release> --mode core --threads 4 --repeats 1` 复测。生态对照两侧使用 `4420b61` 的同一份回放入口。
 
-本轮现场文件在集成工作区 `artifacts/runs/performance-integration/`，包括 `tests-final.log`、`cold/`、`cross-check.json`、`runtime/` 和 `eco-half-merged/`。主开发可用 `git log --first-parent main..codex/performance-integration` 复查两次合入及后续测试变更。核对后若 `main` 仍是候选祖先，可在主开发目录使用 `git merge --ff-only codex/performance-integration`。
+原联合验收现场文件在 `codex/performance-integration` 工作区 `artifacts/runs/performance-integration/`，包括 `tests-final.log`、`cold/`、`cross-check.json`、`runtime/` 和 `eco-half-merged/`。主开发可用 `git diff --stat main...codex/performance-delivery` 复核。若主线仍指向 `72aa7ef`，可在主开发目录执行 `git merge --ff-only codex/performance-delivery`。
