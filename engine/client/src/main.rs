@@ -743,7 +743,7 @@ impl App {
         if self.module_manifest.is_some() {
             "Native Sandbox · Debug world"
         } else if self.game.is_stone_age() {
-            "Native Sandbox · Stone Age"
+            "Native Sandbox · Stone Age & Farming"
         } else if self.game.survival().is_some() {
             SURVIVAL_TITLE
         } else {
