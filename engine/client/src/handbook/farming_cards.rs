@@ -750,11 +750,11 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::Bellows,
                 title: "给大窑接水力风箱",
-                condition: "同体积窑室在有效供风下增加可烧透的装量或温档。",
-                steps: "让轮经短轴带动风箱，向大窑火膛送风。比较自然通风和助力时的装料及烧成结果。",
+                condition: "取出一批超过自然通风装量的烧成砖。",
+                steps: "风嘴贴住窑芯侧翼外墙，后端用同轴短轴接木水轮。看窑口的当前供风装量，足量供风后开一炉。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::ShortAxle, Item::WoodenWaterwheel],
+                proof: Proof::AssistedKilnBatch,
+                items: &[Item::WoodenBellows, Item::ShortAxle, Item::WoodenWaterwheel],
             },
             Card {
                 id: NodeId::Mix,

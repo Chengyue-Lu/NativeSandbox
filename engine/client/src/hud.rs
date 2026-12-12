@@ -382,6 +382,9 @@ fn heat_label(celsius: f32) -> &'static str {
 }
 
 fn probe_item(state: BlockState) -> Option<Item> {
+    if engine_core::large_kiln::bellows_facing(state).is_some() {
+        return Some(Item::WoodenBellows);
+    }
     if engine_core::content::is_brick_mold(state) {
         return Some(Item::BrickMold);
     }
@@ -4183,10 +4186,14 @@ impl Canvas {
                 );
             }
             if let Some((volume, natural)) = kiln.chamber_capacity {
+                let draft = kiln.draft_capacity.map_or_else(
+                    || format!("自然通风 {natural} 坯"),
+                    |capacity| format!("当前供风 {capacity} 坯"),
+                );
                 self.text(
                     grid_x,
                     y + 104.0 * s,
-                    &format!("窑室 {volume} 坯　自然通风 {natural} 坯"),
+                    &format!("窑室 {volume} 坯　{draft}"),
                     label,
                 );
             }

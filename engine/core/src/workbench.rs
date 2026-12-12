@@ -269,6 +269,7 @@ fn requires_advanced_bench(item: Item) -> bool {
             | Item::WoodenWheel
             | Item::WoodenCartFrame
             | Item::WoodenCart
+            | Item::WoodenBellows
             | Item::WoodTimberMachine
             | Item::WideWoodenWaterPipe
             | Item::WoodenWaterJunction
@@ -948,6 +949,7 @@ impl GridRecipe {
             b'@' => Ingredient::One(Item::WoodenWheelHub),
             b'w' => Ingredient::One(Item::WoodenWheel),
             b'f' => Ingredient::One(Item::WoodenCartFrame),
+            b'l' => Ingredient::One(Item::Leather),
             b'g' => Ingredient::One(Item::WoodenDamGate),
             b'%' => Ingredient::Any(&[Item::CrudeStoneTool, Item::StoneAxe]),
             b'!' => Ingredient::One(Item::StoneKnife),
@@ -1322,6 +1324,12 @@ const T0_PATTERNS: &[GridRecipe] = &[
         1,
     ),
     sample(&[b"wfw"], Item::Lumber, Item::WoodenCart, 1),
+    sample(
+        &[b"plp", b"p|p", b" & "],
+        Item::Lumber,
+        Item::WoodenBellows,
+        1,
+    ),
     sample(
         &[b"p@p", b"r p", b"p&p"],
         Item::Lumber,

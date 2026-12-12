@@ -163,6 +163,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::WoodenWheel, "木轮", "轮 车 轴"),
             (Item::WoodenCartFrame, "木车架", "木车 车架"),
             (Item::WoodenCart, "木车", "牵引 运输 装卸"),
+            (Item::WoodenBellows, "木风箱", "大陶窑 助燃 通风 水力"),
             (Item::WoodTimberMachine, "水力木料机", "劈板 木材 木棍 木渠"),
             (Item::WoodenDamGate, "木坝芯", "水坝 闸"),
             (Item::WoodenDamKit, "木坝构件", "水坝 整建"),

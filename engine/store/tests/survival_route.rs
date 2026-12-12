@@ -9559,3 +9559,253 @@ fn grain_jar_dries_fires_and_keeps_only_dry_goods() {
     assert_eq!(count(&game, Item::Wheat), 7);
     assert_eq!(count(&game, Item::Seeds), 1);
 }
+
+#[test]
+fn wheel_driven_bellows_increases_real_firing_capacity_and_pauses_after_heat_is_lost() {
+    use engine_core::{
+        HorizontalFacing, Player,
+        content::{ADVANCED_WORKBENCH, DIRT, FluidKind, SHORT_AXLE, WOODEN_BELLOWS},
+        farmstead::WATERWHEEL,
+        large_kiln::Chamber,
+    };
+
+    let table_at = BlockPosition([4, 1, 14]);
+    let center = BlockPosition([7, 2, 8]);
+    let bellows = BlockPosition([9, 2, 8]);
+    let axle = BlockPosition([10, 2, 8]);
+    let wheel = BlockPosition([11, 2, 8]);
+    let face = HorizontalFacing::South;
+    let mut snapshot = Game::stone_age_world(1122).snapshot();
+    snapshot.stream = None;
+    let mut terrain = vec![AIR; SECTION_BLOCKS];
+    let mut put = |at: BlockPosition, state| terrain[at.split().1.offset()] = state;
+    for x in 0..16 {
+        for z in 0..16 {
+            put(BlockPosition([x, 0, z]), DIRT);
+        }
+    }
+    for (part, state) in Chamber::Two.blueprint().cells().skip(1) {
+        if part != [0, 1, 0] {
+            put(center.checked_offset(face.rotate(part)).unwrap(), state);
+        }
+    }
+    for (part, state) in WATERWHEEL.blueprint().cells() {
+        put(wheel.checked_offset(part).unwrap(), state);
+    }
+    put(table_at, ADVANCED_WORKBENCH);
+    put(BlockPosition([9, 1, 8]), STONE);
+    put(BlockPosition([11, 1, 5]), FluidKind::Water.source());
+    put(BlockPosition([11, 1, 6]), FluidKind::Water.flow_state(7));
+    for at in [[10, 1, 5], [12, 1, 5], [11, 1, 4], [10, 1, 6], [12, 1, 6]] {
+        put(BlockPosition(at), STONE);
+    }
+    snapshot.sections.insert(center.split().0, terrain);
+    snapshot.player.feet = [4.5, 1.0, 12.5];
+    let pose = snapshot.player;
+    let mut game = Game::restore(snapshot).unwrap();
+    let look = |game: &mut Game, player: Player| {
+        let mut snapshot = game.snapshot();
+        snapshot.player = player;
+        *game = Game::restore(snapshot).unwrap();
+    };
+    let top = Player {
+        feet: [7.5, 5.0, 8.5],
+        yaw: 0.0,
+        pitch: -1.5,
+        ..pose
+    };
+    let front = Player {
+        feet: [7.5, 1.0, 11.0],
+        yaw: 0.0,
+        pitch: 0.0,
+        ..pose
+    };
+    let grant = |game: &mut Game, item: Item, count| {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    };
+    for (item, count) in [
+        (Item::Lumber, 4),
+        (Item::Leather, 1),
+        (Item::Stick, 1),
+        (Item::GrassCord, 1),
+        (Item::FiredBrick, 1),
+        (Item::LargeKilnCore, 1),
+        (Item::DryBrick, 16),
+        (Item::Log, 2),
+        (Item::Bark, 1),
+        (Item::FireDrill, 1),
+    ] {
+        grant(&mut game, item, count);
+    }
+    aim_at(&mut game, table_at.0);
+    let table = CraftingStation::AdvancedTable(table_at);
+    let pattern = engine_core::guide::entries(true, None)
+        .iter()
+        .filter(|entry| entry.gets(Item::WoodenBellows))
+        .find_map(|entry| entry.transfer_for(table))
+        .unwrap();
+    let craft = |action| SurvivalAction::Inventory {
+        station: table,
+        action,
+    };
+    action(&mut game, craft(SlotAction::FillRecipe(pattern)), "");
+    action(
+        &mut game,
+        craft(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench order started",
+    );
+    advance(&mut game, 80);
+    aim_at(&mut game, table_at.0);
+    action(
+        &mut game,
+        craft(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench output taken",
+    );
+
+    let place = |game: &mut Game, item| {
+        let held = slot(game, item);
+        action(game, SurvivalAction::Place(held), "Block placed");
+    };
+    for item in [Item::LargeKilnCore, Item::FiredBrick] {
+        look(&mut game, top);
+        place(&mut game, item);
+    }
+    let [dx, dz] = [8.99_f32 - 10.6, 8.55_f32 - 10.75];
+    look(
+        &mut game,
+        Player {
+            feet: [10.6, 1.0, 10.75],
+            yaw: dx.atan2(-dz),
+            pitch: 0.0,
+            ..pose
+        },
+    );
+    let hit = game.aim().unwrap();
+    assert_eq!(hit.block, BlockPosition([8, 2, 8]));
+    assert_eq!(hit.face, [1, 0, 0]);
+    place(&mut game, Item::WoodenBellows);
+    assert_eq!(
+        game.world().block(bellows),
+        Some(WOODEN_BELLOWS + HorizontalFacing::West as u32)
+    );
+    look(&mut game, front);
+    advance(&mut game, 20);
+
+    let set_block = |game: &mut Game, at: BlockPosition, state| {
+        let mut snapshot = game.snapshot();
+        let (page, cell) = at.split();
+        snapshot.sections.get_mut(&page).unwrap()[cell.offset()] = state;
+        *game = Game::restore(snapshot).unwrap();
+    };
+    let view = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .kiln_at(center, game.world())
+            .unwrap()
+    };
+    let kiln = CraftingStation::Kiln(center);
+    let quick = |slot| SurvivalAction::Inventory {
+        station: kiln,
+        action: SlotAction::Quick(slot),
+    };
+    assert_eq!(view(&game).chamber_capacity, Some((16, 12)));
+    assert_eq!(view(&game).draft_capacity, None);
+    let dry = slot(&game, Item::DryBrick);
+    action(
+        &mut game,
+        quick(InventorySlot::Bag(dry)),
+        "Dry brick loaded",
+    );
+    assert_eq!(view(&game).brick_load, Some((12, 12)));
+    assert_eq!(count(&game, Item::DryBrick), 4);
+
+    set_block(&mut game, axle, SHORT_AXLE);
+    set_block(
+        &mut game,
+        bellows,
+        WOODEN_BELLOWS + HorizontalFacing::East as u32,
+    );
+    assert!(!game.survival().unwrap().farm_powered(game.world(), bellows));
+    set_block(
+        &mut game,
+        bellows,
+        WOODEN_BELLOWS + HorizontalFacing::West as u32,
+    );
+    assert!(game.survival().unwrap().farm_powered(game.world(), bellows));
+    assert_eq!(view(&game).draft_capacity, Some(16));
+    action(
+        &mut game,
+        quick(InventorySlot::Bag(dry)),
+        "Dry brick loaded",
+    );
+    assert_eq!(view(&game).brick_load, Some((16, 16)));
+    assert_eq!(count(&game, Item::DryBrick), 0);
+    for item in [Item::Log, Item::Log, Item::Bark] {
+        let held = slot(&game, item);
+        let label = if item == Item::Bark {
+            "Kiln tinder loaded"
+        } else {
+            "Kiln fuel loaded"
+        };
+        action(&mut game, SurvivalAction::Load(held), label);
+    }
+    let drill = slot(&game, Item::FireDrill);
+    set_block(&mut game, axle, AIR);
+    action(
+        &mut game,
+        SurvivalAction::Load(drill),
+        "本炉装量需要更足的实际供风",
+    );
+    set_block(&mut game, axle, SHORT_AXLE);
+    action(&mut game, SurvivalAction::Load(drill), "Kiln lit");
+    advance(&mut game, 600);
+    let hot = view(&game);
+    assert_eq!(hot.target_temperature, Some(790));
+    assert!(hot.temperature >= hot.target_temperature.unwrap());
+    assert!(hot.progress.unwrap() > 0.05);
+
+    set_block(&mut game, axle, AIR);
+    advance(&mut game, 280);
+    let paused = view(&game);
+    assert_eq!(paused.draft_capacity, None);
+    assert_eq!(paused.status, "供风不足");
+    assert!(
+        paused.progress > hot.progress,
+        "real residual heat should still count before the temperature drops"
+    );
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    advance(&mut game, 360);
+    assert_eq!(view(&game).progress, paused.progress);
+    assert_eq!(view(&game).brick_load, Some((16, 16)));
+
+    set_block(&mut game, axle, SHORT_AXLE);
+    advance(&mut game, 6800);
+    let proof = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_assisted_kiln_batch
+    };
+    assert!(proof(&game).is_none());
+    action(
+        &mut game,
+        quick(InventorySlot::Furnace(2)),
+        "Fired bricks taken",
+    );
+    assert_eq!(count(&game, Item::FiredBrick), 16);
+    assert_eq!(proof(&game), Some(center));
+}

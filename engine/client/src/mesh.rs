@@ -59,6 +59,7 @@ impl Voxel for Cell {
                 | content::COMPOST_BIN..=content::FERTILIZER_VAT_LAST
                 | content::WATER_THRESHER..=content::WATER_THRESHER_Z
                 | content::LARGE_KILN_CORE..=content::LARGE_KILN_CORE_LAST
+                | content::WOODEN_BELLOWS..=content::WOODEN_BELLOWS_WEST
                 | content::BRICK_MOLD..=content::BRICK_DRYER_CORE_LAST
                 | content::CLAY_OIL_LAMP..=content::CLAY_OIL_LAMP_LAST
                 | content::BREEDING_TABLE..=content::BREEDING_TABLE_PART_WEST
@@ -1292,6 +1293,7 @@ fn add_special_geometry(
                         || content::is_sapling(block)
                         || content::is_clay_blank(block)
                         || content::is_large_grain_jar(block)
+                        || engine_core::large_kiln::bellows_facing(block).is_some()
                         || content::is_cutting_board(block)
                         || content::carcass_item(block).is_some()
                         || content::is_butcher_rack(block)
@@ -1731,6 +1733,23 @@ fn add_special_geometry(
                                 cell: minimum,
                                 lighting: ModelLighting::Bed,
                             });
+                        }
+                        content::WOODEN_BELLOWS..=content::WOODEN_BELLOWS_WEST => {
+                            let facing = engine_core::large_kiln::bellows_facing(special)
+                                .expect("bellows facing");
+                            let layer = crate::materials::face_layer(special, 0);
+                            vertices.extend(bellows_base().iter().map(|vertex| {
+                                Vertex {
+                                    position: bellows_position(
+                                        glam::Vec3::from(vertex.position),
+                                        base,
+                                        facing,
+                                    )
+                                    .to_array(),
+                                    layer,
+                                    ..*vertex
+                                }
+                            }));
                         }
                         content::WET_GRAIN_JAR
                         | content::DRY_GRAIN_JAR
@@ -3799,6 +3818,86 @@ pub fn mark_wheat_cut(vertices: &mut Vec<crate::actor::ActorVertex>, cells: &[Bl
                 });
             }
         }
+    }
+}
+
+fn bellows_base() -> &'static [Vertex] {
+    static BASE: OnceLock<Vec<Vertex>> = OnceLock::new();
+    BASE.get_or_init(|| vessel_geometry(visual_str!("models/t1/wooden_bellows/fixed.json")))
+}
+
+fn bellows_position(
+    local: glam::Vec3,
+    base: [f32; 3],
+    facing: engine_core::HorizontalFacing,
+) -> glam::Vec3 {
+    let [x, y, z] = local.to_array();
+    let oriented = match facing {
+        engine_core::HorizontalFacing::North => [x, y, z],
+        engine_core::HorizontalFacing::East => [1.0 - z, y, x],
+        engine_core::HorizontalFacing::South => [1.0 - x, y, 1.0 - z],
+        engine_core::HorizontalFacing::West => [z, y, 1.0 - x],
+    };
+    glam::Vec3::from(oriented) + glam::Vec3::from(base)
+}
+
+pub fn moving_bellows(
+    vertices: &mut Vec<crate::actor::ActorVertex>,
+    mode: &Survival,
+    world: &World<DenseSection>,
+    camera: Player,
+    blend: f32,
+    light: impl Fn([f32; 3]) -> f32,
+) {
+    static UPPER: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static FOLD: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let eye = glam::Vec3::from(camera.eye());
+    let forward = glam::Vec3::from(camera.direction());
+    for at in mode.bellows() {
+        let Some(state) = world.block(at) else {
+            continue;
+        };
+        let Some(facing) = engine_core::large_kiln::bellows_facing(state) else {
+            continue;
+        };
+        let base = at.0.map(|value| value as f32);
+        let to = glam::Vec3::from(base) + glam::Vec3::splat(0.5);
+        if (to - eye).dot(forward) < -2.0 {
+            continue;
+        }
+        let fold = mode
+            .bellows_drive_angle(world, at, blend)
+            .map_or(0.0, |phase| (1.0 - phase.cos()) * 0.5);
+        let pivot = glam::Vec3::new(8.0, 9.0, 4.0) / 16.0;
+        let hinge = glam::Quat::from_rotation_x(-24.0_f32.to_radians() * fold);
+        let lift = |point| pivot + hinge * (point - pivot);
+        let layer = crate::materials::face_layer(state, 0);
+        let light_level = light([base[0] + 0.5, base[1] + 0.8, base[2] + 0.5]);
+        let put = |vertex: &Vertex, point: glam::Vec3| {
+            let shade = light_level * vertex.light;
+            crate::actor::ActorVertex {
+                position: bellows_position(point, base, facing).extend(1.0).to_array(),
+                color: [shade, shade, shade, 1.0],
+                uv: vertex.uv,
+                tile: layer,
+            }
+        };
+        let upper = UPPER
+            .get_or_init(|| vessel_geometry(visual_str!("models/t1/wooden_bellows/upper.json")));
+        let gusset = FOLD.get_or_init(|| {
+            vessel_geometry(visual_str!("models/t1/wooden_bellows/gusset_closed.json"))
+        });
+        vertices.extend(
+            upper
+                .iter()
+                .map(|vertex| put(vertex, lift(glam::Vec3::from(vertex.position)))),
+        );
+        vertices.extend(gusset.iter().map(|vertex| {
+            let point = glam::Vec3::from(vertex.position);
+            // The leather's lower edge stays on the fixed platform while the upper edge follows the lid.
+            let weight = ((point.y * 16.0 - 6.0) / 3.0).clamp(0.0, 1.0);
+            put(vertex, point.lerp(lift(point), weight))
+        }));
     }
 }
 

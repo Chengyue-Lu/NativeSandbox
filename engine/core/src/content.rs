@@ -327,8 +327,10 @@ pub const CLAY_OIL_LAMP: BlockState = WORKSHOP_SHELTER_LAST + 1;
 pub const CLAY_OIL_LAMP_HANGING: BlockState = CLAY_OIL_LAMP + 4;
 pub const CLAY_OIL_LAMP_LIT: BlockState = CLAY_OIL_LAMP + 8;
 pub const CLAY_OIL_LAMP_LAST: BlockState = CLAY_OIL_LAMP + 15;
+pub const WOODEN_BELLOWS: BlockState = CLAY_OIL_LAMP_LAST + 1;
+pub const WOODEN_BELLOWS_WEST: BlockState = WOODEN_BELLOWS + 3;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == CLAY_OIL_LAMP_LAST);
+const _: () = assert!(LAST_BLOCK == WOODEN_BELLOWS_WEST);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -1062,6 +1064,10 @@ const NAMES: &[&str] = &[
     "sandbox:clay_oil_lamp_hanging_lit_east",
     "sandbox:clay_oil_lamp_hanging_lit_south",
     "sandbox:clay_oil_lamp_hanging_lit_west",
+    "sandbox:wooden_bellows",
+    "sandbox:wooden_bellows_east",
+    "sandbox:wooden_bellows_south",
+    "sandbox:wooden_bellows_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1288,6 +1294,15 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         _ if is_flower(state) || is_sapling(state) => [[0.1, 0.0, 0.1], [0.9, 0.85, 0.9]],
         TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
         WOODEN_BOX => WOODEN_BOX_BOUNDS,
+        WOODEN_BELLOWS..=WOODEN_BELLOWS_WEST => {
+            let across_x = (state - WOODEN_BELLOWS).is_multiple_of(2);
+            let [x, z] = if across_x {
+                [2.0 / 16.0, 0.0]
+            } else {
+                [0.0, 2.0 / 16.0]
+            };
+            [[x, 0.0, z], [1.0 - x, 15.0 / 16.0, 1.0 - z]]
+        }
         WET_GRAIN_JAR..=LARGE_GRAIN_JAR_OPEN => GRAIN_JAR_BOUNDS,
         FEED_TROUGH | WATER_TROUGH => [
             [1.0 / 16.0, 0.0, 3.0 / 16.0],
@@ -1752,6 +1767,7 @@ items! {
     WoodenWheel => ("sandbox:wooden_wheel", Material),
     WoodenCartFrame => ("sandbox:wooden_cart_frame", Material),
     WoodenCart => ("sandbox:wooden_cart", Workstation),
+    WoodenBellows => ("sandbox:wooden_bellows", Workstation),
     WoodTimberMachine => ("sandbox:wood_timber_machine", Workstation),
     CottonBoll => ("sandbox:cotton_boll", Produce),
     CottonLint => ("sandbox:cotton_lint", Material),
@@ -2001,6 +2017,7 @@ impl Item {
             Self::WoodenWheel => "Wooden wheel",
             Self::WoodenCartFrame => "Wooden cart frame",
             Self::WoodenCart => "Wooden cart",
+            Self::WoodenBellows => "Wooden bellows",
             Self::WoodTimberMachine => "Water-powered timber machine",
             Self::CottonBoll => "Cotton boll",
             Self::CottonLint => "Cotton lint",
@@ -2176,6 +2193,7 @@ impl Item {
             Self::WetLargeGrainJar => Some(WET_GRAIN_JAR),
             Self::DryLargeGrainJar => Some(DRY_GRAIN_JAR),
             Self::LargeGrainJar => Some(LARGE_GRAIN_JAR),
+            Self::WoodenBellows => Some(WOODEN_BELLOWS),
             Self::FiredAdobe => Some(FIRED_ADOBE),
             Self::CeramicJar => Some(CERAMIC_JAR),
             Self::StrawBed => Some(STRAW_BED),

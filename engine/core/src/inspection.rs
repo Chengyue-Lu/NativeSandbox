@@ -253,6 +253,15 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         kind,
         details: Vec::new(),
     };
+    if content::WOODEN_BELLOWS <= state && state <= content::WOODEN_BELLOWS_WEST {
+        view.text(
+            if mode.is_some_and(|mode| mode.farm_powered(game.world(), at)) {
+                "轴驱供风"
+            } else {
+                "短轴未供力"
+            },
+        );
+    }
     if let Some((fuel, left)) = mode.and_then(|mode| mode.heater_status(at, game.tick())) {
         view.text(if left != 0 {
             "暖炉燃烧中"

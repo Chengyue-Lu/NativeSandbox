@@ -203,8 +203,11 @@ impl Waterwheel {
             let load = self
                 .center
                 .checked_offset(self.facing.rotate([2 * side, 0, 0]))?;
+            let input = self.facing.rotate([-side, 0, 0]);
             (world.block(join) == Some(axle)
-                && world.block(load).and_then(load_axis) == Some(self.facing))
+                && world.block(load).is_some_and(|state| {
+                    load_axis(state) == Some(self.facing) && accepts_axle(state, input)
+                }))
             .then_some(load)
         })
     }
@@ -283,11 +286,23 @@ fn load_axis(state: BlockState) -> Option<HorizontalFacing> {
             let facing = mixing::mixer_facing(state).expect("mixer state has a facing");
             Some(HorizontalFacing::ALL[facing as usize % 2])
         }
+        state if let Some(facing) = crate::large_kiln::bellows_facing(state) => {
+            Some(if crate::large_kiln::bellows_shaft(facing)[0] == 0 {
+                HorizontalFacing::East
+            } else {
+                HorizontalFacing::North
+            })
+        }
         state if timber::is_controller(state) => {
             Some(HorizontalFacing::ALL[((state - WOOD_TIMBER_MACHINE) % 2) as usize])
         }
         _ => None,
     }
+}
+
+fn accepts_axle(state: BlockState, through: [i32; 3]) -> bool {
+    crate::large_kiln::bellows_facing(state)
+        .is_none_or(|facing| crate::large_kiln::bellows_shaft(facing) == through)
 }
 
 pub(crate) fn power_for_load(

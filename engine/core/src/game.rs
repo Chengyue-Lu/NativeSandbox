@@ -1514,6 +1514,7 @@ impl Game {
         let mut dams = BTreeSet::new();
         let mut kitchens = Vec::new();
         let mut wheels = Vec::new();
+        let mut bellows = BTreeSet::new();
         let mut hopper_blocks = BTreeSet::new();
         for (section, states) in sections {
             if states.len() != SECTION_BLOCKS {
@@ -1586,6 +1587,9 @@ impl Game {
                             wheels.push(wheel);
                         }
                     }
+                    state if crate::large_kiln::bellows_facing(state).is_some() => {
+                        bellows.insert(position);
+                    }
                     HOPPER => {
                         hopper_blocks.insert(position);
                     }
@@ -1616,6 +1620,7 @@ impl Game {
             mode.restore_farmland(&farmland_blocks)?;
             mode.restore_saplings(&sapling_blocks, tick)?;
             mode.restore_farm_wheels(wheels);
+            mode.restore_bellows(bellows);
             if !mode.valid_irrigation(&world, &tanks, &dams)
                 || !mode.valid(
                     &world,

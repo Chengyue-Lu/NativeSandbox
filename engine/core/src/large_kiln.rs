@@ -1,9 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AIR, BlockPosition, DenseSection, HorizontalFacing, MultiblockBlueprint, MultiblockDefinition,
-    MultiblockPort, RayHit, World,
-    content::{FIRED_BRICKS, Item, LARGE_KILN_CORE, REFRACTORY_BRICKS},
+    AIR, BlockPosition, BlockState, DenseSection, HorizontalFacing, MultiblockBlueprint,
+    MultiblockDefinition, MultiblockPort, RayHit, World,
+    content::{
+        FIRED_BRICKS, Item, LARGE_KILN_CORE, REFRACTORY_BRICKS, WOODEN_BELLOWS, WOODEN_BELLOWS_WEST,
+    },
 };
 
 const fn shell<const N: usize>(rooms: i32) -> [[i32; 3]; N] {
@@ -46,13 +48,37 @@ const fn flue(depth: i32) -> MultiblockPort {
     }
 }
 
+pub const BELLOWS_PORTS: [MultiblockPort; 2] = [
+    MultiblockPort {
+        id: "bellows_left",
+        offset: [-1, 0, 0],
+        face: [-1, 0, 0],
+        requires_air: false,
+    },
+    MultiblockPort {
+        id: "bellows_right",
+        offset: [1, 0, 0],
+        face: [1, 0, 0],
+        requires_air: false,
+    },
+];
+
+pub fn bellows_facing(state: BlockState) -> Option<HorizontalFacing> {
+    let offset = state.checked_sub(WOODEN_BELLOWS)?;
+    (state <= WOODEN_BELLOWS_WEST).then(|| HorizontalFacing::ALL[offset as usize])
+}
+
+pub fn bellows_shaft(facing: HorizontalFacing) -> [i32; 3] {
+    facing.rotate([0, 0, 1])
+}
+
 const SHELL_SMALL: MultiblockDefinition<24> = MultiblockDefinition {
     id: "sandbox:large_kiln",
     controller_block: LARGE_KILN_CORE,
     controller_item: Item::LargeKilnCore,
     shell_block: FIRED_BRICKS,
     shell: shell(1),
-    ports: &[MOUTH, flue(1)],
+    ports: &[MOUTH, flue(1), BELLOWS_PORTS[0], BELLOWS_PORTS[1]],
 };
 const SHELL_LONG: MultiblockDefinition<32> = MultiblockDefinition {
     id: "sandbox:large_kiln_extended",
@@ -60,7 +86,7 @@ const SHELL_LONG: MultiblockDefinition<32> = MultiblockDefinition {
     controller_item: Item::LargeKilnCore,
     shell_block: FIRED_BRICKS,
     shell: shell(2),
-    ports: &[MOUTH, flue(2)],
+    ports: &[MOUTH, flue(2), BELLOWS_PORTS[0], BELLOWS_PORTS[1]],
 };
 const LINING: [([i32; 3], crate::BlockState); 7] = [
     ([0, -1, 0], REFRACTORY_BRICKS),
@@ -103,6 +129,12 @@ impl Chamber {
     pub const fn firing_capacity(self) -> u8 {
         let volume = self.volume_capacity();
         if volume <= 12 { volume } else { 12 }
+    }
+
+    pub fn usable_capacity(self, airflow: u8) -> u8 {
+        let natural = self.firing_capacity();
+        let rated = crate::farmstead::RATED_WHEEL_FLOW;
+        natural + (self.volume_capacity() - natural) * airflow.min(rated) / rated
     }
 
     pub(crate) fn at(
@@ -228,6 +260,22 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         };
         entries.push(entry);
     }
+    let mut assisted = Entry::from_rule(
+        Method::Processing,
+        "接风箱提高大陶窑装量",
+        "large_kiln.rs",
+        [
+            Item::LargeKilnCore,
+            Item::WoodenBellows,
+            Item::ShortAxle,
+            Item::WoodenWaterwheel,
+        ]
+        .map(|item| Part::one(Role::Station, item, 1))
+        .to_vec(),
+    );
+    assisted.structure = Some(Chamber::Two.blueprint());
+    assisted.note = "在窑芯一侧的外墙外放风箱，风嘴贴砖，后端接一格同轴短轴。长窑供风可用更多实装格。超过自然通风装量的批次需达到助燃温档，断力后跌出该温档即暂停。";
+    entries.push(assisted);
     crate::kiln::large_firing_guide(entries);
 }
 
@@ -261,7 +309,7 @@ mod tests {
         build(&mut world, Chamber::One);
         let mut kiln = Kiln::placed_large_core(center, state, &world).unwrap();
         assert!(kiln.intact(&world));
-        assert_eq!(kiln.view(&world).chamber_capacity, Some((8, 8)));
+        assert_eq!(kiln.view(&world, 0).chamber_capacity, Some((8, 8)));
         build(&mut world, Chamber::Two);
         let cap = BlockEdit {
             position: at([0, 2, 2]),
@@ -273,6 +321,6 @@ mod tests {
         world.apply(&[BlockEdit { state: AIR, ..cap }]).unwrap();
         kiln.refresh_large_extent(&world);
         assert!(kiln.intact(&world));
-        assert_eq!(kiln.view(&world).chamber_capacity, Some((16, 12)));
+        assert_eq!(kiln.view(&world, 0).chamber_capacity, Some((16, 12)));
     }
 }

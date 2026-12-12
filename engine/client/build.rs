@@ -81,6 +81,7 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::BRICK_DRYER_CORE,
     engine_core::content::BRICK_DRYER_CORE_LIT,
     engine_core::content::LARGE_GRAIN_JAR,
+    engine_core::content::WOODEN_BELLOWS,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
     Item::KilnCore,

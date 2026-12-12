@@ -1401,6 +1401,9 @@ impl App {
             mesh::rotating_waterwheels(&mut avatar, mode, self.game.world(), camera, blend, |at| {
                 loaded.renderer.hand_light(at)
             });
+            mesh::moving_bellows(&mut avatar, mode, self.game.world(), camera, blend, |at| {
+                loaded.renderer.hand_light(at)
+            });
             mesh::wooden_carts(&mut avatar, mode, self.game.world(), camera, blend, |at| {
                 loaded.renderer.hand_light(at)
             });
@@ -2882,6 +2885,9 @@ impl App {
             state if engine_core::lamp::is_lamp(state) => Item::ClayOilLamp,
             GRAIN_CABINET => Item::GrainCabinet,
             state if is_large_grain_jar(state) => Item::LargeGrainJar,
+            state if engine_core::large_kiln::bellows_facing(state).is_some() => {
+                Item::WoodenBellows
+            }
             WET_GRAIN_JAR => Item::WetLargeGrainJar,
             DRY_GRAIN_JAR => Item::DryLargeGrainJar,
             ADVANCED_WORKBENCH => Item::AdvancedWorkbench,

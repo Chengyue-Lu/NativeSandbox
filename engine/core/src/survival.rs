@@ -557,6 +557,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_large_kiln_bricks: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_assisted_kiln_batch: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_filled_brick_mold: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_brick_dryer: Option<BlockPosition>,
@@ -956,6 +958,8 @@ pub struct Survival {
     mixing: crate::farmstead::mixing::Mixing,
     #[serde(skip)]
     farm_wheels: Vec<crate::farmstead::WheelRotation>,
+    #[serde(skip)]
+    bellows: BTreeSet<BlockPosition>,
     #[serde(default)]
     bins: Vec<OutputBin>,
     #[serde(default, skip_serializing_if = "crate::cart::Carts::is_empty")]
@@ -1019,6 +1023,7 @@ impl Survival {
             lamps: Default::default(),
             mixing: Default::default(),
             farm_wheels: Vec::new(),
+            bellows: BTreeSet::new(),
             bins: Vec::new(),
             carts: Default::default(),
             hoppers: Vec::new(),
@@ -1240,8 +1245,10 @@ impl Survival {
     }
 
     pub fn kiln(&self, hit: RayHit, world: &World<DenseSection>) -> Option<KilnView> {
-        self.kiln_index(hit)
-            .map(|index| self.kilns[index].view(world))
+        self.kiln_index(hit).map(|index| {
+            let kiln = &self.kilns[index];
+            kiln.view(world, self.kiln_airflow(kiln, world))
+        })
     }
 
     pub fn kiln_position(&self, hit: RayHit, world: &World<DenseSection>) -> Option<BlockPosition> {
@@ -1254,7 +1261,8 @@ impl Survival {
             .kilns
             .binary_search_by_key(&at, |kiln| kiln.center)
             .ok()?;
-        Some(self.kilns[index].view(world))
+        let kiln = &self.kilns[index];
+        Some(kiln.view(world, self.kiln_airflow(kiln, world)))
     }
 
     pub(crate) fn kiln_formation(
@@ -1934,6 +1942,7 @@ impl Survival {
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
         let selected = self.held(slot);
+        let airflow = self.kiln_airflow(&self.kilns[index], world);
         let kiln = &mut self.kilns[index];
         if !kiln.intact(world) {
             return Err("Check the kiln walls and opening");
@@ -1943,7 +1952,7 @@ impl Survival {
         }
         let result = match selected {
             Some(stack) if matches!(stack.item, Item::FireDrill | Item::Igniter) => {
-                let message = kiln.ignite()?;
+                let message = kiln.ignite(airflow)?;
                 sounds.push(WorldSound {
                     position: kiln.center,
                     cue: SoundCue::Ignite,
@@ -1952,12 +1961,12 @@ impl Survival {
                 Ok(message)
             }
             Some(stack) => {
-                let message = kiln.insert_stack(stack)?;
+                let message = kiln.insert_stack(stack, airflow)?;
                 Stack::take_from(self.held_mut(slot), 1);
                 Ok(message)
             }
             None if kiln.extinguish() => Ok("Kiln extinguished"),
-            None => Ok(kiln.view(world).status),
+            None => Ok(kiln.view(world, airflow).status),
         };
         Self::refresh_kiln_core(&mut self.rules, &self.kilns[index], world, changed);
         result
@@ -2016,6 +2025,11 @@ impl Survival {
             return Err("Inventory is full");
         }
         self.inventory = inventory;
+        if kiln.over_natural_capacity() {
+            self.stone_age_progress
+                .first_assisted_kiln_batch
+                .get_or_insert(kiln.center);
+        }
         kiln.take_output();
         if output.item == Item::LargeGrainJar {
             self.stone_age_progress
@@ -2049,6 +2063,7 @@ impl Survival {
             .and_then(|hit| self.kiln_index(hit))
             .filter(|&i| self.kilns[i].center == at && self.kilns[i].intact(world))
             .ok_or("Check the kiln walls and opening")?;
+        let airflow = self.kiln_airflow(&self.kilns[index], world);
         match action {
             SlotAction::Click(InventorySlot::Furnace(0), _)
             | SlotAction::Quick(InventorySlot::Furnace(0))
@@ -2078,7 +2093,7 @@ impl Survival {
                 if Kiln::input_slot(stack.item) != Some(slot) {
                     return Err("This item does not fit in that slot");
                 }
-                let message = self.kilns[index].insert_stack(stack)?;
+                let message = self.kilns[index].insert_stack(stack, airflow)?;
                 self.crafting.spend_cursor_item();
                 Ok(message)
             }
@@ -2086,7 +2101,11 @@ impl Survival {
                 let stack = self.inventory.held(slot).ok_or("Selected slot is empty")?;
                 let item = stack.item;
                 if item == Item::DryBrick {
-                    let moved = self.kilns[index].insert_bricks(stack.brick_kind(), stack.count)?;
+                    let moved = self.kilns[index].insert_bricks(
+                        stack.brick_kind(),
+                        stack.count,
+                        airflow,
+                    )?;
                     self.inventory.take(slot, moved);
                     return Ok("Dry brick loaded");
                 }
@@ -2131,7 +2150,8 @@ impl Survival {
                     .any(|at| rain_reaches(world, self.seed, tick, at));
             let ambient = air_temperature(self.seed, tick, roof, covered(world, roof.0));
             let before = kiln.wall_states();
-            match kiln.advance(intact, rain, ambient) {
+            let airflow = Self::actual_airflow(kiln, world, &self.irrigation);
+            match kiln.advance(intact, rain, ambient, airflow) {
                 Some(KilnChange::FinishVessel) if !kiln.is_large() => {
                     self.stone_age_progress
                         .first_pottery
@@ -3153,6 +3173,56 @@ impl Survival {
 
     pub fn wheel_supplied_by_pipe(&self, at: BlockPosition) -> bool {
         self.irrigation.routed_wheels.contains_key(&at)
+    }
+
+    fn kiln_airflow(&self, kiln: &Kiln, world: &World<DenseSection>) -> u8 {
+        Self::actual_airflow(kiln, world, &self.irrigation)
+    }
+
+    fn actual_airflow(
+        kiln: &Kiln,
+        world: &World<DenseSection>,
+        irrigation: &crate::farmstead::irrigation::Irrigation,
+    ) -> u8 {
+        kiln.bellows_ports(world)
+            .map(|at| {
+                crate::farmstead::power_for_load(
+                    world,
+                    at,
+                    &irrigation.buckets,
+                    &irrigation.routed_wheels,
+                )
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn bellows(&self) -> impl Iterator<Item = BlockPosition> + '_ {
+        self.bellows.iter().copied()
+    }
+
+    pub(crate) fn restore_bellows(&mut self, bellows: BTreeSet<BlockPosition>) {
+        self.bellows = bellows;
+    }
+
+    pub fn bellows_drive_angle(
+        &self,
+        world: &World<DenseSection>,
+        at: BlockPosition,
+        blend: f32,
+    ) -> Option<f32> {
+        if !self.farm_powered(world, at) {
+            return None;
+        }
+        let facing = world
+            .block(at)
+            .and_then(crate::large_kiln::bellows_facing)?;
+        let drive =
+            at.checked_offset(crate::large_kiln::bellows_shaft(facing).map(|axis| axis * 2))?;
+        self.farm_wheels
+            .iter()
+            .find(|rotation| rotation.wheel.center == drive)
+            .map(|rotation| rotation.angle(blend))
     }
 
     pub fn farm_wheels(&self) -> &[crate::farmstead::WheelRotation] {
@@ -5321,6 +5391,9 @@ impl Survival {
             });
         }
         self.rules.apply(world, changed, &edits);
+        if crate::large_kiln::bellows_facing(state).is_some() {
+            self.bellows.remove(&block);
+        }
         if (crate::content::kiln_core(state).is_some()
             || crate::content::large_kiln_core(state).is_some())
             && let Some(index) = self.kilns.iter().position(|kiln| kiln.center == block)
@@ -7217,6 +7290,11 @@ impl Survival {
                 false,
                 false,
             )
+        } else if held.item == Item::WoodenBellows {
+            let front = hit.face.map(|axis| -axis);
+            let facing = crate::HorizontalFacing::from_front(front)
+                .unwrap_or_else(|| crate::HorizontalFacing::facing_player(player.direction()));
+            crate::content::WOODEN_BELLOWS + facing as BlockState
         } else if held.item == Item::BrickDryerCore {
             crate::content::BRICK_DRYER_CORE
                 + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
@@ -7333,7 +7411,7 @@ impl Survival {
             || held.item == Item::KilnCore
             || matches!(
                 held.item,
-                Item::StoneStove | Item::DryingRack | Item::CellarShelf
+                Item::StoneStove | Item::DryingRack | Item::CellarShelf | Item::WoodenBellows
             )
             || crate::content::waymarker_direction(state).is_some()
             || wood_pile)
@@ -7360,6 +7438,9 @@ impl Survival {
             return Err("Placement would overlap the finite water layer");
         }
         self.rules.apply(world, changed, &[edit]);
+        if held.item == Item::WoodenBellows {
+            self.bellows.insert(position);
+        }
         if let Some(index) = patched_kiln {
             let kiln = &mut self.kilns[index];
             let before = kiln.wall_states();
@@ -9128,6 +9209,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         state if crate::content::is_grain_cabinet(state) => Item::GrainCabinet,
         crate::content::DRYING_RACK => Item::DryingRack,
         state if crate::cellar::is_shelf(state) => Item::CellarShelf,
+        state if crate::large_kiln::bellows_facing(state).is_some() => Item::WoodenBellows,
         state if crate::content::is_advanced_workbench(state) => Item::AdvancedWorkbench,
         state if crate::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
         crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z => Item::ShortAxle,

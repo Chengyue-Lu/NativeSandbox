@@ -68,7 +68,8 @@ fn opacity(state: BlockState) -> u8 {
         | content::FARM_TABLE
         | content::STONE_MORTAR
         | content::SIEVE_FRAME
-        | content::SIEVE => 0,
+        | content::SIEVE
+        | content::WOODEN_BELLOWS..=content::WOODEN_BELLOWS_WEST => 0,
         state if content::is_farmland(state) || content::straw_bed(state).is_some() => 0,
         state if crate::shelter::is_post(state) => 0,
         ICE => 1,
