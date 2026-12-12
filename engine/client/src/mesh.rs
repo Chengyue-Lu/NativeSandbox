@@ -45,15 +45,6 @@ use crate::{
 const CACHE_GRACE: Duration = Duration::from_millis(250);
 const PAGE_FLOOR: usize = SECTION_EDGE as usize * SECTION_EDGE as usize;
 
-// Include the usual below-surface pages and any deeper riverbed from the
-// generated column, both on arrival and when revisiting a cached column.
-fn preview_mesh_range(
-    preview: TerrainPreview<'_>,
-    surface: &RangeInclusive<i32>,
-) -> RangeInclusive<i32> {
-    *preview.surface_sections().start().min(surface.start())..=*surface.end()
-}
-
 fn riverbed_page(
     preview: TerrainPreview<'_>,
     position: SectionPosition,
@@ -275,7 +266,7 @@ pub struct MeshWorker {
     outside_since: BTreeMap<SectionPosition, Instant>,
     measure_timing: bool,
     benchmark: bool,
-    preview_key: Option<(Interest, u64)>,
+    preview_key: Option<(Interest, u64, bool)>,
     preview_targets: BTreeSet<SectionPosition>,
     preview_pages: BTreeMap<SectionPosition, DenseSection>,
     preview_columns: BTreeMap<[i32; 2], RangeInclusive<i32>>,
@@ -625,11 +616,12 @@ impl MeshWorker {
         preview: TerrainPreview<'_>,
         view: Interest,
     ) -> Vec<SectionPosition> {
-        let key = (view, preview.revision());
+        // A benchmark can continue preparing outer targets after input is enabled.
+        let key = (view, preview.revision(), self.entry.is_some());
         if self.preview_key == Some(key) {
             return Vec::new();
         }
-        if self.preview_key.is_some_and(|(_, old)| old != key.1) {
+        if self.preview_key.is_some_and(|(_, old, _)| old != key.1) {
             self.preview_pages.clear();
             self.preview_columns.clear();
             self.sky_columns.clear();
@@ -676,7 +668,7 @@ impl MeshWorker {
             .iter()
             .filter(|&(&column, _)| terrain_queue::includes(visible, column))
             .flat_map(|(&[x, z], surface)| {
-                preview_mesh_range(preview, surface)
+                (*preview.surface_sections().start()..=*surface.end())
                     .map(move |y| SectionPosition::new([x, y, z]).unwrap())
             })
             .collect();
@@ -703,6 +695,11 @@ impl MeshWorker {
                 })
             })
         }));
+        // Entry can select a lower page from terrain in a neighboring column,
+        // even when this column's preview has no water at the bottom.
+        if let Some(entry) = &self.entry {
+            targets.extend(entry.targets.iter().copied());
+        }
         let mut evicted = Vec::new();
         for &section in self.preview_targets.difference(&targets) {
             if world.section(section).is_none() {
@@ -845,7 +842,7 @@ impl MeshWorker {
             entry.terrain_ready(&column, &self.cached);
         }
         let [x, z] = column.position;
-        if self.preview_key.is_some_and(|(view, _)| {
+        if self.preview_key.is_some_and(|(view, _, _)| {
             terrain_queue::includes(
                 Interest {
                     radius: view.radius + 1,
@@ -854,7 +851,10 @@ impl MeshWorker {
                 column.position,
             )
         }) {
-            for y in preview_mesh_range(preview, &column.surface) {
+            // The generated envelope may extend below the regular preview.
+            // Replanning after entry drops extra pages unless their floor contains water.
+            let floor = (*preview.surface_sections().start()).min(*column.surface.start());
+            for y in floor..=*column.surface.end() {
                 let section = SectionPosition::new([x, y, z]).unwrap();
                 self.preview_targets.insert(section);
                 if let std::collections::btree_map::Entry::Vacant(slot) =
@@ -874,7 +874,7 @@ impl MeshWorker {
 
     fn poll_preview(&mut self, preview: TerrainPreview<'_>) -> crate::worldgen_bench::Work {
         let mut timing = crate::worldgen_bench::Work::default();
-        let Some((view, _)) = self.preview_key else {
+        let Some((view, _, _)) = self.preview_key else {
             return timing;
         };
         let entering = self.is_entering();
@@ -6944,6 +6944,53 @@ mod tests {
             worker.finish_entry().is_none(),
             "outer terrain is still being prepared"
         );
+    }
+
+    #[test]
+    fn entry_queues_lower_pages_missing_from_the_normal_preview() {
+        let game = engine_core::Game::stone_age_world(1122);
+        let world = game.world();
+        let preview = game.terrain_preview().unwrap();
+        let view = Interest {
+            center: [-9, 15],
+            radius: 0,
+        };
+        let riverbed = SectionPosition::new([-9, 0, 15]).unwrap();
+        let mut worker = MeshWorker::new(world.section_positions()).unwrap();
+
+        worker.update_preview(world, preview, view);
+        assert!(!worker.preview_targets.contains(&riverbed));
+        worker.begin_entry(world, Some(preview), view, 0);
+        worker.update_preview(world, preview, view);
+        let terrain = preview.column(view.center).unwrap().prepare();
+        let surface = terrain.surface_mesh_sections();
+        let pages = surface
+            .clone()
+            .map(|y| {
+                let page = SectionPosition::new([-9, y, 15]).unwrap();
+                (page, terrain.section(y).unwrap())
+            })
+            .collect();
+        worker.publish_preview(
+            preview,
+            PreviewColumn {
+                position: view.center,
+                surface,
+                pages,
+                work: Default::default(),
+            },
+        );
+        let entry = worker.entry.as_mut().unwrap();
+        assert!(entry.targets.contains(&riverbed));
+        assert!(entry.targets.is_subset(&worker.pending));
+        for section in entry.targets.clone() {
+            entry.mesh_ready(section);
+        }
+        worker.allow_play();
+        assert!(worker.finish_entry().is_some());
+        worker.update_preview(world, preview, view);
+        assert!(!worker.preview_targets.contains(&riverbed));
+        assert!(!worker.pending.contains(&riverbed));
     }
 
     #[test]
