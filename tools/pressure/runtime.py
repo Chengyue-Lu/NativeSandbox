@@ -392,7 +392,7 @@ def main():
         dump(directory / "fixture.json", initial)
         actions = directory / "actions.json"
         commands = replay_actions(case, seconds)
-        dump(actions, commands)
+        actions.write_text(json.dumps(commands, separators=(",", ":")), encoding="utf-8")
         digest = None
         for mode in modes:
             for trial in range(1, args.trials + 1):
