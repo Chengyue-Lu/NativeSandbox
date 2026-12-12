@@ -1,11 +1,21 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BlockPosition, BlockState, CropKind, SeedLine,
+    BlockPosition, BlockState, CropKind, HorizontalFacing, SeedLine,
     content::{self, CAMPFIRE, Item, Stack},
 };
 
-const WATER_CAPACITY: u8 = 2;
+const CAMP_POT_CAPACITY: u8 = 2;
+pub(crate) const JAR_WATER_CAPACITY: u8 = 2;
+pub(crate) const WATERSKIN_CAPACITY: u8 = 4;
+const STOVE_POT_CAPACITY: u8 = 6;
+const BUCKET_POINTS_PER_CUP: u8 = 10;
+
+pub const STOVE_POT_OFFSET: f32 = 11.0 / 16.0;
+pub const STOVE_POT_BOUNDS: [[f32; 3]; 2] = [
+    [3.0 / 16.0, 1.0, 3.0 / 16.0],
+    [13.0 / 16.0, 25.0 / 16.0, 13.0 / 16.0],
+];
 pub(crate) const PILE_STICKS: u16 = 3;
 const FUEL_CAPACITY: u16 = 30;
 const SECONDS_PER_FUEL_UNIT: u16 = 45;
@@ -88,19 +98,31 @@ impl WaterPortions {
         self.amount == 0
     }
 
+    pub fn amount(self) -> u8 {
+        self.amount
+    }
+
+    pub fn is_boiled(self) -> bool {
+        self.boiled
+    }
+
     pub fn label(self) -> String {
+        self.label_for(JAR_WATER_CAPACITY)
+    }
+
+    pub fn label_for(self, capacity: u8) -> String {
         if self.is_empty() {
             return "Empty".to_owned();
         }
         let kind = if self.boiled { "boiled" } else { "raw" };
-        format!("{kind} water {}/{WATER_CAPACITY}", self.amount)
+        format!("{kind} water {}/{capacity}", self.amount)
     }
 
-    pub(crate) fn valid(self) -> bool {
-        self.amount <= WATER_CAPACITY && (self.amount != 0 || !self.boiled)
+    pub(crate) fn valid(self, capacity: u8) -> bool {
+        self.amount <= capacity && (self.amount != 0 || !self.boiled)
     }
 
-    fn cup(self) -> Item {
+    pub(crate) fn cup(self) -> Item {
         if self.boiled {
             Item::BoiledWaterCup
         } else {
@@ -108,16 +130,31 @@ impl WaterPortions {
         }
     }
 
-    pub(crate) fn fill(&mut self, cup: Item, allow_mix: bool) -> Result<(), &'static str> {
-        if self.amount == WATER_CAPACITY {
+    pub(crate) fn fill(
+        &mut self,
+        cup: Item,
+        capacity: u8,
+        allow_mix: bool,
+    ) -> Result<(), &'static str> {
+        self.add(cup, 1, capacity, allow_mix)
+    }
+
+    fn add(
+        &mut self,
+        cup: Item,
+        portions: u8,
+        capacity: u8,
+        allow_mix: bool,
+    ) -> Result<(), &'static str> {
+        if portions > capacity.saturating_sub(self.amount) {
             return Err("The vessel is full");
         }
         let boiled = cup == Item::BoiledWaterCup;
         if !allow_mix && !self.is_empty() && self.boiled != boiled {
-            return Err("Empty the jar before switching water types");
+            return Err("Empty the vessel before switching water types");
         }
         self.boiled = boiled && (self.is_empty() || self.boiled);
-        self.amount += 1;
+        self.amount += portions;
         Ok(())
     }
 
@@ -207,13 +244,11 @@ impl Pot {
         }
     }
 
-    fn recipe(self) -> Option<(Option<Item>, u16)> {
+    fn recipe(self, boil_minimum: u8) -> Option<(Option<Item>, u16)> {
         if self.water.is_empty() || self.serving.is_some() {
             return None;
         }
-        if self.ingredients == [None; 2]
-            && self.water.amount == WATER_CAPACITY
-            && !self.water.boiled
+        if self.ingredients == [None; 2] && self.water.amount >= boil_minimum && !self.water.boiled
         {
             return Some((None, POT_BOIL_SECONDS));
         }
@@ -264,8 +299,8 @@ impl Pot {
         self.water.is_empty() && self.ingredients == [None; 2] && self.serving.is_none()
     }
 
-    fn valid(self) -> bool {
-        self.water.valid()
+    fn valid(self, capacity: u8, boil_minimum: u8) -> bool {
+        self.water.valid(capacity)
             && Self::accepts(self.ingredients)
             && self.soybean_line.is_none_or(|line| {
                 line.valid()
@@ -281,7 +316,7 @@ impl Pot {
             && (self.serving.is_none() || self.ingredients == [None; 2])
             && (self.elapsed == 0
                 || self
-                    .recipe()
+                    .recipe(boil_minimum)
                     .is_some_and(|(_, duration)| self.elapsed < duration))
     }
 }
@@ -289,6 +324,8 @@ impl Pot {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Campfire {
     pub position: BlockPosition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stove: Option<HorizontalFacing>,
     fuel: u16,
     #[serde(default)]
     logs: [u16; CAMP_LOGS.len()],
@@ -325,8 +362,16 @@ pub enum CampVapor {
     PotSteam,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CampPotDisplay {
+    pub water: WaterPortions,
+    pub capacity: u8,
+    pub meal: Option<Item>,
+}
+
 pub struct CampfireView {
     pub title: &'static str,
+    pub stove_pot: Option<CampPotDisplay>,
     pub status: &'static str,
     pub burn_seconds: Option<u16>,
     pub progress: Option<f32>,
@@ -336,6 +381,18 @@ pub struct CampfireView {
 impl CampfireView {
     pub(crate) fn describe(self, view: &mut crate::inspection::BlockInspection) {
         view.text(self.status);
+        if let Some(pot) = self.stove_pot {
+            view.details
+                .push(crate::inspection::InspectionDetail::Ratio {
+                    label: if pot.water.is_boiled() {
+                        "锅中熟水"
+                    } else {
+                        "锅中水量"
+                    },
+                    current: u32::from(pot.water.amount()),
+                    maximum: u32::from(pot.capacity),
+                });
+        }
         if let Some(seconds) = self.burn_seconds {
             view.details
                 .push(crate::inspection::InspectionDetail::Duration {
@@ -351,6 +408,7 @@ impl Campfire {
     pub fn new(position: BlockPosition) -> Self {
         Self {
             position,
+            stove: None,
             fuel: PILE_STICKS,
             logs: [0; CAMP_LOGS.len()],
             charcoal: 0,
@@ -365,7 +423,38 @@ impl Campfire {
         }
     }
 
+    pub(crate) fn new_stove(position: BlockPosition, facing: HorizontalFacing) -> Self {
+        Self {
+            stove: Some(facing),
+            fuel: 0,
+            ..Self::new(position)
+        }
+    }
+
+    pub(crate) fn is_stove(&self) -> bool {
+        self.stove.is_some()
+    }
+
+    fn pot_capacity(&self) -> u8 {
+        if self.is_stove() {
+            STOVE_POT_CAPACITY
+        } else {
+            CAMP_POT_CAPACITY
+        }
+    }
+
+    fn boil_minimum(&self) -> u8 {
+        if self.is_stove() {
+            1
+        } else {
+            CAMP_POT_CAPACITY
+        }
+    }
+
     pub fn state(&self) -> BlockState {
+        if let Some(facing) = self.stove {
+            return content::stove_state(facing, self.lit, self.pot.is_some());
+        }
         let base = match self.pot {
             Some(pot) => match pot.water.amount {
                 1 => content::CAMPFIRE_POT_ONE,
@@ -398,16 +487,29 @@ impl Campfire {
                         }
                     })
             })
-            && self.pot.is_none_or(|pot| self.rack && pot.valid())
+            && (!self.is_stove() || (!self.rack && !self.stone && self.direct.is_none()))
+            && self.pot.is_none_or(|pot| {
+                (self.rack || self.is_stove())
+                    && pot.valid(self.pot_capacity(), self.boil_minimum())
+            })
     }
 
     pub fn extinguish(&mut self) -> bool {
         std::mem::replace(&mut self.lit, false)
     }
 
-    pub fn pot_meal(&self) -> Option<Item> {
+    pub(crate) fn pot_meal(&self) -> Option<Item> {
         let pot = self.pot?;
-        pot.serving.or_else(|| pot.recipe()?.0)
+        pot.serving.or_else(|| pot.recipe(self.boil_minimum())?.0)
+    }
+
+    pub(crate) fn pot_display(&self) -> Option<CampPotDisplay> {
+        let pot = self.pot?;
+        Some(CampPotDisplay {
+            water: pot.water,
+            capacity: self.pot_capacity(),
+            meal: self.pot_meal(),
+        })
     }
 
     pub fn grilled_food(&self) -> Option<Item> {
@@ -500,8 +602,9 @@ impl Campfire {
             }
             return None;
         }
+        let boil_minimum = self.boil_minimum();
         if let Some(pot) = &mut self.pot
-            && let Some((serving, duration)) = pot.recipe()
+            && let Some((serving, duration)) = pot.recipe(boil_minimum)
         {
             pot.elapsed += 1;
             if pot.elapsed == duration {
@@ -533,7 +636,7 @@ impl Campfire {
             (cook.elapsed, DirectCook::recipe(cook.input)?.1)
         } else {
             let pot = self.pot?;
-            (pot.elapsed, pot.recipe()?.1)
+            (pot.elapsed, pot.recipe(self.boil_minimum())?.1)
         };
         let extra = if self.lit && elapsed < duration {
             second_fraction.clamp(0.0, 1.0)
@@ -608,15 +711,20 @@ impl Campfire {
                 self.tinder = None;
                 Ok((WearDrill, "Campfire lit"))
             }
-            Item::CookingRack if !self.rack => {
+            Item::CookingRack if !self.rack && !self.is_stove() => {
                 self.rack = true;
                 Ok((Consume, "Cooking rack mounted"))
             }
-            Item::CeramicPot if self.rack && self.pot.is_none() && self.direct.is_none() => {
+            Item::CeramicPot
+                if (self.rack || self.is_stove())
+                    && self.pot.is_none()
+                    && self.direct.is_none() =>
+            {
                 self.pot = Some(Pot::default());
                 Ok((Consume, "Cooking pot mounted"))
             }
             _ if self.pot.is_some() => self.use_pot(stack),
+            _ if self.is_stove() => Err("Mount a clay pot on the stove first"),
             Item::BoiledWaterCup
                 if let Some(cook) = &mut self.direct
                     && cook.needs_water() =>
@@ -674,10 +782,11 @@ impl Campfire {
 
     fn use_pot(&mut self, stack: Stack) -> Result<(CampTransfer, &'static str), &'static str> {
         use CampTransfer::{AddFood, Replace};
+        let capacity = self.pot_capacity();
         let pot = self.pot.as_mut().expect("mounted pot");
         match stack.item {
             item if WATER_CUPS.contains(&item) && pot.serving.is_none() => {
-                pot.water.fill(stack.item, true)?;
+                pot.water.fill(stack.item, capacity, true)?;
                 pot.elapsed = 0;
                 Ok((Replace(Stack::new(Item::Cup, 1)), "Water poured into pot"))
             }
@@ -685,11 +794,38 @@ impl Campfire {
                 Replace(Stack::new(pot.take_water()?, 1)),
                 "Cup filled from pot",
             )),
-            Item::CeramicJar => {
+            Item::CeramicJar | Item::Waterskin => {
                 let mut water = stack.water_portions();
                 let cup = pot.take_water()?;
-                water.fill(cup, false)?;
-                Ok((Replace(stack.with_water(water)), "Clay jar filled from pot"))
+                water.fill(
+                    cup,
+                    stack.item.water_capacity().expect("water vessel"),
+                    false,
+                )?;
+                let label = if stack.item == Item::Waterskin {
+                    "Waterskin filled from pot"
+                } else {
+                    "Clay jar filled from pot"
+                };
+                Ok((Replace(stack.with_water(water)), label))
+            }
+            Item::WoodenBucket if pot.serving.is_none() => {
+                let stock = stack.bucket_water();
+                let portions =
+                    (stock / BUCKET_POINTS_PER_CUP).min(capacity.saturating_sub(pot.water.amount));
+                if portions == 0 {
+                    return Err(if pot.water.amount == capacity {
+                        "The vessel is full"
+                    } else {
+                        "The wooden bucket needs at least one cup of water"
+                    });
+                }
+                pot.water.add(Item::WaterCup, portions, capacity, true)?;
+                pot.elapsed = 0;
+                Ok((
+                    Replace(stack.with_bucket_water(stock - portions * BUCKET_POINTS_PER_CUP)),
+                    "Water poured into pot",
+                ))
             }
             Item::Bowl => {
                 let serving = pot.serving.take().ok_or("The pot has no ready meal")?;
@@ -760,10 +896,19 @@ impl Campfire {
     }
 
     pub fn take_down(&self) -> Result<Vec<Stack>, &'static str> {
-        if self.rack || self.stone || self.direct.is_some() || self.tinder.is_some() {
+        if self.rack
+            || self.stone
+            || self.pot.is_some()
+            || self.direct.is_some()
+            || self.tinder.is_some()
+        {
             return Err("Remove the campfire's equipment and contents first");
         }
-        Ok(self.clone().withdraw_fuel())
+        let mut loot = self.clone().withdraw_fuel();
+        if self.is_stove() {
+            loot.push(Stack::new(Item::StoneStove, 1));
+        }
+        Ok(loot)
     }
 
     pub(crate) fn withdraw_fuel(&mut self) -> Vec<Stack> {
@@ -836,7 +981,9 @@ impl Campfire {
         if self.stone && self.pot.is_none() {
             contents[2] = Some(Stack::new(Item::Pebble, 1));
         }
-        let title = if self.pot.is_some() {
+        let title = if self.is_stove() {
+            "石灶"
+        } else if self.pot.is_some() {
             "Campfire and pot"
         } else if self.rack {
             "Campfire and rack"
@@ -856,6 +1003,7 @@ impl Campfire {
         CampfireView {
             title,
             status,
+            stove_pot: self.is_stove().then(|| self.pot_display()).flatten(),
             burn_seconds: self
                 .lit
                 .then(|| self.fuel_left() * SECONDS_PER_FUEL_UNIT - self.fuel_elapsed),
@@ -937,12 +1085,12 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         "Boil a pot of water",
         SOURCE,
         vec![
-            Part::one(Input, Item::WaterCup, u16::from(WATER_CAPACITY)),
+            Part::one(Input, Item::WaterCup, u16::from(CAMP_POT_CAPACITY)),
             pot.clone(),
             rack.clone(),
             fuel.clone(),
-            Part::one(Product, Item::BoiledWaterCup, u16::from(WATER_CAPACITY)),
-            Part::one(Returned, Item::Cup, u16::from(WATER_CAPACITY)),
+            Part::one(Product, Item::BoiledWaterCup, u16::from(CAMP_POT_CAPACITY)),
+            Part::one(Returned, Item::Cup, u16::from(CAMP_POT_CAPACITY)),
         ],
     );
     boil.ticks = Some(POT_BOIL_SECONDS * 20);
@@ -971,6 +1119,80 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             ticks: POT_MEAL_SECONDS * 20,
         }));
     entries.push(meal);
+
+    let stove = Part::one(Station, Item::StoneStove, 1);
+    let mut light = Entry::from_rule(
+        Processing,
+        "给石灶添柴点火",
+        SOURCE,
+        vec![
+            stove.clone(),
+            fuel.clone(),
+            Part::options(Input, TINDER, 1),
+            Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1),
+        ],
+    );
+    light.note = "把石灶放在稳固的表面，添燃料和引火料。用引火具点燃后可直接安装陶锅。按住 Shift 右键取剩余完整燃料。";
+    entries.push(light);
+    let mut stove_boil = Entry::from_rule(
+        Processing,
+        "用石灶烧熟水",
+        SOURCE,
+        vec![
+            stove.clone(),
+            pot.clone(),
+            fuel.clone(),
+            Part::one(Input, Item::WaterCup, 1),
+            Part::one(Returned, Item::Cup, 1),
+        ],
+    );
+    stove_boil.note = "在点燃的石灶上装陶锅。逐杯加水，也能用木提桶加入能装下的水量。烧熟后用空杯、陶罐或水袋逐份取用。";
+    stove_boil
+        .variants
+        .extend((1..=STOVE_POT_CAPACITY).map(|count| Variant {
+            input: vec![Item::WaterCup],
+            output: Stack::new(Item::BoiledWaterCup, u16::from(count)),
+            ticks: POT_BOIL_SECONDS * 20,
+        }));
+    entries.push(stove_boil);
+    let mut stove_meal = Entry::from_rule(
+        Processing,
+        "用石灶煮饭",
+        SOURCE,
+        vec![
+            stove,
+            pot,
+            fuel,
+            Part::options(Input, WATER_CUPS, 1),
+            Part::one(Tool, Item::Bowl, 1),
+            Part::one(Returned, Item::Cup, 1),
+        ],
+    );
+    stove_meal.note = "向石灶上的陶锅加入至少一份水和一道饭的食材。熟后用空木碗盛取。";
+    stove_meal
+        .variants
+        .extend(POT_DISHES.iter().map(|&(ingredients, output)| Variant {
+            input: ingredients.into_iter().flatten().collect(),
+            output: Stack::new(output, 1),
+            ticks: POT_MEAL_SECONDS * 20,
+        }));
+    entries.push(stove_meal);
+    let mut bag = Entry::from_rule(
+        Processing,
+        "用水袋装水和分次饮用",
+        SOURCE,
+        vec![
+            Part::one(Tool, Item::Waterskin, 1),
+            Part::options(
+                Station,
+                &[Item::StoneStove, Item::CeramicJar, Item::CeramicPot],
+                1,
+            ),
+            Part::options(Input, WATER_CUPS, 1),
+        ],
+    );
+    bag.note = "持水袋向锅或罐逐份取水，也可在岸边装生水。左右手分持木杯和水袋时可互倒。每次饮用只扣一杯，生水与熟水分装。";
+    entries.push(bag);
 }
 
 #[cfg(test)]

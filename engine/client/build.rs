@@ -57,6 +57,7 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::BRICK_CHARCOAL_PIT_COVERED,
     engine_core::content::BRICK_CHARCOAL_PIT_COOLING,
     engine_core::content::BRICK_CHARCOAL_PIT_SEALED,
+    engine_core::content::STONE_STOVE,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
     Item::KilnCore,
@@ -132,6 +133,7 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::WideWoodenWaterPipe,
     Item::WoodenDamGate,
     Item::WoodenDamKit,
+    Item::Waterskin,
 ];
 
 #[derive(Default, serde::Deserialize)]

@@ -39,8 +39,8 @@ mod wildlife;
 mod workbench;
 
 pub use camp::{
-    COOKING_RACK_SURFACE, CampRackDisplay, CampVapor, CampfireView, RACK_STONE_TOP, WaterPortions,
-    grill_display_items, pot_meal_items,
+    COOKING_RACK_SURFACE, CampPotDisplay, CampRackDisplay, CampVapor, CampfireView, RACK_STONE_TOP,
+    STOVE_POT_OFFSET, WaterPortions, grill_display_items, pot_meal_items,
 };
 pub use charcoal::{BRICK_CHARCOAL_PIT_STRUCTURE, CharcoalView};
 pub use content::{RELAY, SECTION_MATERIALS, block_name, block_state};

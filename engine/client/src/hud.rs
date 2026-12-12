@@ -280,8 +280,15 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
                     u32::from(elapsed) * 100 / u32::from(total)
                 ));
             }
-            ItemDetail::JarContents(contents) => {
-                facts.push(format!("罐内  {}", contents.label()));
+            ItemDetail::VesselContents { water, capacity } => {
+                let kind = if water.is_empty() {
+                    "水量"
+                } else if water.is_boiled() {
+                    "熟水"
+                } else {
+                    "生水"
+                };
+                facts.push(format!("{kind}  {}/{capacity} 杯", water.amount()));
             }
         }
     }
@@ -440,6 +447,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::STONE_MORTAR => "旧石臼",
         _ if block::waymarker_direction(state).is_some() => "石路标",
         _ if engine_core::fence::Gate::at(state).is_some() => "栅栏门",
+        _ if block::is_stone_stove(state) => "石灶",
         _ if block::is_campfire(state) => {
             if block::lit_campfire(state) {
                 "火堆"
@@ -586,6 +594,9 @@ impl Probe {
             }
             InspectionKind::Bed => probe.icon_tile = None,
             InspectionKind::Kiln => probe.name = "小陶窑".into(),
+            InspectionKind::Camp(_) if engine_core::content::is_stone_stove(state) => {
+                probe.icon_tile = None;
+            }
             InspectionKind::Camp(title) => {
                 probe.name = match title {
                     "Campfire and pot" => "炊煮火堆",
@@ -3284,6 +3295,8 @@ impl Canvas {
             engine_core::content::CHICKEN_NEST
         } else if engine_core::content::brick_charcoal_pit(state).is_some() {
             engine_core::content::BRICK_CHARCOAL_PIT
+        } else if engine_core::content::is_stone_stove(state) {
+            engine_core::content::STONE_STOVE
         } else {
             state
         };

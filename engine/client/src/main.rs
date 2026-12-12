@@ -2795,6 +2795,9 @@ impl App {
         use engine_core::guide::CampStation;
         let hit = self.game.aim()?;
         let state = self.game.world().block(hit.block)?;
+        if is_stone_stove(state) {
+            return Some(Item::StoneStove.into());
+        }
         let camp = match state {
             CAMPFIRE_POT..=CAMPFIRE_POT_TWO_LIT => Some(CampStation::Pot),
             CAMPFIRE_RACK | CAMPFIRE_RACK_LIT => Some(CampStation::Rack),
@@ -3027,7 +3030,7 @@ impl App {
                 || item.and_then(Item::block).is_some()
                 || (item == Some(Item::Stick) && self.game.is_stone_age())))
             || (kind == HeldUse::Interact
-                && matches!(item, Some(Item::Cup | Item::WoodenBucket))
+                && matches!(item, Some(Item::Cup | Item::WoodenBucket | Item::Waterskin))
                 && self.game.water_target().is_some())
         {
             self.animation.play(hand, Gesture::Use, Instant::now());
@@ -3037,14 +3040,17 @@ impl App {
     }
 
     fn begin_eating(&mut self, hand: Hand, held_button: bool) {
-        let Some(item) = self.held_items()[hand as usize].filter(|item| item.is_food()) else {
+        let Some(stack) = self.held_stacks()[hand as usize].filter(|stack| {
+            stack.item.is_food()
+                || (stack.item == Item::Waterskin && !stack.water_portions().is_empty())
+        }) else {
             self.set_message("Select food");
             return;
         };
         if !self
             .game
             .survival()
-            .is_some_and(|mode| mode.can_consume(item))
+            .is_some_and(|mode| mode.can_consume_stack(stack))
         {
             self.set_message("Food or water meter is full");
             return;
@@ -3057,7 +3063,7 @@ impl App {
             self.eating = Some(Eating {
                 hand,
                 slot: self.material,
-                item,
+                item: stack.item,
                 through: self.game.tick() + 32,
                 held_button,
             });
@@ -3215,15 +3221,16 @@ impl App {
                 return;
             }
         }
-        let usable = [main, off].map(|item| {
-            item.filter(|item| {
-                (sneaking && item.placed_cup().is_some())
-                    || !item.is_food()
-                    || self
-                        .game
-                        .survival()
-                        .is_some_and(|mode| mode.can_consume(*item))
-            })
+        let usable = self.held_stacks().map(|stack| {
+            let stack = stack?;
+            let item = stack.item;
+            ((sneaking && item.placed_cup().is_some())
+                || (!item.is_food() && item != Item::Waterskin)
+                || self
+                    .game
+                    .survival()
+                    .is_some_and(|mode| mode.can_consume_stack(stack)))
+            .then_some(item)
         });
         let (hand, kind) = choose_use(block, sneaking, true, usable);
         if kind == HeldUse::Interact && (!sneaking || (main.is_none() && off.is_none())) {
@@ -3261,8 +3268,9 @@ impl App {
             .into_iter()
             .zip([main, off])
             .find_map(|(hand, item)| {
-                (item == Some(Item::Cup) || (stone_age && item == Some(Item::WoodenBucket)))
-                    .then_some(hand)
+                (item == Some(Item::Cup)
+                    || (stone_age && matches!(item, Some(Item::WoodenBucket | Item::Waterskin))))
+                .then_some(hand)
             })
             && !(kind == HeldUse::Place
                 && hand == Hand::Main
@@ -3280,8 +3288,8 @@ impl App {
         };
         if stone_age
             && !sneaking
-            && ((main == Some(Item::CeramicJar) && is_cup(off))
-                || (off == Some(Item::CeramicJar) && is_cup(main)))
+            && ((main.is_some_and(|item| item.water_capacity().is_some()) && is_cup(off))
+                || (off.is_some_and(|item| item.water_capacity().is_some()) && is_cup(main)))
         {
             self.animation
                 .play(Hand::Main, Gesture::Use, Instant::now());
@@ -4361,7 +4369,7 @@ fn choose_use(
                 HeldUse::Sow
             }
             (Some(state), Item::Hoe) if engine_core::is_ripe_crop(state) => HeldUse::Interact,
-            (_, item) if hungry && item.is_food() => HeldUse::Eat,
+            (_, item) if hungry && (item.is_food() || item == Item::Waterskin) => HeldUse::Eat,
             (Some(_), _) if item.block().is_some() || item == Item::WoodenDamKit => HeldUse::Place,
             _ => continue,
         };

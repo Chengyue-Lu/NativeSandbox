@@ -537,6 +537,10 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_hot_meal: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_stove_job: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drank_from_waterskin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pen: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_tool: Option<BlockPosition>,
@@ -1174,8 +1178,15 @@ impl Survival {
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
         let mut trial = self.campfires[index].clone();
-        let previous_display = (trial.rack_display(), trial.pot_meal());
+        let previous_display = (trial.rack_display(), trial.pot_display());
         let held = self.held(slot);
+        if trial.is_stove()
+            && held.is_some_and(|stack| stack.item == Item::CeramicPot)
+            && trial.pot_display().is_none()
+            && offset(trial.position, 1).and_then(|above| world.block(above)) != Some(AIR)
+        {
+            return Err("Leave the space above the stove clear for the pot");
+        }
         let (transfer, label) = trial.use_item(held)?;
         match transfer {
             CampTransfer::None => {}
@@ -1208,12 +1219,12 @@ impl Survival {
         };
         if world.block(edit.position) != Some(edit.state) {
             self.rules.apply(world, changed, &[edit]);
-        } else if previous_display != (trial.rack_display(), trial.pot_meal()) {
+        } else if previous_display != (trial.rack_display(), trial.pot_display()) {
             changed.insert(edit.position.split().0);
         }
         self.campfires[index] = trial;
         if self.crafting.is_stone_age() {
-            if matches!(transfer, CampTransfer::WearDrill) {
+            if matches!(transfer, CampTransfer::WearDrill) && !self.campfires[index].is_stove() {
                 self.stone_age_progress.record(StoneAgeTask::Campfire);
             }
             if matches!(transfer, CampTransfer::Consume)
@@ -1296,22 +1307,45 @@ impl Survival {
             );
             return Ok("Clay jar taken");
         };
-        let (replacement, label) = Self::exchange_jar_water(&mut water, cup.item)?;
+        if cup.item == Item::Waterskin {
+            let mut bag = cup.water_portions();
+            bag.fill(water.draw()?, crate::camp::WATERSKIN_CAPACITY, false)?;
+            self.replace_held(slot, cup.with_water(bag))?;
+            self.jars[index].water = water;
+            return Ok("Waterskin filled from jar");
+        }
+        let (replacement, label) = Self::exchange_cup(&mut water, cup.item, Item::CeramicJar)?;
         self.replace_held(slot, Stack::new(replacement, 1))?;
         self.jars[index].water = water;
         Ok(label)
     }
 
-    fn exchange_jar_water(
+    fn exchange_cup(
         water: &mut WaterPortions,
         cup: Item,
+        vessel: Item,
     ) -> Result<(Item, &'static str), &'static str> {
+        let bag = vessel == Item::Waterskin;
         match cup {
             Item::WaterCup | Item::BoiledWaterCup => {
-                water.fill(cup, false)?;
-                Ok((Item::Cup, "Water poured into jar"))
+                water.fill(cup, vessel.water_capacity().expect("water vessel"), false)?;
+                Ok((
+                    Item::Cup,
+                    if bag {
+                        "Water poured into waterskin"
+                    } else {
+                        "Water poured into jar"
+                    },
+                ))
             }
-            Item::Cup => Ok((water.draw()?, "Cup filled from jar")),
+            Item::Cup => Ok((
+                water.draw()?,
+                if bag {
+                    "Cup filled from waterskin"
+                } else {
+                    "Cup filled from jar"
+                },
+            )),
             _ => Err("Use a wooden cup to transfer water"),
         }
     }
@@ -1321,7 +1355,7 @@ impl Survival {
         let other = HeldSlot::Offhand;
         let (jar_slot, cup_slot) = if self
             .held(main)
-            .is_some_and(|item| item.item == Item::CeramicJar)
+            .is_some_and(|item| item.item.water_capacity().is_some())
         {
             (main, other)
         } else {
@@ -1329,13 +1363,13 @@ impl Survival {
         };
         let jar = self
             .held(jar_slot)
-            .filter(|stack| stack.item == Item::CeramicJar)
-            .ok_or("Hold a clay jar")?;
+            .filter(|stack| stack.item.water_capacity().is_some())
+            .ok_or("Hold a clay jar or waterskin")?;
         let cup = self
             .held(cup_slot)
             .ok_or("Hold a wooden cup in the other hand")?;
         let mut water = jar.water_portions();
-        let (replacement, label) = Self::exchange_jar_water(&mut water, cup.item)?;
+        let (replacement, label) = Self::exchange_cup(&mut water, cup.item, jar.item)?;
         self.replace_held(cup_slot, Stack::new(replacement, 1))?;
         *self.held_mut(jar_slot) = Some(jar.with_water(water));
         Ok(label)
@@ -1359,13 +1393,20 @@ impl Survival {
                 continue;
             }
             let rain = overcast && rain_reaches(world, self.seed, tick, camp.position);
-            let previous_display = (camp.rack_display(), camp.pot_meal());
+            let previous_display = (camp.rack_display(), camp.pot_display());
             if let Some(completed) = camp.tick_second(rain) {
                 camp.mark_steaming(tick);
-                if completed == CampCompletion::Water && self.crafting.is_stone_age() {
-                    self.stone_age_progress
-                        .first_boiled_water
-                        .get_or_insert(camp.position);
+                if self.crafting.is_stone_age() {
+                    if camp.is_stove() {
+                        self.stone_age_progress
+                            .first_stove_job
+                            .get_or_insert(camp.position);
+                    }
+                    if completed == CampCompletion::Water {
+                        self.stone_age_progress
+                            .first_boiled_water
+                            .get_or_insert(camp.position);
+                    }
                 }
             }
             if camp.state() != previous {
@@ -1377,7 +1418,7 @@ impl Survival {
                         state: camp.state(),
                     }],
                 );
-            } else if (camp.rack_display(), camp.pot_meal()) != previous_display {
+            } else if (camp.rack_display(), camp.pot_display()) != previous_display {
                 changed.insert(camp.position.split().0);
             }
         }
@@ -2161,6 +2202,10 @@ impl Survival {
                 (meal.food > 0 && self.food < FoodPoints::FULL) || self.nutrition.benefits(meal)
             })
     }
+    pub fn can_consume_stack(&self, stack: Stack) -> bool {
+        self.can_consume(stack.consumed_item())
+    }
+
     pub fn health(&self) -> f32 {
         self.vitals.health.into()
     }
@@ -2477,10 +2522,12 @@ impl Survival {
         Some(bounds)
     }
 
-    pub fn pot_meals(&self) -> impl Iterator<Item = (BlockPosition, Item)> + '_ {
+    pub fn cooking_pots(
+        &self,
+    ) -> impl Iterator<Item = (BlockPosition, crate::CampPotDisplay)> + '_ {
         self.campfires
             .iter()
-            .filter_map(|camp| Some((camp.position, camp.pot_meal()?)))
+            .filter_map(|camp| Some((camp.position, camp.pot_display()?)))
     }
 
     pub fn crop_stages(&self) -> impl Iterator<Item = (BlockPosition, u8)> + '_ {
@@ -2614,7 +2661,7 @@ impl Survival {
                 .windows(2)
                 .all(|pair| pair[0].position < pair[1].position)
             && self.jars.iter().all(|jar| {
-                jar.water.valid()
+                jar.water.valid(crate::camp::JAR_WATER_CAPACITY)
                     && world
                         .block(jar.position)
                         .is_none_or(|state| state == crate::content::CERAMIC_JAR)
@@ -2770,7 +2817,7 @@ impl Survival {
                 let drink = self.held(slot).is_some_and(|stack| {
                     matches!(
                         stack.item,
-                        Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup
+                        Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup | Item::Waterskin
                     )
                 });
                 self.eat(slot, tick).inspect(|_| {
@@ -2804,6 +2851,21 @@ impl Survival {
                                 });
                             })
                     })
+            } else if kind == HeldUse::Interact
+                && self
+                    .held(slot)
+                    .is_some_and(|stack| stack.item == Item::Waterskin)
+                && let Some(position) = aim_player.water_target(world, Some(self))
+            {
+                self.collect_living_water(world, changed, position, |mode| {
+                    mode.fill_waterskin(slot)
+                })
+                .inspect(|_| {
+                    sounds.push(WorldSound {
+                        position,
+                        cue: SoundCue::FillCup,
+                    });
+                })
             } else if kind == HeldUse::Interact
                 && self.held(slot).is_some_and(|stack| stack.item == Item::Cup)
                 && let Some(position) = aim_player.water_target(world, Some(self))
@@ -5209,6 +5271,12 @@ impl Survival {
         } else if held.item == Item::BrickCharcoalPit {
             crate::content::BRICK_CHARCOAL_PIT
                 + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
+        } else if held.item == Item::StoneStove {
+            crate::content::stove_state(
+                crate::HorizontalFacing::facing_player(player.direction()),
+                false,
+                false,
+            )
         } else if held.item == Item::KilnCore {
             crate::content::KILN_CORE
                 + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
@@ -5234,6 +5302,12 @@ impl Survival {
             hit.block.checked_offset(hit.face)
         }
         .ok_or("Placement is outside the world")?;
+        if offset(position, -1)
+            .and_then(|below| world.block(below))
+            .is_some_and(crate::content::stove_has_pot)
+        {
+            return Err("The stove's mounted pot occupies that space");
+        }
         let patched_kiln = if state == crate::content::WET_ADOBE {
             self.kilns
                 .iter()
@@ -5294,6 +5368,7 @@ impl Survival {
             || state == crate::content::CERAMIC_JAR
             || state == crate::content::SIEVE_FRAME
             || held.item == Item::KilnCore
+            || held.item == Item::StoneStove
             || crate::content::waymarker_direction(state).is_some()
             || wood_pile)
             && !offset(position, -1)
@@ -5314,9 +5389,16 @@ impl Survival {
             Self::refresh_kiln_walls(&mut self.rules, kiln, before, world, changed);
             Self::refresh_kiln_core(&mut self.rules, kiln, world, changed);
         }
-        if wood_pile {
+        let camp = if let Some(facing) = crate::content::stove_facing(state) {
+            Some(Campfire::new_stove(position, facing))
+        } else if wood_pile {
+            Some(Campfire::new(position))
+        } else {
+            None
+        };
+        if let Some(camp) = camp {
             let index = self.campfire_index(position).unwrap_err();
-            self.campfires.insert(index, Campfire::new(position));
+            self.campfires.insert(index, camp);
         }
         if state == crate::content::CERAMIC_JAR {
             let index = self.jar_index(position).unwrap_err();
@@ -5609,11 +5691,19 @@ impl Survival {
 
     fn eat(&mut self, slot: HeldSlot, tick: u64) -> Result<&'static str, &'static str> {
         let held = self.held(slot).ok_or("Select food")?;
-        let meal = nutrition::profile(held.item).ok_or("Select food")?;
-        if !self.can_consume(held.item) {
+        let serving = held.consumed_item();
+        let meal = nutrition::profile(serving).ok_or("Select food or a filled waterskin")?;
+        if !self.can_consume(serving) {
             return Err("Food or water meter is full");
         }
-        if let Some(container) = meal_container(held.item, self.crafting.is_stone_age()) {
+        if held.item == Item::Waterskin {
+            let mut water = held.water_portions();
+            water.draw()?;
+            *self.held_mut(slot) = Some(held.with_water(water));
+            if serving == Item::BoiledWaterCup && self.crafting.is_stone_age() {
+                self.stone_age_progress.drank_from_waterskin = true;
+            }
+        } else if let Some(container) = meal_container(serving, self.crafting.is_stone_age()) {
             self.replace_held(slot, Stack::new(container, 1))?;
         } else {
             Stack::take_from(self.held_mut(slot), 1);
@@ -5625,7 +5715,7 @@ impl Survival {
             meal.saturation,
         );
         self.nutrition.consume(meal);
-        if self.crafting.is_stone_age() && held.item == Item::WaterCup {
+        if self.crafting.is_stone_age() && serving == Item::WaterCup {
             self.raw_drink(tick);
         }
         Ok(meal.message)
@@ -5752,6 +5842,17 @@ impl Survival {
             cue: SoundCue::FillCup,
         });
         Ok("已倒出水源")
+    }
+
+    fn fill_waterskin(&mut self, slot: HeldSlot) -> Result<&'static str, &'static str> {
+        let bag = self
+            .held(slot)
+            .filter(|stack| stack.item == Item::Waterskin)
+            .ok_or("Hold a waterskin")?;
+        let mut water = bag.water_portions();
+        water.fill(Item::WaterCup, crate::camp::WATERSKIN_CAPACITY, false)?;
+        *self.held_mut(slot) = Some(bag.with_water(water));
+        Ok("Waterskin filled from shore")
     }
 
     fn fill_cup(&mut self, slot: HeldSlot) -> Result<&'static str, &'static str> {

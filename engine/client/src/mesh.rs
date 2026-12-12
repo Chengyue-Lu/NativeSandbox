@@ -136,7 +136,7 @@ struct Job {
     hopper_outlets: BTreeMap<BlockPosition, [i32; 3]>,
     crop_stages: BTreeMap<BlockPosition, u8>,
     camp_rack: BTreeMap<BlockPosition, engine_core::CampRackDisplay>,
-    pot_meals: BTreeMap<BlockPosition, content::Item>,
+    cooking_pots: BTreeMap<BlockPosition, engine_core::CampPotDisplay>,
     trough_contents: BTreeMap<BlockPosition, TroughContents>,
     mounted_items: Arc<MountedItemMeshes>,
 }
@@ -697,9 +697,9 @@ impl MeshWorker {
                     .flat_map(Survival::camp_rack_displays)
                     .filter(|(position, _)| position.split().0 == section)
                     .collect(),
-                pot_meals: survival
+                cooking_pots: survival
                     .into_iter()
-                    .flat_map(Survival::pot_meals)
+                    .flat_map(Survival::cooking_pots)
                     .filter(|(position, _)| position.split().0 == section)
                     .collect(),
                 trough_contents: survival
@@ -1503,12 +1503,20 @@ fn add_special_geometry(
                                 }
                             }));
                         }
+                        block if content::is_stone_stove(block) => {
+                            stone_stove_geometry(
+                                vertices,
+                                base,
+                                block,
+                                job.cooking_pots.get(&position).copied(),
+                            );
+                        }
                         block if content::is_campfire(block) => {
                             campfire_geometry(
                                 vertices,
                                 base,
                                 block,
-                                job.pot_meals.get(&position).copied(),
+                                job.cooking_pots.get(&position).and_then(|pot| pot.meal),
                             );
                             if let Some(&display) = job.camp_rack.get(&position) {
                                 camp_rack_geometry(vertices, base, display, &job.mounted_items);
@@ -3120,7 +3128,11 @@ pub(crate) fn campfire_vapor(
         let (steam, interval, lifetime, rise, width, alpha) = match vapor {
             CampVapor::Smoke { mounted } => {
                 origin.y += 0.44;
-                if mounted {
+                if let Some(facing) = world.block(at).and_then(content::stove_facing) {
+                    let [x, _, z] = facing.front();
+                    origin.x += x as f32 * 0.52;
+                    origin.z += z as f32 * 0.52;
+                } else if mounted {
                     origin.x -= 0.28;
                     origin.z += 0.24;
                 }
@@ -3136,7 +3148,11 @@ pub(crate) fn campfire_vapor(
                 (1.0, 9, 37, 0.84, 0.32, 0.38)
             }
             CampVapor::PotSteam => {
-                origin.y += 0.70;
+                origin.y += if world.block(at).is_some_and(content::is_stone_stove) {
+                    14.0 / 16.0 + engine_core::STOVE_POT_OFFSET
+                } else {
+                    0.70
+                };
                 (1.0, 8, 45, 0.97, 0.48, 0.42)
             }
         };
@@ -3971,6 +3987,76 @@ fn straw_bed_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockSt
     }));
 }
 
+fn cooking_pot_model() -> &'static [Vertex] {
+    static POT: OnceLock<Vec<Vertex>> = OnceLock::new();
+    POT.get_or_init(|| vessel_geometry(visual_str!("engine/t0/camp-pot.json")))
+}
+
+fn stone_stove_geometry(
+    vertices: &mut Vec<Vertex>,
+    base: [f32; 3],
+    state: BlockState,
+    pot: Option<engine_core::CampPotDisplay>,
+) {
+    static BODY: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static EMBERS: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let layer = crate::materials::face_layer(content::STONE_STOVE, 0);
+    let body =
+        BODY.get_or_init(|| bound_model_or_box(content::STONE_STOVE, layer, [0.0; 3], [1.0; 3]));
+    let facing = content::stove_facing(state).expect("a stove state has a facing");
+    let lit = content::lit_campfire(state);
+    let ember = lit.then(|| {
+        EMBERS.get_or_init(|| vessel_geometry(visual_str!("models/t1/stone_stove/embers.json")))
+    });
+    let place = |vertex: &Vertex| {
+        let [x, y, z] = vertex.position;
+        let rotated = match facing {
+            engine_core::HorizontalFacing::North => [x, y, z],
+            engine_core::HorizontalFacing::East => [1.0 - z, y, x],
+            engine_core::HorizontalFacing::South => [1.0 - x, y, 1.0 - z],
+            engine_core::HorizontalFacing::West => [z, y, 1.0 - x],
+        };
+        Vertex {
+            position: std::array::from_fn(|i| base[i] + rotated[i]),
+            layer,
+            ..*vertex
+        }
+    };
+    vertices.extend(body.iter().chain(ember.into_iter().flatten()).map(place));
+    if content::stove_has_pot(state) {
+        let [x, y, z] = base;
+        let pot_y = y + engine_core::STOVE_POT_OFFSET;
+        place_imported_model(
+            vertices,
+            [x, pot_y, z],
+            content::CAMPFIRE_POT,
+            cooking_pot_model(),
+        );
+        if let Some(pot) = pot.filter(|pot| !pot.water.is_empty() || pot.meal.is_some()) {
+            let water = f32::from(pot.water.amount()) / f32::from(pot.capacity);
+            let surface = pot_y + (7.5 + 4.0 * water) / 16.0;
+            let layer = pot
+                .meal
+                .and_then(crate::materials::meal_surface_layer)
+                .unwrap_or_else(|| surface_layer(FluidKind::Water.source(), [0, 1, 0], false));
+            pot_surface(vertices, x, z, surface, layer);
+        }
+    }
+}
+
+fn pot_surface(vertices: &mut Vec<Vertex>, x: f32, z: f32, y: f32, layer: u32) {
+    cutout_plane(
+        vertices,
+        [
+            [x + 0.25, y, z + 0.25],
+            [x + 0.75, y, z + 0.25],
+            [x + 0.25, y, z + 0.75],
+            [x + 0.75, y, z + 0.75],
+        ],
+        layer,
+    );
+}
+
 fn campfire_geometry(
     vertices: &mut Vec<Vertex>,
     base: [f32; 3],
@@ -3979,7 +4065,6 @@ fn campfire_geometry(
 ) {
     static LOGS: OnceLock<Vec<Vertex>> = OnceLock::new();
     static RACK: OnceLock<Vec<Vertex>> = OnceLock::new();
-    static POT: OnceLock<Vec<Vertex>> = OnceLock::new();
     static GRILL: OnceLock<[Option<Vec<Vertex>>; 2]> = OnceLock::new();
     let lit = content::lit_campfire(state);
     place_imported_model(
@@ -4023,12 +4108,7 @@ fn campfire_geometry(
         );
     }
     if state >= content::CAMPFIRE_POT {
-        place_imported_model(
-            vertices,
-            base,
-            state,
-            POT.get_or_init(|| vessel_geometry(visual_str!("engine/t0/camp-pot.json"))),
-        );
+        place_imported_model(vertices, base, state, cooking_pot_model());
     }
     let meal_layer = meal.and_then(crate::materials::meal_surface_layer);
     let water_height = match state {
@@ -4042,15 +4122,11 @@ fn campfire_geometry(
     };
     if let Some(height) = water_height {
         let [x, y, z] = base;
-        let surface = y + height;
-        cutout_plane(
+        pot_surface(
             vertices,
-            [
-                [x + 0.25, surface, z + 0.25],
-                [x + 0.75, surface, z + 0.25],
-                [x + 0.25, surface, z + 0.75],
-                [x + 0.75, surface, z + 0.75],
-            ],
+            x,
+            z,
+            y + height,
             meal_layer
                 .unwrap_or_else(|| surface_layer(FluidKind::Water.source(), [0, 1, 0], false)),
         );
@@ -4743,7 +4819,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
-            pot_meals: BTreeMap::new(),
+            cooking_pots: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -4793,7 +4869,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
-            pot_meals: BTreeMap::new(),
+            cooking_pots: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -4835,7 +4911,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
-            pot_meals: BTreeMap::new(),
+            cooking_pots: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -4870,7 +4946,7 @@ mod tests {
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
                 camp_rack: BTreeMap::new(),
-                pot_meals: BTreeMap::new(),
+                cooking_pots: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
                 section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -4926,7 +5002,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
-            pot_meals: BTreeMap::new(),
+            cooking_pots: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -5014,7 +5090,7 @@ mod tests {
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
                 camp_rack: BTreeMap::new(),
-                pot_meals: BTreeMap::new(),
+                cooking_pots: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
                 section,
@@ -5080,7 +5156,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
-            pot_meals: BTreeMap::new(),
+            cooking_pots: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section,
@@ -5153,7 +5229,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
-            pot_meals: BTreeMap::new(),
+            cooking_pots: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section,
@@ -5199,7 +5275,7 @@ mod tests {
             hopper_outlets: BTreeMap::new(),
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
-            pot_meals: BTreeMap::new(),
+            cooking_pots: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section,
@@ -5255,7 +5331,7 @@ mod tests {
                 hopper_outlets: BTreeMap::new(),
                 crop_stages: BTreeMap::new(),
                 camp_rack: BTreeMap::new(),
-                pot_meals: BTreeMap::new(),
+                cooking_pots: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
                 section: right,

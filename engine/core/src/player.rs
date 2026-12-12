@@ -697,11 +697,17 @@ impl Player {
                     }
                 }
                 BlockSample::Resident(AIR) => {
-                    // A cup sits above the grate and extends into the air cell above its campfire.
+                    // Elevated cookware is selected as part of the stand underneath.
                     if let Some(owner) = block.checked_offset([0, -1, 0])
-                        && matches!(world.block(owner), Some(CAMPFIRE_RACK | CAMPFIRE_RACK_LIT))
-                        && let Some(selection @ [min, max]) =
-                            survival.and_then(|mode| mode.rack_cup_selection(owner))
+                        && let Some(selection @ [min, max]) = match world.block(owner) {
+                            Some(CAMPFIRE_RACK | CAMPFIRE_RACK_LIT) => {
+                                survival.and_then(|mode| mode.rack_cup_selection(owner))
+                            }
+                            Some(state) if crate::content::stove_has_pot(state) => {
+                                Some(crate::camp::STOVE_POT_BOUNDS)
+                            }
+                            _ => None,
+                        }
                     {
                         let local = std::array::from_fn(|axis| origin[axis] - owner.0[axis] as f32);
                         if let Some((distance, face)) = aim_at_shape(local, direction, min, max)

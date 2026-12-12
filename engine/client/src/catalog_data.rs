@@ -319,6 +319,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::Cup, "杯子", ""),
             (Item::Bowl, "碗", "Bowl"),
             (Item::GlassBottle, "玻璃瓶", "Glass Bottle"),
+            (Item::Waterskin, "水袋", "饮水 皮袋 熟水"),
         ],
     },
     Group {
@@ -343,6 +344,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::CoarseFlour, "粗麦粉", "小麦 研磨"),
             (Item::Flatbread, "麦饼", "熟食 火堆 面饼"),
             (Item::Furnace, "熔炉", "Furnace"),
+            (Item::StoneStove, "石灶", "陶锅 煮水 做饭"),
         ],
     },
     Group {

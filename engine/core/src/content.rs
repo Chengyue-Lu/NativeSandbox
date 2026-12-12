@@ -273,8 +273,34 @@ pub const BRICK_CHARCOAL_PIT_COVERED: BlockState = BRICK_CHARCOAL_PIT_LIT + 4;
 pub const BRICK_CHARCOAL_PIT_COOLING: BlockState = BRICK_CHARCOAL_PIT_COVERED + 4;
 pub const BRICK_CHARCOAL_PIT_SEALED: BlockState = BRICK_CHARCOAL_PIT_COOLING + 4;
 pub const BRICK_CHARCOAL_PIT_LAST: BlockState = BRICK_CHARCOAL_PIT_SEALED + 3;
+pub const STONE_STOVE: BlockState = BRICK_CHARCOAL_PIT_LAST + 1;
+const STOVE_LAST: BlockState = STONE_STOVE + 15;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == BRICK_CHARCOAL_PIT_LAST);
+const _: () = assert!(LAST_BLOCK == STOVE_LAST);
+
+pub const fn is_stone_stove(state: BlockState) -> bool {
+    matches!(state, STONE_STOVE..=STOVE_LAST)
+}
+
+pub const fn stove_facing(state: BlockState) -> Option<crate::HorizontalFacing> {
+    if is_stone_stove(state) {
+        Some(crate::HorizontalFacing::ALL[((state - STONE_STOVE) / 4) as usize])
+    } else {
+        None
+    }
+}
+
+pub const fn stove_has_pot(state: BlockState) -> bool {
+    is_stone_stove(state) && (state - STONE_STOVE) % 4 >= 2
+}
+
+pub(crate) const fn stove_state(
+    facing: crate::HorizontalFacing,
+    lit: bool,
+    pot: bool,
+) -> BlockState {
+    STONE_STOVE + facing as BlockState * 4 + pot as BlockState * 2 + lit as BlockState
+}
 
 pub const fn is_water_mill(state: BlockState) -> bool {
     matches!(state, WATER_MILL | WATER_MILL_Z)
@@ -755,6 +781,22 @@ const NAMES: &[&str] = &[
     "sandbox:brick_charcoal_pit_sealed_east",
     "sandbox:brick_charcoal_pit_sealed_south",
     "sandbox:brick_charcoal_pit_sealed_west",
+    "sandbox:stone_stove",
+    "sandbox:stone_stove_lit",
+    "sandbox:stone_stove_pot",
+    "sandbox:stone_stove_pot_lit",
+    "sandbox:stone_stove_east",
+    "sandbox:stone_stove_east_lit",
+    "sandbox:stone_stove_east_pot",
+    "sandbox:stone_stove_east_pot_lit",
+    "sandbox:stone_stove_south",
+    "sandbox:stone_stove_south_lit",
+    "sandbox:stone_stove_south_pot",
+    "sandbox:stone_stove_south_pot_lit",
+    "sandbox:stone_stove_west",
+    "sandbox:stone_stove_west_lit",
+    "sandbox:stone_stove_west_pot",
+    "sandbox:stone_stove_west_pot_lit",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -832,7 +874,7 @@ pub fn is_solid(state: BlockState) -> bool {
     !matches!(state, AIR | FIRE | SEA_PICKLE | TORCH)
         && !is_plant(state)
         && !is_clay_blank(state)
-        && !is_campfire(state)
+        && (!is_campfire(state) || is_stone_stove(state))
         && state != CERAMIC_JAR
         && !is_cutting_board(state)
         && carcass_item(state).is_none()
@@ -869,6 +911,7 @@ pub const fn cutting_board_input(state: BlockState) -> Option<Item> {
 
 pub const fn is_campfire(state: BlockState) -> bool {
     matches!(state, CAMPFIRE..=CAMPFIRE_POT_LIT | CAMPFIRE_POT_ONE..=CAMPFIRE_POT_TWO_LIT)
+        || is_stone_stove(state)
 }
 
 pub const fn lit_campfire(state: BlockState) -> bool {
@@ -879,7 +922,7 @@ pub const fn lit_campfire(state: BlockState) -> bool {
             | CAMPFIRE_POT_LIT
             | CAMPFIRE_POT_ONE_LIT
             | CAMPFIRE_POT_TWO_LIT
-    )
+    ) || (is_stone_stove(state) && (state - STONE_STOVE) % 2 == 1)
 }
 
 pub fn is_clay_blank(state: BlockState) -> bool {
@@ -981,6 +1024,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         HANGING_COW..=HANGING_CHICKEN => [[0.0625, 0.0, 0.0625], [0.9375, 1.0, 0.9375]],
         state if is_cutting_board(state) => [[0.0625, 0.0, 0.0625], [0.9375, 0.0625, 0.9375]],
         CAMPFIRE | CAMPFIRE_LIT => [[0.04, 0.0, 0.04], [0.96, 0.34, 0.96]],
+        state if is_stone_stove(state) => [[0.0; 3], [1.0; 3]],
         state if is_campfire(state) => [[0.0; 3], [1.0, 0.875, 1.0]],
         _ => {
             let [bottom, top] = vertical_bounds(state);
@@ -1405,6 +1449,8 @@ items! {
     WoodenDamKit => ("sandbox:wooden_dam_kit", Workstation),
     StoneScythe => ("sandbox:stone_scythe", Tool),
     BrickCharcoalPit => ("sandbox:brick_charcoal_pit", Workstation),
+    StoneStove => ("sandbox:stone_stove", Workstation),
+    Waterskin => ("sandbox:waterskin", Container),
 }
 
 impl Item {
@@ -1613,6 +1659,8 @@ impl Item {
             Self::WoodenDamKit => "Wooden dam kit",
             Self::StoneScythe => "Stone scythe",
             Self::BrickCharcoalPit => "Brick charcoal pit door",
+            Self::StoneStove => "Stone stove",
+            Self::Waterskin => "Waterskin",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1764,6 +1812,7 @@ impl Item {
             Self::WoodenWaterJunction => Some(WOODEN_WATER_JUNCTION),
             Self::WoodenDamGate => Some(WOODEN_DAM_GATE),
             Self::BrickCharcoalPit => Some(BRICK_CHARCOAL_PIT),
+            Self::StoneStove => Some(STONE_STOVE),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),
@@ -1795,12 +1844,21 @@ impl Item {
         }
     }
 
+    pub fn water_capacity(self) -> Option<u8> {
+        match self {
+            Self::CeramicJar => Some(crate::camp::JAR_WATER_CAPACITY),
+            Self::Waterskin => Some(crate::camp::WATERSKIN_CAPACITY),
+            _ => None,
+        }
+    }
+
     pub fn capacity(self) -> u16 {
         match self {
             Self::Bucket | Self::Snowball => 16,
             Self::WoodenBucket | Self::FeedTrough | Self::WaterTrough => 1,
             Self::WaterBucket
             | Self::CeramicJar
+            | Self::Waterskin
             | Self::SeedBag
             | Self::CowCarcass
             | Self::SheepCarcass
@@ -2071,7 +2129,10 @@ pub enum ItemDetail {
         elapsed: u16,
         total: u16,
     },
-    JarContents(crate::camp::WaterPortions),
+    VesselContents {
+        water: crate::camp::WaterPortions,
+        capacity: u8,
+    },
     Quantity {
         label: &'static str,
         current: u16,
@@ -2170,8 +2231,13 @@ impl Stack {
                 elapsed: self.attributes.drying_ticks,
                 total,
             }),
-            (!self.attributes.water.is_empty())
-                .then_some(ItemDetail::JarContents(self.attributes.water)),
+            self.item
+                .water_capacity()
+                .filter(|_| self.item == Item::Waterskin || !self.attributes.water.is_empty())
+                .map(|capacity| ItemDetail::VesselContents {
+                    water: self.attributes.water,
+                    capacity,
+                }),
             (self.item == Item::WoodenBucket).then_some(ItemDetail::Quantity {
                 label: "水量",
                 current: u16::from(self.bucket_water()),
@@ -2304,8 +2370,14 @@ impl Stack {
     }
 
     pub fn label(self) -> String {
-        if self.item == Item::CeramicJar && !self.attributes.water.is_empty() {
-            return format!("Clay jar - {}", self.attributes.water.label());
+        if let Some(capacity) = self.item.water_capacity()
+            && !self.attributes.water.is_empty()
+        {
+            return format!(
+                "{} - {}",
+                self.item.label(),
+                self.attributes.water.label_for(capacity)
+            );
         }
         if self.item.produce_line_crop().is_some()
             && let Some(line) = self.attributes.seed_line
@@ -2324,8 +2396,10 @@ impl Stack {
         }) && (self.attributes.seed_bag_id.is_none() || self.item == Item::SeedBag)
             && self.count > 0
             && self.count <= self.item.capacity()
-            && self.attributes.water.valid()
-            && (self.attributes.water.is_empty() || self.item == Item::CeramicJar)
+            && self
+                .attributes
+                .water
+                .valid(self.item.water_capacity().unwrap_or(0))
             && self.bucket_water() <= crate::husbandry::CAPACITY
             && (self.bucket_water() == 0 || self.item == Item::WoodenBucket)
             && self.trough_stock().is_none_or(|stock| {
@@ -2385,6 +2459,14 @@ impl Stack {
 
     pub fn water_portions(self) -> crate::camp::WaterPortions {
         self.attributes.water
+    }
+
+    pub(crate) fn consumed_item(self) -> Item {
+        if self.item == Item::Waterskin && !self.attributes.water.is_empty() {
+            self.attributes.water.cup()
+        } else {
+            self.item
+        }
     }
 
     pub fn max_durability(self) -> Option<u16> {

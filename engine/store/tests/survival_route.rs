@@ -4412,6 +4412,186 @@ fn sugar_cane_stem_plants_only_beside_real_water_and_regrows_after_harvest() {
 }
 
 #[test]
+fn t1_stove_crafts_and_boils_a_batch_that_a_waterskin_keeps_through_reopen() {
+    use engine_core::content::{CRAFTING_TABLE, DIRT, SPRING, lit_campfire, stove_has_pot};
+
+    let table = BlockPosition([3, 1, 6]);
+    let stove = BlockPosition([5, 1, 6]);
+    let source = BlockPosition([8, 1, 5]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [5.5, 1.0, 3.5];
+    let mut mode = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
+    mode["nutrition"]["water"] = serde_json::json!(8);
+    fixture.survival = Some(serde_json::from_value(mode).unwrap());
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[table.split().1.offset()] = CRAFTING_TABLE;
+    blocks[source.split().1.offset()] = SPRING;
+    fixture.sections.insert(stove.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, count) in [
+        (Item::Stone, 7),
+        (Item::LeatherStrip, 2),
+        (Item::GrassCord, 1),
+        (Item::Stick, 1),
+        (Item::Log, 1),
+        (Item::Bark, 1),
+        (Item::FireDrill, 1),
+        (Item::CeramicPot, 1),
+        (Item::WoodenBucket, 1),
+        (Item::Cup, 1),
+        (Item::Wheat, 1),
+        (Item::Bowl, 1),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })],
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    }
+
+    let guides = engine_core::guide::entries(true, None);
+    for (item, station) in [
+        (Item::StoneStove, CraftingStation::Table(table)),
+        (Item::Waterskin, CraftingStation::Player),
+    ] {
+        if station == CraftingStation::Table(table) {
+            aim_at(&mut game, table.0);
+        }
+        let recipe = guides
+            .iter()
+            .find_map(|rule| {
+                rule.gets(item)
+                    .then(|| rule.transfer_for(station))
+                    .flatten()
+            })
+            .expect("crafting guide supplies the actual recipe");
+        let apply = |game: &mut Game, event, message| {
+            action(
+                game,
+                SurvivalAction::Inventory {
+                    station,
+                    action: event,
+                },
+                message,
+            );
+        };
+        apply(&mut game, SlotAction::FillRecipe(recipe), "");
+        apply(
+            &mut game,
+            SlotAction::Quick(InventorySlot::Result),
+            "Workbench order started",
+        );
+        advance(&mut game, 80);
+        if station == CraftingStation::Table(table) {
+            aim_at(&mut game, table.0);
+        }
+        apply(
+            &mut game,
+            SlotAction::Quick(InventorySlot::Result),
+            "Workbench output taken",
+        );
+    }
+
+    aim_at(&mut game, [5, 0, 6]);
+    assert_eq!(game.aim().unwrap().face, [0, 1, 0]);
+    let stove_slot = slot(&game, Item::StoneStove);
+    action(&mut game, SurvivalAction::Place(stove_slot), "Block placed");
+    aim_at(&mut game, stove.0);
+    let use_item = |game: &mut Game, item, expected| {
+        let held = slot(game, item);
+        action(game, SurvivalAction::Load(held), expected);
+    };
+    use_item(&mut game, Item::CeramicPot, "Cooking pot mounted");
+    assert!(game.world().block(stove).is_some_and(stove_has_pot));
+
+    let mut by_source = game.snapshot();
+    let [x, _, z] = source.0;
+    by_source.player.feet = [x as f32 + 0.5, 1.0, z as f32 + 2.5];
+    by_source.player.yaw = 0.0;
+    by_source.player.pitch = -0.43;
+    game = Game::restore(by_source).unwrap();
+    assert_eq!(game.water_target(), Some(source));
+    use_item(&mut game, Item::WoodenBucket, "木提桶已装满水");
+    assert_eq!(game.world().block(source), Some(AIR));
+    aim_at(&mut game, stove.0);
+    use_item(&mut game, Item::WoodenBucket, "Water poured into pot");
+    let held =
+        |game: &Game, item| game.survival().unwrap().inventory().slots()[slot(game, item)].unwrap();
+    assert_eq!(held(&game, Item::WoodenBucket).bucket_water(), 40);
+    let pot = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .campfire(stove)
+            .unwrap()
+            .stove_pot
+            .unwrap()
+    };
+    assert_eq!(pot(&game).water.amount(), 6);
+    assert!(!pot(&game).water.is_boiled());
+
+    use_item(&mut game, Item::Log, "Campfire fuel added");
+    use_item(&mut game, Item::Bark, "Campfire tinder added");
+    use_item(&mut game, Item::FireDrill, "Campfire lit");
+    assert!(game.world().block(stove).is_some_and(lit_campfire));
+    let progress = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .clone()
+    };
+    advance(&mut game, 240);
+    assert!(progress(&game).first_stove_job.is_none());
+    let path = Scratch::new();
+    let mut store = WorldStore::open(&path.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(pot(&game).water.amount(), 6);
+    advance(&mut game, 440);
+    assert!(pot(&game).water.is_boiled());
+    assert_eq!(progress(&game).first_stove_job, Some(stove));
+
+    aim_at(&mut game, stove.0);
+    for remaining in (2..6).rev() {
+        use_item(&mut game, Item::Waterskin, "Waterskin filled from pot");
+        assert_eq!(pot(&game).water.amount(), remaining);
+    }
+    use_item(&mut game, Item::Waterskin, "The vessel is full");
+    assert_eq!(pot(&game).water.amount(), 2);
+    let skin = slot(&game, Item::Waterskin);
+    assert_eq!(held(&game, Item::Waterskin).water_portions().amount(), 4);
+    action(&mut game, SurvivalAction::Eat(skin), "Boiled water drunk");
+    assert!(progress(&game).drank_from_waterskin);
+    let saved = held(&game, Item::Waterskin);
+    assert_eq!(saved.water_portions().amount(), 3);
+    assert!(saved.water_portions().is_boiled());
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(held(&game, Item::Waterskin), saved);
+    aim_at(&mut game, stove.0);
+    use_item(&mut game, Item::Wheat, "Ingredient added to pot");
+    advance(&mut game, 720);
+    aim_at(&mut game, stove.0);
+    use_item(&mut game, Item::Bowl, "Meal served");
+    assert_eq!(count(&game, Item::Porridge), 1);
+    use_item(&mut game, Item::Cup, "Cup filled from pot");
+    assert_eq!(count(&game, Item::BoiledWaterCup), 1);
+    assert!(pot(&game).water.is_empty());
+}
+
+#[test]
 fn stone_age_waters_wheat_by_hand_and_reopens_a_short_sleep_without_losing_growth() {
     use engine_core::{
         SleepHours, TICK_INTERVAL,

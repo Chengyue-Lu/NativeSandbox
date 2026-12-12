@@ -751,6 +751,15 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: Stack::new(LeatherMesh, 1),
         },
         ShapelessRecipe {
+            ingredients: &[
+                One(LeatherStrip),
+                One(LeatherStrip),
+                One(GrassCord),
+                One(Stick),
+            ],
+            output: Stack::new(Waterskin, 1),
+        },
+        ShapelessRecipe {
             ingredients: &[One(Flint), One(Pebble)],
             output: Stack::new(Igniter, 1),
         },
@@ -887,6 +896,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
         Item::BrickCharcoalPit,
         1,
     ),
+    sample(&[b"r r", b"r r", b"rrr"], Item::Stone, Item::StoneStove, 1),
     sample(&[b"###", b"| |"], Item::Lumber, Item::SieveFrame, 1),
     sample(&[b"|#|", b"|#|"], Item::Lumber, Item::WoodFence, 3),
     sample(&[b"#|#", b"#|#"], Item::Lumber, Item::FenceGate, 1),

@@ -2,7 +2,7 @@ use crate::content::Item;
 use crate::{AIR, BlockPosition, BlockState, DenseSection, RayHit, World};
 
 /// Local coordinates are relative to the controller, with the front facing north (-Z).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum HorizontalFacing {
     North,
     East,
