@@ -1420,6 +1420,12 @@ fn phase_label(phase: Phase) -> String {
     match phase {
         Phase::AirDry { seconds } => format!("阴干 {seconds} 秒"),
         Phase::DryFire { seconds } => format!("干烧 {seconds} 秒"),
+        Phase::HeatedDry {
+            seconds,
+            assisted_seconds,
+        } => {
+            format!("达温后烘干 {seconds} 秒，额定供风时 {assisted_seconds} 秒")
+        }
         Phase::Cover { within_seconds } => format!("点火后 {within_seconds} 秒内覆土"),
         Phase::Seal { within_seconds } => format!("点火后 {within_seconds} 秒内封门"),
         Phase::Hold {

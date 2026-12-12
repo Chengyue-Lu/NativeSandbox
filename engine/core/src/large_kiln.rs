@@ -72,6 +72,34 @@ pub fn bellows_shaft(facing: HorizontalFacing) -> [i32; 3] {
     facing.rotate([0, 0, 1])
 }
 
+/// A windbox can drive either side of the opening. Both ports serve one firebox.
+pub(crate) fn bellows_airflow(
+    center: BlockPosition,
+    facing: HorizontalFacing,
+    world: &World<DenseSection>,
+    irrigation: &crate::farmstead::irrigation::Irrigation,
+) -> u8 {
+    BELLOWS_PORTS
+        .into_iter()
+        .filter_map(|port| {
+            let wall = center.checked_offset(facing.rotate(port.offset))?;
+            let outside = facing.rotate(port.face);
+            let fan = wall.checked_offset(outside)?;
+            let direction = world.block(fan).and_then(bellows_facing)?;
+            if bellows_shaft(direction) != outside {
+                return None;
+            }
+            Some(crate::farmstead::power_for_load(
+                world,
+                fan,
+                &irrigation.buckets,
+                &irrigation.routed_wheels,
+            ))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 const SHELL_SMALL: MultiblockDefinition<24> = MultiblockDefinition {
     id: "sandbox:large_kiln",
     controller_block: LARGE_KILN_CORE,

@@ -9,7 +9,7 @@ use crate::{
         LARGE_KILN_CORE, LARGE_KILN_CORE_LIT, Stack, WET_ADOBE, kiln_core, large_kiln_core,
     },
     environment::cool_worksite,
-    large_kiln::{BELLOWS_PORTS, Chamber, bellows_facing},
+    large_kiln::{Chamber, bellows_airflow},
 };
 
 const DRY_SECONDS: u16 = 60;
@@ -389,25 +389,16 @@ impl Kiln {
         self.bricks > self.brick_capacity(0)
     }
 
-    pub(crate) fn bellows_ports(
+    pub(crate) fn airflow(
         &self,
         world: &World<DenseSection>,
-    ) -> impl Iterator<Item = BlockPosition> {
-        let center = self.center;
-        let facing = self.facing();
-        self.is_large()
-            .then_some(BELLOWS_PORTS)
-            .into_iter()
-            .flatten()
-            .filter_map(move |port| {
-                let [x, y, z] = port.face;
-                let outside =
-                    facing.rotate([port.offset[0] + x, port.offset[1] + y, port.offset[2] + z]);
-                let inward = facing.rotate([-x, -y, -z]);
-                let at = center.checked_offset(outside)?;
-                let fan = world.block(at).and_then(bellows_facing)?;
-                (fan.front() == inward).then_some(at)
-            })
+        irrigation: &crate::farmstead::irrigation::Irrigation,
+    ) -> u8 {
+        if self.is_large() {
+            bellows_airflow(self.center, self.facing(), world, irrigation)
+        } else {
+            0
+        }
     }
 
     fn facing(&self) -> HorizontalFacing {

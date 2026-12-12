@@ -449,10 +449,13 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         return Some(view);
     }
     if let Some((_, facing)) = content::brick_dryer_core(state) {
-        if let Some(oven) = mode.and_then(|mode| mode.dryer_at(at)) {
-            oven.describe(game.world(), &mut view, expanded);
+        if let Some(mode) = mode
+            && let Some(oven) = mode.dryer_at(at)
+        {
+            let airflow = mode.dryer_airflow(oven, game.world());
+            oven.describe(game.world(), &mut view, expanded, airflow);
         } else {
-            crate::brickwork::Dryer::new(at, facing).describe(game.world(), &mut view, expanded);
+            crate::brickwork::Dryer::new(at, facing).describe(game.world(), &mut view, expanded, 0);
         }
         return Some(view);
     }

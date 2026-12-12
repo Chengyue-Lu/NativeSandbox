@@ -1334,7 +1334,7 @@ impl Survival {
     pub fn kiln(&self, hit: RayHit, world: &World<DenseSection>) -> Option<KilnView> {
         self.kiln_index(hit).map(|index| {
             let kiln = &self.kilns[index];
-            kiln.view(world, self.kiln_airflow(kiln, world))
+            kiln.view(world, kiln.airflow(world, &self.irrigation))
         })
     }
 
@@ -1349,7 +1349,7 @@ impl Survival {
             .binary_search_by_key(&at, |kiln| kiln.center)
             .ok()?;
         let kiln = &self.kilns[index];
-        Some(kiln.view(world, self.kiln_airflow(kiln, world)))
+        Some(kiln.view(world, kiln.airflow(world, &self.irrigation)))
     }
 
     pub(crate) fn kiln_formation(
@@ -1749,7 +1749,7 @@ impl Survival {
                 continue;
             }
             let ambient = air_temperature(self.seed, tick, position, covered(world, position.0));
-            dryer.advance(world, ambient);
+            dryer.advance(world, ambient, &self.irrigation);
             let intact = dryer.intact(world);
             if intact {
                 self.stone_age_progress
@@ -2084,7 +2084,7 @@ impl Survival {
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
         let selected = self.held(slot);
-        let airflow = self.kiln_airflow(&self.kilns[index], world);
+        let airflow = self.kilns[index].airflow(world, &self.irrigation);
         let kiln = &mut self.kilns[index];
         if !kiln.intact(world) {
             return Err("Check the kiln walls and opening");
@@ -2221,7 +2221,7 @@ impl Survival {
             .and_then(|hit| self.kiln_index(hit))
             .filter(|&i| self.kilns[i].center == at && self.kilns[i].intact(world))
             .ok_or("Check the kiln walls and opening")?;
-        let airflow = self.kiln_airflow(&self.kilns[index], world);
+        let airflow = self.kilns[index].airflow(world, &self.irrigation);
         match action {
             SlotAction::Click(InventorySlot::Furnace(0), _)
             | SlotAction::Quick(InventorySlot::Furnace(0))
@@ -2407,7 +2407,7 @@ impl Survival {
                     .any(|at| rain_reaches(world, self.seed, tick, at));
             let ambient = air_temperature(self.seed, tick, roof, covered(world, roof.0));
             let before = kiln.wall_states();
-            let airflow = Self::actual_airflow(kiln, world, &self.irrigation);
+            let airflow = kiln.airflow(world, &self.irrigation);
             match kiln.advance(intact, rain, ambient, airflow) {
                 Some(KilnChange::FinishVessel) if !kiln.is_large() => {
                     self.stone_age_progress
@@ -3615,26 +3615,8 @@ impl Survival {
         self.irrigation.routed_wheels.contains_key(&at)
     }
 
-    fn kiln_airflow(&self, kiln: &Kiln, world: &World<DenseSection>) -> u8 {
-        Self::actual_airflow(kiln, world, &self.irrigation)
-    }
-
-    fn actual_airflow(
-        kiln: &Kiln,
-        world: &World<DenseSection>,
-        irrigation: &crate::farmstead::irrigation::Irrigation,
-    ) -> u8 {
-        kiln.bellows_ports(world)
-            .map(|at| {
-                crate::farmstead::power_for_load(
-                    world,
-                    at,
-                    &irrigation.buckets,
-                    &irrigation.routed_wheels,
-                )
-            })
-            .max()
-            .unwrap_or(0)
+    pub(crate) fn dryer_airflow(&self, dryer: &Dryer, world: &World<DenseSection>) -> u8 {
+        dryer.airflow(world, &self.irrigation)
     }
 
     pub fn bellows(&self) -> impl Iterator<Item = BlockPosition> + '_ {

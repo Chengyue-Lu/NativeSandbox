@@ -72,6 +72,7 @@ pub enum Method {
 pub enum Phase {
     AirDry { seconds: u16 },
     DryFire { seconds: u16 },
+    HeatedDry { seconds: u16, assisted_seconds: u16 },
     Cover { within_seconds: u16 },
     Seal { within_seconds: u16 },
     Hold { seconds: u16, min_celsius: u16 },

@@ -6178,6 +6178,128 @@ fn stone_age_immersion_and_heat_survive_sqlite() {
     assert!(!status(&game, StatusKind::ColdIllness));
 }
 
+// Start each comparison with the same filled mold, fuel and lit, south-facing oven.
+fn compare_dryer_bellows(lit: &Game, dryer: BlockPosition) {
+    use engine_core::{
+        HorizontalFacing,
+        content::{BRICK_DRYER_CORE_DRY, FluidKind, SHORT_AXLE, WOODEN_BELLOWS},
+        farmstead::WATERWHEEL,
+        guide::Phase,
+        inspection::{InspectionDetail, inspect_block},
+    };
+    let east = HorizontalFacing::East;
+    let fan = dryer.checked_offset([-2, 0, 0]).unwrap();
+    let axle = dryer.checked_offset([-3, 0, 0]).unwrap();
+    let wheel = dryer.checked_offset([-4, 0, 0]).unwrap();
+    let mut view = lit.snapshot();
+    let mut put = |at: BlockPosition, state| {
+        let (section, cell) = at.split();
+        view.sections.get_mut(&section).unwrap()[cell.offset()] = state;
+    };
+    for (offset, state) in WATERWHEEL.blueprint().cells() {
+        put(wheel.checked_offset(offset).unwrap(), state);
+    }
+    put(fan.checked_offset([0, -1, 0]).unwrap(), STONE);
+    put(fan, WOODEN_BELLOWS + east as u32);
+    put(axle, SHORT_AXLE);
+    let water = FluidKind::Water;
+    put(wheel.checked_offset([0, -1, 3]).unwrap(), water.source());
+    put(
+        wheel.checked_offset([0, -1, 2]).unwrap(),
+        water.flow_state(7),
+    );
+    for offset in [[1, -1, 2], [-1, -1, 2], [1, -1, 3], [-1, -1, 3], [0, -1, 4]] {
+        put(wheel.checked_offset(offset).unwrap(), STONE);
+    }
+    let mut driven = Game::restore(view).unwrap();
+    let set = |game: &Game, at: BlockPosition, state| {
+        let mut copy = game.snapshot();
+        let (section, cell) = at.split();
+        copy.sections.get_mut(&section).unwrap()[cell.offset()] = state;
+        Game::restore(copy).unwrap()
+    };
+    let mut wrong = set(&driven, fan, WOODEN_BELLOWS + HorizontalFacing::West as u32);
+    let mut natural = set(&driven, axle, AIR);
+    let probe = |game: &Game| {
+        let hit = game.aim().unwrap();
+        assert_eq!(hit.block, dryer);
+        let details = inspect_block(game, hit, true).unwrap().details;
+        let wet = details
+            .iter()
+            .find_map(|detail| match detail {
+                InspectionDetail::Progress {
+                    label: Some("干燥"),
+                    fraction,
+                } => Some(*fraction),
+                _ => None,
+            })
+            .unwrap();
+        let supplied = details
+            .iter()
+            .any(|detail| matches!(detail, InspectionDetail::Text(text) if text == "鼓风烘干中"));
+        (wet, supplied)
+    };
+    let initial = probe(&driven).0;
+    advance(&mut driven, 20);
+    assert_eq!(probe(&driven), (initial, false));
+    advance(&mut driven, 11 * 20);
+    advance(&mut natural, 12 * 20);
+    advance(&mut wrong, 12 * 20);
+    let (progress, assisted) = probe(&driven);
+    let (normal, unpowered) = probe(&natural);
+    assert!(assisted && !unpowered);
+    assert_eq!(probe(&wrong), probe(&natural));
+    assert!((progress - initial - 2.0 * (normal - initial)).abs() < 0.0001);
+    let mut stopped = set(&driven, axle, AIR);
+    assert_eq!(probe(&stopped), (progress, false));
+
+    let seconds_to_dry = |game: &mut Game| {
+        for elapsed in 0_i32..=60 {
+            if game.world().block(dryer)
+                == Some(BRICK_DRYER_CORE_DRY + HorizontalFacing::South as u32)
+            {
+                return elapsed;
+            }
+            advance(game, 20);
+        }
+        panic!("dryer did not finish the loaded batch");
+    };
+    let boosted = seconds_to_dry(&mut driven);
+    let interrupted = seconds_to_dry(&mut stopped);
+    let plain = seconds_to_dry(&mut natural);
+    assert_eq!(seconds_to_dry(&mut wrong), plain);
+    assert!(boosted < interrupted && interrupted < plain);
+    assert!((2 * boosted - interrupted).abs() <= 1);
+    advance(&mut driven, 20 * 30);
+    action(
+        &mut driven,
+        SurvivalAction::Load(BAG_SIZE - 1),
+        "已领取干坯与空模",
+    );
+    assert_eq!(count(&driven, Item::DryBrick), 4);
+    assert_eq!(count(&driven, Item::BrickMold), 1);
+    let guide = engine_core::guide::entries(true, None);
+    assert!(guide.iter().any(|entry| {
+        entry.uses(Item::BrickDryerCore)
+            && entry.uses(Item::WoodenBellows)
+            && entry.uses(Item::ShortAxle)
+    }));
+    assert!(guide.iter().any(|entry| {
+        entry.uses(Item::BrickDryerCore)
+            && entry.phases.contains(&Phase::HeatedDry {
+                seconds: 60,
+                assisted_seconds: 30,
+            })
+    }));
+    println!(
+        "Dryer seconds including warm-up: regular {}, rated {}, disconnected after 12s {}, backwards {}",
+        12 + plain,
+        12 + boosted,
+        12 + interrupted,
+        12 + plain
+    );
+}
+
 #[test]
 fn brick_molds_air_dry_or_heat_dry_and_return_typed_blanks_and_the_mold() {
     use engine_core::{
@@ -6367,6 +6489,7 @@ fn brick_molds_air_dry_or_heat_dry_and_return_typed_blanks_and_the_mold() {
         game.world().block(dryer),
         Some(BRICK_DRYER_CORE_LIT + facing as u32)
     );
+    compare_dryer_bellows(&game, dryer);
     advance(&mut game, 20 * 30);
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();

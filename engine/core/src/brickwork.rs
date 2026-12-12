@@ -8,11 +8,14 @@ use crate::{
         BRICK_MOLD, BRICK_MOLD_DRY, BRICK_MOLD_WET, FIRED_BRICKS, Item, Stack, brick_dryer_core,
     },
     environment::cool_worksite,
+    farmstead::{RATED_WHEEL_FLOW, irrigation::Irrigation},
+    large_kiln::{BELLOWS_PORTS, bellows_airflow},
 };
 
 pub const MOLD_SIZE: u8 = 4;
 pub const AIR_DRY_SECONDS: u16 = 180;
 const DRYER_RATE: u16 = 3;
+const EXTRA_DRYER_RATE: u16 = DRYER_RATE;
 const DRYER_HEAT: u16 = 60;
 const MAX_HEAT: u16 = 105;
 const HANDLING: u16 = 40;
@@ -24,12 +27,16 @@ pub const DRYER_STRUCTURE: MultiblockDefinition<17> = MultiblockDefinition {
     controller_item: Item::BrickDryerCore,
     shell_block: FIRED_BRICKS,
     shell: crate::BRICK_CHARCOAL_PIT_STRUCTURE.shell,
-    ports: &[MultiblockPort {
-        id: "drying_tray",
-        offset: [0; 3],
-        face: [0, 0, -1],
-        requires_air: true,
-    }],
+    ports: &[
+        MultiblockPort {
+            id: "drying_tray",
+            offset: [0; 3],
+            face: [0, 0, -1],
+            requires_air: true,
+        },
+        BELLOWS_PORTS[0],
+        BELLOWS_PORTS[1],
+    ],
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -166,6 +173,8 @@ pub(crate) struct Dryer {
     tinder: Option<Item>,
     remaining: u16,
     temperature: u16,
+    #[serde(default)]
+    draft_remainder: u8,
 }
 
 impl Dryer {
@@ -178,6 +187,7 @@ impl Dryer {
             tinder: None,
             remaining: 0,
             temperature: 20,
+            draft_remainder: 0,
         }
     }
 
@@ -188,7 +198,7 @@ impl Dryer {
     pub fn mouth(&self, hit: RayHit) -> bool {
         DRYER_STRUCTURE
             .clicked_port(self.position, self.facing(), hit)
-            .is_some()
+            .is_some_and(|port| port.id == "drying_tray")
     }
 
     pub fn shell_count(&self, world: &World<DenseSection>) -> u32 {
@@ -232,6 +242,7 @@ impl Dryer {
             && self.mold.is_none_or(|batch| batch.valid() && batch.full())
             && self.remaining <= FUEL_SECONDS
             && self.temperature <= MAX_HEAT
+            && self.draft_remainder < RATED_WHEEL_FLOW
             && (self.remaining == 0 || self.mold.is_some_and(|batch| !batch.dry()))
             && self
                 .wood
@@ -244,7 +255,11 @@ impl Dryer {
             })
     }
 
-    pub fn advance(&mut self, world: &World<DenseSection>, ambient: i16) {
+    pub(crate) fn airflow(&self, world: &World<DenseSection>, irrigation: &Irrigation) -> u8 {
+        bellows_airflow(self.position, self.facing(), world, irrigation)
+    }
+
+    pub fn advance(&mut self, world: &World<DenseSection>, ambient: i16, irrigation: &Irrigation) {
         if !self.loaded(world) {
             return;
         }
@@ -254,12 +269,18 @@ impl Dryer {
         }
         self.temperature = (self.temperature + 18).min(MAX_HEAT);
         self.remaining -= 1;
-        if let Some(mold) = &mut self.mold
-            && self.temperature >= DRYER_HEAT
-        {
-            mold.dry_for(DRYER_RATE);
+        if self.temperature < DRYER_HEAT {
+            return;
+        }
+        let flow = self.airflow(world, irrigation);
+        let rated = u16::from(RATED_WHEEL_FLOW);
+        let extra = u16::from(self.draft_remainder) + u16::from(flow) * EXTRA_DRYER_RATE;
+        self.draft_remainder = (extra % rated) as u8;
+        if let Some(mold) = &mut self.mold {
+            mold.dry_for(DRYER_RATE + extra / rated);
             if mold.dry() {
                 self.remaining = 0;
+                self.draft_remainder = 0;
             }
         }
     }
@@ -335,6 +356,7 @@ impl Dryer {
         world: &World<DenseSection>,
         view: &mut crate::inspection::BlockInspection,
         expanded: bool,
+        airflow: u8,
     ) {
         let count = self.shell_count(world);
         if count as usize != DRYER_STRUCTURE.shell.len() {
@@ -353,6 +375,7 @@ impl Dryer {
         view.text(match (self.mold, self.product().is_some(), self.active()) {
             (_, true, _) => "空手领取干坯与空模",
             (_, _, true) if self.temperature < DRYER_HEAT => "升温中",
+            (_, _, true) if airflow != 0 => "鼓风烘干中",
             (_, _, true) => "低温烘干中",
             (Some(batch), _, false) if batch.dry() => "等冷却后领取",
             (Some(_), _, _) => "备柴与引火料，从炉口点火",
@@ -360,6 +383,14 @@ impl Dryer {
         });
         if expanded {
             view.temperature(f32::from(self.temperature));
+            if airflow != 0 {
+                view.details
+                    .push(crate::inspection::InspectionDetail::Ratio {
+                        label: "供风",
+                        current: u32::from(airflow),
+                        maximum: u32::from(RATED_WHEEL_FLOW),
+                    });
+            }
             if let Some(batch) = self.mold {
                 batch.describe(view);
             }
@@ -408,7 +439,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         ],
     );
     structure.structure = Some(DRYER_STRUCTURE.blueprint());
-    structure.note = "用普通砖砌炉体并保留前部净空。从炉口放入湿模、木柴和引火料，再点火。";
+    structure.note = "用普通砖砌炉体，炉口前留空。低温炉可独立工作。需加速时，将木风箱的风嘴贴向炉芯左侧或右侧的砖墙。";
     entries.push(structure);
 
     let mut oven = Entry::from_rule(
@@ -426,8 +457,9 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         ],
     );
     oven.phases = vec![
-        Phase::DryFire {
-            seconds: AIR_DRY_SECONDS / DRYER_RATE,
+        Phase::HeatedDry {
+            seconds: AIR_DRY_SECONDS.div_ceil(DRYER_RATE),
+            assisted_seconds: AIR_DRY_SECONDS.div_ceil(DRYER_RATE + EXTRA_DRYER_RATE),
         },
         Phase::Cool {
             max_celsius: HANDLING,
@@ -435,4 +467,20 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     ];
     oven.note = "投一副装满的湿模。为炉子准备木柴和引火料，点火后达到低温档开始干燥。冷却后空手领取四块同配比干坯和空模。";
     entries.push(oven);
+
+    let mut draft = Entry::from_rule(
+        Method::Processing,
+        "给烘干炉鼓风",
+        "brickwork.rs",
+        [
+            Item::BrickDryerCore,
+            Item::WoodenBellows,
+            Item::ShortAxle,
+            Item::WoodenWaterwheel,
+        ]
+        .map(|item| Part::one(Station, item, 1))
+        .to_vec(),
+    );
+    draft.note = "木风箱底部垫实，风嘴贴向炉芯同层的侧墙，背面以一格同轴短轴接木水轮。达到烘干温档后按实际供风加速，断风时按普通速度继续。";
+    entries.push(draft);
 }
