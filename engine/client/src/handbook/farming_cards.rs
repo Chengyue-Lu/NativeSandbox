@@ -492,11 +492,17 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::Pastry,
                 title: "做一道精细点心",
-                condition: "制成一份可正常食用的烘焙点心。",
-                steps: "备细粉、食用油、糖与适用水果，成形后用砖炉烤。进食时查看配方对应的短时增益。",
+                condition: "实际领取一份可食用的草莓点心。",
+                steps: "把小麦面团、草莓、粗糖和花生油交给厨台。花生油用掉后空杯回到原格，点心坯进砖炉烤。悬停成品按 Shift 可查脂肪、维生素和饱和度。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::CoarseFlour],
+                proof: Proof::BakedPastry,
+                items: &[
+                    Item::StrawberryPastry,
+                    Item::StrawberryPastryDough,
+                    Item::PeanutOil,
+                    Item::RawSugar,
+                    Item::Strawberry,
+                ],
             },
             Card {
                 id: NodeId::Waterbag,

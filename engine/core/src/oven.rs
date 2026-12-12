@@ -78,12 +78,20 @@ struct BakeRecipe {
     seconds: u16,
 }
 
-const RECIPES: &[BakeRecipe] = &[BakeRecipe {
-    input: Item::WheatDough,
-    output: Item::Bread,
-    temperature: 180,
-    seconds: 45,
-}];
+const RECIPES: &[BakeRecipe] = &[
+    BakeRecipe {
+        input: Item::WheatDough,
+        output: Item::Bread,
+        temperature: 180,
+        seconds: 45,
+    },
+    BakeRecipe {
+        input: Item::StrawberryPastryDough,
+        output: Item::StrawberryPastry,
+        temperature: 195,
+        seconds: 55,
+    },
+];
 
 fn recipe(input: Item) -> Option<BakeRecipe> {
     RECIPES.iter().copied().find(|recipe| recipe.input == input)

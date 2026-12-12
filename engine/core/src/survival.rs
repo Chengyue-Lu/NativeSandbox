@@ -654,6 +654,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_baked_bread: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_baked_pastry: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_cart_placed: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_cart_hauled: Option<BlockPosition>,
@@ -2223,11 +2225,17 @@ impl Survival {
                     return Err("背包已满");
                 }
                 oven.clear_output();
-                if output.item == Item::Bread {
-                    self.stone_age_progress
+                match output.item {
+                    Item::Bread => self
+                        .stone_age_progress
                         .first_baked_bread
-                        .get_or_insert(oven.center);
-                }
+                        .get_or_insert(oven.center),
+                    Item::StrawberryPastry => self
+                        .stone_age_progress
+                        .first_baked_pastry
+                        .get_or_insert(oven.center),
+                    _ => unreachable!("the oven's registered outputs"),
+                };
                 return Ok("已取出烤好的面食");
             }
             if oven.can_remove()

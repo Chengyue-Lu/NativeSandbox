@@ -372,7 +372,7 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::WetAdobe | Item::WetBrick | Item::BrickMud => 80,
         Item::BrickMold | Item::FineFlour => 120,
         Item::SoySlurry | Item::PotatoSlurry => WET_MILL_TICKS,
-        Item::KitchenTable | Item::WheatDough => 100,
+        Item::KitchenTable | Item::WheatDough | Item::StrawberryPastryDough => 100,
         Item::WorkshopShelter => 120,
         Item::CopperChisel | Item::SlakedLime | Item::ChargedCrucible => 80,
         Item::WetJar => 100,
@@ -457,10 +457,15 @@ impl BenchWork {
             _ => None,
         };
         let cup_return = if recipe_byproduct(result) == Some(Item::Cup) {
+            let filled_cup = if result.item == Item::StrawberryPastryDough {
+                Ingredient::One(Item::PeanutOil)
+            } else {
+                WOODEN_WATER_CUP
+            };
             inputs
                 .grid
                 .iter()
-                .position(|entry| entry.is_some_and(|stack| WOODEN_WATER_CUP.matches(stack.item)))
+                .position(|entry| entry.is_some_and(|stack| filled_cup.matches(stack.item)))
                 .map(|slot| (slot, 0))
         } else {
             None
@@ -578,6 +583,17 @@ impl BenchWork {
                 let result = if self.wet_mill() {
                     let input = self.inputs.grid()[0].expect("wet milling reserves its raw input");
                     food.prepare_raw(input, self.result)
+                } else if self.result.item == Item::StrawberryPastryDough {
+                    let oldest = self
+                        .inputs
+                        .grid()
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .filter(|stack| matches!(stack.item, Item::WheatDough | Item::Strawberry))
+                        .max_by_key(|&stack| food.reading(stack).map_or(0, |view| view.spoilage))
+                        .expect("work order contains a dough and a strawberry");
+                    food.prepare_raw(oldest, self.result)
                 } else {
                     self.result
                 };
@@ -1293,6 +1309,15 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
         output: Stack::new(Item::WheatDough, 1),
     },
     ShapelessRecipe {
+        ingredients: &[
+            Ingredient::One(Item::WheatDough),
+            Ingredient::One(Item::Strawberry),
+            Ingredient::One(Item::RawSugar),
+            Ingredient::One(Item::PeanutOil),
+        ],
+        output: Stack::new(Item::StrawberryPastryDough, 1),
+    },
+    ShapelessRecipe {
         ingredients: &[Ingredient::One(Item::Bowl), STAPLES, GARDEN, COOKED_PROTEIN],
         output: Stack::new(Item::HomestyleMeal, 1),
     },
@@ -1766,26 +1791,32 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             for (i, &ingredient) in rule.ingredients.iter().enumerate() {
                 cells[i / 2 * 3 + i % 2] = Some(ingredient);
             }
-            let dough = rule.output.item == Item::WheatDough;
+            let title = match rule.output.item {
+                Item::WheatDough => "揉小麦面团",
+                Item::StrawberryPastryDough => "备草莓点心坯",
+                _ => "配一份家常饭",
+            };
             let mut entry = guide::grid_entry(
-                if dough {
-                    "揉小麦面团"
-                } else {
-                    "配一份家常饭"
-                },
+                title,
                 Grid { cells, edge: 2 },
                 rule.output,
                 Some(Item::KitchenTable),
                 Some(work_ticks(rule.output.item)),
             );
             entry.method = guide::Method::Processing;
-            entry.note = if dough {
+            if let Some(byproduct) = recipe_byproduct(rule.output) {
                 entry
                     .parts
-                    .push(guide::Part::one(guide::Role::Returned, Item::Cup, 1));
-                "在厨台用细麦粉和一杯水揉面，完工后空杯留在原格。将面团送砖炉烘烤。"
-            } else {
-                "在厨台配好熟主食、蔬果和熟荤菜。豆麦粥可以带原碗入菜。吃完家常饭后收回木碗。"
+                    .push(guide::Part::one(guide::Role::Returned, byproduct, 1));
+            }
+            entry.note = match rule.output.item {
+                Item::WheatDough => {
+                    "在厨台用细麦粉和一杯水揉面，完工后空杯留在原格。将面团送砖炉烘烤。"
+                }
+                Item::StrawberryPastryDough => {
+                    "把小麦面团、草莓、粗糖和花生油送厨台备料。使用油后空杯留在原格，点心坯送砖炉。"
+                }
+                _ => "在厨台配好熟主食、蔬果和熟荤菜。豆麦粥可以带原碗入菜。吃完家常饭后收回木碗。",
             };
             entries.push(entry);
         }
@@ -2747,7 +2778,8 @@ pub(crate) fn recipe_byproduct(output: Stack) -> Option<Item> {
         | Item::BrickMud
         | Item::FiberPaper
         | Item::SlakedLime
-        | Item::WheatDough => Some(Item::Cup),
+        | Item::WheatDough
+        | Item::StrawberryPastryDough => Some(Item::Cup),
         Item::FineFlour => Some(Item::WheatBran),
         Item::SoySlurry => Some(Item::SoyPulp),
         Item::PotatoSlurry => Some(Item::PotatoPulp),

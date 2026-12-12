@@ -119,6 +119,8 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::DryPot,
     Item::WetLargeGrainJar,
     Item::WheatDough,
+    Item::StrawberryPastryDough,
+    Item::StrawberryPastry,
     Item::DryLargeGrainJar,
     Item::FireDrill,
     Item::Igniter,

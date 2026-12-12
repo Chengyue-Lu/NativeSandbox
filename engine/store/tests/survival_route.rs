@@ -10060,7 +10060,7 @@ fn paving_replaces_the_existing_surfaces_and_marks_an_optional_road() {
 }
 
 #[test]
-fn brick_oven_bakes_real_fine_flour_dough_and_returns_the_cup_before_collecting() {
+fn brick_oven_bakes_bread_and_strawberry_pastry_and_returns_each_cup_before_collection() {
     use engine_core::{
         HorizontalFacing, Player,
         content::{BRICK_OVEN, BRICK_OVEN_LIT, CRAFTING_TABLE, DIRT, FIRED_BRICKS},
@@ -10291,4 +10291,92 @@ fn brick_oven_bakes_real_fine_flour_dough_and_returns_the_cup_before_collecting(
         Some(clay)
     );
     assert!(view(&game).slots[3].is_none());
+
+    for item in [
+        Item::WheatDough,
+        Item::Strawberry,
+        Item::RawSugar,
+        Item::PeanutOil,
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count: 1,
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))],
+        );
+    }
+    let pastry_recipe = entries
+        .iter()
+        .filter(|entry| entry.gets(Item::StrawberryPastryDough))
+        .find_map(|entry| entry.transfer_for(kitchen))
+        .unwrap();
+    at_view(&mut game, top_eye);
+    action(
+        &mut game,
+        order(kitchen, SlotAction::FillRecipe(pastry_recipe)),
+        "",
+    );
+    let oil_slot = game
+        .survival()
+        .unwrap()
+        .crafting()
+        .grid()
+        .iter()
+        .position(|stack| stack.is_some_and(|stack| stack.item == Item::PeanutOil))
+        .unwrap();
+    action(
+        &mut game,
+        order(kitchen, SlotAction::Quick(InventorySlot::Result)),
+        "Workbench order started",
+    );
+    advance(&mut game, 105);
+    at_view(&mut game, top_eye);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .workbench(pantry)
+            .unwrap()
+            .grid_stack(oil_slot)
+            .unwrap()
+            .item,
+        Item::Cup
+    );
+    assert_eq!(count(&game, Item::StrawberryPastryDough), 0);
+    action(
+        &mut game,
+        order(kitchen, SlotAction::Quick(InventorySlot::Result)),
+        "Workbench output taken",
+    );
+    assert_eq!(count(&game, Item::PeanutOil), 0);
+    assert_eq!(count(&game, Item::StrawberryPastryDough), 1);
+    at_view(&mut game, front);
+    load(&mut game, Item::StrawberryPastryDough, "已送入一份面团");
+    advance(&mut game, 560);
+    assert_eq!(view(&game).status, "烘烤中");
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    advance(&mut game, 600);
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_baked_pastry
+            .is_none()
+    );
+    action(&mut game, SurvivalAction::Load(hand), "已取出烤好的面食");
+    let mode = game.survival().unwrap();
+    let pastry = mode.inventory().slots()[slot(&game, Item::StrawberryPastry)].unwrap();
+    assert_eq!(pastry.count, 1);
+    assert!(pastry.item.is_food());
+    assert!(mode.food_freshness(pastry).is_some());
+    assert_eq!(
+        mode.stone_age_progress().unwrap().first_baked_pastry,
+        Some(clay)
+    );
 }
