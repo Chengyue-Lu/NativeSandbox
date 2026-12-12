@@ -1048,7 +1048,8 @@ mod tests {
     #[test]
     fn roots_use_clean_water_take_four_at_most_and_rotate_partial_supply() {
         let mut world = level_world();
-        let tank = BlockPosition([3, 4, 5]);
+        let tank = BlockPosition([3, 5, 5]);
+        let junction = BlockPosition([3, 4, 5]);
         let valve = BlockPosition([4, 4, 5]);
         let outlet = BlockPosition([5, 4, 5]);
         let trees = BTreeSet::from([
@@ -1067,6 +1068,10 @@ mod tests {
                 BlockEdit {
                     position: valve,
                     state: WOODEN_WATER_VALVE_OPEN,
+                },
+                BlockEdit {
+                    position: junction,
+                    state: WOODEN_WATER_JUNCTION,
                 },
                 BlockEdit {
                     position: outlet,

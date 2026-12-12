@@ -466,7 +466,7 @@ fn t1_timber_machine_keeps_log_origin_and_only_credits_collected_powered_output(
         command(SlotAction::Quick(InventorySlot::Result)),
         "Workbench output taken",
     );
-    assert_eq!(count(&game, Item::WoodenFlume), 1);
+    assert_eq!(count(&game, Item::WoodenFlume), 5);
     assert_eq!(count(&game, Item::Bark), 1);
 
     let empty = BAG_SIZE - 1;
@@ -4355,6 +4355,7 @@ fn stone_age_cutting_board_reopens_loaded_and_yields_a_served_fish_stew_once() {
         (Item::Fish, 1),
         (Item::BoneInMutton, 1),
         (Item::Stick, 3),
+        (Item::Log, 1),
         (Item::CookingRack, 1),
         (Item::CeramicPot, 1),
         (Item::WaterCup, 1),
@@ -4498,6 +4499,7 @@ fn stone_age_cutting_board_reopens_loaded_and_yields_a_served_fish_stew_once() {
     action(&mut game, SurvivalAction::Place(stick), "Block placed");
     pose(&mut game, 8.5, -0.63);
     assert_eq!(game.aim().map(|hit| hit.block), Some(fire));
+    load(&mut game, Item::Log, "Campfire fuel added");
     load(&mut game, Item::Bark, "Campfire tinder added");
     load(&mut game, Item::FireDrill, "Campfire lit");
     load(&mut game, Item::CookingRack, "Cooking rack mounted");
@@ -4591,6 +4593,7 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
     };
     for (item, count) in [
         (Item::Stick, 3),
+        (Item::Log, 1),
         (Item::Pebble, 1),
         (Item::WaterCup, 4),
         (Item::Bark, 2),
@@ -4676,6 +4679,7 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
     assert_eq!(count(&game, Item::BoiledWaterCup), 1);
     assert_eq!(camp(&game).contents[2].unwrap().item, Item::Pebble);
 
+    use_item(&mut game, Item::Log, "Campfire fuel added");
     use_item(&mut game, Item::CookingRack, "Cooking rack mounted");
     use_item(&mut game, Item::CeramicPot, "Cooking pot mounted");
     assert_eq!(game.world().block(fire), Some(CAMPFIRE_POT_LIT));
@@ -5386,7 +5390,15 @@ fn textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work() {
     assert_eq!(count(&game, Item::SugarCane), 0);
     assert_eq!(count(&game, Item::Cup), 0);
 
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveDirectItem {
+            item: Item::Log,
+            count: 1,
+        })],
+    );
     place_at(&mut game, fire, Item::Stick);
+    use_at(&mut game, fire, Item::Log, "Campfire fuel added");
     use_at(&mut game, fire, Item::CookingRack, "Cooking rack mounted");
     use_at(&mut game, fire, Item::CeramicPot, "Cooking pot mounted");
     use_at(&mut game, fire, Item::CaneJuiceCup, "蔗汁已倒入陶锅");
@@ -8400,6 +8412,7 @@ fn stonework_reopens_and_a_retired_mortar_returns_flour_without_processing_more(
         (Item::Pebble, 1),
         (Item::GrassCord, 3),
         (Item::Stick, 6),
+        (Item::Log, 1),
         (Item::WaterCup, 1),
         (Item::BoiledWaterCup, 1),
         (Item::FireDrill, 1),
@@ -8568,6 +8581,7 @@ fn stonework_reopens_and_a_retired_mortar_returns_flour_without_processing_more(
         let held = slot(game, item);
         action(game, SurvivalAction::Load(held), expected);
     };
+    load(&mut game, Item::Log, "Campfire fuel added");
     load(&mut game, Item::Bark, "Campfire tinder added");
     load(&mut game, Item::FireDrill, "Campfire lit");
     load(

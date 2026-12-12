@@ -1681,6 +1681,7 @@ mod tests {
                 Item::CookingRack,
                 Item::CeramicPot,
                 Item::WaterCup,
+                Item::Log,
                 Item::Bark,
                 Item::FireDrill,
             ] {
@@ -1792,12 +1793,12 @@ mod tests {
             fire.use_item(Some(charcoal)).unwrap().0,
             CampTransfer::Consume
         );
-        assert_eq!(fire.view().burn_seconds, Some(initial + 270));
+        assert_eq!(fire.view().burn_seconds, Some(initial + 300));
         assert_eq!(fire.take_down().unwrap()[1], charcoal);
         for _ in 0..=initial {
             fire.tick_second(false);
         }
-        assert_eq!(fire.view().burn_seconds, Some(269));
+        assert_eq!(fire.view().burn_seconds, Some(299));
         for _ in 0..(SECONDS_PER_FUEL_UNIT - 1) {
             fire.tick_second(false);
         }

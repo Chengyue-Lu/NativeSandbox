@@ -5643,7 +5643,11 @@ mod tests {
         assert_eq!(high[0].position[1], 2.0 + 7.5 / 16.0);
         let feed = fill(TroughContents::Feed {
             family: engine_core::FeedFamily::Grain,
-            points: 100,
+            points: TroughContents::Feed {
+                family: engine_core::FeedFamily::Grain,
+                points: 0,
+            }
+            .capacity(),
         });
         assert_eq!(feed[0].position[1], 2.0 + 5.75 / 16.0);
         let hay = fill(TroughContents::Feed {

@@ -1314,15 +1314,15 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: Stack::seeds(SeedLine::standard(CropKind::Cotton), 2),
         },
         ShapelessRecipe {
-            ingredients: &[One(Bark), One(Bark), One(StoneHammer), WOODEN_WATER_CUP],
-            output: Stack::new(FiberPaper, 1),
-        },
-        ShapelessRecipe {
             ingredients: &[
                 Ingredient::Any(&[SugarCane, CaneFiber]),
                 One(StoneHammer),
                 WOODEN_WATER_CUP,
             ],
+            output: Stack::new(FiberPaper, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(Bark), One(Bark), One(StoneHammer), WOODEN_WATER_CUP],
             output: Stack::new(FiberPaper, 1),
         },
         ShapelessRecipe {

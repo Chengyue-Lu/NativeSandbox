@@ -110,8 +110,9 @@ fn forestry_world_requires_a_live_water_observation_and_a_saved_research_order()
     action(&mut game, fill, "请先在农作台完成对应研究");
 
     let [x, y, z] = water.0.map(|axis| axis as f32);
-    let pitch = (0.7_f32 - 1.54).atan2(2.0);
-    game.review_pose([x + 0.5, y, z + 2.5], 0.0, pitch).unwrap();
+    let pitch = (0.85_f32 - 2.54).atan2(0.6);
+    game.review_pose([x + 0.5, y + 1.0, z + 1.1], 0.0, pitch)
+        .unwrap();
     assert_eq!(
         game.survival()
             .unwrap()

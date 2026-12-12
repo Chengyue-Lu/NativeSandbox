@@ -454,6 +454,18 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     );
 
     craft(&mut reopened, Item::CopperChisel, Item::CopperToolTip);
+    assert_eq!(
+        reopened
+            .step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item: Item::StrippedPoplarLog,
+                    count: 1
+                })]
+            )
+            .outcomes,
+        [Outcome::Control(Ok(Item::StrippedPoplarLog.label()))]
+    );
     craft(&mut reopened, Item::WoodenFlume, Item::CopperChisel);
     let progress = reopened.survival().unwrap().stone_age_progress().unwrap();
     assert_eq!(progress.first_mortared_wall, Some(at(12, 1, 13)));
