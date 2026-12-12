@@ -82,6 +82,8 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::BRICK_DRYER_CORE_LIT,
     engine_core::content::LARGE_GRAIN_JAR,
     engine_core::content::WOODEN_BELLOWS,
+    engine_core::content::BRICK_OVEN,
+    engine_core::content::BRICK_OVEN_LIT,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
     Item::KilnCore,
@@ -116,6 +118,7 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::DryJar,
     Item::DryPot,
     Item::WetLargeGrainJar,
+    Item::WheatDough,
     Item::DryLargeGrainJar,
     Item::FireDrill,
     Item::Igniter,

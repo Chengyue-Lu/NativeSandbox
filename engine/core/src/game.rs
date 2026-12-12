@@ -1514,6 +1514,7 @@ impl Game {
         let mut tanks = BTreeSet::new();
         let mut dams = BTreeSet::new();
         let mut kitchens = Vec::new();
+        let mut oven_blocks = BTreeSet::new();
         let mut wheels = Vec::new();
         let mut bellows = BTreeSet::new();
         let mut hopper_blocks = BTreeSet::new();
@@ -1591,6 +1592,9 @@ impl Game {
                     state if crate::large_kiln::bellows_facing(state).is_some() => {
                         bellows.insert(position);
                     }
+                    state if crate::oven::is_core(state) => {
+                        oven_blocks.insert(position);
+                    }
                     HOPPER => {
                         hopper_blocks.insert(position);
                     }
@@ -1623,6 +1627,7 @@ impl Game {
             mode.restore_farm_wheels(wheels);
             mode.restore_bellows(bellows);
             if !mode.valid_irrigation(&world, &tanks, &dams)
+                || !mode.valid_ovens(&world, &oven_blocks)
                 || !mode.valid(
                     &world,
                     tick,

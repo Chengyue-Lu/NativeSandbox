@@ -10058,3 +10058,237 @@ fn paving_replaces_the_existing_surfaces_and_marks_an_optional_road() {
     );
     assert_eq!(count(&game, Item::PavingBrick), 0);
 }
+
+#[test]
+fn brick_oven_bakes_real_fine_flour_dough_and_returns_the_cup_before_collecting() {
+    use engine_core::{
+        HorizontalFacing, Player,
+        content::{BRICK_OVEN, BRICK_OVEN_LIT, CRAFTING_TABLE, DIRT, FIRED_BRICKS},
+        kitchen::Kitchen,
+        oven,
+    };
+    let clay = BlockPosition([11, 1, 7]);
+    let approach = HorizontalFacing::South;
+    let pantry = BlockPosition([4, 1, 7]);
+    let workbench = BlockPosition([7, 1, 12]);
+    let missing_roof = [0, 1, 0];
+    let mut snapshot = Game::stone_age_world(1122).snapshot();
+    snapshot.stream = None;
+    snapshot.player.feet = [6.5, 1.0, 11.5];
+    let initial = snapshot.player;
+    let mut terrain = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    terrain[workbench.split().1.offset()] = CRAFTING_TABLE;
+    for (part, state) in oven::blueprint().cells().skip(1) {
+        if part != missing_roof {
+            let at = clay.checked_offset(approach.rotate(part)).unwrap();
+            terrain[at.split().1.offset()] = state;
+        }
+    }
+    snapshot.sections.insert(clay.split().0, terrain);
+    let mut game = Game::restore(snapshot).unwrap();
+    for (item, count) in [
+        (Item::KitchenTable, 1),
+        (Item::FineFlour, 1),
+        (Item::WaterCup, 1),
+        (Item::FiredBrick, 3),
+        (Item::RefractoryBrick, 1),
+        (Item::Log, 1),
+        (Item::Bark, 1),
+        (Item::FireDrill, 1),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    }
+
+    let at_view = |game: &mut Game, player: Player| {
+        let mut snapshot = game.snapshot();
+        snapshot.player = player;
+        *game = Game::restore(snapshot).unwrap();
+    };
+    let place = |game: &mut Game, item| {
+        let hand = slot(game, item);
+        action(game, SurvivalAction::Place(hand), "Block placed");
+    };
+    aim_from_lab_floor(&mut game, [4, 0, 7]);
+    place(&mut game, Item::KitchenTable);
+    let top_eye = Player {
+        feet: [4.5, 3.5, 7.5],
+        yaw: 0.0,
+        pitch: -1.52,
+        ..initial
+    };
+    at_view(&mut game, top_eye);
+    let kitchen = CraftingStation::Kitchen(pantry);
+    assert_eq!(
+        Kitchen::station(game.world(), game.aim().unwrap()),
+        Some(kitchen)
+    );
+    let order = |station, action| SurvivalAction::Inventory { station, action };
+    let entries = engine_core::guide::entries(true, None);
+    let dough_recipe = entries
+        .iter()
+        .filter(|entry| entry.gets(Item::WheatDough))
+        .find_map(|entry| entry.transfer_for(kitchen))
+        .unwrap();
+    action(
+        &mut game,
+        order(kitchen, SlotAction::FillRecipe(dough_recipe)),
+        "",
+    );
+    let recipe_slots = game.survival().unwrap().crafting().grid();
+    let cup = recipe_slots
+        .iter()
+        .position(|stack| stack.is_some_and(|stack| stack.item == Item::WaterCup))
+        .unwrap();
+    action(
+        &mut game,
+        order(kitchen, SlotAction::Quick(InventorySlot::Result)),
+        "Workbench order started",
+    );
+    advance(&mut game, 105);
+    at_view(&mut game, top_eye);
+    let mode = game.survival().unwrap();
+    assert_eq!(
+        mode.workbench(pantry)
+            .unwrap()
+            .grid_stack(cup)
+            .unwrap()
+            .item,
+        Item::Cup
+    );
+    assert_eq!(count(&game, Item::WheatDough), 0);
+    action(
+        &mut game,
+        order(kitchen, SlotAction::Quick(InventorySlot::Result)),
+        "Workbench output taken",
+    );
+    assert_eq!(count(&game, Item::WheatDough), 1);
+    assert_eq!(count(&game, Item::FineFlour), 0);
+
+    let ordinary = CraftingStation::Table(workbench);
+    let controller_recipe = entries
+        .iter()
+        .filter(|entry| entry.gets(Item::BrickOven))
+        .find_map(|entry| entry.transfer_for(ordinary))
+        .unwrap();
+    aim_at(&mut game, workbench.0);
+    action(
+        &mut game,
+        order(ordinary, SlotAction::FillRecipe(controller_recipe)),
+        "",
+    );
+    action(
+        &mut game,
+        order(ordinary, SlotAction::Quick(InventorySlot::Result)),
+        "Workbench order started",
+    );
+    advance(&mut game, 70);
+    aim_at(&mut game, workbench.0);
+    action(
+        &mut game,
+        order(ordinary, SlotAction::Quick(InventorySlot::Result)),
+        "Workbench output taken",
+    );
+
+    aim_from_lab_floor(&mut game, [11, 0, 7]);
+    place(&mut game, Item::BrickOven);
+    assert_eq!(game.world().block(clay), Some(BRICK_OVEN + approach as u32));
+    let front = Player {
+        feet: [11.5, 1.0, 10.35],
+        yaw: 0.0,
+        pitch: -0.34,
+        ..initial
+    };
+    let load = |game: &mut Game, item, expected| {
+        let held = slot(game, item);
+        action(game, SurvivalAction::Load(held), expected);
+    };
+    at_view(&mut game, front);
+    load(&mut game, Item::WheatDough, "检查炉壳、支撑、炉口和烟道");
+    assert_eq!(count(&game, Item::WheatDough), 1);
+
+    at_view(
+        &mut game,
+        Player {
+            feet: [11.5, 4.0, 7.5],
+            yaw: 0.0,
+            pitch: -1.52,
+            ..initial
+        },
+    );
+    place(&mut game, Item::FiredBrick);
+    assert_eq!(
+        game.world()
+            .block(clay.checked_offset(missing_roof).unwrap()),
+        Some(FIRED_BRICKS)
+    );
+    at_view(&mut game, front);
+    load(&mut game, Item::WheatDough, "已送入一份面团");
+    load(&mut game, Item::Log, "砖炉已装一份燃料");
+    load(&mut game, Item::Bark, "砖炉已装引火料");
+    load(&mut game, Item::FireDrill, "砖炉已点燃");
+    assert_eq!(
+        game.world().block(clay),
+        Some(BRICK_OVEN_LIT + approach as u32)
+    );
+    let view = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .oven_at(clay, game.world())
+            .unwrap()
+    };
+    advance(&mut game, 560);
+    let mid = view(&game);
+    assert_eq!(mid.shell, (9, 9));
+    assert_eq!(mid.status, "烘烤中");
+    assert!(mid.progress.is_some_and(|value| value > 0.2 && value < 0.6));
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(view(&game).progress, mid.progress);
+    advance(&mut game, 700);
+    assert_eq!(view(&game).status, "已烤好，空手右键取出");
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_baked_bread
+            .is_none()
+    );
+    let hand = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .rposition(Option::is_none)
+        .unwrap();
+    action(&mut game, SurvivalAction::Load(hand), "已取出烤好的面食");
+    assert_eq!(count(&game, Item::Bread), 1);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_baked_bread,
+        Some(clay)
+    );
+    assert!(view(&game).slots[3].is_none());
+}

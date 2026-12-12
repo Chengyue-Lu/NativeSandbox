@@ -478,11 +478,16 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::Oven,
                 title: "给石灶添一间砖炉",
-                condition: "砖炉实际烤成一盘面食，原来的石灶还能煮食。",
-                steps: "用普通砖和合用耐热件砌炉。选择一份面食开火，出炉后查看装盘和食用入口。",
+                condition: "领取砖炉实际烤成的面包。",
+                steps: "用普通砖和耐热砖搭炉，留空炉口、炉膛和烟道。厨台揉好小麦面团，送进炉口，点火等炉温达到烘烤档。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::FiredBrick, Item::RefractoryBrick, Item::CoarseFlour],
+                proof: Proof::BakedBread,
+                items: &[
+                    Item::BrickOven,
+                    Item::FineFlour,
+                    Item::WheatDough,
+                    Item::Bread,
+                ],
             },
             Card {
                 id: NodeId::Pastry,

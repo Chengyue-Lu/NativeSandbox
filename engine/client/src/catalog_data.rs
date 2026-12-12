@@ -154,6 +154,8 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::LargeGrainJar, "带盖大陶罐", "农耕 仓储 种批 干粮"),
             (Item::WetLargeGrainJar, "大陶罐湿坯", "陶器 胚 泥坯"),
             (Item::DryLargeGrainJar, "大陶罐干坯", "陶器 胚 泥坯"),
+            (Item::BrickOven, "砖烤炉", "面包 烘焙 厨房"),
+            (Item::WheatDough, "小麦面团", "细麦粉 厨台 面包"),
             (Item::AdvancedWorkbench, "高级工作台", "木作 工装"),
             (Item::WoodenWaterwheel, "木水轮", "水力 提水 轮毂"),
             (Item::ShortAxle, "短轴", "水力 木轴"),

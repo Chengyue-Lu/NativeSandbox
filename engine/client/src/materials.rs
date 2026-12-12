@@ -577,6 +577,12 @@ pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
         PLANKS
     } else if engine_core::large_kiln::bellows_facing(state).is_some() {
         engine_core::content::WOODEN_BELLOWS
+    } else if let Some((_, lit)) = engine_core::oven::facing(state) {
+        if lit {
+            engine_core::content::BRICK_OVEN_LIT
+        } else {
+            engine_core::content::BRICK_OVEN
+        }
     } else if state == engine_core::content::LARGE_GRAIN_JAR_OPEN {
         engine_core::content::LARGE_GRAIN_JAR
     } else if state == engine_core::content::WET_GRAIN_JAR {

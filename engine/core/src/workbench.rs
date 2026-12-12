@@ -372,7 +372,7 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::WetAdobe | Item::WetBrick | Item::BrickMud => 80,
         Item::BrickMold | Item::FineFlour => 120,
         Item::SoySlurry | Item::PotatoSlurry => WET_MILL_TICKS,
-        Item::KitchenTable => 100,
+        Item::KitchenTable | Item::WheatDough => 100,
         Item::WorkshopShelter => 120,
         Item::CopperChisel | Item::SlakedLime | Item::ChargedCrucible => 80,
         Item::WetJar => 100,
@@ -1261,6 +1261,10 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: Stack::new(Waterskin, 1),
         },
         ShapelessRecipe {
+            ingredients: &[One(FiredBrick), One(FiredBrick), One(RefractoryBrick)],
+            output: Stack::new(BrickOven, 1),
+        },
+        ShapelessRecipe {
             ingredients: &[One(Flint), One(Pebble)],
             output: Stack::new(Igniter, 1),
         },
@@ -1284,6 +1288,10 @@ const COOKED_PROTEIN: Ingredient = Ingredient::Any(&[
     Item::RoastedFishFillet,
 ]);
 const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
+    ShapelessRecipe {
+        ingredients: &[Ingredient::One(Item::FineFlour), WOODEN_WATER_CUP],
+        output: Stack::new(Item::WheatDough, 1),
+    },
     ShapelessRecipe {
         ingredients: &[Ingredient::One(Item::Bowl), STAPLES, GARDEN, COOKED_PROTEIN],
         output: Stack::new(Item::HomestyleMeal, 1),
@@ -1758,16 +1766,27 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             for (i, &ingredient) in rule.ingredients.iter().enumerate() {
                 cells[i / 2 * 3 + i % 2] = Some(ingredient);
             }
+            let dough = rule.output.item == Item::WheatDough;
             let mut entry = guide::grid_entry(
-                "配一份家常饭",
+                if dough {
+                    "揉小麦面团"
+                } else {
+                    "配一份家常饭"
+                },
                 Grid { cells, edge: 2 },
                 rule.output,
                 Some(Item::KitchenTable),
                 Some(work_ticks(rule.output.item)),
             );
             entry.method = guide::Method::Processing;
-            entry.note =
-                "在厨台配好熟主食、蔬果和熟荤菜。豆麦粥可以带原碗入菜。吃完家常饭后收回木碗。";
+            entry.note = if dough {
+                entry
+                    .parts
+                    .push(guide::Part::one(guide::Role::Returned, Item::Cup, 1));
+                "在厨台用细麦粉和一杯水揉面，完工后空杯留在原格。将面团送砖炉烘烤。"
+            } else {
+                "在厨台配好熟主食、蔬果和熟荤菜。豆麦粥可以带原碗入菜。吃完家常饭后收回木碗。"
+            };
             entries.push(entry);
         }
     }
@@ -2724,7 +2743,11 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
 
 pub(crate) fn recipe_byproduct(output: Stack) -> Option<Item> {
     match output.item {
-        Item::WetAdobe | Item::BrickMud | Item::FiberPaper | Item::SlakedLime => Some(Item::Cup),
+        Item::WetAdobe
+        | Item::BrickMud
+        | Item::FiberPaper
+        | Item::SlakedLime
+        | Item::WheatDough => Some(Item::Cup),
         Item::FineFlour => Some(Item::WheatBran),
         Item::SoySlurry => Some(Item::SoyPulp),
         Item::PotatoSlurry => Some(Item::PotatoPulp),

@@ -60,6 +60,7 @@ impl Voxel for Cell {
                 | content::WATER_THRESHER..=content::WATER_THRESHER_Z
                 | content::LARGE_KILN_CORE..=content::LARGE_KILN_CORE_LAST
                 | content::WOODEN_BELLOWS..=content::WOODEN_BELLOWS_WEST
+                | content::BRICK_OVEN..=content::BRICK_OVEN_LAST
                 | content::BRICK_MOLD..=content::BRICK_DRYER_CORE_LAST
                 | content::CLAY_OIL_LAMP..=content::CLAY_OIL_LAMP_LAST
                 | content::BREEDING_TABLE..=content::BREEDING_TABLE_PART_WEST
@@ -1315,6 +1316,7 @@ fn add_special_geometry(
                         || content::kiln_core(block).is_some()
                         || content::brick_charcoal_pit(block).is_some()
                         || content::large_kiln_core(block).is_some()
+                        || engine_core::oven::facing(block).is_some()
                         || content::is_brick_mold(block)
                         || content::brick_dryer_core(block).is_some()
                         || charcoal_geometry_present(block)
@@ -1701,6 +1703,16 @@ fn add_special_geometry(
                                     lighting::emission(block, false),
                                 ));
                             }
+                        }
+                        block if let Some((facing, lit)) = engine_core::oven::facing(block) => {
+                            lit_models.push(add_recessed_model(
+                                vertices,
+                                brick_oven_model(lit),
+                                base,
+                                minimum,
+                                facing,
+                                lighting::emission(block, false),
+                            ));
                         }
                         block if let Some((phase, facing)) = content::large_kiln_core(block) => {
                             lit_models.push(add_recessed_model(
@@ -4297,6 +4309,20 @@ fn brick_dryer_model(phase: BlockState) -> &'static [Vertex] {
             )
         })
     })[usize::from(phase == content::BRICK_DRYER_CORE_LIT)]
+}
+
+fn brick_oven_model(lit: bool) -> &'static [Vertex] {
+    static MODELS: OnceLock<[Vec<Vertex>; 2]> = OnceLock::new();
+    &MODELS.get_or_init(|| {
+        [content::BRICK_OVEN, content::BRICK_OVEN_LIT].map(|state| {
+            bound_model_or_box(
+                state,
+                crate::materials::face_layer(state, 0),
+                [0.0; 3],
+                [1.0; 3],
+            )
+        })
+    })[usize::from(lit)]
 }
 
 fn large_kiln_core_model(phase: BlockState) -> &'static [Vertex] {

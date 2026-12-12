@@ -262,6 +262,13 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             },
         );
     }
+    if let Some(oven) = mode.and_then(|mode| mode.oven_at(at, game.world())) {
+        if expanded {
+            oven.describe(&mut view);
+        } else {
+            view.text(oven.status);
+        }
+    }
     if let Some((fuel, left)) = mode.and_then(|mode| mode.heater_status(at, game.tick())) {
         view.text(if left != 0 {
             "暖炉燃烧中"

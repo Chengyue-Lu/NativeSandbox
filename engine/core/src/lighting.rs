@@ -48,6 +48,7 @@ pub fn emission(state: BlockState, lit_furnace: bool) -> u8 {
             _ => 0,
         },
         content::BRICK_DRYER_CORE_LIT..=content::BRICK_DRYER_CORE_LIT_LAST => 4,
+        content::BRICK_OVEN_LIT..=content::BRICK_OVEN_LAST => 8,
         content::KILN_CORE_LIT..=content::KILN_CORE_LIT_LAST
         | content::LARGE_KILN_CORE_LIT..=content::LARGE_KILN_CORE_LAST => 12,
         state if content::lit_campfire(state) => 15,

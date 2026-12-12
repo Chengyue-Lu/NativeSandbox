@@ -652,6 +652,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fired_grain_jar: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_baked_bread: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_cart_placed: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_cart_hauled: Option<BlockPosition>,
@@ -924,6 +926,8 @@ pub struct Survival {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     kilns: Vec<Kiln>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ovens: Vec<crate::oven::BrickOven>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     charcoal_pits: Vec<CharcoalPit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     brick_molds: Vec<Mold>,
@@ -1024,6 +1028,7 @@ impl Survival {
             drying_batches: Vec::new(),
             exposed_food: Vec::new(),
             kilns: Vec::new(),
+            ovens: Vec::new(),
             charcoal_pits: Vec::new(),
             brick_molds: Vec::new(),
             brick_dryers: Vec::new(),
@@ -1322,6 +1327,33 @@ impl Survival {
             current: count + 1,
             maximum: (crate::kiln::SHELL_BLOCKS + 1) as u32,
         }
+    }
+
+    fn oven_index(&self, at: BlockPosition) -> Result<usize, usize> {
+        self.ovens.binary_search_by_key(&at, |oven| oven.center)
+    }
+
+    pub fn oven_at(
+        &self,
+        at: BlockPosition,
+        world: &World<DenseSection>,
+    ) -> Option<crate::oven::OvenView> {
+        let oven = self.ovens[self.oven_index(at).ok()?];
+        Some(oven.view(world))
+    }
+
+    pub(crate) fn valid_ovens(
+        &self,
+        world: &World<DenseSection>,
+        blocks: &BTreeSet<BlockPosition>,
+    ) -> bool {
+        self.ovens
+            .iter()
+            .map(|oven| oven.center)
+            .eq(blocks.iter().copied())
+            && self.ovens.iter().all(|oven| {
+                world.block(oven.center) == Some(oven.state()) && oven.valid(&self.inventory.food)
+            })
     }
 
     pub fn campfire(&self, at: BlockPosition) -> Option<CampfireView> {
@@ -2168,6 +2200,99 @@ impl Survival {
                 .crafting
                 .apply(&mut self.inventory, None, station, action)
                 .map(|()| ""),
+        }
+    }
+
+    fn use_oven(
+        &mut self,
+        index: usize,
+        slot: HeldSlot,
+        hit: RayHit,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+        sounds: &mut Vec<WorldSound>,
+    ) -> Result<&'static str, &'static str> {
+        let selected = self.held(slot);
+        let oven = &mut self.ovens[index];
+        if !oven.at(hit) {
+            return Err("请正对砖炉开口");
+        }
+        if selected.is_none() {
+            if let Some(output) = oven.takeable() {
+                if self.inventory.deposit(output) != 0 {
+                    return Err("背包已满");
+                }
+                oven.clear_output();
+                if output.item == Item::Bread {
+                    self.stone_age_progress
+                        .first_baked_bread
+                        .get_or_insert(oven.center);
+                }
+                return Ok("已取出烤好的面食");
+            }
+            if oven.can_remove()
+                && let Some(input) = oven.raw()
+            {
+                if self.inventory.deposit(input) != 0 {
+                    return Err("背包已满");
+                }
+                oven.remove_raw();
+                return Ok("已取出未烤成的坯");
+            }
+            return Ok(oven.view(world).status);
+        }
+        oven.check_front(hit, world)?;
+        let stack = selected.expect("hand was checked");
+        if matches!(stack.item, Item::FireDrill | Item::Igniter) {
+            let result = oven.ignite()?;
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: oven.center,
+                    state: oven.state(),
+                }],
+            );
+            sounds.push(WorldSound {
+                position: oven.center,
+                cue: SoundCue::Ignite,
+            });
+            Stack::wear_entry(self.held_mut(slot));
+            return Ok(result);
+        }
+        let result = oven.insert(stack, &mut self.inventory.food)?;
+        Stack::take_from(self.held_mut(slot), 1);
+        Ok(result)
+    }
+
+    fn tick_ovens(
+        &mut self,
+        tick: u64,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) {
+        if self.ovens.is_empty() || !tick.is_multiple_of(20) {
+            return;
+        }
+        for oven in &mut self.ovens {
+            if !oven.loaded(world) {
+                continue;
+            }
+            let before = oven.state();
+            let at = oven.center;
+            let ambient = air_temperature(self.seed, tick, at, covered(world, at.0));
+            oven.advance(world, ambient, &mut self.inventory.food);
+            let state = oven.state();
+            if state != before {
+                self.rules.apply(
+                    world,
+                    changed,
+                    &[BlockEdit {
+                        position: at,
+                        state,
+                    }],
+                );
+            }
         }
     }
 
@@ -3081,6 +3206,12 @@ impl Survival {
                 .campfires
                 .iter()
                 .flat_map(Campfire::food_stacks)
+                .chain(
+                    self.ovens
+                        .iter()
+                        .copied()
+                        .flat_map(crate::oven::BrickOven::contents),
+                )
                 .chain(self.drops.iter().map(|drop| drop.stack))
                 .chain(self.exposed_food.iter().map(|food| food.stack))
                 .chain(
@@ -5247,6 +5378,26 @@ impl Survival {
         {
             return Err("Take down the campfire before removing its support");
         }
+        let oven_loot = if let Ok(index) = self.oven_index(block) {
+            let oven = &mut self.ovens[index];
+            if oven.extinguish() {
+                self.rules.apply(
+                    world,
+                    changed,
+                    &[BlockEdit {
+                        position: block,
+                        state: oven.state(),
+                    }],
+                );
+                return Ok("砖炉已熄灭");
+            }
+            if !oven.can_remove() {
+                return Err("等砖炉冷却后再拆");
+            }
+            Some(*oven)
+        } else {
+            None
+        };
         let camp_loot = if let Ok(index) = self.campfire_index(block) {
             let camp = &mut self.campfires[index];
             if camp.extinguish() {
@@ -5516,6 +5667,10 @@ impl Survival {
         self.rules.apply(world, changed, &edits);
         if crate::large_kiln::bellows_facing(state).is_some() {
             self.bellows.remove(&block);
+        }
+        if let Some(oven) = oven_loot {
+            self.ovens.retain(|entry| entry.center != block);
+            produce.extend(oven.contents());
         }
         if (crate::content::kiln_core(state).is_some()
             || crate::content::large_kiln_core(state).is_some())
@@ -6585,6 +6740,9 @@ impl Survival {
         if let Ok(index) = self.jar_index(hit.block) {
             return self.use_jar(index, slot, world, changed);
         }
+        if let Ok(index) = self.oven_index(hit.block) {
+            return self.use_oven(index, slot, hit, world, changed, sounds);
+        }
         if let Some(index) = self.kiln_index(hit) {
             return self.kiln_action(index, slot, world, changed, sounds);
         }
@@ -7466,6 +7624,9 @@ impl Survival {
         } else if held.item == Item::BrickDryerCore {
             crate::content::BRICK_DRYER_CORE
                 + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
+        } else if held.item == Item::BrickOven {
+            crate::content::BRICK_OVEN
+                + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
         } else if held.item == Item::LargeKilnCore {
             crate::content::LARGE_KILN_CORE
                 + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
@@ -7579,7 +7740,11 @@ impl Survival {
             || held.item == Item::KilnCore
             || matches!(
                 held.item,
-                Item::StoneStove | Item::DryingRack | Item::CellarShelf | Item::WoodenBellows
+                Item::StoneStove
+                    | Item::DryingRack
+                    | Item::CellarShelf
+                    | Item::WoodenBellows
+                    | Item::BrickOven
             )
             || crate::content::waymarker_direction(state).is_some()
             || wood_pile)
@@ -7618,6 +7783,11 @@ impl Survival {
             self.stone_age_progress
                 .first_mortared_wall
                 .get_or_insert(position);
+        }
+        if let Some((facing, _)) = crate::oven::facing(state) {
+            let index = self.oven_index(position).unwrap_err();
+            self.ovens
+                .insert(index, crate::oven::BrickOven::new(position, facing));
         }
         if let Some(index) = patched_kiln {
             let kiln = &mut self.kilns[index];
@@ -8870,6 +9040,7 @@ impl Survival {
         self.tick_drying_racks(tick, world, changed);
         self.tick_brickwork(tick, world, changed);
         self.tick_kilns(tick, world, changed);
+        self.tick_ovens(tick, world, changed);
         self.tick_campfires(tick, world, changed);
         self.tick_charcoal(tick, world, changed);
         let smelting = self.smelting_rules();
@@ -9303,6 +9474,9 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     }
     if state == DRY_GRAIN_JAR {
         return Ok(vec![Stack::new(Item::DryLargeGrainJar, 1)]);
+    }
+    if crate::oven::is_core(state) {
+        return Ok(vec![Stack::new(Item::BrickOven, 1)]);
     }
     if crate::content::large_kiln_core(state).is_some() {
         return Ok(vec![Stack::new(Item::LargeKilnCore, 1)]);

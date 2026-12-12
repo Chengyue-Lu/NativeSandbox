@@ -32,6 +32,7 @@ pub mod lighting;
 pub mod meal_box;
 mod multiblock;
 mod nutrition;
+pub mod oven;
 mod player;
 mod player_status;
 pub mod preservation;

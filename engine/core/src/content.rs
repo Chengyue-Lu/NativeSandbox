@@ -333,8 +333,11 @@ pub const PAVING_BRICKS: BlockState = WOODEN_BELLOWS_WEST + 1;
 pub const LIMESTONE: BlockState = PAVING_BRICKS + 1;
 pub const NATIVE_COPPER_ORE: BlockState = LIMESTONE + 1;
 pub const MORTARED_BRICKS: BlockState = NATIVE_COPPER_ORE + 1;
+pub const BRICK_OVEN: BlockState = MORTARED_BRICKS + 1;
+pub const BRICK_OVEN_LIT: BlockState = BRICK_OVEN + 4;
+pub const BRICK_OVEN_LAST: BlockState = BRICK_OVEN_LIT + 3;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == MORTARED_BRICKS);
+const _: () = assert!(LAST_BLOCK == BRICK_OVEN_LAST);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -1076,6 +1079,14 @@ const NAMES: &[&str] = &[
     "sandbox:limestone",
     "sandbox:native_copper_ore",
     "sandbox:mortared_bricks",
+    "sandbox:brick_oven",
+    "sandbox:brick_oven_east",
+    "sandbox:brick_oven_south",
+    "sandbox:brick_oven_west",
+    "sandbox:brick_oven_lit",
+    "sandbox:brick_oven_lit_east",
+    "sandbox:brick_oven_lit_south",
+    "sandbox:brick_oven_lit_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1791,6 +1802,8 @@ items! {
     WoodenCartFrame => ("sandbox:wooden_cart_frame", Material),
     WoodenCart => ("sandbox:wooden_cart", Workstation),
     WoodenBellows => ("sandbox:wooden_bellows", Workstation),
+    BrickOven => ("sandbox:brick_oven", Workstation),
+    WheatDough => ("sandbox:wheat_dough", Material),
     WoodTimberMachine => ("sandbox:wood_timber_machine", Workstation),
     CottonBoll => ("sandbox:cotton_boll", Produce),
     CottonLint => ("sandbox:cotton_lint", Material),
@@ -2054,6 +2067,8 @@ impl Item {
             Self::WoodenCartFrame => "Wooden cart frame",
             Self::WoodenCart => "Wooden cart",
             Self::WoodenBellows => "Wooden bellows",
+            Self::BrickOven => "Brick oven",
+            Self::WheatDough => "Wheat dough",
             Self::WoodTimberMachine => "Water-powered timber machine",
             Self::CottonBoll => "Cotton boll",
             Self::CottonLint => "Cotton lint",
@@ -2233,6 +2248,7 @@ impl Item {
             Self::DryLargeGrainJar => Some(DRY_GRAIN_JAR),
             Self::LargeGrainJar => Some(LARGE_GRAIN_JAR),
             Self::WoodenBellows => Some(WOODEN_BELLOWS),
+            Self::BrickOven => Some(BRICK_OVEN),
             Self::FiredAdobe => Some(FIRED_ADOBE),
             Self::CeramicJar => Some(CERAMIC_JAR),
             Self::StrawBed => Some(STRAW_BED),

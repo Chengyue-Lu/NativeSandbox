@@ -2890,6 +2890,7 @@ impl App {
         let item = match oriented_farm_model(state).unwrap_or(state) {
             state if kiln_core(state).is_some() => Item::KilnCore,
             state if large_kiln_core(state).is_some() => Item::LargeKilnCore,
+            state if engine_core::oven::facing(state).is_some() => Item::BrickOven,
             state if is_brick_mold(state) => Item::BrickMold,
             state if brick_dryer_core(state).is_some() => Item::BrickDryerCore,
             state if brick_charcoal_pit(state).is_some() => Item::BrickCharcoalPit,
@@ -3290,6 +3291,7 @@ impl App {
         if !sneaking
             && target.is_some_and(|(_, state)| {
                 engine_core::content::is_campfire(state)
+                    || engine_core::oven::facing(state).is_some()
                     || engine_core::content::is_cutting_board(state)
                     || engine_core::content::carcass_item(state).is_some()
                     || engine_core::content::is_butcher_rack(state)

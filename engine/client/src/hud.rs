@@ -385,6 +385,9 @@ fn probe_item(state: BlockState) -> Option<Item> {
     if engine_core::large_kiln::bellows_facing(state).is_some() {
         return Some(Item::WoodenBellows);
     }
+    if engine_core::oven::facing(state).is_some() {
+        return Some(Item::BrickOven);
+    }
     if engine_core::content::is_brick_mold(state) {
         return Some(Item::BrickMold);
     }
@@ -3418,6 +3421,8 @@ impl Canvas {
             engine_core::content::KITCHEN_TABLE
         } else if engine_core::content::is_brick_mold(state) {
             engine_core::content::BRICK_MOLD
+        } else if engine_core::oven::facing(state).is_some() {
+            engine_core::content::BRICK_OVEN
         } else if engine_core::content::brick_dryer_core(state).is_some() {
             engine_core::content::BRICK_DRYER_CORE
         } else if engine_core::large_kiln::bellows_facing(state).is_some() {

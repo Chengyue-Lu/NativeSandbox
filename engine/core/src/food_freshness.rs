@@ -19,7 +19,7 @@ const BATCHES_PER_PAGE: u64 = 128;
 
 fn limit(item: Item) -> Option<u64> {
     let days = match item {
-        Item::MilkCup | Item::SoySlurry | Item::PotatoSlurry => 1,
+        Item::MilkCup | Item::SoySlurry | Item::PotatoSlurry | Item::WheatDough => 1,
         Item::Beef
         | Item::RawBeefSteak
         | Item::Mutton
@@ -45,7 +45,8 @@ fn limit(item: Item) -> Option<u64> {
         | Item::RoastedEgg
         | Item::Strawberry
         | Item::WhiteMushroom => 3,
-        Item::BakedPotato
+        Item::Bread
+        | Item::BakedPotato
         | Item::Apple
         | Item::Egg
         | Item::Potato
