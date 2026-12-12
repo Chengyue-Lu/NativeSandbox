@@ -660,13 +660,13 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         ],
     );
     structure.structure = Some(BRICK_CHARCOAL_PIT_STRUCTURE.blueprint());
-    structure.note = "按分层图砌炉床、围壁与固定覆顶。炉门前留一格空气，从正面装料。";
+    structure.note = "按分层图砌炉底、围墙和炉顶。炉门前留一格空位，从正面装料。";
     entries.push(structure);
 
     let load = BRICK_MAX_LOGS as u16;
     let mut batch = Entry::from_rule(
         Processing,
-        "在砖砌大炭坑烧炭",
+        "用大炭坑烧炭",
         "charcoal.rs",
         vec![
             Part::one(Station, Item::BrickCharcoalPit, 1),
@@ -688,6 +688,6 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             max_celsius: HANDLING,
         },
     ];
-    batch.note = "此处显示满炉耗时。可少装，从正面点火后空手右键封门。冷却后空手开门，再取木炭。每段原木产一份木炭。";
+    batch.note = "所列时间为装满一炉的保温时间。少装时烧得更快。点火后空手右键封门，冷却后开门取炭。每段原木产一份木炭。";
     entries.push(batch);
 }

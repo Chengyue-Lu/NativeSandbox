@@ -1441,7 +1441,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         vec![rack.clone(), fuel.clone()],
     );
     roast.camp_stations = &[CampStation::Rack];
-    roast.note = "先在火堆上装烤架，把食材放到架上。烤好后用空手取。";
+    roast.note = "在火堆上装烤架，再放食材。烤好后空手取走。";
     for &(input, output, seconds) in DIRECT_DISHES {
         let mut parts = vec![Part::one(Input, input, 1), Part::one(Product, output, 1)];
         let (title, note, stations) = match input {
@@ -1449,7 +1449,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 parts.push(Part::one(Tool, Item::Pebble, 1));
                 (
                     "Boil one cup",
-                    "先放热石，再放生水杯。装上烤架时，热石托住杯子。熟水连杯用空手取。",
+                    "先放热石，再放杯装生水。有烤架时，热石托住杯子。烧熟后空手连杯取走。",
                     &[CampStation::Fire, CampStation::Rack][..],
                 )
             }
@@ -1459,7 +1459,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 parts.push(Part::one(Returned, Item::Cup, 1));
                 (
                     "Bake flatbread",
-                    "先在火堆上装烤架，把粗麦粉放到架上，再倒入杯装熟水。烤好后用空手取。",
+                    "在火堆上装烤架，放粗麦粉后倒入杯装熟水。烤好后空手取走。",
                     &[CampStation::Rack][..],
                 )
             }
@@ -1495,7 +1495,8 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::one(Product, Item::FreshCheese, 1),
         ],
     );
-    cheese.note = "将牛奶倒入空陶锅，取回木杯。点火温热后静置凝乳，此时可熄火。装滤布沥水，空手取回奶酪和滤布。";
+    cheese.note =
+        "把牛奶倒进空陶锅，取回杯子。加热后静置凝乳，凝乳时可熄火。装滤布沥水，空手取奶酪和滤布。";
     cheese.ticks = Some((CURD_SECONDS + REST_SECONDS + DRAIN_SECONDS) * 20);
     cheese.camp_stations = &[CampStation::Pot];
     entries.push(cheese);
@@ -1530,7 +1531,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         ],
     );
     meal.camp_stations = &[CampStation::Pot];
-    meal.note = "加一份水和对应食材。生浆入锅返还木碗，煮好后用空碗盛出。";
+    meal.note = "向陶锅加水和食材。倒入生浆会返还碗，煮好后用空碗盛出。";
     meal.variants
         .extend(POT_DISHES.iter().map(|&(ingredients, output)| Variant {
             input: ingredients.into_iter().flatten().collect(),
@@ -1551,7 +1552,8 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1),
         ],
     );
-    light.note = "把石灶放在稳固的表面，添燃料和引火料。用引火具点燃后可直接安装陶锅。按住 Shift 右键取剩余完整燃料。";
+    light.note =
+        "把石灶放在实心地面，添燃料和引火料后点燃。陶锅可直接装上。蹲下右键取回剩余的完整燃料。";
     entries.push(light);
     let mut stove_boil = Entry::from_rule(
         Processing,
@@ -1576,7 +1578,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     entries.push(stove_boil);
     let mut stove_meal = Entry::from_rule(
         Processing,
-        "用石灶煮饭",
+        "用石灶煮食",
         SOURCE,
         vec![
             stove,
@@ -1587,7 +1589,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::one(Returned, Item::Cup, 1),
         ],
     );
-    stove_meal.note = "向石灶上的陶锅加水和食材。生浆入锅返还木碗，熟后用空碗盛取。";
+    stove_meal.note = "向石灶上的陶锅加水和食材。生浆入锅返还碗，熟后用空碗盛取。";
     stove_meal
         .variants
         .extend(POT_DISHES.iter().map(|&(ingredients, output)| Variant {
@@ -1598,7 +1600,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     entries.push(stove_meal);
     let mut bag = Entry::from_rule(
         Processing,
-        "用水袋装水和分次饮用",
+        "用水袋装水和饮水",
         SOURCE,
         vec![
             Part::options(Tool, &[Item::Waterskin, Item::DurableWaterskin], 1),
@@ -1610,7 +1612,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::options(Input, WATER_CUPS, 1),
         ],
     );
-    bag.note = "持水袋向锅或罐逐份取水，也可在岸边装生水。左右手分持木杯和水袋时可互倒。每次饮用只扣一杯，生水与熟水分装。";
+    bag.note = "持水袋向锅或罐逐份取水，也可在岸边装生水。左右手分持杯子和水袋时可互倒。每次饮用只扣一杯，生水与熟水分装。";
     entries.push(bag);
     let mut sugar = Entry::from_rule(
         Processing,
@@ -1627,7 +1629,8 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     );
     sugar.camp_stations = &[CampStation::Pot];
     sugar.ticks = Some((CANE_REDUCTION_SECONDS + SUGAR_COOL_SECONDS) * 20);
-    sugar.note = "把一杯蔗汁倒进空陶锅，木杯当场返还。火灭后停止熬煮，复火后继续。收浓后等粗糖冷却，再空手领取。";
+    sugar.note =
+        "把杯装蔗汁倒进空陶锅，收回杯子。断火暂停熬煮，重新点火后继续。等粗糖冷却后空手取走。";
     entries.push(sugar);
     let mut oil = Entry::from_rule(
         Processing,
@@ -1643,7 +1646,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     );
     oil.camp_stations = &[CampStation::Pot];
     oil.ticks = Some(FAT_RENDER_SECONDS * 20);
-    oil.note = "把脂肪放进空陶锅，有效加热后用空木杯取油。停火保留进度。";
+    oil.note = "把脂肪放进空陶锅，有效加热后用空杯取油。停火保留进度。";
     entries.push(oil);
 }
 

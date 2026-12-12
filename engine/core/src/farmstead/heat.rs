@@ -149,7 +149,7 @@ impl Heater {
 pub(super) fn guide(entries: &mut Vec<Entry>) {
     let mut entry = Entry::from_rule(
         Method::Processing,
-        "让暖炉给作物补温",
+        "用田间暖炉保温",
         "farmstead/heat.rs",
         vec![
             Part::one(Role::Station, Item::FieldHeater, 1),
@@ -158,7 +158,7 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
         ],
     );
     entry.note =
-        "把暖炉放在田边实心地面，装木炭后点火。寒季的同高 9×9 范围内，燃烧期间抵消作物的低温减速。";
+        "把田间暖炉放在田边的实心地面，装木炭后点燃。寒季燃烧时，抵消同层 9×9 内作物的低温减速。";
     entry.ticks = Some(BURN_TICKS as u16);
     entries.push(entry);
 }

@@ -28,11 +28,10 @@ pub(crate) fn accepts_batch(slots: &[Option<Stack>], item: Item) -> bool {
 pub(crate) fn guide_entries(entries: &mut Vec<Entry>) {
     let mut entry = Entry::from_rule(
         Method::Storage,
-        "粮袋转运",
+        "用粮袋装干货",
         "grain_sack.rs",
         vec![Part::one(Role::Station, Item::GrainSack, 1)],
     );
-    entry.note =
-        "手持粮袋右键打开。三个格子装一种干谷、干豆、干粉或干秆。Shift 快移，Shift 双击批量取出。";
+    entry.note = "手持粮袋右键打开。三个格子只能装同一种干谷、干豆、干粉或干秆。Shift 点击快速转移，Shift 双击批量取出。";
     entries.push(entry);
 }

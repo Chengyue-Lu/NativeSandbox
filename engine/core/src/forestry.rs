@@ -41,12 +41,12 @@ use crate::{
 pub(crate) fn guide_entries(entries: &mut Vec<Entry>) {
     let mut mulch = Entry::from_rule(
         Method::Processing,
-        "用树皮覆盖根土",
+        "用树皮覆盖树苗根部",
         "forestry.rs",
         vec![Part::one(Role::Input, Item::Bark, 2)],
     );
     mulch.research = Some(Project::RootIrrigation);
-    mulch.note = "手持树皮右键已栽下的树苗。一次覆盖在后续供水时帮助生长。";
+    mulch.note = "手持树皮右键已栽下的树苗。覆盖后，供水时树苗长得更快。";
     entries.push(mulch);
 
     let mut water = Entry::from_rule(
@@ -59,7 +59,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<Entry>) {
         ],
     );
     water.research = Some(Project::RootIrrigation);
-    water.note = "接入清水管线，给同层附近仍在生长的树苗供水。一处根灌口同时至多照料四株。";
+    water.note = "把林地根灌口接到清水管线，可同时给附近同层最多四株正在生长的树苗供水。";
     entries.push(water);
 }
 

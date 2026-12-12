@@ -373,7 +373,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>, has_research
             Part::one(Role::Station, Item::WoodenWaterwheel, 1),
             Part::one(Role::Station, Item::ShortAxle, 1),
         ]);
-        entry.note = "用一格同轴短轴连接木水轮与石磨。水轮转动时研磨，断力时暂停，装提水斗后改供提水。完成后从产物槽取出粗麦粉。";
+        entry.note = "用一格同轴短轴连接木水轮和水力石磨。停轮或装上提水斗后暂停研磨。";
     }
     let mut entry = Entry::from_rule(
         Method::Processing,
@@ -381,7 +381,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>, has_research
         "farmstead.rs",
         vec![Part::one(Role::Station, Item::WoodenWaterwheel, 1)],
     );
-    entry.note = "预留一面三格高、三格宽的轮面，对实心顶面放下木水轮。让流动的水经过下缘。轴心可接一格短轴，供同轴的一台机器使用。";
+    entry.note = "在实心顶面放置木水轮，轮面需三格宽、三格高。流水从下缘经过，轴心可经一格短轴带动同轴的一台机器。";
     entries.insert(mill_index.unwrap_or(entries.len()), entry);
     let mut entry = Entry::from_rule(
         Method::Processing,
@@ -395,7 +395,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>, has_research
         .map(|item| Part::one(Role::Station, item, 1))
         .to_vec(),
     );
-    entry.note = "用同轴短轴把水轮接到高级台。木材、木棍、轮毂、短轴、水轮和石磨可获得助力，满速时工时减半。停轮后按手工速度继续。";
+    entry.note = "用同轴短轴连接木水轮和高级工作台。受助力的工单在水轮满速时工时减半，停轮后按手工速度继续。";
     entries.push(entry);
     timber::guide_placement(entries);
     dam::guide_entries(entries);

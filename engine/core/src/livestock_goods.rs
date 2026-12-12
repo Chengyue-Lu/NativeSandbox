@@ -279,7 +279,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
 
     let mut leather = Entry::from_rule(
         Method::Processing,
-        "树皮鞣制",
+        "用树皮鞣皮",
         "livestock_goods.rs",
         vec![
             Part::one(Station, Item::TanningVat, 1),

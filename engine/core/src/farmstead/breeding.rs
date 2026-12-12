@@ -167,7 +167,7 @@ pub(super) fn guide_entries(entries: &mut Vec<Entry>, has_research: bool) {
         "farmstead/breeding.rs",
         vec![Part::one(Role::Station, Item::BreedingTable, 1)],
     );
-    placement.note = "预留同层相邻两格，各需实心顶面支撑。整台放下后，对准任一格右键打开。";
+    placement.note = "预留同层相邻两格，下方均需实心支撑。放下后右键任一格打开农作台。";
     entries.push(placement);
 
     if has_research {

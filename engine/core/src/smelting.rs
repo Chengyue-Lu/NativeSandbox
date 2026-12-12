@@ -279,8 +279,7 @@ pub(crate) fn guide_entries(rules: SmeltingRules, entries: &mut Vec<crate::guide
     let mut native = Entry::from_rule(Processing, "Smelt iron", "smelting.rs", parts.clone());
     native.parts.push(Part::one(Station, Item::Furnace, 1));
     native.ticks = Some(ORIGINAL_TICKS);
-    native.note =
-        "The default furnace cycle is shown. Fuel burn time carries over between batches.";
+    native.note = "所列耗时为普通炉的工时。剩余燃烧时间可供下一炉使用。";
     entries.push(native);
     if let Some(module) = rules.module {
         let mut modular = Entry::from_rule(

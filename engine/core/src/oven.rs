@@ -425,7 +425,7 @@ impl BrickOven {
 pub(crate) fn guide(entries: &mut Vec<Entry>) {
     let mut structure = Entry::from_rule(
         Method::Processing,
-        "搭砖烤炉",
+        "搭建砖烤炉",
         "oven.rs",
         vec![
             Part::one(Role::Station, Item::BrickOven, 1),
@@ -438,13 +438,14 @@ pub(crate) fn guide(entries: &mut Vec<Entry>) {
         ],
     );
     structure.structure = Some(blueprint());
-    structure.note = "在平整实心地面搭两层炉壳。炉门和后侧烟道向外留空，另留炉门后的一格炉膛。";
+    structure.note =
+        "在平整的实心地面上搭两层炉壳。炉门前、炉门后的一格炉膛，以及后侧烟道都要留空。";
     entries.push(structure);
 
     for &rule in RECIPES {
         let mut entry = Entry::from_rule(
             Method::Processing,
-            "烘烤面食",
+            "用砖烤炉烘烤",
             "oven.rs",
             vec![
                 Part::one(Role::Station, Item::BrickOven, 1),
@@ -459,7 +460,7 @@ pub(crate) fn guide(entries: &mut Vec<Entry>) {
             seconds: rule.seconds,
             min_celsius: rule.temperature,
         });
-        entry.note = "从炉口送进一份面团，装一份燃料和引火料，持引火具点燃。炉温达到温档后开始烘烤，低于温档则暂停。烤好后空手右键取出。";
+        entry.note = "从炉口放入坯料和燃料，添引火料后点燃。达到所需温度后开始烘烤，温度不足时暂停。烤好后空手右键取出。";
         entries.push(entry);
     }
 }

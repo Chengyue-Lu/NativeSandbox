@@ -19,7 +19,7 @@ const LEATHER_SCREENING: &[Screening] = &[
         common: Stack::new(Item::Pebble, 1),
         bonus: Some((Stack::new(Item::Flint, 1), 10)),
         label: "筛沙砾",
-        note: "持沙砾对准装好筛网的架子，按住右键。每份必出小石头，燧石有 10% 概率。",
+        note: "持沙砾对准装好筛网的手筛架，按住右键。每份出一个小石头，有 10% 的机会出燧石。",
     },
     Screening {
         inputs: &[Item::Sand, Item::CoarseDirt],
@@ -27,7 +27,7 @@ const LEATHER_SCREENING: &[Screening] = &[
         common: Stack::new(Item::SievedSand, 1),
         bonus: None,
         label: "筛砂",
-        note: "持沙子或砂土对准装好筛网的架子，按住右键。筛出的细砂用于窑体湿土坯，也用于掺配锅坯和砖坯。",
+        note: "持沙子或砂土对准装好筛网的手筛架，按住右键。筛过的砂可用来做土坯、锅坯和砖坯。",
     },
     Screening {
         inputs: &[Item::Clay],
@@ -35,7 +35,7 @@ const LEATHER_SCREENING: &[Screening] = &[
         common: Stack::new(Item::SievedClay, 1),
         bonus: None,
         label: "筛净黏土",
-        note: "从浅水底采黏土，持原黏土对准手筛按住右键。筛净黏土用于制作罐坯、锅坯和砖坯。",
+        note: "持黏土对准装好筛网的手筛架，按住右键。筛净黏土可用来做罐坯、锅坯和砖坯。",
     },
 ];
 
@@ -71,7 +71,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<Entry>) {
             Part::one(Station, Item::SieveFrame, 1),
         ],
     );
-    install.note = "持皮革筛网右键空架安装。空手右键可取回筛网。";
+    install.note = "持皮革筛网右键空的手筛架。空手右键取回筛网。";
     entries.push(install);
     for rule in LEATHER_SCREENING {
         let mut parts = vec![

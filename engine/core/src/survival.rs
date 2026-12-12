@@ -10532,8 +10532,8 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
     };
     if stone_age {
         for (title, item) in [
-            ("采集浅层石灰岩", Item::Limestone),
-            ("寻找浅表自然铜", Item::NativeCopper),
+            ("采集石灰岩", Item::Limestone),
+            ("采集自然铜", Item::NativeCopper),
         ] {
             guide(
                 Gathering,
@@ -10543,7 +10543,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                     Part::one(Tool, Item::StonePick, 1),
                     Part::one(Product, item, 1),
                 ],
-                "在裸岩或浅层岩面找矿，用石镐采集。可用地图记录发现的位置。",
+                "用石镐从裸露岩面或浅层岩石采集。",
             );
         }
         guide(
@@ -10551,14 +10551,14 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "采集砂土",
             "terrain/geology.rs",
             vec![Part::one(Product, Item::CoarseDirt, 1)],
-            "在干旱灌丛找夹有碎石的褐色表土，徒手或用石铲挖取。持砂土对装网筛架使用，可筛出细砂。",
+            "在干旱灌丛找夹碎石的褐色表土，徒手或用石锹挖取。用装好筛网的手筛架可筛出细砂。",
         );
         guide(
             Processing,
             "标记煤层露头",
             "survival.rs",
             vec![Part::one(Input, Item::StoneWaymarker, 1)],
-            "持石路标对准露出的煤矿表面放置，可在地图标出位置。当前可勘察煤层，窑炉燃料用木炭。",
+            "手持石路标，对准煤层露头放置。可在地图上找到标记。",
         );
     }
     const SURVIVAL: &str = "survival.rs";
@@ -10584,7 +10584,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             STARTING_RATION.item,
             STARTING_RATION.count,
         )],
-        "创建石器时代世界时会发放开局口粮。",
+        "新建石器时代世界时随身携带。",
     );
     for (title, input, output, note) in [
         (
@@ -10597,19 +10597,19 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "Cut dry grass",
             Some(Item::StoneKnife),
             Item::DryGrass,
-            "用石刀割取普通草丛。",
+            "用小石刀割普通草丛。",
         ),
         (
             "Break tree leaves",
             None,
             Item::Stick,
-            "靠近木棍落下的位置拾取。",
+            "打落树叶后，拾取掉下的木棍。",
         ),
         (
             "Break tree leaves",
             None,
             Item::T0Leaf,
-            "树叶被破坏时可能掉落叶片。",
+            "打落树叶有机会拾到叶片。",
         ),
         (
             "Dig gravel or sand",
@@ -10621,31 +10621,31 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "Gather riverbed clay",
             None,
             Item::Clay,
-            "黏土常见于河床，可从随身合成栏或工作台成型。",
+            "在浅水河床挖黏土。",
         ),
         (
             "Mine exposed rock",
             Some(Item::StonePick),
             Item::Stone,
-            "石头、安山岩和凝灰岩可产出整石。",
+            "用石镐开采石头、安山岩或凝灰岩。",
         ),
         (
             "剪取带芽叶枝",
             Some(Item::StoneKnife),
             Item::TreeCutting,
-            "小石刀采掘活树冠可得一枝，树种随叶枝保留。石斧从基部整砍且认得冠顶时，也会落下一枝。和木棍、植物纤维一起扦插。",
+            "用小石刀从活树冠取带芽叶枝。用石斧从树干基部砍倒冠顶完整的树，也能得到带芽叶枝。",
         ),
         (
             "采苹果",
             None,
             Item::Apple,
-            "夏秋找结果橡树较低枝上的可见熟果，对准挂在叶下的果实使用。每株只有少数果位，采后经过一个游戏日可再结。剪下的叶枝仍保留果树身份。",
+            "夏秋对准结果橡树叶下的熟苹果，用使用键摘取。采后等一个游戏日可再结果。",
         ),
         (
             "Draw a cup of raw water",
             Some(Item::Cup),
             Item::WaterCup,
-            "拿木杯从岸边对淡水取水。",
+            "手持空杯，在岸边对准淡水取水。",
         ),
     ] {
         let mut parts = vec![Part::one(Product, output, 1)];
@@ -10720,7 +10720,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             Part::one(Input, Item::WaterCup, 1),
             Part::one(Product, Item::Cup, 1),
         ],
-        "持一杯生水对耕地或已播的作物右键，湿度补两级并退空杯。湿透后不再耗水；离开供水后逐级回落。",
+        "持杯装生水右键耕地或已播种的作物。湿度升两级，返还空杯。湿透后浇水不再耗水。",
     );
     for crop in CropKind::ALL {
         let [wild, ..] = crop.blocks();
@@ -10735,9 +10735,9 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "crop.rs",
             products,
             match crop {
-                CropKind::Cotton => "采野棉得棉铃。把棉铃放进任意合成格分出棉籽和棉絮。",
+                CropKind::Cotton => "采下野棉可得棉铃。棉铃放进合成格可分出棉籽和棉絮。",
                 CropKind::SugarCane => "在水岸割成熟蔗，拾取茎段。保留根部时可继续长。",
-                _ => "收获野生植株并拾取对应品种的种子。",
+                _ => "采下野生植株，拾取掉落物。",
             },
         );
         let mut parts = vec![Part::one(Input, crop.planting_item(), 1)];
@@ -10757,14 +10757,12 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "crop.rs",
             parts,
             match crop {
-                CropKind::Rice => "水稻要贴水播种。成熟整收每株另得一份长秆。",
-                CropKind::Cotton => {
-                    "播棉籽收棉铃。成熟时采下的棉铃可再次分离出同品系的两粒种子和棉絮。"
-                }
+                CropKind::Rice => "在同层紧邻水格的耕地播种。整收成熟水稻时，每株另得一份长秆。",
+                CropKind::Cotton => "播棉籽，成熟后收棉铃。分离棉铃可得同品系的棉籽和棉絮。",
                 CropKind::SugarCane => {
-                    "持蔗段在同层共边有水的土、沙或耕地播种。采收成熟蔗可留根复长。"
+                    "手持甘蔗，在同层紧邻水格的土、沙或耕地播种。收割后根可再生。"
                 }
-                _ => "在耕地播种。表中为普通品系清水单株收成，丰产与肥效能增加主产物。",
+                _ => "在耕地播种，成熟后采收。所列为普通品系用清水种植的单株产量。",
             },
         );
     }
@@ -10776,9 +10774,9 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             Part::one(Tool, Item::StoneScythe, 1),
             Part::one(Product, Item::WheatSheaf, 1),
         ],
-        "手持石镰对准麦株，Shift 加右键收割同层 3×3 内成熟小麦。原处腾空，麦捆保留收成量和品系，脱粒前没有散粮或种子。",
+        "手持石镰，蹲下右键收割同层 3×3 内的成熟小麦。麦株移除，收成和品系保存在带穗麦捆里。",
     );
-    const SCYTHE_NOTE: &str = "持石镰左键收同层 3×3 内同种成熟株，耗一点耐久一株。这里只列各作物普通清水单株产量，留茬只收主产物，原株复长。";
+    const SCYTHE_NOTE: &str = "持石镰左键收同层 3×3 内同种成熟株。每株耗一点耐久，只收主产物，原株可再长。所列为普通品系用清水种植的单株产量。";
     let mut stubble = vec![Part::one(Tool, Item::StoneScythe, 1)];
     stubble.extend(CropKind::ALL.map(Part::crop_yield));
     guide(Gathering, "留茬收割", SURVIVAL, stubble, SCYTHE_NOTE);
@@ -10791,7 +10789,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 Part::one(Station, Item::SeedBag, 1),
                 Part::one(Input, Item::Seeds, 0),
             ],
-            "主手持种子袋右键打开。上方 18 格存放种子，下方是背包，支持 Shift 快速转移。",
+            "主手持种子袋右键打开。袋内有 18 格，Shift 点击可快速转移种子。",
         );
     }
     if stone_age {
@@ -10809,14 +10807,14 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 Part::one(Station, Item::GrainCabinet, 1),
                 Part::options(Input, &accepted, 0),
             ],
-            "将储粮柜放在平整实心方块的顶面，右键打开。按住 Shift 点击可快速存取。",
+            "将储粮柜放在实心顶面，右键打开。Shift 点击可快速存取。",
         );
         guide(
             Storage,
             "牵引木车与装卸",
             SURVIVAL,
             vec![Part::one(Station, Item::WoodenCart, 1)],
-            "对着空旷平地放下木车。右键停好的车可打开 18 格货箱。关箱后 Shift 加右键牵引，再对车 Shift 加右键停车。空车可 Shift 加左键收回。铺地砖可提高步行和拖车速度，转弯处留出足够宽度。",
+            "在平地放下木车，停稳后右键打开 18 格货箱。关箱后蹲下右键牵车或停车，蹲下左键收回空车。铺地砖可加快拉车，转弯处要留出空间。",
         );
         let grain_jar = CraftingStation::LargeGrainJar(BlockPosition([0; 3]));
         let dry_goods: Vec<_> = Item::ALL
@@ -10832,7 +10830,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 Part::one(Station, Item::LargeGrainJar, 1),
                 Part::options(Input, &dry_goods, 0),
             ],
-            "将大陶罐放到完整实心顶面，右键开盖。27 格可存种批、干谷、豆和粗粉，支持 Shift 快速存取。",
+            "将带盖大陶罐放在实心顶面，右键开盖。27 格可存种子、干谷、豆和粗麦粉。Shift 点击可快速存取。",
         );
         guide(
             Processing,
@@ -10856,13 +10854,13 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         );
         guide(
             Processing,
-            "木提桶与水箱",
+            "用木提桶存取水",
             SURVIVAL,
             vec![
                 Part::one(Tool, Item::WoodenBucket, 1),
                 Part::one(Station, Item::WoodenWaterTank, 1),
             ],
-            "空桶从木水箱取水，装水的桶向水箱补水。多余的水留在桶里。",
+            "用空木提桶从木蓄水箱取水，也可用装水的木提桶补水。倒不下的水留在桶里。",
         );
         guide(
             Processing,
@@ -10872,7 +10870,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 Part::one(Tool, Item::WoodenBucket, 1),
                 Part::one(Station, Item::CeramicPot, 1),
             ],
-            "用装水的木提桶对准陶锅，按锅内空位倒入整杯生水，余水留在桶里。",
+            "用木提桶向陶锅倒水。按杯倒入，倒不下的水留在桶里。",
         );
         for family in FeedFamily::ALL {
             let items: &'static [Item] = match family {
@@ -10951,7 +10949,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             Part::one(Input, Item::Cup, 1),
             Part::one(Product, Item::MilkCup, 1),
         ],
-        "用空木杯接牛奶，再等下一轮产奶。",
+        "用空杯接牛奶，再等下一轮产奶。",
     );
     if stone_age {
         guide(
@@ -10962,7 +10960,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 Part::one(Station, Item::ChickenNest, 1),
                 Part::one(Product, Item::Egg, 1),
             ],
-            "在有食槽和水槽的闭合鸡圈放鸡窝。成鸡每累计两分钟正常供养产一枚蛋，右键空出鸡窝。",
+            "把鸡窝放在有食槽和水槽的闭合鸡圈。成年鸡累计吃饱喝足两分钟产一枚蛋，右键取蛋。",
         );
     } else {
         guide(
@@ -10982,7 +10980,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             Part::one(Station, Item::CeramicJar, 1),
             Part::one(Returned, Item::Cup, 1),
         ],
-        "可向放置或手持的陶罐倒水。另一只手空着时，拿起装水的陶罐，对空按住右键喝一份。换装生水或熟水前先清空。",
+        "陶罐放在地上或拿在手上都能装水。另一只手空着时，持陶罐对空按住右键饮用。生水和熟水分开装。",
     );
     for &water in crate::camp::WATER_CUPS {
         guide(
@@ -10994,7 +10992,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 Part::one(Station, Item::CeramicJar, 1),
                 Part::one(Product, water, 1),
             ],
-            "用空杯取出罐中已有的一份水，生熟随罐内水而定。",
+            "用空杯取一杯水。生水或熟水由罐内的水决定。",
         );
     }
     for (food, container) in catalog_items()
@@ -11024,7 +11022,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         );
         let mut entry = Entry::from_rule(Processing, "Cut on the board", SURVIVAL, parts);
         entry.ticks = Some(CUTTING_TICKS);
-        entry.note = "食材放上分切板后，持小石刀对准，按住右键分切。背包需留出所有产物的空间。";
+        entry.note = "把食材放上分切板，持小石刀对准分切板按住右键。背包要能放下全部产物。";
         entries.push(entry);
     }
 }

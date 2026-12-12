@@ -993,12 +993,12 @@ pub(super) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         (
             "Supply drinking water to a trough",
             &[WoodenWaterTank, WoodenWaterPipe, WaterTrough][..],
-            "把木管接到水槽的同层侧面。箱内水面够高时按实际缺口补水，满槽停止耗水。",
+            "把木水管接到水槽同层的侧面。木蓄水箱水位够高时自动补水，水槽补满后停止。",
         ),
         (
             "Feed a tank from upstream",
             &[WoodenFlume, WoodenWaterTank][..],
-            "槽首接高岸有水深的来水。连成同向直槽，逐段等高或降一格。末段朝箱，从箱侧同高或高一格接入。",
+            "让有一定深度的水流入高岸的第一段木渠。木渠沿同一方向直铺，每段可同高或低一格，末段从木蓄水箱侧面同高或高一格接入。",
         ),
         (
             "Lift water with buckets",
@@ -1008,7 +1008,7 @@ pub(super) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 WoodenFlume,
                 WoodenWaterTank,
             ][..],
-            "持提水斗右键木水轮装上，空手右键取下。水轮转动时，在上缘出水端接木槽，顺轮面向外引水至箱。停轮后可继续使用箱内存水。",
+            "持提水斗右键装到木水轮，空手右键取下。在转动水轮的上缘出水端接木渠，沿轮面向外引水到木蓄水箱。停轮后仍可使用箱内存水。",
         ),
         (
             "Irrigate from a tank",
@@ -1018,7 +1018,7 @@ pub(super) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 WoodenWaterValve,
                 WoodenSprinkler,
             ][..],
-            "水箱有水，且水面比喷口高至少半格时才能喷洒。喷头装在耕地上方第三格，下方避开实心遮挡。木管按轴向接通，右键开阀。持续来水经开阀支路浇到实际耕地后，记为结业成果。",
+            "木蓄水箱的水面需高于喷口至少半格。把木喷头装在耕地上方第三格，下方留空。沿轴向接木水管，再右键打开木水阀。",
         ),
     ] {
         let mut entry = Entry::from_rule(

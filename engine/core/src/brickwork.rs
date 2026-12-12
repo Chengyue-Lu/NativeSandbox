@@ -401,19 +401,19 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     use crate::guide::{Entry, Method, Part, Phase, Role::*};
     let mut form = Entry::from_rule(
         Method::Processing,
-        "填四联石模",
+        "给四联石模填砖泥",
         "brickwork.rs",
         vec![
             Part::one(Station, Item::BrickMold, 1),
             Part::one(Input, Item::BrickMud, u16::from(MOLD_SIZE)),
         ],
     );
-    form.note = "把石模放在实心顶面，持同种砖泥逐腔右键。装满后整模避雨晾干，或者拿去烘干。";
+    form.note = "把四联石模放在实心顶面，用同种砖泥右键逐格填满。装满后可避雨晾干，也可用烘干炉。";
     entries.push(form);
 
     let mut air = Entry::from_rule(
         Method::Processing,
-        "避雨晾干并脱模",
+        "晾干砖坯并脱模",
         "brickwork.rs",
         vec![
             Part::one(Station, Item::BrickMold, 1),
@@ -424,7 +424,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     air.phases = vec![Phase::AirDry {
         seconds: AIR_DRY_SECONDS,
     }];
-    air.note = "整副石模放在遮雨处；干后空手右键领干坯，空模留在原位。打破可带走进度。";
+    air.note = "把石模放在遮雨处。干后空手右键取出干坯，空模留在原处。拆下石模会保留晾干进度。";
     entries.push(air);
 
     let mut structure = Entry::from_rule(
@@ -437,12 +437,12 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         ],
     );
     structure.structure = Some(DRYER_STRUCTURE.blueprint());
-    structure.note = "用普通砖砌炉体，炉口前留空。低温炉可独立工作。需加速时，将木风箱的风嘴贴向炉芯左侧或右侧的砖墙。";
+    structure.note = "用烧成砖砌炉体，炉口前留空。加装木风箱可加快烘干。";
     entries.push(structure);
 
     let mut oven = Entry::from_rule(
         Method::Processing,
-        "整模低温烘干",
+        "低温烘干砖坯",
         "brickwork.rs",
         vec![
             Part::one(Station, Item::BrickDryerCore, 1),
@@ -463,7 +463,8 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             max_celsius: HANDLING,
         },
     ];
-    oven.note = "投一副装满的湿模。为炉子准备木柴和引火料，点火后达到低温档开始干燥。冷却后空手领取四块同配比干坯和空模。";
+    oven.note =
+        "把装满砖泥的四联石模放进炉内。点火达到低温档后开始烘干。冷却后空手领出同种干坯和空模。";
     entries.push(oven);
 
     let mut draft = Entry::from_rule(
@@ -479,6 +480,6 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         .map(|item| Part::one(Station, item, 1))
         .to_vec(),
     );
-    draft.note = "木风箱底部垫实，风嘴贴向炉芯同层的侧墙，背面以一格同轴短轴接木水轮。达到烘干温档后按实际供风加速，断风时按普通速度继续。";
+    draft.note = "木风箱下方要有实心支撑，出风口贴同层炉墙，背面经一格同轴短轴接木水轮。达温后供风可加速，断风则恢复普通速度。";
     entries.push(draft);
 }

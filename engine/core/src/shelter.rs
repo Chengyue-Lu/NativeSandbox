@@ -219,7 +219,7 @@ impl Shelter {
 pub(crate) fn guide(entries: &mut Vec<Entry>) {
     let mut portable = Entry::from_rule(
         Method::Processing,
-        "展开折叠棚",
+        "展开折叠木棚",
         "shelter.rs",
         vec![Part::one(Role::Station, Item::FoldingShelter, 1)],
     );
@@ -232,6 +232,7 @@ pub(crate) fn guide(entries: &mut Vec<Entry>) {
         "shelter.rs",
         vec![Part::one(Role::Station, Item::WorkshopShelter, 1)],
     );
-    entry.note = "找 6×6、外高 4 格的净空，先对齐四角的实心地面，再对前沿中部的地面右键铺开。用斧头拆下时整件回收。";
+    entry.note =
+        "预留 6×6 地面和四格净高，四角需同高的实心支撑。右键前沿中部的地面铺开，用斧头整件拆回。";
     entries.push(entry);
 }

@@ -249,12 +249,11 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     use crate::guide::{Entry, Method, Part, Role};
     let mut entry = Entry::from_rule(
         Method::Storage,
-        "覆土窖藏",
+        "在地窖储存食物",
         "cellar.rs",
         vec![Part::one(Role::Station, Item::CellarShelf, 1)],
     );
-    entry.note =
-        "窖架可存食物。窖室需封闭并覆土，做一处有门框的两格高门洞，下格安木栅栏门。右键打开窖架。";
+    entry.note = "窖室需封闭并覆土，留一个有门框的两格高门洞，下格装木栅栏门。右键窖架存取食物。";
     entries.push(entry);
 }
 

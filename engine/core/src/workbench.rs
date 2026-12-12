@@ -1834,13 +1834,13 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         let mut entry = guide::grid_entry("Crafting", grid, rule.output, worksite, duration);
         entry.method = guide::Method::Crafting;
         if stone_age && rule.output.item == Item::WorkshopShelter {
-            entry.note = "棚顶三格可用木材或长秆。下方支架仍需去皮木段、木材和草绳。";
+            entry.note = "棚顶三格可用木材或长秆。支架用去皮木段、木材和草绳。";
         }
         if stone_age && rule.output.item == Item::Stick {
-            entry.note = "加工一块木材得到两根同树种木棍。工具保留，完工耗一点耐久。";
+            entry.note = "木棍继承木材的树种。工具保留并耗一点耐久。";
         }
         if rule.output.item == Item::RoughMasonry {
-            entry.note = "整石和圆石可以混用。每单出五块粗砌石，石凿保留并扣一点耐久。";
+            entry.note = "石头和圆石可以混用。石凿保留并耗一点耐久。";
         }
         entries.push(entry);
         if stone_age && rule.output.item == Item::Cup {
@@ -1851,7 +1851,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 None,
                 duration,
             );
-            bowl.note = "下单前右键产物格，切换木杯或木碗。";
+            bowl.note = "下单前，右键产物格切换杯子或碗。";
             entries.push(bowl);
         }
     }
@@ -1873,7 +1873,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 } else if is_thresh {
                     "手打麦捆"
                 } else if is_winnow {
-                    "手拣净种"
+                    "手拣带糠麦种"
                 } else {
                     "Crafting"
                 },
@@ -1906,47 +1906,43 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                     .push(guide::Part::one(guide::Role::Product, Item::WheatChaff, 1));
             }
             entry.note = if is_winnow {
-                "放入一份带糠种子，手拣出同品系同数量的净种，秕壳可堆肥。"
+                "手拣后保留原有品系和种子数量。小麦秕壳可堆肥。"
             } else if rule.output.item == Item::FiberPaper {
                 if entry.required_research() == Some(crate::research::Project::BarkPaper) {
-                    "用两份树皮配石锤和杯水打浆。完工耗一点石锤耐久，空杯留在原格。"
+                    "用树皮打浆抄纸。石锤保留并耗一点耐久，空杯留在原格。"
                 } else {
-                    "用甘蔗茎段或滤出的蔗渣打浆均可。完工耗一点石锤耐久，空杯留在原格。"
+                    "甘蔗和蔗渣都可打浆抄纸。石锤保留并耗一点耐久，空杯留在原格。"
                 }
             } else if rule.output.item == Item::CottonThread {
-                "一份棉絮纺成一股棉线。纺锭保留，完工耗一点耐久。"
+                "手纺锭保留并耗一点耐久。"
             } else if rule.output.item == Item::WoolYarn {
-                "用同一把纺锭处理羊毛，完工耗一点耐久。剪毛或屠宰有毛成羊可得羊毛。"
+                "手纺锭保留并耗一点耐久。"
             } else if rule.output.item == Item::WoolCoat {
                 "穿到胸部装备位后，体感温度提高 4°C。"
             } else if rule.output.item == Item::DurableWaterskin {
-                "整张熟皮裁缝成可装八杯水的水袋，保留石刀并耗一点耐久。"
+                "这个水袋可装八杯水。小石刀保留并耗一点耐久。"
             } else if rule.output.item == Item::FilterCloth {
-                "剪裁一块棉布。手持滤布右键装进空闲木榨，蹲下空手右键可拆。"
+                "持滤布右键装到空闲木榨。蹲下空手右键取回。"
             } else if rule.output.item == Item::CrushedCeramic {
-                "用石锤破碎一块普通烧成砖。完工耗一点石锤耐久。"
+                "石锤保留并耗一点耐久。"
             } else if let Some(kind) = rule.output.brick_kind() {
                 match kind {
                     crate::brickwork::BrickKind::Common => {
-                        "手拌普通砖泥，装模后避雨晾干或低温烘干。空杯返投料格。"
+                        "砖泥装入四联石模后可避雨晾干或低温烘干。空杯留在原格。"
                     }
-                    crate::brickwork::BrickKind::Refractory => {
-                        "用净黏土与熟陶料手拌耐热砖泥。空杯返投料格。"
-                    }
-                    crate::brickwork::BrickKind::Paving => {
-                        "加两份细砂拌铺地砖泥，空杯返投料格。脱出的干坯进大陶窑。"
-                    }
+                    crate::brickwork::BrickKind::Refractory => "空杯留在原格。",
+                    crate::brickwork::BrickKind::Paving => "空杯留在原格。铺地砖干坯用大陶窑烧成。",
                 }
             } else if is_thresh {
-                "在随身合成格放一捆麦。每次手打处理一捆，按麦捆所存数量领粮和同品系的种子，并取一份长秆。"
+                "每次手打一捆。按麦捆记录领取小麦和同品系的种子，另得一份长秆。"
             } else if rule
                 .output
                 .seed_line()
                 .is_some_and(|line| line.crop == CropKind::Cotton)
             {
-                "棉铃可放入任意一格，分离出的棉籽继承棉铃的品系，并同时交付棉絮。"
+                "棉铃可放在任意合成格。棉籽保留品系，和棉絮一起领出。"
             } else {
-                "无序合成，材料可放在任意格。"
+                "材料可放在任意合成格。"
             };
             entries.push(entry);
         }
@@ -1955,31 +1951,31 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 &COTTON_LOOM_RECIPE,
                 Item::WoodenLoom,
                 "织棉布",
-                "木织机两格各放一股棉线，开工后领取棉布。",
+                "将两股棉线分开放入木织机的两格。",
             ),
             (
                 &WOOL_LOOM_RECIPE,
                 Item::WoodenLoom,
                 "织羊毛布",
-                "木织机两格各放一股羊毛线，开工后领取羊毛布。",
+                "将两股羊毛线分开放入木织机的两格。",
             ),
             (
                 &CANE_PRESS_RECIPE,
                 Item::WoodenPress,
-                "手压甘蔗",
-                "把蔗段和空木杯放进木榨并开工。装上滤布后，同批还能收回蔗渣抄纸。",
+                "榨甘蔗汁",
+                "甘蔗和空杯分开放。装滤布后，同一批还可领取蔗渣。",
             ),
             (
                 &PEANUT_PRESS_RECIPE,
                 Item::WoodenPress,
                 "压花生油",
-                "装好滤布，把四份花生叠在一格，另一格放空杯。取油时一并领取油饼，滤布留在榨内。",
+                "先安装滤布，再把花生叠在一格，空杯放另一格。取油时一并领取油饼，滤布留在木榨。",
             ),
             (
                 &COTTONSEED_PRESS_RECIPE,
                 Item::WoodenPress,
                 "压棉籽油",
-                "先装滤布。手动选一批棉籽，八粒叠在一格，另一格放空杯。棉籽油可给陶油灯添油，返还空杯。",
+                "先安装滤布，再把同品系的棉籽叠在一格，空杯放另一格。给陶油灯添油时收回空杯。",
             ),
         ] {
             let mut cells = [None; 9];
@@ -2008,16 +2004,16 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             }
             let (title, note) = match output {
                 Item::FineFlour => (
-                    "筛细粉和麸皮",
-                    "将粗粉放进原料格，筛框放在右格。两种产物一起领出，每批耗一点筛框耐久。",
+                    "筛粗麦粉",
+                    "粗麦粉放左格，磨坊筛框放右格。细麦粉和麦麸一起领出，每批耗一点筛框耐久。",
                 ),
                 Item::SoySlurry | Item::PotatoSlurry => (
-                    "加水湿磨",
-                    "原料和空木碗分别放进左右格。短轴传动，背面的独立水口接管。取浆时一并领取湿渣。",
+                    "水力湿磨",
+                    "原料放左格，空碗放右格。水力石磨经短轴供力，从背面接清水。浆和湿渣一起领出。",
                 ),
                 _ => (
                     "Watermill wheat",
-                    "短轴要接到石磨的轴端，每批麦粒产出一份粗粉。",
+                    "把短轴接到水力石磨的轴端，水轮转动时磨麦。",
                 ),
             };
             let mut entry = guide::grid_entry(
@@ -2033,7 +2029,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         use guide::{Method::Processing, Part, Role::*};
         let mut chaff = Entry::from_rule(
             Processing,
-            "手打麦捆时留糠",
+            "手打麦捆留糠",
             "workbench.rs",
             vec![
                 Part::one(Input, Item::WheatSheaf, 1),
@@ -2042,7 +2038,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 Part::one(Product, Item::LongStraw, 1),
             ],
         );
-        chaff.note = "把麦捆放进随身格或工作台，右键产物预览切换到带糠收集。仍按麦捆所存数量交付粮和带糠种子。";
+        chaff.note = "把麦捆放进合成格，右键产物格切换到带糠麦种。小麦和带糠麦种的数量取决于麦捆。";
         chaff.ticks = Some(HAND_THRESH_TICKS);
         chaff.mark_sheaf_outputs();
         entries.push(chaff);
@@ -2061,13 +2057,12 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             Part::one(Station, Item::WoodenWaterwheel, 1),
             Part::one(Station, Item::ShortAxle, 1),
         ]);
-        winnow.note =
-            "用流水带动水轮，短轴接风选机的轴端。每份夹杂种批取回一份同品系净种和一份秕壳。";
+        winnow.note = "用短轴连接转动的木水轮和风选机。领出的种子保留品系，另得小麦秕壳。";
         entries.push(winnow);
 
         let mut filtered = Entry::from_rule(
             Processing,
-            "滤取蔗渣",
+            "用滤布榨甘蔗",
             "workbench.rs",
             vec![
                 Part::one(Station, Item::WoodenPress, 1),
@@ -2078,8 +2073,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 Part::one(Product, Item::CaneFiber, 1),
             ],
         );
-        filtered.note =
-            "对空闲木榨安装滤布，再投入甘蔗茎段和空杯。产物同时领出，布可拆回反复使用。";
+        filtered.note = "先给空闲木榨装滤布，再放甘蔗和空杯。蔗汁和蔗渣一起领出。滤布可拆回再用。";
         filtered.ticks = Some(work_ticks(Item::CaneJuiceCup));
         entries.push(filtered);
         let mut cells = [None; 9];
@@ -2100,7 +2094,8 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             [Item::WoodenWaterwheel, Item::ShortAxle]
                 .map(|item| guide::Part::one(guide::Role::Station, item, 1)),
         );
-        thresh.note = "给脱粒机接有流水的水轮和短轴。投入带穗麦捆即可批量脱粒。断力停工，补足动力后按原批进度继续。";
+        thresh.note =
+            "用短轴把水力脱粒机接到转动的木水轮，再投入带穗麦捆。停轮暂停，恢复后接着加工。";
         thresh.mark_sheaf_outputs();
         entries.push(thresh);
         for order in TimberOrder::ALL {
@@ -2126,7 +2121,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                         bark.count,
                     ));
                 }
-                entry.note = "投入整段原木，右键产物格可在木材、木棍、木渠之间切换。断力暂停，完成后在产物格领取。";
+                entry.note = "投入整段原木，右键产物格切换木材、木棍或木渠。断力时保留进度。";
                 entries.push(entry);
             }
         }
@@ -2138,8 +2133,8 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             let title = match rule.output.item {
                 Item::FruitPlate => "拌果蔬拼盘",
                 Item::WheatDough => "揉小麦面团",
-                Item::StrawberryPastryDough => "备草莓点心坯",
-                _ => "配一份家常饭",
+                Item::StrawberryPastryDough => "做草莓点心坯",
+                _ => "做家常饭",
             };
             let mut entry = guide::grid_entry(
                 title,
@@ -2150,16 +2145,10 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             );
             entry.method = guide::Method::Processing;
             entry.note = match rule.output.item {
-                Item::FruitPlate => "在厨台用一份水果、一份蔬菜和木碗配成拼盘。吃完返还木碗。",
-                Item::WheatDough => {
-                    "在厨台用细麦粉和一杯水揉面，完工后空杯留在原格。将面团送砖炉烘烤。"
-                }
-                Item::StrawberryPastryDough => {
-                    "在厨台用小麦面团、草莓、粗糖和一杯花生油或炼好的动物油备料。空杯留在原格，点心坯送砖炉。"
-                }
-                _ => {
-                    "用熟主食、蔬果和熟荤菜配餐，也可用豆麦粥带碗入菜。四项营养按每份食材相加，吃完收回木碗。"
-                }
+                Item::FruitPlate => "吃完返还碗。",
+                Item::WheatDough => "空杯留在原格。小麦面团可放进砖烤炉烘烤。",
+                Item::StrawberryPastryDough => "空杯留在原格。草莓点心坯可放进砖烤炉烘烤。",
+                _ => "豆麦粥可以连碗入菜。四项营养分别由各份食材相加。吃完返还碗。",
             };
             entries.push(entry);
         }

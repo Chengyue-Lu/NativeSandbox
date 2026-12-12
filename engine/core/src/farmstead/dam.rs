@@ -181,7 +181,7 @@ pub(super) fn guide_entries(entries: &mut Vec<Entry>) {
         ],
     );
     entry.structure = Some(DAM.blueprint());
-    entry.note = "用木闸坝芯和粗砌石搭出三格宽、两格高的坝。正面朝来水，侧面或背面可接管。扩大完整坝面会提高受水量与可用高度。";
+    entry.note = "坝面三格宽、两格高。正面迎水，侧面和背面可接管。加宽或加高完整坝面，可提高供水量和出水高度。";
     entries.push(entry);
 
     let mut kit = Entry::from_rule(
@@ -190,7 +190,7 @@ pub(super) fn guide_entries(entries: &mut Vec<Entry>) {
         "farmstead/dam.rs",
         vec![Part::one(Role::Station, Item::WoodenDamKit, 1)],
     );
-    kit.note = "对实心河床顶面整件放下。预留三格宽、两格高，正面朝来水，侧面或背面可接管。";
+    kit.note = "右键实心河床顶面整件放下。坝面需三格宽、两格高，正面迎水，侧面和背面可接管。";
     entries.push(kit);
 }
 

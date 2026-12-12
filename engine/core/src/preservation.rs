@@ -141,7 +141,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     for rule in DRYING_RULES {
         let mut entry = Entry::from_rule(
             Method::Processing,
-            "挂架晾晒",
+            "挂上晾晒架",
             "preservation.rs",
             vec![
                 Part::one(Role::Station, Item::DryingRack, 1),
@@ -151,7 +151,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         );
         entry.ticks = Some(rule.seconds * 20);
         entry.note =
-            "持料对晾架右键。空气干爽会加快晾晒，潮湿会减慢，直接淋雨时暂停。空手取回架上的物品。";
+            "手持材料右键晾晒架。空气干燥时晾得快，潮湿时变慢，淋雨时暂停。空手取回晾晒物。";
         entries.push(entry);
     }
 }

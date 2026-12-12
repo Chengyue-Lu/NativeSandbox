@@ -1807,8 +1807,8 @@ pub(crate) fn large_firing_guide(entries: &mut Vec<crate::guide::Entry>) {
     paving.note = "只装同类的铺地干坯。自然通风可烧，少装按实际数量领出。";
     entries.push(paving);
     for (title, charge, output) in [
-        ("大窑煅石灰", Item::Limestone, Item::Quicklime),
-        ("试铸小型铜刀头", Item::ChargedCrucible, Item::CopperToolTip),
+        ("用大陶窑烧生石灰", Item::Limestone, Item::Quicklime),
+        ("浇铸铜凿尖", Item::ChargedCrucible, Item::CopperToolTip),
     ] {
         let cast = charge == Item::ChargedCrucible;
         let mut rule = Entry::from_rule(
@@ -1842,7 +1842,7 @@ pub(crate) fn large_firing_guide(entries: &mut Vec<crate::guide::Entry>) {
                 [Item::ShortAxle, Item::WoodenWaterwheel]
                     .map(|item| Part::one(Role::Station, item, 1)),
             );
-            "装入带铜坩埚、木炭和引火料。接通短轴驱动的风箱再点火，冷却后领出铜头和原坩埚。"
+            "装入装铜坩埚、木炭和引火料。接通木风箱的短轴再点火，冷却后领出铜凿尖和原坩埚。"
         } else {
             "把石灰岩单独装入大陶窑，用木炭煅成生石灰，冷却后再与杯水熟化。"
         };
@@ -1905,7 +1905,7 @@ fn firing_guide(
                 if refractory {
                     "高温砖用耐热干坯或手捏的未分型干坯，加木炭。普通配比干坯烧成普通砖。"
                 } else {
-                    "在定型冷却的窑内装入干器坯，点火前一次装足木炭。"
+                    "窑壁定型并冷却后装入陶器干坯。点火前装足木炭。"
                 },
             )
         } else {
@@ -1913,7 +1913,7 @@ fn firing_guide(
                 "Fire in the set kiln",
                 Part::options(Fuel, KILN_WOOD, total_fuel),
                 if total_fuel > WOOD_LOAD {
-                    "在已经定型并冷却的窑里装干坯。装满燃料格后点火，燃烧时趁火未熄补足这炉的原木。"
+                    "窑壁定型并冷却后装入干坯。装满燃料格后点火，趁火未熄补足本炉所需的原木。"
                 } else {
                     "在定型冷却的小窑中装普通或未分型干坯，原木烧成普通砖。铺地干坯需另建大陶窑。"
                 },

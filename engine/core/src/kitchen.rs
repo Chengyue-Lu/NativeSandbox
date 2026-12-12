@@ -210,11 +210,11 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     use crate::guide::{Entry, Method, Part, Role};
     let mut placement = Entry::from_rule(
         Method::Processing,
-        "放置双格厨台",
+        "放置简易厨台",
         "kitchen.rs",
         vec![Part::one(Role::Station, Item::KitchenTable, 1)],
     );
-    placement.note = "预留同层相邻两格，各需实心顶面支撑。整台放下后，瞄准台面从上方操作。";
+    placement.note = "预留同层相邻两格，下方均需实心支撑。放下后从上方右键台面。";
     entries.push(placement);
     let mut drawer = Entry::from_rule(
         Method::Storage,
@@ -233,7 +233,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             ),
         ],
     );
-    drawer.note = "从台前对准抽屉的面右键。抽屉有一排存放食材和厨房器具的格位。";
+    drawer.note = "在台前右键抽屉正面，打开一排可存食材和器具的格子。";
     entries.push(drawer);
 }
 

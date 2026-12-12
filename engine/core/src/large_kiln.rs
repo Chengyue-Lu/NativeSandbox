@@ -267,7 +267,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         let refractory = blueprint.overrides.len() as u16;
         let body = blueprint.shell.len() as u16 - refractory;
         let title = match chamber {
-            Chamber::One => "搭独立大陶窑",
+            Chamber::One => "搭建大陶窑",
             Chamber::Two => "接长大陶窑",
         };
         let mut entry = Entry::from_rule(
@@ -282,18 +282,16 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         );
         entry.structure = Some(blueprint);
         entry.note = match chamber {
-            Chamber::One => {
-                "普通砖作外围，高温砖作受热面，窑口和烟道保持净空。可用已有干器坯和干砖坯开第一炉。"
-            }
+            Chamber::One => "外围用烧成砖，内侧受热面用高温砖。窑口和烟道要留空。",
             Chamber::Two => {
-                "将冷却后的空窑加深一格，把烟道移到新的最内侧窑室。窑口查总装位与自然通风能烧成的数量。"
+                "等空窑冷却后，加深一格，把烟道移到新窑室的最里侧。准星对窑口可查装坯数量和自然通风的烧成上限。"
             }
         };
         entries.push(entry);
     }
     let mut assisted = Entry::from_rule(
         Method::Processing,
-        "接风箱提高大陶窑装量",
+        "给大陶窑装木风箱",
         "large_kiln.rs",
         [
             Item::LargeKilnCore,
@@ -304,7 +302,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         .map(|item| Part::one(Role::Station, item, 1))
         .to_vec(),
     );
-    assisted.note = "在窑芯一侧的外墙外放风箱，风嘴贴砖，后端接一格同轴短轴。长窑供风可用更多实装格。超过自然通风装量的批次需达到助燃温档，断力后跌出该温档即暂停。";
+    assisted.note = "把木风箱放在窑芯一侧，出风口贴外墙，背面接一格同轴短轴。供风可提高长窑的烧成上限。超过自然通风上限的批次低于助燃温档时暂停。";
     entries.push(assisted);
     crate::kiln::large_firing_guide(entries);
 }

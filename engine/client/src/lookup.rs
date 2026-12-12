@@ -1152,49 +1152,52 @@ fn rule_name(title: &'static str) -> &'static str {
         "Bind a small stone tool" => "绑制小石工具",
         "Carve a bowl" => "雕木碗",
         "Starting ration" => "开局口粮",
-        "Gather grass fibers" => "采草取得植物纤维",
+        "Water a field by hand" => "用杯装生水浇地",
+        "Store seeds in a seed bag" => "用种子袋存取种子",
+        "Install the leather mesh" => "安装皮革筛网",
+        "Gather grass fibers" => "采集植物纤维",
         "Cut dry grass" => "割取干草",
-        "Break tree leaves" => "采集树叶掉落物",
-        "Dig gravel or sand" => "挖沙砾或沙子",
+        "Break tree leaves" => "从树叶取材",
+        "Dig gravel or sand" => "挖沙子和沙砾",
         "Gather riverbed clay" => "采集河床黏土",
-        "Draw a cup of raw water" => "用木杯取生水",
-        "Milk a cow" => "挤牛奶",
+        "Draw a cup of raw water" => "用空杯取生水",
+        "Milk a cow" => "用空杯挤奶",
         "Pick up a laid egg" => "捡拾鸡蛋",
-        "Cow" => "牛",
-        "Sheep" => "羊",
-        "Pig" => "猪",
-        "Chicken" => "鸡",
-        "Freshwater fish" => "淡水鱼",
+        "Cow" => "屠宰牛",
+        "Sheep" => "屠宰羊",
+        "Pig" => "屠宰猪",
+        "Chicken" => "屠宰鸡",
+        "Freshwater fish" => "用鱼叉捕鱼",
         "Watermill wheat" => "水力磨粉",
-        "Install the wooden waterwheel" => "安装木水轮",
-        "Assist woodworking at the advanced bench" => "水轮辅助木作",
-        "Feed a tank from upstream" => "上游木槽供水",
+        "Install the wooden waterwheel" => "放置木水轮",
+        "Assist woodworking at the advanced bench" => "用水轮带动高级工作台",
+        "Feed a tank from upstream" => "用木渠给水箱供水",
         "Lift water with buckets" => "用水轮提水",
-        "Irrigate from a tank" => "木箱供水喷灌",
-        "Supply drinking water to a trough" => "木管给牲畜水槽补水",
-        "Build and light a campfire" => "搭建并点燃火堆",
+        "Irrigate from a tank" => "用水箱给农田喷灌",
+        "Supply drinking water to a trough" => "用木管给水槽补水",
+        "Build and light a campfire" => "搭建火堆并点燃",
         "Boil one cup" => "热石烧水",
         "Boil a pot of water" => "陶锅煮水",
-        "Cook in a clay pot" => "陶锅炊煮",
-        "Roast on the cooking rack" => "烤架烤制",
+        "Cook in a clay pot" => "用陶锅煮食",
+        "Roast on the cooking rack" => "用烤架烤食物",
         "Bake flatbread" => "烤麦饼",
-        "Air-dry on the ground" => "晾干器坯",
+        "Air-dry on the ground" => "在地面晾干陶坯",
         "Set the kiln walls" => "窑壁定型",
         "Repair a kiln wall" => "修补窑壁",
-        "Fire in the set kiln" => "柴火烧制",
+        "Fire in the set kiln" => "用木柴烧制",
         "Fire refractory bricks" => "烧高温砖",
         "Fire a vessel with charcoal" => "木炭烧陶",
-        "Carbonize logs in an earth pit" => "炭坑制炭",
+        "Carbonize logs in an earth pit" => "在土坑烧木炭",
         "Mine exposed iron ore" => "开采铁矿石",
-        "Mine exposed rock" => "开采整石",
-        "Chop natural timber" => "砍伐原木",
+        "Mine exposed rock" => "开采石头",
+        "Chop natural timber" => "砍树取原木",
         "Peel a placed log" => "原木去皮",
         "Carve a workbench" => "雕制工作台",
         "Cut on the board" => "分切食材",
-        "Store water in a jar" => "向陶罐存水",
+        "Store water in a jar" => "用陶罐装水",
         "Draw water from a jar" => "从陶罐取水",
-        "Consume and keep the container" => "饮食后返容器",
-        "Smelt iron" => "熔炼铁矿",
+        "Consume and keep the container" => "吃喝后收回容器",
+        "Smelt iron" => "熔炼铁矿石",
         _ => title,
     }
 }
@@ -1421,8 +1424,22 @@ fn quantity_label(part: &Part) -> Option<String> {
 }
 
 fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
-    if rule.title == "手打麦捆" {
+    if matches!(rule.title, "手打麦捆" | "手拣带糠麦种") {
         return rule.title.into();
+    }
+    if rule.title == "Consume and keep the container"
+        && let Some(item) = rule
+            .parts
+            .iter()
+            .find(|part| part.role == Role::Input)
+            .and_then(|part| part.items.first())
+            .copied()
+    {
+        let action = match item {
+            Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup => "饮用",
+            _ => "食用",
+        };
+        return format!("{action}{}", item_name(item));
     }
     if rule.is_grid_crafting()
         && let Some(output) = rule.parts.iter().find(|part| part.role == Role::Product)
@@ -1431,50 +1448,66 @@ fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
             return "分离棉铃".into();
         }
         let name = item_name(output.items[0]);
-        return if output.count > 1 {
-            format!("制作{name} ×{}", output.count)
+        let action = if rule.title == "扦插制苗" {
+            "扦插"
         } else {
-            format!("制作{name}")
+            "制作"
+        };
+        return if output.count > 1 {
+            format!("{action}{name} ×{}", output.count)
+        } else {
+            format!("{action}{name}")
         };
     }
     let title = if rule.source == "crop.rs" {
         engine_core::CropKind::ALL
             .into_iter()
             .find(|crop| crop.label() == rule.title)
-            .map_or(rule.title, |crop| {
-                let cultivated = rule.uses(crop.planting_item());
-                match (crop, cultivated) {
-                    (engine_core::CropKind::Cotton, false) => "采野棉",
-                    (engine_core::CropKind::Cotton, true) => "栽培棉花",
-                    (engine_core::CropKind::SugarCane, false) => "采野生甘蔗",
-                    (engine_core::CropKind::SugarCane, true) => "栽培甘蔗",
-                    _ => item_name(crop.produce()),
-                }
-            })
+            .map_or_else(
+                || rule.title.to_owned(),
+                |crop| {
+                    let cultivated = rule.uses(crop.planting_item());
+                    let name = item_name(crop.produce());
+                    match (crop, cultivated) {
+                        (engine_core::CropKind::Cotton, false) => "采野棉".into(),
+                        (engine_core::CropKind::Cotton, true) => "栽培棉花".into(),
+                        (engine_core::CropKind::SugarCane, false) => "采野生甘蔗".into(),
+                        (engine_core::CropKind::SugarCane, true) => "栽培甘蔗".into(),
+                        (_, false) => format!("采野生{name}"),
+                        (_, true) => format!("栽培{name}"),
+                    }
+                },
+            )
     } else {
-        rule_name(rule.title)
+        rule_name(rule.title).to_owned()
     };
     let Topic::Item(focus) = topic else {
-        return title.into();
+        return title;
     };
     if !rule.variants.is_empty()
-        || matches!(rule.title, "Set the kiln walls" | "Repair a kiln wall")
+        || matches!(
+            rule.title,
+            "Set the kiln walls" | "Repair a kiln wall" | "Water a field by hand"
+        )
     {
-        return title.into();
+        return title;
     }
     let product = rule.parts.iter().find(|part| {
         part.role == Role::Product && (tab == Tab::Uses || part.items.contains(&focus))
     });
     if rule.title == "留茬收割" && tab == Tab::Uses {
-        return title.into();
+        return title;
     }
     let amount = product.and_then(quantity_label);
     let summary = if tab == Tab::Uses
-        && let Some(output) = product.and_then(|part| part.items.first())
+        && let Some(name) = product
+            .and_then(|part| part.items.first())
+            .map(|&item| item_name(item))
+            .filter(|name| !title.contains(*name))
     {
-        format!("{title} / {}", item_name(*output))
+        format!("{title} / {name}")
     } else {
-        title.into()
+        title
     };
     match amount {
         Some(count) => format!("{summary} {count}"),
@@ -1512,14 +1545,14 @@ fn phase_label(phase: Phase) -> String {
         Phase::Cool { .. } => "冷却到可操作后继续".into(),
         Phase::FertilizerMix { units, rated_ticks } => {
             let seconds = (TICK_INTERVAL * u32::from(rated_ticks)).as_secs_f32();
-            format!("每批用清水 {units} 份，产母液 {units} 份。额定轮力下耗时 {seconds} 秒。")
+            format!("每批用 {units} 份清水，产 {units} 份母液。水轮额定供力时用 {seconds} 秒。")
         }
     }
 }
 
 fn role_name(role: Role) -> &'static str {
     match role {
-        Role::Input => "投入",
+        Role::Input => "材料",
         Role::Tool => "工具",
         Role::Fuel => "燃料",
         Role::Station => "工位",
@@ -2039,7 +2072,7 @@ mod tests {
         assert!(!cane[1].uses(Item::Seeds));
         assert_eq!(
             rule_name("Supply drinking water to a trough"),
-            "木管给牲畜水槽补水"
+            "用木管给水槽补水"
         );
     }
 
@@ -2078,7 +2111,7 @@ mod tests {
         };
         assert_eq!(
             phase_label(*phase),
-            "每批用清水 10 份，产母液 10 份。额定轮力下耗时 8 秒。"
+            "每批用 10 份清水，产 10 份母液。水轮额定供力时用 8 秒。"
         );
     }
 
@@ -2435,11 +2468,14 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            titles.iter().filter(|title| **title == "烤架烤制").count(),
+            titles
+                .iter()
+                .filter(|title| **title == "用烤架烤食物")
+                .count(),
             1
         );
         assert!(titles.contains(&"热石烧水"));
-        assert!(!titles.contains(&"陶锅炊煮"));
+        assert!(!titles.contains(&"用陶锅煮食"));
     }
 
     #[test]
@@ -2466,7 +2502,7 @@ mod tests {
                     assert!(!entry.uses(Item::SugarCane));
                 }
                 if matches!(unlock, Unlock::Mulch) {
-                    assert_eq!(entry.title, "用树皮覆盖根土");
+                    assert_eq!(entry.title, "用树皮覆盖树苗根部");
                 }
                 let station = CraftingStation::AdvancedTable(engine_core::BlockPosition([0; 3]));
                 let view = lookup.view(placement, station).unwrap();
@@ -2699,6 +2735,36 @@ mod tests {
             let main = font::interface(scale, '草');
             assert!(note.size[1] < main.size[1]);
         }
+    }
+
+    #[test]
+    fn guide_titles_name_the_action_and_avoid_repeating_the_product() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        let title = |item: Item, raw, tab| {
+            let topic = item.into();
+            let entry = lookup
+                .entries
+                .iter()
+                .find(|entry| entry.title == raw && Lookup::matches(entry, topic, tab))
+                .unwrap();
+            rule_title(entry, topic, tab)
+        };
+
+        assert_eq!(
+            title(Item::WaterCup, "Water a field by hand", Tab::Uses),
+            "用杯装生水浇地"
+        );
+        assert_eq!(
+            title(Item::WaterCup, "Consume and keep the container", Tab::Uses),
+            "饮用杯装生水"
+        );
+        assert_eq!(title(Item::KitchenTable, "做家常饭", Tab::Uses), "做家常饭");
+        assert_eq!(title(Item::Wheat, "Wheat", Tab::Obtain), "栽培小麦 ×2-3");
+        assert_eq!(
+            title(Item::LeatherMesh, "Install the leather mesh", Tab::Uses),
+            "安装皮革筛网"
+        );
     }
 
     #[test]

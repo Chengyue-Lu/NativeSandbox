@@ -235,6 +235,6 @@ pub(crate) fn backpack_guide(entries: &mut Vec<crate::guide::Entry>) {
         "survival/carrying.rs",
         vec![Part::one(Role::Station, Item::CottonBackpack, 1)],
     );
-    entry.note = "随身界面按 Shift 点击棉布背包装备。右键背包格存取九格物品。装备时包内货物按一半计重，粮袋按内含干粮计一次。卸下后可手持右键打开。";
+    entry.note = "在随身界面按 Shift 点击装备棉布背包。右键背包栏打开九格。装备时货物按一半计重，粮袋里的干粮只计一次；卸下后也可手持右键打开。";
     entries.push(entry);
 }

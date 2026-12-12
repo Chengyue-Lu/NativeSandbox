@@ -490,7 +490,7 @@ mod tests {
         assert_eq!(
             titles,
             [
-                "木提桶与水箱",
+                "用木提桶存取水",
                 "Supply drinking water to a trough",
                 "Feed a tank from upstream",
                 "Lift water with buckets",

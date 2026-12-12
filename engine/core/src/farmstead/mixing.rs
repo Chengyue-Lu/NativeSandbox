@@ -848,9 +848,9 @@ impl Mixing {
 
 pub(super) fn guide(entries: &mut Vec<Entry>) {
     for (title, ingredients) in [
-        ("用余料或圈肥堆出原肥", COMPOSTABLES),
+        ("堆制原肥", COMPOSTABLES),
         ("用麦麸堆肥", &[Item::WheatBran][..]),
-        ("用余种堆肥", &[Item::Seeds][..]),
+        ("用种子堆肥", &[Item::Seeds][..]),
     ] {
         let mut compost = Entry::from_rule(
             Method::Processing,
@@ -866,7 +866,7 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
                 Part::one(Role::Product, Item::RawCompost, 1),
             ],
         );
-        compost.note = "手持选好的余料右键整叠投入，最多存 64 件。可混装，每两份麦麸或八粒种子折一份长秆。凑足四份连续堆肥，零头留箱，空手收取。";
+        compost.note = "手持余料右键整叠投入，最多存 64 件。两份小麦麸皮或八粒种子相当于一份长秆。每凑四份开始堆肥，剩料留箱，完成后空手取原肥。";
         compost.ticks = Some(COMPOST_TICKS as u16);
         entries.push(compost);
     }
@@ -887,7 +887,7 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
             Part::one(Role::Input, Item::RawCompost, 1),
         ],
     );
-    mother.note = "清水从背面入机，水轮经短轴供力。前方出液口可直连或经水平木管接木缸正面左下方。水量足够后加入原肥，空手开工。工单使用机内存水，断力保留进度。";
+    mother.note = "水力搅拌机背面接清水，短轴接木水轮。前面的出液口直连或经水平木水管接肥液木缸正面左下方。用机内存水和原肥开工，空手右键启动，断力保留进度。";
     mother.phases.push(Phase::FertilizerMix {
         units: MIX_WATER,
         rated_ticks: MIX_TICKS,
@@ -926,13 +926,13 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
             ],
         );
         entry.ticks = Some(MIX_TICKS);
-        entry.note = "空手蹲下右键选择砖泥，投入固体材料和十份管路清水，接通短轴后空手开工。完成后空手取砖泥装模。";
+        entry.note = "空手蹲下右键切换砖泥配方。投料后从管路接入十份清水，用短轴供力，再空手右键启动。完成后空手取砖泥。";
         entries.push(entry);
     }
     let (inputs, output) = MixOrder::LimeMortar.masonry().expect("mortar recipe");
     let mut mortar = Entry::from_rule(
         Method::Processing,
-        "水力搅拌砌筑砂浆",
+        "水力搅拌石灰砂浆",
         "farmstead/mixing.rs",
         vec![
             Part::one(Role::Station, Item::WaterMixer, 1),
@@ -943,7 +943,7 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
         ],
     );
     mortar.ticks = Some(MIX_TICKS);
-    mortar.note = "用熟石灰、细砂和十份管路清水搅拌。领出的砂浆可用于砌筑砖。";
+    mortar.note = "从管路接入十份清水。搅拌好的砂浆可用于砌砖。";
     entries.push(mortar);
     let mut tank = Entry::from_rule(
         Method::Processing,
@@ -951,11 +951,11 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
         "farmstead/mixing.rs",
         vec![Part::one(Role::Station, Item::FertilizerVat, 1)],
     );
-    tank.note = "在 2×2 实心地面上整件放下，留两格高度。正面朝北，前左下方接液，缸满暂停进液。";
+    tank.note = "放在 2×2 的实心地面上，上方留两格。正面朝北，从正面左下方接入母液，缸满时暂停。";
     entries.push(tank);
     let mut dose = Entry::from_rule(
         Method::Processing,
-        "按分区向耕地兑肥",
+        "给耕地分区施肥",
         "farmstead/irrigation.rs",
         vec![
             Part::one(Role::Station, Item::FertilizerVat, 1),
@@ -963,7 +963,7 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
             Part::one(Role::Station, Item::WoodenSprinkler, 1),
         ],
     );
-    dose.note = "肥液缸接在阀门上游。空手蹲下右键切换 5%、10%、20% 和清水。生长期每格每茬最多兑肥 20 份，三档分别消耗 1、2、4 份母液。缺肥时补清水。每格实得 1、2、4 份母液时，分别有 50%、75%、100% 的机会额外收一份主产物。";
+    dose.note = "把肥液木缸接在木水阀上游。空手蹲下右键切换 5%、10%、20% 或清水。每格耕地每茬最多施用 20 份兑肥液，三档最多用 1、2、4 份母液。缺肥时改供清水。实得 1、2、4 份母液时，增收一份主产物的概率分别为 50%、75%、100%。";
     entries.push(dose);
 }
 
