@@ -741,6 +741,12 @@ impl Game {
         self.survival.as_ref()
     }
 
+    pub fn set_catalog_cheats_enabled(&mut self, enabled: bool) {
+        if let Some(mode) = self.survival.as_mut() {
+            mode.set_catalog_cheats_enabled(enabled);
+        }
+    }
+
     pub fn research_observation(
         &self,
         main_slot: usize,

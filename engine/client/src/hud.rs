@@ -2360,10 +2360,10 @@ fn pause_row([x, y, w, s]: [f32; 4], index: usize) -> [f32; 4] {
 pub(crate) fn pause_hit(
     size: (u32, u32),
     menu: crate::pause::Menu,
-    can_return: bool,
+    world: crate::pause::WorldActions,
     cursor: PhysicalPosition<f64>,
 ) -> Option<(usize, i32)> {
-    let rows = menu.len(can_return);
+    let rows = menu.len(world);
     let layout = pause_layout(size, rows);
     (0..rows).find_map(|index| {
         let row @ [left, _, width, _] = pause_row(layout, index);
@@ -2399,10 +2399,10 @@ pub(crate) fn pause_screen(
     size: (u32, u32),
     menu: crate::pause::Menu,
     video: crate::pause::Video,
-    can_return: bool,
+    world: crate::pause::WorldActions,
     notice: &str,
 ) -> Vec<HudVertex> {
-    let rows = menu.rows(video, can_return);
+    let rows = menu.rows(video, world);
     let layout @ [x, y, w, s] = pause_layout(size, rows.len());
     let size = [size.0 as f32, size.1 as f32];
     let mut canvas = Canvas {
@@ -2499,7 +2499,9 @@ pub(crate) fn pause_screen(
     }
     let after = y + (52.0 + 32.0 * rows.len() as f32) * s;
     let help = match menu.page {
-        crate::pause::Page::Pause => None,
+        crate::pause::Page::Pause => (menu.selected == crate::pause::CHEATS_ROW
+            && world.catalog_cheats.is_some())
+        .then(|| "开启后可在背包右侧的物品图鉴领取物品".into()),
         crate::pause::Page::Video => Some("左右键调整，Enter 选择".into()),
         crate::pause::Page::Audio => Some("拖动滑块或用左右键调整".into()),
         crate::pause::Page::Bindings(keys) => Some(keys.prompt()),
@@ -2519,7 +2521,7 @@ pub(crate) fn pause_screen(
     canvas.vertices
 }
 
-pub(crate) fn entering_world(size: (u32, u32), progress: Option<(usize, usize)>) -> Vec<HudVertex> {
+pub(crate) fn entering_world(size: (u32, u32)) -> Vec<HudVertex> {
     let size = [size.0 as f32, size.1 as f32];
     let s = gui_scale((size[0] / 520.0).clamp(0.8, 2.0));
     let mut canvas = Canvas {
@@ -2527,28 +2529,18 @@ pub(crate) fn entering_world(size: (u32, u32), progress: Option<(usize, usize)>)
         vertices: Vec::new(),
         scale: s,
     };
-    canvas.rect(0.0, 0.0, size[0], size[1], [0.027, 0.041, 0.05, 1.0]);
-    let w = 264.0 * s;
-    let x = (size[0] - w) * 0.5;
-    let y = size[1] * 0.45;
-    let label = if progress.is_some() {
-        "正在准备周围 256 格地表"
-    } else {
-        "正在准备世界"
-    };
-    canvas.text(x + (w - canvas.text_width(label)) * 0.5, y, label, TEXT);
-    if let Some((ready, total)) = progress {
-        let fraction = ready as f32 / total.max(1) as f32;
-        canvas.rect(x, y + 28.0 * s, w, 6.0 * s, [0.092, 0.13, 0.14, 1.0]);
-        canvas.rect(x, y + 28.0 * s, w * fraction, 6.0 * s, ACTIVE);
-        let note = format!("{}%", (100.0 * fraction).floor() as u32);
-        canvas.text(
-            x + (w - canvas.text_width(&note)) * 0.5,
-            y + 47.0 * s,
-            &note,
-            MUTED,
-        );
-    }
+    let dirt = crate::materials::surface_layer(engine_core::content::DIRT, [0, 1, 0], false);
+    canvas.tiled_quad(
+        [0.0, 0.0, size[0], size[1]],
+        [0.43, 0.39, 0.35, 1.0],
+        dirt,
+        (48.0 * s).max(36.0),
+    );
+    let label = "加载中...";
+    let x = (size[0] - canvas.text_width(label)) * 0.5;
+    let y = size[1] * 0.5 - 6.0 * s;
+    canvas.text(x + 1.0, y + 1.0, label, [0.04, 0.03, 0.02, 1.0]);
+    canvas.text(x, y, label, TEXT);
     canvas.vertices
 }
 
@@ -2804,6 +2796,32 @@ impl Canvas {
         );
     }
 
+    fn tiled_quad(
+        &mut self,
+        [x, y, width, height]: [f32; 4],
+        color: [f32; 4],
+        tile: u32,
+        period: f32,
+    ) {
+        let mut top = y;
+        while top < y + height {
+            let h = (y + height - top).min(period);
+            let mut left = x;
+            while left < x + width {
+                let w = (x + width - left).min(period);
+                self.quad_uv(
+                    [left, top, w, h],
+                    color,
+                    tile,
+                    [0.0; 2],
+                    [w / period, h / period],
+                );
+                left += w;
+            }
+            top += h;
+        }
+    }
+
     fn guide_panel(&mut self, [x, y, width, height]: [f32; 4], fill: [f32; 4], grain: f32) {
         if width <= 2.0 || height <= 2.0 {
             return;
@@ -2812,24 +2830,12 @@ impl Canvas {
         if grain > 0.0 {
             let tile =
                 crate::materials::surface_layer(engine_core::content::PLANKS, [0, 1, 0], false);
-            let period = (64.0 * self.scale).max(32.0);
-            let mut top = y + 1.0;
-            while top < y + height - 1.0 {
-                let h = (y + height - 1.0 - top).min(period);
-                let mut left = x + 1.0;
-                while left < x + width - 1.0 {
-                    let w = (x + width - 1.0 - left).min(period);
-                    self.quad_uv(
-                        [left, top, w, h],
-                        [0.20, 0.33, 0.66, grain],
-                        tile,
-                        [0.0; 2],
-                        [w / period, h / period],
-                    );
-                    left += w;
-                }
-                top += h;
-            }
+            self.tiled_quad(
+                [x + 1.0, y + 1.0, width - 2.0, height - 2.0],
+                [0.20, 0.33, 0.66, grain],
+                tile,
+                (64.0 * self.scale).max(32.0),
+            );
         }
         let edge = guide_theme::LINE;
         self.rect(x, y, width, 1.0, edge);
@@ -5975,18 +5981,22 @@ mod icon_tests {
                 3.0 * selection.factor()
             );
             assert_eq!(overlay_scale(1500.0), 2.0 * selection.factor());
-            let layout = pause_layout(size, menu.len(true));
+            let world = crate::pause::WorldActions {
+                can_return: true,
+                catalog_cheats: None,
+            };
+            let layout = pause_layout(size, menu.len(world));
             let [x, y, w, h] = pause_row(layout, GUI_SCALE_ROW);
             let decrease =
                 PhysicalPosition::new(f64::from(x + w - 35.0 * layout[3]), f64::from(y + h / 2.0));
             let increase =
                 PhysicalPosition::new(f64::from(x + w - 18.0 * layout[3]), f64::from(y + h / 2.0));
             assert_eq!(
-                pause_hit(size, menu, true, decrease),
+                pause_hit(size, menu, world, decrease),
                 Some((GUI_SCALE_ROW, -1))
             );
             assert_eq!(
-                pause_hit(size, menu, true, increase),
+                pause_hit(size, menu, world, increase),
                 Some((GUI_SCALE_ROW, 1))
             );
         }

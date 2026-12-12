@@ -14,6 +14,7 @@ pub(crate) const ENTRY_RADIUS: u32 = 16;
 pub(crate) const GUI_SCALE_ROW: usize = 4;
 pub(crate) const BINDINGS_ROW: usize = GUI_SCALE_ROW + 1;
 pub(crate) const SETTINGS_BACK: usize = BINDINGS_ROW + 1;
+pub(crate) const CHEATS_ROW: usize = 3;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,17 +209,29 @@ pub(crate) struct Menu {
     pub restore_capture: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct WorldActions {
+    pub can_return: bool,
+    pub catalog_cheats: Option<bool>,
+}
+
+impl WorldActions {
+    pub fn return_row(self) -> usize {
+        CHEATS_ROW + usize::from(self.catalog_cheats.is_some())
+    }
+}
+
 impl Menu {
-    pub fn len(self, can_return: bool) -> usize {
+    pub fn len(self, world: WorldActions) -> usize {
         match self.page {
-            Page::Pause => 3 + usize::from(can_return),
+            Page::Pause => world.return_row() + usize::from(world.can_return),
             Page::Video => SETTINGS_BACK + 1,
             Page::Audio => VolumeChannel::ALL.len() + 1,
             Page::Bindings(keys) => keys.group.actions().len() + 3,
         }
     }
 
-    pub fn rows(self, video: Video, can_return: bool) -> Vec<String> {
+    pub fn rows(self, video: Video, world: WorldActions) -> Vec<String> {
         match self.page {
             Page::Video => video.labels().into_iter().collect(),
             Page::Bindings(keys) => keys
@@ -235,7 +248,11 @@ impl Menu {
                 .collect(),
             Page::Pause => {
                 let mut rows = vec!["继续游戏".into(), "设置".into(), "音量".into()];
-                if can_return {
+                if let Some(enabled) = world.catalog_cheats {
+                    let state = if enabled { "开" } else { "关" };
+                    rows.push(format!("作弊模式  {state}"));
+                }
+                if world.can_return {
                     rows.push("保存并返回主界面".into());
                 }
                 rows

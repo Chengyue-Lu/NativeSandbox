@@ -2064,6 +2064,34 @@ fn legacy_sqlite_sapling_age_restores_the_elapsed_time() {
 }
 
 #[test]
+fn catalog_cheats_default_to_off_and_remain_specific_to_each_world() {
+    let first = Scratch::new();
+    let second = Scratch::new();
+    let mut game = Game::survival_world(1122);
+    assert!(!game.survival().unwrap().catalog_cheats_enabled());
+    WorldStore::open(&second.0).unwrap().save(&game).unwrap();
+
+    game.set_catalog_cheats_enabled(true);
+    WorldStore::open(&first.0).unwrap().save(&game).unwrap();
+    let mut first_store = WorldStore::open(&first.0).unwrap();
+    let mut restored = first_store.load().unwrap().unwrap();
+    assert!(restored.survival().unwrap().catalog_cheats_enabled());
+
+    let other = WorldStore::open(&second.0)
+        .unwrap()
+        .load()
+        .unwrap()
+        .unwrap();
+    assert!(!other.survival().unwrap().catalog_cheats_enabled());
+
+    restored.set_catalog_cheats_enabled(false);
+    first_store.save(&restored).unwrap();
+    drop(first_store);
+    let restored = WorldStore::open(&first.0).unwrap().load().unwrap().unwrap();
+    assert!(!restored.survival().unwrap().catalog_cheats_enabled());
+}
+
+#[test]
 fn catalog_grant_keeps_exact_durability_after_reopen_and_rejects_partial_deposits() {
     let path = Scratch::new();
     let mut store = WorldStore::open(&path.0).unwrap();

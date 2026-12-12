@@ -996,6 +996,8 @@ impl PortableStores {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Survival {
     seed: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    catalog_cheats_enabled: bool,
     inventory: Inventory,
     #[serde(default, skip_serializing_if = "CraftingInventory::is_default")]
     crafting: CraftingInventory,
@@ -1136,6 +1138,7 @@ impl Survival {
     pub fn new(seed: u64) -> Self {
         Self {
             seed,
+            catalog_cheats_enabled: false,
             inventory: Inventory::default(),
             crafting: CraftingInventory::default(),
             opening_finds: OpeningFinds::default(),
@@ -1197,6 +1200,14 @@ impl Survival {
             vitals: Vitals::default(),
             statuses: BTreeMap::new(),
         }
+    }
+
+    pub fn catalog_cheats_enabled(&self) -> bool {
+        self.catalog_cheats_enabled
+    }
+
+    pub(crate) fn set_catalog_cheats_enabled(&mut self, enabled: bool) {
+        self.catalog_cheats_enabled = enabled;
     }
 
     pub(crate) fn configure_research(&mut self, enabled: bool) {

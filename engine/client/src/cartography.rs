@@ -323,7 +323,7 @@ pub(crate) struct MapView {
     pub first_row: usize,
     pub editor: Option<MarkerEditor>,
     pub message: Option<&'static str>,
-    frame: Option<([u32; 2], Player, u64)>,
+    frame: Option<([u32; 2], Player, u64, u64)>,
     vertices: Vec<HudVertex>,
     animal_layer: Range<usize>,
     animal_tick: Option<u64>,
@@ -597,8 +597,19 @@ impl MapView {
         self.frame = None;
     }
 
-    pub fn vertices(&mut self, size: (u32, u32), map: &Cartography, game: &Game) -> &[HudVertex] {
-        let frame = ([size.0, size.1], game.player(), map.revision);
+    pub fn vertices(
+        &mut self,
+        size: (u32, u32),
+        map: &Cartography,
+        game: &Game,
+        glyph_generation: u64,
+    ) -> &[HudVertex] {
+        let frame = (
+            [size.0, size.1],
+            game.player(),
+            map.revision,
+            glyph_generation,
+        );
         if self.frame != Some(frame) {
             self.first_row = self
                 .first_row

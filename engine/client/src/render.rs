@@ -146,7 +146,7 @@ pub struct Renderer {
     binding: wgpu::BindGroup,
     tiles: wgpu::Texture,
     glyphs: wgpu::Texture,
-    glyph_upload: Option<usize>,
+    glyph_upload: Option<font::Upload>,
     held_items: HeldItemMeshes,
     mounted_items: Arc<MountedItemMeshes>,
     material_revision: u64,

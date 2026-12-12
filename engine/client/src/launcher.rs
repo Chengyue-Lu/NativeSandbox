@@ -450,7 +450,8 @@ impl Launcher {
         if !self.developer
             && let Some(loaded) = &mut self.window
         {
-            let overlay = hud::entering_world(loaded.renderer.size(), None);
+            crate::font::begin_frame();
+            let overlay = hud::entering_world(loaded.renderer.size());
             if let Err(error) = loaded.renderer.draw_menu(&overlay) {
                 self.notice = error.to_string();
                 return;
@@ -683,6 +684,7 @@ impl Launcher {
                 let Some(size) = self.window.as_ref().map(|loaded| loaded.renderer.size()) else {
                     return;
                 };
+                crate::font::begin_frame();
                 let overlay = if self.developer && self.screen == Screen::List {
                     let name = self
                         .selected_world()

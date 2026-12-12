@@ -860,6 +860,16 @@ impl App {
         self.frame_due = now;
     }
 
+    fn pause_world_actions(&self) -> pause::WorldActions {
+        pause::WorldActions {
+            can_return: self.return_to_launcher,
+            catalog_cheats: self
+                .game
+                .survival()
+                .map(engine_core::Survival::catalog_cheats_enabled),
+        }
+    }
+
     fn pause_input(&mut self, key: KeyCode) {
         let Some(mut menu) = self.pause_menu else {
             return;
@@ -889,7 +899,7 @@ impl App {
             return;
         }
 
-        let count = menu.len(self.return_to_launcher);
+        let count = menu.len(self.pause_world_actions());
         match key {
             KeyCode::ArrowUp => menu.selected = (menu.selected + count - 1) % count,
             KeyCode::ArrowDown => menu.selected = (menu.selected + 1) % count,
@@ -927,6 +937,7 @@ impl App {
         menu.selected = index;
         self.pause_menu = Some(menu);
         self.button_sound();
+        let world = self.pause_world_actions();
         match menu.page {
             pause::Page::Bindings(mut keys) => {
                 let controls = keys.group.actions();
@@ -965,7 +976,22 @@ impl App {
                     menu.selected = 0;
                     self.pause_menu = Some(menu);
                 }
-                3 if self.return_to_launcher => self.return_requested = true,
+                pause::CHEATS_ROW if let Some(enabled) = world.catalog_cheats => {
+                    self.game.set_catalog_cheats_enabled(!enabled);
+                    if self.save() {
+                        let notice = if enabled {
+                            "已关闭作弊模式"
+                        } else {
+                            "已开启作弊模式，可在物品图鉴领取"
+                        };
+                        self.set_message(notice);
+                    } else {
+                        self.game.set_catalog_cheats_enabled(enabled);
+                    }
+                }
+                row if world.can_return && row == world.return_row() => {
+                    self.return_requested = true
+                }
                 _ => (),
             },
         }
@@ -1122,9 +1148,16 @@ impl App {
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn std::error::Error>> {
+        let glyph_generation = font::begin_frame();
+        let pause_world = self.pause_world_actions();
         if let Some(view) = &mut self.map_view {
             if let Some(loaded) = &mut self.window {
-                let vertices = view.vertices(loaded.renderer.size(), &self.map, &self.game);
+                let vertices = view.vertices(
+                    loaded.renderer.size(),
+                    &self.map,
+                    &self.game,
+                    glyph_generation,
+                );
                 loaded.renderer.draw_menu(vertices)?;
             }
             return Ok(());
@@ -1168,7 +1201,7 @@ impl App {
                         size,
                         menu,
                         self.video,
-                        self.return_to_launcher,
+                        pause_world,
                         &self.message,
                     ));
                 }
@@ -1267,7 +1300,7 @@ impl App {
         );
         if let Some((ready, total)) = self.mesh.entry_progress() {
             if ready < total {
-                let screen = hud::entering_world(loaded.renderer.size(), Some((ready, total)));
+                let screen = hud::entering_world(loaded.renderer.size());
                 loaded.renderer.draw_menu(&screen)?;
                 return Ok(());
             }
@@ -1466,7 +1499,7 @@ impl App {
                 loaded.renderer.size(),
                 menu,
                 self.video,
-                self.return_to_launcher,
+                pause_world,
                 notice,
             ));
         }
@@ -2821,9 +2854,11 @@ impl App {
     }
 
     fn can_grant_catalog(&self) -> bool {
-        self.controller.is_some()
-            && !self.paused
-            && self.game.survival().is_some_and(|mode| mode.is_alive())
+        !self.paused
+            && self.pause_menu.is_none()
+            && self.game.survival().is_some_and(|mode| {
+                mode.is_alive() && (mode.catalog_cheats_enabled() || self.controller.is_some())
+            })
     }
 
     fn map_key(&mut self, key: KeyCode, text: Option<&str>) {
@@ -4226,7 +4261,7 @@ impl ApplicationHandler for App {
                     && let Some((index, step)) = hud::pause_hit(
                         loaded.renderer.size(),
                         menu,
-                        self.return_to_launcher,
+                        self.pause_world_actions(),
                         cursor,
                     )
                 {
