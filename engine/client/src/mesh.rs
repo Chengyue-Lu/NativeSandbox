@@ -38,6 +38,7 @@ use crate::{
         BIN_LATCH, MELON_VINE, TILE_EDGE, bin_layer, bin_tile_size, crop_layer, flow_layer,
         stack_sprite, surface_layer,
     },
+    profile::elapsed_us,
     view::Interest,
 };
 
@@ -205,7 +206,7 @@ struct Mesh {
     version: Version,
     vertices: Vec<Vertex>,
     light: Vec<LightLevel>,
-    queued: Option<Instant>,
+    timing: Option<MeshTiming>,
     benchmark: MeshWork,
 }
 
@@ -251,6 +252,12 @@ impl Entry {
     }
 }
 
+struct MeshTiming {
+    queued: Instant,
+    started: Instant,
+    finished: Instant,
+}
+
 pub struct MeshWorker {
     jobs: SyncSender<Job>,
     completed: Receiver<Mesh>,
@@ -284,6 +291,14 @@ pub struct PollStats {
     pub queued: usize,
     pub max_result_age_us: u64,
     pub(crate) benchmark: MeshWork,
+    pub poll_us: u64,
+    pub sky_columns_us: u64,
+    pub capture_us: u64,
+    pub completed: usize,
+    pub queue_work_us: u64,
+    pub build_work_us: u64,
+    pub light_work_us: u64,
+    pub result_wait_us: u64,
 }
 
 impl MeshWorker {
@@ -314,14 +329,20 @@ impl MeshWorker {
                     loop {
                         let job = waiting.lock().expect("mesh receiver").recv();
                         let Ok(job) = job else { break };
+                        let started = job.queued.map(|_| Instant::now());
                         let mut benchmark = MeshWork::default();
                         let (vertices, light) = build_measured(&job, &mut benchmark);
+                        let timing = job.queued.zip(started).map(|(queued, started)| MeshTiming {
+                            queued,
+                            started,
+                            finished: Instant::now(),
+                        });
                         let mesh = Mesh {
                             section: job.section,
                             version: job.version,
                             vertices,
                             light,
-                            queued: job.queued,
+                            timing,
                             benchmark,
                         };
                         if finished.send(mesh).is_err() {
@@ -905,24 +926,33 @@ impl MeshWorker {
         mounted_items: &Arc<MountedItemMeshes>,
         mut publish: impl FnMut(SectionPosition, Vec<Vertex>, Vec<LightLevel>),
     ) -> PollStats {
+        let poll_start = self.measure_timing.then(Instant::now);
         let mut stats = PollStats::default();
         if let Some(preview) = preview {
             stats.benchmark.preview += self.poll_preview(preview);
         }
+        let sky_start = self.measure_timing.then(Instant::now);
         self.refresh_sky_columns(world, preview);
+        stats.sky_columns_us = elapsed_us(sky_start);
         while let Ok(mesh) = self.completed.try_recv() {
             self.outstanding -= 1;
             stats.benchmark += mesh.benchmark;
+            stats.completed += 1;
+            if let Some(timing) = &mesh.timing {
+                stats.queue_work_us += (timing.started - timing.queued).as_micros() as u64;
+                stats.build_work_us += (timing.finished - timing.started).as_micros() as u64;
+                stats.light_work_us += mesh.benchmark.lighting.wall_us;
+                stats.result_wait_us += elapsed_us(Some(timing.finished));
+            }
             if self.is_current(&mesh) {
                 if self.interest.is_none_or(|view| view.keeps(mesh.section)) {
                     self.cached.insert(mesh.section);
                     if let Some(entry) = &mut self.entry {
                         entry.mesh_ready(mesh.section);
                     }
-                    if let Some(queued) = mesh.queued {
-                        stats.max_result_age_us = stats
-                            .max_result_age_us
-                            .max(queued.elapsed().as_micros() as u64);
+                    if let Some(timing) = &mesh.timing {
+                        stats.max_result_age_us =
+                            stats.max_result_age_us.max(elapsed_us(Some(timing.queued)));
                     }
                     publish(mesh.section, mesh.vertices, mesh.light);
                 } else {
@@ -956,6 +986,7 @@ impl MeshWorker {
                 break;
             }
             let generating = Timer::start(self.benchmark);
+            let capture_started = self.measure_timing.then(Instant::now);
             if let Some(preview) = preview {
                 let [x, y, z] = section.coordinates();
                 for dx in -1..=1 {
@@ -1019,7 +1050,7 @@ impl MeshWorker {
             let sky_query = Timer::start(self.benchmark);
             let sky = self.capture_sky(world, preview, section);
             stats.benchmark.sky += Timer::stop(sky_query);
-            let job = Job {
+            let mut job = Job {
                 section,
                 version: self.versions[&section],
                 cells,
@@ -1027,7 +1058,7 @@ impl MeshWorker {
                 sky,
                 benchmark: self.benchmark,
                 world_bounds: world.bounds(),
-                queued: self.measure_timing.then(Instant::now),
+                queued: None,
                 lit_furnaces: self
                     .lit_furnaces
                     .iter()
@@ -1076,6 +1107,8 @@ impl MeshWorker {
                     .collect(),
                 mounted_items: Arc::clone(mounted_items),
             };
+            stats.capture_us += elapsed_us(capture_started);
+            job.queued = self.measure_timing.then(Instant::now);
             match self.jobs.try_send(job) {
                 Ok(()) => {
                     self.outstanding += 1;
@@ -1085,6 +1118,7 @@ impl MeshWorker {
                 Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => break,
             }
         }
+        stats.poll_us = elapsed_us(poll_start);
         stats
     }
 
@@ -1247,7 +1281,7 @@ fn build_measured(job: &Job, times: &mut MeshWork) -> (Vec<Vertex>, Vec<LightLev
     if vertices.is_empty() && output.num_quads() == 0 {
         return (vertices, Vec::new());
     }
-    let lighting = Timer::start(job.benchmark);
+    let lighting = Timer::start(job.benchmark || job.queued.is_some());
     let levels = lighting::propagate(EDGE as usize, |index| {
         let [x, y, z] = Halo::delinearize(index as u32);
         let y_world = origin[1] + y as i32 - PADDING as i32;
@@ -6767,7 +6801,7 @@ mod tests {
         let right = SectionPosition::new([0, 0, 0]).unwrap();
         let mut worker = MeshWorker::new([left, right]).unwrap();
         let stale = Mesh {
-            queued: None,
+            timing: None,
             benchmark: MeshWork::default(),
             section: left,
             version: worker.versions[&left],
@@ -6794,7 +6828,7 @@ mod tests {
         let diagonal = SectionPosition::new([0, 1, 1]).unwrap();
         let mut worker = MeshWorker::new([left, right, diagonal, far]).unwrap();
         let old_left = Mesh {
-            queued: None,
+            timing: None,
             benchmark: MeshWork::default(),
             section: left,
             version: worker.versions[&left],
@@ -6802,7 +6836,7 @@ mod tests {
             light: Vec::new(),
         };
         let old_right = Mesh {
-            queued: None,
+            timing: None,
             benchmark: MeshWork::default(),
             section: right,
             version: worker.versions[&right],

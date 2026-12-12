@@ -32,6 +32,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControlAction {
     ToggleFurnaceStrategy(BlockPosition),
+    ToggleSignalSwitch(BlockPosition),
     SetSmelterModule(Option<SmelterModule>),
     DeployModuleSmelter(BlockPosition),
     SetSparseTrees(bool),
@@ -114,7 +115,22 @@ pub struct WorldSound {
     pub cue: SoundCue,
 }
 
+#[derive(Default)]
+pub struct StepTimings {
+    pub prepare_us: u64,
+    pub stream_load_us: u64,
+    pub movement_us: u64,
+    pub world_rules_us: u64,
+    pub actions_us: u64,
+    pub finite_fluids_us: u64,
+    pub relays_us: u64,
+    pub objects_us: u64,
+    pub wildlife_snow_us: u64,
+    pub stream_evict_us: u64,
+}
+
 pub struct GameStep {
+    pub timings: StepTimings,
     pub changed_sections: BTreeSet<SectionPosition>,
     pub water_presence_changed: Vec<BlockPosition>,
     pub added_sections: Vec<SectionPosition>,
@@ -1053,7 +1069,23 @@ impl Game {
             .map_or(0, StoneAgeProgress::completion_mask)
     }
 
-    pub fn step(&mut self, mut motion: Motion, actions: &[Action]) -> GameStep {
+    pub fn step(&mut self, motion: Motion, actions: &[Action]) -> GameStep {
+        self.advance(motion, actions, false)
+    }
+
+    pub fn step_profiled(&mut self, motion: Motion, actions: &[Action]) -> GameStep {
+        self.advance(motion, actions, true)
+    }
+
+    fn advance(&mut self, mut motion: Motion, actions: &[Action], profile: bool) -> GameStep {
+        let mut last = profile.then(std::time::Instant::now);
+        let mut phase_us = || {
+            last.as_mut().map_or(0, |last| {
+                let now = std::time::Instant::now();
+                (now - std::mem::replace(last, now)).as_micros() as u64
+            })
+        };
+        let mut timings = StepTimings::default();
         let completed_before = self.completed_task_mask();
         let drops_before = self
             .survival
@@ -1068,6 +1100,7 @@ impl Game {
         let aim_player = self.player;
         let before = aim_player.feet;
         let center = self.stream.as_ref().map(|_| stream_center(self.player));
+        timings.prepare_us = phase_us();
         let mut added_sections = Vec::new();
         if let (Some(stream), Some(survival), Some(center)) =
             (&mut self.stream, &self.survival, center)
@@ -1080,6 +1113,7 @@ impl Game {
                 STREAM_LOADS_PER_TICK,
             );
         }
+        timings.stream_load_us = phase_us();
         let load = self
             .survival
             .as_ref()
@@ -1115,6 +1149,7 @@ impl Game {
         let mut changed_sections = BTreeSet::new();
         let mut sounds = Vec::new();
         let mut fall_damage = None;
+        timings.movement_us = phase_us();
         let (mut fluids, fire) = self
             .survival
             .as_mut()
@@ -1130,6 +1165,7 @@ impl Game {
                     &mut sounds,
                 )
             });
+        timings.world_rules_us = phase_us();
         let mut outcomes = Vec::with_capacity(actions.len());
         let mut placed_blocks = Vec::new();
         let mut terrain_placed = 0;
@@ -1268,6 +1304,7 @@ impl Game {
         {
             self.player.clear_overlap(&self.world);
         }
+        timings.actions_us = phase_us();
         let finite = self.world.step_finite_water(
             self.tick,
             |position| self.player.overlaps(position),
@@ -1309,12 +1346,14 @@ impl Game {
                 cue: SoundCue::Thunder,
             });
         }
+        timings.finite_fluids_us = phase_us();
         let water_presence_changed = finite.wetness_changed;
         if self.relay_enabled {
             for count in self.relays.values_mut() {
                 *count = count.saturating_add(1);
             }
         }
+        timings.relays_us = phase_us();
         let objects = self
             .survival
             .as_mut()
@@ -1359,6 +1398,7 @@ impl Game {
             });
         self.player
             .apply_contact(&self.world, objects.player_contact);
+        timings.objects_us = phase_us();
         if let Some(profile) = self.stream.as_ref().and_then(StreamState::geology_profile)
             && let Some(mode) = &mut self.survival
             && mode.climate_enabled()
@@ -1388,6 +1428,7 @@ impl Game {
                 surface,
             );
         }
+        timings.wildlife_snow_us = phase_us();
         let drops_after = self
             .survival
             .as_ref()
@@ -1417,7 +1458,9 @@ impl Game {
         }
         self.tick = self.tick.saturating_add(1);
         let newly_completed = self.completed_task_mask() & !completed_before;
+        timings.stream_evict_us = phase_us();
         GameStep {
+            timings,
             changed_sections,
             water_presence_changed,
             added_sections,

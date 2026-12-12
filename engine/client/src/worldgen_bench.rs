@@ -9,7 +9,7 @@ use serde::Serialize;
 
 #[derive(Clone, Copy, Default, Serialize)]
 pub(crate) struct Work {
-    wall_us: u64,
+    pub(crate) wall_us: u64,
     cpu_us: u64,
     calls: u64,
 }
