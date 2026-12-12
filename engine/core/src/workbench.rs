@@ -1874,6 +1874,22 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                     "手打麦捆"
                 } else if is_winnow {
                     "手拣带糠麦种"
+                } else if rule.output.item == Item::FiberPaper {
+                    if rule
+                        .ingredients
+                        .iter()
+                        .any(|ingredient| ingredient.matches(Item::Bark))
+                    {
+                        "用树皮抄纸"
+                    } else {
+                        "用甘蔗或蔗渣抄纸"
+                    }
+                } else if let Some(kind) = rule.output.brick_kind() {
+                    match kind {
+                        crate::brickwork::BrickKind::Common => "拌普通砖泥",
+                        crate::brickwork::BrickKind::Refractory => "拌耐热砖泥",
+                        crate::brickwork::BrickKind::Paving => "拌铺地砖泥",
+                    }
                 } else {
                     "Crafting"
                 },

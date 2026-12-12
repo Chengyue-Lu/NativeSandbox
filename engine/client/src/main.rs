@@ -3482,7 +3482,7 @@ impl App {
         };
         if let Some(item) = worksite.filter(|_| self.active_research_desk().is_none()) {
             self.lookup.sync(&self.game);
-            self.lookup.open(item, hud::lookup::Tab::Uses);
+            self.lookup.open_worksite(item);
         }
         self.sync_text_ime();
     }

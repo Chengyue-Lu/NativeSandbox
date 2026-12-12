@@ -1528,6 +1528,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::options(Input, WATER_CUPS, 1),
             Part::one(Input, Item::Bowl, 1),
             Part::one(Returned, Item::Cup, 1),
+            Part::one(Returned, Item::Bowl, 1),
         ],
     );
     meal.camp_stations = &[CampStation::Pot];
@@ -1587,6 +1588,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::options(Input, WATER_CUPS, 1),
             Part::one(Tool, Item::Bowl, 1),
             Part::one(Returned, Item::Cup, 1),
+            Part::one(Returned, Item::Bowl, 1),
         ],
     );
     stove_meal.note = "向石灶上的陶锅加水和食材。生浆入锅返还碗，熟后用空碗盛取。";
@@ -1610,9 +1612,10 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 1,
             ),
             Part::options(Input, WATER_CUPS, 1),
+            Part::one(Returned, Item::Cup, 1),
         ],
     );
-    bag.note = "持水袋向锅或罐逐份取水，也可在岸边装生水。左右手分持杯子和水袋时可互倒。每次饮用只扣一杯，生水与熟水分装。";
+    bag.note = "持水袋向锅或罐逐份取水，也可在岸边装生水。两手分持杯子和水袋时可互倒。把水倒进水袋会返还空杯。每次饮用只扣一杯，生水与熟水分装。";
     entries.push(bag);
     let mut sugar = Entry::from_rule(
         Processing,
