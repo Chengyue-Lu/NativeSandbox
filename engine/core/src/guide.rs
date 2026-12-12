@@ -233,10 +233,14 @@ impl Entry {
             }
             crate::CraftingStation::WaterMill(_)
             | crate::CraftingStation::WaterThresher(_)
-            | crate::CraftingStation::TimberMachine(_) => {
+            | crate::CraftingStation::TimberMachine(_)
+            | crate::CraftingStation::Loom(_)
+            | crate::CraftingStation::WoodenPress(_, _) => {
                 let worksite = match station {
                     crate::CraftingStation::WaterMill(_) => Item::WaterMill,
                     crate::CraftingStation::WaterThresher(_) => Item::WaterThresher,
+                    crate::CraftingStation::Loom(_) => Item::WoodenLoom,
+                    crate::CraftingStation::WoodenPress(_, _) => Item::WoodenPress,
                     _ => Item::WoodTimberMachine,
                 };
                 grid.edge == station.edge()
@@ -563,6 +567,9 @@ mod tests {
                     CraftingStation::WaterMill(origin),
                     CraftingStation::WaterThresher(origin),
                     CraftingStation::TimberMachine(origin),
+                    CraftingStation::Loom(origin),
+                    CraftingStation::WoodenPress(origin, false),
+                    CraftingStation::WoodenPress(origin, true),
                 ] {
                     let fits = match station {
                         CraftingStation::Player => {
@@ -580,6 +587,12 @@ mod tests {
                         }
                         CraftingStation::TimberMachine(_) => {
                             worksite.is_some_and(|part| part.items == [Item::WoodTimberMachine])
+                        }
+                        CraftingStation::Loom(_) => {
+                            worksite.is_some_and(|part| part.items == [Item::WoodenLoom])
+                        }
+                        CraftingStation::WoodenPress(_, _) => {
+                            worksite.is_some_and(|part| part.items == [Item::WoodenPress])
                         }
                         _ => unreachable!(),
                     };

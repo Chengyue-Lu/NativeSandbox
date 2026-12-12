@@ -152,6 +152,7 @@ pub(crate) fn profile(item: Item) -> Option<Meal> {
         Item::Onion => meal(1, 1, [0, 0, 3, 1], 1, "Onion eaten"),
         Item::FruitPlate => meal(4, 3, [0, 0, 10, 2], 3, "Fruit and vegetable plate eaten"),
         Item::Strawberry => meal(2, 1, [0, 0, 5, 1], 2, "Strawberry eaten"),
+        Item::SugaredStrawberries => meal(3, 2, [2, 0, 5, 1], 2, "Sugared strawberries eaten"),
         Item::Watermelon => meal(3, 2, [0, 0, 3, 0], 5, "Watermelon eaten"),
         Item::Bean => meal(2, 3, [4, 1, 1, 3], 0, "Beans eaten"),
         Item::Peanut => meal(3, 4, [3, 6, 1, 1], 0, "Peanuts eaten"),

@@ -1294,6 +1294,7 @@ fn wooden_cup_faces(faces: &mut Vec<Face>, joint: Mat4, item: Item, size: f32) {
         Item::WaterCup => [0.09, 0.34, 0.55],
         Item::BoiledWaterCup => [0.19, 0.48, 0.68],
         Item::MilkCup => [0.90, 0.85, 0.72],
+        Item::CaneJuiceCup => [0.72, 0.68, 0.37],
         _ => return,
     };
     let [lo, hi] = [4.5 / 16.0, 11.5 / 16.0];
@@ -1373,13 +1374,13 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
     }
     if matches!(
         held.item,
-        Item::Cup | Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup
+        Item::Cup | Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup | Item::CaneJuiceCup
     ) {
         wooden_cup_faces(faces, joint, held.item, size);
         return;
     }
     let meal_surface = materials::meal_surface_layer(held.item);
-    if held.item == Item::Bowl || meal_surface.is_some() {
+    if held.item == Item::Bowl || engine_core::pot_meal_items().any(|meal| meal == held.item) {
         wooden_bowl_faces(faces, joint, meal_surface, size);
         return;
     }

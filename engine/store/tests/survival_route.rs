@@ -4981,6 +4981,312 @@ fn cotton_ginning_reopens_mid_order_and_replants_the_same_line() {
 }
 
 #[test]
+fn textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work() {
+    use engine_core::{
+        content::{
+            ADVANCED_WORKBENCH, CRAFTING_TABLE, DIRT, SPRING, WILD_COTTON, WILD_SUGAR_CANE,
+            wooden_press_filter,
+        },
+        guide,
+    };
+
+    let table = BlockPosition([7, 1, 11]);
+    let advanced = BlockPosition([11, 1, 11]);
+    let loom = BlockPosition([7, 1, 6]);
+    let press = BlockPosition([10, 1, 6]);
+    let fire = BlockPosition([13, 1, 5]);
+    let cotton = [[2, 1, 4], [2, 1, 7]];
+    let cane = [2, 1, 10];
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [8.5, 1.0, 10.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    for (at, state) in [
+        (table, CRAFTING_TABLE),
+        (advanced, ADVANCED_WORKBENCH),
+        (BlockPosition(cotton[0]), WILD_COTTON),
+        (BlockPosition(cotton[1]), WILD_COTTON),
+        (BlockPosition(cane), WILD_SUGAR_CANE),
+        (BlockPosition([3, 0, 10]), SPRING),
+    ] {
+        blocks[at.split().1.offset()] = state;
+    }
+    fixture.sections.insert(table.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+
+    for (item, count) in [
+        (Item::Stick, 12),
+        (Item::Pebble, 2),
+        (Item::GrassCord, 5),
+        (Item::Lumber, 12),
+        (Item::StoneKnife, 1),
+        (Item::StoneHammer, 1),
+        (Item::CookingRack, 1),
+        (Item::CeramicPot, 1),
+        (Item::Cup, 2),
+        (Item::WaterCup, 1),
+        (Item::Bark, 2),
+        (Item::FireDrill, 1),
+        (Item::Strawberry, 1),
+    ] {
+        assert!(matches!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })],
+            )
+            .outcomes
+            .as_slice(),
+            [Outcome::Control(Ok(_))]
+        ));
+    }
+    let order_action = |station, action| SurvivalAction::Inventory { station, action };
+    let open_order = |game: &mut Game, station: CraftingStation, product| {
+        if let Some(at) = station.bench_position() {
+            aim_at(game, at.0);
+        }
+        let recipe = guide::entries(true, None)
+            .iter()
+            .filter(|rule| rule.gets(product))
+            .find_map(|rule| rule.transfer_for(station))
+            .expect("real T1 order must be fillable");
+        action(
+            game,
+            order_action(station, SlotAction::FillRecipe(recipe)),
+            "",
+        );
+        action(
+            game,
+            order_action(station, SlotAction::Quick(InventorySlot::Result)),
+            "Workbench order started",
+        );
+        let work = game.survival().unwrap().craft_order(station).unwrap();
+        let primary = if product == Item::CottonLint {
+            Item::Seeds
+        } else {
+            product
+        };
+        assert_eq!(work.planned_result().unwrap().item, primary);
+        work.duration()
+    };
+    let take_order = |game: &mut Game, station: CraftingStation| {
+        if let Some(at) = station.bench_position() {
+            aim_at(game, at.0);
+        }
+        action(
+            game,
+            order_action(station, SlotAction::Quick(InventorySlot::Result)),
+            "Workbench output taken",
+        );
+    };
+    let craft_one = |game: &mut Game, station, product| {
+        let duration = open_order(game, station, product);
+        advance(game, duration);
+        take_order(game, station);
+        duration
+    };
+    let use_at = |game: &mut Game, position: BlockPosition, item, expected| {
+        aim_at(game, position.0);
+        let item_slot = slot(game, item);
+        action(game, SurvivalAction::Load(item_slot), expected);
+    };
+    let place_at = |game: &mut Game, position: BlockPosition, item| {
+        aim_at(game, position.checked_offset([0, -1, 0]).unwrap().0);
+        let item_slot = slot(game, item);
+        action(game, SurvivalAction::Place(item_slot), "Block placed");
+    };
+
+    let pocket = CraftingStation::Player;
+    let table = CraftingStation::Table(table);
+    for source in cotton {
+        gather(&mut game, source, WILD_COTTON, Item::CottonBoll, None);
+        craft_one(&mut game, pocket, Item::CottonLint);
+    }
+    assert_eq!(count(&game, Item::CottonLint), 2);
+    assert_eq!(count(&game, Item::Seeds), 4);
+    craft_one(&mut game, pocket, Item::HandSpindle);
+    for _ in 0..2 {
+        assert_eq!(craft_one(&mut game, pocket, Item::CottonThread), 80);
+    }
+    assert_eq!(count(&game, Item::CottonLint), 0);
+    game.step(
+        Motion::default(),
+        &[Action::Survival(SurvivalAction::CloseInventory)],
+    );
+    let spindle = slot(&game, Item::HandSpindle);
+    assert_eq!(
+        game.survival().unwrap().inventory().slots()[spindle]
+            .unwrap()
+            .remaining_durability(),
+        Some(46)
+    );
+    for (at, item) in [(loom, Item::WoodenLoom), (press, Item::WoodenPress)] {
+        craft_one(&mut game, table, item);
+        place_at(&mut game, at, item);
+    }
+    let loom = CraftingStation::bench(loom, game.world().block(loom).unwrap()).unwrap();
+    assert_eq!(craft_one(&mut game, loom, Item::CottonCloth), 120);
+    assert_eq!(count(&game, Item::CottonThread), 0);
+    craft_one(&mut game, pocket, Item::FilterCloth);
+
+    gather(&mut game, cane, WILD_SUGAR_CANE, Item::SugarCane, None);
+    assert_eq!(count(&game, Item::SugarCane), 2);
+    let bare = CraftingStation::WoodenPress(press, false);
+    assert_eq!(open_order(&mut game, bare, Item::CaneJuiceCup), 120);
+    use_at(&mut game, press, Item::FilterCloth, "请先收完木榨工单");
+    assert_eq!(
+        wooden_press_filter(game.world().block(press).unwrap()),
+        Some(false)
+    );
+    assert_eq!(count(&game, Item::FilterCloth), 1);
+    advance(&mut game, 120);
+    take_order(&mut game, bare);
+    assert_eq!(count(&game, Item::CaneFiber), 0);
+    assert_eq!(count(&game, Item::CaneJuiceCup), 1);
+
+    use_at(&mut game, press, Item::FilterCloth, "滤布已装入木榨");
+    assert_eq!(count(&game, Item::FilterCloth), 0);
+    let filtered = CraftingStation::WoodenPress(press, true);
+    assert_eq!(open_order(&mut game, filtered, Item::CaneJuiceCup), 120);
+    advance(&mut game, 37);
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    let snapshot = game.snapshot();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    assert_eq!(game.snapshot(), snapshot);
+    assert_eq!(
+        wooden_press_filter(game.world().block(press).unwrap()),
+        Some(true)
+    );
+    advance(&mut game, 120);
+    take_order(&mut game, filtered);
+    assert_eq!(count(&game, Item::CaneFiber), 1);
+    assert_eq!(count(&game, Item::CaneJuiceCup), 2);
+    assert_eq!(count(&game, Item::SugarCane), 0);
+    assert_eq!(count(&game, Item::Cup), 0);
+
+    place_at(&mut game, fire, Item::Stick);
+    use_at(&mut game, fire, Item::CookingRack, "Cooking rack mounted");
+    use_at(&mut game, fire, Item::CeramicPot, "Cooking pot mounted");
+    use_at(&mut game, fire, Item::CaneJuiceCup, "蔗汁已倒入陶锅");
+    assert_eq!(count(&game, Item::Cup), 1);
+    assert_eq!(count(&game, Item::CaneJuiceCup), 1);
+    let cooking = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .campfire_progress(fire, game.tick(), 0.0)
+            .unwrap()
+    };
+    assert_eq!(cooking(&game), 0.0);
+    advance(&mut game, 200);
+    assert_eq!(cooking(&game), 0.0);
+    use_at(&mut game, fire, Item::Bark, "Campfire tinder added");
+    use_at(&mut game, fire, Item::FireDrill, "Campfire lit");
+    advance(&mut game, 200);
+    let heated = cooking(&game);
+    assert!((0.20..0.28).contains(&heated));
+    aim_at(&mut game, fire.0);
+    action(&mut game, SurvivalAction::Mine(0), "Campfire extinguished");
+    let paused = cooking(&game);
+    assert!((paused - heated).abs() <= 1.0 / 44.0);
+    advance(&mut game, 200);
+    assert_eq!(cooking(&game), paused);
+    let snapshot = game.snapshot();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    assert_eq!(game.snapshot(), snapshot);
+    use_at(&mut game, fire, Item::Bark, "Campfire tinder added");
+    use_at(&mut game, fire, Item::FireDrill, "Campfire lit");
+    advance(&mut game, 560);
+    assert!((0.82..1.0).contains(&cooking(&game)));
+    aim_at(&mut game, fire.0);
+    action(&mut game, SurvivalAction::Mine(0), "Campfire extinguished");
+    let empty_slot = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(Option::is_none)
+        .unwrap();
+    action(&mut game, SurvivalAction::Load(empty_slot), "粗糖正在冷却");
+    assert_eq!(count(&game, Item::RawSugar), 0);
+
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    advance(&mut game, 160);
+    aim_at(&mut game, fire.0);
+    action(&mut game, SurvivalAction::Load(empty_slot), "已取出粗糖");
+    assert_eq!(count(&game, Item::RawSugar), 1);
+    craft_one(&mut game, pocket, Item::SugaredStrawberries);
+    assert_eq!(count(&game, Item::RawSugar), 0);
+    assert_eq!(count(&game, Item::Strawberry), 0);
+    let dessert = slot(&game, Item::SugaredStrawberries);
+    action(
+        &mut game,
+        SurvivalAction::Eat(dessert),
+        "Sugared strawberries eaten",
+    );
+    assert_eq!(count(&game, Item::SugaredStrawberries), 0);
+
+    craft_one(
+        &mut game,
+        CraftingStation::AdvancedTable(advanced),
+        Item::FiberPaper,
+    );
+    assert_eq!(count(&game, Item::CaneFiber), 0);
+    assert_eq!(count(&game, Item::FiberPaper), 1);
+    game.step(
+        Motion::default(),
+        &[Action::Survival(SurvivalAction::CloseInventory)],
+    );
+    assert_eq!(count(&game, Item::Cup), 2);
+    aim_at(&mut game, press.0);
+    let empty_slot = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(Option::is_none)
+        .unwrap();
+    let motion = Motion {
+        sneak: true,
+        ..Motion::default()
+    };
+    game.step(motion, &[]);
+    assert_eq!(
+        game.step(
+            motion,
+            &[Action::Survival(SurvivalAction::Load(empty_slot))]
+        )
+        .outcomes,
+        [Outcome::SurvivalMessage("已取回滤布")]
+    );
+    assert_eq!(
+        wooden_press_filter(game.world().block(press).unwrap()),
+        Some(false)
+    );
+    assert_eq!(count(&game, Item::FilterCloth), 1);
+
+    let progress = game.survival().unwrap().stone_age_progress().unwrap();
+    assert!(progress.first_cotton_thread.is_some());
+    assert_eq!(progress.first_woven_cloth, loom.bench_position());
+    assert_eq!(progress.first_installed_filter, Some(press));
+    assert_eq!(progress.first_cane_juice, Some(press));
+    assert_eq!(progress.first_raw_sugar, Some(fire));
+    assert_eq!(progress.first_fiber_paper, Some(advanced));
+}
+
+#[test]
 fn sugar_cane_stem_plants_only_beside_real_water_and_regrows_after_harvest() {
     use engine_core::content::{
         DIRT, RIPE_SUGAR_CANE, SAND, SPRING, SUGAR_CANE_CROP, WILD_SUGAR_CANE,

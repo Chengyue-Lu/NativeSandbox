@@ -895,6 +895,7 @@ impl PackLayout {
             let (grid_left, grid_top, result_left) = match station {
                 CraftingStation::Player => (196, 36, 308),
                 CraftingStation::BreedingTable(_) => (188, 48, 307),
+                CraftingStation::Loom(_) | CraftingStation::WoodenPress(_, _) => (130, 56, 260),
                 CraftingStation::Table(_)
                 | CraftingStation::AdvancedTable(_)
                 | CraftingStation::Kitchen(_) => {
@@ -912,7 +913,14 @@ impl PackLayout {
                 InventorySlot::Equipment(i) => (16, 16 + i * pitch),
                 InventorySlot::Offhand => (154, 124),
                 InventorySlot::Result if portable => (308, 56),
-                InventorySlot::Result if matches!(station, CraftingStation::BreedingTable(_)) => {
+                InventorySlot::Result
+                    if matches!(
+                        station,
+                        CraftingStation::BreedingTable(_)
+                            | CraftingStation::Loom(_)
+                            | CraftingStation::WoodenPress(_, _)
+                    ) =>
+                {
                     (result_left, grid_top)
                 }
                 InventorySlot::Result => (result_left, grid_top + (edge - 1) * pitch / 2),
@@ -4229,6 +4237,9 @@ impl Canvas {
             let [result_x, result_y, _, result_h] = layout.slot(station, InventorySlot::Result);
             let grid_title = match station {
                 CraftingStation::Player => Some("Crafting"),
+                CraftingStation::Loom(_) => Some("木织机"),
+                CraftingStation::WoodenPress(_, false) => Some("木榨"),
+                CraftingStation::WoodenPress(_, true) => Some("木榨 · 已装滤布"),
                 _ => None,
             };
             if let Some(title) = grid_title {

@@ -560,6 +560,16 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fiber_paper: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_cotton_thread: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_woven_cloth: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_installed_filter: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_cane_juice: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_raw_sugar: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fruit_plate: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fish: Option<BlockPosition>,
@@ -1644,11 +1654,13 @@ impl Survival {
         }
         if self.crafting.is_stone_age()
             && let CampTransfer::Take(stack) | CampTransfer::Replace(stack) = transfer
-            && crate::camp::is_hot_meal(stack.item)
         {
-            self.stone_age_progress
-                .first_hot_meal
-                .get_or_insert(edit.position);
+            let progress = &mut self.stone_age_progress;
+            if crate::camp::is_hot_meal(stack.item) {
+                progress.first_hot_meal.get_or_insert(edit.position);
+            } else if stack.item == Item::RawSugar {
+                progress.first_raw_sugar.get_or_insert(edit.position);
+            }
         }
         Ok(label)
     }
@@ -1796,9 +1808,7 @@ impl Survival {
         let overcast = Weather::at(self.seed, tick).kind == WeatherKind::Overcast;
         for camp in &mut self.campfires {
             let previous = camp.state();
-            if world.block(camp.position) != Some(previous)
-                || !crate::content::lit_campfire(previous)
-            {
+            if world.block(camp.position) != Some(previous) || !camp.needs_time() {
                 continue;
             }
             let rain = overcast && rain_reaches(world, self.seed, tick, camp.position);
@@ -2230,8 +2240,21 @@ impl Survival {
                 )?;
                 if let Some(stack) = taken {
                     self.stone_age_progress.acquire(stack.item);
-                    if stack.item == Item::FiberPaper {
-                        self.stone_age_progress.first_fiber_paper.get_or_insert(at);
+                    let progress = &mut self.stone_age_progress;
+                    match stack.item {
+                        Item::FiberPaper => {
+                            progress.first_fiber_paper.get_or_insert(at);
+                        }
+                        Item::CottonThread => {
+                            progress.first_cotton_thread.get_or_insert(at);
+                        }
+                        Item::CottonCloth => {
+                            progress.first_woven_cloth.get_or_insert(at);
+                        }
+                        Item::CaneJuiceCup => {
+                            progress.first_cane_juice.get_or_insert(at);
+                        }
+                        _ => {}
                     }
                     if let (Some(parents), Some(offspring)) = (parents, stack.seed_line()) {
                         self.stone_age_progress
@@ -3615,6 +3638,17 @@ impl Survival {
                             _ => "支路清水供给",
                         })
                     }
+                    HeldUse::Interact
+                        if self.crafting.is_stone_age()
+                            && let Some(state) = world.block(hit.block)
+                            && crate::content::wooden_press_filter(state).is_some()
+                            && (self
+                                .held(slot)
+                                .is_some_and(|stack| stack.item == Item::FilterCloth)
+                                || player.crouched && self.held(slot).is_none()) =>
+                    {
+                        self.change_press_filter(slot, hit.block, state, world, changed)
+                    }
                     HeldUse::Interact => {
                         let striker = self
                             .held(slot)
@@ -4690,6 +4724,23 @@ impl Survival {
             edits.extend(desk_edits);
             produce.extend(self.release_breeding_desk(desk));
         }
+        if let Some(above) = offset(block, 1)
+            && let Some(placed) = world.block(above)
+            && matches!(
+                CraftingStation::bench(above, placed),
+                Some(CraftingStation::Loom(_) | CraftingStation::WoodenPress(_, _))
+            )
+        {
+            if offset(above, 1).is_some_and(|at| self.campfire_index(at).is_ok()) {
+                return Err("先收起工位上的火堆");
+            }
+            produce.extend(drops_for(placed)?);
+            produce.extend(self.release_bench_work(above));
+            edits.push(BlockEdit {
+                position: above,
+                state: AIR,
+            });
+        }
         let uprooted = offset(block, 1)
             .and_then(|above| world.block(above).map(|state| (above, state)))
             .filter(|&(_, state)| crate::is_wild_crop(state))
@@ -4848,17 +4899,7 @@ impl Survival {
                 produce.push(Stack::new(Item::Iron, furnace.output));
             }
         }
-        if let Some(index) = self
-            .bench_work
-            .iter()
-            .position(|work| work.position == Some(block))
-        {
-            let mut work = self.bench_work.remove(index);
-            produce.extend(work.cancel());
-            produce.extend(work.output);
-            produce.extend(work.take_side_products());
-            produce.extend(work.take_returned_cups());
-        }
+        produce.extend(self.release_bench_work(block));
         if let Some(index) = self.bins.iter().position(|bin| bin.position == block) {
             let bin = self.bins.remove(index);
             produce.extend(bin.slots().iter().flatten().copied());
@@ -4879,6 +4920,22 @@ impl Survival {
         } else {
             "Block mined"
         })
+    }
+
+    fn release_bench_work(&mut self, at: BlockPosition) -> Vec<Stack> {
+        let Some(index) = self
+            .bench_work
+            .iter()
+            .position(|work| work.position == Some(at))
+        else {
+            return Vec::new();
+        };
+        let mut work = self.bench_work.remove(index);
+        let mut stacks: Vec<_> = work.cancel().collect();
+        stacks.extend(work.output);
+        stacks.extend(work.take_side_products());
+        stacks.extend(work.take_returned_cups());
+        stacks
     }
 
     fn release_breeding_desk(&mut self, desk: breeding::Installation) -> Vec<Stack> {
@@ -6034,6 +6091,49 @@ impl Survival {
                 .any(|animal| animal.cell_at(tick) == position)
     }
 
+    fn change_press_filter(
+        &mut self,
+        slot: HeldSlot,
+        at: BlockPosition,
+        state: BlockState,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        let filtered = crate::content::wooden_press_filter(state).ok_or("木榨不在这里")?;
+        if self.bench_work.iter().any(|work| work.position == Some(at)) {
+            return Err("请先收完木榨工单");
+        }
+        let filter_offset = crate::content::WOODEN_PRESS_FILTERED - crate::content::WOODEN_PRESS;
+        let (next, label) = match (filtered, self.held(slot)) {
+            (false, Some(stack)) if stack.item == Item::FilterCloth => {
+                Stack::take_from(self.held_mut(slot), 1);
+                (state + filter_offset, "滤布已装入木榨")
+            }
+            (true, None) => {
+                if self.inventory.deposit(Stack::new(Item::FilterCloth, 1)) != 0 {
+                    return Err("背包没有空位");
+                }
+                (state - filter_offset, "已取回滤布")
+            }
+            (true, Some(_)) => return Err("木榨已经装有滤布"),
+            _ => return Err("手持滤布装入木榨"),
+        };
+        self.rules.apply(
+            world,
+            changed,
+            &[BlockEdit {
+                position: at,
+                state: next,
+            }],
+        );
+        if !filtered {
+            self.stone_age_progress
+                .first_installed_filter
+                .get_or_insert(at);
+        }
+        Ok(label)
+    }
+
     fn place(
         &mut self,
         slot: HeldSlot,
@@ -6473,7 +6573,11 @@ impl Survival {
             held.block().expect("placeable farm equipment") + u32::from(along_z)
         } else if matches!(
             held.item,
-            Item::GrainCabinet | Item::AdvancedWorkbench | Item::CellarShelf
+            Item::GrainCabinet
+                | Item::AdvancedWorkbench
+                | Item::CellarShelf
+                | Item::WoodenLoom
+                | Item::WoodenPress
         ) {
             if hit.face != [0, 1, 0]
                 || !world.block(hit.block).is_some_and(|floor| {
@@ -8313,6 +8417,14 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         }
         state if crate::farmstead::dam::is_gate(state) => Item::WoodenDamGate,
         state if breeding::is_part(state) => Item::BreedingTable,
+        crate::content::WOODEN_LOOM..=crate::content::WOODEN_LOOM_WEST => Item::WoodenLoom,
+        state if crate::content::wooden_press_filter(state) == Some(true) => {
+            return Ok(vec![
+                Stack::new(Item::WoodenPress, 1),
+                Stack::new(Item::FilterCloth, 1),
+            ]);
+        }
+        state if crate::content::wooden_press_filter(state) == Some(false) => Item::WoodenPress,
         crate::content::WOODEN_WATER_TANK => Item::WoodenWaterTank,
         crate::content::COMPOST_BIN => Item::CompostBin,
         state if crate::farmstead::mixing::mixer_facing(state).is_some() => Item::WaterMixer,

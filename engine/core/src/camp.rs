@@ -33,6 +33,8 @@ const STONE_BOIL_SECONDS: u16 = 18;
 const ROAST_SECONDS: u16 = 25;
 const POT_BOIL_SECONDS: u16 = 32;
 const POT_MEAL_SECONDS: u16 = 35;
+const CANE_REDUCTION_SECONDS: u16 = 36;
+const SUGAR_COOL_SECONDS: u16 = 8;
 const CAMP_FUEL: &[Item] = &[
     Item::Stick,
     Item::Log,
@@ -73,6 +75,10 @@ const POT_DISHES: &[([Option<Item>; 2], Item)] = &[
 
 pub fn pot_meal_items() -> impl Iterator<Item = Item> {
     POT_DISHES.iter().map(|&(_, item)| item)
+}
+
+pub fn pot_surface_items() -> impl Iterator<Item = Item> {
+    pot_meal_items().chain([Item::CaneJuiceCup, Item::RawSugar])
 }
 
 pub(crate) fn is_hot_meal(item: Item) -> bool {
@@ -220,6 +226,14 @@ struct Pot {
     soybean_line: Option<SeedLine>,
     elapsed: u16,
     serving: Option<Item>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cane_juice: bool,
+    #[serde(default, skip_serializing_if = "sugar_is_cool")]
+    sugar_cooling: u16,
+}
+
+fn sugar_is_cool(seconds: &u16) -> bool {
+    *seconds == 0
 }
 
 impl Pot {
@@ -245,7 +259,13 @@ impl Pot {
     }
 
     fn recipe(self, boil_minimum: u8) -> Option<(Option<Item>, u16)> {
-        if self.water.is_empty() || self.serving.is_some() {
+        if self.serving.is_some() {
+            return None;
+        }
+        if self.cane_juice {
+            return Some((Some(Item::RawSugar), CANE_REDUCTION_SECONDS));
+        }
+        if self.water.is_empty() {
             return None;
         }
         if self.ingredients == [None; 2] && self.water.amount >= boil_minimum && !self.water.boiled
@@ -264,6 +284,9 @@ impl Pot {
 
     fn add_ingredient(&mut self, stack: Stack) -> Result<(), &'static str> {
         let item = stack.item;
+        if self.cane_juice {
+            return Err("先把蔗汁收浓或倒回杯中");
+        }
         if self.serving.is_some() {
             return Err("Serve the cooked food first");
         }
@@ -296,12 +319,20 @@ impl Pot {
     }
 
     fn empty(self) -> bool {
-        self.water.is_empty() && self.ingredients == [None; 2] && self.serving.is_none()
+        self.water.is_empty()
+            && self.ingredients == [None; 2]
+            && self.serving.is_none()
+            && !self.cane_juice
     }
 
     fn valid(self, capacity: u8, boil_minimum: u8) -> bool {
         self.water.valid(capacity)
             && Self::accepts(self.ingredients)
+            && (!self.cane_juice
+                || self.water.is_empty() && self.ingredients == [None; 2] && self.serving.is_none())
+            && (self.sugar_cooling == 0
+                || self.serving == Some(Item::RawSugar) && self.sugar_cooling <= SUGAR_COOL_SECONDS)
+            && (self.serving != Some(Item::RawSugar) || self.water.is_empty())
             && self.soybean_line.is_none_or(|line| {
                 line.valid()
                     && line.crop == CropKind::Soybean
@@ -310,7 +341,11 @@ impl Pot {
             && self.serving.is_none_or(|item| {
                 matches!(
                     item,
-                    Item::Porridge | Item::RicePorridge | Item::SoyPorridge | Item::FishStew
+                    Item::Porridge
+                        | Item::RicePorridge
+                        | Item::SoyPorridge
+                        | Item::FishStew
+                        | Item::RawSugar
                 )
             })
             && (self.serving.is_none() || self.ingredients == [None; 2])
@@ -353,6 +388,7 @@ pub enum CampRackDisplay {
 pub(crate) enum CampCompletion {
     Water,
     Food,
+    Reduction,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -500,6 +536,9 @@ impl Campfire {
 
     pub(crate) fn pot_meal(&self) -> Option<Item> {
         let pot = self.pot?;
+        if pot.cane_juice {
+            return Some(Item::CaneJuiceCup);
+        }
         pot.serving.or_else(|| pot.recipe(self.boil_minimum())?.0)
     }
 
@@ -552,7 +591,9 @@ impl Campfire {
         let smoke = self.lit.then_some(CampVapor::Smoke { mounted: self.rack });
         let steam = if self.lit || self.steam_until.is_some_and(|until| tick < until) {
             if self.pot.is_some_and(|pot| {
-                pot.serving.is_some() || (!pot.water.is_empty() && pot.water.boiled)
+                pot.sugar_cooling != 0
+                    || pot.serving.is_some_and(is_hot_meal)
+                    || (!pot.water.is_empty() && pot.water.boiled)
             }) {
                 Some(CampVapor::PotSteam)
             } else if self
@@ -569,7 +610,14 @@ impl Campfire {
         [smoke, steam]
     }
 
+    pub(crate) fn needs_time(&self) -> bool {
+        self.lit || self.pot.is_some_and(|pot| pot.sugar_cooling != 0)
+    }
+
     pub fn tick_second(&mut self, raining: bool) -> Option<CampCompletion> {
+        if let Some(pot) = &mut self.pot {
+            pot.sugar_cooling = pot.sugar_cooling.saturating_sub(1);
+        }
         if !self.lit {
             return None;
         }
@@ -608,6 +656,13 @@ impl Campfire {
         {
             pot.elapsed += 1;
             if pot.elapsed == duration {
+                if pot.cane_juice {
+                    pot.cane_juice = false;
+                    pot.serving = serving;
+                    pot.elapsed = 0;
+                    pot.sugar_cooling = SUGAR_COOL_SECONDS;
+                    return Some(CampCompletion::Reduction);
+                }
                 if serving.is_some() {
                     pot.ingredients = [None; 2];
                     pot.soybean_line = None;
@@ -629,16 +684,23 @@ impl Campfire {
     }
 
     pub(crate) fn cooking_progress(&self, second_fraction: f32) -> Option<f32> {
-        let (elapsed, duration) = if let Some(cook) = self.direct {
+        let (elapsed, duration, advancing) = if let Some(cook) = self.direct {
             if cook.needs_water() {
                 return None;
             }
-            (cook.elapsed, DirectCook::recipe(cook.input)?.1)
+            (cook.elapsed, DirectCook::recipe(cook.input)?.1, self.lit)
         } else {
             let pot = self.pot?;
-            (pot.elapsed, pot.recipe(self.boil_minimum())?.1)
+            let total = CANE_REDUCTION_SECONDS + SUGAR_COOL_SECONDS;
+            if pot.sugar_cooling != 0 {
+                (total - pot.sugar_cooling, total, true)
+            } else if pot.cane_juice {
+                (pot.elapsed, total, self.lit)
+            } else {
+                (pot.elapsed, pot.recipe(self.boil_minimum())?.1, self.lit)
+            }
         };
-        let extra = if self.lit && elapsed < duration {
+        let extra = if advancing && elapsed < duration {
             second_fraction.clamp(0.0, 1.0)
         } else {
             0.0
@@ -785,7 +847,19 @@ impl Campfire {
         let capacity = self.pot_capacity();
         let pot = self.pot.as_mut().expect("mounted pot");
         match stack.item {
-            item if WATER_CUPS.contains(&item) && pot.serving.is_none() => {
+            Item::CaneJuiceCup => {
+                if !pot.empty() {
+                    return Err("请先清空陶锅");
+                }
+                pot.cane_juice = true;
+                Ok((Replace(Stack::new(Item::Cup, 1)), "蔗汁已倒入陶锅"))
+            }
+            Item::Cup if pot.cane_juice => {
+                pot.cane_juice = false;
+                pot.elapsed = 0;
+                Ok((Replace(Stack::new(Item::CaneJuiceCup, 1)), "蔗汁已盛回木杯"))
+            }
+            item if WATER_CUPS.contains(&item) && pot.serving.is_none() && !pot.cane_juice => {
                 pot.water.fill(stack.item, capacity, true)?;
                 pot.elapsed = 0;
                 Ok((Replace(Stack::new(Item::Cup, 1)), "Water poured into pot"))
@@ -809,7 +883,7 @@ impl Campfire {
                 };
                 Ok((Replace(stack.with_water(water)), label))
             }
-            Item::WoodenBucket if pot.serving.is_none() => {
+            Item::WoodenBucket if pot.serving.is_none() && !pot.cane_juice => {
                 let stock = stack.bucket_water();
                 let portions =
                     (stock / BUCKET_POINTS_PER_CUP).min(capacity.saturating_sub(pot.water.amount));
@@ -828,6 +902,9 @@ impl Campfire {
                 ))
             }
             Item::Bowl => {
+                if pot.serving == Some(Item::RawSugar) {
+                    return Err("粗糖冷却后用空手取");
+                }
                 let serving = pot.serving.take().ok_or("The pot has no ready meal")?;
                 Ok((Replace(Stack::new(serving, 1)), "Meal served"))
             }
@@ -860,6 +937,13 @@ impl Campfire {
             ));
         }
         if let Some(pot) = &mut self.pot {
+            if pot.serving == Some(Item::RawSugar) {
+                if pot.sugar_cooling != 0 {
+                    return Err("粗糖正在冷却");
+                }
+                pot.serving = Option::None;
+                return Ok((Take(Stack::new(Item::RawSugar, 1)), "已取出粗糖"));
+            }
             if let Some(item) = pot.ingredients.iter_mut().rev().find_map(Option::take) {
                 pot.elapsed = 0;
                 let ingredient = pot.ingredient_stack(item);
@@ -960,12 +1044,24 @@ impl Campfire {
         let progress = self.cooking_progress(0.0);
         let mut detail = None;
         if let Some(pot) = self.pot {
-            contents[2] = pot.water.stack();
+            contents[2] = if pot.cane_juice {
+                Some(Stack::new(Item::CaneJuiceCup, 1))
+            } else {
+                pot.water.stack()
+            };
             for (slot, ingredient) in contents[3..5].iter_mut().zip(pot.ingredients) {
                 *slot = ingredient.map(|item| pot.ingredient_stack(item));
             }
             contents[5] = pot.serving.map(|item| Stack::new(item, 1));
-            if pot.serving.is_some() {
+            if pot.cane_juice {
+                detail = Some("正在收浓蔗汁");
+            } else if pot.serving == Some(Item::RawSugar) {
+                detail = Some(if pot.sugar_cooling == 0 {
+                    "粗糖可用空手取出"
+                } else {
+                    "粗糖正在冷却"
+                });
+            } else if pot.serving.is_some() {
                 detail = Some("Meal ready");
             }
         } else if let Some(cook) = self.direct {
@@ -1193,6 +1289,23 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     );
     bag.note = "持水袋向锅或罐逐份取水，也可在岸边装生水。左右手分持木杯和水袋时可互倒。每次饮用只扣一杯，生水与熟水分装。";
     entries.push(bag);
+    let mut sugar = Entry::from_rule(
+        Processing,
+        "熬蔗汁成粗糖",
+        SOURCE,
+        vec![
+            Part::options(Station, &[Item::CookingRack, Item::StoneStove], 1),
+            Part::one(Station, Item::CeramicPot, 1),
+            Part::options(Fuel, CAMP_FUEL, 0),
+            Part::one(Input, Item::CaneJuiceCup, 1),
+            Part::one(Returned, Item::Cup, 1),
+            Part::one(Product, Item::RawSugar, 1),
+        ],
+    );
+    sugar.camp_stations = &[CampStation::Pot];
+    sugar.ticks = Some((CANE_REDUCTION_SECONDS + SUGAR_COOL_SECONDS) * 20);
+    sugar.note = "把一杯蔗汁倒进空陶锅，木杯当场返还。火灭后停止熬煮，复火后继续。收浓后等粗糖冷却，再空手领取。";
+    entries.push(sugar);
 }
 
 #[cfg(test)]

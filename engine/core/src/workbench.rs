@@ -23,6 +23,8 @@ pub enum CraftingStation {
     WaterThresher(BlockPosition),
     TimberMachine(BlockPosition),
     Kitchen(BlockPosition),
+    Loom(BlockPosition),
+    WoodenPress(BlockPosition, bool),
     Chest(BlockPosition),
     WoodenBox(BlockPosition),
     GrainCabinet(BlockPosition),
@@ -48,7 +50,9 @@ impl CraftingStation {
                 crate::kitchen::Kitchen::from_part(at, state)
                     .map(|table| Self::Kitchen(table.anchor))
             }
-            _ => None,
+            crate::content::WOODEN_LOOM..=crate::content::WOODEN_LOOM_WEST => Some(Self::Loom(at)),
+            state => crate::content::wooden_press_filter(state)
+                .map(|filtered| Self::WoodenPress(at, filtered)),
         }
     }
 
@@ -62,7 +66,9 @@ impl CraftingStation {
             | Self::WaterMill(at)
             | Self::WaterThresher(at)
             | Self::TimberMachine(at)
-            | Self::Kitchen(at) => Some(at),
+            | Self::Kitchen(at)
+            | Self::Loom(at)
+            | Self::WoodenPress(at, _) => Some(at),
             _ => None,
         }
     }
@@ -125,7 +131,10 @@ impl CraftingStation {
     }
 
     pub fn has_grid_slot(self, index: usize) -> bool {
-        if matches!(self, Self::BreedingTable(_)) {
+        if matches!(
+            self,
+            Self::BreedingTable(_) | Self::Loom(_) | Self::WoodenPress(_, _)
+        ) {
             index < 2
         } else {
             index % 3 < self.edge() && index / 3 < self.edge()
@@ -138,7 +147,7 @@ impl CraftingStation {
             | Self::WaterMill(_)
             | Self::TimberMachine(_)
             | Self::WaterThresher(_) => 1,
-            Self::Player | Self::BreedingTable(_) => 2,
+            Self::Player | Self::BreedingTable(_) | Self::Loom(_) | Self::WoodenPress(_, _) => 2,
             Self::Table(_) | Self::AdvancedTable(_) | Self::FarmTable(_) | Self::Kitchen(_) => 3,
             Self::Chest(_)
             | Self::WoodenBox(_)
@@ -270,6 +279,10 @@ pub struct BenchWork {
     kitchen: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     crossing_parents: Option<[SeedLine; 2]>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    loom: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    press_filter: Option<bool>,
 }
 
 fn zero_drive(remainder: &u8) -> bool {
@@ -296,7 +309,10 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::BrickMold => 120,
         Item::KitchenTable => 100,
         Item::WetJar => 100,
-        Item::WetPot | Item::FiberPaper => 160,
+        Item::WetPot | Item::FiberPaper | Item::WoodenPress => 160,
+        Item::HandSpindle | Item::FilterCloth => 40,
+        Item::CottonThread => 80,
+        Item::CottonCloth | Item::CaneJuiceCup | Item::WoodenLoom => 120,
         _ => 60,
     }
 }
@@ -313,6 +329,10 @@ impl BenchWork {
             Some(at) if self.water_thresher => CraftingStation::WaterThresher(at),
             Some(at) if self.timber_machine => CraftingStation::TimberMachine(at),
             Some(at) if self.kitchen => CraftingStation::Kitchen(at),
+            Some(at) if self.loom => CraftingStation::Loom(at),
+            Some(at) if let Some(filtered) = self.press_filter => {
+                CraftingStation::WoodenPress(at, filtered)
+            }
             Some(at) => CraftingStation::Table(at),
         }
     }
@@ -345,10 +365,14 @@ impl BenchWork {
         inputs.timber_order = crafting.timber_order;
         inputs.grid = std::mem::take(&mut crafting.grid);
         let timber_machine = matches!(station, CraftingStation::TimberMachine(_));
+        let press_filter = match station {
+            CraftingStation::WoodenPress(_, filtered) => Some(filtered),
+            _ => None,
+        };
         let secondary_result = if timber_machine {
             inputs.timber_product().and_then(|(_, bark)| bark)
         } else {
-            None
+            (press_filter == Some(true)).then_some(Stack::new(Item::CaneFiber, 1))
         };
         let thresh_result = inputs
             .thresh_product()
@@ -387,6 +411,8 @@ impl BenchWork {
             thresh_result,
             kitchen: matches!(station, CraftingStation::Kitchen(_)),
             crossing_parents,
+            loom: matches!(station, CraftingStation::Loom(_)),
+            press_filter,
         })
     }
 
@@ -646,6 +672,8 @@ impl BenchWork {
             self.timber_machine,
             self.water_thresher,
             self.crossing_parents.is_some(),
+            self.loom,
+            self.press_filter.is_some(),
         ]
         .into_iter()
         .filter(|&typed| typed)
@@ -658,7 +686,9 @@ impl BenchWork {
                     || self.water_mill
                     || self.timber_machine
                     || self.water_thresher
-                    || self.crossing_parents.is_some()))
+                    || self.crossing_parents.is_some()
+                    || self.loom
+                    || self.press_filter.is_some()))
             && self.crossing_parents.is_none_or(|[first, second]| {
                 first.valid()
                     && second.valid()
@@ -685,9 +715,16 @@ impl BenchWork {
                     && self.byproduct_count.is_multiple_of(seeds.count)
                     && self.byproduct_count / seeds.count <= Item::LongStraw.capacity()
             })
-            && self
-                .secondary_result
-                .is_none_or(|stack| self.timber_machine && stack.valid())
+            && match self.press_filter {
+                Some(filtered) => {
+                    self.result == CANE_PRESS_RECIPE.output
+                        && self.secondary_result
+                            == filtered.then_some(Stack::new(Item::CaneFiber, 1))
+                }
+                None => self
+                    .secondary_result
+                    .is_none_or(|stack| self.timber_machine && stack.valid()),
+            }
             && self.inputs.is_stone_age()
             && self.inputs.valid()
             && self.result.valid()
@@ -852,6 +889,16 @@ impl ShapelessRecipe {
 
 const WOODEN_WATER_CUP: Ingredient = Ingredient::Any(&[Item::WaterCup, Item::BoiledWaterCup]);
 
+const LOOM_RECIPE: ShapelessRecipe = ShapelessRecipe {
+    ingredients: &[Ingredient::One(Item::CottonThread); 2],
+    output: Stack::new(Item::CottonCloth, 1),
+};
+
+const CANE_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
+    ingredients: &[Ingredient::One(Item::SugarCane), Ingredient::One(Item::Cup)],
+    output: Stack::new(Item::CaneJuiceCup, 1),
+};
+
 const T0_SHAPELESS: &[ShapelessRecipe] = {
     use Ingredient::One;
     use Item::*;
@@ -865,8 +912,28 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: Stack::seeds(SeedLine::standard(CropKind::Cotton), 2),
         },
         ShapelessRecipe {
-            ingredients: &[One(SugarCane), One(StoneHammer), WOODEN_WATER_CUP],
+            ingredients: &[
+                Ingredient::Any(&[SugarCane, CaneFiber]),
+                One(StoneHammer),
+                WOODEN_WATER_CUP,
+            ],
             output: Stack::new(FiberPaper, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(Stick), One(Pebble), One(Lumber)],
+            output: Stack::new(HandSpindle, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(CottonLint), One(HandSpindle)],
+            output: Stack::new(CottonThread, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(CottonCloth), One(StoneKnife)],
+            output: Stack::new(FilterCloth, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(Strawberry), One(RawSugar)],
+            output: Stack::new(SugaredStrawberries, 1),
         },
         ShapelessRecipe {
             ingredients: &[One(Stick), One(Charcoal)],
@@ -989,6 +1056,13 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
 ];
 
 const T0_PATTERNS: &[GridRecipe] = &[
+    sample(&[b"p|p", b"& &", b"p p"], Item::Lumber, Item::WoodenLoom, 1),
+    sample(
+        &[b"ppp", b" | ", b"p&p"],
+        Item::Lumber,
+        Item::WoodenPress,
+        1,
+    ),
     sample(&[b"##", b"#&", b" |"], Item::Pebble, Item::StoneAxe, 1),
     sample(&[b"###", b" & ", b" | "], Item::Pebble, Item::StonePick, 1),
     sample(
@@ -1248,7 +1322,11 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 );
             }
             entry.note = if rule.output.item == Item::FiberPaper {
-                "在高级工作台用石锤捣湿蔗纤维并压成一张纸。完工耗一点工具耐久，空杯留在原格。"
+                "用甘蔗茎段或滤出的蔗渣打浆均可。完工耗一点石锤耐久，空杯留在原格。"
+            } else if rule.output.item == Item::CottonThread {
+                "一份棉絮纺成一股棉线。纺锭保留，完工耗一点耐久。"
+            } else if rule.output.item == Item::FilterCloth {
+                "剪裁一块棉布。手持滤布右键装进空闲木榨，蹲下空手右键可拆。"
             } else if let Some(kind) = rule.output.brick_kind() {
                 match kind {
                     crate::brickwork::BrickKind::Common => {
@@ -1271,6 +1349,52 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             };
             entries.push(entry);
         }
+        for (rule, station, title, note) in [
+            (
+                &LOOM_RECIPE,
+                Item::WoodenLoom,
+                "织棉布",
+                "木织机两格各放一股棉线，开工后领取棉布。",
+            ),
+            (
+                &CANE_PRESS_RECIPE,
+                Item::WoodenPress,
+                "手压甘蔗",
+                "把蔗段和空木杯放进木榨并开工。装上滤布后，同批还能收回蔗渣抄纸。",
+            ),
+        ] {
+            let mut cells = [None; 9];
+            for (cell, ingredient) in cells.iter_mut().zip(rule.ingredients) {
+                *cell = Some(*ingredient);
+            }
+            let mut entry = guide::grid_entry(
+                title,
+                Grid { cells, edge: 2 },
+                rule.output,
+                Some(station),
+                Some(work_ticks(rule.output.item)),
+            );
+            entry.note = note;
+            entries.push(entry);
+        }
+        use guide::{Method::Processing, Part, Role::*};
+        let mut filtered = Entry::from_rule(
+            Processing,
+            "滤取蔗渣",
+            "workbench.rs",
+            vec![
+                Part::one(Station, Item::WoodenPress, 1),
+                Part::one(Tool, Item::FilterCloth, 1),
+                Part::one(Input, Item::SugarCane, 1),
+                Part::one(Input, Item::Cup, 1),
+                Part::one(Product, Item::CaneJuiceCup, 1),
+                Part::one(Product, Item::CaneFiber, 1),
+            ],
+        );
+        filtered.note =
+            "对空闲木榨安装滤布，再投入甘蔗茎段和空杯。产物同时领出，布可拆回反复使用。";
+        filtered.ticks = Some(work_ticks(Item::CaneJuiceCup));
+        entries.push(filtered);
         let mut cells = [None; 9];
         cells[0] = Some(Ingredient::One(Item::Wheat));
         entries.push(guide::grid_entry(
@@ -1555,6 +1679,14 @@ impl CraftingInventory {
         }
         if min[0] == 3 {
             return None;
+        }
+        if let Some(recipe) = match station {
+            CraftingStation::Loom(_) => Some(&LOOM_RECIPE),
+            CraftingStation::WoodenPress(_, _) => Some(&CANE_PRESS_RECIPE),
+            _ => None,
+        } {
+            return (self.stone_age && recipe.matches(&self.grid, occupied))
+                .then_some(recipe.output);
         }
         let width = max[0] - min[0] + 1;
         let height = max[1] - min[1] + 1;
@@ -2177,6 +2309,8 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
             | (Item::Pebble | Item::BrickMud, Item::StoneHammer)
             | (Item::StoneWaymarker | Item::BrickMold, Item::StoneChisel)
             | (Item::FiberPaper, Item::StoneHammer)
+            | (Item::CottonThread, Item::HandSpindle)
+            | (Item::FilterCloth, Item::StoneKnife)
     )
 }
 

@@ -310,8 +310,22 @@ pub const BREEDING_TABLE_RECORDING: BlockState = BREEDING_TABLE + 4;
 pub const BREEDING_TABLE_RECORDING_WEST: BlockState = BREEDING_TABLE_RECORDING + 3;
 pub const BREEDING_TABLE_PART: BlockState = BREEDING_TABLE_RECORDING + 4;
 pub const BREEDING_TABLE_PART_WEST: BlockState = BREEDING_TABLE_PART + 3;
+pub const WOODEN_LOOM: BlockState = BREEDING_TABLE_PART_WEST + 1;
+pub const WOODEN_LOOM_WEST: BlockState = WOODEN_LOOM + 3;
+pub const WOODEN_PRESS: BlockState = WOODEN_LOOM_WEST + 1;
+pub const WOODEN_PRESS_WEST: BlockState = WOODEN_PRESS + 3;
+pub const WOODEN_PRESS_FILTERED: BlockState = WOODEN_PRESS_WEST + 1;
+pub const WOODEN_PRESS_FILTERED_WEST: BlockState = WOODEN_PRESS_FILTERED + 3;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == BREEDING_TABLE_PART_WEST);
+const _: () = assert!(WOODEN_PRESS_FILTERED_WEST == LAST_BLOCK);
+
+pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
+    match state {
+        WOODEN_PRESS..=WOODEN_PRESS_WEST => Some(false),
+        WOODEN_PRESS_FILTERED..=WOODEN_PRESS_FILTERED_WEST => Some(true),
+        _ => None,
+    }
+}
 
 pub const fn is_stone_stove(state: BlockState) -> bool {
     matches!(state, STONE_STOVE..=STOVE_LAST)
@@ -378,6 +392,9 @@ pub const fn oriented_farm_model(state: BlockState) -> Option<BlockState> {
             COMPOST_BIN => Some(COMPOST_BIN),
             WATER_MIXER..=WATER_MIXER_WEST => Some(WATER_MIXER),
             FERTILIZER_VAT => Some(FERTILIZER_VAT),
+            WOODEN_LOOM..=WOODEN_LOOM_WEST => Some(WOODEN_LOOM),
+            WOODEN_PRESS..=WOODEN_PRESS_WEST => Some(WOODEN_PRESS),
+            WOODEN_PRESS_FILTERED..=WOODEN_PRESS_FILTERED_WEST => Some(WOODEN_PRESS_FILTERED),
             _ => None,
         }
     }
@@ -954,6 +971,18 @@ const NAMES: &[&str] = &[
     "sandbox:breeding_table_part_east",
     "sandbox:breeding_table_part_south",
     "sandbox:breeding_table_part_west",
+    "sandbox:wooden_loom",
+    "sandbox:wooden_loom_east",
+    "sandbox:wooden_loom_south",
+    "sandbox:wooden_loom_west",
+    "sandbox:wooden_press",
+    "sandbox:wooden_press_east",
+    "sandbox:wooden_press_south",
+    "sandbox:wooden_press_west",
+    "sandbox:wooden_press_filtered",
+    "sandbox:wooden_press_filtered_east",
+    "sandbox:wooden_press_filtered_south",
+    "sandbox:wooden_press_filtered_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1638,6 +1667,16 @@ items! {
     FiberPaper => ("sandbox:paper", Material),
     WritingStylus => ("sandbox:writing_stylus", Tool),
     PaperAndPen => ("sandbox:paper_and_pen", Tool),
+    HandSpindle => ("sandbox:hand_spindle", Tool),
+    CottonThread => ("sandbox:cotton_thread", Material),
+    CottonCloth => ("sandbox:cotton_cloth", Material),
+    FilterCloth => ("sandbox:filter_cloth", Tool),
+    WoodenLoom => ("sandbox:wooden_loom", Workstation),
+    WoodenPress => ("sandbox:wooden_press", Workstation),
+    CaneJuiceCup => ("sandbox:cane_juice_cup", Material),
+    CaneFiber => ("sandbox:cane_fiber", Material),
+    RawSugar => ("sandbox:raw_sugar", Material),
+    SugaredStrawberries => ("sandbox:sugared_strawberries", Food),
 }
 
 impl Item {
@@ -1870,6 +1909,16 @@ impl Item {
             Self::FiberPaper => "Fiber paper",
             Self::WritingStylus => "Charcoal stylus",
             Self::PaperAndPen => "Paper and pen",
+            Self::HandSpindle => "Hand spindle",
+            Self::CottonThread => "Cotton thread",
+            Self::CottonCloth => "Cotton cloth",
+            Self::FilterCloth => "Filter cloth",
+            Self::WoodenLoom => "Wooden loom",
+            Self::WoodenPress => "Wooden press",
+            Self::CaneJuiceCup => "Cup of cane juice",
+            Self::CaneFiber => "Pressed cane fiber",
+            Self::RawSugar => "Raw cane sugar",
+            Self::SugaredStrawberries => "Sugared strawberries",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -2013,6 +2062,8 @@ impl Item {
             Self::WaterMill => Some(WATER_MILL),
             Self::WaterThresher => Some(WATER_THRESHER),
             Self::BreedingTable => Some(BREEDING_TABLE),
+            Self::WoodenLoom => Some(WOODEN_LOOM),
+            Self::WoodenPress => Some(WOODEN_PRESS),
             Self::WoodenWaterTank => Some(WOODEN_WATER_TANK),
             Self::WoodenFlume => Some(WOODEN_FLUME),
             Self::WoodenWaterPipe => Some(WOODEN_WATER_PIPE),
@@ -2116,7 +2167,7 @@ impl Item {
             Self::Igniter => Some(64),
             Self::CrudeStoneTool => Some(24),
             Self::StoneKnife | Self::StoneFishingSpear | Self::StoneChisel => Some(32),
-            Self::StoneHammer | Self::ButcherKnife => Some(48),
+            Self::StoneHammer | Self::ButcherKnife | Self::HandSpindle => Some(48),
             Self::StoneScythe => Some(96),
             Self::FireDrill => Some(8),
             Self::Shears => Some(238),

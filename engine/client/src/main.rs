@@ -2836,6 +2836,10 @@ impl App {
             state if engine_core::content::is_water_mill(state) => Item::WaterMill,
             state if engine_core::content::is_water_thresher(state) => Item::WaterThresher,
             state if engine_core::farmstead::breeding::is_part(state) => Item::BreedingTable,
+            engine_core::content::WOODEN_LOOM => Item::WoodenLoom,
+            engine_core::content::WOODEN_PRESS | engine_core::content::WOODEN_PRESS_FILTERED => {
+                Item::WoodenPress
+            }
             state if engine_core::farmstead::timber::is_part(state) => Item::WoodTimberMachine,
             WOODEN_WATER_TANK => Item::WoodenWaterTank,
             WOODEN_FLUME => Item::WoodenFlume,
@@ -2997,6 +3001,8 @@ impl App {
             CraftingStation::WaterMill(_) => Some(Item::WaterMill),
             CraftingStation::WaterThresher(_) => Some(Item::WaterThresher),
             CraftingStation::BreedingTable(_) => Some(Item::BreedingTable),
+            CraftingStation::Loom(_) => Some(Item::WoodenLoom),
+            CraftingStation::WoodenPress(_, _) => Some(Item::WoodenPress),
             CraftingStation::TimberMachine(_) => Some(Item::WoodTimberMachine),
             CraftingStation::Kitchen(_) => Some(Item::KitchenTable),
             _ => None,
@@ -3297,6 +3303,20 @@ impl App {
                 }
             }
             return;
+        }
+        if stone_age
+            && let Some(filtered) = block.and_then(engine_core::content::wooden_press_filter)
+        {
+            let hand = match (main, off) {
+                (None, _) if filtered && sneaking => Some(Hand::Main),
+                (Some(Item::FilterCloth), _) => Some(Hand::Main),
+                (None, Some(Item::FilterCloth)) => Some(Hand::Off),
+                _ => None,
+            };
+            if let Some(hand) = hand {
+                self.queue_held(hand, HeldUse::Interact);
+                return;
+            }
         }
         let usable = self.held_stacks().map(|stack| {
             let stack = stack?;
@@ -4382,6 +4402,8 @@ fn choose_use(
                     ..=engine_core::content::ADVANCED_WORKBENCH_WEST
                 | engine_core::content::WATER_MILL..=engine_core::content::WATER_MILL_Z
                 | engine_core::content::WATER_THRESHER..=engine_core::content::WATER_THRESHER_Z
+                | engine_core::content::WOODEN_LOOM
+                    ..=engine_core::content::WOODEN_PRESS_FILTERED_WEST
                 | engine_core::content::WOOD_TIMBER_MACHINE
                     ..=engine_core::content::WOOD_TIMBER_MACHINE_PART_WEST
                 | OUTPUT_BIN

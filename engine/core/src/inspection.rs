@@ -458,6 +458,13 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             }
         }
     }
+    if let Some(filtered) = content::wooden_press_filter(state) {
+        view.text(if filtered {
+            "已装滤布，压蔗可留下蔗渣"
+        } else {
+            "手持滤布右键可装入"
+        });
+    }
     if let Some(next) = crate::farmstead::irrigation::toggled_valve(state) {
         if expanded && let Some(mode) = mode {
             let ratio = mode.fertilizer_ratio(at);

@@ -61,6 +61,7 @@ impl Voxel for Cell {
                 | content::LARGE_KILN_CORE..=content::LARGE_KILN_CORE_LAST
                 | content::BRICK_MOLD..=content::BRICK_DRYER_CORE_LAST
                 | content::BREEDING_TABLE..=content::BREEDING_TABLE_PART_WEST
+                | content::WOODEN_LOOM..=content::WOODEN_PRESS_FILTERED_WEST
                 | FIRE
                 | WILD_GRASS
                 | FERN
@@ -1440,6 +1441,9 @@ fn add_special_geometry(
                             static AXLE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static MILL: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static THRESHER: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static LOOM: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static PRESS: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static FILTERED_PRESS: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static TANK: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static FLUME: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static PIPE: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -1462,6 +1466,9 @@ fn add_special_geometry(
                                 content::SHORT_AXLE => &AXLE,
                                 content::WATER_MILL => &MILL,
                                 content::WATER_THRESHER => &THRESHER,
+                                content::WOODEN_LOOM => &LOOM,
+                                content::WOODEN_PRESS => &PRESS,
+                                content::WOODEN_PRESS_FILTERED => &FILTERED_PRESS,
                                 content::WOODEN_WATER_TANK => &TANK,
                                 content::WOODEN_FLUME => &FLUME,
                                 content::WOODEN_WATER_PIPE => &PIPE,
@@ -4458,7 +4465,7 @@ fn campfire_geometry(
     if state >= content::CAMPFIRE_POT {
         place_imported_model(vertices, base, state, cooking_pot_model());
     }
-    let meal_layer = meal.and_then(crate::materials::meal_surface_layer);
+    let meal_layer = meal.and_then(crate::materials::pot_surface_layer);
     let water_height = match state {
         // The imported pot floor ends at 7/16; leave the first portion above it.
         content::CAMPFIRE_POT_ONE | content::CAMPFIRE_POT_ONE_LIT => Some(7.5 / 16.0),

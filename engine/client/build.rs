@@ -46,6 +46,9 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::WATER_THRESHER,
     engine_core::content::BREEDING_TABLE,
     engine_core::content::BREEDING_TABLE_RECORDING,
+    engine_core::content::WOODEN_LOOM,
+    engine_core::content::WOODEN_PRESS,
+    engine_core::content::WOODEN_PRESS_FILTERED,
     engine_core::content::WOOD_TIMBER_MACHINE,
     engine_core::content::WOODEN_WATER_JUNCTION,
     engine_core::content::WIDE_WATER_PIPE,
@@ -152,6 +155,16 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::FiberPaper,
     Item::WritingStylus,
     Item::PaperAndPen,
+    Item::HandSpindle,
+    Item::CottonThread,
+    Item::CottonCloth,
+    Item::FilterCloth,
+    Item::WoodenLoom,
+    Item::WoodenPress,
+    Item::CaneJuiceCup,
+    Item::CaneFiber,
+    Item::RawSugar,
+    Item::SugaredStrawberries,
     Item::WoodenWheelHub,
     Item::WoodTimberMachine,
     Item::WoodenWaterJunction,
@@ -346,8 +359,8 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         }
         if let Some(surface) = &binding.meal_surface {
             let checked = item
-                .filter(|&candidate| engine_core::pot_meal_items().any(|meal| meal == candidate))
-                .ok_or_else(|| "id does not name a pot recipe output".to_owned())
+                .filter(|&candidate| engine_core::pot_surface_items().any(|item| item == candidate))
+                .ok_or_else(|| "id does not name a pot content".to_owned())
                 .and_then(|item| Ok((item, texture_pixels(&asset_bytes(root, surface)?)?)));
             record(
                 id,
@@ -448,7 +461,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         .chain([CropKind::Potato, CropKind::Carrot])
         .filter(|crop| crop.planting_item() == Item::Seeds)
         .map(|crop| (crop.produce().id(), "seed_icon"));
-    let meals = engine_core::pot_meal_items().map(|meal| (meal.id(), "meal_surface"));
+    let meals = engine_core::pot_surface_items().map(|item| (item.id(), "meal_surface"));
     for (id, role) in cutting_board
         .into_iter()
         .chain(placed_cups)

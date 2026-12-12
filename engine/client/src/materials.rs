@@ -205,6 +205,18 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::FiberPaper, "paper", [221, 213, 182]),
     (Item::WritingStylus, "writing_stylus", [128, 89, 53]),
     (Item::PaperAndPen, "paper_and_pen", [200, 178, 139]),
+    (Item::HandSpindle, "hand_spindle", [170, 136, 85]),
+    (Item::CottonThread, "cotton_thread", [237, 224, 189]),
+    (Item::CottonCloth, "cotton_cloth", [217, 204, 178]),
+    (Item::FilterCloth, "filter_cloth", [212, 206, 179]),
+    (Item::CaneJuiceCup, "cane_juice_cup", [165, 160, 91]),
+    (Item::CaneFiber, "cane_fiber", [186, 159, 102]),
+    (Item::RawSugar, "raw_sugar", [190, 138, 66]),
+    (
+        Item::SugaredStrawberries,
+        "sugared_strawberries",
+        [218, 82, 78],
+    ),
 ];
 const CROP_START: u32 = ITEM_START + ITEM_TILES.len() as u32;
 const IGNITER_PIXELS: [&[u8; 16]; 16] = [
@@ -703,6 +715,14 @@ pub(crate) fn meal_surface_layer(item: Item) -> Option<u32> {
         .iter()
         .position(|&(meal, _)| meal == item)
         .map(|index| MEAL_SURFACE_START + index as u32)
+}
+
+pub(crate) fn pot_surface_layer(item: Item) -> Option<u32> {
+    meal_surface_layer(item).or_else(|| match item {
+        Item::RawSugar => Some(face_layer(SAND, 1)),
+        Item::CaneJuiceCup => Some(face_layer(FluidKind::Water.source(), 1)),
+        _ => None,
+    })
 }
 
 pub fn seed_layer(crop: CropKind) -> u32 {
