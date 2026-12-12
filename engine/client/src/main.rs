@@ -598,6 +598,7 @@ struct WindowState {
     window: Arc<Window>,
     renderer: Renderer,
     requested_size: Option<PhysicalSize<u32>>,
+    buttons: hud::chrome::Pointer,
 }
 
 fn bounded_window_size(size: PhysicalSize<u32>) -> PhysicalSize<u32> {
@@ -639,6 +640,7 @@ impl WindowState {
             window,
             renderer,
             requested_size: None,
+            buttons: hud::chrome::Pointer::default(),
         })
     }
 
@@ -675,6 +677,13 @@ struct MeshProbe {
 enum LookupReturn {
     Handbook,
     Research(engine_core::BlockPosition),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum InventoryOverlay {
+    KilnGuide,
+    Lookup,
+    Catalog,
 }
 
 struct App {
@@ -1148,6 +1157,9 @@ impl App {
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(loaded) = &self.window {
+            loaded.buttons.paint(Instant::now(), self.cursor);
+        }
         let glyph_generation = font::begin_frame();
         let pause_world = self.pause_world_actions();
         if let Some(view) = &mut self.map_view {
@@ -1203,6 +1215,7 @@ impl App {
                         self.video,
                         pause_world,
                         &self.message,
+                        self.cursor,
                     ));
                 }
                 loaded.renderer.draw_menu(&screen)?;
@@ -1502,6 +1515,7 @@ impl App {
                 self.video,
                 pause_world,
                 notice,
+                self.cursor,
             ));
         }
         let capture_path = self
@@ -2854,6 +2868,87 @@ impl App {
         hud::pack_slot_at(size, station, cursor)
     }
 
+    fn inventory_overlay_at(
+        &self,
+        size: (u32, u32),
+        station: CraftingStation,
+        cursor: PhysicalPosition<f64>,
+    ) -> Option<InventoryOverlay> {
+        if matches!(station, CraftingStation::Kiln(_))
+            && hud::kiln_guide_hit(size, station, cursor, self.station_help)
+        {
+            return Some(InventoryOverlay::KilnGuide);
+        }
+        if self.station_help {
+            return None;
+        }
+        if self
+            .lookup
+            .panel(hud::lookup_placement(size, station))
+            .is_some_and(|panel| catalog::contains(panel, cursor))
+        {
+            Some(InventoryOverlay::Lookup)
+        } else if hud::has_catalog(station) && hud::catalog_placement(size).contains(cursor) {
+            Some(InventoryOverlay::Catalog)
+        } else {
+            None
+        }
+    }
+
+    fn click_inventory_overlay(
+        &mut self,
+        overlay: InventoryOverlay,
+        size: (u32, u32),
+        station: CraftingStation,
+        origin: PhysicalPosition<f64>,
+        cursor: PhysicalPosition<f64>,
+        right: bool,
+    ) {
+        match overlay {
+            InventoryOverlay::KilnGuide => {
+                if !right {
+                    self.station_help = !self.station_help;
+                    self.pack_press = None;
+                    self.button_sound();
+                }
+            }
+            InventoryOverlay::Lookup => {
+                self.catalog.blur();
+                if self.lookup.click(
+                    hud::lookup_placement(size, station),
+                    station,
+                    origin,
+                    cursor,
+                    right,
+                ) {
+                    self.button_sound();
+                }
+                if self.lookup.back_to_parent
+                    || (self.lookup_return.is_some() && !self.lookup.is_open())
+                {
+                    self.close_inventory();
+                } else {
+                    self.sync_text_ime();
+                }
+            }
+            InventoryOverlay::Catalog => {
+                let placement = hud::catalog_placement(size);
+                let authorized = self.can_grant_catalog();
+                if right {
+                    if let Some(item) = self.catalog.item_at(placement, authorized, cursor) {
+                        self.lookup.sync(&self.game);
+                        self.lookup.open(item, hud::lookup::Tab::Uses);
+                        self.button_sound();
+                    }
+                } else if self.catalog.click(placement, authorized, origin, cursor) {
+                    self.open_catalog_lookup();
+                    self.button_sound();
+                }
+                self.sync_text_ime();
+            }
+        }
+    }
+
     fn can_grant_catalog(&self) -> bool {
         !self.paused
             && self.pause_menu.is_none()
@@ -3044,8 +3139,11 @@ impl App {
         }
     }
 
-    fn handbook_click(&mut self) {
+    fn handbook_click(&mut self, state: ElementState, released_at: Option<PhysicalPosition<f64>>) {
         use hud::handbook::Click;
+        if state == ElementState::Released && self.handbook.release_drag() {
+            return;
+        }
         let Some((cursor, window)) = self.cursor.zip(self.window.as_ref()) else {
             return;
         };
@@ -3056,7 +3154,20 @@ impl App {
         else {
             return;
         };
-        match hud::handbook::click_at(window.renderer.size(), cursor, &self.handbook, progress) {
+        let size = window.renderer.size();
+        let target = hud::handbook::click_at(size, cursor, &self.handbook, progress);
+        if state == ElementState::Pressed {
+            if target == Click::Pan {
+                self.handbook.start_drag(cursor);
+            }
+            return;
+        }
+        if !released_at.is_some_and(|origin| {
+            hud::handbook::click_at(size, origin, &self.handbook, progress) == target
+        }) {
+            return;
+        }
+        match target {
             Click::Chapter(chapter) => self.handbook.select_chapter(chapter, progress),
             Click::Farming(hud::handbook::farming::Pick::Guide(tab)) => {
                 if !self.open_farming_lookup(tab) {
@@ -3077,11 +3188,7 @@ impl App {
             Click::Lookup(item) => self.open_pack_lookup(item, hud::lookup::Tab::Obtain),
             Click::Back => self.handbook.detail = false,
             Click::Close => self.close_handbook(),
-            Click::Pan => {
-                self.handbook.start_drag(cursor);
-                return;
-            }
-            Click::None => return,
+            Click::Pan | Click::None => return,
         }
         self.button_sound();
     }
@@ -4017,6 +4124,10 @@ impl ApplicationHandler for App {
         {
             return;
         }
+        let released_at = self
+            .window
+            .as_mut()
+            .and_then(|loaded| loaded.buttons.handle(&event, self.cursor));
         match event {
             WindowEvent::CloseRequested => {
                 self.finish_volume_drag();
@@ -4248,12 +4359,15 @@ impl ApplicationHandler for App {
                 if self.mesh.is_entering() => {}
             WindowEvent::MouseInput { state, button, .. } if self.pause_menu.is_some() => {
                 if state == ElementState::Pressed && self.capture_binding(Button::Mouse(button)) {
+                    if let Some(loaded) = &mut self.window {
+                        loaded.buttons.reset();
+                    }
                     return;
                 }
                 if button != MouseButton::Left {
                     return;
                 }
-                if state == ElementState::Released {
+                if state == ElementState::Released && self.volume_drag.is_some() {
                     self.finish_volume_drag();
                     return;
                 }
@@ -4266,7 +4380,8 @@ impl ApplicationHandler for App {
                         cursor,
                     )
                 {
-                    if menu.page == pause::Page::Audio
+                    if state == ElementState::Pressed
+                        && menu.page == pause::Page::Audio
                         && let Some(&channel) = audio::VolumeChannel::ALL.get(index)
                         && let Some(level) =
                             hud::pause_volume_at(loaded.renderer.size(), channel, cursor, false)
@@ -4275,7 +4390,16 @@ impl ApplicationHandler for App {
                         self.pause_menu = Some(menu);
                         self.set_volume(channel, level);
                         self.volume_drag = Some(channel);
-                    } else {
+                    } else if state == ElementState::Released
+                        && released_at.is_some_and(|origin| {
+                            hud::pause_hit(
+                                loaded.renderer.size(),
+                                menu,
+                                self.pause_world_actions(),
+                                origin,
+                            ) == Some((index, step))
+                        })
+                    {
                         self.pause_select(index, step);
                     }
                 }
@@ -4363,21 +4487,28 @@ impl ApplicationHandler for App {
                         .survival()
                         .is_some_and(|mode| mode.sleep_session().is_some()) =>
             {
-                if state == ElementState::Pressed
+                if state == ElementState::Released
                     && button == MouseButton::Left
+                    && let Some(origin) = released_at
                     && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
                 {
                     let size = loaded.renderer.size();
+                    let footer =
+                        hud::rest_footer_at(size, cursor) && hud::rest_footer_at(size, origin);
                     if self.rest_menu {
-                        if let Some(hours) = hud::rest_option(size, cursor) {
+                        if let Some(hours) = hud::rest_option(size, cursor)
+                            && hud::rest_option(size, origin) == Some(hours)
+                        {
                             self.button_sound();
                             self.choose_rest(hours);
-                        } else if hud::rest_footer_at(size, cursor) {
+                        } else if footer {
+                            self.button_sound();
                             self.rest_menu = false;
                             let capture = self.rest_capture.take().unwrap_or(false);
                             self.set_capture(capture);
                         }
-                    } else if hud::rest_footer_at(size, cursor) {
+                    } else if footer {
+                        self.button_sound();
                         self.press(KeyCode::Space);
                     }
                 }
@@ -4419,31 +4550,33 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } if self.handbook.open => {
                 if button == MouseButton::Left {
-                    if state == ElementState::Pressed {
-                        self.handbook_click();
-                    } else {
-                        self.handbook.release_drag();
-                    }
+                    self.handbook_click(state, released_at);
                 }
             }
             WindowEvent::MouseInput { state, button, .. }
                 if self.active_research_desk().is_some() =>
             {
-                if state == ElementState::Pressed
+                if state == ElementState::Released
                     && button == MouseButton::Left
+                    && let Some(origin) = released_at
                     && let Some(desk) = self.active_research_desk()
                     && let Some(mode) = self.game.survival()
                     && let Some((cursor, window)) = self.cursor.zip(self.window.as_ref())
-                    && let Some(action) = hud::research::Book::new(
+                {
+                    let book = hud::research::Book::new(
                         window.renderer.size(),
                         mode,
                         desk,
                         self.game.tick(),
                         self.research_navigation,
                         self.station_help,
-                    )
-                    .click(cursor)
-                {
+                    );
+                    let Some(action) = book
+                        .click(cursor)
+                        .filter(|action| book.click(origin) == Some(*action))
+                    else {
+                        return;
+                    };
                     match action {
                         hud::research::Pick::Close => self.close_inventory(),
                         hud::research::Pick::Help => {
@@ -4479,54 +4612,29 @@ impl ApplicationHandler for App {
                 }
                 let station = self.inventory.unwrap();
                 let right = button == MouseButton::Right;
-                if state == ElementState::Pressed
-                    && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
-                {
+                if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref()) {
                     let size = loaded.renderer.size();
-                    if matches!(station, CraftingStation::Kiln(_))
-                        && !right
-                        && hud::kiln_guide_hit(size, station, cursor, self.station_help)
+                    let overlay = self.inventory_overlay_at(size, station, cursor);
+                    if state == ElementState::Pressed && overlay.is_some() && !right {
+                        return;
+                    }
+                    let origin = if right {
+                        (state == ElementState::Pressed).then_some(cursor)
+                    } else {
+                        released_at
+                    };
+                    if let Some(origin) = origin
+                        && let Some(started) = self.inventory_overlay_at(size, station, origin)
                     {
-                        self.station_help = !self.station_help;
-                        self.pack_press = None;
-                        self.button_sound();
+                        if overlay == Some(started) {
+                            self.click_inventory_overlay(
+                                started, size, station, origin, cursor, right,
+                            );
+                        }
                         return;
                     }
-                    if self.station_help {
-                        return;
-                    }
-                    if self.lookup.click(
-                        hud::lookup_placement(size, station),
-                        station,
-                        cursor,
-                        right,
-                    ) {
+                    if state == ElementState::Pressed && hud::has_catalog(station) {
                         self.catalog.blur();
-                        if self.lookup.back_to_parent
-                            || (self.lookup_return.is_some() && !self.lookup.is_open())
-                        {
-                            self.close_inventory();
-                        } else {
-                            self.sync_text_ime();
-                        }
-                        return;
-                    }
-                    if hud::has_catalog(station) {
-                        let placement = hud::catalog_placement(size);
-                        let authorized = self.can_grant_catalog();
-                        if self.catalog.click(placement, authorized, cursor, !right) {
-                            if right
-                                && let Some(item) =
-                                    self.catalog.item_at(placement, authorized, cursor)
-                            {
-                                self.lookup.sync(&self.game);
-                                self.lookup.open(item, hud::lookup::Tab::Uses);
-                            } else {
-                                self.open_catalog_lookup();
-                            }
-                            self.sync_text_ime();
-                            return;
-                        }
                         self.sync_text_ime();
                     }
                 }

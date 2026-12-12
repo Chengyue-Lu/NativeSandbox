@@ -677,8 +677,8 @@ impl View {
         }
     }
 
-    pub fn release_drag(&mut self) {
-        self.drag = None;
+    pub fn release_drag(&mut self) -> bool {
+        self.drag.take().is_some()
     }
 
     pub fn drag_to(&mut self, size: (u32, u32), cursor: PhysicalPosition<f64>) {
@@ -1299,18 +1299,17 @@ fn steps(task: Task) -> &'static [&'static str] {
 
 fn button(canvas: &mut Canvas, area @ [x, y, _, h]: Rect, label: &str, active: bool) {
     let s = canvas.scale;
-    canvas.soft_rect(
+    let down = canvas.button_surface(
         area,
-        3.0 * s,
-        if active {
-            theme::SELECTED
-        } else {
-            theme::SURFACE
+        super::chrome::Button {
+            hovered: super::chrome::hovered(area),
+            selected: active,
+            ..Default::default()
         },
     );
     canvas.text(
         x + 8.0 * s,
-        y + h * 0.5 - 4.0 * s,
+        y + h * 0.5 - 4.0 * s + down,
         label,
         if active { theme::HOVER } else { TEXT },
     );

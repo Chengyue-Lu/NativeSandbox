@@ -90,7 +90,7 @@ pub(crate) struct Lookup {
     pub transfer_feedback: Option<&'static str>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Action {
     Back,
     Close,
@@ -303,6 +303,7 @@ impl Lookup {
         &mut self,
         placement: Placement,
         station: CraftingStation,
+        origin: PhysicalPosition<f64>,
         cursor: PhysicalPosition<f64>,
         alternative: bool,
     ) -> bool {
@@ -312,7 +313,13 @@ impl Lookup {
         else {
             return false;
         };
-        if let Some(action) = view.target(cursor)
+        let target = view
+            .widgets
+            .iter()
+            .find(|widget| widget.action.is_some() && contains(widget.rect, cursor))
+            .filter(|widget| contains(widget.rect, origin))
+            .and_then(|widget| widget.action);
+        if let Some(action) = target
             && (!alternative || matches!(action, Action::Item(_) | Action::Link(_, _)))
         {
             if matches!(action, Action::Toggle(_))
@@ -321,8 +328,10 @@ impl Lookup {
                 page.offset = Some(view.offset);
             }
             self.activate(action, alternative);
+            true
+        } else {
+            false
         }
-        true
     }
 
     pub fn scroll(
@@ -1704,30 +1713,16 @@ impl View {
 }
 
 fn navigation_button(canvas: &mut Canvas, rect: Rect, icon: Navigation, hovered: bool) {
-    use super::guide_theme as theme;
     let [x, y, w, h] = rect;
     let s = canvas.scale;
-    let inset = (0.6 * s).max(1.0);
-    canvas.soft_rect(
+    let down = canvas.button_surface(
         rect,
-        3.0 * s,
-        if hovered {
-            theme::COMPLETE
-        } else {
-            theme::LINE
+        super::chrome::Button {
+            hovered,
+            ..Default::default()
         },
     );
-    canvas.soft_rect(
-        [x + inset, y + inset, w - 2.0 * inset, h - 2.0 * inset],
-        2.0 * s,
-        if hovered {
-            theme::SELECTED
-        } else {
-            theme::BOARD
-        },
-    );
-
-    let center = [x + w * 0.5, y + h * 0.5];
+    let center = [x + w * 0.5, y + h * 0.5 + down];
     let tint = if hovered { ACTIVE } else { TEXT };
     let strokes: &[([f32; 2], [f32; 2])] = match icon {
         Navigation::Back => &[
@@ -1770,9 +1765,12 @@ pub(super) fn draw(
     let old = canvas.scale;
     canvas.scale = placement.scale;
     let s = placement.scale;
-    use super::guide_theme as theme;
+    use super::{
+        chrome::{Button, PANEL_GRAIN, Tone},
+        guide_theme as theme,
+    };
     let [x, y, w, h] = view.panel;
-    canvas.guide_panel([x, y, w, h], theme::PANEL, 0.075);
+    canvas.guide_panel([x, y, w, h], theme::PANEL, PANEL_GRAIN);
     canvas.rect(
         x + 1.0,
         y + 1.0,
@@ -1810,15 +1808,12 @@ pub(super) fn draw(
                 canvas.scale = s;
             }
             Face::Rule(label, selected, icon) => {
-                canvas.rect(
-                    x,
-                    y,
-                    w,
-                    h,
-                    if *selected || hovered {
-                        theme::SELECTED
-                    } else {
-                        theme::SURFACE
+                let y = y + canvas.button_surface(
+                    widget.rect,
+                    Button {
+                        hovered,
+                        selected: *selected,
+                        ..Button::default()
                     },
                 );
                 let inset = if let Some(item) = icon {
@@ -1875,28 +1870,35 @@ pub(super) fn draw(
                 }
             }
             Face::Button(label, selected) => {
-                let background = if *selected || hovered {
-                    theme::SELECTED
-                } else {
-                    theme::SURFACE
+                let state = Button {
+                    tone: if matches!(widget.action, Some(Action::FillRecipe(_))) {
+                        Tone::Primary
+                    } else {
+                        Tone::Secondary
+                    },
+                    hovered,
+                    selected: *selected,
+                    disabled: widget.action.is_none(),
+                    ..Button::default()
                 };
-                canvas.rect(x, y, w, h, background);
-                let inset = 2.0;
-                let tab_label = match widget.action {
-                    Some(Action::Tab(tab)) => {
-                        Some(format!("{label}   {}", controls.caption(tab.binding())))
-                    }
-                    _ => None,
-                };
+                let down = canvas.button_surface(widget.rect, state);
+                let mut label_width = w - 6.0 * s;
+                if let Some(Action::Tab(tab)) = widget.action {
+                    let key = controls.caption(tab.binding());
+                    let key_width = (canvas.text_width(&key) + 4.0 * s).min(w * 0.37);
+                    let key_x = x + w - key_width - 3.0 * s;
+                    canvas.recess([key_x, y + 1.5 * s + down, key_width, h - 4.0 * s], false);
+                    canvas.catalog_text(
+                        [key_x + 2.0 * s, y + 2.0 * s + down, key_width - 4.0 * s, h],
+                        &key,
+                        MUTED,
+                    );
+                    label_width -= key_width + 2.0 * s;
+                }
                 canvas.catalog_text(
-                    [
-                        x + inset * s,
-                        y + 2.0 * s,
-                        (w - (inset + 1.0) * s).max(0.0),
-                        h,
-                    ],
-                    tab_label.as_deref().unwrap_or(label),
-                    if *selected { theme::HOVER } else { TEXT },
+                    [x + 3.0 * s, y + 2.0 * s + down, label_width.max(0.0), h],
+                    label,
+                    if *selected { ACTIVE } else { state.label() },
                 );
             }
             Face::Icon(item) => {
@@ -1906,17 +1908,7 @@ pub(super) fn draw(
                 canvas.catalog_icon(widget.rect, *item);
             }
             Face::Cell(item) => {
-                canvas.rect(
-                    x,
-                    y,
-                    w,
-                    h,
-                    if hovered {
-                        theme::SELECTED
-                    } else {
-                        theme::RECESS
-                    },
-                );
+                canvas.recess(widget.rect, hovered);
                 if let Some(ingredient) = item {
                     if ingredient.count() > 1 {
                         canvas.stack_with_size(
@@ -1931,13 +1923,13 @@ pub(super) fn draw(
                 }
             }
             Face::Structure(blueprint, layer) => {
-                canvas.rect(x, y, w, h, theme::RECESS);
+                canvas.recess(widget.rect, false);
                 canvas.structure_preview(widget.rect, *blueprint, *layer);
             }
         }
     }
-    if let Some([x, y, w, h]) = view.thumb {
-        canvas.rect(x, y, w, h, MUTED);
+    if let Some(rect) = view.thumb {
+        canvas.scroll_thumb(rect);
     }
     if let Some(pos) = cursor
         && let Some(name) = view.target(pos).and_then(|action| match action {
@@ -2376,7 +2368,7 @@ mod tests {
             .unwrap()
             .rect;
         let cursor = PhysicalPosition::new(f64::from(x + w * 0.5), f64::from(y + h * 0.5));
-        assert!(lookup.click(placement, table, cursor, false));
+        assert!(lookup.click(placement, table, cursor, cursor, false));
         assert!(lookup.pending_transfer.take().is_some());
         assert!(
             lookup
@@ -2533,15 +2525,11 @@ mod tests {
                     _ => None,
                 })
                 .unwrap();
-            assert!(lookup.click(
-                placement,
-                CraftingStation::Player,
-                PhysicalPosition::new(
-                    f64::from(rect[0] + rect[2] / 2.0),
-                    f64::from(rect[1] + rect[3] / 2.0)
-                ),
-                false
-            ));
+            let point = PhysicalPosition::new(
+                f64::from(rect[0] + rect[2] / 2.0),
+                f64::from(rect[1] + rect[3] / 2.0),
+            );
+            assert!(lookup.click(placement, CraftingStation::Player, point, point, false));
         };
         let check = |lookup: &Lookup, expected| {
             assert!(lookup.view(placement, CraftingStation::Player).unwrap().widgets.iter().any(|widget| matches!(

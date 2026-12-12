@@ -656,6 +656,10 @@ impl Launcher {
     }
 
     fn menu_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let released_at = self
+            .window
+            .as_mut()
+            .and_then(|loaded| loaded.buttons.handle(&event, self.cursor));
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::CursorMoved { position, .. } => self.cursor = Some(position),
@@ -684,6 +688,14 @@ impl Launcher {
                 let Some(size) = self.window.as_ref().map(|loaded| loaded.renderer.size()) else {
                     return;
                 };
+                let now = std::time::Instant::now();
+                if let Some(loaded) = &self.window {
+                    loaded.buttons.paint(now, self.cursor);
+                    event_loop.set_control_flow(loaded.buttons.animation_deadline(now).map_or(
+                        winit::event_loop::ControlFlow::Wait,
+                        winit::event_loop::ControlFlow::WaitUntil,
+                    ));
+                }
                 crate::font::begin_frame();
                 let overlay = if self.developer && self.screen == Screen::List {
                     let name = self
@@ -702,22 +714,31 @@ impl Launcher {
                 return;
             }
             WindowEvent::MouseInput {
-                state: ElementState::Pressed,
+                state: ElementState::Released,
                 button: MouseButton::Left,
                 ..
             } => {
-                if let (Some(position), Some(loaded)) = (self.cursor, &self.window) {
+                if let (Some(origin), Some(position), Some(loaded)) =
+                    (released_at, self.cursor, &self.window)
+                {
                     let size = loaded.renderer.size();
                     if self.developer && self.screen == Screen::List {
                         if let Some(option) =
                             hud::launcher_hit(size, DEVELOPER, position.x, position.y)
+                            && hud::launcher_hit(size, DEVELOPER, origin.x, origin.y)
+                                == Some(option)
                         {
                             self.option = option;
                             self.choose_developer(option, event_loop);
                         }
-                    } else if let Some(target) = Layout::new(size).target_at(&self.view(), position)
-                    {
-                        self.handle_target(target, event_loop);
+                    } else {
+                        let layout = Layout::new(size);
+                        let view = self.view();
+                        if let Some(target) = layout.target_at(&view, position)
+                            && layout.target_at(&view, origin) == Some(target)
+                        {
+                            self.handle_target(target, event_loop);
+                        }
                     }
                 }
             }
@@ -772,6 +793,15 @@ impl Launcher {
 }
 
 impl ApplicationHandler for Launcher {
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: winit::event::StartCause) {
+        if self.session.is_none()
+            && matches!(cause, winit::event::StartCause::ResumeTimeReached { .. })
+            && let Some(loaded) = &self.window
+        {
+            loaded.window.request_redraw();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() || self.session.is_some() {
             return;
@@ -810,6 +840,7 @@ impl ApplicationHandler for Launcher {
             if app.save() {
                 self.skin = app.animation.skin;
                 let mut loaded = app.window.take().expect("session window is open");
+                loaded.buttons.reset();
                 loaded.renderer.clear_world();
                 loaded.window.set_title(TITLE);
                 loaded.window.request_redraw();

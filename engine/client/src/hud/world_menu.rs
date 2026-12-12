@@ -1,6 +1,10 @@
 use winit::dpi::PhysicalPosition;
 
-use super::{ACTIVE, Canvas, HudVertex, MUTED, TEXT, guide_theme as color};
+use super::{
+    ACTIVE, Canvas, HudVertex, MUTED, TEXT,
+    chrome::{Button, PANEL_GRAIN, Tone},
+    guide_theme as color,
+};
 use crate::{
     catalog::{Edit, Rect, contains},
     launcher::worlds::WorldEntry,
@@ -10,7 +14,6 @@ pub(crate) const PAGE_SIZE: usize = 5;
 const WIDTH: f32 = 720.0;
 const HEIGHT: f32 = 454.0;
 const LIST: Rect = [28.0, 112.0, 418.0, 208.0];
-const DANGER: [f32; 4] = [0.43, 0.15, 0.16, 1.0];
 const DANGER_TEXT: [f32; 4] = [1.0, 0.73, 0.70, 1.0];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -179,25 +182,19 @@ fn caption(canvas: &mut Canvas, [x, y, w, h]: Rect, scale: f32, text: &str, tint
     canvas.catalog_text([x, y, w, h], text, tint);
 }
 
-fn button(
-    canvas: &mut Canvas,
-    rect @ [x, y, w, h]: Rect,
-    label: &str,
-    fill: [f32; 4],
-    tint: [f32; 4],
-) {
-    canvas.soft_rect(rect, 3.0 * canvas.scale, fill);
+fn button(canvas: &mut Canvas, rect @ [x, y, w, h]: Rect, label: &str, state: Button) {
+    let down = canvas.button_surface(rect, state);
     let width = canvas.text_width(label);
     let padding = 8.0 * canvas.scale;
     canvas.catalog_text(
         [
             x + ((w - width) / 2.0).max(padding),
-            y + (h - 9.0 * canvas.scale) / 2.0,
+            y + (h - 9.0 * canvas.scale) / 2.0 + down,
             w - 2.0 * padding,
             h,
         ],
         label,
-        tint,
+        state.label(),
     );
 }
 
@@ -261,11 +258,10 @@ pub(crate) fn draw(
         scale: s,
     };
     canvas.rect(0.0, 0.0, size.0 as f32, size.1 as f32, color::BACKDROP);
-    canvas.soft_rect(layout.rect([0.0, 0.0, WIDTH, HEIGHT]), 8.0 * s, color::LINE);
-    canvas.soft_rect(
-        layout.rect([1.0, 1.0, WIDTH - 2.0, HEIGHT - 2.0]),
-        7.0 * s,
+    canvas.guide_panel(
+        layout.rect([0.0, 0.0, WIDTH, HEIGHT]),
         color::BOARD,
+        PANEL_GRAIN,
     );
     caption(
         &mut canvas,
@@ -299,12 +295,8 @@ pub(crate) fn draw(
         &count,
         MUTED,
     );
-    canvas.soft_rect(layout.rect(LIST), 4.0 * s, color::RECESS);
-    canvas.soft_rect(
-        layout.rect([463.0, 112.0, 229.0, 243.0]),
-        4.0 * s,
-        color::PANEL,
-    );
+    canvas.recess(layout.rect(LIST), false);
+    canvas.guide_panel(layout.rect([463.0, 112.0, 229.0, 243.0]), color::PANEL, 0.0);
 
     if view.worlds.is_empty() {
         caption(
@@ -332,15 +324,14 @@ pub(crate) fn draw(
         let index = view.first + i;
         let [x, y, w, h] = layout.row(i);
         let selected = index == view.selected;
-        let fill = if selected || hover == Some(Target::World(index)) {
-            color::SELECTED
-        } else {
-            color::SURFACE
-        };
-        canvas.soft_rect([x, y, w, h], 3.0 * s, fill);
-        if selected {
-            canvas.rect(x, y + 4.0 * s, 3.0 * s, h - 8.0 * s, color::COMPLETE);
-        }
+        let y = y + canvas.button_surface(
+            [x, y, w, h],
+            Button {
+                hovered: hover == Some(Target::World(index)),
+                selected,
+                ..Button::default()
+            },
+        );
         caption(
             &mut canvas,
             [x + 13.0 * s, y + 6.0 * s, w - 26.0 * s, h],
@@ -391,23 +382,23 @@ pub(crate) fn draw(
             Target::Quit => "退出游戏",
             _ => unreachable!(),
         };
-        let fill = if !enabled {
-            color::RECESS
-        } else if hover == Some(target) {
-            color::ROUTE
-        } else if target == Target::Play || target == Target::Create && view.worlds.is_empty() {
-            color::SELECTED
-        } else {
-            color::SURFACE
-        };
-        let tint = if !enabled {
-            MUTED
-        } else if target == Target::Delete {
-            DANGER_TEXT
-        } else {
-            TEXT
-        };
-        button(&mut canvas, rect, label, fill, tint);
+        button(
+            &mut canvas,
+            rect,
+            label,
+            Button {
+                tone: if target == Target::Play
+                    || (target == Target::Create && view.worlds.is_empty())
+                {
+                    Tone::Primary
+                } else {
+                    Tone::Secondary
+                },
+                hovered: hover == Some(target),
+                disabled: !enabled,
+                ..Button::default()
+            },
+        );
     }
     canvas.scale = s;
     if matches!(view.dialog, Dialog::None) {
@@ -441,15 +432,10 @@ pub(crate) fn draw(
             size.1 as f32,
             [0.0, 0.0, 0.0, 0.63],
         );
-        canvas.soft_rect(
+        canvas.guide_panel(
             layout.rect([140.0, 96.0, 440.0, 277.0]),
-            5.0 * s,
-            color::COMPLETE,
-        );
-        canvas.soft_rect(
-            layout.rect([141.0, 97.0, 438.0, 275.0]),
-            4.0 * s,
             color::BOARD,
+            PANEL_GRAIN,
         );
         let (title, confirm, destructive, focus_delete) = match view.dialog {
             Dialog::Edit {
@@ -534,16 +520,10 @@ pub(crate) fn draw(
         canvas.scale = 1.08 * s;
         for (target, rect) in layout.dialog_buttons() {
             let focused = focus_delete == (target == Target::Confirm) && destructive;
-            let fill = if target == Target::Confirm && destructive {
-                if hover == Some(target) || focused {
-                    DANGER
-                } else {
-                    [0.27, 0.09, 0.11, 1.0]
-                }
-            } else if hover == Some(target) || target == Target::Confirm || focused {
-                color::SELECTED
-            } else {
-                color::SURFACE
+            let tone = match (target, destructive) {
+                (Target::Confirm, true) => Tone::Danger,
+                (Target::Confirm, false) => Tone::Primary,
+                _ => Tone::Secondary,
             };
             button(
                 &mut canvas,
@@ -553,8 +533,12 @@ pub(crate) fn draw(
                 } else {
                     "取消"
                 },
-                fill,
-                TEXT,
+                Button {
+                    tone,
+                    hovered: hover == Some(target),
+                    focused,
+                    ..Button::default()
+                },
             );
         }
         let notice = if !view.notice.is_empty() {

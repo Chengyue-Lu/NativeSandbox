@@ -157,21 +157,6 @@ impl View {
     fn label(&mut self, placement: Placement, rect: Rect, label: impl Into<String>) {
         self.add(placement, rect, WidgetKind::Label(label.into()));
     }
-
-    fn covers(&self, cursor: PhysicalPosition<f64>) -> bool {
-        self.panel.is_some_and(|rect| contains(rect, cursor))
-            || self
-                .widgets
-                .iter()
-                .any(|widget| contains(widget.rect, cursor))
-    }
-
-    fn target_at(&self, cursor: PhysicalPosition<f64>) -> Option<Target> {
-        self.widgets
-            .iter()
-            .find(|widget| contains(widget.rect, cursor))
-            .and_then(Widget::target)
-    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -383,7 +368,7 @@ impl Catalog {
                     .unwrap_or("全部物品");
                 let grant_item = if authorized {
                     match self.focus {
-                        Some(Target::Item(item)) => Some(item),
+                        Some(Target::Item(item) | Target::Inspect(item)) => Some(item),
                         _ => None,
                     }
                 } else {
@@ -608,18 +593,22 @@ impl Catalog {
         &mut self,
         p: Placement,
         authorized: bool,
+        origin: PhysicalPosition<f64>,
         cursor: PhysicalPosition<f64>,
-        activate: bool,
     ) -> bool {
         let view = self.view(p, authorized);
-        if !view.covers(cursor) {
-            self.blur();
-            return false;
-        }
-        if activate && let Some(target) = view.target_at(cursor) {
+        let target = view
+            .widgets
+            .iter()
+            .find(|widget| contains(widget.rect, cursor))
+            .filter(|widget| contains(widget.rect, origin))
+            .and_then(Widget::target);
+        if let Some(target) = target {
             self.activate(target);
+            true
+        } else {
+            false
         }
-        true
     }
 
     pub(crate) fn item_at(
@@ -1076,12 +1065,8 @@ mod tests {
             .find(|widget| widget.target() == Some(target))
             .unwrap()
             .rect;
-        assert!(state.click(
-            placement,
-            authorized,
-            PhysicalPosition::new((x + w / 2.0).into(), (y + h / 2.0).into()),
-            true
-        ));
+        let cursor = PhysicalPosition::new((x + w / 2.0).into(), (y + h / 2.0).into());
+        assert!(state.click(placement, authorized, cursor, cursor));
     }
 
     #[test]
@@ -1157,6 +1142,27 @@ mod tests {
             state.scroll(placement, PhysicalPosition::new(x.into(), y.into()), 2.0);
             assert_eq!(state.scroll, 2);
         }
+    }
+
+    #[test]
+    fn releasing_on_a_different_catalog_tile_does_not_open_it() {
+        let layout = Placement::new([960.0, 640.0], 2.0);
+        let mut catalog = Catalog::default();
+        let first_two: Vec<_> = catalog
+            .view(layout, false)
+            .widgets
+            .into_iter()
+            .filter(|widget| matches!(widget.kind, WidgetKind::Tile(_)))
+            .take(2)
+            .map(|widget| {
+                let [x, y, w, h] = widget.rect;
+                PhysicalPosition::new(f64::from(x + w * 0.5), f64::from(y + h * 0.5))
+            })
+            .collect();
+        assert!(!catalog.click(layout, false, first_two[0], first_two[1]));
+        assert!(catalog.pending_lookup.is_none());
+        assert!(catalog.click(layout, false, first_two[1], first_two[1]));
+        assert!(catalog.pending_lookup.is_some());
     }
 
     #[test]

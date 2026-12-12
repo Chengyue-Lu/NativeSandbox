@@ -18,6 +18,7 @@ use crate::catalog_data;
 use crate::font::{self, Glyph};
 use crate::materials::VitalIcon;
 
+pub(crate) mod chrome;
 #[path = "handbook.rs"]
 pub(crate) mod handbook;
 #[path = "lookup.rs"]
@@ -26,6 +27,8 @@ pub(crate) mod research;
 #[path = "status_info.rs"]
 mod status_info;
 pub(crate) mod world_menu;
+
+use chrome::{Button as UiButton, Tone};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -2401,6 +2404,7 @@ pub(crate) fn pause_screen(
     video: crate::pause::Video,
     world: crate::pause::WorldActions,
     notice: &str,
+    cursor: Option<PhysicalPosition<f64>>,
 ) -> Vec<HudVertex> {
     let rows = menu.rows(video, world);
     let layout @ [x, y, w, s] = pause_layout(size, rows.len());
@@ -2411,10 +2415,17 @@ pub(crate) fn pause_screen(
         scale: s,
     };
     canvas.rect(0.0, 0.0, size[0], size[1], [0.016, 0.021, 0.027, 0.62]);
-    canvas.soft_rect(
+    canvas.guide_panel(
         [x, y, w, (94.0 + rows.len() as f32 * 32.0) * s],
-        4.0 * s,
-        [0.035, 0.048, 0.058, 0.98],
+        guide_theme::PANEL,
+        chrome::PANEL_GRAIN,
+    );
+    canvas.rect(
+        x + 16.0 * s,
+        y + 39.0 * s,
+        w - 32.0 * s,
+        s,
+        guide_theme::LINE,
     );
     canvas.text(
         x + 16.0 * s,
@@ -2428,16 +2439,33 @@ pub(crate) fn pause_screen(
         TEXT,
     );
     for (index, label) in rows.iter().enumerate() {
-        let area @ [a, b, width, _] = pause_row(layout, index);
-        canvas.soft_rect(
+        let area @ [a, row_y, width, _] = pause_row(layout, index);
+        let focused = menu.selected == index;
+        let offset = canvas.button_surface(
             area,
-            2.0 * s,
-            if menu.selected == index {
-                [0.16, 0.27, 0.26, 1.0]
-            } else {
-                [0.075, 0.103, 0.115, 1.0]
+            UiButton {
+                tone: if menu.page == crate::pause::Page::Pause && index == 0 {
+                    Tone::Primary
+                } else {
+                    Tone::Secondary
+                },
+                hovered: cursor.is_some_and(|point| inside(area, point)),
+                focused,
+                selected: match menu.page {
+                    crate::pause::Page::Pause => {
+                        index == crate::pause::CHEATS_ROW && world.catalog_cheats == Some(true)
+                    }
+                    crate::pause::Page::Video => match index {
+                        2 => !video.flat,
+                        3 => video.expanded_probe,
+                        _ => false,
+                    },
+                    _ => false,
+                },
+                ..UiButton::default()
             },
         );
+        let b = row_y + offset;
         canvas.text(a + 9.0 * s, b + 8.0 * s, label, TEXT);
         if let crate::pause::Page::Bindings(keys) = menu.page
             && let Some(&action) = keys.group.actions().get(index)
@@ -2463,11 +2491,7 @@ pub(crate) fn pause_screen(
             let [track_x, _, track_width, _] = pause_volume_track(layout, channel);
             let level = video.volumes.level(channel);
             let fill = track_width * f32::from(level) / 100.0;
-            canvas.soft_rect(
-                [track_x, b + 12.0 * s, track_width, 3.0 * s],
-                1.0 * s,
-                PANEL,
-            );
+            canvas.recess([track_x, b + 11.0 * s, track_width, 5.0 * s], false);
             if level != 0 {
                 canvas.soft_rect([track_x, b + 12.0 * s, fill, 3.0 * s], 1.0 * s, ACTIVE);
             }
@@ -2605,7 +2629,7 @@ impl Canvas {
         let border = if ready {
             [0.49, 0.44, 0.32, 1.0]
         } else {
-            [0.16, 0.16, 0.15, 1.0]
+            [0.088, 0.108, 0.131, 1.0]
         };
         self.rect(x, y, w, h, border);
         self.rect(
@@ -2613,9 +2637,9 @@ impl Canvas {
             y + s,
             w - 2.0 * s,
             h - 2.0 * s,
-            [0.27, 0.266, 0.257, 1.0],
+            [0.245, 0.263, 0.275, 1.0],
         );
-        let highlight = [0.77, 0.76, 0.72, 0.97];
+        let highlight = [0.66, 0.695, 0.72, 0.95];
         self.rect(x + s, y + h - s, w - s, s, highlight);
         self.rect(x + w - s, y + s, s, h - 2.0 * s, highlight);
     }
@@ -2661,14 +2685,14 @@ impl Canvas {
     ) {
         let s = gui_scale;
         let frame @ [x, y, _, _] = hotbar_frame(self.size, s);
-        self.soft_rect(frame, 2.0 * s, [0.023, 0.033, 0.031, 0.92]);
-        self.rect(x + 2.0 * s, y + s, 178.0 * s, s, [0.23, 0.29, 0.27, 0.87]);
+        self.soft_rect(frame, 2.0 * s, [0.019, 0.027, 0.041, 0.94]);
+        self.rect(x + 2.0 * s, y + s, 178.0 * s, s, [0.14, 0.20, 0.26, 0.88]);
         self.rect(
             x + 2.0 * s,
             y + 21.0 * s,
             178.0 * s,
             s,
-            [0.10, 0.14, 0.13, 0.90],
+            [0.044, 0.067, 0.094, 0.93],
         );
         let slot_rect = |i: usize| {
             [
@@ -2678,9 +2702,12 @@ impl Canvas {
                 18.0 * s,
             ]
         };
+        let frame_scale = self.scale;
+        self.scale = s;
         for i in 0..9 {
-            self.soft_rect(slot_rect(i), s, [0.057, 0.068, 0.063, 0.83]);
+            self.recess(slot_rect(i), false);
         }
+        self.scale = frame_scale;
 
         let old_scale = self.scale;
         self.scale = s * 0.5;
@@ -2836,26 +2863,33 @@ impl Canvas {
         if width <= 2.0 || height <= 2.0 {
             return;
         }
+        let edge = self.scale.round().clamp(1.0, 3.0);
+        self.rect(
+            x + edge,
+            y + 2.0 * edge,
+            width,
+            height,
+            [0.005, 0.009, 0.018, 0.52],
+        );
         self.rect(x, y, width, height, fill);
         if grain > 0.0 {
             let tile =
                 crate::materials::surface_layer(engine_core::content::PLANKS, [0, 1, 0], false);
             self.tiled_quad(
-                [x + 1.0, y + 1.0, width - 2.0, height - 2.0],
-                [0.20, 0.33, 0.66, grain],
+                [x + edge, y + edge, width - 2.0 * edge, height - 2.0 * edge],
+                [0.15, 0.22, 0.33, grain],
                 tile,
                 (64.0 * self.scale).max(32.0),
             );
         }
-        let edge = guide_theme::LINE;
-        self.rect(x, y, width, 1.0, edge);
-        self.rect(x, y + height - 1.0, width, 1.0, guide_theme::BORDER);
-        self.rect(x, y + 1.0, 1.0, height - 2.0, edge);
+        self.rect(x, y, width, edge, guide_theme::LINE);
+        self.rect(x, y + edge, edge, height - 2.0 * edge, guide_theme::LINE);
+        self.rect(x, y + height - edge, width, edge, guide_theme::BORDER);
         self.rect(
-            x + width - 1.0,
-            y + 1.0,
-            1.0,
-            height - 2.0,
+            x + width - edge,
+            y + edge,
+            edge,
+            height - 2.0 * edge,
             guide_theme::BORDER,
         );
     }
@@ -2918,17 +2952,7 @@ impl Canvas {
         selected: bool,
         s: f32,
     ) {
-        let edge = if caret.is_some() {
-            guide_theme::COMPLETE
-        } else {
-            guide_theme::LINE
-        };
-        self.soft_rect([x, y, w, h], 2.0 * s, edge);
-        self.soft_rect(
-            [x + s, y + s, w - 2.0 * s, h - 2.0 * s],
-            s,
-            guide_theme::RECESS,
-        );
+        self.recess([x, y, w, h], caret.is_some());
         let left = x + 4.0 * s;
         let width = (w - 8.0 * s).max(0.0);
         let top = y + (h - 10.0 * self.scale) * 0.5;
@@ -2982,7 +3006,7 @@ impl Canvas {
         let old_scale = self.scale;
         let s = placement.scale;
         self.scale = (s * 0.5).max(1.0);
-        self.guide_panel(placement.panel, guide_theme::PANEL, 0.075);
+        self.guide_panel(placement.panel, guide_theme::PANEL, chrome::PANEL_GRAIN);
         let mut tooltip = None;
         for widget in view.widgets {
             let rect @ [x, y, w, h] = widget.rect;
@@ -2993,25 +3017,27 @@ impl Canvas {
                     self.catalog_text(rect, &label, TEXT);
                 }
                 WidgetKind::Category(target, label) => {
-                    let active = target.is_some() && (hovered || focused);
-                    let border = if active {
-                        guide_theme::COMPLETE
+                    let down = if target.is_some() {
+                        self.button_surface(
+                            rect,
+                            UiButton {
+                                hovered,
+                                focused,
+                                ..UiButton::default()
+                            },
+                        )
                     } else {
-                        guide_theme::LINE
+                        self.rect(x, y + s, s * 0.65, h - 2.0 * s, guide_theme::COMPLETE);
+                        self.rect(
+                            x + 3.0 * s,
+                            y + h - 1.0,
+                            w - 3.0 * s,
+                            1.0,
+                            guide_theme::LINE,
+                        );
+                        0.0
                     };
-                    let fill = if active {
-                        guide_theme::SELECTED
-                    } else {
-                        guide_theme::SURFACE
-                    };
-                    let edge = (0.5 * s).max(1.0);
-                    self.soft_rect(rect, 1.5 * s, border);
-                    self.soft_rect(
-                        [x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge],
-                        s,
-                        fill,
-                    );
-                    let text_y = y + (h - 9.0 * self.scale) * 0.5;
+                    let text_y = y + (h - 9.0 * self.scale) * 0.5 + down;
                     let opens_menu = matches!(
                         target,
                         Some(catalog::Target::Categories | catalog::Target::Section(_))
@@ -3020,11 +3046,11 @@ impl Canvas {
                     self.catalog_text(
                         [x + 4.0 * s, text_y, w - 4.0 * s - trailing, h],
                         &label,
-                        if active { guide_theme::HOVER } else { TEXT },
+                        if target.is_none() { MUTED } else { TEXT },
                     );
                     if opens_menu {
                         let cx = x + w - 7.0 * s;
-                        let cy = y + h * 0.5;
+                        let cy = y + h * 0.5 + down;
                         for side in [-1.0, 1.0] {
                             self.polygon(
                                 &[
@@ -3046,17 +3072,26 @@ impl Canvas {
                     };
                     self.catalog_text(rect, label, tint);
                 }
-                WidgetKind::Button(_, label) => {
-                    let tint = if hovered || focused {
-                        guide_theme::SELECTED
-                    } else {
-                        guide_theme::SURFACE
+                WidgetKind::Button(target, label) => {
+                    let tone = match target {
+                        catalog::Target::Inspect(_)
+                        | catalog::Target::Confirm
+                        | catalog::Target::Give => Tone::Primary,
+                        _ => Tone::Secondary,
                     };
-                    self.soft_rect(rect, 2.0 * s, tint);
+                    let down = self.button_surface(
+                        rect,
+                        UiButton {
+                            tone,
+                            hovered,
+                            focused,
+                            ..UiButton::default()
+                        },
+                    );
                     self.catalog_text(
                         [
                             x + 3.0 * s,
-                            y + (h - 9.0 * self.scale) * 0.5,
+                            y + (h - 9.0 * self.scale) * 0.5 + down,
                             w - 6.0 * s,
                             h,
                         ],
@@ -3068,27 +3103,24 @@ impl Canvas {
                     self.catalog_field(rect, &label, caret, selected, s);
                 }
                 WidgetKind::Tile(item) => {
-                    if hovered || focused {
-                        self.soft_rect(rect, 2.0 * s, guide_theme::COMPLETE);
-                        self.soft_rect(
-                            [x + s, y + s, w - 2.0 * s, h - 2.0 * s],
-                            s,
-                            guide_theme::SELECTED,
-                        );
-                    }
+                    let margin = (0.3 * s).max(1.0);
+                    self.recess(
+                        [x + margin, y + margin, w - 2.0 * margin, h - 2.0 * margin],
+                        hovered || focused,
+                    );
                     self.catalog_icon(rect, item);
                     if hovered {
                         tooltip = Some(item);
                     }
                 }
                 WidgetKind::Preview(item) => {
-                    self.soft_rect(rect, 2.0 * s, guide_theme::RECESS);
+                    self.recess(rect, false);
                     self.catalog_icon(rect, item);
                 }
             }
         }
-        if let Some([x, y, w, h]) = view.thumb {
-            self.rect(x, y, w, h, guide_theme::ROUTE);
+        if let Some(rect) = view.thumb {
+            self.scroll_thumb(rect);
         }
         if let Some((pos, item)) = cursor.zip(tooltip)
             && let Some(entry) = catalog_data::entries()
@@ -4068,12 +4100,12 @@ impl Canvas {
         self.soft_rect(
             [x, y, width * s, height * s],
             radius,
-            [0.06, 0.061, 0.057, 0.99],
+            [0.038, 0.049, 0.066, 0.99],
         );
         self.soft_rect(
             [x + s, y + s, (width - 2.0) * s, (height - 2.0) * s],
             (radius - s).max(0.0),
-            [0.80, 0.80, 0.77, 1.0],
+            [0.65, 0.69, 0.72, 1.0],
         );
         self.soft_rect(
             [
@@ -4083,7 +4115,7 @@ impl Canvas {
                 (height - 4.0) * s,
             ],
             (radius - 2.0 * s).max(0.0),
-            [0.565, 0.558, 0.541, 1.0],
+            [0.43, 0.47, 0.50, 1.0],
         );
     }
 
@@ -4096,16 +4128,17 @@ impl Canvas {
         let s = layout.scale;
         let rect @ [x, y, width, _] = layout.kiln_guide_rect(help);
         let over = cursor.is_some_and(|cursor| inside(rect, cursor));
-        let color = if over {
-            [0.27, 0.35, 0.34, 1.0]
-        } else {
-            [0.38, 0.42, 0.40, 1.0]
-        };
-        self.soft_rect(rect, 2.0 * s, color);
+        let down = self.button_surface(
+            rect,
+            UiButton {
+                hovered: over,
+                ..UiButton::default()
+            },
+        );
         let label = if help { "返回" } else { "说明" };
         self.text(
             x + (width - self.text_width(label)) / 2.0,
-            y + 6.0 * s,
+            y + 6.0 * s + down,
             label,
             TEXT,
         );
@@ -4930,7 +4963,11 @@ pub fn rest_panel(
         [0.012, 0.02, 0.04, 0.56]
     };
     canvas.rect(0.0, 0.0, width, height, shade);
-    canvas.rect(x, y, panel_width, REST_PANEL_HEIGHT * scale, PANEL);
+    canvas.guide_panel(
+        [x, y, panel_width, REST_PANEL_HEIGHT * scale],
+        guide_theme::PANEL,
+        chrome::PANEL_GRAIN,
+    );
     if let Some(sleep) = sleep {
         canvas.text(left, y + 13.0 * scale, "睡眠中", ACTIVE);
         canvas.text(
@@ -4946,18 +4983,20 @@ pub fn rest_panel(
         let elapsed = sleep.elapsed_real_time(game.tick()).saturating_add(pending);
         let progress =
             (elapsed.as_secs_f32() / engine_core::SLEEP_REAL_TIME.as_secs_f32()).min(1.0);
-        canvas.rect(
-            left,
-            y + 55.0 * scale,
-            panel_width - 26.0 * scale,
-            5.0 * scale,
-            [0.15, 0.19, 0.24, 1.0],
+        canvas.recess(
+            [
+                left,
+                y + 55.0 * scale,
+                panel_width - 26.0 * scale,
+                6.0 * scale,
+            ],
+            false,
         );
         canvas.rect(
-            left,
-            y + 55.0 * scale,
-            (panel_width - 26.0 * scale) * progress,
-            5.0 * scale,
+            left + scale,
+            y + 56.0 * scale,
+            (panel_width - 28.0 * scale) * progress,
+            4.0 * scale,
             ACTIVE,
         );
         let awake = game
@@ -4978,12 +5017,14 @@ pub fn rest_panel(
             "3  睡 6 小时",
         ]) {
             let wake = game.tick().saturating_add(hours.ticks());
-            let color = if hovered == Some(hours) {
-                [0.15, 0.27, 0.30, 1.0]
-            } else {
-                [0.07, 0.12, 0.15, 1.0]
-            };
-            canvas.rect(x, y, w, h, color);
+            let down = canvas.button_surface(
+                [x, y, w, h],
+                UiButton {
+                    hovered: hovered == Some(hours),
+                    ..UiButton::default()
+                },
+            );
+            let y = y + down;
             canvas.text(
                 x + 6.0 * scale,
                 y + 4.0 * scale,
@@ -5018,20 +5059,21 @@ pub fn rest_panel(
     }
     let [x, y, w, h] = rest_footer(size);
     let active = cursor.is_some_and(|cursor| rest_footer_at(size, cursor));
-    canvas.rect(
-        x,
-        y,
-        w,
-        h,
-        if active {
-            [0.15, 0.27, 0.30, 1.0]
-        } else {
-            [0.07, 0.12, 0.15, 1.0]
+    let down = canvas.button_surface(
+        [x, y, w, h],
+        UiButton {
+            tone: if sleep.is_some() {
+                Tone::Primary
+            } else {
+                Tone::Secondary
+            },
+            hovered: active,
+            ..UiButton::default()
         },
     );
     canvas.text(
         x + 8.0 * scale,
-        y + 4.0 * scale,
+        y + 4.0 * scale + down,
         if sleep.is_some() {
             "立即起床"
         } else {
@@ -6226,9 +6268,9 @@ mod icon_tests {
             pack_y - scale,
             18.0 * scale,
             18.0 * scale,
-            [0.16, 0.16, 0.15, 1.0],
+            [0.0; 4],
         );
-        let geometry = |v: &HudVertex| (v.position, v.color, v.tile);
+        let geometry = |v: &HudVertex| (v.position, v.tile);
         assert!(pack.vertices.windows(6).any(|quad| {
             quad.iter()
                 .map(geometry)

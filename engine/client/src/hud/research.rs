@@ -32,7 +32,7 @@ pub(crate) struct Navigation {
     pub page: Option<usize>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Pick {
     Close,
     Help,
@@ -115,22 +115,21 @@ impl Page<'_> {
 
     fn control(&mut self, rect: Rect, label: &str, primary: bool) {
         let [x, y, w, h] = rect;
-        let hover = self.hovering(rect);
-        let (fill, ink) = match (primary, hover) {
-            (true, true) => (LEAF, TEXT),
-            (true, false) => (COVER, PAPER),
-            (false, true) => ([0.66, 0.65, 0.33, 1.], INK),
-            (false, false) => ([0.80, 0.676, 0.416, 1.], BROWN),
-        };
-        self.fill([x, y + 1., w, h], if primary { BROWN } else { RULE });
-        self.fill(rect, fill);
-        if primary {
-            self.fill([x + 2., y + 2., w - 4., 1.], [0.61, 0.71, 0.32, 0.4]);
-            for dx in [7., w - 10.] {
-                self.fill([x + dx, y + h * 0.5 - 1., 3., 3.], STRAW);
-            }
-        }
-        self.center(x + w * 0.5, y + h * 0.5 - 5., label, ink);
+        use super::chrome::{Button, Tone};
+        let hovered = self.hovering(rect);
+        let down = self.canvas.button_surface(
+            self.layout.rect(rect),
+            Button {
+                tone: if primary {
+                    Tone::Primary
+                } else {
+                    Tone::Secondary
+                },
+                hovered,
+                ..Button::default()
+            },
+        ) / self.layout.scale;
+        self.center(x + w * 0.5, y + h * 0.5 - 5. + down, label, TEXT);
     }
 
     fn binding(&mut self) {
