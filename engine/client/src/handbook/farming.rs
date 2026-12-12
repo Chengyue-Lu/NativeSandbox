@@ -47,6 +47,8 @@ enum Proof {
     IrrigationZones,
     PlumbedTrough,
     WorkingDam,
+    BrickPit,
+    LargeCharcoal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,6 +260,8 @@ fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
         Proof::IrrigationZones => Some(progress.first_irrigation_zones.is_some()),
         Proof::PlumbedTrough => Some(progress.first_plumbed_trough.is_some()),
         Proof::WorkingDam => Some(progress.first_operating_dam.is_some()),
+        Proof::BrickPit => Some(progress.first_brick_charcoal_pit.is_some()),
+        Proof::LargeCharcoal => Some(progress.first_large_charcoal.is_some()),
     }
 }
 

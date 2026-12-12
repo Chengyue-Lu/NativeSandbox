@@ -434,6 +434,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::SIGNAL_SWITCH_ON => "信号开关",
         block::ACTUATOR_ON => "执行器",
         _ if block::straw_bed(state).is_some() => "草床",
+        _ if block::brick_charcoal_pit(state).is_some() => "砖砌大炭坑",
         _ if block::is_charcoal_pit(state) => "炭坑",
         _ if block::is_cutting_board(state) => "分切板",
         block::STONE_MORTAR => "旧石臼",
@@ -598,9 +599,12 @@ impl Probe {
                     1,
                 ));
             }
-            InspectionKind::CharcoalPit => {
+            InspectionKind::CharcoalPit
+                if engine_core::content::brick_charcoal_pit(state).is_none() =>
+            {
                 probe.icon_tile = crate::materials::item_sprite(Item::Charcoal)
             }
+            InspectionKind::CharcoalPit => {}
         }
         let mut rows = Vec::new();
         if let Some(item) = engine_core::content::hanging_carcass(state)
@@ -3278,6 +3282,8 @@ impl Canvas {
     fn block_icon(&mut self, [x, y, size]: [f32; 3], state: engine_core::BlockState) {
         let state = if engine_core::content::is_chicken_nest(state) {
             engine_core::content::CHICKEN_NEST
+        } else if engine_core::content::brick_charcoal_pit(state).is_some() {
+            engine_core::content::BRICK_CHARCOAL_PIT
         } else {
             state
         };

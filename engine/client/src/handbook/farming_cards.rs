@@ -663,8 +663,8 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "形成能装一整批原木的新炭坑。",
                 steps: "用旧小窑烧的普通砖砌炉床、围壁与覆顶，按图鉴预留装料口和引火位置。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::FiredBrick, Item::Charcoal],
+                proof: Proof::BrickPit,
+                items: &[Item::BrickCharcoalPit, Item::FiredBrick],
             },
             Card {
                 id: NodeId::CoalOut,
@@ -672,8 +672,8 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "批量炭化并冷却后实际集中领取。",
                 steps: "装入一批原木和引火料，点火封炉。冷却后领炭，分别留给陶窑、田间暖炉或库存。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::Log, Item::DryGrass, Item::Charcoal],
+                proof: Proof::LargeCharcoal,
+                items: &[Item::BrickCharcoalPit, Item::Log, Item::DryGrass, Item::Charcoal],
             },
             Card {
                 id: NodeId::Copper,

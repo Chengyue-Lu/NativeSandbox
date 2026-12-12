@@ -2806,6 +2806,7 @@ impl App {
         }
         let item = match oriented_farm_model(state).unwrap_or(state) {
             state if kiln_core(state).is_some() => Item::KilnCore,
+            state if brick_charcoal_pit(state).is_some() => Item::BrickCharcoalPit,
             PLANKS | BIRCH_PLANKS => Item::Lumber,
             CRAFTING_TABLE => Item::CraftingTable,
             GRAIN_CABINET => Item::GrainCabinet,

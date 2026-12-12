@@ -52,6 +52,11 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::WOODEN_WATER_PIPE,
     engine_core::content::WOODEN_WATER_VALVE,
     engine_core::content::WOODEN_SPRINKLER,
+    engine_core::content::BRICK_CHARCOAL_PIT,
+    engine_core::content::BRICK_CHARCOAL_PIT_LIT,
+    engine_core::content::BRICK_CHARCOAL_PIT_COVERED,
+    engine_core::content::BRICK_CHARCOAL_PIT_COOLING,
+    engine_core::content::BRICK_CHARCOAL_PIT_SEALED,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
     Item::KilnCore,

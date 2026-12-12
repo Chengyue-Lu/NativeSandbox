@@ -1400,10 +1400,10 @@ fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
 }
 
 fn firing_stage(min_celsius: u16) -> &'static str {
-    if min_celsius >= 800 {
-        "高温档"
-    } else {
-        "烧成档"
+    match min_celsius {
+        800.. => "高温档",
+        600.. => "烧成档",
+        _ => "炭化档",
     }
 }
 
@@ -1412,6 +1412,7 @@ fn phase_label(phase: Phase) -> String {
         Phase::AirDry { seconds } => format!("阴干 {seconds} 秒"),
         Phase::DryFire { seconds } => format!("干烧 {seconds} 秒"),
         Phase::Cover { within_seconds } => format!("点火后 {within_seconds} 秒内覆土"),
+        Phase::Seal { within_seconds } => format!("点火后 {within_seconds} 秒内封门"),
         Phase::Hold {
             seconds,
             min_celsius,

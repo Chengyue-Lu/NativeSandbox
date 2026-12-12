@@ -448,6 +448,28 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             }
         }
     }
+    if let Some(site) = crate::charcoal::BrickPit::at(at, state) {
+        let shell = crate::BRICK_CHARCOAL_PIT_STRUCTURE.shell.len() as u32;
+        let current = site.count_shell(game.world());
+        if current != shell {
+            view.details.push(InspectionDetail::Ratio {
+                label: "Structure incomplete",
+                current: current + 1,
+                maximum: shell + 1,
+            });
+        } else if !site.clear_door(game.world()) {
+            view.text("炉门前被堵");
+        } else if let Some(pit) = mode.and_then(|mode| mode.charcoal_pit(at, game.world())) {
+            if expanded {
+                pit.describe(&mut view);
+            } else {
+                view.text(pit.status);
+            }
+        } else {
+            view.text("可从正面装入原木");
+        }
+        return Some(view);
+    }
     if !expanded {
         return Some(view);
     }

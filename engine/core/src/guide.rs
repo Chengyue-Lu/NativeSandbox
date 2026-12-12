@@ -73,6 +73,7 @@ pub enum Phase {
     AirDry { seconds: u16 },
     DryFire { seconds: u16 },
     Cover { within_seconds: u16 },
+    Seal { within_seconds: u16 },
     Hold { seconds: u16, min_celsius: u16 },
     Cool { max_celsius: u16 },
 }

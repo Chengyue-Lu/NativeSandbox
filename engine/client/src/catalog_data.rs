@@ -152,6 +152,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::WetBrick, "砖湿坯", "湿砖"),
             (Item::DryBrick, "砖干坯", "烧砖"),
             (Item::FiredBrick, "烧成砖", "陶砖"),
+            (Item::BrickCharcoalPit, "大炭坑炉门", "砖砌大炭坑 烧炭"),
             (Item::RefractoryBrick, "高温砖", "耐火砖"),
             (Item::BoiledWaterCup, "杯装熟水", "烧水 煮水"),
             (Item::BakedPotato, "烤马铃薯", "烤土豆"),

@@ -267,8 +267,14 @@ pub const WOODEN_WATER_JUNCTION: BlockState = WIDE_WATER_PIPE_Y + 1;
 pub const WOODEN_WATER_JUNCTION_WEST: BlockState = WOODEN_WATER_JUNCTION + 3;
 pub const WOODEN_DAM_GATE: BlockState = WOODEN_WATER_JUNCTION_WEST + 1;
 pub const WOODEN_DAM_GATE_WEST: BlockState = WOODEN_DAM_GATE + 3;
+pub const BRICK_CHARCOAL_PIT: BlockState = WOODEN_DAM_GATE_WEST + 1;
+pub const BRICK_CHARCOAL_PIT_LIT: BlockState = BRICK_CHARCOAL_PIT + 4;
+pub const BRICK_CHARCOAL_PIT_COVERED: BlockState = BRICK_CHARCOAL_PIT_LIT + 4;
+pub const BRICK_CHARCOAL_PIT_COOLING: BlockState = BRICK_CHARCOAL_PIT_COVERED + 4;
+pub const BRICK_CHARCOAL_PIT_SEALED: BlockState = BRICK_CHARCOAL_PIT_COOLING + 4;
+pub const BRICK_CHARCOAL_PIT_LAST: BlockState = BRICK_CHARCOAL_PIT_SEALED + 3;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == WOODEN_DAM_GATE_WEST);
+const _: () = assert!(LAST_BLOCK == BRICK_CHARCOAL_PIT_LAST);
 
 pub const fn is_water_mill(state: BlockState) -> bool {
     matches!(state, WATER_MILL | WATER_MILL_Z)
@@ -729,6 +735,26 @@ const NAMES: &[&str] = &[
     "sandbox:wooden_dam_gate_east",
     "sandbox:wooden_dam_gate_south",
     "sandbox:wooden_dam_gate_west",
+    "sandbox:brick_charcoal_pit",
+    "sandbox:brick_charcoal_pit_east",
+    "sandbox:brick_charcoal_pit_south",
+    "sandbox:brick_charcoal_pit_west",
+    "sandbox:brick_charcoal_pit_lit",
+    "sandbox:brick_charcoal_pit_lit_east",
+    "sandbox:brick_charcoal_pit_lit_south",
+    "sandbox:brick_charcoal_pit_lit_west",
+    "sandbox:brick_charcoal_pit_covered",
+    "sandbox:brick_charcoal_pit_covered_east",
+    "sandbox:brick_charcoal_pit_covered_south",
+    "sandbox:brick_charcoal_pit_covered_west",
+    "sandbox:brick_charcoal_pit_cooling",
+    "sandbox:brick_charcoal_pit_cooling_east",
+    "sandbox:brick_charcoal_pit_cooling_south",
+    "sandbox:brick_charcoal_pit_cooling_west",
+    "sandbox:brick_charcoal_pit_sealed",
+    "sandbox:brick_charcoal_pit_sealed_east",
+    "sandbox:brick_charcoal_pit_sealed_south",
+    "sandbox:brick_charcoal_pit_sealed_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -864,7 +890,17 @@ pub fn is_clay_blank(state: BlockState) -> bool {
 }
 
 pub const fn is_charcoal_pit(state: BlockState) -> bool {
-    matches!(state, CHARCOAL_LOGS..=CHARCOAL_EXPOSED)
+    matches!(state, CHARCOAL_LOGS..=CHARCOAL_EXPOSED | BRICK_CHARCOAL_PIT..=BRICK_CHARCOAL_PIT_LAST)
+}
+
+pub fn brick_charcoal_pit(state: BlockState) -> Option<(BlockState, crate::HorizontalFacing)> {
+    let index = state.checked_sub(BRICK_CHARCOAL_PIT)?;
+    (state <= BRICK_CHARCOAL_PIT_LAST).then(|| {
+        (
+            state - index % 4,
+            crate::HorizontalFacing::ALL[(index % 4) as usize],
+        )
+    })
 }
 
 pub const CHICKEN_NEST_BOUNDS: [[f32; 3]; 2] = [[0.125, 0.0, 0.125], [0.875, 0.25, 0.875]];
@@ -1368,6 +1404,7 @@ items! {
     WoodenDamGate => ("sandbox:wooden_dam_gate", Workstation),
     WoodenDamKit => ("sandbox:wooden_dam_kit", Workstation),
     StoneScythe => ("sandbox:stone_scythe", Tool),
+    BrickCharcoalPit => ("sandbox:brick_charcoal_pit", Workstation),
 }
 
 impl Item {
@@ -1575,6 +1612,7 @@ impl Item {
             Self::WoodenDamGate => "Wooden dam gate",
             Self::WoodenDamKit => "Wooden dam kit",
             Self::StoneScythe => "Stone scythe",
+            Self::BrickCharcoalPit => "Brick charcoal pit door",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1725,6 +1763,7 @@ impl Item {
             Self::WideWoodenWaterPipe => Some(WIDE_WATER_PIPE),
             Self::WoodenWaterJunction => Some(WOODEN_WATER_JUNCTION),
             Self::WoodenDamGate => Some(WOODEN_DAM_GATE),
+            Self::BrickCharcoalPit => Some(BRICK_CHARCOAL_PIT),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),

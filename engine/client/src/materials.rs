@@ -540,6 +540,8 @@ pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
         engine_core::content::WOODEN_WATERWHEEL
     } else if engine_core::farmstead::timber::is_part(state) {
         engine_core::content::WOOD_TIMBER_MACHINE
+    } else if let Some((phase, _)) = engine_core::content::brick_charcoal_pit(state) {
+        phase
     } else {
         engine_core::content::oriented_farm_model(state).unwrap_or(state)
     };
@@ -1575,6 +1577,17 @@ fn install_opening_art(pixels: &mut [u8]) {
     ] {
         for face in [-1, 0, 1] {
             install(face_layer(state, face), bytes);
+        }
+    }
+    for phase in [
+        engine_core::content::BRICK_CHARCOAL_PIT,
+        engine_core::content::BRICK_CHARCOAL_PIT_LIT,
+        engine_core::content::BRICK_CHARCOAL_PIT_COVERED,
+        engine_core::content::BRICK_CHARCOAL_PIT_COOLING,
+        engine_core::content::BRICK_CHARCOAL_PIT_SEALED,
+    ] {
+        for normal in [-1, 0, 1] {
+            install(face_layer(phase, normal), fired);
         }
     }
     for logs in [CHARCOAL_LOGS, CHARCOAL_LIT] {

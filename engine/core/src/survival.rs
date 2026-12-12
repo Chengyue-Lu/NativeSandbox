@@ -17,7 +17,7 @@ use crate::{
         PlacedJar, WaterPortions,
     },
     ceramics::DryingWare,
-    charcoal::{CharcoalPit, CharcoalView, PitTransfer, pit_log},
+    charcoal::{BrickPit, CharcoalPit, CharcoalView, PitTransfer, pit_log},
     content::{
         ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, BIRCH_LOG, COAL_ORE, COBBLESTONE, DIRT,
         FARMLAND, FERN, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER, IRON_ORE,
@@ -520,6 +520,10 @@ pub struct StoneAgeProgress {
     pub first_fired_kiln: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_charcoal: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_brick_charcoal_pit: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_large_charcoal: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_refractory_bricks: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1092,12 +1096,17 @@ impl Survival {
                         changed,
                         &[BlockEdit {
                             position,
-                            state: AIR,
+                            state: trial.idle_state(),
                         }],
                     );
                     self.stone_age_progress
                         .first_charcoal
                         .get_or_insert(position);
+                    if trial.brick_site().is_some() {
+                        self.stone_age_progress
+                            .first_large_charcoal
+                            .get_or_insert(position);
+                    }
                     return Ok(label);
                 }
             }
@@ -3626,7 +3635,7 @@ impl Survival {
         }
         let pit_loot = if let Ok(index) = self.charcoal_index(block) {
             let pit = &mut self.charcoal_pits[index];
-            let Some(loot) = pit.take_down()? else {
+            let Some(mut loot) = pit.take_down()? else {
                 self.rules.apply(
                     world,
                     changed,
@@ -3639,6 +3648,9 @@ impl Survival {
             };
             if loot.iter().any(|stack| stack.item == Item::Charcoal) {
                 self.stone_age_progress.first_charcoal.get_or_insert(block);
+            }
+            if pit.brick_site().is_some() {
+                loot.push(Stack::new(Item::BrickCharcoalPit, 1));
             }
             self.charcoal_pits.remove(index);
             Some(loot)
@@ -4510,8 +4522,37 @@ impl Survival {
             }
             return self.use_cutting_board(hit.block, state, slot, world, changed);
         }
+        let brick = world
+            .block(hit.block)
+            .and_then(|state| BrickPit::at(hit.block, state));
+        if brick.is_some_and(|site| !site.accesses(hit)) {
+            return Err("从炉门正面操作");
+        }
         if let Ok(index) = self.charcoal_index(hit.block) {
             return self.use_charcoal_pit(index, slot, world, changed, sounds);
+        }
+        if let Some(site) = brick {
+            if !site.intact(world) {
+                return Err("检查砖砌大炭坑的炉床、围壁、覆顶和门前");
+            }
+            if !self.crafting.is_stone_age() || world.block(hit.block) != Some(site.idle_state()) {
+                return Err("炭坑目前无法装料");
+            }
+            let log = self
+                .held(slot)
+                .map(|stack| stack.item)
+                .filter(|item| pit_log(*item))
+                .ok_or("持原木从正面装料")?;
+            let index = self
+                .charcoal_index(site.position)
+                .expect_err("unloaded pit has no batch");
+            self.charcoal_pits
+                .insert(index, CharcoalPit::new_brick(site, log));
+            Stack::take_from(self.held_mut(slot), 1);
+            self.stone_age_progress
+                .first_brick_charcoal_pit
+                .get_or_insert(site.position);
+            return Ok("已放入第一段原木");
         }
         if self.crafting.is_stone_age()
             && let Some(wood) = self
@@ -5165,6 +5206,9 @@ impl Survival {
             }
             held.block().expect("placeable farm equipment")
                 + BinFacing::toward_player(player.direction()) as BlockState
+        } else if held.item == Item::BrickCharcoalPit {
+            crate::content::BRICK_CHARCOAL_PIT
+                + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
         } else if held.item == Item::KilnCore {
             crate::content::KILN_CORE
                 + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
@@ -5293,6 +5337,14 @@ impl Survival {
                 item: held.item,
                 elapsed: held.drying_ticks(),
             });
+        }
+        if self.crafting.is_stone_age()
+            && (state == crate::content::FIRED_BRICKS
+                || crate::content::brick_charcoal_pit(state).is_some())
+            && self.stone_age_progress.first_brick_charcoal_pit.is_none()
+            && let Some(site) = BrickPit::from_placed(position, world)
+        {
+            self.stone_age_progress.first_brick_charcoal_pit = Some(site.position);
         }
         if self.crafting.is_stone_age()
             && matches!(held.item, Item::WetAdobe | Item::KilnCore)
@@ -6736,6 +6788,9 @@ fn has_adjacent_crop_water(world: &World<DenseSection>, soil: BlockPosition) -> 
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
+    if crate::content::brick_charcoal_pit(state).is_some() {
+        return Ok(vec![Stack::new(Item::BrickCharcoalPit, 1)]);
+    }
     if crate::content::kiln_core(state).is_some() {
         return Ok(vec![Stack::new(Item::KilnCore, 1)]);
     }

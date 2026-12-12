@@ -919,7 +919,7 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
         let light = face_shade(normal);
         for quad in quads {
             let state = cell_at(&job.cells, quad.minimum).0.unwrap_or(AIR);
-            if content::kiln_core(state).is_some() {
+            if content::kiln_core(state).is_some() || content::brick_charcoal_pit(state).is_some() {
                 continue;
             }
             let neighbor = offset_cell(quad.minimum, normal);
@@ -1286,6 +1286,7 @@ fn add_special_geometry(
                         || content::straw_bed(block).is_some()
                         || content::is_campfire(block)
                         || content::kiln_core(block).is_some()
+                        || content::brick_charcoal_pit(block).is_some()
                         || charcoal_geometry_present(block)
                         || block == content::CERAMIC_JAR
                         || crop_stage_for_block(block).is_some()
@@ -1513,33 +1514,25 @@ fn add_special_geometry(
                                 camp_rack_geometry(vertices, base, display, &job.mounted_items);
                             }
                         }
-                        block if content::kiln_core(block).is_some() => {
-                            let (phase, direction) = content::kiln_core(block).expect("kiln core");
-                            let front = engine_core::HorizontalFacing::ALL[direction].front();
-                            let first = vertices.len();
-                            let rotate = |[x, y, z]: [f32; 3]| match direction {
-                                1 => [1.0 - z, y, x],
-                                2 => [1.0 - x, y, 1.0 - z],
-                                3 => [z, y, 1.0 - x],
-                                _ => [x, y, z],
-                            };
-                            vertices.extend(kiln_core_model(phase).iter().map(|vertex| {
-                                let position = rotate(vertex.position);
-                                Vertex {
-                                    position: std::array::from_fn(|axis| {
-                                        base[axis] + position[axis]
-                                    }),
-                                    ..*vertex
-                                }
-                            }));
-                            lit_models.push(LitModel {
-                                vertices: first..vertices.len(),
-                                cell: minimum,
-                                lighting: ModelLighting::Recessed {
-                                    front,
-                                    emission: lighting::emission(block, false),
-                                },
-                            });
+                        block if let Some((phase, direction)) = content::kiln_core(block) => {
+                            lit_models.push(add_recessed_model(
+                                vertices,
+                                kiln_core_model(phase),
+                                base,
+                                minimum,
+                                engine_core::HorizontalFacing::ALL[direction],
+                                lighting::emission(block, false),
+                            ));
+                        }
+                        block if let Some((phase, facing)) = content::brick_charcoal_pit(block) => {
+                            lit_models.push(add_recessed_model(
+                                vertices,
+                                brick_charcoal_pit_model(phase),
+                                base,
+                                minimum,
+                                facing,
+                                lighting::emission(block, false),
+                            ));
                         }
                         block if charcoal_geometry_present(block) => {
                             charcoal_geometry(vertices, base, block)
@@ -3662,6 +3655,57 @@ fn trough_contents_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], contents
     }
 }
 
+fn add_recessed_model(
+    vertices: &mut Vec<Vertex>,
+    model: &[Vertex],
+    base: [f32; 3],
+    cell: [u32; 3],
+    facing: engine_core::HorizontalFacing,
+    emission: u8,
+) -> LitModel {
+    use engine_core::HorizontalFacing::{East, North, South, West};
+    let first = vertices.len();
+    vertices.extend(model.iter().map(|vertex| {
+        let [x, y, z] = vertex.position;
+        let position = match facing {
+            North => [x, y, z],
+            East => [1.0 - z, y, x],
+            South => [1.0 - x, y, 1.0 - z],
+            West => [z, y, 1.0 - x],
+        };
+        Vertex {
+            position: std::array::from_fn(|axis| base[axis] + position[axis]),
+            ..*vertex
+        }
+    }));
+    LitModel {
+        vertices: first..vertices.len(),
+        cell,
+        lighting: ModelLighting::Recessed {
+            front: facing.front(),
+            emission,
+        },
+    }
+}
+
+fn brick_charcoal_pit_model(phase: BlockState) -> &'static [Vertex] {
+    static MODELS: OnceLock<[Vec<Vertex>; 5]> = OnceLock::new();
+    let index = ((phase - content::BRICK_CHARCOAL_PIT) / 4) as usize;
+    &MODELS.get_or_init(|| {
+        std::array::from_fn(|index| {
+            let state = content::BRICK_CHARCOAL_PIT + index as BlockState * 4;
+            let layer = crate::materials::face_layer(state, 0);
+            let mut model = bound_model_or_box(state, layer, [0.0; 3], [1.0; 3]);
+            if state == content::BRICK_CHARCOAL_PIT_LIT {
+                let logs = vessel_geometry(visual_str!("models/t1/brick_charcoal_pit/logs.json"));
+                model.extend(logs.into_iter().map(|vertex| Vertex { layer, ..vertex }));
+                small_flame(&mut model, [0.0, 0.21, -0.046], 0.42);
+            }
+            model
+        })
+    })[index]
+}
+
 fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
     static MODELS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
     let index = ((phase - content::KILN_CORE) / 4) as usize;
@@ -3699,8 +3743,13 @@ pub(crate) fn structure_preview_model(blueprint: engine_core::MultiblockBlueprin
     let occupied: BTreeSet<_> = blueprint.cells().map(|(at, _)| at).collect();
     for (at, state) in blueprint.cells() {
         let base = at.map(|coordinate| coordinate as f32);
-        if let Some((phase, _)) = content::kiln_core(state) {
-            vertices.extend(kiln_core_model(phase).iter().map(|vertex| Vertex {
+        if let Some(model) = content::kiln_core(state)
+            .map(|(phase, _)| kiln_core_model(phase))
+            .or_else(|| {
+                content::brick_charcoal_pit(state).map(|(phase, _)| brick_charcoal_pit_model(phase))
+            })
+        {
+            vertices.extend(model.iter().map(|vertex| Vertex {
                 position: std::array::from_fn(|axis| base[axis] + vertex.position[axis]),
                 ..*vertex
             }));

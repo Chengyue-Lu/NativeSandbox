@@ -4824,6 +4824,147 @@ fn stone_age_immersion_and_heat_survive_sqlite() {
 }
 
 #[test]
+fn brick_charcoal_pit_persists_a_full_batch_and_collects_it_once_through_the_door() {
+    use engine_core::{
+        BRICK_CHARCOAL_PIT_STRUCTURE, HorizontalFacing,
+        content::{
+            BRICK_CHARCOAL_PIT, BRICK_CHARCOAL_PIT_COVERED, BRICK_CHARCOAL_PIT_SEALED, DIRT,
+        },
+    };
+
+    let center = BlockPosition([8, 2, 8]);
+    let facing = HorizontalFacing::South;
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [8.5, 1.0, 11.5];
+    fixture.player.yaw = 0.0;
+    fixture.player.pitch = 0.0;
+    let mut cells = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            cells[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    for (offset, state) in BRICK_CHARCOAL_PIT_STRUCTURE.blueprint().cells().skip(1) {
+        let at = center.checked_offset(facing.rotate(offset)).unwrap();
+        cells[at.split().1.offset()] = state;
+    }
+    fixture.sections.insert(center.split().0, cells);
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, count) in [
+        (Item::BrickCharcoalPit, 1),
+        (Item::Log, 17),
+        (Item::DryGrass, 1),
+        (Item::FireDrill, 1),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    }
+    let front = |state| state + facing as u32;
+    let progress = |game: &Game| {
+        let current = game.survival().unwrap().stone_age_progress().unwrap();
+        (
+            current.first_brick_charcoal_pit,
+            current.first_large_charcoal,
+        )
+    };
+    assert_eq!(progress(&game), (None, None));
+    let door = slot(&game, Item::BrickCharcoalPit);
+    action(&mut game, SurvivalAction::Place(door), "Block placed");
+    assert_eq!(game.world().block(center), Some(front(BRICK_CHARCOAL_PIT)));
+    assert_eq!(progress(&game), (Some(center), None));
+    assert_eq!(game.aim().unwrap().block, center);
+
+    let load = |game: &mut Game, item, status| {
+        let source = slot(game, item);
+        action(game, SurvivalAction::Load(source), status);
+    };
+    load(&mut game, Item::Log, "已放入第一段原木");
+    for _ in 1..16 {
+        load(&mut game, Item::Log, "Log loaded in the charcoal pit");
+    }
+    load(&mut game, Item::Log, "砖砌大炭坑已经装满");
+    assert_eq!(count(&game, Item::Log), 1);
+    {
+        let kiln = game
+            .survival()
+            .unwrap()
+            .charcoal_pit(center, game.world())
+            .unwrap();
+        assert_eq!(kiln.brick_load, Some((16, 16)));
+    }
+    load(
+        &mut game,
+        Item::DryGrass,
+        "Dry grass loaded in the charcoal pit",
+    );
+    load(&mut game, Item::FireDrill, "已点火，空手右键封门");
+    let empty = BAG_SIZE - 1;
+    action(&mut game, SurvivalAction::Load(empty), "已封门，等待炭化");
+    assert_eq!(
+        game.world().block(center),
+        Some(front(BRICK_CHARCOAL_PIT_COVERED))
+    );
+    assert_eq!(count(&game, Item::Dirt), 0);
+
+    let pit_progress = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .charcoal_pit(center, game.world())
+            .unwrap()
+            .progress
+    };
+    advance(&mut game, 20 * 24);
+    assert!(pit_progress(&game).is_some_and(|progress| progress > 0.0 && progress < 1.0));
+    let elapsed = pit_progress(&game);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(elapsed, pit_progress(&game));
+    assert_eq!(count(&game, Item::Charcoal), 0);
+    assert_eq!(progress(&game), (Some(center), None));
+
+    advance(&mut game, 20 * 680);
+    assert_eq!(
+        game.world().block(center),
+        Some(front(BRICK_CHARCOAL_PIT_SEALED))
+    );
+    assert_eq!(progress(&game), (Some(center), None));
+    action(&mut game, SurvivalAction::Load(empty), "炭坑门已打开");
+    assert_eq!(count(&game, Item::Dirt), 0);
+    assert_eq!(count(&game, Item::Charcoal), 0);
+    action(&mut game, SurvivalAction::Load(empty), "Charcoal collected");
+    assert_eq!(count(&game, Item::Charcoal), 16);
+    assert_eq!(progress(&game), (Some(center), Some(center)));
+    assert_eq!(game.world().block(center), Some(front(BRICK_CHARCOAL_PIT)));
+    action(&mut game, SurvivalAction::Load(empty), "持原木从正面装料");
+    assert_eq!(count(&game, Item::Charcoal), 16);
+    store.save(&game).unwrap();
+    let mut reopened = store.load().unwrap().unwrap();
+    assert_eq!(progress(&reopened), (Some(center), Some(center)));
+    load(&mut reopened, Item::Log, "已放入第一段原木");
+    assert_eq!(
+        reopened
+            .survival()
+            .unwrap()
+            .charcoal_pit(center, reopened.world())
+            .unwrap()
+            .brick_load,
+        Some((1, 16))
+    );
+}
+
+#[test]
 fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     use engine_core::{
         Player,
