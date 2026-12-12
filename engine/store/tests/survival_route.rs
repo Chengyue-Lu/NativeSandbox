@@ -67,7 +67,7 @@ impl Drop for Scratch {
 
 #[test]
 fn t1_a_charcoal_heater_restores_growth_only_inside_its_cold_field() {
-    use engine_core::content::{CRAFTING_TABLE, DIRT, FIELD_HEATER_LAST, FIELD_HEATER_LIT};
+    use engine_core::content::{CRAFTING_TABLE, DIRT, FIELD_HEATER_LAST, FIELD_HEATER_LIT, SPRING};
     let heater = BlockPosition([7, 1, 7]);
     let table = BlockPosition([5, 1, 11]);
     let crop_inside = BlockPosition([9, 1, 9]);
@@ -83,6 +83,10 @@ fn t1_a_charcoal_heater_restores_growth_only_inside_its_cold_field() {
         }
     }
     blocks[table.split().1.offset()] = CRAFTING_TABLE;
+    for soil in [crop_inside, crop_outside] {
+        let water = soil.checked_offset([0, -1, -1]).unwrap();
+        blocks[water.split().1.offset()] = SPRING;
+    }
     view.sections.insert(heater.split().0, blocks);
     let mut game = Game::restore(view).unwrap();
     for (item, count) in [
@@ -1749,6 +1753,9 @@ fn finite_water_reaches_farmland_across_sections_and_drying_resumes_after_drain(
     for _ in 0..WORLD_DAY_TICKS / 24 {
         restored.step(Motion::default(), &[]);
     }
+    assert_eq!(moisture(&restored, adjacent), 3);
+    assert_eq!(moisture(&restored, diagonal_four), 1);
+    advance(&mut restored, 800);
     assert_eq!(moisture(&restored, adjacent), 3);
     assert_eq!(moisture(&restored, diagonal_four), 0);
     let wet = restored.step(Motion::default(), &[outlet(false), feed(1)]);
@@ -7790,17 +7797,36 @@ fn seeded_world_starter_bag_to_iron_and_a_crop_with_sqlite_reopen() {
     WorldStore::open(&file.0).unwrap().save(&game).unwrap();
     let mut restored = WorldStore::open(&file.0).unwrap().load().unwrap().unwrap();
     assert_eq!(before, restored.snapshot());
-    // Dry soil needs 270 seconds. The planting action already advanced the first tick.
-    advance(&mut restored, 5_398);
+    // A full former dry growth interval still leaves the crop where it started.
+    let plant = BlockPosition([1, 5, 8]);
+    advance(&mut restored, 5_400);
+    assert_eq!(restored.world().block(plant), Some(CROP));
     assert_eq!(
-        restored.world().block(BlockPosition([1, 5, 8])),
-        Some(engine_core::content::YOUNG_CROP)
+        restored.survival().unwrap().crop_growth_at(plant),
+        Some(0.0)
     );
-    restored.step(Motion::default(), &[]);
-    assert_eq!(
-        restored.world().block(BlockPosition([1, 5, 8])),
-        Some(RIPE_CROP)
-    );
+    assert!(matches!(
+        restored
+            .step(
+                Motion::default(),
+                &[Action::Control(ControlAction::EditTerrain(
+                    TerrainEdit::Set(BlockEdit {
+                        position: BlockPosition([2, 4, 8]),
+                        state: engine_core::content::SPRING,
+                    }),
+                ))]
+            )
+            .outcomes
+            .as_slice(),
+        [Outcome::Control(Ok(_))]
+    ));
+    for _ in 0..80 {
+        if restored.world().block(plant) == Some(RIPE_CROP) {
+            break;
+        }
+        advance(&mut restored, 100);
+    }
+    assert_eq!(restored.world().block(plant), Some(RIPE_CROP));
     aim_at(&mut restored, furnace);
     action(&mut restored, SurvivalAction::Collect, "Iron collected");
     assert_eq!(count(&restored, Item::Iron), 1);

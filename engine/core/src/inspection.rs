@@ -428,12 +428,16 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         }
     }
     if let Some(root) = crate::farmstead::mixing::vat_controller(game.world(), at)
-        && let Some(amount) = mode.and_then(|mode| mode.fertilizer_amount(root))
+        && let Some(mode) = mode
+        && let Some(amount) = mode.fertilizer_amount(root)
+        && let Some(available) = mode.fertilizer_available(root)
     {
-        let volume = f32::from(amount) / f32::from(crate::farmstead::mixing::LIQUID_UNIT);
+        let units = f32::from(crate::farmstead::mixing::LIQUID_UNIT);
         view.text(format!(
-            "母液 {volume:.2} / {}",
-            crate::farmstead::mixing::VAT_CAPACITY
+            "母液实存 {:.2} / {}　可用 {:.2}",
+            f32::from(amount) / units,
+            crate::farmstead::mixing::VAT_CAPACITY,
+            f32::from(available) / units,
         ));
     }
     if content::is_brick_mold(state) {
@@ -544,16 +548,10 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
                 };
                 view.text(format!("地力 {reserve}/4  {grade}  下茬预计 {next}/4"));
             }
-            let (applied, mixed) = mode.fertilizer_application(soil);
-            if applied != 0 {
-                use crate::farmstead::mixing::{LIQUID_UNIT, MIXED_LIMIT};
-                let volume = |amount| f32::from(amount) / f32::from(LIQUID_UNIT);
-                view.text(format!(
-                    "本茬母液 {:.2}  已兑肥 {:.2}/{}",
-                    volume(applied),
-                    volume(mixed),
-                    MIXED_LIMIT / LIQUID_UNIT
-                ));
+            let (dose, _) = mode.fertilizer_dose(soil);
+            if dose != 0 {
+                let volume = f32::from(dose) / f32::from(crate::farmstead::mixing::LIQUID_UNIT);
+                view.text(format!("本茬预留母液 {volume:.2}  收割时结算"));
             }
         }
     }
@@ -567,7 +565,15 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
     if let Some(next) = crate::farmstead::irrigation::toggled_valve(state) {
         if expanded && let Some(mode) = mode {
             let ratio = mode.fertilizer_ratio(at);
-            view.text(format!("母液配比 {ratio}%　空手蹲下右键调整"));
+            use crate::farmstead::mixing::{LIQUID_UNIT, share_for_ratio};
+            if ratio == 0 {
+                view.text("清水  空手蹲下右键调配肥");
+            } else {
+                let share = share_for_ratio(ratio) / LIQUID_UNIT;
+                view.text(format!(
+                    "{ratio}%  每株每茬预留 {share} 份  空手蹲下右键调整"
+                ));
+            }
         }
         view.text(if next >= content::WOODEN_WATER_VALVE_OPEN {
             "水阀已关闭"

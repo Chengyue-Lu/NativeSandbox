@@ -184,13 +184,14 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
 
     advance(&mut game, 21);
     let mode = game.survival().unwrap();
-    assert!(mode.fertilizer_dose(soil).0 >= 5);
+    assert_eq!(mode.fertilizer_dose(soil).0, 100);
     assert_eq!(
         mode.stone_age_progress().unwrap().first_fertilized_soil,
         Some(soil)
     );
     let before = mode.fertilizer_amount(vat).unwrap();
-    assert!(before < 1000);
+    assert_eq!(before, 1000);
+    assert_eq!(mode.fertilizer_available(vat), Some(900));
 
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
@@ -201,7 +202,14 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     assert_eq!(mode.fertilizer_ratio(valve), 5);
     assert_eq!(mode.fertilizer_amount(vat), Some(before));
     advance(&mut reopened, 20);
-    assert!(reopened.survival().unwrap().fertilizer_amount(vat).unwrap() < before);
+    assert_eq!(
+        reopened.survival().unwrap().fertilizer_amount(vat),
+        Some(before)
+    );
+    assert_eq!(
+        reopened.survival().unwrap().fertilizer_available(vat),
+        Some(900)
+    );
     aim_at(&mut reopened, clear_valve.0);
     action(
         &mut reopened,
@@ -228,13 +236,12 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     let mode = reopened.survival().unwrap();
     assert_eq!(mode.fertilizer_ratio(clear_valve), 0);
     let (dose, maximum) = mode.fertilizer_dose(soil);
-    // The first pulses used 5%, the rest 20%. Only the unused
-    // irrigation volume is still eligible after changing the ratio.
+    // The first live pulse locked the 5% share, including across the later ratio change.
     assert_eq!(maximum, 400);
-    assert_eq!(dose, 370);
-    assert_eq!(mode.fertilizer_application(soil), (370, 2000));
-    assert_eq!(mode.fertilizer_amount(vat), Some(1000 - dose));
-    assert_eq!(mode.fertilizer_application(clear_soil), (0, 0));
+    assert_eq!(dose, 100);
+    assert_eq!(mode.fertilizer_amount(vat), Some(1000));
+    assert_eq!(mode.fertilizer_available(vat), Some(900));
+    assert_eq!(mode.fertilizer_dose(clear_soil).0, 0);
     let moisture = |at| {
         reopened
             .world()
@@ -252,13 +259,18 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
         let grain = count(&reopened, Item::Wheat) - wheat;
         assert!(allowed.contains(&grain));
         assert_eq!(count(&reopened, Item::Seeds) - seeds, 2);
-        assert_eq!(
-            reopened.survival().unwrap().fertilizer_application(field),
-            (0, 0)
-        );
+        assert_eq!(reopened.survival().unwrap().fertilizer_dose(field).0, 0);
         println!("Mature wheat at {:?}: {grain} grain, 2 seeds", field.0);
     }
-    println!("Same seed and soil moisture. Actual mother liquid in hundredths: 0 and {dose}");
+    assert_eq!(
+        reopened.survival().unwrap().fertilizer_amount(vat),
+        Some(900)
+    );
+    assert_eq!(
+        reopened.survival().unwrap().fertilizer_available(vat),
+        Some(900)
+    );
+    println!("Same seed and soil moisture. Settled mother liquid in hundredths: 0 and {dose}");
 
     use engine_core::brickwork::BrickKind;
     let rules = engine_core::guide::entries(true, None);

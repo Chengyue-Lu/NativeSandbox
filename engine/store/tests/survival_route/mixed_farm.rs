@@ -310,7 +310,7 @@ fn mixed_farm_recycles_straw_in_time_for_replanted_wheat_and_five_berries() {
     assert_eq!(count(&game, Item::Seeds), 0);
     wait_for_crop(&mut game, &WHEAT);
     let first = game.tick();
-    assert!(WHEAT.iter().all(|&at| reserve(&game, at) == (2, 2)));
+    assert!(WHEAT.iter().all(|&at| reserve(&game, at) == (3, 2)));
     let wheat = harvest(&mut game, &WHEAT, Item::Wheat);
     assert!((8..=12).contains(&wheat));
     assert!(BERRIES.iter().all(|at| {
@@ -325,8 +325,8 @@ fn mixed_farm_recycles_straw_in_time_for_replanted_wheat_and_five_berries() {
     let until_next_pulse = 20 - (game.tick() % 20) as u16;
     advance(&mut game, until_next_pulse);
     cycle_valve(&mut game, "支路母液比例 5%");
-    // After eight pulses, every field received 0.4 mother liquid. Shut the valve
-    // and reload while it is closed. Neither the pause nor the reload renews the quota.
+    // The first pulse binds one portion to each of the nine plants.
+    // Neither the pause nor an SQLite restart alters the reservations.
     let run_pulses = |game: &mut Game, pulses| {
         for _ in 0..pulses {
             advance(game, 20);
@@ -335,7 +335,11 @@ fn mixed_farm_recycles_straw_in_time_for_replanted_wheat_and_five_berries() {
         }
     };
     run_pulses(&mut game, 8);
-    assert_eq!(game.survival().unwrap().fertilizer_amount(VAT), Some(640));
+    assert_eq!(game.survival().unwrap().fertilizer_amount(VAT), Some(1000));
+    assert_eq!(
+        game.survival().unwrap().fertilizer_available(VAT),
+        Some(100)
+    );
     aim_at(&mut game, VALVE.0);
     action(&mut game, SurvivalAction::Load(EMPTY), "水阀已关闭");
     let file = Scratch::new();
@@ -345,15 +349,17 @@ fn mixed_farm_recycles_straw_in_time_for_replanted_wheat_and_five_berries() {
     advance(&mut game, 5 * 20);
     let paused = game.survival().unwrap();
     assert!(!paused.sprinkler_active(SPRINKLER));
-    assert_eq!(paused.fertilizer_amount(VAT), Some(640));
-    assert!(plots().all(|field| paused.fertilizer_dose(field).0 == 40));
+    assert_eq!(paused.fertilizer_amount(VAT), Some(1000));
+    assert_eq!(paused.fertilizer_available(VAT), Some(100));
+    assert!(plots().all(|field| paused.fertilizer_dose(field).0 == 100));
     aim_at(&mut game, VALVE.0);
     action(&mut game, SurvivalAction::Load(EMPTY), "水阀已打开");
     run_pulses(&mut game, 12);
     let served = game.tick();
     assert_eq!(game.survival().unwrap().fertilizer_ratio(VALVE), 5);
     let mode = game.survival().unwrap();
-    assert_eq!(mode.fertilizer_amount(VAT), Some(100));
+    assert_eq!(mode.fertilizer_amount(VAT), Some(1000));
+    assert_eq!(mode.fertilizer_available(VAT), Some(100));
     for field in plots() {
         assert_eq!(mode.fertilizer_dose(field).0, 100);
         assert!(
@@ -370,6 +376,11 @@ fn mixed_farm_recycles_straw_in_time_for_replanted_wheat_and_five_berries() {
     assert!(BERRIES.iter().all(|&at| reserve(&game, at) == (3, 3)));
     let next_wheat = harvest(&mut game, &WHEAT, Item::Wheat);
     assert!((8..=16).contains(&next_wheat));
+    assert_eq!(game.survival().unwrap().fertilizer_amount(VAT), Some(600));
+    assert_eq!(
+        game.survival().unwrap().fertilizer_available(VAT),
+        Some(100)
+    );
     let fruit = harvest(&mut game, &BERRIES, Item::Strawberry);
     assert!((15..=35).contains(&fruit));
     assert_eq!(count(&game, Item::Seeds), 22);
@@ -379,18 +390,18 @@ fn mixed_farm_recycles_straw_in_time_for_replanted_wheat_and_five_berries() {
     sow(&mut game, &WHEAT, CropKind::Wheat);
     advance(&mut game, 10 * 20);
     let mode = game.survival().unwrap();
-    assert_eq!(mode.fertilizer_amount(VAT), Some(0));
+    assert_eq!(mode.fertilizer_amount(VAT), Some(100));
+    assert_eq!(mode.fertilizer_available(VAT), Some(0));
     let partial = WHEAT.map(|at| mode.fertilizer_dose(at).0);
-    assert!(partial.iter().all(|received| (1..100).contains(received)));
-    assert_eq!(partial.into_iter().sum::<u16>(), 100);
-    println!(
-        "Remaining 1 portion split over four replanted wheat cells in hundredths: {partial:?}"
-    );
+    assert_eq!(partial.iter().filter(|&&dose| dose == 100).count(), 1);
+    assert_eq!(partial.iter().filter(|&&dose| dose == 0).count(), 3);
+    println!("One full share assigned while three replanted plants wait: {partial:?}");
     finish_batch(&mut game);
     stand_over(&mut game, WHEAT[0]);
     advance(&mut game, 21 * 20);
     let mode = game.survival().unwrap();
-    assert_eq!(mode.fertilizer_amount(VAT), Some(700));
+    assert_eq!(mode.fertilizer_amount(VAT), Some(1100));
+    assert_eq!(mode.fertilizer_available(VAT), Some(700));
     for field in WHEAT {
         assert_eq!(mode.fertilizer_dose(field).0, 100);
     }
@@ -409,11 +420,93 @@ fn mixed_farm_recycles_straw_in_time_for_replanted_wheat_and_five_berries() {
         second - planted
     );
     println!(
-        "At 5%, 20 x 9 delivered portions = 171 water + 9 mother liquid; 5 s valve cutoff with SQLite restart. All nine supplied {} ticks before harvest.",
+        "At 5%, nine reserved per crop, with clear-water hydraulics and a 5 s valve cutoff across SQLite. All nine locked {} ticks before harvest.",
         second - served
     );
     println!(
         "Recycled 8 straw into 2 batches with 20 fresh water; delivered 9 + 4 portions, 7 left in the vat."
+    );
+}
+
+#[test]
+fn moving_a_live_fertilizer_vat_carries_only_the_available_stock_and_keeps_each_crop_share() {
+    let mut game = mixed_farm(5);
+    let give = |game: &mut Game| {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item: Item::LongStraw,
+                    count: 4,
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(Item::LongStraw.label()))]
+        );
+    };
+    give(&mut game);
+    start_compost(&mut game, Item::LongStraw);
+    finish_batch(&mut game);
+    sow(&mut game, &WHEAT, CropKind::Wheat);
+    sow(&mut game, &BERRIES, CropKind::Strawberry);
+    cycle_valve(&mut game, "支路母液比例 5%");
+    advance(&mut game, 20);
+    let mode = game.survival().unwrap();
+    assert_eq!(mode.fertilizer_amount(VAT), Some(1000));
+    assert_eq!(mode.fertilizer_available(VAT), Some(100));
+    assert!(plots().all(|at| mode.fertilizer_dose(at).0 == 100));
+
+    aim_at(&mut game, VAT.0);
+    action(
+        &mut game,
+        SurvivalAction::Mine(EMPTY),
+        "Block mined - move close to pick up",
+    );
+    assert_eq!(game.survival().unwrap().fertilizer_amount(VAT), None);
+    super::collect_ground(&mut game, VAT.0, Item::FertilizerVat, 0);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+
+    let [x, y, z] = VAT.0.map(|n| n as f32);
+    let mut view = game.snapshot();
+    view.player.feet = [x + 0.5, y + 2.2, z + 0.5];
+    view.player.pitch = -1.5;
+    view.player.yaw = 0.0;
+    view.player.vertical_speed = 0.0;
+    game = Game::restore(view).unwrap();
+    let support = game.aim().unwrap();
+    assert_eq!(support.block.checked_offset(support.face), Some(VAT));
+    let index = slot(&game, Item::FertilizerVat);
+    action(&mut game, SurvivalAction::Place(index), "Block placed");
+    assert_eq!(game.survival().unwrap().fertilizer_amount(VAT), Some(100));
+    assert_eq!(
+        game.survival().unwrap().fertilizer_available(VAT),
+        Some(100)
+    );
+
+    let unripe = BERRIES[0].checked_offset([0, 1, 0]).unwrap();
+    aim_at(&mut game, unripe.0);
+    let seeds = count(&game, Item::Seeds);
+    action(
+        &mut game,
+        SurvivalAction::Mine(EMPTY),
+        "Block mined - move close to pick up",
+    );
+    assert_eq!(game.survival().unwrap().fertilizer_dose(BERRIES[0]).0, 0);
+    super::collect_ground(&mut game, unripe.0, Item::Seeds, seeds);
+    wait_for_crop(&mut game, &WHEAT);
+    assert!(
+        WHEAT
+            .iter()
+            .all(|&at| game.survival().unwrap().fertilizer_dose(at).0 == 100)
+    );
+    harvest(&mut game, &WHEAT, Item::Wheat);
+    assert_eq!(game.survival().unwrap().fertilizer_amount(VAT), Some(100));
+    assert_eq!(
+        game.survival().unwrap().fertilizer_available(VAT),
+        Some(100)
     );
 }
 
@@ -581,7 +674,11 @@ fn stubble_wheat_branches_into_bran_compost_for_a_separate_strawberry_plot() {
     stand_over(&mut clear, field[0]);
     advance(&mut game, 21 * 20);
     advance(&mut clear, 21 * 20);
-    assert_eq!(game.survival().unwrap().fertilizer_amount(VAT), Some(100));
+    assert_eq!(game.survival().unwrap().fertilizer_amount(VAT), Some(1000));
+    assert_eq!(
+        game.survival().unwrap().fertilizer_available(VAT),
+        Some(100)
+    );
     assert_eq!(clear.survival().unwrap().fertilizer_amount(VAT), Some(1000));
     for at in plots() {
         assert_eq!(game.survival().unwrap().fertilizer_dose(at).0, 100);
@@ -678,9 +775,7 @@ fn clear_water_exhausts_nine_plots_while_real_doses_maintain_and_rebuild_them() 
     for _ in 0..4 {
         grow_wheat(&mut thin, &field, 2400);
         assert!(plots().all(|at| reserve(&thin, at) == (3, 3)));
-        assert!(
-            plots().all(|at| thin.survival().unwrap().fertilizer_application(at) == (100, 2000))
-        );
+        assert!(plots().all(|at| thin.survival().unwrap().fertilizer_dose(at).0 == 100));
         fed += harvest(&mut thin, &field, Item::Wheat);
     }
     assert_eq!(thin.survival().unwrap().fertilizer_amount(VAT), Some(400));
@@ -689,8 +784,9 @@ fn clear_water_exhausts_nine_plots_while_real_doses_maintain_and_rebuild_them() 
     let mut grain = 0;
     for next in [2, 1, 0] {
         grow_wheat(&mut clear, &field, 2400);
-        assert!(plots().all(|at| reserve(&clear, at) == (next, next)));
+        assert!(plots().all(|at| reserve(&clear, at) == (next + 1, next)));
         let batch = harvest(&mut clear, &field, Item::Wheat);
+        assert!(plots().all(|at| reserve(&clear, at) == (next, next)));
         assert!((18..=27).contains(&batch));
         grain += batch;
         if next == 1 {
@@ -699,15 +795,24 @@ fn clear_water_exhausts_nine_plots_while_real_doses_maintain_and_rebuild_them() 
             cycle_valve(&mut regular, "支路母液比例 5%");
             cycle_valve(&mut regular, "支路母液比例 10%");
             grow_wheat(&mut regular, &field, 2400);
+            assert!(plots().all(|at| reserve(&regular, at) == (1, 2)));
+            assert!(plots().all(|at| regular.survival().unwrap().fertilizer_dose(at).0 == 200));
+            assert_eq!(
+                regular.survival().unwrap().fertilizer_amount(VAT),
+                Some(4000)
+            );
+            assert_eq!(
+                regular.survival().unwrap().fertilizer_available(VAT),
+                Some(2200)
+            );
+            harvest(&mut regular, &field, Item::Wheat);
             assert!(plots().all(|at| reserve(&regular, at) == (2, 2)));
-            assert!(plots().all(|at| regular.survival().unwrap().fertilizer_application(at) == (200, 2000)));
             assert_eq!(
                 regular.survival().unwrap().fertilizer_amount(VAT),
                 Some(2200)
             );
 
-            // Cut the mother liquid midway. The valve still reads 5%, but the field
-            // never received a full portion and loses one point at maturity.
+            // Stopping the water once the share is locked preserves the soil dose.
             sow(&mut partial, &field, CropKind::Wheat);
             let wait = 20 - (partial.tick() % 20) as u16;
             advance(&mut partial, wait);
@@ -715,16 +820,22 @@ fn clear_water_exhausts_nine_plots_while_real_doses_maintain_and_rebuild_them() 
             advance(&mut partial, 8 * 20);
             aim_at(&mut partial, VALVE.0);
             action(&mut partial, SurvivalAction::Load(EMPTY), "水阀已关闭");
-            assert!(plots().all(|at| reserve(&partial, at) == (1, 0)));
+            assert!(plots().all(|at| reserve(&partial, at) == (1, 1)));
             wait_for_crop(&mut partial, &field);
-            assert!(plots().all(|at| reserve(&partial, at) == (0, 0)));
-            assert!(
-                plots()
-                    .all(|at| partial.survival().unwrap().fertilizer_application(at) == (40, 800))
-            );
+            assert!(plots().all(|at| reserve(&partial, at) == (1, 1)));
+            assert!(plots().all(|at| partial.survival().unwrap().fertilizer_dose(at).0 == 100));
             assert_eq!(
                 partial.survival().unwrap().fertilizer_amount(VAT),
-                Some(3640)
+                Some(4000)
+            );
+            assert_eq!(
+                partial.survival().unwrap().fertilizer_available(VAT),
+                Some(3100)
+            );
+            harvest(&mut partial, &field, Item::Wheat);
+            assert_eq!(
+                partial.survival().unwrap().fertilizer_amount(VAT),
+                Some(3100)
             );
         }
     }
@@ -741,16 +852,23 @@ fn clear_water_exhausts_nine_plots_while_real_doses_maintain_and_rebuild_them() 
         cycle_valve(&mut restore, expected);
     }
     grow_wheat(&mut restore, &field, 3600);
-    assert!(plots().all(|at| reserve(&restore, at) == (4, 4)));
-    assert!(
-        plots().all(|at| restore.survival().unwrap().fertilizer_application(at) == (400, 2000))
+    assert!(plots().all(|at| reserve(&restore, at) == (0, 4)));
+    assert!(plots().all(|at| restore.survival().unwrap().fertilizer_dose(at).0 == 400));
+    assert_eq!(
+        restore.survival().unwrap().fertilizer_amount(VAT),
+        Some(4000)
     );
+    assert_eq!(
+        restore.survival().unwrap().fertilizer_available(VAT),
+        Some(400)
+    );
+    // The depleted cycle keeps its one returned seed when this harvest restores the plot.
+    let repaired = pull(&mut restore, &field, Item::Wheat, 1);
+    assert!(plots().all(|at| reserve(&restore, at) == (4, 4)));
     assert_eq!(
         restore.survival().unwrap().fertilizer_amount(VAT),
         Some(400)
     );
-    // The depleted cycle keeps its one returned seed despite restoring the plot at maturity.
-    let repaired = pull(&mut restore, &field, Item::Wheat, 1);
     assert_eq!(repaired, last + 9);
     cycle_valve(&mut restore, "支路清水供给");
     grow_wheat(&mut restore, &field, 2400);
@@ -812,11 +930,11 @@ fn rebuilding_the_ground_does_not_replenish_it_and_an_unripe_legume_cannot_resto
     assert_eq!(count(&game, Item::Bean), 0);
     sow(&mut game, &[at], CropKind::Bean);
     advance(&mut game, 4799);
-    assert_eq!(reserve(&game, at), (3, 3));
+    assert_eq!(reserve(&game, at), (2, 3));
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
     advance(&mut game, 100);
-    assert_eq!(reserve(&game, at), (3, 3));
+    assert_eq!(reserve(&game, at), (2, 3));
     harvest(&mut game, &[at], Item::Bean);
     assert_eq!(reserve(&game, at), (3, 3));
 }

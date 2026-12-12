@@ -53,16 +53,11 @@ fn surface_offset(amount: u16) -> i64 {
 
 impl Tank {
     pub(crate) fn whole_room(self) -> u16 {
-        TANK_CAPACITY - self.amount - u16::from(self.water_fraction != 0)
+        TANK_CAPACITY - self.amount
     }
 
     pub fn surface(self) -> f32 {
         surface_offset(self.amount) as f32 / HEAD_UNITS as f32
-    }
-
-    #[cfg(test)]
-    pub(super) fn stored_fraction_for_test(self) -> u16 {
-        self.water_fraction
     }
 
     fn head(self) -> i64 {
@@ -126,14 +121,8 @@ fn head_at(at: BlockPosition) -> i64 {
 pub(crate) struct Tank {
     pub position: BlockPosition,
     pub amount: u16,
-    #[serde(default, skip_serializing_if = "zero_fraction")]
-    water_fraction: u16,
     #[serde(skip)]
     pub supplied: bool,
-}
-
-fn zero_fraction(fraction: &u16) -> bool {
-    *fraction == 0
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -188,7 +177,6 @@ impl Irrigation {
                 Tank {
                     position,
                     amount: 0,
-                    water_fraction: 0,
                     supplied: false,
                 },
             );
@@ -220,11 +208,7 @@ impl Irrigation {
             .iter()
             .map(|tank| tank.position)
             .eq(tanks.iter().copied())
-            && self.tanks.iter().all(|tank| {
-                tank.water_fraction < LIQUID_UNIT
-                    && (tank.amount < TANK_CAPACITY
-                        || (tank.amount == TANK_CAPACITY && tank.water_fraction == 0))
-            })
+            && self.tanks.iter().all(|tank| tank.amount <= TANK_CAPACITY)
             && &self.dams == dams
             && self.buckets.iter().all(|&at| {
                 world
@@ -295,9 +279,6 @@ impl Irrigation {
                     .amount
                     .saturating_add(FILL_PER_SECOND)
                     .min(TANK_CAPACITY);
-                if tank.amount == TANK_CAPACITY {
-                    tank.water_fraction = 0;
-                }
             }
             let tank = *tank;
             if tank.amount != 0 && world.block(tank.position) == Some(WOODEN_WATER_TANK) {
@@ -339,17 +320,10 @@ impl Irrigation {
                 );
             }
         }
-        // Split a shared vat once across every live water source, then credit back
-        // only the clean water displaced by concentrate that actually reached a crop.
         for (vat, requests) in std::mem::take(&mut delivered.dosing) {
-            mixes.dose_zone(vat, requests, |source, soil, received| {
-                if let Some(tank) = self.tank_mut(source) {
-                    let credit = tank.water_fraction + received;
-                    tank.amount += credit / LIQUID_UNIT;
-                    tank.water_fraction = credit % LIQUID_UNIT;
-                }
+            if let Some(soil) = mixes.dose_zone(vat, requests) {
                 delivered.fertilized.get_or_insert(soil);
-            });
+            }
         }
         delivered
     }
@@ -546,8 +520,7 @@ impl Irrigation {
                             result.consumed += 1;
                             result.outlets.insert(terminal.position);
                             if let Some((vat, ratio)) = mix
-                                && let Some(request) =
-                                    mixes.dose_request(world, source.at, soil, ratio)
+                                && let Some(request) = mixes.dose_request(world, soil, ratio)
                             {
                                 delivered.dosing.entry(vat).or_default().push(request);
                             }
@@ -594,7 +567,7 @@ impl Irrigation {
         if !mixes.metering_enabled() {
             return routes;
         }
-        for vat in mixes.vats().filter(|vat| vat.mother != 0) {
+        for vat in mixes.vats().filter(|vat| vat.available() != 0) {
             if mixing::vat_controller(world, vat.at) != Some(vat.at) {
                 continue;
             }
@@ -614,6 +587,7 @@ impl Irrigation {
                         position,
                     }) = pipe.outlet
                     && mixes.valve_percent(valve) != 0
+                    && vat.available() >= mixing::share_for_ratio(mixes.valve_percent(valve))
                 {
                     routes.entry((valve, position)).or_insert(vat.at);
                 }

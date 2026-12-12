@@ -119,7 +119,8 @@ fn grow_nine_plants(line: SeedLine) -> Game {
     assert!(field().all(|at| game.world().block(at) == Some(RIPE_CROP)));
     if line.abundant {
         let mode = game.survival().unwrap();
-        assert_eq!(mode.fertilizer_amount(VAT_AT), Some(400));
+        assert_eq!(mode.fertilizer_amount(VAT_AT), Some(4000));
+        assert_eq!(mode.fertilizer_available(VAT_AT), Some(400));
         assert!(field().all(|at| mode.fertilizer_dose(soil(at)).0 == 400));
     }
     game
@@ -261,6 +262,10 @@ fn wheat_harvest_conserves_each_plant_across_pull_stubble_and_both_threshers() {
         check_grain_seed_straw(&pulled, line, total);
         if line.abundant {
             assert!(each.contains(&5));
+            assert_eq!(
+                pulled.survival().unwrap().fertilizer_amount(VAT_AT),
+                Some(400)
+            );
             let mut selected = store.load().unwrap().unwrap();
             aim_at(&mut selected, CENTER.0);
             let hoe = slot(&selected, Item::Hoe);
@@ -271,7 +276,8 @@ fn wheat_harvest_conserves_each_plant_across_pull_stubble_and_both_threshers() {
             );
             assert_eq!(selected.world().block(CENTER), Some(AIR));
             let mode = selected.survival().unwrap();
-            assert_eq!(mode.fertilizer_application(soil(CENTER)), (0, 0));
+            assert_eq!(mode.fertilizer_dose(soil(CENTER)).0, 0);
+            assert_eq!(mode.fertilizer_amount(VAT_AT), Some(3600));
             assert!(
                 field()
                     .filter(|&at| at != CENTER)

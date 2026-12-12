@@ -2921,6 +2921,8 @@ pub struct ItemAttributes {
     meal_nutrients: Option<[u8; 4]>,
     #[serde(default, skip_serializing_if = "is_zero")]
     lamp_oil: u16,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    mother_liquid: u16,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3045,6 +3047,11 @@ impl Stack {
                 current: self.lamp_oil(),
                 maximum: crate::lamp::CAPACITY_SECONDS,
             }),
+            (self.item == Item::FertilizerVat).then_some(ItemDetail::Quantity {
+                label: "母液（份）",
+                current: self.mother_liquid() / crate::farmstead::mixing::LIQUID_UNIT,
+                maximum: crate::farmstead::mixing::VAT_CAPACITY,
+            }),
             self.mold_batch().map(|batch| ItemDetail::Quantity {
                 label: "石模装量",
                 current: u16::from(batch.count),
@@ -3119,6 +3126,7 @@ impl Stack {
                 food_batch: None,
                 meal_nutrients: None,
                 lamp_oil: 0,
+                mother_liquid: 0,
             },
         }
     }
@@ -3325,6 +3333,7 @@ impl Stack {
             && self.attributes.water == other.attributes.water
             && self.attributes.brick_kind == other.attributes.brick_kind
             && self.attributes.mold == other.attributes.mold
+            && self.mother_liquid() == other.mother_liquid()
     }
 
     pub fn label(self) -> String {
@@ -3350,6 +3359,11 @@ impl Stack {
         (self.attributes.lamp_oil == 0
             || self.item == Item::ClayOilLamp
                 && self.attributes.lamp_oil <= crate::lamp::CAPACITY_SECONDS)
+            && (self.mother_liquid() == 0
+                || self.item == Item::FertilizerVat
+                    && self.mother_liquid()
+                        <= crate::farmstead::mixing::VAT_CAPACITY
+                            * crate::farmstead::mixing::LIQUID_UNIT)
             && self.attributes.meal_nutrients.is_none_or(|values| {
                 self.item == Item::HomestyleMeal && values.into_iter().all(|n| n <= 20)
             })
@@ -3444,6 +3458,15 @@ impl Stack {
 
     pub(crate) const fn with_lamp_oil(mut self, seconds: u16) -> Self {
         self.attributes.lamp_oil = seconds;
+        self
+    }
+
+    pub(crate) fn mother_liquid(self) -> u16 {
+        self.attributes.mother_liquid
+    }
+
+    pub(crate) fn with_mother_liquid(mut self, units: u16) -> Self {
+        self.attributes.mother_liquid = units;
         self
     }
 

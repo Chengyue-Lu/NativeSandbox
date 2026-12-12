@@ -252,6 +252,8 @@ struct Crop {
         skip_serializing_if = "crate::crop::MoistureSamples::is_empty"
     )]
     moisture_samples: crate::crop::MoistureSamples,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ripe_soil_moisture: Option<u8>,
     #[serde(default)]
     line: SeedLine,
     #[serde(default)]
@@ -342,6 +344,7 @@ impl Crop {
             harvest: None,
             starting_fertility: None,
             moisture_samples: crate::crop::MoistureSamples::default(),
+            ripe_soil_moisture: None,
             line,
             planted_at,
         }
@@ -4013,6 +4016,10 @@ impl Survival {
         self.mixing.vat(at).map(|vat| vat.mother)
     }
 
+    pub fn fertilizer_available(&self, at: BlockPosition) -> Option<u16> {
+        self.mixing.vat(at).map(|vat| vat.available())
+    }
+
     pub fn fertilizer_ratio(&self, valve: BlockPosition) -> u8 {
         self.mixing.valve_percent(valve)
     }
@@ -4024,12 +4031,7 @@ impl Survival {
         )
     }
 
-    /// Actual mother liquid and treated water, both in hundredths of a unit.
-    pub fn fertilizer_application(&self, soil: BlockPosition) -> (u16, u16) {
-        self.mixing.application(soil)
-    }
-
-    /// Current reserve and the estimated reserve after the growing crop matures.
+    /// Current soil reserve and forecast for the standing crop's next harvest.
     pub fn soil_fertility(
         &self,
         world: &World<DenseSection>,
@@ -4039,17 +4041,21 @@ impl Survival {
         let current = self.rules.farmland.fertility.get(soil, state);
         let above = soil.checked_offset([0, 1, 0])?;
         let plant = self.crops.iter().find(|crop| crop.position == above);
-        let forecast =
-            if let Some(crop) = plant.filter(|crop| crop.age < crop.line.crop.grow_ticks()) {
-                crate::soil::after_crop(
+        let forecast = plant
+            .and_then(|crop| {
+                let moisture = if crop.harvest.is_some() {
+                    crop.ripe_soil_moisture?
+                } else {
+                    farmland_moisture(state)?
+                };
+                Some(crate::soil::after_crop(
                     current,
                     crop.line.crop,
-                    farmland_moisture(state)?,
+                    moisture,
                     self.mixing.soil_dose(soil),
-                )
-            } else {
-                current
-            };
+                ))
+            })
+            .unwrap_or(current);
         Some((current, forecast))
     }
 
@@ -4545,6 +4551,9 @@ impl Survival {
                         .starting_fertility
                         .is_none_or(|value| value <= crate::soil::RICH)
                     && crop.moisture_samples.valid(crop.planted_at, tick)
+                    && crop
+                        .ripe_soil_moisture
+                        .is_none_or(|moisture| moisture <= 7 && crop.harvest.is_some())
                     && crop.line.valid()
                     && crop.harvest.is_none_or(|yield_| {
                         crop.age == crop.line.crop.grow_ticks() && yield_.valid(crop.line)
@@ -5708,6 +5717,40 @@ impl Survival {
             .collect()
     }
 
+    fn settle_crop_soil(
+        &mut self,
+        crop: &Crop,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) {
+        let Some(soil) = offset(crop.position, -1) else {
+            return;
+        };
+        if crop.age != crop.line.crop.grow_ticks() {
+            self.mixing.clear_dose(soil);
+            return;
+        }
+        let dose = self.mixing.harvest_dose(soil);
+        if let Some(wetness) = crop.ripe_soil_moisture
+            && let Some(state) = world.block(soil)
+            && let Some(moisture) = farmland_moisture(state)
+        {
+            let current = self.rules.farmland.fertility.get(soil, state);
+            let next = crate::soil::after_crop(current, crop.line.crop, wetness, dose);
+            self.rules.farmland.fertility.set(soil, next);
+            if is_degraded_farmland(state) != (next == 0) {
+                self.rules.apply(
+                    world,
+                    changed,
+                    &[BlockEdit {
+                        position: soil,
+                        state: farmland_state(moisture, next == 0),
+                    }],
+                );
+            }
+        }
+    }
+
     fn reap_crops(
         &mut self,
         slot: HeldSlot,
@@ -5728,7 +5771,7 @@ impl Survival {
         let mut edits = Vec::with_capacity(ripe.len());
         let mut sheaves = Vec::<Stack>::new();
         for (at, index) in ripe {
-            let crop = &mut self.crops[index];
+            let crop = self.crops[index].clone();
             let degraded = offset(at, -1)
                 .and_then(|soil| world.block(soil))
                 .is_some_and(is_degraded_farmland);
@@ -5738,8 +5781,8 @@ impl Survival {
             let produce = Stack::crop_produce(line, harvest.units);
             let state = match cut {
                 ScytheCut::Stubble(_) => {
-                    crop.regrow(tick);
-                    let state = crop.state();
+                    self.crops[index].regrow(tick);
+                    let state = self.crops[index].state();
                     self.drop_harvest(at, kind.blocks()[3], vec![produce]);
                     state
                 }
@@ -5758,9 +5801,7 @@ impl Survival {
                 }
             };
             self.observe_crop_harvest(line, produce.count, at, planted_at, world);
-            if let Some(soil) = offset(at, -1) {
-                self.mixing.clear_dose(soil);
-            }
+            self.settle_crop_soil(&crop, world, changed);
             edits.push(BlockEdit {
                 position: at,
                 state,
@@ -5799,17 +5840,18 @@ impl Survival {
         else {
             return false;
         };
+        let tracked = self.crops.iter().find(|crop| crop.position == at).cloned();
         let (line, produce) = if state == crate::content::WILD_SUGAR_CANE {
             let line = SeedLine::standard(CropKind::SugarCane);
             (line, vec![Stack::crop_produce(line, 2)])
         } else {
-            let Some(crop) = self.crops.iter().find(|crop| crop.position == at) else {
+            let Some(crop) = &tracked else {
                 return false;
             };
             (crop.line, crop.harvest(is_degraded_farmland(soil)))
         };
-        if let Some(ground) = offset(at, -1) {
-            self.mixing.clear_dose(ground);
+        if let Some(crop) = &tracked {
+            self.settle_crop_soil(crop, world, changed);
         }
         if let Some(crop) = self.crops.iter_mut().find(|crop| crop.position == at) {
             crop.regrow(tick);
@@ -6131,7 +6173,15 @@ impl Survival {
         {
             let ware = self.drying_ware.remove(index);
             vec![Stack::new(ware.item, 1).with_drying_ticks(ware.elapsed)]
-        } else if let Some(crop) = self.crops.iter().find(|crop| crop.position == block) {
+        } else if crate::farmstead::mixing::is_vat(state) {
+            let free = self.fertilizer_available(block).unwrap_or_default();
+            vec![Stack::new(Item::FertilizerVat, 1).with_mother_liquid(free)]
+        } else if let Some(crop) = self
+            .crops
+            .iter()
+            .find(|crop| crop.position == block)
+            .cloned()
+        {
             let degraded = offset(block, -1)
                 .and_then(|at| world.block(at))
                 .is_some_and(is_degraded_farmland);
@@ -6144,6 +6194,7 @@ impl Survival {
                 self.observe_crop_harvest(line, produce.count, block, planted_at, world);
                 self.stone_age_progress.first_harvest.get_or_insert(block);
             }
+            self.settle_crop_soil(&crop, world, changed);
             harvest
         } else if self.crafting.is_stone_age()
             && let Some(drops) = self.opening_drops(block, state, tool)
@@ -6275,6 +6326,7 @@ impl Survival {
         {
             let crop = self.crops.remove(index);
             produce.extend(crop.harvest(is_degraded_farmland(state)));
+            self.settle_crop_soil(&crop, world, changed);
             edits.push(BlockEdit {
                 position: above,
                 state: AIR,
@@ -6345,10 +6397,6 @@ impl Survival {
         }
         if is_farmland(state) {
             self.mixing.clear_dose(block);
-        } else if is_cultivated_crop(state)
-            && let Some(soil) = offset(block, -1)
-        {
-            self.mixing.clear_dose(soil);
         }
         produce.extend(self.mixing.teardown(block));
         if let Some(heater) = self.field_heat.remove(block) {
@@ -7873,7 +7921,7 @@ impl Survival {
                 return Err("大木缸需要两宽两深、两格高的净空");
             }
             self.rules.apply(world, changed, &parts);
-            self.mixing.place(at, parts[0].state);
+            self.mixing.place_vat(at, held.mother_liquid());
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(parts[0]);
         }
@@ -8867,10 +8915,8 @@ impl Survival {
         }
         let [x, y, z] = position.0;
         let line = crop.line.selected(hash(self.seed ^ tick ^ y as u64, x, z));
-        self.crops.remove(index);
-        if let Some(soil) = offset(position, -1) {
-            self.mixing.clear_dose(soil);
-        }
+        let crop = self.crops.remove(index);
+        self.settle_crop_soil(&crop, world, changed);
         self.rules.apply(
             world,
             changed,
@@ -9967,21 +10013,7 @@ impl Survival {
                     dose,
                     hash(season_seed, x, z),
                 ));
-                if let Some((at, state)) = field {
-                    let current = self.rules.farmland.fertility.get(at, state);
-                    let next = crate::soil::after_crop(current, kind, soil_moisture, dose);
-                    self.rules.farmland.fertility.set(at, next);
-                    if is_degraded_farmland(state) != (next == 0) {
-                        self.rules.apply(
-                            world,
-                            changed,
-                            &[BlockEdit {
-                                position: at,
-                                state: farmland_state(soil_moisture, next == 0),
-                            }],
-                        );
-                    }
-                }
+                crop.ripe_soil_moisture = Some(soil_moisture);
             }
             if warmed {
                 self.stone_age_progress
@@ -10348,7 +10380,7 @@ fn cultivated_drops(line: SeedLine, harvest: Option<Harvest>) -> Vec<Stack> {
     drops
 }
 
-fn has_adjacent_crop_water(world: &World<DenseSection>, soil: BlockPosition) -> bool {
+pub(crate) fn has_adjacent_crop_water(world: &World<DenseSection>, soil: BlockPosition) -> bool {
     [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
         .into_iter()
         .filter_map(|offset| soil.checked_offset(offset))
@@ -12427,6 +12459,7 @@ mod tests {
             harvest: None,
             starting_fertility: None,
             moisture_samples: crate::crop::MoistureSamples::default(),
+            ripe_soil_moisture: None,
             line: SeedLine::standard(CropKind::Wheat),
             planted_at: 0,
         };
@@ -12757,6 +12790,7 @@ mod tests {
                 harvest: None,
                 starting_fertility: None,
                 moisture_samples: crate::crop::MoistureSamples::default(),
+                ripe_soil_moisture: None,
                 line: SeedLine::default(),
                 planted_at,
             });
@@ -12948,6 +12982,7 @@ mod tests {
                 harvest: None,
                 starting_fertility: None,
                 moisture_samples: crate::crop::MoistureSamples::default(),
+                ripe_soil_moisture: None,
                 line: SeedLine::default(),
                 planted_at: 0,
             };
@@ -13269,6 +13304,7 @@ mod tests {
                 harvest: None,
                 starting_fertility: None,
                 moisture_samples: crate::crop::MoistureSamples::default(),
+                ripe_soil_moisture: None,
                 line: SeedLine::default(),
                 planted_at: 0,
             };
