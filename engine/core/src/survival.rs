@@ -29,7 +29,7 @@ use crate::{
         is_flow, is_flower, is_leaves, is_sapling, is_signal_wire, is_solid, plantable_soil,
         recipe_by_id, replaceable_vegetation,
     },
-    crop::{CropKind, is_cultivated_crop, is_ripe_crop},
+    crop::{CropKind, Harvest, is_cultivated_crop, is_ripe_crop},
     environment::{Exposure, air_temperature, covered, radiant_heat, rain_reaches},
     farmland::Farmland,
     farmstead::breeding::{
@@ -230,6 +230,8 @@ struct Crop {
     age: u16,
     #[serde(flatten)]
     growth_fraction: CropFraction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    harvest: Option<Harvest>,
     #[serde(default)]
     line: SeedLine,
     #[serde(default)]
@@ -304,6 +306,7 @@ impl Crop {
             position,
             age: 0,
             growth_fraction: CropFraction::default(),
+            harvest: None,
             line,
             planted_at,
         }
@@ -312,6 +315,7 @@ impl Crop {
     fn regrow(&mut self) {
         self.age = 0;
         self.growth_fraction = CropFraction::default();
+        self.harvest = None;
     }
 
     fn advance_growth(&mut self, rate: u16) {
@@ -340,9 +344,17 @@ impl Crop {
         }
     }
 
-    fn harvest(&self, degraded: bool, fertilized: bool) -> Vec<Stack> {
-        let ripe = self.age == self.line.crop.grow_ticks();
-        cultivated_drops(self.line, ripe, degraded, fertilized)
+    fn ready_yield(&self, degraded: bool) -> Harvest {
+        // Some pre-existing ripe plants predate the saved maturity sample.
+        self.harvest.unwrap_or_else(|| {
+            let [x, _, z] = self.position.0;
+            Harvest::for_plant(self.line, degraded, 4, 0, hash(self.planted_at, x, z))
+        })
+    }
+
+    fn harvest(&self, degraded: bool) -> Vec<Stack> {
+        let ripe = (self.age == self.line.crop.grow_ticks()).then(|| self.ready_yield(degraded));
+        cultivated_drops(self.line, ripe)
     }
 }
 
@@ -4042,7 +4054,7 @@ impl Survival {
             && self.seed_observations.iter().all(|entry| {
                 entry.line.valid()
                     && entry.harvests > 0
-                    && (1..=entry.line.harvest_units(false, true)).contains(&entry.largest_yield)
+                    && (1..=entry.line.max_yield(false)).contains(&entry.largest_yield)
             })
             && self
                 .breeding_notes
@@ -4213,6 +4225,9 @@ impl Survival {
                 crop.age <= crop.line.crop.grow_ticks()
                     && crop.growth_fraction.growth_fraction < GROWTH_SCALE
                     && crop.line.valid()
+                    && crop.harvest.is_none_or(|yield_| {
+                        crop.age == crop.line.crop.grow_ticks() && yield_.valid(crop.line)
+                    })
                     && crop.planted_at <= tick
                     && world.block(crop.position) == Some(crop.state())
                     && offset(crop.position, -1)
@@ -5323,10 +5338,8 @@ impl Survival {
                 .is_some_and(is_degraded_farmland);
             let line = crop.line;
             let planted_at = crop.planted_at;
-            let fertilized = offset(at, -1).is_some_and(|soil| {
-                self.mixing.soil_dose(soil) == crate::farmstead::mixing::FULL_DOSE
-            });
-            let produce = Stack::crop_produce(line, line.harvest_units(degraded, fertilized));
+            let harvest = crop.ready_yield(degraded);
+            let produce = Stack::crop_produce(line, harvest.units);
             let state = match cut {
                 ScytheCut::Stubble(_) => {
                     crop.regrow();
@@ -5335,8 +5348,11 @@ impl Survival {
                     state
                 }
                 ScytheCut::Sheaves => {
-                    let sheaf =
-                        Stack::wheat_sheaf(line, produce.count, harvest_seed_count(degraded));
+                    let sheaf = Stack::wheat_sheaf(
+                        line,
+                        produce.count,
+                        harvest_seed_count(harvest.degraded),
+                    );
                     if let Some(stack) = sheaves.iter_mut().find(|stack| stack.can_merge(sheaf)) {
                         stack.count += 1;
                     } else {
@@ -5389,15 +5405,12 @@ impl Survival {
         };
         let (line, produce) = if state == crate::content::WILD_SUGAR_CANE {
             let line = SeedLine::standard(CropKind::SugarCane);
-            (line, cultivated_drops(line, true, false, false))
+            (line, vec![Stack::crop_produce(line, 2)])
         } else {
             let Some(crop) = self.crops.iter().find(|crop| crop.position == at) else {
                 return false;
             };
-            let dose = offset(at, -1).is_some_and(|ground| {
-                self.mixing.soil_dose(ground) == crate::farmstead::mixing::FULL_DOSE
-            });
-            (crop.line, crop.harvest(is_degraded_farmland(soil), dose))
+            (crop.line, crop.harvest(is_degraded_farmland(soil)))
         };
         if let Some(ground) = offset(at, -1) {
             self.mixing.clear_dose(ground);
@@ -5728,10 +5741,7 @@ impl Survival {
                 .is_some_and(is_degraded_farmland);
             let line = crop.line;
             let planted_at = crop.planted_at;
-            let fertilized = offset(block, -1).is_some_and(|soil| {
-                self.mixing.soil_dose(soil) == crate::farmstead::mixing::FULL_DOSE
-            });
-            let harvest = crop.harvest(degraded, fertilized);
+            let harvest = crop.harvest(degraded);
             if self.crafting.is_stone_age()
                 && let Some(produce) = harvest.first().filter(|stack| stack.item != Item::Seeds)
             {
@@ -5868,8 +5878,7 @@ impl Survival {
             && let Some(index) = self.crops.iter().position(|crop| crop.position == above)
         {
             let crop = self.crops.remove(index);
-            let fertilized = self.mixing.soil_dose(block) == crate::farmstead::mixing::FULL_DOSE;
-            produce.extend(crop.harvest(is_degraded_farmland(state), fertilized));
+            produce.extend(crop.harvest(is_degraded_farmland(state)));
             edits.push(BlockEdit {
                 position: above,
                 state: AIR,
@@ -8398,6 +8407,7 @@ impl Survival {
         };
         self.rules.apply(world, changed, &[edit]);
         Stack::take_from(self.held_mut(slot), 1);
+        self.mixing.clear_dose(block);
         self.crops.push(crop);
         if self.crafting.is_stone_age() {
             self.record_trial_planting(line, position, tick, world);
@@ -8429,6 +8439,9 @@ impl Survival {
         let [x, y, z] = position.0;
         let line = crop.line.selected(hash(self.seed ^ tick ^ y as u64, x, z));
         self.crops.remove(index);
+        if let Some(soil) = offset(position, -1) {
+            self.mixing.clear_dose(soil);
+        }
         self.rules.apply(
             world,
             changed,
@@ -9433,12 +9446,29 @@ impl Survival {
             }
             let before = crop.state();
             let visual_before = crop.visual_stage();
-            let moisture = soil
-                .and_then(|at| world.block(at))
-                .and_then(farmland_moisture)
-                .unwrap_or(0);
+            let ground = soil.and_then(|at| world.block(at));
+            let moisture = ground.and_then(farmland_moisture).unwrap_or(0);
             let warmed = winter && self.field_heat.covers(crop.position);
             crop.advance_growth(crop.line.crop.growth_rate(moisture, winter && !warmed));
+            if crop.age == crop.line.crop.grow_ticks() {
+                let [x, y, z] = crop.position.0;
+                let season_seed = self.seed
+                    ^ crop.line.identity().rotate_left(11)
+                    ^ next_tick.rotate_left(32)
+                    ^ y as u64;
+                let dose = soil.map_or(0, |at| self.mixing.soil_dose(at));
+                crop.harvest = Some(Harvest::for_plant(
+                    crop.line,
+                    ground.is_some_and(is_degraded_farmland),
+                    if crop.line.crop.requires_adjacent_water() {
+                        7
+                    } else {
+                        moisture
+                    },
+                    dose,
+                    hash(season_seed, x, z),
+                ));
+            }
             if warmed {
                 self.stone_age_progress
                     .first_warmed_crop
@@ -9773,21 +9803,25 @@ fn harvest_seed_count(degraded: bool) -> u16 {
     if degraded { 1 } else { 2 }
 }
 
-fn cultivated_drops(line: SeedLine, ripe: bool, degraded: bool, fertilized: bool) -> Vec<Stack> {
-    if !ripe {
+fn cultivated_drops(line: SeedLine, harvest: Option<Harvest>) -> Vec<Stack> {
+    let Some(ready) = harvest else {
         let planting_material = if line.crop == CropKind::SugarCane {
             Stack::crop_produce(line, 1)
         } else {
             Stack::seeds(line, 1)
         };
         return vec![planting_material];
+    };
+    let mut drops = vec![Stack::crop_produce(line, ready.units)];
+    if !matches!(line.crop, CropKind::Cotton | CropKind::SugarCane) {
+        drops.push(Stack::seeds(line, harvest_seed_count(ready.degraded)));
     }
-    let produce = Stack::crop_produce(line, line.harvest_units(degraded, fertilized));
-    if matches!(line.crop, CropKind::Cotton | CropKind::SugarCane) {
-        vec![produce]
-    } else {
-        vec![produce, Stack::seeds(line, harvest_seed_count(degraded))]
+    if ready.residue
+        && let Some((item, _)) = line.crop.harvest_residue()
+    {
+        drops.push(Stack::new(item, 1));
     }
+    drops
 }
 
 fn has_adjacent_crop_water(world: &World<DenseSection>, soil: BlockPosition) -> bool {
@@ -9874,7 +9908,8 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     {
         let line = SeedLine::standard(crop);
         if matches!(crop, CropKind::Cotton | CropKind::SugarCane) {
-            return Ok(cultivated_drops(line, true, false, false));
+            let count = if crop == CropKind::SugarCane { 2 } else { 1 };
+            return Ok(vec![Stack::crop_produce(line, count)]);
         }
         let mut drops = vec![Stack::seeds(line, 1)];
         if crop != CropKind::Wheat {
@@ -9885,11 +9920,10 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     if is_cultivated_crop(state)
         && let Some((crop, _)) = crate::crop_stage_for_block(state)
     {
+        let line = SeedLine::standard(crop);
         return Ok(cultivated_drops(
-            SeedLine::standard(crop),
-            is_ripe_crop(state),
-            false,
-            false,
+            line,
+            is_ripe_crop(state).then(|| Harvest::for_plant(line, false, 4, 0, 0)),
         ));
     }
     if let Some(tree) = tree_for(state) {
@@ -10170,25 +10204,27 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         if crop.planting_item() == Item::Seeds {
             parts.push(Part::one(Tool, Item::Hoe, 1));
         }
-        parts.extend(
-            cultivated_drops(SeedLine::standard(crop), true, false, false)
-                .into_iter()
-                .map(|stack| Part::one(Product, stack.item, stack.count)),
-        );
+        parts.push(Part::crop_yield(crop));
+        if !matches!(crop, CropKind::Cotton | CropKind::SugarCane) {
+            parts.push(Part::one(Product, Item::Seeds, harvest_seed_count(false)));
+        }
+        if let Some((item, probability)) = crop.harvest_residue() {
+            parts.push(Part::harvest_residue(item, probability));
+        }
         guide(
             Gathering,
             crop.label(),
             "crop.rs",
             parts,
             match crop {
-                CropKind::Rice => "将水稻种子播在紧邻水格的耕地上，等待成熟。",
+                CropKind::Rice => "水稻要贴水播种。成熟整收每株另得一份长秆。",
                 CropKind::Cotton => {
                     "播棉籽收棉铃。成熟时采下的棉铃可再次分离出同品系的两粒种子和棉絮。"
                 }
                 CropKind::SugarCane => {
                     "持蔗段在同层共边有水的土、沙或耕地播种。采收成熟蔗可留根复长。"
                 }
-                _ => "在耕地播种，成熟后采收作物与种子。",
+                _ => "在耕地播种。表中为普通品系清水单株收成，丰产与肥效能增加主产物。",
             },
         );
     }
@@ -10202,36 +10238,10 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         ],
         "手持石镰对准麦株，Shift 加右键收割同层 3×3 内成熟小麦。原处腾空，麦捆保留收成量和品系，脱粒前没有散粮或种子。",
     );
-    const SCYTHE_NOTE: &str = "持石镰对准作物左键。同层 3×3 内只割所指同种的成熟株。每收一株耗一点耐久，原株保留品系并复长。需要种子时另留几株逐株收。";
-    let mut standard = Vec::new();
-    for crop in CropKind::ALL {
-        let line = SeedLine::standard(crop);
-        let produce = Stack::crop_produce(line, line.harvest_units(false, false));
-        if produce.count == 1 {
-            standard.push(produce.item);
-        } else {
-            guide(
-                Gathering,
-                "留茬收割",
-                SURVIVAL,
-                vec![
-                    Part::one(Tool, Item::StoneScythe, 1),
-                    Part::one(Product, produce.item, produce.count),
-                ],
-                SCYTHE_NOTE,
-            );
-        }
-    }
-    guide(
-        Gathering,
-        "留茬收割",
-        SURVIVAL,
-        vec![
-            Part::one(Tool, Item::StoneScythe, 1),
-            Part::options(Product, &standard, 1),
-        ],
-        SCYTHE_NOTE,
-    );
+    const SCYTHE_NOTE: &str = "持石镰左键收同层 3×3 内同种成熟株，耗一点耐久一株。这里只列各作物普通清水单株产量，留茬只收主产物，原株复长。";
+    let mut stubble = vec![Part::one(Tool, Item::StoneScythe, 1)];
+    stubble.extend(CropKind::ALL.map(Part::crop_yield));
+    guide(Gathering, "留茬收割", SURVIVAL, stubble, SCYTHE_NOTE);
     if stone_age {
         guide(
             Processing,
@@ -11126,10 +11136,7 @@ mod tests {
         assert_eq!(world.block(root), Some(crate::content::SOYBEAN_CROP));
         assert_eq!(survival.crops[0].line, line);
         survival.crops[0].age = CropKind::Soybean.grow_ticks();
-        assert_eq!(
-            survival.crops[0].harvest(false, false)[1].seed_line(),
-            Some(line)
-        );
+        assert_eq!(survival.crops[0].harvest(false)[1].seed_line(), Some(line));
         assert_eq!(survival.inventory.deposit(Stack::new(Item::Hoe, 1)), 0);
         assert!(
             survival
@@ -11761,6 +11768,7 @@ mod tests {
             position,
             age: CropKind::Wheat.grow_ticks(),
             growth_fraction: CropFraction::default(),
+            harvest: None,
             line: SeedLine::standard(CropKind::Wheat),
             planted_at: 0,
         };
@@ -12088,6 +12096,7 @@ mod tests {
                 position: plant,
                 age: 0,
                 growth_fraction: CropFraction::default(),
+                harvest: None,
                 line: SeedLine::default(),
                 planted_at,
             });
@@ -12133,6 +12142,7 @@ mod tests {
                 position: plant,
                 age: 0,
                 growth_fraction: CropFraction::default(),
+                harvest: None,
                 line: SeedLine::default(),
                 planted_at: 0,
             };
@@ -12158,9 +12168,9 @@ mod tests {
         }
         let mut line = SeedLine::default();
         line.abundant = true;
-        let normal = cultivated_drops(line, true, false, false);
-        let degraded = cultivated_drops(line, true, true, false);
-        assert_eq!((normal[0].count, normal[1].count), (2, 2));
+        let normal = cultivated_drops(line, Some(Harvest::for_plant(line, false, 4, 0, 0)));
+        let degraded = cultivated_drops(line, Some(Harvest::for_plant(line, true, 4, 0, 0)));
+        assert_eq!((normal[0].count, normal[1].count), (3, 2));
         assert_eq!((degraded[0].count, degraded[1].count), (1, 1));
         assert_eq!(degraded[1].seed_line(), Some(line));
     }
@@ -12448,6 +12458,7 @@ mod tests {
                 position,
                 age,
                 growth_fraction: CropFraction::default(),
+                harvest: None,
                 line: SeedLine::default(),
                 planted_at: 0,
             };

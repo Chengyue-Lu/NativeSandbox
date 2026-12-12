@@ -328,16 +328,6 @@ fn append_seed_observations(
             "田间观察  {} 次采收，单株最多 {} 份",
             observed.harvests, observed.largest_yield
         ));
-        if observed.harvests >= 2 {
-            facts.push(
-                if observed.largest_yield > 1 {
-                    "有丰产迹象"
-                } else {
-                    "目前多为普通产量"
-                }
-                .into(),
-            );
-        }
     } else {
         facts.push("采收成熟作物后可查看田间观察".into());
     }

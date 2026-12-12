@@ -341,6 +341,7 @@ fn store_and_mill(game: &mut Game) {
         inventory(cabinet, SlotAction::Quick(InventorySlot::Bag(wheat))),
         "",
     );
+    assert_eq!(milestones(game).first_grain_cabinet, Some(CABINET));
     assert_eq!(milestones(game).first_grain_storage, Some(CABINET));
     assert_eq!(count(game, Item::Wheat), 0);
     assert!(!milestones(game).farming_complete());
@@ -415,6 +416,11 @@ fn sow_and_irrigate(game: &mut Game, bank: Bank) {
     }
     assert_eq!(milestones(game).first_sprinkler_delivery, Some(FIELD));
     assert!(game.survival().unwrap().sprinkler_active(NOZZLE));
+    assert_eq!(milestones(game).first_water_tank, Some(TANK));
+    match bank {
+        Bank::High => assert_eq!(milestones(game).first_gravity_fill, Some(TANK)),
+        Bank::Flat => assert_eq!(milestones(game).first_lifted_fill, Some(TANK)),
+    }
     println!("T1 watered planted farmland at tick {}", game.tick());
 }
 
@@ -464,8 +470,11 @@ fn flat_bank_chicken_farm_lifts_water_then_mills_its_first_harvest() {
     advance(&mut game, 3_200);
     gather(&mut game, crop.0, RIPE_CROP, Item::Wheat, None);
     collect_ground(&mut game, crop.0, Item::Seeds, 0);
-    assert_eq!(count(&game, Item::Wheat), 1);
+    let grain = count(&game, Item::Wheat);
+    assert!((2..=3).contains(&grain));
     assert_eq!(count(&game, Item::Seeds), 2);
+    collect_ground(&mut game, crop.0, Item::LongStraw, 0);
+    assert_eq!(count(&game, Item::LongStraw), 1);
     aim_at(&mut game, WHEEL.0);
     action(
         &mut game,
@@ -477,7 +486,7 @@ fn flat_bank_chicken_farm_lifts_water_then_mills_its_first_harvest() {
     store_and_mill(&mut game);
     let (after, _, supplied) = game.survival().unwrap().irrigation_tank(TANK).unwrap();
     assert!(!supplied && after < before);
-    assert_eq!(count(&game, Item::Wheat), 0);
+    assert_eq!(count(&game, Item::Wheat), grain - 1);
     assert!(milestones(&game).farming_complete());
     println!("T2 reached at tick {}", game.tick());
     install_buckets(&mut game);

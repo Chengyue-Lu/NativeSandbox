@@ -112,6 +112,26 @@ impl CropKind {
         (if winter { rate / 2 } else { rate }) as u16
     }
 
+    /// Mature, ordinary lineage on non-degraded soil before fertilizer.
+    pub const fn yield_range(self) -> [u16; 2] {
+        match self {
+            Self::Wheat | Self::Rice | Self::Carrot | Self::Peanut | Self::WhiteMushroom => [2, 3],
+            Self::Potato | Self::Tomato => [3, 5],
+            Self::Cabbage | Self::Watermelon => [1, 1],
+            Self::Onion => [1, 2],
+            Self::Strawberry => [3, 6],
+            Self::Bean | Self::Soybean | Self::Cucumber | Self::Cotton | Self::SugarCane => [2, 4],
+        }
+    }
+
+    pub(crate) const fn harvest_residue(self) -> Option<(Item, u8)> {
+        match self {
+            Self::Wheat | Self::Rice => Some((Item::LongStraw, 100)),
+            Self::Carrot | Self::Cabbage => Some((Item::T0Leaf, 25)),
+            _ => None,
+        }
+    }
+
     pub const fn produce(self) -> Item {
         match self {
             Self::Wheat => Item::Wheat,
@@ -225,13 +245,8 @@ impl SeedLine {
         }
     }
 
-    pub(crate) fn harvest_units(self, degraded: bool, fertilized: bool) -> u16 {
-        let base = if self.crop == CropKind::SugarCane {
-            2
-        } else {
-            1
-        };
-        base + u16::from(self.abundant && !degraded) + u16::from(fertilized)
+    pub(crate) fn max_yield(self, degraded: bool) -> u16 {
+        self.crop.yield_range()[1] + u16::from(self.abundant && !degraded) + 1
     }
 
     pub(crate) const fn is_plain_wheat(self) -> bool {
@@ -303,6 +318,69 @@ impl SeedLine {
 
     pub(crate) fn valid(self) -> bool {
         self.selection <= 3 && (!self.abundant || self.selection == 3)
+    }
+}
+
+/// Frozen at maturity so changing moisture, reloading and switching harvest
+/// tools all observe the same crop. Seeds and residue are per plant.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct Harvest {
+    pub units: u16,
+    pub degraded: bool,
+    pub residue: bool,
+}
+
+impl Harvest {
+    pub(crate) fn valid(self, line: SeedLine) -> bool {
+        (1..=line.max_yield(self.degraded)).contains(&self.units)
+            && match line.crop.harvest_residue() {
+                Some((_, 100)) => self.residue,
+                None => !self.residue,
+                _ => true,
+            }
+    }
+
+    pub(crate) fn for_plant(
+        line: SeedLine,
+        degraded: bool,
+        moisture: u8,
+        dose: u16,
+        roll: u64,
+    ) -> Self {
+        let [low, high] = line.crop.yield_range();
+        let width = high - low + 1;
+        let first = (roll as u16) % width;
+        let second = ((roll >> 16) as u16) % width;
+        let extra = match moisture {
+            0..=2 => first.min(second),
+            3..=5 => first,
+            _ => first.max(second),
+        };
+        let base = if degraded {
+            (low + extra).saturating_sub(1).max(1)
+        } else {
+            low + extra + u16::from(line.abundant)
+        };
+        let fertilized = ((roll >> 32) as u16) % 800 < fertilizer_chance(dose);
+        let residue = line
+            .crop
+            .harvest_residue()
+            .is_some_and(|(_, chance)| (roll >> 48) % 100 < u64::from(chance));
+        Self {
+            units: base + u16::from(fertilized),
+            degraded,
+            residue,
+        }
+    }
+}
+
+// Odds out of 800. A hundredth of one unit gives 4, 2 or 1 points
+// in successive bands, with no rounding loss for partial deliveries.
+fn fertilizer_chance(dose: u16) -> u16 {
+    match dose {
+        0..=100 => dose * 4,
+        101..=200 => 400 + (dose - 100) * 2,
+        _ => 600 + (dose - 200).min(200),
     }
 }
 
@@ -380,6 +458,51 @@ pub fn is_cultivated_crop(state: BlockState) -> bool {
 mod tests {
     use super::*;
     use crate::content::Stack;
+
+    #[test]
+    fn crops_use_their_own_bands_and_fertilizer_never_duplicates_residues() {
+        for crop in CropKind::ALL {
+            let line = SeedLine::standard(crop);
+            let [low, high] = crop.yield_range();
+            let mut limits = [u16::MAX, 0];
+            let mut wet_total = 0;
+            let mut dry_total = 0;
+            let mut residues = 0;
+            for index in 0..10000 {
+                let roll = crate::terrain::hash(1122, index, 8);
+                let dry = Harvest::for_plant(line, false, 1, 0, roll);
+                let wet = Harvest::for_plant(line, false, 7, 0, roll);
+                let full = Harvest::for_plant(line, false, 7, 400, roll);
+                assert_eq!(full.units, wet.units + 1);
+                assert_eq!(full.residue, dry.residue);
+                assert!(wet.units >= dry.units && full.valid(line));
+                limits = [limits[0].min(dry.units), limits[1].max(wet.units)];
+                dry_total += u32::from(dry.units);
+                wet_total += u32::from(wet.units);
+                residues += usize::from(full.residue);
+            }
+            assert_eq!(limits, [low, high]);
+            if high > low {
+                assert!(wet_total > dry_total);
+            }
+            match crop {
+                CropKind::Wheat | CropKind::Rice => assert_eq!(residues, 10000),
+                CropKind::Carrot | CropKind::Cabbage => assert!((2200..=2800).contains(&residues)),
+                _ => assert_eq!(residues, 0),
+            }
+        }
+        for (dose, expected) in [
+            (0, 0),
+            (50, 200),
+            (100, 400),
+            (150, 500),
+            (200, 600),
+            (300, 700),
+            (400, 800),
+        ] {
+            assert_eq!(fertilizer_chance(dose), expected);
+        }
+    }
 
     #[test]
     fn selecting_a_line_takes_three_generations_and_preserves_crop_identity() {

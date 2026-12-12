@@ -2668,7 +2668,8 @@ impl SheafYield {
     const STANDARD: Self = Self { grain: 1, seeds: 2 };
 
     fn valid(self) -> bool {
-        (1..=3).contains(&self.grain) && (1..=2).contains(&self.seeds)
+        (1..=CropKind::Wheat.yield_range()[1] + 2).contains(&self.grain)
+            && (1..=2).contains(&self.seeds)
     }
 }
 

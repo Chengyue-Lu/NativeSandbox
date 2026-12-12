@@ -32,12 +32,21 @@ pub enum Role {
     Returned,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quantity {
+    Fixed,
+    Range { maximum: u16 },
+    Chance { percent: u8 },
+    PerSheaf,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     pub role: Role,
     pub items: Vec<Item>,
     /// Zero represents a requirement with no fixed amount per batch.
     pub count: u16,
+    pub quantity: Quantity,
 }
 
 impl Part {
@@ -46,7 +55,25 @@ impl Part {
             role,
             items: vec![item],
             count,
+            quantity: Quantity::Fixed,
         }
+    }
+
+    pub(crate) fn crop_yield(crop: crate::CropKind) -> Self {
+        let [minimum, maximum] = crop.yield_range();
+        let mut part = Self::one(Role::Product, crop.produce(), minimum);
+        if minimum != maximum {
+            part.quantity = Quantity::Range { maximum };
+        }
+        part
+    }
+
+    pub(crate) fn harvest_residue(item: Item, percent: u8) -> Self {
+        let mut part = Self::one(Role::Product, item, 1);
+        if percent < 100 {
+            part.quantity = Quantity::Chance { percent };
+        }
+        part
     }
 
     pub(crate) fn options(role: Role, items: &[Item], count: u16) -> Self {
@@ -54,6 +81,7 @@ impl Part {
             role,
             items: items.to_vec(),
             count,
+            quantity: Quantity::Fixed,
         }
     }
 }
@@ -184,6 +212,14 @@ impl Entry {
             phases: Vec::new(),
             note: "",
             source,
+        }
+    }
+
+    pub(crate) fn mark_sheaf_outputs(&mut self) {
+        for part in &mut self.parts {
+            if part.role == Role::Product && part.items != [Item::LongStraw] {
+                part.quantity = Quantity::PerSheaf;
+            }
         }
     }
 

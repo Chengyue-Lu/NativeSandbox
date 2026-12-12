@@ -937,7 +937,7 @@ impl BenchWork {
                         | CraftingStation::AdvancedTable(_)
                         | CraftingStation::WaterThresher(_)
                 ) && self.result.item == Item::Wheat
-                    && self.result.count <= 3
+                    && self.result.count <= CropKind::Wheat.yield_range()[1] + 2
                     && seeds.valid()
                     && seeds.count <= 2
                     && match seeds.item {
@@ -1366,7 +1366,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: Stack::new(SeedBag, 1),
         },
         ShapelessRecipe {
-            ingredients: &[One(Leather), One(StoneKnife)],
+            ingredients: &[Ingredient::Any(&[Leather, DriedHide]), One(StoneKnife)],
             output: Stack::new(LeatherStrip, 4),
         },
         ShapelessRecipe {
@@ -1756,6 +1756,9 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                     }),
                 );
             }
+            if is_thresh {
+                entry.mark_sheaf_outputs();
+            }
             if is_winnow {
                 entry
                     .parts
@@ -1890,6 +1893,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         );
         chaff.note = "把麦捆放进随身格或工作台，右键产物预览切换到带糠收集。仍按麦捆所存数量交付粮和带糠种子。";
         chaff.ticks = Some(HAND_THRESH_TICKS);
+        chaff.mark_sheaf_outputs();
         entries.push(chaff);
 
         let mut cells = [None; 9];
@@ -1946,6 +1950,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 .map(|item| guide::Part::one(guide::Role::Station, item, 1)),
         );
         thresh.note = "给脱粒机接有流水的水轮和短轴。投入带穗麦捆即可批量脱粒。断力停工，补足动力后按原批进度继续。";
+        thresh.mark_sheaf_outputs();
         entries.push(thresh);
         for order in TimberOrder::ALL {
             for logs in [&TimberOrder::LOGS[..2], &TimberOrder::LOGS[2..]] {

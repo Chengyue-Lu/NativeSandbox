@@ -540,7 +540,7 @@ impl Lookup {
                             match part.role {
                                 Role::Station => {
                                     for &item in &part.items {
-                                        rows.push(Row::Item(item, false, part.count));
+                                        rows.push(Row::Item(item, false, quantity_label(part)));
                                     }
                                 }
                                 Role::Input => {
@@ -583,7 +583,7 @@ impl Lookup {
                             }
                             if group.iter().all(|(_, entry)| entry.parts.contains(part)) {
                                 for (index, &item) in part.items.iter().enumerate() {
-                                    rows.push(Row::Item(item, index > 0, part.count));
+                                    rows.push(Row::Item(item, index > 0, quantity_label(part)));
                                 }
                             }
                         }
@@ -604,7 +604,7 @@ impl Lookup {
                                     .chain(option.iter().filter(|part| part.role == Role::Product))
                                 {
                                     for (index, &item) in part.items.iter().enumerate() {
-                                        rows.push(Row::Item(item, index > 0, part.count));
+                                        rows.push(Row::Item(item, index > 0, quantity_label(part)));
                                     }
                                 }
                             }
@@ -671,8 +671,16 @@ impl Lookup {
                             rows.push(Row::Text(role_name(role).into(), ACTIVE));
                         }
                         for part in parts {
+                            if rule.title == "留茬收割"
+                                && role == Role::Product
+                                && page.tab == Tab::Obtain
+                                && let Topic::Item(focus) = page.topic
+                                && !part.items.contains(&focus)
+                            {
+                                continue;
+                            }
                             for (index, &item) in part.items.iter().enumerate() {
-                                rows.push(Row::Item(item, index > 0, part.count));
+                                rows.push(Row::Item(item, index > 0, quantity_label(part)));
                             }
                         }
                     }
@@ -943,7 +951,6 @@ impl Lookup {
                             Face::Icon(item),
                             action,
                         );
-                        let count = (count > 1).then(|| count.to_string());
                         let count_width = count.as_deref().map_or(0.0, |label| advance(label, s));
                         view.add(
                             [
@@ -1284,7 +1291,7 @@ fn kiln_rows<'a>(rows: &mut Vec<Row<'a>>, group: &[(usize, &'a Entry)], width: f
         .filter(|part| !matches!(part.role, Role::Product | Role::Fuel))
     {
         for (index, &item) in part.items.iter().enumerate() {
-            rows.push(Row::Item(item, index != 0, part.count));
+            rows.push(Row::Item(item, index != 0, quantity_label(part)));
         }
     }
     let mut fuels = Vec::new();
@@ -1297,7 +1304,7 @@ fn kiln_rows<'a>(rows: &mut Vec<Row<'a>>, group: &[(usize, &'a Entry)], width: f
             if !fuels.contains(&part) {
                 fuels.push(part);
                 for (index, &item) in part.items.iter().enumerate() {
-                    rows.push(Row::Item(item, index != 0, part.count));
+                    rows.push(Row::Item(item, index != 0, quantity_label(part)));
                 }
             }
         }
@@ -1349,6 +1356,15 @@ fn grid_options(group: &[(usize, &Entry)]) -> Vec<Vec<Part>> {
     options
 }
 
+fn quantity_label(part: &Part) -> Option<String> {
+    match part.quantity {
+        guide::Quantity::Fixed => (part.count > 1).then(|| part.count.to_string()),
+        guide::Quantity::Range { maximum } => Some(format!("{}-{maximum}", part.count)),
+        guide::Quantity::Chance { percent } => Some(format!("{percent}%")),
+        guide::Quantity::PerSheaf => Some("按捆".to_owned()),
+    }
+}
+
 fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
     if rule.title == "手打麦捆" {
         return rule.title.into();
@@ -1394,7 +1410,10 @@ fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
     let product = rule.parts.iter().find(|part| {
         part.role == Role::Product && (tab == Tab::Uses || part.items.contains(&focus))
     });
-    let amount = product.filter(|part| part.count > 1).map(|part| part.count);
+    if rule.title == "留茬收割" && tab == Tab::Uses {
+        return title.into();
+    }
+    let amount = product.and_then(quantity_label);
     let summary = if tab == Tab::Uses
         && let Some(output) = product.and_then(|part| part.items.first())
     {
@@ -1403,6 +1422,7 @@ fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
         title.into()
     };
     match amount {
+        Some(count) if count.ends_with('%') || count == "按捆" => format!("{summary} {count}"),
         Some(count) => format!("{summary} ×{count}"),
         None => summary,
     }
@@ -1524,7 +1544,7 @@ enum Row<'a> {
     Variant(&'a Variant),
     Grid(Grid),
     Structure(engine_core::MultiblockBlueprint),
-    Item(Item, bool, u16),
+    Item(Item, bool, Option<String>),
     Text(String, [f32; 4]),
     Note(String),
 }
@@ -1852,7 +1872,7 @@ mod tests {
             .filter(|rule| rule.gets(Item::CottonBoll))
             .map(|rule| title(rule, Item::CottonBoll))
             .collect();
-        assert_eq!(cotton, ["采野棉", "栽培棉花", "留茬收割"]);
+        assert_eq!(cotton, ["采野棉", "栽培棉花 ×2-4", "留茬收割 ×2-4"]);
         let ginning = lookup
             .entries
             .iter()
@@ -1872,7 +1892,7 @@ mod tests {
             cane.iter()
                 .map(|rule| title(rule, Item::SugarCane))
                 .collect::<Vec<_>>(),
-            ["采野生甘蔗 ×2", "栽培甘蔗 ×2", "留茬收割 ×2"]
+            ["采野生甘蔗 ×2", "栽培甘蔗 ×2-4", "留茬收割 ×2-4"]
         );
         assert!(cane[1].uses(Item::SugarCane));
         assert!(!cane[1].uses(Item::Seeds));
