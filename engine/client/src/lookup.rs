@@ -1885,7 +1885,8 @@ pub(super) fn draw(
                 let mut label_width = w - 6.0 * s;
                 if let Some(Action::Tab(tab)) = widget.action {
                     let key = controls.caption(tab.binding());
-                    let key_width = (canvas.text_width(&key) + 4.0 * s).min(w * 0.37);
+                    canvas.scale = crate::font::relative_interface_scale(s, 0.76);
+                    let key_width = (canvas.text_width(&key) + 4.0 * s).min(w * 0.33);
                     let key_x = x + w - key_width - 3.0 * s;
                     canvas.recess([key_x, y + 1.5 * s + down, key_width, h - 4.0 * s], false);
                     canvas.catalog_text(
@@ -1893,13 +1894,20 @@ pub(super) fn draw(
                         &key,
                         MUTED,
                     );
-                    label_width -= key_width + 2.0 * s;
+                    label_width -= key_width + s;
+                    canvas.scale = s;
+                    let natural = canvas.text_width(label);
+                    if natural > label_width {
+                        let factor = ((label_width - 2.0) / natural).clamp(0.58, 1.0);
+                        canvas.scale = crate::font::relative_interface_scale(s, factor);
+                    }
                 }
                 canvas.catalog_text(
                     [x + 3.0 * s, y + 2.0 * s + down, label_width.max(0.0), h],
                     label,
                     if *selected { ACTIVE } else { state.label() },
                 );
+                canvas.scale = s;
             }
             Face::Icon(item) => {
                 if hovered {

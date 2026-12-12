@@ -246,6 +246,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn raised_face_and_label_move_only_for_a_press_inside_the_button() {
+        let now = Instant::now();
+        let inside = PhysicalPosition::new(24.0, 20.0);
+        let outside = PhysicalPosition::new(1.0, 1.0);
+        let mut canvas = Canvas {
+            size: [200.0, 100.0],
+            vertices: Vec::new(),
+            scale: 2.0,
+        };
+        let rect = [10.0, 12.0, 80.0, 26.0];
+        let state = Button {
+            hovered: true,
+            ..Button::default()
+        };
+        Pointer {
+            held: Some(inside),
+            released: None,
+        }
+        .paint(now, Some(inside));
+        let lowered = canvas.button_surface(rect, state);
+        Pointer {
+            held: Some(outside),
+            released: None,
+        }
+        .paint(now, Some(inside));
+        let normal = canvas.button_surface(rect, state);
+        Pointer::default().paint(now, None);
+        assert_eq!(lowered, 2.0);
+        assert_eq!(normal, 0.0);
+    }
+
+    #[test]
     fn button_depth_returns_to_rest_after_eighty_milliseconds() {
         let now = Instant::now();
         let origin = PhysicalPosition::new(20.0, 18.0);
