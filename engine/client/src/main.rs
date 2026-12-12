@@ -2115,6 +2115,11 @@ impl App {
                     .survival()
                     .and_then(|mode| mode.meal_box_slots(id))
                     .is_none(),
+                CraftingStation::GrainSack(id) => self
+                    .game
+                    .survival()
+                    .and_then(|mode| mode.grain_sack_slots(id))
+                    .is_none(),
                 _ => false,
             }
         {
@@ -2160,6 +2165,15 @@ impl App {
                         .is_some() =>
                 {
                     Some(CraftingStation::MealBox(id))
+                }
+                Outcome::GrainSackOpened(id)
+                    if self
+                        .game
+                        .survival()
+                        .and_then(|mode| mode.grain_sack_slots(id))
+                        .is_some() =>
+                {
+                    Some(CraftingStation::GrainSack(id))
                 }
                 _ => None,
             };
@@ -2998,7 +3012,9 @@ impl App {
                 .flatten(),
             (
                 slot @ InventorySlot::Chest(_),
-                station @ (CraftingStation::SeedBag(_) | CraftingStation::MealBox(_)),
+                station @ (CraftingStation::SeedBag(_)
+                | CraftingStation::MealBox(_)
+                | CraftingStation::GrainSack(_)),
             ) => mode.pack_stack_at(station, slot),
             (InventorySlot::Chest(slot), station) => mode
                 .output_bin(station.storage_position()?)?
@@ -3212,6 +3228,7 @@ impl App {
         let portable = match main {
             Some(Item::SeedBag) => Some(SurvivalAction::OpenSeedBag(self.material)),
             Some(Item::MealBox) => Some(SurvivalAction::OpenMealBox(self.material)),
+            Some(Item::GrainSack) => Some(SurvivalAction::OpenGrainSack(self.material)),
             _ => None,
         };
         if let Some(open) = portable {
@@ -3670,6 +3687,7 @@ impl ApplicationHandler for App {
                             | CraftingStation::Furnace(_)
                             | CraftingStation::SeedBag(_)
                             | CraftingStation::MealBox(_)
+                            | CraftingStation::GrainSack(_)
                     )
                 ) && !self.paused
                 {
@@ -4580,9 +4598,10 @@ fn message(outcome: Outcome) -> String {
         Outcome::RelayCount(count) => format!("relay count {count}"),
         Outcome::SurvivalMessage(label) => label.into(),
         Outcome::ChestOpened(_) => "Chest opened".into(),
-        Outcome::SeedBagOpened(_) | Outcome::MealBoxOpened(_) | Outcome::WoodenCartOpened(_) => {
-            String::new()
-        }
+        Outcome::SeedBagOpened(_)
+        | Outcome::MealBoxOpened(_)
+        | Outcome::GrainSackOpened(_)
+        | Outcome::WoodenCartOpened(_) => String::new(),
         Outcome::Control(Ok(label) | Err(label)) => label.into(),
         Outcome::BinLids { open, changed } => format!(
             "{changed} output bins {}",

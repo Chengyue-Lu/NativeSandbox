@@ -1709,6 +1709,7 @@ items! {
     Leather => ("minecraft:leather", Material),
     SeedBag => ("sandbox:seed_bag", Container),
     MealBox => ("sandbox:meal_box", Container),
+    GrainSack => ("sandbox:grain_sack", Container),
     FruitPlate => ("sandbox:fruit_plate", Food),
     StoneFishingSpear => ("sandbox:stone_fishing_spear", Tool),
     CuttingBoard => ("sandbox:cutting_board", Workstation),
@@ -2105,6 +2106,7 @@ impl Item {
             Self::Leather => "Leather",
             Self::SeedBag => "Seed bag",
             Self::MealBox => "Meal box",
+            Self::GrainSack => "Grain sack",
             Self::FruitPlate => "Fruit and vegetable plate",
             Self::StoneFishingSpear => "Stone fishing spear",
             Self::CuttingBoard => "Cutting board",
@@ -2305,6 +2307,7 @@ impl Item {
             | Self::Waterskin
             | Self::SeedBag
             | Self::MealBox
+            | Self::GrainSack
             | Self::PaperAndPen
             | Self::CowCarcass
             | Self::SheepCarcass
@@ -2819,7 +2822,10 @@ impl Stack {
     }
 
     pub(crate) fn assign_storage_id(&mut self, id: NonZeroU64) {
-        debug_assert!(matches!(self.item, Item::SeedBag | Item::MealBox));
+        debug_assert!(matches!(
+            self.item,
+            Item::SeedBag | Item::MealBox | Item::GrainSack
+        ));
         self.attributes.seed_bag_id = Some(id);
     }
 
@@ -2976,7 +2982,8 @@ impl Stack {
                 .attributes
                 .sheaf_yield
                 .is_none_or(|yield_| self.item == Item::WheatSheaf && yield_.valid())
-            && (self.storage_id().is_none() || matches!(self.item, Item::SeedBag | Item::MealBox))
+            && (self.storage_id().is_none()
+                || matches!(self.item, Item::SeedBag | Item::MealBox | Item::GrainSack))
             && (self.attributes.notebook_id.is_none() || self.item == Item::PaperAndPen)
             && self.count > 0
             && self.count <= self.item.capacity()

@@ -894,7 +894,8 @@ impl PackLayout {
             | CraftingStation::WoodenCart(_)
             | CraftingStation::KitchenDrawer(_)
             | CraftingStation::CellarShelf(_)
-            | CraftingStation::MealBox(_) => [
+            | CraftingStation::MealBox(_)
+            | CraftingStation::GrainSack(_) => [
                 352.0,
                 (Self::storage_tops(station).1 + Self::PLAYER_SLOT + 16) as f32,
             ],
@@ -935,6 +936,9 @@ impl PackLayout {
                 InventorySlot::Bag(i) => ((i - 9) % 9, bag_top + (i - 9) / 9 * pitch),
                 InventorySlot::Chest(0) if matches!(station, CraftingStation::MealBox(_)) => {
                     (4, Self::CHEST_TOP)
+                }
+                InventorySlot::Chest(i) if matches!(station, CraftingStation::GrainSack(_)) => {
+                    (3 + i, Self::CHEST_TOP)
                 }
                 InventorySlot::Chest(i) => (i % 9, Self::CHEST_TOP + i / 9 * pitch),
                 _ => unreachable!("Slot is outside the storage inventory layout"),
@@ -4164,6 +4168,7 @@ impl Canvas {
                 CraftingStation::CellarShelf(_) => "窖架",
                 CraftingStation::SeedBag(_) => "种子袋  仅存种子",
                 CraftingStation::MealBox(_) => "餐盒  最多四份",
+                CraftingStation::GrainSack(_) => "粮袋  同种干料",
                 _ => "Chest",
             };
             self.text(grid_x, y + 12.0 * s, title, [0.10, 0.10, 0.09, 1.0]);

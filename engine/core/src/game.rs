@@ -84,6 +84,7 @@ pub enum Outcome {
     WoodenCartOpened(u64),
     SeedBagOpened(std::num::NonZeroU64),
     MealBoxOpened(std::num::NonZeroU64),
+    GrainSackOpened(std::num::NonZeroU64),
     Control(Result<&'static str, &'static str>),
     BinLids { open: bool, changed: usize },
 }

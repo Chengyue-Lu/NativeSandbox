@@ -18,6 +18,7 @@ mod fluid;
 mod fluid_state;
 pub mod food_freshness;
 mod game;
+pub mod grain_sack;
 mod gravity;
 pub mod guide;
 mod husbandry;

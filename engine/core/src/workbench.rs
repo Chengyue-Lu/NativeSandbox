@@ -34,6 +34,7 @@ pub enum CraftingStation {
     CellarShelf(BlockPosition),
     SeedBag(NonZeroU64),
     MealBox(NonZeroU64),
+    GrainSack(NonZeroU64),
     WoodenCart(u64),
     Furnace(BlockPosition),
     Kiln(BlockPosition),
@@ -104,7 +105,9 @@ impl CraftingStation {
     pub fn storage_rows(self) -> usize {
         match self {
             Self::Chest(_) | Self::LargeGrainJar(_) => 3,
-            Self::WoodenBox(_) | Self::KitchenDrawer(_) | Self::MealBox(_) => 1,
+            Self::WoodenBox(_) | Self::KitchenDrawer(_) | Self::MealBox(_) | Self::GrainSack(_) => {
+                1
+            }
             Self::GrainCabinet(_) | Self::CellarShelf(_) => 2,
             Self::WoodenCart(_) => crate::cart::CART_SLOTS / 9,
             Self::SeedBag(_) => SEED_BAG_ROWS,
@@ -113,10 +116,10 @@ impl CraftingStation {
     }
 
     pub fn storage_slots(self) -> usize {
-        if matches!(self, Self::MealBox(_)) {
-            1
-        } else {
-            self.storage_rows() * 9
+        match self {
+            Self::MealBox(_) => 1,
+            Self::GrainSack(_) => crate::grain_sack::SLOTS,
+            _ => self.storage_rows() * 9,
         }
     }
 
@@ -132,6 +135,7 @@ impl CraftingStation {
         match self {
             Self::SeedBag(_) => item == Item::Seeds,
             Self::MealBox(_) => crate::meal_box::accepts(item),
+            Self::GrainSack(_) => crate::grain_sack::accepts(item),
             Self::KitchenDrawer(_) => crate::kitchen::stores(item),
             Self::CellarShelf(_) => crate::cellar::stores(item),
             Self::LargeGrainJar(_) => matches!(
@@ -158,6 +162,7 @@ impl CraftingStation {
         match self {
             Self::SeedBag(_) => "种子袋只能装种子",
             Self::MealBox(_) => "餐盒只能装已做好的食物",
+            Self::GrainSack(_) => "粮袋可装干谷、干豆、干粉和干秆",
             Self::GrainCabinet(_) => "储粮柜可存种子和农产",
             Self::LargeGrainJar(_) => "大罐可存种批、干谷、豆和粗粉",
             Self::KitchenDrawer(_) => "厨台抽屉可存食材和器具",
@@ -196,6 +201,7 @@ impl CraftingStation {
             | Self::Kiln(_)
             | Self::SeedBag(_)
             | Self::MealBox(_)
+            | Self::GrainSack(_)
             | Self::WoodenCart(_) => 0,
         }
     }
@@ -1107,6 +1113,10 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
         ShapelessRecipe {
             ingredients: &[One(CottonCloth), One(StoneKnife)],
             output: Stack::new(FilterCloth, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(CottonCloth), One(CottonCloth), One(CottonThread)],
+            output: Stack::new(GrainSack, 1),
         },
         ShapelessRecipe {
             ingredients: &[One(Strawberry), One(RawSugar)],
@@ -2128,7 +2138,11 @@ impl CraftingInventory {
                 InventorySlot::Grid(i) => grid & (1 << i) != 0,
                 InventorySlot::Chest(i) => {
                     station.accepts_storage(held.item)
-                        && container.is_some_and(|slots| i < slots.len())
+                        && container.is_some_and(|slots| {
+                            i < slots.len()
+                                && (!matches!(station, CraftingStation::GrainSack(_))
+                                    || crate::grain_sack::accepts_batch(slots, held.item))
+                        })
                         && container_mask & (1 << i) != 0
                 }
                 InventorySlot::Furnace(i) => {
@@ -2590,7 +2604,16 @@ impl CraftingInventory {
                             _ => source == target,
                         }) && self
                             .stack_at(bag, container.as_deref(), station, target)
-                            .is_some_and(|stack| stack.can_merge(template))
+                            .is_some_and(|stack| {
+                                if matches!(
+                                    (station, source),
+                                    (CraftingStation::GrainSack(_), InventorySlot::Chest(_))
+                                ) {
+                                    stack.item == template.item
+                                } else {
+                                    stack.can_merge(template)
+                                }
+                            })
                     })
                     .collect::<Vec<_>>();
                 for slot in transfer {

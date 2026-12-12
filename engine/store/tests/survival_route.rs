@@ -8479,6 +8479,154 @@ fn stack_uses_the_registry_id_and_nested_attributes_without_losing_old_data() {
 }
 
 #[test]
+fn grain_sack_moves_three_stacks_of_one_dry_grain_through_sqlite_and_into_the_cabinet() {
+    use engine_core::content::{CRAFTING_TABLE, DIRT};
+    let bench = BlockPosition([6, 1, 6]);
+    let cabinet = BlockPosition([9, 1, 8]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.tick = 5400;
+    fixture.player.feet = [6.5, 1.0, 8.25];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[bench.split().1.offset()] = CRAFTING_TABLE;
+    fixture.sections.insert(bench.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, count) in [
+        (Item::CottonCloth, 2),
+        (Item::CottonThread, 1),
+        (Item::Wheat, 64),
+        (Item::Wheat, 64),
+        (Item::Wheat, 64),
+        (Item::Wheat, 10),
+        (Item::Rice, 2),
+        (Item::Seeds, 1),
+        (Item::GrainCabinet, 1),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    }
+    aim_at(&mut game, bench.0);
+    let stage = CraftingStation::Table(bench);
+    let recipe = engine_core::guide::entries(true, None)
+        .iter()
+        .find_map(|entry| {
+            entry
+                .gets(Item::GrainSack)
+                .then(|| entry.transfer_for(stage))
+                .flatten()
+        })
+        .unwrap();
+    let click = |station, action| SurvivalAction::Inventory { station, action };
+    action(&mut game, click(stage, SlotAction::FillRecipe(recipe)), "");
+    action(
+        &mut game,
+        click(stage, SlotAction::Quick(InventorySlot::Result)),
+        "Workbench order started",
+    );
+    advance(&mut game, 100);
+    aim_at(&mut game, bench.0);
+    action(
+        &mut game,
+        click(stage, SlotAction::Quick(InventorySlot::Result)),
+        "Workbench output taken",
+    );
+    assert_eq!(count(&game, Item::CottonCloth), 0);
+
+    let hand = slot(&game, Item::GrainSack);
+    let open = |game: &mut Game| {
+        let step = game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::OpenGrainSack(hand))],
+        );
+        match step.outcomes.as_slice() {
+            [Outcome::GrainSackOpened(id)] => *id,
+            other => panic!("unexpected grain sack response {other:?}"),
+        }
+    };
+    let id = open(&mut game);
+    let station = CraftingStation::GrainSack(id);
+    let rice = slot(&game, Item::Rice);
+    let seeds = slot(&game, Item::Seeds);
+    let quick = |i| click(station, SlotAction::Quick(InventorySlot::Bag(i)));
+    let wheat = slot(&game, Item::Wheat);
+    action(&mut game, quick(wheat), "");
+    action(&mut game, quick(rice), "一只粮袋只能装同种干料");
+    action(&mut game, quick(seeds), "粮袋可装干谷、干豆、干粉和干秆");
+    assert_eq!(count(&game, Item::Rice), 2);
+    assert_eq!(count(&game, Item::Seeds), 1);
+    for _ in 0..3 {
+        let wheat = slot(&game, Item::Wheat);
+        action(&mut game, quick(wheat), "");
+    }
+    let slots = |game: &Game| *game.survival().unwrap().grain_sack_slots(id).unwrap();
+    assert_eq!(slots(&game).map(|slot| slot.unwrap().count), [64; 3]);
+    assert_eq!(count(&game, Item::Wheat), 10);
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(open(&mut game), id);
+    let sample = slots(&game)[0].unwrap();
+    action(
+        &mut game,
+        click(
+            station,
+            SlotAction::QuickMatching(InventorySlot::Chest(0), sample),
+        ),
+        "",
+    );
+    assert_eq!(count(&game, Item::Wheat), 202);
+    assert!(slots(&game).iter().all(Option::is_none));
+    action(&mut game, SurvivalAction::CloseInventory, "");
+
+    aim_at(&mut game, [9, 0, 8]);
+    let item = slot(&game, Item::GrainCabinet);
+    action(&mut game, SurvivalAction::Place(item), "Block placed");
+    aim_at(&mut game, cabinet.0);
+    assert_eq!(
+        game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::OpenChest(cabinet))]
+        )
+        .outcomes,
+        [Outcome::ChestOpened(cabinet)]
+    );
+    let wheat = slot(&game, Item::Wheat);
+    action(
+        &mut game,
+        click(
+            CraftingStation::GrainCabinet(cabinet),
+            SlotAction::Quick(InventorySlot::Bag(wheat)),
+        ),
+        "",
+    );
+    let stored = game
+        .survival()
+        .unwrap()
+        .output_bin(cabinet)
+        .unwrap()
+        .slots()[0]
+        .unwrap();
+    assert_eq!((stored.item, stored.count), (Item::Wheat, 64));
+    assert_eq!(count(&game, Item::Wheat), 138);
+}
+
+#[test]
 fn meal_box_opens_in_hand_limits_four_portions_and_keeps_freshness_through_a_save() {
     use engine_core::{
         content::{CRAFTING_TABLE, DIRT},
