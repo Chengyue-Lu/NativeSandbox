@@ -666,6 +666,17 @@ impl Wildlife {
         contact::advance(&mut self.animals, player, world, tick)
     }
 
+    pub(crate) fn edit_traps(
+        &self,
+        world: &World<DenseSection>,
+        edit: crate::BlockEdit,
+        tick: u64,
+    ) -> bool {
+        self.animals
+            .iter()
+            .any(|animal| contact::edit_traps(animal, world, edit, tick))
+    }
+
     pub(crate) fn animals(&self) -> &[Animal] {
         &self.animals
     }
@@ -1877,7 +1888,7 @@ fn follow_target(world: &World<DenseSection>, point: [f32; 3]) -> [f32; 3] {
         })
         .filter(|&goal| {
             let delta = std::array::from_fn(|axis| goal[axis] - point[axis]);
-            !crate::fence::boxes(world, cell, state, true).any(|[min, max]| {
+            !crate::fence::boxes(|at| world.block(at), cell, state, true).any(|[min, max]| {
                 aim_at_shape(origin, delta, min, max).is_some_and(|(hit, _)| hit <= 1.0)
             })
         })
@@ -2806,6 +2817,25 @@ mod tests {
         let response = crowd.step_contacts(player, &bare, 0);
         assert!(response[0] < 0.0);
         assert!(crowd.animals[0].pose(1, 0.0).feet[0] > 5.5);
+    }
+
+    #[test]
+    fn a_terrain_edit_is_blocked_when_it_would_trap_an_animal() {
+        let mut world = flat_walkway();
+        let at = BlockPosition([5, 1, 5]);
+        let mut wildlife = Wildlife::default();
+        wildlife.spawn(AnimalKind::Sheep, at, 0, false);
+        let edit = crate::BlockEdit {
+            position: at,
+            state: crate::content::STONE,
+        };
+        assert!(!wildlife.edit_traps(&world, edit, 0));
+        let walls = crate::fence::DIRECTIONS.map(|dir| crate::BlockEdit {
+            position: at.checked_offset(dir).unwrap(),
+            state: crate::content::STONE,
+        });
+        world.apply(&walls).unwrap();
+        assert!(wildlife.edit_traps(&world, edit, 0));
     }
 
     #[test]

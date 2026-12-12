@@ -593,7 +593,7 @@ impl Renderer {
         );
         let mut model = bin_model();
         let bin_vertices = model.len() as u32;
-        model.extend(wooden_box_model());
+        model.extend_from_slice(wooden_box_model());
         let box_vertices = model.len() as u32;
         let bin_geometry = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("shared output bin and lid"),

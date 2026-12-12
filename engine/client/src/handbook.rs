@@ -1119,7 +1119,7 @@ fn item_links(id: impl Into<StoneId>) -> &'static [Item] {
         Water => &[
             Item::Cup,
             Item::WaterCup,
-            Item::Pebble,
+            Item::CookingRack,
             Item::BoiledWaterCup,
         ],
         Fishing => &[
@@ -2032,7 +2032,8 @@ mod tests {
                 .any(|r| r.from == from.into() && r.to == to.into())
         };
         assert_eq!(nodes.len(), 38);
-        assert_eq!(routes.len(), 40);
+        assert_eq!(routes.len(), 41);
+        assert!(links(CookingRack, Water));
         assert!(links(ScreenSand, KilnParts));
         assert!(links(ScreenClay, WareMade));
         assert!(links(TameAnimal, StockTroughs));

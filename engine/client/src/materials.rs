@@ -600,6 +600,8 @@ pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
         lamp.model()
     } else if state == engine_core::content::WOODEN_BOX {
         PLANKS
+    } else if engine_core::fence::is_fence(state) {
+        engine_core::content::WOOD_FENCE
     } else if engine_core::large_kiln::bellows_facing(state).is_some() {
         engine_core::content::WOODEN_BELLOWS
     } else if let Some((_, lit)) = engine_core::oven::facing(state) {
@@ -1478,6 +1480,11 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
     pixels.extend_from_slice(crate::character_assets::PIXELS);
     pixels.extend_from_slice(PLAYER_SKIN);
     install_opening_art(&mut pixels);
+    for normal_y in [-1, 0, 1] {
+        let plank = face_layer(PLANKS, normal_y) as usize * TILE_BYTES;
+        let fence = face_layer(engine_core::content::WOOD_FENCE, normal_y) as usize * TILE_BYTES;
+        pixels.copy_within(plank..plank + TILE_BYTES, fence);
+    }
     for &(item, rgba) in crate::visual_assets::ICONS {
         let layer = item_tile(item).expect("bound icons have an atlas layer");
         let offset = layer as usize * TILE_BYTES;
@@ -1665,14 +1672,6 @@ fn install_opening_art(pixels: &mut [u8]) {
             install(
                 face_layer(board, face),
                 visual_bytes!("engine/t0/farm-table-board.png"),
-            );
-        }
-    }
-    for state in engine_core::content::WOOD_FENCE..=engine_core::content::GATE_Z_OPEN {
-        for normal in [-1, 0, 1] {
-            install(
-                face_layer(state, normal),
-                visual_bytes!("engine/t0/farm-table-top.png"),
             );
         }
     }

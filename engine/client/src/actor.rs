@@ -72,6 +72,7 @@ struct Travel {
 struct HeldItem {
     item: Item,
     block: Option<BlockState>,
+    sprite: Option<u32>,
     jar_filled: bool,
 }
 
@@ -80,15 +81,13 @@ impl HeldItem {
         Self {
             item: stack.item,
             block: stack.block(),
+            sprite: if stack.item == Item::Lumber {
+                None
+            } else {
+                materials::stack_sprite(stack)
+            },
             jar_filled: stack.item == Item::CeramicJar && !stack.water_portions().is_empty(),
         }
-    }
-
-    fn sprite(self) -> Option<u32> {
-        if self.item == Item::Lumber {
-            return None;
-        }
-        materials::item_sprite(self.item)
     }
 }
 
@@ -510,7 +509,7 @@ impl Animation {
                 -0.06 + strike * 0.24 + use_item * 0.16 - row * 0.14,
             );
             let held = item.map(|item| {
-                let sprite = item.sprite().is_some();
+                let sprite = item.sprite.is_some();
                 let mount = if sprite {
                     Vec3::new(0.0, -0.022, -0.044)
                 } else {
@@ -1552,12 +1551,13 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
         return;
     }
     let block_model = held.block.and_then(|state| match state {
+        engine_core::content::WOODEN_BOX => Some(crate::mesh::wooden_box_model()),
         engine_core::content::SIEVE_FRAME => Some(crate::mesh::sieve_model(state)),
         state if engine_core::content::is_trough(state) => Some(crate::mesh::trough_model(state)),
         _ => None,
     });
     if let Some(model) = block_model {
-        let lift = if held.item == Item::SieveFrame {
+        let lift = if matches!(held.item, Item::WoodenBox | Item::SieveFrame) {
             0.50
         } else {
             0.14
@@ -1587,7 +1587,7 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
         wooden_bowl_faces(faces, joint, meal_surface, size);
         return;
     }
-    if let Some(tile) = held.sprite() {
+    if let Some(tile) = held.sprite {
         let span = size * 0.68;
         let points = [
             [-span, -size * 0.20, 0.0],
@@ -1635,6 +1635,30 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_seeds_use_their_inventory_sprites_and_the_wooden_box_uses_its_model() {
+        let mut faces = Vec::new();
+        for crop in engine_core::CropKind::ALL {
+            if crop.planting_item() != Item::Seeds {
+                continue;
+            }
+            let stack = Stack::seeds(engine_core::SeedLine::standard(crop), 1);
+            faces.clear();
+            item_faces(&mut faces, Mat4::IDENTITY, HeldItem::from_stack(stack), 0.2);
+            assert_eq!(faces.len(), 1);
+            assert_eq!(faces[0].tile, materials::seed_layer(crop));
+        }
+
+        faces.clear();
+        item_faces(&mut faces, Mat4::IDENTITY, held(Item::WoodenBox), 0.2);
+        let box_model = crate::mesh::wooden_box_model();
+        assert!(faces.len() > 6);
+        assert_eq!(faces.len() * 6, box_model.len());
+        for (face, mesh) in faces.iter().zip(box_model.chunks_exact(6)) {
+            assert_eq!(face.tile, mesh[0].layer);
+        }
+    }
 
     #[test]
     fn filled_bowls_share_the_open_wooden_mesh_and_add_their_own_surface() {

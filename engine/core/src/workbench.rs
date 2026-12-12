@@ -1458,6 +1458,13 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: Stack::new(WoodSpecies::Acacia.sapling(), 1),
             access: BenchAccess::Grid,
         },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::Any(crate::content::PEELED_LOGS),
+                Ingredient::Any(&[CrudeStoneTool, StoneAxe]),
+            ],
+            output: Stack::new(Lumber, 4),
+        },
         WINNOW_RECIPE,
         ShapelessRecipe {
             ingredients: &[One(GrassFiber), One(GrassFiber)],
@@ -1909,7 +1916,6 @@ const T0_PATTERNS: &[GridRecipe] = &[
     )
     .advanced(),
     sample(&[b"#%"], Item::AcaciaLog, Item::StrippedAcaciaLog, 1),
-    sample(&[b"#%"], Item::StrippedLog, Item::Lumber, 4),
     sample(&[b"#!"], Item::StrippedLog, Item::Cup, 2),
     sample(&[b"#!"], Item::Lumber, Item::Cup, 1),
     sample(&[b"#p"], Item::WetAdobe, Item::KilnCore, 1),
@@ -2248,6 +2254,8 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 "持滤布右键装到空闲木榨。蹲下空手右键取回。"
             } else if rule.output.item == Item::CrushedCeramic {
                 "石锤保留并耗一点耐久。"
+            } else if rule.output.item == Item::Lumber {
+                "木段和工具可放在任意两个格子。木材继承树种，工具保留并耗一点耐久。"
             } else if let Some(kind) = rule.output.brick_kind() {
                 match kind {
                     crate::brickwork::BrickKind::Common => {
@@ -4606,6 +4614,48 @@ mod pack_interaction_tests {
                 tool.durability().map(|durability| durability - 2)
             );
         }
+    }
+
+    #[test]
+    fn splitting_peeled_logs_accepts_any_two_slots() {
+        let bench = CraftingStation::Table(BlockPosition([1, 1, 1]));
+        let timber = Stack::lumber(WoodSpecies::Birch, 4);
+        for (station, cells) in [
+            (CraftingStation::Player, &[0, 1, 3, 4][..]),
+            (bench, &[0, 1, 2, 3, 4, 5, 6, 7, 8][..]),
+        ] {
+            let mut grid = CraftingInventory::default();
+            grid.begin_stone_age();
+            for &log in cells {
+                for &tool in cells.iter().filter(|&&tool| tool != log) {
+                    for item in [Item::CrudeStoneTool, Item::StoneAxe] {
+                        grid.grid[log] = Some(Stack::new(Item::StrippedBirchLog, 1));
+                        grid.grid[tool] = Some(Stack::new(item, 1));
+                        assert_eq!(grid.result(station), Some(timber));
+                        grid.grid[log] = None;
+                        grid.grid[tool] = None;
+                    }
+                }
+            }
+        }
+        let mut grid = CraftingInventory::default();
+        grid.begin_stone_age();
+        grid.grid[0] = Some(Stack::new(Item::StrippedBirchLog, 1));
+        grid.grid[4] = Some(Stack::new(Item::StoneAxe, 1));
+        grid.grid[8] = Some(Stack::new(Item::Pebble, 1));
+        assert_eq!(grid.result(bench), None);
+        grid.grid[8] = None;
+        let mut work = BenchWork::submit_at(bench, &mut grid, false).unwrap();
+        for _ in 1..40 {
+            work.tick();
+        }
+        assert_eq!(work.output, None);
+        work.tick();
+        assert_eq!(work.output, Some(timber));
+        assert_eq!(
+            work.grid()[4].unwrap().remaining_durability(),
+            Item::StoneAxe.durability().map(|uses| uses - 1)
+        );
     }
 
     #[test]

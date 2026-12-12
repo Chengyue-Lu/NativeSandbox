@@ -21,11 +21,10 @@ pub(crate) const PILE_STICKS: u16 = 3;
 const FUEL_CAPACITY: u16 = 150;
 const SECONDS_PER_FUEL_UNIT: u16 = 10;
 pub const COOKING_RACK_SURFACE: f32 = 13.0 / 16.0;
-pub const RACK_STONE_TOP: f32 = COOKING_RACK_SURFACE + 1.0 / 16.0;
 const CHARCOAL_UNITS: u16 = 30;
 const LOG_UNITS: u16 = 15;
 const CAMP_LOGS: [Item; 10] = crate::content::ALL_LOGS;
-const STONE_BOIL_SECONDS: u16 = 18;
+const CUP_BOIL_SECONDS: u16 = 18;
 const ROAST_SECONDS: u16 = 25;
 const POT_BOIL_SECONDS: u16 = 32;
 const POT_MEAL_SECONDS: u16 = 35;
@@ -45,7 +44,7 @@ const CAMP_FUEL: &[Item] = &{
 const TINDER: &[Item] = &[Item::Bark, Item::T0Leaf];
 pub(crate) const WATER_CUPS: &[Item] = &[Item::WaterCup, Item::BoiledWaterCup];
 const DIRECT_DISHES: &[(Item, Item, u16)] = &[
-    (Item::WaterCup, Item::BoiledWaterCup, STONE_BOIL_SECONDS),
+    (Item::WaterCup, Item::BoiledWaterCup, CUP_BOIL_SECONDS),
     (Item::Potato, Item::BakedPotato, ROAST_SECONDS),
     (Item::Fish, Item::RoastedFish, ROAST_SECONDS),
     (Item::FishMeat, Item::RoastedFishFillet, ROAST_SECONDS),
@@ -482,7 +481,6 @@ pub(crate) struct Campfire {
     lit: bool,
     #[serde(rename = "idle")]
     fuel_elapsed: u16,
-    stone: bool,
     direct: Option<DirectCook>,
     rack: bool,
     pot: Option<Pot>,
@@ -493,7 +491,7 @@ pub(crate) struct Campfire {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CampRackDisplay {
     Food(Item),
-    HeatingStone { cup: Option<Item> },
+    Cup(Item),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -507,7 +505,7 @@ pub(crate) enum CampCompletion {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CampVapor {
     Smoke { mounted: bool },
-    CupSteam { rack: bool },
+    CupSteam,
     PotSteam,
 }
 
@@ -566,7 +564,6 @@ impl Campfire {
             tinder: None,
             lit: false,
             fuel_elapsed: 0,
-            stone: false,
             direct: None,
             rack: false,
             pot: None,
@@ -640,7 +637,6 @@ impl Campfire {
                 .is_none_or(|item| matches!(item, Item::Bark | Item::T0Leaf))
             && self.direct.is_none_or(|cook| {
                 self.pot.is_none()
-                    && (cook.input != Item::WaterCup || self.stone)
                     && (!cook.watered || cook.input == Item::CoarseFlour)
                     && (!cook.needs_water() || (cook.elapsed == 0 && !cook.ready))
                     && DirectCook::recipe(cook.input).is_some_and(|(_, duration)| {
@@ -651,7 +647,7 @@ impl Campfire {
                         }
                     })
             })
-            && (!self.is_stove() || (!self.rack && !self.stone && self.direct.is_none()))
+            && (!self.is_stove() || (!self.rack && self.direct.is_none()))
             && self.pot.is_none_or(|pot| {
                 (self.rack || self.is_stove())
                     && pot.valid(self.pot_capacity(), self.boil_minimum())
@@ -698,18 +694,13 @@ impl Campfire {
         if let Some(food) = self.grilled_food() {
             return Some(CampRackDisplay::Food(food));
         }
-        self.stone.then(|| CampRackDisplay::HeatingStone {
-            cup: self
-                .direct
-                .filter(|cook| cook.input == Item::WaterCup)
-                .map(|cook| {
-                    if cook.ready {
-                        Item::BoiledWaterCup
-                    } else {
-                        Item::WaterCup
-                    }
-                }),
-        })
+        self.direct
+            .filter(|cook| cook.input == Item::WaterCup)
+            .map(|cook| CampRackDisplay::Cup(cook.stack().item))
+    }
+
+    pub(crate) fn has_rack(&self) -> bool {
+        self.rack
     }
 
     pub(crate) fn mark_steaming(&mut self, tick: u64) {
@@ -725,11 +716,12 @@ impl Campfire {
                     || (!pot.water.is_empty() && pot.water.boiled)
             }) {
                 Some(CampVapor::PotSteam)
-            } else if self
-                .direct
-                .is_some_and(|cook| cook.input == Item::WaterCup && cook.ready)
+            } else if self.rack
+                && self
+                    .direct
+                    .is_some_and(|cook| cook.input == Item::WaterCup && cook.ready)
             {
-                Some(CampVapor::CupSteam { rack: self.rack })
+                Some(CampVapor::CupSteam)
             } else {
                 None
             }
@@ -854,7 +846,8 @@ impl Campfire {
     }
 
     fn tick_cooking(&mut self) -> Option<CampCompletion> {
-        if let Some(cook) = &mut self.direct
+        if self.rack
+            && let Some(cook) = &mut self.direct
             && !cook.ready
             && !cook.needs_water()
         {
@@ -922,7 +915,11 @@ impl Campfire {
             if cook.needs_water() {
                 return None;
             }
-            (cook.elapsed, DirectCook::recipe(cook.input)?.1, self.lit)
+            (
+                cook.elapsed,
+                DirectCook::recipe(cook.input)?.1,
+                self.lit && self.rack,
+            )
         } else {
             let pot = self.pot?;
             if let Some(dairy) = pot.dairy {
@@ -1033,10 +1030,7 @@ impl Campfire {
                 self.tinder = None;
                 Ok((WearDrill, "Campfire lit"))
             }
-            Item::CookingRack if !self.rack && !self.is_stove() => {
-                self.rack = true;
-                Ok((Consume, "Cooking rack mounted"))
-            }
+            Item::CookingRack => Err("蹲下右键装烤架"),
             Item::CeramicPot
                 if (self.rack || self.is_stove())
                     && self.pot.is_none()
@@ -1060,24 +1054,12 @@ impl Campfire {
             Item::WaterCup if self.direct.is_some_and(DirectCook::needs_water) => {
                 Err("Use a cup of boiled water")
             }
-            Item::Pebble if !self.stone => {
+            _ if DirectCook::recipe(item).is_some() => {
+                if !self.rack {
+                    return Err("先在火堆上装烤架");
+                }
                 if self.direct.is_some() {
-                    return Err("Take the food off the cooking rack first");
-                }
-                self.stone = true;
-                Ok((Consume, "Heating stone placed"))
-            }
-            _ if DirectCook::recipe(item).is_some() && self.direct.is_none() => {
-                if item == Item::WaterCup && !self.stone {
-                    return Err("Place a pebble in the campfire first");
-                }
-                if item != Item::WaterCup {
-                    if self.stone {
-                        return Err("Remove the heating stone before roasting food");
-                    }
-                    if !self.rack {
-                        return Err("Mount a cooking rack before roasting food");
-                    }
+                    return Err("先取下烤架上的食物或木杯");
                 }
                 self.direct = Some(DirectCook {
                     input: item,
@@ -1087,7 +1069,7 @@ impl Campfire {
                     food_batch: None,
                 });
                 if item == Item::WaterCup {
-                    Ok((Consume, "Placed over the fire"))
+                    Ok((Consume, "Water cup placed on cooking rack"))
                 } else {
                     Ok((CampTransfer::AddFood, "Food placed on cooking rack"))
                 }
@@ -1292,14 +1274,6 @@ impl Campfire {
                 "Cooking pot taken down",
             ));
         }
-        for (present, item, label) in [
-            (&mut self.stone, Item::Pebble, "Heating stone removed"),
-            (&mut self.rack, Item::CookingRack, "Cooking rack removed"),
-        ] {
-            if std::mem::take(present) {
-                return Ok((Take(Stack::new(item, 1)), label));
-            }
-        }
         Ok((
             None,
             if self.lit {
@@ -1310,13 +1284,37 @@ impl Campfire {
         ))
     }
 
+    pub(crate) fn use_rack(
+        &mut self,
+        held: Option<Stack>,
+    ) -> Result<(CampTransfer, &'static str), &'static str> {
+        if self.is_stove() {
+            return Err("烤架装在火堆上");
+        }
+        if let Some(stack) = held {
+            if stack.item != Item::CookingRack {
+                return Err("空手收取烤架");
+            }
+            if self.rack {
+                return Err("火堆已装烤架");
+            }
+            self.rack = true;
+            return Ok((CampTransfer::Consume, "Cooking rack mounted"));
+        }
+        if self.pot.is_some() || self.direct.is_some() {
+            return Err("先用右键取下烤架上的容器或食物");
+        }
+        if !std::mem::take(&mut self.rack) {
+            return Err("火堆没有烤架");
+        }
+        Ok((
+            CampTransfer::Take(Stack::new(Item::CookingRack, 1)),
+            "Cooking rack removed",
+        ))
+    }
+
     pub fn take_down(&self) -> Result<Vec<Stack>, &'static str> {
-        if self.rack
-            || self.stone
-            || self.pot.is_some()
-            || self.direct.is_some()
-            || self.tinder.is_some()
-        {
+        if self.rack || self.pot.is_some() || self.direct.is_some() || self.tinder.is_some() {
             return Err("Remove the campfire's equipment and contents first");
         }
         let mut loot = self.clone().withdraw_fuel();
@@ -1421,9 +1419,6 @@ impl Campfire {
                 detail = Some("Ready to take");
             }
         }
-        if self.stone && self.pot.is_none() {
-            contents[2] = Some(Stack::new(Item::Pebble, 1));
-        }
         let title = if self.is_stove() {
             "石灶"
         } else if self.pot.is_some() {
@@ -1435,7 +1430,9 @@ impl Campfire {
         } else {
             "Wood pile"
         };
-        let fire = if self.lit {
+        let fire = if self.direct.is_some() && !self.rack {
+            "装烤架续作，或空手取回杯子"
+        } else if self.lit {
             "Lit"
         } else if progress.is_some() {
             "Heat paused"
@@ -1483,16 +1480,16 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         vec![rack.clone(), fuel.clone()],
     );
     roast.camp_stations = &[CampStation::Rack];
-    roast.note = "在火堆上装烤架，再放食材。烤好后空手取走。";
+    roast.note = "蹲下右键将烤架装上火堆，再右键放食材。烤好后空手右键取走。";
     for &(input, output, seconds) in DIRECT_DISHES {
         let mut parts = vec![Part::one(Input, input, 1), Part::one(Product, output, 1)];
         let (title, note, stations) = match input {
             Item::WaterCup => {
-                parts.push(Part::one(Tool, Item::Pebble, 1));
+                parts.push(rack.clone());
                 (
                     "Boil one cup",
-                    "先放热石，再放杯装生水。有烤架时，热石托住杯子。烧熟后空手连杯取走。",
-                    &[CampStation::Fire, CampStation::Rack][..],
+                    "蹲下右键将烤架装上火堆，再右键放一杯生水。烧熟后空手右键取杯。",
+                    &[CampStation::Rack][..],
                 )
             }
             Item::CoarseFlour => {
@@ -1501,7 +1498,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 parts.push(Part::one(Returned, Item::Cup, 1));
                 (
                     "Bake flatbread",
-                    "在火堆上装烤架，放粗麦粉后倒入杯装熟水。烤好后空手取走。",
+                    "蹲下右键将烤架装上火堆，放粗麦粉后倒入杯装熟水。烤好后空手右键取走。",
                     &[CampStation::Rack][..],
                 )
             }
@@ -1557,7 +1554,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     );
     boil.ticks = Some(POT_BOIL_SECONDS * 20);
     boil.camp_stations = &[CampStation::Pot];
-    boil.note = "在已点燃的火堆上安装木支架和陶锅。盛水时用刚返还的空杯，也可用陶罐储水。";
+    boil.note = "蹲下右键装烤架，右键放陶锅，再添水。盛水时用刚返还的空杯，也可用陶罐储水。";
     entries.push(boil);
     let mut meal = Entry::from_rule(
         Processing,
@@ -1745,9 +1742,10 @@ mod tests {
     fn slurry_pours_once_and_needs_a_bowl_to_reverse_the_transfer() {
         for item in [Item::SoySlurry, Item::PotatoSlurry] {
             let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
-            for part in [Item::CookingRack, Item::CeramicPot] {
-                fire.use_item(Some(Stack::new(part, 1))).unwrap();
-            }
+            fire.use_rack(Some(Stack::new(Item::CookingRack, 1)))
+                .unwrap();
+            fire.use_item(Some(Stack::new(Item::CeramicPot, 1)))
+                .unwrap();
             let slurry = Stack::new(item, 1);
             let bowl = Stack::new(Item::Bowl, 1);
             assert_eq!(
@@ -1767,13 +1765,9 @@ mod tests {
     fn single_portion_meals_remain_visible_until_served() {
         for &(ingredients, meal) in POT_DISHES {
             let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
-            for item in [
-                Item::CookingRack,
-                Item::CeramicPot,
-                Item::Log,
-                Item::Bark,
-                Item::FireDrill,
-            ] {
+            fire.use_rack(Some(Stack::new(Item::CookingRack, 1)))
+                .unwrap();
+            for item in [Item::CeramicPot, Item::Log, Item::Bark, Item::FireDrill] {
                 fire.use_item(Some(Stack::new(item, 1))).unwrap();
             }
             if dish_needs_water(meal) {
@@ -1817,7 +1811,9 @@ mod tests {
             let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
             let ingredient = Stack::new(input, 2);
             assert!(fire.use_item(Some(ingredient)).is_err());
-            for item in [Item::CookingRack, Item::Bark, Item::FireDrill] {
+            fire.use_rack(Some(Stack::new(Item::CookingRack, 1)))
+                .unwrap();
+            for item in [Item::Bark, Item::FireDrill] {
                 fire.use_item(Some(Stack::new(item, 1))).unwrap();
             }
             assert!(matches!(
@@ -1911,39 +1907,45 @@ mod tests {
     }
 
     #[test]
-    fn rack_shows_the_heating_stone_and_water_cup_until_served() {
+    fn the_fire_requires_a_rack_and_keeps_it_when_the_cup_is_taken() {
         let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
-        for item in [Item::Bark, Item::FireDrill, Item::CookingRack, Item::Pebble] {
+        let rack = Stack::new(Item::CookingRack, 1);
+        let cup = Stack::new(Item::WaterCup, 1);
+        for item in [
+            Item::WaterCup,
+            Item::FishMeat,
+            Item::Pebble,
+            Item::CookingRack,
+        ] {
+            assert!(fire.use_item(Some(Stack::new(item, 1))).is_err());
+        }
+        assert_eq!(fire.use_rack(Some(rack)).unwrap().0, CampTransfer::Consume);
+        assert_eq!(fire.rack_display(), None);
+        for item in [Item::Bark, Item::FireDrill] {
             fire.use_item(Some(Stack::new(item, 1))).unwrap();
         }
+        fire.use_item(Some(cup)).unwrap();
         assert_eq!(
             fire.rack_display(),
-            Some(CampRackDisplay::HeatingStone { cup: None })
+            Some(CampRackDisplay::Cup(Item::WaterCup))
         );
-        fire.use_item(Some(Stack::new(Item::WaterCup, 1))).unwrap();
-        assert_eq!(
-            fire.rack_display(),
-            Some(CampRackDisplay::HeatingStone {
-                cup: Some(Item::WaterCup)
-            })
-        );
-        for _ in 0..STONE_BOIL_SECONDS {
+        assert!(fire.use_rack(None).is_err());
+        for _ in 0..CUP_BOIL_SECONDS {
             fire.tick_second(false);
         }
         assert_eq!(
             fire.rack_display(),
-            Some(CampRackDisplay::HeatingStone {
-                cup: Some(Item::BoiledWaterCup)
-            })
+            Some(CampRackDisplay::Cup(Item::BoiledWaterCup))
         );
         assert_eq!(
             fire.use_item(None).unwrap().0,
             CampTransfer::Take(Stack::new(Item::BoiledWaterCup, 1))
         );
-        assert_eq!(
-            fire.rack_display(),
-            Some(CampRackDisplay::HeatingStone { cup: None })
-        );
+        assert_eq!(fire.rack_display(), None);
+        assert_eq!(fire.use_item(None).unwrap().0, CampTransfer::None);
+        assert!(fire.has_rack());
+        assert_eq!(fire.use_rack(None).unwrap().0, CampTransfer::Take(rack));
+        assert!(!fire.has_rack());
     }
 
     #[test]
@@ -1979,7 +1981,9 @@ mod tests {
         let add = |fire: &mut Campfire, item| {
             fire.use_item(Some(Stack::new(item, 1))).unwrap();
         };
-        for item in [Item::Log, Item::Bark, Item::FireDrill, Item::CookingRack] {
+        fire.use_rack(Some(Stack::new(Item::CookingRack, 1)))
+            .unwrap();
+        for item in [Item::Log, Item::Bark, Item::FireDrill] {
             add(&mut fire, item);
         }
         let initial = (PILE_STICKS + LOG_UNITS) * SECONDS_PER_FUEL_UNIT;
@@ -2008,18 +2012,13 @@ mod tests {
             matches!(fire.use_item(None), Ok((CampTransfer::Take(stack), _)) if stack.item == Item::RoastedFishFillet)
         );
 
-        add(&mut fire, Item::Pebble);
         add(&mut fire, Item::WaterCup);
-        burn(&mut fire, before_water, before_water - STONE_BOIL_SECONDS);
+        burn(&mut fire, before_water, before_water - CUP_BOIL_SECONDS);
         assert!(
             matches!(fire.use_item(None), Ok((CampTransfer::Take(stack), _)) if stack.item == Item::BoiledWaterCup)
         );
 
-        burn(&mut fire, before_water - STONE_BOIL_SECONDS, 10);
-        assert_eq!(
-            fire.use_item(None).unwrap().0,
-            CampTransfer::Take(Stack::new(Item::Pebble, 1))
-        );
+        burn(&mut fire, before_water - CUP_BOIL_SECONDS, 10);
         add(&mut fire, Item::FishMeat);
         burn(&mut fire, 10, 0);
         assert_eq!(fire.view().burn_seconds, None);
@@ -2040,12 +2039,9 @@ mod tests {
     #[test]
     fn a_cooking_batch_emits_one_completion_and_interpolates_progress() {
         let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
-        for item in [
-            Item::Bark,
-            Item::FireDrill,
-            Item::CookingRack,
-            Item::FishMeat,
-        ] {
+        fire.use_rack(Some(Stack::new(Item::CookingRack, 1)))
+            .unwrap();
+        for item in [Item::Bark, Item::FireDrill, Item::FishMeat] {
             fire.use_item(Some(Stack::new(item, 1))).unwrap();
         }
         assert_eq!(
@@ -2088,44 +2084,30 @@ mod tests {
     }
 
     #[test]
-    fn the_rack_shares_one_surface_between_food_and_the_heating_stone() {
+    fn the_rack_shares_one_surface_between_food_and_a_water_cup() {
         let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
         let food = Stack::new(Item::FishMeat, 1);
-        let stone = Stack::new(Item::Pebble, 1);
-        fire.use_item(Some(Stack::new(Item::CookingRack, 1)))
+        let cup = Stack::new(Item::WaterCup, 1);
+        fire.use_rack(Some(Stack::new(Item::CookingRack, 1)))
             .unwrap();
-        fire.use_item(Some(stone)).unwrap();
-        assert!(fire.use_item(Some(food)).is_err());
-        assert_eq!(fire.use_item(None).unwrap().0, CampTransfer::Take(stone));
         assert_eq!(fire.use_item(Some(food)).unwrap().0, CampTransfer::AddFood);
-        assert!(fire.use_item(Some(stone)).is_err());
+        assert!(fire.use_item(Some(cup)).is_err());
         assert_eq!(fire.use_item(None).unwrap().0, CampTransfer::Take(food));
-        assert_eq!(fire.use_item(Some(stone)).unwrap().0, CampTransfer::Consume);
-        assert_eq!(
-            fire.use_item(Some(Stack::new(Item::WaterCup, 1)))
-                .unwrap()
-                .0,
-            CampTransfer::Consume
-        );
+        assert_eq!(fire.use_item(Some(cup)).unwrap().0, CampTransfer::Consume);
+        assert!(fire.use_item(Some(food)).is_err());
 
         for item in [Item::Bark, Item::FireDrill] {
             fire.use_item(Some(Stack::new(item, 1))).unwrap();
         }
         assert_eq!(fire.vapors(0)[1], None);
-        for _ in 0..STONE_BOIL_SECONDS - 1 {
+        for _ in 0..CUP_BOIL_SECONDS - 1 {
             assert_eq!(fire.tick_second(false), None);
         }
         assert_eq!(fire.tick_second(false), Some(CampCompletion::Water));
         fire.mark_steaming(360);
-        assert_eq!(
-            fire.vapors(360)[1],
-            Some(CampVapor::CupSteam { rack: true })
-        );
+        assert_eq!(fire.vapors(360)[1], Some(CampVapor::CupSteam));
         fire.extinguish();
-        assert_eq!(
-            fire.vapors(361),
-            [None, Some(CampVapor::CupSteam { rack: true })]
-        );
+        assert_eq!(fire.vapors(361), [None, Some(CampVapor::CupSteam)]);
         assert_eq!(fire.vapors(521), [None, None]);
         fire.use_item(None).unwrap();
         assert_eq!(fire.vapors(362), [None, None]);
@@ -2136,9 +2118,10 @@ mod tests {
         let line = SeedLine::standard(CropKind::Soybean).selected(0);
         let soybean = Stack::soybean(line, 1);
         let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
-        for item in [Item::CookingRack, Item::CeramicPot] {
-            fire.use_item(Some(Stack::new(item, 1))).unwrap();
-        }
+        fire.use_rack(Some(Stack::new(Item::CookingRack, 1)))
+            .unwrap();
+        fire.use_item(Some(Stack::new(Item::CeramicPot, 1)))
+            .unwrap();
         fire.use_item(Some(soybean)).unwrap();
         assert!(fire.valid());
         assert_eq!(fire.view().contents[3], Some(soybean));

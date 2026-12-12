@@ -147,6 +147,7 @@ pub enum SurvivalAction {
     UseOffhand(HeldUse),
     UseCarriedJar(usize),
     RetrieveCampFuel(BlockPosition),
+    CampfireShortcut(usize),
     Drop(usize),
     ThrowStone(usize),
     StrikeAnimal(u64),
@@ -2055,6 +2056,7 @@ impl Survival {
         &mut self,
         index: usize,
         slot: HeldSlot,
+        rack_action: bool,
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
@@ -2069,7 +2071,11 @@ impl Survival {
         {
             return Err("Leave the space above the stove clear for the pot");
         }
-        let (transfer, label) = trial.use_with_food(held, &self.inventory.food)?;
+        let (transfer, label) = if rack_action {
+            trial.use_rack(held)?
+        } else {
+            trial.use_with_food(held, &self.inventory.food)?
+        };
         if transfer == CampTransfer::AddFood
             || matches!(transfer, CampTransfer::Replace(_))
                 && held.is_some_and(|stack| {
@@ -2166,6 +2172,46 @@ impl Survival {
             }
         }
         Ok(label)
+    }
+
+    fn campfire_shortcut(
+        &mut self,
+        slot: usize,
+        aim: Player,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+        sounds: &mut Vec<WorldSound>,
+    ) -> Result<&'static str, &'static str> {
+        if slot >= BAG_SIZE {
+            return Err("Invalid inventory slot");
+        }
+        let hit = aim.aim(world, Some(self)).ok_or("Aim at the campfire")?;
+        let index = self
+            .campfire_index(hit.block)
+            .map_err(|_| "Aim at the campfire")?;
+        let slot = HeldSlot::Bag(slot);
+        let holding_rack = self
+            .held(slot)
+            .is_some_and(|stack| stack.item == Item::CookingRack);
+        let aiming_at_rack = self.campfires[index].has_rack()
+            && hit
+                .face
+                .iter()
+                .position(|&normal| normal != 0)
+                .is_some_and(|axis| {
+                    let side = usize::from(hit.face[axis] > 0);
+                    let plane = hit.block.0[axis] as f32 + hit.selection[side][axis];
+                    let eye = aim.eye();
+                    let ray = aim.direction();
+                    let distance = (plane - eye[axis]) / ray[axis];
+                    let height = eye[1] + ray[1] * distance - hit.block.0[1] as f32;
+                    height > crate::content::selection_bounds(crate::content::CAMPFIRE, None)[1][1]
+                });
+        if holding_rack || aiming_at_rack {
+            self.use_campfire(index, slot, true, world, changed, sounds)
+        } else {
+            self.retrieve_camp_fuel(hit.block, world, changed)
+        }
     }
 
     fn retrieve_camp_fuel(
@@ -4327,12 +4373,12 @@ impl Survival {
 
     pub(crate) fn rack_cup_selection(&self, at: BlockPosition) -> Option<[[f32; 3]; 2]> {
         let camp = &self.campfires[self.campfire_index(at).ok()?];
-        let CampRackDisplay::HeatingStone { cup: Some(cup) } = camp.rack_display()? else {
+        let CampRackDisplay::Cup(cup) = camp.rack_display()? else {
             return None;
         };
         let mut bounds = crate::content::selection_bounds(cup.placed_cup()?, None);
         for corner in &mut bounds {
-            corner[1] += crate::RACK_STONE_TOP;
+            corner[1] += crate::COOKING_RACK_SURFACE;
         }
         Some(bounds)
     }
@@ -4982,7 +5028,7 @@ impl Survival {
                         if let Some(gate) =
                             world.block(hit.block).and_then(crate::fence::Gate::at) =>
                     {
-                        self.toggle_fence_gate(hit.block, gate, tick, world, changed)
+                        self.toggle_fence_gate(hit.block, gate, player, tick, world, changed)
                     }
                     HeldUse::Interact
                         if aim_player.crouched
@@ -5360,6 +5406,9 @@ impl Survival {
                 self.use_animal(aim_player, world, id, slot, tick, sounds)
             }
             SurvivalAction::SetSmelterModule(module) => self.set_smelter_module(module),
+            SurvivalAction::CampfireShortcut(slot) => {
+                self.campfire_shortcut(slot, aim_player, world, changed, sounds)
+            }
             SurvivalAction::RetrieveCampFuel(at) => {
                 if aim_player
                     .aim(world, Some(self))
@@ -6395,8 +6444,8 @@ impl Survival {
         }
         let uprooted = offset(block, 1)
             .and_then(|above| world.block(above).map(|state| (above, state)))
-            .filter(|&(_, state)| crate::is_wild_crop(state))
-            .map(|(above, wild)| drops_for(wild).map(|drops| (above, wild, drops)))
+            .filter(|&(_, state)| crate::is_wild_crop(state) || is_flower(state))
+            .map(|(above, plant)| drops_for(plant).map(|drops| (above, plant, drops)))
             .transpose()?;
         if let Some(&(above, _, _)) = uprooted.as_ref() {
             edits.push(BlockEdit {
@@ -6582,8 +6631,8 @@ impl Survival {
         }
         let has_drops = !produce.is_empty() || uprooted.is_some();
         self.drop_harvest(drop_at, state, produce);
-        if let Some((above, wild, drops)) = uprooted {
-            self.drop_harvest(above, wild, drops);
+        if let Some((above, plant, drops)) = uprooted {
+            self.drop_harvest(above, plant, drops);
         }
         Ok(if has_drops {
             "Block mined - move close to pick up"
@@ -6871,6 +6920,7 @@ impl Survival {
         &mut self,
         at: BlockPosition,
         gate: crate::fence::Gate,
+        player: Player,
         tick: u64,
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
@@ -6884,6 +6934,13 @@ impl Survival {
             }
             .state(),
         };
+        let (radius, height) = player.contact_size();
+        let body = crate::collision::body(player.feet, radius, height);
+        if crate::collision::edit_traps(world, edit, body, |_| true)
+            || self.wildlife.edit_traps(world, edit, tick)
+        {
+            return Err("让开门口再操作");
+        }
         self.rules.apply(world, changed, &[edit]);
         if opening {
             self.wildlife.release_gate(at);
@@ -7506,7 +7563,7 @@ impl Survival {
             return self.use_drying_rack(hit.block, slot, changed);
         }
         if let Ok(index) = self.campfire_index(hit.block) {
-            return self.use_campfire(index, slot, world, changed, sounds);
+            return self.use_campfire(index, slot, false, world, changed, sounds);
         }
         if crate::content::is_brick_mold(state) {
             return self.use_brick_mold(slot, hit.block, world, changed);
@@ -12494,6 +12551,43 @@ mod tests {
     }
 
     #[test]
+    fn an_obstructed_gate_keeps_its_state_if_the_player_cannot_be_displaced() {
+        use crate::content::GATE_X_OPEN;
+
+        let gate = BlockPosition([5, 1, 5]);
+        let mut fixture = Game::stone_age_world(1122).snapshot();
+        fixture.stream = None;
+        fixture.sections.clear();
+        let mut blocks = vec![AIR; crate::SECTION_BLOCKS];
+        blocks[..256].fill(STONE);
+        blocks[gate.split().1.offset()] = GATE_X_OPEN;
+        for dir in crate::fence::DIRECTIONS {
+            let neighbor = gate.checked_offset(dir).unwrap();
+            blocks[neighbor.split().1.offset()] = STONE;
+        }
+        fixture.sections.insert(gate.split().0, blocks);
+        fixture.survival.as_mut().unwrap().vitals.spawn = Some(BlockPosition([7, 1, 7]));
+        fixture.player.feet = [5.5, 1.0, 5.5];
+        fixture.player.vertical_speed = 0.0;
+        fixture.player.horizontal_motion = [0.0; 2];
+        let eye = fixture.player.eye();
+        let [x, y, z] = std::array::from_fn(|i| [5.1, 1.65, 5.5][i] - eye[i]);
+        fixture.player.yaw = x.atan2(-z);
+        fixture.player.pitch = y.atan2(x.hypot(z));
+        let mut game = Game::restore(fixture).unwrap();
+        assert_eq!(game.aim().map(|hit| hit.block), Some(gate));
+        assert!(!game.player().collides(game.world()));
+
+        let frame = game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::Load(8))],
+        );
+        assert_eq!(frame.outcomes, [Outcome::SurvivalMessage("让开门口再操作")]);
+        assert_eq!(game.world().block(gate), Some(GATE_X_OPEN));
+        assert!(!game.player().collides(game.world()));
+    }
+
+    #[test]
     fn furnace_screen_stores_any_input_and_only_processes_a_recipe_with_fuel() {
         use crate::InventorySlot::{Bag, Furnace as FurnaceSlot};
         let mut fixture = Game::runtime_lab().snapshot();
@@ -12657,6 +12751,50 @@ mod tests {
                 .count(),
             1,
         );
+    }
+
+    #[test]
+    fn mining_the_support_drops_a_placed_flower_once() {
+        let mut survival = Survival::new(0);
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let support = BlockPosition([4, 1, 4]);
+        let flower = BlockPosition([4, 2, 4]);
+        let player = Game::runtime_lab().player();
+        let mut changed = BTreeSet::new();
+        world
+            .apply(&[BlockEdit {
+                position: support,
+                state: DIRT,
+            }])
+            .unwrap();
+        survival.inventory.deposit(Stack::new(Item::Dandelion, 1));
+        survival
+            .place(
+                HeldSlot::Bag(0),
+                RayHit {
+                    block: support,
+                    face: [0, 1, 0],
+                    selection: [[0.0; 3], [1.0; 3]],
+                },
+                player,
+                0,
+                &mut world,
+                &mut changed,
+            )
+            .unwrap();
+        assert_eq!(world.block(flower), Some(crate::content::DANDELION));
+        survival
+            .mine(0, support, 1, &mut world, &mut changed)
+            .unwrap();
+        assert_eq!(world.block(support), Some(AIR));
+        assert_eq!(world.block(flower), Some(AIR));
+        let flowers: Vec<_> = survival
+            .drops()
+            .iter()
+            .filter(|drop| drop.stack.item == Item::Dandelion)
+            .map(|drop| drop.stack)
+            .collect();
+        assert_eq!(flowers, [Stack::new(Item::Dandelion, 1)]);
     }
 
     #[test]

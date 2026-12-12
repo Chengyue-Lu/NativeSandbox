@@ -1283,7 +1283,7 @@ fn rule_name(title: &'static str) -> &'static str {
         "Irrigate from a tank" => "用水箱给农田喷灌",
         "Supply drinking water to a trough" => "用木管给水槽补水",
         "Build and light a campfire" => "搭建火堆并点燃",
-        "Boil one cup" => "热石烧水",
+        "Boil one cup" => "烤架烧水",
         "Boil a pot of water" => "陶锅煮水",
         "Cook in a clay pot" => "用陶锅煮食",
         "Roast on the cooking rack" => "用烤架烤食物",
@@ -2626,7 +2626,7 @@ mod tests {
                 .count(),
             1
         );
-        assert!(titles.contains(&"热石烧水"));
+        assert!(titles.contains(&"烤架烧水"));
         assert!(!titles.contains(&"用陶锅煮食"));
     }
 

@@ -3669,33 +3669,36 @@ pub fn bin_model() -> Vec<Vertex> {
     vertices
 }
 
-pub fn wooden_box_model() -> Vec<Vertex> {
-    let mut vertices = Vec::new();
-    let [[lo, _, _], [hi, height, _]] = content::WOODEN_BOX_BOUNDS;
-    let wall = 1.0 / 16.0;
-    let joint = 7.0 / 16.0;
-    let plank = |normal: [i32; 3]| crate::materials::face_layer(content::PLANKS, normal[1]);
-    for (min, max) in [
-        ([lo, 0.0, lo], [hi, wall, hi]),
-        ([lo, wall, lo], [lo + wall, joint, hi]),
-        ([hi - wall, wall, lo], [hi, joint, hi]),
-        ([lo + wall, wall, lo], [hi - wall, joint, lo + wall]),
-        ([lo + wall, wall, hi - wall], [hi - wall, joint, hi]),
-    ] {
-        cuboid(&mut vertices, min, max, |_| true, plank);
-    }
-    let lid = vertices.len();
-    cuboid(
-        &mut vertices,
-        [lo + 0.012, joint, lo + 0.012],
-        [hi - 0.012, height, hi - 0.012],
-        |_| true,
-        plank,
-    );
-    for vertex in &mut vertices[lid..] {
-        vertex.light_levels = 1 << 21;
-    }
-    vertices
+pub fn wooden_box_model() -> &'static [Vertex] {
+    static MODEL: OnceLock<Vec<Vertex>> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        let mut vertices = Vec::new();
+        let [[lo, _, _], [hi, height, _]] = content::WOODEN_BOX_BOUNDS;
+        let wall = 1.0 / 16.0;
+        let joint = 7.0 / 16.0;
+        let plank = |normal: [i32; 3]| crate::materials::face_layer(content::PLANKS, normal[1]);
+        for (min, max) in [
+            ([lo, 0.0, lo], [hi, wall, hi]),
+            ([lo, wall, lo], [lo + wall, joint, hi]),
+            ([hi - wall, wall, lo], [hi, joint, hi]),
+            ([lo + wall, wall, lo], [hi - wall, joint, lo + wall]),
+            ([lo + wall, wall, hi - wall], [hi - wall, joint, hi]),
+        ] {
+            cuboid(&mut vertices, min, max, |_| true, plank);
+        }
+        let lid = vertices.len();
+        cuboid(
+            &mut vertices,
+            [lo + 0.012, joint, lo + 0.012],
+            [hi - 0.012, height, hi - 0.012],
+            |_| true,
+            plank,
+        );
+        for vertex in &mut vertices[lid..] {
+            vertex.light_levels = 1 << 21;
+        }
+        vertices
+    })
 }
 
 fn clay_blank(vertices: &mut Vec<Vertex>, base: [f32; 3], block: BlockState) {
@@ -3764,21 +3767,38 @@ pub(crate) fn fence_geometry(
     neighbors: [Option<BlockState>; 4],
 ) {
     use engine_core::fence::{POST, RAILS, connects, rotate};
-    let mut draw = |bounds: [[f32; 3]; 2]| {
+    let mut draw = |bounds: [[f32; 3]; 2], grain_axis: usize| {
         let [min, max] = bounds.map(|point| std::array::from_fn(|axis| base[axis] + point[axis]));
-        cuboid(
+        cuboid_with_uv(
             vertices,
             min,
             max,
             |_| true,
             |normal| surface_layer(content::WOOD_FENCE, normal, false),
+            |normal, corner, _| {
+                let mut axes = match normal {
+                    [0, 0, _] => [0, 1],
+                    [0, _, 0] => [0, 2],
+                    _ => [1, 2],
+                };
+                if axes[1] == grain_axis {
+                    axes.swap(0, 1);
+                }
+                let [u, v] = axes;
+                // Keep the grain along each post or rail, with one tile per block.
+                [
+                    0.5 + (corner[u] - 0.5) * (bounds[1][u] - bounds[0][u]),
+                    0.5 + (0.5 - corner[v]) * (bounds[1][v] - bounds[0][v]),
+                ]
+            },
         );
     };
-    draw(POST);
+    draw(POST, 1);
     for (direction, neighbor) in neighbors.into_iter().enumerate() {
         if connects(neighbor, direction) {
+            let axis = if direction.is_multiple_of(2) { 0 } else { 2 };
             for rail in RAILS {
-                draw(rotate(rail, direction));
+                draw(rotate(rail, direction), axis);
             }
         }
     }
@@ -3851,7 +3871,7 @@ pub(crate) fn campfire_vapor(
     tick: u64,
     blend: f32,
 ) -> Vec<VaporInstance> {
-    use engine_core::{CampVapor, RACK_STONE_TOP, content};
+    use engine_core::{COOKING_RACK_SURFACE, CampVapor, content};
     use glam::Vec3;
     const MAX_DISTANCE: f32 = 28.0;
     let eye = Vec3::from_slice(&viewer.eye());
@@ -3883,13 +3903,9 @@ pub(crate) fn campfire_vapor(
                 }
                 (0.0, 13, 100, 2.8, 0.86, 0.38)
             }
-            CampVapor::CupSteam { rack } => {
+            CampVapor::CupSteam => {
                 origin.x -= 0.04;
-                origin.y += if rack {
-                    RACK_STONE_TOP + 4.0 / 16.0
-                } else {
-                    0.50
-                };
+                origin.y += COOKING_RACK_SURFACE + 4.0 / 16.0;
                 (1.0, 9, 37, 0.84, 0.32, 0.38)
             }
             CampVapor::PotSteam => {
@@ -5022,7 +5038,6 @@ impl MountedItemMeshes {
             .into_iter()
             .chain(engine_core::grill_display_items())
             .chain(engine_core::preservation::display_items())
-            .chain([content::Item::Pebble])
         {
             if models.iter().any(|(entry, _)| *entry == item) {
                 continue;
@@ -5031,13 +5046,8 @@ impl MountedItemMeshes {
                 continue;
             };
             let start = layer as usize * TILE_BYTES;
-            let ([x, y, z], [width, depth]) = if item == content::Item::Pebble {
-                let stone_center =
-                    (engine_core::COOKING_RACK_SURFACE + engine_core::RACK_STONE_TOP) / 2.0;
-                ([0.5, stone_center, 0.5], [0.82, 0.82])
-            } else {
-                ([0.425, 1.5 / 16.0 + 0.006, 0.495], [0.59, 0.61])
-            };
+            let [x, y, z] = [0.425, 1.5 / 16.0 + 0.006, 0.495];
+            let [width, depth] = [0.59, 0.61];
             let vertices = crate::actor::extrude_sprite(
                 layer,
                 large_icon_or(large_icons, layer, &pixels[start..start + TILE_BYTES]),
@@ -5457,7 +5467,7 @@ fn camp_rack_geometry(
     display: engine_core::CampRackDisplay,
     mounted_items: &MountedItemMeshes,
 ) {
-    use engine_core::{COOKING_RACK_SURFACE, CampRackDisplay, RACK_STONE_TOP};
+    use engine_core::{COOKING_RACK_SURFACE, CampRackDisplay};
     match display {
         CampRackDisplay::Food(item) => {
             vertices.extend(mounted_items.get(item).iter().map(|vertex| Vertex {
@@ -5469,25 +5479,12 @@ fn camp_rack_geometry(
                 ..*vertex
             }));
         }
-        CampRackDisplay::HeatingStone { cup } => {
-            vertices.extend(
-                mounted_items
-                    .get(content::Item::Pebble)
-                    .iter()
-                    .map(|vertex| Vertex {
-                        position: [
-                            x + vertex.position[0],
-                            y + vertex.position[1],
-                            z + vertex.position[2],
-                        ],
-                        ..*vertex
-                    }),
-            );
-            if let Some(state) = cup.and_then(content::Item::placed_cup) {
+        CampRackDisplay::Cup(item) => {
+            if let Some(state) = item.placed_cup() {
                 vertices.extend(placed_cup_model(state).iter().map(|vertex| Vertex {
                     position: [
                         x + vertex.position[0],
-                        y + RACK_STONE_TOP + vertex.position[1],
+                        y + COOKING_RACK_SURFACE + vertex.position[1],
                         z + vertex.position[2],
                     ],
                     ..*vertex
@@ -5626,6 +5623,17 @@ fn cuboid(
     face_mask: impl Fn([i32; 3]) -> bool,
     layer: impl Fn([i32; 3]) -> u32,
 ) {
+    cuboid_with_uv(vertices, min, max, face_mask, layer, |_, _, uv| uv);
+}
+
+fn cuboid_with_uv(
+    vertices: &mut Vec<Vertex>,
+    min: [f32; 3],
+    max: [f32; 3],
+    face_mask: impl Fn([i32; 3]) -> bool,
+    layer: impl Fn([i32; 3]) -> u32,
+    texture_uv: impl Fn([i32; 3], [f32; 3], [f32; 2]) -> [f32; 2],
+) {
     let quad = UnorientedQuad {
         minimum: [0; 3],
         width: 1,
@@ -5640,12 +5648,13 @@ fn cuboid(
         let uv = face.tex_coords(RIGHT_HANDED_Y_UP_CONFIG.u_flip_face, true, &quad);
         let light = if normal[1] > 0 { 1.0 } else { 0.75 };
         for index in face.quad_mesh_indices(0) {
+            let corner = corners[index as usize];
             vertices.push(Vertex {
                 position: std::array::from_fn(|axis| {
-                    min[axis] + corners[index as usize][axis] * (max[axis] - min[axis])
+                    min[axis] + corner[axis] * (max[axis] - min[axis])
                 }),
                 light,
-                uv: uv[index as usize],
+                uv: texture_uv(normal, corner, uv[index as usize]),
                 layer: layer(normal),
                 light_levels: 0,
             });

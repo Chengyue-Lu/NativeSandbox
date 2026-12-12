@@ -1,5 +1,5 @@
 use crate::{
-    BlockPosition, BlockSample, DenseSection, World,
+    BlockEdit, BlockPosition, BlockSample, DenseSection, World,
     content::{self, is_solid, vertical_bounds},
 };
 
@@ -17,7 +17,7 @@ fn hits([lower, upper]: Bounds, [other_lower, other_upper]: Bounds) -> bool {
 }
 
 fn visit(
-    world: &World<DenseSection>,
+    sample: impl Fn(BlockPosition) -> BlockSample,
     bounds: Bounds,
     mut overlapping: impl FnMut(Bounds) -> bool,
 ) -> bool {
@@ -32,11 +32,15 @@ fn visit(
             let obstacle = [translate(lower), translate(upper)];
             hits(bounds, obstacle) && overlapping(obstacle)
         };
-        let BlockSample::Resident(state) = world.sample(position) else {
+        let BlockSample::Resident(state) = sample(position) else {
             return !lower_fence_only && hit([[0.0; 3], [1.0; 3]]);
         };
         if crate::fence::is_fence(state) {
-            return crate::fence::boxes(world, position, state, true).any(hit);
+            let block = |at| match sample(at) {
+                BlockSample::Resident(state) => Some(state),
+                _ => None,
+            };
+            return crate::fence::boxes(block, position, state, true).any(hit);
         }
         if lower_fence_only {
             return false;
@@ -74,20 +78,61 @@ fn visit(
 }
 
 pub(crate) fn collides(world: &World<DenseSection>, bounds: Bounds) -> bool {
-    visit(world, bounds, |_| true)
+    visit(|at| world.sample(at), bounds, |_| true)
 }
 
-/// The shortest horizontal move that clears the occupied shapes and ends in free space.
 pub(crate) fn exit(
     world: &World<DenseSection>,
     bounds: Bounds,
     can_stand: impl Fn([f32; 2]) -> bool,
 ) -> Option<[f32; 2]> {
+    match separate(|at| world.sample(at), bounds, can_stand) {
+        Separation::Push(offset) => Some(offset),
+        Separation::Clear | Separation::Blocked => None,
+    }
+}
+
+/// Check whether a terrain edit would leave a body trapped where it could previously move.
+pub(crate) fn edit_traps(
+    world: &World<DenseSection>,
+    edit: BlockEdit,
+    bounds: Bounds,
+    can_stand: impl Fn([f32; 2]) -> bool,
+) -> bool {
+    let [x, y, z] = edit.position.0.map(|axis| axis as f32);
+    // The edited shape can extend above the cell or change adjacent fence connections.
+    if !hits(bounds, [[x - 1.0, y, z - 1.0], [x + 2.0, y + 1.5, z + 2.0]]) {
+        return false;
+    }
+    let before = |at| world.sample(at);
+    let after = |at| {
+        if at == edit.position {
+            BlockSample::Resident(edit.state)
+        } else {
+            before(at)
+        }
+    };
+    matches!(separate(after, bounds, &can_stand), Separation::Blocked)
+        && !matches!(separate(before, bounds, can_stand), Separation::Blocked)
+}
+
+enum Separation {
+    Clear,
+    Push([f32; 2]),
+    Blocked,
+}
+
+/// The shortest horizontal move that clears the occupied shapes and ends in free space.
+fn separate(
+    sample: impl Fn(BlockPosition) -> BlockSample,
+    bounds: Bounds,
+    can_stand: impl Fn([f32; 2]) -> bool,
+) -> Separation {
     // Leave room for the fixed-point position used by animals.
     const CLEARANCE: f32 = 1.0 / 128.0;
     let [min, max] = bounds;
     let mut distances = [0.0_f32; 4];
-    visit(world, bounds, |[lower, upper]| {
+    visit(&sample, bounds, |[lower, upper]| {
         distances[0] = distances[0].max(max[0] - lower[0] + CLEARANCE);
         distances[1] = distances[1].max(upper[0] - min[0] + CLEARANCE);
         distances[2] = distances[2].max(max[2] - lower[2] + CLEARANCE);
@@ -95,7 +140,7 @@ pub(crate) fn exit(
         false
     });
     if distances == [0.0; 4] {
-        return None;
+        return Separation::Clear;
     }
     let mut axes = [0, 1, 2, 3];
     axes.sort_by(|&a, &b| distances[a].total_cmp(&distances[b]));
@@ -108,9 +153,9 @@ pub(crate) fn exit(
             _ => [0.0, distance],
         };
         let moved = bounds.map(|[x, y, z]| [x + offset[0], y, z + offset[1]]);
-        if !collides(world, moved) && can_stand(offset) {
-            return Some(offset);
+        if !visit(&sample, moved, |_| true) && can_stand(offset) {
+            return Separation::Push(offset);
         }
     }
-    None
+    Separation::Blocked
 }

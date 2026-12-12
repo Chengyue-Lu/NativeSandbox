@@ -3887,11 +3887,13 @@ impl App {
             return;
         }
         if sneaking
-            && let Some((at, state)) = target
+            && let Some((_, state)) = target
             && engine_core::content::is_campfire(state)
         {
             self.input
-                .push(Action::Survival(SurvivalAction::RetrieveCampFuel(at)));
+                .push(Action::Survival(SurvivalAction::CampfireShortcut(
+                    self.material,
+                )));
             return;
         }
         if let Some(id) = self.game.target_wooden_cart() {
