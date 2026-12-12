@@ -1390,6 +1390,15 @@ impl App {
             mesh::rotating_waterwheels(&mut avatar, mode, self.game.world(), camera, blend, |at| {
                 loaded.renderer.hand_light(at)
             });
+            mesh::farm_water(
+                &mut avatar,
+                mode,
+                self.game.world(),
+                camera,
+                self.game.tick(),
+                blend,
+                |at| loaded.renderer.hand_light(at),
+            );
             avatar.extend(actor::dropped_carcasses(
                 mode.drops(),
                 camera.eye(),

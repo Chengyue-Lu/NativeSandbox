@@ -42,6 +42,8 @@ enum Proof {
     Bench,
     Power,
     Irrigation,
+    IrrigationZones,
+    PlumbedTrough,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,6 +250,8 @@ fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
         Proof::Bench => Some(progress.first_advanced_workbench.is_some()),
         Proof::Power => Some(progress.first_powered_product.is_some()),
         Proof::Irrigation => Some(progress.first_sprinkler_delivery.is_some()),
+        Proof::IrrigationZones => Some(progress.first_irrigation_zones.is_some()),
+        Proof::PlumbedTrough => Some(progress.first_plumbed_trough.is_some()),
     }
 }
 

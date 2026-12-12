@@ -358,6 +358,7 @@ mod tests {
         assert_eq!(
             titles,
             [
+                "Supply drinking water to a trough",
                 "Feed a tank from upstream",
                 "Lift water with buckets",
                 "Irrigate from a tank"

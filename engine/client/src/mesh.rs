@@ -1377,6 +1377,7 @@ fn add_special_geometry(
                             static FLUME: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static PIPE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static VALVE: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static OPEN_VALVE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static SPRINKLER: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static TIMBER: OnceLock<Vec<Vertex>> = OnceLock::new();
                             let state = content::oriented_farm_model(block).unwrap();
@@ -1387,18 +1388,32 @@ fn add_special_geometry(
                                 content::WOODEN_WATER_TANK => &TANK,
                                 content::WOODEN_FLUME => &FLUME,
                                 content::WOODEN_WATER_PIPE => &PIPE,
+                                content::WOODEN_WATER_VALVE
+                                    if block >= content::WOODEN_WATER_VALVE_OPEN =>
+                                {
+                                    &OPEN_VALVE
+                                }
                                 content::WOODEN_WATER_VALVE => &VALVE,
                                 content::WOODEN_SPRINKLER => &SPRINKLER,
                                 content::WOOD_TIMBER_MACHINE => &TIMBER,
                                 _ => &BENCH,
                             };
                             let model = cache.get_or_init(|| {
-                                bound_model_or_box(
-                                    state,
-                                    surface_layer(state, [0, 1, 0], false),
-                                    [0.0; 3],
-                                    [1.0; 3],
-                                )
+                                let layer = surface_layer(state, [0, 1, 0], false);
+                                if matches!(
+                                    block,
+                                    content::WOODEN_WATER_VALVE_OPEN
+                                        | content::WOODEN_WATER_VALVE_OPEN_Z
+                                ) {
+                                    let mut model = vessel_geometry(visual_str!(
+                                        "models/t1/first_route/wooden_water_valve/open.json"
+                                    ));
+                                    for vertex in &mut model {
+                                        vertex.layer = layer;
+                                    }
+                                    return model;
+                                }
+                                bound_model_or_box(state, layer, [0.0; 3], [1.0; 3])
                             });
                             let mut facing = block - state;
                             if state == content::WOODEN_WATER_VALVE {
@@ -3305,6 +3320,85 @@ pub(crate) fn bound_model_or_box(
         let mut vertices = Vec::new();
         cuboid(&mut vertices, min, max, |_| true, |_| layer);
         vertices
+    }
+}
+
+pub(crate) fn farm_water(
+    vertices: &mut Vec<crate::actor::ActorVertex>,
+    mode: &Survival,
+    world: &World<DenseSection>,
+    viewer: Player,
+    tick: u64,
+    blend: f32,
+    light: impl Fn([f32; 3]) -> f32,
+) {
+    use glam::Vec3;
+    let eye = Vec3::from(viewer.eye());
+    let facing = Vec3::from(viewer.direction());
+    let visible = |at: BlockPosition, max_distance: f32| {
+        let origin = Vec3::from(at.0.map(|n| n as f32));
+        let delta = origin + Vec3::splat(0.5) - eye;
+        (delta.length_squared() <= max_distance * max_distance && delta.dot(facing) >= -2.0)
+            .then_some(origin)
+    };
+    let mut quad = |points: [Vec3; 4], color, tile| {
+        let uv = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+        vertices.extend([0, 1, 2, 0, 2, 3].map(|i| crate::actor::ActorVertex {
+            position: points[i].extend(1.0).to_array(),
+            uv: uv[i],
+            color,
+            tile,
+        }));
+    };
+    let water_tile = surface_layer(content::SPRING, [0, 1, 0], true);
+    let lo = 4.05 / 16.0;
+    let hi = 11.95 / 16.0;
+    for (tank, y) in mode.tank_surfaces() {
+        if let Some(base) = visible(tank, 64.0) {
+            let intensity = light((base + Vec3::new(0.5, 1.0, 0.5)).to_array());
+            quad(
+                [
+                    base + Vec3::new(lo, y, lo),
+                    base + Vec3::new(lo, y, hi),
+                    base + Vec3::new(hi, y, hi),
+                    base + Vec3::new(hi, y, lo),
+                ],
+                [intensity, intensity, intensity, 0.95],
+                water_tile,
+            );
+        }
+    }
+    let right = Vec3::new(-facing.z, 0.0, facing.x).normalize_or_zero() * 0.023;
+    for sprinkler in mode.active_sprinklers() {
+        let Some(base) = visible(sprinkler, 40.0) else {
+            continue;
+        };
+        let Some(state @ content::WOODEN_SPRINKLER..=content::WOODEN_SPRINKLER_WEST) =
+            world.block(sprinkler)
+        else {
+            continue;
+        };
+        let face = engine_core::HorizontalFacing::ALL[(state - content::WOODEN_SPRINKLER) as usize];
+        let [x, _, z] = face.rotate([1, 0, 0]);
+        let start = base + Vec3::new(0.5 + x as f32 / 16.0, 0.125, 0.5 + z as f32 / 16.0);
+        let shade = light(start.to_array());
+        for index in 0..12 {
+            let age = ((tick + index * 7) % 20) as f32 / 20.0 + blend / 20.0;
+            let angle = index as f32 * 2.399_963_1;
+            let velocity = Vec3::new(angle.cos(), 0.0, angle.sin());
+            let center = start + velocity * age * 0.70 - Vec3::Y * (0.12 + age * age * 2.1);
+            let streak = Vec3::Y * (0.04 + age * 0.095);
+            quad(
+                [
+                    center - right,
+                    center - right - streak,
+                    center + right - streak,
+                    center + right,
+                ],
+                [0.40 * shade, 0.68 * shade, 0.91 * shade, 0.76],
+                u32::MAX,
+            );
+        }
     }
 }
 

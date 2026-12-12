@@ -552,6 +552,10 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_sprinkler_delivery: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_irrigation_zones: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_plumbed_trough: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_flint_ignition: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "is_zero")]
     intro_read: u16,
@@ -2258,6 +2262,18 @@ impl Survival {
             crate::farmstead::irrigation::TANK_CAPACITY,
             tank.supplied,
         ))
+    }
+
+    pub fn tank_surfaces(&self) -> impl Iterator<Item = (BlockPosition, f32)> + '_ {
+        self.irrigation
+            .tanks
+            .iter()
+            .filter(|tank| tank.amount != 0)
+            .map(|tank| (tank.position, tank.surface()))
+    }
+
+    pub fn active_sprinklers(&self) -> impl Iterator<Item = BlockPosition> + '_ {
+        self.irrigation.outlets.iter().copied()
     }
 
     pub fn sprinkler_active(&self, at: BlockPosition) -> bool {
@@ -6020,7 +6036,6 @@ impl Survival {
                 );
             }
         }
-        changed.extend(self.troughs.take_dirty().into_iter().map(|at| at.split().0));
         self.check_sleep(world);
         // Capture sleep before advancing rest, so the final sleep tick is protected as well.
         let asleep = self.rest.sleep.is_some();
@@ -6043,15 +6058,22 @@ impl Survival {
             }
         }
         if next_tick.is_multiple_of(20) {
-            if let Some(soil) = self.irrigation.pulse(world) {
-                self.stone_age_progress
-                    .first_sprinkler_delivery
-                    .get_or_insert(soil);
+            let delivery = self.irrigation.pulse(world, &mut self.troughs);
+            let progress = &mut self.stone_age_progress;
+            if let Some(soil) = delivery.field {
+                progress.first_sprinkler_delivery.get_or_insert(soil);
+            }
+            if let Some(tank) = delivery.zones {
+                progress.first_irrigation_zones.get_or_insert(tank);
+            }
+            if let Some(trough) = delivery.trough {
+                progress.first_plumbed_trough.get_or_insert(trough);
             }
             self.rules
                 .farmland
                 .update_sprinklers(&self.irrigation.irrigated);
         }
+        changed.extend(self.troughs.take_dirty().into_iter().map(|at| at.split().0));
         for work in &mut self.bench_work {
             match work.station() {
                 CraftingStation::WaterMill(at) | CraftingStation::TimberMachine(at) => {

@@ -332,10 +332,10 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::Zones,
                 title: "分出第二路灌溉",
-                condition: "两支路各有独立阀和至少一格独自覆盖的耕地。",
-                steps: "接第二个喷头，依次关闭两侧阀门，确认剩余那一侧可以独自供水。",
+                condition: "同一水箱的两支路各经独立阀，分别向至少一格独自覆盖的耕地出水。",
+                steps: "接第二个喷头，打开两支路。可依次关闭两侧阀门，观察其余田区的供水。",
                 frame: TaskFrame::Side,
-                proof: Proof::Guidance,
+                proof: Proof::IrrigationZones,
                 items: &[
                     Item::WoodenWaterValve,
                     Item::WoodenSprinkler,
@@ -345,10 +345,10 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::Trough,
                 title: "给圈舍水槽接清水",
-                condition: "动物饮用后，水槽从接入的清水支路补量。",
-                steps: "给水槽接一路清水，先看水槽接满，之后观察实际供养消耗和补入。",
+                condition: "水槽从接入的清水支路实际收到水。",
+                steps: "从水箱用木管接水槽的同层侧面，检查高度与水量。槽满停补，牲畜喝掉后会再补充。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
+                proof: Proof::PlumbedTrough,
                 items: &[Item::WaterTrough, Item::WoodenWaterPipe],
             },
             Card {
