@@ -15,6 +15,9 @@ use engine_core::{
 use engine_core::{CraftingStation, InventorySlot, SlotAction};
 use engine_store::WorldStore;
 
+#[path = "survival_route/handoff.rs"]
+mod handoff;
+
 struct Scratch(PathBuf);
 
 impl Scratch {
