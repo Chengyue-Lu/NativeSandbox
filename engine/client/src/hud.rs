@@ -22,6 +22,7 @@ use crate::materials::VitalIcon;
 pub(crate) mod handbook;
 #[path = "lookup.rs"]
 pub(crate) mod lookup;
+pub(crate) mod research;
 #[path = "status_info.rs"]
 mod status_info;
 pub(crate) mod world_menu;
@@ -632,6 +633,16 @@ impl Probe {
 
     fn read(game: &Game, hit: RayHit, details: bool) -> Option<Self> {
         use engine_core::inspection::{InspectionKind, inspect_block};
+        if hit.selection == engine_core::forestry::HANGING_APPLE_BOUNDS {
+            return Some(Self {
+                state: engine_core::content::APPLE_FRUIT_SITE,
+                name: "苹果".into(),
+                status: "熟果，右键摘取".into(),
+                icon_tile: crate::materials::inventory_sprite(Stack::new(Item::Apple, 1)),
+                progress: Vec::new(),
+                slots: Vec::new(),
+            });
+        }
         let inspection = inspect_block(game, hit, details)?;
         let state = inspection.state;
         let mut probe = Self {

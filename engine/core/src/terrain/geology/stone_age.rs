@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use crate::{
     AIR, BlockPosition, BlockState, DenseSection, Player, SectionPosition, SectionStorage,
     content::{
-        BIRCH_LOG, CLAY, COARSE_DIRT, DIRT, FERN, GRASS, GRAVEL, LOG, SAND, SNOW, SPRING,
-        WILD_GRASS, is_leaves, is_plant, is_solid,
+        CLAY, COARSE_DIRT, DIRT, FERN, GRASS, GRAVEL, SAND, SNOW, SPRING, WILD_GRASS, is_leaves,
+        is_plant, is_solid,
     },
     crop_stage_for_block, is_wild_crop,
 };
@@ -209,7 +209,9 @@ impl Survey {
                 for near in neighbors(at).chain([at]) {
                     for offset in 1..=4 {
                         let state = self.block(near, y + offset);
-                        timber |= offset <= 2 && matches!(state, LOG | BIRCH_LOG);
+                        timber |= offset <= 2
+                            && crate::content::log_item(state)
+                                .is_some_and(crate::content::Item::is_raw_log);
                         if is_leaves(state) {
                             leaves.insert((near, y + offset));
                         }

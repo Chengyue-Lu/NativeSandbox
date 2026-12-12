@@ -125,6 +125,7 @@ struct SectionFluids {
 struct WorldSection<S> {
     terrain: S,
     fluids: Option<SectionFluids>,
+    fruit_sites: BTreeSet<SectionIndex>,
 }
 
 impl<S: SectionStorage> WorldSection<S> {
@@ -132,6 +133,7 @@ impl<S: SectionStorage> WorldSection<S> {
         Self {
             terrain: S::default(),
             fluids: None,
+            fruit_sites: BTreeSet::new(),
         }
     }
 
@@ -139,11 +141,14 @@ impl<S: SectionStorage> WorldSection<S> {
         let mut section = Self {
             terrain,
             fluids: None,
+            fruit_sites: BTreeSet::new(),
         };
         for index in SectionIndex::all() {
             let block = section.terrain.get(index);
             if FluidKind::at(block).is_some() {
                 section.set(index, block);
+            } else if block == crate::content::APPLE_FRUIT_SITE {
+                section.fruit_sites.insert(index);
             }
         }
         section
@@ -163,7 +168,14 @@ impl<S: SectionStorage> WorldSection<S> {
 
     fn set(&mut self, index: SectionIndex, state: BlockState) {
         let (terrain, fluid) = FluidState::split_block(state);
-        if self.terrain.get(index) != terrain {
+        let old = self.terrain.get(index);
+        if old != terrain {
+            if old == crate::content::APPLE_FRUIT_SITE {
+                self.fruit_sites.remove(&index);
+            }
+            if terrain == crate::content::APPLE_FRUIT_SITE {
+                self.fruit_sites.insert(index);
+            }
             self.terrain.set(index, terrain);
         }
         if fluid.is_some() && self.fluids.is_none() {
@@ -278,6 +290,26 @@ impl<S: SectionStorage> World<S> {
 
     pub fn bounds(&self) -> Option<WorldBounds> {
         self.bounds
+    }
+
+    pub fn nearby_fruit_sites(
+        &self,
+        center: BlockPosition,
+        radius: i32,
+    ) -> impl Iterator<Item = BlockPosition> + '_ {
+        let [cx, cy, cz] = center.split().0.coordinates();
+        self.sections
+            .iter()
+            .filter(move |(section, page)| {
+                let [x, y, z] = section.coordinates();
+                !page.fruit_sites.is_empty()
+                    && (x - cx).abs().max((y - cy).abs()).max((z - cz).abs()) <= radius
+            })
+            .flat_map(|(&section, page)| {
+                page.fruit_sites
+                    .iter()
+                    .filter_map(move |&index| section.origin().checked_offset(index.coordinates()))
+            })
     }
 
     pub fn section_positions(&self) -> impl Iterator<Item = SectionPosition> + '_ {

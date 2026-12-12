@@ -18,18 +18,13 @@ pub const STOVE_POT_BOUNDS: [[f32; 3]; 2] = [
     [13.0 / 16.0, 25.0 / 16.0, 13.0 / 16.0],
 ];
 pub(crate) const PILE_STICKS: u16 = 3;
-const FUEL_CAPACITY: u16 = 30;
-const SECONDS_PER_FUEL_UNIT: u16 = 45;
+const FUEL_CAPACITY: u16 = 150;
+const SECONDS_PER_FUEL_UNIT: u16 = 10;
 pub const COOKING_RACK_SURFACE: f32 = 13.0 / 16.0;
 pub const RACK_STONE_TOP: f32 = COOKING_RACK_SURFACE + 1.0 / 16.0;
-const CHARCOAL_UNITS: u16 = 6;
-const LOG_UNITS: u16 = 3;
-const CAMP_LOGS: [Item; 4] = [
-    Item::Log,
-    Item::BirchLog,
-    Item::StrippedLog,
-    Item::StrippedBirchLog,
-];
+const CHARCOAL_UNITS: u16 = 30;
+const LOG_UNITS: u16 = 15;
+const CAMP_LOGS: [Item; 10] = crate::content::ALL_LOGS;
 const STONE_BOIL_SECONDS: u16 = 18;
 const ROAST_SECONDS: u16 = 25;
 const POT_BOIL_SECONDS: u16 = 32;
@@ -37,14 +32,16 @@ const POT_MEAL_SECONDS: u16 = 35;
 const FAT_RENDER_SECONDS: u16 = 30;
 const CANE_REDUCTION_SECONDS: u16 = 36;
 const SUGAR_COOL_SECONDS: u16 = 8;
-const CAMP_FUEL: &[Item] = &[
-    Item::Stick,
-    Item::Log,
-    Item::BirchLog,
-    Item::StrippedLog,
-    Item::StrippedBirchLog,
-    Item::Charcoal,
-];
+const CAMP_FUEL: &[Item] = &{
+    let mut items = [Item::Stick; 2 + CAMP_LOGS.len()];
+    items[items.len() - 1] = Item::Charcoal;
+    let mut index = 0;
+    while index < CAMP_LOGS.len() {
+        items[index + 1] = CAMP_LOGS[index];
+        index += 1;
+    }
+    items
+};
 const TINDER: &[Item] = &[Item::Bark, Item::T0Leaf];
 pub(crate) const WATER_CUPS: &[Item] = &[Item::WaterCup, Item::BoiledWaterCup];
 const DIRECT_DISHES: &[(Item, Item, u16)] = &[
@@ -404,6 +401,18 @@ impl Pot {
     }
 }
 
+fn read_log_fuel<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<[u16; CAMP_LOGS.len()], D::Error> {
+    let saved = Vec::<u16>::deserialize(input)?;
+    if saved.len() > CAMP_LOGS.len() {
+        return Err(serde::de::Error::custom("unknown log fuel slots"));
+    }
+    let mut all = [0; CAMP_LOGS.len()];
+    all[..saved.len()].copy_from_slice(&saved);
+    Ok(all)
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Campfire {
     pub position: BlockPosition,
@@ -411,6 +420,8 @@ pub(crate) struct Campfire {
     stove: Option<HorizontalFacing>,
     fuel: u16,
     #[serde(default)]
+    fuel_version: u8,
+    #[serde(default, deserialize_with = "read_log_fuel")]
     logs: [u16; CAMP_LOGS.len()],
     #[serde(default)]
     charcoal: u16,
@@ -496,6 +507,7 @@ impl Campfire {
             position,
             stove: None,
             fuel: PILE_STICKS,
+            fuel_version: 1,
             logs: [0; CAMP_LOGS.len()],
             charcoal: 0,
             tinder: None,
@@ -553,8 +565,21 @@ impl Campfire {
         base + u32::from(self.lit)
     }
 
+    pub(crate) fn restore_fuel_units(&mut self) {
+        if self.fuel_version == 0 {
+            // Old worlds stored log and charcoal in 45-second units with the same order of fuel use.
+            for log in &mut self.logs {
+                *log = log.saturating_mul(LOG_UNITS / 3);
+            }
+            self.charcoal = self.charcoal.saturating_mul(CHARCOAL_UNITS / 6);
+            self.fuel_elapsed = self.fuel_elapsed.saturating_mul(SECONDS_PER_FUEL_UNIT) / 45;
+            self.fuel_version = 1;
+        }
+    }
+
     pub fn valid(&self) -> bool {
-        self.fuel_left() <= FUEL_CAPACITY
+        self.fuel_version == 1
+            && self.fuel_left() <= FUEL_CAPACITY
             && (!self.lit || self.fuel_left() != 0)
             && self.fuel_elapsed < SECONDS_PER_FUEL_UNIT
             && self

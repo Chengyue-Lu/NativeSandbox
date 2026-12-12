@@ -20,14 +20,13 @@ use crate::{
     ceramics::DryingWare,
     charcoal::{BrickPit, CharcoalPit, CharcoalView, PitTransfer, pit_log},
     content::{
-        ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, BIRCH_LOG, COAL_ORE, COBBLESTONE, DIRT,
-        FARMLAND, FERN, FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER, IRON_ORE,
-        Inventory, Item, LAVA_SOURCE, LOG, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS, SAND,
-        SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SNOW, SPRING, STONE,
-        STRIPPED_BIRCH_LOG, STRIPPED_LOG, Stack, TUFF, WILD_GRASS, WOODEN_BOX, WoodSpecies,
-        catalog_items, farmland_moisture, farmland_state, is_degraded_farmland, is_farmland,
-        is_flow, is_flower, is_leaves, is_sapling, is_signal_wire, is_solid, plantable_soil,
-        recipe_by_id, replaceable_vegetation,
+        ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, COAL_ORE, COBBLESTONE, DIRT, FARMLAND, FERN,
+        FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER, IRON_ORE, Inventory, Item,
+        LAVA_SOURCE, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS, SAND, SIGNAL_SWITCH,
+        SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SNOW, SPRING, STONE, STRIPPED_LOG, Stack,
+        TUFF, WILD_GRASS, WOODEN_BOX, WoodSpecies, catalog_items, farmland_moisture,
+        farmland_state, is_degraded_farmland, is_farmland, is_flow, is_flower, is_leaves,
+        is_sapling, is_signal_wire, is_solid, plantable_soil, recipe_by_id, replaceable_vegetation,
     },
     crop::{CropKind, Harvest, is_cultivated_crop, is_ripe_crop},
     environment::{Exposure, air_temperature, covered, radiant_heat, rain_reaches},
@@ -56,7 +55,6 @@ use crate::{
 #[cfg(test)]
 const GROW_TICKS: u16 = CropKind::Wheat.grow_ticks();
 const SAPLING_CHECK_TICKS: u64 = 20;
-const SAPLING_GROW_TICKS: u64 = 2 * WORLD_DAY_TICKS;
 const LEGACY_SAPLING_AGE_LIMIT: u64 = 600;
 const DROP_LIFETIME: u16 = 6_000;
 const CAMP_SECOND_TICKS: u64 = 20;
@@ -124,6 +122,10 @@ pub enum SurvivalAction {
     Craft(usize),
     Load(usize),
     Collect,
+    StartResearch {
+        desk: BlockPosition,
+        project: crate::research::Project,
+    },
     Till(usize),
     Sow(usize),
     Eat(usize),
@@ -192,10 +194,12 @@ impl TimedHandwork {
             crate::content::SIEVE => {
                 crate::sieve::recipe(held).map(|rule| (input, rule.ticks, "筛分中"))
             }
-            LOG => Some((STRIPPED_LOG, 40, "Peeling log")),
-            BIRCH_LOG => Some((STRIPPED_BIRCH_LOG, 40, "Peeling log")),
-            STRIPPED_LOG | STRIPPED_BIRCH_LOG => {
-                Some((crate::content::CRAFTING_TABLE, 80, "Carving workbench"))
+            state if let Some(log) = crate::content::log_item(state) => {
+                if log.is_peeled_log() {
+                    Some((crate::content::CRAFTING_TABLE, 80, "Carving workbench"))
+                } else {
+                    Some((log.peeled_log()?.block()?, 40, "Peeling log"))
+                }
             }
             state
                 if crate::content::hanging_carcass(state).is_some()
@@ -245,6 +249,12 @@ struct Sapling {
     planted_at: Option<u64>,
     #[serde(default, rename = "age", skip_serializing_if = "Option::is_none")]
     legacy_age: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_grown: Option<u64>,
+    #[serde(default)]
+    growth: u32,
+    #[serde(default)]
+    covered: bool,
 }
 
 const GROWTH_SCALE: u16 = 1_000;
@@ -290,6 +300,9 @@ impl Sapling {
             position,
             planted_at: Some(tick),
             legacy_age: None,
+            last_grown: Some(tick),
+            growth: 0,
+            covered: false,
         }
     }
 }
@@ -550,6 +563,10 @@ pub struct SeedTrip {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct StoneAgeProgress {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_farm_note: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_farm_study: bool,
     pub first_sown: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pottery: Option<BlockPosition>,
@@ -947,6 +964,10 @@ pub struct Survival {
     opening_finds: OpeningFinds,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     placed_logs: BTreeSet<BlockPosition>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    placed_leaves: BTreeSet<BlockPosition>,
+    #[serde(default, skip_serializing_if = "std::collections::VecDeque::is_empty")]
+    decaying_leaves: std::collections::VecDeque<crate::forestry::LeafDecay>,
     #[serde(default, skip_serializing_if = "StoneAgeProgress::empty")]
     stone_age_progress: StoneAgeProgress,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1017,6 +1038,8 @@ pub struct Survival {
     seasonal_snow: BTreeSet<BlockPosition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fruit_picked: Vec<(BlockPosition, u64)>,
+    #[serde(default, skip_serializing_if = "crate::research::Notebook::is_empty")]
+    farm_research: crate::research::Notebook,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     saplings: Vec<Sapling>,
     drops: Vec<GroundDrop>,
@@ -1076,6 +1099,8 @@ impl Survival {
             crafting: CraftingInventory::default(),
             opening_finds: OpeningFinds::default(),
             placed_logs: BTreeSet::new(),
+            placed_leaves: BTreeSet::new(),
+            decaying_leaves: Default::default(),
             stone_age_progress: StoneAgeProgress::default(),
             seed_observations: Vec::new(),
             breeding_notes: Vec::new(),
@@ -1107,6 +1132,7 @@ impl Survival {
             troughs: Troughs::default(),
             seasonal_snow: BTreeSet::new(),
             fruit_picked: Vec::new(),
+            farm_research: Default::default(),
             saplings: Vec::new(),
             drops: Vec::new(),
             drop_sequence: 0,
@@ -1129,6 +1155,83 @@ impl Survival {
             vitals: Vitals::default(),
             statuses: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn configure_research(&mut self, enabled: bool) {
+        self.crafting
+            .set_research_mask(enabled.then(|| self.farm_research.completed()));
+    }
+
+    pub fn research_enabled(&self) -> bool {
+        self.crafting.research_mask().is_some()
+    }
+
+    pub fn has_research_kit(&self) -> bool {
+        self.inventory
+            .slots()
+            .iter()
+            .copied()
+            .chain([self.crafting.offhand()])
+            .flatten()
+            .any(|stack| stack.item == Item::PaperAndPen)
+    }
+
+    pub fn research_status(
+        &self,
+        project: crate::research::Project,
+        tick: u64,
+    ) -> Option<crate::research::Status> {
+        self.farm_research
+            .observed(project)
+            .then(|| self.farm_research.status(project, tick))
+    }
+
+    pub fn observation(
+        &self,
+        world: &World<DenseSection>,
+        player: Player,
+    ) -> Option<crate::research::Observation> {
+        use crate::research::Observation;
+        if player
+            .water_target(world, Some(self))
+            .is_some_and(|at| Observation::flowing_water(world, at))
+        {
+            return Some(Observation::FlowingWater);
+        }
+        let at = player.aim(world, Some(self))?.block;
+        let state = world.block(at)?;
+        Observation::from_target(
+            state,
+            self.saplings.iter().any(|tree| tree.position == at),
+            self.irrigation
+                .tank(at)
+                .is_some_and(|tank| tank.amount != 0),
+        )
+    }
+
+    fn start_research(
+        &mut self,
+        desk: BlockPosition,
+        project: crate::research::Project,
+        player: Player,
+        tick: u64,
+        world: &World<DenseSection>,
+    ) -> Result<&'static str, &'static str> {
+        if !self.research_enabled() {
+            return Err("这个世界使用早期农作台");
+        }
+        if !self.has_research_kit() {
+            return Err("随身带一套纸笔才能研究");
+        }
+        if player
+            .aim(world, Some(self))
+            .and_then(|hit| breeding::controller_at(world, hit.block))
+            != Some(desk)
+        {
+            return Err("对准一座完整的农作台");
+        }
+        self.farm_research
+            .start(project, desk, tick, &mut self.inventory)
     }
 
     pub(crate) fn begin_stone_age(&mut self) {
@@ -3714,6 +3817,13 @@ impl Survival {
             .map(|(&at, _)| at)
     }
 
+    pub fn apple_ripe(&self, at: BlockPosition, tick: u64) -> bool {
+        (!self.climate_enabled || matches!(Season::at(tick), Season::Summer | Season::Autumn))
+            && !self.fruit_picked.iter().any(|&(position, picked)| {
+                position == at && tick.saturating_sub(picked) < WORLD_DAY_TICKS
+            })
+    }
+
     pub fn pipe_flow(&self, at: BlockPosition) -> Option<crate::farmstead::FlowReading> {
         self.irrigation.flow_readings.get(&at).copied()
     }
@@ -3998,11 +4108,18 @@ impl Survival {
         self.smelter_module
     }
 
+    pub(crate) fn valid_research(&self, world: &World<DenseSection>, tick: u64) -> bool {
+        self.farm_research.valid(world, tick)
+    }
+
     pub(crate) fn restore_saplings(
         &mut self,
         blocks: &BTreeSet<BlockPosition>,
         tick: u64,
     ) -> Result<(), &'static str> {
+        for camp in &mut self.campfires {
+            camp.restore_fuel_units();
+        }
         self.saplings
             .retain(|sapling| blocks.contains(&sapling.position));
         let tracked: BTreeSet<_> = self
@@ -4017,6 +4134,8 @@ impl Survival {
             let legacy_age = sapling.legacy_age.take().unwrap_or_default();
             if legacy_age > LEGACY_SAPLING_AGE_LIMIT
                 || sapling.planted_at.is_some_and(|start| start > tick)
+                || sapling.last_grown.is_some_and(|last| last > tick)
+                || sapling.growth > crate::forestry::FULL_GROWTH
             {
                 return Err("invalid sapling growth state");
             }
@@ -4388,7 +4507,37 @@ impl Survival {
                         || crate::farmstead::mixing::mixer_facing(state).is_some()
                         || crate::farmstead::irrigation::toggled_valve(state).is_some()
                 });
-            let result = if kind == HeldUse::Eat {
+            let result = if kind == HeldUse::Interact
+                && self.research_enabled()
+                && self
+                    .held(slot)
+                    .is_some_and(|stack| stack.item == Item::PaperAndPen)
+            {
+                match self.observation(world, aim_player) {
+                    Some(target) if self.farm_research.record(target) => {
+                        self.stone_age_progress.first_farm_note = true;
+                        Ok("已记录观察，请带材料到农作台")
+                    }
+                    Some(_) => Ok("这类目标已记在研究记录"),
+                    None => Err("对准可记录的流水、作物或工位"),
+                }
+            } else if kind == HeldUse::Interact
+                && self.crafting.is_stone_age()
+                && let Some(fruit) = aim_player.hanging_apple(world, self, tick)
+            {
+                self.fruit_picked
+                    .retain(|&(_, picked)| tick.saturating_sub(picked) < WORLD_DAY_TICKS);
+                self.fruit_picked.push((fruit.block, tick));
+                self.spawn_drop(
+                    fruit
+                        .block
+                        .checked_offset([0, -1, 0])
+                        .unwrap_or(fruit.block),
+                    Stack::new(Item::Apple, 1),
+                    10,
+                );
+                Ok("已摘下苹果，可拾取")
+            } else if kind == HeldUse::Eat {
                 let drink = self.held(slot).is_some_and(|stack| {
                     stack.item.is_waterskin()
                         || matches!(
@@ -4640,6 +4789,9 @@ impl Survival {
             return (Outcome::SurvivalMessage(""), None);
         }
         let result = match action {
+            SurvivalAction::StartResearch { desk, project } => {
+                self.start_research(desk, project, aim_player, tick, world)
+            }
             SurvivalAction::Inventory { station, action } => {
                 let bench = station.bench_position();
                 if let Some(at) = bench
@@ -5099,7 +5251,7 @@ impl Survival {
             return Err("Select a stone pickaxe");
         }
         if self.crafting.is_stone_age()
-            && matches!(state, LOG | BIRCH_LOG | STRIPPED_LOG | STRIPPED_BIRCH_LOG)
+            && crate::content::log_item(state).is_some()
             && !matches!(held, Some(Item::CrudeStoneTool | Item::StoneAxe))
         {
             return Err("Select a small stone tool or stone axe");
@@ -5158,7 +5310,7 @@ impl Survival {
         self.mining_permission(base, state, held)?;
         if !self.crafting.is_stone_age()
             || held != Some(Item::StoneAxe)
-            || !matches!(state, LOG | BIRCH_LOG)
+            || !crate::content::log_item(state).is_some_and(Item::is_raw_log)
             || self.placed_logs.contains(&base)
             || !offset(base, -1)
                 .and_then(|soil| world.block(soil))
@@ -5216,6 +5368,15 @@ impl Survival {
             );
         }
         let blocks = self.mining_block_count(world, block, state, tool)?;
+        let removed_tip = (self.crafting.is_stone_age()
+            && crate::content::log_item(state).is_some_and(Item::is_raw_log)
+            && !self.placed_logs.contains(&block))
+        .then(|| offset(block, i32::from(blocks)))
+        .flatten()
+        .filter(|&top| world.block(top) != Some(state));
+        let cutting = removed_tip.filter(|_| blocks > 1).and_then(|top| {
+            crate::forestry::tree_at_trunk_top(world, &self.placed_leaves, top, state)
+        });
         let mut outcome = "";
         // Starting at the top lets normal mining handle anything supported by the trunk.
         for height in (0..blocks).rev() {
@@ -5248,6 +5409,12 @@ impl Survival {
                 Ok(index) => self.grass_regrowth[index] = entry,
                 Err(index) => self.grass_regrowth.insert(index, entry),
             }
+        }
+        if let Some(top) = removed_tip {
+            crate::forestry::queue_canopy(&mut self.decaying_leaves, world, top, tick, self.seed);
+        }
+        if let Some(species) = cutting {
+            self.spawn_drop(block, Stack::tree_cutting(species, 1), 10);
         }
         if state != FIRE {
             spend_food(&mut self.food, &mut self.saturation, EXHAUSTION_POINT / 200);
@@ -5945,6 +6112,7 @@ impl Survival {
             Self::refresh_kiln_core(&mut self.rules, kiln, world, changed);
         }
         self.placed_logs.remove(&block);
+        self.placed_leaves.remove(&block);
         if state == crate::content::WOODEN_WATER_TANK {
             self.irrigation.remove_tank(block);
         }
@@ -6081,6 +6249,9 @@ impl Survival {
             return Some(vec![Stack::new(item, 1)]);
         }
         if let Some(species) = WoodSpecies::from_leaves(state) {
+            if tool == Some(Item::StoneKnife) && !self.placed_leaves.contains(&block) {
+                return Some(vec![Stack::tree_cutting(species, 1)]);
+            }
             let misses = &mut self.opening_finds.stick_misses;
             let drop =
                 if random % u64::from(LEAF_STICK_WINDOW) == 0 || *misses >= LEAF_STICK_WINDOW - 1 {
@@ -7050,24 +7221,38 @@ impl Survival {
             }
             return Ok(self.begin_handwork(hit, state, slot, tick));
         }
-        if block == Some(crate::content::APPLE_LEAVES) {
-            if self.climate_enabled && !matches!(Season::at(tick), Season::Summer | Season::Autumn)
-            {
-                return Err("Apples ripen in summer and autumn");
+        if block.is_some_and(is_sapling)
+            && self
+                .held(slot)
+                .is_some_and(|stack| stack.item == Item::Bark)
+        {
+            if !crate::research::available(
+                self.crafting.research_mask(),
+                crate::research::Project::RootIrrigation,
+            ) {
+                return Err("先在农作台完成林地根灌研究");
             }
-            if self.fruit_picked.iter().any(|&(position, previous)| {
-                position == hit.block && tick.saturating_sub(previous) < WORLD_DAY_TICKS
-            }) {
-                return Err("Apples need time to regrow");
+            let tree = self
+                .saplings
+                .iter_mut()
+                .find(|tree| tree.position == hit.block)
+                .ok_or("先把树苗栽到土上")?;
+            if tree.covered {
+                return Err("这株树苗已经覆盖");
             }
-            if self.inventory.deposit(Stack::new(Item::Apple, 1)) != 0 {
-                return Err("Inventory is full");
+            let held = self.held_mut(slot);
+            if held.is_none_or(|stack| stack.count < 2) {
+                return Err("覆盖单株需要两份树皮");
             }
-            self.fruit_picked
-                .retain(|&(_, previous)| tick.saturating_sub(previous) < WORLD_DAY_TICKS);
-            self.fruit_picked.push((hit.block, tick));
-            return Ok("Apple picked");
+            Stack::take_from(held, 2);
+            self.saplings
+                .iter_mut()
+                .find(|tree| tree.position == hit.block)
+                .unwrap()
+                .covered = true;
+            return Ok("已覆盖树苗根土");
         }
+
         if let Some(state) = block.and_then(toggle_switch) {
             self.rules.apply(
                 world,
@@ -7090,7 +7275,7 @@ impl Survival {
             });
         }
         match self.held(slot).map(|stack| stack.item) {
-            Some(Item::Hoe) if block.is_some_and(is_ripe_crop) => {
+            Some(Item::Hoe) if block.is_some_and(is_ripe_crop) && !self.research_enabled() => {
                 self.select_crop(slot, hit.block, tick, world, changed)
             }
             Some(Item::Igniter) => {
@@ -7856,6 +8041,7 @@ impl Survival {
                 | Item::WoodenWaterPipe
                 | Item::WideWoodenWaterPipe
                 | Item::WoodenWaterValve
+                | Item::RootWaterOutlet
                 | Item::WaterThresher
                 | Item::SeedWinnower
         ) {
@@ -8017,6 +8203,7 @@ impl Survival {
                     | Item::CellarShelf
                     | Item::WoodenBellows
                     | Item::BrickOven
+                    | Item::RootWaterOutlet
             )
             || crate::content::waymarker_direction(state).is_some()
             || wood_pile)
@@ -8089,8 +8276,12 @@ impl Survival {
                 },
             );
         }
-        if self.crafting.is_stone_age() && matches!(state, LOG | BIRCH_LOG) {
-            self.placed_logs.insert(position);
+        if self.crafting.is_stone_age() {
+            if crate::content::log_item(state).is_some_and(Item::is_raw_log) {
+                self.placed_logs.insert(position);
+            } else if is_leaves(state) {
+                self.placed_leaves.insert(position);
+            }
         }
         if let Some(batch) = held.mold_batch() {
             let index = self
@@ -8985,15 +9176,15 @@ impl Survival {
             return;
         }
         let mut uprooted = Vec::new();
-        self.saplings.retain(|sapling| {
+        let winter = self.climate_enabled && Season::at(tick) == Season::Winter;
+        self.saplings.retain_mut(|sapling| {
             let root = sapling.position;
-            let Some(tree) = world
-                .block(root)
-                .filter(|&state| is_sapling(state))
-                .and_then(tree_for)
-            else {
-                return false;
+            let state = match world.sample(root) {
+                crate::BlockSample::Resident(state) if is_sapling(state) => state,
+                crate::BlockSample::Unresident => return true,
+                _ => return false,
             };
+            let tree = tree_for(state).expect("plantable tree has a crown definition");
             let Some(soil) = offset(root, -1).and_then(|below| world.block(below)) else {
                 return true;
             };
@@ -9009,22 +9200,40 @@ impl Survival {
                 uprooted.push((root, tree.item));
                 return false;
             }
-            if sapling
-                .planted_at
-                .is_none_or(|start| tick.saturating_sub(start) < SAPLING_GROW_TICKS)
-            {
+            let soil_position = offset(root, -1).expect("the rooted soil is already loaded");
+            let last = sapling
+                .last_grown
+                .unwrap_or_else(|| sapling.planted_at.unwrap_or(tick));
+            let elapsed = tick.saturating_sub(last);
+            let nearby = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+                .into_iter()
+                .filter_map(|direction| soil_position.checked_offset(direction))
+                .any(|at| world.water_presence(at) == Some(true));
+            let species = WoodSpecies::for_sapling(tree.item).expect("registered tree species");
+            let piped = self.irrigation.watered_roots.contains(&root);
+            let live = elapsed.min(SAPLING_CHECK_TICKS);
+            let current_rate =
+                crate::forestry::growth_rate(species, nearby, piped, sapling.covered, winter);
+            let increment = (u64::from(current_rate) * live).saturating_add(
+                (elapsed - live).saturating_mul(u64::from(crate::forestry::NATURAL_RATE)),
+            );
+            sapling.growth = (u64::from(sapling.growth).saturating_add(increment))
+                .min(u64::from(crate::forestry::FULL_GROWTH)) as u32;
+            sapling.last_grown = Some(tick);
+            if sapling.growth < crate::forestry::FULL_GROWTH {
                 return true;
             }
             let [x, y, z] = root.0;
             let shape = hash(self.seed ^ y as u64, x, z);
             let mut edits = Vec::new();
             let mut blocked = false;
-            tree.cells(root, shape, |position, state| {
-                blocked |= world.block(position).is_none_or(|existing| {
-                    existing != AIR && position != root && !replaceable_vegetation(existing)
-                }) || player.overlaps(position);
-                edits.push(BlockEdit { position, state });
-            });
+            tree.canopy_variant(shape >> 8)
+                .cells(root, shape, |position, state| {
+                    blocked |= world.block(position).is_none_or(|existing| {
+                        existing != AIR && position != root && !replaceable_vegetation(existing)
+                    }) || player.overlaps(position);
+                    edits.push(BlockEdit { position, state });
+                });
             if blocked {
                 return true;
             }
@@ -9182,6 +9391,11 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
     ) -> ObjectActivity {
         let next_tick = tick.saturating_add(1);
+        if self.farm_research.advance(world, next_tick) {
+            self.stone_age_progress.first_farm_study = true;
+            self.crafting
+                .set_research_mask(Some(self.farm_research.completed()));
+        }
         self.update_food_time(next_tick);
         if self.crafting.is_stone_age() {
             for position in self.wildlife.broken_leads(world, player, tick) {
@@ -9258,11 +9472,25 @@ impl Survival {
                         .then_some((at, amount))
                 })
                 .collect();
-            let mut delivery = self.irrigation.pulse_mills(
+            let tree_requests = self
+                .saplings
+                .iter()
+                .filter_map(|tree| {
+                    (tree.growth < crate::forestry::FULL_GROWTH
+                        && world.block(tree.position).is_some_and(is_sapling)
+                        && offset(tree.position, -1)
+                            .and_then(|soil| world.block(soil))
+                            .is_some_and(plantable_soil))
+                    .then_some(tree.position)
+                })
+                .collect();
+            let mut delivery = self.irrigation.pulse_worksites(
                 world,
                 &mut self.troughs,
                 &mut self.mixing,
                 mill_requests,
+                tree_requests,
+                (next_tick / 20) as usize,
             );
             if !delivery.mill_water.is_empty() {
                 for work in &mut self.bench_work {
@@ -9492,7 +9720,17 @@ impl Survival {
                 changed.insert(crop.position.split().0);
             }
         }
-        self.grow_saplings(tick, player, world, changed);
+        let leaves = crate::forestry::decay(
+            &mut self.decaying_leaves,
+            world,
+            &self.placed_logs,
+            &self.placed_leaves,
+            tick,
+        );
+        if !leaves.is_empty() {
+            self.rules.apply(world, changed, &leaves);
+        }
+        self.grow_saplings(next_tick, player, world, changed);
         let alive = self.is_alive();
         let hotbar_before: [_; 9] = std::array::from_fn(|slot| self.inventory.held(slot));
         let stone_age = self.crafting.is_stone_age();
@@ -9937,22 +10175,22 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     if let Some(species) = WoodSpecies::from_lumber_block(state) {
         return Ok(vec![Stack::lumber(species, 1)]);
     }
+    if let Some(log) = crate::content::log_item(state) {
+        return Ok(vec![Stack::new(log, 1)]);
+    }
     let item = match state {
         STONE | ANDESITE | TUFF => Item::Stone,
         COBBLESTONE => Item::Cobblestone,
         DIRT | GRASS => Item::Dirt,
         state if is_farmland(state) => Item::Dirt,
         SAND => Item::Sand,
-        LOG => Item::Log,
-        BIRCH_LOG => Item::BirchLog,
-        STRIPPED_LOG => Item::StrippedLog,
-        STRIPPED_BIRCH_LOG => Item::StrippedBirchLog,
         COAL_ORE => Item::Coal,
         IRON_ORE => Item::IronOre,
         FURNACE => Item::Furnace,
         OUTPUT_BIN => Item::OutputBin,
         WOODEN_BOX => Item::WoodenBox,
         state if crate::content::is_grain_cabinet(state) => Item::GrainCabinet,
+        state if crate::content::root_water_outlet(state).is_some() => Item::RootWaterOutlet,
         crate::content::DRYING_RACK => Item::DryingRack,
         state if crate::cellar::is_shelf(state) => Item::CellarShelf,
         state if crate::large_kiln::bellows_facing(state).is_some() => Item::WoodenBellows,
@@ -10026,12 +10264,12 @@ fn meal_container(item: Item, stone_age: bool) -> Option<Item> {
 
 pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Entry>) {
     use crate::guide::{Entry, Method::*, Part, Role::*, Variant};
-    let wood_variants = [
-        (Item::Log, Item::StrippedLog),
-        (Item::BirchLog, Item::StrippedBirchLog),
-    ];
-    let wood_inputs = wood_variants.map(|(log, _)| log);
-    let peeled_inputs = wood_variants.map(|(_, peeled)| peeled);
+    let wood_inputs = crate::content::RAW_LOGS;
+    let peeled_inputs = crate::content::PEELED_LOGS;
+    let wood_variants = wood_inputs
+        .iter()
+        .copied()
+        .zip(peeled_inputs.iter().copied());
     let mut guide = |method, title, source, parts, note| {
         let mut result = Entry::from_rule(method, title, source, parts);
         result.note = note;
@@ -10123,6 +10361,18 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "石头、安山岩和凝灰岩可产出整石。",
         ),
         (
+            "剪取带芽叶枝",
+            Some(Item::StoneKnife),
+            Item::TreeCutting,
+            "小石刀采掘活树冠可得一枝，树种随叶枝保留。石斧从基部整砍且认得冠顶时，也会落下一枝。和木棍、植物纤维一起扦插。",
+        ),
+        (
+            "采苹果",
+            None,
+            Item::Apple,
+            "夏秋找结果橡树较低枝上的可见熟果，对准挂在叶下的果实使用。每株只有少数果位，采后经过一个游戏日可再结。剪下的叶枝仍保留果树身份。",
+        ),
+        (
             "Draw a cup of raw water",
             Some(Item::Cup),
             Item::WaterCup,
@@ -10140,7 +10390,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         Gathering,
         "Chop natural timber",
         SURVIVAL,
-        vec![axe.clone(), Part::options(Product, &wood_inputs, 1)],
+        vec![axe.clone(), Part::options(Product, wood_inputs, 1)],
         "砍倒树干后拾取对应树种的原木。",
     );
     let mut peel = Entry::from_rule(
@@ -10468,6 +10718,8 @@ const _: () = assert!(BAG_SIZE <= u16::MAX as usize / 64);
 
 #[cfg(test)]
 mod tests {
+    use crate::content::{BIRCH_LOG, LOG};
+
     #[test]
     fn a_stone_axe_fells_one_trunk_across_sections_at_its_base() {
         let base = BlockPosition([5, 14, 5]);
@@ -10848,7 +11100,7 @@ mod tests {
             assert!(
                 drops[0]
                     .details()
-                    .any(|detail| detail == ItemDetail::Wood(species))
+                    .any(|detail| detail == ItemDetail::Wood(species.as_material()))
             );
         }
     }

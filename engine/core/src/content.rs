@@ -340,8 +340,25 @@ pub const SEED_WINNOWER: BlockState = BRICK_OVEN_LAST + 1;
 pub const SEED_WINNOWER_Z: BlockState = SEED_WINNOWER + 1;
 pub const MANURE_TRAY: BlockState = SEED_WINNOWER_Z + 1;
 pub const TANNING_VAT: BlockState = MANURE_TRAY + 1;
+pub const SPRUCE_LOG: BlockState = TANNING_VAT + 1;
+pub const POPLAR_LOG: BlockState = SPRUCE_LOG + 1;
+pub const ACACIA_LOG: BlockState = POPLAR_LOG + 1;
+pub const STRIPPED_SPRUCE_LOG: BlockState = ACACIA_LOG + 1;
+pub const STRIPPED_POPLAR_LOG: BlockState = STRIPPED_SPRUCE_LOG + 1;
+pub const STRIPPED_ACACIA_LOG: BlockState = STRIPPED_POPLAR_LOG + 1;
+pub const SPRUCE_LUMBER: BlockState = STRIPPED_ACACIA_LOG + 1;
+pub const POPLAR_LUMBER: BlockState = SPRUCE_LUMBER + 1;
+pub const ACACIA_LUMBER: BlockState = POPLAR_LUMBER + 1;
+pub const POPLAR_ORANGE_LEAVES: BlockState = ACACIA_LUMBER + 1;
+pub const POPLAR_RED_LEAVES: BlockState = POPLAR_ORANGE_LEAVES + 1;
+
+pub const ROOT_WATER_OUTLET: BlockState = POPLAR_RED_LEAVES + 1;
+pub const ROOT_WATER_OUTLET_Z: BlockState = ROOT_WATER_OUTLET + 1;
+
+pub const APPLE_FRUIT_SITE: BlockState = ROOT_WATER_OUTLET_Z + 1;
+
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == TANNING_VAT);
+const _: () = assert!(LAST_BLOCK == APPLE_FRUIT_SITE);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -413,6 +430,7 @@ pub const fn oriented_farm_model(state: BlockState) -> Option<BlockState> {
             WOODEN_WATER_PIPE..=WOODEN_WATER_PIPE_Y => Some(WOODEN_WATER_PIPE),
             WOODEN_WATER_VALVE..=WOODEN_WATER_VALVE_OPEN_Z => Some(WOODEN_WATER_VALVE),
             WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => Some(WOODEN_SPRINKLER),
+            ROOT_WATER_OUTLET | ROOT_WATER_OUTLET_Z => Some(ROOT_WATER_OUTLET),
             WOOD_TIMBER_MACHINE..=WOOD_TIMBER_MACHINE_WEST => Some(WOOD_TIMBER_MACHINE),
             WIDE_WATER_PIPE..=WIDE_WATER_PIPE_Y => Some(WIDE_WATER_PIPE),
             WOODEN_WATER_JUNCTION..=WOODEN_WATER_JUNCTION_WEST => Some(WOODEN_WATER_JUNCTION),
@@ -1101,6 +1119,20 @@ const NAMES: &[&str] = &[
     "sandbox:seed_winnower_z",
     "sandbox:manure_tray",
     "sandbox:tanning_vat",
+    "sandbox:spruce_log",
+    "sandbox:poplar_log",
+    "sandbox:acacia_log",
+    "sandbox:stripped_spruce",
+    "sandbox:stripped_poplar",
+    "sandbox:stripped_acacia",
+    "sandbox:spruce_lumber",
+    "sandbox:poplar_lumber",
+    "sandbox:acacia_lumber",
+    "sandbox:poplar_orange_leaves",
+    "sandbox:poplar_red_leaves",
+    "sandbox:root_water_outlet",
+    "sandbox:root_water_outlet_z",
+    "sandbox:apple_fruit_site",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1172,6 +1204,14 @@ pub fn is_plant(state: BlockState) -> bool {
             | WILD_COTTON..=RIPE_SUGAR_CANE
     ) || is_flower(state)
         || is_sapling(state)
+}
+
+pub fn root_water_outlet(state: BlockState) -> Option<bool> {
+    match state {
+        ROOT_WATER_OUTLET => Some(false),
+        ROOT_WATER_OUTLET_Z => Some(true),
+        _ => None,
+    }
 }
 
 pub fn is_solid(state: BlockState) -> bool {
@@ -1288,6 +1328,7 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
         WATER_TROUGH => [0.0, 8.0 / 16.0],
         MANURE_TRAY => [0.0, 5.0 / 16.0],
         TANNING_VAT => [0.0, 13.0 / 16.0],
+        ROOT_WATER_OUTLET | ROOT_WATER_OUTLET_Z => [0.0, 11.0 / 16.0],
         CHICKEN_NEST | CHICKEN_NEST_WITH_EGG => CHICKEN_NEST_BOUNDS.map(|corner| corner[1]),
         WOODEN_BOX => WOODEN_BOX_BOUNDS.map(|corner| corner[1]),
         SHELTER_ROOF..=SHELTER_ROOF_LAST | WORKSHOP_SHELTER_ROOF..=WORKSHOP_SHELTER_LAST => {
@@ -1352,6 +1393,8 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
             [1.0 / 16.0, 0.0, 1.0 / 16.0],
             [15.0 / 16.0, 13.0 / 16.0, 15.0 / 16.0],
         ],
+        ROOT_WATER_OUTLET => [[0.0, 0.0, 3.0 / 16.0], [1.0, 11.0 / 16.0, 13.0 / 16.0]],
+        ROOT_WATER_OUTLET_Z => [[3.0 / 16.0, 0.0, 0.0], [13.0 / 16.0, 11.0 / 16.0, 1.0]],
         CHICKEN_NEST | CHICKEN_NEST_WITH_EGG => CHICKEN_NEST_BOUNDS,
         CELLAR_SHELF..=CELLAR_SHELF_WEST => crate::cellar::shelf_bounds(state),
         DRYING_RACK => [
@@ -1496,9 +1539,12 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         MORTARED_BRICKS => 105_u16.div_ceil(pick_speed),
         LIMESTONE => 66_u16.div_ceil(pick_speed),
         FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
-        LOG | BIRCH_LOG | STRIPPED_LOG | STRIPPED_BIRCH_LOG => 60_u16.div_ceil(axe_speed),
+        state if log_item(state).is_some() => 60_u16.div_ceil(axe_speed),
         PLANKS
         | BIRCH_PLANKS
+        | SPRUCE_LUMBER
+        | POPLAR_LUMBER
+        | ACACIA_LUMBER
         | WOOD_SLAB
         | CRAFTING_TABLE
         | FARM_TABLE
@@ -1891,6 +1937,14 @@ items! {
     TannedLeather => ("sandbox:tanned_leather", Material),
     DurableWaterskin => ("sandbox:durable_waterskin", Container),
     TanningVat => ("sandbox:tanning_vat", Workstation),
+    SpruceLog => ("sandbox:spruce_log", Material),
+    PoplarLog => ("sandbox:poplar_log", Material),
+    AcaciaLog => ("sandbox:acacia_log", Material),
+    StrippedSpruceLog => ("sandbox:stripped_spruce", Material),
+    StrippedPoplarLog => ("sandbox:stripped_poplar", Material),
+    StrippedAcaciaLog => ("sandbox:stripped_acacia", Material),
+    TreeCutting => ("sandbox:tree_cutting", Plant),
+    RootWaterOutlet => ("sandbox:root_water_outlet", Workstation),
 }
 
 impl Item {
@@ -2013,6 +2067,14 @@ impl Item {
             Self::Bedrock => "Bedrock",
             Self::Farmland => "Farmland",
             Self::BirchLog => "Birch log",
+            Self::SpruceLog => "Spruce log",
+            Self::PoplarLog => "Poplar log",
+            Self::AcaciaLog => "Acacia log",
+            Self::StrippedSpruceLog => "Peeled spruce log",
+            Self::StrippedPoplarLog => "Peeled poplar log",
+            Self::StrippedAcaciaLog => "Peeled acacia log",
+            Self::TreeCutting => "Budded tree cutting",
+            Self::RootWaterOutlet => "Root watering outlet",
             Self::Lumber => "Lumber",
             Self::BirchSapling => "Birch sapling",
             Self::Dandelion => "Dandelion",
@@ -2297,6 +2359,13 @@ impl Item {
             Self::BirchLog => Some(BIRCH_LOG),
             Self::StrippedLog => Some(STRIPPED_LOG),
             Self::StrippedBirchLog => Some(STRIPPED_BIRCH_LOG),
+            Self::RootWaterOutlet => Some(ROOT_WATER_OUTLET),
+            Self::SpruceLog => Some(SPRUCE_LOG),
+            Self::PoplarLog => Some(POPLAR_LOG),
+            Self::AcaciaLog => Some(ACACIA_LOG),
+            Self::StrippedSpruceLog => Some(STRIPPED_SPRUCE_LOG),
+            Self::StrippedPoplarLog => Some(STRIPPED_POPLAR_LOG),
+            Self::StrippedAcaciaLog => Some(STRIPPED_ACACIA_LOG),
             Self::WetAdobe => Some(WET_ADOBE),
             Self::KilnCore => Some(KILN_CORE),
             Self::WetJar => Some(WET_JAR_BLOCK),
@@ -2490,7 +2559,8 @@ impl Item {
     pub fn fuel_ticks(self) -> Option<u16> {
         match self {
             Self::Coal | Self::Charcoal => Some(1600),
-            Self::Lumber | Self::Log | Self::BirchLog => Some(300),
+            Self::Lumber => Some(300),
+            log if log.is_raw_log() => Some(300),
             Self::Stick => Some(100),
             Self::WoodFence | Self::FenceGate => Some(300),
             _ => None,
@@ -2603,12 +2673,51 @@ impl WoodSpecies {
         Self::Acacia,
     ];
 
+    pub const fn as_material(self) -> Self {
+        match self {
+            Self::Apple => Self::Oak,
+            species => species,
+        }
+    }
+
+    pub const fn sapling(self) -> Item {
+        match self {
+            Self::Oak => Item::OakSapling,
+            Self::Birch => Item::BirchSapling,
+            Self::Spruce => Item::SpruceSapling,
+            Self::Poplar => Item::PoplarSapling,
+            Self::Apple => Item::AppleSapling,
+            Self::Acacia => Item::AcaciaSapling,
+        }
+    }
+
+    pub fn for_sapling(item: Item) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|&species| species.sapling() == item)
+    }
+
     pub fn properties(self) -> WoodProperties {
         match self {
             Self::Birch => WoodProperties {
                 hardness: 90,
                 weight: 85,
                 handle_durability: 90,
+            },
+            Self::Spruce => WoodProperties {
+                hardness: 80,
+                weight: 77,
+                handle_durability: 90,
+            },
+            Self::Poplar => WoodProperties {
+                hardness: 72,
+                weight: 74,
+                handle_durability: 82,
+            },
+            Self::Acacia => WoodProperties {
+                hardness: 110,
+                weight: 108,
+                handle_durability: 105,
             },
             _ => WoodProperties {
                 hardness: 100,
@@ -2634,8 +2743,8 @@ impl WoodSpecies {
             LEAVES => Some(Self::Oak),
             BIRCH_LEAVES => Some(Self::Birch),
             SPRUCE_LEAVES => Some(Self::Spruce),
-            POPLAR_LEAVES => Some(Self::Poplar),
-            APPLE_LEAVES => Some(Self::Apple),
+            POPLAR_LEAVES | POPLAR_ORANGE_LEAVES | POPLAR_RED_LEAVES => Some(Self::Poplar),
+            APPLE_LEAVES | APPLE_FRUIT_SITE => Some(Self::Apple),
             ACACIA_LEAVES => Some(Self::Acacia),
             _ => None,
         }
@@ -2645,16 +2754,112 @@ impl WoodSpecies {
         match state {
             PLANKS => Some(Self::Oak),
             BIRCH_PLANKS => Some(Self::Birch),
+            SPRUCE_LUMBER => Some(Self::Spruce),
+            POPLAR_LUMBER => Some(Self::Poplar),
+            ACACIA_LUMBER => Some(Self::Acacia),
             _ => None,
         }
     }
 
-    fn lumber_block(self) -> Option<BlockState> {
+    pub const fn lumber_block(self) -> BlockState {
         match self {
-            Self::Oak => Some(PLANKS),
-            Self::Birch => Some(BIRCH_PLANKS),
-            _ => None,
+            Self::Oak | Self::Apple => PLANKS,
+            Self::Birch => BIRCH_PLANKS,
+            Self::Spruce => SPRUCE_LUMBER,
+            Self::Poplar => POPLAR_LUMBER,
+            Self::Acacia => ACACIA_LUMBER,
         }
+    }
+}
+
+pub const RAW_LOGS: &[Item] = &[
+    Item::Log,
+    Item::BirchLog,
+    Item::SpruceLog,
+    Item::PoplarLog,
+    Item::AcaciaLog,
+];
+pub const PEELED_LOGS: &[Item] = &[
+    Item::StrippedLog,
+    Item::StrippedBirchLog,
+    Item::StrippedSpruceLog,
+    Item::StrippedPoplarLog,
+    Item::StrippedAcaciaLog,
+];
+
+// Keep the first four entries stable for saved campfires.
+pub const ALL_LOGS: [Item; 10] = [
+    RAW_LOGS[0],
+    RAW_LOGS[1],
+    PEELED_LOGS[0],
+    PEELED_LOGS[1],
+    RAW_LOGS[2],
+    RAW_LOGS[3],
+    RAW_LOGS[4],
+    PEELED_LOGS[2],
+    PEELED_LOGS[3],
+    PEELED_LOGS[4],
+];
+
+pub const fn log_item(state: BlockState) -> Option<Item> {
+    Some(match state {
+        LOG => Item::Log,
+        BIRCH_LOG => Item::BirchLog,
+        SPRUCE_LOG => Item::SpruceLog,
+        POPLAR_LOG => Item::PoplarLog,
+        ACACIA_LOG => Item::AcaciaLog,
+        STRIPPED_LOG => Item::StrippedLog,
+        STRIPPED_BIRCH_LOG => Item::StrippedBirchLog,
+        STRIPPED_SPRUCE_LOG => Item::StrippedSpruceLog,
+        STRIPPED_POPLAR_LOG => Item::StrippedPoplarLog,
+        STRIPPED_ACACIA_LOG => Item::StrippedAcaciaLog,
+        _ => return None,
+    })
+}
+
+impl Item {
+    pub const fn is_raw_log(self) -> bool {
+        matches!(
+            self,
+            Self::Log | Self::BirchLog | Self::SpruceLog | Self::PoplarLog | Self::AcaciaLog
+        )
+    }
+
+    pub const fn is_peeled_log(self) -> bool {
+        matches!(
+            self,
+            Self::StrippedLog
+                | Self::StrippedBirchLog
+                | Self::StrippedSpruceLog
+                | Self::StrippedPoplarLog
+                | Self::StrippedAcaciaLog
+        )
+    }
+
+    pub const fn is_log(self) -> bool {
+        self.is_raw_log() || self.is_peeled_log()
+    }
+
+    pub const fn peeled_log(self) -> Option<Self> {
+        Some(match self {
+            Self::Log => Self::StrippedLog,
+            Self::BirchLog => Self::StrippedBirchLog,
+            Self::SpruceLog => Self::StrippedSpruceLog,
+            Self::PoplarLog => Self::StrippedPoplarLog,
+            Self::AcaciaLog => Self::StrippedAcaciaLog,
+            _ => return None,
+        })
+    }
+
+    pub const fn log_material(self) -> Option<WoodSpecies> {
+        Some(match self {
+            Self::Log | Self::StrippedLog => WoodSpecies::Oak,
+            Self::BirchLog | Self::StrippedBirchLog => WoodSpecies::Birch,
+            Self::SpruceLog | Self::StrippedSpruceLog => WoodSpecies::Spruce,
+            Self::PoplarLog | Self::StrippedPoplarLog => WoodSpecies::Poplar,
+            Self::AcaciaLog | Self::StrippedAcaciaLog => WoodSpecies::Acacia,
+            _ => return None,
+        })
     }
 }
 
@@ -2877,7 +3082,11 @@ impl Stack {
             count,
             attributes: ItemAttributes {
                 damage: 0,
-                wood_species: None,
+                wood_species: if matches!(item, Item::TreeCutting) {
+                    Some(WoodSpecies::Oak)
+                } else {
+                    None
+                },
                 seed_bag_id: None,
                 notebook_id: None,
                 seed_line: None,
@@ -2946,15 +3155,24 @@ impl Stack {
     }
 
     pub fn wood_species(self) -> Option<WoodSpecies> {
-        self.attributes.wood_species.or(match self.item {
-            Item::Log | Item::StrippedLog | Item::Lumber => Some(WoodSpecies::Oak),
-            Item::BirchLog | Item::StrippedBirchLog => Some(WoodSpecies::Birch),
-            _ => None,
-        })
+        if self.item == Item::TreeCutting {
+            return self.attributes.wood_species;
+        }
+        self.attributes
+            .wood_species
+            .map(WoodSpecies::as_material)
+            .or_else(|| self.item.log_material())
+            .or((self.item == Item::Lumber).then_some(WoodSpecies::Oak))
     }
 
     pub(crate) const fn lumber(species: WoodSpecies, count: u16) -> Self {
         let mut stack = Self::new(Item::Lumber, count);
+        stack.attributes.wood_species = Some(species.as_material());
+        stack
+    }
+
+    pub const fn tree_cutting(species: WoodSpecies, count: u16) -> Self {
+        let mut stack = Self::new(Item::TreeCutting, count);
         stack.attributes.wood_species = Some(species);
         stack
     }
@@ -2963,7 +3181,7 @@ impl Stack {
         debug_assert!(
             matches!(self.item, Item::Lumber | Item::Stick) || self.item.has_wooden_handle()
         );
-        self.attributes.wood_species = Some(wood_species);
+        self.attributes.wood_species = Some(wood_species.as_material());
         self
     }
 
@@ -2972,7 +3190,7 @@ impl Stack {
             return Some(batch.state());
         }
         if self.item == Item::Lumber {
-            return self.wood_species().and_then(WoodSpecies::lumber_block);
+            return self.wood_species().map(WoodSpecies::lumber_block);
         }
         self.item.block()
     }
@@ -3135,8 +3353,9 @@ impl Stack {
                     .dries_in()
                     .is_some_and(|time| self.attributes.drying_ticks < time))
             && (self.attributes.wood_species.is_none()
-                || matches!(self.item, Item::Lumber | Item::Stick)
+                || matches!(self.item, Item::Lumber | Item::Stick | Item::TreeCutting)
                 || self.item.has_wooden_handle())
+            && (self.item != Item::TreeCutting || self.attributes.wood_species.is_some())
             && (self.item != Item::Lumber || self.block().is_some())
             && self
                 .max_durability()

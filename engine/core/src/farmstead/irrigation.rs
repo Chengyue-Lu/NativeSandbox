@@ -77,6 +77,7 @@ enum OutletKind {
     Mixer,
     Mill,
     MotherVat,
+    TreeRoots,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,6 +98,8 @@ pub(crate) struct Delivery {
     pub fertilized: Option<BlockPosition>,
     pub mill_water: BTreeMap<BlockPosition, u16>,
     mill_requests: BTreeMap<BlockPosition, u16>,
+    tree_requests: BTreeSet<BlockPosition>,
+    root_phase: usize,
     fertilizer: BTreeMap<(BlockPosition, BlockPosition), BlockPosition>,
     dosing: BTreeMap<BlockPosition, Vec<DoseRequest>>,
 }
@@ -151,6 +154,8 @@ pub(crate) struct Irrigation {
     pub outlets: BTreeSet<BlockPosition>,
     #[serde(skip)]
     pub irrigated: BTreeSet<BlockPosition>,
+    #[serde(skip)]
+    pub watered_roots: BTreeSet<BlockPosition>,
 }
 
 impl Irrigation {
@@ -241,6 +246,7 @@ impl Irrigation {
     fn reset_readings(&mut self) {
         self.outlets.clear();
         self.irrigated.clear();
+        self.watered_roots.clear();
         self.dam_readings.clear();
         self.flow_readings.clear();
         self.routed_wheels.clear();
@@ -253,20 +259,24 @@ impl Irrigation {
         troughs: &mut Troughs,
         mixes: &mut Mixing,
     ) -> Delivery {
-        self.pulse_mills(world, troughs, mixes, BTreeMap::new())
+        self.pulse_worksites(world, troughs, mixes, BTreeMap::new(), BTreeSet::new(), 0)
     }
 
-    pub(crate) fn pulse_mills(
+    pub(crate) fn pulse_worksites(
         &mut self,
         world: &World<DenseSection>,
         troughs: &mut Troughs,
         mixes: &mut Mixing,
         mill_requests: BTreeMap<BlockPosition, u16>,
+        tree_requests: BTreeSet<BlockPosition>,
+        root_phase: usize,
     ) -> Delivery {
         self.reset_readings();
         let mut delivered = Delivery {
             fertilizer: self.fertilizer_routes(world, mixes),
             mill_requests,
+            tree_requests,
+            root_phase,
             ..Default::default()
         };
 
@@ -357,6 +367,8 @@ impl Irrigation {
         let mut nodes = tree.nodes.clone();
         let mut grounds = BTreeMap::new();
         let mut requested_soils = BTreeSet::new();
+        let mut shared_roots = BTreeSet::new();
+        let mut roots = BTreeMap::new();
         let reachable = reachability(&nodes, source.height);
         for (index, port) in tree.ports.iter().enumerate().skip(1) {
             if !reachable[index] {
@@ -395,6 +407,41 @@ impl Irrigation {
                         .at(terminal.position)
                         .unwrap_or(TroughContents::Water(0));
                     u32::from((stock.capacity() - stock.points()).min(TROUGH_FLOW_PER_SECOND))
+                }
+                OutletKind::TreeRoots => {
+                    let [x, y, z] = terminal.position.0;
+                    let mut eligible: Vec<_> = (-3..=3)
+                        .flat_map(|dx: i32| {
+                            (-3..=3).filter_map(move |dz: i32| {
+                                terminal
+                                    .position
+                                    .checked_offset([dx, 1, dz])
+                                    .map(|root| (dx.unsigned_abs() + dz.unsigned_abs(), root))
+                            })
+                        })
+                        .filter(|&(_, root)| {
+                            delivered.tree_requests.contains(&root)
+                                && !self.watered_roots.contains(&root)
+                        })
+                        .collect();
+                    eligible.sort_unstable();
+                    let mut customers: Vec<_> = eligible
+                        .into_iter()
+                        .filter_map(|(_, root)| shared_roots.insert(root).then_some(root))
+                        .take(4)
+                        .collect();
+                    let count = customers.len();
+                    if count != 0 {
+                        customers.rotate_left(
+                            (delivered.root_phase
+                                + x.unsigned_abs() as usize
+                                + y.unsigned_abs() as usize
+                                + z.unsigned_abs() as usize)
+                                % count,
+                        );
+                    }
+                    roots.insert(index, customers);
+                    count as u32
                 }
             };
         }
@@ -436,6 +483,18 @@ impl Irrigation {
             let before = result.consumed;
             match terminal.kind {
                 OutletKind::MotherVat => {}
+                OutletKind::TreeRoots => {
+                    for root in roots
+                        .remove(&index)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .take(reading.received as usize)
+                    {
+                        if self.watered_roots.insert(root) {
+                            result.consumed += 1;
+                        }
+                    }
+                }
                 OutletKind::Mixer => {
                     result.consumed += mixes.add_water(terminal.position, reading.received as u16);
                 }
@@ -622,6 +681,7 @@ pub(crate) fn is_network_cell(state: BlockState) -> bool {
         || is_gate(state)
         || mixing::mixer_facing(state).is_some()
         || mixing::is_vat(state)
+        || crate::content::root_water_outlet(state).is_some()
 }
 
 fn flume_flow(state: BlockState) -> Option<[i32; 3]> {
@@ -705,6 +765,9 @@ fn has_port(state: BlockState, direction: [i32; 3]) -> bool {
     match state {
         WOODEN_WATER_TANK => true,
         WATER_TROUGH => direction[1] == 0,
+        state if let Some(z) = crate::content::root_water_outlet(state) => {
+            direction[if z { 2 } else { 0 }] != 0
+        }
         crate::content::WATER_MILL => direction == [0, 0, 1],
         crate::content::WATER_MILL_Z => direction == [-1, 0, 0],
         crate::content::FERTILIZER_VAT => direction == [0, 0, -1],
@@ -845,6 +908,9 @@ fn network(
         });
         let outlet = match state {
             WATER_TROUGH => Some(OutletKind::Trough),
+            state if crate::content::root_water_outlet(state).is_some() => {
+                Some(OutletKind::TreeRoots)
+            }
             crate::content::FERTILIZER_VAT => Some(OutletKind::MotherVat),
             state if mixing::mixer_facing(state).is_some() => Some(OutletKind::Mixer),
             state if crate::content::is_water_mill(state) => Some(OutletKind::Mill),

@@ -13,7 +13,7 @@ use crate::{
 };
 
 const DRY_SECONDS: u16 = 60;
-const KILN_WOOD: &[Item] = &[Item::Log, Item::BirchLog];
+pub(crate) const KILN_WOOD: &[Item] = crate::content::RAW_LOGS;
 const TINDER: &[Item] = &[Item::Bark, Item::T0Leaf];
 const WOOD_LOAD: u16 = 2;
 const CHARCOAL_LOAD: u16 = 3;
@@ -167,9 +167,7 @@ impl Repair {
     fn valid(&self) -> bool {
         self.walls != 0
             && self.walls < 1 << SHELL_BLOCKS
-            && self
-                .fuel
-                .is_none_or(|wood| matches!(wood, Item::Log | Item::BirchLog))
+            && self.fuel.is_none_or(Item::is_raw_log)
             && self
                 .tinder
                 .is_none_or(|tinder| matches!(tinder, Item::Bark | Item::T0Leaf))
@@ -183,7 +181,7 @@ impl Repair {
 
     fn insert(&mut self, item: Item) -> Result<&'static str, &'static str> {
         match (self.stage, item) {
-            (RepairStage::Ready, Item::Log | Item::BirchLog) if self.fuel.is_none() => {
+            (RepairStage::Ready, wood) if wood.is_raw_log() && self.fuel.is_none() => {
                 self.fuel = Some(item);
                 Ok("Repair fuel loaded")
             }
@@ -606,7 +604,7 @@ impl Kiln {
             }
             && self
                 .fuel
-                .is_none_or(|fuel| matches!(fuel, Item::Log | Item::BirchLog | Item::Charcoal))
+                .is_none_or(|fuel| fuel.is_raw_log() || fuel == Item::Charcoal)
             && self
                 .tinder
                 .is_none_or(|tinder| matches!(tinder, Item::Bark | Item::T0Leaf))
@@ -621,7 +619,7 @@ impl Kiln {
 
     pub(crate) fn input_slot(item: Item) -> Option<usize> {
         match item {
-            Item::Log | Item::BirchLog | Item::Charcoal => Some(0),
+            fuel if fuel.is_raw_log() || fuel == Item::Charcoal => Some(0),
             Item::Bark | Item::T0Leaf => Some(1),
             Item::DryJar
             | Item::DryPot
@@ -638,7 +636,7 @@ impl Kiln {
             return repair.insert(item);
         }
         match item {
-            Item::Log | Item::BirchLog | Item::Charcoal => {
+            fuel if fuel.is_raw_log() || fuel == Item::Charcoal => {
                 let wood = item != Item::Charcoal;
                 let setting = self.stage == Stage::SetReady;
                 if !matches!(self.stage, Stage::SetReady | Stage::Ready | Stage::Firing)

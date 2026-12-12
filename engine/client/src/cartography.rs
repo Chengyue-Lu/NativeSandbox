@@ -242,6 +242,8 @@ fn surface_color(state: BlockState) -> [u8; 3] {
         Some(FluidKind::Water) => [45, 110, 147],
         Some(FluidKind::Lava) => [212, 87, 44],
         None => match state {
+            POPLAR_ORANGE_LEAVES => [190, 115, 48],
+            POPLAR_RED_LEAVES => [153, 71, 48],
             state if let Some(species) = WoodSpecies::from_leaves(state) => match species {
                 WoodSpecies::Oak => [50, 95, 63],
                 WoodSpecies::Birch => [83, 123, 67],
@@ -254,13 +256,12 @@ fn surface_color(state: BlockState) -> [u8; 3] {
             SAND => [202, 175, 120],
             DIRT | COARSE_DIRT | PODZOL | MUD => [126, 95, 68],
             state if is_farmland(state) => [126, 95, 68],
-            LOG
-            | BIRCH_LOG
-            | STRIPPED_LOG
-            | STRIPPED_BIRCH_LOG
-            | BIRCH_PLANKS
-            | PLANKS
-            | WOOD_SLAB
+            state
+                if log_item(state).is_some() || WoodSpecies::from_lumber_block(state).is_some() =>
+            {
+                [115, 80, 48]
+            }
+            WOOD_SLAB
             | CRAFTING_TABLE
             | FARM_TABLE
             | OUTPUT_BIN

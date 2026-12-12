@@ -109,12 +109,7 @@ impl BrickPit {
         BRICK_CHARCOAL_PIT + self.facing as BlockState
     }
 }
-const PIT_WOOD: &[Item] = &[
-    Item::Log,
-    Item::BirchLog,
-    Item::StrippedLog,
-    Item::StrippedBirchLog,
-];
+const PIT_WOOD: &[Item] = &crate::content::ALL_LOGS;
 
 fn carbonizing_seconds(logs: u16) -> u16 {
     120 + logs * 30

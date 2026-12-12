@@ -1538,6 +1538,7 @@ fn add_special_geometry(
                             static VALVE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static OPEN_VALVE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static SPRINKLER: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static ROOT_WATER_OUTLET: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static TIMBER: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static WIDE_PIPE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static JUNCTION: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -1568,6 +1569,7 @@ fn add_special_geometry(
                                 }
                                 content::WOODEN_WATER_VALVE => &VALVE,
                                 content::WOODEN_SPRINKLER => &SPRINKLER,
+                                content::ROOT_WATER_OUTLET => &ROOT_WATER_OUTLET,
                                 content::WOOD_TIMBER_MACHINE => &TIMBER,
                                 content::WIDE_WATER_PIPE => &WIDE_PIPE,
                                 content::WOODEN_WATER_JUNCTION => &JUNCTION,
@@ -2262,6 +2264,35 @@ fn cutout_plane(vertices: &mut Vec<Vertex>, positions: [[f32; 3]; 4], layer: u32
             layer,
             light_levels: 0,
         });
+    }
+}
+
+pub fn ripe_apple(
+    vertices: &mut Vec<crate::actor::ActorVertex>,
+    at: BlockPosition,
+    lighting: impl FnOnce([f32; 3]) -> f32,
+) {
+    let [x, y, z] = at.0.map(|block| block as f32);
+    let [[xl, yl, zl], [xh, yh, zh]] = engine_core::forestry::HANGING_APPLE_BOUNDS;
+    let tile = crate::materials::face_layer(content::APPLE_FRUIT_SITE, 0);
+    let shade = lighting([x + 0.5, y + yl * 0.5, z + 0.5]);
+    let uv = [[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]];
+    for [[ax, az], [bx, bz]] in [[[xl, zl], [xh, zh]], [[xl, zh], [xh, zl]]] {
+        let points = [
+            [x + ax, y + yl, z + az],
+            [x + bx, y + yl, z + bz],
+            [x + ax, y + yh, z + az],
+            [x + bx, y + yh, z + bz],
+        ];
+        for index in [0, 1, 2, 2, 1, 3, 0, 2, 1, 2, 3, 1] {
+            let [x, y, z] = points[index];
+            vertices.push(crate::actor::ActorVertex {
+                position: [x, y, z, 1.0],
+                color: [shade, shade, shade, 1.0],
+                uv: uv[index],
+                tile,
+            });
+        }
     }
 }
 

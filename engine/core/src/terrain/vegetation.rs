@@ -7,9 +7,10 @@ pub(crate) struct Tree {
     pub sapling: BlockState,
     pub leaves: BlockState,
     pub item: Item,
-    log: BlockState,
+    pub log: BlockState,
     height: i32,
     crown: [i32; 4],
+    fruit_sites: bool,
 }
 
 pub(crate) const OAK: Tree = Tree {
@@ -19,6 +20,7 @@ pub(crate) const OAK: Tree = Tree {
     log: LOG,
     height: 4,
     crown: [1, 2, 3, 3],
+    fruit_sites: false,
 };
 pub(crate) const BIRCH: Tree = Tree {
     sapling: BIRCH_SAPLING,
@@ -27,11 +29,13 @@ pub(crate) const BIRCH: Tree = Tree {
     log: BIRCH_LOG,
     height: 6,
     crown: [1, 2, 3, 2],
+    fruit_sites: false,
 };
 pub(crate) const SPRUCE: Tree = Tree {
     sapling: SPRUCE_SAPLING,
     leaves: SPRUCE_LEAVES,
     item: Item::SpruceSapling,
+    log: SPRUCE_LOG,
     height: 6,
     crown: [0, 1, 2, 3],
     ..OAK
@@ -40,6 +44,7 @@ pub(crate) const POPLAR: Tree = Tree {
     sapling: POPLAR_SAPLING,
     leaves: POPLAR_LEAVES,
     item: Item::PoplarSapling,
+    log: POPLAR_LOG,
     height: 6,
     crown: [0, 1, 2, 1],
     ..OAK
@@ -56,18 +61,51 @@ pub(crate) const ACACIA: Tree = Tree {
     sapling: ACACIA_SAPLING,
     leaves: ACACIA_LEAVES,
     item: Item::AcaciaSapling,
+    log: ACACIA_LOG,
     height: 3,
     crown: [3, 4, 2, 0],
     ..OAK
 };
 
 pub(crate) fn tree_for(state: BlockState) -> Option<Tree> {
-    [OAK, BIRCH, SPRUCE, POPLAR, APPLE, ACACIA]
-        .into_iter()
-        .find(|tree| state == tree.sapling || state == tree.leaves)
+    let trees = [OAK, BIRCH, SPRUCE, POPLAR, APPLE, ACACIA];
+    trees.into_iter().find(|tree| {
+        state == tree.sapling
+            || state == tree.leaves
+            || tree.leaves == APPLE_LEAVES && state == APPLE_FRUIT_SITE
+            || tree.leaves == POPLAR_LEAVES
+                && matches!(state, POPLAR_ORANGE_LEAVES | POPLAR_RED_LEAVES)
+    })
 }
 
 impl Tree {
+    pub(crate) fn canopy_variant(mut self, roll: u64) -> Self {
+        self.fruit_sites = self.leaves == APPLE_LEAVES;
+        if self.leaves == POPLAR_LEAVES {
+            self.leaves =
+                [POPLAR_LEAVES, POPLAR_ORANGE_LEAVES, POPLAR_RED_LEAVES][(roll % 3) as usize];
+        }
+        self
+    }
+
+    pub(crate) fn leaf_offsets(self) -> impl Iterator<Item = [i32; 3]> {
+        self.crown
+            .into_iter()
+            .enumerate()
+            .flat_map(|(layer, radius)| {
+                (-2_i32..=2).flat_map(move |x| {
+                    (-2_i32..=2).filter_map(move |z| {
+                        let distance = x.abs() + z.abs();
+                        (distance <= radius && (distance != 0 || layer == 0)).then_some([
+                            x,
+                            -(layer as i32),
+                            z,
+                        ])
+                    })
+                })
+            })
+    }
+
     pub(crate) fn cells(
         self,
         root: BlockPosition,
@@ -75,16 +113,15 @@ impl Tree {
         mut put: impl FnMut(BlockPosition, BlockState),
     ) {
         let height = self.height + (roll % 3) as i32;
-        for (layer, radius) in self.crown.into_iter().enumerate() {
-            for x in -2_i32..=2 {
-                for z in -2_i32..=2 {
-                    let distance = x.abs() + z.abs();
-                    if distance <= radius
-                        && (distance != 0 || layer == 0)
-                        && let Some(pos) = root.checked_offset([x, height - layer as i32, z])
-                    {
-                        put(pos, self.leaves);
-                    }
+        if let Some(top) = root.checked_offset([0, height, 0]) {
+            for offset in self.leaf_offsets() {
+                if let Some(position) = top.checked_offset(offset) {
+                    let leaves = if self.fruit_sites && matches!(offset, [-1 | 1, -3, 0]) {
+                        APPLE_FRUIT_SITE
+                    } else {
+                        self.leaves
+                    };
+                    put(position, leaves);
                 }
             }
         }

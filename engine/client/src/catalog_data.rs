@@ -94,6 +94,9 @@ pub(crate) const GROUPS: &[Group] = &[
         items: &[
             (Item::Log, "橡木原木", "Oak Log 原木"),
             (Item::BirchLog, "白桦原木", "Birch Log"),
+            (Item::SpruceLog, "云杉原木", "Spruce Log"),
+            (Item::PoplarLog, "杨木原木", "Poplar Log"),
+            (Item::AcaciaLog, "金合欢原木", "Acacia Log"),
             (Item::Lumber, "木材", "Lumber 板材 木板"),
             (Item::Stick, "木棍", "Stick"),
         ],
@@ -118,6 +121,14 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::ChickenCarcass, "鸡胴体", "鸡肉"),
             (Item::StrippedLog, "去皮橡木段", "去皮原木"),
             (Item::StrippedBirchLog, "去皮白桦木段", "去皮原木"),
+            (Item::StrippedSpruceLog, "去皮云杉木段", "去皮原木"),
+            (Item::StrippedPoplarLog, "去皮杨木段", "去皮原木"),
+            (Item::StrippedAcaciaLog, "去皮金合欢木段", "去皮原木"),
+            (
+                Item::TreeCutting,
+                "带芽叶枝",
+                "剪枝 扦插 木本 budded cutting",
+            ),
             (Item::CompressedBiscuit, "压缩饼干", "开局口粮"),
             (Item::KilnCore, "陶窑芯", "小陶窑 窑口"),
             (Item::FieldHeater, "田间暖炉", "木炭 保温"),
@@ -177,6 +188,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::WoodenFlume, "木渠", "水槽 高差"),
             (Item::WoodenWaterPipe, "木水管", "灌溉 管线"),
             (Item::WoodenWaterValve, "木水阀", "阀门 分水"),
+            (Item::RootWaterOutlet, "林地根灌口", "树苗 浇灌 木管"),
             (Item::WoodenSprinkler, "木喷头", "喷灌 洒水"),
             (Item::WaterwheelBuckets, "提水斗", "水轮 提水"),
             (Item::WoodenWheelHub, "木轮毂", "轮 轴"),
@@ -649,7 +661,15 @@ mod tests {
             )
             .map(|entry| entry.item)
             .collect::<Vec<_>>(),
-            [Item::Log, Item::BirchLog, Item::Lumber, Item::Stick],
+            [
+                Item::Log,
+                Item::BirchLog,
+                Item::SpruceLog,
+                Item::PoplarLog,
+                Item::AcaciaLog,
+                Item::Lumber,
+                Item::Stick
+            ],
         );
         assert_eq!(
             matching("木板", Some(1), None)

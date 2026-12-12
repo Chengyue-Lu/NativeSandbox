@@ -650,6 +650,49 @@ impl Player {
         self.trace(world, survival, None)
     }
 
+    pub(crate) fn hanging_apple(
+        self,
+        world: &World<DenseSection>,
+        survival: &Survival,
+        tick: u64,
+    ) -> Option<RayHit> {
+        let origin = self.eye();
+        let direction = self.direction();
+        let head = BlockPosition(origin.map(|coordinate| coordinate.floor() as i32));
+        let local = |at: BlockPosition| std::array::from_fn(|i| origin[i] - at.0[i] as f32);
+        let limit = self
+            .aim(world, Some(survival))
+            .and_then(|hit| {
+                aim_at_shape(
+                    local(hit.block),
+                    direction,
+                    hit.selection[0],
+                    hit.selection[1],
+                )
+            })
+            .map_or(6.0, |(distance, _)| distance);
+        let selection = crate::forestry::HANGING_APPLE_BOUNDS;
+        world
+            .nearby_fruit_sites(head, 1)
+            .filter(|&site| {
+                survival.apple_ripe(site, tick) && crate::forestry::apple_can_hang(world, site)
+            })
+            .filter_map(|site| {
+                let (distance, face) =
+                    aim_at_shape(local(site), direction, selection[0], selection[1])?;
+                (distance < limit).then_some((
+                    distance,
+                    RayHit {
+                        block: site,
+                        face,
+                        selection,
+                    },
+                ))
+            })
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, hit)| hit)
+    }
+
     pub(crate) fn water_target(
         self,
         world: &World<DenseSection>,

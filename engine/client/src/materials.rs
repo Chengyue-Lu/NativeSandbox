@@ -798,6 +798,9 @@ pub fn flow_layer(kind: FluidKind) -> u32 {
 }
 
 pub fn surface_layer(state: BlockState, normal: [i32; 3], lit: bool) -> u32 {
+    if state == engine_core::content::APPLE_FRUIT_SITE {
+        return face_layer(engine_core::content::APPLE_LEAVES, normal[1]);
+    }
     if state == engine_core::content::CHARCOAL_COVER {
         return face_layer(engine_core::content::DIRT, normal[1]);
     }
@@ -1477,6 +1480,12 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
             pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
         }
     }
+    for &(state, rgba) in crate::visual_assets::WORLD_END_TEXTURES {
+        for face in [-1, 1] {
+            let offset = face_layer(state, face) as usize * TILE_BYTES;
+            pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
+        }
+    }
     color_birch_leaves(&mut pixels);
     pixels
 }
@@ -1508,6 +1517,10 @@ fn install_opening_art(pixels: &mut [u8]) {
             to.copy_from_slice(&from);
         }
     };
+    install(
+        face_layer(engine_core::content::APPLE_FRUIT_SITE, 0),
+        visual_bytes!("textures/forestry/ripe_apple.png"),
+    );
     install(BOWL_WOOD, visual_bytes!("textures/wooden_bowl_palette.png"));
     for (index, (_, bytes)) in STATUS_ART.iter().enumerate() {
         install(STATUS_START + index as u32, bytes);

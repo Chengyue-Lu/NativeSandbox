@@ -4,10 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AIR, BlockEdit, BlockPosition, BlockSample, BlockState, DenseSection, World,
-    content::{
-        self, BIRCH_LOG, BIRCH_PLANKS, COAL_BLOCK, FIRE, GLASS_PANE, HOPPER, LOG, OUTPUT_BIN,
-        PLANKS, WOOD_SLAB,
-    },
+    content::{self, COAL_BLOCK, FIRE, GLASS_PANE, HOPPER, OUTPUT_BIN, WOOD_SLAB},
 };
 
 const INTERVAL: u64 = 30;
@@ -25,8 +22,10 @@ const DOWN: [i32; 3] = [0, -1, 0];
 
 fn fuel(state: BlockState) -> (u32, u32) {
     match state {
-        LOG | BIRCH_LOG | COAL_BLOCK => (5, 5),
-        PLANKS | BIRCH_PLANKS | WOOD_SLAB => (5, 20),
+        COAL_BLOCK => (5, 5),
+        log if content::log_item(log).is_some() => (5, 5),
+        WOOD_SLAB => (5, 20),
+        wood if content::WoodSpecies::from_lumber_block(wood).is_some() => (5, 20),
         state if content::is_leaves(state) => (30, 60),
         _ => (0, 0),
     }

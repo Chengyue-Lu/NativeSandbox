@@ -1,5 +1,5 @@
 use crate::{
-    content::{Item, Stack},
+    content::{Item, Stack, WoodSpecies},
     workbench,
 };
 
@@ -7,6 +7,7 @@ use crate::{
 pub enum Ingredient {
     One(Item),
     Any(&'static [Item]),
+    TreeCutting(WoodSpecies),
 }
 
 impl Ingredient {
@@ -14,11 +15,37 @@ impl Ingredient {
         match self {
             Self::One(item) => std::slice::from_ref(item),
             Self::Any(items) => items,
+            Self::TreeCutting(_) => &[Item::TreeCutting],
         }
     }
 
     pub fn matches(&self, item: Item) -> bool {
         self.items().contains(&item)
+    }
+
+    pub fn accepts(&self, stack: Stack) -> bool {
+        match *self {
+            Self::TreeCutting(species) => {
+                stack.item == Item::TreeCutting && stack.wood_species() == Some(species)
+            }
+            _ => self.matches(stack.item),
+        }
+    }
+
+    pub fn sample(&self, last: bool) -> Stack {
+        if let Self::TreeCutting(species) = *self {
+            Stack::tree_cutting(species, 1)
+        } else {
+            let items = self.items();
+            Stack::new(
+                if last {
+                    items[items.len() - 1]
+                } else {
+                    items[0]
+                },
+                1,
+            )
+        }
     }
 }
 
@@ -248,6 +275,21 @@ impl Entry {
                     Role::Input | Role::Tool | Role::Station | Role::Fuel
                 ) && part.items.contains(&item)
             })
+    }
+
+    pub fn required_research(&self) -> Option<crate::research::Project> {
+        let grid = self.grid?;
+        let bark = grid
+            .cells
+            .iter()
+            .flatten()
+            .any(|ingredient| ingredient.matches(Item::Bark));
+        self.parts
+            .iter()
+            .find(|part| part.role == Role::Product)?
+            .items
+            .iter()
+            .find_map(|&item| crate::research::Project::for_recipe(item, bark))
     }
 
     pub fn transfer_for(&self, station: crate::CraftingStation) -> Option<usize> {
@@ -668,12 +710,9 @@ mod tests {
                         let mut inventory = crate::content::Inventory::default();
                         for (slot, choice) in grid.cells.iter().enumerate() {
                             if let Some(ingredient) = choice {
-                                let item = if alternative {
-                                    *ingredient.items().last().unwrap()
-                                } else {
-                                    ingredient.items()[0]
-                                };
-                                assert_eq!(inventory.deposit(Stack::new(item, 1)), 0);
+                                let source = ingredient.sample(alternative);
+                                let item = source.item;
+                                assert_eq!(inventory.deposit(source), 0);
                                 let bag = inventory
                                     .slots()
                                     .iter()

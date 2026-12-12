@@ -269,6 +269,8 @@ pub struct CraftingInventory {
     timber_order: TimberOrder,
     #[serde(default, skip_serializing_if = "is_false")]
     thresh_with_chaff: bool,
+    #[serde(skip)]
+    research_mask: Option<u16>,
 }
 
 fn requires_advanced_bench(item: Item) -> bool {
@@ -291,6 +293,7 @@ fn requires_advanced_bench(item: Item) -> bool {
             | Item::WoodTimberMachine
             | Item::WideWoodenWaterPipe
             | Item::WoodenWaterJunction
+            | Item::RootWaterOutlet
             | Item::WoodenDamGate
             | Item::WoodenDamKit
             | Item::StoneScythe
@@ -377,12 +380,7 @@ fn no_mill_water_credit(credit: &u16) -> bool {
 
 pub(crate) fn work_ticks(item: Item) -> u16 {
     match item {
-        Item::Lumber
-        | Item::Stick
-        | Item::StrippedLog
-        | Item::StrippedBirchLog
-        | Item::LeatherStrip
-        | Item::GrassFiber => 40,
+        Item::Lumber | Item::Stick | Item::LeatherStrip | Item::GrassFiber => 40,
         Item::OutputBin | Item::StrawBed | Item::StoneMortar => 120,
         Item::FarmTable => 120, // Duration of an order saved before retirement.
         Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox | Item::AdvancedWorkbench => 80,
@@ -393,6 +391,8 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::SoySlurry | Item::PotatoSlurry => WET_MILL_TICKS,
         Item::KitchenTable | Item::WheatDough | Item::StrawberryPastryDough => 100,
         Item::WorkshopShelter => 120,
+        item if item.is_peeled_log() => 40,
+        item if WoodSpecies::for_sapling(item).is_some() => 60,
         Item::CopperChisel | Item::SlakedLime | Item::ChargedCrucible => 80,
         Item::WetJar => 100,
         Item::WetPot | Item::WetLargeGrainJar | Item::FiberPaper | Item::WoodenPress => 160,
@@ -1055,7 +1055,7 @@ impl GridRecipe {
     fn ingredient(&self, symbol: u8) -> Option<Ingredient> {
         Some(match symbol {
             b'#' if self.material == Item::StrippedLog => {
-                Ingredient::Any(&[Item::StrippedLog, Item::StrippedBirchLog])
+                Ingredient::Any(crate::content::PEELED_LOGS)
             }
             b'#' => Ingredient::One(self.material),
             b'r' => Ingredient::Any(&[Item::Stone, Item::Cobblestone]),
@@ -1143,8 +1143,7 @@ impl ShapelessRecipe {
         let mut remaining = occupied;
         for ingredient in self.ingredients {
             let Some(index) = grid.iter().enumerate().position(|(index, slot)| {
-                remaining & (1 << index) != 0
-                    && slot.is_some_and(|stack| ingredient.matches(stack.item))
+                remaining & (1 << index) != 0 && slot.is_some_and(|stack| ingredient.accepts(stack))
             }) else {
                 return false;
             };
@@ -1205,6 +1204,54 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
     use Ingredient::One;
     use Item::*;
     &[
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::TreeCutting(WoodSpecies::Oak),
+                One(Stick),
+                One(GrassFiber),
+            ],
+            output: Stack::new(WoodSpecies::Oak.sapling(), 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::TreeCutting(WoodSpecies::Birch),
+                One(Stick),
+                One(GrassFiber),
+            ],
+            output: Stack::new(WoodSpecies::Birch.sapling(), 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::TreeCutting(WoodSpecies::Spruce),
+                One(Stick),
+                One(GrassFiber),
+            ],
+            output: Stack::new(WoodSpecies::Spruce.sapling(), 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::TreeCutting(WoodSpecies::Poplar),
+                One(Stick),
+                One(GrassFiber),
+            ],
+            output: Stack::new(WoodSpecies::Poplar.sapling(), 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::TreeCutting(WoodSpecies::Apple),
+                One(Stick),
+                One(GrassFiber),
+            ],
+            output: Stack::new(WoodSpecies::Apple.sapling(), 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::TreeCutting(WoodSpecies::Acacia),
+                One(Stick),
+                One(GrassFiber),
+            ],
+            output: Stack::new(WoodSpecies::Acacia.sapling(), 1),
+        },
         WINNOW_RECIPE,
         ShapelessRecipe {
             ingredients: &[One(GrassFiber), One(GrassFiber)],
@@ -1217,6 +1264,10 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
         ShapelessRecipe {
             ingredients: &[One(CottonBoll)],
             output: Stack::seeds(SeedLine::standard(CropKind::Cotton), 2),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(Bark), One(Bark), One(StoneHammer), WOODEN_WATER_CUP],
+            output: Stack::new(FiberPaper, 1),
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1489,6 +1540,15 @@ const T0_PATTERNS: &[GridRecipe] = &[
     ),
     sample(&[b"#%"], Item::Log, Item::StrippedLog, 1),
     sample(&[b"#%"], Item::BirchLog, Item::StrippedBirchLog, 1),
+    sample(&[b"#%"], Item::SpruceLog, Item::StrippedSpruceLog, 1),
+    sample(&[b"#%"], Item::PoplarLog, Item::StrippedPoplarLog, 1),
+    sample(
+        &[b"#p", b"p&"],
+        Item::WoodenWaterPipe,
+        Item::RootWaterOutlet,
+        1,
+    ),
+    sample(&[b"#%"], Item::AcaciaLog, Item::StrippedAcaciaLog, 1),
     sample(&[b"#%"], Item::StrippedLog, Item::Lumber, 4),
     sample(&[b"#!"], Item::StrippedLog, Item::Cup, 2),
     sample(&[b"#!"], Item::Lumber, Item::Cup, 1),
@@ -1672,7 +1732,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"rh"], Item::Stone, Item::Pebble, 2),
     sample(&[b"rc"], Item::Stone, Item::StoneWaymarker, 1),
     sample(&[b"#&", b" |"], Item::CopperToolTip, Item::CopperChisel, 1),
-    sample(&[b"#c"], Item::Lumber, Item::WoodenFlume, 1),
+    sample(&[b"#c"], Item::StrippedLog, Item::WoodenFlume, 1),
     sample(&[b"r", b"c"], Item::Stone, Item::BrickMold, 1),
 ];
 
@@ -1729,12 +1789,15 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             for (i, &ingredient) in rule.ingredients.iter().enumerate() {
                 cells[i / edge * 3 + i % edge] = Some(ingredient);
             }
+            let is_propagation = WoodSpecies::for_sapling(rule.output.item).is_some();
             let is_thresh = rule.output.item == Item::Wheat;
             let is_winnow = rule.ingredients == WINNOW_RECIPE.ingredients;
             let worksite =
                 requires_advanced_bench(rule.output.item).then_some(Item::AdvancedWorkbench);
             let mut entry = guide::grid_entry(
-                if is_thresh {
+                if is_propagation {
+                    "扦插制苗"
+                } else if is_thresh {
                     "手打麦捆"
                 } else if is_winnow {
                     "手拣净种"
@@ -1958,7 +2021,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         thresh.mark_sheaf_outputs();
         entries.push(thresh);
         for order in TimberOrder::ALL {
-            for logs in [&TimberOrder::LOGS[..2], &TimberOrder::LOGS[2..]] {
+            for logs in [crate::content::RAW_LOGS, crate::content::PEELED_LOGS] {
                 let (output, bark) = order.product(Stack::new(logs[0], 1)).unwrap();
                 let mut cells = [None; 9];
                 cells[0] = Some(Ingredient::Any(logs));
@@ -2030,6 +2093,14 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
 impl CraftingInventory {
     pub fn is_stone_age(&self) -> bool {
         self.stone_age
+    }
+
+    pub(crate) fn set_research_mask(&mut self, mask: Option<u16>) {
+        self.research_mask = mask;
+    }
+
+    pub fn research_mask(&self) -> Option<u16> {
+        self.research_mask
     }
 
     pub(crate) fn begin_stone_age(&mut self) {
@@ -2214,6 +2285,9 @@ impl CraftingInventory {
 
     pub fn result(&self, station: CraftingStation) -> Option<Stack> {
         if matches!(station, CraftingStation::BreedingTable(_)) {
+            if self.research_mask.is_some() {
+                return None;
+            }
             let [first, second] = self.parent_lines()?;
             return first.cross(second).map(|line| Stack::seeds(line, 1));
         }
@@ -2341,6 +2415,16 @@ impl CraftingInventory {
                 })
                 .map(|recipe| recipe.output)
         })?;
+        let bark = self
+            .grid
+            .iter()
+            .flatten()
+            .any(|stack| stack.item == Item::Bark);
+        if crate::research::Project::for_recipe(output.item, bark)
+            .is_some_and(|project| !crate::research::available(self.research_mask, project))
+        {
+            return None;
+        }
         self.inherited_result(output)
     }
 
@@ -2364,7 +2448,7 @@ impl CraftingInventory {
             }
             Item::Lumber => {
                 let source = inputs
-                    .find(|stack| matches!(stack.item, Item::StrippedLog | Item::StrippedBirchLog))?
+                    .find(|stack| stack.item.is_peeled_log())?
                     .wood_species()?;
                 Some(Stack::lumber(source, output.count))
             }
@@ -2512,6 +2596,12 @@ impl CraftingInventory {
             .get(recipe)
             .filter(|entry| entry.transfer_for(station) == Some(recipe))
             .ok_or("这个工位无法填充该配方")?;
+        if entry
+            .required_research()
+            .is_some_and(|project| !crate::research::available(self.research_mask, project))
+        {
+            return Err("请先在农作台完成对应研究");
+        }
         let mut failure = "背包材料不足";
         for (index, candidate) in std::iter::once((recipe, entry)).chain(
             entries
@@ -2520,6 +2610,9 @@ impl CraftingInventory {
                 .filter(|(index, _)| *index != recipe),
         ) {
             if candidate.transfer_for(station) != Some(index)
+                || candidate
+                    .required_research()
+                    .is_some_and(|project| !crate::research::available(self.research_mask, project))
                 || !(index == recipe || entry.shares_grid_family(candidate))
             {
                 continue;
@@ -2555,9 +2648,9 @@ impl CraftingInventory {
             .iter()
             .enumerate()
             .flat_map(|(source, stack)| {
-                stack.iter().flat_map(move |stack| {
-                    (0..stack.count.min(9)).map(move |_| (source, stack.item))
-                })
+                stack
+                    .iter()
+                    .flat_map(move |stack| (0..stack.count.min(9)).map(move |_| (source, *stack)))
             })
             .collect();
         let mut assigned = vec![None; units.len()];
@@ -2968,13 +3061,13 @@ impl CraftingInventory {
 fn match_recipe_cell(
     cell: usize,
     grid: &Grid,
-    units: &[(usize, Item)],
+    units: &[(usize, Stack)],
     assigned: &mut [Option<usize>],
     seen: &mut [bool],
 ) -> bool {
     let ingredient = grid.cells[cell].expect("only filled cells are matched");
-    for (unit, &(_, item)) in units.iter().enumerate() {
-        if seen[unit] || !ingredient.matches(item) {
+    for (unit, &(_, stack)) in units.iter().enumerate() {
+        if seen[unit] || !ingredient.accepts(stack) {
             continue;
         }
         seen[unit] = true;
@@ -2989,24 +3082,25 @@ fn match_recipe_cell(
 }
 
 pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
-    matches!(
-        (output, tool),
-        (
-            Item::Lumber | Item::Stick | Item::StrippedLog | Item::StrippedBirchLog,
-            Item::CrudeStoneTool | Item::StoneAxe
-        ) | (
-            Item::Cup | Item::Bowl | Item::LeatherStrip,
-            Item::StoneKnife
-        ) | (Item::GrassFiber, Item::CrudeStoneTool | Item::StoneKnife)
-            | (Item::Pebble | Item::CrushedCeramic, Item::StoneHammer)
-            | (Item::StoneWaymarker | Item::BrickMold, Item::StoneChisel)
-            | (Item::WoodenFlume, Item::StoneChisel | Item::CopperChisel)
-            | (Item::FiberPaper, Item::StoneHammer)
-            | (Item::CottonThread | Item::WoolYarn, Item::HandSpindle)
-            | (Item::DurableWaterskin, Item::StoneKnife)
-            | (Item::FilterCloth, Item::StoneKnife)
-            | (Item::FineFlour, Item::FlourScreen)
-    )
+    (output.is_peeled_log() && matches!(tool, Item::CrudeStoneTool | Item::StoneAxe))
+        || matches!(
+            (output, tool),
+            (
+                Item::Lumber | Item::Stick,
+                Item::CrudeStoneTool | Item::StoneAxe
+            ) | (
+                Item::Cup | Item::Bowl | Item::LeatherStrip,
+                Item::StoneKnife
+            ) | (Item::GrassFiber, Item::CrudeStoneTool | Item::StoneKnife)
+                | (Item::Pebble | Item::CrushedCeramic, Item::StoneHammer)
+                | (Item::StoneWaymarker | Item::BrickMold, Item::StoneChisel)
+                | (Item::WoodenFlume, Item::StoneChisel | Item::CopperChisel)
+                | (Item::FiberPaper, Item::StoneHammer)
+                | (Item::CottonThread | Item::WoolYarn, Item::HandSpindle)
+                | (Item::DurableWaterskin, Item::StoneKnife)
+                | (Item::FilterCloth, Item::StoneKnife)
+                | (Item::FineFlour, Item::FlourScreen)
+        )
 }
 
 pub(crate) fn recipe_byproduct(output: Stack) -> Option<Item> {
@@ -3021,7 +3115,7 @@ pub(crate) fn recipe_byproduct(output: Stack) -> Option<Item> {
         Item::SoySlurry => Some(Item::SoyPulp),
         Item::PotatoSlurry => Some(Item::PotatoPulp),
         Item::PeanutOil => Some(Item::PeanutOilCake),
-        Item::StrippedLog | Item::StrippedBirchLog => Some(Item::Bark),
+        log if log.is_peeled_log() => Some(Item::Bark),
         Item::Seeds
             if output
                 .seed_line()
@@ -3190,7 +3284,10 @@ mod tests {
             .find_map(|rule| rule.transfer_for(station))
             .unwrap();
         let mut limits = Vec::new();
-        for species in WoodSpecies::ALL {
+        for species in WoodSpecies::ALL
+            .into_iter()
+            .filter(|&species| species != WoodSpecies::Apple)
+        {
             let mut crafting = CraftingInventory::default();
             crafting.begin_stone_age();
             let mut bag = Inventory::default();

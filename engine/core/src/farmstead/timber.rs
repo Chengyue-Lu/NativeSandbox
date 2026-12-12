@@ -127,12 +127,7 @@ pub(crate) enum TimberOrder {
 
 impl TimberOrder {
     pub(crate) const ALL: [Self; 3] = [Self::Boards, Self::Rods, Self::Flume];
-    pub(crate) const LOGS: [Item; 4] = [
-        Item::Log,
-        Item::BirchLog,
-        Item::StrippedLog,
-        Item::StrippedBirchLog,
-    ];
+    pub(crate) const LOGS: [Item; 10] = crate::content::ALL_LOGS;
 
     pub(crate) fn is_default(&self) -> bool {
         *self == Self::default()
@@ -156,10 +151,9 @@ impl TimberOrder {
         let product = match self {
             Self::Boards => Stack::lumber(wood, 6),
             Self::Rods => Stack::new(Item::Stick, 12).with_wood_species(wood),
-            Self::Flume => Stack::new(Item::WoodenFlume, 1),
+            Self::Flume => Stack::new(Item::WoodenFlume, 5),
         };
-        let bark =
-            matches!(log.item, Item::Log | Item::BirchLog).then(|| Stack::new(Item::Bark, 1));
+        let bark = log.item.is_raw_log().then(|| Stack::new(Item::Bark, 1));
         Some((product, bark))
     }
 

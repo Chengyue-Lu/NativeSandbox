@@ -1089,6 +1089,19 @@ impl App {
         }
     }
 
+    fn active_research_desk(&self) -> Option<engine_core::BlockPosition> {
+        if let Some(CraftingStation::BreedingTable(at)) = self.inventory
+            && self
+                .game
+                .survival()
+                .is_some_and(|mode| mode.research_enabled())
+        {
+            Some(at)
+        } else {
+            None
+        }
+    }
+
     fn redraw(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(view) = &mut self.map_view {
             if let Some(loaded) = &mut self.window {
@@ -1113,6 +1126,25 @@ impl App {
                 self.cursor,
                 &self.lookup,
                 self.video.controls,
+            );
+            loaded.renderer.draw_menu(&screen)?;
+            return Ok(());
+        }
+        if self.active_research_desk().is_some()
+            && let Some(mode) = self.game.survival()
+            && let Some(loaded) = &mut self.window
+        {
+            let notice = if self.message_at.elapsed() < Duration::from_secs(3) {
+                &self.message
+            } else {
+                ""
+            };
+            let screen = hud::research::screen(
+                loaded.renderer.size(),
+                mode,
+                self.game.tick(),
+                self.video.controls,
+                notice,
             );
             loaded.renderer.draw_menu(&screen)?;
             return Ok(());
@@ -1249,7 +1281,7 @@ impl App {
                 .observe(&self.game, self.mesh.preview_pages(), true);
             self.entry_capture = true;
         }
-        let hit = self.game.aim();
+        let hit = self.game.target_hanging_apple().or_else(|| self.game.aim());
         let mining = self.mining.as_ref().filter(|work| {
             self.input.mine_held
                 && hit.is_some_and(|hit| hit.block == work.target.0)
@@ -1370,6 +1402,31 @@ impl App {
         {
             audio.advancement();
         }
+        if self.input.captured
+            && self.inventory.is_none()
+            && self.pause_menu.is_none()
+            && self.profile.is_none()
+            && self.capture.is_none()
+            && self.game.survival().is_some_and(|mode| {
+                mode.research_enabled()
+                    && (mode.inventory().slots()[self.material]
+                        .is_some_and(|stack| stack.item == Item::PaperAndPen)
+                        || mode
+                            .crafting()
+                            .offhand()
+                            .is_some_and(|stack| stack.item == Item::PaperAndPen))
+            })
+            && let Some(observation) = self
+                .game
+                .survival()
+                .and_then(|mode| mode.observation(self.game.world(), self.game.player()))
+        {
+            let use_key = self.video.controls.caption(Control::Use);
+            overlay.extend(hud::research::hint(
+                loaded.renderer.size(),
+                &format!("{use_key}  记录  {}", observation.label()),
+            ));
+        }
         overlay.extend(hud::rest_panel(
             loaded.renderer.size(),
             &self.game,
@@ -1482,6 +1539,15 @@ impl App {
             {
                 let cells = mode.wheat_sheaf_targets(self.material, hit.block, self.game.world());
                 mesh::mark_wheat_cut(&mut avatar, &cells);
+            }
+            let world = self.game.world();
+            let eye = engine_core::BlockPosition(camera.eye().map(|axis| axis.floor() as i32));
+            for site in world.nearby_fruit_sites(eye, 3) {
+                if mode.apple_ripe(site, self.game.tick())
+                    && engine_core::forestry::apple_can_hang(world, site)
+                {
+                    mesh::ripe_apple(&mut avatar, site, |at| loaded.renderer.hand_light(at));
+                }
             }
             mesh::rotating_waterwheels(&mut avatar, mode, self.game.world(), camera, blend, |at| {
                 loaded.renderer.hand_light(at)
@@ -3020,7 +3086,9 @@ impl App {
             state if is_brick_mold(state) => Item::BrickMold,
             state if brick_dryer_core(state).is_some() => Item::BrickDryerCore,
             state if brick_charcoal_pit(state).is_some() => Item::BrickCharcoalPit,
-            PLANKS | BIRCH_PLANKS => Item::Lumber,
+            state if engine_core::content::WoodSpecies::from_lumber_block(state).is_some() => {
+                Item::Lumber
+            }
             NATIVE_COPPER_ORE => Item::NativeCopper,
             LIMESTONE => Item::Limestone,
             COAL_ORE => Item::Coal,
@@ -3218,7 +3286,7 @@ impl App {
             CraftingStation::Kitchen(_) => Some(Item::KitchenTable),
             _ => None,
         };
-        if let Some(item) = worksite {
+        if let Some(item) = worksite.filter(|_| self.active_research_desk().is_none()) {
             self.lookup.sync(&self.game);
             self.lookup.open(item, hud::lookup::Tab::Uses);
         }
@@ -3344,6 +3412,36 @@ impl App {
                 .map(|state| (hit.block, state))
         });
         let sneaking = self.input.held(self.video.controls, Control::Sneak);
+        if !sneaking
+            && self.game.target_hanging_apple().is_some()
+            && main != Some(Item::PaperAndPen)
+        {
+            self.queue_held(Hand::Main, HeldUse::Interact);
+            return;
+        }
+        if self
+            .game
+            .survival()
+            .is_some_and(|mode| mode.research_enabled())
+        {
+            if !sneaking
+                && let Some(desk) = target.and_then(|(at, _)| {
+                    engine_core::farmstead::breeding::controller_at(self.game.world(), at)
+                })
+            {
+                self.open_inventory(CraftingStation::BreedingTable(desk));
+                return;
+            }
+            let pen = match (main, off) {
+                (Some(Item::PaperAndPen), _) => Some(Hand::Main),
+                (None, Some(Item::PaperAndPen)) => Some(Hand::Off),
+                _ => None,
+            };
+            if let Some(hand) = pen {
+                self.queue_held(hand, HeldUse::Interact);
+                return;
+            }
+        }
         if sneaking
             && let Some((at, state)) = target
             && engine_core::content::is_campfire(state)
@@ -3961,7 +4059,8 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                if self.inventory.is_some_and(hud::has_catalog)
+                if self.active_research_desk().is_none()
+                    && self.inventory.is_some_and(hud::has_catalog)
                     && !matches!(key, KeyCode::F1 | KeyCode::F2 | KeyCode::F5 | KeyCode::F12)
                     && let Some(loaded) = &self.window
                 {
@@ -3988,7 +4087,9 @@ impl ApplicationHandler for App {
                     }
                 }
                 let shortcut = self.video.controls.shortcut(key);
-                if shortcut.is_some_and(|key| self.lookup_key(key)) {
+                if self.active_research_desk().is_none()
+                    && shortcut.is_some_and(|key| self.lookup_key(key))
+                {
                     return;
                 }
                 let sprint_control = self.input.captured
@@ -4214,6 +4315,30 @@ impl ApplicationHandler for App {
                         self.handbook_click();
                     } else {
                         self.handbook.release_drag();
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. }
+                if self.active_research_desk().is_some() =>
+            {
+                if state == ElementState::Pressed
+                    && button == MouseButton::Left
+                    && let Some(desk) = self.active_research_desk()
+                    && let Some(mode) = self.game.survival()
+                    && let Some((cursor, window)) = self.cursor.zip(self.window.as_ref())
+                    && let Some(action) =
+                        hud::research::click(window.renderer.size(), mode, self.game.tick(), cursor)
+                {
+                    match action {
+                        hud::research::Pick::Close => self.close_inventory(),
+                        hud::research::Pick::Start(project) => {
+                            self.button_sound();
+                            self.input
+                                .push(Action::Survival(SurvivalAction::StartResearch {
+                                    desk,
+                                    project,
+                                }));
+                        }
                     }
                 }
             }
@@ -4686,15 +4811,11 @@ fn choose_use(
         let kind = match (block, item) {
             (Some(_), cup) if sneak && cup.placed_cup().is_some() => HeldUse::Place,
             (Some(_), Item::Igniter) => HeldUse::Interact,
-            (
-                Some(
-                    engine_core::content::LOG
-                    | engine_core::content::BIRCH_LOG
-                    | engine_core::content::STRIPPED_LOG
-                    | engine_core::content::STRIPPED_BIRCH_LOG,
-                ),
-                Item::CrudeStoneTool | Item::StoneAxe,
-            ) => HeldUse::Interact,
+            (Some(state), Item::CrudeStoneTool | Item::StoneAxe)
+                if engine_core::content::log_item(state).is_some() =>
+            {
+                HeldUse::Interact
+            }
             (Some(_), Item::LavaBucket) => HeldUse::Place,
             (Some(_), Item::WoodenBucket) => HeldUse::Interact,
             (Some(engine_core::content::DIRT | engine_core::content::GRASS), Item::Hoe) => {
@@ -4998,10 +5119,13 @@ fn kiln_hand(main: Option<Item>, off: Option<Item>, sneaking: bool) -> Option<Ha
         return None;
     }
     match main.or(off) {
+        Some(wood) if wood.is_raw_log() => Some(if main.is_some() {
+            Hand::Main
+        } else {
+            Hand::Off
+        }),
         Some(
-            Item::Log
-            | Item::BirchLog
-            | Item::Charcoal
+            Item::Charcoal
             | Item::Bark
             | Item::T0Leaf
             | Item::DryJar

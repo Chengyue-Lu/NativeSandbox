@@ -48,7 +48,15 @@ const LINING: [([i32; 3], BlockState); 2] = [
     ([1, 0, 1], REFRACTORY_BRICKS),
 ];
 const CLEAR: [[i32; 3]; 4] = [[0, 0, -1], [0, 0, 1], FLUE.offset, [0, 2, 1]];
-const FUEL: &[Item] = &[Item::Log, Item::BirchLog, Item::Charcoal];
+const FUEL: &[Item] = &{
+    let mut items = [Item::Charcoal; crate::content::RAW_LOGS.len() + 1];
+    let mut index = 0;
+    while index < crate::content::RAW_LOGS.len() {
+        items[index] = crate::content::RAW_LOGS[index];
+        index += 1;
+    }
+    items
+};
 const TINDER: &[Item] = &[Item::Bark, Item::T0Leaf];
 const MAX_FUEL: u16 = 8;
 const OVEN_LIMIT: u16 = 285;
@@ -99,7 +107,7 @@ fn recipe(input: Item) -> Option<BakeRecipe> {
 
 fn fuel_seconds(item: Item) -> u16 {
     match item {
-        Item::Log | Item::BirchLog => 130,
+        wood if wood.is_raw_log() => 130,
         Item::Charcoal => 180,
         _ => 0,
     }

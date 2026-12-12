@@ -1490,15 +1490,23 @@ fn stone_axe_mines_a_natural_trunk_through_the_player_action_and_reopens_once() 
         survival
             .drops()
             .iter()
+            .filter(|drop| drop.stack.item == Item::BirchLog)
             .map(|drop| u32::from(drop.stack.count))
             .sum::<u32>(),
         6
     );
-    assert!(
-        survival
-            .drops()
-            .iter()
-            .all(|drop| drop.stack.item == Item::BirchLog)
+    let cutting: Vec<_> = survival
+        .drops()
+        .iter()
+        .filter(|drop| drop.stack.item == Item::TreeCutting)
+        .map(|drop| drop.stack)
+        .collect();
+    assert_eq!(
+        cutting,
+        [engine_core::content::Stack::tree_cutting(
+            engine_core::content::WoodSpecies::Birch,
+            1
+        )]
     );
     for dy in 0..6 {
         assert_eq!(
@@ -1880,7 +1888,7 @@ fn finite_lava_cooling_notifies_farmland_after_a_water_cell_is_replaced() {
 fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
     use engine_core::{
         WORLD_DAY_TICKS,
-        content::{SPRUCE_LEAVES, SPRUCE_SAPLING},
+        content::{SPRUCE_LEAVES, SPRUCE_LOG, SPRUCE_SAPLING},
     };
 
     let root = BlockPosition([11, 1, 7]);
@@ -1942,7 +1950,7 @@ fn planted_tree_resumes_growth_after_sqlite_and_waits_for_clearance() {
     for _ in 0..20 {
         reopened.step(Motion::default(), &[]);
     }
-    assert_eq!(reopened.world().block(root), Some(LOG));
+    assert_eq!(reopened.world().block(root), Some(SPRUCE_LOG));
     assert!(reopened.world().section_positions().any(|page| {
         reopened
             .world()

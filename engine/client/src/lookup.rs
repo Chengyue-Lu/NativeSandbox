@@ -78,6 +78,7 @@ impl Topic {
 #[derive(Default)]
 pub(crate) struct Lookup {
     world: Option<(bool, Option<SmelterModule>)>,
+    research: Option<u16>,
     entries: Vec<Entry>,
     page: Option<Page>,
     history: Vec<Page>,
@@ -101,6 +102,9 @@ pub(crate) enum Action {
 
 impl Lookup {
     pub fn sync(&mut self, game: &Game) {
+        self.research = game
+            .survival()
+            .and_then(|mode| mode.crafting().research_mask());
         let world = (
             game.is_stone_age(),
             game.survival().and_then(|mode| mode.smelter_module()),
@@ -562,9 +566,34 @@ impl Lookup {
                         }
                         continue;
                     }
+                    let available = |rule: &Entry| {
+                        rule.required_research().is_none_or(|project| {
+                            engine_core::research::available(self.research, project)
+                        })
+                    };
+                    if let Some(project) = rule.required_research()
+                        && self.research.is_some()
+                    {
+                        let study = project.study();
+                        let label = if available(rule) {
+                            format!("已研究  {}", study.title)
+                        } else {
+                            format!(
+                                "用纸笔记录{}，在农作台研究{}。",
+                                study.observation.label(),
+                                study.title
+                            )
+                        };
+                        rows.extend(
+                            wrap(&label, text_width, note_scale)
+                                .into_iter()
+                                .map(Row::Note),
+                        );
+                    }
                     if group.len() > 1 {
                         if let Some(id) = group
                             .iter()
+                            .filter(|(_, entry)| available(entry))
                             .find_map(|(_, entry)| entry.transfer_for(station))
                         {
                             rows.push(Row::Fill(id, "填充配方"));
@@ -626,7 +655,7 @@ impl Lookup {
                         continue;
                     }
                     if let Some(grid) = rule.grid {
-                        if let Some(id) = rule.transfer_for(station) {
+                        if let Some(id) = rule.transfer_for(station).filter(|_| available(rule)) {
                             rows.push(Row::Fill(id, "填充配方"));
                         }
                         rows.push(Row::Grid(grid));

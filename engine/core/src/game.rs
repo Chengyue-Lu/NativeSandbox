@@ -281,6 +281,7 @@ const GEOLOGY_GENERATOR_VERSION: u8 = 13;
 const MEADOW_CABBAGE_GENERATOR_VERSION: u8 = 14;
 const STONE_AGE_GENERATOR_VERSION: u8 = 15;
 const FARMSTEAD_GENERATOR_VERSION: u8 = 16;
+const FORESTRY_GENERATOR_VERSION: u8 = 17;
 
 impl StreamState {
     fn geology_profile(&self) -> Option<geology::Profile> {
@@ -300,6 +301,7 @@ impl StreamState {
             MEADOW_CABBAGE_GENERATOR_VERSION => Some(geology::Profile::MeadowCabbage),
             STONE_AGE_GENERATOR_VERSION => Some(geology::Profile::RiverNetwork),
             FARMSTEAD_GENERATOR_VERSION => Some(geology::Profile::Farmstead),
+            FORESTRY_GENERATOR_VERSION => Some(geology::Profile::Forestry),
             _ => None,
         }
     }
@@ -615,15 +617,16 @@ impl Game {
     }
 
     pub fn stone_age_world(seed: u64) -> Self {
-        let profile = geology::Profile::Farmstead;
+        let profile = geology::Profile::Forestry;
         let mut game = Self::new_streaming_world(
             seed,
-            FARMSTEAD_GENERATOR_VERSION,
+            FORESTRY_GENERATOR_VERSION,
             profile.bounds(),
             geology::stone_age_spawn(seed, profile),
         );
         if let Some(survival) = &mut game.survival {
             survival.begin_stone_age();
+            survival.configure_research(true);
         }
         game
     }
@@ -657,7 +660,7 @@ impl Game {
         world.track_edits();
         let mut survival = if matches!(
             generator_version,
-            STONE_AGE_GENERATOR_VERSION | FARMSTEAD_GENERATOR_VERSION
+            STONE_AGE_GENERATOR_VERSION | FARMSTEAD_GENERATOR_VERSION | FORESTRY_GENERATOR_VERSION
         ) {
             Survival::new(seed)
         } else {
@@ -817,6 +820,11 @@ impl Game {
     }
     pub fn aim(&self) -> Option<RayHit> {
         self.player.aim(&self.world, self.survival.as_ref())
+    }
+
+    pub fn target_hanging_apple(&self) -> Option<RayHit> {
+        self.player
+            .hanging_apple(&self.world, self.survival.as_ref()?, self.tick)
     }
 
     pub fn target_wooden_cart(&self) -> Option<u64> {
@@ -1474,6 +1482,7 @@ impl Game {
                 MEADOW_CABBAGE_GENERATOR_VERSION,
                 STONE_AGE_GENERATOR_VERSION,
                 FARMSTEAD_GENERATOR_VERSION,
+                FORESTRY_GENERATOR_VERSION,
             ]
             .contains(&state.generator_version)
             {
@@ -1620,6 +1629,14 @@ impl Game {
         }
         if let Some(mode) = &mut survival {
             mode.init_spawn(player);
+            mode.configure_research(
+                stream
+                    .as_ref()
+                    .is_some_and(|stream| stream.generator_version == FORESTRY_GENERATOR_VERSION),
+            );
+            if !mode.valid_research(&world, tick) {
+                return Err("invalid agricultural research state");
+            }
             mode.restore_devices()?;
             mode.restore_food()?;
             mode.restore_farmland(&farmland_blocks)?;
@@ -1805,7 +1822,7 @@ mod tests {
     #[test]
     fn streaming_restore_rejects_unknown_generator_versions() {
         let mut snapshot = Game::streaming_world(1122).snapshot();
-        snapshot.stream.as_mut().unwrap().generator_version = FARMSTEAD_GENERATOR_VERSION + 1;
+        snapshot.stream.as_mut().unwrap().generator_version = FORESTRY_GENERATOR_VERSION + 1;
         assert!(matches!(
             Game::restore(snapshot),
             Err("unsupported streaming generator version")

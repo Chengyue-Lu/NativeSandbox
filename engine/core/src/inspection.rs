@@ -501,6 +501,22 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             "检查来水、水头、阀门和耕地"
         });
     }
+    if state == content::APPLE_FRUIT_SITE {
+        if hit.selection == crate::forestry::HANGING_APPLE_BOUNDS {
+            view.text("熟苹果，右键摘取");
+        }
+    }
+    if content::root_water_outlet(state).is_some() {
+        if let Some(reading) = mode.and_then(|mode| mode.pipe_flow(at)) {
+            if reading.received != 0 {
+                view.text(format!("正供水给 {} 株树苗", reading.received));
+            } else {
+                view.text("未供水，查看阀门、水头和同层苗位");
+            }
+        } else {
+            view.text("沿两端接清水管，最多供四株");
+        }
+    }
     if expanded && let Some(mode) = mode {
         let soil = if crate::crop::is_cultivated_crop(state) {
             at.checked_offset([0, -1, 0])

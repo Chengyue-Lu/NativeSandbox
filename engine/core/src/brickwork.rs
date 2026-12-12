@@ -244,9 +244,7 @@ impl Dryer {
             && self.temperature <= MAX_HEAT
             && self.draft_remainder < RATED_WHEEL_FLOW
             && (self.remaining == 0 || self.mold.is_some_and(|batch| !batch.dry()))
-            && self
-                .wood
-                .is_none_or(|wood| matches!(wood, Item::Log | Item::BirchLog))
+            && self.wood.is_none_or(Item::is_raw_log)
             && self
                 .tinder
                 .is_none_or(|item| matches!(item, Item::Bark | Item::T0Leaf))
@@ -298,7 +296,7 @@ impl Dryer {
                 self.mold = Some(batch);
                 Ok("湿模已放入")
             }
-            Item::Log | Item::BirchLog if self.wood.is_none() => {
+            wood if wood.is_raw_log() && self.wood.is_none() => {
                 self.wood = Some(stack.item);
                 Ok("柴火已放入")
             }
@@ -449,7 +447,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         vec![
             Part::one(Station, Item::BrickDryerCore, 1),
             Part::one(Input, Item::BrickMold, 1),
-            Part::options(Fuel, &[Item::Log, Item::BirchLog], 1),
+            Part::options(Fuel, crate::content::RAW_LOGS, 1),
             Part::options(Input, &[Item::Bark, Item::T0Leaf], 1),
             Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1),
             Part::one(Product, Item::DryBrick, u16::from(MOLD_SIZE)),

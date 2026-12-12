@@ -42,11 +42,16 @@ pub(crate) enum Profile {
     MeadowCabbage,
     RiverNetwork,
     Farmstead,
+    Forestry,
 }
 
 impl Profile {
+    fn farmstead_terrain(self) -> bool {
+        matches!(self, Self::Farmstead | Self::Forestry)
+    }
+
     fn has_river_network(self) -> bool {
-        matches!(self, Self::RiverNetwork | Self::Farmstead)
+        matches!(self, Self::RiverNetwork | Self::Farmstead | Self::Forestry)
     }
 
     fn has_riverbanks(self) -> bool {
@@ -69,6 +74,7 @@ impl Profile {
                 | Self::MeadowCabbage
                 | Self::RiverNetwork
                 | Self::Farmstead
+                | Self::Forestry
         )
     }
 
@@ -82,6 +88,7 @@ impl Profile {
                 | Self::MeadowCabbage
                 | Self::RiverNetwork
                 | Self::Farmstead
+                | Self::Forestry
         )
     }
 
@@ -92,7 +99,11 @@ impl Profile {
     fn has_crop_patches(self) -> bool {
         matches!(
             self,
-            Self::CropPatches | Self::MeadowCabbage | Self::RiverNetwork | Self::Farmstead
+            Self::CropPatches
+                | Self::MeadowCabbage
+                | Self::RiverNetwork
+                | Self::Farmstead
+                | Self::Forestry
         )
     }
 
@@ -103,7 +114,8 @@ impl Profile {
             | Self::CropPatches
             | Self::MeadowCabbage
             | Self::RiverNetwork
-            | Self::Farmstead => (4096, 191),
+            | Self::Farmstead
+            | Self::Forestry => (4096, 191),
             _ => (4096, 111),
         };
         WorldBounds::new(
@@ -120,7 +132,8 @@ impl Profile {
             | Self::CropPatches
             | Self::MeadowCabbage
             | Self::RiverNetwork
-            | Self::Farmstead => 1..=10,
+            | Self::Farmstead
+            | Self::Forestry => 1..=10,
             _ => 1..=5,
         }
     }
@@ -132,7 +145,8 @@ impl Profile {
             | Self::CropPatches
             | Self::MeadowCabbage
             | Self::RiverNetwork
-            | Self::Farmstead => 11,
+            | Self::Farmstead
+            | Self::Forestry => 11,
             _ => 6,
         }
     }
@@ -684,7 +698,7 @@ struct ShallowDeposit {
 
 impl ShallowDeposit {
     fn at(seed: u64, profile: Profile, x: i32, z: i32, surface: i32) -> Self {
-        if profile != Profile::Farmstead {
+        if !profile.farmstead_terrain() {
             return Self::default();
         }
         // Offset each deposit family independently so their centers do not share a grid.
@@ -816,7 +830,7 @@ pub(crate) fn section(
                 .flatten()
             };
             let wild = wild.or_else(|| {
-                (profile == Profile::Farmstead && !column.wet())
+                (profile.farmstead_terrain() && !column.wet())
                     .then(|| fiber_crop_at(seed, profile, x, z, column, ground, roll))
                     .flatten()
             });
@@ -924,8 +938,23 @@ pub(crate) fn section(
                         && (roll >> 17) % 5 != 0;
                     if profile.has_flora() {
                         let root = BlockPosition([x, local.top + 1, z]);
-                        wild_tree(seed, x, z, biome, roll).cells(root, roll, |pos, state| {
+                        let tree = wild_tree(seed, x, z, biome, roll);
+                        let forestry = profile == Profile::Forestry;
+                        let tree = if forestry {
+                            tree.canopy_variant(roll >> 8)
+                        } else {
+                            tree
+                        };
+                        tree.cells(root, roll, |pos, state| {
                             let [x, y, z] = pos.0;
+                            use crate::content::{ACACIA_LOG, POPLAR_LOG, SPRUCE_LOG};
+                            let state = if !forestry
+                                && matches!(state, ACACIA_LOG | SPRUCE_LOG | POPLAR_LOG)
+                            {
+                                LOG
+                            } else {
+                                state
+                            };
                             put(x, y, z, state);
                         });
                     } else if birch {
@@ -1177,7 +1206,7 @@ fn crop_site(seed: u64, profile: Profile, x: i32, z: i32) -> &'static [crate::Cr
     }
     let ground = local.block(local.top);
     let biome = local.beds.unwrap().biome;
-    if profile == Profile::Farmstead {
+    if profile.farmstead_terrain() {
         match (biome, ground) {
             (SurfaceBiome::Meadow, GRASS) => {
                 return if smooth_noise(seed ^ 0xb10a, x, z, 27, 25) >= 12 {
@@ -1233,7 +1262,7 @@ fn crop_site(seed: u64, profile: Profile, x: i32, z: i32) -> &'static [crate::Cr
                 .any(|[dx, dz]| column(seed, profile, x + dx, z + dz).wet())
             {
                 &[Rice]
-            } else if profile == Profile::Farmstead && ground == GRASS {
+            } else if profile.farmstead_terrain() && ground == GRASS {
                 &[Wheat, Wheat, Soybean, Cabbage]
             } else {
                 &[]

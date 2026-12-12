@@ -79,6 +79,7 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::DRYING_RACK,
     engine_core::content::MANURE_TRAY,
     engine_core::content::TANNING_VAT,
+    engine_core::content::ROOT_WATER_OUTLET,
     engine_core::content::CELLAR_SHELF,
     engine_core::content::BRICK_MOLD,
     engine_core::content::BRICK_DRYER_CORE,
@@ -89,6 +90,7 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::BRICK_OVEN_LIT,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
+    Item::TreeCutting,
     Item::KilnCore,
     Item::Cup,
     Item::WaterCup,
@@ -245,6 +247,7 @@ struct Binding {
     meal_surface: Option<Asset>,
     world_model: Option<Asset>,
     world_texture: Option<Asset>,
+    world_end_texture: Option<Asset>,
 }
 
 #[derive(serde::Deserialize)]
@@ -368,6 +371,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
     let mut meal_surfaces = Vec::new();
     let mut models = Vec::new();
     let mut textures = Vec::new();
+    let mut end_textures = Vec::new();
     let mut valid = BTreeSet::new();
     let mut errors = Vec::new();
 
@@ -455,6 +459,9 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                                 | engine_core::content::MORTARED_BRICKS
                         )
                         || crop_stage_for_block(state).is_some()
+                        || (engine_core::content::SPRUCE_LOG
+                            ..=engine_core::content::POPLAR_RED_LEAVES)
+                            .contains(&state)
                 })
                 .ok_or_else(|| "this checkout has no world_texture slot for the ID".to_owned())
                 .and_then(|state| Ok((state, texture_pixels(&asset_bytes(root, texture)?)?)));
@@ -463,6 +470,20 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                 "world_texture",
                 checked,
                 &mut textures,
+                &mut valid,
+                &mut errors,
+            );
+        }
+        if let Some(texture) = &binding.world_end_texture {
+            let checked = block
+                .filter(|&state| engine_core::content::log_item(state).is_some())
+                .ok_or_else(|| "only logs have a world_end_texture slot".to_owned())
+                .and_then(|state| Ok((state, texture_pixels(&asset_bytes(root, texture)?)?)));
+            record(
+                id,
+                "world_end_texture",
+                checked,
+                &mut end_textures,
                 &mut valid,
                 &mut errors,
             );
@@ -508,6 +529,13 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
             "world_texture",
         )
     });
+    let forestry_textures = (engine_core::content::SPRUCE_LOG
+        ..=engine_core::content::POPLAR_RED_LEAVES)
+        .flat_map(|state| {
+            let id = block_name(state).expect("forest block ID");
+            std::iter::once((id, "world_texture"))
+                .chain(engine_core::content::log_item(state).map(|_| (id, "world_end_texture")))
+        });
     let field_crops = [
         CropKind::Rice,
         CropKind::Cabbage,
@@ -534,6 +562,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         .chain(placed_cups)
         .chain(modeled)
         .chain(standalone_textures)
+        .chain(forestry_textures)
         .chain(crop_textures)
         .chain(crop_seeds)
         .chain(meals)
@@ -604,6 +633,12 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
     table.push_str("];\npub(crate) const WORLD_TEXTURES: &[(BlockState, &[u8; 1024])] = &[\n");
     for (index, (state, bytes)) in textures.into_iter().enumerate() {
         let file = format!("visual-world-texture-{index}.rgba");
+        fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
+        writeln!(&mut table, "    ({state}, include_bytes!({file:?})),").unwrap();
+    }
+    table.push_str("];\npub(crate) const WORLD_END_TEXTURES: &[(BlockState, &[u8; 1024])] = &[\n");
+    for (index, (state, bytes)) in end_textures.into_iter().enumerate() {
+        let file = format!("visual-world-end-{index}.rgba");
         fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
         writeln!(&mut table, "    ({state}, include_bytes!({file:?})),").unwrap();
     }
