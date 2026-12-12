@@ -414,7 +414,16 @@ impl Carts {
             self.detach();
             return;
         }
-        let step = (distance - HITCH_DISTANCE).clamp(0.0, SPEED);
+        let floor = pose
+            .cell()
+            .checked_offset([0, -1, 0])
+            .and_then(|at| world.block(at));
+        let speed = if floor == Some(crate::content::PAVING_BRICKS) {
+            SPEED * crate::player::PAVING_SPEED
+        } else {
+            SPEED
+        };
+        let step = (distance - HITCH_DISTANCE).clamp(0.0, speed);
         let mut next = pose;
         if step >= 1.0 / POSITION_SCALE {
             let candidate = Pose::new(

@@ -88,6 +88,8 @@ struct Outlet {
 
 #[derive(Default)]
 pub(crate) struct Delivery {
+    pub gravity_fill: Option<BlockPosition>,
+    pub lifted_fill: Option<BlockPosition>,
     pub field: Option<BlockPosition>,
     pub zones: Option<BlockPosition>,
     pub trough: Option<BlockPosition>,
@@ -270,8 +272,15 @@ impl Irrigation {
 
         for index in 0..self.tanks.len() {
             let tank = &mut self.tanks[index];
-            tank.supplied = supply(world, tank.position, &self.buckets);
-            if tank.supplied {
+            let inlet = supply(world, tank.position, &self.buckets);
+            tank.supplied = inlet.is_some();
+            if let Some(inlet) = inlet {
+                if tank.amount < TANK_CAPACITY {
+                    match inlet {
+                        Inlet::Gravity => delivered.gravity_fill.get_or_insert(tank.position),
+                        Inlet::Lift => delivered.lifted_fill.get_or_insert(tank.position),
+                    };
+                }
                 tank.amount = tank
                     .amount
                     .saturating_add(FILL_PER_SECOND)
@@ -633,23 +642,26 @@ fn source_at(world: &World<DenseSection>, at: BlockPosition) -> bool {
         .is_some_and(|water| water.kind() == FluidKind::Water && water.level() >= 2)
 }
 
+enum Inlet {
+    Gravity,
+    Lift,
+}
+
 fn supply(
     world: &World<DenseSection>,
     tank: BlockPosition,
     buckets: &BTreeSet<BlockPosition>,
-) -> bool {
+) -> Option<Inlet> {
     NEIGHBORS
         .into_iter()
         .filter(|offset| offset[1] == 0)
-        .any(|direction| {
-            let Some(end) = tank.checked_offset(direction) else {
-                return false;
-            };
+        .find_map(|direction| {
+            let end = tank.checked_offset(direction)?;
             let downstream = direction.map(|value| -value);
-            flume_feeds(world, end, downstream, buckets)
-                || end
-                    .checked_offset([0, 1, 0])
-                    .is_some_and(|raised| flume_feeds(world, raised, downstream, buckets))
+            flume_feeds(world, end, downstream, buckets).or_else(|| {
+                let raised = end.checked_offset([0, 1, 0])?;
+                flume_feeds(world, raised, downstream, buckets)
+            })
         })
 }
 
@@ -658,19 +670,14 @@ fn flume_feeds(
     end: BlockPosition,
     downstream: [i32; 3],
     buckets: &BTreeSet<BlockPosition>,
-) -> bool {
-    let Some(mut at) = world
+) -> Option<Inlet> {
+    let mut at = world
         .block(end)
         .and_then(flume_flow)
         .filter(|&flow| flow == downstream)
-        .map(|_| end)
-    else {
-        return false;
-    };
+        .map(|_| end)?;
     for _ in 0..MAX_FLUMES {
-        let Some(flow) = world.block(at).and_then(flume_flow) else {
-            return false;
-        };
+        let flow = world.block(at).and_then(flume_flow)?;
         let [dx, _, dz] = flow;
         let mut next = None;
         for rise in [0, 1] {
@@ -678,7 +685,7 @@ fn flume_feeds(
                 continue;
             };
             if source_at(world, upstream) {
-                return true;
+                return Some(Inlet::Gravity);
             }
             if let Some(center) = at.checked_offset([-2 * dx, rise - 1, -2 * dz])
                 && buckets.contains(&center)
@@ -688,17 +695,16 @@ fn flume_feeds(
                 && wheel.facing.rotate([0, 0, 1]) == flow
                 && wheel.driven(world)
             {
-                return true;
+                return Some(Inlet::Lift);
             }
             if world.block(upstream).and_then(flume_flow) == Some(flow) {
                 next = Some(upstream);
                 break;
             }
         }
-        let Some(upstream) = next else { return false };
-        at = upstream;
+        at = next?;
     }
-    false
+    None
 }
 
 fn has_port(state: BlockState, direction: [i32; 3]) -> bool {

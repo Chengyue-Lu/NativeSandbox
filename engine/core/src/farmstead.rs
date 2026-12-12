@@ -256,6 +256,10 @@ impl WheelRotation {
         self.phase = (self.phase + self.velocity).rem_euclid(TICKS_PER_TURN * rated);
     }
 
+    pub(crate) fn turning(self) -> bool {
+        self.velocity != 0
+    }
+
     pub fn angle(self, fraction: f32) -> f32 {
         let sub_tick = self.velocity as f32 * (fraction.clamp(0.0, 1.0) - 1.0);
         (self.phase as f32 + sub_tick) * std::f32::consts::TAU
@@ -392,7 +396,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         .map(|item| Part::one(Role::Station, item, 1))
         .to_vec(),
     );
-    entry.note = "高级工作台可手动作业。用一格同轴短轴接到转动的木水轮，可加快台面支持的木作订单。装上提水斗的水轮用于提水。";
+    entry.note = "用同轴短轴把水轮接到高级台。木材、木棍、轮毂、短轴、水轮和石磨可获得助力，满速时工时减半。停轮后按手工速度继续。";
     entries.push(entry);
     timber::guide_structure(entries);
     dam::guide_entries(entries);

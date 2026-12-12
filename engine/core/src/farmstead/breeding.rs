@@ -147,7 +147,10 @@ impl SeedTrial {
                 .is_none_or(|planting| planting.tick <= tick && planting.conditions.moisture <= 7)
             && self.harvest.is_none_or(|sample| {
                 self.planting.is_some()
-                    && (1..=2).contains(&sample.units)
+                    && (1..=self
+                        .offspring
+                        .harvest_units(sample.conditions.degraded, true))
+                        .contains(&sample.units)
                     && sample.conditions.moisture <= 7
             })
     }

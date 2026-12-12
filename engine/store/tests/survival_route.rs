@@ -479,6 +479,132 @@ fn t1_timber_machine_keeps_log_origin_and_only_credits_collected_powered_output(
 }
 
 #[test]
+fn wheel_assistance_finishes_real_woodwork_and_never_grants_an_independent_product() {
+    use engine_core::{
+        content::{ADVANCED_WORKBENCH, DIRT, FluidKind, SHORT_AXLE},
+        farmstead::WATERWHEEL,
+    };
+
+    let wheel = BlockPosition([8, 3, 8]);
+    let axle = BlockPosition([9, 3, 8]);
+    let bench = BlockPosition([10, 3, 8]);
+    let station = CraftingStation::AdvancedTable(bench);
+    let mut snapshot = Game::stone_age_world(1122).snapshot();
+    snapshot.stream = None;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    let mut put = |at: BlockPosition, state| blocks[at.split().1.offset()] = state;
+    for x in 0..16 {
+        for z in 0..16 {
+            put(BlockPosition([x, 0, z]), DIRT);
+        }
+    }
+    for (offset, state) in WATERWHEEL.blueprint().cells() {
+        put(wheel.checked_offset(offset).unwrap(), state);
+    }
+    put(bench, ADVANCED_WORKBENCH);
+    put(BlockPosition([8, 1, 6]), FluidKind::Water.source());
+    put(BlockPosition([8, 1, 7]), FluidKind::Water.flow_state(7));
+    snapshot.sections.insert(wheel.split().0, blocks);
+    snapshot.player.feet = [10.5, 1.0, 10.5];
+    let mut game = Game::restore(snapshot).unwrap();
+    for (item, count) in [(Item::Lumber, 8), (Item::Stone, 1), (Item::Stick, 5)] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    let work = |action| SurvivalAction::Inventory { station, action };
+    let start = |game: &mut Game, output| {
+        let recipe = engine_core::guide::entries(true, None)
+            .iter()
+            .filter(|entry| entry.gets(output))
+            .find_map(|entry| entry.transfer_for(station))
+            .unwrap();
+        aim_at(game, bench.0);
+        action(game, work(SlotAction::FillRecipe(recipe)), "");
+        action(
+            game,
+            work(SlotAction::Click(InventorySlot::Result, false)),
+            "Workbench order started",
+        );
+    };
+    let collect = |game: &mut Game| {
+        aim_at(game, bench.0);
+        action(
+            game,
+            work(SlotAction::Quick(InventorySlot::Result)),
+            "Workbench output taken",
+        );
+    };
+    let set_axle = |game: &Game, state| {
+        let mut snapshot = game.snapshot();
+        let (page, cell) = axle.split();
+        snapshot.sections.get_mut(&page).unwrap()[cell.offset()] = state;
+        Game::restore(snapshot).unwrap()
+    };
+    let wait_for_output = |game: &mut Game| -> u16 {
+        let mut ticks = 1;
+        while game
+            .survival()
+            .unwrap()
+            .workbench(bench)
+            .unwrap()
+            .output
+            .is_none()
+        {
+            assert!(ticks < 80);
+            advance(game, 1);
+            ticks += 1;
+        }
+        ticks
+    };
+    start(&mut game, Item::WoodenWheelHub);
+    let mut manual = Game::restore(game.snapshot()).unwrap();
+    let mut powered = set_axle(&game, SHORT_AXLE);
+    let mut disconnected = Game::restore(powered.snapshot()).unwrap();
+    let manual_ticks = wait_for_output(&mut manual);
+    let powered_ticks = wait_for_output(&mut powered);
+    assert_eq!(manual_ticks, 60);
+    assert!(powered_ticks.abs_diff(30_u16) <= 1);
+    let progress = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(progress(&manual).first_assisted_work, None);
+    assert_eq!(progress(&powered).first_assisted_work, Some(bench));
+    advance(&mut disconnected, 10);
+    assert_eq!(progress(&disconnected).first_assisted_work, None);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&set_axle(&disconnected, AIR)).unwrap();
+    let mut resumed = store.load().unwrap().unwrap();
+    let finish_ticks = wait_for_output(&mut resumed) + 10;
+    assert!(finish_ticks > powered_ticks && finish_ticks < manual_ticks);
+    assert_eq!(progress(&resumed).first_assisted_work, Some(bench));
+    collect(&mut resumed);
+    assert_eq!(count(&resumed, Item::WoodenWheelHub), 1);
+    for output in [Item::WoodenWaterwheel, Item::ShortAxle] {
+        start(&mut resumed, output);
+        wait_for_output(&mut resumed);
+        collect(&mut resumed);
+    }
+    let progress = progress(&resumed);
+    assert_eq!(progress.first_wheel_hub, Some(bench));
+    assert_eq!(progress.first_wheel_built, Some(bench));
+    assert_eq!(progress.first_axle_built, Some(bench));
+    assert_eq!(progress.first_powered_product, None);
+    println!(
+        "Wheel hub: manual {manual_ticks}, powered {powered_ticks}, interrupted {finish_ticks} ticks"
+    );
+}
+
+#[test]
 fn t1_watermill_pauses_on_detached_power_and_records_only_taken_output() {
     use engine_core::{
         content::{DIRT, FluidKind, SHORT_AXLE, WATER_MILL},
@@ -574,10 +700,23 @@ fn t1_watermill_pauses_on_detached_power_and_records_only_taken_output() {
     );
     assert_eq!(count(&game, Item::CoarseFlour), 1);
     assert_eq!(progress(&game), Some(mill));
+    let records = game.survival().unwrap().stone_age_progress().unwrap();
+    assert_eq!(records.first_milled_flour, Some(mill));
+    assert_eq!(records.first_driven_load, Some(mill));
+    assert_eq!(records.first_turning_wheel, Some(wheel));
 }
 
 #[test]
 fn farm_table_breeds_without_paper_and_notebook_follows_real_field_trial_after_move() {
+    exercise_breeding_trial(false);
+}
+
+#[test]
+fn abundant_fertilized_harvest_reopens_with_three_units_in_the_notebook() {
+    exercise_breeding_trial(true);
+}
+
+fn exercise_breeding_trial(abundant: bool) {
     use engine_core::{
         SeedLine,
         content::{
@@ -595,7 +734,11 @@ fn farm_table_breeds_without_paper_and_notebook_follows_real_field_trial_after_m
     let relocated = BlockPosition([10, 1, 8]);
     let soil = BlockPosition([5, 1, 6]);
     let plant = soil.checked_offset([0, 1, 0]).unwrap();
-    let parent_a = SeedLine::default();
+    let parent_a = if abundant {
+        serde_json::from_value(json!({"crop":"wheat","selection":3,"abundant":true})).unwrap()
+    } else {
+        SeedLine::default()
+    };
     let parent_b: SeedLine =
         serde_json::from_value(json!({"crop":"wheat", "selection":1})).unwrap();
     let child = parent_a.cross(parent_b).unwrap();
@@ -839,10 +982,33 @@ fn farm_table_breeds_without_paper_and_notebook_follows_real_field_trial_after_m
     assert_eq!(planted.conditions.moisture, moisture);
     assert_eq!(report.harvest, None);
 
+    if abundant {
+        // Seed only the physical dose on the existing field. Harvest,
+        // observation and recording must all run through player actions.
+        let mut view = game.snapshot();
+        let mut mode = serde_json::to_value(view.survival.take().unwrap()).unwrap();
+        let full = game.survival().unwrap().fertilizer_dose(soil).1;
+        mode["mixing"] = json!({
+            "composters": [], "mixers": [], "vats": [],
+            "doses": [{"soil":soil,"received":full}]
+        });
+        view.survival = Some(serde_json::from_value(mode).unwrap());
+        game = Game::restore(view).unwrap();
+    }
     advance(&mut game, 3100);
     gather(&mut game, plant.0, RIPE_CROP, Item::Wheat, None);
     let completed = game.survival().unwrap().breeding_trials(original).unwrap()[0];
-    assert_eq!(completed.harvest.unwrap().units, 1);
+    let expected = if abundant { 3 } else { 1 };
+    assert_eq!(completed.harvest.unwrap().units, expected);
+    assert_eq!(count(&game, Item::Wheat), expected);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .observed_line(child)
+            .unwrap()
+            .largest_yield,
+        expected
+    );
     assert_eq!(completed.harvest.unwrap().conditions.moisture, 4);
     assert_eq!(
         game.survival()
@@ -886,6 +1052,14 @@ fn farm_table_breeds_without_paper_and_notebook_follows_real_field_trial_after_m
         Some(&[completed][..])
     );
     assert_eq!(game.survival().unwrap().breeding_trials(original), None);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .observed_line(child)
+            .unwrap()
+            .largest_yield,
+        expected
+    );
 }
 
 #[test]
@@ -9667,15 +9841,31 @@ fn cart_crafts_tows_and_preserves_cargo_across_a_save() {
         },
         &[],
     );
-    for _ in 0..32 {
-        game.step(
-            Motion {
-                forward: 1.0,
-                ..Motion::default()
-            },
-            &[],
-        );
+    let mut paved_snapshot = game.snapshot();
+    for z in 4..28 {
+        let (page, cell) = BlockPosition([7, 0, z]).split();
+        paved_snapshot.sections.get_mut(&page).unwrap()[cell.offset()] =
+            engine_core::content::PAVING_BRICKS;
     }
+    let mut road = Game::restore(paved_snapshot).unwrap();
+    for scenario in [&mut game, &mut road] {
+        for _ in 0..32 {
+            scenario.step(
+                Motion {
+                    forward: 1.0,
+                    ..Motion::default()
+                },
+                &[],
+            );
+        }
+    }
+    let unpaved_distance = get_pose(&game).1.0[2] - origin[2];
+    let paved_distance = get_pose(&road).1.0[2] - origin[2];
+    assert!(
+        paved_distance > unpaved_distance * 1.08,
+        "Loaded cart in 32 ticks: paved {paved_distance}, dirt {unpaved_distance}"
+    );
+    assert_eq!(road.survival().unwrap().towing_cart(), Some(id));
     aim_cart(&mut game);
     action(&mut game, toggle, "已停好木车");
     let (center, _, spin) = get_pose(&game).1;

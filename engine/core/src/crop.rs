@@ -225,6 +225,15 @@ impl SeedLine {
         }
     }
 
+    pub(crate) fn harvest_units(self, degraded: bool, fertilized: bool) -> u16 {
+        let base = if self.crop == CropKind::SugarCane {
+            2
+        } else {
+            1
+        };
+        base + u16::from(self.abundant && !degraded) + u16::from(fertilized)
+    }
+
     pub(crate) const fn is_plain_wheat(self) -> bool {
         matches!(self.crop, CropKind::Wheat)
             && self.selection == 0

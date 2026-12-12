@@ -161,6 +161,7 @@ struct Job {
 
 enum ModelLighting {
     Bed,
+    Workshop,
     Recessed { front: [i32; 3], emission: u8 },
 }
 
@@ -932,6 +933,7 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
         let vertices = &mut vertices[model.vertices];
         match model.lighting {
             ModelLighting::Bed => apply_bed_light(vertices, &levels, origin, model.cell),
+            ModelLighting::Workshop => apply_workshop_light(vertices, job, &levels),
             ModelLighting::Recessed { front, emission } => {
                 apply_recessed_light(vertices, job, &levels, model.cell, front, emission);
             }
@@ -1164,6 +1166,47 @@ fn face_shade(normal: [i32; 3]) -> f32 {
     }
 }
 
+// Most authored equipment faces lie inside the occupied cell. Sample each
+// quad on the air side, including parts that extend beyond the controller.
+fn apply_workshop_light(vertices: &mut [Vertex], job: &Job, levels: &[LightLevel]) {
+    use glam::Vec3;
+    let origin = Vec3::from(job.section.origin().0.map(|axis| axis as f32));
+    for face in vertices.chunks_exact_mut(6) {
+        let point = |index: usize| Vec3::from(face[index].position) - origin;
+        let normal = (point(1) - point(0))
+            .cross(point(2) - point(0))
+            .normalize_or_zero();
+        let center = (0..6).fold(Vec3::ZERO, |sum, index| sum + point(index)) / 6.0;
+        let sample = (center + normal * 0.001 + Vec3::splat(PADDING as f32))
+            .floor()
+            .as_uvec3()
+            .to_array();
+        let mut light = levels[Halo::linearize(sample) as usize];
+        if cell_at(&job.cells, sample)
+            .0
+            .is_some_and(lighting::blocks_light)
+        {
+            // Recesses may face a solid neighbor. Pick up the available
+            // daylight and block light at this part's exposed sides.
+            for side in HORIZONTAL_FACES.into_iter().chain([[0, 1, 0], [0, -1, 0]]) {
+                let outside = levels[Halo::linearize(offset_cell(sample, side)) as usize];
+                light = LightLevel::new(
+                    light.sky().max(outside.sky()),
+                    light.block().max(outside.block()),
+                );
+            }
+        }
+        let packed = pack_surface_light(
+            light,
+            u32::from(light.sky()) * 4,
+            u32::from(light.block()) * 4,
+        );
+        for vertex in face {
+            vertex.light_levels = packed;
+        }
+    }
+}
+
 fn apply_recessed_light(
     vertices: &mut [Vertex],
     job: &Job,
@@ -1353,6 +1396,7 @@ fn add_special_geometry(
                         origin[axis] + minimum[axis] as i32 - PADDING as i32
                     }));
                     let base = position.0.map(|coordinate| coordinate as f32);
+                    let first_vertex = vertices.len();
                     match special {
                         FIRE => {
                             if let Some(shape) = FireShape::from_neighbors(|side| {
@@ -1561,7 +1605,6 @@ fn add_special_geometry(
                             if state == content::WOODEN_WATER_VALVE {
                                 facing %= 2;
                             }
-                            let start = vertices.len();
                             vertices.extend(model.iter().map(|vertex| {
                                 let [mut x, mut y, z] = vertex.position;
                                 let upright_pipe = matches!(
@@ -1582,25 +1625,6 @@ fn add_special_geometry(
                                     ..*vertex
                                 }
                             }));
-                            if matches!(
-                                state,
-                                content::WOODEN_LOOM
-                                    | content::WOODEN_PRESS
-                                    | content::WOODEN_PRESS_FILTERED
-                                    | content::SEED_WINNOWER
-                            ) {
-                                // The hollow workstation's own cell blocks light for gameplay.
-                                // Its recessed faces receive light from the open working side.
-                                lit_models.push(LitModel {
-                                    vertices: start..vertices.len(),
-                                    cell: minimum,
-                                    lighting: ModelLighting::Recessed {
-                                        front: engine_core::HorizontalFacing::ALL[facing as usize]
-                                            .front(),
-                                        emission: 0,
-                                    },
-                                });
-                            }
                         }
                         content::CHICKEN_NEST | content::CHICKEN_NEST_WITH_EGG => {
                             static NEST: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -1855,6 +1879,19 @@ fn add_special_geometry(
                                 vertex.light_levels |= season;
                             }
                         }
+                    }
+                    if vertices.len() != first_vertex
+                        && lighting::blocks_light(special)
+                        && (content::oriented_farm_model(special).is_some()
+                            || engine_core::farmstead::breeding::is_controller(special)
+                            || engine_core::kitchen::is_kitchen(special)
+                            || content::is_stone_stove(special))
+                    {
+                        lit_models.push(LitModel {
+                            vertices: first_vertex..vertices.len(),
+                            cell: minimum,
+                            lighting: ModelLighting::Workshop,
+                        });
                     }
                 }
                 let liquid = state.and_then(FluidKind::at);

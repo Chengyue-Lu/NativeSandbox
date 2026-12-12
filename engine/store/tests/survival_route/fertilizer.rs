@@ -19,6 +19,8 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     let wheel = at(8, 4, 8);
     let valve = at(12, 4, 10);
     let soil = at(12, 1, 11);
+    let clear_valve = at(12, 4, 8);
+    let clear_soil = at(12, 1, 7);
     let advanced = at(14, 1, 12);
 
     let mut view = Game::stone_age_world(1122).snapshot();
@@ -56,6 +58,9 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     put(valve, WOODEN_WATER_VALVE_Z);
     put(at(12, 4, 11), WOODEN_SPRINKLER + 1);
     put(soil, DIRT);
+    put(clear_valve, WOODEN_WATER_VALVE_Z);
+    put(at(12, 4, 7), WOODEN_SPRINKLER + 3);
+    put(clear_soil, DIRT);
     put(advanced, engine_core::content::ADVANCED_WORKBENCH);
     for (offset, state) in WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(offset).unwrap(), state);
@@ -69,6 +74,7 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
         (Item::FertilizerVat, 1),
         (Item::WoodenWaterTank, 2),
         (Item::Hoe, 1),
+        (Item::Seeds, 2),
     ] {
         game.step(
             Motion::default(),
@@ -150,9 +156,13 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
         Some(vat)
     );
 
-    aim_at(&mut game, soil.0);
-    let hoe = slot(&game, Item::Hoe);
-    action(&mut game, SurvivalAction::Till(hoe), "Soil tilled");
+    for field in [soil, clear_soil] {
+        aim_at(&mut game, field.0);
+        let hoe = slot(&game, Item::Hoe);
+        action(&mut game, SurvivalAction::Till(hoe), "Soil tilled");
+        let seed = slot(&game, Item::Seeds);
+        action(&mut game, SurvivalAction::Sow(seed), "Seeds planted");
+    }
     aim_at(&mut game, valve.0);
     action(&mut game, SurvivalAction::Load(BAG_SIZE - 1), "水阀已打开");
     let mut snapshot = game.snapshot();
@@ -193,6 +203,54 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     assert_eq!(mode.fertilizer_amount(vat), Some(before));
     advance(&mut reopened, 20);
     assert!(reopened.survival().unwrap().fertilizer_amount(vat).unwrap() < before);
+    aim_at(&mut reopened, clear_valve.0);
+    action(
+        &mut reopened,
+        SurvivalAction::Load(BAG_SIZE - 1),
+        "水阀已打开",
+    );
+    for expected in ["支路母液比例 10%", "支路母液比例 20%"] {
+        let mut snapshot = reopened.snapshot();
+        snapshot.player.crouched = true;
+        reopened = Game::restore(snapshot).unwrap();
+        aim_at(&mut reopened, valve.0);
+        let outcomes = reopened
+            .step(
+                Motion {
+                    sneak: true,
+                    ..Motion::default()
+                },
+                &[Action::Survival(SurvivalAction::Load(BAG_SIZE - 1))],
+            )
+            .outcomes;
+        assert_eq!(outcomes, [Outcome::SurvivalMessage(expected)]);
+    }
+    advance(&mut reopened, 3800);
+    let mode = reopened.survival().unwrap();
+    assert_eq!(mode.fertilizer_ratio(clear_valve), 0);
+    let (dose, maximum) = mode.fertilizer_dose(soil);
+    assert_eq!(dose, maximum);
+    assert_eq!(mode.fertilizer_dose(clear_soil).0, 0);
+    let moisture = |at| {
+        reopened
+            .world()
+            .block(at)
+            .and_then(engine_core::content::farmland_moisture)
+    };
+    assert_eq!(moisture(soil), moisture(clear_soil));
+    assert!(moisture(soil).is_some_and(|level| level >= 6));
+    for (field, harvest) in [(clear_soil, 1), (soil, 2)] {
+        let crop = field.checked_offset([0, 1, 0]).unwrap();
+        let wheat = count(&reopened, Item::Wheat);
+        let seeds = count(&reopened, Item::Seeds);
+        gather(&mut reopened, crop.0, RIPE_CROP, Item::Wheat, None);
+        collect_ground(&mut reopened, crop.0, Item::Seeds, seeds);
+        assert_eq!(count(&reopened, Item::Wheat) - wheat, harvest);
+        assert_eq!(count(&reopened, Item::Seeds) - seeds, 2);
+    }
+    println!(
+        "Same seed and soil moisture: clear water gave 1 wheat/2 seeds, full dose 2 wheat/2 seeds"
+    );
 
     use engine_core::brickwork::BrickKind;
     let rules = engine_core::guide::entries(true, None);

@@ -26,6 +26,7 @@ const STOP_SPEED: f32 = 0.003;
 const GROUND_PROBE: f32 = 0.015;
 const FRICTION_PROBE: f32 = 0.500001;
 const STEP_HEIGHT: f32 = 0.6;
+pub(crate) const PAVING_SPEED: f32 = 1.10;
 
 #[derive(Default)]
 pub(crate) struct Movement {
@@ -138,14 +139,20 @@ impl Player {
             );
             return Movement::default();
         }
+        let support = on_ground.then(|| self.supporting_block(world)).flatten();
         let speed = match fluid {
             Some(FluidKind::Water) => unreachable!(),
             Some(FluidKind::Lava) => 1.1,
             None if self.crouched => 1.35,
             None if sprint => 5.5,
+            None if !jumped
+                && support.is_some_and(|(_, state)| state == crate::content::PAVING_BRICKS) =>
+            {
+                4.2 * PAVING_SPEED
+            }
             None => 4.2,
         } * travel;
-        let on_ice = on_ground && self.standing_on_ice(world);
+        let on_ice = self.ice_contact(world, support);
         self.ice_inertia = fluid.is_none() && (on_ice || self.ice_inertia);
         if self.ice_inertia
             && self
@@ -492,17 +499,25 @@ impl Player {
             .map(|(_, contact)| contact)
     }
 
+    #[cfg(test)]
     fn standing_on_ice(self, world: &World<DenseSection>) -> bool {
-        self.supporting_block(world)
-            .is_some_and(|(position, contact)| {
-                let [x, y, z] = position.0;
-                let friction_y = (self.feet[1] - FRICTION_PROBE).floor() as i32;
-                if friction_y == y {
-                    contact == ICE
-                } else {
-                    world.block(BlockPosition([x, friction_y, z])) == Some(ICE)
-                }
-            })
+        self.ice_contact(world, self.supporting_block(world))
+    }
+
+    fn ice_contact(
+        self,
+        world: &World<DenseSection>,
+        support: Option<(BlockPosition, BlockState)>,
+    ) -> bool {
+        support.is_some_and(|(position, contact)| {
+            let [x, y, z] = position.0;
+            let friction_y = (self.feet[1] - FRICTION_PROBE).floor() as i32;
+            if friction_y == y {
+                contact == ICE
+            } else {
+                world.block(BlockPosition([x, friction_y, z])) == Some(ICE)
+            }
+        })
     }
 
     fn move_axis(&mut self, world: &World<DenseSection>, axis: usize, distance: f32) -> bool {
@@ -1191,6 +1206,39 @@ mod tests {
             ..Game::runtime_lab().player()
         };
         (world, player)
+    }
+
+    #[test]
+    fn paving_boosts_normal_walking_on_level_ground() {
+        let (stone, start) = step_course(&[]);
+        let paved = (3..12)
+            .map(|x| ([x, 0, 6], crate::content::PAVING_BRICKS))
+            .collect::<Vec<_>>();
+        let (road, _) = step_course(&paved);
+        let distance = |world, sprint, sneak| {
+            let mut player = start;
+            for _ in 0..20 {
+                player.advance(
+                    Motion {
+                        forward: 1.0,
+                        sprint,
+                        sneak,
+                        ..Motion::default()
+                    },
+                    world,
+                );
+            }
+            player.feet[0] - start.feet[0]
+        };
+        let normal = distance(&stone, false, false);
+        let fast = distance(&road, false, false);
+        assert!((fast / normal - PAVING_SPEED).abs() < 0.0001);
+        for (sprint, sneak) in [(true, false), (false, true)] {
+            assert_eq!(
+                distance(&stone, sprint, sneak),
+                distance(&road, sprint, sneak)
+            );
+        }
     }
 
     #[test]

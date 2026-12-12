@@ -319,6 +319,8 @@ pub struct BenchWork {
     pub elapsed: u16,
     #[serde(default, skip_serializing_if = "zero_drive")]
     power_remainder: u8,
+    #[serde(default, skip_serializing_if = "is_false")]
+    assisted: bool,
     #[serde(default, skip_serializing_if = "no_mill_water_credit")]
     mill_water_credit: u16,
     #[serde(default, alias = "empty_cups")]
@@ -502,6 +504,7 @@ impl BenchWork {
             completed: 0,
             elapsed: 0,
             power_remainder: 0,
+            assisted: false,
             mill_water_credit: 0,
             byproduct_count: 0,
             cup_return,
@@ -519,6 +522,33 @@ impl BenchWork {
             loom: matches!(station, CraftingStation::Loom(_)),
             press_filter,
         })
+    }
+
+    pub(crate) fn accepts_assistance(&self) -> bool {
+        self.advanced
+            && self.remaining != 0
+            && matches!(
+                self.result.item,
+                Item::Lumber
+                    | Item::Stick
+                    | Item::WoodenWheelHub
+                    | Item::ShortAxle
+                    | Item::WoodenWaterwheel
+                    | Item::WaterMill
+            )
+    }
+
+    /// Report an assisted item only after a completed unit of work. A broken
+    /// shaft may leave part of that unit to be finished by hand.
+    pub(crate) fn tick_advanced(&mut self, drive: u8, food: &mut FoodBook) -> bool {
+        let completed = self.completed;
+        self.tick_with_food(food);
+        if self.completed == completed && drive != 0 && self.accepts_assistance() {
+            let elapsed = self.elapsed;
+            self.tick_powered(drive, food);
+            self.assisted |= self.elapsed != elapsed;
+        }
+        self.completed != completed && std::mem::take(&mut self.assisted)
     }
 
     pub(crate) fn tick_powered(&mut self, drive: u8, food: &mut FoodBook) {
@@ -685,6 +715,7 @@ impl BenchWork {
         self.remaining = 0;
         self.elapsed = 0;
         self.mill_water_credit = 0;
+        self.assisted = false;
         self.inputs.take_inputs()
     }
 
@@ -971,6 +1002,7 @@ impl BenchWork {
             } else {
                 self.mill_water_credit == 0
             }
+            && (!self.assisted || self.accepts_assistance())
             && self.power_remainder < crate::farmstead::RATED_WHEEL_FLOW
             && (self.remaining == 0 || self.retired_recipe() || self.matches_saved_recipe())
     }
@@ -1736,7 +1768,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             } else if rule.output.item == Item::CottonThread {
                 "一份棉絮纺成一股棉线。纺锭保留，完工耗一点耐久。"
             } else if rule.output.item == Item::WoolYarn {
-                "用同一把纺锭处理羊毛，完工耗一点耐久。羊毛可以从木架分解或给成羊剪毛获得。"
+                "用同一把纺锭处理羊毛，完工耗一点耐久。剪毛或屠宰有毛成羊可得羊毛。"
             } else if rule.output.item == Item::WoolCoat {
                 "穿到胸部装备位后，体感温度提高 4°C。"
             } else if rule.output.item == Item::DurableWaterskin {

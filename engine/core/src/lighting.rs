@@ -68,6 +68,10 @@ fn opacity(state: BlockState) -> u8 {
         | SNOW
         | content::FARM_TABLE
         | content::STONE_MORTAR
+        | content::DRYING_RACK
+        | content::WOODEN_WATERWHEEL..=content::SHORT_AXLE_Z
+        | content::WOODEN_FLUME..=content::WOODEN_SPRINKLER_WEST
+        | content::WIDE_WATER_PIPE..=content::WOODEN_WATER_JUNCTION_WEST
         | content::SIEVE_FRAME
         | content::SIEVE
         | content::WOODEN_BELLOWS..=content::WOODEN_BELLOWS_WEST => 0,

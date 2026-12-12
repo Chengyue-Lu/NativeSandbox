@@ -29,7 +29,7 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "把储粮柜放在平整的实心顶面。",
                 steps: "在工作台手制储粮柜，右键打开。有顶处便于以后添置仓具。",
                 frame: TaskFrame::Main,
-                proof: Proof::Guidance,
+                proof: Proof::CabinetPlaced,
                 items: &[Item::GrainCabinet, Item::Lumber],
             },
             Card {
@@ -167,7 +167,7 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "从高级工作台制作轮毂、木水轮和短轴。",
                 steps: "先做轮毂，再用它做轮体。备好短轴，按图鉴确认轴向和轮缘占位。",
                 frame: TaskFrame::Main,
-                proof: Proof::Guidance,
+                proof: Proof::WheelParts,
                 items: &[
                     Item::ShortAxle,
                     Item::WoodenWheelHub,
@@ -181,7 +181,7 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "九格轮下缘接有方向的流水，并开始转动。",
                 steps: "留出三格高、三格宽的轮面。看轮在转动，再对准轮体查当前状态。",
                 frame: TaskFrame::Main,
-                proof: Proof::Guidance,
+                proof: Proof::TurningWheel,
                 items: &[Item::WoodenWaterwheel, Item::ShortAxle],
             },
             Card {
@@ -190,7 +190,7 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "水轮经短轴给一台相邻工位实际供力。",
                 steps: "把轮心、短轴和负载沿一条水平轴线连接。每只轮直接带一台机器。工位详情里确认来力。",
                 frame: TaskFrame::Main,
-                proof: Proof::Guidance,
+                proof: Proof::DrivenLoad,
                 items: &[
                     Item::ShortAxle,
                     Item::WoodenWaterwheel,
@@ -208,6 +208,7 @@ pub(super) const GROUPS: &[Group] = &[
                 items: &[
                     Item::WaterMill,
                     Item::WoodTimberMachine,
+                    Item::WaterMixer,
                     Item::WoodenWaterwheel,
                     Item::ShortAxle,
                 ],
@@ -218,7 +219,7 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "水轮经短轴驱动石磨，领取磨出的粗麦粉。",
                 steps: "投入小麦，待加工完后取粉。粗粉可去火堆烤成麦饼。轮停后在制工单保留。",
                 frame: TaskFrame::Side,
-                proof: Proof::Guidance,
+                proof: Proof::MilledFlour,
                 items: &[Item::WaterMill, Item::Wheat, Item::CoarseFlour],
             },
             Card {
@@ -255,9 +256,9 @@ pub(super) const GROUPS: &[Group] = &[
                 id: NodeId::WorkPowered,
                 title: "给高级工作台接助力",
                 condition: "轮带台面完成一件受支持的木作订单。",
-                steps: "让短轴和台面的动力位对齐，再下一份受助力的工单。可以比较同一工单在手作和水轮助力下所用的时间。",
+                steps: "短轴对准台面动力位，制作一根短轴或一只轮毂。满速助力时工时减半，断轴后按手工速度继续。",
                 frame: TaskFrame::Side,
-                proof: Proof::Guidance,
+                proof: Proof::AssistedWork,
                 items: &[Item::AdvancedWorkbench, Item::ShortAxle],
             },
             Card {
@@ -301,7 +302,7 @@ pub(super) const GROUPS: &[Group] = &[
                 id: NodeId::Road,
                 title: "铺一截常走的砖路",
                 condition: "铺好至少两格相连的同高路面。",
-                steps: "清掉地面杂物，对地面顶面铺砖。砖与原地面等高，可推车经过。",
+                steps: "清掉地面杂物，对准地面顶面铺砖。砖路与原地面等高，平地步行和拖车速度提高 10%。",
                 frame: TaskFrame::Side,
                 proof: Proof::Road,
                 items: &[Item::PavingBrick, Item::WoodenCart],
@@ -314,10 +315,10 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::Tank,
                 title: "搭高位蓄水箱",
-                condition: "给第一支喷灌预留足够水头。",
+                condition: "放下一只木水箱，为第一支喷灌预留高度。",
                 steps: "先看田面和来水高差。把水箱接到有水的木槽或提水轮，箱内水位须高过喷口到能出水。",
                 frame: TaskFrame::Main,
-                proof: Proof::Guidance,
+                proof: Proof::TankPlaced,
                 items: &[Item::WoodenWaterTank, Item::WoodenFlume],
             },
             Card {
@@ -326,7 +327,7 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "高岸水沿木槽持续到达水箱。",
                 steps: "从高岸架同向木槽，逐段等高或降一格。末段朝箱，从高处或同高接入。",
                 frame: TaskFrame::Side,
-                proof: Proof::Guidance,
+                proof: Proof::GravityFill,
                 items: &[Item::WoodenFlume, Item::WoodenWaterTank],
             },
             Card {
@@ -335,7 +336,7 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "转动的带斗轮把低处的水送到高位槽和水箱。",
                 steps: "平岸可把提水斗装上水轮，从上缘接木槽。同一个轮用来提水时，拆开原有的机器负载。",
                 frame: TaskFrame::Side,
-                proof: Proof::Guidance,
+                proof: Proof::LiftedFill,
                 items: &[
                     Item::WaterwheelBuckets,
                     Item::WoodenWaterwheel,
@@ -348,7 +349,7 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "水箱稳定获得高位引水或轮上提水。",
                 steps: "任选一种来水方式，确认末段能接入水箱。查看进水状态和箱内水位，再布置田头阀。",
                 frame: TaskFrame::Main,
-                proof: Proof::Guidance,
+                proof: Proof::WaterSupply,
                 items: &[
                     Item::WoodenWaterTank,
                     Item::WoodenFlume,
@@ -628,7 +629,7 @@ pub(super) const GROUPS: &[Group] = &[
                 id: NodeId::WoolCoat,
                 title: "穿上羊毛外衣",
                 condition: "穿戴羊毛外衣以减少寒冷影响。",
-                steps: "用石刀给已驯养的成羊剪毛，也可从屠宰分解取羊毛。纺织后裁成外衣，穿在胸部装备位。",
+                steps: "用石刀给驯养成羊剪毛。纺线织布后缝成外衣，装备到胸部。",
                 frame: TaskFrame::Side,
                 proof: Proof::WoolCoat,
                 items: &[
@@ -714,7 +715,7 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "备齐可用于扩建的普通砖和高温砖。",
                 steps: "原营地的小窑仍可用。查干坯、木柴和木炭对应的烧法，先准备建炉用砖。",
                 frame: TaskFrame::Main,
-                proof: Proof::Guidance,
+                proof: Proof::SmallKilnBricks,
                 items: &[
                     Item::KilnCore,
                     Item::DryBrick,
@@ -847,7 +848,7 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "取得一副能装四腔的石模。",
                 steps: "在工作台竖排整石与石凿。把做好的整模放在有支撑的台面。",
                 frame: TaskFrame::Side,
-                proof: Proof::Guidance,
+                proof: Proof::MoldCarved,
                 items: &[Item::BrickMold, Item::StoneChisel],
             },
             Card {
@@ -872,10 +873,10 @@ pub(super) const GROUPS: &[Group] = &[
                 id: NodeId::Dryer,
                 title: "搭一座低温烘干炉",
                 condition: "普通砖炉壳齐全，炉芯可接收整副湿模。",
-                steps: "按炉芯图鉴砌普通砖炉壳。放入湿模、原木及引火料，点火后等待冷却。",
+                steps: "整副湿模与柴火入炉。可把风嘴贴到炉芯同层侧墙，背后用短轴接水轮。达温后供风可加快干燥。",
                 frame: TaskFrame::Side,
                 proof: Proof::Dryer,
-                items: &[Item::BrickDryerCore, Item::BrickMold],
+                items: &[Item::BrickDryerCore, Item::BrickMold, Item::WoodenBellows],
             },
         ],
     },
@@ -888,7 +889,7 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "在世界里用石镐实际采出一次铁矿石。",
                 steps: "沿裸露岩面和浅洞找铁矿。需要时可用 M 标记露头或留一份矿样。",
                 frame: TaskFrame::Side,
-                proof: Proof::Guidance,
+                proof: Proof::IronSample,
                 items: &[Item::IronOre, Item::StonePick],
             },
             Card {

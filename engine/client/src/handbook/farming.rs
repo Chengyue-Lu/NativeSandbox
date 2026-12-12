@@ -35,7 +35,19 @@ struct Card {
 #[derive(Clone, Copy)]
 enum Proof {
     GrainTransfer,
-    Guidance,
+    CabinetPlaced,
+    WheelParts,
+    TurningWheel,
+    DrivenLoad,
+    MilledFlour,
+    AssistedWork,
+    TankPlaced,
+    GravityFill,
+    LiftedFill,
+    WaterSupply,
+    SmallKilnBricks,
+    MoldCarved,
+    IronSample,
     Harvest,
     Scythe,
     WheatSheaf,
@@ -214,7 +226,7 @@ fn graduation_cards() -> impl Iterator<Item = &'static Card> {
 
 pub(super) fn graduation_progress(progress: &StoneAgeProgress) -> (usize, usize) {
     graduation_cards().fold((0, 0), |(done, total), card| {
-        let achieved = status(card.proof, progress) == Some(true);
+        let achieved = status(card.proof, progress);
         (done + usize::from(achieved), total + 1)
     })
 }
@@ -297,74 +309,94 @@ fn guide_button(layout: &Layout, tab: Tab) -> Rect {
     ]
 }
 
-fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
+fn status(proof: Proof, progress: &StoneAgeProgress) -> bool {
     match proof {
-        Proof::Guidance => None,
-        Proof::GrainTransfer => Some(progress.first_grain_transfer),
-        Proof::Harvest => Some(progress.first_harvest.is_some()),
-        Proof::Scythe => Some(progress.first_scythe_harvest.is_some()),
-        Proof::WheatSheaf => Some(progress.first_wheat_sheaf.is_some()),
-        Proof::Thresh => Some(progress.first_wheat_threshed.is_some()),
-        Proof::WinnowedSeeds => Some(progress.first_seed_winnowed.is_some()),
-        Proof::Parents => Some(progress.first_crossbreeding.is_some()),
-        Proof::FieldTrial => Some(progress.first_recorded_trial.is_some()),
-        Proof::FiberPaper => Some(progress.first_fiber_paper.is_some()),
-        Proof::CottonThread => Some(progress.first_cotton_thread.is_some()),
-        Proof::WovenCloth => Some(progress.first_woven_cloth.is_some()),
-        Proof::InstalledFilter => Some(progress.first_installed_filter.is_some()),
-        Proof::CaneJuice => Some(progress.first_cane_juice.is_some()),
-        Proof::RawSugar => Some(progress.first_raw_sugar.is_some()),
-        Proof::PeanutOil => Some(progress.first_peanut_oil.is_some()),
-        Proof::Sow => Some(progress.first_sown.is_some()),
-        Proof::Stock => Some(progress.first_grain_storage.is_some()),
-        Proof::JarStorage => Some(progress.first_grain_jar_storage.is_some()),
-        Proof::FiredGrainJar => Some(progress.first_fired_grain_jar.is_some()),
-        Proof::BakedBread => Some(progress.first_baked_bread.is_some()),
-        Proof::BakedPastry => Some(progress.first_baked_pastry.is_some()),
-        Proof::PlacedCart => Some(progress.first_cart_placed.is_some()),
-        Proof::HauledCart => Some(progress.first_cart_hauled.is_some()),
-        Proof::Bench => Some(progress.first_advanced_workbench.is_some()),
-        Proof::Power => Some(progress.first_powered_product.is_some()),
-        Proof::Timber => Some(progress.first_timber_product.is_some()),
-        Proof::SiftedFlour => Some(progress.first_sifted_flour.is_some()),
-        Proof::WetMill => Some(progress.first_wet_mill.is_some()),
-        Proof::Irrigation => Some(progress.first_sprinkler_delivery.is_some()),
-        Proof::IrrigationZones => Some(progress.first_irrigation_zones.is_some()),
-        Proof::PlumbedTrough => Some(progress.first_plumbed_trough.is_some()),
-        Proof::WorkingDam => Some(progress.first_operating_dam.is_some()),
-        Proof::Tailwater => Some(progress.first_used_tailwater.is_some()),
-        Proof::MotherLiquid => Some(progress.first_fertilizer_vat.is_some()),
-        Proof::FertilizedSoil => Some(progress.first_fertilized_soil.is_some()),
-        Proof::WarmCrop => Some(progress.first_warmed_crop.is_some()),
-        Proof::BrickPit => Some(progress.first_brick_charcoal_pit.is_some()),
-        Proof::LargeCharcoal => Some(progress.first_large_charcoal.is_some()),
-        Proof::Stove => Some(progress.first_stove_job.is_some()),
-        Proof::Waterskin => Some(progress.drank_from_waterskin),
-        Proof::DurableWaterskin => Some(progress.drank_from_durable_waterskin),
-        Proof::WoolCoat => Some(progress.wore_wool_coat),
-        Proof::Manure => Some(progress.first_manure.is_some()),
-        Proof::LargeKiln => Some(progress.first_large_kiln.is_some()),
-        Proof::LargeKilnBricks => Some(progress.first_large_kiln_bricks.is_some()),
-        Proof::AssistedKilnBatch => Some(progress.first_assisted_kiln_batch.is_some()),
-        Proof::Kitchen => Some(progress.first_kitchen_table.is_some()),
-        Proof::Meal => Some(progress.first_homestyle_meal.is_some()),
-        Proof::DriedFood => Some(progress.first_dried_food.is_some()),
-        Proof::Cellar => Some(progress.first_cellar_shelf.is_some()),
-        Proof::WorkshopShelter => Some(progress.first_workshop_shelter.is_some()),
-        Proof::AnimalOil => Some(progress.first_rendered_animal_oil.is_some()),
-        Proof::OilLamp => Some(progress.first_lit_oil_lamp.is_some()),
-        Proof::PavingBricks => Some(progress.first_paving_bricks.is_some()),
-        Proof::Road => Some(progress.first_paved_road.is_some()),
-        Proof::MixedBrickMud => Some(progress.first_mixed_brick_mud.is_some()),
-        Proof::CoalWaymarker => Some(progress.first_coal_waymarker.is_some()),
-        Proof::MortaredWall => Some(progress.first_mortared_wall.is_some()),
-        Proof::CopperWoodwork => Some(progress.first_copper_woodwork.is_some()),
-        Proof::FilledMold => Some(progress.first_filled_brick_mold.is_some()),
-        Proof::Dryer => Some(progress.first_brick_dryer.is_some()),
-        Proof::Demold => Some(progress.first_demolded_bricks.is_some()),
-        Proof::CellarFood => Some(progress.first_cellar_food.is_some()),
-        Proof::MealBox => Some(progress.first_packed_meal),
-        Proof::Cheese => Some(progress.first_fresh_cheese.is_some()),
+        Proof::CabinetPlaced => progress.first_grain_cabinet.is_some(),
+        Proof::WheelParts => {
+            progress.first_wheel_hub.is_some()
+                && progress.first_wheel_built.is_some()
+                && progress.first_axle_built.is_some()
+        }
+        Proof::TurningWheel => progress.first_turning_wheel.is_some(),
+        Proof::DrivenLoad => progress.first_driven_load.is_some(),
+        Proof::MilledFlour => progress.first_milled_flour.is_some(),
+        Proof::AssistedWork => progress.first_assisted_work.is_some(),
+        Proof::TankPlaced => progress.first_water_tank.is_some(),
+        Proof::GravityFill => progress.first_gravity_fill.is_some(),
+        Proof::LiftedFill => progress.first_lifted_fill.is_some(),
+        Proof::WaterSupply => {
+            progress.first_gravity_fill.is_some() || progress.first_lifted_fill.is_some()
+        }
+        Proof::SmallKilnBricks => {
+            progress.first_small_kiln_bricks.is_some() && progress.first_refractory_bricks.is_some()
+        }
+        Proof::MoldCarved => progress.first_mold_carved.is_some(),
+        Proof::IronSample => progress.first_iron_sample.is_some(),
+        Proof::GrainTransfer => progress.first_grain_transfer,
+        Proof::Harvest => progress.first_harvest.is_some(),
+        Proof::Scythe => progress.first_scythe_harvest.is_some(),
+        Proof::WheatSheaf => progress.first_wheat_sheaf.is_some(),
+        Proof::Thresh => progress.first_wheat_threshed.is_some(),
+        Proof::WinnowedSeeds => progress.first_seed_winnowed.is_some(),
+        Proof::Parents => progress.first_crossbreeding.is_some(),
+        Proof::FieldTrial => progress.first_recorded_trial.is_some(),
+        Proof::FiberPaper => progress.first_fiber_paper.is_some(),
+        Proof::CottonThread => progress.first_cotton_thread.is_some(),
+        Proof::WovenCloth => progress.first_woven_cloth.is_some(),
+        Proof::InstalledFilter => progress.first_installed_filter.is_some(),
+        Proof::CaneJuice => progress.first_cane_juice.is_some(),
+        Proof::RawSugar => progress.first_raw_sugar.is_some(),
+        Proof::PeanutOil => progress.first_peanut_oil.is_some(),
+        Proof::Sow => progress.first_sown.is_some(),
+        Proof::Stock => progress.first_grain_storage.is_some(),
+        Proof::JarStorage => progress.first_grain_jar_storage.is_some(),
+        Proof::FiredGrainJar => progress.first_fired_grain_jar.is_some(),
+        Proof::BakedBread => progress.first_baked_bread.is_some(),
+        Proof::BakedPastry => progress.first_baked_pastry.is_some(),
+        Proof::PlacedCart => progress.first_cart_placed.is_some(),
+        Proof::HauledCart => progress.first_cart_hauled.is_some(),
+        Proof::Bench => progress.first_advanced_workbench.is_some(),
+        Proof::Power => progress.first_powered_product.is_some(),
+        Proof::Timber => progress.first_timber_product.is_some(),
+        Proof::SiftedFlour => progress.first_sifted_flour.is_some(),
+        Proof::WetMill => progress.first_wet_mill.is_some(),
+        Proof::Irrigation => progress.first_sprinkler_delivery.is_some(),
+        Proof::IrrigationZones => progress.first_irrigation_zones.is_some(),
+        Proof::PlumbedTrough => progress.first_plumbed_trough.is_some(),
+        Proof::WorkingDam => progress.first_operating_dam.is_some(),
+        Proof::Tailwater => progress.first_used_tailwater.is_some(),
+        Proof::MotherLiquid => progress.first_fertilizer_vat.is_some(),
+        Proof::FertilizedSoil => progress.first_fertilized_soil.is_some(),
+        Proof::WarmCrop => progress.first_warmed_crop.is_some(),
+        Proof::BrickPit => progress.first_brick_charcoal_pit.is_some(),
+        Proof::LargeCharcoal => progress.first_large_charcoal.is_some(),
+        Proof::Stove => progress.first_stove_job.is_some(),
+        Proof::Waterskin => progress.drank_from_waterskin,
+        Proof::DurableWaterskin => progress.drank_from_durable_waterskin,
+        Proof::WoolCoat => progress.wore_wool_coat,
+        Proof::Manure => progress.first_manure.is_some(),
+        Proof::LargeKiln => progress.first_large_kiln.is_some(),
+        Proof::LargeKilnBricks => progress.first_large_kiln_bricks.is_some(),
+        Proof::AssistedKilnBatch => progress.first_assisted_kiln_batch.is_some(),
+        Proof::Kitchen => progress.first_kitchen_table.is_some(),
+        Proof::Meal => progress.first_homestyle_meal.is_some(),
+        Proof::DriedFood => progress.first_dried_food.is_some(),
+        Proof::Cellar => progress.first_cellar_shelf.is_some(),
+        Proof::WorkshopShelter => progress.first_workshop_shelter.is_some(),
+        Proof::AnimalOil => progress.first_rendered_animal_oil.is_some(),
+        Proof::OilLamp => progress.first_lit_oil_lamp.is_some(),
+        Proof::PavingBricks => progress.first_paving_bricks.is_some(),
+        Proof::Road => progress.first_paved_road.is_some(),
+        Proof::MixedBrickMud => progress.first_mixed_brick_mud.is_some(),
+        Proof::CoalWaymarker => progress.first_coal_waymarker.is_some(),
+        Proof::MortaredWall => progress.first_mortared_wall.is_some(),
+        Proof::CopperWoodwork => progress.first_copper_woodwork.is_some(),
+        Proof::FilledMold => progress.first_filled_brick_mold.is_some(),
+        Proof::Dryer => progress.first_brick_dryer.is_some(),
+        Proof::Demold => progress.first_demolded_bricks.is_some(),
+        Proof::CellarFood => progress.first_cellar_food.is_some(),
+        Proof::MealBox => progress.first_packed_meal,
+        Proof::Cheese => progress.first_fresh_cheese.is_some(),
     }
 }
 
@@ -385,7 +417,7 @@ pub(super) fn draw(
             canvas,
             layout.graduation(index),
             card.title,
-            status(card.proof, progress) == Some(true),
+            status(card.proof, progress),
         );
     }
     let [x, y, _, _] = layout.board;
@@ -414,7 +446,7 @@ pub(super) fn draw(
             map::node(card.id),
             card.frame,
             hover == Some(card.id),
-            status(card.proof, progress) == Some(true),
+            status(card.proof, progress),
         );
     }
     draw_node(
@@ -616,11 +648,10 @@ fn draw_detail(
     canvas.text(left, y + 29.0 * s, card.title, TEXT);
     canvas.scale = s;
     canvas.rect(left, y + 49.0 * s, width, s, theme::LINE);
-    let (status, tint) = match status(card.proof, progress) {
-        None if matches!(card.proof, Proof::Guidance) => ("按指引操作", MUTED),
-        None => ("玩法待接入", MUTED),
-        Some(true) => ("已完成", theme::COMPLETE),
-        Some(false) => ("待完成", MUTED),
+    let (status, tint) = if status(card.proof, progress) {
+        ("已完成", theme::COMPLETE)
+    } else {
+        ("待完成", MUTED)
     };
     canvas.text(left, y + 64.0 * s, "完成条件", ACTIVE);
     canvas.text(
@@ -939,18 +970,18 @@ mod tests {
                 Some(Item::RawCompost)
             );
         }
-        assert_eq!(status(Proof::MotherLiquid, &progress), Some(false));
+        assert!(!status(Proof::MotherLiquid, &progress));
         progress.first_fertilizer_vat = Some(engine_core::BlockPosition([1, 2, 3]));
-        assert_eq!(status(Proof::MotherLiquid, &progress), Some(true));
-        assert_eq!(status(Proof::FertilizedSoil, &progress), Some(false));
+        assert!(status(Proof::MotherLiquid, &progress));
+        assert!(!status(Proof::FertilizedSoil, &progress));
     }
 
     #[test]
     fn only_the_machine_output_marks_the_timber_card_complete() {
         let mut progress = StoneAgeProgress::default();
         progress.first_powered_product = Some(engine_core::BlockPosition([1, 2, 3]));
-        assert_eq!(status(Proof::Timber, &progress), Some(false));
+        assert!(!status(Proof::Timber, &progress));
         progress.first_timber_product = Some(engine_core::BlockPosition([4, 2, 3]));
-        assert_eq!(status(Proof::Timber, &progress), Some(true));
+        assert!(status(Proof::Timber, &progress));
     }
 }

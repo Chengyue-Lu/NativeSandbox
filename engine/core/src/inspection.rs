@@ -533,6 +533,20 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             "水阀已打开"
         });
     }
+    if content::is_advanced_workbench(state)
+        && let Some(mode) = mode
+    {
+        let active = mode.workbench(at);
+        if active.is_some_and(|work| work.accepts_assistance()) {
+            view.text(if mode.farm_powered(game.world(), at) {
+                "水轮助力加工中"
+            } else {
+                "手工加工中，可接水轮助力"
+            });
+        } else if expanded {
+            view.text("木作工单可用短轴连接水轮");
+        }
+    }
     if let Some(load) = if content::is_water_mill(state)
         || content::is_water_thresher(state)
         || content::is_seed_winnower(state)

@@ -274,7 +274,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::one(Product, Item::Manure, 1),
         ],
     );
-    manure.note = "在闭合圈舍放一个集肥托盘，动物实际获得水与饲料后累积，每四只·分钟产一份圈肥，存满八份后暂停。空手右键收取，圈肥可入堆肥箱。";
+    manure.note = "托盘放在闭合圈舍里。供足食水时，每只动物每分钟积一点，四点产一份圈肥，存满八份后暂停。空手右键收取。";
     entries.push(manure);
 
     let mut leather = Entry::from_rule(
