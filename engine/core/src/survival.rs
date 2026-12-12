@@ -12,6 +12,7 @@ use crate::{
     SEED_BAG_SLOTS, Season, SectionPosition, SeedLine, SleepHours, SleepSession, SlotAction,
     SmelterModule, SmeltingRules, SoundCue, StatusKind, TerrainEdit, TerrainPreview,
     TerrainSurface, WORLD_DAY_TICKS, Weather, WeatherKind, World, WorldSound,
+    brickwork::{Dryer, Mold, MoldBatch},
     camp::{
         CampCompletion, CampRackDisplay, CampTransfer, CampVapor, Campfire, CampfireView,
         PlacedJar, WaterPortions,
@@ -540,6 +541,12 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_large_kiln_bricks: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_filled_brick_mold: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_brick_dryer: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_demolded_bricks: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_refractory_bricks: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_saved_seed: Option<BlockPosition>,
@@ -814,6 +821,10 @@ pub struct Survival {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     charcoal_pits: Vec<CharcoalPit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    brick_molds: Vec<Mold>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    brick_dryers: Vec<Dryer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     campfires: Vec<Campfire>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     jars: Vec<PlacedJar>,
@@ -901,6 +912,8 @@ impl Survival {
             drying_batches: Vec::new(),
             kilns: Vec::new(),
             charcoal_pits: Vec::new(),
+            brick_molds: Vec::new(),
+            brick_dryers: Vec::new(),
             campfires: Vec::new(),
             jars: Vec::new(),
             raw_drinks: 0,
@@ -1212,6 +1225,235 @@ impl Survival {
         }
     }
 
+    fn mold_index(&self, at: BlockPosition) -> Result<usize, usize> {
+        self.brick_molds
+            .binary_search_by_key(&at, |mold| mold.position)
+    }
+
+    pub fn mold_batch(&self, at: BlockPosition) -> Option<MoldBatch> {
+        self.mold_index(at)
+            .ok()
+            .map(|index| self.brick_molds[index].batch)
+    }
+
+    fn dryer_index(&self, at: BlockPosition) -> Result<usize, usize> {
+        self.brick_dryers
+            .binary_search_by_key(&at, |dryer| dryer.position)
+    }
+
+    pub(crate) fn dryer_at(&self, at: BlockPosition) -> Option<&Dryer> {
+        self.dryer_index(at)
+            .ok()
+            .map(|index| &self.brick_dryers[index])
+    }
+
+    fn pack_mold(&mut self, at: BlockPosition) -> Stack {
+        self.mold_index(at).ok().map_or_else(
+            || Stack::new(Item::BrickMold, 1),
+            |index| Stack::filled_mold(self.brick_molds.remove(index).batch),
+        )
+    }
+
+    fn use_brick_mold(
+        &mut self,
+        slot: HeldSlot,
+        at: BlockPosition,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        let old = self.mold_index(at);
+        if let Some(held) = self.held(slot) {
+            if held.item != Item::BrickMud {
+                return Err("手持同种砖泥逐腔填模");
+            }
+            let kind = held.brick_kind().ok_or("砖泥缺少配比")?;
+            let batch = match old {
+                Ok(index) => {
+                    self.brick_molds[index].batch.fill(kind)?;
+                    self.brick_molds[index].batch
+                }
+                Err(index) => {
+                    let batch = MoldBatch::new(kind);
+                    self.brick_molds.insert(
+                        index,
+                        Mold {
+                            position: at,
+                            batch,
+                        },
+                    );
+                    batch
+                }
+            };
+            Stack::take_from(self.held_mut(slot), 1);
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: at,
+                    state: batch.state(),
+                }],
+            );
+            if batch.full() {
+                self.stone_age_progress
+                    .first_filled_brick_mold
+                    .get_or_insert(at);
+                Ok("石模已装满，可避雨晾干或烘干")
+            } else {
+                Ok("一腔砖泥已填")
+            }
+        } else {
+            let index = old.map_err(|_| "手持同种砖泥逐腔填模")?;
+            let product = self.brick_molds[index]
+                .batch
+                .product()
+                .ok_or("等整副石模干透再脱模")?;
+            let mut inventory = self.inventory.clone();
+            if inventory.deposit(product) != 0 {
+                return Err("背包没有空位");
+            }
+            self.inventory = inventory;
+            self.brick_molds.remove(index);
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: at,
+                    state: crate::content::BRICK_MOLD,
+                }],
+            );
+            self.stone_age_progress
+                .first_demolded_bricks
+                .get_or_insert(at);
+            Ok("已脱模，空模留在原位")
+        }
+    }
+
+    fn use_brick_dryer(
+        &mut self,
+        index: usize,
+        slot: HeldSlot,
+        hit: RayHit,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+        sounds: &mut Vec<WorldSound>,
+    ) -> Result<&'static str, &'static str> {
+        let held = self.held(slot);
+        let dryer = &mut self.brick_dryers[index];
+        if !dryer.mouth(hit) || !dryer.intact(world) {
+            return Err("补齐烘干炉并从正面操作");
+        }
+        match held {
+            Some(stack) if matches!(stack.item, Item::FireDrill | Item::Igniter) => {
+                dryer.ignite()?;
+                self.rules.apply(
+                    world,
+                    changed,
+                    &[BlockEdit {
+                        position: hit.block,
+                        state: dryer.state(true),
+                    }],
+                );
+                Stack::wear_entry(self.held_mut(slot));
+                sounds.push(WorldSound {
+                    position: hit.block,
+                    cue: SoundCue::Ignite,
+                });
+                Ok("烘干炉已点火")
+            }
+            Some(stack) => {
+                let message = dryer.insert(stack)?;
+                if stack.item == Item::BrickMold {
+                    self.rules.apply(
+                        world,
+                        changed,
+                        &[BlockEdit {
+                            position: hit.block,
+                            state: dryer.state(true),
+                        }],
+                    );
+                }
+                Stack::take_from(self.held_mut(slot), 1);
+                Ok(message)
+            }
+            None => {
+                let product = dryer.product().ok_or("烘干并冷却后可领取")?;
+                let mut inventory = self.inventory.clone();
+                if inventory.deposit(product) != 0
+                    || inventory.deposit(Stack::new(Item::BrickMold, 1)) != 0
+                {
+                    return Err("背包没有空位");
+                }
+                self.inventory = inventory;
+                dryer.take_mold();
+                self.rules.apply(
+                    world,
+                    changed,
+                    &[BlockEdit {
+                        position: hit.block,
+                        state: dryer.state(true),
+                    }],
+                );
+                self.stone_age_progress
+                    .first_demolded_bricks
+                    .get_or_insert(hit.block);
+                Ok("已领取干坯与空模")
+            }
+        }
+    }
+
+    fn tick_brickwork(
+        &mut self,
+        tick: u64,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) {
+        if !tick.is_multiple_of(20) {
+            return;
+        }
+        let rain_active = Weather::at(self.seed, tick).kind == WeatherKind::Overcast;
+        for mold in &mut self.brick_molds {
+            let state = mold.batch.state();
+            if !mold.batch.full()
+                || mold.batch.dry()
+                || world.block(mold.position) != Some(state)
+                || (rain_active && rain_reaches(world, self.seed, tick, mold.position))
+            {
+                continue;
+            }
+            mold.batch.dry_for(1);
+            if state != mold.batch.state() {
+                self.rules.apply(
+                    world,
+                    changed,
+                    &[BlockEdit {
+                        position: mold.position,
+                        state: mold.batch.state(),
+                    }],
+                );
+            }
+        }
+        for dryer in &mut self.brick_dryers {
+            let position = dryer.position;
+            let old = world.block(position);
+            if old.and_then(crate::content::brick_dryer_core).is_none() {
+                continue;
+            }
+            let ambient = air_temperature(self.seed, tick, position, covered(world, position.0));
+            dryer.advance(world, ambient);
+            let intact = dryer.intact(world);
+            if intact {
+                self.stone_age_progress
+                    .first_brick_dryer
+                    .get_or_insert(position);
+            }
+            let state = dryer.state(intact);
+            if Some(state) != old {
+                self.rules
+                    .apply(world, changed, &[BlockEdit { position, state }]);
+            }
+        }
+    }
+
     pub fn jar_water(&self, at: BlockPosition) -> Option<WaterPortions> {
         self.jar_index(at).ok().map(|index| self.jars[index].water)
     }
@@ -1495,7 +1737,7 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
-        let selected = self.held(slot).map(|stack| stack.item);
+        let selected = self.held(slot);
         let kiln = &mut self.kilns[index];
         if !kiln.intact(world) {
             return Err("Check the kiln walls and opening");
@@ -1504,7 +1746,7 @@ impl Survival {
             return self.take_kiln_output(index);
         }
         let result = match selected {
-            Some(Item::FireDrill | Item::Igniter) => {
+            Some(stack) if matches!(stack.item, Item::FireDrill | Item::Igniter) => {
                 let message = kiln.ignite()?;
                 sounds.push(WorldSound {
                     position: kiln.center,
@@ -1513,8 +1755,8 @@ impl Survival {
                 Stack::wear_entry(self.held_mut(slot));
                 Ok(message)
             }
-            Some(item) => {
-                let message = kiln.insert(item)?;
+            Some(stack) => {
+                let message = kiln.insert_stack(stack)?;
                 Stack::take_from(self.held_mut(slot), 1);
                 Ok(message)
             }
@@ -1628,15 +1870,14 @@ impl Survival {
             }
             SlotAction::Quick(InventorySlot::Furnace(2)) => self.take_kiln_output(index),
             SlotAction::Click(InventorySlot::Furnace(slot), _) if slot < 3 => {
-                let item = self
+                let stack = self
                     .crafting
                     .cursor()
-                    .ok_or("Pick up a matching item first")?
-                    .item;
-                if Kiln::input_slot(item) != Some(slot) {
+                    .ok_or("Pick up a matching item first")?;
+                if Kiln::input_slot(stack.item) != Some(slot) {
                     return Err("This item does not fit in that slot");
                 }
-                let message = self.kilns[index].insert(item)?;
+                let message = self.kilns[index].insert_stack(stack)?;
                 self.crafting.spend_cursor_item();
                 Ok(message)
             }
@@ -1644,7 +1885,7 @@ impl Survival {
                 let stack = self.inventory.held(slot).ok_or("Selected slot is empty")?;
                 let item = stack.item;
                 if item == Item::DryBrick {
-                    let moved = self.kilns[index].insert_bricks(stack.count)?;
+                    let moved = self.kilns[index].insert_bricks(stack.brick_kind(), stack.count)?;
                     self.inventory.take(slot, moved);
                     return Ok("Dry brick loaded");
                 }
@@ -2873,6 +3114,21 @@ impl Survival {
                 .sleep
                 .is_none_or(|sleep| self.is_alive() && sleep.bed().intact(world))
             && self.kilns.iter().all(Kiln::valid)
+            && self
+                .brick_molds
+                .windows(2)
+                .all(|pair| pair[0].position < pair[1].position)
+            && self.brick_molds.iter().all(|mold| {
+                mold.batch.valid()
+                    && world
+                        .block(mold.position)
+                        .is_none_or(|state| state == mold.batch.state())
+            })
+            && self
+                .brick_dryers
+                .windows(2)
+                .all(|pair| pair[0].position < pair[1].position)
+            && self.brick_dryers.iter().all(|dryer| dryer.valid(world))
             && self.charcoal_pits.iter().all(|pit| {
                 pit.valid()
                     && world
@@ -3679,6 +3935,9 @@ impl Survival {
         {
             return Err("等大陶窑冷却后再拆炉门");
         }
+        if self.dryer_at(block).is_some_and(|oven| !oven.cool()) {
+            return Err("等烘干炉冷却后再拆炉芯");
+        }
         if state == FIRE
             || crate::kitchen::is_kitchen(state)
             || Bed::from_part(block, state).is_some()
@@ -4187,6 +4446,13 @@ impl Survival {
             Vec::new()
         } else if let Some(loot) = pit_loot {
             loot
+        } else if crate::content::is_brick_mold(state) {
+            vec![self.pack_mold(block)]
+        } else if let Ok(index) = self.dryer_index(block) {
+            let dryer = self.brick_dryers.remove(index);
+            std::iter::once(Stack::new(Item::BrickDryerCore, 1))
+                .chain(dryer.contents())
+                .collect()
         } else if broken_bed.is_some() {
             vec![Stack::new(Item::StrawBed, 1)]
         } else if let Some(loot) = camp_loot {
@@ -4272,6 +4538,17 @@ impl Survival {
             && let Some(item) = world.block(above).and_then(crate::content::trough_item)
         {
             produce.push(self.pack_trough(above, item));
+            edits.push(BlockEdit {
+                position: above,
+                state: AIR,
+            });
+        }
+        if let Some(above) = offset(block, 1)
+            && world
+                .block(above)
+                .is_some_and(crate::content::is_brick_mold)
+        {
+            produce.push(self.pack_mold(above));
             edits.push(BlockEdit {
                 position: above,
                 state: AIR,
@@ -5139,6 +5416,12 @@ impl Survival {
         if let Ok(index) = self.campfire_index(hit.block) {
             return self.use_campfire(index, slot, world, changed, sounds);
         }
+        if crate::content::is_brick_mold(state) {
+            return self.use_brick_mold(slot, hit.block, world, changed);
+        }
+        if let Ok(index) = self.dryer_index(hit.block) {
+            return self.use_brick_dryer(index, slot, hit, world, changed, sounds);
+        }
         if let Some(state @ (crate::content::SIEVE_FRAME | crate::content::SIEVE)) =
             world.block(hit.block)
         {
@@ -5932,6 +6215,9 @@ impl Survival {
                 false,
                 false,
             )
+        } else if held.item == Item::BrickDryerCore {
+            crate::content::BRICK_DRYER_CORE
+                + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
         } else if held.item == Item::LargeKilnCore {
             crate::content::LARGE_KILN_CORE
                 + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
@@ -5948,6 +6234,14 @@ impl Survival {
         } else {
             held.block().ok_or("Selected item is not placeable")?
         };
+        if held.item == Item::BrickMold
+            && (hit.face != [0, 1, 0]
+                || !world.block(hit.block).is_some_and(|support| {
+                    is_solid(support) && crate::content::vertical_bounds(support)[1] == 1.0
+                }))
+        {
+            return Err("石模需要平整实心顶面");
+        }
         let displaces_water = is_solid(state) || crate::fence::is_fence(state);
         let position = if world.block(hit.block).is_some_and(|target| {
             target == FIRE
@@ -6076,6 +6370,24 @@ impl Survival {
         }
         if self.crafting.is_stone_age() && matches!(state, LOG | BIRCH_LOG) {
             self.placed_logs.insert(position);
+        }
+        if let Some(batch) = held.mold_batch() {
+            let index = self
+                .mold_index(position)
+                .expect_err("clear cell has no stone mold");
+            self.brick_molds.insert(index, Mold { position, batch });
+        }
+        if let Some((_, facing)) = crate::content::brick_dryer_core(state) {
+            let index = self
+                .dryer_index(position)
+                .expect_err("clear cell has no brick dryer");
+            let dryer = Dryer::new(position, facing);
+            if dryer.intact(world) {
+                self.stone_age_progress
+                    .first_brick_dryer
+                    .get_or_insert(position);
+            }
+            self.brick_dryers.insert(index, dryer);
         }
         if held.item.dries_in().is_some() {
             self.drying_ware.push(DryingWare {
@@ -7214,6 +7526,7 @@ impl Survival {
         }
         self.tick_drying_ware(tick, world, changed);
         self.tick_drying_racks(tick, world, changed);
+        self.tick_brickwork(tick, world, changed);
         self.tick_kilns(tick, world, changed);
         self.tick_campfires(tick, world, changed);
         self.tick_charcoal(tick, world, changed);
@@ -7614,6 +7927,12 @@ fn has_adjacent_crop_water(world: &World<DenseSection>, soil: BlockPosition) -> 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     if crate::content::large_kiln_core(state).is_some() {
         return Ok(vec![Stack::new(Item::LargeKilnCore, 1)]);
+    }
+    if crate::content::is_brick_mold(state) {
+        return Ok(vec![Stack::new(Item::BrickMold, 1)]);
+    }
+    if crate::content::brick_dryer_core(state).is_some() {
+        return Ok(vec![Stack::new(Item::BrickDryerCore, 1)]);
     }
     if crate::content::brick_charcoal_pit(state).is_some() {
         return Ok(vec![Stack::new(Item::BrickCharcoalPit, 1)]);

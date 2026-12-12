@@ -70,6 +70,9 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::FERTILIZER_VAT,
     engine_core::content::DRYING_RACK,
     engine_core::content::CELLAR_SHELF,
+    engine_core::content::BRICK_MOLD,
+    engine_core::content::BRICK_DRYER_CORE,
+    engine_core::content::BRICK_DRYER_CORE_LIT,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
     Item::KilnCore,
@@ -81,6 +84,7 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::BoneInMutton,
     Item::WetBrick,
     Item::DryBrick,
+    Item::BrickMud,
     Item::FiredBrick,
     Item::RefractoryBrick,
     Item::GrassFiber,

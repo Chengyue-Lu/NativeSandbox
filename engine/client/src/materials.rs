@@ -546,6 +546,14 @@ pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
         engine_core::content::WOODEN_WATERWHEEL
     } else if engine_core::farmstead::timber::is_part(state) {
         engine_core::content::WOOD_TIMBER_MACHINE
+    } else if engine_core::content::is_brick_mold(state) {
+        engine_core::content::BRICK_MOLD
+    } else if let Some((phase, _)) = engine_core::content::brick_dryer_core(state) {
+        if phase == engine_core::content::BRICK_DRYER_CORE_LIT {
+            phase
+        } else {
+            engine_core::content::BRICK_DRYER_CORE
+        }
     } else if let Some((phase, _)) = engine_core::content::brick_charcoal_pit(state)
         .or_else(|| engine_core::content::large_kiln_core(state))
     {
@@ -1601,6 +1609,9 @@ fn install_opening_art(pixels: &mut [u8]) {
         engine_core::content::BRICK_CHARCOAL_PIT_SEALED,
         engine_core::content::LARGE_KILN_CORE,
         engine_core::content::LARGE_KILN_CORE_LIT,
+        engine_core::content::BRICK_MOLD,
+        engine_core::content::BRICK_DRYER_CORE,
+        engine_core::content::BRICK_DRYER_CORE_LIT,
     ] {
         for normal in [-1, 0, 1] {
             install(face_layer(phase, normal), fired);

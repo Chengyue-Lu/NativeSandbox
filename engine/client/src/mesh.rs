@@ -59,6 +59,7 @@ impl Voxel for Cell {
                 | content::COMPOST_BIN..=content::FERTILIZER_VAT_LAST
                 | content::WATER_THRESHER..=content::WATER_THRESHER_Z
                 | content::LARGE_KILN_CORE..=content::LARGE_KILN_CORE_LAST
+                | content::BRICK_MOLD..=content::BRICK_DRYER_CORE_LAST
                 | FIRE
                 | WILD_GRASS
                 | FERN
@@ -1305,6 +1306,8 @@ fn add_special_geometry(
                         || content::kiln_core(block).is_some()
                         || content::brick_charcoal_pit(block).is_some()
                         || content::large_kiln_core(block).is_some()
+                        || content::is_brick_mold(block)
+                        || content::brick_dryer_core(block).is_some()
                         || charcoal_geometry_present(block)
                         || block == content::CERAMIC_JAR
                         || crop_stage_for_block(block).is_some()
@@ -1594,6 +1597,40 @@ fn add_special_geometry(
                                 engine_core::HorizontalFacing::ALL[direction],
                                 lighting::emission(block, false),
                             ));
+                        }
+                        block if content::is_brick_mold(block) => {
+                            vertices.extend(brick_mold_model(block).iter().map(|vertex| Vertex {
+                                position: std::array::from_fn(|axis| {
+                                    base[axis] + vertex.position[axis]
+                                }),
+                                ..*vertex
+                            }));
+                        }
+                        block if let Some((phase, facing)) = content::brick_dryer_core(block) => {
+                            lit_models.push(add_recessed_model(
+                                vertices,
+                                brick_dryer_model(phase),
+                                base,
+                                minimum,
+                                facing,
+                                lighting::emission(block, false),
+                            ));
+                            if phase != content::BRICK_DRYER_CORE {
+                                let filled = if phase == content::BRICK_DRYER_CORE_DRY {
+                                    content::BRICK_MOLD_DRY
+                                } else {
+                                    content::BRICK_MOLD_WET
+                                };
+                                let [x, y, z] = base;
+                                lit_models.push(add_recessed_model(
+                                    vertices,
+                                    brick_mold_model(filled + 3),
+                                    [x, y + 7.0 / 16.0, z],
+                                    minimum,
+                                    facing,
+                                    lighting::emission(block, false),
+                                ));
+                            }
                         }
                         block if let Some((phase, facing)) = content::large_kiln_core(block) => {
                             lit_models.push(add_recessed_model(
@@ -3877,6 +3914,64 @@ fn brick_charcoal_pit_model(phase: BlockState) -> &'static [Vertex] {
     })[index]
 }
 
+fn brick_mold_model(state: BlockState) -> &'static [Vertex] {
+    static MODELS: OnceLock<[Vec<Vertex>; 9]> = OnceLock::new();
+    &MODELS.get_or_init(|| {
+        let layer = crate::materials::face_layer(content::BRICK_MOLD, 0);
+        let base = bound_model_or_box(
+            content::BRICK_MOLD,
+            layer,
+            [0.0625, 0.0, 0.125],
+            [0.9375, 0.25, 0.875],
+        );
+        let wet = [
+            visual_str!("models/t1/workshop/brick_mold/wet_slot_1.json"),
+            visual_str!("models/t1/workshop/brick_mold/wet_slot_2.json"),
+            visual_str!("models/t1/workshop/brick_mold/wet_slot_3.json"),
+            visual_str!("models/t1/workshop/brick_mold/wet_slot_4.json"),
+        ]
+        .map(vessel_geometry);
+        let dry = [
+            visual_str!("models/t1/workshop/brick_mold/dry_slot_1.json"),
+            visual_str!("models/t1/workshop/brick_mold/dry_slot_2.json"),
+            visual_str!("models/t1/workshop/brick_mold/dry_slot_3.json"),
+            visual_str!("models/t1/workshop/brick_mold/dry_slot_4.json"),
+        ]
+        .map(vessel_geometry);
+        std::array::from_fn(|index| {
+            let mut model = base.clone();
+            if index > 0 {
+                let (parts, count) = if index <= wet.len() {
+                    (&wet, index)
+                } else {
+                    (&dry, index - wet.len())
+                };
+                model.extend(
+                    parts[..count]
+                        .iter()
+                        .flatten()
+                        .map(|vertex| Vertex { layer, ..*vertex }),
+                );
+            }
+            model
+        })
+    })[(state - content::BRICK_MOLD) as usize]
+}
+
+fn brick_dryer_model(phase: BlockState) -> &'static [Vertex] {
+    static MODELS: OnceLock<[Vec<Vertex>; 2]> = OnceLock::new();
+    &MODELS.get_or_init(|| {
+        [content::BRICK_DRYER_CORE, content::BRICK_DRYER_CORE_LIT].map(|state| {
+            bound_model_or_box(
+                state,
+                crate::materials::face_layer(state, 0),
+                [0.0; 3],
+                [1.0; 3],
+            )
+        })
+    })[usize::from(phase == content::BRICK_DRYER_CORE_LIT)]
+}
+
 fn large_kiln_core_model(phase: BlockState) -> &'static [Vertex] {
     static MODELS: OnceLock<[Vec<Vertex>; 2]> = OnceLock::new();
     &MODELS.get_or_init(|| {
@@ -3936,6 +4031,7 @@ pub(crate) fn structure_preview_model(blueprint: engine_core::MultiblockBlueprin
             .or_else(|| {
                 content::large_kiln_core(state).map(|(phase, _)| large_kiln_core_model(phase))
             })
+            .or_else(|| content::brick_dryer_core(state).map(|(phase, _)| brick_dryer_model(phase)))
         {
             vertices.extend(model.iter().map(|vertex| Vertex {
                 position: std::array::from_fn(|axis| base[axis] + vertex.position[axis]),

@@ -63,6 +63,9 @@ enum Proof {
     Meal,
     DriedFood,
     Cellar,
+    FilledMold,
+    Dryer,
+    Demold,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,6 +293,9 @@ fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
         Proof::Meal => Some(progress.first_homestyle_meal.is_some()),
         Proof::DriedFood => Some(progress.first_dried_food.is_some()),
         Proof::Cellar => Some(progress.first_cellar_shelf.is_some()),
+        Proof::FilledMold => Some(progress.first_filled_brick_mold.is_some()),
+        Proof::Dryer => Some(progress.first_brick_dryer.is_some()),
+        Proof::Demold => Some(progress.first_demolded_bricks.is_some()),
     }
 }
 

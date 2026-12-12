@@ -275,7 +275,8 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox | Item::AdvancedWorkbench => 80,
         Item::Seeds | Item::SeedBag => 40,
         Item::Cup | Item::Bowl => 80,
-        Item::WetAdobe | Item::WetBrick => 80,
+        Item::WetAdobe | Item::WetBrick | Item::BrickMud => 80,
+        Item::BrickMold => 120,
         Item::KitchenTable => 100,
         Item::WetJar => 100,
         Item::WetPot => 160,
@@ -334,7 +335,7 @@ impl BenchWork {
         let thresh_result = inputs
             .thresh_product()
             .map(|[_, seeds, straw]| [seeds, straw]);
-        let cup_return = if result.item == Item::WetAdobe {
+        let cup_return = if matches!(result.item, Item::WetAdobe | Item::BrickMud) {
             inputs
                 .grid
                 .iter()
@@ -655,7 +656,7 @@ impl BenchWork {
             && self.inputs.valid()
             && self.result.valid()
             && if let Some((slot, count)) = self.cup_return {
-                self.result.item == Item::WetAdobe
+                matches!(self.result.item, Item::WetAdobe | Item::BrickMud)
                     && CraftingInventory::active(slot, self.station().edge())
                     && count <= self.completed
                     && count <= Item::Cup.capacity()
@@ -859,6 +860,25 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
         ShapelessRecipe {
             ingredients: &[One(SievedClay), One(SievedSand)],
             output: Stack::new(WetBrick, 2),
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                One(SievedClay),
+                One(SievedClay),
+                One(SievedSand),
+                WOODEN_WATER_CUP,
+            ],
+            output: Stack::brick_mud(crate::brickwork::BrickKind::Common, 4),
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                One(SievedClay),
+                One(SievedClay),
+                One(FiredBrick),
+                One(StoneHammer),
+                WOODEN_WATER_CUP,
+            ],
+            output: Stack::brick_mud(crate::brickwork::BrickKind::Refractory, 4),
         },
         ShapelessRecipe {
             ingredients: &[One(Leather), One(Leather), One(GrassCord)],
@@ -1080,6 +1100,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
         Item::FertilizerVat,
         1,
     ),
+    sample(&[b"##", b"#r"], Item::FiredBrick, Item::BrickDryerCore, 1),
     sample(&[b"###", b"| |"], Item::Lumber, Item::SieveFrame, 1),
     sample(&[b"|#|", b"|#|"], Item::Lumber, Item::WoodFence, 3),
     sample(&[b"#|#", b"#|#"], Item::Lumber, Item::FenceGate, 1),
@@ -1087,6 +1108,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b" #", b"#&", b"| "], Item::Pebble, Item::StoneChisel, 1),
     sample(&[b"rh"], Item::Stone, Item::Pebble, 2),
     sample(&[b"rc"], Item::Stone, Item::StoneWaymarker, 1),
+    sample(&[b"r", b"c"], Item::Stone, Item::BrickMold, 1),
 ];
 
 /// Shape displayed for the Stone Age stoneworking orders at the workbench.
@@ -1163,7 +1185,16 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                     }),
                 );
             }
-            entry.note = if is_thresh {
+            entry.note = if let Some(kind) = rule.output.brick_kind() {
+                match kind {
+                    crate::brickwork::BrickKind::Common => {
+                        "手拌普通砖泥，装模后避雨晾干或低温烘干。空杯返投料格。"
+                    }
+                    crate::brickwork::BrickKind::Refractory => {
+                        "用石锤将熟砖作掺料，手拌耐热砖泥。空杯返投料格。"
+                    }
+                }
+            } else if is_thresh {
                 "在随身合成格放一捆麦。每次手打处理一捆，按麦捆所存数量领粮和同品系的种子，并取一份长秆。"
             } else if rule
                 .output
@@ -2071,14 +2102,14 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
             Item::Cup | Item::Bowl | Item::LeatherStrip,
             Item::StoneKnife
         ) | (Item::GrassFiber, Item::CrudeStoneTool | Item::StoneKnife)
-            | (Item::Pebble, Item::StoneHammer)
-            | (Item::StoneWaymarker, Item::StoneChisel)
+            | (Item::Pebble | Item::BrickMud, Item::StoneHammer)
+            | (Item::StoneWaymarker | Item::BrickMold, Item::StoneChisel)
     )
 }
 
 pub(crate) fn recipe_byproduct(output: Stack) -> Option<Item> {
     match output.item {
-        Item::WetAdobe => Some(Item::Cup),
+        Item::WetAdobe | Item::BrickMud => Some(Item::Cup),
         Item::StrippedLog | Item::StrippedBirchLog => Some(Item::Bark),
         Item::Seeds
             if output

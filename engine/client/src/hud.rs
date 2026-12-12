@@ -277,6 +277,7 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
             ItemDetail::SheafYield { grain, seeds } => {
                 facts.push(format!("每捆脱粒  麦粮 {grain} · 麦种 {seeds} · 长秆 1"));
             }
+            ItemDetail::BrickKind(kind) => facts.push(format!("砖种 {}", kind.label())),
             ItemDetail::Drying { elapsed, total } => {
                 facts.push(format!(
                     "阴干进度  {}%",
@@ -374,6 +375,12 @@ fn heat_label(celsius: f32) -> &'static str {
 }
 
 fn probe_item(state: BlockState) -> Option<Item> {
+    if engine_core::content::is_brick_mold(state) {
+        return Some(Item::BrickMold);
+    }
+    if engine_core::content::brick_dryer_core(state).is_some() {
+        return Some(Item::BrickDryerCore);
+    }
     if engine_core::content::large_kiln_core(state).is_some() {
         return Some(Item::LargeKilnCore);
     }
@@ -452,6 +459,8 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::SIGNAL_SWITCH_ON => "信号开关",
         block::ACTUATOR_ON => "执行器",
         _ if block::straw_bed(state).is_some() => "草床",
+        _ if block::is_brick_mold(state) => "四联石模",
+        _ if block::brick_dryer_core(state).is_some() => "低温烘干炉",
         _ if block::brick_charcoal_pit(state).is_some() => "砖砌大炭坑",
         _ if block::is_charcoal_pit(state) => "炭坑",
         _ if block::is_cutting_board(state) => "分切板",
@@ -3325,6 +3334,10 @@ impl Canvas {
             engine_core::content::LARGE_KILN_CORE
         } else if engine_core::kitchen::is_kitchen(state) {
             engine_core::content::KITCHEN_TABLE
+        } else if engine_core::content::is_brick_mold(state) {
+            engine_core::content::BRICK_MOLD
+        } else if engine_core::content::brick_dryer_core(state).is_some() {
+            engine_core::content::BRICK_DRYER_CORE
         } else {
             state
         };

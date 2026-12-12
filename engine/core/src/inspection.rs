@@ -374,6 +374,31 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             crate::farmstead::mixing::VAT_CAPACITY
         ));
     }
+    if content::is_brick_mold(state) {
+        if let Some(batch) = mode.and_then(|mode| mode.mold_batch(at)) {
+            view.text(if batch.dry() {
+                "可空手脱模"
+            } else if batch.full() {
+                "避雨晾干，或整模烘干"
+            } else {
+                "持同种砖泥继续填模"
+            });
+            if expanded {
+                batch.describe(&mut view);
+            }
+        } else {
+            view.text("持砖泥逐腔填模");
+        }
+        return Some(view);
+    }
+    if let Some((_, facing)) = content::brick_dryer_core(state) {
+        if let Some(oven) = mode.and_then(|mode| mode.dryer_at(at)) {
+            oven.describe(game.world(), &mut view, expanded);
+        } else {
+            crate::brickwork::Dryer::new(at, facing).describe(game.world(), &mut view, expanded);
+        }
+        return Some(view);
+    }
     if let Some((water, capacity, supplied)) = mode.and_then(|mode| mode.irrigation_tank(at)) {
         view.details.push(InspectionDetail::Ratio {
             label: "水箱水量",

@@ -5323,6 +5323,344 @@ fn stone_age_immersion_and_heat_survive_sqlite() {
 }
 
 #[test]
+fn brick_molds_air_dry_or_heat_dry_and_return_typed_blanks_and_the_mold() {
+    use engine_core::{
+        HorizontalFacing, KILN_STRUCTURE, Player,
+        brickwork::{BrickKind, DRYER_STRUCTURE},
+        content::{BRICK_DRYER_CORE_LIT, BRICK_MOLD, CRAFTING_TABLE, DIRT, FIRED_BRICKS},
+        large_kiln::Chamber,
+    };
+    let mold_a = BlockPosition([4, 1, 6]);
+    let mold_b = BlockPosition([7, 1, 6]);
+    let dryer = BlockPosition([11, 2, 9]);
+    let small_kiln = BlockPosition([6, 2, 2]);
+    let large_kiln = BlockPosition([11, 2, 3]);
+    let bench = BlockPosition([4, 1, 12]);
+    let facing = HorizontalFacing::South;
+    let table = CraftingStation::Table(bench);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    let pose = fixture.player;
+    fixture.player.feet = [4.5, 1.0, 14.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[bench.split().1.offset()] = CRAFTING_TABLE;
+    blocks[BlockPosition([4, 6, 6]).split().1.offset()] = DIRT;
+    for (local, state) in DRYER_STRUCTURE.blueprint().cells().skip(1) {
+        if local != [0, 1, 0] {
+            let at = dryer.checked_offset(facing.rotate(local)).unwrap();
+            blocks[at.split().1.offset()] = state;
+        }
+    }
+    for (center, structure) in [
+        (small_kiln, KILN_STRUCTURE.blueprint()),
+        (large_kiln, Chamber::One.blueprint()),
+    ] {
+        for (local, state) in structure.cells().skip(1) {
+            if local != [0, 1, 0] {
+                let at = center.checked_offset(facing.rotate(local)).unwrap();
+                blocks[at.split().1.offset()] = state;
+            }
+        }
+    }
+    fixture.sections.insert(dryer.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    let grant = |game: &mut Game, item: Item, count| {
+        let step = game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+        assert_eq!(step.outcomes, [Outcome::Control(Ok(item.label()))]);
+    };
+    let craft = |game: &mut Game, item: Item, refractory: bool| {
+        aim_at(game, bench.0);
+        let recipe = engine_core::guide::entries(true, None)
+            .iter()
+            .filter(|rule| {
+                rule.gets(item)
+                    && (item != Item::BrickMud || rule.uses(Item::FiredBrick) == refractory)
+            })
+            .find_map(|rule| rule.transfer_for(table))
+            .unwrap();
+        let panel = |action| SurvivalAction::Inventory {
+            station: table,
+            action,
+        };
+        action(game, panel(SlotAction::FillRecipe(recipe)), "");
+        let result = panel(SlotAction::Quick(InventorySlot::Result));
+        action(game, result, "Workbench order started");
+        advance(game, 125);
+        aim_at(game, bench.0);
+        action(game, result, "Workbench output taken");
+    };
+    let look = |game: &mut Game, player: Player| {
+        let mut view = game.snapshot();
+        view.player = player;
+        *game = Game::restore(view).unwrap();
+    };
+    let look_down = |game: &mut Game, [x, y, z]: [i32; 3]| {
+        look(
+            game,
+            Player {
+                feet: [x as f32 + 0.5, y as f32 + 2.7, z as f32 + 0.5],
+                pitch: -1.5,
+                yaw: 0.0,
+                ..pose
+            },
+        );
+    };
+    let place = |game: &mut Game, item| {
+        let selected = slot(game, item);
+        action(game, SurvivalAction::Place(selected), "Block placed");
+    };
+    let load = |game: &mut Game, item, msg| {
+        let selected = slot(game, item);
+        action(game, SurvivalAction::Load(selected), msg);
+    };
+    let empty = BAG_SIZE - 1;
+    for (item, amount) in [
+        (Item::Stone, 3),
+        (Item::StoneChisel, 1),
+        (Item::StoneHammer, 1),
+        (Item::SievedClay, 4),
+        (Item::SievedSand, 1),
+        (Item::FiredBrick, 5),
+        (Item::WaterCup, 2),
+        (Item::Log, 5),
+        (Item::Bark, 4),
+        (Item::Charcoal, 2),
+        (Item::KilnCore, 1),
+        (Item::WetAdobe, 1),
+        (Item::LargeKilnCore, 1),
+        (Item::FireDrill, 1),
+    ] {
+        grant(&mut game, item, amount);
+    }
+
+    for (at, kind) in [(mold_a, BrickKind::Common), (mold_b, BrickKind::Refractory)] {
+        craft(&mut game, Item::BrickMold, false);
+        craft(&mut game, Item::BrickMud, kind == BrickKind::Refractory);
+        look_down(&mut game, at.0);
+        place(&mut game, Item::BrickMold);
+        assert_eq!(game.world().block(at), Some(BRICK_MOLD));
+        for i in 1..=4 {
+            load(
+                &mut game,
+                Item::BrickMud,
+                if i == 4 {
+                    "石模已装满，可避雨晾干或烘干"
+                } else {
+                    "一腔砖泥已填"
+                },
+            );
+            let batch = game.survival().unwrap().mold_batch(at).unwrap();
+            assert_eq!((batch.count, batch.kind), (i, kind));
+        }
+        assert_eq!(count(&game, Item::BrickMud), 0);
+    }
+
+    look_down(&mut game, mold_b.0);
+    action(
+        &mut game,
+        SurvivalAction::Load(empty),
+        "等整副石模干透再脱模",
+    );
+    let taken = game.step(
+        Motion::default(),
+        &[Action::Survival(SurvivalAction::Mine(empty))],
+    );
+    assert!(!taken.outcomes.is_empty());
+    assert_eq!(game.world().block(mold_b), Some(AIR));
+    collect_ground(&mut game, mold_b.0, Item::BrickMold, 0);
+    let packed =
+        game.survival().unwrap().inventory().slots()[slot(&game, Item::BrickMold)].unwrap();
+    assert_eq!(packed.mold_batch().unwrap().kind, BrickKind::Refractory);
+
+    craft(&mut game, Item::BrickDryerCore, false);
+    look_down(&mut game, dryer.0);
+    place(&mut game, Item::BrickDryerCore);
+    look_down(&mut game, dryer.checked_offset([0, 1, 0]).unwrap().0);
+    place(&mut game, Item::FiredBrick);
+    let front = Player {
+        feet: [11.5, 1.0, 12.5],
+        yaw: 0.0,
+        pitch: 0.0,
+        ..pose
+    };
+    look(&mut game, front);
+    assert_eq!(game.aim().unwrap().block, dryer);
+    load(&mut game, Item::BrickMold, "湿模已放入");
+    load(&mut game, Item::Log, "柴火已放入");
+    load(&mut game, Item::Bark, "引火料已放入");
+    load(&mut game, Item::FireDrill, "烘干炉已点火");
+    assert_eq!(
+        game.world().block(dryer),
+        Some(BRICK_DRYER_CORE_LIT + facing as u32)
+    );
+    advance(&mut game, 20 * 30);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    assert_eq!(count(&game, Item::DryBrick), 0);
+    advance(&mut game, 20 * 65);
+    action(&mut game, SurvivalAction::Load(empty), "已领取干坯与空模");
+    assert_eq!(count(&game, Item::BrickMold), 1);
+    assert_eq!(count(&game, Item::DryBrick), 4);
+    assert!(!game.survival().unwrap().mold_batch(mold_a).unwrap().dry());
+    advance(&mut game, 20 * 120);
+    look_down(&mut game, mold_a.0);
+    action(
+        &mut game,
+        SurvivalAction::Load(empty),
+        "已脱模，空模留在原位",
+    );
+    assert_eq!(game.world().block(mold_a), Some(BRICK_MOLD));
+    let mode = game.survival().unwrap();
+    let blanks: Vec<_> = mode
+        .inventory()
+        .slots()
+        .iter()
+        .flatten()
+        .filter(|stack| stack.item == Item::DryBrick)
+        .map(|stack| (stack.brick_kind(), stack.count))
+        .collect();
+    assert_eq!(
+        blanks,
+        [
+            (Some(BrickKind::Refractory), 4),
+            (Some(BrickKind::Common), 4)
+        ]
+    );
+    let progress = mode.stone_age_progress().unwrap();
+    assert_eq!(progress.first_filled_brick_mold, Some(mold_a));
+    assert_eq!(progress.first_brick_dryer, Some(dryer));
+    assert_eq!(progress.first_demolded_bricks, Some(dryer));
+
+    assert_eq!(FIRED_BRICKS, DRYER_STRUCTURE.shell_block);
+    assert_eq!(count(&game, Item::Cup), 2);
+
+    let look_at_kiln_front = |game: &mut Game, kiln: BlockPosition| {
+        let [x, _, z] = kiln.0;
+        look(
+            game,
+            Player {
+                feet: [x as f32 + 0.5, 1.0, z as f32 + 3.5],
+                yaw: 0.0,
+                pitch: 0.0,
+                ..pose
+            },
+        );
+        assert_eq!(game.aim().unwrap().block, kiln);
+    };
+    look_down(&mut game, small_kiln.0);
+    place(&mut game, Item::KilnCore);
+    look_down(&mut game, small_kiln.checked_offset([0, 1, 0]).unwrap().0);
+    place(&mut game, Item::WetAdobe);
+    look_at_kiln_front(&mut game, small_kiln);
+    advance(&mut game, 20 * 63);
+    for (item, expected) in [
+        (Item::Log, "Kiln fuel loaded"),
+        (Item::Log, "Kiln fuel loaded"),
+        (Item::Bark, "Kiln tinder loaded"),
+        (Item::FireDrill, "Kiln lit"),
+    ] {
+        load(&mut game, item, expected);
+    }
+    advance(&mut game, 20 * 165);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_fired_kiln,
+        Some(small_kiln)
+    );
+    let typed_slot = |game: &Game, kind| {
+        game.survival()
+            .unwrap()
+            .inventory()
+            .slots()
+            .iter()
+            .position(|slot| {
+                slot.is_some_and(|stack| {
+                    stack.item == Item::DryBrick && stack.brick_kind() == Some(kind)
+                })
+            })
+            .unwrap()
+    };
+    let charge = |game: &mut Game, at, kind, message| {
+        let selected = typed_slot(game, kind);
+        action(
+            game,
+            SurvivalAction::Inventory {
+                station: CraftingStation::Kiln(at),
+                action: SlotAction::Quick(InventorySlot::Bag(selected)),
+            },
+            message,
+        );
+    };
+    charge(&mut game, small_kiln, BrickKind::Common, "Dry brick loaded");
+    charge(
+        &mut game,
+        small_kiln,
+        BrickKind::Refractory,
+        "同炉使用同种干坯",
+    );
+    for (item, expected) in [
+        (Item::Log, "Kiln fuel loaded"),
+        (Item::Log, "Kiln fuel loaded"),
+        (Item::Bark, "Kiln tinder loaded"),
+        (Item::FireDrill, "Kiln lit"),
+    ] {
+        load(&mut game, item, expected);
+    }
+    advance(&mut game, 20 * 300);
+    action(&mut game, SurvivalAction::Load(empty), "Fired bricks taken");
+    assert_eq!(count(&game, Item::FiredBrick), 4);
+
+    look_down(&mut game, large_kiln.0);
+    place(&mut game, Item::LargeKilnCore);
+    look_down(&mut game, large_kiln.checked_offset([0, 1, 0]).unwrap().0);
+    place(&mut game, Item::FiredBrick);
+    look_at_kiln_front(&mut game, large_kiln);
+    advance(&mut game, 20);
+    charge(
+        &mut game,
+        large_kiln,
+        BrickKind::Refractory,
+        "Dry brick loaded",
+    );
+    for (item, expected) in [
+        (Item::Charcoal, "Kiln fuel loaded"),
+        (Item::Charcoal, "Kiln fuel loaded"),
+        (Item::Bark, "Kiln tinder loaded"),
+        (Item::FireDrill, "Kiln lit"),
+    ] {
+        load(&mut game, item, expected);
+    }
+    advance(&mut game, 20 * 380);
+    action(&mut game, SurvivalAction::Load(empty), "Fired bricks taken");
+    assert_eq!(count(&game, Item::RefractoryBrick), 4);
+    assert_eq!(count(&game, Item::DryBrick), 0);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_large_kiln_bricks,
+        Some(large_kiln)
+    );
+}
+
+#[test]
 fn independently_built_large_kilns_fire_real_brick_loads_under_natural_draft() {
     use engine_core::{
         HorizontalFacing, Player,

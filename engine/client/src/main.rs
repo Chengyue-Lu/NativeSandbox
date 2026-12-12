@@ -2824,6 +2824,8 @@ impl App {
         let item = match oriented_farm_model(state).unwrap_or(state) {
             state if kiln_core(state).is_some() => Item::KilnCore,
             state if large_kiln_core(state).is_some() => Item::LargeKilnCore,
+            state if is_brick_mold(state) => Item::BrickMold,
+            state if brick_dryer_core(state).is_some() => Item::BrickDryerCore,
             state if brick_charcoal_pit(state).is_some() => Item::BrickCharcoalPit,
             PLANKS | BIRCH_PLANKS => Item::Lumber,
             CRAFTING_TABLE => Item::CraftingTable,
@@ -3200,6 +3202,8 @@ impl App {
                     )
                     || engine_core::fence::Gate::at(state).is_some()
                     || engine_core::content::is_charcoal_pit(state)
+                    || engine_core::content::is_brick_mold(state)
+                    || engine_core::content::brick_dryer_core(state).is_some()
                     || state == engine_core::content::CERAMIC_JAR
             })
         {

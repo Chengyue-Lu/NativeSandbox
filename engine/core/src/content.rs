@@ -294,8 +294,18 @@ pub const FERTILIZER_VAT_LAST: BlockState = FERTILIZER_VAT + 7;
 pub const DRYING_RACK: BlockState = FERTILIZER_VAT_LAST + 1;
 pub const CELLAR_SHELF: BlockState = DRYING_RACK + 1;
 pub const CELLAR_SHELF_WEST: BlockState = CELLAR_SHELF + 3;
+pub const BRICK_MOLD: BlockState = CELLAR_SHELF_WEST + 1;
+pub const BRICK_MOLD_WET: BlockState = BRICK_MOLD + 1;
+pub const BRICK_MOLD_DRY: BlockState = BRICK_MOLD_WET + 4;
+pub const BRICK_MOLD_LAST: BlockState = BRICK_MOLD_DRY + 3;
+pub const BRICK_DRYER_CORE: BlockState = BRICK_MOLD_LAST + 1;
+pub const BRICK_DRYER_CORE_LIT: BlockState = BRICK_DRYER_CORE + 4;
+pub const BRICK_DRYER_CORE_LIT_LAST: BlockState = BRICK_DRYER_CORE_LIT + 3;
+pub const BRICK_DRYER_CORE_WET: BlockState = BRICK_DRYER_CORE_LIT_LAST + 1;
+pub const BRICK_DRYER_CORE_DRY: BlockState = BRICK_DRYER_CORE_WET + 4;
+pub const BRICK_DRYER_CORE_LAST: BlockState = BRICK_DRYER_CORE_DRY + 3;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == CELLAR_SHELF_WEST);
+const _: () = assert!(LAST_BLOCK == BRICK_DRYER_CORE_LAST);
 
 pub const fn is_stone_stove(state: BlockState) -> bool {
     matches!(state, STONE_STOVE..=STOVE_LAST)
@@ -424,6 +434,20 @@ pub fn kiln_core(state: BlockState) -> Option<(BlockState, usize)> {
 pub fn large_kiln_core(state: BlockState) -> Option<(BlockState, crate::HorizontalFacing)> {
     let index = state.checked_sub(LARGE_KILN_CORE)?;
     (state <= LARGE_KILN_CORE_LAST).then(|| {
+        (
+            state - index % 4,
+            crate::HorizontalFacing::ALL[(index % 4) as usize],
+        )
+    })
+}
+
+pub const fn is_brick_mold(state: BlockState) -> bool {
+    matches!(state, BRICK_MOLD..=BRICK_MOLD_LAST)
+}
+
+pub fn brick_dryer_core(state: BlockState) -> Option<(BlockState, crate::HorizontalFacing)> {
+    let index = state.checked_sub(BRICK_DRYER_CORE)?;
+    (state <= BRICK_DRYER_CORE_LAST).then(|| {
         (
             state - index % 4,
             crate::HorizontalFacing::ALL[(index % 4) as usize],
@@ -887,6 +911,31 @@ const NAMES: &[&str] = &[
     "sandbox:cellar_shelf_east",
     "sandbox:cellar_shelf_south",
     "sandbox:cellar_shelf_west",
+    "sandbox:brick_mold",
+    "sandbox:brick_mold_wet_1",
+    "sandbox:brick_mold_wet_2",
+    "sandbox:brick_mold_wet_3",
+    "sandbox:brick_mold_wet_4",
+    "sandbox:brick_mold_dry_1",
+    "sandbox:brick_mold_dry_2",
+    "sandbox:brick_mold_dry_3",
+    "sandbox:brick_mold_dry_4",
+    "sandbox:brick_dryer_core",
+    "sandbox:brick_dryer_core_east",
+    "sandbox:brick_dryer_core_south",
+    "sandbox:brick_dryer_core_west",
+    "sandbox:brick_dryer_core_lit",
+    "sandbox:brick_dryer_core_lit_east",
+    "sandbox:brick_dryer_core_lit_south",
+    "sandbox:brick_dryer_core_lit_west",
+    "sandbox:brick_dryer_core_wet",
+    "sandbox:brick_dryer_core_wet_east",
+    "sandbox:brick_dryer_core_wet_south",
+    "sandbox:brick_dryer_core_wet_west",
+    "sandbox:brick_dryer_core_dry",
+    "sandbox:brick_dryer_core_dry_east",
+    "sandbox:brick_dryer_core_dry_south",
+    "sandbox:brick_dryer_core_dry_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -964,6 +1013,7 @@ pub fn is_solid(state: BlockState) -> bool {
     !matches!(state, AIR | FIRE | SEA_PICKLE | TORCH)
         && !is_plant(state)
         && !is_clay_blank(state)
+        && !is_brick_mold(state)
         && (!is_campfire(state) || is_stone_stove(state))
         && state != CERAMIC_JAR
         && !is_cutting_board(state)
@@ -1047,6 +1097,7 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
     match state {
         WOOD_SLAB => [0.0, 0.5],
         STONE_MORTAR => [0.0, 0.625],
+        BRICK_MOLD..=BRICK_MOLD_LAST => [0.0, 0.25],
         FIELD_HEATER..=FIELD_HEATER_LAST => [0.0, 0.75],
         SIEVE_FRAME | SIEVE | DRYING_RACK => [0.0, 0.875],
         FEED_TROUGH => [0.0, 7.0 / 16.0],
@@ -1561,6 +1612,9 @@ items! {
     DryingRack => ("sandbox:drying_rack", Workstation),
     CellarShelf => ("sandbox:cellar_shelf", Container),
     DriedVegetables => ("sandbox:dried_vegetables", Food),
+    BrickMold => ("sandbox:brick_mold", Workstation),
+    BrickMud => ("sandbox:brick_mud", Material),
+    BrickDryerCore => ("sandbox:brick_dryer_core", Workstation),
 }
 
 impl Item {
@@ -1786,6 +1840,9 @@ impl Item {
             Self::DryingRack => "Drying rack",
             Self::CellarShelf => "Cellar shelf",
             Self::DriedVegetables => "Dried vegetables",
+            Self::BrickMold => "Four-cavity stone mold",
+            Self::BrickMud => "Mixed brick clay",
+            Self::BrickDryerCore => "Brick drying oven core",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1947,6 +2004,8 @@ impl Item {
             Self::FertilizerVat => Some(FERTILIZER_VAT),
             Self::DryingRack => Some(DRYING_RACK),
             Self::CellarShelf => Some(CELLAR_SHELF),
+            Self::BrickMold => Some(BRICK_MOLD),
+            Self::BrickDryerCore => Some(BRICK_DRYER_CORE),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),
@@ -1989,7 +2048,7 @@ impl Item {
     pub fn capacity(self) -> u16 {
         match self {
             Self::Bucket | Self::Snowball => 16,
-            Self::WoodenBucket | Self::FeedTrough | Self::WaterTrough => 1,
+            Self::WoodenBucket | Self::FeedTrough | Self::WaterTrough | Self::BrickMold => 1,
             Self::WaterBucket
             | Self::CeramicJar
             | Self::Waterskin
@@ -2260,6 +2319,10 @@ pub struct ItemAttributes {
     bucket_water: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trough: Option<crate::TroughContents>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    brick_kind: Option<crate::brickwork::BrickKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mold: Option<crate::brickwork::MoldBatch>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2279,6 +2342,7 @@ pub enum ItemDetail {
         grain: u16,
         seeds: u16,
     },
+    BrickKind(crate::brickwork::BrickKind),
     Drying {
         elapsed: u16,
         total: u16,
@@ -2376,6 +2440,18 @@ impl Stack {
                 .zip(self.max_durability())
                 .map(|(remaining, maximum)| ItemDetail::Durability { remaining, maximum }),
             self.wood_species().map(ItemDetail::Wood),
+            self.brick_kind().map(ItemDetail::BrickKind),
+            self.mold_batch().map(|batch| ItemDetail::Quantity {
+                label: "石模装量",
+                current: u16::from(batch.count),
+                maximum: u16::from(crate::brickwork::MOLD_SIZE),
+            }),
+            self.mold_batch()
+                .filter(|batch| batch.full())
+                .map(|batch| ItemDetail::Drying {
+                    elapsed: batch.elapsed,
+                    total: crate::brickwork::AIR_DRY_SECONDS,
+                }),
             self.seed_line().map(ItemDetail::Seed),
             self.item
                 .produce_line_crop()
@@ -2425,6 +2501,12 @@ impl Stack {
                 water: crate::camp::WaterPortions::EMPTY,
                 bucket_water: 0,
                 trough: None,
+                brick_kind: if matches!(item, Item::BrickMud) {
+                    Some(crate::brickwork::BrickKind::Common)
+                } else {
+                    None
+                },
+                mold: None,
             },
         }
     }
@@ -2461,6 +2543,9 @@ impl Stack {
     }
 
     pub fn block(self) -> Option<BlockState> {
+        if let Some(batch) = self.mold_batch() {
+            return Some(batch.state());
+        }
         if self.item == Item::Lumber {
             return self.wood_species().and_then(WoodSpecies::lumber_block);
         }
@@ -2551,6 +2636,8 @@ impl Stack {
             && self.sheaf_yield() == other.sheaf_yield()
             && self.attributes.drying_ticks == other.attributes.drying_ticks
             && self.attributes.water == other.attributes.water
+            && self.attributes.brick_kind == other.attributes.brick_kind
+            && self.attributes.mold == other.attributes.mold
     }
 
     pub fn label(self) -> String {
@@ -2588,6 +2675,13 @@ impl Stack {
                 .attributes
                 .water
                 .valid(self.item.water_capacity().unwrap_or(0))
+            && (self.item != Item::BrickMud || self.attributes.brick_kind.is_some())
+            && (self.attributes.brick_kind.is_none()
+                || matches!(self.item, Item::DryBrick | Item::BrickMud))
+            && self
+                .attributes
+                .mold
+                .is_none_or(|batch| self.item == Item::BrickMold && batch.valid())
             && self.bucket_water() <= crate::husbandry::CAPACITY
             && (self.bucket_water() == 0 || self.item == Item::WoodenBucket)
             && self.trough_stock().is_none_or(|stock| {
@@ -2609,6 +2703,34 @@ impl Stack {
                 .map_or(self.attributes.damage == 0, |limit| {
                     self.attributes.damage < limit
                 })
+    }
+
+    pub const fn brick_mud(kind: crate::brickwork::BrickKind, count: u16) -> Self {
+        let mut stack = Self::new(Item::BrickMud, count);
+        stack.attributes.brick_kind = Some(kind);
+        stack
+    }
+
+    pub const fn dry_bricks(kind: crate::brickwork::BrickKind, count: u16) -> Self {
+        let mut stack = Self::new(Item::DryBrick, count);
+        stack.attributes.brick_kind = Some(kind);
+        stack
+    }
+
+    pub fn brick_kind(self) -> Option<crate::brickwork::BrickKind> {
+        self.attributes
+            .brick_kind
+            .or(self.attributes.mold.map(|batch| batch.kind))
+    }
+
+    pub fn mold_batch(self) -> Option<crate::brickwork::MoldBatch> {
+        self.attributes.mold
+    }
+
+    pub(crate) fn filled_mold(batch: crate::brickwork::MoldBatch) -> Self {
+        let mut stack = Self::new(Item::BrickMold, 1);
+        stack.attributes.mold = Some(batch);
+        stack
     }
 
     pub(crate) fn with_drying_ticks(mut self, drying_ticks: u16) -> Self {

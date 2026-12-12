@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+pub mod brickwork;
 mod camp;
 pub mod cellar;
 mod ceramics;
