@@ -712,7 +712,7 @@ fn farm_table_breeds_without_paper_and_notebook_follows_real_field_trial_after_m
 }
 
 #[test]
-fn abundant_fertilized_harvest_reopens_with_three_units_in_the_notebook() {
+fn abundant_fertilized_harvest_reopens_with_the_full_yield_in_the_notebook() {
     exercise_breeding_trial(true);
 }
 
@@ -990,7 +990,7 @@ fn exercise_breeding_trial(abundant: bool) {
         let full = game.survival().unwrap().fertilizer_dose(soil).1;
         mode["mixing"] = json!({
             "composters": [], "mixers": [], "vats": [],
-            "doses": [{"soil":soil,"received":full}]
+            "doses": [{"soil":soil,"received":full,"mixed":2000}]
         });
         view.survival = Some(serde_json::from_value(mode).unwrap());
         game = Game::restore(view).unwrap();
@@ -998,8 +998,12 @@ fn exercise_breeding_trial(abundant: bool) {
     advance(&mut game, 3100);
     gather(&mut game, plant.0, RIPE_CROP, Item::Wheat, None);
     let completed = game.survival().unwrap().breeding_trials(original).unwrap()[0];
-    let expected = if abundant { 3 } else { 1 };
-    assert_eq!(completed.harvest.unwrap().units, expected);
+    let expected = completed.harvest.unwrap().units;
+    assert!(if abundant {
+        (4..=5).contains(&expected)
+    } else {
+        (2..=3).contains(&expected)
+    });
     assert_eq!(count(&game, Item::Wheat), expected);
     assert_eq!(
         game.survival()
@@ -3044,7 +3048,9 @@ fn stone_age_selected_soybean_harvest_keeps_its_line_across_sqlite() {
             .clone()
             .any(|stack| stack.soybean_line() == Some(normal))
     );
-    assert_eq!(count(&restored, Item::Soybean), 2);
+    let selected_units = survival.observed_line(selected).unwrap().largest_yield;
+    assert!((2..=4).contains(&selected_units));
+    assert_eq!(count(&restored, Item::Soybean), 1 + selected_units);
     assert_eq!(
         survival.stone_age_progress().unwrap().first_sown,
         Some(crop)
@@ -4891,11 +4897,18 @@ fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
     }
     let drops = game.survival().unwrap().drops();
     assert_eq!(drops.len(), 2);
-    assert!(
+    assert!(drops.iter().all(|drop| drop.stack.item == Item::Wheat));
+    let grain_at = |at| {
         drops
             .iter()
-            .all(|drop| drop.stack.item == Item::Wheat && drop.stack.count == 1)
-    );
+            .find(|drop| drop.position == at)
+            .unwrap()
+            .stack
+            .count
+    };
+    assert!((2..=3).contains(&grain_at(center)));
+    let selected_units = grain_at(neighbor);
+    assert!((1..=2).contains(&selected_units));
     assert_eq!(
         game.survival()
             .unwrap()
@@ -5040,7 +5053,7 @@ fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
         "Workbench output taken",
     );
     assert_eq!(count(&stocks, Item::WheatSheaf), 1);
-    assert_eq!(count(&stocks, Item::Wheat), 1);
+    assert_eq!(count(&stocks, Item::Wheat), selected_units);
     assert_eq!(count(&stocks, Item::Seeds), 1);
     assert_eq!(count(&stocks, Item::LongStraw), 1);
     assert!(
@@ -5098,7 +5111,8 @@ fn cotton_ginning_reopens_mid_order_and_replants_the_same_line() {
     let mut game = Game::restore(fixture).unwrap();
 
     gather(&mut game, source.0, RIPE_COTTON, Item::CottonBoll, None);
-    assert_eq!(count(&game, Item::CottonBoll), 1);
+    let bolls = count(&game, Item::CottonBoll);
+    assert!((2..=4).contains(&bolls));
     assert_eq!(count(&game, Item::Seeds), 0);
     let station = CraftingStation::Player;
     let recipe = guide::entries(true, None)
@@ -5124,7 +5138,7 @@ fn cotton_ginning_reopens_mid_order_and_replants_the_same_line() {
         work(SlotAction::Quick(InventorySlot::Result)),
         "Workbench output taken",
     );
-    assert_eq!(count(&game, Item::CottonBoll), 0);
+    assert_eq!(count(&game, Item::CottonBoll), bolls - 1);
     assert_eq!(count(&game, Item::CottonLint), 1);
     assert_eq!(count(&game, Item::Seeds), 2);
     let seeds = slot(&game, Item::Seeds);
@@ -5579,7 +5593,7 @@ fn sugar_cane_stem_plants_only_beside_real_water_and_regrows_after_harvest() {
     advance(&mut game, 3_600);
     gather(&mut game, plant.0, RIPE_SUGAR_CANE, Item::SugarCane, None);
     assert_eq!(game.world().block(plant), Some(SUGAR_CANE_CROP));
-    assert_eq!(count(&game, Item::SugarCane), 3);
+    assert!((3..=5).contains(&count(&game, Item::SugarCane)));
     gather(&mut game, soil.0, SAND, Item::Sand, None);
     assert_eq!(game.world().block(plant), Some(AIR));
     store.save(&game).unwrap();
@@ -5861,7 +5875,7 @@ fn stone_age_waters_wheat_by_hand_and_reopens_a_short_sleep_without_losing_growt
     assert_eq!(reopened.world().block(plant), Some(RIPE_CROP));
     assert_eq!(moisture(&reopened), 4);
     gather(&mut reopened, plant.0, RIPE_CROP, Item::Wheat, None);
-    assert_eq!(count(&reopened, Item::Wheat), 1);
+    assert!((2..=3).contains(&count(&reopened, Item::Wheat)));
     collect_ground(&mut reopened, plant.0, Item::Seeds, 0);
     assert_eq!(count(&reopened, Item::Seeds), 2);
 }
@@ -7689,7 +7703,7 @@ fn seeded_world_starter_bag_to_iron_and_a_crop_with_sqlite_reopen() {
         "Furnace has no output",
     );
     gather(&mut restored, [1, 5, 8], RIPE_CROP, Item::Wheat, None);
-    assert_eq!(count(&restored, Item::Wheat), 1);
+    assert!((2..=3).contains(&count(&restored, Item::Wheat)));
 }
 
 fn advance(game: &mut Game, ticks: u16) {

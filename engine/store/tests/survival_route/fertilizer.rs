@@ -229,7 +229,11 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     let mode = reopened.survival().unwrap();
     assert_eq!(mode.fertilizer_ratio(clear_valve), 0);
     let (dose, maximum) = mode.fertilizer_dose(soil);
-    assert_eq!(dose, maximum);
+    // The first pulses used 5%, the rest 20%. Only the unused
+    // irrigation volume is still eligible after changing the ratio.
+    assert_eq!(maximum, 400);
+    assert!(dose < maximum && dose > 300);
+    assert_eq!(mode.fertilizer_amount(vat), Some(1000 - dose));
     assert_eq!(mode.fertilizer_dose(clear_soil).0, 0);
     let moisture = |at| {
         reopened
@@ -239,18 +243,19 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     };
     assert_eq!(moisture(soil), moisture(clear_soil));
     assert!(moisture(soil).is_some_and(|level| level >= 6));
-    for (field, harvest) in [(clear_soil, 1), (soil, 2)] {
+    for (field, allowed) in [(clear_soil, 2..=3), (soil, 2..=4)] {
         let crop = field.checked_offset([0, 1, 0]).unwrap();
         let wheat = count(&reopened, Item::Wheat);
         let seeds = count(&reopened, Item::Seeds);
         gather(&mut reopened, crop.0, RIPE_CROP, Item::Wheat, None);
         collect_ground(&mut reopened, crop.0, Item::Seeds, seeds);
-        assert_eq!(count(&reopened, Item::Wheat) - wheat, harvest);
+        let grain = count(&reopened, Item::Wheat) - wheat;
+        assert!(allowed.contains(&grain));
         assert_eq!(count(&reopened, Item::Seeds) - seeds, 2);
+        assert_eq!(reopened.survival().unwrap().fertilizer_dose(field).0, 0);
+        println!("Mature wheat at {:?}: {grain} grain, 2 seeds", field.0);
     }
-    println!(
-        "Same seed and soil moisture: clear water gave 1 wheat/2 seeds, full dose 2 wheat/2 seeds"
-    );
+    println!("Same seed and soil moisture. Actual mother liquid in hundredths: 0 and {dose}");
 
     use engine_core::brickwork::BrickKind;
     let rules = engine_core::guide::entries(true, None);

@@ -25,7 +25,7 @@ fn flat_ground() -> Vec<u32> {
 #[test]
 fn optional_chaff_preserves_the_whole_seed_batch_through_both_cleaning_routes() {
     let line: SeedLine = serde_json::from_value(json!({
-        "crop":"wheat", "selection":2, "parents":{"primary":3000, "secondary":3001}
+        "crop":"wheat", "selection":3, "abundant":true, "parents":{"primary":3000, "secondary":3001}
     }))
     .unwrap();
     let wheel = BlockPosition([8, 3, 8]);
@@ -47,7 +47,7 @@ fn optional_chaff_preserves_the_whole_seed_batch_through_both_cleaning_routes() 
     let mut mode = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
     mode["inventory"]["slots"][9] = json!({
         "item": "sandbox:wheat_sheaf", "count": 2,
-        "attributes": {"seed_line": line, "sheaf_yield":{"grain":3,"seeds":2}}
+        "attributes": {"seed_line": line, "sheaf_yield":{"grain":5,"seeds":2}}
     });
     fixture.survival = Some(serde_json::from_value(mode).unwrap());
     let mut game = Game::restore(fixture).unwrap();
@@ -107,7 +107,7 @@ fn optional_chaff_preserves_the_whole_seed_batch_through_both_cleaning_routes() 
     game = store.load().unwrap().unwrap();
     advance(&mut game, 100);
     panel(&mut game, pocket, result, "Workbench output taken");
-    assert_eq!(count(&game, Item::Wheat), 3);
+    assert_eq!(count(&game, Item::Wheat), 5);
     assert_eq!(count(&game, Item::LongStraw), 1);
     assert_eq!(count(&game, Item::Seeds), 0);
     assert_eq!(count(&game, Item::MixedSeedBatch), 2);
@@ -139,7 +139,7 @@ fn optional_chaff_preserves_the_whole_seed_batch_through_both_cleaning_routes() 
     panel(&mut game, pocket, result, "Workbench output taken");
     assert_eq!(count(&game, Item::Seeds), 2);
     assert_eq!(count(&game, Item::MixedSeedBatch), 2);
-    assert_eq!(count(&game, Item::Wheat), 6);
+    assert_eq!(count(&game, Item::Wheat), 10);
     assert_eq!(count(&game, Item::LongStraw), 2);
 
     panel(&mut game, pocket, SlotAction::FillRecipe(hand_pick), "");
