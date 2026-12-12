@@ -551,6 +551,10 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drank_from_waterskin: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_kitchen_table: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_homestyle_meal: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pen: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_tool: Option<BlockPosition>,
@@ -1795,6 +1799,13 @@ impl Survival {
                     if stack.item == Item::CrudeStoneTool {
                         self.stone_age_progress.first_tool.get_or_insert(at);
                     }
+                    if matches!(station, CraftingStation::Kitchen(_))
+                        && stack.item == Item::HomestyleMeal
+                    {
+                        self.stone_age_progress
+                            .first_homestyle_meal
+                            .get_or_insert(at);
+                    }
                 }
                 "Workbench output taken"
             } else {
@@ -2781,9 +2792,12 @@ impl Survival {
             && bins.len() == self.bins.len()
             && self.bins.iter().all(|bin| {
                 bin.valid(tick)
-                    && world
-                        .block(bin.position)
-                        .is_none_or(|state| state == bin.state())
+                    && world.block(bin.position).is_none_or(|state| {
+                        state == bin.state()
+                            && (!bin.is_kitchen_drawer()
+                                || crate::kitchen::Kitchen::from_part(bin.position, state)
+                                    .is_some_and(|table| table.intact(world)))
+                    })
             })
             && self.hoppers.len() == hopper_blocks.len()
             && self
@@ -2857,18 +2871,38 @@ impl Survival {
             return (outcome, None);
         }
         if let SurvivalAction::OpenChest(at) = action {
-            if aim_player
+            let Some(hit) = aim_player
                 .aim(world, Some(self))
-                .is_none_or(|hit| hit.block != at)
-            {
+                .filter(|hit| hit.block == at)
+            else {
                 return (Outcome::SurvivalMessage("Chest is outside reach"), None);
-            }
+            };
             let Ok(index) = self.bins.binary_search_by_key(&at, |bin| bin.position) else {
                 return (Outcome::SurvivalMessage("Chest is unavailable"), None);
             };
+            if self.bins[index].is_kitchen_drawer()
+                && crate::kitchen::Kitchen::station(world, hit)
+                    != Some(CraftingStation::KitchenDrawer(at))
+            {
+                return (
+                    Outcome::SurvivalMessage("Aim at the front of the kitchen drawer"),
+                    None,
+                );
+            }
             let outcome = match self.bins[index].set_lid(true, tick, world) {
-                Ok(changed) => {
-                    if changed {
+                Ok(opened) => {
+                    if opened {
+                        if self.bins[index].is_kitchen_drawer() {
+                            let state = self.bins[index].state();
+                            self.rules.apply(
+                                world,
+                                changed,
+                                &[BlockEdit {
+                                    position: at,
+                                    state,
+                                }],
+                            );
+                        }
                         sounds.push(WorldSound {
                             position: at,
                             cue: SoundCue::Chest { open: true },
@@ -3079,6 +3113,8 @@ impl Survival {
                             if matches!(station, CraftingStation::TimberMachine(_)) {
                                 crate::farmstead::timber::controller_at(world, hit.block)
                                     != Some(at)
+                            } else if matches!(station, CraftingStation::Kitchen(_)) {
+                                crate::kitchen::Kitchen::station(world, hit) != Some(station)
                             } else {
                                 hit.block != at
                             }
@@ -3167,6 +3203,17 @@ impl Survival {
                     && let Ok(index) = self.bins.binary_search_by_key(&at, |bin| bin.position)
                     && self.bins[index].set_lid(false, tick, world) == Ok(true)
                 {
+                    if self.bins[index].is_kitchen_drawer() {
+                        let state = self.bins[index].state();
+                        self.rules.apply(
+                            world,
+                            changed,
+                            &[BlockEdit {
+                                position: at,
+                                state,
+                            }],
+                        );
+                    }
                     sounds.push(WorldSound {
                         position: at,
                         cue: SoundCue::Chest { open: false },
@@ -3454,6 +3501,7 @@ impl Survival {
             return Err("等大陶窑冷却后再拆炉门");
         }
         if state == FIRE
+            || crate::kitchen::is_kitchen(state)
             || Bed::from_part(block, state).is_some()
             || (self.crafting.is_stone_age() && is_leaves(state))
         {
@@ -3773,6 +3821,39 @@ impl Survival {
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<&'static str, &'static str> {
+        if offset(block, 1)
+            .and_then(|at| world.block(at))
+            .is_some_and(crate::kitchen::is_kitchen)
+        {
+            return Err("Take down the kitchen table before removing its support");
+        }
+        if let Some(kitchen) = crate::kitchen::Kitchen::from_part(block, state) {
+            if !kitchen.intact(world) {
+                return Err("Load both parts of the kitchen table before removing it");
+            }
+            let drawer = kitchen
+                .drawer()
+                .ok_or("Kitchen table is outside the world")?;
+            let bin = self
+                .bins
+                .binary_search_by_key(&drawer, |bin| bin.position)
+                .map_err(|_| "Kitchen drawer is unavailable")?;
+            let edits = kitchen
+                .edits(true)
+                .ok_or("Kitchen table is outside the world")?;
+            let mut drops = vec![Stack::new(Item::KitchenTable, 1)];
+            drops.extend(self.bins.remove(bin).slots().iter().flatten().copied());
+            if let Some(order) = self
+                .bench_work
+                .iter()
+                .position(|work| work.position == Some(kitchen.anchor))
+            {
+                drops.extend(self.bench_work.remove(order).cancel());
+            }
+            self.rules.apply(world, changed, &edits);
+            self.drop_harvest(block, state, drops);
+            return Ok("Kitchen table taken down");
+        }
         if crate::farmstead::is_waterwheel(state) {
             let wheel = crate::farmstead::Waterwheel::from_part(world, block, state)
                 .ok_or("水轮结构尚未加载完整")?;
@@ -5230,6 +5311,50 @@ impl Survival {
             }
             self.rules.apply(world, changed, &parts);
             Stack::take_from(self.held_mut(slot), 1);
+            return Ok(parts[0]);
+        }
+        if held.item == Item::KitchenTable {
+            let kitchen = crate::kitchen::Kitchen {
+                anchor: offset(hit.block, 1).ok_or("Kitchen table is outside the world")?,
+                facing: crate::HorizontalFacing::facing_player(player.direction()),
+            };
+            let drawer = kitchen
+                .drawer()
+                .ok_or("Kitchen table is outside the world")?;
+            let parts = kitchen
+                .edits(false)
+                .ok_or("Kitchen table is outside the world")?;
+            if hit.face != [0, 1, 0]
+                || parts.iter().any(|&part| {
+                    !offset(part.position, -1)
+                        .and_then(|floor| world.block(floor))
+                        .is_some_and(|floor| {
+                            is_solid(floor) && crate::content::vertical_bounds(floor)[1] == 1.0
+                        })
+                        || !world
+                            .block(part.position)
+                            .is_some_and(|state| state == AIR || replaceable_vegetation(state))
+                        || !world.accepts_terrain_edit(part)
+                        || player.overlaps(part.position)
+                        || self
+                            .wildlife
+                            .animals()
+                            .iter()
+                            .any(|animal| animal.cell_at(tick) == part.position)
+                })
+            {
+                return Err("The kitchen table needs two clear blocks on flat support");
+            }
+            self.rules.apply(world, changed, &parts);
+            let index = self.bins.partition_point(|bin| bin.position < drawer);
+            self.bins.insert(
+                index,
+                OutputBin::kitchen_drawer(drawer, BinFacing::toward_player(player.direction())),
+            );
+            Stack::take_from(self.held_mut(slot), 1);
+            self.stone_age_progress
+                .first_kitchen_table
+                .get_or_insert(kitchen.anchor);
             return Ok(parts[0]);
         }
         if held.item == Item::WoodenWaterwheel {
@@ -7280,7 +7405,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
 fn meal_container(item: Item, stone_age: bool) -> Option<Item> {
     match item {
         Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup => Some(Item::Cup),
-        Item::FruitPlate => Some(Item::Bowl),
+        Item::FruitPlate | Item::HomestyleMeal => Some(Item::Bowl),
         Item::Porridge | Item::RicePorridge | Item::SoyPorridge | Item::FishStew if stone_age => {
             Some(Item::Bowl)
         }

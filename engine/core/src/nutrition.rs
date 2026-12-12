@@ -119,6 +119,7 @@ pub(crate) fn profile(item: Item) -> Option<Meal> {
         Item::CompressedBiscuit => {
             meal(LIMIT, LIMIT, [LIMIT; 4], LIMIT, "Compressed biscuit eaten")
         }
+        Item::HomestyleMeal => meal(8, 8, [5, 4, 6, 5], 2, "Homestyle meal eaten"),
         Item::Porridge => meal(5, 6, [1, 0, 0, 1], 2, "Porridge eaten"),
         Item::RicePorridge => meal(5, 5, [1, 0, 0, 1], 3, "Rice porridge eaten"),
         Item::SoyPorridge => meal(6, 7, [5, 4, 1, 4], 3, "Soy porridge eaten"),

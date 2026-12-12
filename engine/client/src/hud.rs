@@ -455,6 +455,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         _ if block::waymarker_direction(state).is_some() => "石路标",
         _ if engine_core::fence::Gate::at(state).is_some() => "栅栏门",
         _ if block::is_stone_stove(state) => "石灶",
+        _ if engine_core::kitchen::is_kitchen(state) => "简易厨台",
         _ if block::is_campfire(state) => {
             if block::lit_campfire(state) {
                 "火堆"
@@ -820,7 +821,9 @@ impl PackLayout {
         };
         let [width, height] = match station {
             CraftingStation::Player => [352.0, 332.0],
-            CraftingStation::WoodenBox(_) | CraftingStation::GrainCabinet(_) => [
+            CraftingStation::WoodenBox(_)
+            | CraftingStation::GrainCabinet(_)
+            | CraftingStation::KitchenDrawer(_) => [
                 352.0,
                 (Self::storage_tops(station).1 + Self::PLAYER_SLOT + 16) as f32,
             ],
@@ -876,7 +879,9 @@ impl PackLayout {
             let portable = station == CraftingStation::Player;
             let (grid_left, grid_top, result_left) = match station {
                 CraftingStation::Player => (196, 36, 308),
-                CraftingStation::Table(_) | CraftingStation::AdvancedTable(_) => {
+                CraftingStation::Table(_)
+                | CraftingStation::AdvancedTable(_)
+                | CraftingStation::Kitchen(_) => {
                     let grid_width = 2 * pitch + Self::PLAYER_SLOT;
                     let left = (self.width as usize - grid_width) / 2;
                     (left, 30, left + grid_width + 30)
@@ -3313,6 +3318,8 @@ impl Canvas {
             engine_core::content::STONE_STOVE
         } else if engine_core::content::large_kiln_core(state).is_some() {
             engine_core::content::LARGE_KILN_CORE
+        } else if engine_core::kitchen::is_kitchen(state) {
+            engine_core::content::KITCHEN_TABLE
         } else {
             state
         };
@@ -3331,6 +3338,15 @@ impl Canvas {
         static FENCE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static GATE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         match state {
+            engine_core::content::KITCHEN_TABLE => {
+                self.custom_block_icon(
+                    [x, y, size],
+                    crate::mesh::kitchen_inventory_model,
+                    0.5,
+                    &BOUND_ICONS[state as usize],
+                );
+                return;
+            }
             engine_core::content::WOOD_FENCE => {
                 self.custom_block_icon(
                     [x, y, size],
@@ -4044,6 +4060,7 @@ impl Canvas {
             let title = match station {
                 CraftingStation::WoodenBox(_) => "木盒",
                 CraftingStation::GrainCabinet(_) => "储粮柜",
+                CraftingStation::KitchenDrawer(_) => "厨台抽屉",
                 CraftingStation::SeedBag(_) => "种子袋  仅存种子",
                 _ => "Chest",
             };
@@ -4271,7 +4288,9 @@ impl Canvas {
         };
         let order_x = if matches!(
             station,
-            CraftingStation::Table(_) | CraftingStation::AdvancedTable(_)
+            CraftingStation::Table(_)
+                | CraftingStation::AdvancedTable(_)
+                | CraftingStation::Kitchen(_)
         ) {
             layout.slot(station, InventorySlot::Grid(0))[0]
         } else {

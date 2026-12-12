@@ -307,6 +307,13 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             });
         }
     }
+    if crate::kitchen::is_kitchen(state) {
+        match crate::kitchen::Kitchen::station(game.world(), hit) {
+            Some(crate::CraftingStation::Kitchen(_)) => view.text("右键配餐"),
+            Some(crate::CraftingStation::KitchenDrawer(_)) => view.text("右键打开抽屉"),
+            _ => {}
+        }
+    }
     if let Some((water, capacity, supplied)) = mode.and_then(|mode| mode.irrigation_tank(at)) {
         view.details.push(InspectionDetail::Ratio {
             label: "水箱水量",

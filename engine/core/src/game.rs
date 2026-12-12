@@ -1498,6 +1498,7 @@ impl Game {
         let mut bin_blocks = BTreeSet::new();
         let mut tanks = BTreeSet::new();
         let mut dams = BTreeSet::new();
+        let mut kitchens = Vec::new();
         let mut wheels = Vec::new();
         let mut hopper_blocks = BTreeSet::new();
         for (section, states) in sections {
@@ -1546,6 +1547,14 @@ impl Game {
                     OUTPUT_BIN | WOODEN_BOX | GRAIN_CABINET..=GRAIN_CABINET_WEST => {
                         bin_blocks.insert(position);
                     }
+                    state if crate::kitchen::is_drawer(state) => {
+                        bin_blocks.insert(position);
+                    }
+                    state if crate::kitchen::is_kitchen(state) => {
+                        if let Some(kitchen) = crate::kitchen::Kitchen::from_part(position, state) {
+                            kitchens.push(kitchen);
+                        }
+                    }
                     crate::content::WOODEN_WATER_TANK => {
                         tanks.insert(position);
                     }
@@ -1578,6 +1587,9 @@ impl Game {
         }
         if !found_relays.into_iter().eq(relays.keys().copied()) || player.collides(&world) {
             return Err("relay or player state disagrees with world blocks");
+        }
+        if kitchens.iter().any(|kitchen| !kitchen.intact(&world)) {
+            return Err("kitchen table is missing its matching drawer");
         }
         if let Some(mode) = &mut survival {
             mode.init_spawn(player);

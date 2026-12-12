@@ -21,9 +21,11 @@ pub enum CraftingStation {
     WaterMill(BlockPosition),
     WaterThresher(BlockPosition),
     TimberMachine(BlockPosition),
+    Kitchen(BlockPosition),
     Chest(BlockPosition),
     WoodenBox(BlockPosition),
     GrainCabinet(BlockPosition),
+    KitchenDrawer(BlockPosition),
     SeedBag(NonZeroU64),
     Furnace(BlockPosition),
     Kiln(BlockPosition),
@@ -37,6 +39,10 @@ impl CraftingStation {
             state if crate::content::is_water_mill(state) => Some(Self::WaterMill(at)),
             state if crate::content::is_water_thresher(state) => Some(Self::WaterThresher(at)),
             state if timber::is_controller(state) => Some(Self::TimberMachine(at)),
+            state if crate::kitchen::is_kitchen(state) => {
+                crate::kitchen::Kitchen::from_part(at, state)
+                    .map(|table| Self::Kitchen(table.anchor))
+            }
             _ => None,
         }
     }
@@ -49,7 +55,8 @@ impl CraftingStation {
             | Self::Mortar(at)
             | Self::WaterMill(at)
             | Self::WaterThresher(at)
-            | Self::TimberMachine(at) => Some(at),
+            | Self::TimberMachine(at)
+            | Self::Kitchen(at) => Some(at),
             _ => None,
         }
     }
@@ -59,13 +66,17 @@ impl CraftingStation {
             crate::content::OUTPUT_BIN => Some(Self::Chest(at)),
             crate::content::WOODEN_BOX => Some(Self::WoodenBox(at)),
             state if crate::content::is_grain_cabinet(state) => Some(Self::GrainCabinet(at)),
+            state if crate::kitchen::is_drawer(state) => Some(Self::KitchenDrawer(at)),
             _ => None,
         }
     }
 
     pub fn storage_position(self) -> Option<BlockPosition> {
         match self {
-            Self::Chest(at) | Self::WoodenBox(at) | Self::GrainCabinet(at) => Some(at),
+            Self::Chest(at)
+            | Self::WoodenBox(at)
+            | Self::GrainCabinet(at)
+            | Self::KitchenDrawer(at) => Some(at),
             _ => None,
         }
     }
@@ -73,7 +84,7 @@ impl CraftingStation {
     pub fn storage_rows(self) -> usize {
         match self {
             Self::Chest(_) => 3,
-            Self::WoodenBox(_) => 1,
+            Self::WoodenBox(_) | Self::KitchenDrawer(_) => 1,
             Self::GrainCabinet(_) => 2,
             Self::SeedBag(_) => SEED_BAG_ROWS,
             _ => 0,
@@ -83,6 +94,7 @@ impl CraftingStation {
     pub(crate) fn accepts_storage(self, item: Item) -> bool {
         match self {
             Self::SeedBag(_) => item == Item::Seeds,
+            Self::KitchenDrawer(_) => crate::kitchen::stores(item),
             Self::GrainCabinet(_) => {
                 item == Item::Seeds
                     || crate::CropKind::ALL
@@ -93,6 +105,15 @@ impl CraftingStation {
         }
     }
 
+    fn storage_rejection(self) -> &'static str {
+        match self {
+            Self::SeedBag(_) => "种子袋只能装种子",
+            Self::GrainCabinet(_) => "储粮柜可存种子和农产",
+            Self::KitchenDrawer(_) => "厨台抽屉可存食材和器具",
+            _ => "这个格位无法存入该物品",
+        }
+    }
+
     pub fn edge(self) -> usize {
         match self {
             Self::Mortar(_)
@@ -100,10 +121,11 @@ impl CraftingStation {
             | Self::TimberMachine(_)
             | Self::WaterThresher(_) => 1,
             Self::Player => 2,
-            Self::Table(_) | Self::AdvancedTable(_) | Self::FarmTable(_) => 3,
+            Self::Table(_) | Self::AdvancedTable(_) | Self::FarmTable(_) | Self::Kitchen(_) => 3,
             Self::Chest(_)
             | Self::WoodenBox(_)
             | Self::GrainCabinet(_)
+            | Self::KitchenDrawer(_)
             | Self::Furnace(_)
             | Self::Kiln(_)
             | Self::SeedBag(_) => 0,
@@ -221,6 +243,8 @@ pub struct BenchWork {
     water_thresher: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thresh_result: Option<[Stack; 2]>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    kitchen: bool,
 }
 
 fn zero_drive(remainder: &u8) -> bool {
@@ -244,6 +268,7 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::Seeds | Item::SeedBag => 40,
         Item::Cup | Item::Bowl => 80,
         Item::WetAdobe | Item::WetBrick => 80,
+        Item::KitchenTable => 100,
         Item::WetJar => 100,
         Item::WetPot => 160,
         _ => 60,
@@ -260,6 +285,7 @@ impl BenchWork {
             Some(at) if self.water_mill => CraftingStation::WaterMill(at),
             Some(at) if self.water_thresher => CraftingStation::WaterThresher(at),
             Some(at) if self.timber_machine => CraftingStation::TimberMachine(at),
+            Some(at) if self.kitchen => CraftingStation::Kitchen(at),
             Some(at) => CraftingStation::Table(at),
         }
     }
@@ -328,6 +354,7 @@ impl BenchWork {
             secondary_result,
             water_thresher: matches!(station, CraftingStation::WaterThresher(_)),
             thresh_result,
+            kitchen: matches!(station, CraftingStation::Kitchen(_)),
         })
     }
 
@@ -853,6 +880,33 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
     ]
 };
 
+const STAPLES: Ingredient = Ingredient::Any(&[Item::BakedPotato, Item::Flatbread]);
+const GARDEN: Ingredient = Ingredient::Any(&[
+    Item::Carrot,
+    Item::Cabbage,
+    Item::Cucumber,
+    Item::Tomato,
+    Item::Apple,
+]);
+const COOKED_PROTEIN: Ingredient = Ingredient::Any(&[
+    Item::RoastedEgg,
+    Item::RoastedMutton,
+    Item::CookedBeef,
+    Item::CookedPork,
+    Item::CookedChicken,
+    Item::RoastedFishFillet,
+]);
+const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
+    ShapelessRecipe {
+        ingredients: &[Ingredient::One(Item::Bowl), STAPLES, GARDEN, COOKED_PROTEIN],
+        output: Stack::new(Item::HomestyleMeal, 1),
+    },
+    ShapelessRecipe {
+        ingredients: &[Ingredient::One(Item::SoyPorridge), STAPLES, GARDEN],
+        output: Stack::new(Item::HomestyleMeal, 1),
+    },
+];
+
 const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b"##", b"#&", b" |"], Item::Pebble, Item::StoneAxe, 1),
     sample(&[b"###", b" & ", b" | "], Item::Pebble, Item::StonePick, 1),
@@ -995,6 +1049,12 @@ const T0_PATTERNS: &[GridRecipe] = &[
         &[b"r#r", b"r r", b" r "],
         Item::FiredBrick,
         Item::FieldHeater,
+        1,
+    ),
+    sample(
+        &[b"p p", b"ppp", b"&p&"],
+        Item::Lumber,
+        Item::KitchenTable,
         1,
     ),
     sample(&[b"###", b"| |"], Item::Lumber, Item::SieveFrame, 1),
@@ -1148,6 +1208,23 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 entry.note = "投入整段原木，右键产物格可在木材、木棍、木渠之间切换。断力暂停，完成后在产物格领取。";
                 entries.push(entry);
             }
+        }
+        for rule in KITCHEN_RECIPES {
+            let mut cells = [None; 9];
+            for (i, &ingredient) in rule.ingredients.iter().enumerate() {
+                cells[i / 2 * 3 + i % 2] = Some(ingredient);
+            }
+            let mut entry = guide::grid_entry(
+                "配一份家常饭",
+                Grid { cells, edge: 2 },
+                rule.output,
+                Some(Item::KitchenTable),
+                Some(work_ticks(rule.output.item)),
+            );
+            entry.method = guide::Method::Processing;
+            entry.note =
+                "在厨台配好熟主食、蔬果和熟荤菜。豆麦粥可以带原碗入菜。吃完家常饭后收回木碗。";
+            entries.push(entry);
         }
     }
     for (index, entry) in entries.iter_mut().enumerate() {
@@ -1318,6 +1395,20 @@ impl CraftingInventory {
                 && self.grid[0].is_some_and(|stack| stack.item == Item::Wheat)
                 && self.grid[1..].iter().all(Option::is_none))
             .then_some(Stack::new(Item::CoarseFlour, 1));
+        }
+        if matches!(station, CraftingStation::Kitchen(_)) {
+            let occupied = self.grid.iter().enumerate().fold(0, |mask, (index, slot)| {
+                mask | (u16::from(slot.is_some()) << index)
+            });
+            return self
+                .stone_age
+                .then(|| {
+                    KITCHEN_RECIPES
+                        .iter()
+                        .find(|recipe| recipe.matches(&self.grid, occupied))
+                        .map(|recipe| recipe.output)
+                })
+                .flatten();
         }
         let edge = station.edge();
         let mut occupied = 0;
@@ -1711,7 +1802,7 @@ impl CraftingInventory {
                         && let Some(stack) = *entry
                     {
                         if !station.accepts_storage(stack.item) {
-                            return Err("种子袋只能装种子");
+                            return Err(station.storage_rejection());
                         }
                         let target = if furnace {
                             let i = usize::from(stack.item.fuel_ticks().is_some());
@@ -1773,7 +1864,7 @@ impl CraftingInventory {
                             .cursor
                             .is_some_and(|stack| !station.accepts_storage(stack.item))
                         {
-                            return Err("种子袋只能装种子");
+                            return Err(station.storage_rejection());
                         }
                         index(slot).and_then(|i| container.and_then(|slots| slots.get_mut(i)))
                     }
@@ -1805,7 +1896,7 @@ impl CraftingInventory {
                 InventorySlot::Chest(_) | InventorySlot::Furnace(_) => {
                     let held = bag.held(selected);
                     if held.is_some_and(|stack| !station.accepts_storage(stack.item)) {
-                        return Err("种子袋只能装种子");
+                        return Err(station.storage_rejection());
                     }
                     let entry = index(slot)
                         .filter(|&i| accepts_insert(i) || held.is_none())

@@ -69,6 +69,8 @@ pub struct OutputBin {
     wooden_box: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     grain_cabinet: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    kitchen_drawer: bool,
     #[serde(
         default,
         rename = "ingots",
@@ -90,6 +92,7 @@ impl OutputBin {
             position,
             wooden_box: false,
             grain_cabinet: false,
+            kitchen_drawer: false,
             legacy_ingots: 0,
             slots: [None; 27],
             cooldown: 0,
@@ -112,6 +115,17 @@ impl OutputBin {
         }
     }
 
+    pub(crate) fn kitchen_drawer(position: BlockPosition, facing: BinFacing) -> Self {
+        Self {
+            kitchen_drawer: true,
+            ..Self::new(position, facing)
+        }
+    }
+
+    pub fn is_kitchen_drawer(&self) -> bool {
+        self.kitchen_drawer
+    }
+
     pub fn is_grain_cabinet(&self) -> bool {
         self.grain_cabinet
     }
@@ -125,6 +139,11 @@ impl OutputBin {
             crate::content::WOODEN_BOX
         } else if self.grain_cabinet {
             crate::content::GRAIN_CABINET + self.facing as crate::BlockState
+        } else if self.kitchen_drawer {
+            crate::kitchen::Part::Drawer {
+                open: self.lid.open,
+            }
+            .state(crate::HorizontalFacing::ALL[self.facing as usize])
         } else {
             crate::content::OUTPUT_BIN
         }
@@ -197,6 +216,7 @@ impl OutputBin {
         if open
             && !self.wooden_box
             && !self.grain_cabinet
+            && !self.kitchen_drawer
             && let Some(above) = self.position.checked_offset([0, 1, 0])
             && match world.sample(above) {
                 BlockSample::Resident(state) => state != HOPPER && is_solid(state),
@@ -215,7 +235,8 @@ impl OutputBin {
     }
 
     pub(crate) fn valid(&self, tick: u64) -> bool {
-        !(self.wooden_box && self.grain_cabinet)
+        u8::from(self.wooden_box) + u8::from(self.grain_cabinet) + u8::from(self.kitchen_drawer)
+            <= 1
             && self.slots[self.slots().len()..].iter().all(Option::is_none)
             && self
                 .slots()

@@ -63,6 +63,8 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::LARGE_KILN_CORE_LIT,
     engine_core::content::FIELD_HEATER,
     engine_core::content::FIELD_HEATER_LIT,
+    engine_core::content::KITCHEN_TABLE,
+    engine_core::content::KITCHEN_DRAWER_OPEN,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
     Item::KilnCore,
@@ -142,6 +144,7 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::WoodenDamGate,
     Item::WoodenDamKit,
     Item::Waterskin,
+    Item::HomestyleMeal,
 ];
 
 #[derive(Default, serde::Deserialize)]

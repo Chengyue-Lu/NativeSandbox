@@ -139,6 +139,7 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::Cup, "sandbox_cup", [167, 119, 78]),
     (Item::WaterCup, "sandbox_water_cup", [100, 158, 185]),
     (Item::Waterskin, "waterskin", [123, 82, 46]),
+    (Item::HomestyleMeal, "homestyle_meal", [147, 122, 63]),
     (Item::Porridge, "sandbox_porridge", [210, 170, 98]),
     (Item::RicePorridge, "rice_porridge", [228, 205, 158]),
     (Item::EmergencyRation, "cookie", [200, 142, 73]),
@@ -549,6 +550,8 @@ pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
         phase
     } else if engine_core::content::is_stone_stove(state) {
         engine_core::content::STONE_STOVE
+    } else if engine_core::kitchen::is_kitchen(state) {
+        engine_core::content::KITCHEN_TABLE
     } else {
         engine_core::content::oriented_farm_model(state).unwrap_or(state)
     };

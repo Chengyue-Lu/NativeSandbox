@@ -88,6 +88,7 @@ impl Voxel for Cell {
                     || engine_core::fence::is_fence(state)
                     || content::straw_bed(state).is_some()
                     || content::is_campfire(state)
+                    || engine_core::kitchen::is_kitchen(state)
                     || charcoal_geometry_present(state)
                     || state == content::CERAMIC_JAR
                     || crop_stage_for_block(state).is_some() =>
@@ -1291,6 +1292,7 @@ fn add_special_geometry(
                         || engine_core::fence::is_fence(block)
                         || content::straw_bed(block).is_some()
                         || content::is_campfire(block)
+                        || engine_core::kitchen::is_kitchen(block)
                         || content::kiln_core(block).is_some()
                         || content::brick_charcoal_pit(block).is_some()
                         || content::large_kiln_core(block).is_some()
@@ -1515,6 +1517,23 @@ fn add_special_geometry(
                                     ..*vertex
                                 }
                             }));
+                        }
+                        block if engine_core::kitchen::is_kitchen(block) => {
+                            if let Some((engine_core::kitchen::Part::Table, facing)) =
+                                engine_core::kitchen::Part::decode(block)
+                            {
+                                let drawer =
+                                    cell_at(cells, offset_cell(minimum, facing.rotate([1, 0, 0])))
+                                        .0;
+                                if let Some((
+                                    engine_core::kitchen::Part::Drawer { open },
+                                    drawer_facing,
+                                )) = drawer.and_then(engine_core::kitchen::Part::decode)
+                                    && drawer_facing == facing
+                                {
+                                    kitchen_geometry(vertices, base, facing, open);
+                                }
+                            }
                         }
                         block if content::is_stone_stove(block) => {
                             stone_stove_geometry(
@@ -4047,6 +4066,52 @@ fn straw_bed_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockSt
         Vertex {
             position: (glam::Vec3::from(base) + pivot + rotation * (point - pivot)).to_array(),
             layer: crate::materials::face_layer(state, normal_y),
+            ..*vertex
+        }
+    }));
+}
+
+fn kitchen_model(open: bool) -> &'static [Vertex] {
+    static CLOSED: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static OPEN: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let layer = crate::materials::face_layer(content::KITCHEN_TABLE, 0);
+    let (state, cache) = if open {
+        (content::KITCHEN_DRAWER_OPEN, &OPEN)
+    } else {
+        (content::KITCHEN_TABLE, &CLOSED)
+    };
+    cache.get_or_init(|| bound_model_or_box(state, layer, [0.0; 3], [2.0, 1.0, 1.0]))
+}
+
+pub(crate) fn kitchen_inventory_model() -> Vec<Vertex> {
+    kitchen_model(false)
+        .iter()
+        .map(|vertex| {
+            let [x, y, z] = vertex.position;
+            Vertex {
+                position: [x * 0.5, y * 0.5, z * 0.5 + 0.25],
+                ..*vertex
+            }
+        })
+        .collect()
+}
+
+fn kitchen_geometry(
+    vertices: &mut Vec<Vertex>,
+    base: [f32; 3],
+    facing: engine_core::HorizontalFacing,
+    open: bool,
+) {
+    vertices.extend(kitchen_model(open).iter().map(|vertex| {
+        let [x, y, z] = vertex.position;
+        let rotated = match facing {
+            engine_core::HorizontalFacing::North => [x, y, z],
+            engine_core::HorizontalFacing::East => [1.0 - z, y, x],
+            engine_core::HorizontalFacing::South => [1.0 - x, y, 1.0 - z],
+            engine_core::HorizontalFacing::West => [z, y, 1.0 - x],
+        };
+        Vertex {
+            position: std::array::from_fn(|i| base[i] + rotated[i]),
             ..*vertex
         }
     }));

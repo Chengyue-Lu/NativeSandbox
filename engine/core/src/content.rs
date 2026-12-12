@@ -283,8 +283,11 @@ pub const LARGE_KILN_CORE_LAST: BlockState = LARGE_KILN_CORE_LIT + 3;
 pub const FIELD_HEATER: BlockState = LARGE_KILN_CORE_LAST + 1;
 pub const FIELD_HEATER_LIT: BlockState = FIELD_HEATER + 4;
 pub const FIELD_HEATER_LAST: BlockState = FIELD_HEATER_LIT + 3;
+pub const KITCHEN_TABLE: BlockState = FIELD_HEATER_LAST + 1;
+pub(crate) const KITCHEN_DRAWER: BlockState = KITCHEN_TABLE + 4;
+pub const KITCHEN_DRAWER_OPEN: BlockState = KITCHEN_DRAWER + 4;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == FIELD_HEATER_LAST);
+const _: () = assert!(LAST_BLOCK == KITCHEN_DRAWER_OPEN + 3);
 
 pub const fn is_stone_stove(state: BlockState) -> bool {
     matches!(state, STONE_STOVE..=STOVE_LAST)
@@ -841,6 +844,18 @@ const NAMES: &[&str] = &[
     "sandbox:field_heater_lit_east",
     "sandbox:field_heater_lit_south",
     "sandbox:field_heater_lit_west",
+    "sandbox:kitchen_table",
+    "sandbox:kitchen_table_east",
+    "sandbox:kitchen_table_south",
+    "sandbox:kitchen_table_west",
+    "sandbox:kitchen_drawer",
+    "sandbox:kitchen_drawer_east",
+    "sandbox:kitchen_drawer_south",
+    "sandbox:kitchen_drawer_west",
+    "sandbox:kitchen_table_open",
+    "sandbox:kitchen_table_open_east",
+    "sandbox:kitchen_table_open_south",
+    "sandbox:kitchen_table_open_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1501,6 +1516,8 @@ items! {
     WaterThresher => ("sandbox:water_thresher", Workstation),
     LargeKilnCore => ("sandbox:large_kiln_core", Workstation),
     FieldHeater => ("sandbox:field_heater", Workstation),
+    KitchenTable => ("sandbox:kitchen_table", Workstation),
+    HomestyleMeal => ("sandbox:homestyle_meal", Food),
 }
 
 impl Item {
@@ -1717,6 +1734,8 @@ impl Item {
             Self::WaterThresher => "Water-powered thresher",
             Self::LargeKilnCore => "Large kiln core",
             Self::FieldHeater => "Field heater",
+            Self::KitchenTable => "Kitchen table",
+            Self::HomestyleMeal => "Homestyle meal",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1872,6 +1891,7 @@ impl Item {
             Self::StoneStove => Some(STONE_STOVE),
             Self::LargeKilnCore => Some(LARGE_KILN_CORE),
             Self::FieldHeater => Some(FIELD_HEATER),
+            Self::KitchenTable => Some(KITCHEN_TABLE),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),

@@ -18,6 +18,7 @@ mod husbandry;
 pub mod inspection;
 mod inventory_port;
 mod kiln;
+pub mod kitchen;
 pub mod large_kiln;
 pub mod lighting;
 mod multiblock;

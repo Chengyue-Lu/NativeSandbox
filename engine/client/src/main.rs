@@ -2809,6 +2809,9 @@ impl App {
         if is_stone_stove(state) {
             return Some(Item::StoneStove.into());
         }
+        if engine_core::kitchen::is_kitchen(state) {
+            return Some(Item::KitchenTable.into());
+        }
         let camp = match state {
             CAMPFIRE_POT..=CAMPFIRE_POT_TWO_LIT => Some(CampStation::Pot),
             CAMPFIRE_RACK | CAMPFIRE_RACK_LIT => Some(CampStation::Rack),
@@ -2986,6 +2989,7 @@ impl App {
             CraftingStation::WaterMill(_) => Some(Item::WaterMill),
             CraftingStation::WaterThresher(_) => Some(Item::WaterThresher),
             CraftingStation::TimberMachine(_) => Some(Item::WoodTimberMachine),
+            CraftingStation::Kitchen(_) => Some(Item::KitchenTable),
             _ => None,
         };
         if let Some(item) = worksite {
@@ -3142,6 +3146,18 @@ impl App {
             self.rest_menu = true;
             self.rest_capture = Some(self.input.captured);
             self.set_capture(false);
+            return;
+        }
+        if !sneaking && target.is_some_and(|(_, state)| engine_core::kitchen::is_kitchen(state)) {
+            match aim.and_then(|hit| engine_core::kitchen::Kitchen::station(self.game.world(), hit))
+            {
+                Some(station @ CraftingStation::Kitchen(_)) => self.open_inventory(station),
+                Some(CraftingStation::KitchenDrawer(at)) => {
+                    self.input
+                        .push(Action::Survival(SurvivalAction::OpenChest(at)));
+                }
+                _ => {}
+            }
             return;
         }
         let stone_age = self.game.is_stone_age();

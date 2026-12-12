@@ -225,6 +225,12 @@ impl Entry {
                             part.role == Role::Station && part.items == [Item::AdvancedWorkbench]
                         }))
             }
+            crate::CraftingStation::Kitchen(_) => {
+                grid.edge <= station.edge()
+                    && self.parts.iter().any(|part| {
+                        part.role == Role::Station && part.items == [Item::KitchenTable]
+                    })
+            }
             crate::CraftingStation::WaterMill(_)
             | crate::CraftingStation::WaterThresher(_)
             | crate::CraftingStation::TimberMachine(_) => {
@@ -307,6 +313,7 @@ pub fn entries(stone_age: bool, smelter: Option<crate::SmelterModule>) -> Vec<En
         crate::charcoal::guide_entries(&mut entries);
         crate::sieve::guide_entries(&mut entries);
         crate::farmstead::guide_entries(&mut entries);
+        crate::kitchen::guide_entries(&mut entries);
     }
     entries
 }

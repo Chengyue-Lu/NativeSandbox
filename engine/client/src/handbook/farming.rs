@@ -57,6 +57,8 @@ enum Proof {
     Waterskin,
     LargeKiln,
     LargeKilnBricks,
+    Kitchen,
+    Meal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,6 +280,8 @@ fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
         Proof::Waterskin => Some(progress.drank_from_waterskin),
         Proof::LargeKiln => Some(progress.first_large_kiln.is_some()),
         Proof::LargeKilnBricks => Some(progress.first_large_kiln_bricks.is_some()),
+        Proof::Kitchen => Some(progress.first_kitchen_table.is_some()),
+        Proof::Meal => Some(progress.first_homestyle_meal.is_some()),
     }
 }
 
@@ -815,6 +819,8 @@ mod tests {
             (NodeId::Saw, Item::WoodTimberMachine),
             (NodeId::StoneStove, Item::StoneStove),
             (NodeId::Waterbag, Item::Waterskin),
+            (NodeId::Kitchen, Item::KitchenTable),
+            (NodeId::DailyMeal, Item::HomestyleMeal),
         ] {
             view.farming.apply(Pick::Card(id));
             for tab in [Tab::Obtain, Tab::Uses] {

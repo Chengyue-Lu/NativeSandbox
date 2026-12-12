@@ -7459,3 +7459,251 @@ fn stack_uses_the_registry_id_and_nested_attributes_without_losing_old_data() {
         .is_err()
     );
 }
+
+#[test]
+fn t1_kitchen_keeps_two_parts_drawer_and_reserved_meals_through_save() {
+    use engine_core::{
+        HorizontalFacing,
+        content::{CRAFTING_TABLE, DIRT},
+        kitchen::{Kitchen, Part},
+    };
+
+    let anchor = BlockPosition([8, 1, 8]);
+    let drawer = BlockPosition([9, 1, 8]);
+    let table = BlockPosition([5, 1, 5]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [7.5, 1.0, 5.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[table.split().1.offset()] = CRAFTING_TABLE;
+    blocks[drawer.split().1.offset()] = DIRT;
+    fixture.sections.insert(table.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, count) in [
+        (Item::Lumber, 6),
+        (Item::GrassCord, 2),
+        (Item::Stone, 1),
+        (Item::BakedPotato, 2),
+        (Item::Carrot, 2),
+        (Item::RoastedEgg, 1),
+        (Item::Bowl, 2),
+        (Item::SoyPorridge, 1),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })],
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    }
+    let apply = |game: &mut Game, station, event, message| {
+        action(
+            game,
+            SurvivalAction::Inventory {
+                station,
+                action: event,
+            },
+            message,
+        );
+    };
+    let table_station = CraftingStation::Table(table);
+    let entries = engine_core::guide::entries(true, None);
+    let recipe = entries
+        .iter()
+        .find_map(|entry| {
+            entry
+                .gets(Item::KitchenTable)
+                .then(|| entry.transfer_for(table_station))
+                .flatten()
+        })
+        .unwrap();
+    aim_at(&mut game, table.0);
+    apply(&mut game, table_station, SlotAction::FillRecipe(recipe), "");
+    apply(
+        &mut game,
+        table_station,
+        SlotAction::Quick(InventorySlot::Result),
+        "Workbench order started",
+    );
+    advance(&mut game, 100);
+    aim_at(&mut game, table.0);
+    apply(
+        &mut game,
+        table_station,
+        SlotAction::Quick(InventorySlot::Result),
+        "Workbench output taken",
+    );
+
+    let view = |game: &mut Game, feet: [f32; 3], target: [f32; 3]| {
+        let mut snapshot = game.snapshot();
+        snapshot.player.feet = feet;
+        snapshot.player.vertical_speed = 0.0;
+        snapshot.player.horizontal_motion = [0.0; 2];
+        let [x, y, z] = snapshot.player.eye();
+        snapshot.player.yaw = (target[0] - x).atan2(z - target[2]);
+        snapshot.player.pitch = (target[1] - y).atan2((target[0] - x).hypot(target[2] - z));
+        *game = Game::restore(snapshot).unwrap();
+    };
+    let aim_site = |game: &mut Game| {
+        view(game, [8.5, 1.0, 6.4], [8.5, 1.0, 8.5]);
+        let hit = game.aim().unwrap();
+        assert_eq!(hit.block.checked_offset(hit.face), Some(anchor));
+    };
+    aim_site(&mut game);
+    let table_slot = slot(&game, Item::KitchenTable);
+    action(
+        &mut game,
+        SurvivalAction::Place(table_slot),
+        "The kitchen table needs two clear blocks on flat support",
+    );
+    assert_eq!(count(&game, Item::KitchenTable), 1);
+    assert_eq!(game.world().block(anchor), Some(AIR));
+    aim_at(&mut game, drawer.0);
+    action(
+        &mut game,
+        SurvivalAction::Mine(BAG_SIZE - 1),
+        "Block mined - move close to pick up",
+    );
+    aim_site(&mut game);
+    action(&mut game, SurvivalAction::Place(table_slot), "Block placed");
+    assert_eq!(count(&game, Item::KitchenTable), 0);
+    assert_eq!(
+        game.world().block(anchor),
+        Some(Part::Table.state(HorizontalFacing::North))
+    );
+    let drawer_state = |open| Part::Drawer { open }.state(HorizontalFacing::North);
+    assert_eq!(game.world().block(drawer), Some(drawer_state(false)));
+
+    let kitchen = CraftingStation::Kitchen(anchor);
+    let aim_top = |game: &mut Game| {
+        view(game, [9.5, 2.1, 10.6], [9.5, 2.0, 8.5]);
+        assert_eq!(
+            Kitchen::station(game.world(), game.aim().unwrap()),
+            Some(kitchen)
+        );
+    };
+    aim_top(&mut game);
+    action(
+        &mut game,
+        SurvivalAction::OpenChest(drawer),
+        "Aim at the front of the kitchen drawer",
+    );
+    view(&mut game, [9.4, 1.0, 6.4], [9.4, 1.55, 8.4]);
+    let storage = CraftingStation::KitchenDrawer(drawer);
+    assert_eq!(
+        Kitchen::station(game.world(), game.aim().unwrap()),
+        Some(storage)
+    );
+    assert_eq!(
+        game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::OpenChest(drawer))]
+        )
+        .outcomes,
+        [Outcome::ChestOpened(drawer)]
+    );
+    assert_eq!(game.world().block(drawer), Some(drawer_state(true)));
+    let stored_bowls = slot(&game, Item::Bowl);
+    apply(
+        &mut game,
+        storage,
+        SlotAction::Quick(InventorySlot::Bag(stored_bowls)),
+        "",
+    );
+    assert_eq!(count(&game, Item::Bowl), 0);
+    let stone = slot(&game, Item::Stone);
+    apply(
+        &mut game,
+        storage,
+        SlotAction::Quick(InventorySlot::Bag(stone)),
+        "厨台抽屉可存食材和器具",
+    );
+    assert_eq!(count(&game, Item::Stone), 1);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(
+        game.survival().unwrap().output_bin(drawer).unwrap().slots()[0]
+            .unwrap()
+            .count,
+        2
+    );
+    apply(
+        &mut game,
+        storage,
+        SlotAction::Quick(InventorySlot::Chest(0)),
+        "",
+    );
+    action(&mut game, SurvivalAction::CloseChest(drawer), "");
+    assert_eq!(game.world().block(drawer), Some(drawer_state(false)));
+
+    let meals = entries
+        .iter()
+        .filter(|entry| entry.gets(Item::HomestyleMeal))
+        .collect::<Vec<_>>();
+    assert_eq!(meals.len(), 2);
+    for (index, recipe) in meals.into_iter().enumerate() {
+        assert_eq!(recipe.transfer_for(CraftingStation::Player), None);
+        assert_eq!(recipe.transfer_for(table_station), None);
+        aim_top(&mut game);
+        apply(
+            &mut game,
+            kitchen,
+            SlotAction::FillRecipe(recipe.transfer_for(kitchen).unwrap()),
+            "",
+        );
+        apply(
+            &mut game,
+            kitchen,
+            SlotAction::Quick(InventorySlot::Result),
+            "Workbench order started",
+        );
+        advance(&mut game, 20);
+        store.save(&game).unwrap();
+        game = store.load().unwrap().unwrap();
+        assert_eq!(count(&game, Item::HomestyleMeal), index as u16);
+        advance(&mut game, 45);
+        aim_top(&mut game);
+        apply(
+            &mut game,
+            kitchen,
+            SlotAction::Quick(InventorySlot::Result),
+            "Workbench output taken",
+        );
+    }
+    let progress = game.survival().unwrap().stone_age_progress().unwrap();
+    assert_eq!(progress.first_kitchen_table, Some(anchor));
+    assert_eq!(progress.first_homestyle_meal, Some(anchor));
+    assert_eq!(progress.first_powered_product, None);
+    let meal = slot(&game, Item::HomestyleMeal);
+    action(&mut game, SurvivalAction::Eat(meal), "Homestyle meal eaten");
+    assert_eq!(count(&game, Item::Bowl), 2);
+
+    aim_top(&mut game);
+    action(
+        &mut game,
+        SurvivalAction::Mine(BAG_SIZE - 1),
+        "Kitchen table taken down",
+    );
+    assert_eq!(game.world().block(drawer), Some(AIR));
+    assert_eq!(game.world().block(anchor), Some(AIR));
+    let drops = game.survival().unwrap().drops();
+    assert_eq!(
+        drops
+            .iter()
+            .filter(|drop| drop.stack.item == Item::KitchenTable)
+            .count(),
+        1
+    );
+}
