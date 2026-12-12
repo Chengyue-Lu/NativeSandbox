@@ -583,6 +583,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_operating_dam: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_used_tailwater: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_flint_ignition: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "is_zero")]
     intro_read: u16,
@@ -2314,7 +2316,16 @@ impl Survival {
     }
 
     pub fn farm_powered(&self, world: &World<DenseSection>, at: BlockPosition) -> bool {
-        crate::farmstead::powered_load(world, at, &self.irrigation.buckets)
+        crate::farmstead::power_for_load(
+            world,
+            at,
+            &self.irrigation.buckets,
+            &self.irrigation.routed_wheels,
+        ) != 0
+    }
+
+    pub fn wheel_supplied_by_pipe(&self, at: BlockPosition) -> bool {
+        self.irrigation.routed_wheels.contains_key(&at)
     }
 
     pub fn farm_wheels(&self) -> &[crate::farmstead::WheelRotation] {
@@ -6426,11 +6437,6 @@ impl Survival {
         }
         self.statuses
             .retain(|_, expires| expires.is_none_or(|deadline| deadline > next_tick));
-        if !asleep {
-            for wheel in &mut self.farm_wheels {
-                wheel.advance(world);
-            }
-        }
         if next_tick.is_multiple_of(20) {
             let delivery = self.irrigation.pulse(world, &mut self.troughs);
             let progress = &mut self.stone_age_progress;
@@ -6442,6 +6448,9 @@ impl Survival {
             }
             if let Some(trough) = delivery.trough {
                 progress.first_plumbed_trough.get_or_insert(trough);
+            }
+            if let Some(at) = delivery.tailwater {
+                progress.first_used_tailwater.get_or_insert(at);
             }
             if let Some((&at, _)) = self
                 .irrigation
@@ -6455,13 +6464,30 @@ impl Survival {
                 .farmland
                 .update_sprinklers(&self.irrigation.irrigated);
         }
+        if !asleep {
+            for wheel in &mut self.farm_wheels {
+                wheel.advance(
+                    world,
+                    self.irrigation
+                        .routed_wheels
+                        .get(&wheel.wheel.center)
+                        .copied(),
+                );
+            }
+        }
         changed.extend(self.troughs.take_dirty().into_iter().map(|at| at.split().0));
+        let power = |at| {
+            crate::farmstead::power_for_load(
+                world,
+                at,
+                &self.irrigation.buckets,
+                &self.irrigation.routed_wheels,
+            )
+        };
         for work in &mut self.bench_work {
             match work.station() {
                 CraftingStation::WaterMill(at) | CraftingStation::TimberMachine(at) => {
-                    if crate::farmstead::powered_load(world, at, &self.irrigation.buckets) {
-                        work.tick();
-                    }
+                    work.tick_powered(power(at));
                 }
                 CraftingStation::AdvancedTable(at) => {
                     work.tick();
@@ -6475,10 +6501,8 @@ impl Survival {
                                 | Item::WaterMill
                         )
                     });
-                    if woodwork
-                        && crate::farmstead::powered_load(world, at, &self.irrigation.buckets)
-                    {
-                        work.tick();
+                    if woodwork {
+                        work.tick_powered(power(at));
                     }
                 }
                 _ => work.tick(),

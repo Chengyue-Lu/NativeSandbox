@@ -379,10 +379,10 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::Tailwater,
                 title: "让水轮尾水继续供水",
-                condition: "轮带机同时，尾水给较低的田或工作口继续供水。",
-                steps: "查轮后的剩余高度，从尾水口向更低处接管。地势更高的喷头可改走轮前支路。",
+                condition: "工程来水带动接机水轮，尾水再供到较低的田或水槽。",
+                steps: "沿轮面从一侧下缘进水，另一侧接尾水管。过轮会损失两格水头，地势更高的喷头可改走轮前。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
+                proof: Proof::Tailwater,
                 items: &[Item::WoodenWaterwheel, Item::WoodenWaterPipe],
             },
             Card {

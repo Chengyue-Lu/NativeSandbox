@@ -192,6 +192,8 @@ pub struct BenchWork {
     pub remaining: u16,
     pub completed: u16,
     pub elapsed: u16,
+    #[serde(default, skip_serializing_if = "zero_drive")]
+    power_remainder: u8,
     #[serde(default, alias = "empty_cups")]
     byproduct_count: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,6 +210,10 @@ pub struct BenchWork {
     timber_machine: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     secondary_result: Option<Stack>,
+}
+
+fn zero_drive(remainder: &u8) -> bool {
+    *remainder == 0
 }
 
 pub(crate) fn work_ticks(item: Item) -> u16 {
@@ -293,6 +299,7 @@ impl BenchWork {
             remaining,
             completed: 0,
             elapsed: 0,
+            power_remainder: 0,
             byproduct_count: 0,
             cup_return,
             farm: false,
@@ -302,6 +309,15 @@ impl BenchWork {
             timber_machine,
             secondary_result,
         })
+    }
+
+    pub(crate) fn tick_powered(&mut self, drive: u8) {
+        let rated = crate::farmstead::RATED_WHEEL_FLOW;
+        self.power_remainder += drive.min(rated);
+        if self.power_remainder >= rated {
+            self.power_remainder -= rated;
+            self.tick();
+        }
     }
 
     pub fn tick(&mut self) {
@@ -558,6 +574,7 @@ impl BenchWork {
                 .output
                 .is_none_or(|stack| stack.valid() && stack.can_merge(self.result))
             && self.elapsed < self.duration()
+            && self.power_remainder < crate::farmstead::RATED_WHEEL_FLOW
             && (self.remaining == 0 || self.retired_recipe() || self.matches_saved_recipe())
     }
 

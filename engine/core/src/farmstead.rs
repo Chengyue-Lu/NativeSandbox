@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::{
     AIR, BlockEdit, BlockPosition, BlockState, DenseSection, HorizontalFacing,
     MultiblockDefinition, MultiblockPort, Player, World,
@@ -166,19 +168,64 @@ impl Waterwheel {
         0
     }
 
+    pub(crate) fn pipe_passage(
+        world: &World<DenseSection>,
+        inlet: BlockPosition,
+        state: BlockState,
+        direction: [i32; 3],
+    ) -> Option<(Self, BlockPosition, i8)> {
+        let wheel = Self::from_part(world, inlet, state)?;
+        for sign in [-1, 1] {
+            if direction == wheel.facing.rotate([0, 0, sign])
+                && wheel
+                    .center
+                    .checked_offset(wheel.facing.rotate([0, -1, -sign]))
+                    == Some(inlet)
+            {
+                let exit = wheel
+                    .center
+                    .checked_offset(wheel.facing.rotate([0, -1, sign]))?;
+                return Some((wheel, exit, sign as i8));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn attached_load(self, world: &World<DenseSection>) -> Option<BlockPosition> {
+        let axle = axle_for(self.facing);
+        [-1, 1].into_iter().find_map(|side| {
+            let join = self
+                .center
+                .checked_offset(self.facing.rotate([side, 0, 0]))?;
+            let load = self
+                .center
+                .checked_offset(self.facing.rotate([2 * side, 0, 0]))?;
+            (world.block(join) == Some(axle)
+                && world.block(load).and_then(load_axis) == Some(self.facing))
+            .then_some(load)
+        })
+    }
+
     pub(crate) fn removal(self) -> Option<[BlockEdit; 9]> {
         self.edits()
             .map(|edits| edits.map(|edit| BlockEdit { state: AIR, ..edit }))
     }
 }
 
-const TICKS_PER_TURN: i8 = 80;
+const TICKS_PER_TURN: i16 = 80;
+pub(crate) const RATED_WHEEL_FLOW: u8 = 6;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct RoutedWheel {
+    pub direction: i8,
+    pub flow: u8,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WheelRotation {
     pub wheel: Waterwheel,
-    phase: i8,
-    direction: i8,
+    phase: i16,
+    velocity: i16,
 }
 
 impl WheelRotation {
@@ -186,57 +233,78 @@ impl WheelRotation {
         Self {
             wheel,
             phase: 0,
-            direction: 0,
+            velocity: 0,
         }
     }
 
-    pub(crate) fn advance(&mut self, world: &World<DenseSection>) {
-        self.direction = self.wheel.current_direction(world);
-        self.phase = (self.phase + self.direction).rem_euclid(TICKS_PER_TURN);
+    pub(crate) fn advance(&mut self, world: &World<DenseSection>, routed: Option<RoutedWheel>) {
+        let natural = self.wheel.current_direction(world);
+        let rated = i16::from(RATED_WHEEL_FLOW);
+        self.velocity = if natural != 0 {
+            i16::from(natural) * rated
+        } else {
+            routed.map_or(0, |drive| {
+                i16::from(drive.direction) * i16::from(drive.flow)
+            })
+        };
+        self.phase = (self.phase + self.velocity).rem_euclid(TICKS_PER_TURN * rated);
     }
 
     pub fn angle(self, fraction: f32) -> f32 {
-        let sub_tick = self.direction as f32 * (fraction.clamp(0.0, 1.0) - 1.0);
-        (self.phase as f32 + sub_tick) * std::f32::consts::TAU / TICKS_PER_TURN as f32
+        let sub_tick = self.velocity as f32 * (fraction.clamp(0.0, 1.0) - 1.0);
+        (self.phase as f32 + sub_tick) * std::f32::consts::TAU
+            / (TICKS_PER_TURN * i16::from(RATED_WHEEL_FLOW)) as f32
     }
 }
 
-pub(crate) fn powered_load(
-    world: &World<DenseSection>,
-    load: BlockPosition,
-    reserved: &std::collections::BTreeSet<BlockPosition>,
-) -> bool {
-    use crate::content::{ADVANCED_WORKBENCH, SHORT_AXLE, SHORT_AXLE_Z, WATER_MILL, WATER_MILL_Z};
-    let load_axis = |state| match state {
+fn axle_for(facing: HorizontalFacing) -> BlockState {
+    if facing == HorizontalFacing::North {
+        crate::content::SHORT_AXLE
+    } else {
+        crate::content::SHORT_AXLE_Z
+    }
+}
+
+fn load_axis(state: BlockState) -> Option<HorizontalFacing> {
+    use crate::content::{ADVANCED_WORKBENCH, WATER_MILL, WATER_MILL_Z, WOOD_TIMBER_MACHINE};
+    match state {
         WATER_MILL => Some(HorizontalFacing::North),
         WATER_MILL_Z => Some(HorizontalFacing::East),
         state if crate::content::is_advanced_workbench(state) => {
             Some(HorizontalFacing::ALL[((state - ADVANCED_WORKBENCH) % 2) as usize])
         }
-        state if timber::is_controller(state) => Some(
-            HorizontalFacing::ALL[((state - crate::content::WOOD_TIMBER_MACHINE) % 2) as usize],
-        ),
-        _ => None,
-    };
-    let Some(facing) = world.block(load).and_then(|state| {
-        if timber::is_controller(state) && timber::controller_at(world, load) != Some(load) {
-            return None;
+        state if timber::is_controller(state) => {
+            Some(HorizontalFacing::ALL[((state - WOOD_TIMBER_MACHINE) % 2) as usize])
         }
-        load_axis(state)
-    }) else {
-        return false;
+        _ => None,
+    }
+}
+
+pub(crate) fn power_for_load(
+    world: &World<DenseSection>,
+    load: BlockPosition,
+    reserved: &BTreeSet<BlockPosition>,
+    routed: &BTreeMap<BlockPosition, RoutedWheel>,
+) -> u8 {
+    let Some(state) = world.block(load) else {
+        return 0;
     };
-    let axle = if facing == HorizontalFacing::North {
-        SHORT_AXLE
-    } else {
-        SHORT_AXLE_Z
+    let Some(facing) = load_axis(state) else {
+        return 0;
     };
-    let distance = |at: BlockPosition, steps| at.checked_offset(facing.rotate([steps, 0, 0]));
+    if timber::is_controller(state) && timber::controller_at(world, load) != Some(load) {
+        return 0;
+    }
+    let mut available = 0;
     for step in [-1, 1] {
-        if distance(load, step).and_then(|at| world.block(at)) != Some(axle) {
+        if load
+            .checked_offset(facing.rotate([step, 0, 0]))
+            .and_then(|at| world.block(at))
+            != Some(axle_for(facing))
+        {
             continue;
         }
-        let Some(center) = distance(load, 2 * step) else {
+        let Some(center) = load.checked_offset(facing.rotate([2 * step, 0, 0])) else {
             continue;
         };
         let Some(wheel) = world
@@ -245,22 +313,20 @@ pub(crate) fn powered_load(
         else {
             continue;
         };
-        if wheel.facing != facing || reserved.contains(&center) || !wheel.driven(world) {
+        if wheel.facing != facing
+            || reserved.contains(&center)
+            || wheel.attached_load(world) != Some(load)
+        {
             continue;
         }
-
-        // A wheel serves one load. Disconnected or wrongly oriented attachments take no port.
-        let attached = [-1, 1].into_iter().find_map(|side| {
-            (distance(center, side).and_then(|at| world.block(at)) == Some(axle))
-                .then(|| distance(center, 2 * side))
-                .flatten()
-                .filter(|&at| world.block(at).and_then(load_axis) == Some(facing))
-        });
-        if attached == Some(load) {
-            return true;
-        }
+        let flow = if wheel.driven(world) {
+            RATED_WHEEL_FLOW
+        } else {
+            routed.get(&center).map_or(0, |drive| drive.flow)
+        };
+        available = available.max(flow);
     }
-    false
+    available
 }
 
 pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {

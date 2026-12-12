@@ -324,6 +324,9 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
     if crate::farmstead::is_waterwheel(state) {
         match crate::farmstead::Waterwheel::from_part(game.world(), at, state) {
             Some(wheel) if wheel.driven(game.world()) => view.text("流水正在驱动水轮"),
+            Some(wheel) if mode.is_some_and(|mode| mode.wheel_supplied_by_pipe(wheel.center)) => {
+                view.text("工程来水正在驱动水轮");
+            }
             Some(_) => view.text("轮缘没有有效流水"),
             None => view.text("水轮结构未完整加载"),
         }
