@@ -105,26 +105,34 @@ def replay_actions(case, seconds):
         actions.extend((tick, [], "relay-toggle") for tick in
                        range(warm + 1, finish - 2, max(4, seconds * 5)))
     if case.replay == "signals":
-        start_ticks = list(range(warm + 1, finish - 10, 40))
-        if len(start_ticks) % 2:
-            start_ticks.append(finish - 10)
-        for group, tick in enumerate(start_ticks):
-            suffix = "_on" if group % 2 == 0 else ""
-            actions.extend((tick, [x, 4, z], f"sandbox:signal_switch{suffix}")
+        start_ticks = list(range(warm + 1, finish - 80, 120)) or [warm + 1]
+        if len(start_ticks) % 2 == 0:
+            start_ticks.pop()
+        for tick in start_ticks:
+            actions.extend((tick, [x, 4, z], "signal-toggle")
                            for x in range(16, 144, 16) for z in range(2, 66, 2))
     return sorted(actions, key=lambda event: event[0])
 
 
-def world_state(path):
+def world_state(path, *, count_signals=False):
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
         revision, metadata = db.execute("SELECT revision,metadata FROM world").fetchone()
         world = json.loads(metadata)
         xyz_data = db.execute("SELECT x,y,z,data FROM section ORDER BY x,y,z")
         digest = hashlib.sha256(json.dumps(world, sort_keys=True).encode())
         sections = 0
+        signals = Counter()
         for x, y, z, data in xyz_data:
             digest.update(json.dumps([x, y, z, data], separators=(",", ":")).encode())
             sections += 1
+            if count_signals and "sandbox:signal_" in data:
+                section = json.loads(data)
+                cells = Counter(section["cells"])
+                for index, name in enumerate(section["palette"]):
+                    if name.startswith("sandbox:signal_wire_"):
+                        signals["powered_wires"] += cells[index]
+                    elif name in ("sandbox:signal_switch_on", "sandbox:actuator_on"):
+                        signals[name.removeprefix("sandbox:")] += cells[index]
     survival = world.get("survival") or {}
     furnaces = survival.get("furnaces", ())
     hoppers = survival.get("hoppers", ())
@@ -145,7 +153,7 @@ def world_state(path):
         "ore": ore, "iron": iron, "stone_in_containers": material(("stone", "minecraft:stone")),
         "drops": len(survival.get("drops", ())),
         "bins": len(bins),
-        "relay_counts": sorted(relay_counts),
+        "relay_counts": sorted(relay_counts), "signals": dict(signals),
         "relay_enabled": world["relay_enabled"],
         "relays": len(world["relays"]),
         "sha256": digest.hexdigest(),
@@ -287,6 +295,13 @@ def verify(case, fixture, result, actions):
                 raise ValueError(f"fixture changed {key}: {initial[key]} to {final[key]}")
         if initial["ore"] + initial["iron"] != final["ore"] + final["iron"]:
             raise ValueError("smelting and transfer lost or duplicated ore")
+    if case.replay == "signals":
+        switched = final["signals"].get("signal_switch_on", 0)
+        wires = final["signals"].get("powered_wires", 0)
+        if switched != len({tuple(pos) for _, pos, _ in actions}) or wires < switched:
+            raise ValueError(f"signal workload did not propagate through the fixture: {final['signals']}")
+        if result["ticks"] >= 100 and final["signals"].get("actuator_on", 0) != switched:
+            raise ValueError(f"signal workload did not reach all actuators: {final['signals']}")
     if case.replay == "feature":
         enabled = initial["relay_enabled"]
         expected = 0
@@ -330,7 +345,7 @@ def run_case(options, case, client, mode, fixture, actions, folder, seconds):
     result = summarize(folder, seconds, (width, height))
     result["graphics"] = graphics
     result["job_peak_process_commit"] = peak
-    result["world"] = world_state(world)
+    result["world"] = world_state(world, count_signals=case.replay == "signals")
     result["reopened"] = json.loads(run_baseline("check", world))
     if result["reopened"]["tick"] != (WARMUP + seconds) * 20:
         raise ValueError(f"saved world ended at the wrong tick: {result['reopened']}")

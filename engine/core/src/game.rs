@@ -32,6 +32,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControlAction {
     ToggleFurnaceStrategy(BlockPosition),
+    ToggleSignalSwitch(BlockPosition),
     SetSmelterModule(Option<SmelterModule>),
     DeployModuleSmelter(BlockPosition),
     SetSparseTrees(bool),

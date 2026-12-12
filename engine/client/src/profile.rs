@@ -396,7 +396,9 @@ fn read_terrain(
                     .push(ReplayAction::RemoveSource(position));
                 continue;
             }
-            if let Some(units) = operation.strip_prefix("lava-pour:") {
+            if operation == "signal-toggle" {
+                ReplayAction::Apply(ControlAction::ToggleSignalSwitch(position))
+            } else if let Some(units) = operation.strip_prefix("lava-pour:") {
                 let units = units
                     .parse::<u8>()
                     .ok()
