@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BlockPosition, BlockState,
-    content::{CRAFTING_TABLE, Inventory, Item, STONE_MORTAR, Stack, WoodSpecies, deposit_to},
+    content::{CRAFTING_TABLE, Inventory, Item, Stack, WoodSpecies, deposit_to},
     guide::{self, Entry, Grid, Ingredient},
 };
 
@@ -14,6 +14,7 @@ pub enum CraftingStation {
     Table(BlockPosition),
     // Identifies an order saved before the original farm table was retired.
     FarmTable(BlockPosition),
+    // Identifies a reserved flour order so the old mortar can be salvaged.
     Mortar(BlockPosition),
     Chest(BlockPosition),
     WoodenBox(BlockPosition),
@@ -26,7 +27,6 @@ impl CraftingStation {
     pub fn bench(at: BlockPosition, state: BlockState) -> Option<Self> {
         match state {
             CRAFTING_TABLE => Some(Self::Table(at)),
-            STONE_MORTAR => Some(Self::Mortar(at)),
             _ => None,
         }
     }
@@ -249,7 +249,7 @@ impl BenchWork {
     }
 
     fn retired_recipe(&self) -> bool {
-        self.farm || self.result.item == Item::FarmTable
+        self.farm || self.mortar || self.result.item.is_retired()
     }
 
     pub fn duration(&self) -> u16 {
@@ -478,9 +478,6 @@ struct GridRecipe {
     output: Stack,
 }
 
-const MORTAR_INPUT: Item = Item::Wheat;
-const MORTAR_OUTPUT: Item = Item::CoarseFlour;
-
 impl GridRecipe {
     fn ingredient(&self, symbol: u8) -> Option<Ingredient> {
         Some(match symbol {
@@ -691,12 +688,6 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b" #", b"#&", b"| "], Item::Pebble, Item::StoneChisel, 1),
     sample(&[b"rh"], Item::Stone, Item::Pebble, 2),
     sample(&[b"rc"], Item::Stone, Item::StoneWaymarker, 1),
-    sample(
-        &[b" # ", b"r r", b" r "],
-        Item::Pebble,
-        Item::StoneMortar,
-        1,
-    ),
 ];
 
 /// Shape displayed for the Stone Age stoneworking orders at the workbench.
@@ -757,15 +748,6 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             entry.note = "无序合成，材料可放在任意格。";
             entries.push(entry);
         }
-        let mut cells = [None; 9];
-        cells[0] = Some(Ingredient::One(MORTAR_INPUT));
-        entries.push(guide::grid_entry(
-            "Grind wheat",
-            Grid { cells, edge: 1 },
-            Stack::new(MORTAR_OUTPUT, 1),
-            Some(Item::StoneMortar),
-            Some(work_ticks(MORTAR_OUTPUT)),
-        ));
     }
     for (index, entry) in entries.iter_mut().enumerate() {
         if entry.grid.is_some() {
@@ -885,14 +867,11 @@ impl CraftingInventory {
     }
 
     pub fn result(&self, station: CraftingStation) -> Option<Stack> {
-        if matches!(station, CraftingStation::FarmTable(_)) {
+        if matches!(
+            station,
+            CraftingStation::FarmTable(_) | CraftingStation::Mortar(_)
+        ) {
             return None;
-        }
-        if matches!(station, CraftingStation::Mortar(_)) {
-            return (self.stone_age
-                && self.grid[0].is_some_and(|stack| stack.item == MORTAR_INPUT)
-                && self.grid[1..].iter().all(Option::is_none))
-            .then_some(Stack::new(MORTAR_OUTPUT, 1));
         }
         let edge = station.edge();
         let mut occupied = 0;

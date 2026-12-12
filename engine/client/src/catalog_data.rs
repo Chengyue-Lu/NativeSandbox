@@ -318,7 +318,6 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::SieveFrame, "手筛架", "筛砾 筛子"),
             (Item::CuttingBoard, "分切板", "鱼片 羊肉 骨料"),
             (Item::StoneWaymarker, "石路标", "刻石 指路"),
-            (Item::StoneMortar, "石臼", "研磨 石杵"),
             (Item::CoarseFlour, "粗麦粉", "小麦 研磨"),
             (Item::Flatbread, "麦饼", "熟食 火堆 面饼"),
             (Item::Furnace, "熔炉", "Furnace"),
@@ -557,9 +556,11 @@ mod tests {
 
     #[test]
     fn catalog_covers_every_item_once_and_filters_names_ids_and_tags() {
-        assert_eq!(entries().len(), Item::ALL.len() - 1);
+        let available = Item::ALL.iter().filter(|&&item| !item.is_retired());
+        assert_eq!(entries().len(), available.clone().count());
         assert!(matching("农作台", None, None).next().is_none());
-        for item in Item::ALL.iter().filter(|&&item| item != Item::FarmTable) {
+        assert!(matching("石臼", None, None).next().is_none());
+        for item in available {
             assert_eq!(
                 entries().iter().filter(|entry| entry.item == *item).count(),
                 1

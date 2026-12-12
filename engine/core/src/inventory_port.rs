@@ -114,20 +114,6 @@ impl OutputBin {
         }
     }
 
-    pub(crate) fn age_seeds(&mut self, tick: u64) {
-        let wooden_box = self.wooden_box;
-        for entry in self.slots_mut() {
-            if let Some(stack) = entry {
-                if wooden_box {
-                    stack.age_seed_in_box(tick);
-                }
-                if stack.seed_expired(tick) {
-                    *entry = None;
-                }
-            }
-        }
-    }
-
     pub fn ingots(&self) -> u16 {
         self.slots
             .iter()
@@ -500,24 +486,17 @@ mod tests {
     use crate::{BlockEdit, SectionPosition};
 
     #[test]
-    fn wooden_box_holds_nine_slots_and_seed_age_survives_moving_stacks() {
+    fn wooden_box_holds_nine_slots_and_keeps_seed_lines_separate() {
         let mut storage = OutputBin::wooden_box(BlockPosition([2, 1, 2]), BinFacing::North);
         assert_eq!(storage.slots().len(), 9);
-        let day = crate::WORLD_DAY_TICKS;
-        storage.slots_mut()[0] = Some(Stack::new(Item::Seeds, 1));
-        storage.age_seeds(day);
-        let seed = storage.slots_mut()[0].take().unwrap();
-        assert_eq!(seed.seed_storage_expiry(), Some(day * 9));
-        storage.slots_mut()[4] = Some(Stack::new(Item::Seeds, 2));
-        assert_eq!(deposit_to(storage.slots_mut(), seed), 0);
-        storage.age_seeds(day * 8);
-        assert_eq!(storage.slots()[4].unwrap().count, 3);
-        assert_eq!(
-            storage.slots()[4].unwrap().seed_storage_expiry(),
-            Some(day * 9)
-        );
-        storage.age_seeds(day * 9);
-        assert_eq!(storage.slots()[4], None);
+        let soybean = crate::SeedLine::standard(crate::CropKind::Soybean).selected(0);
+        let wheat = crate::SeedLine::standard(crate::CropKind::Wheat);
+        storage.slots_mut()[0] = Some(Stack::seeds(soybean, 2));
+        assert_eq!(deposit_to(storage.slots_mut(), Stack::seeds(soybean, 1)), 0);
+        assert_eq!(deposit_to(storage.slots_mut(), Stack::seeds(wheat, 1)), 0);
+        assert!(storage.valid(crate::WORLD_DAY_TICKS * 10));
+        assert_eq!(storage.slots()[0], Some(Stack::seeds(soybean, 3)));
+        assert_eq!(storage.slots()[1], Some(Stack::seeds(wheat, 1)));
     }
 
     #[test]

@@ -210,13 +210,6 @@ impl Entry {
             crate::CraftingStation::Player | crate::CraftingStation::Table(_) => {
                 self.is_grid_crafting() && grid.edge <= station.edge()
             }
-            crate::CraftingStation::Mortar(_) => {
-                grid.edge == station.edge()
-                    && self
-                        .parts
-                        .iter()
-                        .any(|part| part.role == Role::Station && part.items == [Item::StoneMortar])
-            }
             _ => false,
         };
         self.transfer.filter(|_| compatible)
@@ -434,15 +427,11 @@ mod tests {
                     .find(|part| part.role == Role::Product)
                     .unwrap();
                 let origin = BlockPosition([0; 3]);
-                for station in [
-                    CraftingStation::Player,
-                    CraftingStation::Table(origin),
-                    CraftingStation::Mortar(origin),
-                ] {
+                for station in [CraftingStation::Player, CraftingStation::Table(origin)] {
                     let fits = match station {
                         CraftingStation::Player => recipe.is_grid_crafting() && grid.edge == 2,
                         CraftingStation::Table(_) => recipe.is_grid_crafting(),
-                        _ => !recipe.is_grid_crafting(),
+                        _ => false,
                     };
                     assert_eq!(
                         recipe.transfer_for(station),

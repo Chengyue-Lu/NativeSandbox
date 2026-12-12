@@ -876,10 +876,7 @@ impl PackLayout {
     }
 
     fn shows_player(station: CraftingStation) -> bool {
-        matches!(
-            station,
-            CraftingStation::Player | CraftingStation::Mortar(_)
-        )
+        station == CraftingStation::Player
     }
 
     fn slots(station: CraftingStation) -> impl Iterator<Item = InventorySlot> {
@@ -4076,7 +4073,6 @@ impl Canvas {
             let [result_x, result_y, _, result_h] = layout.slot(station, InventorySlot::Result);
             let grid_title = match station {
                 CraftingStation::Player => Some("Crafting"),
-                CraftingStation::Mortar(_) => Some("Stone mortar"),
                 _ => None,
             };
             if let Some(title) = grid_title {
@@ -4189,12 +4185,6 @@ impl Canvas {
             {
                 self.text(order_x, baseline + 12.0 * s, "RMB: cup / bowl", text_color);
             }
-        }
-        if bench_preview.is_none()
-            && bench.is_none()
-            && matches!(station, CraftingStation::Mortar(_))
-        {
-            self.text(order_x, baseline, "Wheat → coarse flour", text_color);
         }
         let hovered_slot = cursor.and_then(|pos| layout.slot_at(station, pos));
         let highlight = hovered_slot.map(|slot| layout.slot(station, slot));
@@ -4527,13 +4517,11 @@ pub fn rest_panel(
 
 pub(crate) const STONEWORK_PAGE: usize = 3;
 
-const STONEWORK_OUTPUTS: [Item; 7] = [
+const STONEWORK_OUTPUTS: [Item; 5] = [
     Item::StoneHammer,
     Item::Pebble,
     Item::StoneChisel,
     Item::StoneWaymarker,
-    Item::StoneMortar,
-    Item::CoarseFlour,
     Item::Flatbread,
 ];
 
@@ -4545,8 +4533,7 @@ fn stonework_uses(output: Item, item: Item) -> bool {
         })
         || matches!(
             (output, item),
-            (Item::CoarseFlour, Item::Wheat | Item::StoneMortar)
-                | (Item::Flatbread, Item::CoarseFlour | Item::BoiledWaterCup)
+            (Item::Flatbread, Item::CoarseFlour | Item::BoiledWaterCup)
         )
 }
 
@@ -4589,15 +4576,8 @@ fn t0_stonework_guide(canvas: &mut Canvas, item: Option<Item>) {
                 draw_cell(canvas, cell, item);
             }
         } else {
-            let input = match output {
-                Item::CoarseFlour => [Some(Item::Wheat), None],
-                _ => [Some(Item::CoarseFlour), Some(Item::BoiledWaterCup)],
-            };
-            for (cell, item) in input.into_iter().enumerate() {
-                if item.is_some() {
-                    draw_cell(canvas, cell + 3, item);
-                }
-            }
+            draw_cell(canvas, 3, Some(Item::CoarseFlour));
+            draw_cell(canvas, 4, Some(Item::BoiledWaterCup));
         }
         let result_x = left + 42.0 * s;
         canvas.catalog_icon([result_x, y, 14.0 * s, 14.0 * s], output);
@@ -4610,7 +4590,6 @@ fn t0_stonework_guide(canvas: &mut Canvas, item: Option<Item>) {
         let hint = match output {
             Item::Pebble => "Workbench   Wears hammer",
             Item::StoneWaymarker => "Workbench   Wears chisel",
-            Item::CoarseFlour => "Mortar   Grind wheat",
             Item::Flatbread => "Campfire   Add boiled water",
             _ => "Workbench",
         };

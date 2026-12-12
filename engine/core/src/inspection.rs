@@ -425,21 +425,7 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             view.text(direction);
         }
         if state == content::STONE_MORTAR {
-            if let Some(job) = mode.workbench(at) {
-                view.text(if job.output.is_some() {
-                    "Flour ready"
-                } else {
-                    "Grinding"
-                });
-                view.progress(
-                    None,
-                    (job.remaining != 0)
-                        .then(|| f32::from(job.elapsed) / f32::from(job.duration())),
-                );
-                view.items([job.output], false);
-            } else {
-                view.text("Right-click to grind wheat");
-            }
+            view.text("旧石臼，拆除可取回原料和已磨好的粉");
         }
         if let Some(water) = mode.jar_water(at) {
             if water.is_empty() {

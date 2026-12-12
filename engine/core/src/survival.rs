@@ -2417,6 +2417,7 @@ impl Survival {
                     && work.position.is_none_or(|at| {
                         world.block(at).is_none_or(|state| match work.station() {
                             CraftingStation::FarmTable(_) => state == crate::content::FARM_TABLE,
+                            CraftingStation::Mortar(_) => state == crate::content::STONE_MORTAR,
                             station => CraftingStation::bench(at, state) == Some(station),
                         })
                     })
@@ -2753,10 +2754,7 @@ impl Survival {
                         let bin = &mut self.bins[index];
                         self.crafting
                             .apply(&mut self.inventory, Some(bin.slots_mut()), station, action)
-                            .map(|()| {
-                                bin.age_seeds(tick);
-                                ""
-                            })
+                            .map(|()| "")
                     } else {
                         Err("Chest is outside reach or closed")
                     }
@@ -4338,8 +4336,11 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<BlockEdit, &'static str> {
         let held = self.held(slot).ok_or("Selected slot is empty")?;
-        if held.item == Item::FarmTable {
-            return Err("The old farm table cannot be placed");
+        if held.item.is_retired() {
+            return Err(match held.item {
+                Item::FarmTable => "The old farm table cannot be placed",
+                _ => "This retired workstation cannot be placed",
+            });
         }
         if held.item == Item::FoldingShelter {
             if hit.face != [0, 1, 0] || !world.block(hit.block).is_some_and(is_solid) {
@@ -4601,7 +4602,6 @@ impl Survival {
         if (crate::content::is_clay_blank(state)
             || crate::content::is_cutting_board(state)
             || state == crate::content::CERAMIC_JAR
-            || state == crate::content::STONE_MORTAR
             || state == crate::content::SIEVE_FRAME
             || held.item == Item::KilnCore
             || crate::content::waymarker_direction(state).is_some()
@@ -4827,9 +4827,6 @@ impl Survival {
     ) -> Result<BlockEdit, &'static str> {
         let seeds = self.held(slot).ok_or("Select seeds")?;
         let line = seeds.seed_line().ok_or("Select seeds")?;
-        if seeds.seed_expired(tick) {
-            return Err("These seeds have spoiled");
-        }
         let position = offset(block, 1).ok_or("World boundary")?;
         if !world.block(block).is_some_and(is_farmland) || world.block(position) != Some(AIR) {
             return Err("Aim at empty farmland");
@@ -5647,9 +5644,6 @@ impl Survival {
             furnace.tick(smelting);
         }
         for bin in &mut self.bins {
-            if tick.is_multiple_of(20) {
-                bin.age_seeds(tick);
-            }
             bin.tick(&mut self.furnaces, smelting);
         }
         let hopper_moves = step_hoppers(

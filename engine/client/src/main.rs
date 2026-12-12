@@ -2904,7 +2904,6 @@ impl App {
         self.recipes_open = false;
         let worksite = match station {
             CraftingStation::Table(_) => Some(Item::CraftingTable),
-            CraftingStation::Mortar(_) => Some(Item::StoneMortar),
             _ => None,
         };
         if let Some(item) = worksite {

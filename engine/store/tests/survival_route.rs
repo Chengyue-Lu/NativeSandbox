@@ -823,6 +823,22 @@ fn seed_bag_recipe_and_contents_follow_the_carried_item_across_sqlite_saves() {
         4
     );
 
+    let mut older = game.snapshot();
+    older.tick += engine_core::WORLD_DAY_TICKS * 10;
+    let mut state = serde_json::to_value(older.survival.take().unwrap()).unwrap();
+    let original = &mut state["seed_bags"]["contents"][id.get().to_string()][0];
+    original["attributes"]["seed_expiry"] = serde_json::json!(engine_core::WORLD_DAY_TICKS * 8);
+    let mut pedigree = serde_json::to_value(engine_core::SeedLine::standard(
+        engine_core::CropKind::Wheat,
+    ))
+    .unwrap();
+    pedigree["selection"] = serde_json::json!(2);
+    pedigree["parents"] = serde_json::json!({"primary": 2, "secondary": 4});
+    let line: engine_core::SeedLine = serde_json::from_value(pedigree.clone()).unwrap();
+    original["attributes"]["seed_line"] = pedigree;
+    older.survival = Some(serde_json::from_value(state).unwrap());
+    game = Game::restore(older).unwrap();
+
     let scratch = Scratch::new();
     let mut store = WorldStore::open(&scratch.0).unwrap();
     store.save(&game).unwrap();
@@ -831,6 +847,12 @@ fn seed_bag_recipe_and_contents_follow_the_carried_item_across_sqlite_saves() {
     assert_eq!(open(&mut loaded, bag_index), id);
     apply(&mut loaded, bag, SlotAction::Quick(Chest(0)), "");
     assert_eq!(count(&loaded, Item::Seeds), 4);
+    assert_eq!(
+        loaded.survival().unwrap().inventory().slots()[slot(&loaded, Item::Seeds)]
+            .unwrap()
+            .seed_line(),
+        Some(line)
+    );
     assert!(
         loaded
             .survival()
@@ -4851,7 +4873,7 @@ fn signal_waiting_in_a_save_moves_each_block_once() {
 }
 
 #[test]
-fn stoneworking_orders_reopen_and_turn_wheat_into_flatbread_once() {
+fn stonework_reopens_and_a_retired_mortar_returns_flour_without_processing_more() {
     use InventorySlot::{Bag, Grid, Result};
     use engine_core::content::{CRAFTING_TABLE, DIRT, STONE_MORTAR, WAYMARKER_NORTH};
 
@@ -4868,8 +4890,25 @@ fn stoneworking_orders_reopen_and_turn_wheat_into_flatbread_once() {
         }
     }
     blocks[bench.split().1.offset()] = CRAFTING_TABLE;
+    blocks[mortar.split().1.offset()] = STONE_MORTAR;
     fixture.sections.insert(bench.split().0, blocks);
     fixture.player.feet = [5.5, 1.0, 7.5];
+    let mut legacy = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
+    legacy["bench_work"] = serde_json::json!([{
+        "position": mortar,
+        "inputs": {
+            "grid": [engine_core::content::Stack::new(Item::Wheat, 1), null, null, null, null, null, null, null, null],
+            "cursor": null,
+            "stone_age": true,
+        },
+        "result": engine_core::content::Stack::new(Item::CoarseFlour, 1),
+        "output": engine_core::content::Stack::new(Item::CoarseFlour, 1),
+        "remaining": 1,
+        "completed": 1,
+        "elapsed": 28,
+        "mortar": true,
+    }]);
+    fixture.survival = Some(serde_json::from_value(legacy).unwrap());
     let mut game = Game::restore(fixture).unwrap();
     let scratch = Scratch::new();
     let mut store = WorldStore::open(&scratch.0).unwrap();
@@ -4880,7 +4919,6 @@ fn stoneworking_orders_reopen_and_turn_wheat_into_flatbread_once() {
         (Item::Pebble, 1),
         (Item::GrassCord, 3),
         (Item::Stick, 6),
-        (Item::Wheat, 2),
         (Item::WaterCup, 1),
         (Item::BoiledWaterCup, 1),
         (Item::FireDrill, 1),
@@ -4920,7 +4958,6 @@ fn stoneworking_orders_reopen_and_turn_wheat_into_flatbread_once() {
         Item::Pebble,
         Item::StoneChisel,
         Item::StoneWaymarker,
-        Item::StoneMortar,
     ] {
         aim_from_lab_floor(&mut game, bench.0);
         let grid = engine_core::stoneworking_grid(output).unwrap();
@@ -4984,43 +5021,57 @@ fn stoneworking_orders_reopen_and_turn_wheat_into_flatbread_once() {
         );
     }
 
-    for (at, item, state) in [
-        (marker, Item::StoneWaymarker, WAYMARKER_NORTH),
-        (mortar, Item::StoneMortar, STONE_MORTAR),
-    ] {
-        let [x, y, z] = at.0;
-        aim_from_lab_floor(&mut game, [x, y - 1, z]);
-        let selected = slot(&game, item);
-        action(&mut game, SurvivalAction::Place(selected), "Block placed");
-        assert_eq!(game.world().block(at), Some(state));
-    }
-    aim_from_lab_floor(&mut game, mortar.0);
-    let station = CraftingStation::Mortar(mortar);
-    put(&mut game, station, 0, Item::Wheat);
-    apply(
-        &mut game,
-        station,
-        SlotAction::Quick(Result),
-        "Workbench order started",
+    let [x, y, z] = marker.0;
+    aim_from_lab_floor(&mut game, [x, y - 1, z]);
+    let selected = slot(&game, Item::StoneWaymarker);
+    action(&mut game, SurvivalAction::Place(selected), "Block placed");
+
+    let guide = engine_core::guide::entries(true, None);
+    assert!(
+        guide
+            .iter()
+            .all(|entry| !entry.uses(Item::StoneMortar) && !entry.gets(Item::StoneMortar))
     );
-    advance(&mut game, 28);
-    let elapsed = game.survival().unwrap().workbench(mortar).unwrap().elapsed;
+    assert!(guide.iter().all(|entry| !entry.gets(Item::CoarseFlour)));
+    assert!(
+        guide
+            .iter()
+            .any(|entry| entry.uses(Item::Wheat) && entry.gets(Item::Porridge))
+    );
+    assert!(engine_core::stoneworking_grid(Item::StoneMortar).is_none());
+
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
     assert_eq!(game.world().block(marker), Some(WAYMARKER_NORTH));
+    advance(&mut game, 120);
     assert_eq!(
         game.survival().unwrap().workbench(mortar).unwrap().elapsed,
-        elapsed
+        28
     );
-    advance(&mut game, 80);
+    aim_from_lab_floor(&mut game, mortar.0);
     apply(
         &mut game,
-        station,
+        CraftingStation::Mortar(mortar),
         SlotAction::Quick(Result),
-        "Workbench output taken",
+        "Workbench is outside reach",
     );
+    action(
+        &mut game,
+        SurvivalAction::Mine(BAG_SIZE - 1),
+        "Block mined - move close to pick up",
+    );
+    assert!(game.survival().unwrap().workbench(mortar).is_none());
+    collect_ground(&mut game, mortar.0, Item::Wheat, 0);
+    collect_ground(&mut game, mortar.0, Item::CoarseFlour, 0);
+    collect_ground(&mut game, mortar.0, Item::StoneMortar, 0);
     assert_eq!(count(&game, Item::Wheat), 1);
     assert_eq!(count(&game, Item::CoarseFlour), 1);
+    let old_mortar = slot(&game, Item::StoneMortar);
+    action(
+        &mut game,
+        SurvivalAction::Place(old_mortar),
+        "This retired workstation cannot be placed",
+    );
 
     let [x, y, z] = fire.0;
     aim_from_lab_floor(&mut game, [x, y - 1, z]);

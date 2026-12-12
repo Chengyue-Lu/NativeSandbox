@@ -1205,6 +1205,10 @@ items! {
 }
 
 impl Item {
+    pub const fn is_retired(self) -> bool {
+        matches!(self, Self::FarmTable | Self::StoneMortar)
+    }
+
     pub(crate) fn is_mining_tool(self) -> bool {
         matches!(
             self,
@@ -1789,8 +1793,6 @@ pub struct ItemAttributes {
     seed_bag_id: Option<NonZeroU64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed_line: Option<SeedLine>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    seed_expiry: Option<u64>,
     #[serde(default, skip_serializing_if = "is_zero")]
     drying_ticks: u16,
     #[serde(default, skip_serializing_if = "crate::camp::WaterPortions::is_empty")]
@@ -1943,7 +1945,6 @@ impl Stack {
                 wood_species: None,
                 seed_bag_id: None,
                 seed_line: None,
-                seed_expiry: None,
                 drying_ticks: 0,
                 water: crate::camp::WaterPortions::EMPTY,
                 bucket_water: 0,
@@ -2000,25 +2001,6 @@ impl Stack {
         (self.item == Item::Seeds).then(|| self.attributes.seed_line.unwrap_or_default())
     }
 
-    pub fn seed_storage_expiry(self) -> Option<u64> {
-        self.attributes.seed_expiry
-    }
-
-    pub(crate) fn age_seed_in_box(&mut self, tick: u64) {
-        if self.item == Item::Seeds {
-            let day = crate::WORLD_DAY_TICKS;
-            self.attributes
-                .seed_expiry
-                .get_or_insert((tick / day).saturating_add(8).saturating_mul(day));
-        }
-    }
-
-    pub(crate) fn seed_expired(self, tick: u64) -> bool {
-        self.attributes
-            .seed_expiry
-            .is_some_and(|deadline| tick >= deadline)
-    }
-
     pub(crate) fn soybean(line: SeedLine, count: u16) -> Self {
         debug_assert_eq!(line.crop, CropKind::Soybean);
         let mut stack = Self::new(Item::Soybean, count);
@@ -2064,8 +2046,7 @@ impl Stack {
             line.valid()
                 && (self.item == Item::Seeds
                     || (self.item == Item::Soybean && line.crop == CropKind::Soybean))
-        }) && (self.attributes.seed_expiry.is_none() || self.item == Item::Seeds)
-            && (self.attributes.seed_bag_id.is_none() || self.item == Item::SeedBag)
+        }) && (self.attributes.seed_bag_id.is_none() || self.item == Item::SeedBag)
             && self.count > 0
             && self.count <= self.item.capacity()
             && self.attributes.water.valid()
@@ -2291,15 +2272,6 @@ pub(crate) fn deposit_to(slots: &mut [Option<Stack>], stack: Stack) -> u16 {
     {
         let moved = remaining.min(stack.item.capacity() - slot.count);
         slot.count += moved;
-        if moved != 0
-            && let Some(deadline) = stack.attributes.seed_expiry
-        {
-            slot.attributes.seed_expiry = Some(
-                slot.attributes
-                    .seed_expiry
-                    .map_or(deadline, |current| current.min(deadline)),
-            );
-        }
         remaining -= moved;
     }
     for empty in slots.iter_mut().filter(|slot| slot.is_none()) {
