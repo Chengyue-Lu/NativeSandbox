@@ -632,7 +632,7 @@ impl BenchWork {
                         | CraftingStation::AdvancedTable(_)
                         | CraftingStation::WaterThresher(_)
                 ) && self.result.item == Item::Wheat
-                    && self.result.count <= 2
+                    && self.result.count <= 3
                     && seeds.valid()
                     && seeds.count <= 2
                     && seeds

@@ -1,5 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -12,7 +10,7 @@ use crate::{
     guide::{Entry, Method, Part, Role},
 };
 
-use super::{RATED_WHEEL_FLOW, RoutedWheel, power_for_load};
+use super::{RATED_WHEEL_FLOW, irrigation::Irrigation, power_for_load};
 
 const COMPOST_INPUTS: u8 = 4;
 const COMPOST_TICKS: u64 = 20 * 60;
@@ -20,6 +18,9 @@ const MIX_WATER: u16 = 10;
 const MIX_TICKS: u16 = 160;
 const MIX_CAPACITY: u16 = 100;
 pub(crate) const VAT_CAPACITY: u16 = 400;
+pub(crate) const LIQUID_UNIT: u16 = 100;
+pub(crate) const FULL_DOSE: u16 = 6 * LIQUID_UNIT;
+const VALVE_RATIOS: [u8; 4] = [0, 5, 10, 20];
 pub(crate) const COMPOST_RESERVE: u8 = 4;
 
 pub static VAT: MultiblockDefinition<7> = MultiblockDefinition {
@@ -121,11 +122,16 @@ impl Composter {
     }
 }
 
+const COMPOSTABLES: &[Item] = &[
+    Item::GrassFiber,
+    Item::T0Leaf,
+    Item::Cabbage,
+    Item::Carrot,
+    Item::Bean,
+];
+
 fn compost_input(item: Item) -> bool {
-    matches!(
-        item,
-        Item::GrassFiber | Item::T0Leaf | Item::Cabbage | Item::Carrot | Item::Bean
-    )
+    COMPOSTABLES.contains(&item)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -184,7 +190,20 @@ impl Mixer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub(crate) struct Vat {
     pub at: BlockPosition,
+    // Mother liquid is metered in hundredths of the base pipe flow unit.
     pub mother: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+struct Dose {
+    soil: BlockPosition,
+    received: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+struct ValveMix {
+    at: BlockPosition,
+    percent: u8,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -192,11 +211,19 @@ pub(crate) struct Mixing {
     composters: Vec<Composter>,
     mixers: Vec<Mixer>,
     vats: Vec<Vat>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    settings: Vec<ValveMix>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    doses: Vec<Dose>,
 }
 
 impl Mixing {
     pub(crate) fn is_empty(&self) -> bool {
-        self.composters.is_empty() && self.mixers.is_empty() && self.vats.is_empty()
+        self.composters.is_empty()
+            && self.mixers.is_empty()
+            && self.vats.is_empty()
+            && self.settings.is_empty()
+            && self.doses.is_empty()
     }
 
     pub(crate) fn place(&mut self, at: BlockPosition, state: BlockState) {
@@ -230,6 +257,13 @@ impl Mixing {
         {
             self.vats.insert(index, Vat { at, mother: 0 });
         }
+    }
+
+    pub(crate) fn filled_composters(&self) -> impl Iterator<Item = Composter> + '_ {
+        self.composters
+            .iter()
+            .copied()
+            .filter(|bin| bin.scraps() != 0)
     }
 
     pub(crate) fn composter(&self, at: BlockPosition) -> Option<Composter> {
@@ -273,6 +307,89 @@ impl Mixing {
             .map(|index| self.vats[index])
     }
 
+    pub(crate) fn valve_percent(&self, at: BlockPosition) -> u8 {
+        self.settings
+            .binary_search_by_key(&at, |setting| setting.at)
+            .map_or(0, |index| self.settings[index].percent)
+    }
+
+    pub(crate) fn cycle_ratio(&mut self, at: BlockPosition) -> u8 {
+        match self
+            .settings
+            .binary_search_by_key(&at, |setting| setting.at)
+        {
+            Ok(index) => {
+                let current = self.settings[index].percent;
+                if let Some(&next) = VALVE_RATIOS.iter().find(|&&candidate| candidate > current) {
+                    self.settings[index].percent = next;
+                    next
+                } else {
+                    self.settings.remove(index);
+                    0
+                }
+            }
+            Err(index) => {
+                self.settings.insert(
+                    index,
+                    ValveMix {
+                        at,
+                        percent: VALVE_RATIOS[1],
+                    },
+                );
+                VALVE_RATIOS[1]
+            }
+        }
+    }
+
+    pub(crate) fn metering_enabled(&self) -> bool {
+        !self.settings.is_empty()
+    }
+
+    pub(crate) fn soil_dose(&self, soil: BlockPosition) -> u16 {
+        self.doses
+            .binary_search_by_key(&soil, |dose| dose.soil)
+            .map_or(0, |index| self.doses[index].received)
+    }
+
+    pub(crate) fn clear_dose(&mut self, soil: BlockPosition) {
+        if let Ok(index) = self.doses.binary_search_by_key(&soil, |dose| dose.soil) {
+            self.doses.remove(index);
+        }
+    }
+
+    pub(crate) fn dose_zone(
+        &mut self,
+        vat: BlockPosition,
+        requests: &[(BlockPosition, u16)],
+    ) -> u16 {
+        let Ok(index) = self.vats.binary_search_by_key(&vat, |tank| tank.at) else {
+            return 0;
+        };
+        let total = requests
+            .iter()
+            .map(|&(_, amount)| u32::from(amount))
+            .sum::<u32>();
+        let removed = u32::from(self.vats[index].mother).min(total);
+        if removed == 0 {
+            return 0;
+        }
+        self.vats[index].mother -= removed as u16;
+        let mut remainder = 0;
+        for &(soil, requested) in requests {
+            let share = u32::from(requested) * removed + remainder;
+            remainder = share % total;
+            let received = (share / total) as u16;
+            if received == 0 {
+                continue;
+            }
+            match self.doses.binary_search_by_key(&soil, |dose| dose.soil) {
+                Ok(index) => self.doses[index].received += received,
+                Err(index) => self.doses.insert(index, Dose { soil, received }),
+            }
+        }
+        removed as u16
+    }
+
     pub(crate) fn valid(&self, world: &World<DenseSection>) -> bool {
         self.composters
             .windows(2)
@@ -302,7 +419,24 @@ impl Mixing {
                 world
                     .block(vat.at)
                     .is_none_or(|state| state == FERTILIZER_VAT)
-                    && vat.mother <= VAT_CAPACITY
+                    && vat.mother <= VAT_CAPACITY * LIQUID_UNIT
+            })
+            && self.settings.windows(2).all(|pair| pair[0].at < pair[1].at)
+            && self.settings.iter().all(|setting| {
+                VALVE_RATIOS[1..].contains(&setting.percent)
+                    && world
+                        .block(setting.at)
+                        .is_none_or(|state| super::irrigation::toggled_valve(state).is_some())
+            })
+            && self
+                .doses
+                .windows(2)
+                .all(|pair| pair[0].soil < pair[1].soil)
+            && self.doses.iter().all(|dose| {
+                (1..=FULL_DOSE).contains(&dose.received)
+                    && world
+                        .block(dose.soil)
+                        .is_none_or(crate::content::is_farmland)
             })
     }
 
@@ -323,6 +457,12 @@ impl Mixing {
 
     pub(crate) fn teardown(&mut self, at: BlockPosition) -> Vec<Stack> {
         let mut saved = Vec::new();
+        if let Ok(index) = self
+            .settings
+            .binary_search_by_key(&at, |setting| setting.at)
+        {
+            self.settings.remove(index);
+        }
         if let Ok(index) = self.composters.binary_search_by_key(&at, |stock| stock.at) {
             let stock = self.composters.remove(index);
             saved.extend(stock.inputs.into_iter().flatten());
@@ -342,8 +482,7 @@ impl Mixing {
     pub(crate) fn tick(
         &mut self,
         world: &World<DenseSection>,
-        buckets: &BTreeSet<BlockPosition>,
-        drive: &BTreeMap<BlockPosition, RoutedWheel>,
+        irrigation: &mut Irrigation,
     ) -> Option<BlockPosition> {
         let mut delivered = None;
         for mixer in &mut self.mixers {
@@ -351,20 +490,26 @@ impl Mixing {
                 continue;
             };
             if mixer.runs() {
-                mixer.advance(power_for_load(world, mixer.at, buckets, drive));
+                mixer.advance(power_for_load(
+                    world,
+                    mixer.at,
+                    &irrigation.buckets,
+                    &irrigation.routed_wheels,
+                ));
             }
-            let at = mixer.at.checked_offset(facing.front());
-            if mixer.mother != 0
-                && let Some(at) = at
+            if mixer.mother == 0 {
+                continue;
+            }
+            if let Some((at, limit)) = irrigation.fertilizer_inlet(world, mixer.at, facing.front())
                 && vat_controller(world, at) == Some(at)
-                && facing == HorizontalFacing::South
                 && let Ok(index) = self.vats.binary_search_by_key(&at, |stock| stock.at)
             {
                 let vat = &mut self.vats[index];
-                let accepted = (VAT_CAPACITY - vat.mother).min(mixer.mother);
+                let remaining = VAT_CAPACITY * LIQUID_UNIT - vat.mother;
+                let accepted = (remaining / LIQUID_UNIT).min(mixer.mother).min(limit);
                 if accepted != 0 {
                     mixer.mother -= accepted;
-                    vat.mother += accepted;
+                    vat.mother += accepted * LIQUID_UNIT;
                     delivered.get_or_insert(at);
                 }
             }
@@ -380,17 +525,7 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
         "farmstead/mixing.rs",
         vec![
             Part::one(Role::Station, Item::CompostBin, 1),
-            Part::options(
-                Role::Input,
-                &[
-                    Item::GrassFiber,
-                    Item::T0Leaf,
-                    Item::Cabbage,
-                    Item::Carrot,
-                    Item::Bean,
-                ],
-                u16::from(COMPOST_INPUTS),
-            ),
+            Part::options(Role::Input, COMPOSTABLES, u16::from(COMPOST_INPUTS)),
             Part::one(Role::Product, Item::RawCompost, 1),
         ],
     );
@@ -408,7 +543,7 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
             Part::one(Role::Input, Item::RawCompost, 1),
         ],
     );
-    mother.note = "木管接搅拌机背面的清水口，短轴供力，前方出液口接大木缸的正面左下格。投入原肥后空手确认开工；停水或断力保留进度。";
+    mother.note = "从背面接清水，短轴供力。前方出液口可直连或经水平木管接大木缸正面左下方。清水满十份后投原肥，空手开工；工单用机内存水，断力保留进度。";
     mother.ticks = Some(MIX_TICKS);
     entries.push(mother);
     let mut tank = Entry::from_rule(
@@ -420,4 +555,210 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
     tank.structure = Some(VAT.blueprint());
     tank.note = "预留 2×2 地面与两格高度。正面朝北，前左下方接液，缸满暂停进液。";
     entries.push(tank);
+    let mut dose = Entry::from_rule(
+        Method::Processing,
+        "按分区向耕地兑肥",
+        "farmstead/irrigation.rs",
+        vec![
+            Part::one(Role::Station, Item::FertilizerVat, 1),
+            Part::one(Role::Station, Item::WoodenWaterValve, 1),
+            Part::one(Role::Station, Item::WoodenSprinkler, 1),
+        ],
+    );
+    dose.note = "肥液缸接入喷灌阀上游。空手蹲下右键依次调至 5%、10%、20% 或清水；同一块耕地每秒最多喷灌一次。";
+    entries.push(dose);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        AIR, SectionPosition,
+        content::{
+            FARMLAND, WOODEN_SPRINKLER, WOODEN_WATER_JUNCTION, WOODEN_WATER_PIPE,
+            WOODEN_WATER_TANK, WOODEN_WATER_VALVE_OPEN_Z, WOODEN_WATER_VALVE_Z,
+        },
+        farmstead::RoutedWheel,
+    };
+
+    #[test]
+    fn a_powered_mixer_and_one_vat_feed_two_zones_with_metered_water() {
+        let at = |x, y, z| BlockPosition([x, y, z]);
+        let mut world = World::new([SectionPosition::new([0; 3]).unwrap()]);
+        let mut irrigation = Irrigation::default();
+        let mut mixes = Mixing::default();
+        let mut troughs = crate::husbandry::Troughs::default();
+        let root = at(8, 4, 7);
+        let mixer = at(8, 4, 5);
+        let front_tee = at(8, 4, 6);
+        let feed = at(8, 4, 4);
+        let tank = at(8, 5, 6);
+        let left = at(10, 4, 5);
+        let right = at(10, 4, 7);
+        let left_soil = at(10, 1, 4);
+        let right_soil = at(10, 1, 8);
+
+        world.apply(&vat_edits(root).unwrap()).unwrap();
+        mixes.place(root, FERTILIZER_VAT);
+        world
+            .apply(&[
+                BlockEdit {
+                    position: mixer,
+                    state: WATER_MIXER + 2,
+                },
+                BlockEdit {
+                    position: front_tee,
+                    state: WOODEN_WATER_JUNCTION + 3,
+                },
+                BlockEdit {
+                    position: feed,
+                    state: WOODEN_WATER_TANK,
+                },
+                BlockEdit {
+                    position: tank,
+                    state: WOODEN_WATER_TANK,
+                },
+                BlockEdit {
+                    position: at(9, 4, 6),
+                    state: WOODEN_WATER_PIPE,
+                },
+                BlockEdit {
+                    position: at(10, 4, 6),
+                    state: WOODEN_WATER_JUNCTION + 1,
+                },
+                BlockEdit {
+                    position: left,
+                    state: WOODEN_WATER_VALVE_OPEN_Z,
+                },
+                BlockEdit {
+                    position: right,
+                    state: WOODEN_WATER_VALVE_OPEN_Z,
+                },
+                BlockEdit {
+                    position: at(10, 4, 4),
+                    state: WOODEN_SPRINKLER + 3,
+                },
+                BlockEdit {
+                    position: at(10, 4, 8),
+                    state: WOODEN_SPRINKLER + 1,
+                },
+                BlockEdit {
+                    position: left_soil,
+                    state: FARMLAND,
+                },
+                BlockEdit {
+                    position: right_soil,
+                    state: FARMLAND,
+                },
+            ])
+            .unwrap();
+        // Move the feed port out of the part that faces the output. This path is
+        // deliberately separate from the circuit serving the sprinklers.
+        irrigation.place_tank(feed);
+        irrigation.place_tank(tank);
+        irrigation.tank_mut(feed).unwrap().amount = 200;
+        irrigation.tank_mut(tank).unwrap().amount = 100;
+        mixes.place(mixer, WATER_MIXER + 2);
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(mixes.mixer(mixer).unwrap().water, MIX_WATER);
+
+        let composter = at(12, 1, 4);
+        world
+            .apply(&[BlockEdit {
+                position: composter,
+                state: COMPOST_BIN,
+            }])
+            .unwrap();
+        mixes.place(composter, COMPOST_BIN);
+        let bin = mixes.composter_mut(composter).unwrap();
+        for _ in 0..COMPOST_INPUTS {
+            bin.add(Stack::new(Item::T0Leaf, 1), 40);
+        }
+        assert!(!bin.ready(39 + COMPOST_TICKS));
+        assert!(bin.ready(40 + COMPOST_TICKS));
+        bin.clear();
+
+        let work = mixes.mixer_mut(mixer).unwrap();
+        work.compost = 1;
+        work.start().unwrap();
+
+        let wheel = at(6, 4, 5);
+        let mut edits = crate::farmstead::WATERWHEEL
+            .blueprint()
+            .cells()
+            .map(|(offset, state)| BlockEdit {
+                position: wheel.checked_offset(offset).unwrap(),
+                state,
+            })
+            .collect::<Vec<_>>();
+        edits.push(BlockEdit {
+            position: at(7, 4, 5),
+            state: crate::content::SHORT_AXLE,
+        });
+        world.apply(&edits).unwrap();
+        for _ in 0..3 {
+            assert_eq!(mixes.tick(&world, &mut irrigation), None);
+        }
+        assert_eq!(mixes.mixer(mixer).unwrap().progress, 0);
+
+        irrigation.routed_wheels.insert(
+            wheel,
+            RoutedWheel {
+                direction: 1,
+                flow: RATED_WHEEL_FLOW,
+            },
+        );
+        for _ in 0..MIX_TICKS - 1 {
+            assert_eq!(mixes.tick(&world, &mut irrigation), None);
+        }
+        assert_eq!(vat_controller(&world, root), Some(root));
+        assert_eq!(
+            irrigation.fertilizer_inlet(&world, mixer, [0, 0, 1]),
+            Some((root, 12))
+        );
+        assert_eq!(mixes.tick(&world, &mut irrigation), Some(root));
+        assert_eq!(mixes.vat(root).unwrap().mother, MIX_WATER * LIQUID_UNIT);
+        assert_eq!(mixes.mixer(mixer).unwrap().compost, 0);
+        assert_eq!(mixes.mixer(mixer).unwrap().water, 0);
+
+        assert_eq!(mixes.cycle_ratio(left), 5);
+        assert_eq!(mixes.cycle_ratio(left), 10);
+        assert_eq!(mixes.cycle_ratio(left), 20);
+        assert_eq!(mixes.cycle_ratio(right), 5);
+        let received = irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert!(received.fertilized.is_some());
+        assert_eq!(mixes.soil_dose(left_soil), 20);
+        assert_eq!(mixes.soil_dose(right_soil), 5);
+        assert_eq!(mixes.vat(root).unwrap().mother, 975);
+        let clean = irrigation.tank(tank).unwrap();
+        assert_eq!(clean.amount, 96);
+        assert_eq!(clean.stored_fraction_for_test(), 25);
+
+        world
+            .apply(&[BlockEdit {
+                position: left,
+                state: WOODEN_WATER_VALVE_Z,
+            }])
+            .unwrap();
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(mixes.soil_dose(left_soil), 20);
+        assert_eq!(mixes.soil_dose(right_soil), 10);
+        assert_eq!(mixes.vat(root).unwrap().mother, 970);
+        mixes.vats[0].mother = 2;
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(mixes.soil_dose(right_soil), 12);
+        assert_eq!(mixes.vat(root).unwrap().mother, 0);
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert!(irrigation.irrigated.contains(&right_soil));
+        assert_eq!(mixes.soil_dose(right_soil), 12);
+
+        world
+            .apply(&[BlockEdit {
+                position: tank,
+                state: AIR,
+            }])
+            .unwrap();
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert!(!irrigation.irrigated.contains(&right_soil));
+    }
 }

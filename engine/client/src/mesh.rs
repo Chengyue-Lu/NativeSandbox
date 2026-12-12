@@ -3408,6 +3408,27 @@ pub(crate) fn farm_water(
         (delta.length_squared() <= max_distance * max_distance && delta.dot(facing) >= -2.0)
             .then_some(origin)
     };
+    static COMPOST: OnceLock<Vec<Vertex>> = OnceLock::new();
+    for at in mode.compost_fills() {
+        if let Some(base) = visible(at, 48.0) {
+            let layer = crate::materials::face_layer(content::COMPOST_BIN, 0);
+            let model = COMPOST.get_or_init(|| {
+                vessel_geometry(visual_str!("models/t1/compost_bin/organic_fill.json"))
+            });
+            let luminance = light((base + Vec3::new(0.5, 1.0, 0.5)).to_array());
+            vertices.extend(model.iter().map(|vertex| crate::actor::ActorVertex {
+                position: (Vec3::from(vertex.position) + base).extend(1.0).to_array(),
+                uv: vertex.uv,
+                color: [
+                    vertex.light * luminance,
+                    vertex.light * luminance,
+                    vertex.light * luminance,
+                    1.0,
+                ],
+                tile: layer,
+            }));
+        }
+    }
     let mut quad = |points: [Vec3; 4], color, tile| {
         let uv = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
         vertices.extend([0, 1, 2, 0, 2, 3].map(|i| crate::actor::ActorVertex {

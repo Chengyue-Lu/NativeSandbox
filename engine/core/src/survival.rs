@@ -322,8 +322,13 @@ impl Crop {
         }
     }
 
-    fn harvest(&self, degraded: bool) -> Vec<Stack> {
-        cultivated_drops(self.line, self.age == self.line.crop.grow_ticks(), degraded)
+    fn harvest(&self, degraded: bool, fertilized: bool) -> Vec<Stack> {
+        let ripe = self.age == self.line.crop.grow_ticks();
+        let mut drops = cultivated_drops(self.line, ripe, degraded);
+        if ripe && fertilized {
+            drops[0].count += 1;
+        }
+        drops
     }
 }
 
@@ -606,6 +611,8 @@ pub struct StoneAgeProgress {
     pub first_warmed_crop: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fertilizer_vat: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_fertilized_soil: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_flint_ignition: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -2472,9 +2479,27 @@ impl Survival {
         self.mixing.vat(at).map(|vat| vat.mother)
     }
 
+    pub fn fertilizer_ratio(&self, valve: BlockPosition) -> u8 {
+        self.mixing.valve_percent(valve)
+    }
+
+    pub fn fertilizer_dose(&self, soil: BlockPosition) -> (u16, u16) {
+        (
+            self.mixing.soil_dose(soil),
+            crate::farmstead::mixing::FULL_DOSE,
+        )
+    }
+
+    pub fn compost_fills(&self) -> impl Iterator<Item = BlockPosition> + '_ {
+        self.mixing.filled_composters().map(|bin| bin.at)
+    }
+
     pub fn fertilizer_surfaces(&self) -> impl Iterator<Item = (BlockPosition, f32)> + '_ {
         self.mixing.vats().filter(|vat| vat.mother != 0).map(|vat| {
-            let fill = f32::from(vat.mother) / f32::from(crate::farmstead::mixing::VAT_CAPACITY);
+            let fill = f32::from(vat.mother)
+                / f32::from(
+                    crate::farmstead::mixing::VAT_CAPACITY * crate::farmstead::mixing::LIQUID_UNIT,
+                );
             (vat.at, (5.0 + 24.0 * fill) / 16.0)
         })
     }
@@ -3068,6 +3093,21 @@ impl Survival {
                             world.block(hit.block).and_then(crate::fence::Gate::at) =>
                     {
                         self.toggle_fence_gate(hit.block, gate, player, tick, world, changed)
+                    }
+                    HeldUse::Interact
+                        if aim_player.crouched
+                            && self.held(slot).is_none()
+                            && world
+                                .block(hit.block)
+                                .and_then(crate::farmstead::irrigation::toggled_valve)
+                                .is_some() =>
+                    {
+                        Ok(match self.mixing.cycle_ratio(hit.block) {
+                            5 => "支路母液比例 5%",
+                            10 => "支路母液比例 10%",
+                            20 => "支路母液比例 20%",
+                            _ => "支路清水供给",
+                        })
                     }
                     HeldUse::Interact => {
                         let striker = self
@@ -3744,7 +3784,12 @@ impl Survival {
                 .and_then(|soil| world.block(soil))
                 .is_some_and(is_degraded_farmland);
             let line = crop.line;
-            let produce = cultivated_produce(line, degraded);
+            let mut produce = cultivated_produce(line, degraded);
+            if let Some(soil) = offset(at, -1) {
+                produce.count +=
+                    u16::from(self.mixing.soil_dose(soil) == crate::farmstead::mixing::FULL_DOSE);
+                self.mixing.clear_dose(soil);
+            }
             let state = match cut {
                 ScytheCut::Stubble(_) => {
                     crop.regrow();
@@ -3809,8 +3854,14 @@ impl Survival {
             let Some(crop) = self.crops.iter().find(|crop| crop.position == at) else {
                 return false;
             };
-            (crop.line, crop.harvest(is_degraded_farmland(soil)))
+            let dose = offset(at, -1).is_some_and(|ground| {
+                self.mixing.soil_dose(ground) == crate::farmstead::mixing::FULL_DOSE
+            });
+            (crop.line, crop.harvest(is_degraded_farmland(soil), dose))
         };
+        if let Some(ground) = offset(at, -1) {
+            self.mixing.clear_dose(ground);
+        }
         if let Some(crop) = self.crops.iter_mut().find(|crop| crop.position == at) {
             crop.regrow();
         } else {
@@ -4025,7 +4076,10 @@ impl Survival {
                 .and_then(|at| world.block(at))
                 .is_some_and(is_degraded_farmland);
             let line = crop.line;
-            let harvest = crop.harvest(degraded);
+            let fertilized = offset(block, -1).is_some_and(|soil| {
+                self.mixing.soil_dose(soil) == crate::farmstead::mixing::FULL_DOSE
+            });
+            let harvest = crop.harvest(degraded, fertilized);
             if self.crafting.is_stone_age()
                 && let Some(produce) = harvest.first().filter(|stack| stack.item != Item::Seeds)
             {
@@ -4119,7 +4173,8 @@ impl Survival {
             && let Some(index) = self.crops.iter().position(|crop| crop.position == above)
         {
             let crop = self.crops.remove(index);
-            produce.extend(crop.harvest(is_degraded_farmland(state)));
+            let fertilized = self.mixing.soil_dose(block) == crate::farmstead::mixing::FULL_DOSE;
+            produce.extend(crop.harvest(is_degraded_farmland(state), fertilized));
             edits.push(BlockEdit {
                 position: above,
                 state: AIR,
@@ -4179,6 +4234,13 @@ impl Survival {
         }
         if crate::farmstead::dam::is_gate(state) {
             self.irrigation.remove_dam(block);
+        }
+        if is_farmland(state) {
+            self.mixing.clear_dose(block);
+        } else if is_cultivated_crop(state)
+            && let Some(soil) = offset(block, -1)
+        {
+            self.mixing.clear_dose(soil);
         }
         produce.extend(self.mixing.teardown(block));
         if let Some(heater) = self.field_heat.remove(block) {
@@ -4820,13 +4882,12 @@ impl Survival {
                 .held(slot)
                 .filter(|stack| stack.item == Item::WoodenBucket)
         {
-            use crate::farmstead::irrigation::TANK_CAPACITY;
             let tank = self.irrigation.tank_mut(hit.block).ok_or("水箱未安装")?;
             let held = u16::from(bucket.bucket_water());
             let capacity = u16::from(crate::husbandry::CAPACITY);
             // A nonempty bucket pours. An empty bucket takes at most one bucketful.
             let value = if held != 0 {
-                let moved = held.min(TANK_CAPACITY - tank.amount);
+                let moved = held.min(tank.whole_room());
                 if moved == 0 {
                     return Err("水箱已满");
                 }
@@ -6920,6 +6981,9 @@ impl Survival {
             if let Some(at) = delivery.tailwater {
                 progress.first_used_tailwater.get_or_insert(at);
             }
+            if let Some(soil) = delivery.fertilized {
+                progress.first_fertilized_soil.get_or_insert(soil);
+            }
             if let Some((&at, _)) = self
                 .irrigation
                 .dam_readings
@@ -7026,11 +7090,7 @@ impl Survival {
             hopper_moves,
             ..Default::default()
         };
-        if let Some(vat) = self.mixing.tick(
-            world,
-            &self.irrigation.buckets,
-            &self.irrigation.routed_wheels,
-        ) {
+        if let Some(vat) = self.mixing.tick(world, &mut self.irrigation) {
             self.stone_age_progress
                 .first_fertilizer_vat
                 .get_or_insert(vat);
@@ -8648,7 +8708,10 @@ mod tests {
         assert_eq!(world.block(root), Some(crate::content::SOYBEAN_CROP));
         assert_eq!(survival.crops[0].line, line);
         survival.crops[0].age = CropKind::Soybean.grow_ticks();
-        assert_eq!(survival.crops[0].harvest(false)[1].seed_line(), Some(line));
+        assert_eq!(
+            survival.crops[0].harvest(false, false)[1].seed_line(),
+            Some(line)
+        );
         assert_eq!(survival.inventory.deposit(Stack::new(Item::Hoe, 1)), 0);
         assert!(
             survival

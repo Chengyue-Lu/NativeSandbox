@@ -339,8 +339,9 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
     if let Some(root) = crate::farmstead::mixing::vat_controller(game.world(), at)
         && let Some(amount) = mode.and_then(|mode| mode.fertilizer_amount(root))
     {
+        let volume = f32::from(amount) / f32::from(crate::farmstead::mixing::LIQUID_UNIT);
         view.text(format!(
-            "母液 {amount} / {}",
+            "母液 {volume:.2} / {}",
             crate::farmstead::mixing::VAT_CAPACITY
         ));
     }
@@ -366,7 +367,28 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             "检查来水、水头、阀门和耕地"
         });
     }
+    if expanded && let Some(mode) = mode {
+        let soil = if crate::crop::is_cultivated_crop(state) {
+            at.checked_offset([0, -1, 0])
+        } else {
+            Some(at).filter(|_| content::is_farmland(state))
+        };
+        if let Some(soil) = soil {
+            let (applied, full) = mode.fertilizer_dose(soil);
+            if applied != 0 {
+                view.details.push(InspectionDetail::Ratio {
+                    label: "本茬有效施肥",
+                    current: u32::from(applied),
+                    maximum: u32::from(full),
+                });
+            }
+        }
+    }
     if let Some(next) = crate::farmstead::irrigation::toggled_valve(state) {
+        if expanded && let Some(mode) = mode {
+            let ratio = mode.fertilizer_ratio(at);
+            view.text(format!("母液配比 {ratio}%　空手蹲下右键调整"));
+        }
         view.text(if next >= content::WOODEN_WATER_VALVE_OPEN {
             "水阀已关闭"
         } else {

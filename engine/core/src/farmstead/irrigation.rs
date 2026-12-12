@@ -20,7 +20,7 @@ use super::{
     RATED_WHEEL_FLOW, RoutedWheel, Waterwheel,
     dam::{Dam, DamReading, is_gate},
     hydraulics::{Node, distribute, reachability},
-    mixing::{self, Mixing},
+    mixing::{self, FULL_DOSE, LIQUID_UNIT, Mixing, VAT_CAPACITY},
 };
 use crate::content::{
     WIDE_WATER_PIPE, WIDE_WATER_PIPE_Y, WIDE_WATER_PIPE_Z, WOODEN_WATER_JUNCTION,
@@ -52,8 +52,17 @@ fn surface_offset(amount: u16) -> i64 {
 }
 
 impl Tank {
+    pub(crate) fn whole_room(self) -> u16 {
+        TANK_CAPACITY - self.amount - u16::from(self.water_fraction != 0)
+    }
+
     pub fn surface(self) -> f32 {
         surface_offset(self.amount) as f32 / HEAD_UNITS as f32
+    }
+
+    #[cfg(test)]
+    pub(super) fn stored_fraction_for_test(self) -> u16 {
+        self.water_fraction
     }
 
     fn head(self) -> i64 {
@@ -66,6 +75,7 @@ enum OutletKind {
     Sprinkler,
     Trough,
     Mixer,
+    MotherVat,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -81,6 +91,8 @@ pub(crate) struct Delivery {
     pub zones: Option<BlockPosition>,
     pub trough: Option<BlockPosition>,
     pub tailwater: Option<BlockPosition>,
+    pub fertilized: Option<BlockPosition>,
+    fertilizer: BTreeMap<(BlockPosition, BlockPosition), BlockPosition>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,6 +105,7 @@ pub struct FlowReading {
 #[derive(Default)]
 struct SourceDelivery {
     consumed: u16,
+    displaced: u16,
     outlets: BTreeSet<BlockPosition>,
     fields: BTreeSet<BlockPosition>,
 }
@@ -105,8 +118,14 @@ fn head_at(at: BlockPosition) -> i64 {
 pub(crate) struct Tank {
     pub position: BlockPosition,
     pub amount: u16,
+    #[serde(default, skip_serializing_if = "zero_fraction")]
+    water_fraction: u16,
     #[serde(skip)]
     pub supplied: bool,
+}
+
+fn zero_fraction(fraction: &u16) -> bool {
+    *fraction == 0
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -159,6 +178,7 @@ impl Irrigation {
                 Tank {
                     position,
                     amount: 0,
+                    water_fraction: 0,
                     supplied: false,
                 },
             );
@@ -190,7 +210,11 @@ impl Irrigation {
             .iter()
             .map(|tank| tank.position)
             .eq(tanks.iter().copied())
-            && self.tanks.iter().all(|tank| tank.amount <= TANK_CAPACITY)
+            && self.tanks.iter().all(|tank| {
+                tank.water_fraction < LIQUID_UNIT
+                    && (tank.amount < TANK_CAPACITY
+                        || (tank.amount == TANK_CAPACITY && tank.water_fraction == 0))
+            })
             && &self.dams == dams
             && self.buckets.iter().all(|&at| {
                 world
@@ -211,7 +235,10 @@ impl Irrigation {
         self.dam_readings.clear();
         self.flow_readings.clear();
         self.routed_wheels.clear();
-        let mut delivered = Delivery::default();
+        let mut delivered = Delivery {
+            fertilizer: self.fertilizer_routes(world, mixes),
+            ..Default::default()
+        };
 
         for index in 0..self.tanks.len() {
             let tank = &mut self.tanks[index];
@@ -221,6 +248,9 @@ impl Irrigation {
                     .amount
                     .saturating_add(FILL_PER_SECOND)
                     .min(TANK_CAPACITY);
+                if tank.amount == TANK_CAPACITY {
+                    tank.water_fraction = 0;
+                }
             }
             let tank = *tank;
             if tank.amount != 0 && world.block(tank.position) == Some(WOODEN_WATER_TANK) {
@@ -231,8 +261,12 @@ impl Irrigation {
                     height: tank.head(),
                     continuous: tank.supplied,
                 };
-                let used = self.deliver(world, ports, budget, troughs, mixes, &mut delivered);
-                self.tanks[index].amount -= used;
+                let (used, displaced) =
+                    self.deliver(world, ports, budget, troughs, mixes, &mut delivered);
+                let tank = &mut self.tanks[index];
+                let credit = tank.water_fraction + displaced;
+                tank.amount -= used - credit / LIQUID_UNIT;
+                tank.water_fraction = credit % LIQUID_UNIT;
             }
         }
 
@@ -273,7 +307,7 @@ impl Irrigation {
         troughs: &mut Troughs,
         mixes: &mut Mixing,
         delivered: &mut Delivery,
-    ) -> u16 {
+    ) -> (u16, u16) {
         let tree = self.circuit(world, source.at, ports);
         let mut nodes = tree.nodes.clone();
         let mut grounds = BTreeMap::new();
@@ -292,6 +326,7 @@ impl Irrigation {
                 continue;
             };
             nodes[index].demand = match terminal.kind {
+                OutletKind::MotherVat => 0,
                 OutletKind::Mixer => u32::from(mixes.water_request(terminal.position)),
                 OutletKind::Sprinkler => {
                     let footprint: Vec<_> = coverage(world, terminal.position).collect();
@@ -323,6 +358,7 @@ impl Irrigation {
             }
         }
         let mut zones: Vec<(BlockPosition, Vec<BlockPosition>)> = Vec::new();
+        let mut dosing: BTreeMap<BlockPosition, Vec<(BlockPosition, u16)>> = BTreeMap::new();
 
         for (index, port) in tree.ports.iter().enumerate() {
             let reading = FlowReading {
@@ -351,6 +387,7 @@ impl Irrigation {
             };
             let before = result.consumed;
             match terminal.kind {
+                OutletKind::MotherVat => {}
                 OutletKind::Mixer => {
                     result.consumed += mixes.add_water(terminal.position, reading.received as u16);
                 }
@@ -375,6 +412,14 @@ impl Irrigation {
                     let (soils, footprint) =
                         grounds.remove(&index).expect("outlet has eligible fields");
                     let mut received = 0;
+                    let mix = terminal.valve.and_then(|valve| {
+                        let ratio = mixes.valve_percent(valve);
+                        if ratio == 0 {
+                            return None;
+                        }
+                        let vat = delivered.fertilizer.get(&(valve, terminal.position))?;
+                        Some((*vat, u16::from(ratio)))
+                    });
                     for soil in soils {
                         if received == reading.received {
                             break;
@@ -383,6 +428,13 @@ impl Irrigation {
                             received += 1;
                             result.consumed += 1;
                             result.outlets.insert(terminal.position);
+                            if let Some((vat, ratio)) = mix {
+                                let needed = FULL_DOSE - mixes.soil_dose(soil);
+                                let dose = ratio.min(needed);
+                                if dose != 0 {
+                                    dosing.entry(vat).or_default().push((soil, dose));
+                                }
+                            }
                             if source.continuous && terminal.valve.is_some() {
                                 delivered.field.get_or_insert(soil);
                             }
@@ -412,9 +464,75 @@ impl Irrigation {
                 delivered.tailwater.get_or_insert(terminal.position);
             }
         }
+        for (vat, requests) in dosing {
+            let dosed = mixes.dose_zone(vat, &requests);
+            if dosed != 0 {
+                result.displaced += dosed;
+                if let Some(&(soil, _)) = requests
+                    .iter()
+                    .find(|&&(soil, _)| mixes.soil_dose(soil) != 0)
+                {
+                    delivered.fertilized.get_or_insert(soil);
+                }
+            }
+        }
         self.outlets.extend(result.outlets);
         self.irrigated.extend(result.fields);
-        result.consumed
+        (result.consumed, result.displaced)
+    }
+
+    fn fertilizer_routes(
+        &mut self,
+        world: &World<DenseSection>,
+        mixes: &Mixing,
+    ) -> BTreeMap<(BlockPosition, BlockPosition), BlockPosition> {
+        let mut routes = BTreeMap::new();
+        if !mixes.metering_enabled() {
+            return routes;
+        }
+        for vat in mixes.vats().filter(|vat| vat.mother != 0) {
+            if mixing::vat_controller(world, vat.at) != Some(vat.at) {
+                continue;
+            }
+            let graph = self.circuit(world, vat.at, [(vat.at, [0, 0, -1])]);
+            let height = head_at(vat.at)
+                + 10 * HEAD_UNITS / 16
+                + 19 * HEAD_UNITS / 16 * i64::from(vat.mother)
+                    / i64::from(VAT_CAPACITY * LIQUID_UNIT);
+            for (connected, pipe) in reachability(&graph.nodes, height)
+                .into_iter()
+                .zip(&graph.ports)
+            {
+                if connected
+                    && let Some(Outlet {
+                        kind: OutletKind::Sprinkler,
+                        valve: Some(valve),
+                        position,
+                    }) = pipe.outlet
+                    && mixes.valve_percent(valve) != 0
+                {
+                    routes.entry((valve, position)).or_insert(vat.at);
+                }
+            }
+        }
+        routes
+    }
+
+    pub(super) fn fertilizer_inlet(
+        &mut self,
+        world: &World<DenseSection>,
+        mixer: BlockPosition,
+        out: [i32; 3],
+    ) -> Option<(BlockPosition, u16)> {
+        let graph = self.circuit(world, mixer, [(mixer, out)]);
+        reachability(&graph.nodes, head_at(mixer) + 7 * HEAD_UNITS / 16)
+            .into_iter()
+            .zip(graph.ports.iter().zip(&graph.nodes))
+            .find_map(|(connected, (pipe, node))| {
+                let outlet = pipe.outlet?;
+                (connected && outlet.kind == OutletKind::MotherVat)
+                    .then_some((outlet.position, node.limit.min(NARROW_LIMIT) as u16))
+            })
     }
 
     fn circuit(
@@ -457,6 +575,7 @@ pub(crate) fn is_network_cell(state: BlockState) -> bool {
     ) || super::is_waterwheel(state)
         || is_gate(state)
         || mixing::mixer_facing(state).is_some()
+        || mixing::is_vat(state)
 }
 
 fn flume_flow(state: BlockState) -> Option<[i32; 3]> {
@@ -543,6 +662,7 @@ fn has_port(state: BlockState, direction: [i32; 3]) -> bool {
     match state {
         WOODEN_WATER_TANK => true,
         WATER_TROUGH => direction[1] == 0,
+        crate::content::FERTILIZER_VAT => direction == [0, 0, -1],
         state if mixing::mixer_facing(state).is_some() => {
             mixing::mixer_facing(state).is_some_and(|facing| direction == facing.rotate([0, 0, 1]))
         }
@@ -680,6 +800,7 @@ fn network(
         });
         let outlet = match state {
             WATER_TROUGH => Some(OutletKind::Trough),
+            crate::content::FERTILIZER_VAT => Some(OutletKind::MotherVat),
             state if mixing::mixer_facing(state).is_some() => Some(OutletKind::Mixer),
             WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => Some(OutletKind::Sprinkler),
             _ => None,

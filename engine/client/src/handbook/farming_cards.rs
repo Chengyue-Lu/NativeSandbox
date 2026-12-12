@@ -403,10 +403,14 @@ pub(super) const GROUPS: &[Group] = &[
                 id: NodeId::Dose,
                 title: "给一片田兑肥",
                 condition: "一片田实际用了经过计量的清水和母液。",
-                steps: "在清水支路的配肥口设置浓度，查看实耗与覆盖。做清水对照，并确认空缸时还能供清水。",
+                steps: "把木缸接进阀门上游的分支，空手蹲下右键调比例。观察耕地的有效施肥量。空缸后继续用清水灌溉。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::WoodenSprinkler, Item::WoodenWaterValve],
+                proof: Proof::FertilizedSoil,
+                items: &[
+                    Item::WoodenSprinkler,
+                    Item::WoodenWaterValve,
+                    Item::FertilizerVat,
+                ],
             },
             Card {
                 id: NodeId::Warm,
