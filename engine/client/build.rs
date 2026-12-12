@@ -451,8 +451,11 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                 .filter(|&state| {
                     matches!(
                         state,
-                        APPLE_SAPLING | DRY_ADOBE | engine_core::content::PAVING_BRICKS | PLACED_CUP
-                            ..=PLACED_MILK_CUP
+                        APPLE_SAPLING
+                            | DRY_ADOBE
+                            | engine_core::content::PAVING_BRICKS
+                            | engine_core::content::WOOD_FENCE
+                            | PLACED_CUP..=PLACED_MILK_CUP
                     ) || T0_MODELED_STATES.contains(&state)
                         || matches!(
                             state,
@@ -521,6 +524,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
     let standalone_textures = [
         DRY_ADOBE,
         APPLE_SAPLING,
+        engine_core::content::WOOD_FENCE,
         engine_core::content::PAVING_BRICKS,
         engine_core::content::LIMESTONE,
         engine_core::content::NATIVE_COPPER_ORE,

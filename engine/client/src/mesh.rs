@@ -3348,33 +3348,36 @@ pub fn bin_model() -> Vec<Vertex> {
     vertices
 }
 
-pub fn wooden_box_model() -> Vec<Vertex> {
-    let mut vertices = Vec::new();
-    let [[lo, _, _], [hi, height, _]] = content::WOODEN_BOX_BOUNDS;
-    let wall = 1.0 / 16.0;
-    let joint = 7.0 / 16.0;
-    let plank = |normal: [i32; 3]| crate::materials::face_layer(content::PLANKS, normal[1]);
-    for (min, max) in [
-        ([lo, 0.0, lo], [hi, wall, hi]),
-        ([lo, wall, lo], [lo + wall, joint, hi]),
-        ([hi - wall, wall, lo], [hi, joint, hi]),
-        ([lo + wall, wall, lo], [hi - wall, joint, lo + wall]),
-        ([lo + wall, wall, hi - wall], [hi - wall, joint, hi]),
-    ] {
-        cuboid(&mut vertices, min, max, |_| true, plank);
-    }
-    let lid = vertices.len();
-    cuboid(
-        &mut vertices,
-        [lo + 0.012, joint, lo + 0.012],
-        [hi - 0.012, height, hi - 0.012],
-        |_| true,
-        plank,
-    );
-    for vertex in &mut vertices[lid..] {
-        vertex.light_levels = 1 << 21;
-    }
-    vertices
+pub fn wooden_box_model() -> &'static [Vertex] {
+    static MODEL: OnceLock<Vec<Vertex>> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        let mut vertices = Vec::new();
+        let [[lo, _, _], [hi, height, _]] = content::WOODEN_BOX_BOUNDS;
+        let wall = 1.0 / 16.0;
+        let joint = 7.0 / 16.0;
+        let plank = |normal: [i32; 3]| crate::materials::face_layer(content::PLANKS, normal[1]);
+        for (min, max) in [
+            ([lo, 0.0, lo], [hi, wall, hi]),
+            ([lo, wall, lo], [lo + wall, joint, hi]),
+            ([hi - wall, wall, lo], [hi, joint, hi]),
+            ([lo + wall, wall, lo], [hi - wall, joint, lo + wall]),
+            ([lo + wall, wall, hi - wall], [hi - wall, joint, hi]),
+        ] {
+            cuboid(&mut vertices, min, max, |_| true, plank);
+        }
+        let lid = vertices.len();
+        cuboid(
+            &mut vertices,
+            [lo + 0.012, joint, lo + 0.012],
+            [hi - 0.012, height, hi - 0.012],
+            |_| true,
+            plank,
+        );
+        for vertex in &mut vertices[lid..] {
+            vertex.light_levels = 1 << 21;
+        }
+        vertices
+    })
 }
 
 fn clay_blank(vertices: &mut Vec<Vertex>, base: [f32; 3], block: BlockState) {
@@ -3443,21 +3446,38 @@ pub(crate) fn fence_geometry(
     neighbors: [Option<BlockState>; 4],
 ) {
     use engine_core::fence::{POST, RAILS, connects, rotate};
-    let mut draw = |bounds: [[f32; 3]; 2]| {
+    let mut draw = |bounds: [[f32; 3]; 2], grain_axis: usize| {
         let [min, max] = bounds.map(|point| std::array::from_fn(|axis| base[axis] + point[axis]));
-        cuboid(
+        cuboid_with_uv(
             vertices,
             min,
             max,
             |_| true,
             |normal| surface_layer(content::WOOD_FENCE, normal, false),
+            |normal, corner, _| {
+                let mut axes = match normal {
+                    [0, 0, _] => [0, 1],
+                    [0, _, 0] => [0, 2],
+                    _ => [1, 2],
+                };
+                if axes[1] == grain_axis {
+                    axes.swap(0, 1);
+                }
+                let [u, v] = axes;
+                // Keep the grain along each post or rail, with one tile per block.
+                [
+                    0.5 + (corner[u] - 0.5) * (bounds[1][u] - bounds[0][u]),
+                    0.5 + (0.5 - corner[v]) * (bounds[1][v] - bounds[0][v]),
+                ]
+            },
         );
     };
-    draw(POST);
+    draw(POST, 1);
     for (direction, neighbor) in neighbors.into_iter().enumerate() {
         if connects(neighbor, direction) {
+            let axis = if direction.is_multiple_of(2) { 0 } else { 2 };
             for rail in RAILS {
-                draw(rotate(rail, direction));
+                draw(rotate(rail, direction), axis);
             }
         }
     }
@@ -5282,6 +5302,17 @@ fn cuboid(
     face_mask: impl Fn([i32; 3]) -> bool,
     layer: impl Fn([i32; 3]) -> u32,
 ) {
+    cuboid_with_uv(vertices, min, max, face_mask, layer, |_, _, uv| uv);
+}
+
+fn cuboid_with_uv(
+    vertices: &mut Vec<Vertex>,
+    min: [f32; 3],
+    max: [f32; 3],
+    face_mask: impl Fn([i32; 3]) -> bool,
+    layer: impl Fn([i32; 3]) -> u32,
+    texture_uv: impl Fn([i32; 3], [f32; 3], [f32; 2]) -> [f32; 2],
+) {
     let quad = UnorientedQuad {
         minimum: [0; 3],
         width: 1,
@@ -5296,12 +5327,13 @@ fn cuboid(
         let uv = face.tex_coords(RIGHT_HANDED_Y_UP_CONFIG.u_flip_face, true, &quad);
         let light = if normal[1] > 0 { 1.0 } else { 0.75 };
         for index in face.quad_mesh_indices(0) {
+            let corner = corners[index as usize];
             vertices.push(Vertex {
                 position: std::array::from_fn(|axis| {
-                    min[axis] + corners[index as usize][axis] * (max[axis] - min[axis])
+                    min[axis] + corner[axis] * (max[axis] - min[axis])
                 }),
                 light,
-                uv: uv[index as usize],
+                uv: texture_uv(normal, corner, uv[index as usize]),
                 layer: layer(normal),
                 light_levels: 0,
             });

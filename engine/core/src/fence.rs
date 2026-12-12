@@ -1,5 +1,5 @@
 use crate::{
-    BlockPosition, BlockState, DenseSection, World,
+    BlockPosition, BlockState,
     content::{GATE_X, GATE_X_OPEN, GATE_Z, GATE_Z_OPEN, WOOD_FENCE, is_solid},
 };
 
@@ -97,7 +97,7 @@ pub fn rotate(
 }
 
 pub(crate) fn boxes(
-    world: &World<DenseSection>,
+    mut block_at: impl FnMut(BlockPosition) -> Option<BlockState>,
     at: BlockPosition,
     state: BlockState,
     colliding: bool,
@@ -109,7 +109,7 @@ pub(crate) fn boxes(
     } else {
         boxes[0] = Some([POST[0], [POST[1][0], height, POST[1][2]]]);
         for (i, offset) in DIRECTIONS.into_iter().enumerate() {
-            if connects(at.checked_offset(offset).and_then(|p| world.block(p)), i) {
+            if connects(at.checked_offset(offset).and_then(&mut block_at), i) {
                 boxes[i + 1] = Some(rotate([[0.625, 0.0, 0.375], [1.0, height, 0.625]], i));
             }
         }

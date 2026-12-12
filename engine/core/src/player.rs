@@ -795,7 +795,7 @@ impl Player {
                 {
                     let local = std::array::from_fn(|axis| origin[axis] - cell[axis] as f32);
                     let fence = crate::fence::is_fence(state);
-                    let shapes = crate::fence::boxes(world, block, state, false)
+                    let shapes = crate::fence::boxes(|at| world.block(at), block, state, false)
                         .filter(|_| fence)
                         .chain(crate::shelter::boxes(state))
                         .chain(crate::lamp::LampState::for_block(state).map(|lamp| lamp.bounds()))

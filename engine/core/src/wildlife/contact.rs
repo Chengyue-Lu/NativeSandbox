@@ -6,7 +6,10 @@ use super::{
     Animal, AnimalKind, LeadAnchor, OFFSET_SCALE, foot_drop, horizontal_distance, land_support,
     valid_home,
 };
-use crate::{BlockPosition, DenseSection, Player, World, content::WOOD_FENCE, terrain::hash};
+use crate::{
+    BlockEdit, BlockPosition, DenseSection, Player, World, collision, content::WOOD_FENCE,
+    terrain::hash,
+};
 
 const MAX_SPEED: f32 = 0.16;
 const MAX_SHIFT: f32 = 1.5;
@@ -88,21 +91,41 @@ struct Body {
     aquatic: bool,
 }
 
+fn supported(animal: &Animal, world: &World<DenseSection>, feet: [f32; 3]) -> bool {
+    let (at, _) = animal.body_location(feet);
+    if animal.kind == AnimalKind::Fish {
+        world.water_presence(at) == Some(true)
+    } else {
+        land_support(world, at)
+    }
+}
+
+fn shifted([x, y, z]: [f32; 3], [dx, dz]: [f32; 2]) -> [f32; 3] {
+    [x + dx, y, z + dz]
+}
+
+pub(super) fn edit_traps(
+    animal: &Animal,
+    world: &World<DenseSection>,
+    edit: BlockEdit,
+    tick: u64,
+) -> bool {
+    let feet = animal.pose(tick, 0.0).feet;
+    let body = collision::body(feet, FOOTPRINT, animal.kind.height() * animal.scale());
+    collision::edit_traps(world, edit, body, |offset| {
+        supported(animal, world, shifted(feet, offset))
+    })
+}
+
 pub(super) fn clear_overlap(animal: &mut Animal, world: &World<DenseSection>, tick: u64) {
     let feet = animal.pose(tick, 0.0).feet;
-    let body = crate::collision::body(feet, FOOTPRINT, animal.kind.height() * animal.scale());
-    let moved = |[x, z]: [f32; 2]| [feet[0] + x, feet[1], feet[2] + z];
-    let Some(offset) = crate::collision::exit(world, body, |offset| {
-        let (at, _) = animal.body_location(moved(offset));
-        if animal.kind == AnimalKind::Fish {
-            world.water_presence(at) == Some(true)
-        } else {
-            land_support(world, at)
-        }
+    let body = collision::body(feet, FOOTPRINT, animal.kind.height() * animal.scale());
+    let Some(offset) = collision::exit(world, body, |offset| {
+        supported(animal, world, shifted(feet, offset))
     }) else {
         return;
     };
-    let (position, offset) = animal.body_location(moved(offset));
+    let (position, offset) = animal.body_location(shifted(feet, offset));
     animal.position = position;
     animal.offset = offset;
     animal.contact = Motion::default();
