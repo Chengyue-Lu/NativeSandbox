@@ -54,6 +54,7 @@ impl Voxel for Cell {
                 | content::ADVANCED_WORKBENCH..=content::ADVANCED_WORKBENCH_WEST
                 | content::WOODEN_WATERWHEEL..=content::WOOD_TIMBER_MACHINE_PART_WEST
                 | content::WIDE_WATER_PIPE..=content::WOODEN_DAM_GATE_WEST
+                | content::FIELD_HEATER..=content::FIELD_HEATER_LAST
                 | content::WATER_THRESHER..=content::WATER_THRESHER_Z
                 | FIRE
                 | WILD_GRASS
@@ -1391,6 +1392,8 @@ fn add_special_geometry(
                             static WIDE_PIPE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static JUNCTION: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static DAM_GATE: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static FIELD_HEATER: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static FIELD_HEATER_LIT: OnceLock<Vec<Vertex>> = OnceLock::new();
                             let state = content::oriented_farm_model(block).unwrap();
                             let cache = match state {
                                 content::GRAIN_CABINET => &CABINET,
@@ -1411,6 +1414,8 @@ fn add_special_geometry(
                                 content::WIDE_WATER_PIPE => &WIDE_PIPE,
                                 content::WOODEN_WATER_JUNCTION => &JUNCTION,
                                 content::WOODEN_DAM_GATE => &DAM_GATE,
+                                content::FIELD_HEATER => &FIELD_HEATER,
+                                content::FIELD_HEATER_LIT => &FIELD_HEATER_LIT,
                                 _ => &BENCH,
                             };
                             let model = cache.get_or_init(|| {

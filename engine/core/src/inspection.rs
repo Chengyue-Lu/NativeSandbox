@@ -253,6 +253,33 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         kind,
         details: Vec::new(),
     };
+    if let Some((fuel, left)) = mode.and_then(|mode| mode.heater_status(at, game.tick())) {
+        view.text(if left != 0 {
+            "暖炉燃烧中"
+        } else {
+            "装木炭后点火"
+        });
+        if expanded {
+            view.details.push(InspectionDetail::Ratio {
+                label: "储炭",
+                current: u32::from(fuel),
+                maximum: u32::from(crate::farmstead::heat::FUEL_CAPACITY),
+            });
+            if left != 0 {
+                view.details.push(InspectionDetail::Duration {
+                    label: "本份炭余时",
+                    seconds: left.div_ceil(20) as u16,
+                });
+            }
+        }
+    }
+    if expanded
+        && mode.is_some_and(|mode| mode.crop_has_field_heat(at))
+        && crate::crop::is_cultivated_crop(state)
+        && crate::Season::at(game.tick()) == crate::Season::Winter
+    {
+        view.text("暖炉抵消寒季生长减速");
+    }
     if crate::farmstead::dam::is_gate(state) {
         if let Some(reading) = mode.and_then(|mode| mode.dam_reading(at)) {
             view.text(format!(

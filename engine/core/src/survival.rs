@@ -599,6 +599,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_used_tailwater: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_warmed_crop: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_flint_ignition: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "is_zero")]
     intro_read: u16,
@@ -839,6 +841,11 @@ pub struct Survival {
         skip_serializing_if = "crate::farmstead::irrigation::Irrigation::empty"
     )]
     irrigation: crate::farmstead::irrigation::Irrigation,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::farmstead::heat::FieldHeat::is_empty"
+    )]
+    field_heat: crate::farmstead::heat::FieldHeat,
     #[serde(skip)]
     farm_wheels: Vec<crate::farmstead::WheelRotation>,
     #[serde(default)]
@@ -893,6 +900,7 @@ impl Survival {
             smelter_module: None,
             rules: WorldRules::default(),
             irrigation: Default::default(),
+            field_heat: Default::default(),
             farm_wheels: Vec::new(),
             bins: Vec::new(),
             hoppers: Vec::new(),
@@ -2393,6 +2401,18 @@ impl Survival {
         ))
     }
 
+    pub fn heater_status(&self, at: BlockPosition, now: u64) -> Option<(u8, u64)> {
+        let heater = self.field_heat.at(at)?;
+        Some((
+            heater.reserve,
+            heater.burns_until.map_or(0, |end| end.saturating_sub(now)),
+        ))
+    }
+
+    pub fn crop_has_field_heat(&self, at: BlockPosition) -> bool {
+        self.field_heat.covers(at)
+    }
+
     pub fn dam_reading(&self, at: BlockPosition) -> Option<crate::farmstead::dam::DamReading> {
         self.irrigation.dam_readings.get(&at).copied()
     }
@@ -2682,6 +2702,7 @@ impl Survival {
             && (self.stone_age_progress.first_seed_trip.is_none()
                 || self.stone_age_progress.seed_sources.is_empty())
             && self.rest.valid(tick)
+            && self.field_heat.valid(world, tick)
             && self.exposure.valid()
             && self
                 .grass_regrowth
@@ -4031,6 +4052,12 @@ impl Survival {
         if crate::farmstead::dam::is_gate(state) {
             self.irrigation.remove_dam(block);
         }
+        if let Some(heater) = self.field_heat.remove(block) {
+            if heater.reserve != 0 {
+                produce.push(Stack::new(Item::Charcoal, u16::from(heater.reserve)));
+            }
+            self.field_heat.rebuild_coverage(world);
+        }
         self.seasonal_snow.remove(&block);
         self.crops.retain(|crop| crop.position != block);
         self.saplings.retain(|sapling| sapling.position != block);
@@ -4543,6 +4570,40 @@ impl Survival {
             )
         {
             return self.reap_crops(slot, hit.block, ScytheCut::Sheaves, world, changed);
+        }
+        if crate::farmstead::heat::is_heater(state) {
+            use crate::{
+                content::{FIELD_HEATER, FIELD_HEATER_LIT},
+                farmstead::heat::FUEL_CAPACITY,
+            };
+            let held = self.held(slot).map(|stack| stack.item);
+            let heater = self.field_heat.at_mut(hit.block).ok_or("暖炉未安装")?;
+            match held {
+                Some(Item::Charcoal) if heater.reserve < FUEL_CAPACITY => {
+                    heater.reserve += 1;
+                    Stack::take_from(self.held_mut(slot), 1);
+                    return Ok("已给暖炉添炭");
+                }
+                Some(Item::FireDrill | Item::Igniter) if heater.burns_until.is_none() => {
+                    if !heater.light(tick) {
+                        return Err("先给暖炉添木炭");
+                    }
+                    let field_state = FIELD_HEATER_LIT + (state - FIELD_HEATER) % 4;
+                    self.rules.apply(
+                        world,
+                        changed,
+                        &[BlockEdit {
+                            position: hit.block,
+                            state: field_state,
+                        }],
+                    );
+                    self.field_heat.rebuild_coverage(world);
+                    Stack::wear_entry(self.held_mut(slot));
+                    return Ok("田间暖炉已点燃");
+                }
+                Some(Item::Charcoal) => return Err("暖炉储炭已满"),
+                _ => return Err("给暖炉添木炭后用引火工具点火"),
+            }
         }
         if let Some(next) = crate::farmstead::irrigation::toggled_valve(state) {
             self.rules.apply(
@@ -5376,7 +5437,10 @@ impl Survival {
             } else {
                 WAYMARKER_NORTH
             }
-        } else if held.item == Item::WoodenDamGate || held.item == Item::WoodenWaterJunction {
+        } else if matches!(
+            held.item,
+            Item::WoodenDamGate | Item::WoodenWaterJunction | Item::FieldHeater
+        ) {
             held.block().expect("rotatable water fitting")
                 + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
         } else if matches!(held.item, Item::WoodenWaterPipe | Item::WideWoodenWaterPipe)
@@ -5518,6 +5582,7 @@ impl Survival {
             return Err("Plant needs soil");
         }
         if (crate::content::is_clay_blank(state)
+            || crate::farmstead::heat::is_heater(state)
             || crate::content::is_cutting_board(state)
             || state == crate::content::CERAMIC_JAR
             || state == crate::content::SIEVE_FRAME
@@ -5633,6 +5698,7 @@ impl Survival {
         match state {
             FURNACE => self.insert_furnace(Furnace::new(position, false)),
             crate::content::WOODEN_WATER_TANK => self.irrigation.place_tank(position),
+            state if crate::farmstead::heat::is_heater(state) => self.field_heat.place(position),
             state if crate::farmstead::dam::is_gate(state) => {
                 self.irrigation.dams.insert(position);
             }
@@ -6709,6 +6775,10 @@ impl Survival {
             hopper_moves,
             ..Default::default()
         };
+        let expired_heaters = self.field_heat.refresh(tick, world);
+        if !expired_heaters.is_empty() {
+            self.rules.apply(world, changed, &expired_heaters);
+        }
         let winter = self.climate_enabled && Season::at(tick) == Season::Winter;
         for crop in &mut self.crops {
             let soil = offset(crop.position, -1);
@@ -6724,7 +6794,13 @@ impl Survival {
                 .and_then(|at| world.block(at))
                 .and_then(farmland_moisture)
                 .unwrap_or(0);
-            crop.advance_growth(crop.line.crop.growth_rate(moisture, winter));
+            let warmed = winter && self.field_heat.covers(crop.position);
+            crop.advance_growth(crop.line.crop.growth_rate(moisture, winter && !warmed));
+            if warmed {
+                self.stone_age_progress
+                    .first_warmed_crop
+                    .get_or_insert(crop.position);
+            }
             if before != crop.state() {
                 self.rules.apply(
                     world,
@@ -7171,6 +7247,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         }
         state if crate::farmstead::dam::is_gate(state) => Item::WoodenDamGate,
         crate::content::WOODEN_WATER_TANK => Item::WoodenWaterTank,
+        state if crate::farmstead::heat::is_heater(state) => Item::FieldHeater,
         crate::content::WOODEN_FLUME..=crate::content::WOODEN_FLUME_WEST => Item::WoodenFlume,
         crate::content::WOODEN_WATER_PIPE..=crate::content::WOODEN_WATER_PIPE_Y => {
             Item::WoodenWaterPipe

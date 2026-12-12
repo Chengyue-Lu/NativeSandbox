@@ -9,6 +9,7 @@ use crate::{
 };
 
 pub mod dam;
+pub mod heat;
 mod hydraulics;
 pub(crate) mod irrigation;
 pub use irrigation::FlowReading;
@@ -374,6 +375,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     entries.push(entry);
     timber::guide_structure(entries);
     dam::guide_entries(entries);
+    heat::guide(entries);
     irrigation::guide_entries(entries);
 }
 

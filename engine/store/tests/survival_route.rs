@@ -41,6 +41,104 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn t1_a_charcoal_heater_restores_growth_only_inside_its_cold_field() {
+    use engine_core::content::{CRAFTING_TABLE, DIRT, FIELD_HEATER_LAST, FIELD_HEATER_LIT};
+    let heater = BlockPosition([7, 1, 7]);
+    let table = BlockPosition([5, 1, 11]);
+    let crop_inside = BlockPosition([9, 1, 9]);
+    let crop_outside = BlockPosition([13, 1, 9]);
+    let mut view = Game::stone_age_world(1122).snapshot();
+    view.stream = None;
+    view.tick = 24 * engine_core::WORLD_DAY_TICKS;
+    view.player.feet = [5.5, 1.0, 13.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[table.split().1.offset()] = CRAFTING_TABLE;
+    view.sections.insert(heater.split().0, blocks);
+    let mut game = Game::restore(view).unwrap();
+    for (item, count) in [
+        (Item::Stone, 5),
+        (Item::FiredBrick, 1),
+        (Item::Hoe, 1),
+        (Item::Seeds, 2),
+        (Item::Charcoal, 1),
+        (Item::FireDrill, 1),
+    ] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    let station = CraftingStation::Table(table);
+    let entry = engine_core::guide::entries(true, None)
+        .into_iter()
+        .filter(|r| r.gets(Item::FieldHeater))
+        .find_map(|r| r.transfer_for(station))
+        .unwrap();
+    let inventory = |action| SurvivalAction::Inventory { station, action };
+    aim_at(&mut game, table.0);
+    action(&mut game, inventory(SlotAction::FillRecipe(entry)), "");
+    action(
+        &mut game,
+        inventory(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench order started",
+    );
+    advance(&mut game, 65);
+    aim_at(&mut game, table.0);
+    action(
+        &mut game,
+        inventory(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench output taken",
+    );
+
+    let found = slot(&game, Item::FieldHeater);
+    aim_from_lab_floor(&mut game, [7, 0, 7]);
+    action(&mut game, SurvivalAction::Place(found), "Block placed");
+    for at in [crop_inside, crop_outside] {
+        aim_from_lab_floor(&mut game, at.checked_offset([0, -1, 0]).unwrap().0);
+        let hoe = slot(&game, Item::Hoe);
+        let seed = slot(&game, Item::Seeds);
+        action(&mut game, SurvivalAction::Till(hoe), "Soil tilled");
+        action(&mut game, SurvivalAction::Sow(seed), "Seeds planted");
+    }
+
+    aim_from_lab_floor(&mut game, heater.0);
+    let fuel = slot(&game, Item::Charcoal);
+    action(&mut game, SurvivalAction::Load(fuel), "已给暖炉添炭");
+    let igniter = slot(&game, Item::FireDrill);
+    action(&mut game, SurvivalAction::Load(igniter), "田间暖炉已点燃");
+    assert!(matches!(
+        game.world().block(heater),
+        Some(FIELD_HEATER_LIT..=FIELD_HEATER_LAST)
+    ));
+    let growth = |game: &Game, at| game.survival().unwrap().crop_growth_at(at).unwrap();
+    let before = [crop_inside, crop_outside].map(|at| growth(&game, at));
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    advance(&mut game, 400);
+    let after = [crop_inside, crop_outside].map(|at| growth(&game, at));
+    assert!(
+        after[0] - before[0] > 1.6 * (after[1] - before[1]),
+        "{before:?} -> {after:?}"
+    );
+    let mode = game.survival().unwrap();
+    assert_eq!(
+        mode.stone_age_progress().unwrap().first_warmed_crop,
+        Some(crop_inside)
+    );
+    assert!(mode.heater_status(heater, game.tick()).unwrap().1 > 0);
+}
+
+#[test]
 fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() {
     use engine_core::content::{
         ADVANCED_WORKBENCH, DIRT, FluidKind, WOODEN_SPRINKLER, WOODEN_WATER_VALVE_Z,

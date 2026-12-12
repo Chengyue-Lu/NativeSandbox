@@ -280,8 +280,11 @@ pub const WATER_THRESHER_Z: BlockState = WATER_THRESHER + 1;
 pub const LARGE_KILN_CORE: BlockState = WATER_THRESHER_Z + 1;
 pub const LARGE_KILN_CORE_LIT: BlockState = LARGE_KILN_CORE + 4;
 pub const LARGE_KILN_CORE_LAST: BlockState = LARGE_KILN_CORE_LIT + 3;
+pub const FIELD_HEATER: BlockState = LARGE_KILN_CORE_LAST + 1;
+pub const FIELD_HEATER_LIT: BlockState = FIELD_HEATER + 4;
+pub const FIELD_HEATER_LAST: BlockState = FIELD_HEATER_LIT + 3;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == LARGE_KILN_CORE_LAST);
+const _: () = assert!(LAST_BLOCK == FIELD_HEATER_LAST);
 
 pub const fn is_stone_stove(state: BlockState) -> bool {
     matches!(state, STONE_STOVE..=STOVE_LAST)
@@ -341,6 +344,8 @@ pub const fn oriented_farm_model(state: BlockState) -> Option<BlockState> {
             WIDE_WATER_PIPE..=WIDE_WATER_PIPE_Y => Some(WIDE_WATER_PIPE),
             WOODEN_WATER_JUNCTION..=WOODEN_WATER_JUNCTION_WEST => Some(WOODEN_WATER_JUNCTION),
             WOODEN_DAM_GATE..=WOODEN_DAM_GATE_WEST => Some(WOODEN_DAM_GATE),
+            FIELD_HEATER..FIELD_HEATER_LIT => Some(FIELD_HEATER),
+            FIELD_HEATER_LIT..=FIELD_HEATER_LAST => Some(FIELD_HEATER_LIT),
             _ => None,
         }
     }
@@ -828,6 +833,14 @@ const NAMES: &[&str] = &[
     "sandbox:large_kiln_core_lit_east",
     "sandbox:large_kiln_core_lit_south",
     "sandbox:large_kiln_core_lit_west",
+    "sandbox:field_heater",
+    "sandbox:field_heater_east",
+    "sandbox:field_heater_south",
+    "sandbox:field_heater_west",
+    "sandbox:field_heater_lit",
+    "sandbox:field_heater_lit_east",
+    "sandbox:field_heater_lit_south",
+    "sandbox:field_heater_lit_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -988,6 +1001,7 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
     match state {
         WOOD_SLAB => [0.0, 0.5],
         STONE_MORTAR => [0.0, 0.625],
+        FIELD_HEATER..=FIELD_HEATER_LAST => [0.0, 0.75],
         SIEVE_FRAME | SIEVE => [0.0, 0.875],
         FEED_TROUGH => [0.0, 7.0 / 16.0],
         WATER_TROUGH => [0.0, 8.0 / 16.0],
@@ -1486,6 +1500,7 @@ items! {
     LongStraw => ("sandbox:long_straw", Material),
     WaterThresher => ("sandbox:water_thresher", Workstation),
     LargeKilnCore => ("sandbox:large_kiln_core", Workstation),
+    FieldHeater => ("sandbox:field_heater", Workstation),
 }
 
 impl Item {
@@ -1701,6 +1716,7 @@ impl Item {
             Self::LongStraw => "Long straw",
             Self::WaterThresher => "Water-powered thresher",
             Self::LargeKilnCore => "Large kiln core",
+            Self::FieldHeater => "Field heater",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1855,6 +1871,7 @@ impl Item {
             Self::BrickCharcoalPit => Some(BRICK_CHARCOAL_PIT),
             Self::StoneStove => Some(STONE_STOVE),
             Self::LargeKilnCore => Some(LARGE_KILN_CORE),
+            Self::FieldHeater => Some(FIELD_HEATER),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),

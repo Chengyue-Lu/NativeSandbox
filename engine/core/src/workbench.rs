@@ -991,6 +991,12 @@ const T0_PATTERNS: &[GridRecipe] = &[
     ),
     sample(&[b"r r", b"r r", b"rrr"], Item::Stone, Item::StoneStove, 1),
     sample(&[b"#r#"], Item::FiredBrick, Item::LargeKilnCore, 1),
+    sample(
+        &[b"r#r", b"r r", b" r "],
+        Item::FiredBrick,
+        Item::FieldHeater,
+        1,
+    ),
     sample(&[b"###", b"| |"], Item::Lumber, Item::SieveFrame, 1),
     sample(&[b"|#|", b"|#|"], Item::Lumber, Item::WoodFence, 3),
     sample(&[b"#|#", b"#|#"], Item::Lumber, Item::FenceGate, 1),
