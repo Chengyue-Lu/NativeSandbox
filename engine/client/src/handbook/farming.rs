@@ -812,7 +812,15 @@ mod tests {
             Some(Item::WaterMill)
         );
         view.farming.apply(Pick::Card(NodeId::Cotton));
-        assert_eq!(view.farming.guide_target(&lookup, Tab::Obtain), None);
+        assert_eq!(
+            view.farming.guide_target(&lookup, Tab::Obtain),
+            Some(Item::CottonBoll)
+        );
+        view.farming.apply(Pick::Item(2));
+        assert_eq!(
+            view.farming.guide_target(&lookup, Tab::Uses),
+            Some(Item::CottonThread)
+        );
         view.farming.apply(Pick::Card(NodeId::Mill));
         assert_eq!(
             click_at(

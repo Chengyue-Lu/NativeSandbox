@@ -613,7 +613,9 @@ mod tests {
     fn catalog_covers_every_item_once_and_filters_names_ids_and_tags() {
         let available = Item::ALL.iter().filter(|&&item| !item.is_retired());
         assert_eq!(entries().len(), available.clone().count());
-        assert!(matching("农作台", None, None).next().is_none());
+        let mut desks = matching("农作台", None, None).map(|entry| entry.item);
+        assert!(desks.any(|item| item == Item::BreedingTable));
+        assert!(entries().iter().all(|entry| entry.item != Item::FarmTable));
         assert!(matching("石臼", None, None).next().is_none());
         for item in available {
             assert_eq!(

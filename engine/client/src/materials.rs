@@ -579,6 +579,10 @@ pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
         engine_core::content::KITCHEN_TABLE
     } else if engine_core::farmstead::mixing::is_vat(state) {
         engine_core::content::FERTILIZER_VAT
+    } else if engine_core::farmstead::breeding::is_recording(state) {
+        engine_core::content::BREEDING_TABLE_RECORDING
+    } else if engine_core::farmstead::breeding::is_part(state) {
+        engine_core::content::BREEDING_TABLE
     } else {
         engine_core::content::oriented_farm_model(state).unwrap_or(state)
     };
@@ -1816,7 +1820,11 @@ mod tests {
             for normal in [-1, 0, 1] {
                 let layer = face_layer(state, normal);
                 assert_ne!(layer, face_layer(AIR, normal));
-                assert_ne!(tile(&pixels, state, normal), tile(&pixels, AIR, normal));
+                assert!(
+                    tile(&pixels, state, normal) != tile(&pixels, AIR, normal),
+                    "missing fallback material for {} (normal y {normal})",
+                    engine_core::block_name(state).unwrap()
+                );
                 let blended = is_blended_layer(face_layer(state, 0));
                 assert_eq!(is_blended_layer(layer), blended);
                 assert!(
