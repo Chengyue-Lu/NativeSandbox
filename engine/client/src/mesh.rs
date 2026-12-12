@@ -208,7 +208,7 @@ pub struct MeshWorker {
     cached: BTreeSet<SectionPosition>,
     outside_since: BTreeMap<SectionPosition, Instant>,
     measure_timing: bool,
-    preview_key: Option<(Interest, u64)>,
+    preview_key: Option<(Interest, u64, bool)>,
     preview_targets: BTreeSet<SectionPosition>,
     preview_pages: BTreeMap<SectionPosition, DenseSection>,
     sky_columns: BTreeMap<[i32; 2], [SkyColumn; SKY_COLUMN_COUNT]>,
@@ -507,11 +507,11 @@ impl MeshWorker {
         preview: TerrainPreview<'_>,
         view: Interest,
     ) -> Vec<SectionPosition> {
-        let key = (view, preview.revision());
+        let key = (view, preview.revision(), self.is_entering());
         if self.preview_key == Some(key) {
             return Vec::new();
         }
-        if self.preview_key.is_some_and(|(_, old)| old != key.1) {
+        if self.preview_key.is_some_and(|(_, old, _)| old != key.1) {
             self.preview_pages.clear();
             self.sky_columns.clear();
             self.section_version += 1;
@@ -563,6 +563,9 @@ impl MeshWorker {
                 })
             })
         }));
+        // Entry can select a lower page from terrain in a neighboring column,
+        // even when this column's preview has no water at the bottom.
+        targets.extend(self.entry_targets.iter().flatten().copied());
         let mut evicted = Vec::new();
         for &section in self.preview_targets.difference(&targets) {
             if world.section(section).is_none() {
@@ -6549,6 +6552,33 @@ mod tests {
             worker.entry_progress(),
             Some((targets.len(), targets.len()))
         );
+    }
+
+    #[test]
+    fn entry_queues_lower_pages_missing_from_the_normal_preview() {
+        let game = engine_core::Game::stone_age_world(1122);
+        let world = game.world();
+        let preview = game.terrain_preview().unwrap();
+        let view = Interest {
+            center: [-9, 15],
+            radius: 0,
+        };
+        let riverbed = SectionPosition::new([-9, 0, 15]).unwrap();
+        let mut worker = MeshWorker::new(world.section_positions()).unwrap();
+
+        worker.update_preview(world, preview, view);
+        assert!(!worker.preview_targets.contains(&riverbed));
+        worker.begin_entry(world, Some(preview), view);
+        let entry_targets = worker.entry_targets.as_ref().unwrap().clone();
+        assert!(entry_targets.contains(&riverbed));
+
+        worker.update_preview(world, preview, view);
+        assert!(entry_targets.is_subset(&worker.pending));
+
+        worker.finish_entry();
+        worker.update_preview(world, preview, view);
+        assert!(!worker.preview_targets.contains(&riverbed));
+        assert!(!worker.pending.contains(&riverbed));
     }
 
     #[test]
