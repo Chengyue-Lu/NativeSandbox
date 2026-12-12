@@ -400,6 +400,16 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::BUTCHER_RACK..=block::HANGING_CHICKEN => "木架钩",
         block::CHICKEN_NEST | block::CHICKEN_NEST_WITH_EGG => "鸡窝",
         block::SHELTER_POST..=block::SHELTER_ROOF_LAST => "折叠木棚",
+        state if block::is_grain_cabinet(state) => "储粮柜",
+        state if block::is_advanced_workbench(state) => "高级工作台",
+        state if engine_core::farmstead::is_waterwheel(state) => "木水轮",
+        block::SHORT_AXLE | block::SHORT_AXLE_Z => "短轴",
+        state if block::is_water_mill(state) => "水力石磨",
+        block::WOODEN_WATER_TANK => "木蓄水箱",
+        block::WOODEN_FLUME..=block::WOODEN_FLUME_WEST => "木渠",
+        block::WOODEN_WATER_PIPE..=block::WOODEN_WATER_PIPE_Y => "木水管",
+        block::WOODEN_WATER_VALVE..=block::WOODEN_WATER_VALVE_OPEN_Z => "木水阀",
+        block::WOODEN_SPRINKLER..=block::WOODEN_SPRINKLER_WEST => "木喷头",
         block::LEAVES => "橡树树叶",
         block::BIRCH_LEAVES => "白桦树叶",
         block::SPRUCE_LEAVES => "云杉树叶",
@@ -774,7 +784,7 @@ impl PackLayout {
         };
         let [width, height] = match station {
             CraftingStation::Player => [352.0, 332.0],
-            CraftingStation::WoodenBox(_) => [
+            CraftingStation::WoodenBox(_) | CraftingStation::GrainCabinet(_) => [
                 352.0,
                 (Self::storage_tops(station).1 + Self::PLAYER_SLOT + 16) as f32,
             ],
@@ -830,7 +840,7 @@ impl PackLayout {
             let portable = station == CraftingStation::Player;
             let (grid_left, grid_top, result_left) = match station {
                 CraftingStation::Player => (196, 36, 308),
-                CraftingStation::Table(_) => {
+                CraftingStation::Table(_) | CraftingStation::AdvancedTable(_) => {
                     let grid_width = 2 * pitch + Self::PLAYER_SLOT;
                     let left = (self.width as usize - grid_width) / 2;
                     (left, 30, left + grid_width + 30)
@@ -3170,11 +3180,15 @@ impl Canvas {
                     } else if let Some((_, state)) =
                         blueprint.cells().find(|(position, _)| *position == at)
                     {
-                        self.quad(
-                            rect,
-                            [1.0; 4],
-                            crate::materials::surface_layer(state, [0, 1, 0], false),
-                        );
+                        if engine_core::farmstead::is_waterwheel(state) {
+                            self.rect(rect[0], rect[1], rect[2], rect[3], guide_theme::SELECTED);
+                        } else {
+                            self.quad(
+                                rect,
+                                [1.0; 4],
+                                crate::materials::surface_layer(state, [0, 1, 0], false),
+                            );
+                        }
                     } else {
                         self.rect(rect[0], rect[1], rect[2], rect[3], [0.035, 0.05, 0.07, 1.0]);
                     }
@@ -3962,6 +3976,7 @@ impl Canvas {
         if box_inventory {
             let title = match station {
                 CraftingStation::WoodenBox(_) => "木盒",
+                CraftingStation::GrainCabinet(_) => "储粮柜",
                 CraftingStation::SeedBag(_) => "种子袋  仅存种子",
                 _ => "Chest",
             };
@@ -4162,7 +4177,10 @@ impl Canvas {
             let result = work.result(station);
             (result, result.is_some() && bench_preview.is_some())
         };
-        let order_x = if matches!(station, CraftingStation::Table(_)) {
+        let order_x = if matches!(
+            station,
+            CraftingStation::Table(_) | CraftingStation::AdvancedTable(_)
+        ) {
             layout.slot(station, InventorySlot::Grid(0))[0]
         } else {
             x + 193.0 * s

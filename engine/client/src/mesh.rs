@@ -50,6 +50,9 @@ impl Voxel for Cell {
                 AIR
                 | OUTPUT_BIN
                 | content::WOODEN_BOX
+                | content::GRAIN_CABINET..=content::GRAIN_CABINET_WEST
+                | content::ADVANCED_WORKBENCH..=content::ADVANCED_WORKBENCH_WEST
+                | content::WOODEN_WATERWHEEL..=content::WOODEN_SPRINKLER_WEST
                 | FIRE
                 | WILD_GRASS
                 | FERN
@@ -1271,6 +1274,11 @@ fn add_special_geometry(
                         || content::is_butcher_rack(block)
                         || content::is_trough(block)
                         || content::is_chicken_nest(block)
+                        || content::oriented_farm_model(block).is_some()
+                        || matches!(
+                            block,
+                            content::WOODEN_WATERWHEEL | content::WOODEN_WATERWHEEL_Z
+                        )
                         || engine_core::shelter::is_part(block)
                         || content::placed_cup_item(block).is_some()
                         || engine_core::fence::is_fence(block)
@@ -1352,6 +1360,66 @@ fn add_special_geometry(
                         }
                         block if engine_core::shelter::is_part(block) => {
                             shelter_geometry(vertices, base, block);
+                        }
+                        content::WOODEN_WATERWHEEL | content::WOODEN_WATERWHEEL_Z => {
+                            waterwheel_geometry(
+                                vertices,
+                                base,
+                                special == content::WOODEN_WATERWHEEL_Z,
+                            );
+                        }
+                        block if content::oriented_farm_model(block).is_some() => {
+                            static CABINET: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static BENCH: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static AXLE: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static MILL: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static TANK: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static FLUME: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static PIPE: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static VALVE: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static SPRINKLER: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            let state = content::oriented_farm_model(block).unwrap();
+                            let cache = match state {
+                                content::GRAIN_CABINET => &CABINET,
+                                content::SHORT_AXLE => &AXLE,
+                                content::WATER_MILL => &MILL,
+                                content::WOODEN_WATER_TANK => &TANK,
+                                content::WOODEN_FLUME => &FLUME,
+                                content::WOODEN_WATER_PIPE => &PIPE,
+                                content::WOODEN_WATER_VALVE => &VALVE,
+                                content::WOODEN_SPRINKLER => &SPRINKLER,
+                                _ => &BENCH,
+                            };
+                            let model = cache.get_or_init(|| {
+                                bound_model_or_box(
+                                    state,
+                                    surface_layer(state, [0, 1, 0], false),
+                                    [0.0; 3],
+                                    [1.0; 3],
+                                )
+                            });
+                            let mut facing = block - state;
+                            if state == content::WOODEN_WATER_VALVE {
+                                facing %= 2;
+                            }
+                            vertices.extend(model.iter().map(|vertex| {
+                                let [mut x, mut y, z] = vertex.position;
+                                if block == content::WOODEN_WATER_PIPE_Y {
+                                    (x, y) = (1.0 - y, x);
+                                }
+                                let (x, z) = match facing {
+                                    1 => (1.0 - z, x),
+                                    2 if block != content::WOODEN_WATER_PIPE_Y => {
+                                        (1.0 - x, 1.0 - z)
+                                    }
+                                    3 => (z, 1.0 - x),
+                                    _ => (x, z),
+                                };
+                                Vertex {
+                                    position: [base[0] + x, base[1] + y, base[2] + z],
+                                    ..*vertex
+                                }
+                            }));
                         }
                         content::CHICKEN_NEST | content::CHICKEN_NEST_WITH_EGG => {
                             static NEST: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -3238,6 +3306,95 @@ pub(crate) fn bound_model_or_box(
     }
 }
 
+fn waterwheel_position([x, y, z]: [f32; 3], base: [f32; 3], turned: bool) -> [f32; 3] {
+    let z = z - 1.0;
+    let (x, z) = if turned { (1.0 - z, x) } else { (x, z) };
+    [base[0] + x, base[1] + y - 1.0, base[2] + z]
+}
+
+fn waterwheel_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], turned: bool) {
+    static SUPPORT: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let support = SUPPORT.get_or_init(|| {
+        vessel_geometry(visual_str!(
+            "models/t1/first_route/wooden_waterwheel/support.json"
+        ))
+    });
+    let layer = crate::materials::face_layer(content::WOODEN_WATERWHEEL, 0);
+    vertices.extend(support.iter().map(|vertex| Vertex {
+        position: waterwheel_position(vertex.position, base, turned),
+        layer,
+        ..*vertex
+    }));
+}
+
+fn waterwheel_rotor() -> &'static [Vertex] {
+    static ROTOR: OnceLock<Vec<Vertex>> = OnceLock::new();
+    ROTOR.get_or_init(|| {
+        vessel_geometry(visual_str!(
+            "models/t1/first_route/wooden_waterwheel/rotor.json"
+        ))
+    })
+}
+
+fn waterwheel_shaft() -> &'static [Vertex] {
+    static SHAFT: OnceLock<Vec<Vertex>> = OnceLock::new();
+    SHAFT.get_or_init(|| {
+        vessel_geometry(visual_str!(
+            "models/t1/first_route/wooden_waterwheel/shaft.json"
+        ))
+    })
+}
+
+pub fn rotating_waterwheels(
+    vertices: &mut Vec<crate::actor::ActorVertex>,
+    mode: &Survival,
+    world: &World<DenseSection>,
+    camera: Player,
+    blend: f32,
+    light: impl Fn([f32; 3]) -> f32,
+) {
+    static WITH_BUCKETS: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let layer = crate::materials::face_layer(content::WOODEN_WATERWHEEL, 0);
+    let pivot = glam::Vec3::new(0.5, 1.5, 1.5);
+    let eye = glam::Vec3::from(camera.eye());
+    let forward = glam::Vec3::from(camera.direction());
+    for rotation in mode.farm_wheels() {
+        let wheel = rotation.wheel;
+        let base = wheel.center.0.map(|c| c as f32);
+        let delta = glam::Vec3::from(base) + glam::Vec3::splat(0.5) - eye;
+        if delta.dot(forward) < -2.0
+            || !world
+                .block(wheel.center)
+                .is_some_and(engine_core::farmstead::is_waterwheel)
+        {
+            continue;
+        }
+        let rotor = if mode.wheel_buckets(wheel.center) {
+            WITH_BUCKETS.get_or_init(|| {
+                vessel_geometry(visual_str!(
+                    "models/t1/first_route/wooden_waterwheel/rotor_with_buckets.json"
+                ))
+            })
+        } else {
+            waterwheel_rotor()
+        };
+        let turn = glam::Quat::from_rotation_x(-rotation.angle(blend));
+        let turned = wheel.facing == engine_core::HorizontalFacing::East;
+        let brightness = light(base.map(|coordinate| coordinate + 0.5));
+        vertices.extend(rotor.iter().chain(waterwheel_shaft()).map(|vertex| {
+            let point = pivot + turn * (glam::Vec3::from(vertex.position) - pivot);
+            let [x, y, z] = waterwheel_position(point.to_array(), base, turned);
+            let shade = brightness * vertex.light;
+            crate::actor::ActorVertex {
+                position: [x, y, z, 1.0],
+                color: [shade, shade, shade, 1.0],
+                uv: vertex.uv,
+                tile: layer,
+            }
+        }));
+    }
+}
+
 fn shelter_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {
     use engine_core::shelter::{POST_BOUNDS, ROOF_BOUNDS, is_post, roof_corner};
     static POST: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -3351,8 +3508,24 @@ fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
 }
 
 pub(crate) fn structure_preview_model(blueprint: engine_core::MultiblockBlueprint) -> Vec<Vertex> {
-    let occupied: BTreeSet<_> = blueprint.cells().map(|(at, _)| at).collect();
     let mut vertices = Vec::new();
+    if blueprint == engine_core::farmstead::WATERWHEEL.blueprint() {
+        let origin = [0.0; 3];
+        let layer = crate::materials::face_layer(blueprint.controller_block, 0);
+        waterwheel_geometry(&mut vertices, origin, false);
+        vertices.extend(
+            waterwheel_rotor()
+                .iter()
+                .chain(waterwheel_shaft())
+                .map(|vertex| Vertex {
+                    position: waterwheel_position(vertex.position, origin, false),
+                    layer,
+                    ..*vertex
+                }),
+        );
+        return vertices;
+    }
+    let occupied: BTreeSet<_> = blueprint.cells().map(|(at, _)| at).collect();
     for (at, state) in blueprint.cells() {
         let base = at.map(|coordinate| coordinate as f32);
         if let Some((phase, _)) = content::kiln_core(state) {

@@ -29,6 +29,8 @@ pub(crate) struct Farmland {
     plots: Vec<Plot>,
     #[serde(skip)]
     water_edits: BTreeSet<BlockPosition>,
+    #[serde(skip)]
+    sprinklers: BTreeSet<BlockPosition>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -58,6 +60,15 @@ impl Plot {
 impl Farmland {
     pub(crate) fn is_empty(&self) -> bool {
         self.plots.is_empty()
+    }
+
+    pub(crate) fn update_sprinklers(&mut self, coverage: &BTreeSet<BlockPosition>) {
+        for soil in self.sprinklers.symmetric_difference(coverage) {
+            if let Ok(index) = self.plots.binary_search_by_key(soil, |plot| plot.position) {
+                self.plots[index].next_check = 0;
+            }
+        }
+        self.sprinklers.clone_from(coverage);
     }
 
     pub(crate) fn notice_water_presence(&mut self, changed: &[BlockPosition]) {
@@ -175,7 +186,7 @@ impl Farmland {
                     && exposed(world, Some(terrain), plot.position, &mut rain_pages)
             });
             let wet_interval = match water {
-                _ if rain => Some(WET_STEP_TICKS),
+                _ if rain || self.sprinklers.contains(&plot.position) => Some(WET_STEP_TICKS),
                 NearbyWater::AtDistance(distance) => Some(distance * WET_STEP_TICKS),
                 NearbyWater::Dry | NearbyWater::Unknown => None,
             };

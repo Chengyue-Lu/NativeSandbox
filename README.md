@@ -852,6 +852,14 @@ SQLite 版本 2 将液体种类及坐标写在地形索引之外，版本 1 的�
 
 复现打包使用 `pwsh -File .\tools\package-p2.ps1 -RuntimeLab`。
 
+### T1 农耕任务书预览
+
+运行 `artifacts/runs/t1-handbook/Start-T1-Preview.cmd`，在已完成石器交接的独立预览世界按 **L**，选「T1 农耕」。从「从这里开始」沿实线看主路线，沿虚线查选做或可选走法。52 张任务卡都在同一张图上，拖动空白处移动，滚轮缩放，右下有「全图」与「回入口」。可用的 **R 获取**和 **U 用途**打开同一套物品图鉴，按 **Esc** 回到原卡并保留任务图位置。左栏标出入仓、首次喷灌和水力成品三项结业。露头采矿、备料和两区喷灌属于选做。
+
+任务界面读取已有的成熟采收和播种记录。小麦、石锄和铁矿石按当前世界生效的规则开放图鉴。储粮柜的获取显示实际工作台配方，需七块木材和一根草绳。用途列出柜子真正接受的种子和作物产物，准星指向已放置的储粮柜时也可用 R 或 U 查阅。成功存入农产后点亮「把收成存进仓」。运行 `cargo test --locked -p engine-client handbook::farming` 可复核任务书查询，运行 `cargo test --locked -p engine-store t1_cabinet_recipe_stores_farm_produce_and_records_only_a_real_deposit` 可回放制作和入仓。
+
+高级工作台和水力工位共用现有图鉴。水轮安装图读取实际九格结构，石磨展示一份小麦磨成一份粗麦粉的真实工单。木水箱用途同时列出上游木槽与水轮提水两条补水路线，并关联木管、阀和喷头。执行 `cargo test --locked -p engine-store t1_unlocks_t2_after_real_storage_milling_and_controlled_irrigation` 可回放同一世界的实际入仓、领取水力成品和开阀浇地，确认三项齐备后开放 T2，重开存档仍保留记录。
+
 ## P2 原版基础玩法世界原型
 
 从统一菜单选择 `survival-p2`，或在 PowerShell 的开发目录运行 `cargo run --locked -p engine-client -- --world worlds/survival-p2.sqlite3`。新建此场景使用种子 `1122` 的 64×64 方块原型世界。点击窗口捕获鼠标。另开一份试玩存档时，可用 `cargo run --locked -p engine-client -- --world worlds/review.sqlite3 --seed 1122`。已有存档按自身内容打开，`--seed` 用于指定新世界种子。

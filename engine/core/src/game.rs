@@ -8,8 +8,8 @@ use crate::{
     SectionPosition, SectionStorage, SmelterModule, StoneAgeProgress, StoneAgeTask, Survival,
     SurvivalAction, World, WorldBounds, block_name,
     content::{
-        FROSTED_GLASS, FURNACE, FluidKind, HOPPER, Item, LAMP, MODULE_SMELTER, OUTPUT_BIN, STONE,
-        WOODEN_BOX, is_solid,
+        FROSTED_GLASS, FURNACE, FluidKind, GRAIN_CABINET, GRAIN_CABINET_WEST, HOPPER, Item, LAMP,
+        MODULE_SMELTER, OUTPUT_BIN, STONE, WOODEN_BOX, is_solid,
     },
     terrain::{self, geology},
 };
@@ -1490,6 +1490,8 @@ impl Game {
         let mut farmland_blocks = BTreeSet::new();
         let mut sapling_blocks = BTreeSet::new();
         let mut bin_blocks = BTreeSet::new();
+        let mut tanks = BTreeSet::new();
+        let mut wheels = Vec::new();
         let mut hopper_blocks = BTreeSet::new();
         for (section, states) in sections {
             if states.len() != SECTION_BLOCKS {
@@ -1534,8 +1536,18 @@ impl Game {
                     state if crate::content::is_sapling(state) => {
                         sapling_blocks.insert(position);
                     }
-                    OUTPUT_BIN | WOODEN_BOX => {
+                    OUTPUT_BIN | WOODEN_BOX | GRAIN_CABINET..=GRAIN_CABINET_WEST => {
                         bin_blocks.insert(position);
+                    }
+                    crate::content::WOODEN_WATER_TANK => {
+                        tanks.insert(position);
+                    }
+                    crate::content::WOODEN_WATERWHEEL | crate::content::WOODEN_WATERWHEEL_Z => {
+                        if let Some(wheel) =
+                            crate::farmstead::Waterwheel::from_controller(position, state)
+                        {
+                            wheels.push(wheel);
+                        }
                     }
                     HOPPER => {
                         hopper_blocks.insert(position);
@@ -1563,20 +1575,24 @@ impl Game {
             mode.restore_food()?;
             mode.restore_farmland(&farmland_blocks)?;
             mode.restore_saplings(&sapling_blocks, tick)?;
-            if !mode.valid(
-                &world,
-                tick,
-                &furnace_blocks,
-                &crop_blocks,
-                &bin_blocks,
-                &hopper_blocks,
-            ) {
+            mode.restore_farm_wheels(wheels);
+            if !mode.valid_irrigation(&world, &tanks)
+                || !mode.valid(
+                    &world,
+                    tick,
+                    &furnace_blocks,
+                    &crop_blocks,
+                    &bin_blocks,
+                    &hopper_blocks,
+                )
+            {
                 return Err("invalid survival inventory or world object data");
             }
         } else if !furnace_blocks.is_empty()
             || !crop_blocks.is_empty()
             || !sapling_blocks.is_empty()
             || !bin_blocks.is_empty()
+            || !tanks.is_empty()
             || !hopper_blocks.is_empty()
         {
             return Err("survival block data has no survival metadata");

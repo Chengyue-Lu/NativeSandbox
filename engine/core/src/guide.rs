@@ -64,6 +64,7 @@ pub enum Method {
     Drops,
     Crafting,
     Processing,
+    Storage,
     Eating,
 }
 
@@ -138,11 +139,11 @@ impl Entry {
             && self
                 .parts
                 .iter()
-                .filter(|p| !matches!(p.role, Role::Product | Role::Input | Role::Station))
+                .filter(|p| !matches!(p.role, Role::Product | Role::Input))
                 .eq(other
                     .parts
                     .iter()
-                    .filter(|p| !matches!(p.role, Role::Product | Role::Input | Role::Station)))
+                    .filter(|p| !matches!(p.role, Role::Product | Role::Input)))
             && a.cells.map(|cell| cell.is_some()) == b.cells.map(|cell| cell.is_some())
             && self
                 .parts
@@ -191,7 +192,10 @@ impl Entry {
     }
 
     pub fn uses(&self, item: Item) -> bool {
-        (item == Item::CraftingTable && self.is_grid_crafting())
+        (item == Item::CraftingTable
+            && self
+                .transfer_for(crate::CraftingStation::Table(crate::BlockPosition([0; 3])))
+                .is_some())
             || self
                 .variants
                 .iter()
@@ -207,8 +211,22 @@ impl Entry {
     pub fn transfer_for(&self, station: crate::CraftingStation) -> Option<usize> {
         let grid = self.grid?;
         let compatible = match station {
-            crate::CraftingStation::Player | crate::CraftingStation::Table(_) => {
-                self.is_grid_crafting() && grid.edge <= station.edge()
+            crate::CraftingStation::Player
+            | crate::CraftingStation::Table(_)
+            | crate::CraftingStation::AdvancedTable(_) => {
+                self.is_grid_crafting()
+                    && grid.edge <= station.edge()
+                    && (matches!(station, crate::CraftingStation::AdvancedTable(_))
+                        || !self.parts.iter().any(|part| {
+                            part.role == Role::Station && part.items == [Item::AdvancedWorkbench]
+                        }))
+            }
+            crate::CraftingStation::WaterMill(_) => {
+                grid.edge == station.edge()
+                    && self
+                        .parts
+                        .iter()
+                        .any(|part| part.role == Role::Station && part.items == [Item::WaterMill])
             }
             _ => false,
         };
@@ -276,6 +294,7 @@ pub fn entries(stone_age: bool, smelter: Option<crate::SmelterModule>) -> Vec<En
         crate::kiln::guide_entries(&mut entries);
         crate::charcoal::guide_entries(&mut entries);
         crate::sieve::guide_entries(&mut entries);
+        crate::farmstead::guide_entries(&mut entries);
     }
     entries
 }
@@ -283,6 +302,92 @@ pub fn entries(stone_age: bool, smelter: Option<crate::SmelterModule>) -> Vec<En
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn farmstead_guide_preserves_power_supply_and_station_roles() {
+        let rules = entries(true, None);
+        let at = crate::BlockPosition([0; 3]);
+        for item in [
+            Item::WoodenWaterwheel,
+            Item::ShortAxle,
+            Item::WaterMill,
+            Item::WoodenWaterTank,
+            Item::WoodenFlume,
+            Item::WoodenWaterPipe,
+            Item::WoodenWaterValve,
+            Item::WoodenSprinkler,
+            Item::WaterwheelBuckets,
+        ] {
+            let recipe = rules.iter().find(|entry| entry.gets(item)).unwrap();
+            assert!(recipe.uses(Item::AdvancedWorkbench));
+            assert!(!recipe.uses(Item::CraftingTable));
+            assert_eq!(recipe.transfer_for(crate::CraftingStation::Table(at)), None);
+            assert!(
+                recipe
+                    .transfer_for(crate::CraftingStation::AdvancedTable(at))
+                    .is_some()
+            );
+        }
+        let wheel = rules
+            .iter()
+            .find(|entry| entry.uses(Item::WoodenWaterwheel) && entry.structure.is_some())
+            .unwrap();
+        assert_eq!(
+            wheel.structure,
+            Some(crate::farmstead::WATERWHEEL.blueprint())
+        );
+        let mill = rules
+            .iter()
+            .find(|entry| entry.gets(Item::CoarseFlour) && entry.uses(Item::WaterMill))
+            .unwrap();
+        assert!(mill.uses(Item::Wheat) && mill.uses(Item::ShortAxle));
+        assert!(
+            mill.transfer_for(crate::CraftingStation::WaterMill(at))
+                .is_some()
+        );
+        let routes = rules
+            .iter()
+            .filter(|entry| entry.uses(Item::WoodenWaterTank) && entry.grid.is_none());
+        let titles: Vec<_> = routes.map(|entry| entry.title).collect();
+        assert_eq!(
+            titles,
+            [
+                "Feed a tank from upstream",
+                "Lift water with buckets",
+                "Irrigate from a tank"
+            ]
+        );
+    }
+
+    #[test]
+    fn grain_cabinet_guide_uses_the_registered_craft_and_storage_filter() {
+        let rules = entries(true, None);
+        let mut recipes = rules.iter().filter(|entry| entry.gets(Item::GrainCabinet));
+        let recipe = recipes.next().unwrap();
+        assert!(recipes.next().is_none());
+        assert_eq!(recipe.grid.unwrap().edge, 3);
+        let at = crate::BlockPosition([0; 3]);
+        assert!(
+            recipe
+                .transfer_for(crate::CraftingStation::Table(at))
+                .is_some()
+        );
+        assert_eq!(recipe.transfer_for(crate::CraftingStation::Player), None);
+
+        let cabinet = crate::CraftingStation::GrainCabinet(at);
+        let storage = rules
+            .iter()
+            .find(|entry| entry.method == Method::Storage && entry.uses(Item::GrainCabinet))
+            .unwrap();
+        for &item in Item::ALL {
+            assert_eq!(
+                storage.uses(item),
+                item == Item::GrainCabinet || cabinet.accepts_storage(item),
+                "{item:?}"
+            );
+        }
+        assert_eq!(storage.transfer_for(cabinet), None);
+    }
 
     #[test]
     fn t0_butchering_and_cutting_show_the_actual_portions_in_the_guide() {
@@ -427,11 +532,25 @@ mod tests {
                     .find(|part| part.role == Role::Product)
                     .unwrap();
                 let origin = BlockPosition([0; 3]);
-                for station in [CraftingStation::Player, CraftingStation::Table(origin)] {
+                let worksite = recipe.parts.iter().find(|part| part.role == Role::Station);
+                for station in [
+                    CraftingStation::Player,
+                    CraftingStation::Table(origin),
+                    CraftingStation::AdvancedTable(origin),
+                    CraftingStation::WaterMill(origin),
+                ] {
                     let fits = match station {
-                        CraftingStation::Player => recipe.is_grid_crafting() && grid.edge == 2,
-                        CraftingStation::Table(_) => recipe.is_grid_crafting(),
-                        _ => false,
+                        CraftingStation::Player => {
+                            recipe.is_grid_crafting() && grid.edge == 2 && worksite.is_none()
+                        }
+                        CraftingStation::Table(_) => {
+                            recipe.is_grid_crafting() && worksite.is_none()
+                        }
+                        CraftingStation::AdvancedTable(_) => recipe.is_grid_crafting(),
+                        CraftingStation::WaterMill(_) => {
+                            worksite.is_some_and(|part| part.items == [Item::WaterMill])
+                        }
+                        _ => unreachable!(),
                     };
                     assert_eq!(
                         recipe.transfer_for(station),

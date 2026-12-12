@@ -252,6 +252,54 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         kind,
         details: Vec::new(),
     };
+    if let Some((water, capacity, supplied)) = mode.and_then(|mode| mode.irrigation_tank(at)) {
+        view.details.push(InspectionDetail::Ratio {
+            label: "水箱水量",
+            current: u32::from(water),
+            maximum: u32::from(capacity),
+        });
+        view.text(if supplied {
+            "持续进水"
+        } else {
+            "等待木渠或水轮供水"
+        });
+    }
+    if matches!(
+        state,
+        content::WOODEN_SPRINKLER..=content::WOODEN_SPRINKLER_WEST
+    ) {
+        view.text(if mode.is_some_and(|mode| mode.sprinkler_active(at)) {
+            "正在向耕地供水"
+        } else {
+            "检查来水、水头、阀门和耕地"
+        });
+    }
+    if let Some(next) = crate::farmstead::irrigation::toggled_valve(state) {
+        view.text(if next >= content::WOODEN_WATER_VALVE_OPEN {
+            "水阀已关闭"
+        } else {
+            "水阀已打开"
+        });
+    }
+    if content::is_water_mill(state) {
+        view.text(
+            if mode.is_some_and(|mode| mode.farm_powered(game.world(), at)) {
+                "水轮供力"
+            } else {
+                "等待水轮或短轴"
+            },
+        );
+    }
+    if crate::farmstead::is_waterwheel(state) {
+        match crate::farmstead::Waterwheel::from_part(game.world(), at, state) {
+            Some(wheel) if wheel.driven(game.world()) => view.text("流水正在驱动水轮"),
+            Some(_) => view.text("轮缘没有有效流水"),
+            None => view.text("水轮结构未完整加载"),
+        }
+        if expanded {
+            view.text("轮轴两侧可接一台设备，静水无法驱动");
+        }
+    }
     if let Some(gate) = crate::fence::Gate::at(state)
         && let Some(mode) = mode.filter(|mode| mode.crafting().is_stone_age())
     {

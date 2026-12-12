@@ -13,6 +13,7 @@ use crate::{
 
 const NOTE_SCALE: f32 = 0.82;
 const NOTE_COLOR: [f32; 4] = [0.68, 0.84, 0.80, 1.0];
+const OPTION_PITCH: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -103,6 +104,13 @@ impl Lookup {
 
     pub fn is_open(&self) -> bool {
         self.page.is_some()
+    }
+
+    pub fn has_entries(&self, topic: impl Into<Topic>, tab: Tab) -> bool {
+        let topic = topic.into();
+        self.entries
+            .iter()
+            .any(|entry| Self::matches(entry, topic, tab))
     }
 
     pub fn close(&mut self) {
@@ -493,6 +501,29 @@ impl Lookup {
                         kiln_rows(&mut rows, &group, text_width, note_scale);
                         continue;
                     }
+                    if rule.method == Method::Storage {
+                        rows.extend(
+                            wrap(rule.note, text_width, note_scale)
+                                .into_iter()
+                                .map(Row::Note),
+                        );
+                        for part in &rule.parts {
+                            match part.role {
+                                Role::Station => {
+                                    for &item in &part.items {
+                                        rows.push(Row::Item(item, false, part.count));
+                                    }
+                                }
+                                Role::Input => {
+                                    rows.push(Row::Category("可存放"));
+                                    let columns = ((inner / (OPTION_PITCH * s)) as usize).max(1);
+                                    rows.extend(part.items.chunks(columns).map(Row::ItemOptions));
+                                }
+                                _ => {}
+                            }
+                        }
+                        continue;
+                    }
                     if group.len() > 1 {
                         if let Some(id) = group
                             .iter()
@@ -513,7 +544,10 @@ impl Lookup {
                             ));
                         }
                         for part in rule.parts.iter().filter(|part| {
-                            matches!(part.role, Role::Tool | Role::Fuel | Role::Returned)
+                            matches!(
+                                part.role,
+                                Role::Station | Role::Tool | Role::Fuel | Role::Returned
+                            )
                         }) {
                             if part.role != Role::Tool {
                                 rows.push(Row::Text(role_name(part.role).into(), ACTIVE));
@@ -666,6 +700,15 @@ impl Lookup {
                         Face::Preview(items),
                         Some(Action::Toggle(index)),
                     ),
+                    Row::ItemOptions(items) => {
+                        for (column, &item) in items.iter().enumerate() {
+                            view.add(
+                                [x + OPTION_PITCH * s * column as f32, y, 11.0 * s, height],
+                                Face::Icon(item),
+                                Some(Action::Item(item)),
+                            );
+                        }
+                    }
                     Row::GridOption(option) => {
                         let output_rect = [x + inner - 27.0 * s, y, 10.0 * s, height];
                         let mut cursor = x + s;
@@ -921,11 +964,12 @@ pub(crate) fn structure_lines(structure: engine_core::MultiblockBlueprint) -> Ve
     lines
 }
 
-const METHODS: [Method; 5] = [
+const METHODS: [Method; 6] = [
     Method::Gathering,
     Method::Drops,
     Method::Crafting,
     Method::Processing,
+    Method::Storage,
     Method::Eating,
 ];
 
@@ -935,6 +979,7 @@ fn method_name(method: Method) -> &'static str {
         Method::Drops => "生物产出",
         Method::Crafting => "合成",
         Method::Processing => "加工",
+        Method::Storage => "储存",
         Method::Eating => "饮食",
     }
 }
@@ -958,6 +1003,12 @@ fn rule_name(title: &'static str) -> &'static str {
         "Chicken" => "鸡",
         "Freshwater fish" => "淡水鱼",
         "Grind wheat" => "研磨小麦",
+        "Watermill wheat" => "水力磨粉",
+        "Install the wooden waterwheel" => "安装木水轮",
+        "Assist woodworking at the advanced bench" => "水轮辅助木作",
+        "Feed a tank from upstream" => "上游木槽供水",
+        "Lift water with buckets" => "用水轮提水",
+        "Irrigate from a tank" => "木箱供水喷灌",
         "Build and light a campfire" => "搭建并点燃火堆",
         "Boil one cup" => "热石烧水",
         "Boil a pot of water" => "陶锅煮水",
@@ -1261,6 +1312,7 @@ enum Row<'a> {
     Category(&'static str),
     Rule(usize, String, bool, Option<Item>),
     Preview(usize, Vec<Item>),
+    ItemOptions(&'a [Item]),
     GridOption(Vec<Part>),
     Batch(&'a Part, &'a Part),
     Fill(usize),
@@ -1284,6 +1336,7 @@ impl Row<'_> {
             | Self::Variant(_)
             | Self::Batch(..)
             | Self::Preview(..)
+            | Self::ItemOptions(_)
             | Self::GridOption(_) => 12.0,
         };
         height * scale

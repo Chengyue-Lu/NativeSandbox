@@ -1020,12 +1020,14 @@ impl App {
                 .and_then(|mode| mode.stone_age_progress())
             && let Some(loaded) = &mut self.window
         {
+            self.lookup.sync(&self.game);
             let screen = hud::handbook::screen(
                 loaded.renderer.size(),
                 &self.game,
                 &self.handbook,
                 progress,
                 self.cursor,
+                &self.lookup,
             );
             loaded.renderer.draw_menu(&screen)?;
             return Ok(());
@@ -1385,6 +1387,9 @@ impl App {
                 )
             });
         if !sleeping && let Some(mode) = self.game.survival() {
+            mesh::rotating_waterwheels(&mut avatar, mode, self.game.world(), camera, blend, |at| {
+                loaded.renderer.hand_light(at)
+            });
             avatar.extend(actor::dropped_carcasses(
                 mode.drops(),
                 camera.eye(),
@@ -2116,12 +2121,14 @@ impl App {
             if let Outcome::ChestOpened(at) = outcome {
                 if self.game.survival().is_some_and(|mode| mode.is_alive()) {
                     if self.inventory.is_none() {
-                        let station = if self.game.world().block(at) == Some(WOODEN_BOX) {
-                            CraftingStation::WoodenBox(at)
-                        } else {
-                            CraftingStation::Chest(at)
-                        };
-                        self.open_inventory(station);
+                        if let Some(station) = self
+                            .game
+                            .world()
+                            .block(at)
+                            .and_then(|state| CraftingStation::storage(at, state))
+                        {
+                            self.open_inventory(station);
+                        }
                     }
                 } else {
                     self.input
@@ -2601,7 +2608,7 @@ impl App {
             return;
         };
         if self.handbook.chapter == Chapter::Farming {
-            if let Some(field) = progress.first_sown {
+            if let Some(field) = hud::handbook::farming_field(&self.game, progress) {
                 self.open_map_at(Some(field));
             } else {
                 self.handbook.select_chapter(Chapter::Crops, progress);
@@ -2620,6 +2627,16 @@ impl App {
     }
 
     fn handbook_key(&mut self, key: KeyCode) {
+        if self.handbook.chapter == hud::handbook::Chapter::Farming
+            && self.handbook.farming.modal_open()
+            && let Some(tab) = lookup_tab(key)
+        {
+            self.open_farming_lookup(tab);
+            return;
+        }
+        if self.handbook.farming_key(key) {
+            return;
+        }
         if key == KeyCode::KeyL || (key == KeyCode::Escape && !self.handbook.detail) {
             self.close_handbook();
             return;
@@ -2708,6 +2725,13 @@ impl App {
         };
         match hud::handbook::click_at(window.renderer.size(), cursor, &self.handbook, progress) {
             Click::Chapter(chapter) => self.handbook.select_chapter(chapter, progress),
+            Click::Farming(hud::handbook::farming::Pick::Guide(tab)) => {
+                if !self.open_farming_lookup(tab) {
+                    return;
+                }
+            }
+            Click::Farming(pick) => self.handbook.farming.apply(pick),
+            Click::FarmingHome => self.handbook.reset(),
             Click::Task(task) => self.handbook.select(task),
             Click::Read(topic) => self.handbook.intro_selected = topic,
             Click::ConfirmRead(topic) => self
@@ -2771,11 +2795,21 @@ impl App {
         if let Some(camp) = camp {
             return Some(hud::lookup::Topic::Camp(camp));
         }
-        let item = match state {
+        let item = match oriented_farm_model(state).unwrap_or(state) {
             state if kiln_core(state).is_some() => Item::KilnCore,
             PLANKS | BIRCH_PLANKS => Item::Lumber,
             CRAFTING_TABLE => Item::CraftingTable,
             STONE_MORTAR => Item::StoneMortar,
+            GRAIN_CABINET => Item::GrainCabinet,
+            ADVANCED_WORKBENCH => Item::AdvancedWorkbench,
+            state if engine_core::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
+            SHORT_AXLE => Item::ShortAxle,
+            WATER_MILL => Item::WaterMill,
+            WOODEN_WATER_TANK => Item::WoodenWaterTank,
+            WOODEN_FLUME => Item::WoodenFlume,
+            WOODEN_WATER_PIPE => Item::WoodenWaterPipe,
+            WOODEN_WATER_VALVE => Item::WoodenWaterValve,
+            WOODEN_SPRINKLER => Item::WoodenSprinkler,
             FURNACE => Item::Furnace,
             state if is_cutting_board(state) => Item::CuttingBoard,
             state if engine_core::content::is_butcher_rack(state) => Item::ButcherRack,
@@ -2795,6 +2829,15 @@ impl App {
         self.lookup.return_to_handbook = return_to_handbook;
         self.lookup.sync(&self.game);
         self.lookup.open(item, tab);
+    }
+
+    fn open_farming_lookup(&mut self, tab: hud::lookup::Tab) -> bool {
+        self.lookup.sync(&self.game);
+        let Some(item) = self.handbook.farming.guide_target(&self.lookup, tab) else {
+            return false;
+        };
+        self.open_pack_lookup(item, tab);
+        true
     }
 
     fn open_catalog_lookup(&mut self) {
@@ -2863,7 +2906,8 @@ impl App {
             return false;
         }
         let Some(station) = self.inventory else {
-            if self.game.survival().is_some()
+            if !self.handbook.open
+                && self.game.survival().is_some()
                 && let Some(tab) = lookup_tab(key)
                 && let Some(topic) = self.aimed_lookup()
             {
@@ -2904,6 +2948,8 @@ impl App {
         self.recipes_open = false;
         let worksite = match station {
             CraftingStation::Table(_) => Some(Item::CraftingTable),
+            CraftingStation::AdvancedTable(_) => Some(Item::AdvancedWorkbench),
+            CraftingStation::WaterMill(_) => Some(Item::WaterMill),
             _ => None,
         };
         if let Some(item) = worksite {
@@ -2916,8 +2962,8 @@ impl App {
     fn close_inventory(&mut self) {
         self.kiln_help = false;
         let action = match self.inventory.take() {
-            Some(CraftingStation::Chest(at) | CraftingStation::WoodenBox(at)) => {
-                SurvivalAction::CloseChest(at)
+            Some(station) if station.storage_position().is_some() => {
+                SurvivalAction::CloseChest(station.storage_position().unwrap())
             }
             _ => SurvivalAction::CloseInventory,
         };
@@ -3154,7 +3200,7 @@ impl App {
                 return;
             }
             match target {
-                Some((at, OUTPUT_BIN | WOODEN_BOX)) => {
+                Some((at, state)) if CraftingStation::storage(at, state).is_some() => {
                     self.input
                         .push(Action::Survival(SurvivalAction::OpenChest(at)));
                     return;
@@ -3402,6 +3448,7 @@ impl ApplicationHandler for App {
                     Some(
                         CraftingStation::Chest(_)
                             | CraftingStation::WoodenBox(_)
+                            | CraftingStation::GrainCabinet(_)
                             | CraftingStation::Furnace(_)
                             | CraftingStation::SeedBag(_)
                     )
@@ -4208,8 +4255,12 @@ fn choose_use(
         match block {
             Some(
                 CRAFTING_TABLE
+                | engine_core::content::ADVANCED_WORKBENCH
+                    ..=engine_core::content::ADVANCED_WORKBENCH_WEST
+                | engine_core::content::WATER_MILL..=engine_core::content::WATER_MILL_Z
                 | OUTPUT_BIN
                 | WOODEN_BOX
+                | engine_core::content::GRAIN_CABINET..=engine_core::content::GRAIN_CABINET_WEST
                 | FURNACE
                 | MODULE_SMELTER
                 | SIGNAL_SWITCH
@@ -4217,6 +4268,21 @@ fn choose_use(
                 | SIGNAL_SWITCH_ON,
             ) => {
                 return (Hand::Main, HeldUse::Interact);
+            }
+            Some(state)
+                if engine_core::farmstead::is_waterwheel(state)
+                    || matches!(
+                        state,
+                        engine_core::content::WOODEN_WATER_VALVE
+                            ..=engine_core::content::WOODEN_WATER_VALVE_OPEN_Z
+                    ) =>
+            {
+                let hand = if held[0].is_none() && held[1].is_some() {
+                    Hand::Off
+                } else {
+                    Hand::Main
+                };
+                return (hand, HeldUse::Interact);
             }
             Some(HOPPER) => {
                 let hand = if held[0].is_none() && held[1].is_some() {

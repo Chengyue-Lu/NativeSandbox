@@ -5,6 +5,7 @@ pub mod content;
 mod crop;
 mod environment;
 mod farmland;
+pub mod farmstead;
 pub mod fence;
 mod finite_water;
 mod fire;

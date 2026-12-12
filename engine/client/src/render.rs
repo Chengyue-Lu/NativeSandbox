@@ -1058,7 +1058,7 @@ impl Renderer {
         };
         if let Some(interest) = interest {
             for bin in bins {
-                if !interest.includes(bin.position.split().0) {
+                if bin.is_grain_cabinet() || !interest.includes(bin.position.split().0) {
                     continue;
                 }
                 let origin = bin.position.0.map(|v| v as f32);
