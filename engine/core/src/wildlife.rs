@@ -1621,6 +1621,7 @@ fn enclosed(world: &World<DenseSection>, start: BlockPosition) -> PenCheck {
             || !(state == AIR
                 || is_plant(state)
                 || crate::content::is_trough(state)
+                || state == crate::content::MANURE_TRAY
                 || crate::content::is_chicken_nest(state))
         {
             return PenCheck::Open;

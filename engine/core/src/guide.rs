@@ -332,6 +332,7 @@ pub fn entries(stone_age: bool, smelter: Option<crate::SmelterModule>) -> Vec<En
         crate::shelter::guide(&mut entries);
         crate::lamp::guide(&mut entries);
         crate::preservation::guide_entries(&mut entries);
+        crate::livestock_goods::guide_entries(&mut entries);
         crate::cellar::guide_entries(&mut entries);
         crate::meal_box::guide_entries(&mut entries);
         crate::grain_sack::guide_entries(&mut entries);

@@ -338,8 +338,10 @@ pub const BRICK_OVEN_LIT: BlockState = BRICK_OVEN + 4;
 pub const BRICK_OVEN_LAST: BlockState = BRICK_OVEN_LIT + 3;
 pub const SEED_WINNOWER: BlockState = BRICK_OVEN_LAST + 1;
 pub const SEED_WINNOWER_Z: BlockState = SEED_WINNOWER + 1;
+pub const MANURE_TRAY: BlockState = SEED_WINNOWER_Z + 1;
+pub const TANNING_VAT: BlockState = MANURE_TRAY + 1;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == SEED_WINNOWER_Z);
+const _: () = assert!(LAST_BLOCK == TANNING_VAT);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -1097,6 +1099,8 @@ const NAMES: &[&str] = &[
     "sandbox:brick_oven_lit_west",
     "sandbox:seed_winnower",
     "sandbox:seed_winnower_z",
+    "sandbox:manure_tray",
+    "sandbox:tanning_vat",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1182,6 +1186,7 @@ pub fn is_solid(state: BlockState) -> bool {
         && carcass_item(state).is_none()
         && !is_butcher_rack(state)
         && !is_trough(state)
+        && !matches!(state, MANURE_TRAY | TANNING_VAT)
         && !is_chicken_nest(state)
         && placed_cup_item(state).is_none()
         && !crate::fence::is_fence(state)
@@ -1281,6 +1286,8 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
         SIEVE_FRAME | SIEVE | DRYING_RACK => [0.0, 0.875],
         FEED_TROUGH => [0.0, 7.0 / 16.0],
         WATER_TROUGH => [0.0, 8.0 / 16.0],
+        MANURE_TRAY => [0.0, 5.0 / 16.0],
+        TANNING_VAT => [0.0, 13.0 / 16.0],
         CHICKEN_NEST | CHICKEN_NEST_WITH_EGG => CHICKEN_NEST_BOUNDS.map(|corner| corner[1]),
         WOODEN_BOX => WOODEN_BOX_BOUNDS.map(|corner| corner[1]),
         SHELTER_ROOF..=SHELTER_ROOF_LAST | WORKSHOP_SHELTER_ROOF..=WORKSHOP_SHELTER_LAST => {
@@ -1336,6 +1343,14 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         FEED_TROUGH | WATER_TROUGH => [
             [1.0 / 16.0, 0.0, 3.0 / 16.0],
             [15.0 / 16.0, vertical_bounds(state)[1], 13.0 / 16.0],
+        ],
+        MANURE_TRAY => [
+            [1.0 / 16.0, 0.0, 1.0 / 16.0],
+            [15.0 / 16.0, 5.0 / 16.0, 14.0 / 16.0],
+        ],
+        TANNING_VAT => [
+            [1.0 / 16.0, 0.0, 1.0 / 16.0],
+            [15.0 / 16.0, 13.0 / 16.0, 15.0 / 16.0],
         ],
         CHICKEN_NEST | CHICKEN_NEST_WITH_EGG => CHICKEN_NEST_BOUNDS,
         CELLAR_SHELF..=CELLAR_SHELF_WEST => crate::cellar::shelf_bounds(state),
@@ -1865,6 +1880,16 @@ items! {
     CaneFiber => ("sandbox:cane_fiber", Material),
     RawSugar => ("sandbox:raw_sugar", Material),
     SugaredStrawberries => ("sandbox:sugared_strawberries", Food),
+    Manure => ("sandbox:manure", Material),
+    ManureTray => ("sandbox:manure_tray", Workstation),
+    WoolYarn => ("sandbox:wool_yarn", Material),
+    WoolCloth => ("sandbox:wool_cloth", Material),
+    WoolCoat => ("sandbox:wool_coat", Armor),
+    DriedHide => ("sandbox:dried_hide", Material),
+    WetTannedHide => ("sandbox:wet_tanned_hide", Material),
+    TannedLeather => ("sandbox:tanned_leather", Material),
+    DurableWaterskin => ("sandbox:durable_waterskin", Container),
+    TanningVat => ("sandbox:tanning_vat", Workstation),
 }
 
 impl Item {
@@ -2125,6 +2150,16 @@ impl Item {
             Self::WritingStylus => "Charcoal stylus",
             Self::PaperAndPen => "Paper and pen",
             Self::HandSpindle => "Hand spindle",
+            Self::Manure => "Manure",
+            Self::ManureTray => "Manure tray",
+            Self::WoolYarn => "Wool yarn",
+            Self::WoolCloth => "Wool cloth",
+            Self::WoolCoat => "Wool coat",
+            Self::DriedHide => "Dried hide",
+            Self::WetTannedHide => "Wet tanned hide",
+            Self::TannedLeather => "Tanned leather",
+            Self::DurableWaterskin => "Durable waterskin",
+            Self::TanningVat => "Tanning vat",
             Self::CottonThread => "Cotton thread",
             Self::CottonCloth => "Cotton cloth",
             Self::FilterCloth => "Filter cloth",
@@ -2322,6 +2357,8 @@ impl Item {
             Self::WaterMixer => Some(WATER_MIXER),
             Self::FertilizerVat => Some(FERTILIZER_VAT),
             Self::DryingRack => Some(DRYING_RACK),
+            Self::ManureTray => Some(MANURE_TRAY),
+            Self::TanningVat => Some(TANNING_VAT),
             Self::CellarShelf => Some(CELLAR_SHELF),
             Self::BrickMold => Some(BRICK_MOLD),
             Self::BrickDryerCore => Some(BRICK_DRYER_CORE),
@@ -2356,10 +2393,15 @@ impl Item {
         }
     }
 
+    pub const fn is_waterskin(self) -> bool {
+        matches!(self, Self::Waterskin | Self::DurableWaterskin)
+    }
+
     pub fn water_capacity(self) -> Option<u8> {
         match self {
             Self::CeramicJar => Some(crate::camp::JAR_WATER_CAPACITY),
             Self::Waterskin => Some(crate::camp::WATERSKIN_CAPACITY),
+            Self::DurableWaterskin => Some(8),
             _ => None,
         }
     }
@@ -2375,6 +2417,7 @@ impl Item {
             Self::WaterBucket
             | Self::CeramicJar
             | Self::Waterskin
+            | Self::DurableWaterskin
             | Self::SeedBag
             | Self::MealBox
             | Self::GrainSack
@@ -2402,7 +2445,7 @@ impl Item {
     pub fn equipment_slot(self) -> Option<usize> {
         match self {
             Self::WorkHelmet => Some(0),
-            Self::WorkCoat => Some(1),
+            Self::WorkCoat | Self::WoolCoat => Some(1),
             Self::WorkLeggings => Some(2),
             Self::WorkBoots => Some(3),
             _ => None,
@@ -2806,7 +2849,7 @@ impl Stack {
             }),
             self.item
                 .water_capacity()
-                .filter(|_| self.item == Item::Waterskin || !self.attributes.water.is_empty())
+                .filter(|_| self.item.is_waterskin() || !self.attributes.water.is_empty())
                 .map(|capacity| ItemDetail::VesselContents {
                     water: self.attributes.water,
                     capacity,
@@ -3176,7 +3219,7 @@ impl Stack {
     }
 
     pub(crate) fn consumed_item(self) -> Item {
-        if self.item == Item::Waterskin && !self.attributes.water.is_empty() {
+        if self.item.is_waterskin() && !self.attributes.water.is_empty() {
             self.attributes.water.cup()
         } else {
             self.item

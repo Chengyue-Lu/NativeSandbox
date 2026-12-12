@@ -255,7 +255,20 @@ impl Wildlife {
                 .sort_unstable_by_key(|&index| self.animals[index].id);
             let needs = pen.needs(&self.animals);
             let fed = consume(&pen.cells, needs);
-            events.supplied |= (0..3).any(|i| needs[i] > 0 && fed[i]);
+            let fed_animals = needs
+                .into_iter()
+                .zip(fed)
+                .filter_map(|(count, supplied)| supplied.then_some(count))
+                .sum::<u16>();
+            events.supplied |= fed_animals != 0;
+            if fed_animals != 0
+                && let Some(&tray) = pen
+                    .cells
+                    .iter()
+                    .find(|&&at| world.block(at) == Some(crate::content::MANURE_TRAY))
+            {
+                events.manure.push((tray, fed_animals));
+            }
             let is_fed =
                 |kind| FeedFamily::for_animal(kind).is_some_and(|family| fed[family as usize]);
             let mut empty_nests = pen

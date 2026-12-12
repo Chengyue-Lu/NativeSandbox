@@ -417,7 +417,7 @@ pub(super) const GROUPS: &[Group] = &[
                 id: NodeId::Fertilizer,
                 title: "母液首次入缸",
                 condition: "搅拌产出的母液第一次进入肥液木缸。",
-                steps: "往堆肥箱投入四份植物余料。取原肥交给搅拌机，接好清水和短轴后空手开工。用肥液木缸接出液。",
+                steps: "往堆肥箱投入四份植物余料或圈肥。取原肥交给搅拌机，接好清水和短轴后空手开工。用肥液木缸接出液。",
                 frame: TaskFrame::Side,
                 proof: Proof::MotherLiquid,
                 items: &[
@@ -426,6 +426,15 @@ pub(super) const GROUPS: &[Group] = &[
                     Item::WaterMixer,
                     Item::FertilizerVat,
                 ],
+            },
+            Card {
+                id: NodeId::Manure,
+                title: "收一份圈肥",
+                condition: "从供足食水的闭合圈舍中实际收取圈肥。",
+                steps: "在圈内放一个托盘。动物获得食水后会积肥，空手取出可投堆肥箱。",
+                frame: TaskFrame::Side,
+                proof: Proof::Manure,
+                items: &[Item::ManureTray, Item::Manure, Item::CompostBin],
             },
             Card {
                 id: NodeId::Dose,
@@ -520,6 +529,20 @@ pub(super) const GROUPS: &[Group] = &[
                 items: &[Item::Waterskin, Item::LeatherStrip, Item::BoiledWaterCup],
             },
             Card {
+                id: NodeId::Tanning,
+                title: "做一只鞣皮水袋",
+                condition: "用鞣皮水袋喝一份熟水。",
+                steps: "晾干生皮。用树皮和水备鞣液，浸鞣后把湿皮挂回架上晾整。鞣皮水袋能装八杯水。",
+                frame: TaskFrame::Side,
+                proof: Proof::DurableWaterskin,
+                items: &[
+                    Item::TanningVat,
+                    Item::DryingRack,
+                    Item::TannedLeather,
+                    Item::DurableWaterskin,
+                ],
+            },
+            Card {
                 id: NodeId::MealBox,
                 title: "装一份餐盒",
                 condition: "食物在装盒、携带和分次取用时承接原鲜度。",
@@ -600,6 +623,20 @@ pub(super) const GROUPS: &[Group] = &[
                 frame: TaskFrame::Side,
                 proof: Proof::WovenCloth,
                 items: &[Item::WoodenLoom, Item::CottonThread, Item::CottonCloth],
+            },
+            Card {
+                id: NodeId::WoolCoat,
+                title: "穿上羊毛外衣",
+                condition: "穿戴羊毛外衣以减少寒冷影响。",
+                steps: "用石刀给已驯养的成羊剪毛，也可从屠宰分解取羊毛。纺织后裁成外衣，穿在胸部装备位。",
+                frame: TaskFrame::Side,
+                proof: Proof::WoolCoat,
+                items: &[
+                    Item::Wool,
+                    Item::HandSpindle,
+                    Item::WoodenLoom,
+                    Item::WoolCoat,
+                ],
             },
             Card {
                 id: NodeId::Filter,

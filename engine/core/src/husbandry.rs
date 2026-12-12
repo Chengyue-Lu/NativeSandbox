@@ -9,6 +9,8 @@ use crate::{
 
 pub(crate) const CAPACITY: u8 = 100;
 const TROUGH_PORTIONS: u16 = 4;
+pub(crate) const ANIMAL_MINUTES_PER_MANURE: u16 = 4;
+pub(crate) const MANURE_CAPACITY: u16 = 8;
 
 pub(crate) fn is_empty_bucket(value: &u8) -> bool {
     *value == 0
@@ -127,6 +129,7 @@ pub(crate) struct HusbandryEvents {
     pub supplied: bool,
     pub bred: bool,
     pub laid_eggs: Vec<BlockPosition>,
+    pub manure: Vec<(BlockPosition, u16)>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

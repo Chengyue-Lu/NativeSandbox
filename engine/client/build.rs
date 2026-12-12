@@ -77,6 +77,8 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::WATER_MIXER,
     engine_core::content::FERTILIZER_VAT,
     engine_core::content::DRYING_RACK,
+    engine_core::content::MANURE_TRAY,
+    engine_core::content::TANNING_VAT,
     engine_core::content::CELLAR_SHELF,
     engine_core::content::BRICK_MOLD,
     engine_core::content::BRICK_DRYER_CORE,
@@ -216,6 +218,14 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::GrainSack,
     Item::RawCompost,
     Item::DriedVegetables,
+    Item::Manure,
+    Item::WoolYarn,
+    Item::WoolCloth,
+    Item::WoolCoat,
+    Item::DriedHide,
+    Item::WetTannedHide,
+    Item::TannedLeather,
+    Item::DurableWaterskin,
 ];
 
 #[derive(Default, serde::Deserialize)]

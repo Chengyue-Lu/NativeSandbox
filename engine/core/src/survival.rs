@@ -609,6 +609,12 @@ pub struct StoneAgeProgress {
     pub first_stove_job: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drank_from_waterskin: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drank_from_durable_waterskin: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wore_wool_coat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_manure: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_kitchen_table: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -929,6 +935,16 @@ pub struct Survival {
     drying_ware: Vec<DryingWare>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     drying_batches: Vec<crate::preservation::DryingBatch>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::livestock_goods::ManureTrays::is_empty"
+    )]
+    manure_trays: crate::livestock_goods::ManureTrays,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::livestock_goods::TanningVats::is_empty"
+    )]
+    tanning_vats: crate::livestock_goods::TanningVats,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     exposed_food: Vec<ExposedFood>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1034,6 +1050,8 @@ impl Survival {
             slaughter: None,
             drying_ware: Vec::new(),
             drying_batches: Vec::new(),
+            manure_trays: Default::default(),
+            tanning_vats: Default::default(),
             exposed_food: Vec::new(),
             kilns: Vec::new(),
             ovens: Vec::new(),
@@ -1907,9 +1925,13 @@ impl Survival {
             );
             return Ok("Clay jar taken");
         };
-        if cup.item == Item::Waterskin {
+        if cup.item.is_waterskin() {
             let mut bag = cup.water_portions();
-            bag.fill(water.draw()?, crate::camp::WATERSKIN_CAPACITY, false)?;
+            bag.fill(
+                water.draw()?,
+                cup.item.water_capacity().expect("waterskin"),
+                false,
+            )?;
             self.replace_held(slot, cup.with_water(bag))?;
             self.jars[index].water = water;
             return Ok("Waterskin filled from jar");
@@ -1925,7 +1947,7 @@ impl Survival {
         cup: Item,
         vessel: Item,
     ) -> Result<(Item, &'static str), &'static str> {
-        let bag = vessel == Item::Waterskin;
+        let bag = vessel.is_waterskin();
         match cup {
             Item::WaterCup | Item::BoiledWaterCup => {
                 water.fill(cup, vessel.water_capacity().expect("water vessel"), false)?;
@@ -2390,6 +2412,85 @@ impl Survival {
             Self::refresh_kiln_walls(&mut self.rules, kiln, before, world, changed);
             Self::refresh_kiln_core(&mut self.rules, kiln, world, changed);
         }
+    }
+
+    pub fn manure_at(&self, at: BlockPosition) -> u16 {
+        self.manure_trays.portions(at)
+    }
+
+    pub fn filled_manure_trays(&self) -> impl Iterator<Item = BlockPosition> + '_ {
+        self.manure_trays.portions_ready()
+    }
+
+    pub fn tanning_vat_at(&self, at: BlockPosition) -> crate::livestock_goods::TanningVat {
+        self.tanning_vats.at(at)
+    }
+
+    pub fn filled_tanning_vats(
+        &self,
+    ) -> impl Iterator<Item = (BlockPosition, crate::livestock_goods::TanningVat)> + '_ {
+        self.tanning_vats.iter()
+    }
+
+    fn collect_manure(
+        &mut self,
+        at: BlockPosition,
+        slot: HeldSlot,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        if self.held(slot).is_some() {
+            return Err("空手右键收取圈肥");
+        }
+        let count = self.manure_at(at);
+        if count == 0 {
+            return Err("托盘里还没有圈肥");
+        }
+        let remaining = self.inventory.deposit(Stack::new(Item::Manure, count));
+        if remaining == count {
+            return Err("背包没有空位");
+        }
+        self.manure_trays.take(at, count - remaining);
+        self.stone_age_progress.first_manure.get_or_insert(at);
+        if remaining == 0 {
+            changed.insert(at.split().0);
+        }
+        Ok("已收取圈肥")
+    }
+
+    fn use_tanning_vat(
+        &mut self,
+        at: BlockPosition,
+        slot: HeldSlot,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        let vat = self.tanning_vat_at(at);
+        let (next, result) = if let Some(held) = self.held(slot) {
+            let next = vat.add(held.item)?;
+            let message = match held.item {
+                Item::WaterCup | Item::BoiledWaterCup => {
+                    self.replace_held(slot, Stack::new(Item::Cup, 1))?;
+                    "已倒入清水"
+                }
+                Item::Bark => {
+                    Stack::take_from(self.held_mut(slot), 1);
+                    "开始备鞣液"
+                }
+                _ => {
+                    Stack::take_from(self.held_mut(slot), 1);
+                    "开始浸鞣"
+                }
+            };
+            (next, message)
+        } else {
+            let (after, hide) = vat.take().ok_or("没有可领取的湿鞣皮")?;
+            if self.inventory.deposit(hide) != 0 {
+                return Err("背包没有空位");
+            }
+            (after, "已取出湿鞣皮")
+        };
+        self.tanning_vats.set(at, next);
+        changed.insert(at.split().0);
+        Ok(result)
     }
 
     pub fn drying_at(&self, at: BlockPosition) -> Option<crate::preservation::DryingView> {
@@ -4044,6 +4145,8 @@ impl Survival {
             && self.nutrition.valid()
             && self.wildlife.valid()
             && self.troughs.valid(world)
+            && self.manure_trays.valid(world)
+            && self.tanning_vats.valid(world)
             && &furnaces == furnace_blocks
             && furnaces.len() == self.furnaces.len()
             && &crops == crop_blocks
@@ -4239,10 +4342,11 @@ impl Survival {
                 });
             let result = if kind == HeldUse::Eat {
                 let drink = self.held(slot).is_some_and(|stack| {
-                    matches!(
-                        stack.item,
-                        Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup | Item::Waterskin
-                    )
+                    stack.item.is_waterskin()
+                        || matches!(
+                            stack.item,
+                            Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup
+                        )
                 });
                 self.eat(slot, tick).inspect(|_| {
                     if !drink {
@@ -4278,7 +4382,7 @@ impl Survival {
             } else if kind == HeldUse::Interact
                 && self
                     .held(slot)
-                    .is_some_and(|stack| stack.item == Item::Waterskin)
+                    .is_some_and(|stack| stack.item.is_waterskin())
                 && let Some(position) = aim_player.water_target(world, Some(self))
             {
                 self.collect_living_water(world, changed, position, |mode| {
@@ -5320,6 +5424,40 @@ impl Survival {
         if offset(block, 1).and_then(|at| world.block(at)) == Some(crate::content::DRYING_RACK) {
             return Err("Take down the drying rack before removing its support");
         }
+        if offset(block, 1)
+            .and_then(|at| world.block(at))
+            .is_some_and(|state| {
+                matches!(
+                    state,
+                    crate::content::MANURE_TRAY | crate::content::TANNING_VAT
+                )
+            })
+        {
+            return Err("先收起地面上的托盘或鞣制槽");
+        }
+        if matches!(
+            state,
+            crate::content::MANURE_TRAY | crate::content::TANNING_VAT
+        ) {
+            let (item, content) = if state == crate::content::MANURE_TRAY {
+                (Item::ManureTray, self.manure_trays.remove(block))
+            } else {
+                (Item::TanningVat, self.tanning_vats.remove(block))
+            };
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: block,
+                    state: AIR,
+                }],
+            );
+            let drops = std::iter::once(Stack::new(item, 1))
+                .chain(content)
+                .collect();
+            self.drop_harvest(block, state, drops);
+            return Ok("已收起工位");
+        }
         if state == crate::content::DRYING_RACK {
             let batch = self
                 .drying_index(block)
@@ -6031,7 +6169,10 @@ impl Survival {
                 sounds.push(animal.sound(tick, AnimalSound::Milk));
                 Ok("Milk collected")
             }
-            (AnimalKind::Sheep, Item::Shears) => {
+            (AnimalKind::Sheep, Item::Shears | Item::StoneKnife)
+                if held.item == Item::Shears
+                    || (self.crafting.is_stone_age() && animal.domesticated) =>
+            {
                 if !self.wildlife.take_product(id, AnimalKind::Sheep, tick) {
                     return Err("Sheep is not ready to shear");
                 }
@@ -6722,6 +6863,12 @@ impl Survival {
                 }],
             );
             return Ok("已抱起胴体");
+        }
+        if state == crate::content::MANURE_TRAY {
+            return self.collect_manure(hit.block, slot, changed);
+        }
+        if state == crate::content::TANNING_VAT {
+            return self.use_tanning_vat(hit.block, slot, changed);
         }
         if state == crate::content::DRYING_RACK {
             return self.use_drying_rack(hit.block, slot, changed);
@@ -7525,19 +7672,20 @@ impl Survival {
             return Ok(edit);
         }
         if let Some(state) = held.item.block().filter(|&state| {
-            crate::content::is_trough(state) || crate::content::is_chicken_nest(state)
+            crate::content::is_trough(state)
+                || crate::content::is_chicken_nest(state)
+                || matches!(
+                    state,
+                    crate::content::MANURE_TRAY | crate::content::TANNING_VAT
+                )
         }) {
-            let is_trough = crate::content::is_trough(state);
+            let is_nest = crate::content::is_chicken_nest(state);
             if hit.face != [0, 1, 0]
                 || !world.block(hit.block).is_some_and(|support| {
                     is_solid(support) && crate::content::vertical_bounds(support)[1] == 1.0
                 })
             {
-                return Err(if is_trough {
-                    "槽需要放在平整的实心表面"
-                } else {
-                    "鸡窝需要放在平整的实心表面"
-                });
+                return Err("需要放在平整的实心表面");
             }
             let position = offset(hit.block, 1).ok_or("Placement is outside the world")?;
             let edit = BlockEdit { position, state };
@@ -7545,7 +7693,7 @@ impl Survival {
                 .block(position)
                 .is_some_and(|state| state == AIR || replaceable_vegetation(state))
                 || !world.accepts_terrain_edit(edit)
-                || (is_trough
+                || (!is_nest
                     && (player.overlaps(position)
                         || self
                             .wildlife
@@ -7553,14 +7701,10 @@ impl Survival {
                             .iter()
                             .any(|animal| animal.cell_at(tick) == position)))
             {
-                return Err(if is_trough {
-                    "槽需要空旷干燥的位置"
-                } else {
-                    "鸡窝需要干燥的放置空间"
-                });
+                return Err("需要空旷干燥的放置空间");
             }
             self.rules.apply(world, changed, &[edit]);
-            if is_trough {
+            if crate::content::is_trough(state) {
                 self.troughs.set(position, held.trough_stock());
             }
             Stack::take_from(self.held_mut(slot), 1);
@@ -8262,12 +8406,14 @@ impl Survival {
         if !self.can_consume(serving) {
             return Err("Food or water meter is full");
         }
-        if held.item == Item::Waterskin {
+        if held.item.is_waterskin() {
             let mut water = held.water_portions();
             water.draw()?;
             *self.held_mut(slot) = Some(held.with_water(water));
             if serving == Item::BoiledWaterCup && self.crafting.is_stone_age() {
                 self.stone_age_progress.drank_from_waterskin = true;
+                self.stone_age_progress.drank_from_durable_waterskin |=
+                    held.item == Item::DurableWaterskin;
             }
         } else if let Some(container) = meal_container(serving, self.crafting.is_stone_age()) {
             self.replace_held(slot, Stack::new(container, 1))?;
@@ -8413,10 +8559,14 @@ impl Survival {
     fn fill_waterskin(&mut self, slot: HeldSlot) -> Result<&'static str, &'static str> {
         let bag = self
             .held(slot)
-            .filter(|stack| stack.item == Item::Waterskin)
+            .filter(|stack| stack.item.is_waterskin())
             .ok_or("Hold a waterskin")?;
         let mut water = bag.water_portions();
-        water.fill(Item::WaterCup, crate::camp::WATERSKIN_CAPACITY, false)?;
+        water.fill(
+            Item::WaterCup,
+            bag.item.water_capacity().expect("waterskin"),
+            false,
+        )?;
         *self.held_mut(slot) = Some(bag.with_water(water));
         Ok("Waterskin filled from shore")
     }
@@ -8484,8 +8634,15 @@ impl Survival {
             .unwrap_or(0);
         let (temperature, humidity) =
             crate::environment::air_conditions(self.seed, tick, at, covered(world, at.0));
+        let clothing =
+            if self.crafting.equipment()[1].is_some_and(|stack| stack.item == Item::WoolCoat) {
+                4
+            } else {
+                0
+            };
         self.exposure
-            .adjust_temperature(temperature, camp_heat, kiln_heat);
+            .adjust_temperature(temperature, camp_heat, kiln_heat, clothing);
+        self.stone_age_progress.wore_wool_coat |= clothing != 0;
         self.exposure.humidity = Some(humidity);
         let ill = self.statuses.contains_key(&StatusKind::ColdIllness);
         let resistant = self.disease_resistant();
@@ -8976,6 +9133,11 @@ impl Survival {
             if events.bred {
                 self.stone_age_progress.record(StoneAgeTask::BreedAnimals);
             }
+            for (at, fed_minutes) in events.manure {
+                if self.manure_trays.credit(at, fed_minutes) {
+                    changed.insert(at.split().0);
+                }
+            }
             for position in events.laid_eggs {
                 self.rules.apply(
                     world,
@@ -9155,6 +9317,9 @@ impl Survival {
         }
         self.tick_drying_ware(tick, world, changed);
         self.tick_drying_racks(tick, world, changed);
+        if next_tick.is_multiple_of(20) {
+            changed.extend(self.tanning_vats.advance(world).map(|at| at.split().0));
+        }
         self.tick_brickwork(tick, world, changed);
         self.tick_kilns(tick, world, changed);
         self.tick_ovens(tick, world, changed);

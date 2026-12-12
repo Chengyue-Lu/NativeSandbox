@@ -30,6 +30,7 @@ pub mod kitchen;
 pub mod lamp;
 pub mod large_kiln;
 pub mod lighting;
+pub mod livestock_goods;
 pub mod meal_box;
 mod multiblock;
 mod nutrition;

@@ -2938,6 +2938,8 @@ impl App {
             state if let Some(item) = trough_item(state) => item,
             state if is_chicken_nest(state) => Item::ChickenNest,
             DRYING_RACK => Item::DryingRack,
+            MANURE_TRAY => Item::ManureTray,
+            TANNING_VAT => Item::TanningVat,
             state if engine_core::cellar::is_shelf(state) => Item::CellarShelf,
             state if let Some(item) = engine_core::content::carcass_item(state) => item,
             engine_core::content::SIEVE_FRAME | engine_core::content::SIEVE => Item::SieveFrame,
@@ -3147,7 +3149,9 @@ impl App {
                 || item.and_then(Item::block).is_some()
                 || (item == Some(Item::Stick) && self.game.is_stone_age())))
             || (kind == HeldUse::Interact
-                && matches!(item, Some(Item::Cup | Item::WoodenBucket | Item::Waterskin))
+                && item.is_some_and(|item| {
+                    matches!(item, Item::Cup | Item::WoodenBucket) || item.is_waterskin()
+                })
                 && self.game.water_target().is_some())
         {
             self.animation.play(hand, Gesture::Use, Instant::now());
@@ -3159,7 +3163,7 @@ impl App {
     fn begin_eating(&mut self, hand: Hand, held_button: bool) {
         let Some(stack) = self.held_stacks()[hand as usize].filter(|stack| {
             stack.item.is_food()
-                || (stack.item == Item::Waterskin && !stack.water_portions().is_empty())
+                || (stack.item.is_waterskin() && !stack.water_portions().is_empty())
         }) else {
             self.set_message("Select food");
             return;
@@ -3242,7 +3246,10 @@ impl App {
             return;
         }
         if let Some(animal) = self.game.target_animal() {
-            if matches!(main, Some(Item::StoneFishingSpear | Item::ButcherKnife)) {
+            if matches!(main, Some(Item::StoneFishingSpear | Item::ButcherKnife))
+                || (animal.kind == engine_core::AnimalKind::Sheep
+                    && matches!(main, Some(Item::StoneKnife | Item::Shears)))
+            {
                 self.animation.swing_if_ready(Instant::now());
             }
             self.input.push(Action::Survival(SurvivalAction::UseAnimal {
@@ -3304,6 +3311,8 @@ impl App {
                         engine_core::content::SIEVE_FRAME
                             | engine_core::content::SIEVE
                             | engine_core::content::DRYING_RACK
+                            | engine_core::content::MANURE_TRAY
+                            | engine_core::content::TANNING_VAT
                     )
                     || engine_core::fence::Gate::at(state).is_some()
                     || engine_core::content::is_charcoal_pit(state)
@@ -3419,7 +3428,7 @@ impl App {
             let stack = stack?;
             let item = stack.item;
             ((sneaking && item.placed_cup().is_some())
-                || (!item.is_food() && item != Item::Waterskin)
+                || (!item.is_food() && !item.is_waterskin())
                 || self
                     .game
                     .survival()
@@ -3463,7 +3472,9 @@ impl App {
             .zip([main, off])
             .find_map(|(hand, item)| {
                 (item == Some(Item::Cup)
-                    || (stone_age && matches!(item, Some(Item::WoodenBucket | Item::Waterskin))))
+                    || (stone_age
+                        && item
+                            .is_some_and(|item| item == Item::WoodenBucket || item.is_waterskin())))
                 .then_some(hand)
             })
             && !(kind == HeldUse::Place
@@ -4581,7 +4592,7 @@ fn choose_use(
                 HeldUse::Sow
             }
             (Some(state), Item::Hoe) if engine_core::is_ripe_crop(state) => HeldUse::Interact,
-            (_, item) if hungry && (item.is_food() || item == Item::Waterskin) => HeldUse::Eat,
+            (_, item) if hungry && (item.is_food() || item.is_waterskin()) => HeldUse::Eat,
             (Some(_), _)
                 if item.block().is_some()
                     || matches!(item, Item::WoodenDamKit | Item::WoodenCart) =>

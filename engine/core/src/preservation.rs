@@ -30,6 +30,16 @@ const DRYING_RULES: &[DryingRule] = &[
         output: Item::DryGrass,
         seconds: 45,
     },
+    DryingRule {
+        input: Item::Leather,
+        output: Item::DriedHide,
+        seconds: 90,
+    },
+    DryingRule {
+        input: Item::WetTannedHide,
+        output: Item::TannedLeather,
+        seconds: 120,
+    },
 ];
 
 pub fn display_items() -> impl Iterator<Item = Item> {

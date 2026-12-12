@@ -125,6 +125,7 @@ impl Composter {
 }
 
 const COMPOSTABLES: &[Item] = &[
+    Item::Manure,
     Item::GrassFiber,
     Item::T0Leaf,
     Item::Cabbage,
@@ -717,7 +718,7 @@ impl Mixing {
 pub(super) fn guide(entries: &mut Vec<Entry>) {
     let mut compost = Entry::from_rule(
         Method::Processing,
-        "把植物余料堆成原肥",
+        "用余料或圈肥堆出原肥",
         "farmstead/mixing.rs",
         vec![
             Part::one(Role::Station, Item::CompostBin, 1),

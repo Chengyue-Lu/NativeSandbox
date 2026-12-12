@@ -984,9 +984,10 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             engine_core::content::CHICKEN_NEST | engine_core::content::CHICKEN_NEST_WITH_EGG => {
                 [165, 125, 65]
             }
-            engine_core::content::FEED_TROUGH | engine_core::content::WATER_TROUGH => {
-                [147, 100, 62]
-            }
+            engine_core::content::FEED_TROUGH
+            | engine_core::content::WATER_TROUGH
+            | engine_core::content::MANURE_TRAY
+            | engine_core::content::TANNING_VAT => [147, 100, 62],
             _ if engine_core::shelter::is_part(state) => [150, 107, 63],
             _ if state >= engine_core::content::WILD_WHEAT => match crop_stage_for_block(state) {
                 Some((CropKind::Wheat, _)) => [207, 159, 63],

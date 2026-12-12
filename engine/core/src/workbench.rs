@@ -395,7 +395,8 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::WetJar => 100,
         Item::WetPot | Item::WetLargeGrainJar | Item::FiberPaper | Item::WoodenPress => 160,
         Item::HandSpindle | Item::FilterCloth => 40,
-        Item::CottonThread => 80,
+        Item::CottonThread | Item::WoolYarn => 80,
+        Item::WoolCloth | Item::WoolCoat | Item::DurableWaterskin => 120,
         Item::CottonCloth | Item::CaneJuiceCup | Item::PeanutOil | Item::WoodenLoom => 120,
         _ => 60,
     }
@@ -1122,9 +1123,14 @@ impl ShapelessRecipe {
 
 const WOODEN_WATER_CUP: Ingredient = Ingredient::Any(&[Item::WaterCup, Item::BoiledWaterCup]);
 
-const LOOM_RECIPE: ShapelessRecipe = ShapelessRecipe {
+const COTTON_LOOM_RECIPE: ShapelessRecipe = ShapelessRecipe {
     ingredients: &[Ingredient::One(Item::CottonThread); 2],
     output: Stack::new(Item::CottonCloth, 1),
+};
+
+const WOOL_LOOM_RECIPE: ShapelessRecipe = ShapelessRecipe {
+    ingredients: &[Ingredient::One(Item::WoolYarn); 2],
+    output: Stack::new(Item::WoolCloth, 1),
 };
 
 const CANE_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
@@ -1194,6 +1200,14 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
         ShapelessRecipe {
             ingredients: &[One(CottonLint), One(HandSpindle)],
             output: Stack::new(CottonThread, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(Wool), One(HandSpindle)],
+            output: Stack::new(WoolYarn, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(WoolCloth), One(WoolCloth), One(WoolYarn)],
+            output: Stack::new(WoolCoat, 1),
         },
         ShapelessRecipe {
             ingredients: &[One(CottonCloth), One(StoneKnife)],
@@ -1332,6 +1346,23 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(Stick),
             ],
             output: Stack::new(Waterskin, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                One(TannedLeather),
+                One(GrassCord),
+                One(Stick),
+                One(StoneKnife),
+            ],
+            output: Stack::new(DurableWaterskin, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(Lumber), One(Lumber), One(Stick)],
+            output: Stack::new(ManureTray, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(Lumber), One(Lumber), One(Lumber), One(GrassCord)],
+            output: Stack::new(TanningVat, 1),
         },
         ShapelessRecipe {
             ingredients: &[One(FiredBrick), One(FiredBrick), One(RefractoryBrick)],
@@ -1701,6 +1732,12 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 "用甘蔗茎段或滤出的蔗渣打浆均可。完工耗一点石锤耐久，空杯留在原格。"
             } else if rule.output.item == Item::CottonThread {
                 "一份棉絮纺成一股棉线。纺锭保留，完工耗一点耐久。"
+            } else if rule.output.item == Item::WoolYarn {
+                "用同一把纺锭处理羊毛，完工耗一点耐久。羊毛可以从木架分解或给成羊剪毛获得。"
+            } else if rule.output.item == Item::WoolCoat {
+                "穿到胸部装备位后，体感温度提高 4°C。"
+            } else if rule.output.item == Item::DurableWaterskin {
+                "整张熟皮裁缝成可装八杯水的水袋，保留石刀并耗一点耐久。"
             } else if rule.output.item == Item::FilterCloth {
                 "剪裁一块棉布。手持滤布右键装进空闲木榨，蹲下空手右键可拆。"
             } else if let Some(kind) = rule.output.brick_kind() {
@@ -1730,10 +1767,16 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         }
         for (rule, station, title, note) in [
             (
-                &LOOM_RECIPE,
+                &COTTON_LOOM_RECIPE,
                 Item::WoodenLoom,
                 "织棉布",
                 "木织机两格各放一股棉线，开工后领取棉布。",
+            ),
+            (
+                &WOOL_LOOM_RECIPE,
+                Item::WoodenLoom,
+                "织羊毛布",
+                "木织机两格各放一股羊毛线，开工后领取羊毛布。",
             ),
             (
                 &CANE_PRESS_RECIPE,
@@ -2191,7 +2234,7 @@ impl CraftingInventory {
             return None;
         }
         if let Some(recipes) = match station {
-            CraftingStation::Loom(_) => Some([Some(&LOOM_RECIPE), None]),
+            CraftingStation::Loom(_) => Some([Some(&COTTON_LOOM_RECIPE), Some(&WOOL_LOOM_RECIPE)]),
             CraftingStation::WoodenPress(_, filtered) => Some(press_recipes(filtered)),
             _ => None,
         } {
@@ -2912,7 +2955,8 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
             | (Item::StoneWaymarker | Item::BrickMold, Item::StoneChisel)
             | (Item::WoodenFlume, Item::StoneChisel | Item::CopperChisel)
             | (Item::FiberPaper, Item::StoneHammer)
-            | (Item::CottonThread, Item::HandSpindle)
+            | (Item::CottonThread | Item::WoolYarn, Item::HandSpindle)
+            | (Item::DurableWaterskin, Item::StoneKnife)
             | (Item::FilterCloth, Item::StoneKnife)
             | (Item::FineFlour, Item::FlourScreen)
     )

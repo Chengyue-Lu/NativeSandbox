@@ -81,6 +81,8 @@ impl Voxel for Cell {
                 | content::FARM_TABLE
                 | content::STONE_MORTAR
                 | content::DRYING_RACK
+                | content::MANURE_TRAY
+                | content::TANNING_VAT
                 | content::SIEVE_FRAME
                 | content::SIEVE,
             ) => VoxelVisibility::Empty,
@@ -1329,6 +1331,8 @@ fn add_special_geometry(
                                 | content::FARM_TABLE
                                 | content::STONE_MORTAR
                                 | content::DRYING_RACK
+                                | content::MANURE_TRAY
+                                | content::TANNING_VAT
                                 | content::SIEVE_FRAME
                                 | content::SIEVE
                                 | FERN
@@ -1367,6 +1371,31 @@ fn add_special_geometry(
                         content::FARM_TABLE => {
                             vertices.extend(farm_table_model().iter().map(|vertex| Vertex {
                                 position: std::array::from_fn(|i| vertex.position[i] + base[i]),
+                                ..*vertex
+                            }));
+                        }
+                        content::MANURE_TRAY | content::TANNING_VAT => {
+                            static MANURE_TRAY: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static TANNING_VAT: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            let model = if special == content::MANURE_TRAY {
+                                &MANURE_TRAY
+                            } else {
+                                &TANNING_VAT
+                            };
+                            let model = model.get_or_init(|| {
+                                bound_model_or_box(
+                                    special,
+                                    crate::materials::face_layer(special, 0),
+                                    [1.0 / 16.0, 0.0, 1.0 / 16.0],
+                                    [
+                                        15.0 / 16.0,
+                                        content::vertical_bounds(special)[1],
+                                        14.0 / 16.0,
+                                    ],
+                                )
+                            });
+                            vertices.extend(model.iter().map(|vertex| Vertex {
+                                position: std::array::from_fn(|i| base[i] + vertex.position[i]),
                                 ..*vertex
                             }));
                         }
@@ -3610,6 +3639,25 @@ pub(crate) fn farm_water(
             }));
         }
     }
+    static MANURE: OnceLock<Vec<Vertex>> = OnceLock::new();
+    for at in mode.filled_manure_trays() {
+        if let Some(base) = visible(at, 48.0) {
+            let tile = crate::materials::face_layer(content::MANURE_TRAY, 0);
+            let model = MANURE.get_or_init(|| {
+                vessel_geometry(visual_str!("models/t1/manure_tray/manure_fill.json"))
+            });
+            let luminance = light((base + Vec3::new(0.5, 1.0, 0.5)).to_array());
+            vertices.extend(model.iter().map(|vertex| {
+                let shade = vertex.light * luminance;
+                crate::actor::ActorVertex {
+                    position: (Vec3::from(vertex.position) + base).extend(1.0).to_array(),
+                    uv: vertex.uv,
+                    color: [shade, shade, shade, 1.0],
+                    tile,
+                }
+            }));
+        }
+    }
     let mut quad = |points: [Vec3; 4], color, tile| {
         let uv = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
         vertices.extend([0, 1, 2, 0, 2, 3].map(|i| crate::actor::ActorVertex {
@@ -3620,6 +3668,33 @@ pub(crate) fn farm_water(
         }));
     };
     let water_tile = surface_layer(content::SPRING, [0, 1, 0], true);
+    for (at, vat) in mode.filled_tanning_vats() {
+        if let Some(base) = visible(at, 48.0)
+            && let Some((height, bark)) = vat.surface()
+        {
+            let low = 4.05 / 16.0;
+            let high = 11.95 / 16.0;
+            let intensity = light((base + Vec3::new(0.5, 1.0, 0.5)).to_array());
+            let (tile, color) = if bark {
+                (
+                    u32::MAX,
+                    [0.32 * intensity, 0.18 * intensity, 0.08 * intensity, 0.94],
+                )
+            } else {
+                (water_tile, [intensity, intensity, intensity, 0.95])
+            };
+            quad(
+                [
+                    base + Vec3::new(low, height, low),
+                    base + Vec3::new(low, height, high),
+                    base + Vec3::new(high, height, high),
+                    base + Vec3::new(high, height, low),
+                ],
+                color,
+                tile,
+            );
+        }
+    }
     for (vat, y) in mode.fertilizer_surfaces() {
         if let Some(base) = visible(vat, 56.0) {
             let outline = [

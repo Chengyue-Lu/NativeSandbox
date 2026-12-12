@@ -233,10 +233,16 @@ impl Exposure {
         self.ambient
     }
 
-    pub fn adjust_temperature(&mut self, ambient: i16, camp_heat: i16, kiln_heat: i16) {
+    pub fn adjust_temperature(
+        &mut self,
+        ambient: i16,
+        camp_heat: i16,
+        kiln_heat: i16,
+        clothing: i16,
+    ) {
         self.ambient = Some(ambient);
         let penalty = if self.wet() { 5 } else { 0 };
-        let target = (ambient + camp_heat.max(kiln_heat) - penalty) * 10;
+        let target = (ambient + camp_heat.max(kiln_heat) + clothing - penalty) * 10;
         self.drying_by_fire = camp_heat >= CAMP_DRY_HEAT;
         self.felt_tenths += (target - self.felt_tenths).clamp(-10, 10);
         self.cold = self.felt_tenths <= 40 || (self.cold && self.felt_tenths < 70);
@@ -319,7 +325,7 @@ mod tests {
             assert!(!exposure.advance(night + u64::from(offset), true, true));
         }
         for _ in 0..20 {
-            exposure.adjust_temperature(8, 0, 0);
+            exposure.adjust_temperature(8, 0, 0, 0);
         }
         for start in [0, night] {
             let mut mild = exposure.clone();
@@ -379,7 +385,7 @@ mod tests {
         let night = WORLD_DAY_TICKS / 2;
         let mut exposure = Exposure::default();
         exposure.advance(night, true, true);
-        exposure.adjust_temperature(0, CAMP_DRY_HEAT, 0);
+        exposure.adjust_temperature(0, CAMP_DRY_HEAT, 0, 0);
         assert!(!exposure.warm);
         for offset in 1..=100 {
             exposure.advance(night + offset, true, true);
@@ -397,7 +403,7 @@ mod tests {
         let mut warm = Exposure::default();
         warm.advance(night, true, true);
         for _ in 0..35 {
-            warm.adjust_temperature(10, 0, 32);
+            warm.adjust_temperature(10, 0, 32, 0);
         }
         assert!(warm.warm);
         let warm_dry_after = u64::from(DRY_TICKS / WARM_DRY_RATE);

@@ -19,6 +19,8 @@ use engine_store::WorldStore;
 mod fertilizer;
 #[path = "survival_route/handoff.rs"]
 mod handoff;
+#[path = "survival_route/livestock_goods.rs"]
+mod livestock_goods;
 #[path = "survival_route/milling.rs"]
 mod milling;
 #[path = "survival_route/winnowing.rs"]

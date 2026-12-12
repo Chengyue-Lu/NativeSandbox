@@ -610,6 +610,48 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             }
         }
     }
+    if state == content::MANURE_TRAY {
+        let portions = mode.map_or(0, |mode| mode.manure_at(at));
+        view.details.push(InspectionDetail::Ratio {
+            label: "可收圈肥",
+            current: u32::from(portions),
+            maximum: u32::from(crate::husbandry::MANURE_CAPACITY),
+        });
+        if expanded {
+            view.text("在闭合圈舍内按实际供养累积，空手右键收取。");
+        }
+        return Some(view);
+    }
+    if state == content::TANNING_VAT {
+        use crate::livestock_goods::TanningVat;
+        let vat = mode.map_or(TanningVat::Empty, |mode| mode.tanning_vat_at(at));
+        if let Some((label, fraction)) = vat.progress() {
+            view.progress(Some(label), Some(fraction));
+        } else if matches!(vat, TanningVat::Ready(_)) {
+            view.text("空手右键取湿鞣皮");
+        }
+        match vat {
+            TanningVat::Empty | TanningVat::Water(_) => {
+                let current = match vat {
+                    TanningVat::Water(cups) => cups,
+                    _ => 0,
+                };
+                view.details.push(InspectionDetail::Ratio {
+                    label: "清水",
+                    current: u32::from(current),
+                    maximum: u32::from(TanningVat::WATER_CAPACITY),
+                });
+            }
+            _ if vat.hides_left() != 0 => {
+                view.text(format!("鞣液还可浸 {} 张皮", vat.hides_left()));
+            }
+            _ => {}
+        }
+        if expanded {
+            view.text("清水和树皮备鞣液。干皮入槽，湿鞣皮出槽后再上晾架。");
+        }
+        return Some(view);
+    }
     if content::is_trough(state) {
         let stock = mode.and_then(|mode| mode.trough_view(at));
         let water = state == content::WATER_TROUGH;

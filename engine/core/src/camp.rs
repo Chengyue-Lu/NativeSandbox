@@ -1076,7 +1076,7 @@ impl Campfire {
                 Replace(Stack::new(pot.take_water()?, 1)),
                 "Cup filled from pot",
             )),
-            Item::CeramicJar | Item::Waterskin => {
+            Item::CeramicJar | Item::Waterskin | Item::DurableWaterskin => {
                 let mut water = stack.water_portions();
                 let cup = pot.take_water()?;
                 water.fill(
@@ -1084,7 +1084,7 @@ impl Campfire {
                     stack.item.water_capacity().expect("water vessel"),
                     false,
                 )?;
-                let label = if stack.item == Item::Waterskin {
+                let label = if stack.item.is_waterskin() {
                     "Waterskin filled from pot"
                 } else {
                     "Clay jar filled from pot"
@@ -1535,7 +1535,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         "用水袋装水和分次饮用",
         SOURCE,
         vec![
-            Part::one(Tool, Item::Waterskin, 1),
+            Part::options(Tool, &[Item::Waterskin, Item::DurableWaterskin], 1),
             Part::options(
                 Station,
                 &[Item::StoneStove, Item::CeramicJar, Item::CeramicPot],
