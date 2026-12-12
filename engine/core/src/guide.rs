@@ -1,5 +1,5 @@
 use crate::{
-    content::{Item, Stack, WoodSpecies},
+    content::{Item, ItemCategory, Stack, WoodSpecies},
     workbench,
 };
 
@@ -271,6 +271,18 @@ impl Entry {
                 .parts
                 .iter()
                 .any(|part| part.role == Role::Product && part.items.contains(&item))
+    }
+
+    pub fn returns_container(&self, item: Item) -> bool {
+        (item.category() == ItemCategory::Container
+            || matches!(
+                item,
+                Item::BrickMold | Item::CastingCrucible | Item::CeramicPot
+            ))
+            && self
+                .parts
+                .iter()
+                .any(|part| part.role == Role::Returned && part.items.contains(&item))
     }
 
     pub fn uses(&self, item: Item) -> bool {

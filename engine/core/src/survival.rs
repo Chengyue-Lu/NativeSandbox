@@ -10718,7 +10718,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         SURVIVAL,
         vec![
             Part::one(Input, Item::WaterCup, 1),
-            Part::one(Product, Item::Cup, 1),
+            Part::one(Returned, Item::Cup, 1),
         ],
         "持杯装生水右键耕地或已播种的作物。湿度升两级，返还空杯。湿透后浇水不再耗水。",
     );

@@ -149,6 +149,11 @@ impl Lookup {
     }
 
     fn matches(entry: &Entry, topic: Topic, tab: Tab) -> bool {
+        Self::matches_rule(entry, topic, tab)
+            || matches!((topic, tab), (Topic::Item(item), Tab::Obtain) if entry.returns_container(item))
+    }
+
+    fn matches_rule(entry: &Entry, topic: Topic, tab: Tab) -> bool {
         match (topic, tab) {
             (Topic::Item(item), Tab::Obtain) => entry.gets(item),
             (Topic::Item(item), Tab::Uses) => {
@@ -174,11 +179,22 @@ impl Lookup {
 
     fn start(&self, topic: Topic, tab: Tab) -> Page {
         let expanded = match topic {
-            Topic::Item(_) => METHODS.into_iter().find_map(|method| {
-                self.entries
-                    .iter()
-                    .position(|rule| rule.method == method && Self::matches(rule, topic, tab))
-            }),
+            Topic::Item(item) => METHODS
+                .into_iter()
+                .find_map(|method| {
+                    self.entries.iter().position(|rule| {
+                        rule.method == method && Self::matches_rule(rule, topic, tab)
+                    })
+                })
+                .or_else(|| {
+                    if tab == Tab::Obtain {
+                        self.entries
+                            .iter()
+                            .position(|rule| rule.returns_container(item))
+                    } else {
+                        None
+                    }
+                }),
             Topic::Camp(_) => None,
         };
         Page {
@@ -219,7 +235,7 @@ impl Lookup {
             return false;
         }
         let Some(index) = self.entries.iter().position(|entry| {
-            Self::matches(entry, topic, tab)
+            Self::matches_rule(entry, topic, tab)
                 && (tab == Tab::Uses || entry.grid.is_some())
                 && entry.required_research() == project
         }) else {
@@ -487,7 +503,7 @@ impl Lookup {
         let mut rows = Vec::new();
         for method in METHODS {
             let rules = self.entries.iter().enumerate().filter(|(_, rule)| {
-                rule.method == method && Self::matches(rule, page.topic, page.tab)
+                rule.method == method && Self::matches_rule(rule, page.topic, page.tab)
             });
             let mut groups: Vec<Vec<(usize, &Entry)>> = Vec::new();
             for (index, rule) in rules {
@@ -791,6 +807,66 @@ impl Lookup {
                             .map(Row::Note),
                     );
                 }
+            }
+        }
+        if let (Topic::Item(item), Tab::Obtain) = (page.topic, page.tab) {
+            let mut returns = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, rule)| rule.returns_container(item))
+                .peekable();
+            if returns.peek().is_some() {
+                rows.push(Row::Category("容器返还"));
+            }
+            for (index, rule) in returns {
+                let expanded = page.expanded == Some(index);
+                let title = if rule.is_grid_crafting() && rule.title != "Crafting" {
+                    rule_name(rule.title).to_owned()
+                } else {
+                    rule_title(rule, page.topic, page.tab)
+                };
+                let lines = narrow
+                    .then(|| compact_rule_title(&title, inner - 22.0 * s, rule_scale))
+                    .flatten();
+                rows.push(Row::Rule(index, title, expanded, Some(item), lines));
+                if !expanded {
+                    continue;
+                }
+                if let Some(label) = rule.required_research().and_then(|p| self.research_note(p)) {
+                    rows.extend(
+                        wrap(&label, text_width, note_scale)
+                            .into_iter()
+                            .map(Row::Note),
+                    );
+                }
+                for role in [Role::Returned, Role::Station, Role::Input] {
+                    let mut parts = rule
+                        .parts
+                        .iter()
+                        .filter(|part| {
+                            part.role == role
+                                && (role != Role::Returned || part.items.contains(&item))
+                        })
+                        .peekable();
+                    if parts.peek().is_some() {
+                        rows.push(Row::Category(role_name(role)));
+                    }
+                    for part in parts {
+                        if role == Role::Returned {
+                            rows.push(Row::Item(item, false, quantity_label(part)));
+                        } else {
+                            for (index, &related) in part.items.iter().enumerate() {
+                                rows.push(Row::Item(related, index > 0, quantity_label(part)));
+                            }
+                        }
+                    }
+                }
+                rows.extend(
+                    wrap(rule.note, text_width, note_scale)
+                        .into_iter()
+                        .map(Row::Note),
+                );
             }
         }
         if rows.is_empty() {
@@ -2325,7 +2401,7 @@ mod tests {
         assert_eq!(
             view.widgets
                 .iter()
-                .filter(|w| matches!(w.face, Face::Rule(..)))
+                .filter(|w| matches!(w.action, Some(Action::Toggle(index)) if lookup.entries[index].gets(Item::Bowl)))
                 .count(),
             1
         );
@@ -2735,6 +2811,85 @@ mod tests {
             let main = font::interface(scale, '草');
             assert!(note.size[1] < main.size[1]);
         }
+    }
+
+    #[test]
+    fn container_returns_have_their_own_obtain_section_without_recipe_fill() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        let container = Item::Cup;
+        let at = engine_core::BlockPosition([0; 3]);
+        let station = CraftingStation::AdvancedTable(at);
+        let placement = Placement::new([1600.0, 1140.0], 2.0);
+        lookup.open(container, Tab::Obtain);
+        let view = lookup.view(placement, station).unwrap();
+        let category = |name| {
+            view.widgets
+                .iter()
+                .position(|widget| matches!(&widget.face, Face::Text(title, _) if title == name))
+                .unwrap()
+        };
+        let group = category("容器返还");
+        let watering = lookup
+            .entries
+            .iter()
+            .position(|rule| rule.title == "Water a field by hand")
+            .unwrap();
+        let placement_index = view
+            .widgets
+            .iter()
+            .position(
+                |widget| matches!(widget.action, Some(Action::Toggle(index)) if index == watering),
+            )
+            .unwrap();
+        assert!(category("合成") < group && group < placement_index);
+        assert!(
+            view.widgets
+                .iter()
+                .any(|widget| matches!(widget.action, Some(Action::FillRecipe(_))))
+        );
+
+        let paper = lookup
+            .entries
+            .iter()
+            .position(|rule| rule.gets(Item::FiberPaper) && rule.returns_container(container))
+            .unwrap();
+        lookup.activate(Action::Toggle(paper), false);
+        let page = lookup.page.as_mut().unwrap();
+        page.offset = None;
+        let view = lookup.view(placement, station).unwrap();
+        assert!(view.widgets.iter().any(|widget| {
+            matches!(widget.action, Some(Action::Toggle(index)) if index == paper)
+                && matches!(widget.face, Face::Rule(_, true, ..))
+        }));
+        assert!(
+            view.widgets
+                .iter()
+                .any(|widget| matches!(&widget.face, Face::Text(label, _) if label == "返还"))
+        );
+        assert!(view.widgets.iter().all(|widget| {
+            !matches!(widget.action, Some(Action::FillRecipe(_)))
+                && !matches!(widget.face, Face::Cell(_))
+        }));
+
+        assert!(lookup.has_entries(Item::Bowl, Tab::Obtain));
+        assert!(lookup.entries.iter().any(|rule| {
+            rule.method == Method::Eating && Lookup::matches(rule, Item::Bowl.into(), Tab::Obtain)
+        }));
+        assert!(lookup.entries.iter().any(|rule| {
+            rule.title == "Cook in a clay pot"
+                && Lookup::matches(rule, Item::Bowl.into(), Tab::Obtain)
+        }));
+        assert!(lookup.entries.iter().any(|rule| {
+            rule.returns_container(Item::CastingCrucible)
+                && Lookup::matches(rule, Item::CastingCrucible.into(), Tab::Obtain)
+        }));
+        assert!(
+            lookup
+                .entries
+                .iter()
+                .all(|rule| !rule.returns_container(Item::Dirt))
+        );
     }
 
     #[test]
