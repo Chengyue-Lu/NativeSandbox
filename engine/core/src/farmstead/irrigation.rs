@@ -20,6 +20,7 @@ use super::{
     RATED_WHEEL_FLOW, RoutedWheel, Waterwheel,
     dam::{Dam, DamReading, is_gate},
     hydraulics::{Node, distribute, reachability},
+    mixing::{self, Mixing},
 };
 use crate::content::{
     WIDE_WATER_PIPE, WIDE_WATER_PIPE_Y, WIDE_WATER_PIPE_Z, WOODEN_WATER_JUNCTION,
@@ -64,6 +65,7 @@ impl Tank {
 enum OutletKind {
     Sprinkler,
     Trough,
+    Mixer,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -198,7 +200,12 @@ impl Irrigation {
             })
     }
 
-    pub fn pulse(&mut self, world: &World<DenseSection>, troughs: &mut Troughs) -> Delivery {
+    pub fn pulse(
+        &mut self,
+        world: &World<DenseSection>,
+        troughs: &mut Troughs,
+        mixes: &mut Mixing,
+    ) -> Delivery {
         self.outlets.clear();
         self.irrigated.clear();
         self.dam_readings.clear();
@@ -224,7 +231,7 @@ impl Irrigation {
                     height: tank.head(),
                     continuous: tank.supplied,
                 };
-                let used = self.deliver(world, ports, budget, troughs, &mut delivered);
+                let used = self.deliver(world, ports, budget, troughs, mixes, &mut delivered);
                 self.tanks[index].amount -= used;
             }
         }
@@ -245,7 +252,14 @@ impl Irrigation {
                     height: reading.outflow_elevation * HEAD_UNITS,
                     continuous: true,
                 };
-                self.deliver(world, dam.ports(reading), budget, troughs, &mut delivered);
+                self.deliver(
+                    world,
+                    dam.ports(reading),
+                    budget,
+                    troughs,
+                    mixes,
+                    &mut delivered,
+                );
             }
         }
         delivered
@@ -257,6 +271,7 @@ impl Irrigation {
         ports: impl IntoIterator<Item = (BlockPosition, [i32; 3])>,
         source: Source,
         troughs: &mut Troughs,
+        mixes: &mut Mixing,
         delivered: &mut Delivery,
     ) -> u16 {
         let tree = self.circuit(world, source.at, ports);
@@ -277,6 +292,7 @@ impl Irrigation {
                 continue;
             };
             nodes[index].demand = match terminal.kind {
+                OutletKind::Mixer => u32::from(mixes.water_request(terminal.position)),
                 OutletKind::Sprinkler => {
                     let footprint: Vec<_> = coverage(world, terminal.position).collect();
                     let soils: Vec<_> = footprint
@@ -335,6 +351,9 @@ impl Irrigation {
             };
             let before = result.consumed;
             match terminal.kind {
+                OutletKind::Mixer => {
+                    result.consumed += mixes.add_water(terminal.position, reading.received as u16);
+                }
                 OutletKind::Trough => {
                     let stock = troughs
                         .at(terminal.position)
@@ -437,6 +456,7 @@ pub(crate) fn is_network_cell(state: BlockState) -> bool {
         WATER_TROUGH | WOODEN_WATER_TANK..=WOODEN_SPRINKLER_WEST | WIDE_WATER_PIPE..=WOODEN_WATER_JUNCTION_WEST
     ) || super::is_waterwheel(state)
         || is_gate(state)
+        || mixing::mixer_facing(state).is_some()
 }
 
 fn flume_flow(state: BlockState) -> Option<[i32; 3]> {
@@ -523,6 +543,9 @@ fn has_port(state: BlockState, direction: [i32; 3]) -> bool {
     match state {
         WOODEN_WATER_TANK => true,
         WATER_TROUGH => direction[1] == 0,
+        state if mixing::mixer_facing(state).is_some() => {
+            mixing::mixer_facing(state).is_some_and(|facing| direction == facing.rotate([0, 0, 1]))
+        }
         WOODEN_WATER_PIPE | WIDE_WATER_PIPE | WOODEN_WATER_VALVE_OPEN => direction[0] != 0,
         WOODEN_WATER_PIPE_Z | WIDE_WATER_PIPE_Z | WOODEN_WATER_VALVE_OPEN_Z => direction[2] != 0,
         WOODEN_WATER_PIPE_Y | WIDE_WATER_PIPE_Y => direction[1] != 0,
@@ -657,6 +680,7 @@ fn network(
         });
         let outlet = match state {
             WATER_TROUGH => Some(OutletKind::Trough),
+            state if mixing::mixer_facing(state).is_some() => Some(OutletKind::Mixer),
             WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => Some(OutletKind::Sprinkler),
             _ => None,
         }
@@ -862,8 +886,9 @@ mod tests {
             .unwrap();
         let mut farm = Irrigation::default();
         let mut troughs = Troughs::default();
+        let mut mixes = Mixing::default();
         farm.place_tank(tank);
-        assert_eq!(farm.pulse(&world, &mut troughs).field, None);
+        assert_eq!(farm.pulse(&world, &mut troughs, &mut mixes).field, None);
         assert!(farm.tank(tank).unwrap().supplied);
         assert_eq!(farm.tank(tank).unwrap().amount, FILL_PER_SECOND);
 
@@ -873,8 +898,8 @@ mod tests {
                 state: WOODEN_WATER_VALVE_OPEN,
             }])
             .unwrap();
-        assert_eq!(farm.pulse(&world, &mut troughs).field, None);
-        assert!((0..25).any(|_| farm.pulse(&world, &mut troughs).field == Some(field)));
+        assert_eq!(farm.pulse(&world, &mut troughs, &mut mixes).field, None);
+        assert!((0..25).any(|_| farm.pulse(&world, &mut troughs, &mut mixes).field == Some(field)));
         assert!(farm.outlets.contains(&nozzle));
         assert!(farm.irrigated.contains(&field));
 
@@ -885,7 +910,7 @@ mod tests {
             }])
             .unwrap();
         let retained = farm.tank(tank).unwrap().amount;
-        assert_eq!(farm.pulse(&world, &mut troughs).field, None);
+        assert_eq!(farm.pulse(&world, &mut troughs, &mut mixes).field, None);
         assert!(!farm.tank(tank).unwrap().supplied);
         assert_eq!(farm.tank(tank).unwrap().amount, retained - 1);
         world
@@ -894,7 +919,7 @@ mod tests {
                 state: WOODEN_WATER_VALVE,
             }])
             .unwrap();
-        assert_eq!(farm.pulse(&world, &mut troughs).field, None);
+        assert_eq!(farm.pulse(&world, &mut troughs, &mut mixes).field, None);
         assert!(!farm.outlets.contains(&nozzle));
         assert_eq!(farm.tank(tank).unwrap().amount, retained - 1);
     }
@@ -927,10 +952,11 @@ mod tests {
         let mut farm = Irrigation::default();
         farm.place_tank(tank);
         let mut troughs = Troughs::default();
+        let mut mixes = Mixing::default();
         let capacity = TroughContents::Water(0).capacity();
         troughs.set(trough, Some(TroughContents::Water(capacity)));
         farm.tank_mut(tank).unwrap().amount = TANK_CAPACITY;
-        let delivery = farm.pulse(&world, &mut troughs);
+        let delivery = farm.pulse(&world, &mut troughs, &mut mixes);
         assert_eq!(delivery.zones, Some(tank));
         assert_eq!(delivery.trough, None);
         assert_eq!(farm.outlets, BTreeSet::from([west, east]));
@@ -944,7 +970,7 @@ mod tests {
                 state: WOODEN_WATER_VALVE,
             }])
             .unwrap();
-        let delivery = farm.pulse(&world, &mut troughs);
+        let delivery = farm.pulse(&world, &mut troughs, &mut mixes);
         assert_eq!(delivery.zones, None);
         assert_eq!(delivery.trough, Some(trough));
         assert_eq!(farm.outlets, BTreeSet::from([east]));
@@ -963,7 +989,7 @@ mod tests {
                 },
             ])
             .unwrap();
-        assert_eq!(farm.pulse(&world, &mut troughs).zones, None);
+        assert_eq!(farm.pulse(&world, &mut troughs, &mut mixes).zones, None);
         assert_eq!(farm.outlets, BTreeSet::from([west]));
     }
 
@@ -1010,8 +1036,9 @@ mod tests {
         world.apply(&terrain).unwrap();
         let mut farm = Irrigation::default();
         let mut troughs = Troughs::default();
+        let mut mixes = Mixing::default();
         farm.dams.insert(at);
-        let proof = farm.pulse(&world, &mut troughs);
+        let proof = farm.pulse(&world, &mut troughs, &mut mixes);
         assert_eq!(proof.field, None); // Finished hydraulic route has no control valve.
         assert_eq!(farm.dam_readings[&at].supply, 10);
         assert_eq!(farm.flow_readings[&junction].received, 10);
@@ -1024,7 +1051,7 @@ mod tests {
                 state: AIR,
             }])
             .unwrap();
-        farm.pulse(&world, &mut troughs);
+        farm.pulse(&world, &mut troughs, &mut mixes);
         assert!(farm.irrigated.is_empty());
         assert_eq!(farm.dam_readings[&at].supply, 0);
     }
@@ -1095,7 +1122,8 @@ mod tests {
         let mut farm = Irrigation::default();
         farm.dams.insert(at);
         let mut troughs = Troughs::default();
-        let result = farm.pulse(&world, &mut troughs);
+        let mut mixes = Mixing::default();
+        let result = farm.pulse(&world, &mut troughs, &mut mixes);
         assert_eq!(result.field, Some(soil));
         assert_eq!(result.tailwater, Some(BlockPosition([6, 5, 10])));
         assert_eq!(
@@ -1114,7 +1142,7 @@ mod tests {
                 state: AIR,
             }])
             .unwrap();
-        let result = farm.pulse(&world, &mut troughs);
+        let result = farm.pulse(&world, &mut troughs, &mut mixes);
         assert_eq!(result.tailwater, None);
         assert!(farm.routed_wheels.contains_key(&wheel));
         assert!(!farm.flow_readings[&BlockPosition([6, 5, 10])].reachable);
@@ -1125,7 +1153,7 @@ mod tests {
                 state: crate::content::WOODEN_WATER_VALVE_Z,
             }])
             .unwrap();
-        farm.pulse(&world, &mut troughs);
+        farm.pulse(&world, &mut troughs, &mut mixes);
         assert!(farm.routed_wheels.is_empty());
         assert!(farm.irrigated.is_empty());
     }
@@ -1182,16 +1210,17 @@ mod tests {
         world.apply(&edits).unwrap();
         let mut farm = Irrigation::default();
         let mut troughs = Troughs::default();
+        let mut mixes = Mixing::default();
         farm.place_tank(tank);
-        assert_eq!(farm.pulse(&world, &mut troughs).field, None);
+        assert_eq!(farm.pulse(&world, &mut troughs, &mut mixes).field, None);
         assert_eq!(farm.tank(tank).unwrap().amount, 0);
 
         farm.buckets.insert(center);
-        assert!((0..30).any(|_| farm.pulse(&world, &mut troughs).field == Some(field)));
+        assert!((0..30).any(|_| farm.pulse(&world, &mut troughs, &mut mixes).field == Some(field)));
         assert!(farm.tank(tank).unwrap().supplied);
         farm.buckets.remove(&center);
         let retained = farm.tank(tank).unwrap().amount;
-        assert_eq!(farm.pulse(&world, &mut troughs).field, None);
+        assert_eq!(farm.pulse(&world, &mut troughs, &mut mixes).field, None);
         assert_eq!(farm.tank(tank).unwrap().amount, retained - 1);
     }
 }

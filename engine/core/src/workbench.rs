@@ -205,6 +205,8 @@ fn requires_advanced_bench(item: Item) -> bool {
             | Item::WoodenDamKit
             | Item::StoneScythe
             | Item::WaterThresher
+            | Item::WaterMixer
+            | Item::FertilizerVat
     )
 }
 
@@ -1055,6 +1057,14 @@ const T0_PATTERNS: &[GridRecipe] = &[
         &[b"p p", b"ppp", b"&p&"],
         Item::Lumber,
         Item::KitchenTable,
+        1,
+    ),
+    sample(&[b"p p", b"ppp", b"& &"], Item::Lumber, Item::CompostBin, 1),
+    sample(&[b"r@r", b"p|p", b"ppp"], Item::Lumber, Item::WaterMixer, 1),
+    sample(
+        &[b"p&p", b"ppp", b"p&p"],
+        Item::Lumber,
+        Item::FertilizerVat,
         1,
     ),
     sample(&[b"###", b"| |"], Item::Lumber, Item::SieveFrame, 1),

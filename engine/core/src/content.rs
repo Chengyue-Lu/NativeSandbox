@@ -286,8 +286,13 @@ pub const FIELD_HEATER_LAST: BlockState = FIELD_HEATER_LIT + 3;
 pub const KITCHEN_TABLE: BlockState = FIELD_HEATER_LAST + 1;
 pub(crate) const KITCHEN_DRAWER: BlockState = KITCHEN_TABLE + 4;
 pub const KITCHEN_DRAWER_OPEN: BlockState = KITCHEN_DRAWER + 4;
+pub const COMPOST_BIN: BlockState = KITCHEN_DRAWER_OPEN + 4;
+pub const WATER_MIXER: BlockState = COMPOST_BIN + 1;
+pub const WATER_MIXER_WEST: BlockState = WATER_MIXER + 3;
+pub const FERTILIZER_VAT: BlockState = WATER_MIXER_WEST + 1;
+pub const FERTILIZER_VAT_LAST: BlockState = FERTILIZER_VAT + 7;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == KITCHEN_DRAWER_OPEN + 3);
+const _: () = assert!(LAST_BLOCK == FERTILIZER_VAT_LAST);
 
 pub const fn is_stone_stove(state: BlockState) -> bool {
     matches!(state, STONE_STOVE..=STOVE_LAST)
@@ -349,6 +354,9 @@ pub const fn oriented_farm_model(state: BlockState) -> Option<BlockState> {
             WOODEN_DAM_GATE..=WOODEN_DAM_GATE_WEST => Some(WOODEN_DAM_GATE),
             FIELD_HEATER..FIELD_HEATER_LIT => Some(FIELD_HEATER),
             FIELD_HEATER_LIT..=FIELD_HEATER_LAST => Some(FIELD_HEATER_LIT),
+            COMPOST_BIN => Some(COMPOST_BIN),
+            WATER_MIXER..=WATER_MIXER_WEST => Some(WATER_MIXER),
+            FERTILIZER_VAT => Some(FERTILIZER_VAT),
             _ => None,
         }
     }
@@ -856,6 +864,19 @@ const NAMES: &[&str] = &[
     "sandbox:kitchen_table_open_east",
     "sandbox:kitchen_table_open_south",
     "sandbox:kitchen_table_open_west",
+    "sandbox:compost_bin",
+    "sandbox:water_mixer",
+    "sandbox:water_mixer_east",
+    "sandbox:water_mixer_south",
+    "sandbox:water_mixer_west",
+    "sandbox:fertilizer_vat",
+    "sandbox:fertilizer_vat_x",
+    "sandbox:fertilizer_vat_z",
+    "sandbox:fertilizer_vat_xz",
+    "sandbox:fertilizer_vat_y",
+    "sandbox:fertilizer_vat_xy",
+    "sandbox:fertilizer_vat_yz",
+    "sandbox:fertilizer_vat_xyz",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1518,6 +1539,10 @@ items! {
     FieldHeater => ("sandbox:field_heater", Workstation),
     KitchenTable => ("sandbox:kitchen_table", Workstation),
     HomestyleMeal => ("sandbox:homestyle_meal", Food),
+    CompostBin => ("sandbox:compost_bin", Workstation),
+    RawCompost => ("sandbox:raw_compost", Material),
+    WaterMixer => ("sandbox:water_mixer", Workstation),
+    FertilizerVat => ("sandbox:fertilizer_vat", Container),
 }
 
 impl Item {
@@ -1736,6 +1761,10 @@ impl Item {
             Self::FieldHeater => "Field heater",
             Self::KitchenTable => "Kitchen table",
             Self::HomestyleMeal => "Homestyle meal",
+            Self::CompostBin => "Compost bin",
+            Self::RawCompost => "Raw compost",
+            Self::WaterMixer => "Water-powered mixer",
+            Self::FertilizerVat => "Fertilizer vat",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1892,6 +1921,9 @@ impl Item {
             Self::LargeKilnCore => Some(LARGE_KILN_CORE),
             Self::FieldHeater => Some(FIELD_HEATER),
             Self::KitchenTable => Some(KITCHEN_TABLE),
+            Self::CompostBin => Some(COMPOST_BIN),
+            Self::WaterMixer => Some(WATER_MIXER),
+            Self::FertilizerVat => Some(FERTILIZER_VAT),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),

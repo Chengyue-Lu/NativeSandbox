@@ -2840,6 +2840,9 @@ impl App {
             WIDE_WATER_PIPE => Item::WideWoodenWaterPipe,
             WOODEN_WATER_JUNCTION => Item::WoodenWaterJunction,
             WOODEN_DAM_GATE => Item::WoodenDamGate,
+            COMPOST_BIN => Item::CompostBin,
+            WATER_MIXER => Item::WaterMixer,
+            state if engine_core::farmstead::mixing::is_vat(state) => Item::FertilizerVat,
             FIELD_HEATER | FIELD_HEATER_LIT => Item::FieldHeater,
             WOODEN_WATER_VALVE => Item::WoodenWaterValve,
             WOODEN_SPRINKLER => Item::WoodenSprinkler,
@@ -4367,6 +4370,8 @@ fn choose_use(
             Some(state)
                 if engine_core::farmstead::is_waterwheel(state)
                     || engine_core::farmstead::heat::is_heater(state)
+                    || engine_core::farmstead::mixing::mixer_facing(state).is_some()
+                    || state == engine_core::content::COMPOST_BIN
                     || matches!(
                         state,
                         engine_core::content::WOODEN_WATER_VALVE

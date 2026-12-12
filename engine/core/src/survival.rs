@@ -605,6 +605,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_warmed_crop: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_fertilizer_vat: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_flint_ignition: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "is_zero")]
     intro_read: u16,
@@ -850,6 +852,11 @@ pub struct Survival {
         skip_serializing_if = "crate::farmstead::heat::FieldHeat::is_empty"
     )]
     field_heat: crate::farmstead::heat::FieldHeat,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::farmstead::mixing::Mixing::is_empty"
+    )]
+    mixing: crate::farmstead::mixing::Mixing,
     #[serde(skip)]
     farm_wheels: Vec<crate::farmstead::WheelRotation>,
     #[serde(default)]
@@ -905,6 +912,7 @@ impl Survival {
             rules: WorldRules::default(),
             irrigation: Default::default(),
             field_heat: Default::default(),
+            mixing: Default::default(),
             farm_wheels: Vec::new(),
             bins: Vec::new(),
             hoppers: Vec::new(),
@@ -2450,6 +2458,27 @@ impl Survival {
         self.irrigation.flow_readings.get(&at).copied()
     }
 
+    pub fn compost_status(&self, at: BlockPosition, now: u64) -> Option<(u8, Option<u64>)> {
+        let bin = self.mixing.composter(at)?;
+        Some((bin.scraps(), bin.ready_at.map(|at| at.saturating_sub(now))))
+    }
+
+    pub fn mixer_status(&self, at: BlockPosition) -> Option<(u16, u8, u16, bool)> {
+        let mixer = self.mixing.mixer(at)?;
+        Some((mixer.water, mixer.compost, mixer.mother, mixer.runs()))
+    }
+
+    pub fn fertilizer_amount(&self, at: BlockPosition) -> Option<u16> {
+        self.mixing.vat(at).map(|vat| vat.mother)
+    }
+
+    pub fn fertilizer_surfaces(&self) -> impl Iterator<Item = (BlockPosition, f32)> + '_ {
+        self.mixing.vats().filter(|vat| vat.mother != 0).map(|vat| {
+            let fill = f32::from(vat.mother) / f32::from(crate::farmstead::mixing::VAT_CAPACITY);
+            (vat.at, (5.0 + 24.0 * fill) / 16.0)
+        })
+    }
+
     pub fn tank_surfaces(&self) -> impl Iterator<Item = (BlockPosition, f32)> + '_ {
         self.irrigation
             .tanks
@@ -2714,6 +2743,7 @@ impl Survival {
                 || self.stone_age_progress.seed_sources.is_empty())
             && self.rest.valid(tick)
             && self.field_heat.valid(world, tick)
+            && self.mixing.valid(world)
             && self.exposure.valid()
             && self
                 .grass_regrowth
@@ -3883,13 +3913,24 @@ impl Survival {
         } else {
             None
         };
-        let (block, state) = if let Some(parts) = timber_parts {
-            let controller = parts[0].position;
+        let vat_parts = if crate::farmstead::mixing::is_vat(state) {
+            Some(
+                crate::farmstead::mixing::vat_controller(world, block)
+                    .and_then(crate::farmstead::mixing::vat_edits)
+                    .ok_or("大木缸需要全部占位已加载")?,
+            )
+        } else {
+            None
+        };
+        let controller = timber_parts
+            .map(|parts| parts[0].position)
+            .or_else(|| vat_parts.map(|parts| parts[0].position));
+        let (block, state) = if let Some(controller) = controller {
             (
                 controller,
                 world
                     .block(controller)
-                    .expect("timber controller was checked"),
+                    .expect("equipment controller was checked"),
             )
         } else {
             (block, state)
@@ -4012,6 +4053,12 @@ impl Survival {
         if let Some(parts) = timber_parts {
             edits.push(parts[1]);
         }
+        if let Some(parts) = vat_parts {
+            edits.extend(parts[1..].iter().map(|part| BlockEdit {
+                position: part.position,
+                state: AIR,
+            }));
+        }
         let uprooted = offset(block, 1)
             .and_then(|above| world.block(above).map(|state| (above, state)))
             .filter(|&(_, state)| crate::is_wild_crop(state))
@@ -4133,6 +4180,7 @@ impl Survival {
         if crate::farmstead::dam::is_gate(state) {
             self.irrigation.remove_dam(block);
         }
+        produce.extend(self.mixing.teardown(block));
         if let Some(heater) = self.field_heat.remove(block) {
             if heater.reserve != 0 {
                 produce.push(Stack::new(Item::Charcoal, u16::from(heater.reserve)));
@@ -4651,6 +4699,46 @@ impl Survival {
             )
         {
             return self.reap_crops(slot, hit.block, ScytheCut::Sheaves, world, changed);
+        }
+        if state == crate::content::COMPOST_BIN {
+            let held = self.held(slot);
+            let bin = self
+                .mixing
+                .composter_mut(hit.block)
+                .ok_or("堆肥箱尚未安装")?;
+            if held.is_none() && bin.ready(tick) {
+                if self.inventory.deposit(Stack::new(Item::RawCompost, 1)) != 0 {
+                    return Err("背包没有空间取原肥");
+                }
+                bin.clear();
+                return Ok("已取出原肥");
+            }
+            if let Some(stack) = held.filter(|stack| bin.accepts(stack.item)) {
+                bin.add(stack, tick);
+                Stack::take_from(self.held_mut(slot), 1);
+                return Ok("已放入堆肥余料");
+            }
+            return Err(if bin.ready_at.is_some() {
+                "等待熟成后空手取用"
+            } else {
+                "用草纤维、叶片或适用作物备四份余料"
+            });
+        }
+        if crate::farmstead::mixing::mixer_facing(state).is_some() {
+            let held = self.held(slot);
+            let mixer = self.mixing.mixer_mut(hit.block).ok_or("搅拌机尚未安装")?;
+            if held.is_some_and(|stack| stack.item == Item::RawCompost)
+                && mixer.compost < crate::farmstead::mixing::COMPOST_RESERVE
+            {
+                mixer.compost += 1;
+                Stack::take_from(self.held_mut(slot), 1);
+                return Ok("已向搅拌机投原肥");
+            }
+            if held.is_none() {
+                mixer.start()?;
+                return Ok("已启动肥液工单");
+            }
+            return Err("放入原肥并空手开工");
         }
         if crate::farmstead::heat::is_heater(state) {
             use crate::{
@@ -5272,6 +5360,36 @@ impl Survival {
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(edits[0]);
         }
+        if held.item == Item::FertilizerVat {
+            use crate::farmstead::mixing::vat_edits;
+            if hit.face != [0, 1, 0] || !world.block(hit.block).is_some_and(is_solid) {
+                return Err("将肥液木缸放在实心顶面");
+            }
+            let at = offset(hit.block, 1).ok_or("大木缸超出建造范围")?;
+            let parts = vat_edits(at).ok_or("大木缸超出建造范围")?;
+            if parts[..4].iter().any(|part| {
+                !offset(part.position, -1)
+                    .and_then(|below| world.block(below))
+                    .is_some_and(is_solid)
+            }) || parts.iter().any(|&edit| {
+                !world
+                    .block(edit.position)
+                    .is_some_and(|state| state == AIR || replaceable_vegetation(state))
+                    || !world.accepts_terrain_edit(edit)
+                    || player.overlaps(edit.position)
+                    || self
+                        .wildlife
+                        .animals()
+                        .iter()
+                        .any(|animal| animal.cell_at(tick) == edit.position)
+            }) {
+                return Err("大木缸需要两宽两深、两格高的净空");
+            }
+            self.rules.apply(world, changed, &parts);
+            self.mixing.place(at, parts[0].state);
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok(parts[0]);
+        }
         if held.item == Item::WoodTimberMachine {
             let at = hit
                 .block
@@ -5564,7 +5682,7 @@ impl Survival {
             }
         } else if matches!(
             held.item,
-            Item::WoodenDamGate | Item::WoodenWaterJunction | Item::FieldHeater
+            Item::WoodenDamGate | Item::WoodenWaterJunction | Item::FieldHeater | Item::WaterMixer
         ) {
             held.block().expect("rotatable water fitting")
                 + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
@@ -5823,6 +5941,12 @@ impl Survival {
         match state {
             FURNACE => self.insert_furnace(Furnace::new(position, false)),
             crate::content::WOODEN_WATER_TANK => self.irrigation.place_tank(position),
+            state
+                if state == crate::content::COMPOST_BIN
+                    || crate::farmstead::mixing::mixer_facing(state).is_some() =>
+            {
+                self.mixing.place(position, state);
+            }
             state if crate::farmstead::heat::is_heater(state) => self.field_heat.place(position),
             state if crate::farmstead::dam::is_gate(state) => {
                 self.irrigation.dams.insert(position);
@@ -6780,7 +6904,9 @@ impl Survival {
         self.statuses
             .retain(|_, expires| expires.is_none_or(|deadline| deadline > next_tick));
         if next_tick.is_multiple_of(20) {
-            let delivery = self.irrigation.pulse(world, &mut self.troughs);
+            let delivery = self
+                .irrigation
+                .pulse(world, &mut self.troughs, &mut self.mixing);
             let progress = &mut self.stone_age_progress;
             if let Some(soil) = delivery.field {
                 progress.first_sprinkler_delivery.get_or_insert(soil);
@@ -6900,6 +7026,15 @@ impl Survival {
             hopper_moves,
             ..Default::default()
         };
+        if let Some(vat) = self.mixing.tick(
+            world,
+            &self.irrigation.buckets,
+            &self.irrigation.routed_wheels,
+        ) {
+            self.stone_age_progress
+                .first_fertilizer_vat
+                .get_or_insert(vat);
+        }
         let expired_heaters = self.field_heat.refresh(tick, world);
         if !expired_heaters.is_empty() {
             self.rules.apply(world, changed, &expired_heaters);
@@ -7372,6 +7507,9 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         }
         state if crate::farmstead::dam::is_gate(state) => Item::WoodenDamGate,
         crate::content::WOODEN_WATER_TANK => Item::WoodenWaterTank,
+        crate::content::COMPOST_BIN => Item::CompostBin,
+        state if crate::farmstead::mixing::mixer_facing(state).is_some() => Item::WaterMixer,
+        state if crate::farmstead::mixing::is_vat(state) => Item::FertilizerVat,
         state if crate::farmstead::heat::is_heater(state) => Item::FieldHeater,
         crate::content::WOODEN_FLUME..=crate::content::WOODEN_FLUME_WEST => Item::WoodenFlume,
         crate::content::WOODEN_WATER_PIPE..=crate::content::WOODEN_WATER_PIPE_Y => {

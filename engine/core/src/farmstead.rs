@@ -13,6 +13,7 @@ pub mod heat;
 mod hydraulics;
 pub(crate) mod irrigation;
 pub use irrigation::FlowReading;
+pub mod mixing;
 pub mod timber;
 
 pub static WATERWHEEL: MultiblockDefinition<8> = MultiblockDefinition {
@@ -277,6 +278,10 @@ fn load_axis(state: BlockState) -> Option<HorizontalFacing> {
         state if crate::content::is_advanced_workbench(state) => {
             Some(HorizontalFacing::ALL[((state - ADVANCED_WORKBENCH) % 2) as usize])
         }
+        state if mixing::mixer_facing(state).is_some() => {
+            let facing = mixing::mixer_facing(state).expect("mixer state has a facing");
+            Some(HorizontalFacing::ALL[facing as usize % 2])
+        }
         state if timber::is_controller(state) => {
             Some(HorizontalFacing::ALL[((state - WOOD_TIMBER_MACHINE) % 2) as usize])
         }
@@ -376,6 +381,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     timber::guide_structure(entries);
     dam::guide_entries(entries);
     heat::guide(entries);
+    mixing::guide(entries);
     irrigation::guide_entries(entries);
 }
 

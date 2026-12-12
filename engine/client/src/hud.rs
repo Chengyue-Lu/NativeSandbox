@@ -3444,6 +3444,15 @@ impl Canvas {
             _ => {}
         }
         let height = engine_core::content::vertical_bounds(state)[1];
+        if state == engine_core::content::FERTILIZER_VAT {
+            self.custom_block_icon(
+                [x, y, size],
+                crate::mesh::fertilizer_vat_item_model,
+                1.0,
+                &BOUND_ICONS[state as usize],
+            );
+            return;
+        }
         if state == engine_core::content::WOOD_TIMBER_MACHINE {
             self.custom_block_icon(
                 [x, y, size],

@@ -394,10 +394,10 @@ pub(super) const GROUPS: &[Group] = &[
                 id: NodeId::Fertilizer,
                 title: "拌第一缸肥液",
                 condition: "用原肥和配方用水得到一缸母液。",
-                steps: "用植物余料、麸皮、油饼或圈肥备原肥。搅拌时选肥料配方，用独立的大木缸接出液。",
+                steps: "往堆肥箱投入四份植物余料。取原肥交给搅拌机，接好清水和短轴后空手开工。用肥液木缸接出液。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::WoodenWaterTank],
+                proof: Proof::MotherLiquid,
+                items: &[Item::CompostBin, Item::WaterMixer, Item::FertilizerVat],
             },
             Card {
                 id: NodeId::Dose,

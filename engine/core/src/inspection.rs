@@ -314,6 +314,36 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             _ => {}
         }
     }
+    if let Some((filled, remaining)) = mode.and_then(|mode| mode.compost_status(at, game.tick())) {
+        match remaining {
+            None => view.text(format!("已投 {} / 4 份", filled)),
+            Some(0) => view.text("原肥已熟成，空手取用"),
+            Some(ticks) => {
+                view.details.push(InspectionDetail::Duration {
+                    label: "熟成余时",
+                    seconds: ticks.div_ceil(20) as u16,
+                });
+            }
+        }
+    }
+    if let Some((water, compost, output, running)) = mode.and_then(|mode| mode.mixer_status(at)) {
+        view.text(if running {
+            "肥液工单进行中"
+        } else {
+            "投原肥后空手开工"
+        });
+        if expanded {
+            view.text(format!("清水 {water}　原肥 {compost}　待排母液 {output}"));
+        }
+    }
+    if let Some(root) = crate::farmstead::mixing::vat_controller(game.world(), at)
+        && let Some(amount) = mode.and_then(|mode| mode.fertilizer_amount(root))
+    {
+        view.text(format!(
+            "母液 {amount} / {}",
+            crate::farmstead::mixing::VAT_CAPACITY
+        ));
+    }
     if let Some((water, capacity, supplied)) = mode.and_then(|mode| mode.irrigation_tank(at)) {
         view.details.push(InspectionDetail::Ratio {
             label: "水箱水量",

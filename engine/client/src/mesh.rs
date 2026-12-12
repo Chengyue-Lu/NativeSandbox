@@ -55,6 +55,7 @@ impl Voxel for Cell {
                 | content::WOODEN_WATERWHEEL..=content::WOOD_TIMBER_MACHINE_PART_WEST
                 | content::WIDE_WATER_PIPE..=content::WOODEN_DAM_GATE_WEST
                 | content::FIELD_HEATER..=content::FIELD_HEATER_LAST
+                | content::COMPOST_BIN..=content::FERTILIZER_VAT_LAST
                 | content::WATER_THRESHER..=content::WATER_THRESHER_Z
                 | content::LARGE_KILN_CORE..=content::LARGE_KILN_CORE_LAST
                 | FIRE
@@ -1397,6 +1398,9 @@ fn add_special_geometry(
                             static DAM_GATE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static FIELD_HEATER: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static FIELD_HEATER_LIT: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static MIXER: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static COMPOST_BIN: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static VAT: OnceLock<Vec<Vertex>> = OnceLock::new();
                             let state = content::oriented_farm_model(block).unwrap();
                             let cache = match state {
                                 content::GRAIN_CABINET => &CABINET,
@@ -1419,6 +1423,9 @@ fn add_special_geometry(
                                 content::WOODEN_DAM_GATE => &DAM_GATE,
                                 content::FIELD_HEATER => &FIELD_HEATER,
                                 content::FIELD_HEATER_LIT => &FIELD_HEATER_LIT,
+                                content::WATER_MIXER => &MIXER,
+                                content::COMPOST_BIN => &COMPOST_BIN,
+                                content::FERTILIZER_VAT => &VAT,
                                 _ => &BENCH,
                             };
                             let model = cache.get_or_init(|| {
@@ -3411,6 +3418,30 @@ pub(crate) fn farm_water(
         }));
     };
     let water_tile = surface_layer(content::SPRING, [0, 1, 0], true);
+    for (vat, y) in mode.fertilizer_surfaces() {
+        if let Some(base) = visible(vat, 56.0) {
+            let outline = [
+                [8.0, 4.05],
+                [24.0, 4.05],
+                [27.95, 8.0],
+                [27.95, 24.0],
+                [24.0, 27.95],
+                [8.0, 27.95],
+                [4.05, 24.0],
+                [4.05, 8.0],
+            ]
+            .map(|[x, z]| base + Vec3::new(x / 16.0, y, z / 16.0));
+            let center = base + Vec3::new(1.0, y, 1.0);
+            let luminance = light((base + Vec3::new(1.0, 2.0, 1.0)).to_array());
+            for i in (0..8).step_by(2) {
+                quad(
+                    [center, outline[(i + 2) % 8], outline[i + 1], outline[i]],
+                    [luminance * 0.50, luminance * 0.47, luminance * 0.24, 0.91],
+                    water_tile,
+                );
+            }
+        }
+    }
     let lo = 4.05 / 16.0;
     let hi = 11.95 / 16.0;
     for (tank, y) in mode.tank_surfaces() {
@@ -3514,6 +3545,18 @@ pub(crate) fn farm_water(
             );
         }
     }
+}
+
+pub(crate) fn fertilizer_vat_item_model() -> &'static [Vertex] {
+    static MODEL: OnceLock<Vec<Vertex>> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        let mut vertices = vessel_geometry(visual_str!("models/t1/fertilizer_vat/item.json"));
+        let layer = crate::materials::face_layer(content::FERTILIZER_VAT, 0);
+        for vertex in &mut vertices {
+            vertex.layer = layer;
+        }
+        vertices
+    })
 }
 
 pub(crate) fn timber_item_model() -> &'static [Vertex] {

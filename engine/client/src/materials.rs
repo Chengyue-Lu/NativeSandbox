@@ -154,6 +154,7 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::CrudeStoneTool, "crude_stone_tool", [0; 3]),
     (Item::StoneKnife, "stone_knife", [0; 3]),
     (Item::StoneScythe, "stone_scythe", [88, 86, 80]),
+    (Item::RawCompost, "raw_compost", [95, 63, 32]),
     (Item::WoodenWheelHub, "wooden_wheel_hub", [117, 80, 47]),
     (Item::WoodenDamKit, "wooden_dam_kit", [133, 102, 67]),
     (Item::ButcherKnife, "butcher_knife", [164, 164, 154]),
@@ -552,6 +553,8 @@ pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
         engine_core::content::STONE_STOVE
     } else if engine_core::kitchen::is_kitchen(state) {
         engine_core::content::KITCHEN_TABLE
+    } else if engine_core::farmstead::mixing::is_vat(state) {
+        engine_core::content::FERTILIZER_VAT
     } else {
         engine_core::content::oriented_farm_model(state).unwrap_or(state)
     };
