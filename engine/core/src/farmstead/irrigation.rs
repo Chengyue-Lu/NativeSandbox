@@ -75,6 +75,7 @@ enum OutletKind {
     Sprinkler,
     Trough,
     Mixer,
+    Mill,
     MotherVat,
 }
 
@@ -92,6 +93,8 @@ pub(crate) struct Delivery {
     pub trough: Option<BlockPosition>,
     pub tailwater: Option<BlockPosition>,
     pub fertilized: Option<BlockPosition>,
+    pub mill_water: BTreeMap<BlockPosition, u16>,
+    mill_requests: BTreeMap<BlockPosition, u16>,
     fertilizer: BTreeMap<(BlockPosition, BlockPosition), BlockPosition>,
 }
 
@@ -224,19 +227,44 @@ impl Irrigation {
             })
     }
 
+    pub(crate) fn reset_after_world_restore(&mut self) {
+        // A rebuilt world's pipe revision is a new counter, not the old graph's generation.
+        self.circuits.clear();
+        self.reset_readings();
+        for tank in &mut self.tanks {
+            tank.supplied = false;
+        }
+    }
+
+    fn reset_readings(&mut self) {
+        self.outlets.clear();
+        self.irrigated.clear();
+        self.dam_readings.clear();
+        self.flow_readings.clear();
+        self.routed_wheels.clear();
+    }
+
+    #[cfg(test)]
     pub fn pulse(
         &mut self,
         world: &World<DenseSection>,
         troughs: &mut Troughs,
         mixes: &mut Mixing,
     ) -> Delivery {
-        self.outlets.clear();
-        self.irrigated.clear();
-        self.dam_readings.clear();
-        self.flow_readings.clear();
-        self.routed_wheels.clear();
+        self.pulse_mills(world, troughs, mixes, BTreeMap::new())
+    }
+
+    pub(crate) fn pulse_mills(
+        &mut self,
+        world: &World<DenseSection>,
+        troughs: &mut Troughs,
+        mixes: &mut Mixing,
+        mill_requests: BTreeMap<BlockPosition, u16>,
+    ) -> Delivery {
+        self.reset_readings();
         let mut delivered = Delivery {
             fertilizer: self.fertilizer_routes(world, mixes),
+            mill_requests,
             ..Default::default()
         };
 
@@ -328,6 +356,10 @@ impl Irrigation {
             nodes[index].demand = match terminal.kind {
                 OutletKind::MotherVat => 0,
                 OutletKind::Mixer => u32::from(mixes.water_request(terminal.position)),
+                OutletKind::Mill => delivered
+                    .mill_requests
+                    .get(&terminal.position)
+                    .map_or(0, |&need| u32::from(need)),
                 OutletKind::Sprinkler => {
                     let footprint: Vec<_> = coverage(world, terminal.position).collect();
                     let soils: Vec<_> = footprint
@@ -390,6 +422,16 @@ impl Irrigation {
                 OutletKind::MotherVat => {}
                 OutletKind::Mixer => {
                     result.consumed += mixes.add_water(terminal.position, reading.received as u16);
+                }
+                OutletKind::Mill => {
+                    let need = delivered
+                        .mill_requests
+                        .get_mut(&terminal.position)
+                        .expect("mill allocation requires an active request");
+                    let received = (*need).min(reading.received as u16);
+                    *need -= received;
+                    *delivered.mill_water.entry(terminal.position).or_default() += received;
+                    result.consumed += received;
                 }
                 OutletKind::Trough => {
                     let stock = troughs
@@ -573,6 +615,7 @@ pub(crate) fn is_network_cell(state: BlockState) -> bool {
         state,
         WATER_TROUGH | WOODEN_WATER_TANK..=WOODEN_SPRINKLER_WEST | WIDE_WATER_PIPE..=WOODEN_WATER_JUNCTION_WEST
     ) || super::is_waterwheel(state)
+        || crate::content::is_water_mill(state)
         || is_gate(state)
         || mixing::mixer_facing(state).is_some()
         || mixing::is_vat(state)
@@ -662,6 +705,8 @@ fn has_port(state: BlockState, direction: [i32; 3]) -> bool {
     match state {
         WOODEN_WATER_TANK => true,
         WATER_TROUGH => direction[1] == 0,
+        crate::content::WATER_MILL => direction == [0, 0, 1],
+        crate::content::WATER_MILL_Z => direction == [-1, 0, 0],
         crate::content::FERTILIZER_VAT => direction == [0, 0, -1],
         state if mixing::mixer_facing(state).is_some() => {
             mixing::mixer_facing(state).is_some_and(|facing| direction == facing.rotate([0, 0, 1]))
@@ -802,6 +847,7 @@ fn network(
             WATER_TROUGH => Some(OutletKind::Trough),
             crate::content::FERTILIZER_VAT => Some(OutletKind::MotherVat),
             state if mixing::mixer_facing(state).is_some() => Some(OutletKind::Mixer),
+            state if crate::content::is_water_mill(state) => Some(OutletKind::Mill),
             WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => Some(OutletKind::Sprinkler),
             _ => None,
         }

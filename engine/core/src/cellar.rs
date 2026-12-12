@@ -259,7 +259,8 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
 }
 
 pub(crate) fn stores(item: Item) -> bool {
-    crate::nutrition::profile(item).is_some_and(|meal| meal.food > 0) || item == Item::Egg
+    crate::nutrition::profile(item).is_some_and(|meal| meal.food > 0)
+        || matches!(item, Item::Egg | Item::SoySlurry | Item::PotatoSlurry)
 }
 
 #[cfg(test)]

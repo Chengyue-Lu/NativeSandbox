@@ -192,6 +192,9 @@ pub(crate) fn stores(item: Item) -> bool {
         || matches!(
             item,
             Item::CoarseFlour
+                | Item::FineFlour
+                | Item::SoySlurry
+                | Item::PotatoSlurry
                 | Item::Bowl
                 | Item::Cup
                 | Item::CeramicPot

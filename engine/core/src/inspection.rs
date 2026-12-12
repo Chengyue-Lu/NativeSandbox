@@ -527,6 +527,17 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             },
         );
     }
+    if content::is_water_mill(state)
+        && let Some(work) = mode.and_then(|mode| mode.workbench(at))
+        && work.remaining != 0
+        && let Some(has_water) = work.wet_mill_has_water()
+    {
+        view.text(if has_water {
+            "湿磨工艺水已入机"
+        } else {
+            "等待湿磨工艺水"
+        });
+    }
     if crate::farmstead::is_waterwheel(state) {
         match crate::farmstead::Waterwheel::from_part(game.world(), at, state) {
             Some(wheel) if wheel.driven(game.world()) => view.text("流水正在驱动水轮"),

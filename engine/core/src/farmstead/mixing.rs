@@ -130,6 +130,9 @@ const COMPOSTABLES: &[Item] = &[
     Item::Cabbage,
     Item::Carrot,
     Item::Bean,
+    Item::WheatBran,
+    Item::SoyPulp,
+    Item::PotatoPulp,
 ];
 
 fn compost_input(item: Item) -> bool {

@@ -947,7 +947,9 @@ impl PackLayout {
             let (grid_left, grid_top, result_left) = match station {
                 CraftingStation::Player => (196, 36, 308),
                 CraftingStation::BreedingTable(_) => (188, 48, 307),
-                CraftingStation::Loom(_) | CraftingStation::WoodenPress(_, _) => (130, 56, 260),
+                CraftingStation::Loom(_)
+                | CraftingStation::WoodenPress(_, _)
+                | CraftingStation::WaterMill(_) => (130, 56, 260),
                 CraftingStation::Table(_)
                 | CraftingStation::AdvancedTable(_)
                 | CraftingStation::Kitchen(_) => {
@@ -971,6 +973,7 @@ impl PackLayout {
                         CraftingStation::BreedingTable(_)
                             | CraftingStation::Loom(_)
                             | CraftingStation::WoodenPress(_, _)
+                            | CraftingStation::WaterMill(_)
                     ) =>
                 {
                     (result_left, grid_top)
@@ -4294,6 +4297,7 @@ impl Canvas {
                 CraftingStation::Loom(_) => Some("木织机"),
                 CraftingStation::WoodenPress(_, false) => Some("木榨"),
                 CraftingStation::WoodenPress(_, true) => Some("木榨 · 已装滤布"),
+                CraftingStation::WaterMill(_) => Some("水力石磨"),
                 _ => None,
             };
             if let Some(title) = grid_title {

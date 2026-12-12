@@ -150,7 +150,7 @@ impl CraftingStation {
     pub fn has_grid_slot(self, index: usize) -> bool {
         if matches!(
             self,
-            Self::BreedingTable(_) | Self::Loom(_) | Self::WoodenPress(_, _)
+            Self::BreedingTable(_) | Self::Loom(_) | Self::WoodenPress(_, _) | Self::WaterMill(_)
         ) {
             index < 2
         } else {
@@ -160,11 +160,12 @@ impl CraftingStation {
 
     pub fn edge(self) -> usize {
         match self {
-            Self::Mortar(_)
-            | Self::WaterMill(_)
-            | Self::TimberMachine(_)
-            | Self::WaterThresher(_) => 1,
-            Self::Player | Self::BreedingTable(_) | Self::Loom(_) | Self::WoodenPress(_, _) => 2,
+            Self::Mortar(_) | Self::TimberMachine(_) | Self::WaterThresher(_) => 1,
+            Self::Player
+            | Self::BreedingTable(_)
+            | Self::Loom(_)
+            | Self::WoodenPress(_, _)
+            | Self::WaterMill(_) => 2,
             Self::Table(_) | Self::AdvancedTable(_) | Self::FarmTable(_) | Self::Kitchen(_) => 3,
             Self::Chest(_)
             | Self::WoodenBox(_)
@@ -278,6 +279,8 @@ pub struct BenchWork {
     pub elapsed: u16,
     #[serde(default, skip_serializing_if = "zero_drive")]
     power_remainder: u8,
+    #[serde(default, skip_serializing_if = "no_mill_water_credit")]
+    mill_water_credit: u16,
     #[serde(default, alias = "empty_cups")]
     byproduct_count: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -318,6 +321,13 @@ const BRICK_CLAY: [crate::guide::Ingredient; crate::brickwork::BrickKind::CLAY_P
 
 const HAND_THRESH_TICKS: u16 = 100;
 const POWERED_THRESH_TICKS: u16 = 40;
+const WET_MILL_TICKS: u16 = 160;
+const MILL_TICKS_PER_WATER: u16 = 10;
+const MILL_WATER_BUFFER_TICKS: u16 = 20;
+
+fn no_mill_water_credit(credit: &u16) -> bool {
+    *credit == 0
+}
 
 pub(crate) fn work_ticks(item: Item) -> u16 {
     match item {
@@ -333,7 +343,8 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::Seeds | Item::SeedBag => 40,
         Item::Cup | Item::Bowl => 80,
         Item::WetAdobe | Item::WetBrick | Item::BrickMud => 80,
-        Item::BrickMold => 120,
+        Item::BrickMold | Item::FineFlour => 120,
+        Item::SoySlurry | Item::PotatoSlurry => WET_MILL_TICKS,
         Item::KitchenTable => 100,
         Item::WorkshopShelter => 120,
         Item::WetJar => 100,
@@ -427,6 +438,7 @@ impl BenchWork {
             completed: 0,
             elapsed: 0,
             power_remainder: 0,
+            mill_water_credit: 0,
             byproduct_count: 0,
             cup_return,
             farm: false,
@@ -444,13 +456,65 @@ impl BenchWork {
         })
     }
 
-    pub(crate) fn tick_powered(&mut self, drive: u8) {
+    pub(crate) fn tick_powered(&mut self, drive: u8, food: &mut FoodBook) {
         let rated = crate::farmstead::RATED_WHEEL_FLOW;
         self.power_remainder += drive.min(rated);
         if self.power_remainder >= rated {
             self.power_remainder -= rated;
-            self.tick();
+            self.tick_with_food(food);
         }
+    }
+
+    fn wet_mill(&self) -> bool {
+        self.water_mill && matches!(self.result.item, Item::SoySlurry | Item::PotatoSlurry)
+    }
+
+    fn remaining_wet_ticks(&self) -> u32 {
+        (u32::from(self.remaining) * u32::from(self.duration()))
+            .saturating_sub(u32::from(self.elapsed))
+    }
+
+    pub(crate) fn mill_water_request(&self, food: &FoodBook) -> u16 {
+        if !self.wet_mill() || !self.has_output_room() || !self.inputs_fresh(food) {
+            return 0;
+        }
+        let room = MILL_WATER_BUFFER_TICKS.saturating_sub(self.mill_water_credit);
+        let unpaid = self
+            .remaining_wet_ticks()
+            .saturating_sub(u32::from(self.mill_water_credit));
+        (unpaid.min(u32::from(room)) / u32::from(MILL_TICKS_PER_WATER)) as u16
+    }
+
+    pub(crate) fn receive_mill_water(&mut self, amount: u16, food: &FoodBook) {
+        debug_assert!(amount <= self.mill_water_request(food));
+        self.mill_water_credit += amount * MILL_TICKS_PER_WATER;
+    }
+
+    pub(crate) fn wet_mill_has_water(&self) -> Option<bool> {
+        self.wet_mill().then_some(self.mill_water_credit != 0)
+    }
+
+    fn inputs_fresh(&self, book: &FoodBook) -> bool {
+        self.inputs
+            .grid()
+            .iter()
+            .flatten()
+            .all(|&stack| book.fresh_enough(stack))
+    }
+
+    fn has_output_room(&self) -> bool {
+        self.remaining != 0
+            && !self.retired_recipe()
+            && self.output.is_none_or(|out| {
+                out.can_merge(self.result) && out.count + self.result.count <= out.item.capacity()
+            })
+            && self.secondary().is_none_or(|stack| {
+                let count = self.byproduct_count.saturating_add(stack.count);
+                count <= stack.item.capacity()
+                    && self.thresh_result.is_none_or(|[_, straw]| {
+                        count / stack.count * straw.count <= straw.item.capacity()
+                    })
+            })
     }
 
     pub fn tick(&mut self) {
@@ -462,44 +526,35 @@ impl BenchWork {
     }
 
     fn advance(&mut self, food: Option<&mut FoodBook>) {
-        if self.remaining == 0 || self.retired_recipe() {
+        if self.wet_mill_has_water() == Some(false)
+            || !self.has_output_room()
+            || food.as_ref().is_some_and(|book| !self.inputs_fresh(book))
+        {
             return;
         }
-        if food.as_ref().is_some_and(|book| {
-            self.inputs
-                .grid()
-                .iter()
-                .flatten()
-                .any(|&stack| !book.fresh_enough(stack))
-        }) {
-            return;
-        }
-        let mut tray = [self.output];
-        let secondary = self.secondary();
-        if self.output.is_some_and(|out| {
-            !out.can_merge(self.result) || out.count + self.result.count > out.item.capacity()
-        }) || secondary.is_some_and(|stack| {
-            let count = self.byproduct_count.saturating_add(stack.count);
-            count > stack.item.capacity()
-                || self.thresh_result.is_some_and(|[_, straw]| {
-                    count / stack.count * straw.count > straw.item.capacity()
-                })
-        }) {
-            return;
+        if self.wet_mill() {
+            self.mill_water_credit -= 1;
         }
         self.elapsed += 1;
         if self.elapsed == self.duration() {
-            self.inputs.consume(self.result.item);
+            let mut tray = [self.output];
             if let Some(food) = food {
+                let result = if self.wet_mill() {
+                    let input = self.inputs.grid()[0].expect("wet milling reserves its raw input");
+                    food.prepare_raw(input, self.result)
+                } else {
+                    self.result
+                };
                 let storage = self.position.map_or(Storage::Carried, Storage::Air);
-                food.deposit_into(&mut tray, self.result, storage);
+                food.deposit_into(&mut tray, result, storage);
             } else {
                 deposit_to(&mut tray, self.result);
             }
+            self.inputs.consume(self.result.item);
             self.output = tray[0];
             if let Some((_, count)) = &mut self.cup_return {
                 *count += 1;
-            } else if let Some(stack) = secondary {
+            } else if let Some(stack) = self.secondary() {
                 self.byproduct_count += stack.count;
             }
             self.remaining -= 1;
@@ -549,6 +604,7 @@ impl BenchWork {
     pub fn cancel(&mut self) -> impl Iterator<Item = Stack> + use<> {
         self.remaining = 0;
         self.elapsed = 0;
+        self.mill_water_credit = 0;
         self.inputs.take_inputs()
     }
 
@@ -805,6 +861,13 @@ impl BenchWork {
                 .output
                 .is_none_or(|stack| stack.valid() && stack.can_merge(self.result))
             && self.elapsed < self.duration()
+            && if self.wet_mill() {
+                self.mill_water_credit <= MILL_WATER_BUFFER_TICKS
+                    && u32::from(self.mill_water_credit) <= self.remaining_wet_ticks()
+                    && (self.elapsed + self.mill_water_credit).is_multiple_of(MILL_TICKS_PER_WATER)
+            } else {
+                self.mill_water_credit == 0
+            }
             && self.power_remainder < crate::farmstead::RATED_WHEEL_FLOW
             && (self.remaining == 0 || self.retired_recipe() || self.matches_saved_recipe())
     }
@@ -959,6 +1022,15 @@ const CANE_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
     ingredients: &[Ingredient::One(Item::SugarCane), Ingredient::One(Item::Cup)],
     output: Stack::new(Item::CaneJuiceCup, 1),
 };
+const MILLING_RECIPES: &[([Option<Item>; 2], Item)] = &[
+    ([Some(Item::Wheat), None], Item::CoarseFlour),
+    (
+        [Some(Item::CoarseFlour), Some(Item::FlourScreen)],
+        Item::FineFlour,
+    ),
+    ([Some(Item::Soybean), Some(Item::Bowl)], Item::SoySlurry),
+    ([Some(Item::Potato), Some(Item::Bowl)], Item::PotatoSlurry),
+];
 
 const T0_SHAPELESS: &[ShapelessRecipe] = {
     use Ingredient::One;
@@ -967,6 +1039,10 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
         ShapelessRecipe {
             ingredients: &[One(GrassFiber), One(GrassFiber)],
             output: Stack::new(GrassCord, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(SieveFrame), One(GrassFiber), One(GrassFiber)],
+            output: Stack::new(FlourScreen, 1),
         },
         ShapelessRecipe {
             ingredients: &[One(CottonBoll)],
@@ -1468,6 +1544,35 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             entry.note = note;
             entries.push(entry);
         }
+        for (input, output) in MILLING_RECIPES {
+            let mut cells = [None; 9];
+            for (cell, ingredient) in cells.iter_mut().zip(input) {
+                *cell = ingredient.map(Ingredient::One);
+            }
+            let (title, note) = match output {
+                Item::FineFlour => (
+                    "筛细粉和麸皮",
+                    "将粗粉放进原料格，筛框放在右格。两种产物一起领出，每批耗一点筛框耐久。",
+                ),
+                Item::SoySlurry | Item::PotatoSlurry => (
+                    "加水湿磨",
+                    "原料和空木碗分别放进左右格。短轴传动，背面的独立水口接管。取浆时一并领取湿渣。",
+                ),
+                _ => (
+                    "Watermill wheat",
+                    "短轴要接到石磨的轴端，每批麦粒产出一份粗粉。",
+                ),
+            };
+            let mut entry = guide::grid_entry(
+                title,
+                Grid { cells, edge: 2 },
+                Stack::new(*output, 1),
+                Some(Item::WaterMill),
+                Some(work_ticks(*output)),
+            );
+            entry.note = note;
+            entries.push(entry);
+        }
         use guide::{Method::Processing, Part, Role::*};
         let mut filtered = Entry::from_rule(
             Processing,
@@ -1486,15 +1591,6 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             "对空闲木榨安装滤布，再投入甘蔗茎段和空杯。产物同时领出，布可拆回反复使用。";
         filtered.ticks = Some(work_ticks(Item::CaneJuiceCup));
         entries.push(filtered);
-        let mut cells = [None; 9];
-        cells[0] = Some(Ingredient::One(Item::Wheat));
-        entries.push(guide::grid_entry(
-            "Watermill wheat",
-            Grid { cells, edge: 1 },
-            Stack::new(Item::CoarseFlour, 1),
-            Some(Item::WaterMill),
-            Some(work_ticks(Item::CoarseFlour)),
-        ));
         let mut cells = [None; 9];
         cells[0] = Some(Ingredient::One(Item::WheatSheaf));
         let [grain, seeds, straw] = Stack::new(Item::WheatSheaf, 1).thresh_sheaf().unwrap();
@@ -1744,10 +1840,13 @@ impl CraftingInventory {
             return self.thresh_product().map(|[grain, ..]| grain);
         }
         if matches!(station, CraftingStation::WaterMill(_)) {
-            return (self.stone_age
-                && self.grid[0].is_some_and(|stack| stack.item == Item::Wheat)
-                && self.grid[1..].iter().all(Option::is_none))
-            .then_some(Stack::new(Item::CoarseFlour, 1));
+            if !self.stone_age || self.grid[2..].iter().any(Option::is_some) {
+                return None;
+            }
+            let input = [self.grid[0], self.grid[1]].map(|slot| slot.map(|stack| stack.item));
+            return MILLING_RECIPES.iter().find_map(|&(pattern, output)| {
+                (input == pattern).then_some(Stack::new(output, 1))
+            });
         }
         if matches!(station, CraftingStation::Kitchen(_)) {
             let occupied = self.grid.iter().enumerate().fold(0, |mask, (index, slot)| {
@@ -2470,12 +2569,16 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
             | (Item::FiberPaper, Item::StoneHammer)
             | (Item::CottonThread, Item::HandSpindle)
             | (Item::FilterCloth, Item::StoneKnife)
+            | (Item::FineFlour, Item::FlourScreen)
     )
 }
 
 pub(crate) fn recipe_byproduct(output: Stack) -> Option<Item> {
     match output.item {
         Item::WetAdobe | Item::BrickMud | Item::FiberPaper => Some(Item::Cup),
+        Item::FineFlour => Some(Item::WheatBran),
+        Item::SoySlurry => Some(Item::SoyPulp),
+        Item::PotatoSlurry => Some(Item::PotatoPulp),
         Item::StrippedLog | Item::StrippedBirchLog => Some(Item::Bark),
         Item::Seeds
             if output

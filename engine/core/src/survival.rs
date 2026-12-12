@@ -642,6 +642,10 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_timber_product: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_sifted_flour: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_wet_mill: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_sprinkler_delivery: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_scythe_harvest: Option<BlockPosition>,
@@ -2359,6 +2363,18 @@ impl Survival {
                             .first_timber_product
                             .get_or_insert(at);
                     }
+                    if matches!(station, CraftingStation::WaterMill(_)) {
+                        let progress = &mut self.stone_age_progress;
+                        match stack.item {
+                            Item::FineFlour => {
+                                progress.first_sifted_flour.get_or_insert(at);
+                            }
+                            Item::SoySlurry | Item::PotatoSlurry => {
+                                progress.first_wet_mill.get_or_insert(at);
+                            }
+                            _ => {}
+                        }
+                    }
                     if stack.item == Item::CrudeStoneTool {
                         self.stone_age_progress.first_tool.get_or_insert(at);
                     }
@@ -3087,6 +3103,7 @@ impl Survival {
     }
 
     pub(crate) fn restore_farm_wheels(&mut self, wheels: Vec<crate::farmstead::Waterwheel>) {
+        self.irrigation.reset_after_world_restore();
         self.farm_wheels = wheels
             .into_iter()
             .map(crate::farmstead::WheelRotation::new)
@@ -8391,9 +8408,31 @@ impl Survival {
         self.statuses
             .retain(|_, expires| expires.is_none_or(|deadline| deadline > next_tick));
         if next_tick.is_multiple_of(20) {
-            let delivery = self
-                .irrigation
-                .pulse(world, &mut self.troughs, &mut self.mixing);
+            let mill_requests = self
+                .bench_work
+                .iter()
+                .filter_map(|work| {
+                    let at = work.position?;
+                    let amount = work.mill_water_request(&self.inventory.food);
+                    (amount != 0 && world.block(at).is_some_and(crate::content::is_water_mill))
+                        .then_some((at, amount))
+                })
+                .collect();
+            let mut delivery = self.irrigation.pulse_mills(
+                world,
+                &mut self.troughs,
+                &mut self.mixing,
+                mill_requests,
+            );
+            if !delivery.mill_water.is_empty() {
+                for work in &mut self.bench_work {
+                    if let Some(at) = work.position
+                        && let Some(amount) = delivery.mill_water.remove(&at)
+                    {
+                        work.receive_mill_water(amount, &self.inventory.food);
+                    }
+                }
+            }
             let progress = &mut self.stone_age_progress;
             if let Some(soil) = delivery.field {
                 progress.first_sprinkler_delivery.get_or_insert(soil);
@@ -8447,7 +8486,7 @@ impl Survival {
                 CraftingStation::WaterMill(at)
                 | CraftingStation::TimberMachine(at)
                 | CraftingStation::WaterThresher(at) => {
-                    work.tick_powered(power(at));
+                    work.tick_powered(power(at), &mut self.inventory.food);
                 }
                 CraftingStation::AdvancedTable(at) => {
                     work.tick_with_food(&mut self.inventory.food);
@@ -8462,7 +8501,7 @@ impl Survival {
                         )
                     });
                     if woodwork {
-                        work.tick_powered(power(at));
+                        work.tick_powered(power(at), &mut self.inventory.food);
                     }
                 }
                 _ => work.tick_with_food(&mut self.inventory.food),

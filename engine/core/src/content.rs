@@ -1711,6 +1711,13 @@ items! {
     StoneWaymarker => ("sandbox:stone_waymarker", Building),
     StoneMortar => ("sandbox:stone_mortar", Workstation),
     CoarseFlour => ("sandbox:coarse_flour", Material),
+    FlourScreen => ("sandbox:flour_screen", Tool),
+    FineFlour => ("sandbox:fine_flour", Material),
+    WheatBran => ("sandbox:wheat_bran", Material),
+    SoySlurry => ("sandbox:soy_slurry", Material),
+    PotatoSlurry => ("sandbox:potato_slurry", Material),
+    SoyPulp => ("sandbox:soy_pulp", Material),
+    PotatoPulp => ("sandbox:potato_pulp", Material),
     Flatbread => ("sandbox:flatbread", Food),
     EmergencyRation => ("sandbox:emergency_ration", Food),
     ButcherKnife => ("sandbox:butcher_knife", Tool),
@@ -2086,6 +2093,13 @@ impl Item {
             Self::StoneWaymarker => "Stone waymarker",
             Self::StoneMortar => "Stone mortar",
             Self::CoarseFlour => "Coarse flour",
+            Self::FlourScreen => "Flour screen",
+            Self::FineFlour => "Fine wheat flour",
+            Self::WheatBran => "Wheat bran",
+            Self::SoySlurry => "Bowl of soy slurry",
+            Self::PotatoSlurry => "Bowl of potato slurry",
+            Self::SoyPulp => "Soy pulp",
+            Self::PotatoPulp => "Potato pulp",
             Self::Flatbread => "Flatbread",
             Self::EmergencyRation => "应急口粮",
         }
@@ -2294,7 +2308,7 @@ impl Item {
 
     pub fn durability(self) -> Option<u16> {
         match self {
-            Self::Igniter => Some(64),
+            Self::Igniter | Self::FlourScreen => Some(64),
             Self::CrudeStoneTool => Some(24),
             Self::StoneKnife | Self::StoneFishingSpear | Self::StoneChisel => Some(32),
             Self::StoneHammer | Self::ButcherKnife | Self::HandSpindle => Some(48),
