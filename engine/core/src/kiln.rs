@@ -1780,6 +1780,8 @@ pub(crate) fn large_firing_guide(entries: &mut Vec<crate::guide::Entry>) {
     );
     use crate::guide::{Entry, Method, Part, Phase, Role};
     let quantity = u16::from(Chamber::Two.firing_capacity());
+    let tinder = Part::options(Role::Input, TINDER, 1);
+    let igniter = Part::options(Role::Tool, &[Item::FireDrill, Item::Igniter], 1);
     let mut paving = Entry::from_rule(
         Method::Processing,
         "烧制铺地砖",
@@ -1787,6 +1789,8 @@ pub(crate) fn large_firing_guide(entries: &mut Vec<crate::guide::Entry>) {
         vec![
             Part::one(Role::Station, Item::LargeKilnCore, 1),
             Part::one(Role::Input, Item::DryBrick, quantity),
+            tinder.clone(),
+            igniter.clone(),
             Part::options(Role::Fuel, KILN_WOOD, batch_fuel(Item::DryBrick, false)),
             Part::one(Role::Product, Item::PavingBrick, quantity),
         ],
@@ -1814,6 +1818,8 @@ pub(crate) fn large_firing_guide(entries: &mut Vec<crate::guide::Entry>) {
             vec![
                 Part::one(Role::Station, Item::LargeKilnCore, 1),
                 Part::one(Role::Input, charge, 1),
+                tinder.clone(),
+                igniter.clone(),
                 Part::one(Role::Fuel, Item::Charcoal, batch_fuel(charge, false)),
                 Part::one(Role::Product, output, 1),
             ],
@@ -1832,7 +1838,11 @@ pub(crate) fn large_firing_guide(entries: &mut Vec<crate::guide::Entry>) {
                 .push(Part::one(Role::Station, Item::WoodenBellows, 1));
             rule.parts
                 .push(Part::one(Role::Returned, Item::CastingCrucible, 1));
-            "装入一副带铜坩埚。接通短轴驱动的风箱，冷却后领出铜头和原坩埚。"
+            rule.parts.extend(
+                [Item::ShortAxle, Item::WoodenWaterwheel]
+                    .map(|item| Part::one(Role::Station, item, 1)),
+            );
+            "装入带铜坩埚、木炭和引火料。接通短轴驱动的风箱再点火，冷却后领出铜头和原坩埚。"
         } else {
             "把石灰岩单独装入大陶窑，用木炭煅成生石灰，冷却后再与杯水熟化。"
         };
@@ -1892,7 +1902,11 @@ fn firing_guide(
                     "Fire a vessel with charcoal"
                 },
                 Part::one(Fuel, Item::Charcoal, total_fuel),
-                "在已经定型并冷却的窑里装干坯。点火前一次装足木炭。",
+                if refractory {
+                    "高温砖用耐热干坯或手捏的未分型干坯，加木炭。普通配比干坯烧成普通砖。"
+                } else {
+                    "在定型冷却的窑内装入干器坯，点火前一次装足木炭。"
+                },
             )
         } else {
             (
@@ -1901,7 +1915,7 @@ fn firing_guide(
                 if total_fuel > WOOD_LOAD {
                     "在已经定型并冷却的窑里装干坯。装满燃料格后点火，燃烧时趁火未熄补足这炉的原木。"
                 } else {
-                    "在定型冷却的小窑中装砖坯，达到温档后累计保温。每块砖坯烧成一块砖。冷却后可取回未燃燃料。"
+                    "在定型冷却的小窑中装普通或未分型干坯，原木烧成普通砖。铺地干坯需另建大陶窑。"
                 },
             )
         };
@@ -1940,9 +1954,17 @@ fn firing_guide(
                 [Item::WoodenBellows, Item::ShortAxle, Item::WoodenWaterwheel]
                     .map(|item| Part::one(Station, item, 1)),
             );
-            "已有足量供风时，可使用长窑剩余装位。达到助燃温档才累计保温，掉出温档暂停。按实装量交付，冷却后取出。"
+            if refractory {
+                "长窑鼓风烧高温砖，放耐热或未分型干坯和木炭。供风不足、跌出温档后暂停保温。"
+            } else {
+                "长窑鼓风烧普通砖，放普通或未分型干坯和原木。供风不足、跌出温档后暂停保温。"
+            }
         } else if large && brick {
-            "自然通风可开炉，此处显示接长后未配风箱的最大批量。炉口可查本座窑的装量。少装按实量交付，冷却后取出。"
+            if refractory {
+                "高温砖用耐热干坯或未分型干坯，加木炭。接长后的自然通风上限见图，实际装量看窑口。"
+            } else {
+                "普通砖用普通干坯或未分型干坯，加原木。接长后的自然通风上限见图，实际装量看窑口。"
+            }
         } else {
             note
         };

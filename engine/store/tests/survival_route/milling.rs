@@ -271,4 +271,50 @@ fn milling_meters_real_water_preserves_partial_work_and_holds_both_outputs() {
     let mode = reopened.survival().unwrap();
     assert_eq!(mode.inventory().slots()[produce_slot], Some(potato_slurry));
     assert_eq!(mode.food_freshness(potato_slurry), Some(freshness));
+
+    let mut game = reopened;
+    for (item, amount) in [
+        (Item::StoneStove, 1),
+        (Item::CeramicPot, 1),
+        (Item::Log, 1),
+        (Item::Bark, 1),
+        (Item::FireDrill, 1),
+        (Item::WaterCup, 2),
+        (Item::Wheat, 1),
+        (Item::FishMeat, 1),
+    ] {
+        assert!(matches!(
+            give(&mut game, item, amount).as_slice(),
+            [Outcome::Control(Ok(_))]
+        ));
+    }
+    aim_at(&mut game, [4, 0, 5]);
+    let stove = slot(&game, Item::StoneStove);
+    action(&mut game, SurvivalAction::Place(stove), "Block placed");
+    let put = |game: &mut Game, item, expected| {
+        aim_at(game, [4, 1, 5]);
+        let index = slot(game, item);
+        action(game, SurvivalAction::Load(index), expected);
+    };
+    put(&mut game, Item::CeramicPot, "Cooking pot mounted");
+    put(&mut game, Item::Log, "Campfire fuel added");
+    put(&mut game, Item::Bark, "Campfire tinder added");
+    put(&mut game, Item::FireDrill, "Campfire lit");
+    for (slurry, ingredient, product) in [
+        (Item::SoySlurry, Item::Wheat, Item::SoyPorridge),
+        (Item::PotatoSlurry, Item::FishMeat, Item::FishStew),
+    ] {
+        put(&mut game, slurry, "生浆入锅，已返还木碗");
+        assert_eq!(count(&game, Item::Bowl), 1);
+        put(&mut game, ingredient, "Ingredient added to pot");
+        put(&mut game, Item::WaterCup, "Water poured into pot");
+        store.save(&game).unwrap();
+        game = store.load().unwrap().unwrap();
+        advance(&mut game, 720);
+        put(&mut game, Item::Bowl, "Meal served");
+        assert_eq!(count(&game, product), 1);
+        assert_eq!(count(&game, Item::Bowl), 0);
+    }
+    assert_eq!(count(&game, Item::SoyPulp), 1);
+    assert_eq!(count(&game, Item::PotatoPulp), 1);
 }

@@ -482,6 +482,7 @@ mod tests {
         assert_eq!(
             titles,
             [
+                "木提桶与水箱",
                 "Supply drinking water to a trough",
                 "Feed a tank from upstream",
                 "Lift water with buckets",
@@ -653,6 +654,24 @@ mod tests {
     }
 
     #[test]
+    fn farming_material_sources_and_kiln_requirements_match_the_worksite() {
+        let rules = entries(true, None);
+        assert!(rules.iter().any(|rule| rule.gets(Item::CoarseDirt)));
+        assert!(rules.iter().any(|rule| rule.uses(Item::StoneWaymarker)));
+        for product in [Item::Quicklime, Item::CopperToolTip, Item::PavingBrick] {
+            let rule = rules.iter().find(|rule| rule.gets(product)).unwrap();
+            assert!(rule.uses(Item::Bark) && rule.uses(Item::T0Leaf));
+            assert!(rule.uses(Item::FireDrill) && rule.uses(Item::Igniter));
+        }
+        let cheese = rules
+            .iter()
+            .find(|rule| rule.gets(Item::FreshCheese))
+            .unwrap();
+        assert!(cheese.uses(Item::MilkCup) && cheese.uses(Item::FilterCloth));
+        assert!(!cheese.uses(Item::Apple));
+    }
+
+    #[test]
     fn every_diagram_matches_the_live_grid_and_its_alternatives() {
         for stone_age in [false, true] {
             for recipe in workbench::guide_entries(stone_age) {
@@ -672,6 +691,7 @@ mod tests {
                     CraftingStation::WaterThresher(origin),
                     CraftingStation::SeedWinnower(origin),
                     CraftingStation::TimberMachine(origin),
+                    CraftingStation::Kitchen(origin),
                     CraftingStation::Loom(origin),
                     CraftingStation::WoodenPress(origin, false),
                     CraftingStation::WoodenPress(origin, true),
@@ -692,6 +712,9 @@ mod tests {
                         }
                         CraftingStation::SeedWinnower(_) => {
                             worksite.is_some_and(|part| part.items == [Item::SeedWinnower])
+                        }
+                        CraftingStation::Kitchen(_) => {
+                            worksite.is_some_and(|part| part.items == [Item::KitchenTable])
                         }
                         CraftingStation::TimberMachine(_) => {
                             worksite.is_some_and(|part| part.items == [Item::WoodTimberMachine])

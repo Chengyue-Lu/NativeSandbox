@@ -7,12 +7,14 @@ use crate::{
 };
 
 pub const CURD_SECONDS: u16 = 24;
+pub const REST_SECONDS: u16 = 30;
 pub const DRAIN_SECONDS: u16 = 12;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 enum Phase {
     Milk,
     Heating,
+    Resting,
     Curds,
     Draining,
     Ready,
@@ -22,6 +24,8 @@ enum Phase {
 pub(crate) struct Dairy {
     phase: Phase,
     food: Stack,
+    // A batch saved during the previous apple recipe can still finish or return its fruit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     fruit: Option<Stack>,
     elapsed: u16,
 }
@@ -45,8 +49,8 @@ impl Dairy {
         [Some(self.food), self.fruit].into_iter().flatten()
     }
 
-    pub(crate) fn active_drain(self) -> bool {
-        self.phase == Phase::Draining
+    pub(crate) fn advances_off_heat(self) -> bool {
+        matches!(self.phase, Phase::Resting | Phase::Draining)
     }
 
     pub(crate) fn fresh(self, book: &FoodBook) -> bool {
@@ -63,8 +67,9 @@ impl Dairy {
 
     pub(crate) fn label(self) -> &'static str {
         match self.phase {
-            Phase::Milk => "锅中牛奶，加入苹果",
-            Phase::Heating => "凝乳中",
+            Phase::Milk => "锅中牛奶，点火温热",
+            Phase::Heating => "牛奶加热中",
+            Phase::Resting => "静置凝乳中，可熄火",
             Phase::Curds => "凝乳成型，装滤布",
             Phase::Draining => "滤布沥水中",
             Phase::Ready => "鲜奶酪已成，用空手取出",
@@ -73,7 +78,8 @@ impl Dairy {
 
     pub(crate) fn progress(self, lit: bool, interpolation: f32) -> Option<f32> {
         let (total, advances) = match self.phase {
-            Phase::Heating => (CURD_SECONDS, lit),
+            Phase::Milk | Phase::Heating => (CURD_SECONDS, lit),
+            Phase::Resting => (REST_SECONDS, true),
             Phase::Draining => (DRAIN_SECONDS, true),
             _ => return None,
         };
@@ -90,43 +96,51 @@ impl Dairy {
             && self.food.count == 1
             && self.food.item
                 == match self.phase {
-                    Phase::Milk | Phase::Heating => Item::MilkCup,
+                    Phase::Milk | Phase::Heating | Phase::Resting => Item::MilkCup,
                     _ => Item::FreshCheese,
                 }
-            && self.fruit.is_some() == (self.phase == Phase::Heating)
+            && (self.fruit.is_none() || self.phase == Phase::Heating)
             && self
                 .fruit
                 .is_none_or(|fruit| fruit.item == Item::Apple && fruit.count == 1 && fruit.valid())
             && match self.phase {
                 Phase::Heating => self.elapsed < CURD_SECONDS,
+                Phase::Resting => self.elapsed < REST_SECONDS,
                 Phase::Draining => self.elapsed < DRAIN_SECONDS,
                 _ => self.elapsed == 0,
             }
     }
 
-    pub(crate) fn heat(&mut self) -> bool {
-        if self.phase != Phase::Heating {
-            return false;
+    pub(crate) fn heat(&mut self) {
+        if !matches!(self.phase, Phase::Milk | Phase::Heating) {
+            return;
         }
+        self.phase = Phase::Heating;
         self.elapsed += 1;
-        if self.elapsed < CURD_SECONDS {
-            return false;
+        if self.elapsed == CURD_SECONDS {
+            self.phase = Phase::Resting;
+            self.fruit = None;
+            self.elapsed = 0;
         }
-        self.phase = Phase::Curds;
-        self.fruit = None;
-        self.elapsed = 0;
-        self.food = Stack::new(Item::FreshCheese, 1);
-        true
     }
 
-    pub(crate) fn drain(&mut self) {
-        if self.phase == Phase::Draining {
-            self.elapsed += 1;
-            if self.elapsed == DRAIN_SECONDS {
-                self.phase = Phase::Ready;
-                self.elapsed = 0;
-            }
+    pub(crate) fn rest_or_drain(&mut self) -> bool {
+        let (duration, next) = match self.phase {
+            Phase::Resting => (REST_SECONDS, Phase::Curds),
+            Phase::Draining => (DRAIN_SECONDS, Phase::Ready),
+            _ => return false,
+        };
+        self.elapsed += 1;
+        if self.elapsed < duration {
+            return false;
         }
+        self.phase = next;
+        self.elapsed = 0;
+        if next == Phase::Curds {
+            self.food = Stack::new(Item::FreshCheese, 1);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn filter_present(self) -> bool {
@@ -143,17 +157,14 @@ impl Dairy {
     ) -> Result<(CampTransfer, &'static str), &'static str> {
         let batch = state.as_mut().expect("pot has a dairy batch");
         match (batch.phase, held) {
-            (Phase::Milk, Some(stack)) if stack.item == Item::Apple => {
-                batch.fruit = Some(stack.single());
-                batch.phase = Phase::Heating;
-                Ok((CampTransfer::AddFood, "苹果已加入牛奶"))
-            }
-            (Phase::Milk, Some(stack)) if stack.item == Item::Cup => {
+            (Phase::Milk | Phase::Heating, Some(stack))
+                if stack.item == Item::Cup && batch.fruit.is_none() =>
+            {
                 let milk = batch.food;
                 *state = None;
                 Ok((CampTransfer::Replace(milk), "牛奶取回"))
             }
-            (Phase::Heating, None) => {
+            (Phase::Heating, None) if batch.fruit.is_some() => {
                 let fruit = batch.fruit.take().expect("dairy batch has fruit");
                 batch.phase = Phase::Milk;
                 batch.elapsed = 0;

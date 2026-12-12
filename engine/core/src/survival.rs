@@ -1937,7 +1937,12 @@ impl Survival {
         let (transfer, label) = trial.use_with_food(held, &self.inventory.food)?;
         if transfer == CampTransfer::AddFood
             || matches!(transfer, CampTransfer::Replace(_))
-                && held.is_some_and(|stack| stack.item == Item::MilkCup)
+                && held.is_some_and(|stack| {
+                    matches!(
+                        stack.item,
+                        Item::MilkCup | Item::SoySlurry | Item::PotatoSlurry
+                    )
+                })
         {
             let input = held.expect("cooking ingredient is held");
             if !self.inventory.food.fresh_enough(input) {
@@ -2849,6 +2854,9 @@ impl Survival {
                         }
                         Item::FiberPaper => {
                             progress.first_fiber_paper.get_or_insert(at);
+                        }
+                        Item::FruitPlate => {
+                            progress.first_fruit_plate.get_or_insert(at);
                         }
                         Item::CottonThread => {
                             progress.first_cotton_thread.get_or_insert(at);
@@ -5299,6 +5307,9 @@ impl Survival {
         state: BlockState,
         held: Option<Item>,
     ) -> Result<(), &'static str> {
+        if state == COAL_ORE && self.crafting.is_stone_age() {
+            return Err("煤层暂时只能勘察，可用石路标标记露头");
+        }
         let demo_starter_stone = state == STONE && !self.crafting.is_stone_age();
         if !demo_starter_stone
             && matches!(
@@ -10393,6 +10404,20 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
                 "在裸岩或浅层岩面找矿，用石镐采集。可用地图记录发现的位置。",
             );
         }
+        guide(
+            Gathering,
+            "采集砂土",
+            "terrain/geology.rs",
+            vec![Part::one(Product, Item::CoarseDirt, 1)],
+            "在干旱灌丛找夹有碎石的褐色表土，徒手或用石铲挖取。持砂土对装网筛架使用，可筛出细砂。",
+        );
+        guide(
+            Processing,
+            "标记煤层露头",
+            "survival.rs",
+            vec![Part::one(Input, Item::StoneWaymarker, 1)],
+            "持石路标对准露出的煤矿表面放置，可在地图标出位置。当前可勘察煤层，窑炉燃料用木炭。",
+        );
     }
     const SURVIVAL: &str = "survival.rs";
     guide(
@@ -10671,6 +10696,26 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             ],
             "手持选好的麦种或稻种对食槽右键，四粒同品系种子补一份谷料。",
         );
+        guide(
+            Processing,
+            "木提桶与水箱",
+            SURVIVAL,
+            vec![
+                Part::one(Tool, Item::WoodenBucket, 1),
+                Part::one(Station, Item::WoodenWaterTank, 1),
+            ],
+            "空桶从木水箱取水，装水的桶向水箱补水。多余的水留在桶里。",
+        );
+        guide(
+            Processing,
+            "用提桶给陶锅加水",
+            SURVIVAL,
+            vec![
+                Part::one(Tool, Item::WoodenBucket, 1),
+                Part::one(Station, Item::CeramicPot, 1),
+            ],
+            "用装水的木提桶对准陶锅，按锅内空位倒入整杯生水，余水留在桶里。",
+        );
         for family in FeedFamily::ALL {
             let items: &'static [Item] = match family {
                 FeedFamily::Hay => &[Item::HayBundle],
@@ -10831,6 +10876,24 @@ const _: () = assert!(BAG_SIZE <= u16::MAX as usize / 64);
 #[cfg(test)]
 mod tests {
     use crate::content::{BIRCH_LOG, LOG};
+
+    #[test]
+    fn coal_outcrops_are_for_survey_until_industrial_mining() {
+        let at = BlockPosition([1, 1, 1]);
+        let mut mode = Survival::new(1122);
+        let check =
+            |mode: &Survival, state| mode.mining_permission(at, state, Some(Item::StonePick));
+        assert!(check(&mode, COAL_ORE).is_ok());
+        mode.begin_stone_age();
+        assert!(check(&mode, COAL_ORE).is_err());
+        for rock in [
+            IRON_ORE,
+            crate::content::LIMESTONE,
+            crate::content::NATIVE_COPPER_ORE,
+        ] {
+            assert!(check(&mode, rock).is_ok());
+        }
+    }
 
     #[test]
     fn a_stone_axe_fells_one_trunk_across_sections_at_its_base() {

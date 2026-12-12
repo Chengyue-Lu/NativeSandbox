@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BlockPosition, BlockState, CropKind, HorizontalFacing, SeedLine,
     content::{self, CAMPFIRE, Item, Stack},
-    dairy::{CURD_SECONDS, DRAIN_SECONDS, Dairy},
+    dairy::{CURD_SECONDS, DRAIN_SECONDS, Dairy, REST_SECONDS},
 };
 
 const CAMP_POT_CAPACITY: u8 = 2;
@@ -70,10 +70,23 @@ const POT_DISHES: &[([Option<Item>; 2], Item)] = &[
     ([Some(Item::Wheat), None], Item::Porridge),
     ([Some(Item::Rice), None], Item::RicePorridge),
     ([Some(Item::FishMeat), Some(Item::Cabbage)], Item::FishStew),
+    (
+        [Some(Item::SoySlurry), Some(Item::Wheat)],
+        Item::SoyPorridge,
+    ),
+    (
+        [Some(Item::PotatoSlurry), Some(Item::FishMeat)],
+        Item::FishStew,
+    ),
 ];
 
 pub fn pot_meal_items() -> impl Iterator<Item = Item> {
-    POT_DISHES.iter().map(|&(_, item)| item)
+    POT_DISHES
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &(_, item))| {
+            (!POT_DISHES[..index].iter().any(|&(_, other)| item == other)).then_some(item)
+        })
 }
 
 pub fn pot_surface_items() -> impl Iterator<Item = Item> {
@@ -339,6 +352,19 @@ impl Pot {
         }
         self.elapsed = 0;
         Ok(())
+    }
+
+    fn remove_ingredient(&mut self, slot: usize) -> Stack {
+        let ingredient = self
+            .ingredient_stack(slot)
+            .expect("occupied ingredient slot");
+        self.ingredients[slot] = None;
+        self.ingredient_batches[slot] = None;
+        self.elapsed = 0;
+        if ingredient.item == Item::Soybean {
+            self.soybean_line = None;
+        }
+        ingredient
     }
 
     fn take_water(&mut self) -> Result<Item, &'static str> {
@@ -689,7 +715,7 @@ impl Campfire {
     pub(crate) fn needs_time(&self) -> bool {
         self.lit
             || self.pot.is_some_and(|pot| {
-                pot.sugar_cooling != 0 || pot.dairy.is_some_and(Dairy::active_drain)
+                pot.sugar_cooling != 0 || pot.dairy.is_some_and(Dairy::advances_off_heat)
             })
     }
 
@@ -744,12 +770,11 @@ impl Campfire {
     ) -> Option<CampCompletion> {
         use crate::food_freshness::Storage;
         let original_milk = self.pot.and_then(|pot| pot.dairy).map(Dairy::food);
-        if let Some(dairy) = self.pot.as_mut().and_then(|pot| pot.dairy.as_mut())
-            && dairy.active_drain()
-            && dairy.fresh(book)
-        {
-            dairy.drain();
-        }
+        let curdled = self
+            .pot
+            .as_mut()
+            .and_then(|pot| pot.dairy.as_mut())
+            .is_some_and(|dairy| dairy.fresh(book) && dairy.rest_or_drain());
         let can_cook = self
             .direct
             .is_none_or(|cook| cook.ready || book.fresh_enough(cook.stack()))
@@ -759,7 +784,9 @@ impl Campfire {
                     .all(|stack| book.fresh_enough(stack))
                     && pot.dairy.is_none_or(|dairy| dairy.fresh(book))
             });
-        let completed = self.step_second(raining, can_cook);
+        let completed = self
+            .step_second(raining, can_cook)
+            .or(curdled.then_some(CampCompletion::Curds));
         if completed == Some(CampCompletion::Food) {
             let storage = Storage::Air(self.position);
             if let Some(cook) = &mut self.direct {
@@ -818,7 +845,8 @@ impl Campfire {
             return None;
         }
         if let Some(dairy) = self.pot.as_mut().and_then(|pot| pot.dairy.as_mut()) {
-            return dairy.heat().then_some(CampCompletion::Curds);
+            dairy.heat();
+            return None;
         }
         let boil_minimum = self.boil_minimum();
         if let Some(pot) = &mut self.pot
@@ -1141,9 +1169,21 @@ impl Campfire {
                 if pot.serving == Some(Item::RawSugar) {
                     return Err("粗糖冷却后用空手取");
                 }
+                if let Some(slot) = pot.ingredients.iter().rposition(Option::is_some)
+                    && matches!(
+                        pot.ingredients[slot],
+                        Some(Item::SoySlurry | Item::PotatoSlurry)
+                    )
+                {
+                    return Ok((Replace(pot.remove_ingredient(slot)), "已盛回生浆"));
+                }
                 let serving = pot.serving.take().ok_or("The pot has no ready meal")?;
                 let meal = with_batch(Stack::new(serving, 1), pot.meal_batch.take());
                 Ok((Replace(meal), "Meal served"))
+            }
+            Item::SoySlurry | Item::PotatoSlurry => {
+                pot.add_ingredient(stack)?;
+                Ok((Replace(Stack::new(Item::Bowl, 1)), "生浆入锅，已返还木碗"))
             }
             item if Pot::ingredient(item) => {
                 pot.add_ingredient(stack)?;
@@ -1192,16 +1232,16 @@ impl Campfire {
                 return Ok((Take(Stack::new(Item::RawSugar, 1)), "已取出粗糖"));
             }
             if let Some(slot) = pot.ingredients.iter().rposition(Option::is_some) {
-                let ingredient = pot
-                    .ingredient_stack(slot)
-                    .expect("occupied ingredient slot");
-                pot.ingredients[slot] = Option::None;
-                pot.ingredient_batches[slot] = Option::None;
-                pot.elapsed = 0;
-                if ingredient.item == Item::Soybean {
-                    pot.soybean_line = Option::None;
+                if matches!(
+                    pot.ingredients[slot],
+                    Some(Item::SoySlurry | Item::PotatoSlurry)
+                ) {
+                    return Err("用空木碗盛回生浆");
                 }
-                return Ok((Take(ingredient), "Uncooked ingredient taken"));
+                return Ok((
+                    Take(pot.remove_ingredient(slot)),
+                    "Uncooked ingredient taken",
+                ));
             }
             if !pot.empty() {
                 return Err("Empty the pot with a cup or bowl before taking it down");
@@ -1448,14 +1488,15 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         vec![
             pot.clone(),
             Part::one(Input, Item::MilkCup, 1),
-            Part::one(Input, Item::Apple, 1),
+            Part::options(Station, &[Item::CookingRack, Item::StoneStove], 1),
+            fuel.clone(),
             Part::one(Tool, Item::FilterCloth, 1),
             Part::one(Returned, Item::Cup, 1),
             Part::one(Product, Item::FreshCheese, 1),
         ],
     );
-    cheese.note = "将牛奶倒入空陶锅，空杯立即返还。加苹果，点火凝乳。装滤布后可熄火等待沥水，空手一起取出鲜奶酪和滤布。";
-    cheese.ticks = Some((CURD_SECONDS + DRAIN_SECONDS) * 20);
+    cheese.note = "将牛奶倒入空陶锅，取回木杯。点火温热后静置凝乳，此时可熄火。装滤布沥水，空手取回奶酪和滤布。";
+    cheese.ticks = Some((CURD_SECONDS + REST_SECONDS + DRAIN_SECONDS) * 20);
     cheese.camp_stations = &[CampStation::Pot];
     entries.push(cheese);
     let mut boil = Entry::from_rule(
@@ -1489,7 +1530,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         ],
     );
     meal.camp_stations = &[CampStation::Pot];
-    meal.note = "木碗用于盛出熟食，煮好后再把空碗拿到锅边。";
+    meal.note = "加一份水和对应食材。生浆入锅返还木碗，煮好后用空碗盛出。";
     meal.variants
         .extend(POT_DISHES.iter().map(|&(ingredients, output)| Variant {
             input: ingredients.into_iter().flatten().collect(),
@@ -1546,7 +1587,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::one(Returned, Item::Cup, 1),
         ],
     );
-    stove_meal.note = "向石灶上的陶锅加入至少一份水和一道饭的食材。熟后用空木碗盛取。";
+    stove_meal.note = "向石灶上的陶锅加水和食材。生浆入锅返还木碗，熟后用空碗盛取。";
     stove_meal
         .variants
         .extend(POT_DISHES.iter().map(|&(ingredients, output)| Variant {
@@ -1609,6 +1650,28 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slurry_pours_once_and_needs_a_bowl_to_reverse_the_transfer() {
+        for item in [Item::SoySlurry, Item::PotatoSlurry] {
+            let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+            for part in [Item::CookingRack, Item::CeramicPot] {
+                fire.use_item(Some(Stack::new(part, 1))).unwrap();
+            }
+            let slurry = Stack::new(item, 1);
+            let bowl = Stack::new(Item::Bowl, 1);
+            assert_eq!(
+                fire.use_item(Some(slurry)).unwrap().0,
+                CampTransfer::Replace(bowl)
+            );
+            assert!(fire.use_item(None).is_err());
+            assert_eq!(
+                fire.use_item(Some(bowl)).unwrap().0,
+                CampTransfer::Replace(slurry)
+            );
+            assert!(fire.use_item(Some(bowl)).is_err());
+        }
+    }
 
     #[test]
     fn single_portion_meals_remain_visible_until_served() {

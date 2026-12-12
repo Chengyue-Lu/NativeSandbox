@@ -2903,9 +2903,7 @@ fn retired_farm_table_cannot_be_crafted_placed_or_used() {
     assert!(
         !engine_core::guide::entries(true, None)
             .iter()
-            .any(|recipe| recipe.gets(Item::FarmTable)
-                || recipe.uses(Item::FarmTable)
-                || recipe.gets(Item::FruitPlate))
+            .any(|recipe| recipe.gets(Item::FarmTable) || recipe.uses(Item::FarmTable))
     );
     game.step(
         Motion::default(),
@@ -8822,7 +8820,7 @@ fn stack_uses_the_registry_id_and_nested_attributes_without_losing_old_data() {
 fn fresh_cheese_requires_heat_then_filter_drain_and_returns_cup_and_cloth() {
     use engine_core::{
         content::DIRT,
-        dairy::{CURD_SECONDS, DRAIN_SECONDS},
+        dairy::{CURD_SECONDS, DRAIN_SECONDS, REST_SECONDS},
     };
     let stove = BlockPosition([5, 1, 6]);
     let mut fixture = Game::stone_age_world(1122).snapshot();
@@ -8886,9 +8884,10 @@ fn fresh_cheese_requires_heat_then_filter_drain_and_returns_cup_and_cloth() {
     use_at(&mut game, Item::MilkCup, "牛奶倒入陶锅，空杯已返还");
     assert_eq!(count(&game, Item::Cup), 1);
     assert_eq!(count(&game, Item::MilkCup), 1);
-    use_at(&mut game, Item::FilterCloth, "锅中牛奶，加入苹果");
+    use_at(&mut game, Item::FilterCloth, "锅中牛奶，点火温热");
     assert_eq!(count(&game, Item::FilterCloth), 1);
-    use_at(&mut game, Item::Apple, "苹果已加入牛奶");
+    use_at(&mut game, Item::Apple, "锅中牛奶，点火温热");
+    assert_eq!(count(&game, Item::Apple), 1);
     let view = |game: &Game| game.survival().unwrap().campfire(stove).unwrap();
     assert_eq!(view(&game).progress, Some(0.0));
     advance(&mut game, 45);
@@ -8898,7 +8897,7 @@ fn fresh_cheese_requires_heat_then_filter_drain_and_returns_cup_and_cloth() {
     use_at(&mut game, Item::Bark, "Campfire tinder added");
     use_at(&mut game, Item::FireDrill, "Campfire lit");
     advance(&mut game, CURD_SECONDS * 20 + 20);
-    assert_eq!(view(&game).status, "凝乳成型，装滤布");
+    assert_eq!(view(&game).status, "静置凝乳中，可熄火");
     aim_at(&mut game, stove.0);
     action(
         &mut game,
@@ -8912,6 +8911,8 @@ fn fresh_cheese_requires_heat_then_filter_drain_and_returns_cup_and_cloth() {
             .is_some_and(engine_core::content::lit_campfire)
     );
 
+    advance(&mut game, REST_SECONDS * 20);
+    assert_eq!(view(&game).status, "凝乳成型，装滤布");
     use_at(&mut game, Item::FilterCloth, "已装滤布，开始沥水");
     assert_eq!(count(&game, Item::FilterCloth), 0);
     advance(&mut game, DRAIN_SECONDS * 10);
@@ -9866,6 +9867,52 @@ fn t1_kitchen_keeps_two_parts_drawer_and_reserved_meals_through_save() {
     let meal = slot(&game, Item::HomestyleMeal);
     action(&mut game, SurvivalAction::Eat(meal), "Homestyle meal eaten");
     assert_eq!(game.survival().unwrap().nutrition(), expected);
+    assert_eq!(count(&game, Item::Bowl), 2);
+
+    for item in [Item::Strawberry, Item::Carrot] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count: 1,
+            })],
+        );
+    }
+    let plate = entries
+        .iter()
+        .find(|rule| rule.gets(Item::FruitPlate))
+        .unwrap();
+    assert!(plate.transfer_for(table_station).is_none());
+    assert!(plate.transfer_for(CraftingStation::Player).is_none());
+    aim_top(&mut game);
+    apply(
+        &mut game,
+        kitchen,
+        SlotAction::FillRecipe(plate.transfer_for(kitchen).unwrap()),
+        "",
+    );
+    apply(
+        &mut game,
+        kitchen,
+        SlotAction::Quick(InventorySlot::Result),
+        "Workbench order started",
+    );
+    advance(&mut game, 40);
+    aim_top(&mut game);
+    apply(
+        &mut game,
+        kitchen,
+        SlotAction::Quick(InventorySlot::Result),
+        "Workbench output taken",
+    );
+    assert_eq!(count(&game, Item::FruitPlate), 1);
+    assert_eq!(count(&game, Item::Bowl), 1);
+    let plate_slot = slot(&game, Item::FruitPlate);
+    action(
+        &mut game,
+        SurvivalAction::Eat(plate_slot),
+        "Fruit and vegetable plate eaten",
+    );
     assert_eq!(count(&game, Item::Bowl), 2);
 
     aim_top(&mut game);

@@ -393,7 +393,7 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::OutputBin | Item::StrawBed | Item::StoneMortar => 120,
         Item::FarmTable => 120, // Duration of an order saved before retirement.
         Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox | Item::AdvancedWorkbench => 80,
-        Item::Seeds | Item::SeedBag => 40,
+        Item::Seeds | Item::SeedBag | Item::FruitPlate => 40,
         Item::CottonBackpack => 120,
         Item::Cup | Item::Bowl => 80,
         Item::WetAdobe | Item::WetBrick | Item::BrickMud => 80,
@@ -651,17 +651,22 @@ impl BenchWork {
                 let result = if self.wet_mill() {
                     let input = self.inputs.grid()[0].expect("wet milling reserves its raw input");
                     food.prepare_raw(input, self.result)
-                } else if self.result.item == Item::StrawberryPastryDough {
+                } else if matches!(
+                    self.result.item,
+                    Item::StrawberryPastryDough | Item::FruitPlate
+                ) {
                     let oldest = self
                         .inputs
                         .grid()
                         .iter()
                         .flatten()
                         .copied()
-                        .filter(|stack| matches!(stack.item, Item::WheatDough | Item::Strawberry))
-                        .max_by_key(|&stack| food.reading(stack).map_or(0, |view| view.spoilage))
-                        .expect("work order contains a dough and a strawberry");
-                    food.prepare_raw(oldest, self.result)
+                        .filter_map(|stack| food.reading(stack).map(|view| (view.spoilage, stack)))
+                        .max_by_key(|(spoilage, _)| *spoilage);
+                    match oldest {
+                        Some((_, input)) => food.prepare_raw(input, self.result),
+                        None => self.result,
+                    }
                 } else {
                     self.result
                 };
@@ -1535,6 +1540,14 @@ const COOKED_PROTEIN: Ingredient = Ingredient::Any(&[
 ]);
 const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
     ShapelessRecipe {
+        ingredients: &[
+            Ingredient::One(Item::Bowl),
+            Ingredient::Any(&[Item::Strawberry, Item::Apple, Item::Watermelon]),
+            Ingredient::Any(&[Item::Carrot, Item::Cucumber, Item::Tomato, Item::Cabbage]),
+        ],
+        output: Stack::new(Item::FruitPlate, 1),
+    },
+    ShapelessRecipe {
         ingredients: &[Ingredient::One(Item::FineFlour), WOODEN_WATER_CUP],
         output: Stack::new(Item::WheatDough, 1),
     },
@@ -2113,6 +2126,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 cells[i / 2 * 3 + i % 2] = Some(ingredient);
             }
             let title = match rule.output.item {
+                Item::FruitPlate => "拌果蔬拼盘",
                 Item::WheatDough => "揉小麦面团",
                 Item::StrawberryPastryDough => "备草莓点心坯",
                 _ => "配一份家常饭",
@@ -2125,12 +2139,8 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 Some(work_ticks(rule.output.item)),
             );
             entry.method = guide::Method::Processing;
-            if let Some(byproduct) = recipe_byproduct(rule.output) {
-                entry
-                    .parts
-                    .push(guide::Part::one(guide::Role::Returned, byproduct, 1));
-            }
             entry.note = match rule.output.item {
+                Item::FruitPlate => "在厨台用一份水果、一份蔬菜和木碗配成拼盘。吃完返还木碗。",
                 Item::WheatDough => {
                     "在厨台用细麦粉和一杯水揉面，完工后空杯留在原格。将面团送砖炉烘烤。"
                 }
