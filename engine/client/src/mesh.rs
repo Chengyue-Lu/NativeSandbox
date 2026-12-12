@@ -5656,6 +5656,46 @@ fn cuboid(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn async_riverbed_is_scheduled_at_entry_and_after_a_view_change() {
+        let game = engine_core::Game::stone_age_world(1122);
+        let preview = game.terrain_preview().unwrap();
+        let center = terrain_queue::columns(Interest::around(game.player(), 16))
+            .find(|&[x, z]| {
+                preview
+                    .geology_surface(x * SECTION_EDGE, z * SECTION_EDGE)
+                    .is_some_and(|sample| sample.wet && sample.height < SECTION_EDGE)
+            })
+            .expect("deep river in the default view");
+        let [x, z] = center;
+        let bed = SectionPosition::new([x, 0, z]).unwrap();
+        let view = Interest { center, radius: 1 };
+        let mut mesh = MeshWorker::new([]).unwrap();
+        mesh.begin_entry(game.world(), Some(preview), view, 0);
+        mesh.warm_surroundings(view);
+        mesh.update_preview(game.world(), preview, view);
+        let column = preview.column(center).unwrap().prepare();
+        mesh.publish_preview(
+            preview,
+            PreviewColumn {
+                position: center,
+                surface: column.surface_mesh_sections(),
+                pages: Vec::new(),
+                work: Default::default(),
+            },
+        );
+        assert!(mesh.entry.as_ref().unwrap().remaining.contains(&bed));
+        assert!(mesh.pending.contains(&bed));
+        // Replan using the cached envelope alone, before any neighbour snapshots.
+        let moved = Interest {
+            center: [x + 1, z],
+            ..view
+        };
+        mesh.update_preview(game.world(), preview, moved);
+        assert!(mesh.keeps_preview(bed));
+        assert!(mesh.pending.contains(&bed));
+    }
+
+    #[test]
     fn bottom_water_adds_a_riverbed_target_for_the_distant_mesh() {
         let game = engine_core::Game::stone_age_world(1122);
         let preview = game.terrain_preview().unwrap();
