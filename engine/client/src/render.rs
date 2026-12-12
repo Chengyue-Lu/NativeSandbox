@@ -75,8 +75,112 @@ enum PassDepth {
 
 struct SectionGeometry {
     solid: Option<(wgpu::Buffer, u32)>,
-    blended: Option<(Vec<Vertex>, Vec<Vec3>)>,
+    blended: Option<BlendedSection>,
     light: Vec<LightLevel>,
+}
+
+struct BlendedSection {
+    revision: u64,
+    vertices: Vec<Vertex>,
+    centers: Vec<Vec3>,
+}
+
+#[derive(Default)]
+struct BlendedBatch {
+    sources: Vec<(SectionPosition, u64)>,
+    centers: Vec<Vec3>,
+    vertices: Vec<Vertex>,
+    order: Vec<(f32, u32)>,
+    indices: Vec<u32>,
+    pose: Option<[u32; 6]>,
+    vertex_buffer: DynamicBuffer,
+    index_buffer: DynamicBuffer,
+}
+
+impl BlendedBatch {
+    fn prepare<'a>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        player: Player,
+        sources: impl Iterator<Item = (SectionPosition, &'a BlendedSection)> + Clone,
+    ) -> Option<(&wgpu::Buffer, &wgpu::Buffer, u32)> {
+        if !sources
+            .clone()
+            .map(|(position, mesh)| (position, mesh.revision))
+            .eq(self.sources.iter().copied())
+        {
+            self.sources.clear();
+            self.centers.clear();
+            self.vertices.clear();
+            for (position, mesh) in sources {
+                self.sources.push((position, mesh.revision));
+                self.centers.extend_from_slice(&mesh.centers);
+                self.vertices.extend_from_slice(&mesh.vertices);
+            }
+            self.vertex_buffer.write(device, queue, &self.vertices);
+            self.pose = None;
+        }
+        if self.centers.is_empty() {
+            return None;
+        }
+
+        let eye = player.eye();
+        let axis = player.direction();
+        let [x, y, z] = eye.map(f32::to_bits);
+        let [dx, dy, dz] = axis.map(f32::to_bits);
+        let pose = [x, y, z, dx, dy, dz];
+        if self.pose != Some(pose) {
+            sort_blended_faces(
+                &self.centers,
+                Vec3::from_slice(&eye),
+                Vec3::from_slice(&axis),
+                &mut self.order,
+                &mut self.indices,
+            );
+            self.index_buffer
+                .upload(device, queue, &self.indices, wgpu::BufferUsages::INDEX);
+            self.pose = Some(pose);
+        }
+        Some((
+            self.vertex_buffer
+                .buffer
+                .as_ref()
+                .expect("blended vertex storage"),
+            self.index_buffer
+                .buffer
+                .as_ref()
+                .expect("blended index storage"),
+            self.indices.len() as u32,
+        ))
+    }
+}
+
+fn sort_blended_faces(
+    centers: &[Vec3],
+    eye: Vec3,
+    axis: Vec3,
+    order: &mut Vec<(f32, u32)>,
+    indices: &mut Vec<u32>,
+) {
+    order.clear();
+    order.extend(
+        centers
+            .iter()
+            .enumerate()
+            .map(|(face, &center)| ((center - eye).dot(axis), face as u32 * 6)),
+    );
+    // Equal depths keep the section and face order of the original stable sort.
+    order.sort_unstable_by(|left, right| {
+        right
+            .0
+            .total_cmp(&left.0)
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    indices.clear();
+    for &(_, first) in order.iter() {
+        indices.extend([first, first + 1, first + 2, first + 3, first + 4, first + 5]);
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -114,8 +218,8 @@ struct BinInstance {
 impl SectionGeometry {
     fn bytes(&self) -> u64 {
         self.solid.as_ref().map_or(0, |(buffer, _)| buffer.size())
-            + self.blended.as_ref().map_or(0, |(vertices, _)| {
-                std::mem::size_of_val(vertices.as_slice()) as u64
+            + self.blended.as_ref().map_or(0, |mesh| {
+                std::mem::size_of_val(mesh.vertices.as_slice()) as u64
             })
     }
 }
@@ -156,8 +260,8 @@ pub struct Renderer {
     bin_instances: Vec<BinInstance>,
     box_instances: Vec<BinInstance>,
     moving_lids: usize,
-    blend_buffer: DynamicBuffer,
-    blend_vertices: Vec<Vertex>,
+    blend_batch: BlendedBatch,
+    blend_revision: u64,
     blended_faces: usize,
     view: wgpu::Buffer,
     binding: wgpu::BindGroup,
@@ -593,8 +697,8 @@ impl Renderer {
             bin_instances: Vec::new(),
             box_instances: Vec::new(),
             moving_lids: 0,
-            blend_buffer: DynamicBuffer::default(),
-            blend_vertices: Vec::new(),
+            blend_batch: BlendedBatch::default(),
+            blend_revision: 0,
             blended_faces: 0,
             view,
             binding,
@@ -678,7 +782,12 @@ impl Renderer {
                     }) / 6.0
                 })
                 .collect();
-            (blended, centers)
+            self.blend_revision += 1;
+            BlendedSection {
+                revision: self.blend_revision,
+                vertices: blended,
+                centers,
+            }
         });
         if self.measure_present
             && let Some((_, vertices)) = &solid
@@ -734,8 +843,8 @@ impl Renderer {
         self.bin_buffer = DynamicBuffer::default();
         self.bin_instances = Vec::new();
         self.moving_lids = 0;
-        self.blend_buffer = DynamicBuffer::default();
-        self.blend_vertices = Vec::new();
+        self.blend_batch = BlendedBatch::default();
+        self.blend_revision = 0;
         self.blended_faces = 0;
         self.animation_tick = (0, 0.0);
     }
@@ -1178,38 +1287,23 @@ impl Renderer {
                 (interest.is_some_and(|view| view.includes(position))
                     && fog.includes(position)
                     && frustum.includes(position))
-                .then_some(geometry)
+                .then_some((position, geometry))
             })
             .collect();
         self.visible_sections = visible.len();
         let cull_us = profile::elapsed_us(cull_start);
         let blend_start = self.measure_present.then(Instant::now);
-        self.blend_vertices.clear();
-        if let Some(player) = player {
-            let eye = Vec3::from_slice(&player.eye());
-            let view_axis = Vec3::from_slice(&player.direction());
-            let mut surfaces = Vec::new();
-            for (vertices, centers) in visible
-                .iter()
-                .filter_map(|section| section.blended.as_ref())
-            {
-                surfaces.extend(
-                    centers
-                        .iter()
-                        .zip(vertices.chunks_exact(6))
-                        .map(|(center, face)| ((*center - eye).dot(view_axis), face)),
-                );
-            }
-            // Preserve face order for alpha blending, then submit the sorted faces together.
-            surfaces.sort_by(|left, right| right.0.total_cmp(&left.0));
-            for (_, face) in surfaces {
-                self.blend_vertices.extend_from_slice(face);
-            }
-        }
-        self.blended_faces = self.blend_vertices.len() / 6;
-        let blend = self
-            .blend_buffer
-            .write(&self.device, &self.queue, &self.blend_vertices);
+        let blend = player.and_then(|player| {
+            self.blend_batch.prepare(
+                &self.device,
+                &self.queue,
+                player,
+                visible.iter().filter_map(|(position, section)| {
+                    section.blended.as_ref().map(|mesh| (*position, mesh))
+                }),
+            )
+        });
+        self.blended_faces = blend.map_or(0, |(_, _, count)| count as usize / 6);
         let blend_us = profile::elapsed_us(blend_start);
         let mut work = FrameWork::default();
         if self.measure_present {
@@ -1219,7 +1313,10 @@ impl Renderer {
             };
             if player.is_some() {
                 draw(3, 1);
-                for (_, count) in visible.iter().filter_map(|section| section.solid.as_ref()) {
+                for (_, count) in visible
+                    .iter()
+                    .filter_map(|(_, section)| section.solid.as_ref())
+                {
                     draw(*count, 1);
                 }
                 if let Some((_, count)) = bins {
@@ -1235,7 +1332,10 @@ impl Renderer {
                         draw(vertices, count);
                     }
                 }
-                for (_, count) in [avatar, blend].into_iter().flatten() {
+                if let Some((_, count)) = avatar {
+                    draw(count, 1);
+                }
+                if let Some((_, _, count)) = blend {
                     draw(count, 1);
                 }
                 if selected.is_some() {
@@ -1305,7 +1405,10 @@ impl Renderer {
                 pass.set_pipeline(&self.sky);
                 pass.draw(0..3, 0..1);
                 pass.set_pipeline(&self.terrain);
-                for (buffer, count) in visible.iter().filter_map(|section| section.solid.as_ref()) {
+                for (buffer, count) in visible
+                    .iter()
+                    .filter_map(|(_, section)| section.solid.as_ref())
+                {
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw(0..*count, 0..1);
                 }
@@ -1332,10 +1435,11 @@ impl Renderer {
                     pass.draw(0..count, 0..1);
                 }
 
-                if let Some((buffer, count)) = blend {
+                if let Some((vertices, indices, count)) = blend {
                     pass.set_pipeline(&self.translucent);
-                    pass.set_vertex_buffer(0, buffer.slice(..));
-                    pass.draw(0..count, 0..1);
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..count, 0, 0..1);
                 }
                 if let Some((buffer, count)) = vapor {
                     pass.set_pipeline(&self.vapor);
@@ -1411,7 +1515,8 @@ impl Renderer {
             };
             (work.buffer_creates, work.section_upload_bytes) =
                 std::mem::take(&mut self.section_traffic);
-            work.blend_upload_bytes = self.blend_buffer.traffic.1;
+            work.blend_upload_bytes =
+                self.blend_batch.vertex_buffer.traffic.1 + self.blend_batch.index_buffer.traffic.1;
             work.vertex_upload_bytes = work.section_upload_bytes;
             for buffer in [
                 &mut self.hud_buffer,
@@ -1421,7 +1526,8 @@ impl Renderer {
                 &mut self.vapor_buffer,
                 &mut self.precipitation_buffer,
                 &mut self.bin_buffer,
-                &mut self.blend_buffer,
+                &mut self.blend_batch.vertex_buffer,
+                &mut self.blend_batch.index_buffer,
             ] {
                 let (creates, bytes) = std::mem::take(&mut buffer.traffic);
                 work.buffer_creates += creates;
@@ -1602,6 +1708,16 @@ impl DynamicBuffer {
         queue: &wgpu::Queue,
         vertices: &[T],
     ) -> Option<(&wgpu::Buffer, u32)> {
+        self.upload(device, queue, vertices, wgpu::BufferUsages::VERTEX)
+    }
+
+    fn upload<T: Pod>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertices: &[T],
+        usage: wgpu::BufferUsages,
+    ) -> Option<(&wgpu::Buffer, u32)> {
         if vertices.is_empty() {
             return None;
         }
@@ -1611,9 +1727,9 @@ impl DynamicBuffer {
             self.traffic.0 += 1;
             self.capacity = length.next_power_of_two();
             self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("dynamic vertices"),
+                label: Some("dynamic geometry"),
                 size: self.capacity,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
         }
@@ -1641,4 +1757,30 @@ fn depth_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Textur
             view_formats: &[],
         })
         .create_view(&Default::default())
+}
+
+#[cfg(test)]
+#[test]
+fn translucent_indices_match_stable_depth_order_after_turning() {
+    let centers = [
+        Vec3::new(1.0, 0.0, 4.0),
+        Vec3::new(2.0, 0.0, -2.0),
+        Vec3::new(0.0, 3.0, 4.0),
+        Vec3::new(3.0, 0.0, 4.0),
+    ];
+    let eye = Vec3::new(-5.0, 1.0, 1.0);
+    let mut order = Vec::new();
+    let mut indices = Vec::new();
+    for axis in [Vec3::Z, -Vec3::Z, Vec3::X, Vec3::Z] {
+        let mut expected = Vec::from_iter(0..centers.len());
+        expected.sort_by(|&left, &right| {
+            ((centers[right] - eye).dot(axis)).total_cmp(&((centers[left] - eye).dot(axis)))
+        });
+        let expected: Vec<_> = expected
+            .into_iter()
+            .flat_map(|face| face as u32 * 6..(face as u32 + 1) * 6)
+            .collect();
+        sort_blended_faces(&centers, eye, axis, &mut order, &mut indices);
+        assert_eq!(indices, expected);
+    }
 }
