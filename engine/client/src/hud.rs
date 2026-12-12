@@ -51,7 +51,6 @@ mod guide_theme {
     pub const RECESS: [f32; 4] = [0.008, 0.015, 0.029, 0.93];
     pub const SELECTED: [f32; 4] = [0.069, 0.119, 0.211, 0.97];
     pub const LINE: [f32; 4] = [0.097, 0.133, 0.190, 0.86];
-    pub const ROUTE: [f32; 4] = [0.145, 0.195, 0.284, 1.0];
     pub const COMPLETE: [f32; 4] = [0.29, 0.50, 0.82, 1.0];
     // White-yellow hover, amber pins and the charcoal widget border from FTB Quests.
     pub const HOVER: [f32; 4] = [1.0, 1.0, 0.352, 1.0];

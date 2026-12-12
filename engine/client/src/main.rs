@@ -3047,16 +3047,12 @@ impl App {
             } else {
                 self.handbook.select_chapter(Chapter::Crops, progress);
             }
-        } else if let Some(task) = self.handbook.current(progress) {
-            if !self.handbook.detail {
-                self.handbook.select(task);
-                return;
-            }
-            if matches!(task, GatherSeed | SeedTrip)
-                && let Some(source) = progress.foraged_seed()
-            {
-                self.open_map_at(Some(source.source));
-            }
+        } else if !self.handbook.detail {
+            self.handbook.open_selected(progress);
+        } else if matches!(self.handbook.current(progress), Some(GatherSeed | SeedTrip))
+            && let Some(source) = progress.foraged_seed()
+        {
+            self.open_map_at(Some(source.source));
         }
     }
 
@@ -3180,8 +3176,21 @@ impl App {
                     return;
                 }
             }
+            Click::Farming(pick @ hud::handbook::farming::Pick::Item(_)) => {
+                self.handbook.farming.apply(pick);
+                if !self.open_farming_lookup(hud::lookup::Tab::Obtain) {
+                    self.open_farming_lookup(hud::lookup::Tab::Uses);
+                }
+            }
             Click::Farming(pick) => self.handbook.farming.apply(pick),
-            Click::FarmingHome => self.handbook.reset(),
+            Click::Home => self.handbook.reset(),
+            Click::LocateField => {
+                if let Some(field) = hud::handbook::farming_field(&self.game, progress) {
+                    self.open_map_at(Some(field));
+                } else {
+                    return;
+                }
+            }
             Click::Task(task) => self.handbook.select(task),
             Click::Read(topic) => self.handbook.intro_selected = topic,
             Click::ConfirmRead(topic) => self
@@ -3347,7 +3356,20 @@ impl App {
 
     fn open_farming_lookup(&mut self, tab: hud::lookup::Tab) -> bool {
         self.lookup.sync(&self.game);
-        let Some(item) = self.handbook.farming.guide_target(&self.lookup, tab) else {
+        let hovered = self
+            .cursor
+            .zip(self.window.as_ref())
+            .and_then(|(cursor, window)| {
+                self.handbook
+                    .farming
+                    .cursor_item(window.renderer.size(), cursor)
+            });
+        let target = if let Some(item) = hovered {
+            self.lookup.has_entries(item, tab).then_some(item)
+        } else {
+            self.handbook.farming.guide_target(&self.lookup, tab)
+        };
+        let Some(item) = target else {
             return false;
         };
         self.open_pack_lookup(item, tab);
