@@ -326,10 +326,11 @@ fn kiln_phase_label(status: &str) -> &str {
         "Relight the shell firing" => "窑火已熄，可重新点火",
         "Setting the kiln shell" => "干烧中",
         "Kiln shell cooling" => "窑体冷却中",
-        "Load the second dry brick" => "再装一块干砖坯",
-        "Ready for a dry vessel or two bricks" => "可装一件干器坯或两块砖坯",
+        "Load fuel and light the batch" => "装燃料，从窑口点火",
+        "Ready for a dry vessel or bricks" => "可装干器坯或砖坯",
         "Add fuel and relight" => "补燃料后重新点火",
         "Heating" => "升温中",
+        "Holding residual heat" => "余温保温中",
         "High-temperature firing" => "高温烧制中",
         "Firing" => "烧制中",
         "Batch cooling" => "冷却中",
@@ -3833,7 +3834,7 @@ impl Canvas {
         self.text(
             left,
             y + 76.0 * s,
-            "使晾干的陶坯烧成为陶器，也可烧制砖坯。",
+            "每炉可烧一件干器坯，或按实际装量烧成砖。",
             soft,
         );
         for (index, line) in lookup::structure_lines(engine_core::KILN_STRUCTURE.blueprint())
@@ -3986,6 +3987,14 @@ impl Canvas {
             self.scale = s * 0.82;
             self.text(grid_x, y + 12.0 * s, "陶窑", label);
             self.text(grid_x, y + 29.0 * s, kiln_phase_label(kiln.status), label);
+            if let Some((loaded, capacity)) = kiln.brick_load {
+                self.text(
+                    x + 188.0 * s,
+                    y + 91.0 * s,
+                    &format!("砖坯 {loaded}/{capacity}"),
+                    label,
+                );
+            }
             let band = heat_band(f32::from(kiln.temperature));
             let heat_x = x + 303.0 * s;
             self.text(

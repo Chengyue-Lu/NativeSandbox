@@ -1467,6 +1467,22 @@ impl Survival {
             .filter(|&i| self.kilns[i].center == at && self.kilns[i].intact(world))
             .ok_or("Check the kiln walls and opening")?;
         match action {
+            SlotAction::Click(InventorySlot::Furnace(0), _)
+            | SlotAction::Quick(InventorySlot::Furnace(0))
+                if self.crafting.cursor().is_none() =>
+            {
+                let kiln = &mut self.kilns[index];
+                let fuel = kiln
+                    .reclaimable_fuel()
+                    .ok_or("No unburned fuel to take from the cool kiln")?;
+                let mut inventory = self.inventory.clone();
+                if inventory.deposit(fuel) != 0 {
+                    return Err("Inventory is full");
+                }
+                self.inventory = inventory;
+                kiln.take_queued_fuel();
+                Ok("Unused kiln fuel taken")
+            }
             SlotAction::Click(InventorySlot::Furnace(2), _) if self.crafting.cursor().is_none() => {
                 self.take_kiln_output(index)
             }
@@ -1485,11 +1501,13 @@ impl Survival {
                 Ok(message)
             }
             SlotAction::Quick(InventorySlot::Bag(slot)) => {
-                let item = self
-                    .inventory
-                    .held(slot)
-                    .ok_or("Selected slot is empty")?
-                    .item;
+                let stack = self.inventory.held(slot).ok_or("Selected slot is empty")?;
+                let item = stack.item;
+                if item == Item::DryBrick {
+                    let moved = self.kilns[index].insert_bricks(stack.count)?;
+                    self.inventory.take(slot, moved);
+                    return Ok("Dry brick loaded");
+                }
                 if Kiln::input_slot(item).is_none() {
                     return Err("Only fuel, tinder and dry blanks go in the kiln");
                 }

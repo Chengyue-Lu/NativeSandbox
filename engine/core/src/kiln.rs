@@ -15,11 +15,13 @@ const KILN_WOOD: &[Item] = &[Item::Log, Item::BirchLog];
 const TINDER: &[Item] = &[Item::Bark, Item::T0Leaf];
 const WOOD_LOAD: u16 = 2;
 const CHARCOAL_LOAD: u16 = 3;
+const BRICK_CAPACITY: u8 = 4;
 
 fn firing_duration(vessel: Option<Item>, refractory: bool) -> u16 {
     match (vessel, refractory) {
-        (_, true) => 330,
-        (Some(Item::DryPot), false) => 350,
+        (Some(Item::DryBrick), true) => 180,
+        (Some(Item::DryBrick), false) => 120,
+        (Some(Item::DryPot), _) => 350,
         _ => 300,
     }
 }
@@ -38,6 +40,26 @@ const HANDLING: u16 = 40;
 const FIRING_TEMPERATURE: u16 = 620;
 const REFRACTORY_TEMPERATURE: u16 = 880;
 const FUEL_SECONDS: u16 = 130;
+const HEAT_PER_SECOND: u16 = 50;
+
+fn firing_temperature(refractory: bool) -> u16 {
+    if refractory {
+        REFRACTORY_TEMPERATURE
+    } else {
+        FIRING_TEMPERATURE
+    }
+}
+
+fn batch_fuel(vessel: Item, charcoal: bool) -> u16 {
+    let refractory = vessel == Item::DryBrick && charcoal;
+    // Reaching the target also counts as the first second of the hold.
+    let warmup = firing_temperature(refractory).div_ceil(HEAT_PER_SECOND) - 1;
+    (warmup + firing_duration(Some(vessel), refractory)).div_ceil(FUEL_SECONDS)
+}
+
+fn firebox_capacity(charcoal: bool) -> u16 {
+    if charcoal { CHARCOAL_LOAD } else { WOOD_LOAD }
+}
 const REPAIR_FIRE_SECONDS: u16 = 60;
 pub(crate) const SHELL_BLOCKS: usize = 11;
 
@@ -193,6 +215,7 @@ pub struct KilnView {
     pub temperature: u16,
     pub progress: Option<f32>,
     pub target_temperature: Option<u16>,
+    pub brick_load: Option<(u8, u8)>,
     pub contents: [Option<Stack>; 3],
 }
 
@@ -206,6 +229,14 @@ impl KilnView {
     pub(crate) fn describe(self, view: &mut crate::inspection::BlockInspection) {
         view.temperature(f32::from(self.temperature));
         view.progress(None, self.progress);
+        if let Some((current, maximum)) = self.brick_load {
+            view.details
+                .push(crate::inspection::InspectionDetail::Ratio {
+                    label: "砖坯装量",
+                    current: u32::from(current),
+                    maximum: u32::from(maximum),
+                });
+        }
         view.items(self.contents, false);
     }
 }
@@ -375,7 +406,7 @@ impl Kiln {
             && self.temperature <= 920
             && self.repair.as_ref().is_none_or(Repair::valid)
             && if self.vessel == Some(Item::DryBrick) {
-                (1..=2).contains(&self.bricks) && (self.stage == Stage::Ready || self.bricks == 2)
+                (1..=BRICK_CAPACITY).contains(&self.bricks)
             } else {
                 self.bricks == 0 && !self.refractory
             }
@@ -426,7 +457,7 @@ impl Kiln {
                 {
                     return Err("Finish the current fuel before switching fuel type");
                 }
-                if u16::from(self.queued) >= if wood { WOOD_LOAD } else { CHARCOAL_LOAD } {
+                if u16::from(self.queued) >= firebox_capacity(!wood) {
                     return Err("Kiln fuel space is full");
                 }
                 self.fuel = Some(item);
@@ -453,18 +484,27 @@ impl Kiln {
                 Ok("Dry vessel loaded")
             }
             Item::DryBrick => {
-                if self.stage != Stage::Ready
-                    || self.bricks >= 2
-                    || self.vessel.is_some_and(|item| item != Item::DryBrick)
-                {
-                    return Err("A cool, empty kiln holds two dry bricks");
-                }
-                self.vessel = Some(item);
-                self.bricks += 1;
+                self.insert_bricks(1)?;
                 Ok("Dry brick loaded")
             }
             _ => Err("Select fuel, tinder, a dry blank or the fire drill"),
         }
+    }
+
+    pub fn insert_bricks(&mut self, offered: u16) -> Result<u16, &'static str> {
+        if self.stage != Stage::Ready || self.repair.is_some() {
+            return Err("The kiln must be set and cool");
+        }
+        if self.vessel.is_some_and(|item| item != Item::DryBrick) {
+            return Err("Keep vessels and bricks in separate batches");
+        }
+        let added = offered.min(u16::from(BRICK_CAPACITY - self.bricks));
+        if added == 0 {
+            return Err("Kiln brick space is full");
+        }
+        self.vessel = Some(Item::DryBrick);
+        self.bricks += added as u8;
+        Ok(added)
     }
 
     pub fn ignite(&mut self) -> Result<&'static str, &'static str> {
@@ -474,6 +514,7 @@ impl Kiln {
         if self.tinder.is_none() || self.burning {
             return Err("Load tinder before igniting");
         }
+        let charcoal = self.fuel == Some(Item::Charcoal);
         match self.stage {
             Stage::SetReady if u16::from(self.queued) == WOOD_LOAD => {
                 self.stage = Stage::Setting;
@@ -481,17 +522,12 @@ impl Kiln {
                 self.fuel = None;
             }
             Stage::Ready
-                if self.vessel.is_some()
-                    && (self.vessel != Some(Item::DryBrick) || self.bricks == 2)
-                    && u16::from(self.queued)
-                        >= if self.fuel == Some(Item::Charcoal) {
-                            CHARCOAL_LOAD
-                        } else {
-                            WOOD_LOAD
-                        } =>
+                if self.vessel.is_some_and(|vessel| {
+                    u16::from(self.queued)
+                        >= batch_fuel(vessel, charcoal).min(firebox_capacity(charcoal))
+                }) =>
             {
-                self.refractory =
-                    self.vessel == Some(Item::DryBrick) && self.fuel == Some(Item::Charcoal);
+                self.refractory = self.vessel == Some(Item::DryBrick) && charcoal;
                 self.stage = Stage::Firing;
             }
             Stage::Setting => {}
@@ -516,11 +552,12 @@ impl Kiln {
     }
 
     fn firing_temperature(&self) -> u16 {
-        if self.refractory {
-            REFRACTORY_TEMPERATURE
-        } else {
-            FIRING_TEMPERATURE
-        }
+        firing_temperature(self.refractory)
+    }
+
+    fn holding_heat(&self) -> bool {
+        self.temperature >= self.firing_temperature()
+            && (self.burning || self.vessel == Some(Item::DryBrick))
     }
 
     pub fn advance(&mut self, intact: bool, rain: bool, ambient: i16) -> Option<KilnChange> {
@@ -559,34 +596,30 @@ impl Kiln {
                 }
             }
             Stage::Firing => {
-                if !self.burning {
-                    self.cool(ambient);
-                    return None;
-                }
-                if self.burn_left == 0 && self.queued != 0 {
+                if self.burning && self.burn_left == 0 && self.queued != 0 {
                     self.queued -= 1;
                     self.burn_left = FUEL_SECONDS;
                 }
-                if self.burn_left == 0 {
+                if self.burning && self.burn_left != 0 {
+                    self.burn_left -= 1;
+                    let ceiling = if self.fuel == Some(Item::Charcoal) {
+                        920
+                    } else {
+                        760
+                    };
+                    self.temperature = (self.temperature + HEAT_PER_SECOND).min(ceiling);
+                } else {
                     self.burning = false;
                     self.cool(ambient);
-                    return None;
                 }
-                self.burn_left -= 1;
-                let ceiling = if self.fuel == Some(Item::Charcoal) {
-                    920
-                } else {
-                    760
-                };
-                self.temperature = (self.temperature + 50).min(ceiling);
-                if self.temperature >= self.firing_temperature() {
+                if self.holding_heat() {
                     self.elapsed += 1;
-                }
-                if self.elapsed == self.duration() {
-                    self.elapsed = 0;
-                    self.stage = Stage::Cooling;
-                    self.burn_left = 0;
-                    self.burning = false;
+                    if self.elapsed >= self.duration() {
+                        self.elapsed = 0;
+                        self.stage = Stage::Cooling;
+                        self.burn_left = 0;
+                        self.burning = false;
+                    }
                 }
             }
             Stage::SetCooling | Stage::Cooling => {
@@ -672,16 +705,33 @@ impl Kiln {
             .map(|item| Stack::new(item, u16::from(self.bricks.max(1))))
     }
 
+    pub fn reclaimable_fuel(&self) -> Option<Stack> {
+        if self.repair.is_some()
+            || self.temperature > HANDLING
+            || !matches!(self.stage, Stage::Ready | Stage::Finished)
+        {
+            return None;
+        }
+        self.queued_fuel()
+    }
+
+    pub fn take_queued_fuel(&mut self) {
+        self.queued = 0;
+        self.fuel = None;
+    }
+
+    fn queued_fuel(&self) -> Option<Stack> {
+        self.fuel
+            .filter(|_| self.queued != 0)
+            .map(|item| Stack::new(item, u16::from(self.queued)))
+    }
+
     pub fn contents_on_teardown(&self) -> impl Iterator<Item = Stack> {
         let charge = if self.stage == Stage::Finished {
             self.batch_result()
         } else {
             self.vessel
         };
-        let fuel = self
-            .fuel
-            .filter(|_| self.queued != 0)
-            .map(|item| Stack::new(item, u16::from(self.queued)));
         let repair_fuel = self
             .repair
             .as_ref()
@@ -694,7 +744,7 @@ impl Kiln {
             .map(|item| Stack::new(item, 1));
         [
             charge.map(|item| Stack::new(item, u16::from(self.bricks.max(1)))),
-            fuel,
+            self.queued_fuel(),
             self.tinder.map(|item| Stack::new(item, 1)),
             repair_fuel,
             repair_tinder,
@@ -715,7 +765,7 @@ impl Kiln {
 
     pub fn view(&self, world: &World<DenseSection>) -> KilnView {
         let intact = self.intact(world);
-        let fraction = |elapsed, total| Some(f32::from(elapsed) / f32::from(total));
+        let fraction = |elapsed: u16, total| Some(f32::from(elapsed.min(total)) / f32::from(total));
         let charge = self.output_stack().or_else(|| {
             self.vessel
                 .map(|item| Stack::new(item, u16::from(self.bricks.max(1))))
@@ -745,6 +795,7 @@ impl Kiln {
                 },
                 temperature: self.temperature,
                 target_temperature: (repair.stage == RepairStage::Setting).then_some(220),
+                brick_load: None,
                 progress,
                 contents: [
                     repair.fuel.map(|item| Stack::new(item, 1)),
@@ -762,8 +813,9 @@ impl Kiln {
                 Stage::Setting if !self.burning => "Relight the shell firing",
                 Stage::Setting => "Setting the kiln shell",
                 Stage::SetCooling => "Kiln shell cooling",
-                Stage::Ready if self.bricks == 1 => "Load the second dry brick",
-                Stage::Ready => "Ready for a dry vessel or two bricks",
+                Stage::Ready if self.vessel.is_some() => "Load fuel and light the batch",
+                Stage::Ready => "Ready for a dry vessel or bricks",
+                Stage::Firing if !self.burning && self.holding_heat() => "Holding residual heat",
                 Stage::Firing if !self.burning => "Add fuel and relight",
                 Stage::Firing if self.temperature < self.firing_temperature() => "Heating",
                 Stage::Firing if self.refractory => "High-temperature firing",
@@ -791,10 +843,12 @@ impl Kiln {
                 _ => None,
             },
             progress,
+            brick_load: (intact
+                && self.stage == Stage::Ready
+                && self.vessel.is_none_or(|item| item == Item::DryBrick))
+            .then_some((self.bricks, BRICK_CAPACITY)),
             contents: [
-                self.fuel
-                    .filter(|_| self.queued != 0)
-                    .map(|item| Stack::new(item, u16::from(self.queued))),
+                self.queued_fuel(),
                 self.tinder.map(|item| Stack::new(item, 1)),
                 charge,
             ],
@@ -989,7 +1043,7 @@ mod tests {
     }
 
     #[test]
-    fn the_same_dry_bricks_use_the_temperature_of_the_selected_fuel() {
+    fn dry_bricks_use_the_selected_heat_and_fire_in_any_batch_size() {
         let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
         let center = BlockPosition([6, 2, 6]);
         let walls = KILN_STRUCTURE
@@ -1008,42 +1062,99 @@ mod tests {
             .unwrap();
         let mut template = Kiln::detect(walls[0].position, &world).unwrap();
         template.stage = Stage::Ready;
-        for (fuel, initial, refractory, result) in [
-            (Item::Log, 2, false, Item::FiredBrick),
-            (Item::Charcoal, 3, true, Item::RefractoryBrick),
+        for (fuel, refractory, result, hold) in [
+            (Item::Log, false, Item::FiredBrick, 120),
+            (Item::Charcoal, true, Item::RefractoryBrick, 180),
         ] {
-            let mut kiln = template.clone();
-            kiln.insert(Item::DryBrick).unwrap();
-            for _ in 0..initial {
+            for amount in 1..=u16::from(BRICK_CAPACITY) {
+                let mut kiln = template.clone();
                 kiln.insert(fuel).unwrap();
+                kiln.insert(Item::Bark).unwrap();
+                assert!(kiln.ignite().is_err());
+                assert_eq!(kiln.insert_bricks(amount), Ok(amount));
+                assert!(kiln.insert(Item::DryPot).is_err());
+                assert!(kiln.ignite().is_err());
+                kiln.insert(fuel).unwrap();
+                kiln.ignite().unwrap();
+                assert!(kiln.valid());
+                assert!(kiln.reclaimable_fuel().is_none());
+                assert!(kiln.insert(Item::DryBrick).is_err());
+                assert_eq!(
+                    kiln.view(&world).target_temperature,
+                    Some(if refractory { 880 } else { 620 })
+                );
+
+                let mut held = 0;
+                for _ in 0..2 * FUEL_SECONDS {
+                    kiln.advance(true, false, AMBIENT as i16);
+                    if kiln.temperature >= kiln.firing_temperature() {
+                        held += 1;
+                    }
+                    if kiln.stage != Stage::Firing {
+                        break;
+                    }
+                }
+                assert_eq!(held, hold);
+                assert_eq!(kiln.stage, Stage::Cooling);
+                assert!(kiln.output_stack().is_none());
+                let finished: Vec<_> = (0..160)
+                    .filter_map(|_| kiln.advance(true, false, 20))
+                    .collect();
+                assert_eq!(finished, [KilnChange::FinishBricks { refractory }]);
+                assert_eq!(kiln.output_stack(), Some(Stack::new(result, amount)));
+                kiln.take_output();
+                assert!(kiln.valid());
+                assert!(kiln.output_stack().is_none());
             }
-            kiln.insert(Item::Bark).unwrap();
-            assert!(kiln.ignite().is_err());
-            kiln.insert(Item::DryBrick).unwrap();
-            kiln.ignite().unwrap();
-            assert_eq!(
-                kiln.view(&world).target_temperature,
-                Some(if refractory { 880 } else { 620 })
-            );
-            assert!(kiln.insert(Item::DryPot).is_err());
-            for _ in 0..17 {
-                kiln.advance(true, false, 20);
-            }
-            if refractory {
-                assert_eq!(kiln.elapsed, 0);
-            } else {
-                kiln.insert(Item::Log).unwrap();
-                assert!(kiln.elapsed > 0);
-            }
-            let finished: Vec<_> = (0..560)
-                .filter_map(|_| kiln.advance(true, false, 20))
-                .collect();
-            assert_eq!(finished, [KilnChange::FinishBricks { refractory }]);
-            assert_eq!(kiln.output_stack(), Some(Stack::new(result, 2)));
-            kiln.take_output();
-            assert!(kiln.valid());
-            assert!(kiln.output_stack().is_none());
         }
+    }
+
+    #[test]
+    fn a_brick_batch_counts_residual_heat_then_pauses_below_temperature() {
+        let mut kiln = Kiln {
+            center: BlockPosition([6, 2, 6]),
+            front: [0, 0, 1],
+            stage: Stage::Ready,
+            elapsed: 0,
+            temperature: AMBIENT,
+            fuel: None,
+            queued: 0,
+            burn_left: 0,
+            burning: false,
+            tinder: None,
+            vessel: None,
+            bricks: 0,
+            refractory: false,
+            repair: None,
+        };
+        kiln.insert_bricks(3).unwrap();
+        for item in [Item::Log, Item::Log, Item::Bark] {
+            kiln.insert(item).unwrap();
+        }
+        kiln.ignite().unwrap();
+        for _ in 0..30 {
+            kiln.advance(true, false, 20);
+        }
+        assert!(kiln.temperature >= kiln.firing_temperature());
+        let elapsed = kiln.elapsed;
+        kiln.extinguish();
+        kiln.advance(true, false, 20);
+        assert_eq!(kiln.elapsed, elapsed + 1);
+        for _ in 0..30 {
+            kiln.advance(true, false, 20);
+        }
+        assert!(kiln.temperature < kiln.firing_temperature());
+        let elapsed = kiln.elapsed;
+        kiln.advance(true, false, 20);
+        assert_eq!(kiln.elapsed, elapsed);
+        kiln.insert(Item::Bark).unwrap();
+        kiln.ignite().unwrap();
+        kiln.advance(true, false, 20);
+        assert_eq!(kiln.elapsed, elapsed);
+        for _ in 0..380 {
+            kiln.advance(true, false, 20);
+        }
+        assert_eq!(kiln.output_stack(), Some(Stack::new(Item::FiredBrick, 3)));
     }
 
     #[test]
@@ -1093,11 +1204,9 @@ mod tests {
                     kiln.insert(part.items[0]).unwrap();
                 }
             }
-            let initial = if fuel.items[0] == Item::Charcoal {
-                CHARCOAL_LOAD
-            } else {
-                WOOD_LOAD
-            };
+            let initial = fuel
+                .count
+                .min(firebox_capacity(fuel.items[0] == Item::Charcoal));
             for _ in 0..initial {
                 kiln.insert(fuel.items[0]).unwrap();
             }
@@ -1196,8 +1305,9 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     ] {
         let brick = input == Item::DryBrick;
         let refractory = brick && charcoal;
-        let quantity = if brick { 2 } else { 1 };
+        let quantity = if brick { u16::from(BRICK_CAPACITY) } else { 1 };
         let output = fired_output(input, refractory);
+        let total_fuel = batch_fuel(input, charcoal);
         let (title, fuel, note) = if charcoal {
             (
                 if refractory {
@@ -1205,14 +1315,18 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 } else {
                     "Fire a vessel with charcoal"
                 },
-                Part::one(Fuel, Item::Charcoal, CHARCOAL_LOAD),
+                Part::one(Fuel, Item::Charcoal, total_fuel),
                 "在已经定型并冷却的窑里装干坯。点火前一次装足木炭。",
             )
         } else {
             (
                 "Fire in the set kiln",
-                Part::options(Fuel, KILN_WOOD, WOOD_LOAD + 1),
-                "在已经定型并冷却的窑里装干坯。装满燃料格后点火，燃烧时趁火未熄补足这炉的原木。",
+                Part::options(Fuel, KILN_WOOD, total_fuel),
+                if total_fuel > WOOD_LOAD {
+                    "在已经定型并冷却的窑里装干坯。装满燃料格后点火，燃烧时趁火未熄补足这炉的原木。"
+                } else {
+                    "在定型冷却的小窑中装砖坯，达到温档后累计保温。每块砖坯烧成一块砖。冷却后可取回未燃燃料。"
+                },
             )
         };
         let mut entry = Entry::from_rule(
@@ -1236,11 +1350,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         entry.phases = vec![
             Phase::Hold {
                 seconds: firing_duration(Some(input), refractory),
-                min_celsius: if refractory {
-                    REFRACTORY_TEMPERATURE
-                } else {
-                    FIRING_TEMPERATURE
-                },
+                min_celsius: firing_temperature(refractory),
             },
             cool,
         ];

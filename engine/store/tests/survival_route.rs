@@ -4225,14 +4225,14 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     };
     let empty = BAG_SIZE - 1;
     for (item, count) in [
-        (Item::Log, 6),
+        (Item::Log, 8),
         (Item::DryGrass, 1),
         (Item::FireDrill, 1),
         (Item::Dirt, 1),
         (Item::WetAdobe, 1),
         (Item::KilnCore, 1),
-        (Item::Bark, 4),
-        (Item::WetBrick, 2),
+        (Item::Bark, 5),
+        (Item::WetBrick, 5),
     ] {
         let step = game.step(
             Motion::default(),
@@ -4266,7 +4266,7 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     assert_eq!(game.world().block(pit), Some(CHARCOAL_COVER));
 
     let mut brick_cells = Vec::new();
-    for x in [6.5, 12.5] {
+    for x in [6.5, 7.5, 8.5, 12.5, 13.5] {
         move_view(
             &mut game,
             Player {
@@ -4338,7 +4338,7 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
         );
         wait(&mut game, 1);
     }
-    assert_eq!(count(&game, Item::DryBrick), 2);
+    assert_eq!(count(&game, Item::DryBrick), 5);
 
     move_view(&mut game, kiln_view);
     let core = slot(&game, Item::KilnCore);
@@ -4352,9 +4352,46 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     load(&mut game, Item::FireDrill, "Kiln lit");
     wait(&mut game, 165);
     assert_eq!(game.world().block(back), Some(FIRED_ADOBE));
-    for _ in 0..2 {
-        load(&mut game, Item::DryBrick, "Dry brick loaded");
-    }
+    let panel = |game: &mut Game, action: SlotAction| {
+        act(
+            game,
+            SurvivalAction::Inventory {
+                station: CraftingStation::Kiln(chamber),
+                action,
+            },
+        )
+    };
+    let input = slot(&game, Item::DryBrick);
+    assert_eq!(
+        panel(&mut game, SlotAction::Quick(InventorySlot::Bag(input))),
+        [Outcome::SurvivalMessage("Dry brick loaded")]
+    );
+    assert_eq!(count(&game, Item::DryBrick), 1);
+    assert_eq!(
+        panel(&mut game, SlotAction::Quick(InventorySlot::Bag(input))),
+        [Outcome::SurvivalMessage("Kiln brick space is full")]
+    );
+    assert_eq!(count(&game, Item::DryBrick), 1);
+    let kiln = game
+        .survival()
+        .unwrap()
+        .kiln_at(chamber, game.world())
+        .unwrap();
+    assert_eq!(kiln.brick_load, Some((4, 4)));
+    assert_eq!(
+        kiln.contents[2],
+        Some(engine_core::content::Stack::new(Item::DryBrick, 4))
+    );
+    let inspection =
+        engine_core::inspection::inspect_block(&game, game.aim().unwrap(), true).unwrap();
+    assert!(inspection.details.iter().any(|detail| matches!(
+        detail,
+        engine_core::inspection::InspectionDetail::Ratio {
+            label: "砖坯装量",
+            current: 4,
+            maximum: 4,
+        }
+    )));
     for _ in 0..3 {
         load(&mut game, Item::Charcoal, "Kiln fuel loaded");
     }
@@ -4368,6 +4405,13 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
             .unwrap()
     };
     assert_eq!(view(&game).target_temperature, Some(880));
+    let recover_fuel = SlotAction::Click(InventorySlot::Furnace(0), false);
+    assert_eq!(
+        panel(&mut game, recover_fuel),
+        [Outcome::SurvivalMessage(
+            "No unburned fuel to take from the cool kiln"
+        )]
+    );
     let progress = view(&game).progress.unwrap();
     assert!(progress > 0.1);
     move_view(
@@ -4416,7 +4460,7 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     assert_eq!(view(&game).status, "Add fuel and relight");
     load(&mut game, Item::Bark, "Kiln tinder loaded");
     load(&mut game, Item::FireDrill, "Kiln lit");
-    wait(&mut game, 540);
+    wait(&mut game, 325);
     let progress = game.survival().unwrap().stone_age_progress().unwrap();
     assert_eq!(progress.first_charcoal, Some(pit));
     assert_eq!(progress.first_refractory_bricks, Some(chamber));
@@ -4425,10 +4469,37 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
         act(&mut game, SurvivalAction::Load(empty)),
         [Outcome::SurvivalMessage("Fired bricks taken")]
     );
-    assert_eq!(count(&game, Item::RefractoryBrick), 2);
+    assert_eq!(count(&game, Item::RefractoryBrick), 4);
+    assert_eq!(
+        panel(&mut game, recover_fuel),
+        [Outcome::SurvivalMessage("Unused kiln fuel taken")]
+    );
+    assert_eq!(count(&game, Item::Charcoal), 1);
+
+    load(&mut game, Item::DryBrick, "Dry brick loaded");
+    assert_eq!(view(&game).brick_load, Some((1, 4)));
+    for _ in 0..2 {
+        load(&mut game, Item::Log, "Kiln fuel loaded");
+    }
+    load(&mut game, Item::Bark, "Kiln tinder loaded");
+    load(&mut game, Item::FireDrill, "Kiln lit");
+    wait(&mut game, 40);
+    let held = view(&game).progress.unwrap();
+    assert!(held > 0.0 && held < 1.0);
     store.save(&game).unwrap();
-    let reopened = store.load().unwrap().unwrap();
-    assert_eq!(count(&reopened, Item::RefractoryBrick), 2);
+    let mut reopened = store.load().unwrap().unwrap();
+    assert_eq!(view(&reopened).progress, Some(held));
+    wait(&mut reopened, 270);
+    assert_eq!(
+        view(&reopened).contents[2],
+        Some(engine_core::content::Stack::new(Item::FiredBrick, 1))
+    );
+    assert_eq!(
+        panel(&mut reopened, SlotAction::Quick(InventorySlot::Furnace(2))),
+        [Outcome::SurvivalMessage("Fired bricks taken")]
+    );
+    assert_eq!(count(&reopened, Item::RefractoryBrick), 4);
+    assert_eq!(count(&reopened, Item::FiredBrick), 1);
     assert!(view(&reopened).contents[2].is_none());
 }
 

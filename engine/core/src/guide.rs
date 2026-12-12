@@ -107,6 +107,7 @@ pub enum KilnBatch {
 pub struct Entry {
     pub method: Method,
     pub title: &'static str,
+    /// Brick batch input and product counts are the same maximum, with a minimum of one.
     pub kiln_batch: Option<KilnBatch>,
     pub parts: Vec<Part>,
     pub grid: Option<Grid>,

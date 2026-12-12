@@ -756,7 +756,7 @@ impl Lookup {
                             );
                         }
                     }
-                    Row::Batch(input, output) => {
+                    Row::Batch(input, output, variable) => {
                         let gap = 7.0 * s;
                         let cell = (inner - gap) * 0.5;
                         view.add([x + cell, y, gap, height], Face::Arrow, None);
@@ -765,14 +765,19 @@ impl Lookup {
                                 continue;
                             };
                             let action = Some(Action::Item(item));
-                            let count = (part.count > 1).then(|| format!("×{}", part.count));
+                            let count = if variable {
+                                Some(format!("×1–{}", part.count))
+                            } else {
+                                (part.count > 1).then(|| format!("×{}", part.count))
+                            };
                             let count_width =
                                 count.as_deref().map_or(0.0, |label| advance(label, s));
                             let icon_width = (cell - count_width - s).clamp(4.0 * s, 10.0 * s);
                             view.add([left, y, icon_width, height], Face::Icon(item), action);
-                            if cell >= 28.0 * s {
+                            let name_width = cell - 11.0 * s - count_width;
+                            if name_width >= 17.0 * s {
                                 view.add(
-                                    [left + 11.0 * s, y, cell - 11.0 * s - count_width, height],
+                                    [left + 11.0 * s, y, name_width, height],
                                     Face::Text(item_name(item).into(), TEXT),
                                     action,
                                 );
@@ -1056,6 +1061,7 @@ fn kiln_rows<'a>(rows: &mut Vec<Row<'a>>, group: &[(usize, &'a Entry)], width: f
         rows.push(Row::Batch(
             part(rule, Role::Input),
             part(rule, Role::Product),
+            rule.kiln_batch == Some(KilnBatch::Bricks),
         ));
         for alternatives in batch.chunk_by(|(_, lhs), (_, rhs)| {
             part(lhs, Role::Fuel).count == part(rhs, Role::Fuel).count && lhs.phases == rhs.phases
@@ -1314,7 +1320,7 @@ enum Row<'a> {
     Preview(usize, Vec<Item>),
     ItemOptions(&'a [Item]),
     GridOption(Vec<Part>),
-    Batch(&'a Part, &'a Part),
+    Batch(&'a Part, &'a Part, bool),
     Fill(usize),
     Variant(&'a Variant),
     Grid(Grid),
@@ -1678,7 +1684,7 @@ mod tests {
         kiln_rows(&mut rows, &jar, 500.0, 4.0);
         assert_eq!(
             rows.iter()
-                .filter(|row| matches!(row, Row::Batch(_, _)))
+                .filter(|row| matches!(row, Row::Batch(_, _, false)))
                 .count(),
             1
         );
@@ -1694,13 +1700,13 @@ mod tests {
         kiln_rows(&mut rows, &refractory, 500.0, 4.0);
         assert!(
             rows.iter()
-                .any(|row| matches!(row, Row::Batch(input, output)
-            if input.items == [Item::DryBrick] && input.count == 2
-                && output.items == [Item::RefractoryBrick] && output.count == 2))
+                .any(|row| matches!(row, Row::Batch(input, output, true)
+            if input.items == [Item::DryBrick] && input.count == 4
+                && output.items == [Item::RefractoryBrick] && output.count == 4))
         );
         assert!(
             rows.iter()
-                .any(|row| matches!(row, Row::Note(text) if text == "木炭 ×3 / 高温档 330秒"))
+                .any(|row| matches!(row, Row::Note(text) if text == "木炭 ×2 / 高温档 180秒"))
         );
     }
 
