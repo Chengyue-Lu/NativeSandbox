@@ -97,7 +97,7 @@ pub(super) const GROUPS: &[Group] = &[
                 id: NodeId::Shelter,
                 title: "搭一座高作业棚",
                 condition: "在开阔地放下一座完整的高作业棚。",
-                steps: "用高级工作台制棚。找 6×6 实心四角以及四格净高，照图鉴对准前沿中部铺开。",
+                steps: "用高级工作台制棚。预留 6×6 地面与四格净高，四角需要实心支撑。对准前沿中部的地面铺开。",
                 frame: TaskFrame::Side,
                 proof: Proof::WorkshopShelter,
                 items: &[Item::WorkshopShelter, Item::AdvancedWorkbench],

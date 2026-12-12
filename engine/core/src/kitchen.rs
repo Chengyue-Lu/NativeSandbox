@@ -208,15 +208,14 @@ pub(crate) fn stores(item: Item) -> bool {
 
 pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     use crate::guide::{Entry, Method, Part, Role};
-    let mut assembly = Entry::from_rule(
+    let mut placement = Entry::from_rule(
         Method::Processing,
         "放置双格厨台",
         "kitchen.rs",
         vec![Part::one(Role::Station, Item::KitchenTable, 1)],
     );
-    assembly.structure = Some(KITCHEN.blueprint());
-    assembly.note = "预留两格各有支撑的平面，厨台一次放下两格。瞄准台面从上方操作。";
-    entries.push(assembly);
+    placement.note = "预留同层相邻两格，各需实心顶面支撑。整台放下后，瞄准台面从上方操作。";
+    entries.push(placement);
     let mut drawer = Entry::from_rule(
         Method::Storage,
         "存取食材与器具",

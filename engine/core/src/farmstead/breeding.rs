@@ -160,15 +160,14 @@ pub(crate) struct DeskNotes {
     pub trials: Vec<SeedTrial>,
 }
 
-pub(super) fn guide_structure(entries: &mut Vec<Entry>, has_research: bool) {
+pub(super) fn guide_entries(entries: &mut Vec<Entry>, has_research: bool) {
     let mut placement = Entry::from_rule(
         Method::Processing,
         "放置双格农作台",
         "farmstead/breeding.rs",
         vec![Part::one(Role::Station, Item::BreedingTable, 1)],
     );
-    placement.note = "预留两格水平净空和完整的支撑顶面。对准任一格打开同一工作台。";
-    placement.structure = Some(BREEDING_DESK.blueprint());
+    placement.note = "预留同层相邻两格，各需实心顶面支撑。整台放下后，对准任一格右键打开。";
     entries.push(placement);
 
     if has_research {

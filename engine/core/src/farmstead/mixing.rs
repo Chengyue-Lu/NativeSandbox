@@ -951,8 +951,7 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
         "farmstead/mixing.rs",
         vec![Part::one(Role::Station, Item::FertilizerVat, 1)],
     );
-    tank.structure = Some(VAT.blueprint());
-    tank.note = "预留 2×2 地面与两格高度。正面朝北，前左下方接液，缸满暂停进液。";
+    tank.note = "在 2×2 实心地面上整件放下，留两格高度。正面朝北，前左下方接液，缸满暂停进液。";
     entries.push(tank);
     let mut dose = Entry::from_rule(
         Method::Processing,

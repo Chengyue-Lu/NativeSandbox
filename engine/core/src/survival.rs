@@ -10594,6 +10594,22 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         );
         guide(Gathering, title, SURVIVAL, parts, note);
     }
+    if stone_age {
+        guide(
+            Processing,
+            "放置草床",
+            SURVIVAL,
+            vec![Part::one(Station, Item::StrawBed, 1)],
+            "预留同层相邻两格平地，整张草床一次放下。",
+        );
+        guide(
+            Processing,
+            "放置木架钩",
+            SURVIVAL,
+            vec![Part::one(Station, Item::ButcherRack, 1)],
+            "在平整的实心顶面放下木架钩，上方留出两格。可把胴体挂在钩上分切。",
+        );
+    }
     let axe = Part::options(Tool, &[Item::CrudeStoneTool, Item::StoneAxe], 1);
     guide(
         Gathering,

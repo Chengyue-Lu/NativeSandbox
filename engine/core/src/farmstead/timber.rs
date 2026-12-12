@@ -174,8 +174,8 @@ impl TimberOrder {
     }
 }
 
-pub(super) fn guide_structure(entries: &mut Vec<Entry>) {
-    let mut structure = Entry::from_rule(
+pub(super) fn guide_placement(entries: &mut Vec<Entry>) {
+    let mut placement = Entry::from_rule(
         Method::Processing,
         "放置水力木料机",
         "farmstead/timber.rs",
@@ -184,7 +184,7 @@ pub(super) fn guide_structure(entries: &mut Vec<Entry>) {
             Part::one(Role::Station, Item::ShortAxle, 1),
         ],
     );
-    structure.note = "机身占水平两格。控制格侧面的轴孔接一格短轴，另一端接转动的木水轮。";
-    structure.structure = Some(TIMBER_MACHINE.blueprint());
-    entries.push(structure);
+    placement.note =
+        "机身占水平两格，可整件放在两格实心台面上，或直接接短轴。短轴另一端接转动的木水轮。";
+    entries.push(placement);
 }

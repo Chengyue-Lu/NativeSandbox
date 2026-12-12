@@ -1,6 +1,5 @@
 use crate::{
-    AIR, BlockEdit, BlockPosition, BlockState, DenseSection, HorizontalFacing, MultiblockBlueprint,
-    World,
+    AIR, BlockEdit, BlockPosition, BlockState, DenseSection, HorizontalFacing, World,
     content::{
         Item, SHELTER_POST, SHELTER_ROOF, SHELTER_ROOF_LAST, WORKSHOP_SHELTER_LAST,
         WORKSHOP_SHELTER_POST, WORKSHOP_SHELTER_ROOF, is_solid, replaceable_vegetation,
@@ -217,44 +216,22 @@ impl Shelter {
     }
 }
 
-const WORKSHOP_PARTS: usize = (WORKSHOP_SHELTER_LAST - WORKSHOP_SHELTER_POST) as usize;
-const fn workshop_parts() -> (
-    [[i32; 3]; WORKSHOP_PARTS],
-    [([i32; 3], BlockState); WORKSHOP_PARTS],
-) {
-    let mut positions = [[0; 3]; WORKSHOP_PARTS];
-    let mut states = [([0; 3], AIR); WORKSHOP_PARTS];
-    let mut index = 0;
-    while index < WORKSHOP_PARTS {
-        let state = WORKSHOP_SHELTER_POST + index as BlockState + 1;
-        let at = WORKSHOP.offset(state);
-        positions[index] = at;
-        states[index] = (at, state);
-        index += 1;
-    }
-    (positions, states)
-}
-const PARTS: (
-    [[i32; 3]; WORKSHOP_PARTS],
-    [([i32; 3], BlockState); WORKSHOP_PARTS],
-) = workshop_parts();
-
 pub(crate) fn guide(entries: &mut Vec<Entry>) {
+    let mut portable = Entry::from_rule(
+        Method::Processing,
+        "展开折叠棚",
+        "shelter.rs",
+        vec![Part::one(Role::Station, Item::FoldingShelter, 1)],
+    );
+    portable.note = "预留 4×4 地面与三格净高，四角要有同高的实心支撑。对准前沿中部的地面右键铺开，用斧头整件拆回。";
+    entries.push(portable);
+
     let mut entry = Entry::from_rule(
         Method::Processing,
         "架设高作业棚",
         "shelter.rs",
         vec![Part::one(Role::Station, Item::WorkshopShelter, 1)],
     );
-    entry.structure = Some(MultiblockBlueprint {
-        id: "sandbox:workshop_shelter",
-        controller_block: WORKSHOP_SHELTER_POST,
-        controller_item: Item::WorkshopShelter,
-        shell_block: WORKSHOP_SHELTER_ROOF,
-        shell: &PARTS.0,
-        overrides: &PARTS.1,
-        ports: &[],
-    });
     entry.note = "找 6×6、外高 4 格的净空，先对齐四角的实心地面，再对前沿中部的地面右键铺开。用斧头拆下时整件回收。";
     entries.push(entry);
 }

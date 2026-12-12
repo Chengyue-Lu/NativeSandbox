@@ -382,7 +382,6 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>, has_research
         vec![Part::one(Role::Station, Item::WoodenWaterwheel, 1)],
     );
     entry.note = "预留一面三格高、三格宽的轮面，对实心顶面放下木水轮。让流动的水经过下缘。轴心可接一格短轴，供同轴的一台机器使用。";
-    entry.structure = Some(WATERWHEEL.blueprint());
     entries.insert(mill_index.unwrap_or(entries.len()), entry);
     let mut entry = Entry::from_rule(
         Method::Processing,
@@ -398,11 +397,11 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>, has_research
     );
     entry.note = "用同轴短轴把水轮接到高级台。木材、木棍、轮毂、短轴、水轮和石磨可获得助力，满速时工时减半。停轮后按手工速度继续。";
     entries.push(entry);
-    timber::guide_structure(entries);
+    timber::guide_placement(entries);
     dam::guide_entries(entries);
     heat::guide(entries);
     mixing::guide(entries);
-    breeding::guide_structure(entries, has_research);
+    breeding::guide_entries(entries, has_research);
     irrigation::guide_entries(entries);
 }
 

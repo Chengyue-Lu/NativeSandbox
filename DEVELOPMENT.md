@@ -41,7 +41,7 @@ pwsh -NoProfile -File ./tools/publish-playtest.ps1
 
 ## 多方块机器
 
-在机器模块中以 `MultiblockDefinition` 登记格位、核心和端口。图鉴通过该定义的 blueprint 展示整机和切片。修改结构时以同一份定义核对各朝向、核心提示、手搭和中途拆补。 [S09 的字段与交互约定](../mc_native_plan_v0.2/architecture/08_common_systems.md#s09-多方块机器的定义与维护)
+在机器模块中以 `MultiblockDefinition` 登记格位、核心和端口。玩家逐块搭建的结构使用同一份定义生成图鉴整机和逐层视图。整件放置的物品只在普通用途条目说明占地、支撑和操作。既可手搭又可由预制件一次落成时，分别登记搭建和放置条目。修改结构时以同一份定义核对各朝向、核心提示、手搭和中途拆补。 [S09 的字段与交互约定](../mc_native_plan_v0.2/architecture/08_common_systems.md#s09-多方块机器的定义与维护)
 
 ## 画面和性能
 

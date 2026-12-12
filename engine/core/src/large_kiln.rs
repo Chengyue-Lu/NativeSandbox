@@ -304,7 +304,6 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         .map(|item| Part::one(Role::Station, item, 1))
         .to_vec(),
     );
-    assisted.structure = Some(Chamber::Two.blueprint());
     assisted.note = "在窑芯一侧的外墙外放风箱，风嘴贴砖，后端接一格同轴短轴。长窑供风可用更多实装格。超过自然通风装量的批次需达到助燃温档，断力后跌出该温档即暂停。";
     entries.push(assisted);
     crate::kiln::large_firing_guide(entries);

@@ -2356,6 +2356,33 @@ mod tests {
     }
 
     #[test]
+    fn farm_desk_shows_research_and_placement_without_assembly_controls() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        lookup.open(Item::BreedingTable, Tab::Uses);
+        assert!(lookup.has_entries(Item::BreedingTable, Tab::Obtain));
+
+        let placement = Placement::new([1600.0, 900.0], 2.0);
+        let view = lookup.view(placement, CraftingStation::Player).unwrap();
+        let rules: Vec<_> = view
+            .widgets
+            .iter()
+            .filter_map(|widget| match &widget.face {
+                Face::Rule(title, _, _) => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rules, ["放置双格农作台", "记录观察并研究"]);
+        assert!(view.widgets.iter().any(|widget| {
+            matches!(&widget.face, Face::Note(text, _) if text.contains("预留同层相邻两格"))
+        }));
+        assert!(view.widgets.iter().all(|widget| {
+            !matches!(widget.action, Some(Action::Layer(_)))
+                && !matches!(widget.face, Face::Structure(..))
+        }));
+    }
+
+    #[test]
     fn the_kiln_guide_switches_between_the_same_footprint_and_its_layers() {
         let mut lookup = Lookup::default();
         lookup.sync(&Game::stone_age_world(1122));

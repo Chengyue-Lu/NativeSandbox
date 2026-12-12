@@ -165,14 +165,24 @@ pub(super) fn guide_entries(entries: &mut Vec<Entry>) {
         "搭建木制水坝",
         "farmstead/dam.rs",
         vec![
-            Part::options(Role::Tool, &[Item::WoodenDamGate, Item::WoodenDamKit], 1),
+            Part::one(Role::Station, Item::WoodenDamGate, 1),
+            Part::one(Role::Input, Item::Lumber, DAM.shell.len() as u16),
             Part::one(Role::Station, Item::WoodenWaterValve, 1),
             Part::one(Role::Station, Item::WoodenWaterPipe, 1),
         ],
     );
     entry.structure = Some(DAM.blueprint());
-    entry.note = "预制件一次落成三宽两高的坝，也可用坝芯与木材手搭同形。水面对正面，侧面或背面可接管。扩大完整坝面会提高受水量与可用高度。";
+    entry.note = "用坝芯与木材搭出三格宽、两格高的坝。正面朝来水，侧面或背面可接管。扩大完整坝面会提高受水量与可用高度。";
     entries.push(entry);
+
+    let mut kit = Entry::from_rule(
+        Method::Processing,
+        "放置预制木坝",
+        "farmstead/dam.rs",
+        vec![Part::one(Role::Station, Item::WoodenDamKit, 1)],
+    );
+    kit.note = "对实心河床顶面整件放下。预留三格宽、两格高，正面朝来水，侧面或背面可接管。";
+    entries.push(kit);
 }
 
 #[cfg(test)]

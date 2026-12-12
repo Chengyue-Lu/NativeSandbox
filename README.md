@@ -888,9 +888,11 @@ cargo test --locked --release -p engine-store --test survival_route -- forestry:
 
 任务界面读取已有的成熟采收和播种记录。小麦、石锄和铁矿石按当前世界生效的规则开放图鉴。储粮柜的获取显示实际工作台配方，需七块木材和一根草绳。用途列出柜子真正接受的种子和作物产物，准星指向已放置的储粮柜时也可用 R 或 U 查阅。成功存入农产后点亮「把收成存进仓」。运行 `cargo test --locked -p engine-client handbook::farming` 可复核任务书查询，运行 `cargo test --locked -p engine-store t1_cabinet_recipe_stores_farm_produce_and_records_only_a_real_deposit` 可回放制作和入仓。
 
-高级工作台和水力工位共用现有图鉴。水轮安装图读取实际九格结构，石磨展示一份小麦磨成一份粗麦粉的真实工单。木水箱用途同时列出上游木槽与水轮提水两条补水路线，并关联木管、阀和喷头。执行 `cargo test --locked -p engine-store t1_unlocks_t2_after_real_storage_milling_and_controlled_irrigation` 可回放同一世界的实际入仓、领取水力成品和开阀浇地，确认三项齐备后开放 T2，重开存档仍保留记录。
+高级工作台和水力工位共用现有图鉴。木水轮安装说明标出三格宽、三格高的轮面和轴心接法，石磨展示一份小麦磨成一份粗麦粉的真实工单。木水箱用途同时列出上游木槽与水轮提水两条补水路线，并关联木管、阀和喷头。执行 `cargo test --locked -p engine-store t1_unlocks_t2_after_real_storage_milling_and_controlled_irrigation` 可回放同一世界的实际入仓、领取水力成品和开阀浇地，确认三项齐备后开放 T2，重开存档仍保留记录。
 
 从零结业记录回放 T0 到 T2 可运行 `cargo test --locked -p engine-store --test survival_route fresh_stone_age_world_reaches_artisan_through_six_live_milestones -- --nocapture`。测试场预置野牛、圈栏、加工与引水设施的部分结构，并补给货料。在同一世界关门驯养、搭并烧定小窑、取首件陶器、存粮、领取水力石磨成品、开阀实际浇到已播农田。首次烧陶中途和开放 T2 后各重开一次 SQLite，验证工序、结业记录和供水继续生效。
+
+图鉴的整机和逐层视图用于逐块搭建的小陶窑、大陶窑、烘干炉、砖烤炉、砖砌大炭坑和手搭木坝。农作台、厨台、木水轮、水力木料机、肥液木缸、高作业棚和预制木坝按整件放置显示占地和操作。折叠棚、草床和木架钩也能查到占地要求。
 
 水力木料机的原木工单合在一张图鉴卡，按木材、木棍和木渠分行。带皮原木的行显示树皮副产。打开木料机可按所查产物和原料填入一段原木，再按正常流程下单。实际领取本机成品后点亮对应木作卡，也可登记首次水力成品。
 

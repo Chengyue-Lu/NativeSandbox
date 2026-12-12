@@ -184,6 +184,7 @@ pub struct Entry {
     pub variants: Vec<Variant>,
     pub camp_stations: &'static [CampStation],
     pub starts_campfire: bool,
+    /// Assembly layout for a structure the player builds from separate components.
     pub structure: Option<crate::MultiblockBlueprint>,
     pub ticks: Option<u16>,
     pub phases: Vec<Phase>,
@@ -466,14 +467,6 @@ mod tests {
                     .is_some()
             );
         }
-        let wheel = rules
-            .iter()
-            .find(|entry| entry.uses(Item::WoodenWaterwheel) && entry.structure.is_some())
-            .unwrap();
-        assert_eq!(
-            wheel.structure,
-            Some(crate::farmstead::WATERWHEEL.blueprint())
-        );
         let mill = rules
             .iter()
             .find(|entry| entry.gets(Item::CoarseFlour) && entry.uses(Item::WaterMill))
@@ -497,6 +490,69 @@ mod tests {
                 "Irrigate from a tank"
             ]
         );
+    }
+
+    #[test]
+    fn only_hand_built_structures_have_assembly_blueprints() {
+        let rules = entries_for_profile(true, None, true);
+        for item in [
+            Item::BreedingTable,
+            Item::KitchenTable,
+            Item::WoodenWaterwheel,
+            Item::WoodTimberMachine,
+            Item::FertilizerVat,
+            Item::WorkshopShelter,
+            Item::WoodenDamKit,
+            Item::FoldingShelter,
+            Item::StrawBed,
+            Item::ButcherRack,
+        ] {
+            assert!(
+                rules
+                    .iter()
+                    .any(|entry| entry.gets(item) && entry.grid.is_some())
+            );
+            let mut relevant = rules
+                .iter()
+                .filter(|entry| entry.gets(item) || entry.uses(item));
+            assert!(
+                relevant.clone().any(|entry| entry.uses(item)
+                    && entry.grid.is_none()
+                    && !entry.note.is_empty()),
+                "{item:?} has no placement or use instructions"
+            );
+            assert!(
+                relevant.all(|entry| entry.structure.is_none()),
+                "{item:?} shows an assembly diagram"
+            );
+        }
+        for item in [
+            Item::KilnCore,
+            Item::LargeKilnCore,
+            Item::BrickDryerCore,
+            Item::BrickOven,
+            Item::BrickCharcoalPit,
+            Item::WoodenDamGate,
+        ] {
+            assert!(
+                rules.iter().any(|entry| {
+                    entry.uses(item)
+                        && entry
+                            .structure
+                            .is_some_and(|structure| structure.controller_item == item)
+                }),
+                "{item:?} has no assembly diagram"
+            );
+        }
+        let dam = rules
+            .iter()
+            .find(|entry| entry.structure == Some(crate::farmstead::dam::DAM.blueprint()))
+            .unwrap();
+        assert!(dam.parts.iter().any(|part| {
+            part.role == Role::Input
+                && part.items == [Item::Lumber]
+                && usize::from(part.count) == crate::farmstead::dam::DAM.shell.len()
+        }));
     }
 
     #[test]
