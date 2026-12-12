@@ -1,11 +1,9 @@
-use super::{Scratch, action, advance, aim_at, count, slot};
+use super::{Scratch, action, advance, aim_at, aim_from_lab_floor, collect_ground, count, slot};
 use engine_core::{
     AIR, Action, BlockEdit, BlockPosition, ControlAction, CraftingStation, CropKind, Game,
     InventorySlot, Motion, Outcome, SECTION_BLOCKS, SeedLine, SlotAction, SurvivalAction,
     TerrainEdit,
-    content::{
-        DIRT, FARMLAND, FluidKind, Item, ItemDetail, SEED_WINNOWER, SHORT_AXLE, STONE, Stack,
-    },
+    content::{DIRT, FARMLAND, FluidKind, Item, SEED_WINNOWER, SHORT_AXLE, SIEVE, STONE, Stack},
     farmstead::WATERWHEEL,
     guide,
 };
@@ -23,7 +21,7 @@ fn flat_ground() -> Vec<u32> {
 }
 
 #[test]
-fn optional_chaff_preserves_the_whole_seed_batch_through_both_cleaning_routes() {
+fn cleaning_threshed_grain_keeps_seeds_and_straw_out_of_both_routes() {
     let line: SeedLine = serde_json::from_value(json!({
         "crop":"wheat", "selection":3, "abundant":true, "parents":{"primary":3000, "secondary":3001}
     }))
@@ -31,7 +29,7 @@ fn optional_chaff_preserves_the_whole_seed_batch_through_both_cleaning_routes() 
     let wheel = BlockPosition([8, 3, 8]);
     let winnower = BlockPosition([10, 3, 8]);
     let wheel_inlet = BlockPosition([8, 1, 6]);
-    let soil = BlockPosition([4, 1, 9]);
+    let screen = BlockPosition([5, 1, 5]);
     let mut fixture = Game::stone_age_world(1122).snapshot();
     fixture.stream = None;
     fixture.player.feet = [6.5, 1.0, 8.5];
@@ -42,12 +40,15 @@ fn optional_chaff_preserves_the_whole_seed_batch_through_both_cleaning_routes() 
     }
     put(BlockPosition([9, 3, 8]), SHORT_AXLE);
     put(winnower, SEED_WINNOWER);
-    put(soil, FARMLAND);
+    put(screen, SIEVE);
     fixture.sections.insert(wheel.split().0, cells);
     let mut mode = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
     mode["inventory"]["slots"][9] = json!({
         "item": "sandbox:wheat_sheaf", "count": 2,
         "attributes": {"seed_line": line, "sheaf_yield":{"grain":5,"seeds":2}}
+    });
+    mode["inventory"]["slots"][10] = json!({
+        "item": "sandbox:mixed_seed_batch", "count": 1, "attributes": {"seed_line": line}
     });
     fixture.survival = Some(serde_json::from_value(mode).unwrap());
     let mut game = Game::restore(fixture).unwrap();
@@ -74,84 +75,54 @@ fn optional_chaff_preserves_the_whole_seed_batch_through_both_cleaning_routes() 
             .find_map(|entry| entry.transfer_for(station))
             .expect("rule has an available fill entry")
     };
-    let dry = fill_for(pocket, Item::WheatSheaf, Item::Wheat);
-    let hand_pick = fill_for(pocket, Item::MixedSeedBatch, Item::Seeds);
-    let batch_pick = fill_for(powered, Item::MixedSeedBatch, Item::Seeds);
-    let result = SlotAction::Quick(InventorySlot::Result);
-    panel(&mut game, pocket, SlotAction::FillRecipe(dry), "");
-    assert_eq!(
-        game.survival()
-            .unwrap()
-            .crafting()
-            .thresh_keeps_chaff(pocket),
-        Some(false)
-    );
-    panel(
-        &mut game,
-        pocket,
-        SlotAction::Click(InventorySlot::Result, true),
-        "",
-    );
-    assert_eq!(
-        game.survival()
-            .unwrap()
-            .crafting()
-            .thresh_keeps_chaff(pocket),
-        Some(true)
-    );
-    panel(&mut game, pocket, result, "Workbench order started");
+    let thresh = fill_for(pocket, Item::WheatSheaf, Item::ChaffedWheat);
+    let legacy = fill_for(pocket, Item::MixedSeedBatch, Item::Seeds);
+    let clean = fill_for(powered, Item::ChaffedWheat, Item::Wheat);
+    let take = SlotAction::Quick(InventorySlot::Result);
+    panel(&mut game, pocket, SlotAction::FillRecipe(thresh), "");
+    panel(&mut game, pocket, take, "Workbench order started");
     advance(&mut game, 40);
     let scratch = Scratch::new();
     let mut store = WorldStore::open(&scratch.0).unwrap();
     store.save(&game).unwrap();
     game = store.load().unwrap().unwrap();
     advance(&mut game, 100);
-    panel(&mut game, pocket, result, "Workbench output taken");
-    assert_eq!(count(&game, Item::Wheat), 5);
+    panel(&mut game, pocket, take, "Workbench output taken");
+    assert_eq!(count(&game, Item::ChaffedWheat), 5);
+    assert_eq!(count(&game, Item::Wheat), 0);
     assert_eq!(count(&game, Item::LongStraw), 1);
-    assert_eq!(count(&game, Item::Seeds), 0);
-    assert_eq!(count(&game, Item::MixedSeedBatch), 2);
-    let batch_index = slot(&game, Item::MixedSeedBatch);
-    let batch = game.survival().unwrap().inventory().slots()[batch_index].unwrap();
-    assert!(
-        batch
-            .details()
-            .any(|detail| matches!(detail, ItemDetail::CropLine(actual) if actual == line))
-    );
-    aim_at(&mut game, soil.0);
-    action(
-        &mut game,
-        SurvivalAction::Sow(batch_index),
-        "Select seeds or a cane stem",
-    );
-    assert_eq!(count(&game, Item::MixedSeedBatch), 2);
+    assert_eq!(count(&game, Item::Seeds), 2);
 
-    panel(&mut game, pocket, SlotAction::FillRecipe(dry), "");
+    aim_from_lab_floor(&mut game, screen.0);
+    let grain = slot(&game, Item::ChaffedWheat);
+    let held = Motion {
+        held_slot: Some(grain),
+        use_held: true,
+        ..Motion::default()
+    };
     assert_eq!(
+        game.step(held, &[Action::Survival(SurvivalAction::Load(grain))])
+            .outcomes,
+        [Outcome::SurvivalMessage("筛分中")]
+    );
+    for _ in 0..30 {
+        game.step(held, &[]);
+    }
+    assert_eq!(count(&game, Item::ChaffedWheat), 4);
+    collect_ground(&mut game, screen.0, Item::Wheat, 0);
+    if count(&game, Item::WheatChaff) == 0 {
+        collect_ground(&mut game, screen.0, Item::WheatChaff, 0);
+    }
+    assert_eq!(count(&game, Item::Wheat), 1);
+    assert_eq!(count(&game, Item::WheatChaff), 1);
+    assert!(
         game.survival()
             .unwrap()
-            .crafting()
-            .thresh_keeps_chaff(pocket),
-        Some(false)
+            .farming_task_achieved(engine_core::FarmingTask::Sort)
     );
-    panel(&mut game, pocket, result, "Workbench order started");
-    advance(&mut game, 105);
-    panel(&mut game, pocket, result, "Workbench output taken");
-    assert_eq!(count(&game, Item::Seeds), 2);
-    assert_eq!(count(&game, Item::MixedSeedBatch), 2);
-    assert_eq!(count(&game, Item::Wheat), 10);
-    assert_eq!(count(&game, Item::LongStraw), 2);
 
-    panel(&mut game, pocket, SlotAction::FillRecipe(hand_pick), "");
-    panel(&mut game, pocket, result, "Workbench order started");
-    advance(&mut game, 90);
-    panel(&mut game, pocket, result, "Workbench output taken");
-    assert_eq!(count(&game, Item::MixedSeedBatch), 1);
-    assert_eq!(count(&game, Item::WheatChaff), 1);
-    assert_eq!(count(&game, Item::Seeds), 3);
-
-    panel(&mut game, powered, SlotAction::FillRecipe(batch_pick), "");
-    panel(&mut game, powered, result, "Workbench order started");
+    panel(&mut game, powered, SlotAction::FillRecipe(clean), "");
+    panel(&mut game, powered, take, "Workbench order started");
     advance(&mut game, 60);
     assert_eq!(
         game.survival()
@@ -175,24 +146,33 @@ fn optional_chaff_preserves_the_whole_seed_batch_through_both_cleaning_routes() 
         [Outcome::Control(Ok(_))]
     ));
     advance(&mut game, 160);
-    panel(&mut game, powered, result, "Workbench output taken");
+    panel(&mut game, powered, take, "Workbench output taken");
+    assert_eq!(count(&game, Item::ChaffedWheat), 3);
+    assert_eq!(count(&game, Item::Wheat), 2);
+    assert_eq!(count(&game, Item::WheatChaff), 2);
+    assert_eq!(count(&game, Item::Seeds), 2);
+    assert_eq!(count(&game, Item::LongStraw), 1);
+
+    panel(&mut game, pocket, SlotAction::FillRecipe(legacy), "");
+    panel(&mut game, pocket, take, "Workbench order started");
+    advance(&mut game, 90);
+    panel(&mut game, pocket, take, "Workbench output taken");
     assert_eq!(count(&game, Item::MixedSeedBatch), 0);
     assert_eq!(count(&game, Item::WheatChaff), 2);
-    assert_eq!(count(&game, Item::Seeds), 4);
     assert!(
         game.survival()
             .unwrap()
             .inventory()
             .slots()
-            .contains(&Some(Stack::seeds(line, 4)))
+            .contains(&Some(Stack::seeds(line, 3)))
     );
-    let progress = game.survival().unwrap().stone_age_progress().unwrap();
-    assert!(progress.first_seed_winnowed.is_some());
-    assert_eq!(progress.first_powered_product, Some(winnower));
-    assert!(
-        guide::entries(true, None)
-            .iter()
-            .any(|rule| { rule.gets(Item::RawCompost) && rule.uses(Item::WheatChaff) })
+    let mode = game.survival().unwrap();
+    assert!(mode.farming_task_achieved(engine_core::FarmingTask::Thresh));
+    assert!(mode.farming_task_achieved(engine_core::FarmingTask::Sort));
+    assert!(mode.farming_task_achieved(engine_core::FarmingTask::Wind));
+    assert_eq!(
+        mode.stone_age_progress().unwrap().first_powered_product,
+        Some(winnower)
     );
 }
 

@@ -3,8 +3,8 @@ use engine_core::{
     AIR, Action, BlockEdit, BlockPosition, ControlAction, CraftingStation, Game, InventorySlot,
     Motion, Outcome, SECTION_BLOCKS, SlotAction, SurvivalAction, TerrainEdit,
     content::{
-        BAG_SIZE, DIRT, FluidKind, Item, SHORT_AXLE, WATER_MILL, WOODEN_WATER_TANK,
-        WOODEN_WATER_VALVE_Z,
+        ADVANCED_WORKBENCH, BAG_SIZE, DIRT, FluidKind, Item, SHORT_AXLE, WATER_MILL,
+        WOODEN_WATER_TANK, WOODEN_WATER_VALVE_Z,
     },
     farmstead::WATERWHEEL,
     guide,
@@ -20,6 +20,7 @@ fn milling_meters_real_water_preserves_partial_work_and_holds_both_outputs() {
     let mill = BlockPosition([10, 3, 8]);
     let valve = BlockPosition([10, 3, 9]);
     let tank = BlockPosition([10, 3, 10]);
+    let bench = BlockPosition([13, 1, 6]);
     let mut fixture = Game::stone_age_world(1122).snapshot();
     fixture.stream = None;
     fixture.player.feet = [13.5, 1.0, 5.5];
@@ -41,6 +42,7 @@ fn milling_meters_real_water_preserves_partial_work_and_holds_both_outputs() {
         (mill, WATER_MILL),
         (valve, WOODEN_WATER_VALVE_Z),
         (tank, WOODEN_WATER_TANK),
+        (bench, ADVANCED_WORKBENCH),
     ] {
         put(at, state);
     }
@@ -132,7 +134,7 @@ fn milling_meters_real_water_preserves_partial_work_and_holds_both_outputs() {
     };
 
     for (station, output, wait) in [
-        (CraftingStation::Player, Item::FlourScreen, 80),
+        (CraftingStation::AdvancedTable(bench), Item::FlourScreen, 80),
         (machine, Item::CoarseFlour, 120),
         (machine, Item::FineFlour, 160),
     ] {

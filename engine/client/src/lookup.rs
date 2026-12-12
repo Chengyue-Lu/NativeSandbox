@@ -1531,7 +1531,7 @@ fn quantity_label(part: &Part) -> Option<String> {
 }
 
 fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
-    if matches!(rule.title, "手打麦捆" | "手拣带糠麦种") {
+    if matches!(rule.title, "手打麦捆" | "整理旧麦种") {
         return rule.title.into();
     }
     if rule.title == "Consume and keep the container"

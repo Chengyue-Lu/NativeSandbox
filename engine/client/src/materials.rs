@@ -715,6 +715,7 @@ pub(crate) fn large_icon_or<'a>(
 pub fn item_sprite(item: Item) -> Option<u32> {
     item_tile(item).or_else(|| {
         match item {
+            Item::ChaffedWheat => return item_tile(Item::MixedSeedBatch),
             Item::SievedSand => return Some(face_layer(SAND, 1)),
             Item::SievedClay => return Some(face_layer(engine_core::content::CLAY, 1)),
             _ => {}

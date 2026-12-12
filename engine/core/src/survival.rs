@@ -53,9 +53,11 @@ use crate::{
 };
 
 mod carrying;
+mod farming_tasks;
 mod field_achievements;
 pub use carrying::CarryLoad;
 pub(crate) use carrying::backpack_guide;
+pub use farming_tasks::{FarmingTask, FarmingTaskInfo, FarmingTaskKind, GRAIN_RESERVE};
 pub use field_achievements::FieldAchievement;
 
 #[cfg(test)]
@@ -115,6 +117,7 @@ pub enum SurvivalAction {
     OpenGrainSack(usize),
     OpenCottonBackpack(InventorySlot),
     PackWoodenCart(u64),
+    LoadWoodenCart(u64),
     UseWoodenCart {
         id: u64,
         hitch: bool,
@@ -256,6 +259,8 @@ struct Crop {
     moisture_samples: crate::crop::MoistureSamples,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ripe_soil_moisture: Option<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    valved_this_crop: bool,
     #[serde(default)]
     line: SeedLine,
     #[serde(default)]
@@ -347,6 +352,7 @@ impl Crop {
             starting_fertility: None,
             moisture_samples: crate::crop::MoistureSamples::default(),
             ripe_soil_moisture: None,
+            valved_this_crop: false,
             line,
             planted_at,
         }
@@ -421,6 +427,8 @@ pub struct GroundDrop {
     animation_seed: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wild_seed_source: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_cleaning_grain: bool,
 }
 
 impl GroundDrop {
@@ -594,6 +602,8 @@ pub struct SeedTrip {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct StoneAgeProgress {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    farming_events: BTreeSet<FarmingTask>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first_farm_note: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -870,9 +880,9 @@ impl StoneAgeProgress {
 
     pub fn farming_complete(&self) -> bool {
         self.complete()
-            && self.first_grain_storage.is_some()
-            && self.first_powered_product.is_some()
-            && self.first_sprinkler_delivery.is_some()
+            && FarmingTask::GRADUATION
+                .into_iter()
+                .all(|task| self.farming_task_achieved(task))
     }
 
     pub fn achieved(&self, task: StoneAgeTask) -> bool {
@@ -1038,6 +1048,8 @@ pub struct Survival {
     seed: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     catalog_cheats_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    scythe_bundles: bool,
     inventory: Inventory,
     #[serde(default, skip_serializing_if = "CraftingInventory::is_default")]
     crafting: CraftingInventory,
@@ -1183,6 +1195,7 @@ impl Survival {
         Self {
             seed,
             catalog_cheats_enabled: false,
+            scythe_bundles: false,
             inventory: Inventory::default(),
             crafting: CraftingInventory::default(),
             opening_finds: OpeningFinds::default(),
@@ -2129,6 +2142,9 @@ impl Survival {
             && let CampTransfer::Take(stack) | CampTransfer::Replace(stack) = transfer
         {
             let progress = &mut self.stone_age_progress;
+            if stack.item == Item::ConcentratedFruitPaste {
+                progress.record_farming(FarmingTask::Paste);
+            }
             if crate::camp::is_hot_meal(stack.item) {
                 progress.first_hot_meal.get_or_insert(edit.position);
             } else if stack.item == Item::RawSugar {
@@ -2948,8 +2964,10 @@ impl Survival {
                 let taken = work.output;
                 let threshed = work.threshes_wheat();
                 let winnowed = work.winnows_seeds();
+                let cleaned = work.cleans_grain();
                 let parents = work.crossing_parents();
                 let used_copper = work.used_copper_chisel();
+                let farming_recipe = work.farming_recipe();
                 work.take_output(
                     &mut self.crafting,
                     &mut self.inventory,
@@ -2958,6 +2976,13 @@ impl Survival {
                 if let Some(stack) = taken {
                     self.stone_age_progress.acquire(stack.item);
                     let progress = &mut self.stone_age_progress;
+                    progress.record_farming_product(stack.item);
+                    if let Some(task) = farming_recipe {
+                        progress.record_farming(task);
+                    }
+                    if stack.item == Item::AdvancedWorkbench {
+                        progress.first_advanced_workbench.get_or_insert(at);
+                    }
                     if used_copper && stack.item == Item::WoodenFlume {
                         progress.first_copper_woodwork.get_or_insert(at);
                     }
@@ -3012,9 +3037,19 @@ impl Survival {
                         }
                     }
                     if threshed {
-                        self.stone_age_progress
-                            .first_wheat_threshed
-                            .get_or_insert(at);
+                        let progress = &mut self.stone_age_progress;
+                        progress.first_wheat_threshed.get_or_insert(at);
+                        progress.record_farming(
+                            if matches!(station, CraftingStation::WaterThresher(_)) {
+                                FarmingTask::AutoThresh
+                            } else {
+                                FarmingTask::Thresh
+                            },
+                        );
+                    }
+                    if cleaned {
+                        self.stone_age_progress.record_farming(FarmingTask::Wind);
+                        self.stone_age_progress.record_farming(FarmingTask::Sort);
                     }
                     if winnowed {
                         self.stone_age_progress
@@ -3042,6 +3077,7 @@ impl Survival {
                         match stack.item {
                             Item::CoarseFlour => {
                                 progress.first_milled_flour.get_or_insert(at);
+                                progress.record_farming(FarmingTask::Mill);
                             }
                             Item::FineFlour => {
                                 progress.first_sifted_flour.get_or_insert(at);
@@ -4602,6 +4638,7 @@ impl Survival {
                 drop.stack.valid()
                     && self.inventory.food.valid(drop.stack)
                     && (drop.wild_seed_source.is_none() || seed_source_line(drop.stack).is_some())
+                    && (!drop.from_cleaning_grain || drop.stack.item == Item::Wheat)
                     && drop.flight.is_none_or(|flight| {
                         flight.valid(world) && flight.cell() == Some(drop.position)
                     })
@@ -4767,6 +4804,22 @@ impl Survival {
             _ => None,
         };
         if let Some((slot, kind)) = held {
+            if kind == HeldUse::Interact
+                && player.crouched
+                && self
+                    .held(slot)
+                    .is_some_and(|stack| stack.item == Item::StoneScythe)
+            {
+                self.scythe_bundles = !self.scythe_bundles;
+                return (
+                    Outcome::SurvivalMessage(if self.scythe_bundles {
+                        "连秆打捆"
+                    } else {
+                        "留茬收割"
+                    }),
+                    None,
+                );
+            }
             let aim = (kind != HeldUse::Eat)
                 .then(|| aim_player.aim(world, Some(self)))
                 .flatten();
@@ -5048,6 +5101,7 @@ impl Survival {
             return (Outcome::SurvivalMessage(""), None);
         }
         let result = match action {
+            SurvivalAction::LoadWoodenCart(id) => self.load_parked_cart(id, player),
             SurvivalAction::StartResearch { desk, project } => {
                 self.start_research(desk, project, aim_player, tick, world)
             }
@@ -5650,16 +5704,9 @@ impl Survival {
         if self.crafting.is_stone_age()
             && held == Some(Item::StoneScythe)
             && is_cultivated_crop(state)
-            && let Some((crop, _)) = crate::crop_stage_for_block(state)
         {
-            return self.reap_crops(
-                HeldSlot::Bag(slot),
-                block,
-                ScytheCut::Stubble(crop),
-                tick,
-                world,
-                changed,
-            );
+            let cut = self.scythe_cut(state)?;
+            return self.reap_crops(HeldSlot::Bag(slot), block, cut, tick, world, changed);
         }
         let blocks = self.mining_block_count(world, block, state, tool)?;
         let removed_tip = (self.crafting.is_stone_age()
@@ -5757,23 +5804,38 @@ impl Survival {
         ripe.into_iter().map(|(_, at, index)| (at, index)).collect()
     }
 
-    pub fn wheat_sheaf_targets(
+    fn scythe_cut(&self, state: BlockState) -> Result<ScytheCut, &'static str> {
+        let kind = crate::crop_stage_for_block(state)
+            .filter(|_| is_cultivated_crop(state))
+            .map(|(kind, _)| kind)
+            .ok_or("请对准栽培作物")?;
+        match (self.scythe_bundles, kind) {
+            (false, kind) => Ok(ScytheCut::Stubble(kind)),
+            (true, CropKind::Wheat) => Ok(ScytheCut::Sheaves),
+            _ => Err("连秆打捆只收小麦"),
+        }
+    }
+
+    pub fn scythe_selection(
         &self,
         slot: usize,
         center: BlockPosition,
         world: &World<DenseSection>,
     ) -> Vec<BlockPosition> {
-        if !self.crafting.is_stone_age()
-            || !world.block(center).is_some_and(|state| {
-                matches!(
-                    state,
-                    crate::content::CROP | crate::content::YOUNG_CROP | crate::content::RIPE_CROP
-                )
-            })
-        {
+        if !self.crafting.is_stone_age() {
             return Vec::new();
         }
-        self.scythe_targets(HeldSlot::Bag(slot), center, CropKind::Wheat, world)
+        let Some(cut) = world
+            .block(center)
+            .and_then(|state| self.scythe_cut(state).ok())
+        else {
+            return Vec::new();
+        };
+        let crop = match cut {
+            ScytheCut::Stubble(kind) => kind,
+            ScytheCut::Sheaves => CropKind::Wheat,
+        };
+        self.scythe_targets(HeldSlot::Bag(slot), center, crop, world)
             .into_iter()
             .map(|(at, _)| at)
             .collect()
@@ -5791,6 +5853,10 @@ impl Survival {
         if crop.age != crop.line.crop.grow_ticks() {
             self.mixing.clear_dose(soil);
             return;
+        }
+        if crop.valved_this_crop {
+            self.stone_age_progress
+                .record_farming(FarmingTask::Irrigated);
         }
         let dose = self.mixing.harvest_dose(soil);
         if let Some(wetness) = crop.ripe_soil_moisture
@@ -5827,11 +5893,10 @@ impl Survival {
             ScytheCut::Sheaves => CropKind::Wheat,
         };
         let ripe = self.scythe_targets(slot, center, kind, world);
-        let Some(&(first, _)) = ripe.first() else {
+        if ripe.is_empty() {
             return Err("附近没有可收的同种成熟作物");
-        };
+        }
         let mut edits = Vec::with_capacity(ripe.len());
-        let mut sheaves = Vec::<Stack>::new();
         for (at, index) in ripe {
             let crop = self.crops[index].clone();
             let degraded = offset(at, -1)
@@ -5840,29 +5905,23 @@ impl Survival {
             let line = crop.line;
             let planted_at = crop.planted_at;
             let harvest = crop.ready_yield(degraded);
-            let produce = Stack::crop_produce(line, harvest.units);
+            let produce = match cut {
+                ScytheCut::Stubble(_) => Stack::crop_produce(line, harvest.units),
+                ScytheCut::Sheaves => {
+                    Stack::wheat_sheaf(line, harvest.units, harvest_seed_count(harvest.degraded))
+                }
+            };
+            if !self.inventory.deposit_whole(produce) {
+                break;
+            }
             let state = match cut {
                 ScytheCut::Stubble(_) => {
                     self.crops[index].regrow(tick);
-                    let state = self.crops[index].state();
-                    self.drop_harvest(at, kind.blocks()[3], vec![produce]);
-                    state
+                    self.crops[index].state()
                 }
-                ScytheCut::Sheaves => {
-                    let sheaf = Stack::wheat_sheaf(
-                        line,
-                        produce.count,
-                        harvest_seed_count(harvest.degraded),
-                    );
-                    if let Some(stack) = sheaves.iter_mut().find(|stack| stack.can_merge(sheaf)) {
-                        stack.count += 1;
-                    } else {
-                        sheaves.push(sheaf);
-                    }
-                    AIR
-                }
+                ScytheCut::Sheaves => AIR,
             };
-            self.observe_crop_harvest(line, produce.count, at, planted_at, world);
+            self.observe_crop_harvest(line, harvest.units, at, planted_at, world);
             self.settle_crop_soil(&crop, world, changed);
             edits.push(BlockEdit {
                 position: at,
@@ -5870,11 +5929,13 @@ impl Survival {
             });
             Stack::wear_entry(self.held_mut(slot));
         }
+        let Some(first) = edits.first().map(|edit| edit.position) else {
+            return Err("背包装不下这一株的全部收成");
+        };
         self.rules.apply(world, changed, &edits);
         if matches!(cut, ScytheCut::Sheaves) {
             self.crops
                 .retain(|crop| edits.iter().all(|edit| edit.position != crop.position));
-            self.drop_harvest(first, kind.blocks()[3], sheaves);
             self.stone_age_progress
                 .first_wheat_sheaf
                 .get_or_insert(first);
@@ -5885,7 +5946,11 @@ impl Survival {
         }
         self.stone_age_progress.first_harvest.get_or_insert(first);
         spend_food(&mut self.food, &mut self.saturation, EXHAUSTION_POINT / 200);
-        Ok("Block mined - move close to pick up")
+        Ok(if matches!(cut, ScytheCut::Sheaves) {
+            "麦捆已收入背包"
+        } else {
+            "留茬收成已收入背包"
+        })
     }
 
     fn cut_sugar_cane(
@@ -6981,7 +7046,8 @@ impl Survival {
         }
         Stack::take_from(self.held_mut(work.slot), 1);
         for stack in rule.drops(roll).into_iter().flatten() {
-            self.spawn_drop(work.position, stack, 8);
+            self.spawn_drop(work.position, stack, 8).from_cleaning_grain =
+                work.tool.item == Item::ChaffedWheat && stack.item == Item::Wheat;
         }
         if let Some(tool) = self
             .held(work.slot)
@@ -7094,12 +7160,10 @@ impl Survival {
             && self
                 .held(slot)
                 .is_some_and(|held| held.item == Item::StoneScythe)
-            && matches!(
-                state,
-                crate::content::CROP | crate::content::YOUNG_CROP | crate::content::RIPE_CROP
-            )
+            && is_cultivated_crop(state)
         {
-            return self.reap_crops(slot, hit.block, ScytheCut::Sheaves, tick, world, changed);
+            let cut = self.scythe_cut(state)?;
+            return self.reap_crops(slot, hit.block, cut, tick, world, changed);
         }
         if state == crate::content::COMPOST_BIN {
             let held = self.held(slot);
@@ -7110,6 +7174,7 @@ impl Survival {
             if let Some(stack) = held {
                 let taken = bin.add(stack, tick)?;
                 Stack::take_from(self.held_mut(slot), taken);
+                self.stone_age_progress.record_farming(FarmingTask::Compost);
                 return Ok("已放入堆肥余料");
             }
             let ready = bin.ready_count(tick);
@@ -8748,6 +8813,7 @@ impl Survival {
             }
             _ => {}
         }
+        self.stone_age_progress.record_farming_placement(held.item);
         Ok(edit)
     }
 
@@ -9313,6 +9379,7 @@ impl Survival {
             landing_from: None,
             animation_seed: None,
             wild_seed_source: None,
+            from_cleaning_grain: false,
         });
         self.drops.last_mut().expect("drop was just inserted")
     }
@@ -9845,7 +9912,18 @@ impl Survival {
                     }
                 }
             }
-            self.field_watered = delivery.valved_plots;
+            if !delivery.valved_soils.is_empty() {
+                for crop in &mut self.crops {
+                    if crop.age < crop.line.crop.grow_ticks()
+                        && world.block(crop.position) == Some(crop.state())
+                        && offset(crop.position, -1)
+                            .is_some_and(|soil| delivery.valved_soils.contains(&soil))
+                    {
+                        crop.valved_this_crop = true;
+                    }
+                }
+            }
+            self.field_watered = delivery.valved_soils.len() as u32;
             let progress = &mut self.stone_age_progress;
             progress.record_field(FieldAchievement::Irrigated, self.field_watered);
             if let Some(tank) = delivery.gravity_fill {
@@ -9854,7 +9932,7 @@ impl Survival {
             if let Some(tank) = delivery.lifted_fill {
                 progress.first_lifted_fill.get_or_insert(tank);
             }
-            if let Some(soil) = delivery.field {
+            if let Some(&soil) = delivery.valved_soils.first() {
                 progress.first_sprinkler_delivery.get_or_insert(soil);
             }
             if let Some(tank) = delivery.zones {
@@ -9868,6 +9946,9 @@ impl Survival {
             }
             if let Some(soil) = delivery.fertilized {
                 progress.first_fertilized_soil.get_or_insert(soil);
+            }
+            if delivery.watered_trees {
+                progress.record_farming(FarmingTask::Root);
             }
             if let Some((&at, _)) = self
                 .irrigation
@@ -9895,17 +9976,47 @@ impl Survival {
                     progress
                         .first_turning_wheel
                         .get_or_insert(wheel.wheel.center);
-                    if progress.first_driven_load.is_none()
-                        && !self.irrigation.buckets.contains(&wheel.wheel.center)
+                    if !self.irrigation.buckets.contains(&wheel.wheel.center)
                         && let Some(load) = wheel.wheel.attached_load(world)
-                        && crate::farmstead::power_for_load(
-                            world,
-                            load,
-                            &self.irrigation.buckets,
-                            &self.irrigation.routed_wheels,
-                        ) != 0
                     {
-                        progress.first_driven_load = Some(load);
+                        let task = match world.block(load) {
+                            Some(state) if crate::content::is_water_mill(state) => {
+                                Some(FarmingTask::Mill)
+                            }
+                            Some(state) if crate::content::is_water_thresher(state) => {
+                                Some(FarmingTask::AutoThresh)
+                            }
+                            Some(state) if crate::content::is_seed_winnower(state) => {
+                                Some(FarmingTask::Wind)
+                            }
+                            Some(state) if crate::large_kiln::bellows_facing(state).is_some() => {
+                                Some(FarmingTask::Windbox)
+                            }
+                            Some(state)
+                                if crate::farmstead::mixing::mixer_facing(state).is_some()
+                                    && self
+                                        .mixing
+                                        .mixer(load)
+                                        .is_some_and(|mixer| mixer.water != 0) =>
+                            {
+                                Some(FarmingTask::WaterMix)
+                            }
+                            _ => None,
+                        };
+                        if (progress.first_driven_load.is_none()
+                            || task.is_some_and(|task| !progress.farming_task_achieved(task)))
+                            && crate::farmstead::power_for_load(
+                                world,
+                                load,
+                                &self.irrigation.buckets,
+                                &self.irrigation.routed_wheels,
+                            ) != 0
+                        {
+                            progress.first_driven_load.get_or_insert(load);
+                            if let Some(task) = task {
+                                progress.record_farming(task);
+                            }
+                        }
                     }
                 }
             }
@@ -10201,6 +10312,9 @@ impl Survival {
                         stack: original.with_count(picked_up),
                         ..*drop
                     });
+                    if drop.from_cleaning_grain {
+                        progress.record_farming(FarmingTask::Sort);
+                    }
                     if let Some(source) = drop.wild_seed_source
                         && let Some(seed) = seed_source_line(original)
                         && progress.seed_source(seed.crop).is_none()
@@ -10891,9 +11005,9 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             Part::one(Tool, Item::StoneScythe, 1),
             Part::one(Product, Item::WheatSheaf, 1),
         ],
-        "手持石镰，蹲下右键收割同层 3×3 内的成熟小麦。麦株移除，收成和品系保存在带穗麦捆里。",
+        "持石镰蹲下右键切换到连秆打捆，再右键收同层 3×3 的成熟小麦。麦捆保留实际收成和种批并直接入包。",
     );
-    const SCYTHE_NOTE: &str = "持石镰左键收同层 3×3 内同种成熟株。每株耗一点耐久，只收主产物，原株可再长。所列为普通品系用清水种植的单株产量。";
+    const SCYTHE_NOTE: &str = "石镰默认留茬。右键收同层 3×3 内的同种成熟株，主产物直接入包，原株从 0% 复长。每株耗一点耐久，背包装不下时保留没有收割的植株。";
     let mut stubble = vec![Part::one(Tool, Item::StoneScythe, 1)];
     stubble.extend(CropKind::ALL.map(Part::crop_yield));
     guide(Gathering, "留茬收割", SURVIVAL, stubble, SCYTHE_NOTE);
@@ -10931,7 +11045,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "牵引木车与装卸",
             SURVIVAL,
             vec![Part::one(Station, Item::WoodenCart, 1)],
-            "在平地放下木车，停稳后右键打开 18 格货箱。关箱后蹲下右键牵车或停车，蹲下左键收回空车。铺地砖可加快拉车，转弯处要留出空间。",
+            "停稳后右键打开货箱，可手动取放或点「一键装车」装主背包与已装备背包里的散货。关箱后蹲下右键牵车或停车。载货行四格后停车卸货可记运输。",
         );
         let grain_jar = CraftingStation::LargeGrainJar(BlockPosition([0; 3]));
         let dry_goods: Vec<_> = Item::ALL
@@ -12518,6 +12632,7 @@ mod tests {
             starting_fertility: None,
             moisture_samples: crate::crop::MoistureSamples::default(),
             ripe_soil_moisture: None,
+            valved_this_crop: false,
             line: SeedLine::standard(CropKind::Wheat),
             planted_at: 0,
         };
@@ -12755,6 +12870,7 @@ mod tests {
             landing_from: None,
             animation_seed: None,
             wild_seed_source: None,
+            from_cleaning_grain: false,
         });
         let mut changed = BTreeSet::new();
         survival.tick(0, player, &mut world, &mut changed);
@@ -12849,6 +12965,7 @@ mod tests {
                 starting_fertility: None,
                 moisture_samples: crate::crop::MoistureSamples::default(),
                 ripe_soil_moisture: None,
+                valved_this_crop: false,
                 line: SeedLine::default(),
                 planted_at,
             });
@@ -13041,6 +13158,7 @@ mod tests {
                 starting_fertility: None,
                 moisture_samples: crate::crop::MoistureSamples::default(),
                 ripe_soil_moisture: None,
+                valved_this_crop: false,
                 line: SeedLine::default(),
                 planted_at: 0,
             };
@@ -13363,6 +13481,7 @@ mod tests {
                 starting_fertility: None,
                 moisture_samples: crate::crop::MoistureSamples::default(),
                 ripe_soil_moisture: None,
+                valved_this_crop: false,
                 line: SeedLine::default(),
                 planted_at: 0,
             };

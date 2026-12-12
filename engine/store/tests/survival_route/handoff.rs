@@ -1,13 +1,15 @@
 use super::{Scratch, action, advance, aim_at, collect_ground, count, gather, slot};
 use engine_core::{
-    AIR, Action, BlockPosition, BlockState, ControlAction, CraftingStation, Game, InventorySlot,
-    Motion, Outcome, SECTION_BLOCKS, SlotAction, StoneAgeProgress, StoneAgeTask, SurvivalAction,
+    AIR, Action, BRICK_CHARCOAL_PIT_STRUCTURE, BlockPosition, BlockState, ControlAction,
+    CraftingStation, FarmingTask, Game, HorizontalFacing, InventorySlot, Motion, Outcome,
+    SECTION_BLOCKS, SlotAction, StoneAgeProgress, StoneAgeTask, SurvivalAction,
     content::{
         BAG_SIZE, CRAFTING_TABLE, DIRT, DRY_ADOBE, FIRED_ADOBE, FluidKind, GATE_X, GATE_X_OPEN,
         Item, RIPE_CROP, SHORT_AXLE, WATER_MILL, WOOD_FENCE, WOODEN_FLUME, WOODEN_SPRINKLER,
         WOODEN_WATER_VALVE, WOODEN_WATER_VALVE_OPEN,
     },
     farmstead, guide,
+    large_kiln::Chamber,
 };
 use engine_store::WorldStore;
 use serde_json::json;
@@ -25,6 +27,8 @@ const FIELD: BlockPosition = BlockPosition([38, 1, 12]);
 const CABINET: BlockPosition = BlockPosition([45, 1, 10]);
 const TABLE: BlockPosition = BlockPosition([4, 1, 5]);
 const ADVANCED: BlockPosition = BlockPosition([6, 1, 5]);
+const LARGE_KILN: BlockPosition = BlockPosition([14, 2, 10]);
+const LARGE_PIT: BlockPosition = BlockPosition([29, 2, 7]);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Bank {
@@ -78,6 +82,24 @@ fn new_lab_world(bank: Bank) -> Game {
     }
     let (species, health) = match bank {
         Bank::High => {
+            for (offset, state) in Chamber::One.blueprint().cells().skip(1) {
+                if offset != [0, 1, 0] {
+                    place(
+                        LARGE_KILN
+                            .checked_offset(HorizontalFacing::South.rotate(offset))
+                            .unwrap(),
+                        state,
+                    );
+                }
+            }
+            for (offset, state) in BRICK_CHARCOAL_PIT_STRUCTURE.blueprint().cells().skip(1) {
+                place(
+                    LARGE_PIT
+                        .checked_offset(HorizontalFacing::South.rotate(offset))
+                        .unwrap(),
+                    state,
+                );
+            }
             place(BlockPosition([34, 4, 12]), water.source());
             place(BlockPosition([35, 4, 12]), WOODEN_FLUME);
             ("cow", 3)
@@ -201,7 +223,7 @@ fn make_lift_before_farming(game: &mut Game) {
             place_on_support(game, ADVANCED, item);
         }
     }
-    assert_eq!(milestones(game).first_advanced_workbench, Some(ADVANCED));
+    assert_eq!(milestones(game).first_advanced_workbench, Some(TABLE));
     println!(
         "Advanced bench and lift buckets ready before T0 graduation at tick {}",
         game.tick()
@@ -234,7 +256,7 @@ fn reach_farming(bank: Bank, store: &mut WorldStore) -> Game {
         Bank::Flat => &[
             (Item::Seeds, 1),
             (Item::Lumber, 9),
-            (Item::Stone, 2),
+            (Item::FiredBrick, 2),
             (Item::GrassCord, 2),
         ],
     };
@@ -424,12 +446,12 @@ fn sow_and_irrigate(game: &mut Game, bank: Bank) {
     println!("T1 watered planted farmland at tick {}", game.tick());
 }
 
-fn reopen_artisan(store: &mut WorldStore, game: Game) -> Game {
-    assert!(milestones(&game).farming_complete());
+fn reopen_farming(store: &mut WorldStore, game: Game) -> Game {
+    assert!(!milestones(&game).farming_complete());
     let expected = milestones(&game).clone();
     let mut game = reopen(store, &game);
     assert_eq!(milestones(&game), &expected);
-    assert!(milestones(&game).farming_complete());
+    assert!(!milestones(&game).farming_complete());
     assert_eq!(milestones(&game).first_operating_dam, None);
     assert_eq!(count(&game, Item::IronOre), 0);
     assert_eq!(count(&game, Item::CeramicJar), 1);
@@ -442,16 +464,142 @@ fn reopen_artisan(store: &mut WorldStore, game: Game) -> Game {
     game
 }
 
+fn face_hearth(game: &mut Game, center: BlockPosition) {
+    let [x, y, z] = center.0;
+    let mut snapshot = game.snapshot();
+    snapshot.player.feet = [x as f32 + 0.5, y as f32 - 1.0, z as f32 + 3.5];
+    snapshot.player.vertical_speed = 0.0;
+    snapshot.player.horizontal_motion = [0.0; 2];
+    snapshot.player.yaw = 0.0;
+    snapshot.player.pitch = 0.0;
+    *game = Game::restore(snapshot).unwrap();
+}
+
 #[test]
-fn fresh_stone_age_world_reaches_artisan_through_six_live_milestones() {
+fn farming_handoff_requires_five_live_milestones_instead_of_original_three() {
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
     let mut game = reach_farming(Bank::High, &mut store);
     store_and_mill(&mut game);
     assert!(!milestones(&game).farming_complete());
     sow_and_irrigate(&mut game, Bank::High);
-    println!("T2 reached at tick {}", game.tick());
-    reopen_artisan(&mut store, game);
+    let mut game = reopen_farming(&mut store, game);
+    assert!(milestones(&game).farming_task_achieved(FarmingTask::Power));
+    assert!(!milestones(&game).farming_task_achieved(FarmingTask::Irrigated));
+
+    let crop = FIELD.checked_offset([0, 1, 0]).unwrap();
+    advance(&mut game, 3_200);
+    gather(&mut game, crop.0, RIPE_CROP, Item::Wheat, None);
+    assert!(milestones(&game).farming_task_achieved(FarmingTask::Irrigated));
+
+    for (item, count) in [
+        (Item::Rice, 64),
+        (Item::LargeKilnCore, 1),
+        (Item::FiredBrick, 1),
+        (Item::DryBrick, 1),
+        (Item::BrickCharcoalPit, 1),
+        (Item::Log, 3),
+        (Item::Bark, 1),
+        (Item::DryGrass, 1),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })],
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))],
+        );
+    }
+
+    assert!(!milestones(&game).farming_task_achieved(FarmingTask::Reserve));
+    aim_at(&mut game, CABINET.0);
+    assert_eq!(
+        game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::OpenChest(CABINET))]
+        )
+        .outcomes,
+        [Outcome::ChestOpened(CABINET)],
+    );
+    let rice = slot(&game, Item::Rice);
+    action(
+        &mut game,
+        SurvivalAction::Inventory {
+            station: CraftingStation::GrainCabinet(CABINET),
+            action: SlotAction::Quick(InventorySlot::Bag(rice)),
+        },
+        "",
+    );
+    assert!(milestones(&game).farming_task_achieved(FarmingTask::Reserve));
+    action(&mut game, SurvivalAction::CloseInventory, "");
+
+    place_on_support(&mut game, LARGE_KILN, Item::LargeKilnCore);
+    place_on_support(
+        &mut game,
+        LARGE_KILN.checked_offset([0, 1, 0]).unwrap(),
+        Item::FiredBrick,
+    );
+    face_hearth(&mut game, LARGE_KILN);
+    assert_eq!(game.aim().unwrap().block, LARGE_KILN);
+    kiln_load(&mut game, Item::DryBrick, "Dry brick loaded");
+    for (item, expected) in [
+        (Item::Log, "Kiln fuel loaded"),
+        (Item::Log, "Kiln fuel loaded"),
+        (Item::Bark, "Kiln tinder loaded"),
+        (Item::FireDrill, "Kiln lit"),
+    ] {
+        kiln_load(&mut game, item, expected);
+    }
+    advance(&mut game, 20 * 430);
+    assert!(!milestones(&game).farming_task_achieved(FarmingTask::Brick));
+    action(
+        &mut game,
+        SurvivalAction::Inventory {
+            station: CraftingStation::Kiln(LARGE_KILN),
+            action: SlotAction::Quick(InventorySlot::Furnace(2)),
+        },
+        "Fired bricks taken",
+    );
+    assert!(milestones(&game).farming_task_achieved(FarmingTask::Brick));
+    assert!(!milestones(&game).farming_complete());
+
+    face_hearth(&mut game, LARGE_PIT);
+    let door = slot(&game, Item::BrickCharcoalPit);
+    action(&mut game, SurvivalAction::Place(door), "Block placed");
+    assert_eq!(game.aim().unwrap().block, LARGE_PIT);
+    for (item, expected) in [
+        (Item::Log, "已放入第一段原木"),
+        (Item::DryGrass, "Dry grass loaded in the charcoal pit"),
+        (Item::FireDrill, "已点火，空手右键封门"),
+    ] {
+        kiln_load(&mut game, item, expected);
+    }
+    let hand = SurvivalAction::Load(BAG_SIZE - 1);
+    action(&mut game, hand, "已封门，等待炭化");
+    advance(&mut game, 20 * 704);
+    action(&mut game, hand, "炭坑门已打开");
+    assert!(!milestones(&game).farming_complete());
+    action(&mut game, hand, "Charcoal collected");
+    assert!(milestones(&game).farming_complete());
+    let mut game = reopen(&mut store, &game);
+    assert!(milestones(&game).farming_complete());
+    assert!(
+        FarmingTask::GRADUATION
+            .into_iter()
+            .all(|task| milestones(&game).farming_task_achieved(task))
+    );
+    assert_eq!(count(&game, Item::IronOre), 0);
+    assert_eq!(count(&game, Item::CopperChisel), 0);
+    advance(&mut game, 20);
+    assert!(game.survival().unwrap().sprinkler_active(NOZZLE));
+    println!(
+        "T2 opened after all five earned results, SQLite reopen at tick {}",
+        game.tick()
+    );
 }
 
 #[test]
@@ -459,7 +607,7 @@ fn flat_bank_chicken_farm_lifts_water_then_mills_its_first_harvest() {
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
     let mut game = reach_farming(Bank::Flat, &mut store);
-    assert_eq!(milestones(&game).first_advanced_workbench, Some(ADVANCED));
+    assert_eq!(milestones(&game).first_advanced_workbench, Some(TABLE));
     assert_eq!(count(&game, Item::Wheat), 0);
     sow_and_irrigate(&mut game, Bank::Flat);
     assert_eq!(milestones(&game).first_grain_storage, None);
@@ -487,10 +635,10 @@ fn flat_bank_chicken_farm_lifts_water_then_mills_its_first_harvest() {
     let (after, _, supplied) = game.survival().unwrap().irrigation_tank(TANK).unwrap();
     assert!(!supplied && after < before);
     assert_eq!(count(&game, Item::Wheat), grain - 1);
-    assert!(milestones(&game).farming_complete());
-    println!("T2 reached at tick {}", game.tick());
+    assert!(!milestones(&game).farming_complete());
+    println!("T1 route reached at tick {}", game.tick());
     install_buckets(&mut game);
-    let mut game = reopen_artisan(&mut store, game);
+    let mut game = reopen_farming(&mut store, game);
     let mode = game.survival().unwrap();
     assert!(mode.wheel_buckets(WHEEL));
     assert!(!mode.farm_powered(game.world(), MILL));

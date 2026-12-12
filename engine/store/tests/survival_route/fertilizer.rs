@@ -275,12 +275,8 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     use engine_core::brickwork::BrickKind;
     let rules = engine_core::guide::entries(true, None);
     let craft = |game: &mut Game, item, uses| {
-        let station = if item == Item::WoodenFlume {
-            aim_at(game, advanced.0);
-            CraftingStation::AdvancedTable(advanced)
-        } else {
-            CraftingStation::Player
-        };
+        let station = CraftingStation::AdvancedTable(advanced);
+        aim_at(game, advanced.0);
         let recipe = rules
             .iter()
             .filter(|entry| entry.gets(item) && entry.uses(uses))
@@ -294,9 +290,7 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
             "Workbench order started",
         );
         advance(game, 100);
-        if matches!(station, CraftingStation::AdvancedTable(_)) {
-            aim_at(game, advanced.0);
-        }
+        aim_at(game, advanced.0);
         action(
             game,
             at_station(SlotAction::Quick(InventorySlot::Result)),

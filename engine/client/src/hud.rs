@@ -994,6 +994,15 @@ impl PackLayout {
         }
     }
 
+    fn cart_load_rect(&self) -> [f32; 4] {
+        [
+            self.left + (self.width - 112.0) * self.scale,
+            self.top + 4.0 * self.scale,
+            96.0 * self.scale,
+            20.0 * self.scale,
+        ]
+    }
+
     fn slot(&self, station: CraftingStation, slot: InventorySlot) -> [f32; 4] {
         if station.storage_rows() != 0 {
             let (size, pitch) = Self::slot_units(station);
@@ -1159,6 +1168,18 @@ pub(crate) fn kiln_guide_hit(
 
 fn inside([x, y, w, h]: [f32; 4], cursor: PhysicalPosition<f64>) -> bool {
     (x..x + w).contains(&(cursor.x as f32)) && (y..y + h).contains(&(cursor.y as f32))
+}
+
+pub fn cart_load_hit(
+    size: (u32, u32),
+    station: CraftingStation,
+    cursor: PhysicalPosition<f64>,
+) -> bool {
+    matches!(station, CraftingStation::WoodenCart(_))
+        && inside(
+            PackLayout::new([size.0 as f32, size.1 as f32], station).cart_load_rect(),
+            cursor,
+        )
 }
 
 pub fn pack_slot_at(
@@ -4407,6 +4428,18 @@ impl Canvas {
                 _ => "Chest",
             };
             self.text(grid_x, y + 12.0 * s, title, [0.10, 0.10, 0.09, 1.0]);
+            if matches!(station, CraftingStation::WoodenCart(_)) {
+                let rect = layout.cart_load_rect();
+                let focused = cursor.is_some_and(|point| inside(rect, point));
+                self.well(rect, s, focused);
+                let [bx, by, _, _] = rect;
+                self.text(
+                    bx + 7.0 * s,
+                    by + 3.0 * s,
+                    "一键装车",
+                    [0.94, 0.95, 0.96, 1.0],
+                );
+            }
         } else if let Some(kiln) = &kiln {
             let label = [0.10, 0.10, 0.09, 1.0];
             self.scale = s * 0.82;
@@ -4727,18 +4760,6 @@ impl Canvas {
                 && matches!(stack.item, Item::Cup | Item::Bowl)
             {
                 self.text(order_x, baseline + 12.0 * s, "RMB: cup / bowl", text_color);
-            } else if let Some(keeps_chaff) = work.thresh_keeps_chaff(station) {
-                let mode = if keeps_chaff {
-                    "带糠收集"
-                } else {
-                    "直接留种"
-                };
-                self.text(
-                    order_x,
-                    baseline + 12.0 * s,
-                    &format!("{mode} · 右键产物切换"),
-                    text_color,
-                );
             } else if matches!(station, CraftingStation::TimberMachine(_)) {
                 self.text(
                     order_x,
@@ -5461,7 +5482,11 @@ pub fn compose(
         )
     });
     let notice = overload.as_deref().unwrap_or(notice);
-    if (debug.is_some() || overload.is_some()) && !notice.is_empty() && survival.is_alive() {
+    let scythe_mode_changed = matches!(notice, "留茬收割" | "连秆打捆");
+    if (debug.is_some() || overload.is_some() || scythe_mode_changed)
+        && !notice.is_empty()
+        && survival.is_alive()
+    {
         let text_width = canvas.text_width(notice).min(width - 32.0);
         let left = (width - text_width) / 2.0;
         canvas.rect(

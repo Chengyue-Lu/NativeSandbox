@@ -110,6 +110,9 @@ impl Survival {
     pub(super) fn record_field_storage(&mut self) {
         let (grain, diversity) = self.field_storage_counts();
         let progress = &mut self.stone_age_progress;
+        if grain >= crate::GRAIN_RESERVE {
+            progress.record_farming(crate::FarmingTask::Reserve);
+        }
         progress.record_field(FieldAchievement::Grain, grain);
         progress.record_field(FieldAchievement::Diversity, diversity);
     }

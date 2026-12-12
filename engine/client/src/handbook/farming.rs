@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use engine_core::{StoneAgeProgress, content::Item};
+use engine_core::{FarmingTask, FarmingTaskKind, StoneAgeProgress, Survival, content::Item};
 use winit::{dpi::PhysicalPosition, keyboard::KeyCode};
 
 use super::{
@@ -20,96 +20,10 @@ pub(super) const START_CENTER: [f32; 2] = [-545.0, -430.0];
 
 struct Card {
     id: NodeId,
-    title: &'static str,
-    body: &'static str,
     point: [f32; 2],
     origin: &'static str,
     icon: Item,
-    frame: TaskFrame,
-    proof: Proof,
     items: &'static [Item],
-}
-
-#[derive(Clone, Copy)]
-enum Proof {
-    Reading,
-    GrainTransfer,
-    CabinetPlaced,
-    WheelParts,
-    TurningWheel,
-    DrivenLoad,
-    MilledFlour,
-    AssistedWork,
-    TankPlaced,
-    GravityFill,
-    LiftedFill,
-    WaterSupply,
-    SmallKilnBricks,
-    MoldCarved,
-    IronSample,
-    Scythe,
-    WheatSheaf,
-    Thresh,
-    WinnowedSeeds,
-    ResearchDesk,
-    FlowNote,
-    WaterwheelStudy,
-    FiberPaper,
-    CottonThread,
-    WovenCloth,
-    InstalledFilter,
-    CaneJuice,
-    RawSugar,
-    PeanutOil,
-    Stock,
-    JarStorage,
-    FiredGrainJar,
-    BakedBread,
-    BakedPastry,
-    PlacedCart,
-    HauledCart,
-    Bench,
-    Power,
-    Timber,
-    SiftedFlour,
-    WetMill,
-    Irrigation,
-    IrrigationZones,
-    PlumbedTrough,
-    WorkingDam,
-    Tailwater,
-    MotherLiquid,
-    FertilizedSoil,
-    WarmCrop,
-    BrickPit,
-    LargeCharcoal,
-    Stove,
-    Waterskin,
-    DurableWaterskin,
-    WoolCoat,
-    Manure,
-    LargeKiln,
-    LargeKilnBricks,
-    AssistedKilnBatch,
-    Kitchen,
-    Meal,
-    DriedFood,
-    Cellar,
-    WorkshopShelter,
-    AnimalOil,
-    OilLamp,
-    PavingBricks,
-    Road,
-    MixedBrickMud,
-    CoalWaymarker,
-    MortaredWall,
-    CopperWoodwork,
-    FilledMold,
-    Dryer,
-    Demold,
-    CellarFood,
-    MealBox,
-    Cheese,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,12 +145,7 @@ impl View {
             {
                 return Some(Pick::Guide(tab));
             }
-            return graph::related_at(layout, ROUTES, card.id, cursor).map(Pick::Card);
-        }
-        for (index, card) in graduation_cards().enumerate() {
-            if inside(layout.graduation(index), cursor) {
-                return Some(Pick::Card(card.id));
-            }
+            return graph::related_at(layout, active_routes(), card.id, cursor).map(Pick::Card);
         }
         hovered_card(layout, view, cursor).map(Pick::Card)
     }
@@ -246,27 +155,48 @@ fn card(id: NodeId) -> &'static Card {
     &CARDS[id as usize]
 }
 
-fn graduation_cards() -> impl Iterator<Item = &'static Card> {
-    [NodeId::Stock, NodeId::Spray, NodeId::Power]
-        .map(card)
-        .into_iter()
+fn active_routes() -> &'static [Route<NodeId>] {
+    static ROUTES_VISIBLE: std::sync::OnceLock<Vec<Route<NodeId>>> = std::sync::OnceLock::new();
+    ROUTES_VISIBLE.get_or_init(|| {
+        ROUTES
+            .iter()
+            .copied()
+            .filter(|route| route.from.task().is_some() && route.to.task().is_some())
+            .collect()
+    })
+}
+
+fn title(id: NodeId) -> &'static str {
+    id.task().unwrap().info().title
+}
+
+fn frame(task: FarmingTask) -> TaskFrame {
+    match task.info().kind {
+        FarmingTaskKind::Graduation => TaskFrame::Graduation,
+        FarmingTaskKind::Entry | FarmingTaskKind::Main => TaskFrame::Main,
+        _ => TaskFrame::Side,
+    }
 }
 
 pub(super) fn graduation_progress(progress: &StoneAgeProgress) -> (usize, usize) {
-    graduation_cards().fold((0, 0), |(done, total), card| {
-        (
-            done + usize::from(status(card.proof, progress, None)),
-            total + 1,
-        )
-    })
+    let done = FarmingTask::GRADUATION
+        .into_iter()
+        .filter(|&task| progress.farming_task_achieved(task))
+        .count();
+    (done, FarmingTask::GRADUATION.len())
 }
 
 pub(super) fn bounds() -> [[f32; 2]; 2] {
     point_bounds(
         CARDS
             .iter()
+            .filter(|card| card.id.task().is_some())
             .map(|card| card.point)
-            .chain(ROUTES.iter().flat_map(|route| route.points.iter().copied())),
+            .chain(
+                active_routes()
+                    .iter()
+                    .flat_map(|route| route.points.iter().copied()),
+            ),
     )
 }
 
@@ -277,7 +207,8 @@ fn hovered_card(
 ) -> Option<NodeId> {
     CARDS.iter().find_map(|card| {
         let area = layout.node(view, card.point);
-        ((!view.favorites_only || view.farming.favorites.contains(&card.id))
+        (card.id.task().is_some()
+            && (!view.favorites_only || view.farming.favorites.contains(&card.id))
             && layout.node_fits(area)
             && inside(area, cursor))
         .then_some(card.id)
@@ -295,104 +226,11 @@ fn guide_button(layout: &Layout, tab: Tab) -> Rect {
     ]
 }
 
-fn status(
-    proof: Proof,
-    progress: &StoneAgeProgress,
-    waterwheel_study: Option<engine_core::research::Status>,
-) -> bool {
-    match proof {
-        Proof::Reading => false,
-        Proof::CabinetPlaced => progress.first_grain_cabinet.is_some(),
-        Proof::WheelParts => {
-            progress.first_wheel_hub.is_some() && progress.first_axle_built.is_some()
-        }
-        Proof::TurningWheel => progress.first_turning_wheel.is_some(),
-        Proof::DrivenLoad => progress.first_driven_load.is_some(),
-        Proof::MilledFlour => progress.first_milled_flour.is_some(),
-        Proof::AssistedWork => progress.first_assisted_work.is_some(),
-        Proof::TankPlaced => progress.first_water_tank.is_some(),
-        Proof::GravityFill => progress.first_gravity_fill.is_some(),
-        Proof::LiftedFill => progress.first_lifted_fill.is_some(),
-        Proof::WaterSupply => {
-            progress.first_gravity_fill.is_some() || progress.first_lifted_fill.is_some()
-        }
-        Proof::SmallKilnBricks => {
-            progress.first_small_kiln_bricks.is_some() && progress.first_refractory_bricks.is_some()
-        }
-        Proof::MoldCarved => progress.first_mold_carved.is_some(),
-        Proof::IronSample => progress.first_iron_sample.is_some(),
-        Proof::GrainTransfer => progress.first_grain_transfer,
-        Proof::Scythe => progress.first_scythe_harvest.is_some(),
-        Proof::WheatSheaf => progress.first_wheat_sheaf.is_some(),
-        Proof::Thresh => progress.first_wheat_threshed.is_some(),
-        Proof::WinnowedSeeds => progress.first_seed_winnowed.is_some(),
-        Proof::ResearchDesk => progress.first_research_desk || progress.first_farm_study,
-        Proof::FlowNote => waterwheel_study.is_some(),
-        Proof::WaterwheelStudy => waterwheel_study == Some(engine_core::research::Status::Complete),
-        Proof::FiberPaper => progress.first_fiber_paper.is_some(),
-        Proof::CottonThread => progress.first_cotton_thread.is_some(),
-        Proof::WovenCloth => progress.first_woven_cloth.is_some(),
-        Proof::InstalledFilter => progress.first_installed_filter.is_some(),
-        Proof::CaneJuice => progress.first_cane_juice.is_some(),
-        Proof::RawSugar => progress.first_raw_sugar.is_some(),
-        Proof::PeanutOil => progress.first_peanut_oil.is_some(),
-        Proof::Stock => progress.first_grain_storage.is_some(),
-        Proof::JarStorage => progress.first_grain_jar_storage.is_some(),
-        Proof::FiredGrainJar => progress.first_fired_grain_jar.is_some(),
-        Proof::BakedBread => progress.first_baked_bread.is_some(),
-        Proof::BakedPastry => progress.first_baked_pastry.is_some(),
-        Proof::PlacedCart => progress.first_cart_placed.is_some(),
-        Proof::HauledCart => progress.first_cart_hauled.is_some(),
-        Proof::Bench => progress.first_advanced_workbench.is_some(),
-        Proof::Power => progress.first_powered_product.is_some(),
-        Proof::Timber => progress.first_timber_product.is_some(),
-        Proof::SiftedFlour => progress.first_sifted_flour.is_some(),
-        Proof::WetMill => progress.first_wet_mill.is_some(),
-        Proof::Irrigation => progress.first_sprinkler_delivery.is_some(),
-        Proof::IrrigationZones => progress.first_irrigation_zones.is_some(),
-        Proof::PlumbedTrough => progress.first_plumbed_trough.is_some(),
-        Proof::WorkingDam => progress.first_operating_dam.is_some(),
-        Proof::Tailwater => progress.first_used_tailwater.is_some(),
-        Proof::MotherLiquid => progress.first_fertilizer_vat.is_some(),
-        Proof::FertilizedSoil => progress.first_fertilized_soil.is_some(),
-        Proof::WarmCrop => progress.first_warmed_crop.is_some(),
-        Proof::BrickPit => progress.first_brick_charcoal_pit.is_some(),
-        Proof::LargeCharcoal => progress.first_large_charcoal.is_some(),
-        Proof::Stove => progress.first_stove_job.is_some(),
-        Proof::Waterskin => progress.drank_from_waterskin,
-        Proof::DurableWaterskin => progress.drank_from_durable_waterskin,
-        Proof::WoolCoat => progress.wore_wool_coat,
-        Proof::Manure => progress.first_manure.is_some(),
-        Proof::LargeKiln => progress.first_large_kiln.is_some(),
-        Proof::LargeKilnBricks => progress.first_large_kiln_bricks.is_some(),
-        Proof::AssistedKilnBatch => progress.first_assisted_kiln_batch.is_some(),
-        Proof::Kitchen => progress.first_kitchen_table.is_some(),
-        Proof::Meal => progress.first_homestyle_meal.is_some(),
-        Proof::DriedFood => progress.first_dried_food.is_some(),
-        Proof::Cellar => progress.first_cellar_shelf.is_some(),
-        Proof::WorkshopShelter => progress.first_workshop_shelter.is_some(),
-        Proof::AnimalOil => progress.first_rendered_animal_oil.is_some(),
-        Proof::OilLamp => progress.first_lit_oil_lamp.is_some(),
-        Proof::PavingBricks => progress.first_paving_bricks.is_some(),
-        Proof::Road => progress.first_paved_road.is_some(),
-        Proof::MixedBrickMud => progress.first_mixed_brick_mud.is_some(),
-        Proof::CoalWaymarker => progress.first_coal_waymarker.is_some(),
-        Proof::MortaredWall => progress.first_mortared_wall.is_some(),
-        Proof::CopperWoodwork => progress.first_copper_woodwork.is_some(),
-        Proof::FilledMold => progress.first_filled_brick_mold.is_some(),
-        Proof::Dryer => progress.first_brick_dryer.is_some(),
-        Proof::Demold => progress.first_demolded_bricks.is_some(),
-        Proof::CellarFood => progress.first_cellar_food.is_some(),
-        Proof::MealBox => progress.first_packed_meal,
-        Proof::Cheese => progress.first_fresh_cheese.is_some(),
-    }
-}
-
 pub(super) fn draw(
     canvas: &mut Canvas,
     layout: &Layout,
     book: &super::View,
-    (progress, waterwheel_study): (&StoneAgeProgress, Option<engine_core::research::Status>),
+    (progress, survival): (&StoneAgeProgress, Option<&Survival>),
     cursor: Option<PhysicalPosition<f64>>,
     lookup: &Lookup,
     controls: crate::bindings::Bindings,
@@ -401,10 +239,24 @@ pub(super) fn draw(
     let view = &book.farming;
     let s = layout.scale;
     let [x, y, _, _] = layout.sidebar;
-    let done = |card: &Card| status(card.proof, progress, waterwheel_study);
-    canvas.text(x + 10.0 * s, y + 195.0 * s, "T2 交接", ACTIVE);
-    for (index, card) in graduation_cards().enumerate() {
-        button(canvas, layout.graduation(index), card.title, done(card));
+    let done = |card: &Card| {
+        card.id.task().is_some_and(|task| {
+            survival.map_or_else(
+                || progress.farming_task_achieved(task),
+                |mode| mode.farming_task_achieved(task),
+            )
+        })
+    };
+    canvas.text(x + 10.0 * s, y + 195.0 * s, "工业化准备", ACTIVE);
+    let [gx, gy, _, _] = layout.graduation(0);
+    for (index, task) in FarmingTask::GRADUATION.into_iter().enumerate() {
+        let achieved = progress.farming_task_achieved(task);
+        canvas.text(
+            gx + 4.0 * s,
+            gy + (index as f32 * 14.0) * s,
+            task.info().title,
+            if achieved { theme::COMPLETE } else { MUTED },
+        );
     }
     if has_field {
         button(canvas, layout.field_button(0), "定位田块", false);
@@ -417,19 +269,20 @@ pub(super) fn draw(
     let hover = cursor
         .filter(|_| !view.modal_open())
         .and_then(|p| hovered_card(layout, book, p));
-    let visible = |id| !book.favorites_only || view.favorites.contains(&id);
-    graph::draw_routes(canvas, layout, book, ROUTES, hover, visible);
+    let visible =
+        |id: NodeId| id.task().is_some() && (!book.favorites_only || view.favorites.contains(&id));
+    graph::draw_routes(canvas, layout, book, active_routes(), hover, visible);
     for card in CARDS.iter().filter(|card| visible(card.id)) {
         let area = layout.node(book, card.point);
         if !layout.node_fits(area) {
             continue;
         }
-        let lit = graph::bright(ROUTES, hover, card.id);
+        let lit = graph::bright(active_routes(), hover, card.id);
         graph::draw_card(
             canvas,
             layout,
             area,
-            (card.title, card.icon, card.frame),
+            (title(card.id), card.icon, frame(card.id.task().unwrap())),
             graph::CardState {
                 active: hover == Some(card.id),
                 bright: lit,
@@ -466,7 +319,9 @@ pub(super) fn draw(
     }
     if let Some(selected) = view.card.map(card) {
         let achieved = done(selected);
-        let status_label = if matches!(selected.proof, Proof::Reading) {
+        let task = selected.id.task().unwrap();
+        let info = task.info();
+        let status_label = if info.kind == FarmingTaskKind::Guide {
             "参考"
         } else if achieved {
             "已完成"
@@ -477,10 +332,10 @@ pub(super) fn draw(
             canvas,
             layout,
             (
-                selected.title,
+                info.title,
                 selected.icon,
-                selected.frame,
-                &controls.world_prompt(selected.body),
+                frame(task),
+                &controls.world_prompt(info.note),
             ),
             (status_label, if achieved { theme::COMPLETE } else { MUTED }),
         );
@@ -511,9 +366,9 @@ pub(super) fn draw(
         graph::draw_related(
             canvas,
             layout,
-            ROUTES,
+            active_routes(),
             selected.id,
-            |id| card(id).title,
+            title,
             |id| done(card(id)),
             cursor,
         );
@@ -550,7 +405,7 @@ mod tests {
     }
 
     #[test]
-    fn approved_map_keeps_distinct_connection_types_and_three_existing_goals() {
+    fn current_layout_and_five_authoritative_goals_are_independent() {
         let mut visited = HashSet::new();
         for (index, c) in CARDS.iter().enumerate() {
             assert_eq!(index, c.id as usize);
@@ -566,40 +421,38 @@ mod tests {
                 .count(),
             31
         );
+        assert_eq!(FarmingTask::ALL.len(), 104);
         assert_eq!(
-            CARDS
-                .iter()
-                .filter(|c| matches!(c.proof, Proof::Reading))
-                .count(),
-            5
+            FarmingTask::GRADUATION,
+            [
+                FarmingTask::Reserve,
+                FarmingTask::Irrigated,
+                FarmingTask::Power,
+                FarmingTask::Brick,
+                FarmingTask::CoalOut,
+            ]
         );
-        assert_eq!(
-            graduation_cards().map(|c| c.id).collect::<Vec<_>>(),
-            [NodeId::Stock, NodeId::Spray, NodeId::Power]
-        );
-        assert_eq!(
-            CARDS
-                .iter()
-                .filter(|c| matches!(c.frame, TaskFrame::Graduation))
-                .count(),
-            3
-        );
+        assert!(NodeId::Copper.task().is_none() && NodeId::Ore.task().is_none());
         let mut saved = serde_json::to_value(StoneAgeProgress::default()).unwrap();
         saved["checkpoints"] =
             serde_json::json!(1u64 << engine_core::StoneAgeTask::TameAnimal as u8);
         let mut progress: StoneAgeProgress = serde_json::from_value(saved).unwrap();
-        assert_eq!(graduation_progress(&progress), (0, 3));
         let at = Some(engine_core::BlockPosition([4, 2, 0]));
         progress.first_fired_kiln = at;
         progress.first_pottery = at;
         progress.first_sprinkler_delivery = at;
-        assert_eq!(graduation_progress(&progress), (1, 3));
-        assert!(!progress.farming_complete());
         progress.first_powered_product = at;
-        assert_eq!(graduation_progress(&progress), (2, 3));
-        assert!(!progress.farming_complete());
         progress.first_grain_storage = at;
-        assert_eq!(graduation_progress(&progress), (3, 3));
+        assert_eq!(graduation_progress(&progress), (0, 5));
+        assert!(!progress.farming_complete());
+        progress.first_milled_flour = at;
+        progress.first_large_kiln_bricks = at;
+        progress.first_large_charcoal = at;
+        assert_eq!(graduation_progress(&progress), (3, 5));
+        let mut saved = serde_json::to_value(&progress).unwrap();
+        saved["farming_events"] = serde_json::json!(["Reserve", "Irrigated"]);
+        let progress = serde_json::from_value(saved).unwrap();
+        assert_eq!(graduation_progress(&progress), (5, 5));
         assert!(progress.farming_complete());
     }
 
@@ -616,14 +469,8 @@ mod tests {
                     Click::Farming(Pick::Card(id))
                 );
             }
-            for (index, goal) in graduation_cards().enumerate() {
-                assert_eq!(
-                    click_at(size, point(layout.graduation(index)), &view, &progress),
-                    Click::Farming(Pick::Card(goal.id)),
-                );
-            }
             view.fit(size);
-            for c in CARDS {
+            for c in CARDS.iter().filter(|card| card.id.task().is_some()) {
                 let area = layout.node(&view, c.point);
                 assert_eq!(
                     click_at(size, point(area), &view, &progress),

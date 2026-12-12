@@ -234,6 +234,37 @@ impl FoodBook {
         self.seed = seed;
     }
 
+    pub(crate) fn deposit_whole(
+        &mut self,
+        slots: &mut [Option<Stack>],
+        stack: Stack,
+        storage: Storage,
+    ) -> bool {
+        let capacity = stack.item.capacity();
+        let perishable = self.enabled && limit(stack.item).is_some();
+        let available: u32 = slots
+            .iter()
+            .map(|slot| match slot {
+                None => u32::from(capacity),
+                Some(existing)
+                    if existing.can_merge(stack)
+                        && (perishable
+                            || (existing.food_batch().is_none()
+                                && stack.food_batch().is_none())) =>
+                {
+                    u32::from(capacity.saturating_sub(existing.count))
+                }
+                _ => 0,
+            })
+            .sum();
+        if available < u32::from(stack.count) {
+            return false;
+        }
+        let left = self.deposit_into(slots, stack, storage);
+        debug_assert_eq!(left, 0);
+        true
+    }
+
     pub(crate) fn deposit_into(
         &mut self,
         slots: &mut [Option<Stack>],

@@ -1898,6 +1898,7 @@ items! {
     Waterskin => ("sandbox:waterskin", Container),
     WheatSheaf => ("sandbox:wheat_sheaf", Produce),
     MixedSeedBatch => ("sandbox:mixed_seed_batch", Produce),
+    ChaffedWheat => ("sandbox:chaffed_wheat", Produce),
     WheatChaff => ("sandbox:wheat_chaff", Material),
     SeedWinnower => ("sandbox:seed_winnower", Workstation),
     LongStraw => ("sandbox:long_straw", Material),
@@ -2219,7 +2220,8 @@ impl Item {
             Self::StoneStove => "Stone stove",
             Self::Waterskin => "Waterskin",
             Self::WheatSheaf => "Wheat sheaf",
-            Self::MixedSeedBatch => "Wheat seeds with chaff",
+            Self::MixedSeedBatch => "Legacy wheat seeds with chaff",
+            Self::ChaffedWheat => "Wheat grain with chaff",
             Self::WheatChaff => "Wheat chaff",
             Self::SeedWinnower => "Seed winnower",
             Self::LongStraw => "Long straw",
@@ -3357,7 +3359,7 @@ impl Stack {
         let yield_ = self.sheaf_yield()?;
         let line = self.produce_line()?;
         Some([
-            Stack::new(Item::Wheat, yield_.grain),
+            Stack::new(Item::ChaffedWheat, yield_.grain),
             Stack::seeds(line, yield_.seeds),
             Stack::new(Item::LongStraw, 1),
         ])
@@ -3668,6 +3670,20 @@ impl Inventory {
     /// Deposits available units and returns the amount still held by the caller.
     pub(crate) fn deposit(&mut self, stack: Stack) -> u16 {
         self.food.deposit_into(
+            &mut self.slots,
+            stack,
+            crate::food_freshness::Storage::Carried,
+        )
+    }
+
+    pub(crate) fn bag_and_food(
+        &mut self,
+    ) -> (&mut [Option<Stack>], &mut crate::food_freshness::FoodBook) {
+        (&mut self.slots[9..], &mut self.food)
+    }
+
+    pub(crate) fn deposit_whole(&mut self, stack: Stack) -> bool {
+        self.food.deposit_whole(
             &mut self.slots,
             stack,
             crate::food_freshness::Storage::Carried,

@@ -152,30 +152,39 @@ fn harvest_patch(game: &mut Game, whole: bool) {
     assert_eq!(
         game.survival()
             .unwrap()
-            .wheat_sheaf_targets(scythe, CENTER, game.world())
+            .scythe_selection(scythe, CENTER, game.world())
             .len(),
         9
     );
-    let cut = if whole {
-        SurvivalAction::Load(scythe)
-    } else {
-        SurvivalAction::Mine(scythe)
-    };
-    action(game, cut, HARVESTED);
+    if whole {
+        let crouch = Motion {
+            sneak: true,
+            ..Motion::default()
+        };
+        assert_eq!(
+            game.step(crouch, &[Action::Survival(SurvivalAction::Load(scythe))])
+                .outcomes,
+            [Outcome::SurvivalMessage("连秆打捆")]
+        );
+        advance(game, 1);
+        aim_at(game, CENTER.0);
+    }
+    action(
+        game,
+        SurvivalAction::Load(scythe),
+        if whole {
+            "麦捆已收入背包"
+        } else {
+            "留茬收成已收入背包"
+        },
+    );
     assert!(field().all(|at| game.world().block(at) == Some(if whole { AIR } else { CROP })));
     assert!(field().all(|at| game.survival().unwrap().fertilizer_dose(soil(at)).0 == 0));
-    let item = if whole { Item::WheatSheaf } else { Item::Wheat };
-    assert!(
-        game.survival()
-            .unwrap()
-            .drops()
-            .iter()
-            .all(|drop| drop.stack.item == item)
-    );
+    assert!(game.survival().unwrap().drops().is_empty());
 }
 
-fn check_grain_seed_straw(game: &Game, line: SeedLine, grain: u16) {
-    assert_eq!(count(game, Item::Wheat), grain);
+fn check_grain_seed_straw(game: &Game, item: Item, line: SeedLine, grain: u16) {
+    assert_eq!(count(game, item), grain);
     assert_eq!(count(game, Item::Seeds), 18);
     assert!(
         game.survival()
@@ -192,7 +201,7 @@ fn thresh(game: &mut Game, station: CraftingStation, line: SeedLine, expected: &
     let rule = guide::entries(true, None)
         .into_iter()
         .find(|entry| {
-            entry.gets(Item::Wheat)
+            entry.gets(Item::ChaffedWheat)
                 && entry.uses(Item::WheatSheaf)
                 && entry.transfer_for(station).is_some()
         })
@@ -233,16 +242,54 @@ fn thresh(game: &mut Game, station: CraftingStation, line: SeedLine, expected: &
                 _ => None,
             })
             .unwrap();
-        let before = count(game, Item::Wheat);
+        let before = count(game, Item::ChaffedWheat);
         panel(game, result, "Workbench order started");
         advance(game, rule.ticks.unwrap());
         panel(game, result, "Workbench output taken");
-        assert_eq!(count(game, Item::Wheat) - before, units);
+        assert_eq!(count(game, Item::ChaffedWheat) - before, units);
         grain.push(units);
     }
     grain.sort_unstable();
     assert_eq!(grain, expected);
-    check_grain_seed_straw(game, line, grain.iter().sum());
+    check_grain_seed_straw(game, Item::ChaffedWheat, line, grain.iter().sum());
+}
+
+#[test]
+fn a_scythe_leaves_the_next_plant_when_room_or_durability_runs_out() {
+    let game = grow_nine_plants(SeedLine::default());
+    for limited_by_capacity in [true, false] {
+        let mut fixture = game.snapshot();
+        let mut mode = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
+        let slots = mode["inventory"]["slots"].as_array_mut().unwrap();
+        let mut tool = Stack::new(Item::StoneScythe, 1);
+        if limited_by_capacity {
+            slots.fill(json!(Stack::new(Item::Cobblestone, 64)));
+            slots[9] = json!(Stack::new(Item::Wheat, 61));
+        } else {
+            let mut last_use = serde_json::to_value(tool).unwrap();
+            last_use["attributes"]["damage"] = json!(Item::StoneScythe.durability().unwrap() - 1);
+            tool = serde_json::from_value(last_use).unwrap();
+        }
+        slots[10] = json!(tool);
+        fixture.survival = Some(serde_json::from_value(mode).unwrap());
+        let mut harvest = Game::restore(fixture).unwrap();
+        aim_at(&mut harvest, CENTER.0);
+        let before = count(&harvest, Item::Wheat);
+        action(&mut harvest, SurvivalAction::Load(10), "留茬收成已收入背包");
+        assert!((2..=3).contains(&(count(&harvest, Item::Wheat) - before)));
+        assert_eq!(harvest.world().block(CENTER), Some(CROP));
+        assert_eq!(
+            field()
+                .filter(|&at| harvest.world().block(at) == Some(RIPE_CROP))
+                .count(),
+            8
+        );
+        assert!(harvest.survival().unwrap().drops().is_empty());
+        assert_eq!(
+            count(&harvest, Item::StoneScythe),
+            u16::from(limited_by_capacity)
+        );
+    }
 }
 
 #[test]
@@ -259,7 +306,14 @@ fn wheat_harvest_conserves_each_plant_across_pull_stubble_and_both_threshers() {
 
         let each = harvest_separately(&mut pulled);
         let total = each.iter().sum();
-        check_grain_seed_straw(&pulled, line, total);
+        check_grain_seed_straw(&pulled, Item::Wheat, line, total);
+        assert_eq!(
+            pulled
+                .survival()
+                .unwrap()
+                .farming_task_achieved(engine_core::FarmingTask::Irrigated),
+            line.abundant
+        );
         if line.abundant {
             assert!(each.contains(&5));
             assert_eq!(
@@ -314,13 +368,6 @@ fn wheat_harvest_conserves_each_plant_across_pull_stubble_and_both_threshers() {
 
         let mut stubble = store.load().unwrap().unwrap();
         harvest_patch(&mut stubble, false);
-        let drops = stubble.survival().unwrap().drops();
-        assert_eq!(drops.len(), 9);
-        for (plant, &units) in field().zip(&each) {
-            let drop = drops.iter().find(|drop| drop.position == plant).unwrap();
-            assert_eq!(drop.stack.count, units);
-        }
-        collect_all(&mut stubble);
         assert_eq!(count(&stubble, Item::Wheat), total);
         assert_eq!(count(&stubble, Item::Seeds), 0);
         assert_eq!(count(&stubble, Item::LongStraw), 0);

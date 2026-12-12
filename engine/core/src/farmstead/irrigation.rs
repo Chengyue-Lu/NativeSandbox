@@ -86,11 +86,11 @@ struct Outlet {
 pub(crate) struct Delivery {
     pub gravity_fill: Option<BlockPosition>,
     pub lifted_fill: Option<BlockPosition>,
-    pub field: Option<BlockPosition>,
-    pub valved_plots: u32,
+    pub valved_soils: BTreeSet<BlockPosition>,
     pub zones: Option<BlockPosition>,
     pub trough: Option<BlockPosition>,
     pub tailwater: Option<BlockPosition>,
+    pub watered_trees: bool,
     pub fertilized: Option<BlockPosition>,
     pub mill_water: BTreeMap<BlockPosition, u16>,
     mill_requests: BTreeMap<BlockPosition, u16>,
@@ -467,6 +467,8 @@ impl Irrigation {
                     {
                         if self.watered_roots.insert(root) {
                             result.consumed += 1;
+                            delivered.watered_trees |=
+                                source.continuous && terminal.valve.is_some();
                         }
                     }
                 }
@@ -526,8 +528,7 @@ impl Irrigation {
                                 delivered.dosing.entry(vat).or_default().push(request);
                             }
                             if source.continuous && terminal.valve.is_some() {
-                                delivered.field.get_or_insert(soil);
-                                delivered.valved_plots += 1;
+                                delivered.valved_soils.insert(soil);
                             }
                         }
                     }
@@ -1068,7 +1069,7 @@ mod tests {
             trees.clone(),
             0,
         );
-        assert!(full.field.is_none());
+        assert!(full.valved_soils.is_empty());
         assert!(full.fertilized.is_none());
         assert_eq!(net.watered_roots.len(), 4);
         assert_eq!(net.tank(tank).unwrap().amount, 6);
@@ -1175,7 +1176,12 @@ mod tests {
         let mut troughs = Troughs::default();
         let mut mixes = Mixing::default();
         farm.place_tank(tank);
-        assert_eq!(farm.pulse(&world, &mut troughs, &mut mixes).field, None);
+        assert_eq!(
+            farm.pulse(&world, &mut troughs, &mut mixes)
+                .valved_soils
+                .first(),
+            None
+        );
         assert!(farm.tank(tank).unwrap().supplied);
         assert_eq!(farm.tank(tank).unwrap().amount, FILL_PER_SECOND);
 
@@ -1185,8 +1191,17 @@ mod tests {
                 state: WOODEN_WATER_VALVE_OPEN,
             }])
             .unwrap();
-        assert_eq!(farm.pulse(&world, &mut troughs, &mut mixes).field, None);
-        assert!((0..25).any(|_| farm.pulse(&world, &mut troughs, &mut mixes).field == Some(field)));
+        assert_eq!(
+            farm.pulse(&world, &mut troughs, &mut mixes)
+                .valved_soils
+                .first(),
+            None
+        );
+        assert!((0..25).any(|_| {
+            farm.pulse(&world, &mut troughs, &mut mixes)
+                .valved_soils
+                .contains(&field)
+        }));
         assert!(farm.outlets.contains(&nozzle));
         assert!(farm.irrigated.contains(&field));
 
@@ -1197,7 +1212,12 @@ mod tests {
             }])
             .unwrap();
         let retained = farm.tank(tank).unwrap().amount;
-        assert_eq!(farm.pulse(&world, &mut troughs, &mut mixes).field, None);
+        assert_eq!(
+            farm.pulse(&world, &mut troughs, &mut mixes)
+                .valved_soils
+                .first(),
+            None
+        );
         assert!(!farm.tank(tank).unwrap().supplied);
         assert_eq!(farm.tank(tank).unwrap().amount, retained - 1);
         world
@@ -1206,7 +1226,12 @@ mod tests {
                 state: WOODEN_WATER_VALVE,
             }])
             .unwrap();
-        assert_eq!(farm.pulse(&world, &mut troughs, &mut mixes).field, None);
+        assert_eq!(
+            farm.pulse(&world, &mut troughs, &mut mixes)
+                .valved_soils
+                .first(),
+            None
+        );
         assert!(!farm.outlets.contains(&nozzle));
         assert_eq!(farm.tank(tank).unwrap().amount, retained - 1);
     }
@@ -1245,7 +1270,7 @@ mod tests {
         farm.tank_mut(tank).unwrap().amount = TANK_CAPACITY;
         let delivery = farm.pulse(&world, &mut troughs, &mut mixes);
         assert_eq!(delivery.zones, Some(tank));
-        assert_eq!(delivery.valved_plots, 2);
+        assert_eq!(delivery.valved_soils.len(), 2);
         assert_eq!(delivery.trough, None);
         assert_eq!(farm.outlets, BTreeSet::from([west, east]));
         assert_eq!(farm.tank(tank).unwrap().amount, TANK_CAPACITY - 2);
@@ -1260,7 +1285,7 @@ mod tests {
             .unwrap();
         let delivery = farm.pulse(&world, &mut troughs, &mut mixes);
         assert_eq!(delivery.zones, None);
-        assert_eq!(delivery.valved_plots, 1);
+        assert_eq!(delivery.valved_soils.len(), 1);
         assert_eq!(delivery.trough, Some(trough));
         assert_eq!(farm.outlets, BTreeSet::from([east]));
         assert_eq!(troughs.at(trough), Some(TroughContents::Water(capacity)));
@@ -1328,7 +1353,7 @@ mod tests {
         let mut mixes = Mixing::default();
         farm.dams.insert(at);
         let proof = farm.pulse(&world, &mut troughs, &mut mixes);
-        assert_eq!(proof.field, None); // Finished hydraulic route has no control valve.
+        assert_eq!(proof.valved_soils.first(), None); // Finished hydraulic route has no control valve.
         assert_eq!(farm.dam_readings[&at].supply, 10);
         assert_eq!(farm.flow_readings[&junction].received, 10);
         assert_eq!(farm.irrigated.len(), 10);
@@ -1416,7 +1441,7 @@ mod tests {
         let mut troughs = Troughs::default();
         let mut mixes = Mixing::default();
         let result = farm.pulse(&world, &mut troughs, &mut mixes);
-        assert_eq!(result.field, Some(soil));
+        assert_eq!(result.valved_soils.first(), Some(&soil));
         assert_eq!(result.tailwater, Some(BlockPosition([6, 5, 10])));
         assert_eq!(
             farm.flow_readings[&wheel].received,
@@ -1504,15 +1529,29 @@ mod tests {
         let mut troughs = Troughs::default();
         let mut mixes = Mixing::default();
         farm.place_tank(tank);
-        assert_eq!(farm.pulse(&world, &mut troughs, &mut mixes).field, None);
+        assert_eq!(
+            farm.pulse(&world, &mut troughs, &mut mixes)
+                .valved_soils
+                .first(),
+            None
+        );
         assert_eq!(farm.tank(tank).unwrap().amount, 0);
 
         farm.buckets.insert(center);
-        assert!((0..30).any(|_| farm.pulse(&world, &mut troughs, &mut mixes).field == Some(field)));
+        assert!((0..30).any(|_| {
+            farm.pulse(&world, &mut troughs, &mut mixes)
+                .valved_soils
+                .contains(&field)
+        }));
         assert!(farm.tank(tank).unwrap().supplied);
         farm.buckets.remove(&center);
         let retained = farm.tank(tank).unwrap().amount;
-        assert_eq!(farm.pulse(&world, &mut troughs, &mut mixes).field, None);
+        assert_eq!(
+            farm.pulse(&world, &mut troughs, &mut mixes)
+                .valved_soils
+                .first(),
+            None
+        );
         assert_eq!(farm.tank(tank).unwrap().amount, retained - 1);
     }
 }

@@ -1,5 +1,6 @@
 use super::{
-    CraftingStation, InventorySlot, Item, NonZeroU64, PortableStores, SlotAction, Stack, Survival,
+    CraftingStation, FoodStorage, InventorySlot, Item, NonZeroU64, Player, PortableStores,
+    SlotAction, Stack, Survival,
 };
 use crate::content::ItemCategory;
 
@@ -204,6 +205,47 @@ impl Survival {
                 .get(&id)
                 .unwrap_or(&[None; 9])
         })
+    }
+
+    pub(super) fn load_parked_cart(
+        &mut self,
+        id: u64,
+        player: Player,
+    ) -> Result<&'static str, &'static str> {
+        let cart = self
+            .carts
+            .opened(id, player)
+            .ok_or("木车未打开或不在附近")?;
+        let before = cart.load_count();
+        let storage = FoodStorage::Air(cart.cell());
+        let (bag, food) = self.inventory.bag_and_food();
+        let pack_id = self.crafting.backpack().and_then(Stack::storage_id);
+        let pack = pack_id.and_then(|id| self.portable_stores.backpacks.get_mut(&id));
+        for source in bag.iter_mut().chain(pack.into_iter().flatten()) {
+            let Some(stack) = *source else { continue };
+            let mut bulk = CarryLoad::default();
+            bulk.include(stack, false);
+            if bulk.halves() == 0 || stack.item == Item::BrickMold {
+                continue;
+            }
+            let left = food.deposit_into(cart.cargo_mut(), stack, storage);
+            Stack::take_from(source, stack.count - left);
+        }
+        if let Some(id) = pack_id
+            && self
+                .portable_stores
+                .backpacks
+                .get(&id)
+                .is_some_and(|slots| slots.iter().all(Option::is_none))
+        {
+            self.portable_stores.backpacks.remove(&id);
+        }
+        cart.record_loading(before);
+        if cart.load_count() == before {
+            Err("车厢无空位或背包里没有散货")
+        } else {
+            Ok("散货已装车")
+        }
     }
 
     pub(super) fn backpack_action(

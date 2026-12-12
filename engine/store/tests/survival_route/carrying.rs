@@ -2,7 +2,7 @@ use super::{Scratch, action, advance, aim_at, aim_from_lab_floor, count, slot};
 use engine_core::{
     AIR, Action, BlockPosition, CarryLoad, ControlAction, CraftingStation, Game, InventorySlot,
     Motion, Outcome, SECTION_BLOCKS, SlotAction, SurvivalAction,
-    content::{CRAFTING_TABLE, DIRT, Item, SPRING, Stack},
+    content::{ADVANCED_WORKBENCH, DIRT, Item, SPRING, Stack},
     guide,
 };
 use engine_store::WorldStore;
@@ -22,7 +22,7 @@ fn level(floor: u32) -> Game {
             blocks[BlockPosition([x, 0, z]).split().1.offset()] = floor;
         }
     }
-    blocks[TABLE.split().1.offset()] = CRAFTING_TABLE;
+    blocks[TABLE.split().1.offset()] = ADVANCED_WORKBENCH;
     fixture.sections.insert(TABLE.split().0, blocks);
     Game::restore(fixture).unwrap()
 }
@@ -257,7 +257,7 @@ fn cursor_grid_personal_orders_and_offhand_keep_their_actual_load() {
     assert_eq!(load(&game).points(), 64.0);
     let recipe = guide::entries(true, None)
         .iter()
-        .filter(|entry| entry.gets(Item::Wheat) && entry.uses(Item::WheatSheaf))
+        .filter(|entry| entry.gets(Item::ChaffedWheat) && entry.uses(Item::WheatSheaf))
         .find_map(|entry| entry.transfer_for(PLAYER))
         .unwrap();
     transfer(&mut game, PLAYER, SlotAction::FillRecipe(recipe));
@@ -285,7 +285,7 @@ fn equipped_pack_halves_whole_logs_and_nested_grain_once_and_survives_removal() 
     ] {
         give(&mut game, item, n);
     }
-    let table = CraftingStation::Table(TABLE);
+    let table = CraftingStation::AdvancedTable(TABLE);
     let recipe = guide::entries(true, None)
         .iter()
         .filter(|entry| entry.gets(Item::CottonBackpack))

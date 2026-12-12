@@ -183,6 +183,10 @@ impl CraftingStation {
         matches!(self, Self::Player | Self::Table(_) | Self::AdvancedTable(_))
     }
 
+    fn allows_bench_recipe(self, advanced_bench: bool) -> bool {
+        !advanced_bench || matches!(self, Self::AdvancedTable(_))
+    }
+
     pub fn has_grid_slot(self, index: usize) -> bool {
         if matches!(
             self,
@@ -276,45 +280,8 @@ pub struct CraftingInventory {
     carve_bowl: bool,
     #[serde(default, skip_serializing_if = "TimberOrder::is_default")]
     timber_order: TimberOrder,
-    #[serde(default, skip_serializing_if = "is_false")]
-    thresh_with_chaff: bool,
     #[serde(skip)]
     research_mask: Option<u16>,
-}
-
-fn requires_advanced_bench(item: Item) -> bool {
-    matches!(
-        item,
-        Item::WoodenWaterwheel
-            | Item::ShortAxle
-            | Item::WaterMill
-            | Item::WoodenWaterTank
-            | Item::WoodenFlume
-            | Item::WoodenWaterPipe
-            | Item::WoodenWaterValve
-            | Item::WoodenSprinkler
-            | Item::WaterwheelBuckets
-            | Item::WoodenWheelHub
-            | Item::WoodenWheel
-            | Item::WoodenCartFrame
-            | Item::WoodenCart
-            | Item::WoodenBellows
-            | Item::WoodTimberMachine
-            | Item::WideWoodenWaterPipe
-            | Item::WoodenWaterJunction
-            | Item::RootWaterOutlet
-            | Item::WoodenDamGate
-            | Item::WoodenDamKit
-            | Item::RoughMasonry
-            | Item::StoneScythe
-            | Item::WaterThresher
-            | Item::SeedWinnower
-            | Item::WaterMixer
-            | Item::WorkshopShelter
-            | Item::FertilizerVat
-            | Item::BreedingTable
-            | Item::FiberPaper
-    )
 }
 
 fn is_false(stone_age: &bool) -> bool {
@@ -360,6 +327,8 @@ pub struct BenchWork {
     water_thresher: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     seed_winnower: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    farming_recipe: Option<crate::FarmingTask>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thresh_result: Option<[Stack; 2]>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -471,6 +440,10 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
 }
 
 impl BenchWork {
+    pub(crate) fn farming_recipe(&self) -> Option<crate::FarmingTask> {
+        self.farming_recipe
+    }
+
     pub(crate) fn used_copper_chisel(&self) -> bool {
         self.inputs
             .grid
@@ -525,8 +498,6 @@ impl BenchWork {
         inputs.begin_stone_age();
         inputs.carve_bowl = crafting.carve_bowl;
         inputs.timber_order = crafting.timber_order;
-        let chaff = std::mem::take(&mut crafting.thresh_with_chaff);
-        inputs.thresh_with_chaff = chaff && station.hand_threshes();
         inputs.grid = std::mem::take(&mut crafting.grid);
         let timber_machine = matches!(station, CraftingStation::TimberMachine(_));
         let press_filter = match station {
@@ -535,8 +506,8 @@ impl BenchWork {
         };
         let secondary_result = if timber_machine {
             inputs.timber_product().and_then(|(_, bark)| bark)
-        } else if inputs.winnow_result() == Some(result) {
-            Some(Stack::new(Item::WheatChaff, 1))
+        } else if matches!(station, CraftingStation::SeedWinnower(_)) {
+            Some(crate::sieve::WHEAT_CHAFF)
         } else {
             press_filter.and_then(|filtered| press_residue(result, filtered))
         };
@@ -548,6 +519,14 @@ impl BenchWork {
             _ => None,
         };
         let containers = GridReturns::holding(result.item, inputs.grid());
+        let has = |item| inputs.grid.iter().flatten().any(|stack| stack.item == item);
+        let farming_recipe = match result.item {
+            Item::FiberPaper if has(Item::Bark) => Some(crate::FarmingTask::BarkPaper),
+            Item::WoodenFlume if has(Item::StoneChisel) || has(Item::CopperChisel) => {
+                Some(crate::FarmingTask::Chisel)
+            }
+            _ => None,
+        };
         Ok(Self {
             position,
             inputs,
@@ -569,6 +548,7 @@ impl BenchWork {
             secondary_result,
             water_thresher: matches!(station, CraftingStation::WaterThresher(_)),
             seed_winnower: matches!(station, CraftingStation::SeedWinnower(_)),
+            farming_recipe,
             thresh_result,
             kitchen: matches!(station, CraftingStation::Kitchen(_)),
             crossing_parents,
@@ -753,7 +733,7 @@ impl BenchWork {
             POWERED_THRESH_TICKS
         } else if self.seed_winnower {
             POWERED_WINNOW_TICKS
-        } else if self.winnows_seeds() {
+        } else if self.winnows_seeds() || self.inputs.winnow_result().is_some() {
             HAND_WINNOW_TICKS
         } else if self.thresh_result.is_some() {
             HAND_THRESH_TICKS
@@ -958,7 +938,11 @@ impl BenchWork {
     }
 
     pub(crate) fn winnows_seeds(&self) -> bool {
-        self.secondary_result == Some(Stack::new(Item::WheatChaff, 1))
+        self.result.item == Item::Seeds && self.secondary_result == Some(crate::sieve::WHEAT_CHAFF)
+    }
+
+    pub(crate) fn cleans_grain(&self) -> bool {
+        self.seed_winnower && self.result == crate::sieve::CLEAN_WHEAT
     }
 
     pub(crate) fn crossing_parents(&self) -> Option<[SeedLine; 2]> {
@@ -1015,7 +999,7 @@ impl BenchWork {
                         | CraftingStation::Table(_)
                         | CraftingStation::AdvancedTable(_)
                         | CraftingStation::WaterThresher(_)
-                ) && self.result.item == Item::Wheat
+                ) && matches!(self.result.item, Item::Wheat | Item::ChaffedWheat)
                     && self.result.count <= CropKind::Wheat.yield_range()[1] + 2
                     && seeds.valid()
                     && seeds.count <= 2
@@ -1037,6 +1021,9 @@ impl BenchWork {
                         .any(|recipe| recipe.output == self.result)
                         && self.remaining <= self.inputs.batch_count(self.station(), self.result)
                         && self.secondary_result == press_residue(self.result, filtered)
+                }
+                None if self.cleans_grain() => {
+                    self.secondary_result == Some(crate::sieve::WHEAT_CHAFF)
                 }
                 None if self.winnows_seeds() => {
                     (self.seed_winnower || self.station().hand_threshes())
@@ -1103,17 +1090,46 @@ impl BenchWork {
             return false;
         }
         if let Some([seeds, straw]) = self.thresh_result {
-            return self.inputs.thresh_product() == Some([self.result, seeds, straw]);
+            let Some([mut grain, mut expected_seeds, expected_straw]) =
+                self.inputs.thresh_product()
+            else {
+                return false;
+            };
+            if self.result.item == Item::Wheat {
+                grain.item = Item::Wheat;
+                if seeds.item == Item::MixedSeedBatch {
+                    expected_seeds = Stack::mixed_seed_batch(
+                        expected_seeds.seed_line().unwrap(),
+                        expected_seeds.count,
+                    );
+                }
+            }
+            return [self.result, seeds, straw] == [grain, expected_seeds, expected_straw];
+        }
+        if self.cleans_grain() {
+            return self.inputs.grain_cleaning_result() == Some(self.result);
         }
         if self.winnows_seeds() {
             return self.inputs.winnow_result() == Some(self.result);
         }
-        if self.inputs.result(self.station()) == Some(self.result) {
+        let station = self.station();
+        // An already-submitted order keeps its reserved inputs after a recipe changes worksite.
+        let validation_station = if station.hand_threshes() {
+            CraftingStation::AdvancedTable(self.position.unwrap_or(BlockPosition([0; 3])))
+        } else {
+            station
+        };
+        if self.inputs.result(validation_station) == Some(self.result) {
             return true;
         }
         if !matches!(
             self.result.item,
-            Item::WetAdobe | Item::WetJar | Item::WetPot | Item::WetBrick | Item::WoodenDamKit
+            Item::WetAdobe
+                | Item::WetJar
+                | Item::WetPot
+                | Item::WetBrick
+                | Item::WoodenDamKit
+                | Item::AdvancedWorkbench
         ) {
             return false;
         }
@@ -1124,11 +1140,14 @@ impl BenchWork {
                 Item::Sand => Item::SievedSand,
                 Item::Clay => Item::SievedClay,
                 Item::Lumber if self.result.item == Item::WoodenDamKit => Item::RoughMasonry,
+                Item::Stone | Item::Cobblestone if self.result.item == Item::AdvancedWorkbench => {
+                    Item::FiredBrick
+                }
                 _ => continue,
             };
             *stack = Stack::new(item, stack.count);
         }
-        inputs.result(self.station()) == Some(self.result)
+        inputs.result(validation_station) == Some(self.result)
     }
 }
 
@@ -1136,9 +1155,15 @@ struct GridRecipe {
     rows: &'static [&'static [u8]],
     material: Item,
     output: Stack,
+    advanced_bench: bool,
 }
 
 impl GridRecipe {
+    const fn advanced(mut self) -> Self {
+        self.advanced_bench = true;
+        self
+    }
+
     fn ingredient(&self, symbol: u8) -> Option<Ingredient> {
         Some(match symbol {
             b'#' if self.material == Item::StrippedLog => {
@@ -1193,6 +1218,7 @@ const fn sample(
         rows,
         material,
         output: Stack::new(output, count),
+        advanced_bench: false,
     }
 }
 
@@ -1202,6 +1228,7 @@ const DEMO_PATTERNS: &[GridRecipe] = &[
         rows: &[b"#"],
         material: Item::BirchLog,
         output: Stack::lumber(WoodSpecies::Birch, 4),
+        advanced_bench: false,
     },
     sample(&[b"#", b"#"], Item::Lumber, Item::Stick, 4),
     sample(&[b"##", b"##"], Item::Lumber, Item::CraftingTable, 1),
@@ -1220,6 +1247,7 @@ const DEMO_PATTERNS: &[GridRecipe] = &[
 struct ShapelessRecipe {
     ingredients: &'static [Ingredient],
     output: Stack,
+    advanced_bench: bool,
 }
 
 impl ShapelessRecipe {
@@ -1245,16 +1273,19 @@ const WOODEN_WATER_CUP: Ingredient = Ingredient::Any(&[Item::WaterCup, Item::Boi
 const COTTON_LOOM_RECIPE: ShapelessRecipe = ShapelessRecipe {
     ingredients: &[Ingredient::One(Item::CottonThread); 2],
     output: Stack::new(Item::CottonCloth, 1),
+    advanced_bench: false,
 };
 
 const WOOL_LOOM_RECIPE: ShapelessRecipe = ShapelessRecipe {
     ingredients: &[Ingredient::One(Item::WoolYarn); 2],
     output: Stack::new(Item::WoolCloth, 1),
+    advanced_bench: false,
 };
 
 const CANE_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
     ingredients: &[Ingredient::One(Item::SugarCane), Ingredient::One(Item::Cup)],
     output: Stack::new(Item::CaneJuiceCup, 1),
+    advanced_bench: false,
 };
 const PEANUT_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
     ingredients: &[
@@ -1262,6 +1293,7 @@ const PEANUT_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
         Ingredient::One(Item::Cup),
     ],
     output: Stack::new(Item::PeanutOil, 1),
+    advanced_bench: false,
 };
 
 const COTTONSEED_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
@@ -1270,6 +1302,7 @@ const COTTONSEED_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
         Ingredient::One(Item::Cup),
     ],
     output: Stack::new(Item::CottonseedOil, 1),
+    advanced_bench: false,
 };
 
 const RATION_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
@@ -1278,6 +1311,7 @@ const RATION_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
         Ingredient::One(Item::CottonCloth),
     ],
     output: Stack::new(Item::CompressedBiscuit, 1),
+    advanced_bench: false,
 };
 
 fn press_recipes(filtered: bool) -> &'static [&'static ShapelessRecipe] {
@@ -1329,6 +1363,7 @@ const MILLING_RECIPES: &[([Option<Item>; 2], Item)] = &[
 const WINNOW_RECIPE: ShapelessRecipe = ShapelessRecipe {
     ingredients: &[Ingredient::One(Item::MixedSeedBatch)],
     output: Stack::seeds(SeedLine::standard(CropKind::Wheat), 1),
+    advanced_bench: false,
 };
 
 const T0_SHAPELESS: &[ShapelessRecipe] = {
@@ -1342,6 +1377,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassFiber),
             ],
             output: Stack::new(WoodSpecies::Oak.sapling(), 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1350,6 +1386,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassFiber),
             ],
             output: Stack::new(WoodSpecies::Birch.sapling(), 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1358,6 +1395,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassFiber),
             ],
             output: Stack::new(WoodSpecies::Spruce.sapling(), 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1366,6 +1404,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassFiber),
             ],
             output: Stack::new(WoodSpecies::Poplar.sapling(), 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1374,6 +1413,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassFiber),
             ],
             output: Stack::new(WoodSpecies::Apple.sapling(), 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1382,19 +1422,23 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassFiber),
             ],
             output: Stack::new(WoodSpecies::Acacia.sapling(), 1),
+            advanced_bench: false,
         },
         WINNOW_RECIPE,
         ShapelessRecipe {
             ingredients: &[One(GrassFiber), One(GrassFiber)],
             output: Stack::new(GrassCord, 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[One(SieveFrame), One(GrassFiber), One(GrassFiber)],
             output: Stack::new(FlourScreen, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(CottonBoll)],
             output: Stack::seeds(SeedLine::standard(CropKind::Cotton), 2),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1403,34 +1447,42 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 WOODEN_WATER_CUP,
             ],
             output: Stack::new(FiberPaper, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(Bark), One(Bark), One(StoneHammer), WOODEN_WATER_CUP],
             output: Stack::new(FiberPaper, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(Stick), One(Pebble), One(Lumber)],
             output: Stack::new(HandSpindle, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(CottonLint), One(HandSpindle)],
             output: Stack::new(CottonThread, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(Wool), One(HandSpindle)],
             output: Stack::new(WoolYarn, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(WoolCloth), One(WoolCloth), One(WoolYarn)],
             output: Stack::new(WoolCoat, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(CottonCloth), One(StoneKnife)],
             output: Stack::new(FilterCloth, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(CottonCloth), One(CottonCloth), One(CottonThread)],
             output: Stack::new(GrainSack, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1442,26 +1494,32 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(LeatherStrip),
             ],
             output: Stack::new(CottonBackpack, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(Strawberry), One(RawSugar)],
             output: Stack::new(SugaredStrawberries, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(Stick), One(Charcoal)],
             output: Stack::new(WritingStylus, 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[One(FiberPaper), One(WritingStylus)],
             output: Stack::new(PaperAndPen, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(WheatSheaf)],
-            output: Stack::new(Wheat, 1),
+            output: Stack::new(ChaffedWheat, 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[One(Bark), Ingredient::Any(&[CrudeStoneTool, StoneKnife])],
             output: Stack::new(GrassFiber, 2),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1472,18 +1530,22 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(GrassCord),
             ],
             output: Stack::new(HayBundle, 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[One(Pebble), One(Stick), One(GrassCord)],
             output: Stack::new(CrudeStoneTool, 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[One(SievedClay)],
             output: Stack::new(WetJar, 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[One(SievedClay), One(SievedClay), One(SievedSand)],
             output: Stack::new(WetPot, 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1494,18 +1556,22 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(SievedSand),
             ],
             output: Stack::new(WetLargeGrainJar, 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[One(Dirt), One(SievedSand), WOODEN_WATER_CUP],
             output: Stack::new(WetAdobe, 2),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[One(SievedClay), One(SievedSand)],
             output: Stack::new(WetBrick, 2),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[One(FiredBrick), One(StoneHammer)],
             output: Stack::new(CrushedCeramic, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1515,6 +1581,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 WOODEN_WATER_CUP,
             ],
             output: crate::brickwork::BrickKind::Common.wet_batch(),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1524,6 +1591,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 WOODEN_WATER_CUP,
             ],
             output: crate::brickwork::BrickKind::Refractory.wet_batch(),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1534,10 +1602,12 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 WOODEN_WATER_CUP,
             ],
             output: crate::brickwork::BrickKind::Paving.wet_batch(),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(FiredBrick), One(SievedClay)],
             output: Stack::new(Item::CastingCrucible, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1546,26 +1616,32 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(Item::NativeCopper),
             ],
             output: Stack::new(Item::ChargedCrucible, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(Item::Quicklime), WOODEN_WATER_CUP],
             output: Stack::new(Item::SlakedLime, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(Item::LimeMortar), One(FiredBrick), One(FiredBrick)],
             output: Stack::new(Item::MortaredBricks, 2),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(Leather), One(Leather), One(GrassCord)],
             output: Stack::new(SeedBag, 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[Ingredient::Any(&[Leather, DriedHide]), One(StoneKnife)],
             output: Stack::new(LeatherStrip, 4),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[One(LeatherStrip), One(LeatherStrip), One(GrassCord)],
             output: Stack::new(LeatherMesh, 1),
+            advanced_bench: false,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1575,6 +1651,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(Stick),
             ],
             output: Stack::new(Waterskin, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -1584,22 +1661,27 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(StoneKnife),
             ],
             output: Stack::new(DurableWaterskin, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(Lumber), One(Lumber), One(Stick)],
             output: Stack::new(ManureTray, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(Lumber), One(Lumber), One(Lumber), One(GrassCord)],
             output: Stack::new(TanningVat, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(FiredBrick), One(FiredBrick), One(RefractoryBrick)],
             output: Stack::new(BrickOven, 1),
+            advanced_bench: true,
         },
         ShapelessRecipe {
             ingredients: &[One(Flint), One(Pebble)],
             output: Stack::new(Igniter, 1),
+            advanced_bench: false,
         },
     ]
 };
@@ -1629,10 +1711,12 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::Any(&[Item::Carrot, Item::Cucumber, Item::Tomato, Item::Cabbage]),
         ],
         output: Stack::new(Item::FruitPlate, 1),
+        advanced_bench: false,
     },
     ShapelessRecipe {
         ingredients: &[Ingredient::One(Item::FineFlour), WOODEN_WATER_CUP],
         output: Stack::new(Item::WheatDough, 1),
+        advanced_bench: false,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1642,14 +1726,17 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             COOKING_OIL,
         ],
         output: Stack::new(Item::StrawberryPastryDough, 1),
+        advanced_bench: false,
     },
     ShapelessRecipe {
         ingredients: &[Ingredient::One(Item::Bowl), STAPLES, GARDEN, COOKED_PROTEIN],
         output: Stack::new(Item::HomestyleMeal, 1),
+        advanced_bench: false,
     },
     ShapelessRecipe {
         ingredients: &[Ingredient::One(Item::SoyPorridge), STAPLES, GARDEN],
         output: Stack::new(Item::HomestyleMeal, 1),
+        advanced_bench: false,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1658,6 +1745,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::BakedPotato),
         ],
         output: Stack::new(Item::GrainPotatoDough, 1),
+        advanced_bench: false,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1669,6 +1757,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::WhiteMushroom),
         ],
         output: Stack::new(Item::VegetableMushroomMix, 1),
+        advanced_bench: false,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1680,6 +1769,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::BoiledWaterCup),
         ],
         output: Stack::new(Item::RationDough, 1),
+        advanced_bench: false,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1688,6 +1778,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::Bowl),
         ],
         output: Stack::new(Item::GrainPotatoMash, 1),
+        advanced_bench: false,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1697,6 +1788,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::Bowl),
         ],
         output: Stack::new(Item::SweetBeanMash, 1),
+        advanced_bench: false,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1705,6 +1797,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::PeanutOil),
         ],
         output: Stack::new(Item::BeanFlatbreadDough, 1),
+        advanced_bench: false,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1713,6 +1806,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::PeanutOil),
         ],
         output: Stack::new(Item::VegetableCrispDough, 1),
+        advanced_bench: false,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1720,6 +1814,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::ConcentratedFruitPaste),
         ],
         output: Stack::new(Item::JamBread, 1),
+        advanced_bench: false,
     },
     ShapelessRecipe {
         ingredients: &[
@@ -1727,6 +1822,7 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
             Ingredient::One(Item::ConcentratedFruitPaste),
         ],
         output: Stack::new(Item::JamFreshCheese, 1),
+        advanced_bench: false,
     },
 ];
 
@@ -1736,14 +1832,16 @@ const T0_PATTERNS: &[GridRecipe] = &[
         Item::Lumber,
         Item::SeedWinnower,
         1,
-    ),
-    sample(&[b"p|p", b"& &", b"p p"], Item::Lumber, Item::WoodenLoom, 1),
+    )
+    .advanced(),
+    sample(&[b"p|p", b"& &", b"p p"], Item::Lumber, Item::WoodenLoom, 1).advanced(),
     sample(
         &[b"ppp", b" | ", b"p&p"],
         Item::Lumber,
         Item::WoodenPress,
         1,
-    ),
+    )
+    .advanced(),
     sample(&[b"##", b"#&", b" |"], Item::Pebble, Item::StoneAxe, 1),
     sample(&[b"###", b" & ", b" | "], Item::Pebble, Item::StonePick, 1),
     sample(
@@ -1774,7 +1872,8 @@ const T0_PATTERNS: &[GridRecipe] = &[
         Item::WoodenWaterPipe,
         Item::RootWaterOutlet,
         1,
-    ),
+    )
+    .advanced(),
     sample(&[b"#%"], Item::AcaciaLog, Item::StrippedAcaciaLog, 1),
     sample(&[b"#%"], Item::StrippedLog, Item::Lumber, 4),
     sample(&[b"#!"], Item::StrippedLog, Item::Cup, 2),
@@ -1794,23 +1893,26 @@ const T0_PATTERNS: &[GridRecipe] = &[
         Item::StrippedLog,
         Item::WorkshopShelter,
         1,
-    ),
-    sample(&[b" d ", b"r#r"], Item::FiredBrick, Item::ClayOilLamp, 1),
+    )
+    .advanced(),
+    sample(&[b" d ", b"r#r"], Item::FiredBrick, Item::ClayOilLamp, 1).advanced(),
     sample(&[b"#%"], Item::Lumber, Item::Stick, 2),
     sample(&[b"##", b"##"], Item::Lumber, Item::WoodenBox, 1),
-    sample(&[b"p&p", b" p "], Item::Lumber, Item::MealBox, 1),
+    sample(&[b"p&p", b" p "], Item::Lumber, Item::MealBox, 1).advanced(),
     sample(
         &[b"| |", b"ppp", b"| |"],
         Item::Lumber,
         Item::CellarShelf,
         1,
-    ),
+    )
+    .advanced(),
     sample(
         &[b"p&p", b"p p", b"ppp"],
         Item::Lumber,
         Item::GrainCabinet,
         1,
-    ),
+    )
+    .advanced(),
     sample(
         &[b"# ", b"& ", b"||"],
         Item::Pebble,
@@ -1818,8 +1920,8 @@ const T0_PATTERNS: &[GridRecipe] = &[
         1,
     ),
     sample(
-        &[b"ppp", b"r&r", b"p p"],
-        Item::Lumber,
+        &[b"ppp", b"#&#", b"p p"],
+        Item::FiredBrick,
         Item::AdvancedWorkbench,
         1,
     ),
@@ -1828,130 +1930,149 @@ const T0_PATTERNS: &[GridRecipe] = &[
         Item::Lumber,
         Item::WoodenWaterwheel,
         1,
-    ),
+    )
+    .advanced(),
     sample(&[b"##", b"& "], Item::Lumber, Item::CuttingBoard, 1),
-    sample(&[b"p|p"], Item::Lumber, Item::ShortAxle, 1),
-    sample(&[b"p p", b" r "], Item::Lumber, Item::WoodenWheelHub, 1),
+    sample(&[b"p|p"], Item::Lumber, Item::ShortAxle, 1).advanced(),
+    sample(&[b"p p", b" r "], Item::Lumber, Item::WoodenWheelHub, 1).advanced(),
     sample(
         &[b" p ", b"p@p", b" p "],
         Item::Lumber,
         Item::WoodenWheel,
         1,
-    ),
+    )
+    .advanced(),
     sample(
         &[b"p p", b"ppp", b" & "],
         Item::Lumber,
         Item::WoodenCartFrame,
         1,
-    ),
-    sample(&[b"wfw"], Item::Lumber, Item::WoodenCart, 1),
+    )
+    .advanced(),
+    sample(&[b"wfw"], Item::Lumber, Item::WoodenCart, 1).advanced(),
     sample(
         &[b"plp", b"p|p", b" & "],
         Item::Lumber,
         Item::WoodenBellows,
         1,
-    ),
+    )
+    .advanced(),
     sample(
         &[b"p@p", b"r p", b"p&p"],
         Item::Lumber,
         Item::WoodTimberMachine,
         1,
-    ),
-    sample(&[b" r ", b"p|p", b"ppp"], Item::Lumber, Item::WaterMill, 1),
+    )
+    .advanced(),
+    sample(&[b" r ", b"p|p", b"ppp"], Item::Lumber, Item::WaterMill, 1).advanced(),
     sample(
         &[b"p p", b"r&r", b"p p"],
         Item::Lumber,
         Item::BreedingTable,
         1,
-    ),
+    )
+    .advanced(),
     sample(
         &[b"r r", b"p|p", b"ppp"],
         Item::Lumber,
         Item::WaterThresher,
         1,
-    ),
+    )
+    .advanced(),
     sample(
         &[b"p p", b"p&p", b"ppp"],
         Item::Lumber,
         Item::WoodenWaterTank,
         1,
-    ),
-    sample(&[b"p p", b"p|p"], Item::Lumber, Item::WoodenFlume, 3),
+    )
+    .advanced(),
+    sample(&[b"p p", b"p|p"], Item::Lumber, Item::WoodenFlume, 3).advanced(),
     sample(
         &[b"ppp", b"| |", b"ppp"],
         Item::Lumber,
         Item::WoodenWaterPipe,
         6,
-    ),
+    )
+    .advanced(),
     sample(
         &[b"p p", b"|&|", b"p p"],
         Item::Lumber,
         Item::WoodenWaterValve,
         1,
-    ),
+    )
+    .advanced(),
     sample(
         &[b" p ", b"|&|", b" p "],
         Item::Lumber,
         Item::WoodenSprinkler,
         1,
-    ),
-    sample(&[b"p&p", b"p p"], Item::Lumber, Item::WaterwheelBuckets, 1),
+    )
+    .advanced(),
+    sample(&[b"p&p", b"p p"], Item::Lumber, Item::WaterwheelBuckets, 1).advanced(),
     sample(
         &[b"ppp", b"   ", b"ppp"],
         Item::Lumber,
         Item::WideWoodenWaterPipe,
         3,
-    ),
+    )
+    .advanced(),
     sample(
         &[b" | ", b"p&p", b" p "],
         Item::Lumber,
         Item::WoodenWaterJunction,
         1,
-    ),
+    )
+    .advanced(),
     sample(
         &[b"p p", b"|&|", b"ppp"],
         Item::Lumber,
         Item::WoodenDamGate,
         1,
-    ),
-    sample(&[b"rrr", b"rcr"], Item::Stone, Item::RoughMasonry, 5),
-    sample(&[b"###", b"#g#"], Item::RoughMasonry, Item::WoodenDamKit, 1),
+    )
+    .advanced(),
+    sample(&[b"rrr", b"rcr"], Item::Stone, Item::RoughMasonry, 5).advanced(),
+    sample(&[b"###", b"#g#"], Item::RoughMasonry, Item::WoodenDamKit, 1).advanced(),
     sample(
         &[b"##&", b"  |", b"  |"],
         Item::Pebble,
         Item::StoneScythe,
         1,
-    ),
+    )
+    .advanced(),
     sample(
         &[b"###", b" r "],
         Item::FiredBrick,
         Item::BrickCharcoalPit,
         1,
-    ),
-    sample(&[b"r r", b"r r", b"rrr"], Item::Stone, Item::StoneStove, 1),
-    sample(&[b"#r#"], Item::FiredBrick, Item::LargeKilnCore, 1),
-    sample(&[b"|&|", b"p p"], Item::Lumber, Item::DryingRack, 1),
+    )
+    .advanced(),
+    sample(&[b"r r", b"r r", b"rrr"], Item::Stone, Item::StoneStove, 1).advanced(),
+    sample(&[b"#r#"], Item::FiredBrick, Item::LargeKilnCore, 1).advanced(),
+    sample(&[b"|&|", b"p p"], Item::Lumber, Item::DryingRack, 1).advanced(),
     sample(
         &[b"r#r", b"r r", b" r "],
         Item::FiredBrick,
         Item::FieldHeater,
         1,
-    ),
+    )
+    .advanced(),
     sample(
         &[b"p p", b"ppp", b"&p&"],
         Item::Lumber,
         Item::KitchenTable,
         1,
-    ),
-    sample(&[b"p p", b"ppp", b"& &"], Item::Lumber, Item::CompostBin, 1),
-    sample(&[b"r@r", b"p|p", b"ppp"], Item::Lumber, Item::WaterMixer, 1),
+    )
+    .advanced(),
+    sample(&[b"p p", b"ppp", b"& &"], Item::Lumber, Item::CompostBin, 1).advanced(),
+    sample(&[b"r@r", b"p|p", b"ppp"], Item::Lumber, Item::WaterMixer, 1).advanced(),
     sample(
         &[b"p&p", b"ppp", b"p&p"],
         Item::Lumber,
         Item::FertilizerVat,
         1,
-    ),
-    sample(&[b"##", b"#r"], Item::FiredBrick, Item::BrickDryerCore, 1),
+    )
+    .advanced(),
+    sample(&[b"##", b"#r"], Item::FiredBrick, Item::BrickDryerCore, 1).advanced(),
     sample(&[b"###", b"| |"], Item::Lumber, Item::SieveFrame, 1),
     sample(&[b"|#|", b"|#|"], Item::Lumber, Item::WoodFence, 3),
     sample(&[b"#|#", b"#|#"], Item::Lumber, Item::FenceGate, 1),
@@ -1959,9 +2080,9 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b" #", b"#&", b"| "], Item::Pebble, Item::StoneChisel, 1),
     sample(&[b"rh"], Item::Stone, Item::Pebble, 2),
     sample(&[b"rc"], Item::Stone, Item::StoneWaymarker, 1),
-    sample(&[b"#&", b" |"], Item::CopperToolTip, Item::CopperChisel, 1),
-    sample(&[b"#c"], Item::StrippedLog, Item::WoodenFlume, 1),
-    sample(&[b"r", b"c"], Item::Stone, Item::BrickMold, 1),
+    sample(&[b"#&", b" |"], Item::CopperToolTip, Item::CopperChisel, 1).advanced(),
+    sample(&[b"#c"], Item::StrippedLog, Item::WoodenFlume, 1).advanced(),
+    sample(&[b"r", b"c"], Item::Stone, Item::BrickMold, 1).advanced(),
 ];
 
 /// Shape displayed for the Stone Age stoneworking orders at the workbench.
@@ -1988,7 +2109,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         let edge = if rule.fits(2) { 2 } else { 3 };
         let grid = rule.grid(edge);
         let duration = stone_age.then(|| work_ticks(rule.output.item));
-        let worksite = requires_advanced_bench(rule.output.item).then_some(Item::AdvancedWorkbench);
+        let worksite = rule.advanced_bench.then_some(Item::AdvancedWorkbench);
         let mut entry = guide::grid_entry("Crafting", grid, rule.output, worksite, duration);
         entry.method = guide::Method::Crafting;
         if stone_age && rule.output.item == Item::WorkshopShelter {
@@ -2021,17 +2142,16 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 cells[i / edge * 3 + i % edge] = Some(ingredient);
             }
             let is_propagation = WoodSpecies::for_sapling(rule.output.item).is_some();
-            let is_thresh = rule.output.item == Item::Wheat;
+            let is_thresh = rule.output.item == Item::ChaffedWheat;
             let is_winnow = rule.ingredients == WINNOW_RECIPE.ingredients;
-            let worksite =
-                requires_advanced_bench(rule.output.item).then_some(Item::AdvancedWorkbench);
+            let worksite = rule.advanced_bench.then_some(Item::AdvancedWorkbench);
             let mut entry = guide::grid_entry(
                 if is_propagation {
                     "扦插制苗"
                 } else if is_thresh {
                     "手打麦捆"
                 } else if is_winnow {
-                    "手拣带糠麦种"
+                    "整理旧麦种"
                 } else if rule.output.item == Item::FiberPaper {
                     if rule
                         .ingredients
@@ -2074,13 +2194,8 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             if is_thresh {
                 entry.mark_sheaf_outputs();
             }
-            if is_winnow {
-                entry
-                    .parts
-                    .push(guide::Part::one(guide::Role::Product, Item::WheatChaff, 1));
-            }
             entry.note = if is_winnow {
-                "手拣后保留原有品系和种子数量。小麦秕壳可堆肥。"
+                "旧带糠种批可以逐份整理成可播种的原品系麦种。"
             } else if rule.output.item == Item::FiberPaper {
                 if entry.required_research() == Some(crate::research::Project::BarkPaper) {
                     "用树皮打浆抄纸。石锤保留并耗一点耐久，空杯留在原格。"
@@ -2108,7 +2223,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                     crate::brickwork::BrickKind::Paving => "空杯留在原格。铺地砖干坯用大陶窑烧成。",
                 }
             } else if is_thresh {
-                "每次手打一捆。按麦捆记录领取小麦和同品系的种子，另得一份长秆。"
+                "每次手打一捆。按麦捆记录领取带糠麦粮、同品系可播麦种和一份长秆。"
             } else if rule
                 .output
                 .seed_line()
@@ -2211,28 +2326,12 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             entries.push(entry);
         }
         use guide::{Method::Processing, Part, Role::*};
-        let mut chaff = Entry::from_rule(
-            Processing,
-            "手打麦捆留糠",
-            "workbench.rs",
-            vec![
-                Part::one(Input, Item::WheatSheaf, 1),
-                Part::one(Product, Item::Wheat, 0),
-                Part::one(Product, Item::MixedSeedBatch, 0),
-                Part::one(Product, Item::LongStraw, 1),
-            ],
-        );
-        chaff.note = "把麦捆放进合成格，右键产物格切换到带糠麦种。小麦和带糠麦种的数量取决于麦捆。";
-        chaff.ticks = Some(HAND_THRESH_TICKS);
-        chaff.mark_sheaf_outputs();
-        entries.push(chaff);
-
         let mut cells = [None; 9];
-        cells[0] = Some(Ingredient::One(Item::MixedSeedBatch));
+        cells[0] = Some(Ingredient::One(Item::ChaffedWheat));
         let mut winnow = guide::grid_entry(
-            "水力风选",
+            "水力风选麦粮",
             Grid { cells, edge: 1 },
-            WINNOW_RECIPE.output,
+            crate::sieve::CLEAN_WHEAT,
             Some(Item::SeedWinnower),
             Some(POWERED_WINNOW_TICKS),
         );
@@ -2241,7 +2340,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             Part::one(Station, Item::WoodenWaterwheel, 1),
             Part::one(Station, Item::ShortAxle, 1),
         ]);
-        winnow.note = "用短轴连接转动的木水轮和风选机。领出的种子保留品系，另得小麦秕壳。";
+        winnow.note = "用短轴连接转动的木水轮和风选机。每份带糠麦粮可领一份净麦粒和一份麦秕壳。";
         entries.push(winnow);
 
         let mut filtered = Entry::from_rule(
@@ -2485,16 +2584,7 @@ impl CraftingInventory {
         !self.stone_age && self.is_empty()
     }
 
-    pub fn thresh_keeps_chaff(&self, station: CraftingStation) -> Option<bool> {
-        (self.stone_age && station.hand_threshes() && self.thresh_product().is_some())
-            .then_some(self.thresh_with_chaff)
-    }
-
     pub(crate) fn select_other_vessel(&mut self, station: CraftingStation) -> bool {
-        if self.thresh_keeps_chaff(station).is_some() {
-            self.thresh_with_chaff = !self.thresh_with_chaff;
-            return true;
-        }
         if matches!(station, CraftingStation::TimberMachine(_)) && self.timber_product().is_some() {
             self.timber_order = self.timber_order.next();
             return true;
@@ -2525,7 +2615,6 @@ impl CraftingInventory {
     }
 
     pub(crate) fn take_inputs(&mut self) -> impl Iterator<Item = Stack> + use<> {
-        self.thresh_with_chaff = false;
         [self.cursor.take()]
             .into_iter()
             .chain(std::mem::take(&mut self.grid))
@@ -2575,13 +2664,13 @@ impl CraftingInventory {
         if input.next().is_some() {
             return None;
         }
-        let [grain, seeds, straw] = stack.thresh_sheaf()?;
-        let seeds = if self.thresh_with_chaff {
-            Stack::mixed_seed_batch(seeds.seed_line()?, seeds.count)
-        } else {
-            seeds
-        };
-        Some([grain, seeds, straw])
+        stack.thresh_sheaf()
+    }
+
+    fn grain_cleaning_result(&self) -> Option<Stack> {
+        let mut inputs = self.grid.iter().flatten();
+        (self.stone_age && inputs.next()?.item == Item::ChaffedWheat && inputs.next().is_none())
+            .then_some(crate::sieve::CLEAN_WHEAT)
     }
 
     fn winnow_result(&self) -> Option<Stack> {
@@ -2614,7 +2703,7 @@ impl CraftingInventory {
         }
         if matches!(station, CraftingStation::SeedWinnower(_)) {
             self.grid[0]?;
-            return self.winnow_result();
+            return self.grain_cleaning_result();
         }
         if matches!(station, CraftingStation::WaterThresher(_)) {
             if !self.stone_age || self.grid[0].is_none() {
@@ -2687,8 +2776,7 @@ impl CraftingInventory {
         let shaped = patterns
             .iter()
             .find(|recipe| {
-                (!requires_advanced_bench(recipe.output.item)
-                    || matches!(station, CraftingStation::AdvancedTable(_)))
+                station.allows_bench_recipe(recipe.advanced_bench)
                     && recipe.rows.len() == height
                     && recipe.rows[0].len() == width
                     && [false, true].into_iter().any(|mirror| {
@@ -2721,8 +2809,7 @@ impl CraftingInventory {
             T0_SHAPELESS
                 .iter()
                 .find(|recipe| {
-                    (!requires_advanced_bench(recipe.output.item)
-                        || matches!(station, CraftingStation::AdvancedTable(_)))
+                    station.allows_bench_recipe(recipe.advanced_bench)
                         && recipe.matches(&self.grid, occupied)
                 })
                 .map(|recipe| recipe.output)
@@ -2753,7 +2840,7 @@ impl CraftingInventory {
                 }
                 Some(output.with_meal_nutrients(nutrients))
             }
-            Item::Wheat => self
+            Item::ChaffedWheat => self
                 .thresh_product()
                 .map(|[grain, ..]| grain)
                 .or(Some(output)),
@@ -3645,6 +3732,93 @@ mod tests {
     }
 
     #[test]
+    fn advanced_recipe_access_is_shared_by_the_grid_and_recipe_filling() {
+        let at = BlockPosition([0; 3]);
+        let basic = CraftingStation::Table(at);
+        let advanced = CraftingStation::AdvancedTable(at);
+        let recipes = guide_entries(true);
+
+        for item in [
+            Item::GrainCabinet,
+            Item::KitchenTable,
+            Item::HandSpindle,
+            Item::BrickDryerCore,
+            Item::WoodenWaterwheel,
+            Item::FiberPaper,
+        ] {
+            let (id, entry) = recipes
+                .iter()
+                .enumerate()
+                .find(|(_, entry)| entry.gets(item))
+                .unwrap();
+            let mut craft = CraftingInventory::default();
+            craft.begin_stone_age();
+            craft.set_research_mask(Some(u16::MAX));
+            let grid = entry.grid.unwrap();
+            craft.grid = grid
+                .cells
+                .map(|cell| cell.map(|ingredient| ingredient.sample()));
+            assert_eq!(craft.result(advanced).unwrap().item, item);
+            let occupied = craft.clone();
+            assert!(BenchWork::submit_at(basic, &mut craft, true).is_err());
+            assert_eq!(craft.grid, occupied.grid);
+            assert_ne!(
+                craft.result(CraftingStation::Player).map(|s| s.item),
+                Some(item)
+            );
+            assert!(
+                craft
+                    .fill_recipe(&mut Inventory::default(), basic, id)
+                    .is_err()
+            );
+            assert!(
+                craft
+                    .fill_recipe(&mut Inventory::default(), advanced, id)
+                    .is_ok()
+            );
+        }
+
+        let entry = recipes
+            .iter()
+            .find(|entry| entry.gets(Item::AdvancedWorkbench))
+            .unwrap();
+        let mut craft = CraftingInventory::default();
+        craft.begin_stone_age();
+        craft.grid = entry
+            .grid
+            .unwrap()
+            .cells
+            .map(|cell| cell.map(|ingredient| ingredient.sample()));
+        assert_eq!(
+            craft.result(basic),
+            Some(Stack::new(Item::AdvancedWorkbench, 1))
+        );
+        assert_eq!(craft.result(advanced), craft.result(basic));
+        for slot in craft
+            .grid
+            .iter_mut()
+            .flatten()
+            .filter(|slot| slot.item == Item::FiredBrick)
+        {
+            slot.item = Item::Stone;
+        }
+        assert_eq!(craft.result(basic), None);
+        for item in [Item::SieveFrame, Item::StoneChisel, Item::WetBrick] {
+            let entry = recipes
+                .iter()
+                .find(|entry| entry.gets(item) && entry.transfer_for(basic).is_some())
+                .unwrap();
+            craft.grid = entry
+                .grid
+                .unwrap()
+                .cells
+                .map(|cell| cell.map(|ingredient| ingredient.sample()));
+            assert_eq!(craft.result(basic).unwrap().item, item);
+            assert_eq!(craft.result(advanced), craft.result(basic));
+        }
+    }
+
+    #[test]
     fn hand_thresh_only_reserves_one_bundle_and_releases_three_products_atomically() {
         let line = SeedLine::default().selected(0);
         let mut craft = CraftingInventory::default();
@@ -3659,7 +3833,7 @@ mod tests {
         }
         assert_eq!(order.grid()[4].unwrap().count, 2);
         assert_eq!(order.remaining, 0);
-        assert_eq!(order.output, Some(Stack::new(Item::Wheat, 2)));
+        assert_eq!(order.output, Some(Stack::new(Item::ChaffedWheat, 2)));
         assert!(order.valid());
         let mut inventory = Inventory::default();
         for _ in 0..crate::content::BAG_SIZE - 2 {
@@ -3668,10 +3842,10 @@ mod tests {
         let occupied = inventory.clone();
         assert!(order.take_output(&mut craft, &mut inventory, true).is_err());
         assert_eq!(inventory, occupied);
-        assert_eq!(order.output, Some(Stack::new(Item::Wheat, 2)));
+        assert_eq!(order.output, Some(Stack::new(Item::ChaffedWheat, 2)));
         inventory.take(0, 64);
         order.take_output(&mut craft, &mut inventory, true).unwrap();
-        assert_eq!(inventory.count(Item::Wheat), 2);
+        assert_eq!(inventory.count(Item::ChaffedWheat), 2);
         assert_eq!(inventory.count(Item::LongStraw), 1);
         assert!(inventory.slots().contains(&Some(Stack::seeds(line, 2))));
         assert!(order.side_products().next().is_none());

@@ -642,6 +642,11 @@ mod tests {
         assert!(
             recipe
                 .transfer_for(crate::CraftingStation::Table(at))
+                .is_none()
+        );
+        assert!(
+            recipe
+                .transfer_for(crate::CraftingStation::AdvancedTable(at))
                 .is_some()
         );
         assert_eq!(recipe.transfer_for(crate::CraftingStation::Player), None);

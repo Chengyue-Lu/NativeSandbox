@@ -3,6 +3,9 @@ use crate::{
     guide::{Entry, Method, Part, Role},
 };
 
+pub(crate) const CLEAN_WHEAT: Stack = Stack::new(Item::Wheat, 1);
+pub(crate) const WHEAT_CHAFF: Stack = Stack::new(Item::WheatChaff, 1);
+
 pub(crate) struct Screening {
     inputs: &'static [Item],
     pub ticks: u16,
@@ -13,6 +16,14 @@ pub(crate) struct Screening {
 }
 
 const LEATHER_SCREENING: &[Screening] = &[
+    Screening {
+        inputs: &[Item::ChaffedWheat],
+        ticks: 30,
+        common: CLEAN_WHEAT,
+        bonus: Some((WHEAT_CHAFF, 1)),
+        label: "手筛麦粮",
+        note: "持带糠麦粮对准装网手筛架，按住右键。每份筛出一份净麦粒和一份麦秕壳。",
+    },
     Screening {
         inputs: &[Item::Gravel],
         ticks: 36,

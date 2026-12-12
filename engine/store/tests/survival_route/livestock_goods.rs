@@ -2,11 +2,15 @@ use super::{Scratch, action, advance, aim_at, collect_ground, count, slot};
 use engine_core::{
     AIR, Action, BlockPosition, ControlAction, CraftingStation, Game, InventorySlot, Motion,
     Outcome, SECTION_BLOCKS, SlotAction, SurvivalAction, TroughContents, WORLD_DAY_TICKS,
-    content::{BAG_SIZE, DIRT, FEED_TROUGH, GATE_X, Item, WATER_TROUGH, WOOD_FENCE},
+    content::{
+        ADVANCED_WORKBENCH, BAG_SIZE, DIRT, FEED_TROUGH, GATE_X, Item, WATER_TROUGH, WOOD_FENCE,
+    },
     livestock_goods::TanningVat,
 };
 use engine_store::WorldStore;
 use serde_json::json;
+
+const TAILORING_BENCH: BlockPosition = BlockPosition([13, 1, 10]);
 
 fn camp(pen: bool) -> Game {
     let mut snapshot = Game::stone_age_world(1122).snapshot();
@@ -19,6 +23,7 @@ fn camp(pen: bool) -> Game {
             put([x, 0, z], DIRT);
         }
     }
+    put(TAILORING_BENCH.0, ADVANCED_WORKBENCH);
     let mut mode = serde_json::to_value(snapshot.survival.take().unwrap()).unwrap();
     mode["climate_enabled"] = json!(false);
     mode["nutrition"]["water"] = json!(8);
@@ -131,7 +136,12 @@ fn paid_husbandry_stocks_one_manure_tray_and_composts_after_reopen() {
     let compost = [13, 1, 6];
     give(&mut game, Item::Lumber, 2);
     give(&mut game, Item::Stick, 1);
-    craft(&mut game, Item::ManureTray, CraftingStation::Player, 60);
+    craft(
+        &mut game,
+        Item::ManureTray,
+        CraftingStation::AdvancedTable(TAILORING_BENCH),
+        60,
+    );
     give(&mut game, Item::ManureTray, 1);
     give(&mut game, Item::HayBundle, 1);
     give(&mut game, Item::CompostBin, 1);
@@ -227,7 +237,12 @@ fn shear_regrowth_and_shared_wool_workstations_make_a_wearable_warm_layer() {
     give(&mut game, Item::HandSpindle, 1);
     give(&mut game, Item::WoodenLoom, 1);
     for _ in 0..5 {
-        craft(&mut game, Item::WoolYarn, CraftingStation::Player, 80);
+        craft(
+            &mut game,
+            Item::WoolYarn,
+            CraftingStation::AdvancedTable(TAILORING_BENCH),
+            80,
+        );
     }
     let loom = [12, 1, 6];
     place(&mut game, loom, Item::WoodenLoom);
@@ -239,7 +254,12 @@ fn shear_regrowth_and_shared_wool_workstations_make_a_wearable_warm_layer() {
             120,
         );
     }
-    craft(&mut game, Item::WoolCoat, CraftingStation::Player, 120);
+    craft(
+        &mut game,
+        Item::WoolCoat,
+        CraftingStation::AdvancedTable(TAILORING_BENCH),
+        120,
+    );
     let mut uncoated = Game::restore(game.snapshot()).unwrap();
     let selected = slot(&game, Item::WoolCoat);
     action(
@@ -282,7 +302,12 @@ fn tanning_keeps_both_work_stages_and_the_eight_cup_waterskin_through_reload() {
     ] {
         give(&mut game, item, amount);
     }
-    craft(&mut game, Item::TanningVat, CraftingStation::Player, 60);
+    craft(
+        &mut game,
+        Item::TanningVat,
+        CraftingStation::AdvancedTable(TAILORING_BENCH),
+        60,
+    );
     place(&mut game, rack, Item::DryingRack);
     place(&mut game, vat, Item::TanningVat);
     place(&mut game, jar, Item::CeramicJar);
@@ -325,7 +350,7 @@ fn tanning_keeps_both_work_stages_and_the_eight_cup_waterskin_through_reload() {
     craft(
         &mut game,
         Item::DurableWaterskin,
-        CraftingStation::Player,
+        CraftingStation::AdvancedTable(TAILORING_BENCH),
         120,
     );
     let bag = |game: &Game| {

@@ -151,7 +151,7 @@ pub const STUDIES: &[Study] = {
             project: Project::Winnower,
             title: "水力风选机",
             observation: BuiltScreen,
-            cost: &[(MixedSeedBatch, 1), (Lumber, 1)],
+            cost: &[(ChaffedWheat, 1), (Lumber, 1)],
             unlocks: &[Unlock::Item(SeedWinnower)],
             seconds: 60,
         },

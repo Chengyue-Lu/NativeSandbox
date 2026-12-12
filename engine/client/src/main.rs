@@ -759,6 +759,7 @@ enum LookupReturn {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum InventoryOverlay {
     KilnGuide,
+    LoadCart,
     Lookup,
     Catalog,
 }
@@ -1705,7 +1706,7 @@ impl App {
                 && self.input.held(self.video.controls, Control::Sneak)
                 && let Some(hit) = hit
             {
-                let cells = mode.wheat_sheaf_targets(self.material, hit.block, self.game.world());
+                let cells = mode.scythe_selection(self.material, hit.block, self.game.world());
                 mesh::mark_wheat_cut(&mut avatar, &cells);
             }
             let world = self.game.world();
@@ -3021,6 +3022,9 @@ impl App {
         station: CraftingStation,
         cursor: PhysicalPosition<f64>,
     ) -> Option<InventoryOverlay> {
+        if hud::cart_load_hit(size, station, cursor) {
+            return Some(InventoryOverlay::LoadCart);
+        }
         if matches!(station, CraftingStation::Kiln(_))
             && hud::kiln_guide_hit(size, station, cursor, self.station_help)
         {
@@ -3052,6 +3056,14 @@ impl App {
         right: bool,
     ) {
         match overlay {
+            InventoryOverlay::LoadCart => {
+                if !right && let CraftingStation::WoodenCart(id) = station {
+                    self.pack_press = None;
+                    self.button_sound();
+                    self.input
+                        .push(Action::Survival(SurvivalAction::LoadWoodenCart(id)));
+                }
+            }
             InventoryOverlay::KilnGuide => {
                 if !right {
                     self.station_help = !self.station_help;
@@ -4022,16 +4034,8 @@ impl App {
             }
         }
         if stone_age
-            && sneaking
             && main == Some(Item::StoneScythe)
-            && block.is_some_and(|state| {
-                matches!(
-                    state,
-                    engine_core::content::CROP
-                        | engine_core::content::YOUNG_CROP
-                        | engine_core::content::RIPE_CROP
-                )
-            })
+            && (sneaking || block.is_some_and(engine_core::is_cultivated_crop))
         {
             self.queue_held(Hand::Main, HeldUse::Interact);
             return;

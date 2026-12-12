@@ -69,7 +69,9 @@ impl Drop for Scratch {
 
 #[test]
 fn t1_a_charcoal_heater_restores_growth_only_inside_its_cold_field() {
-    use engine_core::content::{CRAFTING_TABLE, DIRT, FIELD_HEATER_LAST, FIELD_HEATER_LIT, SPRING};
+    use engine_core::content::{
+        ADVANCED_WORKBENCH, DIRT, FIELD_HEATER_LAST, FIELD_HEATER_LIT, SPRING,
+    };
     let heater = BlockPosition([7, 1, 7]);
     let table = BlockPosition([5, 1, 11]);
     let crop_inside = BlockPosition([9, 1, 9]);
@@ -84,7 +86,7 @@ fn t1_a_charcoal_heater_restores_growth_only_inside_its_cold_field() {
             blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
         }
     }
-    blocks[table.split().1.offset()] = CRAFTING_TABLE;
+    blocks[table.split().1.offset()] = ADVANCED_WORKBENCH;
     for soil in [crop_inside, crop_outside] {
         let water = soil.checked_offset([0, -1, -1]).unwrap();
         blocks[water.split().1.offset()] = SPRING;
@@ -107,7 +109,7 @@ fn t1_a_charcoal_heater_restores_growth_only_inside_its_cold_field() {
             })],
         );
     }
-    let station = CraftingStation::Table(table);
+    let station = CraftingStation::AdvancedTable(table);
     let entry = engine_core::guide::entries(true, None)
         .into_iter()
         .filter(|r| r.gets(Item::FieldHeater))
@@ -1002,7 +1004,12 @@ fn exercise_breeding_trial(abundant: bool) {
         CraftingStation::Player,
         None,
     );
-    make(&mut game, Item::PaperAndPen, CraftingStation::Player, None);
+    make(
+        &mut game,
+        Item::PaperAndPen,
+        CraftingStation::AdvancedTable(advanced),
+        Some(advanced),
+    );
     aim_at(&mut game, annex.0);
     let writing_set = slot(&game, Item::PaperAndPen);
     action(
@@ -1210,12 +1217,12 @@ fn t1_water_thresher_retains_three_outputs_when_power_is_lost_and_restored() {
     assert_eq!(job(&game), 20);
     game = power(&game, SHORT_AXLE);
     advance(&mut game, 60);
-    assert_eq!(count(&game, Item::Wheat), 0);
+    assert_eq!(count(&game, Item::ChaffedWheat), 0);
     assert_eq!(count(&game, Item::Seeds), 0);
     assert_eq!(count(&game, Item::LongStraw), 0);
     aim_at(&mut game, machine.0);
     action(&mut game, take, "Workbench output taken");
-    assert_eq!(count(&game, Item::Wheat), 2);
+    assert_eq!(count(&game, Item::ChaffedWheat), 2);
     assert_eq!(count(&game, Item::Seeds), 4);
     assert_eq!(count(&game, Item::LongStraw), 2);
     assert_eq!(count(&game, Item::WheatSheaf), 0);
@@ -1225,7 +1232,7 @@ fn t1_water_thresher_retains_three_outputs_when_power_is_lost_and_restored() {
 }
 
 #[test]
-fn t1_unlocks_t2_after_real_storage_milling_and_controlled_irrigation() {
+fn early_t1_storage_milling_and_irrigation_persist_without_graduating() {
     use engine_core::{
         StoneAgeProgress, StoneAgeTask,
         content::{
@@ -1359,23 +1366,18 @@ fn t1_unlocks_t2_after_real_storage_milling_and_controlled_irrigation() {
 
     aim_at(&mut game, valve.0);
     action(&mut game, SurvivalAction::Load(8), "水阀已打开");
-    for _ in 0..600 {
-        if milestones(&game).farming_complete() {
-            break;
-        }
-        game.step(Motion::default(), &[]);
-    }
+    advance(&mut game, 600);
     assert_eq!(milestones(&game).first_sprinkler_delivery, Some(field));
-    assert!(milestones(&game).farming_complete());
+    assert!(!milestones(&game).farming_complete());
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
     store.save(&game).unwrap();
-    assert!(milestones(&store.load().unwrap().unwrap()).farming_complete());
+    assert!(!milestones(&store.load().unwrap().unwrap()).farming_complete());
 }
 
 #[test]
 fn t1_cabinet_recipe_stores_farm_produce_and_records_only_a_real_deposit() {
-    use engine_core::content::{CRAFTING_TABLE, DIRT, is_grain_cabinet};
+    use engine_core::content::{ADVANCED_WORKBENCH, DIRT, is_grain_cabinet};
 
     let bench = BlockPosition([5, 1, 9]);
     let cabinet = BlockPosition([7, 1, 6]);
@@ -1387,7 +1389,7 @@ fn t1_cabinet_recipe_stores_farm_produce_and_records_only_a_real_deposit() {
             blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
         }
     }
-    blocks[bench.split().1.offset()] = CRAFTING_TABLE;
+    blocks[bench.split().1.offset()] = ADVANCED_WORKBENCH;
     fixture.sections.insert(bench.split().0, blocks);
     fixture.player.feet = [5.5, 1.0, 6.5];
     let mut game = Game::restore(fixture).unwrap();
@@ -1406,7 +1408,7 @@ fn t1_cabinet_recipe_stores_farm_produce_and_records_only_a_real_deposit() {
         );
     }
     aim_at(&mut game, bench.0);
-    let table = CraftingStation::Table(bench);
+    let table = CraftingStation::AdvancedTable(bench);
     let recipe = engine_core::guide::entries(true, None)
         .iter()
         .find(|entry| entry.gets(Item::GrainCabinet))
@@ -1485,12 +1487,44 @@ fn t1_cabinet_recipe_stores_farm_produce_and_records_only_a_real_deposit() {
     );
     assert_eq!(count(&game, Item::Wheat), 0);
     assert_eq!(progress(&game), Some(cabinet));
+    let reserve = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .farming_task_achieved(engine_core::FarmingTask::Reserve)
+    };
+    assert!(!reserve(&game));
+    for (item, count) in [
+        (Item::Seeds, 64),
+        (Item::ChaffedWheat, 64),
+        (Item::Bean, 62),
+    ] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+        let at = slot(&game, item);
+        let expected = if item == Item::ChaffedWheat {
+            "储粮柜可存种子和农产"
+        } else {
+            ""
+        };
+        action(
+            &mut game,
+            inventory(station, SlotAction::Quick(InventorySlot::Bag(at))),
+            expected,
+        );
+        assert_eq!(reserve(&game), item == Item::Bean);
+    }
 
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
     store.save(&game).unwrap();
     let mut reopened = store.load().unwrap().unwrap();
     assert_eq!(progress(&reopened), Some(cabinet));
+    assert!(reserve(&reopened));
     let bin = reopened.survival().unwrap().output_bin(cabinet).unwrap();
     assert_eq!(bin.slots().len(), 18);
     let wheat = bin
@@ -4988,7 +5022,7 @@ fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
             position: center,
             state: RIPE_CROP,
         },
-        "Block mined - move close to pick up",
+        "留茬收成已收入背包",
     );
     assert_eq!(durability(&game), full - 2);
     for (at, _, _, old) in plants {
@@ -5003,20 +5037,8 @@ fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
             "changed unexpected plot {at:?}"
         );
     }
-    let drops = game.survival().unwrap().drops();
-    assert_eq!(drops.len(), 2);
-    assert!(drops.iter().all(|drop| drop.stack.item == Item::Wheat));
-    let grain_at = |at| {
-        drops
-            .iter()
-            .find(|drop| drop.position == at)
-            .unwrap()
-            .stack
-            .count
-    };
-    assert!((2..=3).contains(&grain_at(center)));
-    let selected_units = grain_at(neighbor);
-    assert!((1..=2).contains(&selected_units));
+    assert!(game.survival().unwrap().drops().is_empty());
+    assert!((3..=5).contains(&count(&game, Item::Wheat)));
     assert_eq!(
         game.survival()
             .unwrap()
@@ -5073,18 +5095,26 @@ fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
     // Switching to whole stalks only succeeds on the original ripe crop, not immediately after a cut.
     let mut stocks = Game::restore(before_harvest).unwrap();
     aim_at(&mut stocks, center.0);
+    let sneak = Motion {
+        sneak: true,
+        ..Motion::default()
+    };
+    assert_eq!(
+        stocks
+            .step(sneak, &[Action::Survival(SurvivalAction::Load(slot))])
+            .outcomes,
+        [Outcome::SurvivalMessage("连秆打捆")]
+    );
     assert_eq!(
         stocks
             .survival()
             .unwrap()
-            .wheat_sheaf_targets(slot, center, stocks.world()),
+            .scythe_selection(slot, center, stocks.world()),
         [center, neighbor]
     );
-    action(
-        &mut stocks,
-        SurvivalAction::Load(slot),
-        "Block mined - move close to pick up",
-    );
+    advance(&mut stocks, 1);
+    aim_at(&mut stocks, center.0);
+    action(&mut stocks, SurvivalAction::Load(slot), "麦捆已收入背包");
     action(
         &mut stocks,
         SurvivalAction::MineTarget {
@@ -5098,21 +5128,10 @@ fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
     assert_eq!(stocks.world().block(neighbor), Some(AIR));
     assert_eq!(stocks.world().block(carrot), Some(RIPE_CARROT));
     assert_eq!(durability(&stocks), full - 2);
-    assert_eq!(stocks.survival().unwrap().drops().len(), 2);
-    assert!(
-        stocks
-            .survival()
-            .unwrap()
-            .drops()
-            .iter()
-            .all(|drop| drop.stack.item == Item::WheatSheaf)
-    );
+    assert!(stocks.survival().unwrap().drops().is_empty());
+    assert_eq!(count(&stocks, Item::WheatSheaf), 2);
     assert_eq!(count(&stocks, Item::Wheat), 0);
     assert_eq!(count(&stocks, Item::Seeds), 0);
-    collect_ground(&mut stocks, center.0, Item::WheatSheaf, 0);
-    if count(&stocks, Item::WheatSheaf) < 2 {
-        collect_ground(&mut stocks, center.0, Item::WheatSheaf, 1);
-    }
     let selected_bundle = stocks
         .survival()
         .unwrap()
@@ -5161,7 +5180,7 @@ fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
         "Workbench output taken",
     );
     assert_eq!(count(&stocks, Item::WheatSheaf), 1);
-    assert_eq!(count(&stocks, Item::Wheat), selected_units);
+    assert!((1..=2).contains(&count(&stocks, Item::ChaffedWheat)));
     assert_eq!(count(&stocks, Item::Seeds), 1);
     assert_eq!(count(&stocks, Item::LongStraw), 1);
     assert!(
@@ -5288,13 +5307,11 @@ fn cotton_ginning_reopens_mid_order_and_replants_the_same_line() {
 fn textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work() {
     use engine_core::{
         content::{
-            ADVANCED_WORKBENCH, CRAFTING_TABLE, DIRT, SPRING, WILD_COTTON, WILD_SUGAR_CANE,
-            wooden_press_filter,
+            ADVANCED_WORKBENCH, DIRT, SPRING, WILD_COTTON, WILD_SUGAR_CANE, wooden_press_filter,
         },
         guide,
     };
 
-    let table = BlockPosition([7, 1, 11]);
     let advanced = BlockPosition([11, 1, 11]);
     let loom = BlockPosition([7, 1, 6]);
     let press = BlockPosition([10, 1, 6]);
@@ -5311,7 +5328,6 @@ fn textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work() {
         }
     }
     for (at, state) in [
-        (table, CRAFTING_TABLE),
         (advanced, ADVANCED_WORKBENCH),
         (BlockPosition(cotton[0]), WILD_COTTON),
         (BlockPosition(cotton[1]), WILD_COTTON),
@@ -5320,7 +5336,7 @@ fn textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work() {
     ] {
         blocks[at.split().1.offset()] = state;
     }
-    fixture.sections.insert(table.split().0, blocks);
+    fixture.sections.insert(advanced.split().0, blocks);
     let mut game = Game::restore(fixture).unwrap();
 
     for (item, count) in [
@@ -5409,16 +5425,16 @@ fn textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work() {
     };
 
     let pocket = CraftingStation::Player;
-    let table = CraftingStation::Table(table);
+    let table = CraftingStation::AdvancedTable(advanced);
     for source in cotton {
         gather(&mut game, source, WILD_COTTON, Item::CottonBoll, None);
         craft_one(&mut game, pocket, Item::CottonLint);
     }
     assert_eq!(count(&game, Item::CottonLint), 2);
     assert_eq!(count(&game, Item::Seeds), 4);
-    craft_one(&mut game, pocket, Item::HandSpindle);
+    craft_one(&mut game, table, Item::HandSpindle);
     for _ in 0..2 {
-        assert_eq!(craft_one(&mut game, pocket, Item::CottonThread), 80);
+        assert_eq!(craft_one(&mut game, table, Item::CottonThread), 80);
     }
     assert_eq!(count(&game, Item::CottonLint), 0);
     game.step(
@@ -5439,7 +5455,7 @@ fn textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work() {
     let loom = CraftingStation::bench(loom, game.world().block(loom).unwrap()).unwrap();
     assert_eq!(craft_one(&mut game, loom, Item::CottonCloth), 120);
     assert_eq!(count(&game, Item::CottonThread), 0);
-    craft_one(&mut game, pocket, Item::FilterCloth);
+    craft_one(&mut game, table, Item::FilterCloth);
 
     gather(&mut game, cane, WILD_SUGAR_CANE, Item::SugarCane, None);
     assert_eq!(count(&game, Item::SugarCane), 2);
@@ -5539,7 +5555,7 @@ fn textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work() {
     aim_at(&mut game, fire.0);
     action(&mut game, SurvivalAction::Load(empty_slot), "已取出粗糖");
     assert_eq!(count(&game, Item::RawSugar), 1);
-    craft_one(&mut game, pocket, Item::SugaredStrawberries);
+    craft_one(&mut game, table, Item::SugaredStrawberries);
     assert_eq!(count(&game, Item::RawSugar), 0);
     assert_eq!(count(&game, Item::Strawberry), 0);
     let dessert = slot(&game, Item::SugaredStrawberries);
@@ -5718,7 +5734,7 @@ fn sugar_cane_stem_plants_only_beside_real_water_and_regrows_after_harvest() {
 
 #[test]
 fn t1_stove_crafts_and_boils_a_batch_that_a_waterskin_keeps_through_reopen() {
-    use engine_core::content::{CRAFTING_TABLE, DIRT, SPRING, lit_campfire, stove_has_pot};
+    use engine_core::content::{ADVANCED_WORKBENCH, DIRT, SPRING, lit_campfire, stove_has_pot};
 
     let table = BlockPosition([3, 1, 6]);
     let stove = BlockPosition([5, 1, 6]);
@@ -5735,7 +5751,7 @@ fn t1_stove_crafts_and_boils_a_batch_that_a_waterskin_keeps_through_reopen() {
             blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
         }
     }
-    blocks[table.split().1.offset()] = CRAFTING_TABLE;
+    blocks[table.split().1.offset()] = ADVANCED_WORKBENCH;
     blocks[source.split().1.offset()] = SPRING;
     fixture.sections.insert(stove.split().0, blocks);
     let mut game = Game::restore(fixture).unwrap();
@@ -5767,13 +5783,9 @@ fn t1_stove_crafts_and_boils_a_batch_that_a_waterskin_keeps_through_reopen() {
     }
 
     let guides = engine_core::guide::entries(true, None);
-    for (item, station) in [
-        (Item::StoneStove, CraftingStation::Table(table)),
-        (Item::Waterskin, CraftingStation::Player),
-    ] {
-        if station == CraftingStation::Table(table) {
-            aim_at(&mut game, table.0);
-        }
+    let station = CraftingStation::AdvancedTable(table);
+    for item in [Item::StoneStove, Item::Waterskin] {
+        aim_at(&mut game, table.0);
         let recipe = guides
             .iter()
             .find_map(|rule| {
@@ -5799,9 +5811,7 @@ fn t1_stove_crafts_and_boils_a_batch_that_a_waterskin_keeps_through_reopen() {
             "Workbench order started",
         );
         advance(&mut game, 80);
-        if station == CraftingStation::Table(table) {
-            aim_at(&mut game, table.0);
-        }
+        aim_at(&mut game, table.0);
         apply(
             &mut game,
             SlotAction::Quick(InventorySlot::Result),
@@ -6435,7 +6445,7 @@ fn brick_molds_air_dry_or_heat_dry_and_return_typed_blanks_and_the_mold() {
     use engine_core::{
         HorizontalFacing, KILN_STRUCTURE, Player,
         brickwork::{BrickKind, DRYER_STRUCTURE},
-        content::{BRICK_DRYER_CORE_LIT, BRICK_MOLD, CRAFTING_TABLE, DIRT, FIRED_BRICKS},
+        content::{ADVANCED_WORKBENCH, BRICK_DRYER_CORE_LIT, BRICK_MOLD, DIRT, FIRED_BRICKS},
         large_kiln::Chamber,
     };
     let mold_a = BlockPosition([4, 1, 6]);
@@ -6445,7 +6455,7 @@ fn brick_molds_air_dry_or_heat_dry_and_return_typed_blanks_and_the_mold() {
     let large_kiln = BlockPosition([11, 2, 3]);
     let bench = BlockPosition([4, 1, 12]);
     let facing = HorizontalFacing::South;
-    let table = CraftingStation::Table(bench);
+    let table = CraftingStation::AdvancedTable(bench);
     let mut fixture = Game::stone_age_world(1122).snapshot();
     fixture.stream = None;
     let pose = fixture.player;
@@ -6456,7 +6466,7 @@ fn brick_molds_air_dry_or_heat_dry_and_return_typed_blanks_and_the_mold() {
             blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
         }
     }
-    blocks[bench.split().1.offset()] = CRAFTING_TABLE;
+    blocks[bench.split().1.offset()] = ADVANCED_WORKBENCH;
     blocks[BlockPosition([4, 6, 6]).split().1.offset()] = DIRT;
     for (local, state) in DRYER_STRUCTURE.blueprint().cells().skip(1) {
         if local != [0, 1, 0] {
@@ -6820,7 +6830,7 @@ fn independently_built_large_kilns_fire_real_brick_loads_under_natural_draft() {
                 cells[world.split().1.offset()] = state;
             }
         }
-        cells[bench.split().1.offset()] = engine_core::content::CRAFTING_TABLE;
+        cells[bench.split().1.offset()] = engine_core::content::ADVANCED_WORKBENCH;
         fixture.sections.insert(center.split().0, cells);
         let top = Player {
             feet: [8.5, 5.0, 8.5],
@@ -6854,7 +6864,7 @@ fn independently_built_large_kilns_fire_real_brick_loads_under_natural_draft() {
         ] {
             control(&mut game, item, quantity);
         }
-        let table = CraftingStation::Table(bench);
+        let table = CraftingStation::AdvancedTable(bench);
         aim_at(&mut game, bench.0);
         let recipe = engine_core::guide::entries(true, None)
             .iter()
@@ -9106,7 +9116,7 @@ fn fresh_cheese_requires_heat_then_filter_drain_and_returns_cup_and_cloth() {
 
 #[test]
 fn grain_sack_moves_three_stacks_of_one_dry_grain_through_sqlite_and_into_the_cabinet() {
-    use engine_core::content::{CRAFTING_TABLE, DIRT};
+    use engine_core::content::{ADVANCED_WORKBENCH, DIRT};
     let bench = BlockPosition([6, 1, 6]);
     let cabinet = BlockPosition([9, 1, 8]);
     let mut fixture = Game::stone_age_world(1122).snapshot();
@@ -9119,7 +9129,7 @@ fn grain_sack_moves_three_stacks_of_one_dry_grain_through_sqlite_and_into_the_ca
             blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
         }
     }
-    blocks[bench.split().1.offset()] = CRAFTING_TABLE;
+    blocks[bench.split().1.offset()] = ADVANCED_WORKBENCH;
     fixture.sections.insert(bench.split().0, blocks);
     let mut game = Game::restore(fixture).unwrap();
     for (item, count) in [
@@ -9146,7 +9156,7 @@ fn grain_sack_moves_three_stacks_of_one_dry_grain_through_sqlite_and_into_the_ca
         );
     }
     aim_at(&mut game, bench.0);
-    let stage = CraftingStation::Table(bench);
+    let stage = CraftingStation::AdvancedTable(bench);
     let recipe = engine_core::guide::entries(true, None)
         .iter()
         .find_map(|entry| {
@@ -9266,7 +9276,7 @@ fn grain_sack_moves_three_stacks_of_one_dry_grain_through_sqlite_and_into_the_ca
 #[test]
 fn meal_box_opens_in_hand_limits_four_portions_and_keeps_freshness_through_a_save() {
     use engine_core::{
-        content::{CRAFTING_TABLE, DIRT},
+        content::{ADVANCED_WORKBENCH, DIRT},
         meal_box::CAPACITY,
     };
     let bench = BlockPosition([6, 1, 6]);
@@ -9280,7 +9290,7 @@ fn meal_box_opens_in_hand_limits_four_portions_and_keeps_freshness_through_a_sav
             blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
         }
     }
-    blocks[bench.split().1.offset()] = CRAFTING_TABLE;
+    blocks[bench.split().1.offset()] = ADVANCED_WORKBENCH;
     fixture.sections.insert(bench.split().0, blocks);
     let mut game = Game::restore(fixture).unwrap();
     for (item, count) in [
@@ -9302,7 +9312,7 @@ fn meal_box_opens_in_hand_limits_four_portions_and_keeps_freshness_through_a_sav
         );
     }
     aim_at(&mut game, bench.0);
-    let station = CraftingStation::Table(bench);
+    let station = CraftingStation::AdvancedTable(bench);
     let recipe = engine_core::guide::entries(true, None)
         .iter()
         .find_map(|entry| {
@@ -9568,7 +9578,7 @@ fn cellar_shelf_recognizes_the_room_and_preserves_actual_inventory() {
 
 #[test]
 fn drying_rack_keeps_progress_and_gives_one_collectible_batch() {
-    use engine_core::content::{CRAFTING_TABLE, DIRT, DRYING_RACK};
+    use engine_core::content::{ADVANCED_WORKBENCH, DIRT, DRYING_RACK};
 
     let at = BlockPosition([8, 1, 8]);
     let bench = BlockPosition([5, 1, 8]);
@@ -9582,7 +9592,7 @@ fn drying_rack_keeps_progress_and_gives_one_collectible_batch() {
         }
     }
     blocks[BlockPosition([8, 4, 8]).split().1.offset()] = DIRT;
-    blocks[bench.split().1.offset()] = CRAFTING_TABLE;
+    blocks[bench.split().1.offset()] = ADVANCED_WORKBENCH;
     fixture.sections.insert(at.split().0, blocks);
     let mut game = Game::restore(fixture).unwrap();
     for (item, count) in [
@@ -9604,7 +9614,7 @@ fn drying_rack_keeps_progress_and_gives_one_collectible_batch() {
         );
     }
     aim_at(&mut game, bench.0);
-    let station = CraftingStation::Table(bench);
+    let station = CraftingStation::AdvancedTable(bench);
     let rule = engine_core::guide::entries(true, None)
         .iter()
         .find_map(|entry| {
@@ -9708,7 +9718,7 @@ fn drying_rack_keeps_progress_and_gives_one_collectible_batch() {
 fn t1_kitchen_keeps_two_parts_drawer_and_reserved_meals_through_save() {
     use engine_core::{
         HorizontalFacing,
-        content::{CRAFTING_TABLE, DIRT},
+        content::{ADVANCED_WORKBENCH, DIRT},
         kitchen::{Kitchen, Part},
     };
 
@@ -9724,7 +9734,7 @@ fn t1_kitchen_keeps_two_parts_drawer_and_reserved_meals_through_save() {
             blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
         }
     }
-    blocks[table.split().1.offset()] = CRAFTING_TABLE;
+    blocks[table.split().1.offset()] = ADVANCED_WORKBENCH;
     blocks[drawer.split().1.offset()] = DIRT;
     fixture.sections.insert(table.split().0, blocks);
     let mut game = Game::restore(fixture).unwrap();
@@ -9760,7 +9770,7 @@ fn t1_kitchen_keeps_two_parts_drawer_and_reserved_meals_through_save() {
             message,
         );
     };
-    let table_station = CraftingStation::Table(table);
+    let table_station = CraftingStation::AdvancedTable(table);
     let entries = engine_core::guide::entries(true, None);
     let recipe = entries
         .iter()
@@ -10168,6 +10178,61 @@ fn cart_crafts_tows_and_preserves_cargo_across_a_save() {
             .outcomes,
         [Outcome::WoodenCartOpened(id)]
     );
+    {
+        use engine_core::content::Stack;
+        use serde_json::json;
+
+        let mut saved = game.snapshot();
+        let mut mode = serde_json::to_value(saved.survival.take().unwrap()).unwrap();
+        let cart = &mut mode["carts"]["carts"][id.to_string()];
+        cart["loaded_at"] = cart["pose"].clone();
+        for slot in cart["cargo"].as_array_mut().unwrap() {
+            *slot = json!(Stack::new(Item::Stone, 64));
+        }
+        cart["cargo"][0] = json!(Stack::new(Item::Wheat, 60));
+        mode["inventory"]["slots"][8] = json!(Stack::new(Item::Log, 1));
+        mode["inventory"]["slots"][9] = json!(Stack::new(Item::Wheat, 3));
+        mode["inventory"]["slots"][10] = json!(Stack::new(Item::StoneKnife, 1));
+        mode["crafting"]["backpack"] = json!({
+            "item": "sandbox:cotton_backpack", "count": 1,
+            "attributes": { "seed_bag_id": 1 },
+        });
+        let mut pack = [None; 9];
+        pack[0] = Some(Stack::new(Item::Wheat, 7));
+        mode["seed_bags"] = json!({"sequence": 1, "contents": {}, "backpacks": {"1": pack}});
+        saved.survival = Some(serde_json::from_value(mode).unwrap());
+        let mut full = Game::restore(saved).unwrap();
+        action(&mut full, SurvivalAction::CloseInventory, "");
+        let load = SurvivalAction::LoadWoodenCart(id);
+        action(&mut full, load, "木车未打开或不在附近");
+        assert_eq!(
+            full.step(Motion::default(), &[Action::Survival(open)])
+                .outcomes,
+            [Outcome::WoodenCartOpened(id)]
+        );
+        action(&mut full, load, "散货已装车");
+        action(&mut full, load, "车厢无空位或背包里没有散货");
+        let scratch = Scratch::new();
+        let mut store = WorldStore::open(&scratch.0).unwrap();
+        store.save(&full).unwrap();
+        let restored = store.load().unwrap().unwrap();
+        let mode = restored.survival().unwrap();
+        assert_eq!(
+            mode.wooden_carts().next().unwrap().1.cargo()[0],
+            Some(Stack::new(Item::Wheat, 64))
+        );
+        assert_eq!(mode.inventory().slots()[8], Some(Stack::new(Item::Log, 1)));
+        assert_eq!(mode.inventory().slots()[9], None);
+        assert_eq!(
+            mode.inventory().slots()[10],
+            Some(Stack::new(Item::StoneKnife, 1))
+        );
+        let pack = mode
+            .backpack_slots(std::num::NonZeroU64::new(1).unwrap())
+            .unwrap();
+        assert_eq!(pack[0], Some(Stack::new(Item::Wheat, 6)));
+        assert!(!mode.farming_task_achieved(engine_core::FarmingTask::Haul));
+    }
     let wheat = slot(&game, Item::Wheat);
     action(&mut game, quick(InventorySlot::Bag(wheat)), "");
     assert_eq!(count(&game, Item::Wheat), 0);
@@ -10804,7 +10869,7 @@ fn paving_replaces_the_existing_surfaces_and_marks_an_optional_road() {
 fn brick_oven_bakes_bread_and_strawberry_pastry_and_returns_each_cup_before_collection() {
     use engine_core::{
         HorizontalFacing, Player,
-        content::{BRICK_OVEN, BRICK_OVEN_LIT, CRAFTING_TABLE, DIRT, FIRED_BRICKS},
+        content::{ADVANCED_WORKBENCH, BRICK_OVEN, BRICK_OVEN_LIT, DIRT, FIRED_BRICKS},
         kitchen::Kitchen,
         oven,
     };
@@ -10823,7 +10888,7 @@ fn brick_oven_bakes_bread_and_strawberry_pastry_and_returns_each_cup_before_coll
             terrain[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
         }
     }
-    terrain[workbench.split().1.offset()] = CRAFTING_TABLE;
+    terrain[workbench.split().1.offset()] = ADVANCED_WORKBENCH;
     for (part, state) in oven::blueprint().cells().skip(1) {
         if part != missing_roof {
             let at = clay.checked_offset(approach.rotate(part)).unwrap();
@@ -10920,28 +10985,28 @@ fn brick_oven_bakes_bread_and_strawberry_pastry_and_returns_each_cup_before_coll
     assert_eq!(count(&game, Item::WheatDough), 1);
     assert_eq!(count(&game, Item::FineFlour), 0);
 
-    let ordinary = CraftingStation::Table(workbench);
+    let advanced = CraftingStation::AdvancedTable(workbench);
     let controller_recipe = entries
         .iter()
         .filter(|entry| entry.gets(Item::BrickOven))
-        .find_map(|entry| entry.transfer_for(ordinary))
+        .find_map(|entry| entry.transfer_for(advanced))
         .unwrap();
     aim_at(&mut game, workbench.0);
     action(
         &mut game,
-        order(ordinary, SlotAction::FillRecipe(controller_recipe)),
+        order(advanced, SlotAction::FillRecipe(controller_recipe)),
         "",
     );
     action(
         &mut game,
-        order(ordinary, SlotAction::Quick(InventorySlot::Result)),
+        order(advanced, SlotAction::Quick(InventorySlot::Result)),
         "Workbench order started",
     );
     advance(&mut game, 70);
     aim_at(&mut game, workbench.0);
     action(
         &mut game,
-        order(ordinary, SlotAction::Quick(InventorySlot::Result)),
+        order(advanced, SlotAction::Quick(InventorySlot::Result)),
         "Workbench output taken",
     );
 

@@ -3,12 +3,15 @@ use engine_core::{
     AIR, Action, BlockPosition, ControlAction, CraftingStation, FieldAchievement, Game,
     HorizontalFacing, InventorySlot, Motion, Outcome, Player, SECTION_BLOCKS, SlotAction,
     SurvivalAction,
-    content::{DIRT, FluidKind, Item, SHORT_AXLE, WATER_MILL, wooden_press_filter},
+    content::{
+        ADVANCED_WORKBENCH, DIRT, FluidKind, Item, SHORT_AXLE, WATER_MILL, wooden_press_filter,
+    },
     farmstead::WATERWHEEL,
     guide, oven,
 };
 use engine_store::WorldStore;
 
+const BENCH: BlockPosition = BlockPosition([3, 1, 6]);
 const KITCHEN: BlockPosition = BlockPosition([4, 1, 10]);
 const PRESS: BlockPosition = BlockPosition([12, 1, 12]);
 const LOOM: BlockPosition = BlockPosition([7, 1, 12]);
@@ -88,6 +91,7 @@ fn setup() -> Game {
     put(BlockPosition([5, 1, 4]), FluidKind::Water.flow_state(6));
     put(BlockPosition([6, 3, 5]), SHORT_AXLE);
     put(MILL, WATER_MILL);
+    put(BENCH, ADVANCED_WORKBENCH);
     saved.sections.insert(OVEN.split().0, terrain);
     let mut game = Game::restore(saved).unwrap();
     place_at(&mut game, KITCHEN, Item::KitchenTable);
@@ -304,7 +308,11 @@ fn farm_ration_processes_twenty_harvest_units_and_counts_only_the_pressed_biscui
     aim_at(&mut game, FIRE.0);
     let hand = empty(&game);
     action(&mut game, SurvivalAction::Load(hand), "已取出粗糖");
-    make(&mut game, pocket, Item::SugaredStrawberries);
+    make(
+        &mut game,
+        CraftingStation::AdvancedTable(BENCH),
+        Item::SugaredStrawberries,
+    );
 
     use_fire(&mut game, Item::Log, "Campfire fuel added");
     use_fire(&mut game, Item::WaterCup, "Water poured into pot");
@@ -367,7 +375,11 @@ fn farm_ration_processes_twenty_harvest_units_and_counts_only_the_pressed_biscui
 
     for _ in 0..2 {
         make(&mut game, pocket, Item::CottonLint);
-        make(&mut game, pocket, Item::CottonThread);
+        make(
+            &mut game,
+            CraftingStation::AdvancedTable(BENCH),
+            Item::CottonThread,
+        );
     }
     make(&mut game, CraftingStation::Loom(LOOM), Item::CottonCloth);
     let duration = begin_order(&mut game, kitchen, Item::RationDough);

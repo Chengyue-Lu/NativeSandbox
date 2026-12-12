@@ -12,6 +12,7 @@ pub(super) enum RouteKind {
     Use,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Route<Id> {
     pub from: Id,
     pub to: Id,

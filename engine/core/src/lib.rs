@@ -98,6 +98,7 @@ pub use survival::{
     CarryLoad, FieldAchievement, GroundDrop, HeldUse, HotbarPickup, SeedTrip, StoneAgeProgress,
     StoneAgeTask, Survival, SurvivalAction,
 };
+pub use survival::{FarmingTask, FarmingTaskInfo, FarmingTaskKind, GRAIN_RESERVE};
 pub use terrain::geology::{Landform, SurfaceBiome, TerrainSurface};
 pub use vitals::DamageKind;
 pub use voxel::{

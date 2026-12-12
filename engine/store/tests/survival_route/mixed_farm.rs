@@ -571,6 +571,7 @@ fn strawberry_yields(game: &Game) -> Vec<u16> {
 #[test]
 fn stubble_wheat_branches_into_bran_compost_for_a_separate_strawberry_plot() {
     let mill = BlockPosition([4, 2, 6]);
+    let bench = BlockPosition([6, 1, 8]);
     let mut view = mixed_farm(9).snapshot();
     // The donor plot is outside sprinkler coverage. Its two furrows and the
     // mill's flowing water are independent of the berry field's metered feed.
@@ -601,6 +602,7 @@ fn stubble_wheat_branches_into_bran_compost_for_a_separate_strawberry_plot() {
     put(BlockPosition([2, 1, 4]), FluidKind::Water.flow_state(7));
     put(BlockPosition([3, 2, 6]), SHORT_AXLE);
     put(mill, engine_core::content::WATER_MILL);
+    put(bench, engine_core::content::ADVANCED_WORKBENCH);
     let mut game = Game::restore(view).unwrap();
     for (item, count) in [
         (Item::StoneScythe, 1),
@@ -630,12 +632,10 @@ fn stubble_wheat_branches_into_bran_compost_for_a_separate_strawberry_plot() {
     let scythe = slot(&game, Item::StoneScythe);
     action(
         &mut game,
-        SurvivalAction::Mine(scythe),
-        "Block mined - move close to pick up",
+        SurvivalAction::Load(scythe),
+        "留茬收成已收入背包",
     );
     for field in DONOR {
-        stand_over(&mut game, field);
-        advance(&mut game, 16);
         let plant = field.checked_offset([0, 1, 0]).unwrap();
         assert!(game.survival().unwrap().crop_growth_at(plant).unwrap() < 0.1);
     }
@@ -644,7 +644,11 @@ fn stubble_wheat_branches_into_bran_compost_for_a_separate_strawberry_plot() {
     assert_eq!(count(&game, Item::LongStraw), 0);
     assert_eq!(count(&game, Item::Seeds), 9);
     assert!(game.survival().unwrap().drops().is_empty());
-    mill_order(&mut game, CraftingStation::Player, Item::FlourScreen);
+    mill_order(
+        &mut game,
+        CraftingStation::AdvancedTable(bench),
+        Item::FlourScreen,
+    );
     assert_eq!(count(&game, Item::GrassFiber), 0);
     assert!(game.survival().unwrap().farm_powered(game.world(), mill));
     for batch in 1..=8 {

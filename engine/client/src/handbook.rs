@@ -1484,7 +1484,11 @@ pub(crate) fn screen(
         let (done, total) = farming::graduation_progress(progress);
         ("T2 交接", done, total)
     } else if view.chapter == Chapter::Artisan {
-        ("工坊准备", 3, 3)
+        (
+            "农耕结业",
+            engine_core::FarmingTask::GRADUATION.len(),
+            engine_core::FarmingTask::GRADUATION.len(),
+        )
     } else {
         let done = FieldAchievement::ALL
             .iter()
@@ -1578,12 +1582,7 @@ pub(crate) fn screen(
             &mut canvas,
             &layout,
             view,
-            (
-                progress,
-                game.survival().and_then(|mode| {
-                    mode.research_status(engine_core::research::Project::Waterwheel, game.tick())
-                }),
-            ),
+            (progress, game.survival()),
             cursor,
             lookup,
             controls,
@@ -1596,9 +1595,39 @@ pub(crate) fn screen(
         wrapped(
             &mut canvas,
             [left, by + 52.0 * s, bw - 40.0 * s, 0.0],
-            "仓储、喷灌与水力工序已经走通。现有土地、仓房和水轮可继续使用。按实际工单选择矿料和燃料，也可以继续扩建农耕营地。",
+            "粮食、灌溉收成、水力制粉、大窑和批量木炭已备妥。采铁与试铜可以并行。",
             TEXT,
         );
+        for (index, (title, note, achieved)) in [
+            (
+                "采集铁矿样",
+                "用石镐采一块铁矿样。",
+                progress.first_iron_sample.is_some(),
+            ),
+            (
+                "试制铜凿",
+                "试铸铜凿尖，装成铜凿，用它给去皮木开槽。",
+                progress.first_copper_woodwork.is_some(),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = by + (110.0 + index as f32 * 72.0) * s;
+            canvas.text(left, y, title, ACTIVE);
+            canvas.text(
+                bx + bw - 65.0 * s,
+                y,
+                if achieved { "已完成" } else { "待完成" },
+                if achieved { ACTIVE } else { TEXT },
+            );
+            wrapped(
+                &mut canvas,
+                [left, y + 22.0 * s, bw - 40.0 * s, 0.0],
+                note,
+                TEXT,
+            );
+        }
     } else {
         draw_stone_chart(&mut canvas, &layout, view, progress, chart_cursor);
     }
@@ -1641,7 +1670,7 @@ mod tests {
     }
 
     #[test]
-    fn t2_chapter_uses_three_farm_milestones_and_needs_no_mining_record() {
+    fn t2_chapter_uses_five_farm_milestones_and_needs_no_mining_record() {
         let at = Some(BlockPosition([3, 2, 1]));
         let mut saved = serde_json::to_value(StoneAgeProgress::default()).unwrap();
         saved["checkpoints"] = serde_json::json!(1u64 << Task::TameAnimal as u8);
@@ -1650,8 +1679,14 @@ mod tests {
         progress.first_pottery = at;
         progress.first_grain_storage = at;
         progress.first_powered_product = at;
-        assert!(!Chapter::visible(&progress).contains(&Chapter::Artisan));
         progress.first_sprinkler_delivery = at;
+        assert!(!Chapter::visible(&progress).contains(&Chapter::Artisan));
+        progress.first_milled_flour = at;
+        progress.first_large_charcoal = at;
+        progress.first_fired_grain_jar = at;
+        let mut stored = serde_json::to_value(&progress).unwrap();
+        stored["farming_events"] = serde_json::json!(["Reserve", "Irrigated"]);
+        let progress = serde_json::from_value(stored).unwrap();
         assert!(Chapter::visible(&progress).contains(&Chapter::Artisan));
         let mut view = View::default();
         view.select_chapter(Chapter::Artisan, &progress);
