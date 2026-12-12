@@ -9,6 +9,7 @@ use crate::catalog_data::{self as data, GROUPS, SECTIONS};
 
 const PITCH: f32 = 15.0;
 const TILE_SIZE: f32 = 14.0;
+const GROUP_GAP: f32 = 4.0;
 const LIST_TOP: f32 = 20.0;
 const SEARCH_HEIGHT: f32 = 15.0;
 const FOOTER_INSET: f32 = 4.0;
@@ -71,12 +72,8 @@ impl Placement {
         (self.search_top() - FOOTER_GAP - LIST_TOP).max(0.0)
     }
 
-    fn rows_visible(self) -> usize {
-        (self.list_height() / PITCH).floor() as usize
-    }
-
     fn visible(self) -> bool {
-        self.width() >= 52.0 && self.rows_visible() > 0
+        self.width() >= 52.0 && self.list_height() >= TILE_SIZE
     }
 
     pub(crate) fn contains(self, cursor: PhysicalPosition<f64>) -> bool {
@@ -111,7 +108,8 @@ impl Target {
 
 pub(crate) enum WidgetKind {
     Label(String),
-    Category(Option<Target>, String),
+    Category(Target, String),
+    Divider,
     Notice(&'static str, bool),
     Button(Target, String),
     Field(Target, String, Option<usize>, bool),
@@ -127,10 +125,14 @@ pub(crate) struct Widget {
 impl Widget {
     pub(crate) fn target(&self) -> Option<Target> {
         match self.kind {
-            WidgetKind::Button(target, _) | WidgetKind::Field(target, ..) => Some(target),
-            WidgetKind::Category(target, _) => target,
+            WidgetKind::Button(target, _)
+            | WidgetKind::Field(target, ..)
+            | WidgetKind::Category(target, _) => Some(target),
             WidgetKind::Tile(item) => Some(Target::Item(item)),
-            WidgetKind::Label(_) | WidgetKind::Notice(_, _) | WidgetKind::Preview(_) => None,
+            WidgetKind::Divider
+            | WidgetKind::Label(_)
+            | WidgetKind::Notice(_, _)
+            | WidgetKind::Preview(_) => None,
         }
     }
 }
@@ -168,9 +170,20 @@ enum Page {
     Customize(Item),
 }
 
-enum Row {
-    Heading(usize),
-    Items(Vec<Item>),
+struct Row {
+    top: f32,
+    divider: bool,
+    items: Vec<Item>,
+}
+
+impl Row {
+    fn first_visible(rows: &[Self], last: usize, height: f32) -> usize {
+        let Some(row) = rows.get(last) else {
+            return 0;
+        };
+        let min_top = row.top + TILE_SIZE - height;
+        rows[..last].partition_point(|row| row.top < min_top)
+    }
 }
 
 #[derive(Default)]
@@ -287,20 +300,26 @@ pub(crate) struct Catalog {
 
 impl Catalog {
     fn rows(&self, columns: usize) -> Vec<Row> {
-        let mut rows = Vec::new();
+        let mut rows: Vec<Row> = Vec::new();
         let mut current_group = None;
         for entry in data::matching(&self.search.text, self.section, self.group) {
-            if current_group != Some(entry.group) {
-                rows.push(Row::Heading(entry.group));
-                current_group = Some(entry.group);
-            }
-            if let Some(Row::Items(line)) = rows.last_mut()
-                && line.len() < columns
+            let same_group = current_group == Some(entry.group);
+            if same_group
+                && let Some(row) = rows.last_mut()
+                && row.items.len() < columns
             {
-                line.push(entry.item);
-            } else {
-                rows.push(Row::Items(vec![entry.item]));
+                row.items.push(entry.item);
+                continue;
             }
+            let divider = current_group.is_some() && !same_group;
+            let top = rows.last().map_or(0.0, |row| row.top + PITCH)
+                + if divider { GROUP_GAP } else { 0.0 };
+            rows.push(Row {
+                top,
+                divider,
+                items: vec![entry.item],
+            });
+            current_group = Some(entry.group);
         }
         rows
     }
@@ -382,7 +401,7 @@ impl Catalog {
                         w - if grant_item.is_some() { 38.0 } else { 12.0 },
                         13.0,
                     ],
-                    WidgetKind::Category(Some(Target::Categories), name.into()),
+                    WidgetKind::Category(Target::Categories, name.into()),
                 );
                 if let Some(item) = grant_item {
                     view.button(
@@ -393,44 +412,35 @@ impl Catalog {
                     );
                 }
                 let rows = self.rows(p.columns());
-                let visible = p.rows_visible();
-                let limit = rows.len().saturating_sub(visible);
+                let track = p.list_height();
+                let limit = Row::first_visible(&rows, rows.len().saturating_sub(1), track);
                 let scroll = self.scroll.min(limit);
-                if rows.is_empty() {
-                    view.label(p, [8.0, LIST_TOP + 4.0, w - 16.0, 13.0], "没有找到物品");
-                }
-                for (i, row) in rows.iter().skip(scroll).take(visible).enumerate() {
-                    let y = LIST_TOP + i as f32 * PITCH;
-                    match row {
-                        Row::Heading(group) => {
-                            let group = &GROUPS[*group];
-                            let label = if w >= 127.0 && self.section.is_none() {
-                                format!("{} / {}", SECTIONS[group.section], group.label)
-                            } else {
-                                group.label.into()
-                            };
+                if let Some(first) = rows.get(scroll) {
+                    for row in &rows[scroll..] {
+                        let offset = row.top - first.top;
+                        if offset + TILE_SIZE > track {
+                            break;
+                        }
+                        let y = LIST_TOP + offset;
+                        if row.divider && offset > 0.0 {
+                            view.add(p, [5.0, y - 3.0, w - 12.0, 0.6], WidgetKind::Divider);
+                        }
+                        for (column, &item) in row.items.iter().enumerate() {
                             view.add(
                                 p,
-                                [5.0, y + 1.0, w - 12.0, 12.0],
-                                WidgetKind::Category(None, label),
+                                [5.0 + column as f32 * PITCH, y, TILE_SIZE, TILE_SIZE],
+                                WidgetKind::Tile(item),
                             );
                         }
-                        Row::Items(items) => {
-                            for (col, &item) in items.iter().enumerate() {
-                                view.add(
-                                    p,
-                                    [5.0 + col as f32 * PITCH, y, TILE_SIZE, TILE_SIZE],
-                                    WidgetKind::Tile(item),
-                                );
-                            }
-                        }
                     }
-                }
-                if limit > 0 {
-                    let track = visible as f32 * PITCH;
-                    let handle = (track * visible as f32 / rows.len() as f32).max(8.0);
-                    let at = LIST_TOP + (track - handle) * scroll as f32 / limit as f32;
-                    view.thumb = Some(p.rect([w - 5.0, at, 2.0, handle]));
+                    if limit > 0 {
+                        let length = rows.last().expect("visible rows").top + TILE_SIZE;
+                        let handle = (track * track / length).clamp(8.0, track);
+                        let at = LIST_TOP + (track - handle) * first.top / rows[limit].top;
+                        view.thumb = Some(p.rect([w - 5.0, at, 2.0, handle]));
+                    }
+                } else {
+                    view.label(p, [8.0, LIST_TOP + 4.0, w - 16.0, 13.0], "没有找到物品");
                 }
             }
             Page::Categories(section) => {
@@ -461,7 +471,7 @@ impl Catalog {
                     view.add(
                         p,
                         [5.0, LIST_TOP + PITCH * row as f32, w - 12.0, 13.0],
-                        WidgetKind::Category(Some(target), label.into()),
+                        WidgetKind::Category(target, label.into()),
                     );
                 }
             }
@@ -640,10 +650,8 @@ impl Catalog {
         {
             let total = self.wheel_remainder + lines;
             self.wheel_remainder = total.fract();
-            let limit = self
-                .rows(p.columns())
-                .len()
-                .saturating_sub(p.rows_visible());
+            let rows = self.rows(p.columns());
+            let limit = Row::first_visible(&rows, rows.len().saturating_sub(1), p.list_height());
             self.scroll = self
                 .scroll
                 .min(limit)
@@ -656,25 +664,24 @@ impl Catalog {
     }
 
     pub(crate) fn reflow(&mut self, before: Placement, after: Placement) {
-        if before.columns() == after.columns() && before.rows_visible() == after.rows_visible() {
+        if before.columns() == after.columns() && before.list_height() == after.list_height() {
             return;
         }
         let rows = self.rows(before.columns());
-        let scroll = self
-            .scroll
-            .min(rows.len().saturating_sub(before.rows_visible()));
-        let Some(anchor) = rows.get(scroll) else {
+        let limit = Row::first_visible(&rows, rows.len().saturating_sub(1), before.list_height());
+        let Some(anchor) = rows.get(self.scroll.min(limit)) else {
             return;
         };
         let updated = self.rows(after.columns());
-        let index = updated.iter().position(|row| match (anchor, row) {
-            (Row::Heading(a), Row::Heading(b)) => a == b,
-            (Row::Items(a), Row::Items(b)) => b.contains(&a[0]),
-            _ => false,
-        });
-        self.scroll = index
-            .unwrap_or(0)
-            .min(updated.len().saturating_sub(after.rows_visible()));
+        let index = updated
+            .iter()
+            .position(|row| row.items.contains(&anchor.items[0]));
+        let updated_limit = Row::first_visible(
+            &updated,
+            updated.len().saturating_sub(1),
+            after.list_height(),
+        );
+        self.scroll = index.unwrap_or(0).min(updated_limit);
     }
 
     fn activate(&mut self, target: Target) {
@@ -967,17 +974,14 @@ impl Catalog {
 
     fn move_grid_focus(&mut self, p: Placement, key: KeyCode) {
         let rows = self.rows(p.columns());
-        let visible = p.rows_visible();
         let mut cells = Vec::new();
         for (row, line) in rows.iter().enumerate() {
-            if let Row::Items(items) = line {
-                cells.extend(
-                    items
-                        .iter()
-                        .enumerate()
-                        .map(|(col, &item)| (row, col, item)),
-                );
-            }
+            cells.extend(
+                line.items
+                    .iter()
+                    .enumerate()
+                    .map(|(col, &item)| (row, col, item)),
+            );
         }
         let selected = self
             .focus
@@ -1015,10 +1019,9 @@ impl Catalog {
         };
         if let Some(&(row, _, item)) = next {
             self.focus = Some(Target::Item(item));
-            self.scroll = self
-                .scroll
-                .clamp(row.saturating_add(1).saturating_sub(visible), row)
-                .min(rows.len().saturating_sub(visible));
+            let first = Row::first_visible(&rows, row, p.list_height());
+            let limit = Row::first_visible(&rows, rows.len().saturating_sub(1), p.list_height());
+            self.scroll = self.scroll.clamp(first, row).min(limit);
         }
     }
 }
@@ -1049,10 +1052,7 @@ mod tests {
         let items: Vec<_> = catalog
             .rows(8)
             .into_iter()
-            .flat_map(|row| match row {
-                Row::Items(items) => items,
-                Row::Heading(_) => Vec::new(),
-            })
+            .flat_map(|row| row.items)
             .collect();
         assert_eq!(items, [Item::Lumber]);
     }
@@ -1076,7 +1076,7 @@ mod tests {
         assert!(layout.pack_left + 176.0 * layout.scale < layout.panel[0]);
         assert!(layout.panel[0] + layout.panel[2] <= 640.0);
         assert_eq!((layout.panel[1], layout.panel[3]), (12.0, 456.0));
-        assert!(layout.rows_visible() >= 10);
+        assert!(layout.list_height() >= 10.0 * PITCH);
         let mut state = Catalog::default();
         click(&mut state, layout, false, Target::Search);
         state.ime(Ime::Preedit("shigao".into(), Some((6, 6))));
@@ -1116,17 +1116,19 @@ mod tests {
                 y + h,
                 placement.panel[1] + placement.panel[3] - FOOTER_INSET * placement.scale
             );
-            assert!(
-                view.widgets
-                    .iter()
-                    .any(|widget| matches!(widget.kind, WidgetKind::Category(None, _)))
-            );
+            let divider = view
+                .widgets
+                .iter()
+                .find(|widget| matches!(widget.kind, WidgetKind::Divider))
+                .unwrap();
+            assert_eq!(divider.target(), None);
+            assert!(divider.rect[3] < placement.scale);
             assert!(
                 view.widgets
                     .iter()
                     .filter(|widget| matches!(
                         widget.kind,
-                        WidgetKind::Tile(_) | WidgetKind::Category(None, _)
+                        WidgetKind::Tile(_) | WidgetKind::Divider
                     ))
                     .all(|widget| widget.rect[1] + widget.rect[3]
                         <= y - FOOTER_GAP * placement.scale)
@@ -1141,6 +1143,38 @@ mod tests {
             let [x, y, ..] = placement.rect([10.0, LIST_TOP + 4.0, 2.0, 2.0]);
             state.scroll(placement, PhysicalPosition::new(x.into(), y.into()), 2.0);
             assert_eq!(state.scroll, 2);
+
+            let rows = state.rows(placement.columns());
+            let last = *rows.last().unwrap().items.last().unwrap();
+            state.scroll(
+                placement,
+                PhysicalPosition::new(x.into(), y.into()),
+                rows.len() as f32,
+            );
+            let end = state.view(placement, false);
+            assert!(
+                end.widgets
+                    .iter()
+                    .any(|widget| widget.target() == Some(Target::Item(last)))
+            );
+            let thumb = end.thumb.unwrap();
+            assert!(
+                (thumb[1] + thumb[3]
+                    - (placement.panel[1]
+                        + (LIST_TOP + placement.list_height()) * placement.scale))
+                    .abs()
+                    < 0.01
+            );
+
+            state.activate(Target::Group(0));
+            let group = state.view(placement, false);
+            assert!(
+                group
+                    .widgets
+                    .iter()
+                    .all(|widget| !matches!(widget.kind, WidgetKind::Divider))
+            );
+            assert_eq!(state.scroll, 0);
         }
     }
 

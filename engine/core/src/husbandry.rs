@@ -33,7 +33,7 @@ impl FeedFamily {
         match self {
             Self::Hay => "草料（牛羊）",
             Self::Grain => "谷料（鸡）",
-            Self::Mash => "杂饲（猪）",
+            Self::Mash => "根菜（猪）",
         }
     }
 

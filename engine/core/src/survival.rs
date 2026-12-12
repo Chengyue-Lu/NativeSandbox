@@ -10846,13 +10846,13 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         );
         guide(
             Processing,
-            "余种作鸡料",
+            "种子饲料（鸡）",
             SURVIVAL,
             vec![
                 Part::one(Input, Item::Seeds, crate::husbandry::SEEDS_PER_RATION),
                 Part::one(Station, Item::FeedTrough, 1),
             ],
-            "手持选好的麦种或稻种对食槽右键，四粒同品系种子补一份谷料。",
+            "手持同品系的小麦种子或水稻种子，右键食槽补充一份谷料。",
         );
         guide(
             Processing,

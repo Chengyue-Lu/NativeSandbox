@@ -2927,11 +2927,18 @@ impl Canvas {
     }
 
     fn catalog_text(&mut self, [x, y, w, _]: catalog::Rect, text: &str, color: [f32; 4]) {
-        if self.text_width(text) <= w {
-            self.text(x, y, text, color);
-            return;
+        let fitted = self.fit_catalog_text(text, w);
+        self.text(x, y, &fitted, color);
+    }
+
+    fn fit_catalog_text<'a>(&self, text: &'a str, width: f32) -> std::borrow::Cow<'a, str> {
+        if self.text_width(text) <= width {
+            return text.into();
         }
-        let available = (w - self.text_width("…")).max(0.0);
+        let available = width - self.text_width("…");
+        if available < 0.0 {
+            return "".into();
+        }
         let mut width = 0.0;
         let mut end = 0;
         for (index, letter) in text.char_indices() {
@@ -2941,7 +2948,7 @@ impl Canvas {
             }
             end = index + letter.len_utf8();
         }
-        self.text(x, y, &format!("{}…", &text[..end]), color);
+        format!("{}…", &text[..end]).into()
     }
 
     fn catalog_field(
@@ -3017,36 +3024,24 @@ impl Canvas {
                     self.catalog_text(rect, &label, TEXT);
                 }
                 WidgetKind::Category(target, label) => {
-                    let down = if target.is_some() {
-                        self.button_surface(
-                            rect,
-                            UiButton {
-                                hovered,
-                                focused,
-                                ..UiButton::default()
-                            },
-                        )
-                    } else {
-                        self.rect(x, y + s, s * 0.65, h - 2.0 * s, guide_theme::COMPLETE);
-                        self.rect(
-                            x + 3.0 * s,
-                            y + h - 1.0,
-                            w - 3.0 * s,
-                            1.0,
-                            guide_theme::LINE,
-                        );
-                        0.0
-                    };
+                    let down = self.button_surface(
+                        rect,
+                        UiButton {
+                            hovered,
+                            focused,
+                            ..UiButton::default()
+                        },
+                    );
                     let text_y = y + (h - 9.0 * self.scale) * 0.5 + down;
                     let opens_menu = matches!(
                         target,
-                        Some(catalog::Target::Categories | catalog::Target::Section(_))
+                        catalog::Target::Categories | catalog::Target::Section(_)
                     );
                     let trailing = if opens_menu { 11.0 * s } else { 4.0 * s };
                     self.catalog_text(
                         [x + 4.0 * s, text_y, w - 4.0 * s - trailing, h],
                         &label,
-                        if target.is_none() { MUTED } else { TEXT },
+                        TEXT,
                     );
                     if opens_menu {
                         let cx = x + w - 7.0 * s;
@@ -3062,6 +3057,19 @@ impl Canvas {
                                 TEXT,
                             );
                         }
+                    }
+                }
+                WidgetKind::Divider => {
+                    let mut start = 0.0;
+                    while start < w {
+                        self.rect(
+                            x + start,
+                            y,
+                            (3.0 * s).min(w - start),
+                            h.max(1.0),
+                            [0.65, 0.75, 0.88, 0.28],
+                        );
+                        start += 6.0 * s;
                     }
                 }
                 WidgetKind::Notice(label, success) => {
@@ -3103,20 +3111,24 @@ impl Canvas {
                     self.catalog_field(rect, &label, caret, selected, s);
                 }
                 WidgetKind::Tile(item) => {
-                    let margin = (0.3 * s).max(1.0);
-                    self.recess(
-                        [x + margin, y + margin, w - 2.0 * margin, h - 2.0 * margin],
-                        hovered || focused,
-                    );
+                    if hovered || focused {
+                        self.soft_rect(rect, 1.5 * s, guide_theme::SELECTED);
+                    }
+                    if focused {
+                        self.rect(
+                            x + 2.0 * s,
+                            y + h - s,
+                            w - 4.0 * s,
+                            0.5 * s,
+                            guide_theme::HOVER,
+                        );
+                    }
                     self.catalog_icon(rect, item);
                     if hovered {
                         tooltip = Some(item);
                     }
                 }
-                WidgetKind::Preview(item) => {
-                    self.recess(rect, false);
-                    self.catalog_icon(rect, item);
-                }
+                WidgetKind::Preview(item) => self.catalog_icon(rect, item),
             }
         }
         if let Some(rect) = view.thumb {
@@ -5352,14 +5364,7 @@ pub fn compose(
             let (state, authorized) = catalog;
             canvas.catalog(state, authorized, cursor);
         }
-        lookup::draw(
-            &mut canvas,
-            lookup,
-            lookup_place,
-            station,
-            lookup_cursor,
-            controls,
-        );
+        lookup::draw(&mut canvas, lookup, lookup_place, station, lookup_cursor);
         if player_pack && let Some(band) = pack_status_band([width, height]) {
             canvas.scale = lookup_place.scale;
             canvas.player_statuses(

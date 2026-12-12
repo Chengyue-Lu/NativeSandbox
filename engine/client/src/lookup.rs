@@ -12,9 +12,12 @@ use crate::{
     catalog_data, font,
 };
 
-const NOTE_SCALE: f32 = 0.82;
+const BODY_SCALE: f32 = 0.90;
+const NOTE_SCALE: f32 = 0.77;
 const NOTE_COLOR: [f32; 4] = [0.68, 0.84, 0.80, 1.0];
 const OPTION_PITCH: f32 = 12.0;
+const NARROW_PANEL: f32 = 83.0;
+const NARROW_RULE_SCALE: f32 = 0.78;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -365,6 +368,7 @@ impl Lookup {
         let nav = 13.0 * s;
         let inner = width - 8.0 * s;
         let text_width = inner - 4.0 * s;
+        let body_scale = font::relative_interface_scale(s, BODY_SCALE);
         let note_scale = font::relative_interface_scale(s, NOTE_SCALE);
         let mut view = View {
             panel,
@@ -386,7 +390,8 @@ impl Lookup {
             Face::Navigation(Navigation::Close),
             Some(Action::Close),
         );
-        let narrow = width < 83.0 * s;
+        let narrow = width < NARROW_PANEL * s;
+        let rule_scale = font::relative_interface_scale(s, NARROW_RULE_SCALE);
         let name_x = if narrow {
             left + width * 0.5 - 6.0 * s
         } else {
@@ -414,22 +419,24 @@ impl Lookup {
                     button,
                 ]
             },
-            Face::Text(page.topic.label().into(), TEXT),
+            Face::Title(page.topic.label()),
             None,
         );
+        let tab_gap = 1.5 * s;
+        let tab_width = (inner - tab_gap) * 0.5;
         for (index, (tab, label)) in [(Tab::Obtain, "获取方式"), (Tab::Uses, "用途")]
             .into_iter()
             .enumerate()
         {
             view.add(
                 [
-                    left + 4.0 * s + index as f32 * inner * 0.5,
+                    left + 4.0 * s + index as f32 * (tab_width + tab_gap),
                     top + if narrow { 33.0 } else { 21.0 } * s,
-                    inner * 0.5,
+                    tab_width,
                     14.0 * s,
                 ],
                 Face::Button(
-                    (if narrow && tab == Tab::Obtain {
+                    (if tab == Tab::Obtain && advance(label, body_scale) > tab_width - 4.0 * s {
                         "获取"
                     } else {
                         label
@@ -467,7 +474,7 @@ impl Lookup {
             start += 15.0 * s;
         }
         if let Some(feedback) = self.transfer_feedback {
-            for line in wrap(feedback, inner - 3.0 * s, s) {
+            for line in wrap(feedback, inner - 3.0 * s, body_scale) {
                 view.add(
                     [left + 4.0 * s, start, inner, 12.0 * s],
                     Face::Text(line, ACTIVE),
@@ -539,7 +546,13 @@ impl Lookup {
                         .and_then(|part| part.items.first())
                         .copied()
                 };
-                rows.push(Row::Rule(index, title, expanded, icon));
+                let lines = if narrow {
+                    let width = inner - (if icon.is_some() { 13.0 } else { 3.0 } + 9.0) * s;
+                    compact_rule_title(&title, width, rule_scale)
+                } else {
+                    None
+                };
+                rows.push(Row::Rule(index, title, expanded, icon, lines));
                 if !expanded
                     && (rule.kiln_batch.is_some()
                         || group.len() > 1
@@ -737,7 +750,7 @@ impl Lookup {
                     if !rule.phases.is_empty() {
                         rows.push(Row::Text("工序".into(), ACTIVE));
                         for &phase in &rule.phases {
-                            for line in wrap(&phase_label(phase), text_width, s) {
+                            for line in wrap(&phase_label(phase), text_width, body_scale) {
                                 rows.push(Row::Text(line, TEXT));
                             }
                         }
@@ -820,13 +833,13 @@ impl Lookup {
                 let x = left + 4.0 * s;
                 match row {
                     Row::Category(label) => view.add(
-                        [x, y + 2.0 * s, inner, height],
+                        [x, y, inner, height],
                         Face::Text(label.into(), ACTIVE),
                         None,
                     ),
-                    Row::Rule(index, title, selected, icon) => view.add(
+                    Row::Rule(index, title, selected, icon, lines) => view.add(
                         [x, y, inner, height - s],
-                        Face::Rule(title, selected, icon),
+                        Face::Rule(title, selected, icon, lines),
                         Some(Action::Toggle(index)),
                     ),
                     Row::Preview(index, items) => view.add(
@@ -844,7 +857,7 @@ impl Lookup {
                         }
                     }
                     Row::GridOption(option) => {
-                        let output_rect = [x + inner - 27.0 * s, y, 10.0 * s, height];
+                        let output_rect = [x + inner - 27.0 * s, y, 27.0 * s, height];
                         let mut cursor = x + s;
                         for part in option.iter().filter(|part| part.role == Role::Input) {
                             for (i, &item) in part.items.iter().enumerate() {
@@ -877,18 +890,7 @@ impl Lookup {
                             Face::Arrow,
                             None,
                         );
-                        view.add(
-                            output_rect,
-                            Face::Icon(output.items[0]),
-                            Some(Action::Item(output.items[0])),
-                        );
-                        if output.count > 1 {
-                            view.add(
-                                [output_rect[0] + 11.0 * s, y, 16.0 * s, height],
-                                Face::Text(format!("×{}", output.count), TEXT),
-                                None,
-                            );
-                        }
+                        view.item(output_rect, output.items[0], None, quantity_label(output));
                     }
                     Row::Batch(input, output, variable) => {
                         let gap = 7.0 * s;
@@ -898,52 +900,28 @@ impl Lookup {
                             let Some(&item) = part.items.first() else {
                                 continue;
                             };
-                            let action = Some(Action::Item(item));
-                            let count = if variable {
+                            let quantity = if variable {
                                 Some(format!("×1-{}", part.count))
                             } else {
-                                (part.count > 1).then(|| format!("×{}", part.count))
+                                quantity_label(part)
                             };
-                            let count_width =
-                                count.as_deref().map_or(0.0, |label| advance(label, s));
-                            let icon_width = (cell - count_width - s).clamp(4.0 * s, 10.0 * s);
-                            view.add([left, y, icon_width, height], Face::Icon(item), action);
-                            let name_width = cell - 11.0 * s - count_width;
-                            if name_width >= 17.0 * s {
-                                view.add(
-                                    [left + 11.0 * s, y, name_width, height],
-                                    Face::Text(item_name(item).into(), TEXT),
-                                    action,
-                                );
-                            }
-                            if let Some(count) = count {
-                                view.add(
-                                    [left + cell - count_width, y, count_width, height],
-                                    Face::Text(count, TEXT),
-                                    action,
-                                );
-                            }
+                            view.item(
+                                [left, y, cell, height],
+                                item,
+                                Some(item_name(item).into()),
+                                quantity,
+                            );
                         }
                     }
                     Row::TimberMode(product, ticks) => {
                         let time = format!("{:.1} 秒", f32::from(ticks) / 20.0);
-                        let time_width = advance(&time, s);
+                        let time_width = advance(&time, body_scale);
                         let item = product.items[0];
-                        let label_width = (inner - 15.0 * s - time_width).max(0.0);
-                        let mut label = item_name(item).to_owned();
-                        if product.count > 1 {
-                            let count = format!("×{}", product.count);
-                            label = format!("{label} {count}");
-                            if advance(&label, s) > label_width {
-                                label = count;
-                            }
-                        }
-                        let action = Some(Action::Item(item));
-                        view.add([x, y, 11.0 * s, height], Face::Icon(item), action);
-                        view.add(
-                            [x + 12.0 * s, y, label_width, height],
-                            Face::Text(label, ACTIVE),
-                            action,
+                        view.item(
+                            [x, y, (inner - 3.0 * s - time_width).max(0.0), height],
+                            item,
+                            Some(item_name(item).into()),
+                            quantity_label(product),
                         );
                         view.add(
                             [x + inner - time_width, y, time_width, height],
@@ -963,7 +941,12 @@ impl Lookup {
                             );
                         }
                         let columns = inputs.len() + if byproduct.is_some() { 2 } else { 0 };
-                        let pitch = (icon_space / columns as f32).min(OPTION_PITCH * s);
+                        let quantity = byproduct.and_then(quantity_label);
+                        let count_space = quantity
+                            .as_deref()
+                            .map_or(0.0, |count| advance(count, body_scale) + 2.0 * s);
+                        let pitch = ((icon_space - count_space) / columns as f32)
+                            .clamp(1.0 * s, OPTION_PITCH * s);
                         let icon_width = pitch - s;
                         for (index, &item) in inputs.iter().enumerate() {
                             view.add(
@@ -976,22 +959,17 @@ impl Lookup {
                             let at = x + inputs.len() as f32 * pitch;
                             let item = part.items[0];
                             view.add([at, y, pitch, height], Face::Arrow, None);
-                            view.add(
-                                [at + pitch, y, icon_width, height],
-                                Face::Icon(item),
-                                Some(Action::Item(item)),
+                            view.item(
+                                [
+                                    at + pitch,
+                                    y,
+                                    (x + icon_space - at - pitch).max(0.0),
+                                    height,
+                                ],
+                                item,
+                                None,
+                                quantity,
                             );
-                            if part.count > 1 {
-                                let count = format!("×{}", part.count);
-                                let count_width = advance(&count, s);
-                                if at + 2.0 * pitch + count_width <= x + icon_space {
-                                    view.add(
-                                        [at + 2.0 * pitch, y, count_width, height],
-                                        Face::Text(count, TEXT),
-                                        None,
-                                    );
-                                }
-                            }
                         }
                     }
                     Row::Fill(id, label) => view.add(
@@ -1019,60 +997,37 @@ impl Lookup {
                                 };
                                 view.add([start - gap, y, gap, height], separator, None);
                             }
-                            let icon = (11.0 * s).min(cell);
-                            let action = Some(Action::Item(item));
-                            view.add([start, y, icon, height], Face::Icon(item), action);
-                            if cell >= 33.0 * s {
-                                view.add(
-                                    [start + icon + s, y, cell - icon - s, height],
-                                    Face::Text(item_name(item).into(), TEXT),
-                                    action,
-                                );
-                            }
+                            let name = (cell >= 27.0 * s).then(|| item_name(item).into());
+                            let quantity = if index + 1 == count {
+                                fixed_quantity(variant.output.count)
+                            } else {
+                                None
+                            };
+                            view.item([start, y, cell, height], item, name, quantity);
                         }
                     }
                     Row::Text(label, color) => view.add(
-                        [x + 2.0 * s, y + s, text_width, height],
+                        [x + 2.0 * s, y, text_width, height],
                         Face::Text(label, color),
                         None,
                     ),
                     Row::Note(line) => view.add(
-                        [x + 2.0 * s, y + s, text_width, height],
+                        [x + 2.0 * s, y, text_width, height],
                         Face::Note(line, note_scale),
                         None,
                     ),
                     Row::Item(item, alternative, count) => {
-                        let action = Some(Action::Item(item));
-                        view.add(
-                            [x + 2.0 * s, y, 12.0 * s, 12.0 * s],
-                            Face::Icon(item),
-                            action,
+                        let name = if alternative {
+                            format!("或 {}", item_name(item))
+                        } else {
+                            item_name(item).into()
+                        };
+                        view.item(
+                            [x + 2.0 * s, y, text_width, height],
+                            item,
+                            Some(name),
+                            count,
                         );
-                        let count_width = count.as_deref().map_or(0.0, |label| advance(label, s));
-                        view.add(
-                            [
-                                x + 15.0 * s,
-                                y + s,
-                                inner - 17.0 * s - count_width,
-                                11.0 * s,
-                            ],
-                            Face::Text(
-                                if alternative {
-                                    format!("或 {}", item_name(item))
-                                } else {
-                                    item_name(item).into()
-                                },
-                                TEXT,
-                            ),
-                            action,
-                        );
-                        if let Some(count) = count {
-                            view.add(
-                                [x + inner - count_width, y + s, count_width, 11.0 * s],
-                                Face::Text(count, MUTED),
-                                action,
-                            );
-                        }
                     }
                     Row::Grid(grid) => {
                         for iy in 0..grid.edge {
@@ -1452,10 +1407,14 @@ fn grid_options(group: &[(usize, &Entry)]) -> Vec<Vec<Part>> {
     options
 }
 
+fn fixed_quantity(count: u16) -> Option<String> {
+    (count > 1).then(|| format!("×{count}"))
+}
+
 fn quantity_label(part: &Part) -> Option<String> {
     match part.quantity {
-        guide::Quantity::Fixed => (part.count > 1).then(|| part.count.to_string()),
-        guide::Quantity::Range { maximum } => Some(format!("{}-{maximum}", part.count)),
+        guide::Quantity::Fixed => fixed_quantity(part.count),
+        guide::Quantity::Range { maximum } => Some(format!("×{}-{maximum}", part.count)),
         guide::Quantity::Chance { percent } => Some(format!("{percent}%")),
         guide::Quantity::PerSheaf => Some("按捆".to_owned()),
     }
@@ -1518,8 +1477,7 @@ fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
         title.into()
     };
     match amount {
-        Some(count) if count.ends_with('%') || count == "按捆" => format!("{summary} {count}"),
-        Some(count) => format!("{summary} ×{count}"),
+        Some(count) => format!("{summary} {count}"),
         None => summary,
     }
 }
@@ -1627,9 +1585,28 @@ fn wrap(text: &str, width: f32, scale: f32) -> Vec<String> {
     rows
 }
 
+fn compact_rule_title(title: &str, width: f32, scale: f32) -> Option<[String; 2]> {
+    if advance(title, scale) <= width {
+        return None;
+    }
+    if let Some((start, _)) = title.split_once('（') {
+        let suffix = &title[start.len()..];
+        if advance(start, scale) <= width && advance(suffix, scale) <= width {
+            return Some([start.into(), suffix.into()]);
+        }
+    }
+    let mut lines = wrap(title, width, scale).into_iter();
+    let first = lines.next()?;
+    let mut second = lines.next()?;
+    if lines.next().is_some() {
+        second.push('…');
+    }
+    Some([first, second])
+}
+
 enum Row<'a> {
     Category(&'static str),
-    Rule(usize, String, bool, Option<Item>),
+    Rule(usize, String, bool, Option<Item>, Option<[String; 2]>),
     Preview(usize, Vec<Item>),
     ItemOptions(&'a [Item]),
     GridOption(Vec<Part>),
@@ -1651,6 +1628,7 @@ impl Row<'_> {
             Self::Grid(grid) => 4.0 + grid.edge as f32 * 12.0,
             Self::Structure(_) => 83.0,
             Self::Note(_) => return 12.0 * note_scale,
+            Self::Rule(_, _, _, _, Some(_)) => 24.0,
             Self::Rule(..) | Self::Category(_) | Self::Fill(..) => 15.0,
             Self::Item(..)
             | Self::Text(..)
@@ -1675,12 +1653,14 @@ enum Navigation {
 enum Face {
     Navigation(Navigation),
     Button(String, bool),
-    Rule(String, bool, Option<Item>),
+    Rule(String, bool, Option<Item>, Option<[String; 2]>),
     Preview(Vec<Item>),
     Arrow,
+    Title(&'static str),
     Text(String, [f32; 4]),
     Note(String, f32),
     Icon(Item),
+    Item(Item, Option<String>, Option<String>),
     Cell(Option<guide::Ingredient>),
     Structure(engine_core::MultiblockBlueprint, Option<i32>),
 }
@@ -1702,6 +1682,14 @@ struct View {
 impl View {
     fn add(&mut self, rect: Rect, face: Face, action: Option<Action>) {
         self.widgets.push(Widget { rect, face, action });
+    }
+
+    fn item(&mut self, rect: Rect, item: Item, name: Option<String>, count: Option<String>) {
+        self.add(
+            rect,
+            Face::Item(item, name, count),
+            Some(Action::Item(item)),
+        );
     }
 
     fn target(&self, cursor: PhysicalPosition<f64>) -> Option<Action> {
@@ -1757,7 +1745,6 @@ pub(super) fn draw(
     placement: Placement,
     station: CraftingStation,
     cursor: Option<PhysicalPosition<f64>>,
-    controls: crate::bindings::Bindings,
 ) {
     let Some(view) = lookup.view(placement, station) else {
         return;
@@ -1765,11 +1752,18 @@ pub(super) fn draw(
     let old = canvas.scale;
     canvas.scale = placement.scale;
     let s = placement.scale;
+    let body_scale = font::relative_interface_scale(s, BODY_SCALE);
     use super::{
         chrome::{Button, PANEL_GRAIN, Tone},
         guide_theme as theme,
     };
     let [x, y, w, h] = view.panel;
+    let narrow = w < NARROW_PANEL * s;
+    let rule_scale = if narrow {
+        font::relative_interface_scale(s, NARROW_RULE_SCALE)
+    } else {
+        body_scale
+    };
     canvas.guide_panel([x, y, w, h], theme::PANEL, PANEL_GRAIN);
     canvas.rect(
         x + 1.0,
@@ -1796,18 +1790,25 @@ pub(super) fn draw(
                     MUTED,
                 );
             }
+            Face::Title(name) => {
+                canvas.catalog_text([x, y + (h - 11.0 * s) * 0.5, w, h], name, TEXT);
+            }
             Face::Text(text, color) => {
                 if hovered {
                     canvas.rect(x, y, w, h, theme::SELECTED);
                 }
-                canvas.catalog_text(widget.rect, text, *color);
+                canvas.scale = body_scale;
+                let text_y = y + (h - 11.0 * body_scale) * 0.5;
+                canvas.catalog_text([x, text_y, w, h], text, *color);
+                canvas.scale = s;
             }
             Face::Note(line, scale) => {
                 canvas.scale = *scale;
-                canvas.catalog_text(widget.rect, line, NOTE_COLOR);
+                let text_y = y + (h - 11.0 * scale) * 0.5;
+                canvas.catalog_text([x, text_y, w, h], line, NOTE_COLOR);
                 canvas.scale = s;
             }
-            Face::Rule(label, selected, icon) => {
+            Face::Rule(label, selected, icon, lines) => {
                 let y = y + canvas.button_surface(
                     widget.rect,
                     Button {
@@ -1817,16 +1818,33 @@ pub(super) fn draw(
                     },
                 );
                 let inset = if let Some(item) = icon {
-                    canvas.catalog_icon([x + 2.0 * s, y + s, 11.0 * s, 11.0 * s], *item);
-                    15.0 * s
+                    canvas.catalog_icon(
+                        [x + 2.0 * s, y + (h - 11.0 * s) * 0.5, 11.0 * s, 11.0 * s],
+                        *item,
+                    );
+                    if narrow { 13.0 * s } else { 15.0 * s }
                 } else {
                     3.0 * s
                 };
-                canvas.catalog_text(
-                    [x + inset, y + 2.0 * s, (w - inset - 9.0 * s).max(0.0), h],
-                    label,
-                    if *selected { theme::HOVER } else { TEXT },
-                );
+                canvas.scale = rule_scale;
+                let color = if *selected { theme::HOVER } else { TEXT };
+                let width = w - inset - 9.0 * s;
+                if let Some([first, second]) = lines {
+                    let text_y = y + (h - 22.0 * rule_scale) * 0.5;
+                    canvas.catalog_text([x + inset, text_y, width, h], first, color);
+                    canvas.catalog_text(
+                        [x + inset, text_y + 11.0 * rule_scale, width, h],
+                        second,
+                        color,
+                    );
+                } else {
+                    canvas.catalog_text(
+                        [x + inset, y + (h - 11.0 * rule_scale) * 0.5, width, h],
+                        label,
+                        color,
+                    );
+                }
+                canvas.scale = s;
                 let cx = x + w - 5.0 * s;
                 let cy = y + h * 0.5;
                 let points = if *selected {
@@ -1882,29 +1900,14 @@ pub(super) fn draw(
                     ..Button::default()
                 };
                 let down = canvas.button_surface(widget.rect, state);
-                let mut label_width = w - 6.0 * s;
-                if let Some(Action::Tab(tab)) = widget.action {
-                    let key = controls.caption(tab.binding());
-                    canvas.scale = crate::font::relative_interface_scale(s, 0.76);
-                    let key_width = (canvas.text_width(&key) + 4.0 * s).min(w * 0.33);
-                    let key_x = x + w - key_width - 3.0 * s;
-                    canvas.recess([key_x, y + 1.5 * s + down, key_width, h - 4.0 * s], false);
-                    canvas.catalog_text(
-                        [key_x + 2.0 * s, y + 2.0 * s + down, key_width - 4.0 * s, h],
-                        &key,
-                        MUTED,
-                    );
-                    label_width -= key_width + s;
-                    canvas.scale = s;
-                    let natural = canvas.text_width(label);
-                    if natural > label_width {
-                        let factor = ((label_width - 2.0) / natural).clamp(0.58, 1.0);
-                        canvas.scale = crate::font::relative_interface_scale(s, factor);
-                    }
-                }
-                canvas.catalog_text(
-                    [x + 3.0 * s, y + 2.0 * s + down, label_width.max(0.0), h],
-                    label,
+                canvas.scale = body_scale;
+                let text = canvas.fit_catalog_text(label, w - 4.0 * s);
+                let text_x = x + (w - canvas.text_width(&text)) * 0.5;
+                let text_y = y + (h - 11.0 * body_scale) * 0.5 + down;
+                canvas.text(
+                    text_x,
+                    text_y,
+                    &text,
                     if *selected { ACTIVE } else { state.label() },
                 );
                 canvas.scale = s;
@@ -1914,6 +1917,40 @@ pub(super) fn draw(
                     canvas.rect(x, y, w, h, theme::SELECTED);
                 }
                 canvas.catalog_icon(widget.rect, *item);
+            }
+            Face::Item(item, name, count) => {
+                if hovered {
+                    canvas.rect(x, y, w, h, theme::SELECTED);
+                }
+                canvas.scale = body_scale;
+                let gap = 1.5 * s;
+                let count_width = count
+                    .as_deref()
+                    .map_or(0.0, |label| canvas.text_width(label));
+                let icon = (11.0 * s).min((w - count_width - gap).max(0.0));
+                if icon > 0.0 {
+                    canvas.catalog_icon([x, y + (h - icon) * 0.5, icon, icon], *item);
+                }
+                let text_y = y + (h - 11.0 * body_scale) * 0.5;
+                let mut at = x + icon + gap;
+                if let Some(name) = name {
+                    let name_width = x + w
+                        - at
+                        - if count.is_some() {
+                            count_width + gap
+                        } else {
+                            0.0
+                        };
+                    let shown = canvas.fit_catalog_text(name, name_width);
+                    if !shown.is_empty() && shown != "…" {
+                        canvas.text(at, text_y, &shown, TEXT);
+                        at += canvas.text_width(&shown) + gap;
+                    }
+                }
+                if let Some(count) = count {
+                    canvas.catalog_text([at, text_y, x + w - at, h], count, MUTED);
+                }
+                canvas.scale = s;
             }
             Face::Cell(item) => {
                 canvas.recess(widget.rect, hovered);
@@ -2434,7 +2471,7 @@ mod tests {
                 let station = CraftingStation::AdvancedTable(engine_core::BlockPosition([0; 3]));
                 let view = lookup.view(placement, station).unwrap();
                 assert!(view.widgets.iter().any(|widget| {
-                    matches!(&widget.face, Face::Rule(_, true, _))
+                    matches!(&widget.face, Face::Rule(_, true, ..))
                         && matches!(widget.action, Some(Action::Toggle(i)) if i == index)
                 }));
                 assert!(
@@ -2503,7 +2540,7 @@ mod tests {
             .widgets
             .iter()
             .filter_map(|widget| match &widget.face {
-                Face::Rule(title, _, _) => Some(title.as_str()),
+                Face::Rule(title, ..) => Some(title.as_str()),
                 _ => None,
             })
             .collect();
@@ -2602,6 +2639,55 @@ mod tests {
         assert_eq!(
             wrap("每份 12.5% 木材", measure("12.5%"), scale),
             ["每份", "12.5%", "木材"],
+        );
+    }
+
+    #[test]
+    fn the_seed_feed_amount_belongs_to_the_clickable_ingredient() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(279));
+        lookup.open(Item::FeedTrough, Tab::Uses);
+        let index = lookup
+            .entries
+            .iter()
+            .position(|entry| entry.title == "种子饲料（鸡）")
+            .unwrap();
+        if lookup.page.unwrap().expanded != Some(index) {
+            lookup.activate(Action::Toggle(index), false);
+        }
+        for size in [(1600, 1000), (900, 600)] {
+            let placement = super::super::catalog_placement(size);
+            let view = lookup.view(placement, CraftingStation::Player).unwrap();
+            let widget = view
+                .widgets
+                .iter()
+                .find(|widget| {
+                    matches!(&widget.face,
+                        Face::Item(Item::Seeds, Some(name), Some(count))
+                            if name == item_name(Item::Seeds) && count == "×4"
+                    )
+                })
+                .unwrap();
+            let [x, y, w, h] = widget.rect;
+            let near_end = PhysicalPosition::new((x + w - 1.0).into(), (y + h * 0.5).into());
+            assert!(matches!(
+                view.target(near_end),
+                Some(Action::Item(Item::Seeds))
+            ));
+        }
+    }
+
+    #[test]
+    fn narrow_guide_captions_keep_the_animal_group_together() {
+        let scale = font::relative_interface_scale(2.0, NARROW_RULE_SCALE);
+        let width = advance("种子饲料", scale).max(advance("（牛羊）", scale));
+        assert_eq!(
+            compact_rule_title("种子饲料（鸡）", width, scale),
+            Some(["种子饲料".into(), "（鸡）".into()]),
+        );
+        assert_eq!(
+            compact_rule_title("草料（牛羊）", width, scale),
+            Some(["草料".into(), "（牛羊）".into()]),
         );
     }
 
