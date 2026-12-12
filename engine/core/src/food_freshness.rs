@@ -24,6 +24,12 @@ fn limit(item: Item) -> Option<u64> {
         | Item::SoySlurry
         | Item::PotatoSlurry
         | Item::WheatDough
+        | Item::GrainPotatoDough
+        | Item::RationDough
+        | Item::BeanFlatbreadDough
+        | Item::VegetableCrispDough
+        | Item::VegetableMushroomMix
+        | Item::JamFreshCheese
         | Item::StrawberryPastryDough => 1,
         Item::Beef
         | Item::RawBeefSteak
@@ -39,6 +45,11 @@ fn limit(item: Item) -> Option<u64> {
         | Item::SoyPorridge
         | Item::FruitPlate
         | Item::FishStew
+        | Item::GrainPotatoMash
+        | Item::SweetBeanMash
+        | Item::VegetableMushroomSoup
+        | Item::FishVegetableSoup
+        | Item::BoiledMixedBeans
         | Item::CookedBeef
         | Item::CookedPork
         | Item::CookedChicken
@@ -51,6 +62,7 @@ fn limit(item: Item) -> Option<u64> {
         | Item::Strawberry
         | Item::WhiteMushroom => 3,
         Item::Bread
+        | Item::JamBread
         | Item::StrawberryPastry
         | Item::BakedPotato
         | Item::Apple
@@ -62,6 +74,16 @@ fn limit(item: Item) -> Option<u64> {
         | Item::Cucumber
         | Item::Onion => 4,
         Item::SugaredStrawberries => 6,
+        Item::GrainPotatoFlour
+        | Item::CookedBeanFlour
+        | Item::VegetableMushroomFlour
+        | Item::DriedVegetableMushrooms
+        | Item::GrainPotatoCrisp
+        | Item::CrispMixedBeans
+        | Item::ConcentratedFruitPaste
+        | Item::BakedRation
+        | Item::BeanFlatbread
+        | Item::VegetableCrisp => 8,
         _ => return None,
     };
     Some(days * WORLD_DAY_TICKS * NORMAL_RATE)

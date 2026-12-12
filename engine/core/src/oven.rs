@@ -99,6 +99,42 @@ const RECIPES: &[BakeRecipe] = &[
         temperature: 195,
         seconds: 55,
     },
+    BakeRecipe {
+        input: Item::GrainPotatoDough,
+        output: Item::GrainPotatoCrisp,
+        temperature: 175,
+        seconds: 60,
+    },
+    BakeRecipe {
+        input: Item::BoiledMixedBeans,
+        output: Item::CrispMixedBeans,
+        temperature: 170,
+        seconds: 45,
+    },
+    BakeRecipe {
+        input: Item::VegetableMushroomMix,
+        output: Item::DriedVegetableMushrooms,
+        temperature: 160,
+        seconds: 75,
+    },
+    BakeRecipe {
+        input: Item::RationDough,
+        output: Item::BakedRation,
+        temperature: 165,
+        seconds: 120,
+    },
+    BakeRecipe {
+        input: Item::BeanFlatbreadDough,
+        output: Item::BeanFlatbread,
+        temperature: 180,
+        seconds: 50,
+    },
+    BakeRecipe {
+        input: Item::VegetableCrispDough,
+        output: Item::VegetableCrisp,
+        temperature: 175,
+        seconds: 50,
+    },
 ];
 
 fn recipe(input: Item) -> Option<BakeRecipe> {

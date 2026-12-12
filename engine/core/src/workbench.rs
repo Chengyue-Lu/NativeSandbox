@@ -338,8 +338,12 @@ pub struct BenchWork {
     mill_water_credit: u16,
     #[serde(default, alias = "empty_cups")]
     byproduct_count: u16,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cup_return: Option<(usize, u16)>,
+    #[serde(
+        default,
+        alias = "cup_return",
+        skip_serializing_if = "GridReturns::is_empty"
+    )]
+    containers: GridReturns,
     #[serde(default, skip_serializing_if = "is_false")]
     farm: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -378,6 +382,46 @@ const BRICK_CLAY: [crate::guide::Ingredient; crate::brickwork::BrickKind::CLAY_P
 
 const HAND_THRESH_TICKS: u16 = 100;
 const POWERED_THRESH_TICKS: u16 = 40;
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+struct GridReturns([Option<(Item, u16)>; 9]);
+
+impl GridReturns {
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
+    }
+
+    fn holding(kind: Item, grid: &[Option<Stack>; 9]) -> Self {
+        Self(grid.map(|slot| {
+            slot.and_then(|stack| returned_container(kind, stack.item).map(|item| (item, 0)))
+        }))
+    }
+}
+
+impl<'de> Deserialize<'de> for GridReturns {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Grid([Option<(Item, u16)>; 9]),
+            Cup((usize, u16)),
+            Empty(()),
+        }
+        match Stored::deserialize(deserializer)? {
+            Stored::Grid(slots) => Ok(Self(slots)),
+            Stored::Cup((slot, count)) => {
+                let mut slots = Self::default();
+                *slots
+                    .0
+                    .get_mut(slot)
+                    .ok_or_else(|| serde::de::Error::custom("invalid return slot"))? =
+                    Some((Item::Cup, count));
+                Ok(slots)
+            }
+            Stored::Empty(()) => Ok(Self::default()),
+        }
+    }
+}
+
 const HAND_WINNOW_TICKS: u16 = 80;
 const POWERED_WINNOW_TICKS: u16 = 40;
 const WET_MILL_TICKS: u16 = 160;
@@ -398,7 +442,14 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::CottonBackpack => 120,
         Item::Cup | Item::Bowl => 80,
         Item::WetAdobe | Item::WetBrick | Item::BrickMud => 80,
-        Item::BrickMold | Item::FineFlour | Item::SeedWinnower => 120,
+        Item::BrickMold
+        | Item::FineFlour
+        | Item::SeedWinnower
+        | Item::GrainPotatoFlour
+        | Item::CookedBeanFlour
+        | Item::VegetableMushroomFlour => 120,
+        Item::RationDough => 200,
+        Item::CompressedBiscuit => 1200,
         Item::SoySlurry | Item::PotatoSlurry => WET_MILL_TICKS,
         Item::KitchenTable | Item::WheatDough | Item::StrawberryPastryDough => 100,
         Item::WorkshopShelter => 120,
@@ -496,20 +547,7 @@ impl BenchWork {
             CraftingStation::BreedingTable(_) => inputs.parent_lines(),
             _ => None,
         };
-        let cup_return = if recipe_byproduct(result) == Some(Item::Cup) {
-            let filled_cup = if result.item == Item::StrawberryPastryDough {
-                COOKING_OIL
-            } else {
-                WOODEN_WATER_CUP
-            };
-            inputs
-                .grid
-                .iter()
-                .position(|entry| entry.is_some_and(|stack| filled_cup.matches(stack.item)))
-                .map(|slot| (slot, 0))
-        } else {
-            None
-        };
+        let containers = GridReturns::holding(result.item, inputs.grid());
         Ok(Self {
             position,
             inputs,
@@ -522,7 +560,7 @@ impl BenchWork {
             assisted: false,
             mill_water_credit: 0,
             byproduct_count: 0,
-            cup_return,
+            containers,
             farm: false,
             mortar: matches!(station, CraftingStation::Mortar(_)),
             advanced: matches!(station, CraftingStation::AdvancedTable(_)),
@@ -618,6 +656,12 @@ impl BenchWork {
             && self.output.is_none_or(|out| {
                 out.can_merge(self.result) && out.count + self.result.count <= out.item.capacity()
             })
+            && self
+                .containers
+                .0
+                .iter()
+                .flatten()
+                .all(|&(item, count)| count < item.capacity())
             && self.secondary().is_none_or(|stack| {
                 let count = self.byproduct_count.saturating_add(stack.count);
                 count <= stack.item.capacity()
@@ -654,7 +698,15 @@ impl BenchWork {
                     food.prepare_raw(input, self.result)
                 } else if matches!(
                     self.result.item,
-                    Item::StrawberryPastryDough | Item::FruitPlate
+                    Item::StrawberryPastryDough
+                        | Item::FruitPlate
+                        | Item::GrainPotatoDough
+                        | Item::VegetableMushroomMix
+                        | Item::RationDough
+                        | Item::BeanFlatbreadDough
+                        | Item::VegetableCrispDough
+                        | Item::JamBread
+                        | Item::JamFreshCheese
                 ) {
                     let oldest = self
                         .inputs
@@ -678,9 +730,10 @@ impl BenchWork {
             }
             self.inputs.consume(self.result.item);
             self.output = tray[0];
-            if let Some((_, count)) = &mut self.cup_return {
+            for (_, count) in self.containers.0.iter_mut().flatten() {
                 *count += 1;
-            } else if let Some(stack) = self.secondary() {
+            }
+            if let Some(stack) = self.secondary() {
                 self.byproduct_count += stack.count;
             }
             self.remaining -= 1;
@@ -722,11 +775,10 @@ impl BenchWork {
     }
 
     pub fn grid_stack(&self, index: usize) -> Option<Stack> {
-        if let Some((slot, count)) = self.cup_return
-            && index == slot
+        if let Some(&(item, count)) = self.containers.0.get(index).and_then(Option::as_ref)
             && count != 0
         {
-            return Some(Stack::new(Item::Cup, count));
+            return Some(Stack::new(item, count));
         }
         self.inputs.grid.get(index).copied().flatten()
     }
@@ -743,20 +795,21 @@ impl BenchWork {
         mut self,
         crafting: &mut CraftingInventory,
     ) -> impl Iterator<Item = Stack> + use<> {
-        if let Some((slot, count)) = self.cup_return
-            && count != 0
-            && crafting.grid[slot].is_none()
-        {
-            crafting.grid[slot] = Some(Stack::new(Item::Cup, count));
-            self.cup_return = None;
+        for (returned, active) in self.containers.0.iter_mut().zip(&mut crafting.grid) {
+            if let Some((item, count)) = returned
+                && *count != 0
+                && active.is_none()
+            {
+                *active = Some(Stack::new(*item, std::mem::take(count)));
+            }
         }
-        let cups = self.take_returned_cups();
+        let containers = self.take_returned_containers();
         for (stored, active) in self.inputs.grid.iter_mut().zip(&mut crafting.grid) {
             if active.is_none() {
                 *active = stored.take();
             }
         }
-        self.inputs.grid.into_iter().flatten().chain(cups)
+        self.inputs.grid.into_iter().flatten().chain(containers)
     }
 
     pub(crate) fn take_grid_output(
@@ -771,11 +824,10 @@ impl BenchWork {
             | SlotAction::Swap(InventorySlot::Grid(index), _) => index,
             _ => return Err("This slot is reserved"),
         };
-        if let Some((slot, count)) = &mut self.cup_return
-            && index == *slot
+        if let Some((item, count)) = self.containers.0.get_mut(index).and_then(Option::as_mut)
             && *count != 0
         {
-            let stack = Stack::new(Item::Cup, *count);
+            let stack = Stack::new(*item, *count);
             let taken = match action {
                 SlotAction::Quick(_) => *count - inventory.deposit(stack),
                 SlotAction::Click(_, right)
@@ -803,7 +855,7 @@ impl BenchWork {
                 _ => 0,
             };
             if taken == 0 {
-                return Err("No room to take the empty cup");
+                return Err("No room for the returned container");
             }
             *count -= taken;
             return Ok(());
@@ -873,7 +925,13 @@ impl BenchWork {
         self.thresh_result
             .map(|[seeds, _]| seeds)
             .or(self.secondary_result)
-            .or_else(|| recipe_byproduct(self.result).map(|item| Stack::new(item, 1)))
+            .or_else(|| {
+                if self.containers.is_empty() {
+                    recipe_byproduct(self.result).map(|item| Stack::new(item, 1))
+                } else {
+                    None
+                }
+            })
     }
 
     fn byproduct_stack(&self) -> Option<Stack> {
@@ -907,10 +965,11 @@ impl BenchWork {
         self.crossing_parents
     }
 
-    pub(crate) fn take_returned_cups(&mut self) -> Option<Stack> {
-        let (_, count) = self.cup_return.as_mut()?;
-        let count = std::mem::take(count);
-        (count != 0).then(|| Stack::new(Item::Cup, count))
+    pub(crate) fn take_returned_containers(&mut self) -> impl Iterator<Item = Stack> + use<> {
+        std::mem::take(&mut self.containers.0)
+            .into_iter()
+            .flatten()
+            .filter_map(|(item, count)| (count != 0).then(|| Stack::new(item, count)))
     }
 
     pub fn valid(&self) -> bool {
@@ -997,13 +1056,20 @@ impl BenchWork {
             && self.inputs.is_stone_age()
             && self.inputs.valid()
             && self.result.valid()
-            && if let Some((slot, count)) = self.cup_return {
-                recipe_byproduct(self.result) == Some(Item::Cup)
-                    && self.station().has_grid_slot(slot)
-                    && count <= self.completed
-                    && count <= Item::Cup.capacity()
-                    && self.byproduct_count == 0
-            } else if let Some(stack) = self.secondary() {
+            && self
+                .containers
+                .0
+                .iter()
+                .enumerate()
+                .all(|(slot, returned)| {
+                    returned.is_none_or(|(item, count)| {
+                        matches!(item, Item::Cup | Item::Bowl)
+                            && self.station().has_grid_slot(slot)
+                            && count <= self.completed
+                            && count <= item.capacity()
+                    })
+                })
+            && if let Some(stack) = self.secondary() {
                 self.byproduct_count <= stack.item.capacity()
                     && u32::from(self.output.map_or(0, |stack| stack.count))
                         * u32::from(stack.count)
@@ -1206,15 +1272,24 @@ const COTTONSEED_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
     output: Stack::new(Item::CottonseedOil, 1),
 };
 
+const RATION_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
+    ingredients: &[
+        Ingredient::One(Item::BakedRation),
+        Ingredient::One(Item::CottonCloth),
+    ],
+    output: Stack::new(Item::CompressedBiscuit, 1),
+};
+
 fn press_recipes(filtered: bool) -> &'static [&'static ShapelessRecipe] {
     if filtered {
         &[
             &CANE_PRESS_RECIPE,
             &PEANUT_PRESS_RECIPE,
             &COTTONSEED_PRESS_RECIPE,
+            &RATION_PRESS_RECIPE,
         ]
     } else {
-        &[&CANE_PRESS_RECIPE]
+        &[&CANE_PRESS_RECIPE, &RATION_PRESS_RECIPE]
     }
 }
 
@@ -1243,6 +1318,12 @@ const MILLING_RECIPES: &[([Option<Item>; 2], Item)] = &[
     ),
     ([Some(Item::Soybean), Some(Item::Bowl)], Item::SoySlurry),
     ([Some(Item::Potato), Some(Item::Bowl)], Item::PotatoSlurry),
+    ([Some(Item::GrainPotatoCrisp), None], Item::GrainPotatoFlour),
+    ([Some(Item::CrispMixedBeans), None], Item::CookedBeanFlour),
+    (
+        [Some(Item::DriedVegetableMushrooms), None],
+        Item::VegetableMushroomFlour,
+    ),
 ];
 
 const WINNOW_RECIPE: ShapelessRecipe = ShapelessRecipe {
@@ -1569,6 +1650,83 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
     ShapelessRecipe {
         ingredients: &[Ingredient::One(Item::SoyPorridge), STAPLES, GARDEN],
         output: Stack::new(Item::HomestyleMeal, 1),
+    },
+    ShapelessRecipe {
+        ingredients: &[
+            Ingredient::One(Item::FineFlour),
+            Ingredient::One(Item::RicePorridge),
+            Ingredient::One(Item::BakedPotato),
+        ],
+        output: Stack::new(Item::GrainPotatoDough, 1),
+    },
+    ShapelessRecipe {
+        ingredients: &[
+            Ingredient::One(Item::Carrot),
+            Ingredient::One(Item::Cabbage),
+            Ingredient::One(Item::Tomato),
+            Ingredient::One(Item::Cucumber),
+            Ingredient::One(Item::Onion),
+            Ingredient::One(Item::WhiteMushroom),
+        ],
+        output: Stack::new(Item::VegetableMushroomMix, 1),
+    },
+    ShapelessRecipe {
+        ingredients: &[
+            Ingredient::One(Item::GrainPotatoFlour),
+            Ingredient::One(Item::CookedBeanFlour),
+            Ingredient::One(Item::VegetableMushroomFlour),
+            Ingredient::One(Item::ConcentratedFruitPaste),
+            Ingredient::One(Item::PeanutOil),
+            Ingredient::One(Item::BoiledWaterCup),
+        ],
+        output: Stack::new(Item::RationDough, 1),
+    },
+    ShapelessRecipe {
+        ingredients: &[
+            Ingredient::One(Item::GrainPotatoFlour),
+            Ingredient::One(Item::BoiledWaterCup),
+            Ingredient::One(Item::Bowl),
+        ],
+        output: Stack::new(Item::GrainPotatoMash, 1),
+    },
+    ShapelessRecipe {
+        ingredients: &[
+            Ingredient::One(Item::CookedBeanFlour),
+            Ingredient::One(Item::RawSugar),
+            Ingredient::One(Item::BoiledWaterCup),
+            Ingredient::One(Item::Bowl),
+        ],
+        output: Stack::new(Item::SweetBeanMash, 1),
+    },
+    ShapelessRecipe {
+        ingredients: &[
+            Ingredient::One(Item::WheatDough),
+            Ingredient::One(Item::CookedBeanFlour),
+            Ingredient::One(Item::PeanutOil),
+        ],
+        output: Stack::new(Item::BeanFlatbreadDough, 1),
+    },
+    ShapelessRecipe {
+        ingredients: &[
+            Ingredient::One(Item::WheatDough),
+            Ingredient::One(Item::VegetableMushroomFlour),
+            Ingredient::One(Item::PeanutOil),
+        ],
+        output: Stack::new(Item::VegetableCrispDough, 1),
+    },
+    ShapelessRecipe {
+        ingredients: &[
+            Ingredient::One(Item::Bread),
+            Ingredient::One(Item::ConcentratedFruitPaste),
+        ],
+        output: Stack::new(Item::JamBread, 1),
+    },
+    ShapelessRecipe {
+        ingredients: &[
+            Ingredient::One(Item::FreshCheese),
+            Ingredient::One(Item::ConcentratedFruitPaste),
+        ],
+        output: Stack::new(Item::JamFreshCheese, 1),
     },
 ];
 
@@ -1993,6 +2151,12 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 "压棉籽油",
                 "先安装滤布，再把同品系的棉籽叠在一格，空杯放另一格。给陶油灯添油时收回空杯。",
             ),
+            (
+                &RATION_PRESS_RECIPE,
+                Item::WoodenPress,
+                "压制封包压缩饼干",
+                "把烘好的待压饼坯与棉布分别放进两格，压实封包。已装滤布可以留在木榨。",
+            ),
         ] {
             let mut cells = [None; 9];
             for (cell, ingredient) in cells.iter_mut().zip(rule.ingredients) {
@@ -2026,6 +2190,10 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 Item::SoySlurry | Item::PotatoSlurry => (
                     "水力湿磨",
                     "原料放左格，空碗放右格。水力石磨经短轴供力，从背面接清水。浆和湿渣一起领出。",
+                ),
+                Item::GrainPotatoFlour | Item::CookedBeanFlour | Item::VegetableMushroomFlour => (
+                    "干磨熟料",
+                    "把对应熟料放左格，水力石磨经短轴带动。额定动力下磨一份需 6 秒。",
                 ),
                 _ => (
                     "Watermill wheat",
@@ -2150,11 +2318,23 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 Item::FruitPlate => "拌果蔬拼盘",
                 Item::WheatDough => "揉小麦面团",
                 Item::StrawberryPastryDough => "做草莓点心坯",
+                Item::GrainPotatoDough => "调谷薯薄饼坯",
+                Item::VegetableMushroomMix => "切配蔬菌拼料",
+                Item::RationDough => "调口粮饼坯",
+                Item::GrainPotatoMash => "冲谷薯糊",
+                Item::SweetBeanMash => "冲甜豆糊",
+                Item::BeanFlatbreadDough => "调豆香饼坯",
+                Item::VegetableCrispDough => "调蔬香薄脆坯",
+                Item::JamBread => "给面包抹果膏",
+                Item::JamFreshCheese => "果膏拌鲜奶酪",
                 _ => "做家常饭",
             };
             let mut entry = guide::grid_entry(
                 title,
-                Grid { cells, edge: 2 },
+                Grid {
+                    cells,
+                    edge: if rule.ingredients.len() > 4 { 3 } else { 2 },
+                },
                 rule.output,
                 Some(Item::KitchenTable),
                 Some(work_ticks(rule.output.item)),
@@ -2164,8 +2344,44 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 Item::FruitPlate => "吃完返还碗。",
                 Item::WheatDough => "空杯留在原格。小麦面团可放进砖烤炉烘烤。",
                 Item::StrawberryPastryDough => "空杯留在原格。草莓点心坯可放进砖烤炉烘烤。",
+                Item::GrainPotatoDough => "米粥碗留在原格，薄饼坯送砖炉。",
+                Item::VegetableMushroomMix => "六种蔬菌一次切配，拼料可烘干。",
+                Item::RationDough => "油杯和水杯留在各自原格，饼坯送砖炉慢烘。",
+                Item::GrainPotatoMash => "空杯留在原格，吃完返还木碗。",
+                Item::SweetBeanMash => "空杯留在原格，吃完返还木碗。",
+                Item::BeanFlatbreadDough => "空杯留在原格，饼坯送砖炉烘烤。",
+                Item::VegetableCrispDough => "空杯留在原格，饼坯送砖炉烘烤。",
+                Item::JamBread => "",
+                Item::JamFreshCheese => "",
                 _ => "豆麦粥可以连碗入菜。四项营养分别由各份食材相加。吃完返还碗。",
             };
+            if recipe_byproduct(rule.output) != Some(Item::Cup) {
+                for container in [Item::Cup, Item::Bowl] {
+                    let count = rule
+                        .ingredients
+                        .iter()
+                        .filter(|&&ingredient| {
+                            matches!(ingredient, Ingredient::One(input)
+                            if returned_container(rule.output.item, input) == Some(container))
+                        })
+                        .count();
+                    if count != 0 {
+                        entry.parts.push(guide::Part::one(
+                            guide::Role::Returned,
+                            container,
+                            count as u16,
+                        ));
+                    }
+                }
+            }
+            if matches!(
+                rule.output.item,
+                Item::GrainPotatoMash | Item::SweetBeanMash
+            ) {
+                entry
+                    .parts
+                    .push(guide::Part::one(guide::Role::Returned, Item::Bowl, 1));
+            }
             entries.push(entry);
         }
     }
@@ -3258,6 +3474,24 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
                 | (Item::FilterCloth, Item::StoneKnife)
                 | (Item::FineFlour, Item::FlourScreen)
         )
+}
+
+fn returned_container(output: Item, input: Item) -> Option<Item> {
+    use Item::*;
+    match (output, input) {
+        (GrainPotatoDough, RicePorridge) => Some(Bowl),
+        (RationDough, PeanutOil | BoiledWaterCup)
+        | (BeanFlatbreadDough | VegetableCrispDough, PeanutOil)
+        | (GrainPotatoMash | SweetBeanMash, BoiledWaterCup) => Some(Cup),
+        (StrawberryPastryDough, oil) if COOKING_OIL.matches(oil) => Some(Cup),
+        (dish, water)
+            if recipe_byproduct(Stack::new(dish, 1)) == Some(Cup)
+                && WOODEN_WATER_CUP.matches(water) =>
+        {
+            Some(Cup)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn recipe_byproduct(output: Stack) -> Option<Item> {

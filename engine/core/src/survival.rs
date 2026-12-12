@@ -658,6 +658,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_peanut_oil: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_biscuit_press: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fruit_plate: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fish: Option<BlockPosition>,
@@ -2535,17 +2537,13 @@ impl Survival {
                     return Err("背包已满");
                 }
                 oven.clear_output();
-                match output.item {
-                    Item::Bread => self
-                        .stone_age_progress
-                        .first_baked_bread
-                        .get_or_insert(oven.center),
-                    Item::StrawberryPastry => self
-                        .stone_age_progress
-                        .first_baked_pastry
-                        .get_or_insert(oven.center),
-                    _ => unreachable!("the oven's registered outputs"),
-                };
+                if let Some(milestone) = match output.item {
+                    Item::Bread => Some(&mut self.stone_age_progress.first_baked_bread),
+                    Item::StrawberryPastry => Some(&mut self.stone_age_progress.first_baked_pastry),
+                    _ => None,
+                } {
+                    milestone.get_or_insert(oven.center);
+                }
                 return Ok("已取出烤好的面食");
             }
             if oven.can_remove()
@@ -2959,6 +2957,11 @@ impl Survival {
                         }
                         Item::PeanutOil => {
                             progress.first_peanut_oil.get_or_insert(at);
+                        }
+                        Item::CompressedBiscuit
+                            if matches!(station, CraftingStation::WoodenPress(_, _)) =>
+                        {
+                            progress.first_biscuit_press.get_or_insert(at);
                         }
                         _ => {}
                     }
@@ -6459,7 +6462,7 @@ impl Survival {
         let mut stacks: Vec<_> = work.cancel().collect();
         stacks.extend(work.output);
         stacks.extend(work.take_side_products());
-        stacks.extend(work.take_returned_cups());
+        stacks.extend(work.take_returned_containers());
         stacks
     }
 
@@ -10569,7 +10572,16 @@ fn meal_container(item: Item, stone_age: bool) -> Option<Item> {
     match item {
         Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup => Some(Item::Cup),
         Item::FruitPlate | Item::HomestyleMeal => Some(Item::Bowl),
-        Item::Porridge | Item::RicePorridge | Item::SoyPorridge | Item::FishStew if stone_age => {
+        Item::Porridge
+        | Item::RicePorridge
+        | Item::SoyPorridge
+        | Item::FishStew
+        | Item::GrainPotatoMash
+        | Item::SweetBeanMash
+        | Item::VegetableMushroomSoup
+        | Item::FishVegetableSoup
+            if stone_age =>
+        {
             Some(Item::Bowl)
         }
         _ => None,

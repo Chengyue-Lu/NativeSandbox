@@ -6,11 +6,21 @@ use crate::{
 pub const CAPACITY: u16 = 4;
 
 pub(crate) fn accepts(item: Item) -> bool {
-    item == Item::HomestyleMeal
-        || item == Item::FreshCheese
-        || item == Item::Flatbread
-        || item == Item::SugaredStrawberries
-        || crate::camp::is_hot_meal(item)
+    matches!(
+        item,
+        Item::HomestyleMeal
+            | Item::FreshCheese
+            | Item::Flatbread
+            | Item::SugaredStrawberries
+            | Item::GrainPotatoCrisp
+            | Item::CrispMixedBeans
+            | Item::GrainPotatoMash
+            | Item::SweetBeanMash
+            | Item::JamBread
+            | Item::JamFreshCheese
+            | Item::BeanFlatbread
+            | Item::VegetableCrisp
+    ) || crate::camp::is_hot_meal(item)
 }
 
 pub(crate) fn guide_entries(entries: &mut Vec<Entry>) {

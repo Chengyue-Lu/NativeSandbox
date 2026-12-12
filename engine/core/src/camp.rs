@@ -78,7 +78,42 @@ const POT_DISHES: &[([Option<Item>; 2], Item)] = &[
         [Some(Item::PotatoSlurry), Some(Item::FishMeat)],
         Item::FishStew,
     ),
+    (
+        [Some(Item::Soybean), Some(Item::Bean)],
+        Item::BoiledMixedBeans,
+    ),
+    (
+        [Some(Item::SugaredStrawberries), Some(Item::Watermelon)],
+        Item::ConcentratedFruitPaste,
+    ),
+    (
+        [
+            Some(Item::GrainPotatoFlour),
+            Some(Item::VegetableMushroomFlour),
+        ],
+        Item::VegetableMushroomSoup,
+    ),
+    (
+        [Some(Item::FishMeat), Some(Item::DriedVegetableMushrooms)],
+        Item::FishVegetableSoup,
+    ),
 ];
+
+fn dish_seconds(item: Item) -> u16 {
+    match item {
+        Item::BoiledMixedBeans => 35,
+        Item::ConcentratedFruitPaste => 60,
+        _ => POT_MEAL_SECONDS,
+    }
+}
+
+fn dish_needs_water(item: Item) -> bool {
+    item != Item::ConcentratedFruitPaste
+}
+
+fn dish_taken_by_hand(item: Item) -> bool {
+    matches!(item, Item::BoiledMixedBeans | Item::ConcentratedFruitPaste)
+}
 
 pub fn pot_meal_items() -> impl Iterator<Item = Item> {
     POT_DISHES
@@ -97,7 +132,8 @@ pub(crate) fn is_hot_meal(item: Item) -> bool {
     DIRECT_DISHES
         .iter()
         .any(|&(input, output, _)| input != Item::WaterCup && output == item)
-        || POT_DISHES.iter().any(|&(_, output)| output == item)
+        || (item != Item::ConcentratedFruitPaste
+            && POT_DISHES.iter().any(|&(_, output)| output == item))
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -308,14 +344,12 @@ impl Pot {
         if self.animal_fat {
             return Some((Some(Item::RenderedAnimalOil), FAT_RENDER_SECONDS));
         }
-        if self.water.is_empty() {
-            return None;
+        if let Some(meal) = Self::cooked_meal(self.ingredients) {
+            return (!dish_needs_water(meal) || !self.water.is_empty())
+                .then_some((Some(meal), dish_seconds(meal)));
         }
-        if self.ingredients == [None; 2] && self.water.amount >= boil_minimum && !self.water.boiled
-        {
-            return Some((None, POT_BOIL_SECONDS));
-        }
-        Self::cooked_meal(self.ingredients).map(|meal| (Some(meal), POT_MEAL_SECONDS))
+        (self.ingredients == [None; 2] && self.water.amount >= boil_minimum && !self.water.boiled)
+            .then_some((None, POT_BOIL_SECONDS))
     }
 
     fn ingredient_stack(self, slot: usize) -> Option<Stack> {
@@ -409,15 +443,8 @@ impl Pot {
                     && self.ingredients.contains(&Some(Item::Soybean))
             })
             && self.serving.is_none_or(|item| {
-                matches!(
-                    item,
-                    Item::Porridge
-                        | Item::RicePorridge
-                        | Item::SoyPorridge
-                        | Item::FishStew
-                        | Item::RawSugar
-                        | Item::RenderedAnimalOil
-                )
+                pot_meal_items().any(|meal| meal == item)
+                    || matches!(item, Item::RawSugar | Item::RenderedAnimalOil)
             })
             && (self.serving.is_none() || self.ingredients == [None; 2])
             && (self.elapsed == 0
@@ -867,11 +894,13 @@ impl Campfire {
                     pot.elapsed = 0;
                     return Some(CampCompletion::Reduction);
                 }
-                if serving.is_some() {
+                if let Some(meal) = serving {
                     pot.ingredients = [None; 2];
                     pot.ingredient_batches = [None; 2];
                     pot.soybean_line = None;
-                    pot.water.draw().expect("meal has water");
+                    if dish_needs_water(meal) {
+                        pot.water.draw().expect("meal has water");
+                    }
                 }
                 if !pot.water.is_empty() {
                     pot.water.boiled = true;
@@ -1169,6 +1198,9 @@ impl Campfire {
                 if pot.serving == Some(Item::RawSugar) {
                     return Err("粗糖冷却后用空手取");
                 }
+                if pot.serving.is_some_and(dish_taken_by_hand) {
+                    return Err("用空手取出这一份成品");
+                }
                 if let Some(slot) = pot.ingredients.iter().rposition(Option::is_some)
                     && matches!(
                         pot.ingredients[slot],
@@ -1230,6 +1262,14 @@ impl Campfire {
                 }
                 pot.serving = Option::None;
                 return Ok((Take(Stack::new(Item::RawSugar, 1)), "已取出粗糖"));
+            }
+            if let Some(serving) = pot.serving.filter(|&item| dish_taken_by_hand(item)) {
+                pot.serving = Option::None;
+                let batch = pot.meal_batch.take();
+                return Ok((
+                    Take(with_batch(Stack::new(serving, 1), batch)),
+                    "已取出锅内成品",
+                ));
             }
             if let Some(slot) = pot.ingredients.iter().rposition(Option::is_some) {
                 if matches!(
@@ -1358,6 +1398,8 @@ impl Campfire {
                 } else {
                     "粗糖正在冷却"
                 });
+            } else if pot.serving.is_some_and(dish_taken_by_hand) {
+                detail = Some("可用空手取出");
             } else if pot.serving.is_some() {
                 detail = Some("Meal ready");
             }
@@ -1533,12 +1575,16 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     );
     meal.camp_stations = &[CampStation::Pot];
     meal.note = "向陶锅加水和食材。倒入生浆会返还碗，煮好后用空碗盛出。";
-    meal.variants
-        .extend(POT_DISHES.iter().map(|&(ingredients, output)| Variant {
-            input: ingredients.into_iter().flatten().collect(),
-            output: Stack::new(output, 1),
-            ticks: POT_MEAL_SECONDS * 20,
-        }));
+    meal.variants.extend(
+        POT_DISHES
+            .iter()
+            .filter(|(_, output)| !dish_taken_by_hand(*output))
+            .map(|&(ingredients, output)| Variant {
+                input: ingredients.into_iter().flatten().collect(),
+                output: Stack::new(output, 1),
+                ticks: dish_seconds(output) * 20,
+            }),
+    );
     entries.push(meal);
 
     let stove = Part::one(Station, Item::StoneStove, 1);
@@ -1592,14 +1638,52 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         ],
     );
     stove_meal.note = "向石灶上的陶锅加水和食材。生浆入锅返还碗，熟后用空碗盛取。";
-    stove_meal
-        .variants
-        .extend(POT_DISHES.iter().map(|&(ingredients, output)| Variant {
-            input: ingredients.into_iter().flatten().collect(),
-            output: Stack::new(output, 1),
-            ticks: POT_MEAL_SECONDS * 20,
-        }));
+    stove_meal.variants.extend(
+        POT_DISHES
+            .iter()
+            .filter(|(_, output)| !dish_taken_by_hand(*output))
+            .map(|&(ingredients, output)| Variant {
+                input: ingredients.into_iter().flatten().collect(),
+                output: Stack::new(output, 1),
+                ticks: dish_seconds(output) * 20,
+            }),
+    );
     entries.push(stove_meal);
+    for &(ingredients, output) in POT_DISHES
+        .iter()
+        .filter(|(_, output)| dish_taken_by_hand(*output))
+    {
+        let mut parts = vec![
+            Part::options(Station, &[Item::CookingRack, Item::StoneStove], 1),
+            Part::one(Station, Item::CeramicPot, 1),
+            Part::options(Fuel, CAMP_FUEL, 0),
+        ];
+        parts.extend(
+            ingredients
+                .into_iter()
+                .flatten()
+                .map(|item| Part::one(Input, item, 1)),
+        );
+        if dish_needs_water(output) {
+            parts.push(Part::options(Input, WATER_CUPS, 1));
+            parts.push(Part::one(Returned, Item::Cup, 1));
+        }
+        parts.push(Part::one(Product, output, 1));
+        let title = if output == Item::BoiledMixedBeans {
+            "煮熟杂豆"
+        } else {
+            "熬浓果膏"
+        };
+        let mut process = Entry::from_rule(Processing, title, SOURCE, parts);
+        process.camp_stations = &[CampStation::Pot];
+        process.ticks = Some(dish_seconds(output) * 20);
+        process.note = if dish_needs_water(output) {
+            "加一杯水与两种豆。煮熟后空手取出沥干的杂豆。"
+        } else {
+            "糖渍草莓和西瓜一起入锅，使用果汁收浓。做好后空手取出。"
+        };
+        entries.push(process);
+    }
     let mut bag = Entry::from_rule(
         Processing,
         "用水袋装水和饮水",
@@ -1686,25 +1770,33 @@ mod tests {
             for item in [
                 Item::CookingRack,
                 Item::CeramicPot,
-                Item::WaterCup,
                 Item::Log,
                 Item::Bark,
                 Item::FireDrill,
             ] {
                 fire.use_item(Some(Stack::new(item, 1))).unwrap();
             }
+            if dish_needs_water(meal) {
+                fire.use_item(Some(Stack::new(Item::WaterCup, 1))).unwrap();
+            }
             assert_eq!(fire.pot_meal(), None);
             for item in ingredients.into_iter().flatten() {
                 fire.use_item(Some(Stack::new(item, 1))).unwrap();
             }
             assert_eq!(fire.pot_meal(), Some(meal));
-            for _ in 0..POT_MEAL_SECONDS {
+            for _ in 0..dish_seconds(meal) {
                 fire.tick_second(false);
             }
             assert!(fire.pot.unwrap().water.is_empty());
             assert_eq!(fire.pot_meal(), Some(meal));
-            assert!(matches!(fire.use_item(Some(Stack::new(Item::Bowl, 1))),
-                Ok((CampTransfer::Replace(stack), _)) if stack.item == meal));
+            if dish_taken_by_hand(meal) {
+                assert!(
+                    matches!(fire.use_item(None), Ok((CampTransfer::Take(stack), _)) if stack.item == meal)
+                );
+            } else {
+                assert!(matches!(fire.use_item(Some(Stack::new(Item::Bowl, 1))),
+                    Ok((CampTransfer::Replace(stack), _)) if stack.item == meal));
+            }
             assert_eq!(fire.pot_meal(), None);
         }
     }
@@ -1779,7 +1871,13 @@ mod tests {
             .find(|rule| rule.title == "Cook in a clay pot")
             .unwrap();
         assert_eq!(pot.camp_stations, [CampStation::Pot]);
-        assert_eq!(pot.variants.len(), POT_DISHES.len());
+        assert_eq!(
+            pot.variants.len(),
+            POT_DISHES
+                .iter()
+                .filter(|(_, item)| !dish_taken_by_hand(*item))
+                .count()
+        );
         assert!(
             pot.parts
                 .iter()

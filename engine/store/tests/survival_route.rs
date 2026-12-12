@@ -31,6 +31,8 @@ mod milling;
 mod mixed_farm;
 #[path = "survival_route/nutrition.rs"]
 mod nutrition;
+#[path = "survival_route/ration.rs"]
+mod ration;
 #[path = "survival_route/research_route.rs"]
 mod research_route;
 #[path = "survival_route/wheat_harvest.rs"]
