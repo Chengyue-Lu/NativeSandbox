@@ -115,8 +115,10 @@ impl Tree {
         let height = self.height + (roll % 3) as i32;
         if let Some(top) = root.checked_offset([0, height, 0]) {
             let fruit_layer = 2 - height;
+            let fruit_span = if height <= 4 { 2 } else { 1 };
             for offset in self.leaf_offsets() {
-                let fruit_column = self.fruit_sites && matches!(offset, [-1 | 1, _, 0]);
+                let fruit_column =
+                    self.fruit_sites && offset[0].abs() == fruit_span && offset[2] == 0;
                 if fruit_column && offset[1] < fruit_layer {
                     continue;
                 }

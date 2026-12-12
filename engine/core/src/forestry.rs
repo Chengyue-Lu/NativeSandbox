@@ -54,7 +54,7 @@ pub fn apple_can_hang(world: &World<DenseSection>, site: BlockPosition) -> bool 
             .checked_offset([0, -1, 0])
             .and_then(|at| world.block(at))
             == Some(AIR)
-        && [[-1, 0, 0], [1, 0, 0]]
+        && [[-2, 0, 0], [-1, 0, 0], [1, 0, 0], [2, 0, 0]]
             .into_iter()
             .filter_map(|offset| site.checked_offset(offset))
             .any(|trunk| world.block(trunk) == Some(LOG))

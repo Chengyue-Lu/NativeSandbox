@@ -295,7 +295,14 @@ fn item_tooltip(
                 } else {
                     "树种"
                 };
-                facts.push(format!("{source}  {}", species.chinese_name()));
+                let species_name = if stack.item == Item::TreeCutting
+                    && species == engine_core::content::WoodSpecies::Apple
+                {
+                    "结果橡树"
+                } else {
+                    species.chinese_name()
+                };
+                facts.push(format!("{source}  {species_name}"));
                 if stack.item == Item::Lumber {
                     facts.push(format!(
                         "硬度  {}%    重量  {}%",
@@ -4235,7 +4242,7 @@ impl Canvas {
         hurt: f32,
         skin: crate::materials::PlayerSkin,
         drag: Option<&engine_core::DragPreview>,
-    ) -> Option<(Stack, f32)> {
+    ) -> Option<(Stack, InventorySlot, f32)> {
         let player = game.survival()?;
         let work = player.crafting();
         let bench = player.craft_order(station);
@@ -4764,7 +4771,7 @@ impl Canvas {
         self.scale = old_scale;
         hover
             .filter(|_| drag.is_none() && work.cursor().is_none())
-            .map(|stack| (stack, s))
+            .map(|(stack, slot)| (stack, slot, s))
     }
 
     fn stack_tooltip(
@@ -4774,10 +4781,11 @@ impl Canvas {
         pos: PhysicalPosition<f64>,
         details: bool,
         s: f32,
+        location: (CraftingStation, InventorySlot),
     ) {
         let (cx, cy) = (pos.x as f32, pos.y as f32);
         let old_scale = self.scale;
-        let lines = item_tooltip(player, stack, details);
+        let lines = item_tooltip(player, stack, details, location.0, location.1);
         let width = lines
             .iter()
             .map(|line| {
@@ -5279,8 +5287,8 @@ pub fn compose(
             );
         }
         // Draw the hovered stack above both sidebars and the status strip.
-        if let Some((pos, (stack, s))) = cursor.zip(tooltip) {
-            canvas.stack_tooltip(survival, stack, pos, details, s);
+        if let Some((pos, (stack, slot, s))) = cursor.zip(tooltip) {
+            canvas.stack_tooltip(survival, stack, pos, details, s, (station, slot));
         }
         if let Some((pos, stack)) = sidebar_cursor
             .or(lookup_cursor)
@@ -6539,7 +6547,13 @@ fn food_tooltip_previews_the_actual_next_serving_without_eating_it() {
     let player = game.survival().unwrap();
     let stack = player.inventory().slots()[slot].unwrap();
     for _ in 0..2 {
-        let lines = item_tooltip(player, stack, true);
+        let lines = item_tooltip(
+            player,
+            stack,
+            true,
+            CraftingStation::Player,
+            InventorySlot::Bag(0),
+        );
         assert!(
             lines
                 .iter()
@@ -6547,7 +6561,13 @@ fn food_tooltip_previews_the_actual_next_serving_without_eating_it() {
         );
         assert!(lines.iter().any(|line| line.text.contains("偏食")));
     }
-    let mixed = item_tooltip(player, Stack::new(Item::HomestyleMeal, 1), true);
+    let mixed = item_tooltip(
+        player,
+        Stack::new(Item::HomestyleMeal, 1),
+        true,
+        CraftingStation::Player,
+        InventorySlot::Bag(0),
+    );
     assert!(
         mixed
             .iter()
@@ -6555,8 +6575,14 @@ fn food_tooltip_previews_the_actual_next_serving_without_eating_it() {
     );
     assert!(mixed.iter().any(|line| line.text.contains("解除偏食")));
     assert!(
-        item_tooltip(player, stack, false)
-            .iter()
-            .all(|line| !line.text.contains("饱和度"))
+        item_tooltip(
+            player,
+            stack,
+            false,
+            CraftingStation::Player,
+            InventorySlot::Bag(0)
+        )
+        .iter()
+        .all(|line| !line.text.contains("饱和度"))
     );
 }
