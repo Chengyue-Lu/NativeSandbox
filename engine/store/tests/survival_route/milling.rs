@@ -245,12 +245,8 @@ fn milling_meters_real_water_preserves_partial_work_and_holds_both_outputs() {
     take(&mut game, machine, "Workbench output taken");
     assert_eq!(count(&game, Item::SoySlurry), 1);
     assert_eq!(count(&game, Item::SoyPulp), 1);
-    let carried = game
-        .survival()
-        .unwrap()
-        .inventory()
-        .held(slot(&game, Item::SoySlurry))
-        .unwrap();
+    let carried =
+        game.survival().unwrap().inventory().slots()[slot(&game, Item::SoySlurry)].unwrap();
     assert_eq!(
         game.survival().unwrap().food_freshness(carried),
         Some(tray_freshness)
@@ -268,11 +264,11 @@ fn milling_meters_real_water_preserves_partial_work_and_holds_both_outputs() {
 
     let produce_slot = slot(&game, Item::PotatoSlurry);
     let mode = game.survival().unwrap();
-    let potato_slurry = mode.inventory().held(produce_slot).unwrap();
+    let potato_slurry = mode.inventory().slots()[produce_slot].unwrap();
     let freshness = mode.food_freshness(potato_slurry).unwrap();
     store.save(&game).unwrap();
     let reopened = store.load().unwrap().unwrap();
     let mode = reopened.survival().unwrap();
-    assert_eq!(mode.inventory().held(produce_slot), Some(potato_slurry));
+    assert_eq!(mode.inventory().slots()[produce_slot], Some(potato_slurry));
     assert_eq!(mode.food_freshness(potato_slurry), Some(freshness));
 }
