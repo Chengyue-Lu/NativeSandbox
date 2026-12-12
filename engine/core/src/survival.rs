@@ -655,6 +655,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fertilized_soil: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_workshop_shelter: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_flint_ignition: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "is_zero")]
     intro_read: u16,
@@ -4677,7 +4679,7 @@ impl Survival {
         if let Some(shelter) = crate::shelter::Shelter::from_part(block, state) {
             let edits = shelter.removal(world)?;
             self.rules.apply(world, changed, &edits);
-            self.drop_harvest(block, state, vec![Stack::new(Item::FoldingShelter, 1)]);
+            self.drop_harvest(block, state, vec![Stack::new(shelter.item(), 1)]);
             return Ok("木棚已拆成一件掉落物");
         }
         let timber_parts = if crate::farmstead::timber::is_part(state) {
@@ -4726,7 +4728,7 @@ impl Survival {
             })
             .transpose()?;
         let unsupported_shelter = crate::shelter::Shelter::standing_on(world, block)
-            .map(|shelter| shelter.removal(world))
+            .map(|shelter| shelter.removal(world).map(|edits| (shelter.item(), edits)))
             .transpose()?;
         if offset(block, 1).is_some_and(|above| self.campfire_index(above).is_ok())
             || timber_parts.is_some_and(|parts| {
@@ -4927,9 +4929,9 @@ impl Survival {
             });
         }
         Self::detach_butcher_rack(block, state, world, &mut edits, &mut produce);
-        if let Some(shelter_edits) = unsupported_shelter {
+        if let Some((item, shelter_edits)) = unsupported_shelter {
             edits.extend(shelter_edits);
-            produce.push(Stack::new(Item::FoldingShelter, 1));
+            produce.push(Stack::new(item, 1));
         }
         let unsupported_bed =
             offset(block, 1).and_then(|above| Bed::from_part(above, world.block(above)?));
@@ -5774,7 +5776,10 @@ impl Survival {
                 return Err("请空手收起木棚");
             }
             let edits = shelter.removal(world)?;
-            let item = Stack::new(Item::FoldingShelter, 1);
+            if shelter.item() == Item::WorkshopShelter {
+                return Err("可用斧头拆下高作业棚");
+            }
+            let item = Stack::new(shelter.item(), 1);
             if self.inventory.deposit(item) != 0 {
                 return Err("背包没有空位，无法收起木棚");
             }
@@ -6509,14 +6514,14 @@ impl Survival {
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(parts[0]);
         }
-        if held.item == Item::FoldingShelter {
+        if matches!(held.item, Item::FoldingShelter | Item::WorkshopShelter) {
             if hit.face != [0, 1, 0] || !world.block(hit.block).is_some_and(is_solid) {
                 return Err("对地面顶面展开木棚");
             }
             let base = offset(hit.block, 1).ok_or("木棚超出建造范围")?;
             let facing = crate::HorizontalFacing::facing_player(player.direction());
-            let shelter =
-                crate::shelter::Shelter::from_placement(base, facing).ok_or("木棚超出建造范围")?;
+            let shelter = crate::shelter::Shelter::from_placement(base, facing, held.item)
+                .ok_or("木棚超出建造范围")?;
             let animals: Vec<_> = self
                 .wildlife
                 .animals()
@@ -6542,6 +6547,11 @@ impl Survival {
                 })
             })?;
             self.rules.apply(world, changed, &edits);
+            if held.item == Item::WorkshopShelter {
+                self.stone_age_progress
+                    .first_workshop_shelter
+                    .get_or_insert(edits[0].position);
+            }
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(edits[0]);
         }

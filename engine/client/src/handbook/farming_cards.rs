@@ -89,12 +89,12 @@ pub(super) const GROUPS: &[Group] = &[
             },
             Card {
                 id: NodeId::Shelter,
-                title: "搭一座可挂灯的高棚",
-                condition: "单独放好一座高棚，梁下可挂灯并通行。",
-                steps: "用高级工作台和独立木件制棚。找宽阔位置摆放，核对占地、梁下挂位和通行。便携棚仍可单独使用。",
+                title: "搭一座高作业棚",
+                condition: "在开阔地放下一座完整的高作业棚。",
+                steps: "用高级工作台制棚。找 6×6 实心四角以及四格净高，照图鉴对准前沿中部铺开。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::Lumber, Item::GrassCord, Item::FoldingShelter],
+                proof: Proof::WorkshopShelter,
+                items: &[Item::WorkshopShelter, Item::AdvancedWorkbench],
             },
             Card {
                 id: NodeId::JarShelf,

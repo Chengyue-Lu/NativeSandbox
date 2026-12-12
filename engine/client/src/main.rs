@@ -2854,6 +2854,7 @@ impl App {
             state if brick_charcoal_pit(state).is_some() => Item::BrickCharcoalPit,
             PLANKS | BIRCH_PLANKS => Item::Lumber,
             CRAFTING_TABLE => Item::CraftingTable,
+            state if let Some(shelter) = engine_core::shelter::item_for(state) => shelter,
             GRAIN_CABINET => Item::GrainCabinet,
             state if is_large_grain_jar(state) => Item::LargeGrainJar,
             WET_GRAIN_JAR => Item::WetLargeGrainJar,

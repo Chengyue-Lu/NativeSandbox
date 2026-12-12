@@ -19,6 +19,8 @@ use engine_store::WorldStore;
 mod fertilizer;
 #[path = "survival_route/handoff.rs"]
 mod handoff;
+#[path = "survival_route/workshop_shelter.rs"]
+mod workshop_shelter;
 
 struct Scratch(PathBuf);
 

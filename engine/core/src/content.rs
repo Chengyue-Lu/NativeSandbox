@@ -320,8 +320,11 @@ pub const WET_GRAIN_JAR: BlockState = WOODEN_PRESS_FILTERED_WEST + 1;
 pub const DRY_GRAIN_JAR: BlockState = WET_GRAIN_JAR + 1;
 pub const LARGE_GRAIN_JAR: BlockState = DRY_GRAIN_JAR + 1;
 pub const LARGE_GRAIN_JAR_OPEN: BlockState = LARGE_GRAIN_JAR + 1;
+pub const WORKSHOP_SHELTER_POST: BlockState = LARGE_GRAIN_JAR_OPEN + 1;
+pub const WORKSHOP_SHELTER_ROOF: BlockState = WORKSHOP_SHELTER_POST + 12;
+pub const WORKSHOP_SHELTER_LAST: BlockState = WORKSHOP_SHELTER_ROOF + 35;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == LARGE_GRAIN_JAR_OPEN);
+const _: () = assert!(LAST_BLOCK == WORKSHOP_SHELTER_LAST);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -991,6 +994,54 @@ const NAMES: &[&str] = &[
     "sandbox:dry_large_grain_jar",
     "sandbox:large_grain_jar",
     "sandbox:large_grain_jar_open",
+    "sandbox:workshop_shelter_post_nw_1",
+    "sandbox:workshop_shelter_post_ne_1",
+    "sandbox:workshop_shelter_post_sw_1",
+    "sandbox:workshop_shelter_post_se_1",
+    "sandbox:workshop_shelter_post_nw_2",
+    "sandbox:workshop_shelter_post_ne_2",
+    "sandbox:workshop_shelter_post_sw_2",
+    "sandbox:workshop_shelter_post_se_2",
+    "sandbox:workshop_shelter_post_nw_3",
+    "sandbox:workshop_shelter_post_ne_3",
+    "sandbox:workshop_shelter_post_sw_3",
+    "sandbox:workshop_shelter_post_se_3",
+    "sandbox:workshop_shelter_roof_1_1",
+    "sandbox:workshop_shelter_roof_2_1",
+    "sandbox:workshop_shelter_roof_3_1",
+    "sandbox:workshop_shelter_roof_4_1",
+    "sandbox:workshop_shelter_roof_5_1",
+    "sandbox:workshop_shelter_roof_6_1",
+    "sandbox:workshop_shelter_roof_1_2",
+    "sandbox:workshop_shelter_roof_2_2",
+    "sandbox:workshop_shelter_roof_3_2",
+    "sandbox:workshop_shelter_roof_4_2",
+    "sandbox:workshop_shelter_roof_5_2",
+    "sandbox:workshop_shelter_roof_6_2",
+    "sandbox:workshop_shelter_roof_1_3",
+    "sandbox:workshop_shelter_roof_2_3",
+    "sandbox:workshop_shelter_roof_3_3",
+    "sandbox:workshop_shelter_roof_4_3",
+    "sandbox:workshop_shelter_roof_5_3",
+    "sandbox:workshop_shelter_roof_6_3",
+    "sandbox:workshop_shelter_roof_1_4",
+    "sandbox:workshop_shelter_roof_2_4",
+    "sandbox:workshop_shelter_roof_3_4",
+    "sandbox:workshop_shelter_roof_4_4",
+    "sandbox:workshop_shelter_roof_5_4",
+    "sandbox:workshop_shelter_roof_6_4",
+    "sandbox:workshop_shelter_roof_1_5",
+    "sandbox:workshop_shelter_roof_2_5",
+    "sandbox:workshop_shelter_roof_3_5",
+    "sandbox:workshop_shelter_roof_4_5",
+    "sandbox:workshop_shelter_roof_5_5",
+    "sandbox:workshop_shelter_roof_6_5",
+    "sandbox:workshop_shelter_roof_1_6",
+    "sandbox:workshop_shelter_roof_2_6",
+    "sandbox:workshop_shelter_roof_3_6",
+    "sandbox:workshop_shelter_roof_4_6",
+    "sandbox:workshop_shelter_roof_5_6",
+    "sandbox:workshop_shelter_roof_6_6",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1176,7 +1227,9 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
         WATER_TROUGH => [0.0, 8.0 / 16.0],
         CHICKEN_NEST | CHICKEN_NEST_WITH_EGG => CHICKEN_NEST_BOUNDS.map(|corner| corner[1]),
         WOODEN_BOX => WOODEN_BOX_BOUNDS.map(|corner| corner[1]),
-        SHELTER_ROOF..=SHELTER_ROOF_LAST => crate::shelter::ROOF_BOUNDS.map(|corner| corner[1]),
+        SHELTER_ROOF..=SHELTER_ROOF_LAST | WORKSHOP_SHELTER_ROOF..=WORKSHOP_SHELTER_LAST => {
+            crate::shelter::ROOF_BOUNDS.map(|corner| corner[1])
+        }
         SNOW => [0.0, 0.125],
         FARMLAND | FARMLAND_DAMP..=DEGRADED_FARMLAND_MAX => [0.0, 0.9375],
         STRAW_BED..=STRAW_BED_LAST => [0.0, crate::rest::BED_HEIGHT],
@@ -1379,7 +1432,8 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         | WATER_TROUGH
         | CHICKEN_NEST
         | CHICKEN_NEST_WITH_EGG
-        | SHELTER_POST..=SHELTER_ROOF_LAST => 45_u16.div_ceil(axe_speed),
+        | SHELTER_POST..=SHELTER_ROOF_LAST
+        | WORKSHOP_SHELTER_POST..=WORKSHOP_SHELTER_LAST => 45_u16.div_ceil(axe_speed),
         DIRT
         | GRASS
         | FARMLAND
@@ -1650,6 +1704,7 @@ items! {
     WaterTrough => ("sandbox:water_trough", Workstation),
     ChickenNest => ("sandbox:chicken_nest", Workstation),
     FoldingShelter => ("sandbox:folding_shelter", Building),
+    WorkshopShelter => ("sandbox:workshop_shelter", Building),
     GrainCabinet => ("sandbox:grain_cabinet", Container),
     AdvancedWorkbench => ("sandbox:advanced_workbench", Workstation),
     WoodenWaterwheel => ("sandbox:wooden_waterwheel", Workstation),
@@ -1895,6 +1950,7 @@ impl Item {
             Self::WaterTrough => "Water trough",
             Self::ChickenNest => "Chicken nest",
             Self::FoldingShelter => "Folding shelter",
+            Self::WorkshopShelter => "Tall workshop shelter",
             Self::GrainCabinet => "Grain cabinet",
             Self::AdvancedWorkbench => "Advanced workbench",
             Self::WoodenWaterwheel => "Wooden waterwheel",
@@ -2095,6 +2151,7 @@ impl Item {
             Self::WaterTrough => Some(WATER_TROUGH),
             Self::ChickenNest => Some(CHICKEN_NEST),
             Self::FoldingShelter => Some(SHELTER_POST),
+            Self::WorkshopShelter => Some(WORKSHOP_SHELTER_POST),
             Self::GrainCabinet => Some(GRAIN_CABINET),
             Self::AdvancedWorkbench => Some(ADVANCED_WORKBENCH),
             Self::WoodenWaterwheel => Some(WOODEN_WATERWHEEL),

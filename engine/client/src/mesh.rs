@@ -3929,7 +3929,7 @@ pub fn rotating_waterwheels(
 }
 
 fn shelter_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {
-    use engine_core::shelter::{POST_BOUNDS, ROOF_BOUNDS, is_post, roof_corner};
+    use engine_core::shelter::{POST_BOUNDS, ROOF_BOUNDS, is_post, roof_beam, roof_corner};
     static POST: OnceLock<Vec<Vertex>> = OnceLock::new();
     static ROOF: OnceLock<Vec<Vertex>> = OnceLock::new();
     let load = |block, [min, max]: [[f32; 3]; 2]| {
@@ -3960,6 +3960,16 @@ fn shelter_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockStat
             ROOF.get_or_init(|| load(content::SHELTER_ROOF, ROOF_BOUNDS)),
             1.0,
         );
+    }
+    if roof_beam(state) {
+        let post = POST.get_or_init(|| load(content::SHELTER_POST, POST_BOUNDS));
+        vertices.extend(post.iter().map(|vertex| {
+            let [x, y, z] = vertex.position;
+            Vertex {
+                position: [base[0] + 1.0 - y, base[1] + (x - 0.375) * 3.0, base[2] + z],
+                ..*vertex
+            }
+        }));
     }
 }
 
@@ -4184,6 +4194,10 @@ pub(crate) fn structure_preview_model(blueprint: engine_core::MultiblockBlueprin
     let occupied: BTreeSet<_> = blueprint.cells().map(|(at, _)| at).collect();
     for (at, state) in blueprint.cells() {
         let base = at.map(|coordinate| coordinate as f32);
+        if engine_core::shelter::is_part(state) {
+            shelter_geometry(&mut vertices, base, state);
+            continue;
+        }
         if let Some(model) = content::kiln_core(state)
             .map(|(phase, _)| kiln_core_model(phase))
             .or_else(|| {

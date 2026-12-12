@@ -137,6 +137,7 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::CookedChicken,
     Item::StrawBed,
     Item::FoldingShelter,
+    Item::WorkshopShelter,
     Item::CottonBoll,
     Item::CottonLint,
     Item::SugarCane,

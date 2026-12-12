@@ -255,6 +255,7 @@ fn requires_advanced_bench(item: Item) -> bool {
             | Item::StoneScythe
             | Item::WaterThresher
             | Item::WaterMixer
+            | Item::WorkshopShelter
             | Item::FertilizerVat
             | Item::BreedingTable
             | Item::FiberPaper
@@ -333,6 +334,7 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::WetAdobe | Item::WetBrick | Item::BrickMud => 80,
         Item::BrickMold => 120,
         Item::KitchenTable => 100,
+        Item::WorkshopShelter => 120,
         Item::WetJar => 100,
         Item::WetPot | Item::WetLargeGrainJar | Item::FiberPaper | Item::WoodenPress => 160,
         Item::HandSpindle | Item::FilterCloth => 40,
@@ -1134,6 +1136,12 @@ const T0_PATTERNS: &[GridRecipe] = &[
         &[b"###", b"|&|", b"|&|"],
         Item::Lumber,
         Item::FoldingShelter,
+        1,
+    ),
+    sample(
+        &[b"ppp", b"#&#", b"p&p"],
+        Item::StrippedLog,
+        Item::WorkshopShelter,
         1,
     ),
     sample(&[b"#%"], Item::Lumber, Item::Stick, 2),
