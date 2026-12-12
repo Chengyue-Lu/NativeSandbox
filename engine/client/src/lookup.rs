@@ -437,6 +437,8 @@ impl Lookup {
                     match batch {
                         KilnBatch::Pottery => "烧制陶器",
                         KilnBatch::Bricks => "烧制砖块",
+                        KilnBatch::LargePottery => "大陶窑烧制陶器",
+                        KilnBatch::LargeBricks => "大陶窑烧制砖块",
                     }
                     .into()
                 } else if group.len() > 1 {
@@ -1051,6 +1053,8 @@ pub(crate) fn structure_lines(structure: engine_core::MultiblockBlueprint) -> Ve
                         let at = [x, y, z];
                         if at == [0; 3] {
                             '芯'
+                        } else if structure.overrides.iter().any(|&(slot, _)| slot == at) {
+                            '耐'
                         } else if structure.shell.contains(&at) {
                             '壳'
                         } else {
@@ -1225,7 +1229,10 @@ fn kiln_rows<'a>(rows: &mut Vec<Row<'a>>, group: &[(usize, &'a Entry)], width: f
         rows.push(Row::Batch(
             part(rule, Role::Input),
             part(rule, Role::Product),
-            rule.kiln_batch == Some(KilnBatch::Bricks),
+            matches!(
+                rule.kiln_batch,
+                Some(KilnBatch::Bricks | KilnBatch::LargeBricks)
+            ),
         ));
         for alternatives in batch.chunk_by(|(_, lhs), (_, rhs)| {
             part(lhs, Role::Fuel).count == part(rhs, Role::Fuel).count && lhs.phases == rhs.phases

@@ -56,13 +56,20 @@ pub struct MultiblockBlueprint {
     pub controller_item: Item,
     pub shell_block: BlockState,
     pub shell: &'static [[i32; 3]],
+    pub overrides: &'static [([i32; 3], BlockState)],
     pub ports: &'static [MultiblockPort],
 }
 
 impl MultiblockBlueprint {
     pub fn cells(self) -> impl Iterator<Item = ([i32; 3], BlockState)> {
-        std::iter::once(([0; 3], self.controller_block))
-            .chain(self.shell.iter().map(move |&at| (at, self.shell_block)))
+        std::iter::once(([0; 3], self.controller_block)).chain(self.shell.iter().map(move |&at| {
+            let material = self
+                .overrides
+                .iter()
+                .find(|&&(cell, _)| cell == at)
+                .map_or(self.shell_block, |&(_, material)| material);
+            (at, material)
+        }))
     }
 
     pub fn axis_bounds(self, axis: usize) -> std::ops::RangeInclusive<i32> {
@@ -88,6 +95,7 @@ impl<const N: usize> MultiblockDefinition<N> {
             controller_item: self.controller_item,
             shell_block: self.shell_block,
             shell: &self.shell,
+            overrides: &[],
             ports: self.ports,
         }
     }

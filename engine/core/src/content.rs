@@ -277,8 +277,11 @@ pub const STONE_STOVE: BlockState = BRICK_CHARCOAL_PIT_LAST + 1;
 const STOVE_LAST: BlockState = STONE_STOVE + 15;
 pub const WATER_THRESHER: BlockState = STOVE_LAST + 1;
 pub const WATER_THRESHER_Z: BlockState = WATER_THRESHER + 1;
+pub const LARGE_KILN_CORE: BlockState = WATER_THRESHER_Z + 1;
+pub const LARGE_KILN_CORE_LIT: BlockState = LARGE_KILN_CORE + 4;
+pub const LARGE_KILN_CORE_LAST: BlockState = LARGE_KILN_CORE_LIT + 3;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == WATER_THRESHER_Z);
+const _: () = assert!(LAST_BLOCK == LARGE_KILN_CORE_LAST);
 
 pub const fn is_stone_stove(state: BlockState) -> bool {
     matches!(state, STONE_STOVE..=STOVE_LAST)
@@ -395,6 +398,16 @@ pub const fn carcass_bounds(state: BlockState) -> [[f32; 3]; 2] {
 pub fn kiln_core(state: BlockState) -> Option<(BlockState, usize)> {
     let index = state.checked_sub(KILN_CORE)?;
     (index < 16).then_some((state - index % 4, (index % 4) as usize))
+}
+
+pub fn large_kiln_core(state: BlockState) -> Option<(BlockState, crate::HorizontalFacing)> {
+    let index = state.checked_sub(LARGE_KILN_CORE)?;
+    (state <= LARGE_KILN_CORE_LAST).then(|| {
+        (
+            state - index % 4,
+            crate::HorizontalFacing::ALL[(index % 4) as usize],
+        )
+    })
 }
 
 pub const fn waymarker_direction(state: BlockState) -> Option<&'static str> {
@@ -807,6 +820,14 @@ const NAMES: &[&str] = &[
     "sandbox:stone_stove_west_pot_lit",
     "sandbox:water_thresher",
     "sandbox:water_thresher_z",
+    "sandbox:large_kiln_core",
+    "sandbox:large_kiln_core_east",
+    "sandbox:large_kiln_core_south",
+    "sandbox:large_kiln_core_west",
+    "sandbox:large_kiln_core_lit",
+    "sandbox:large_kiln_core_lit_east",
+    "sandbox:large_kiln_core_lit_south",
+    "sandbox:large_kiln_core_lit_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1464,6 +1485,7 @@ items! {
     WheatSheaf => ("sandbox:wheat_sheaf", Produce),
     LongStraw => ("sandbox:long_straw", Material),
     WaterThresher => ("sandbox:water_thresher", Workstation),
+    LargeKilnCore => ("sandbox:large_kiln_core", Workstation),
 }
 
 impl Item {
@@ -1678,6 +1700,7 @@ impl Item {
             Self::WheatSheaf => "Wheat sheaf",
             Self::LongStraw => "Long straw",
             Self::WaterThresher => "Water-powered thresher",
+            Self::LargeKilnCore => "Large kiln core",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1831,6 +1854,7 @@ impl Item {
             Self::WoodenDamGate => Some(WOODEN_DAM_GATE),
             Self::BrickCharcoalPit => Some(BRICK_CHARCOAL_PIT),
             Self::StoneStove => Some(STONE_STOVE),
+            Self::LargeKilnCore => Some(LARGE_KILN_CORE),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),

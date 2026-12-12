@@ -374,6 +374,9 @@ fn heat_label(celsius: f32) -> &'static str {
 }
 
 fn probe_item(state: BlockState) -> Option<Item> {
+    if engine_core::content::large_kiln_core(state).is_some() {
+        return Some(Item::LargeKilnCore);
+    }
     if engine_core::content::WoodSpecies::from_lumber_block(state).is_some() {
         return Some(Item::Lumber);
     }
@@ -597,7 +600,14 @@ impl Probe {
                 probe.icon_tile = Some(crate::materials::crop_layer(kind, stage));
             }
             InspectionKind::Bed => probe.icon_tile = None,
-            InspectionKind::Kiln => probe.name = "小陶窑".into(),
+            InspectionKind::Kiln => {
+                probe.name = if engine_core::content::large_kiln_core(state).is_some() {
+                    "大陶窑"
+                } else {
+                    "小陶窑"
+                }
+                .into();
+            }
             InspectionKind::Camp(_) if engine_core::content::is_stone_stove(state) => {
                 probe.icon_tile = None;
             }
@@ -3301,6 +3311,8 @@ impl Canvas {
             engine_core::content::BRICK_CHARCOAL_PIT
         } else if engine_core::content::is_stone_stove(state) {
             engine_core::content::STONE_STOVE
+        } else if engine_core::content::large_kiln_core(state).is_some() {
+            engine_core::content::LARGE_KILN_CORE
         } else {
             state
         };
@@ -3865,7 +3877,17 @@ impl Canvas {
         let soft = [0.090, 0.100, 0.094, 1.0];
         let rule = [0.29, 0.31, 0.30, 1.0];
         let left = x + 21.0 * s;
-        self.text(left, y + 16.0 * s, "陶窑说明", ink);
+        let large = kiln.chamber_capacity.is_some();
+        self.text(
+            left,
+            y + 16.0 * s,
+            if large {
+                "大陶窑说明"
+            } else {
+                "陶窑说明"
+            },
+            ink,
+        );
         self.kiln_page_button(&layout, true, cursor);
         self.rect(left, y + 43.0 * s, (width - 42.0) * s, s, rule);
         self.text(left, y + 56.0 * s, "用途", ink);
@@ -3875,13 +3897,19 @@ impl Canvas {
             "每炉可烧一件干器坯，或按实际装量烧成砖。",
             soft,
         );
-        for (index, line) in lookup::structure_lines(engine_core::KILN_STRUCTURE.blueprint())
-            .iter()
-            .enumerate()
-        {
+        for (index, line) in lookup::structure_lines(kiln.structure).iter().enumerate() {
             self.text(left, y + (105.0 + index as f32 * 16.0) * s, line, soft);
         }
-        self.text(left, y + 180.0 * s, "阴干后装料，从窑芯正面点火。", soft);
+        self.text(
+            left,
+            y + 180.0 * s,
+            if large {
+                "耐代表高温砖。窑室和烟道留空。"
+            } else {
+                "阴干后装料，从窑芯正面点火。"
+            },
+            soft,
+        );
         self.text(left, y + 203.0 * s, "当前状态", ink);
         self.text(left, y + 220.0 * s, kiln_phase_label(kiln.status), soft);
         self.rect(left, y + 242.0 * s, (width - 42.0) * s, s, rule);
@@ -4023,13 +4051,30 @@ impl Canvas {
         } else if let Some(kiln) = &kiln {
             let label = [0.10, 0.10, 0.09, 1.0];
             self.scale = s * 0.82;
-            self.text(grid_x, y + 12.0 * s, "陶窑", label);
+            self.text(
+                grid_x,
+                y + 12.0 * s,
+                if kiln.chamber_capacity.is_some() {
+                    "大陶窑"
+                } else {
+                    "陶窑"
+                },
+                label,
+            );
             self.text(grid_x, y + 29.0 * s, kiln_phase_label(kiln.status), label);
             if let Some((loaded, capacity)) = kiln.brick_load {
                 self.text(
                     x + 188.0 * s,
                     y + 91.0 * s,
                     &format!("砖坯 {loaded}/{capacity}"),
+                    label,
+                );
+            }
+            if let Some((volume, natural)) = kiln.chamber_capacity {
+                self.text(
+                    grid_x,
+                    y + 104.0 * s,
+                    &format!("窑室 {volume} 坯　自然通风 {natural} 坯"),
                     label,
                 );
             }

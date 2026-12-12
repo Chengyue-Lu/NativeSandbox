@@ -59,6 +59,8 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::BRICK_CHARCOAL_PIT_COOLING,
     engine_core::content::BRICK_CHARCOAL_PIT_SEALED,
     engine_core::content::STONE_STOVE,
+    engine_core::content::LARGE_KILN_CORE,
+    engine_core::content::LARGE_KILN_CORE_LIT,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
     Item::KilnCore,

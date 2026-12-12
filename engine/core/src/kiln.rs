@@ -5,9 +5,10 @@ use crate::{
     MultiblockPort, RayHit, World,
     content::{
         DRY_ADOBE, FIRED_ADOBE, Item, KILN_CORE, KILN_CORE_DRY, KILN_CORE_FIRED, KILN_CORE_LIT,
-        Stack, WET_ADOBE, kiln_core,
+        LARGE_KILN_CORE, LARGE_KILN_CORE_LIT, Stack, WET_ADOBE, kiln_core, large_kiln_core,
     },
     environment::cool_worksite,
+    large_kiln::Chamber,
 };
 
 const DRY_SECONDS: u16 = 60;
@@ -208,6 +209,8 @@ pub(crate) struct Kiln {
     refractory: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repair: Option<Repair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chamber: Option<Chamber>,
 }
 
 pub struct KilnView {
@@ -216,11 +219,13 @@ pub struct KilnView {
     pub progress: Option<f32>,
     pub target_temperature: Option<u16>,
     pub brick_load: Option<(u8, u8)>,
+    pub chamber_capacity: Option<(u8, u8)>,
+    pub structure: crate::MultiblockBlueprint,
     pub contents: [Option<Stack>; 3],
 }
 
 pub(crate) enum KilnFormation {
-    Incomplete(u32),
+    Incomplete { current: u32, maximum: u32 },
     Blocked,
     Formed,
 }
@@ -229,6 +234,9 @@ impl KilnView {
     pub(crate) fn describe(self, view: &mut crate::inspection::BlockInspection) {
         view.temperature(f32::from(self.temperature));
         view.progress(None, self.progress);
+        if let Some((volume, natural)) = self.chamber_capacity {
+            view.text(format!("窑室 {volume} 坯 · 自然通风 {natural} 坯"));
+        }
         if let Some((current, maximum)) = self.brick_load {
             view.details
                 .push(crate::inspection::InspectionDetail::Ratio {
@@ -257,10 +265,28 @@ impl Kiln {
             },
             |wall| world.block(wall) == Some(WET_ADOBE),
         )?;
-        Some(Self {
+        Some(Self::new(center, facing, None))
+    }
+
+    pub fn placed_large_core(
+        center: BlockPosition,
+        state: BlockState,
+        world: &World<DenseSection>,
+    ) -> Option<Self> {
+        let (_, facing) = large_kiln_core(state)?;
+        let chamber = Chamber::at(center, facing, world).unwrap_or(Chamber::One);
+        Some(Self::new(center, facing, Some(chamber)))
+    }
+
+    fn new(center: BlockPosition, facing: HorizontalFacing, chamber: Option<Chamber>) -> Self {
+        Self {
             center,
             front: facing.front(),
-            stage: Stage::Drying,
+            stage: if chamber.is_some() {
+                Stage::Ready
+            } else {
+                Stage::Drying
+            },
             elapsed: 0,
             temperature: AMBIENT,
             fuel: None,
@@ -272,7 +298,54 @@ impl Kiln {
             bricks: 0,
             refractory: false,
             repair: None,
-        })
+            chamber,
+        }
+    }
+
+    pub fn is_large(&self) -> bool {
+        self.chamber.is_some()
+    }
+
+    pub fn refresh_large_extent(&mut self, world: &World<DenseSection>) {
+        if self.is_large()
+            && self.stage == Stage::Ready
+            && self.vessel.is_none()
+            && let Some(chamber) = Chamber::at(self.center, self.facing(), world)
+        {
+            self.chamber = Some(chamber);
+        }
+    }
+
+    pub fn can_take_down(&self) -> bool {
+        !self.is_large() || self.temperature <= HANDLING
+    }
+
+    pub fn loaded(&self, world: &World<DenseSection>) -> bool {
+        self.chamber
+            .is_none_or(|chamber| chamber.loaded(self.center, self.facing(), world))
+    }
+
+    pub fn footprint(&self) -> impl Iterator<Item = BlockPosition> + '_ {
+        self.blueprint()
+            .cells()
+            .filter_map(|(local, _)| self.center.checked_offset(self.facing().rotate(local)))
+    }
+
+    pub fn contains_wall(&self, position: BlockPosition) -> bool {
+        self.chamber.map_or_else(
+            || self.walls().contains(&position),
+            |chamber| chamber.matches_wall(self.center, self.facing(), position),
+        )
+    }
+
+    fn blueprint(&self) -> crate::MultiblockBlueprint {
+        self.chamber
+            .map_or_else(|| KILN_STRUCTURE.blueprint(), Chamber::blueprint)
+    }
+
+    fn brick_capacity(&self) -> u8 {
+        self.chamber
+            .map_or(BRICK_CAPACITY, Chamber::firing_capacity)
     }
 
     fn facing(&self) -> HorizontalFacing {
@@ -319,7 +392,13 @@ impl Kiln {
             .repair
             .as_ref()
             .map_or(self.burning, |repair| repair.burning);
-        let phase = if intact && burning {
+        let phase = if self.is_large() {
+            if intact && burning {
+                LARGE_KILN_CORE_LIT
+            } else {
+                LARGE_KILN_CORE
+            }
+        } else if intact && burning {
             KILN_CORE_LIT
         } else {
             match self.stage {
@@ -332,6 +411,13 @@ impl Kiln {
     }
 
     pub fn intact(&self, world: &World<DenseSection>) -> bool {
+        if let Some(chamber) = self.chamber {
+            return world
+                .block(self.center)
+                .and_then(large_kiln_core)
+                .is_some_and(|(_, facing)| facing == self.facing())
+                && chamber.formed(self.center, self.facing(), world);
+        }
         world.block(self.center).and_then(kiln_core).is_some()
             && KILN_STRUCTURE.ports_clear(self.center, self.facing(), world)
             && self
@@ -342,6 +428,9 @@ impl Kiln {
     }
 
     pub fn formation(&self, world: &World<DenseSection>) -> KilnFormation {
+        if let Some(chamber) = self.chamber {
+            return Self::large_formation(self.center, self.facing(), chamber, world);
+        }
         let count = self
             .walls()
             .into_iter()
@@ -349,7 +438,10 @@ impl Kiln {
             .filter(|&(wall, state)| world.block(wall) == Some(state))
             .count();
         if count != SHELL_BLOCKS {
-            KilnFormation::Incomplete(count as u32 + 1)
+            KilnFormation::Incomplete {
+                current: count as u32 + 1,
+                maximum: SHELL_BLOCKS as u32 + 1,
+            }
         } else if !KILN_STRUCTURE.ports_clear(self.center, self.facing(), world) {
             KilnFormation::Blocked
         } else {
@@ -357,7 +449,30 @@ impl Kiln {
         }
     }
 
+    pub fn large_formation(
+        center: BlockPosition,
+        facing: HorizontalFacing,
+        chamber: Chamber,
+        world: &World<DenseSection>,
+    ) -> KilnFormation {
+        let walls = chamber.wall_count(center, facing, world);
+        let total = chamber.blueprint().shell.len() as u32;
+        if walls < total {
+            KilnFormation::Incomplete {
+                current: walls + 1,
+                maximum: total + 1,
+            }
+        } else if chamber.formed(center, facing, world) {
+            KilnFormation::Formed
+        } else {
+            KilnFormation::Blocked
+        }
+    }
+
     pub fn accessed_by(&self, hit: RayHit) -> bool {
+        if self.is_large() {
+            return crate::large_kiln::mouth(self.center, self.facing(), hit);
+        }
         KILN_STRUCTURE
             .clicked_port(self.center, self.facing(), hit)
             .is_some()
@@ -405,8 +520,14 @@ impl Kiln {
             && self.burn_left <= FUEL_SECONDS
             && self.temperature <= 920
             && self.repair.as_ref().is_none_or(Repair::valid)
+            && (!self.is_large()
+                || (self.repair.is_none()
+                    && matches!(
+                        self.stage,
+                        Stage::Ready | Stage::Firing | Stage::Cooling | Stage::Finished
+                    )))
             && if self.vessel == Some(Item::DryBrick) {
-                (1..=BRICK_CAPACITY).contains(&self.bricks)
+                (1..=self.brick_capacity()).contains(&self.bricks)
             } else {
                 self.bricks == 0 && !self.refractory
             }
@@ -498,7 +619,7 @@ impl Kiln {
         if self.vessel.is_some_and(|item| item != Item::DryBrick) {
             return Err("Keep vessels and bricks in separate batches");
         }
-        let added = offered.min(u16::from(BRICK_CAPACITY - self.bricks));
+        let added = offered.min(u16::from(self.brick_capacity() - self.bricks));
         if added == 0 {
             return Err("Kiln brick space is full");
         }
@@ -796,6 +917,8 @@ impl Kiln {
                 temperature: self.temperature,
                 target_temperature: (repair.stage == RepairStage::Setting).then_some(220),
                 brick_load: None,
+                chamber_capacity: None,
+                structure: self.blueprint(),
                 progress,
                 contents: [
                     repair.fuel.map(|item| Stack::new(item, 1)),
@@ -846,7 +969,11 @@ impl Kiln {
             brick_load: (intact
                 && self.stage == Stage::Ready
                 && self.vessel.is_none_or(|item| item == Item::DryBrick))
-            .then_some((self.bricks, BRICK_CAPACITY)),
+            .then_some((self.bricks, self.brick_capacity())),
+            chamber_capacity: self
+                .chamber
+                .map(|chamber| (chamber.volume_capacity(), chamber.firing_capacity())),
+            structure: self.blueprint(),
             contents: [
                 self.queued_fuel(),
                 self.tinder.map(|item| Stack::new(item, 1)),
@@ -936,6 +1063,7 @@ mod tests {
             bricks: 0,
             refractory: false,
             repair: None,
+            chamber: None,
         };
         let seconds = |ambient| {
             let mut kiln = template.clone();
@@ -1126,6 +1254,7 @@ mod tests {
             bricks: 0,
             refractory: false,
             repair: None,
+            chamber: None,
         };
         kiln.insert_bricks(3).unwrap();
         for item in [Item::Log, Item::Log, Item::Bark] {
@@ -1236,7 +1365,7 @@ mod tests {
 }
 
 pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
-    use crate::guide::{Entry, KilnBatch, Method::Processing, Part, Phase, Role::*};
+    use crate::guide::{Entry, Method::Processing, Part, Phase, Role::*};
     const SOURCE: &str = "kiln.rs";
     let tinder = Part::options(Input, TINDER, 1);
     let drill = Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1);
@@ -1295,6 +1424,36 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     repair.note = "每个缺口补一块湿土坯。修补面阴干、干烧并冷却后，再点火可继续原批次。";
     entries.push(repair);
 
+    firing_guide(
+        entries,
+        Item::FiredAdobe,
+        SHELL_BLOCKS as u16,
+        BRICK_CAPACITY,
+    );
+}
+
+pub(crate) fn large_firing_guide(entries: &mut Vec<crate::guide::Entry>) {
+    firing_guide(
+        entries,
+        Item::LargeKilnCore,
+        1,
+        Chamber::Two.firing_capacity(),
+    );
+}
+
+fn firing_guide(
+    entries: &mut Vec<crate::guide::Entry>,
+    station: Item,
+    station_count: u16,
+    brick_limit: u8,
+) {
+    use crate::guide::{Entry, KilnBatch, Method::Processing, Part, Phase, Role::*};
+    let tinder = Part::options(Input, TINDER, 1);
+    let drill = Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1);
+    let cool = Phase::Cool {
+        max_celsius: HANDLING,
+    };
+    let large = station == Item::LargeKilnCore;
     for (input, charcoal) in [
         (Item::DryJar, false),
         (Item::DryJar, true),
@@ -1305,7 +1464,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     ] {
         let brick = input == Item::DryBrick;
         let refractory = brick && charcoal;
-        let quantity = if brick { u16::from(BRICK_CAPACITY) } else { 1 };
+        let quantity = if brick { u16::from(brick_limit) } else { 1 };
         let output = fired_output(input, refractory);
         let total_fuel = batch_fuel(input, charcoal);
         let (title, fuel, note) = if charcoal {
@@ -1332,20 +1491,21 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         let mut entry = Entry::from_rule(
             Processing,
             title,
-            SOURCE,
+            "kiln.rs",
             vec![
                 Part::one(Input, input, quantity),
-                Part::one(Station, Item::FiredAdobe, SHELL_BLOCKS as u16),
+                Part::one(Station, station, station_count),
                 tinder.clone(),
                 drill.clone(),
                 fuel,
                 Part::one(Product, output, quantity),
             ],
         );
-        entry.kiln_batch = Some(if brick {
-            KilnBatch::Bricks
-        } else {
-            KilnBatch::Pottery
+        entry.kiln_batch = Some(match (large, brick) {
+            (false, true) => KilnBatch::Bricks,
+            (false, false) => KilnBatch::Pottery,
+            (true, true) => KilnBatch::LargeBricks,
+            (true, false) => KilnBatch::LargePottery,
         });
         entry.phases = vec![
             Phase::Hold {
@@ -1354,7 +1514,11 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             },
             cool,
         ];
-        entry.note = note;
+        entry.note = if large && brick {
+            "自然通风可开炉，此处显示接长后的最大批量。炉口可查本座窑的装量。少装按实量交付，冷却后取出。"
+        } else {
+            note
+        };
         entries.push(entry);
     }
 }

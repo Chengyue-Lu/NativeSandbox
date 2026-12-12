@@ -54,6 +54,8 @@ enum Proof {
     LargeCharcoal,
     Stove,
     Waterskin,
+    LargeKiln,
+    LargeKilnBricks,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,6 +274,8 @@ fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
         Proof::LargeCharcoal => Some(progress.first_large_charcoal.is_some()),
         Proof::Stove => Some(progress.first_stove_job.is_some()),
         Proof::Waterskin => Some(progress.drank_from_waterskin),
+        Proof::LargeKiln => Some(progress.first_large_kiln.is_some()),
+        Proof::LargeKilnBricks => Some(progress.first_large_kiln_bricks.is_some()),
     }
 }
 

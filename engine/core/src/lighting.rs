@@ -45,7 +45,8 @@ pub fn emission(state: BlockState, lit_furnace: bool) -> u8 {
             content::BRICK_CHARCOAL_PIT_COOLING => 1,
             _ => 0,
         },
-        content::KILN_CORE_LIT..=content::KILN_CORE_LIT_LAST => 12,
+        content::KILN_CORE_LIT..=content::KILN_CORE_LIT_LAST
+        | content::LARGE_KILN_CORE_LIT..=content::LARGE_KILN_CORE_LAST => 12,
         state if content::lit_campfire(state) => 15,
         state if FluidKind::at(state) == Some(FluidKind::Lava) => 15,
         _ => 0,

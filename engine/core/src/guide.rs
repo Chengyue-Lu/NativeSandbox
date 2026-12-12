@@ -102,6 +102,8 @@ pub struct Variant {
 pub enum KilnBatch {
     Pottery,
     Bricks,
+    LargePottery,
+    LargeBricks,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -301,6 +303,7 @@ pub fn entries(stone_age: bool, smelter: Option<crate::SmelterModule>) -> Vec<En
         crate::camp::guide_entries(&mut entries);
         crate::ceramics::guide_entries(&mut entries);
         crate::kiln::guide_entries(&mut entries);
+        crate::large_kiln::guide_entries(&mut entries);
         crate::charcoal::guide_entries(&mut entries);
         crate::sieve::guide_entries(&mut entries);
         crate::farmstead::guide_entries(&mut entries);

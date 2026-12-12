@@ -531,6 +531,10 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_large_charcoal: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_large_kiln: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_large_kiln_bricks: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_refractory_bricks: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_saved_seed: Option<BlockPosition>,
@@ -936,7 +940,7 @@ impl Survival {
         if let Some(kiln) = self
             .kilns
             .iter()
-            .find(|kiln| kiln.center == at || kiln.walls().contains(&at))
+            .find(|kiln| kiln.center == at || kiln.contains_wall(at))
         {
             return Some(kiln.worksite_temperature() as i16);
         }
@@ -1034,6 +1038,9 @@ impl Survival {
         if let Ok(index) = self.kilns.binary_search_by_key(&at, |kiln| kiln.center) {
             return self.kilns[index].formation(world);
         }
+        if let Some((_, facing)) = world.block(at).and_then(crate::content::large_kiln_core) {
+            return Kiln::large_formation(at, facing, crate::large_kiln::Chamber::One, world);
+        }
         let count = HorizontalFacing::ALL
             .into_iter()
             .map(|facing| {
@@ -1043,7 +1050,10 @@ impl Survival {
             })
             .max()
             .unwrap_or(0);
-        KilnFormation::Incomplete(count + 1)
+        KilnFormation::Incomplete {
+            current: count + 1,
+            maximum: (crate::kiln::SHELL_BLOCKS + 1) as u32,
+        }
     }
 
     pub fn campfire(&self, at: BlockPosition) -> Option<CampfireView> {
@@ -1488,10 +1498,11 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
     ) {
         let state = kiln.core_state(kiln.intact(world));
-        if world
-            .block(kiln.center)
-            .is_some_and(|old| old != state && crate::content::kiln_core(old).is_some())
-        {
+        if world.block(kiln.center).is_some_and(|old| {
+            old != state
+                && (crate::content::kiln_core(old).is_some()
+                    || crate::content::large_kiln_core(old).is_some())
+        }) {
             rules.apply(
                 world,
                 changed,
@@ -1510,6 +1521,9 @@ impl Survival {
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) {
+        if kiln.is_large() {
+            return;
+        }
         let edits: Vec<_> = kiln
             .walls()
             .into_iter()
@@ -1533,6 +1547,11 @@ impl Survival {
         kiln.take_output();
         Ok(
             if matches!(output.item, Item::FiredBrick | Item::RefractoryBrick) {
+                if kiln.is_large() {
+                    self.stone_age_progress
+                        .first_large_kiln_bricks
+                        .get_or_insert(kiln.center);
+                }
                 "Fired bricks taken"
             } else {
                 "Ceramic vessel taken"
@@ -1620,32 +1639,40 @@ impl Survival {
         }
         let overcast = Weather::at(self.seed, tick).kind == WeatherKind::Overcast;
         for kiln in &mut self.kilns {
+            kiln.refresh_large_extent(world);
+            if !kiln.loaded(world) {
+                continue;
+            }
             let roof = kiln
                 .center
                 .checked_offset([0, 1, 0])
                 .expect("valid kiln roof");
             let intact = kiln.intact(world);
             let rain = overcast
+                && !kiln.is_large()
                 && kiln
                     .roof_cells()
                     .any(|at| rain_reaches(world, self.seed, tick, at));
             let ambient = air_temperature(self.seed, tick, roof, covered(world, roof.0));
             let before = kiln.wall_states();
             match kiln.advance(intact, rain, ambient) {
-                Some(KilnChange::FinishVessel) => {
+                Some(KilnChange::FinishVessel) if !kiln.is_large() => {
                     self.stone_age_progress
                         .first_pottery
                         .get_or_insert(kiln.center);
                 }
-                Some(KilnChange::FinishBricks { refractory: true }) => {
+                Some(KilnChange::FinishBricks { refractory: true }) if !kiln.is_large() => {
                     self.stone_age_progress
                         .first_refractory_bricks
                         .get_or_insert(kiln.center);
                 }
-                Some(KilnChange::SetWalls | KilnChange::FinishBricks { refractory: false })
-                | None => {}
+                _ => {}
             }
-            if intact {
+            if intact && kiln.is_large() {
+                self.stone_age_progress
+                    .first_large_kiln
+                    .get_or_insert(kiln.center);
+            } else if intact {
                 self.stone_age_progress.record(StoneAgeTask::KilnBuilt);
                 if kiln.has_fired_shell() {
                     self.stone_age_progress
@@ -3397,6 +3424,14 @@ impl Survival {
         if let Ok(index) = self.charcoal_index(block) {
             return self.charcoal_pits[index].check_take_down();
         }
+        if crate::content::large_kiln_core(state).is_some()
+            && self
+                .kilns
+                .iter()
+                .any(|kiln| kiln.center == block && !kiln.can_take_down())
+        {
+            return Err("等大陶窑冷却后再拆炉门");
+        }
         if state == FIRE
             || Bed::from_part(block, state).is_some()
             || (self.crafting.is_stone_age() && is_leaves(state))
@@ -3971,18 +4006,20 @@ impl Survival {
             });
         }
         self.rules.apply(world, changed, &edits);
-        if crate::content::kiln_core(state).is_some()
+        if (crate::content::kiln_core(state).is_some()
+            || crate::content::large_kiln_core(state).is_some())
             && let Some(index) = self.kilns.iter().position(|kiln| kiln.center == block)
         {
             let kiln = self.kilns.remove(index);
             produce.extend(kiln.contents_on_teardown());
         } else if matches!(
             state,
-            crate::content::WET_ADOBE | crate::content::DRY_ADOBE | crate::content::FIRED_ADOBE
-        ) && let Some(kiln) = self
-            .kilns
-            .iter_mut()
-            .find(|kiln| kiln.walls().contains(&block))
+            crate::content::WET_ADOBE
+                | crate::content::DRY_ADOBE
+                | crate::content::FIRED_ADOBE
+                | crate::content::FIRED_BRICKS
+                | crate::content::REFRACTORY_BRICKS
+        ) && let Some(kiln) = self.kilns.iter_mut().find(|kiln| kiln.contains_wall(block))
         {
             kiln.extinguish();
             Self::refresh_kiln_core(&mut self.rules, kiln, world, changed);
@@ -5391,6 +5428,9 @@ impl Survival {
                 false,
                 false,
             )
+        } else if held.item == Item::LargeKilnCore {
+            crate::content::LARGE_KILN_CORE
+                + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
         } else if held.item == Item::KilnCore {
             crate::content::KILN_CORE
                 + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
@@ -5425,7 +5465,7 @@ impl Survival {
         let patched_kiln = if state == crate::content::WET_ADOBE {
             self.kilns
                 .iter()
-                .position(|kiln| kiln.walls().contains(&position))
+                .position(|kiln| !kiln.is_large() && kiln.contains_wall(position))
         } else {
             None
         };
@@ -5543,19 +5583,27 @@ impl Survival {
             self.stone_age_progress.first_brick_charcoal_pit = Some(site.position);
         }
         if self.crafting.is_stone_age()
-            && matches!(held.item, Item::WetAdobe | Item::KilnCore)
-            && let Some(kiln) = Kiln::detect(position, world)
-            && !self.kilns.iter().any(|existing| {
-                existing.center == kiln.center
-                    || kiln
-                        .walls()
-                        .iter()
-                        .any(|wall| existing.walls().contains(wall))
-            })
-        {
-            let index = self
+            && let Some(kiln) = match held.item {
+                Item::WetAdobe | Item::KilnCore => Kiln::detect(position, world),
+                Item::LargeKilnCore => Kiln::placed_large_core(position, state, world),
+                _ => None,
+            }
+            && (kiln.is_large()
+                || !self.kilns.iter().any(|existing| {
+                    existing.center == kiln.center
+                        || kiln
+                            .footprint()
+                            .any(|at| existing.center == at || existing.contains_wall(at))
+                }))
+            && let Err(index) = self
                 .kilns
-                .partition_point(|existing| existing.center < kiln.center);
+                .binary_search_by_key(&kiln.center, |existing| existing.center)
+        {
+            if kiln.is_large() && kiln.intact(world) {
+                self.stone_age_progress
+                    .first_large_kiln
+                    .get_or_insert(kiln.center);
+            }
             Self::refresh_kiln_core(&mut self.rules, &kiln, world, changed);
             self.kilns.insert(index, kiln);
         }
@@ -7022,6 +7070,9 @@ fn has_adjacent_crop_water(world: &World<DenseSection>, soil: BlockPosition) -> 
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
+    if crate::content::large_kiln_core(state).is_some() {
+        return Ok(vec![Stack::new(Item::LargeKilnCore, 1)]);
+    }
     if crate::content::brick_charcoal_pit(state).is_some() {
         return Ok(vec![Stack::new(Item::BrickCharcoalPit, 1)]);
     }

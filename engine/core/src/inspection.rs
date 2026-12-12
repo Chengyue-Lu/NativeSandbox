@@ -225,7 +225,8 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
     }
     let mode = game.survival();
     let crop = crop_stage_for_block(state);
-    let is_kiln = content::kiln_core(state).is_some();
+    let large_kiln = content::large_kiln_core(state).is_some();
+    let is_kiln = large_kiln || content::kiln_core(state).is_some();
     let kiln = mode
         .filter(|_| is_kiln)
         .and_then(|mode| mode.kiln_at(at, game.world()));
@@ -435,12 +436,15 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         && let Some(mode) = mode
     {
         match mode.kiln_formation(at, game.world()) {
-            crate::kiln::KilnFormation::Incomplete(current) => {
+            crate::kiln::KilnFormation::Incomplete { current, maximum } => {
                 view.details.push(InspectionDetail::Ratio {
                     label: "Structure incomplete",
                     current,
-                    maximum: (crate::kiln::SHELL_BLOCKS + 1) as u32,
+                    maximum,
                 })
+            }
+            crate::kiln::KilnFormation::Blocked if large_kiln => {
+                view.text("检查窑口、烟道和窑室净空")
             }
             crate::kiln::KilnFormation::Blocked => view.text("Kiln mouth blocked"),
             crate::kiln::KilnFormation::Formed => {

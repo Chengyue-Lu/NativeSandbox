@@ -920,7 +920,10 @@ fn build(job: &Job) -> (Vec<Vertex>, Vec<LightLevel>) {
         let light = face_shade(normal);
         for quad in quads {
             let state = cell_at(&job.cells, quad.minimum).0.unwrap_or(AIR);
-            if content::kiln_core(state).is_some() || content::brick_charcoal_pit(state).is_some() {
+            if content::kiln_core(state).is_some()
+                || content::brick_charcoal_pit(state).is_some()
+                || content::large_kiln_core(state).is_some()
+            {
                 continue;
             }
             let neighbor = offset_cell(quad.minimum, normal);
@@ -1288,6 +1291,7 @@ fn add_special_geometry(
                         || content::is_campfire(block)
                         || content::kiln_core(block).is_some()
                         || content::brick_charcoal_pit(block).is_some()
+                        || content::large_kiln_core(block).is_some()
                         || charcoal_geometry_present(block)
                         || block == content::CERAMIC_JAR
                         || crop_stage_for_block(block).is_some()
@@ -1532,6 +1536,16 @@ fn add_special_geometry(
                                 base,
                                 minimum,
                                 engine_core::HorizontalFacing::ALL[direction],
+                                lighting::emission(block, false),
+                            ));
+                        }
+                        block if let Some((phase, facing)) = content::large_kiln_core(block) => {
+                            lit_models.push(add_recessed_model(
+                                vertices,
+                                large_kiln_core_model(phase),
+                                base,
+                                minimum,
+                                facing,
                                 lighting::emission(block, false),
                             ));
                         }
@@ -3750,6 +3764,20 @@ fn brick_charcoal_pit_model(phase: BlockState) -> &'static [Vertex] {
     })[index]
 }
 
+fn large_kiln_core_model(phase: BlockState) -> &'static [Vertex] {
+    static MODELS: OnceLock<[Vec<Vertex>; 2]> = OnceLock::new();
+    &MODELS.get_or_init(|| {
+        [content::LARGE_KILN_CORE, content::LARGE_KILN_CORE_LIT].map(|state| {
+            bound_model_or_box(
+                state,
+                crate::materials::face_layer(state, 0),
+                [0.0; 3],
+                [1.0; 3],
+            )
+        })
+    })[usize::from(phase == content::LARGE_KILN_CORE_LIT)]
+}
+
 fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
     static MODELS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
     let index = ((phase - content::KILN_CORE) / 4) as usize;
@@ -3791,6 +3819,9 @@ pub(crate) fn structure_preview_model(blueprint: engine_core::MultiblockBlueprin
             .map(|(phase, _)| kiln_core_model(phase))
             .or_else(|| {
                 content::brick_charcoal_pit(state).map(|(phase, _)| brick_charcoal_pit_model(phase))
+            })
+            .or_else(|| {
+                content::large_kiln_core(state).map(|(phase, _)| large_kiln_core_model(phase))
             })
         {
             vertices.extend(model.iter().map(|vertex| Vertex {
