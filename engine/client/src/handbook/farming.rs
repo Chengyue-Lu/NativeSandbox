@@ -474,8 +474,22 @@ pub(super) fn draw(
     }
 }
 
+// An optional card may sit above the first main task in the same column.
+fn heading_anchor(group: &Group) -> &'static Node {
+    group
+        .cards
+        .iter()
+        .map(|card| map::node(card.id))
+        .min_by(|a, b| {
+            a.point[0]
+                .total_cmp(&b.point[0])
+                .then_with(|| a.point[1].total_cmp(&b.point[1]))
+        })
+        .expect("each farming route has an entry")
+}
+
 fn draw_group_heading(canvas: &mut Canvas, layout: &Layout, book: &super::View, group: &Group) {
-    let [x, y, _, _] = node_area(layout, book, map::node(group.cards[0].id));
+    let [x, y, _, _] = node_area(layout, book, heading_anchor(group));
     let scale = (layout.chart_scale(book.chapter) * book.zoom).min(layout.scale);
     canvas.scale = scale;
     let area = [
@@ -783,6 +797,24 @@ mod tests {
             graduation_cards()
                 .all(|card| ROUTES.iter().filter(|r| r.to == card.id).all(|r| !r.side))
         );
+    }
+
+    #[test]
+    fn route_headings_clear_every_card_in_the_entry_column() {
+        for group in GROUPS {
+            let [x, y] = heading_anchor(group).point;
+            for other in NODES
+                .iter()
+                .filter(|node| node.point[0] == x && node.point[1] < y)
+            {
+                assert!(
+                    y - other.point[1] >= 40.0 + 15.0,
+                    "{} overlaps {:?}",
+                    group.name,
+                    other.id
+                );
+            }
+        }
     }
 
     #[test]
