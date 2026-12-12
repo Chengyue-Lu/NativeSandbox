@@ -374,6 +374,7 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::SoySlurry | Item::PotatoSlurry => WET_MILL_TICKS,
         Item::KitchenTable => 100,
         Item::WorkshopShelter => 120,
+        Item::CopperChisel | Item::SlakedLime | Item::ChargedCrucible => 80,
         Item::WetJar => 100,
         Item::WetPot | Item::WetLargeGrainJar | Item::FiberPaper | Item::WoodenPress => 160,
         Item::HandSpindle | Item::FilterCloth => 40,
@@ -384,6 +385,14 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
 }
 
 impl BenchWork {
+    pub(crate) fn used_copper_chisel(&self) -> bool {
+        self.inputs
+            .grid
+            .iter()
+            .flatten()
+            .any(|stack| stack.item == Item::CopperChisel)
+    }
+
     pub(crate) fn station(&self) -> CraftingStation {
         match self.position {
             None => CraftingStation::Player,
@@ -951,6 +960,9 @@ impl GridRecipe {
             b'#' => Ingredient::One(self.material),
             b'r' => Ingredient::Any(&[Item::Stone, Item::Cobblestone]),
             b'h' => Ingredient::One(Item::StoneHammer),
+            b'c' if self.output.item == Item::WoodenFlume => {
+                Ingredient::Any(&[Item::StoneChisel, Item::CopperChisel])
+            }
             b'c' => Ingredient::One(Item::StoneChisel),
             b'|' => Ingredient::One(Item::Stick),
             b'&' => Ingredient::One(Item::GrassCord),
@@ -1206,6 +1218,26 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 WOODEN_WATER_CUP,
             ],
             output: crate::brickwork::BrickKind::Paving.wet_batch(),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(FiredBrick), One(SievedClay)],
+            output: Stack::new(Item::CastingCrucible, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                One(Item::CastingCrucible),
+                One(Item::NativeCopper),
+                One(Item::NativeCopper),
+            ],
+            output: Stack::new(Item::ChargedCrucible, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(Item::Quicklime), WOODEN_WATER_CUP],
+            output: Stack::new(Item::SlakedLime, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(Item::LimeMortar), One(FiredBrick), One(FiredBrick)],
+            output: Stack::new(Item::MortaredBricks, 2),
         },
         ShapelessRecipe {
             ingredients: &[One(Leather), One(Leather), One(GrassCord)],
@@ -1475,6 +1507,8 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b" #", b"#&", b"| "], Item::Pebble, Item::StoneChisel, 1),
     sample(&[b"rh"], Item::Stone, Item::Pebble, 2),
     sample(&[b"rc"], Item::Stone, Item::StoneWaymarker, 1),
+    sample(&[b"#&", b" |"], Item::CopperToolTip, Item::CopperChisel, 1),
+    sample(&[b"#c"], Item::Lumber, Item::WoodenFlume, 1),
     sample(&[b"r", b"c"], Item::Stone, Item::BrickMold, 1),
 ];
 
@@ -2680,6 +2714,7 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
         ) | (Item::GrassFiber, Item::CrudeStoneTool | Item::StoneKnife)
             | (Item::Pebble | Item::BrickMud, Item::StoneHammer)
             | (Item::StoneWaymarker | Item::BrickMold, Item::StoneChisel)
+            | (Item::WoodenFlume, Item::StoneChisel | Item::CopperChisel)
             | (Item::FiberPaper, Item::StoneHammer)
             | (Item::CottonThread, Item::HandSpindle)
             | (Item::FilterCloth, Item::StoneKnife)
@@ -2689,7 +2724,7 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
 
 pub(crate) fn recipe_byproduct(output: Stack) -> Option<Item> {
     match output.item {
-        Item::WetAdobe | Item::BrickMud | Item::FiberPaper => Some(Item::Cup),
+        Item::WetAdobe | Item::BrickMud | Item::FiberPaper | Item::SlakedLime => Some(Item::Cup),
         Item::FineFlour => Some(Item::WheatBran),
         Item::SoySlurry => Some(Item::SoyPulp),
         Item::PotatoSlurry => Some(Item::PotatoPulp),

@@ -648,6 +648,7 @@ pub(crate) struct HeldItemMeshes {
     fishing_spear: Vec<Face>,
     stone_hammer: Vec<Face>,
     stone_chisel: Vec<Face>,
+    copper_chisel: Vec<Face>,
     fire_drill: Vec<Face>,
 }
 
@@ -678,6 +679,7 @@ impl HeldItemMeshes {
             fishing_spear: build(Item::StoneFishingSpear),
             stone_hammer: build(Item::StoneHammer),
             stone_chisel: build(Item::StoneChisel),
+            copper_chisel: build(Item::CopperChisel),
             fire_drill: build(Item::FireDrill),
         }
     }
@@ -696,6 +698,7 @@ impl HeldItemMeshes {
             Item::StoneFishingSpear => &self.fishing_spear,
             Item::StoneHammer => &self.stone_hammer,
             Item::StoneChisel => &self.stone_chisel,
+            Item::CopperChisel => &self.copper_chisel,
             Item::FireDrill => &self.fire_drill,
             _ => return None,
         };

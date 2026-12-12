@@ -379,7 +379,7 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
     }
     if let Some(mixer) = mode.and_then(|mode| mode.mixer_details(at)) {
         view.text(if mixer.product.is_some() {
-            "空手领取砖泥"
+            "空手领取产物"
         } else if mixer.runs() {
             "搅拌工单进行中"
         } else {
@@ -391,13 +391,16 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
                 mixer.order.label(),
                 mixer.water
             ));
-            if let Some((clay, aggregate, count)) = mixer.solid_inputs() {
-                let label = if aggregate == content::Item::SievedSand {
-                    "细砂"
-                } else {
-                    "普通砖"
-                };
-                view.text(format!("筛净黏土 {clay}　{label} {count}"));
+            if let Some(stock) = mixer.solid_inputs() {
+                for (item, count) in stock {
+                    let name = match item {
+                        content::Item::SievedClay => "筛净黏土",
+                        content::Item::SievedSand => "细砂",
+                        content::Item::SlakedLime => "熟石灰",
+                        _ => "普通砖",
+                    };
+                    view.text(format!("{name} {count}"));
+                }
             } else {
                 view.text(format!("原肥 {}　待排母液 {}", mixer.compost, mixer.mother));
             }

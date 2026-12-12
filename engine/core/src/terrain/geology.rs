@@ -6,9 +6,10 @@ use crate::{
     AIR, BlockPosition, BlockState, DenseSection, Player, SECTION_EDGE, SectionPosition,
     SectionStorage, WorldBounds,
     content::{
-        ANDESITE, BIRCH_LEAVES, BIRCH_LOG, BUSH, CLAY, COARSE_DIRT, CORNFLOWER, DAISY, DANDELION,
-        DIRT, FERN, FOUNDATION, GENTIAN, GRASS, GRAVEL, IRIS, IRON_ORE, LEAVES, LOG, POPPY,
-        RIVER_GRASS, SAND, SNOW, SPRING, STONE, TUFF, WILD_GRASS, is_leaves,
+        ANDESITE, BIRCH_LEAVES, BIRCH_LOG, BUSH, CLAY, COAL_ORE, COARSE_DIRT, CORNFLOWER, DAISY,
+        DANDELION, DIRT, FERN, FOUNDATION, GENTIAN, GRASS, GRAVEL, IRIS, IRON_ORE, LEAVES,
+        LIMESTONE, LOG, NATIVE_COPPER_ORE, POPPY, RIVER_GRASS, SAND, SNOW, SPRING, STONE, TUFF,
+        WILD_GRASS, is_leaves,
     },
 };
 
@@ -676,6 +677,62 @@ pub(crate) fn surface_mesh_sections(
         ..=highest.div_euclid(SECTION_EDGE).min(*surface.end())
 }
 
+#[derive(Clone, Copy, Default)]
+struct ShallowDeposit {
+    layer: Option<[[i32; 2]; 3]>,
+}
+
+impl ShallowDeposit {
+    fn at(seed: u64, profile: Profile, x: i32, z: i32, surface: i32) -> Self {
+        if profile != Profile::Farmstead {
+            return Self::default();
+        }
+        // Offset each deposit family independently so their centers do not share a grid.
+        let pocket = |salt, size: i32, [rx, rz]: [i32; 2], shift: [i32; 2]| {
+            let [ax, az] = [x + shift[0], z + shift[1]];
+            let [cx, cz] = [ax.div_euclid(size), az.div_euclid(size)];
+            let drift_x = (hash(seed ^ salt, cx, cz) % (size - 2 * rx - 4) as u64) as i32;
+            let drift_z = (hash(seed ^ salt ^ 0xeac4, cx, cz) % (size - 2 * rz - 4) as u64) as i32;
+            let dx = ax.rem_euclid(size) - (rx + 2 + drift_x);
+            let dz = az.rem_euclid(size) - (rz + 2 + drift_z);
+            let radial = dx * dx * rz * rz + dz * dz * rx * rx;
+            (radial <= rx * rx * rz * rz).then_some(dx)
+        };
+        let limestone = pocket(0xb666, 64, [17, 13], [7, 33]).map_or([0, -1], |dx| {
+            let center = surface - 4 - dx.div_euclid(8);
+            [center - 2, center + 2]
+        });
+        let copper = pocket(0x2989, 80, [7, 5], [29, 16]).map_or([0, -1], |dx| {
+            let center = surface - 3 - dx.div_euclid(4);
+            [center - 1, center + 1]
+        });
+        let coal = pocket(0x4bc3, 96, [16, 8], [43, 9]).map_or([0, -1], |dx| {
+            let center = surface - 4 - dx.div_euclid(7);
+            [center - 1, center + 1]
+        });
+        Self {
+            layer: [limestone, copper, coal]
+                .iter()
+                .any(|[min, max]| min <= max)
+                .then_some([limestone, copper, coal]),
+        }
+    }
+
+    fn host(self, rock: BlockState, y: i32) -> BlockState {
+        let Some(bounds) = self.layer else {
+            return rock;
+        };
+        if !matches!(rock, STONE | ANDESITE | TUFF) {
+            return rock;
+        }
+        [NATIVE_COPPER_ORE, COAL_ORE, LIMESTONE]
+            .into_iter()
+            .zip([bounds[1], bounds[2], bounds[0]])
+            .find_map(|(state, [min, max])| (min..=max).contains(&y).then_some(state))
+            .unwrap_or(rock)
+    }
+}
+
 pub(crate) fn section(
     seed: u64,
     profile: Profile,
@@ -723,6 +780,7 @@ pub(crate) fn section(
     for x in x0..x1 {
         for z in z0..z1 {
             let column = columns[(x - x0) as usize][(z - z0) as usize];
+            let sediment = ShallowDeposit::at(seed, profile, x, z, column.top);
             for y in y0..y1.min(column.top.max(RIVER_LEVEL) + 1) {
                 let point = BlockPosition([x, y, z]);
                 let rock = rock_at(column, point, &caves);
@@ -735,7 +793,7 @@ pub(crate) fn section(
                 {
                     IRON_ORE
                 } else {
-                    rock
+                    sediment.host(rock, y)
                 };
                 if state != AIR {
                     put(x, y, z, state);
@@ -1908,4 +1966,34 @@ mod tests {
         );
         assert!(patches.values().all(|&count| count <= 2));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn farmstead_has_all_three_shallow_deposits_in_its_normal_seeded_sections() {
+    let mut found = [false; 3];
+    for x in -4..=4 {
+        for z in -4..=4 {
+            for y in 1..=4 {
+                let page = section(
+                    1122,
+                    Profile::Farmstead,
+                    SectionPosition::new([x, y, z]).unwrap(),
+                    false,
+                );
+                for index in crate::SectionIndex::all() {
+                    if let Some(kind) = [LIMESTONE, NATIVE_COPPER_ORE, COAL_ORE]
+                        .into_iter()
+                        .position(|state| state == page.get(index))
+                    {
+                        found[kind] = true;
+                    }
+                }
+                if found == [true; 3] {
+                    return;
+                }
+            }
+        }
+    }
+    assert_eq!(found, [true; 3]);
 }

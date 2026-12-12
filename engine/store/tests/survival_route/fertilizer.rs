@@ -246,4 +246,93 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
         }));
         assert!(mode.fertilizer_amount(vat).unwrap() <= stored_liquid);
     }
+
+    for (item, count) in [
+        (Item::Quicklime, 1),
+        (Item::WaterCup, 1),
+        (Item::SievedSand, 2),
+        (Item::FiredBrick, 2),
+        (Item::CopperToolTip, 1),
+        (Item::GrassCord, 1),
+        (Item::Stick, 1),
+        (Item::Lumber, 1),
+    ] {
+        reopened.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    let rules = engine_core::guide::entries(true, None);
+    let craft = |game: &mut Game, item, uses| {
+        let station = CraftingStation::Player;
+        let recipe = rules
+            .iter()
+            .filter(|entry| entry.gets(item) && entry.uses(uses))
+            .find_map(|entry| entry.transfer_for(station))
+            .unwrap();
+        let on_player = |action| SurvivalAction::Inventory { station, action };
+        action(game, on_player(SlotAction::FillRecipe(recipe)), "");
+        action(
+            game,
+            on_player(SlotAction::Quick(InventorySlot::Result)),
+            "Workbench order started",
+        );
+        advance(game, 100);
+        action(
+            game,
+            on_player(SlotAction::Quick(InventorySlot::Result)),
+            "Workbench output taken",
+        );
+    };
+    craft(&mut reopened, Item::SlakedLime, Item::Quicklime);
+
+    let mut snapshot = reopened.snapshot();
+    snapshot.player.crouched = true;
+    reopened = Game::restore(snapshot).unwrap();
+    aim_at(&mut reopened, mixer.0);
+    action(
+        &mut reopened,
+        SurvivalAction::Load(BAG_SIZE - 1),
+        "石灰砂浆",
+    );
+    aim_at(&mut reopened, mixer.0);
+    let lime = slot(&reopened, Item::SlakedLime);
+    action(&mut reopened, SurvivalAction::Load(lime), "已投砂浆原料");
+    let sand = slot(&reopened, Item::SievedSand);
+    for _ in 0..2 {
+        action(&mut reopened, SurvivalAction::Load(sand), "已投砂浆原料");
+    }
+    action(
+        &mut reopened,
+        SurvivalAction::Load(BAG_SIZE - 1),
+        "已启动砂浆工单",
+    );
+    advance(&mut reopened, 180);
+    aim_at(&mut reopened, mixer.0);
+    action(
+        &mut reopened,
+        SurvivalAction::Load(BAG_SIZE - 1),
+        "已从搅拌机取砂浆",
+    );
+    craft(&mut reopened, Item::MortaredBricks, Item::LimeMortar);
+    let selected = slot(&reopened, Item::MortaredBricks);
+    aim_at(&mut reopened, [12, 0, 13]);
+    action(
+        &mut reopened,
+        SurvivalAction::Place(selected),
+        "Block placed",
+    );
+    assert_eq!(
+        reopened.world().block(at(12, 1, 13)),
+        Some(engine_core::content::MORTARED_BRICKS)
+    );
+
+    craft(&mut reopened, Item::CopperChisel, Item::CopperToolTip);
+    craft(&mut reopened, Item::WoodenFlume, Item::CopperChisel);
+    let progress = reopened.survival().unwrap().stone_age_progress().unwrap();
+    assert_eq!(progress.first_mortared_wall, Some(at(12, 1, 13)));
+    assert!(progress.first_copper_woodwork.is_some());
 }

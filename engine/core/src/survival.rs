@@ -564,6 +564,10 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_coal_waymarker: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_mortared_wall: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_copper_woodwork: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_mixed_brick_mud: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_assisted_kiln_batch: Option<BlockPosition>,
@@ -2049,7 +2053,11 @@ impl Survival {
         let kiln = &mut self.kilns[index];
         let output = kiln.output_stack().ok_or("Wait until the batch is cool")?;
         let mut inventory = self.inventory.clone();
-        if inventory.deposit(output) != 0 {
+        if inventory.deposit(output) != 0
+            || kiln
+                .returned_vessel()
+                .is_some_and(|vessel| inventory.deposit(vessel) != 0)
+        {
             return Err("Inventory is full");
         }
         self.inventory = inventory;
@@ -2080,6 +2088,10 @@ impl Survival {
                         .get_or_insert(kiln.center);
                 }
                 "Fired bricks taken"
+            } else if output.item == Item::Quicklime {
+                "已取出生石灰"
+            } else if output.item == Item::CopperToolTip {
+                "已取出铜刀头并返还坩埚"
             } else {
                 "Ceramic vessel taken"
             },
@@ -2377,6 +2389,7 @@ impl Survival {
                 let taken = work.output;
                 let threshed = work.threshes_wheat();
                 let parents = work.crossing_parents();
+                let used_copper = work.used_copper_chisel();
                 work.take_output(
                     &mut self.crafting,
                     &mut self.inventory,
@@ -2385,6 +2398,9 @@ impl Survival {
                 if let Some(stack) = taken {
                     self.stone_age_progress.acquire(stack.item);
                     let progress = &mut self.stone_age_progress;
+                    if used_copper && stack.item == Item::WoodenFlume {
+                        progress.first_copper_woodwork.get_or_insert(at);
+                    }
                     match stack.item {
                         Item::FiberPaper => {
                             progress.first_fiber_paper.get_or_insert(at);
@@ -4707,6 +4723,8 @@ impl Survival {
                     | ANDESITE
                     | TUFF
                     | COAL_ORE
+                    | crate::content::LIMESTONE
+                    | crate::content::MORTARED_BRICKS
                     | FURNACE
                     | MODULE_SMELTER
                     | OUTPUT_BIN
@@ -4717,7 +4735,9 @@ impl Survival {
         {
             return Err("Select a pickaxe");
         }
-        if state == IRON_ORE && held != Some(Item::StonePick) {
+        if matches!(state, IRON_ORE | crate::content::NATIVE_COPPER_ORE)
+            && held != Some(Item::StonePick)
+        {
             return Err("Select a stone pickaxe");
         }
         if self.crafting.is_stone_age()
@@ -6198,19 +6218,23 @@ impl Survival {
             let mixer = self.mixing.mixer_mut(hit.block).ok_or("搅拌机尚未安装")?;
             if let Some(stack) = held {
                 mixer.load(stack.item)?;
+                let label = match mixer.order {
+                    MixOrder::Fertilizer => "已向搅拌机投原肥",
+                    MixOrder::LimeMortar => "已投砂浆原料",
+                    _ => "已投砖泥原料",
+                };
                 Stack::take_from(self.held_mut(slot), 1);
-                return Ok(if stack.item == Item::RawCompost {
-                    "已向搅拌机投原肥"
-                } else {
-                    "已投砖泥原料"
-                });
+                return Ok(label);
             }
             if let Some(stack) = mixer.product {
                 let remaining = self.inventory.deposit(stack);
                 if remaining == stack.count {
-                    return Err("背包没有空间取砖泥");
+                    return Err("背包没有空间取出搅拌产物");
                 }
                 mixer.product = (remaining != 0).then(|| stack.with_count(remaining));
+                if stack.item == Item::LimeMortar {
+                    return Ok("已从搅拌机取砂浆");
+                }
                 self.stone_age_progress
                     .first_mixed_brick_mud
                     .get_or_insert(hit.block);
@@ -6219,6 +6243,7 @@ impl Survival {
             mixer.start()?;
             return Ok(match mixer.order {
                 MixOrder::Fertilizer => "已启动肥液工单",
+                MixOrder::LimeMortar => "已启动砂浆工单",
                 MixOrder::CommonBrick | MixOrder::RefractoryBrick | MixOrder::PavingBrick => {
                     "已启动砖泥工单"
                 }
@@ -7588,6 +7613,11 @@ impl Survival {
             self.stone_age_progress
                 .first_coal_waymarker
                 .get_or_insert(hit.block);
+        }
+        if held.item == Item::MortaredBricks {
+            self.stone_age_progress
+                .first_mortared_wall
+                .get_or_insert(position);
         }
         if let Some(index) = patched_kiln {
             let kiln = &mut self.kilns[index];
@@ -9255,8 +9285,14 @@ fn has_adjacent_crop_water(world: &World<DenseSection>, soil: BlockPosition) -> 
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
-    if state == crate::content::PAVING_BRICKS {
-        return Ok(vec![Stack::new(Item::PavingBrick, 1)]);
+    if let Some(item) = match state {
+        crate::content::PAVING_BRICKS => Some(Item::PavingBrick),
+        crate::content::LIMESTONE => Some(Item::Limestone),
+        crate::content::NATIVE_COPPER_ORE => Some(Item::NativeCopper),
+        crate::content::MORTARED_BRICKS => Some(Item::MortaredBricks),
+        _ => None,
+    } {
+        return Ok(vec![Stack::new(item, 1)]);
     }
     use crate::content::{DRY_GRAIN_JAR, WET_GRAIN_JAR, is_large_grain_jar};
     if is_large_grain_jar(state) {
@@ -9444,6 +9480,23 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         result.note = note;
         entries.push(result);
     };
+    if stone_age {
+        for (title, item) in [
+            ("采集浅层石灰岩", Item::Limestone),
+            ("寻找浅表自然铜", Item::NativeCopper),
+        ] {
+            guide(
+                Gathering,
+                title,
+                "terrain/geology.rs",
+                vec![
+                    Part::one(Tool, Item::StonePick, 1),
+                    Part::one(Product, item, 1),
+                ],
+                "在裸岩或浅层岩面找矿，用石镐采集。可用地图记录发现的位置。",
+            );
+        }
+    }
     const SURVIVAL: &str = "survival.rs";
     guide(
         Gathering,

@@ -710,11 +710,16 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::Lime,
                 title: "煅石灰并拌砂浆",
-                condition: "取得一批用独立炉次煅烧的石灰并拌成砂浆。",
-                steps: "把石灰岩送进适用炉次，所得石灰再交搅拌机。先做一段会反复用到的砌面。",
+                condition: "用实拌砂浆制出的勾缝砖砌至少一格。",
+                steps: "用石镐找石灰岩，在大陶窑用木炭单烧。把生石灰与杯水熟化，再用搅拌机加细砂、管水制砂浆。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::SievedSand],
+                proof: Proof::MortaredWall,
+                items: &[
+                    Item::Limestone,
+                    Item::Quicklime,
+                    Item::LimeMortar,
+                    Item::MortaredBricks,
+                ],
             },
             Card {
                 id: NodeId::Pit,
@@ -742,11 +747,16 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::Copper,
                 title: "给木工工具换铜刃",
-                condition: "取到可换铜刀头，并实际完成一道木工操作。",
-                steps: "用木炭加热小坩埚，把少量自然铜成形为凿尖或钻尖，再装到可用的木工器具。",
+                condition: "用铜凿开槽并实际领出木渠。",
+                steps: "从浅层岩面取自然铜，装入坩埚。用炭火与有动力的风箱试铸。铜头装柄后，与木材一起做木渠。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::CopperIngot, Item::Charcoal],
+                proof: Proof::CopperWoodwork,
+                items: &[
+                    Item::NativeCopper,
+                    Item::CopperToolTip,
+                    Item::CopperChisel,
+                    Item::WoodenFlume,
+                ],
             },
             Card {
                 id: NodeId::Bellows,

@@ -18,12 +18,16 @@ const TINDER: &[Item] = &[Item::Bark, Item::T0Leaf];
 const WOOD_LOAD: u16 = 2;
 const CHARCOAL_LOAD: u16 = 3;
 const BRICK_CAPACITY: u8 = 4;
+const LIME_TEMPERATURE: u16 = 830;
+const CASTING_TEMPERATURE: u16 = 950;
 
 fn firing_duration(vessel: Option<Item>, refractory: bool) -> u16 {
     match (vessel, refractory) {
         (Some(Item::DryBrick), true) => 180,
         (Some(Item::DryBrick), false) => 120,
         (Some(Item::DryPot | Item::DryLargeGrainJar), _) => 350,
+        (Some(Item::Limestone), _) => 100,
+        (Some(Item::ChargedCrucible), _) => 90,
         _ => 300,
     }
 }
@@ -34,6 +38,8 @@ fn fired_output(vessel: Item, refractory: bool) -> Item {
         Item::DryBrick => Item::FiredBrick,
         Item::DryPot => Item::CeramicPot,
         Item::DryLargeGrainJar => Item::LargeGrainJar,
+        Item::Limestone => Item::Quicklime,
+        Item::ChargedCrucible => Item::CopperToolTip,
         _ => Item::CeramicJar,
     }
 }
@@ -63,9 +69,17 @@ fn firing_temperature(refractory: bool) -> u16 {
     }
 }
 
+fn charge_temperature(vessel: Option<Item>, refractory: bool) -> u16 {
+    match vessel {
+        Some(Item::Limestone) => LIME_TEMPERATURE,
+        Some(Item::ChargedCrucible) => CASTING_TEMPERATURE,
+        _ => firing_temperature(refractory),
+    }
+}
+
 fn batch_fuel(vessel: Item, refractory: bool) -> u16 {
     // Reaching the target also counts as the first second of the hold.
-    let warmup = firing_temperature(refractory).div_ceil(HEAT_PER_SECOND) - 1;
+    let warmup = charge_temperature(Some(vessel), refractory).div_ceil(HEAT_PER_SECOND) - 1;
     (warmup + firing_duration(Some(vessel), refractory)).div_ceil(FUEL_SECONDS)
 }
 
@@ -559,7 +573,11 @@ impl Kiln {
 
     fn fits_ceramic(&self, item: Item) -> bool {
         matches!(item, Item::DryJar | Item::DryPot | Item::DryBrick)
-            || (self.is_large() && item == Item::DryLargeGrainJar)
+            || (self.is_large()
+                && matches!(
+                    item,
+                    Item::DryLargeGrainJar | Item::Limestone | Item::ChargedCrucible
+                ))
     }
 
     pub fn valid(&self) -> bool {
@@ -614,7 +632,12 @@ impl Kiln {
         match item {
             Item::Log | Item::BirchLog | Item::Charcoal => Some(0),
             Item::Bark | Item::T0Leaf => Some(1),
-            Item::DryJar | Item::DryPot | Item::DryLargeGrainJar | Item::DryBrick => Some(2),
+            Item::DryJar
+            | Item::DryPot
+            | Item::DryLargeGrainJar
+            | Item::DryBrick
+            | Item::Limestone
+            | Item::ChargedCrucible => Some(2),
             _ => None,
         }
     }
@@ -657,9 +680,16 @@ impl Kiln {
                 self.tinder = Some(item);
                 Ok("Kiln tinder loaded")
             }
-            Item::DryJar | Item::DryPot | Item::DryLargeGrainJar => {
+            Item::DryJar
+            | Item::DryPot
+            | Item::DryLargeGrainJar
+            | Item::Limestone
+            | Item::ChargedCrucible => {
                 if !self.fits_ceramic(item) {
-                    return Err("大罐坯需要使用大陶窑");
+                    return Err(match item {
+                        Item::DryLargeGrainJar => "大罐坯需要使用大陶窑",
+                        _ => "该批矿料需要独立大陶窑处理",
+                    });
                 }
                 if self.stage != Stage::Ready || self.vessel.is_some() {
                     return Err("The kiln must be set, cool and empty");
@@ -729,6 +759,18 @@ impl Kiln {
         {
             return Err("耐热干坯需要木炭高温烧制");
         }
+        if self.stage == Stage::Ready
+            && matches!(self.vessel, Some(Item::Limestone | Item::ChargedCrucible))
+            && !charcoal
+        {
+            return Err("这批矿料需要木炭");
+        }
+        if self.stage == Stage::Ready
+            && self.vessel == Some(Item::ChargedCrucible)
+            && airflow * 2 < crate::farmstead::RATED_WHEEL_FLOW
+        {
+            return Err("铜坩埚需要持续供风");
+        }
         let refractory = self.vessel == Some(Item::DryBrick)
             && charcoal
             && self
@@ -776,7 +818,7 @@ impl Kiln {
                 self.fuel == Some(Item::Charcoal) || self.brick_kind == Some(BrickKind::Refractory),
             )
         } else {
-            firing_temperature(self.refractory)
+            charge_temperature(self.vessel, self.refractory)
         }
     }
 
@@ -833,8 +875,10 @@ impl Kiln {
                 }
                 if self.burning && self.burn_left != 0 {
                     self.burn_left -= 1;
-                    let boosted =
-                        self.over_natural_capacity() && self.bricks <= self.brick_capacity(airflow);
+                    let boosted = (self.over_natural_capacity()
+                        && self.bricks <= self.brick_capacity(airflow))
+                        || (self.vessel == Some(Item::ChargedCrucible)
+                            && airflow * 2 >= crate::farmstead::RATED_WHEEL_FLOW);
                     let ceiling = natural_fire_limit(self.fuel == Some(Item::Charcoal))
                         + if boosted { FORCED_DRAFT_HEADROOM } else { 0 };
                     if self.temperature > ceiling {
@@ -977,6 +1021,11 @@ impl Kiln {
         ))
     }
 
+    pub(crate) fn returned_vessel(&self) -> Option<Stack> {
+        (self.stage == Stage::Finished && self.vessel == Some(Item::ChargedCrucible))
+            .then_some(Stack::new(Item::CastingCrucible, 1))
+    }
+
     pub fn contents_on_teardown(&self) -> impl Iterator<Item = Stack> {
         let charge = if self.stage == Stage::Finished {
             self.batch_result()
@@ -996,6 +1045,7 @@ impl Kiln {
             .map(|item| Stack::new(item, 1));
         [
             charge,
+            self.returned_vessel(),
             self.queued_fuel(),
             self.tinder.map(|item| Stack::new(item, 1)),
             repair_fuel,
@@ -1071,7 +1121,9 @@ impl Kiln {
                 Stage::Firing if !self.burning && self.holding_heat() => "Holding residual heat",
                 Stage::Firing if !self.burning => "Add fuel and relight",
                 Stage::Firing
-                    if self.bricks > self.brick_capacity(airflow)
+                    if (self.bricks > self.brick_capacity(airflow)
+                        || self.vessel == Some(Item::ChargedCrucible)
+                            && airflow * 2 < crate::farmstead::RATED_WHEEL_FLOW)
                         && self.temperature < self.firing_temperature() =>
                 {
                     "供风不足"
@@ -1103,7 +1155,9 @@ impl Kiln {
                 {
                     Some(REFRACTORY_TEMPERATURE)
                 }
-                Stage::Ready if self.vessel.is_some() => Some(FIRING_TEMPERATURE),
+                Stage::Ready if self.vessel.is_some() => {
+                    Some(charge_temperature(self.vessel, false))
+                }
                 Stage::Firing => Some(self.firing_temperature()),
                 _ => None,
             },
@@ -1457,6 +1511,40 @@ mod tests {
     }
 
     #[test]
+    fn trial_minerals_require_their_heat_and_copper_returns_its_crucible() {
+        let center = BlockPosition([6, 2, 6]);
+        let rated = crate::farmstead::RATED_WHEEL_FLOW;
+        for (load, product, airflow) in [
+            (Item::Limestone, Item::Quicklime, 0),
+            (Item::ChargedCrucible, Item::CopperToolTip, rated),
+        ] {
+            let mut small = Kiln::new(center, HorizontalFacing::North, None);
+            small.stage = Stage::Ready;
+            assert!(small.insert(load).is_err());
+            let mut large = Kiln::new(center, HorizontalFacing::North, Some(Chamber::One));
+            large.insert(load).unwrap();
+            large.insert(Item::Log).unwrap();
+            large.insert(Item::Bark).unwrap();
+            assert_eq!(large.ignite(airflow), Err("这批矿料需要木炭"));
+            large.take_queued_fuel();
+            large.insert(Item::Charcoal).unwrap();
+            if airflow != 0 {
+                assert_eq!(large.ignite(0), Err("铜坩埚需要持续供风"));
+            }
+            large.ignite(airflow).unwrap();
+            for _ in 0..350 {
+                large.advance(true, false, 20, airflow);
+            }
+            assert_eq!(large.output_stack(), Some(Stack::new(product, 1)));
+            assert_eq!(
+                large.returned_vessel(),
+                (airflow != 0).then_some(Stack::new(Item::CastingCrucible, 1))
+            );
+            assert!(large.valid());
+        }
+    }
+
+    #[test]
     fn forced_refractory_batch_retains_only_real_residual_heat() {
         let mut kiln = Kiln::new(
             BlockPosition([8, 2, 8]),
@@ -1725,6 +1813,42 @@ pub(crate) fn large_firing_guide(entries: &mut Vec<crate::guide::Entry>) {
     ];
     paving.note = "只装同类的铺地干坯。自然通风可烧，少装按实际数量领出。";
     entries.push(paving);
+    for (title, charge, output) in [
+        ("大窑煅石灰", Item::Limestone, Item::Quicklime),
+        ("试铸小型铜刀头", Item::ChargedCrucible, Item::CopperToolTip),
+    ] {
+        let cast = charge == Item::ChargedCrucible;
+        let mut rule = Entry::from_rule(
+            Method::Processing,
+            title,
+            "kiln.rs",
+            vec![
+                Part::one(Role::Station, Item::LargeKilnCore, 1),
+                Part::one(Role::Input, charge, 1),
+                Part::one(Role::Fuel, Item::Charcoal, batch_fuel(charge, false)),
+                Part::one(Role::Product, output, 1),
+            ],
+        );
+        rule.phases = vec![
+            Phase::Hold {
+                seconds: firing_duration(Some(charge), false),
+                min_celsius: charge_temperature(Some(charge), false),
+            },
+            Phase::Cool {
+                max_celsius: HANDLING,
+            },
+        ];
+        rule.note = if cast {
+            rule.parts
+                .push(Part::one(Role::Station, Item::WoodenBellows, 1));
+            rule.parts
+                .push(Part::one(Role::Returned, Item::CastingCrucible, 1));
+            "装入一副带铜坩埚。接通短轴驱动的风箱，冷却后领出铜头和原坩埚。"
+        } else {
+            "把石灰岩单独装入大陶窑，用木炭煅成生石灰，冷却后再与杯水熟化。"
+        };
+        entries.push(rule);
+    }
 }
 
 fn firing_guide(

@@ -330,8 +330,11 @@ pub const CLAY_OIL_LAMP_LAST: BlockState = CLAY_OIL_LAMP + 15;
 pub const WOODEN_BELLOWS: BlockState = CLAY_OIL_LAMP_LAST + 1;
 pub const WOODEN_BELLOWS_WEST: BlockState = WOODEN_BELLOWS + 3;
 pub const PAVING_BRICKS: BlockState = WOODEN_BELLOWS_WEST + 1;
+pub const LIMESTONE: BlockState = PAVING_BRICKS + 1;
+pub const NATIVE_COPPER_ORE: BlockState = LIMESTONE + 1;
+pub const MORTARED_BRICKS: BlockState = NATIVE_COPPER_ORE + 1;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == PAVING_BRICKS);
+const _: () = assert!(LAST_BLOCK == MORTARED_BRICKS);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -1070,6 +1073,9 @@ const NAMES: &[&str] = &[
     "sandbox:wooden_bellows_south",
     "sandbox:wooden_bellows_west",
     "sandbox:paving_brick",
+    "sandbox:limestone",
+    "sandbox:native_copper_ore",
+    "sandbox:mortared_bricks",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1447,9 +1453,12 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
     match state {
         STONE if pick_speed == 0 => 45,
         COBBLESTONE | ANDESITE | TUFF | COAL_ORE | FURNACE | MODULE_SMELTER if pick_speed == 0 => 1,
-        IRON_ORE if item != Some(Item::StonePick) => 1,
+        IRON_ORE | NATIVE_COPPER_ORE if item != Some(Item::StonePick) => 1,
+        MORTARED_BRICKS | LIMESTONE if pick_speed == 0 => 1,
         STONE | COBBLESTONE | ANDESITE | TUFF => 45_u16.div_ceil(pick_speed),
-        IRON_ORE | COAL_ORE => 90_u16.div_ceil(pick_speed),
+        IRON_ORE | COAL_ORE | NATIVE_COPPER_ORE => 90_u16.div_ceil(pick_speed),
+        MORTARED_BRICKS => 105_u16.div_ceil(pick_speed),
+        LIMESTONE => 66_u16.div_ceil(pick_speed),
         FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
         LOG | BIRCH_LOG | STRIPPED_LOG | STRIPPED_BIRCH_LOG => 60_u16.div_ceil(axe_speed),
         PLANKS
@@ -1753,6 +1762,16 @@ items! {
     FoldingShelter => ("sandbox:folding_shelter", Building),
     WorkshopShelter => ("sandbox:workshop_shelter", Building),
     PavingBrick => ("sandbox:paving_brick", Building),
+    Limestone => ("sandbox:limestone", Material),
+    NativeCopper => ("sandbox:native_copper", Material),
+    Quicklime => ("sandbox:quicklime", Material),
+    SlakedLime => ("sandbox:slaked_lime", Material),
+    LimeMortar => ("sandbox:lime_mortar", Material),
+    MortaredBricks => ("sandbox:mortared_bricks", Building),
+    CastingCrucible => ("sandbox:casting_crucible", Material),
+    ChargedCrucible => ("sandbox:charged_crucible", Material),
+    CopperToolTip => ("sandbox:copper_tool_tip", Material),
+    CopperChisel => ("sandbox:copper_chisel", Tool),
     ClayOilLamp => ("sandbox:clay_oil_lamp", Building),
     RawAnimalFat => ("sandbox:raw_animal_fat", Material),
     RenderedAnimalOil => ("sandbox:rendered_animal_oil", Material),
@@ -2006,6 +2025,16 @@ impl Item {
             Self::FoldingShelter => "Folding shelter",
             Self::WorkshopShelter => "Tall workshop shelter",
             Self::PavingBrick => "Paving brick",
+            Self::Limestone => "Limestone",
+            Self::NativeCopper => "Native copper",
+            Self::Quicklime => "Quicklime",
+            Self::SlakedLime => "Slaked lime",
+            Self::LimeMortar => "Lime mortar",
+            Self::MortaredBricks => "Mortared bricks",
+            Self::CastingCrucible => "Casting crucible",
+            Self::ChargedCrucible => "Charged crucible",
+            Self::CopperToolTip => "Copper chisel tip",
+            Self::CopperChisel => "Copper chisel",
             Self::ClayOilLamp => "Clay oil lamp",
             Self::RawAnimalFat => "Raw animal fat",
             Self::RenderedAnimalOil => "Rendered animal oil",
@@ -2224,6 +2253,8 @@ impl Item {
             Self::FoldingShelter => Some(SHELTER_POST),
             Self::WorkshopShelter => Some(WORKSHOP_SHELTER_POST),
             Self::PavingBrick => Some(PAVING_BRICKS),
+            Self::Limestone => Some(LIMESTONE),
+            Self::MortaredBricks => Some(MORTARED_BRICKS),
             Self::ClayOilLamp => Some(CLAY_OIL_LAMP),
             Self::GrainCabinet => Some(GRAIN_CABINET),
             Self::AdvancedWorkbench => Some(ADVANCED_WORKBENCH),
@@ -2344,6 +2375,7 @@ impl Item {
             Self::Igniter | Self::FlourScreen => Some(64),
             Self::CrudeStoneTool => Some(24),
             Self::StoneKnife | Self::StoneFishingSpear | Self::StoneChisel => Some(32),
+            Self::CopperChisel => Some(48),
             Self::StoneHammer | Self::ButcherKnife | Self::HandSpindle => Some(48),
             Self::StoneScythe => Some(96),
             Self::FireDrill => Some(8),

@@ -204,7 +204,10 @@ impl Chamber {
                 center
                     .checked_offset(facing.rotate(local))
                     .and_then(|at| world.block(at))
-                    == Some(state)
+                    .is_some_and(|actual| {
+                        actual == state
+                            || (state == FIRED_BRICKS && actual == crate::content::MORTARED_BRICKS)
+                    })
             })
             .count() as u32
     }

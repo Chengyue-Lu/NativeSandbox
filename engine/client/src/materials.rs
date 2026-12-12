@@ -192,6 +192,7 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::StoneFishingSpear, "stone_fishing_spear", [0; 3]),
     (Item::StoneHammer, "stone_hammer", [0; 3]),
     (Item::StoneChisel, "stone_chisel", [0; 3]),
+    (Item::CopperChisel, "copper_chisel", [156, 98, 57]),
     (Item::CoarseFlour, "coarse_flour", [0; 3]),
     (Item::FlourScreen, "flour_screen", [178, 153, 116]),
     (Item::FineFlour, "fine_flour", [231, 218, 196]),

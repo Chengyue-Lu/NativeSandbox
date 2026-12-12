@@ -143,6 +143,14 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::WorkshopShelter,
     Item::RawAnimalFat,
     Item::RenderedAnimalOil,
+    Item::NativeCopper,
+    Item::Quicklime,
+    Item::SlakedLime,
+    Item::LimeMortar,
+    Item::CastingCrucible,
+    Item::ChargedCrucible,
+    Item::CopperToolTip,
+    Item::CopperChisel,
     Item::CottonBoll,
     Item::CottonLint,
     Item::SugarCane,
@@ -419,6 +427,12 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                         APPLE_SAPLING | DRY_ADOBE | engine_core::content::PAVING_BRICKS | PLACED_CUP
                             ..=PLACED_MILK_CUP
                     ) || T0_MODELED_STATES.contains(&state)
+                        || matches!(
+                            state,
+                            engine_core::content::LIMESTONE
+                                | engine_core::content::NATIVE_COPPER_ORE
+                                | engine_core::content::MORTARED_BRICKS
+                        )
                         || crop_stage_for_block(state).is_some()
                 })
                 .ok_or_else(|| "this checkout has no world_texture slot for the ID".to_owned())
@@ -463,6 +477,9 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         DRY_ADOBE,
         APPLE_SAPLING,
         engine_core::content::PAVING_BRICKS,
+        engine_core::content::LIMESTONE,
+        engine_core::content::NATIVE_COPPER_ORE,
+        engine_core::content::MORTARED_BRICKS,
     ]
     .map(|state| {
         (
