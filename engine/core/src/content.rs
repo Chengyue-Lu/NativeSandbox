@@ -329,8 +329,9 @@ pub const CLAY_OIL_LAMP_LIT: BlockState = CLAY_OIL_LAMP + 8;
 pub const CLAY_OIL_LAMP_LAST: BlockState = CLAY_OIL_LAMP + 15;
 pub const WOODEN_BELLOWS: BlockState = CLAY_OIL_LAMP_LAST + 1;
 pub const WOODEN_BELLOWS_WEST: BlockState = WOODEN_BELLOWS + 3;
+pub const PAVING_BRICKS: BlockState = WOODEN_BELLOWS_WEST + 1;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == WOODEN_BELLOWS_WEST);
+const _: () = assert!(LAST_BLOCK == PAVING_BRICKS);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -1068,6 +1069,7 @@ const NAMES: &[&str] = &[
     "sandbox:wooden_bellows_east",
     "sandbox:wooden_bellows_south",
     "sandbox:wooden_bellows_west",
+    "sandbox:paving_brick",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1749,6 +1751,7 @@ items! {
     ChickenNest => ("sandbox:chicken_nest", Workstation),
     FoldingShelter => ("sandbox:folding_shelter", Building),
     WorkshopShelter => ("sandbox:workshop_shelter", Building),
+    PavingBrick => ("sandbox:paving_brick", Building),
     ClayOilLamp => ("sandbox:clay_oil_lamp", Building),
     RawAnimalFat => ("sandbox:raw_animal_fat", Material),
     RenderedAnimalOil => ("sandbox:rendered_animal_oil", Material),
@@ -1999,6 +2002,7 @@ impl Item {
             Self::ChickenNest => "Chicken nest",
             Self::FoldingShelter => "Folding shelter",
             Self::WorkshopShelter => "Tall workshop shelter",
+            Self::PavingBrick => "Paving brick",
             Self::ClayOilLamp => "Clay oil lamp",
             Self::RawAnimalFat => "Raw animal fat",
             Self::RenderedAnimalOil => "Rendered animal oil",
@@ -2213,6 +2217,7 @@ impl Item {
             Self::ChickenNest => Some(CHICKEN_NEST),
             Self::FoldingShelter => Some(SHELTER_POST),
             Self::WorkshopShelter => Some(WORKSHOP_SHELTER_POST),
+            Self::PavingBrick => Some(PAVING_BRICKS),
             Self::ClayOilLamp => Some(CLAY_OIL_LAMP),
             Self::GrainCabinet => Some(GRAIN_CABINET),
             Self::AdvancedWorkbench => Some(ADVANCED_WORKBENCH),

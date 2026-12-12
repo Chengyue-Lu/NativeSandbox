@@ -557,6 +557,14 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_large_kiln_bricks: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_paving_bricks: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_paved_road: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_coal_waymarker: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_mixed_brick_mud: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_assisted_kiln_batch: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_filled_brick_mold: Option<BlockPosition>,
@@ -2037,10 +2045,18 @@ impl Survival {
                 .get_or_insert(kiln.center);
         }
         Ok(
-            if matches!(output.item, Item::FiredBrick | Item::RefractoryBrick) {
+            if matches!(
+                output.item,
+                Item::FiredBrick | Item::RefractoryBrick | Item::PavingBrick
+            ) {
                 if kiln.is_large() {
                     self.stone_age_progress
                         .first_large_kiln_bricks
+                        .get_or_insert(kiln.center);
+                }
+                if output.item == Item::PavingBrick {
+                    self.stone_age_progress
+                        .first_paving_bricks
                         .get_or_insert(kiln.center);
                 }
                 "Fired bricks taken"
@@ -6108,12 +6124,17 @@ impl Survival {
                     return Err("背包没有空间取砖泥");
                 }
                 mixer.product = (remaining != 0).then(|| stack.with_count(remaining));
+                self.stone_age_progress
+                    .first_mixed_brick_mud
+                    .get_or_insert(hit.block);
                 return Ok("已从搅拌机取砖泥");
             }
             mixer.start()?;
             return Ok(match mixer.order {
                 MixOrder::Fertilizer => "已启动肥液工单",
-                MixOrder::CommonBrick | MixOrder::RefractoryBrick => "已启动砖泥工单",
+                MixOrder::CommonBrick | MixOrder::RefractoryBrick | MixOrder::PavingBrick => {
+                    "已启动砖泥工单"
+                }
             });
         }
         if crate::farmstead::heat::is_heater(state) {
@@ -7007,6 +7028,41 @@ impl Survival {
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(parts[0]);
         }
+        if held.item == Item::PavingBrick {
+            use crate::content::{DIRT, GRASS, GRAVEL, PAVING_BRICKS, SAND};
+            let base = hit.block;
+            if hit.face != [0, 1, 0]
+                || !world.block(base).is_some_and(|state| {
+                    matches!(state, DIRT | GRASS | GRAVEL | SAND | STONE | COBBLESTONE)
+                })
+            {
+                return Err("铺地砖需要平坦的裸露地面");
+            }
+            if !offset(base, 1)
+                .and_then(|at| world.block(at))
+                .is_some_and(|state| state == AIR)
+            {
+                return Err("请先清空地面上方");
+            }
+            let edit = BlockEdit {
+                position: base,
+                state: PAVING_BRICKS,
+            };
+            if !world.accepts_terrain_edit(edit) {
+                return Err("铺装超出建造范围");
+            }
+            self.rules.apply(world, changed, &[edit]);
+            if [[-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]]
+                .into_iter()
+                .any(|side| {
+                    base.checked_offset(side).and_then(|at| world.block(at)) == Some(PAVING_BRICKS)
+                })
+            {
+                self.stone_age_progress.first_paved_road.get_or_insert(base);
+            }
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok(edit);
+        }
         if held.item == Item::ClayOilLamp {
             if hit.face[1] == 0 {
                 return Err("可在台面摆灯，或从下方挂灯");
@@ -7440,6 +7496,11 @@ impl Survival {
         self.rules.apply(world, changed, &[edit]);
         if held.item == Item::WoodenBellows {
             self.bellows.insert(position);
+        }
+        if held.item == Item::StoneWaymarker && world.block(hit.block) == Some(COAL_ORE) {
+            self.stone_age_progress
+                .first_coal_waymarker
+                .get_or_insert(hit.block);
         }
         if let Some(index) = patched_kiln {
             let kiln = &mut self.kilns[index];
@@ -9104,6 +9165,9 @@ fn has_adjacent_crop_water(world: &World<DenseSection>, soil: BlockPosition) -> 
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
+    if state == crate::content::PAVING_BRICKS {
+        return Ok(vec![Stack::new(Item::PavingBrick, 1)]);
+    }
     use crate::content::{DRY_GRAIN_JAR, WET_GRAIN_JAR, is_large_grain_jar};
     if is_large_grain_jar(state) {
         return Ok(vec![Stack::new(Item::LargeGrainJar, 1)]);

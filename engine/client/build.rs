@@ -413,7 +413,8 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                 .filter(|&state| {
                     matches!(
                         state,
-                        APPLE_SAPLING | DRY_ADOBE | PLACED_CUP..=PLACED_MILK_CUP
+                        APPLE_SAPLING | DRY_ADOBE | engine_core::content::PAVING_BRICKS | PLACED_CUP
+                            ..=PLACED_MILK_CUP
                     ) || T0_MODELED_STATES.contains(&state)
                         || crop_stage_for_block(state).is_some()
                 })
@@ -455,7 +456,12 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         let id = block_name(state).expect("modeled block has a registry ID");
         [(id, "world_model"), (id, "world_texture")]
     });
-    let standalone_textures = [DRY_ADOBE, APPLE_SAPLING].map(|state| {
+    let standalone_textures = [
+        DRY_ADOBE,
+        APPLE_SAPLING,
+        engine_core::content::PAVING_BRICKS,
+    ]
+    .map(|state| {
         (
             block_name(state).expect("shared texture block ID"),
             "world_texture",

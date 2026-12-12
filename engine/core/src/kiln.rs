@@ -588,8 +588,9 @@ impl Kiln {
             && if self.vessel == Some(Item::DryBrick) {
                 (1..=self.physical_brick_capacity()).contains(&self.bricks)
                     && self.brick_kind.is_none_or(|kind| {
-                        self.stage == Stage::Ready
-                            || self.refractory == (kind == BrickKind::Refractory)
+                        (self.is_large() || kind != BrickKind::Paving)
+                            && (self.stage == Stage::Ready
+                                || self.refractory == (kind == BrickKind::Refractory))
                     })
             } else {
                 self.bricks == 0 && self.brick_kind.is_none() && !self.refractory
@@ -695,6 +696,9 @@ impl Kiln {
         if self.vessel.is_some_and(|item| item != Item::DryBrick) {
             return Err("Keep vessels and bricks in separate batches");
         }
+        if matches!(kind, Some(BrickKind::Paving)) && !self.is_large() {
+            return Err("铺地干坯在大陶窑烧制");
+        }
         if self.bricks != 0 && self.brick_kind != kind {
             return Err("同炉使用同种干坯");
         }
@@ -727,7 +731,9 @@ impl Kiln {
         }
         let refractory = self.vessel == Some(Item::DryBrick)
             && charcoal
-            && self.brick_kind != Some(BrickKind::Common);
+            && self
+                .brick_kind
+                .is_none_or(|kind| kind == BrickKind::Refractory);
         match self.stage {
             Stage::SetReady if u16::from(self.queued) == WOOD_LOAD => {
                 self.stage = Stage::Setting;
@@ -927,8 +933,13 @@ impl Kiln {
     }
 
     fn batch_result(&self) -> Option<Item> {
-        self.vessel
-            .map(|vessel| fired_output(vessel, self.refractory))
+        self.vessel.map(|vessel| {
+            if vessel == Item::DryBrick && self.brick_kind == Some(BrickKind::Paving) {
+                Item::PavingBrick
+            } else {
+                fired_output(vessel, self.refractory)
+            }
+        })
     }
 
     pub fn output_stack(&self) -> Option<Stack> {
@@ -1418,6 +1429,34 @@ mod tests {
     }
 
     #[test]
+    fn paving_blanks_use_the_large_kiln_and_keep_their_product_with_charcoal() {
+        for chamber in [None, Some(Chamber::One)] {
+            let mut kiln = Kiln::new(BlockPosition([6, 2, 6]), HorizontalFacing::North, chamber);
+            kiln.stage = Stage::Ready;
+            let charge = kiln.insert_bricks(Some(BrickKind::Paving), 4, 0);
+            if chamber.is_none() {
+                assert_eq!(charge, Err("铺地干坯在大陶窑烧制"));
+                assert!(kiln.raw_charge().is_none());
+                continue;
+            }
+            assert_eq!(charge, Ok(4));
+            assert_eq!(
+                kiln.insert_bricks(Some(BrickKind::Common), 1, 0),
+                Err("同炉使用同种干坯")
+            );
+            for item in [Item::Charcoal, Item::Charcoal, Item::Bark] {
+                kiln.insert(item).unwrap();
+            }
+            kiln.ignite(0).unwrap();
+            for _ in 0..380 {
+                kiln.advance(true, false, 20, 0);
+            }
+            assert_eq!(kiln.output_stack(), Some(Stack::new(Item::PavingBrick, 4)));
+            assert!(kiln.valid());
+        }
+    }
+
+    #[test]
     fn forced_refractory_batch_retains_only_real_residual_heat() {
         let mut kiln = Kiln::new(
             BlockPosition([8, 2, 8]),
@@ -1662,6 +1701,30 @@ pub(crate) fn large_firing_guide(entries: &mut Vec<crate::guide::Entry>) {
         1,
         Chamber::Two.firing_capacity(),
     );
+    use crate::guide::{Entry, Method, Part, Phase, Role};
+    let quantity = u16::from(Chamber::Two.firing_capacity());
+    let mut paving = Entry::from_rule(
+        Method::Processing,
+        "烧制铺地砖",
+        "kiln.rs",
+        vec![
+            Part::one(Role::Station, Item::LargeKilnCore, 1),
+            Part::one(Role::Input, Item::DryBrick, quantity),
+            Part::options(Role::Fuel, KILN_WOOD, batch_fuel(Item::DryBrick, false)),
+            Part::one(Role::Product, Item::PavingBrick, quantity),
+        ],
+    );
+    paving.phases = vec![
+        Phase::Hold {
+            seconds: firing_duration(Some(Item::DryBrick), false),
+            min_celsius: firing_temperature(false),
+        },
+        Phase::Cool {
+            max_celsius: HANDLING,
+        },
+    ];
+    paving.note = "只装同类的铺地干坯。自然通风可烧，少装按实际数量领出。";
+    entries.push(paving);
 }
 
 fn firing_guide(

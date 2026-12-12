@@ -1170,6 +1170,16 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: crate::brickwork::BrickKind::Refractory.wet_batch(),
         },
         ShapelessRecipe {
+            ingredients: &[
+                BRICK_CLAY[0],
+                BRICK_CLAY[1],
+                One(crate::brickwork::BrickKind::Paving.aggregate()),
+                One(crate::brickwork::BrickKind::Paving.aggregate()),
+                WOODEN_WATER_CUP,
+            ],
+            output: crate::brickwork::BrickKind::Paving.wet_batch(),
+        },
+        ShapelessRecipe {
             ingredients: &[One(Leather), One(Leather), One(GrassCord)],
             output: Stack::new(SeedBag, 1),
         },
@@ -1530,6 +1540,9 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                     }
                     crate::brickwork::BrickKind::Refractory => {
                         "用石锤将熟砖作掺料，手拌耐热砖泥。空杯返投料格。"
+                    }
+                    crate::brickwork::BrickKind::Paving => {
+                        "加两份细砂拌铺地砖泥，空杯返投料格。脱出的干坯进大陶窑。"
                     }
                 }
             } else if is_thresh {

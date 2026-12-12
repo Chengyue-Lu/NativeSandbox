@@ -194,8 +194,8 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
 
     use engine_core::brickwork::BrickKind;
     for (item, count) in [
-        (Item::SievedClay, 4),
-        (Item::SievedSand, 1),
+        (Item::SievedClay, 6),
+        (Item::SievedSand, 3),
         (Item::FiredBrick, 1),
     ] {
         reopened.step(
@@ -209,6 +209,7 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     for (label, kind, aggregate) in [
         ("普通砖泥", BrickKind::Common, Item::SievedSand),
         ("耐热砖泥", BrickKind::Refractory, Item::FiredBrick),
+        ("铺地砖泥", BrickKind::Paving, Item::SievedSand),
     ] {
         let mut snapshot = reopened.snapshot();
         snapshot.player.crouched = true;
@@ -222,7 +223,9 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
             action(&mut reopened, SurvivalAction::Load(clay), "已投砖泥原料");
         }
         let stock = slot(&reopened, aggregate);
-        action(&mut reopened, SurvivalAction::Load(stock), "已投砖泥原料");
+        for _ in 0..if kind == BrickKind::Paving { 2 } else { 1 } {
+            action(&mut reopened, SurvivalAction::Load(stock), "已投砖泥原料");
+        }
         action(
             &mut reopened,
             SurvivalAction::Load(BAG_SIZE - 1),

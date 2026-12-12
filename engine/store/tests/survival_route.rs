@@ -9809,3 +9809,48 @@ fn wheel_driven_bellows_increases_real_firing_capacity_and_pauses_after_heat_is_
     assert_eq!(count(&game, Item::FiredBrick), 16);
     assert_eq!(proof(&game), Some(center));
 }
+
+#[test]
+fn paving_replaces_the_existing_surfaces_and_marks_an_optional_road() {
+    use engine_core::content::{DIRT, PAVING_BRICKS};
+    let first = BlockPosition([7, 0, 6]);
+    let second = BlockPosition([8, 0, 6]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [7.5, 1.0, 8.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    fixture.sections.insert(first.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveDirectItem {
+            item: Item::PavingBrick,
+            count: 2,
+        })],
+    );
+    for at in [first, second] {
+        aim_at(&mut game, at.0);
+        assert_eq!(game.aim().unwrap().face, [0, 1, 0]);
+        let held = slot(&game, Item::PavingBrick);
+        action(&mut game, SurvivalAction::Place(held), "Block placed");
+        assert_eq!(game.world().block(at), Some(PAVING_BRICKS));
+        assert_eq!(
+            game.world().block(at.checked_offset([0, 1, 0]).unwrap()),
+            Some(AIR)
+        );
+    }
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_paved_road,
+        Some(second)
+    );
+    assert_eq!(count(&game, Item::PavingBrick), 0);
+}

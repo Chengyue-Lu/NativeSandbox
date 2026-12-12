@@ -146,6 +146,7 @@ pub enum MixOrder {
     Fertilizer,
     CommonBrick,
     RefractoryBrick,
+    PavingBrick,
 }
 
 impl MixOrder {
@@ -158,6 +159,7 @@ impl MixOrder {
             Self::Fertilizer => None,
             Self::CommonBrick => Some(BrickKind::Common),
             Self::RefractoryBrick => Some(BrickKind::Refractory),
+            Self::PavingBrick => Some(BrickKind::Paving),
         }
     }
 
@@ -166,6 +168,7 @@ impl MixOrder {
             Self::Fertilizer => "母液",
             Self::CommonBrick => "普通砖泥",
             Self::RefractoryBrick => "耐热砖泥",
+            Self::PavingBrick => "铺地砖泥",
         }
     }
 }
@@ -200,7 +203,7 @@ impl MasonryInputs {
 
     fn aggregate(&self, kind: BrickKind) -> u8 {
         match kind {
-            BrickKind::Common => self.sand,
+            BrickKind::Common | BrickKind::Paving => self.sand,
             BrickKind::Refractory => self.fired,
         }
     }
@@ -218,7 +221,8 @@ impl Mixer {
         self.order = match self.order {
             MixOrder::Fertilizer => MixOrder::CommonBrick,
             MixOrder::CommonBrick => MixOrder::RefractoryBrick,
-            MixOrder::RefractoryBrick => MixOrder::Fertilizer,
+            MixOrder::RefractoryBrick => MixOrder::PavingBrick,
+            MixOrder::PavingBrick => MixOrder::Fertilizer,
         };
         Ok(self.order)
     }
@@ -233,7 +237,7 @@ impl Mixer {
                 .is_some_and(|kind| kind.aggregate() == item) =>
             {
                 match self.order {
-                    MixOrder::CommonBrick => &mut self.masonry.sand,
+                    MixOrder::CommonBrick | MixOrder::PavingBrick => &mut self.masonry.sand,
                     MixOrder::RefractoryBrick => &mut self.masonry.fired,
                     MixOrder::Fertilizer => unreachable!(),
                 }
@@ -273,8 +277,10 @@ impl Mixer {
             if self.product.is_some() {
                 return Err("请先领取出料");
             }
-            if self.masonry.clay < BrickKind::CLAY_PER_BATCH || self.masonry.aggregate(kind) == 0 {
-                return Err("需要两份筛净黏土与一份骨料");
+            if self.masonry.clay < BrickKind::CLAY_PER_BATCH
+                || self.masonry.aggregate(kind) < kind.aggregate_count()
+            {
+                return Err("当前配方的筛净黏土或骨料不足");
             }
         } else {
             if self.compost == 0 {
@@ -308,8 +314,10 @@ impl Mixer {
         if let Some(kind) = self.order.brick() {
             self.masonry.clay -= BrickKind::CLAY_PER_BATCH;
             match kind {
-                BrickKind::Common => self.masonry.sand -= 1,
-                BrickKind::Refractory => self.masonry.fired -= 1,
+                BrickKind::Common | BrickKind::Paving => {
+                    self.masonry.sand -= kind.aggregate_count()
+                }
+                BrickKind::Refractory => self.masonry.fired -= kind.aggregate_count(),
             }
             self.product = Some(kind.wet_batch());
         } else {
@@ -709,11 +717,16 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
         rated_ticks: MIX_TICKS,
     });
     entries.push(mother);
-    for order in [MixOrder::CommonBrick, MixOrder::RefractoryBrick] {
+    for order in [
+        MixOrder::CommonBrick,
+        MixOrder::RefractoryBrick,
+        MixOrder::PavingBrick,
+    ] {
         let kind = order.brick().expect("masonry order");
         let title = match kind {
             BrickKind::Common => "水力搅拌普通砖泥",
             BrickKind::Refractory => "水力搅拌耐热砖泥",
+            BrickKind::Paving => "水力搅拌铺地砖泥",
         };
         let mut entry = Entry::from_rule(
             Method::Processing,
@@ -728,7 +741,11 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
                     Item::SievedClay,
                     u16::from(BrickKind::CLAY_PER_BATCH),
                 ),
-                Part::one(Role::Input, kind.aggregate(), 1),
+                Part::one(
+                    Role::Input,
+                    kind.aggregate(),
+                    u16::from(kind.aggregate_count()),
+                ),
                 Part::one(Role::Product, Item::BrickMud, kind.wet_batch().count),
             ],
         );

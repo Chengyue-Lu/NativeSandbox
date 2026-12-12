@@ -37,6 +37,7 @@ pub const DRYER_STRUCTURE: MultiblockDefinition<17> = MultiblockDefinition {
 pub enum BrickKind {
     Common,
     Refractory,
+    Paving,
 }
 
 impl BrickKind {
@@ -44,8 +45,15 @@ impl BrickKind {
 
     pub(crate) const fn aggregate(self) -> Item {
         match self {
-            Self::Common => Item::SievedSand,
+            Self::Common | Self::Paving => Item::SievedSand,
             Self::Refractory => Item::FiredBrick,
+        }
+    }
+
+    pub(crate) const fn aggregate_count(self) -> u8 {
+        match self {
+            Self::Common | Self::Refractory => 1,
+            Self::Paving => 2,
         }
     }
 
@@ -57,6 +65,7 @@ impl BrickKind {
         match self {
             Self::Common => "普通",
             Self::Refractory => "耐热",
+            Self::Paving => "铺地",
         }
     }
 }
