@@ -223,7 +223,7 @@ pub(crate) fn guide(entries: &mut Vec<Entry>) {
         "shelter.rs",
         vec![Part::one(Role::Station, Item::FoldingShelter, 1)],
     );
-    portable.note = "预留 4×4 地面与三格净高，四角要有同高的实心支撑。对准前沿中部的地面右键铺开，用斧头整件拆回。";
+    portable.note = "预留 4×4 地面与三格净高，四角要有同高的实心支撑。对准前沿中部的地面按使用键铺开，空手对棚体任一格使用可整件收起。";
     entries.push(portable);
 
     let mut entry = Entry::from_rule(

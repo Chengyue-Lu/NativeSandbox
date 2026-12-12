@@ -4489,32 +4489,9 @@ fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
 
 pub(crate) fn structure_preview_model(blueprint: engine_core::MultiblockBlueprint) -> Vec<Vertex> {
     let mut vertices = Vec::new();
-    if blueprint == engine_core::farmstead::breeding::BREEDING_DESK.blueprint() {
-        return research_table_model(content::BREEDING_TABLE).1.to_vec();
-    }
-    if blueprint == engine_core::farmstead::WATERWHEEL.blueprint() {
-        let origin = [0.0; 3];
-        let layer = crate::materials::face_layer(blueprint.controller_block, 0);
-        waterwheel_geometry(&mut vertices, origin, false);
-        vertices.extend(
-            waterwheel_rotor()
-                .iter()
-                .chain(waterwheel_shaft())
-                .map(|vertex| Vertex {
-                    position: waterwheel_position(vertex.position, origin, false),
-                    layer,
-                    ..*vertex
-                }),
-        );
-        return vertices;
-    }
     let occupied: BTreeSet<_> = blueprint.cells().map(|(at, _)| at).collect();
     for (at, state) in blueprint.cells() {
         let base = at.map(|coordinate| coordinate as f32);
-        if engine_core::shelter::is_part(state) {
-            shelter_geometry(&mut vertices, base, state);
-            continue;
-        }
         if let Some(model) = content::kiln_core(state)
             .map(|(phase, _)| kiln_core_model(phase))
             .or_else(|| {
