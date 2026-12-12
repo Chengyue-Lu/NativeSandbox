@@ -43,6 +43,18 @@ struct Page {
     layer: Option<i32>,
 }
 
+impl Page {
+    fn collapsed(topic: Topic, tab: Tab) -> Self {
+        Self {
+            topic,
+            tab,
+            expanded: None,
+            offset: Some(0.0),
+            layer: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Topic {
     Item(Item),
@@ -198,21 +210,25 @@ impl Lookup {
             Topic::Camp(_) => None,
         };
         Page {
-            topic,
-            tab,
             expanded,
-            offset: Some(0.0),
-            layer: None,
+            ..Page::collapsed(topic, tab)
         }
     }
 
     pub fn open(&mut self, topic: impl Into<Topic>, tab: Tab) {
-        let topic = topic.into();
-        if topic.is_retired() {
+        self.open_page(self.start(topic.into(), tab));
+    }
+
+    pub(crate) fn open_worksite(&mut self, item: Item) {
+        self.open_page(Page::collapsed(item.into(), Tab::Uses));
+    }
+
+    fn open_page(&mut self, next: Page) {
+        if next.topic.is_retired() {
             return;
         }
         if let Some(page) = self.page {
-            if page.topic == topic && page.tab == tab {
+            if page.topic == next.topic && page.tab == next.tab {
                 return;
             }
             if self.history.len() == 32 {
@@ -221,7 +237,7 @@ impl Lookup {
             self.history.push(page);
         }
         self.transfer_feedback = None;
-        self.page = Some(self.start(topic, tab));
+        self.page = Some(next);
     }
 
     pub(crate) fn open_research_result(&mut self, unlock: Unlock) -> bool {
@@ -2505,6 +2521,51 @@ mod tests {
         assert_eq!(lookup.page.unwrap().topic, rack);
         lookup.activate(Action::Back, false);
         assert_eq!(lookup.page.unwrap().topic, fire);
+    }
+
+    #[test]
+    fn opening_a_workbench_keeps_all_recipe_cards_collapsed() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        let at = engine_core::BlockPosition([0; 3]);
+
+        for (item, station) in [
+            (Item::CraftingTable, CraftingStation::Table(at)),
+            (Item::AdvancedWorkbench, CraftingStation::AdvancedTable(at)),
+        ] {
+            let placement = super::super::lookup_placement((984, 748), station);
+            lookup.close();
+            lookup.open_worksite(item);
+
+            let layout = lookup.view(placement, station).unwrap();
+            assert_eq!(lookup.page.unwrap().tab, Tab::Uses);
+            assert!(layout.widgets.iter().all(|widget| {
+                !matches!(widget.action, Some(Action::FillRecipe(_)))
+                    && !matches!(widget.face, Face::Rule(_, true, ..))
+            }));
+
+            let [x, y, w, h] = layout
+                .widgets
+                .iter()
+                .find(|widget| matches!(widget.action, Some(Action::Toggle(_))))
+                .unwrap()
+                .rect;
+            let cursor = PhysicalPosition::new(f64::from(x + w / 2.0), f64::from(y + h / 2.0));
+            assert!(lookup.click(placement, station, cursor, cursor, false));
+            assert!(lookup.page.unwrap().expanded.is_some());
+            assert!(
+                lookup
+                    .view(placement, station)
+                    .unwrap()
+                    .widgets
+                    .iter()
+                    .any(|widget| matches!(widget.face, Face::Rule(_, true, ..)))
+            );
+        }
+
+        lookup.open(Item::StoneAxe, Tab::Obtain);
+        let index = lookup.page.unwrap().expanded.unwrap();
+        assert!(lookup.entries[index].gets(Item::StoneAxe));
     }
 
     #[test]
