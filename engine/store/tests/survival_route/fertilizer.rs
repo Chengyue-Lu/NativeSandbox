@@ -191,4 +191,56 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     assert_eq!(mode.fertilizer_amount(vat), Some(before));
     advance(&mut reopened, 20);
     assert!(reopened.survival().unwrap().fertilizer_amount(vat).unwrap() < before);
+
+    use engine_core::brickwork::BrickKind;
+    for (item, count) in [
+        (Item::SievedClay, 4),
+        (Item::SievedSand, 1),
+        (Item::FiredBrick, 1),
+    ] {
+        reopened.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    for (label, kind, aggregate) in [
+        ("普通砖泥", BrickKind::Common, Item::SievedSand),
+        ("耐热砖泥", BrickKind::Refractory, Item::FiredBrick),
+    ] {
+        let mut snapshot = reopened.snapshot();
+        snapshot.player.crouched = true;
+        reopened = Game::restore(snapshot).unwrap();
+        aim_at(&mut reopened, mixer.0);
+        action(&mut reopened, SurvivalAction::Load(BAG_SIZE - 1), label);
+
+        aim_at(&mut reopened, mixer.0);
+        let clay = slot(&reopened, Item::SievedClay);
+        for _ in 0..2 {
+            action(&mut reopened, SurvivalAction::Load(clay), "已投砖泥原料");
+        }
+        let stock = slot(&reopened, aggregate);
+        action(&mut reopened, SurvivalAction::Load(stock), "已投砖泥原料");
+        action(
+            &mut reopened,
+            SurvivalAction::Load(BAG_SIZE - 1),
+            "已启动砖泥工单",
+        );
+
+        let stored_liquid = reopened.survival().unwrap().fertilizer_amount(vat).unwrap();
+        advance(&mut reopened, 180);
+        aim_at(&mut reopened, mixer.0);
+        action(
+            &mut reopened,
+            SurvivalAction::Load(BAG_SIZE - 1),
+            "已从搅拌机取砖泥",
+        );
+        let mode = reopened.survival().unwrap();
+        assert!(mode.inventory().slots().iter().flatten().any(|stack| {
+            stack.item == Item::BrickMud && stack.count == 4 && stack.brick_kind() == Some(kind)
+        }));
+        assert!(mode.fertilizer_amount(vat).unwrap() <= stored_liquid);
+    }
 }

@@ -355,14 +355,39 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             }
         }
     }
-    if let Some((water, compost, output, running)) = mode.and_then(|mode| mode.mixer_status(at)) {
-        view.text(if running {
-            "肥液工单进行中"
+    if let Some(mixer) = mode.and_then(|mode| mode.mixer_details(at)) {
+        view.text(if mixer.product.is_some() {
+            "空手领取砖泥"
+        } else if mixer.runs() {
+            "搅拌工单进行中"
         } else {
-            "投原肥后空手开工"
+            "投料后空手开工"
         });
         if expanded {
-            view.text(format!("清水 {water}　原肥 {compost}　待排母液 {output}"));
+            view.text(format!(
+                "{}　清水 {}　蹲下空手右键切换",
+                mixer.order.label(),
+                mixer.water
+            ));
+            if let Some((clay, aggregate, count)) = mixer.solid_inputs() {
+                let label = if aggregate == content::Item::SievedSand {
+                    "细砂"
+                } else {
+                    "普通砖"
+                };
+                view.text(format!("筛净黏土 {clay}　{label} {count}"));
+            } else {
+                view.text(format!("原肥 {}　待排母液 {}", mixer.compost, mixer.mother));
+            }
+            if let Some(stack) = mixer.product {
+                view.items([Some(stack)], false);
+            }
+        }
+        if mixer.runs() {
+            view.details.push(InspectionDetail::Progress {
+                label: None,
+                fraction: mixer.fraction(),
+            });
         }
     }
     if let Some(root) = crate::farmstead::mixing::vat_controller(game.world(), at)

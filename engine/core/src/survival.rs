@@ -2956,8 +2956,15 @@ impl Survival {
         Some((bin.scraps(), bin.ready_at.map(|at| at.saturating_sub(now))))
     }
 
+    pub(crate) fn mixer_details(
+        &self,
+        at: BlockPosition,
+    ) -> Option<crate::farmstead::mixing::Mixer> {
+        self.mixing.mixer(at)
+    }
+
     pub fn mixer_status(&self, at: BlockPosition) -> Option<(u16, u8, u16, bool)> {
-        let mixer = self.mixing.mixer(at)?;
+        let mixer = self.mixer_details(at)?;
         Some((mixer.water, mixer.compost, mixer.mother, mixer.runs()))
     }
 
@@ -3508,6 +3515,16 @@ impl Survival {
             _ => None,
         };
         if let Some((slot, kind)) = held {
+            let aim = (kind != HeldUse::Eat)
+                .then(|| aim_player.aim(world, Some(self)))
+                .flatten();
+            let water_equipment = aim
+                .and_then(|hit| world.block(hit.block))
+                .is_some_and(|state| {
+                    state == crate::content::COMPOST_BIN
+                        || crate::farmstead::mixing::mixer_facing(state).is_some()
+                        || crate::farmstead::irrigation::toggled_valve(state).is_some()
+                });
             let result = if kind == HeldUse::Eat {
                 let drink = self.held(slot).is_some_and(|stack| {
                     matches!(
@@ -3575,6 +3592,7 @@ impl Survival {
             } else if kind == HeldUse::Interact
                 && self.crafting.is_stone_age()
                 && self.held(slot).is_none()
+                && !water_equipment
                 && let Some(position) = aim_player.water_target(world, Some(self))
             {
                 if !aim_player.grounded(world) || aim_player.feet_fluid(world).is_some() {
@@ -3589,7 +3607,7 @@ impl Survival {
                         Ok("Water drunk from shore")
                     })
                 }
-            } else if let Some(hit) = aim_player.aim(world, Some(self)) {
+            } else if let Some(hit) = aim {
                 match kind {
                     HeldUse::Place => {
                         return match self.place(slot, hit, player, tick, world, changed) {
@@ -3648,6 +3666,20 @@ impl Survival {
                                 || player.crouched && self.held(slot).is_none()) =>
                     {
                         self.change_press_filter(slot, hit.block, state, world, changed)
+                    }
+                    HeldUse::Interact
+                        if aim_player.crouched
+                            && self.held(slot).is_none()
+                            && world
+                                .block(hit.block)
+                                .and_then(crate::farmstead::mixing::mixer_facing)
+                                .is_some() =>
+                    {
+                        self.mixing
+                            .mixer_mut(hit.block)
+                            .ok_or("搅拌机尚未安装")
+                            .and_then(|mixer| mixer.cycle_order())
+                            .map(|order| order.label())
                     }
                     HeldUse::Interact => {
                         let striker = self
@@ -5458,20 +5490,31 @@ impl Survival {
             });
         }
         if crate::farmstead::mixing::mixer_facing(state).is_some() {
+            use crate::farmstead::mixing::MixOrder;
             let held = self.held(slot);
             let mixer = self.mixing.mixer_mut(hit.block).ok_or("搅拌机尚未安装")?;
-            if held.is_some_and(|stack| stack.item == Item::RawCompost)
-                && mixer.compost < crate::farmstead::mixing::COMPOST_RESERVE
-            {
-                mixer.compost += 1;
+            if let Some(stack) = held {
+                mixer.load(stack.item)?;
                 Stack::take_from(self.held_mut(slot), 1);
-                return Ok("已向搅拌机投原肥");
+                return Ok(if stack.item == Item::RawCompost {
+                    "已向搅拌机投原肥"
+                } else {
+                    "已投砖泥原料"
+                });
             }
-            if held.is_none() {
-                mixer.start()?;
-                return Ok("已启动肥液工单");
+            if let Some(stack) = mixer.product {
+                let remaining = self.inventory.deposit(stack);
+                if remaining == stack.count {
+                    return Err("背包没有空间取砖泥");
+                }
+                mixer.product = (remaining != 0).then(|| stack.with_count(remaining));
+                return Ok("已从搅拌机取砖泥");
             }
-            return Err("放入原肥并空手开工");
+            mixer.start()?;
+            return Ok(match mixer.order {
+                MixOrder::Fertilizer => "已启动肥液工单",
+                MixOrder::CommonBrick | MixOrder::RefractoryBrick => "已启动砖泥工单",
+            });
         }
         if crate::farmstead::heat::is_heater(state) {
             use crate::{

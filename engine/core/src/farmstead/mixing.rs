@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BlockEdit, BlockPosition, BlockState, DenseSection, HorizontalFacing, MultiblockDefinition,
     MultiblockPort, World,
+    brickwork::BrickKind,
     content::{
         COMPOST_BIN, FERTILIZER_VAT, FERTILIZER_VAT_LAST, Item, Stack, WATER_MIXER,
         WATER_MIXER_WEST,
@@ -21,7 +22,8 @@ pub(crate) const VAT_CAPACITY: u16 = 400;
 pub(crate) const LIQUID_UNIT: u16 = 100;
 pub(crate) const FULL_DOSE: u16 = 6 * LIQUID_UNIT;
 const VALVE_RATIOS: [u8; 4] = [0, 5, 10, 20];
-pub(crate) const COMPOST_RESERVE: u8 = 4;
+const INPUT_RESERVE: u8 = 4;
+const CLAY_RESERVE: u8 = INPUT_RESERVE * BrickKind::CLAY_PER_BATCH;
 
 pub static VAT: MultiblockDefinition<7> = MultiblockDefinition {
     id: "sandbox:fertilizer_vat",
@@ -134,6 +136,37 @@ fn compost_input(item: Item) -> bool {
     COMPOSTABLES.contains(&item)
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MixOrder {
+    #[default]
+    Fertilizer,
+    CommonBrick,
+    RefractoryBrick,
+}
+
+impl MixOrder {
+    fn is_fertilizer(&self) -> bool {
+        *self == Self::Fertilizer
+    }
+
+    fn brick(self) -> Option<BrickKind> {
+        match self {
+            Self::Fertilizer => None,
+            Self::CommonBrick => Some(BrickKind::Common),
+            Self::RefractoryBrick => Some(BrickKind::Refractory),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fertilizer => "母液",
+            Self::CommonBrick => "普通砖泥",
+            Self::RefractoryBrick => "耐热砖泥",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub(crate) struct Mixer {
     pub at: BlockPosition,
@@ -142,6 +175,32 @@ pub(crate) struct Mixer {
     pub mother: u16,
     progress: u16,
     active: bool,
+    #[serde(default, skip_serializing_if = "MixOrder::is_fertilizer")]
+    pub order: MixOrder,
+    #[serde(default, skip_serializing_if = "MasonryInputs::empty")]
+    masonry: MasonryInputs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<Stack>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+struct MasonryInputs {
+    clay: u8,
+    sand: u8,
+    fired: u8,
+}
+
+impl MasonryInputs {
+    fn empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn aggregate(&self, kind: BrickKind) -> u8 {
+        match kind {
+            BrickKind::Common => self.sand,
+            BrickKind::Refractory => self.fired,
+        }
+    }
 }
 
 impl Mixer {
@@ -149,41 +208,113 @@ impl Mixer {
         self.active
     }
 
+    pub(crate) fn cycle_order(&mut self) -> Result<MixOrder, &'static str> {
+        if self.active {
+            return Err("搅拌工单完成后才能切换");
+        }
+        self.order = match self.order {
+            MixOrder::Fertilizer => MixOrder::CommonBrick,
+            MixOrder::CommonBrick => MixOrder::RefractoryBrick,
+            MixOrder::RefractoryBrick => MixOrder::Fertilizer,
+        };
+        Ok(self.order)
+    }
+
+    pub(crate) fn load(&mut self, item: Item) -> Result<(), &'static str> {
+        let stock = match item {
+            Item::RawCompost if self.order.is_fertilizer() => &mut self.compost,
+            Item::SievedClay if self.order.brick().is_some() => &mut self.masonry.clay,
+            item if self
+                .order
+                .brick()
+                .is_some_and(|kind| kind.aggregate() == item) =>
+            {
+                match self.order {
+                    MixOrder::CommonBrick => &mut self.masonry.sand,
+                    MixOrder::RefractoryBrick => &mut self.masonry.fired,
+                    MixOrder::Fertilizer => unreachable!(),
+                }
+            }
+            _ => return Err("此物品与当前搅拌工单不符"),
+        };
+        let capacity = if item == Item::SievedClay {
+            CLAY_RESERVE
+        } else {
+            INPUT_RESERVE
+        };
+        if *stock == capacity {
+            return Err("该格已装满");
+        }
+        *stock += 1;
+        Ok(())
+    }
+
+    pub(crate) fn solid_inputs(self) -> Option<(u8, Item, u8)> {
+        let kind = self.order.brick()?;
+        Some((
+            self.masonry.clay,
+            kind.aggregate(),
+            self.masonry.aggregate(kind),
+        ))
+    }
+
+    pub(crate) fn fraction(self) -> f32 {
+        f32::from(self.progress) / f32::from(MIX_TICKS * u16::from(RATED_WHEEL_FLOW))
+    }
+
+    fn ready(self) -> Result<(), &'static str> {
+        if self.water < MIX_WATER {
+            return Err("搅拌机缺清水");
+        }
+        if let Some(kind) = self.order.brick() {
+            if self.product.is_some() {
+                return Err("请先领取出料");
+            }
+            if self.masonry.clay < BrickKind::CLAY_PER_BATCH || self.masonry.aggregate(kind) == 0 {
+                return Err("需要两份筛净黏土与一份骨料");
+            }
+        } else {
+            if self.compost == 0 {
+                return Err("先放一份原肥");
+            }
+            if MIX_CAPACITY - self.mother < MIX_WATER {
+                return Err("先把成品肥液接入木缸");
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn start(&mut self) -> Result<(), &'static str> {
         if self.active {
             return Err("搅拌机已有工单");
         }
-        if self.compost == 0 {
-            return Err("先放一份原肥");
-        }
-        if self.water < MIX_WATER {
-            return Err("搅拌机缺清水");
-        }
-        if MIX_CAPACITY - self.mother < MIX_WATER {
-            return Err("先把成品肥液接入木缸");
-        }
+        self.ready()?;
         self.active = true;
         Ok(())
     }
 
-    fn advance(&mut self, power: u8) -> bool {
-        if !self.active
-            || self.water < MIX_WATER
-            || self.compost == 0
-            || MIX_CAPACITY - self.mother < MIX_WATER
-        {
-            return false;
+    fn advance(&mut self, power: u8) {
+        if !self.active || self.ready().is_err() {
+            return;
         }
         self.progress += u16::from(power);
         if self.progress < MIX_TICKS * u16::from(RATED_WHEEL_FLOW) {
-            return false;
+            return;
         }
         self.water -= MIX_WATER;
-        self.compost -= 1;
-        self.mother += MIX_WATER;
+        if let Some(kind) = self.order.brick() {
+            self.masonry.clay -= BrickKind::CLAY_PER_BATCH;
+            match kind {
+                BrickKind::Common => self.masonry.sand -= 1,
+                BrickKind::Refractory => self.masonry.fired -= 1,
+            }
+            self.product = Some(kind.wet_batch());
+        } else {
+            self.compost -= 1;
+            self.mother += MIX_WATER;
+        }
         self.progress = 0;
         self.active = false;
-        true
     }
 }
 
@@ -249,6 +380,9 @@ impl Mixing {
                         mother: 0,
                         progress: 0,
                         active: false,
+                        order: MixOrder::default(),
+                        masonry: MasonryInputs::default(),
+                        product: None,
                     },
                 );
             }
@@ -409,7 +543,16 @@ impl Mixing {
                 world
                     .block(mixer.at)
                     .is_none_or(|state| mixer_facing(state).is_some())
-                    && mixer.compost <= COMPOST_RESERVE
+                    && mixer.compost <= INPUT_RESERVE
+                    && mixer.masonry.clay <= CLAY_RESERVE
+                    && mixer.masonry.sand <= INPUT_RESERVE
+                    && mixer.masonry.fired <= INPUT_RESERVE
+                    && mixer.product.is_none_or(|stack| {
+                        stack.item == Item::BrickMud
+                            && stack.count <= u16::from(crate::brickwork::MOLD_SIZE)
+                            && stack.valid()
+                    })
+                    && (!mixer.active || mixer.ready().is_ok())
                     && mixer.water <= MIX_CAPACITY
                     && mixer.mother <= MIX_CAPACITY
                     && mixer.progress < MIX_TICKS * u16::from(RATED_WHEEL_FLOW)
@@ -469,8 +612,16 @@ impl Mixing {
         }
         if let Ok(index) = self.mixers.binary_search_by_key(&at, |stock| stock.at) {
             let stock = self.mixers.remove(index);
-            if stock.compost > 0 {
-                saved.push(Stack::new(Item::RawCompost, u16::from(stock.compost)));
+            saved.extend(stock.product);
+            for (item, count) in [
+                (Item::RawCompost, stock.compost),
+                (Item::SievedClay, stock.masonry.clay),
+                (Item::SievedSand, stock.masonry.sand),
+                (Item::FiredBrick, stock.masonry.fired),
+            ] {
+                if count != 0 {
+                    saved.push(Stack::new(item, u16::from(count)));
+                }
             }
         }
         if let Ok(index) = self.vats.binary_search_by_key(&at, |stock| stock.at) {
@@ -555,6 +706,33 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
         rated_ticks: MIX_TICKS,
     });
     entries.push(mother);
+    for order in [MixOrder::CommonBrick, MixOrder::RefractoryBrick] {
+        let kind = order.brick().expect("masonry order");
+        let title = match kind {
+            BrickKind::Common => "水力搅拌普通砖泥",
+            BrickKind::Refractory => "水力搅拌耐热砖泥",
+        };
+        let mut entry = Entry::from_rule(
+            Method::Processing,
+            title,
+            "farmstead/mixing.rs",
+            vec![
+                Part::one(Role::Station, Item::WaterMixer, 1),
+                Part::one(Role::Station, Item::WoodenWaterwheel, 1),
+                Part::one(Role::Station, Item::ShortAxle, 1),
+                Part::one(
+                    Role::Input,
+                    Item::SievedClay,
+                    u16::from(BrickKind::CLAY_PER_BATCH),
+                ),
+                Part::one(Role::Input, kind.aggregate(), 1),
+                Part::one(Role::Product, Item::BrickMud, kind.wet_batch().count),
+            ],
+        );
+        entry.ticks = Some(MIX_TICKS);
+        entry.note = "空手蹲下右键选择砖泥，投入固体材料和十份管路清水，接通短轴后空手开工。完成后空手取砖泥装模。";
+        entries.push(entry);
+    }
     let mut tank = Entry::from_rule(
         Method::Processing,
         "安装肥液木缸",

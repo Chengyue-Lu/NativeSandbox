@@ -289,6 +289,10 @@ fn zero_drive(remainder: &u8) -> bool {
     *remainder == 0
 }
 
+const BRICK_CLAY: [crate::guide::Ingredient; crate::brickwork::BrickKind::CLAY_PER_BATCH as usize] =
+    [crate::guide::Ingredient::One(Item::SievedClay);
+        crate::brickwork::BrickKind::CLAY_PER_BATCH as usize];
+
 const HAND_THRESH_TICKS: u16 = 100;
 const POWERED_THRESH_TICKS: u16 = 40;
 
@@ -983,22 +987,22 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
         },
         ShapelessRecipe {
             ingredients: &[
-                One(SievedClay),
-                One(SievedClay),
-                One(SievedSand),
+                BRICK_CLAY[0],
+                BRICK_CLAY[1],
+                One(crate::brickwork::BrickKind::Common.aggregate()),
                 WOODEN_WATER_CUP,
             ],
-            output: Stack::brick_mud(crate::brickwork::BrickKind::Common, 4),
+            output: crate::brickwork::BrickKind::Common.wet_batch(),
         },
         ShapelessRecipe {
             ingredients: &[
-                One(SievedClay),
-                One(SievedClay),
-                One(FiredBrick),
+                BRICK_CLAY[0],
+                BRICK_CLAY[1],
+                One(crate::brickwork::BrickKind::Refractory.aggregate()),
                 One(StoneHammer),
                 WOODEN_WATER_CUP,
             ],
-            output: Stack::brick_mud(crate::brickwork::BrickKind::Refractory, 4),
+            output: crate::brickwork::BrickKind::Refractory.wet_batch(),
         },
         ShapelessRecipe {
             ingredients: &[One(Leather), One(Leather), One(GrassCord)],

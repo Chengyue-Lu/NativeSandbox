@@ -40,6 +40,19 @@ pub enum BrickKind {
 }
 
 impl BrickKind {
+    pub(crate) const CLAY_PER_BATCH: u8 = 2;
+
+    pub(crate) const fn aggregate(self) -> Item {
+        match self {
+            Self::Common => Item::SievedSand,
+            Self::Refractory => Item::FiredBrick,
+        }
+    }
+
+    pub(crate) const fn wet_batch(self) -> Stack {
+        Stack::brick_mud(self, MOLD_SIZE as u16)
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Common => "普通",
