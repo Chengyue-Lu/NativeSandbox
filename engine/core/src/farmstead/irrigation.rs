@@ -1369,7 +1369,10 @@ mod tests {
 
     #[test]
     fn dam_flow_turns_an_axle_and_reaches_a_lower_plot_as_tailwater() {
-        use crate::content::{PLANKS, SHORT_AXLE, WATER_MILL};
+        use crate::{
+            content::{SHORT_AXLE, WATER_MILL},
+            farmstead::dam::DAM,
+        };
         let mut world = level_world();
         let at = BlockPosition([6, 5, 3]);
         let dam = Dam {
@@ -1392,7 +1395,7 @@ mod tests {
         for dx in -1..=1 {
             edits.push(BlockEdit {
                 position: at.checked_offset([dx, 2, 0]).unwrap(),
-                state: PLANKS,
+                state: DAM.shell_block,
             });
         }
         edits.extend([
