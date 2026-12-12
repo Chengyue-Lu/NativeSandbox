@@ -85,6 +85,7 @@ pub enum Outcome {
     SeedBagOpened(std::num::NonZeroU64),
     MealBoxOpened(std::num::NonZeroU64),
     GrainSackOpened(std::num::NonZeroU64),
+    CottonBackpackOpened(std::num::NonZeroU64),
     Control(Result<&'static str, &'static str>),
     BinLids { open: bool, changed: usize },
 }
@@ -985,16 +986,30 @@ impl Game {
                 STREAM_LOADS_PER_TICK,
             );
         }
+        let load = self
+            .survival
+            .as_ref()
+            .map(Survival::carry_load)
+            .unwrap_or_default();
         let movement = if self
             .survival
             .as_ref()
             .is_none_or(|mode| mode.is_alive() && mode.sleep_session().is_none())
         {
             motion.sprint &= self.survival.as_ref().is_none_or(Survival::can_sprint);
-            let scales = self
+            let mut scales = self
                 .survival
                 .as_ref()
                 .map_or([1.0; 2], Survival::movement_scales);
+            scales[0] *= load.speed_factor();
+            if load.over_limit() {
+                motion.forward = 0.0;
+                motion.right = 0.0;
+                motion.sprint = false;
+                motion.jump = false;
+                motion.sneak &= self.player.feet_fluid(&self.world).is_none();
+                self.player.horizontal_motion = [0.0; 2];
+            }
             if scales == [1.0; 2] {
                 self.player.advance(motion, &self.world)
             } else {
@@ -1010,7 +1025,7 @@ impl Game {
             .survival
             .as_mut()
             .map_or_else(Default::default, |survival| {
-                survival.exert_movement(aim_player, self.player, &movement, &self.world);
+                survival.exert_movement(aim_player, self.player, &movement, &self.world, load);
                 fall_damage = survival.after_motion(before[1], self.player, &self.world);
                 survival.tick_world_rules(
                     self.tick,

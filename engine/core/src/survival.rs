@@ -52,6 +52,10 @@ use crate::{
     wildlife::{FeedResult, GatePenInspection, PenStatus, Wildlife},
 };
 
+mod carrying;
+pub use carrying::CarryLoad;
+pub(crate) use carrying::backpack_guide;
+
 #[cfg(test)]
 const GROW_TICKS: u16 = CropKind::Wheat.grow_ticks();
 const SAPLING_CHECK_TICKS: u64 = 20;
@@ -106,6 +110,7 @@ pub enum SurvivalAction {
     OpenSeedBag(usize),
     OpenMealBox(usize),
     OpenGrainSack(usize),
+    OpenCottonBackpack(InventorySlot),
     PackWoodenCart(u64),
     UseWoodenCart {
         id: u64,
@@ -906,6 +911,8 @@ struct PortableStores {
     meals: BTreeMap<NonZeroU64, [Option<Stack>; 1]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     grain: BTreeMap<NonZeroU64, [Option<Stack>; crate::grain_sack::SLOTS]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    backpacks: BTreeMap<NonZeroU64, [Option<Stack>; 9]>,
 }
 
 impl PortableStores {
@@ -916,6 +923,7 @@ impl PortableStores {
             && self.contents.is_empty()
             && self.meals.is_empty()
             && self.grain.is_empty()
+            && self.backpacks.is_empty()
     }
 
     fn slots(&self, id: NonZeroU64) -> &[Option<Stack>; SEED_BAG_SLOTS] {
@@ -923,7 +931,20 @@ impl PortableStores {
     }
 
     fn valid(&self, food: &crate::food_freshness::FoodBook) -> bool {
-        self.grain.iter().all(|(id, slots)| {
+        self.backpacks.iter().all(|(id, slots)| {
+            id.get() <= self.sequence
+                && !self.contents.contains_key(id)
+                && !self.meals.contains_key(id)
+                && !self.grain.contains_key(id)
+                && slots.iter().flatten().all(|stack| {
+                    stack.valid()
+                        && food.valid(*stack)
+                        && CraftingStation::CottonBackpack(*id).accepts_storage(stack.item)
+                        && stack
+                            .storage_id()
+                            .is_none_or(|inner| inner != *id && inner.get() <= self.sequence)
+                })
+        }) && self.grain.iter().all(|(id, slots)| {
             id.get() <= self.sequence
                 && !self.contents.contains_key(id)
                 && !self.meals.contains_key(id)
@@ -1055,6 +1076,8 @@ pub struct Survival {
     #[serde(default, rename = "walked", skip_serializing_if = "Option::is_none")]
     legacy_walked: Option<u8>,
     #[serde(default)]
+    movement_fraction: u16,
+    #[serde(default)]
     smelter_module: Option<SmelterModule>,
     #[serde(flatten)]
     rules: WorldRules,
@@ -1141,6 +1164,7 @@ impl Survival {
             saturation: FoodPoints::whole(5),
             nutrition: Nutrition::default(),
             legacy_walked: None,
+            movement_fraction: 0,
             smelter_module: None,
             rules: WorldRules::default(),
             irrigation: Default::default(),
@@ -3035,13 +3059,18 @@ impl Survival {
         &self.inventory
     }
 
-    fn open_portable(&mut self, slot: usize, item: Item) -> Result<NonZeroU64, &'static str> {
-        let stack = self
-            .inventory
-            .slot_mut(slot)
-            .and_then(Option::as_mut)
-            .filter(|stack| stack.item == item)
-            .ok_or("手持容器已离开该物品格")?;
+    fn open_portable(
+        &mut self,
+        slot: InventorySlot,
+        item: Item,
+    ) -> Result<NonZeroU64, &'static str> {
+        let stack = match slot {
+            InventorySlot::Bag(i) => self.inventory.slot_mut(i).and_then(Option::as_mut),
+            InventorySlot::Backpack => self.crafting.backpack_mut(),
+            _ => None,
+        }
+        .filter(|stack| stack.item == item)
+        .ok_or("手持容器已离开该物品格")?;
         if let Some(id) = stack.storage_id() {
             return (id.get() <= self.portable_stores.sequence)
                 .then_some(id)
@@ -3065,7 +3094,11 @@ impl Survival {
                 .slots()
                 .iter()
                 .copied()
-                .chain([self.crafting.cursor(), self.crafting.offhand()])
+                .chain([
+                    self.crafting.cursor(),
+                    self.crafting.offhand(),
+                    self.crafting.backpack(),
+                ])
                 .flatten()
                 .any(|stack| stack.item == item && stack.storage_id() == Some(id))
     }
@@ -3177,6 +3210,9 @@ impl Survival {
         }
         if let CraftingStation::MealBox(id) = station {
             return self.meal_box_slots(id).map(|slots| slots.as_slice());
+        }
+        if let CraftingStation::CottonBackpack(id) = station {
+            return self.backpack_slots(id).map(|slots| slots.as_slice());
         }
         if let CraftingStation::GrainSack(id) = station {
             return self.grain_sack_slots(id).map(|slots| slots.as_slice());
@@ -3490,6 +3526,12 @@ impl Survival {
                         .meals
                         .values()
                         .filter_map(|slots| slots[0]),
+                )
+                .chain(
+                    self.portable_stores
+                        .backpacks
+                        .values()
+                        .flat_map(|slots| slots.iter().flatten().copied()),
                 )
                 .chain(
                     self.portable_stores
@@ -4184,6 +4226,7 @@ impl Survival {
             && self.crafting.valid()
             && self.crafting.freshness_valid(&self.inventory.food)
             && self.portable_stores.valid(&self.inventory.food)
+            && self.movement_fraction < 1000
             && self.carts.valid()
             && self
                 .carts
@@ -4414,8 +4457,15 @@ impl Survival {
         if !self.is_alive() && !matches!(action, SurvivalAction::CloseChest(_)) {
             return (Outcome::SurvivalMessage("Respawn before acting"), None);
         }
+        if let SurvivalAction::OpenCottonBackpack(slot) = action {
+            let outcome = match self.open_portable(slot, Item::CottonBackpack) {
+                Ok(id) => Outcome::CottonBackpackOpened(id),
+                Err(label) => Outcome::SurvivalMessage(label),
+            };
+            return (outcome, None);
+        }
         if let SurvivalAction::OpenSeedBag(slot) = action {
-            let outcome = match self.open_portable(slot, Item::SeedBag) {
+            let outcome = match self.open_portable(InventorySlot::Bag(slot), Item::SeedBag) {
                 Ok(id) => Outcome::SeedBagOpened(id),
                 Err(label) => Outcome::SurvivalMessage(label),
             };
@@ -4435,14 +4485,14 @@ impl Survival {
             return (outcome, None);
         }
         if let SurvivalAction::OpenMealBox(slot) = action {
-            let outcome = match self.open_portable(slot, Item::MealBox) {
+            let outcome = match self.open_portable(InventorySlot::Bag(slot), Item::MealBox) {
                 Ok(id) => Outcome::MealBoxOpened(id),
                 Err(label) => Outcome::SurvivalMessage(label),
             };
             return (outcome, None);
         }
         if let SurvivalAction::OpenGrainSack(slot) = action {
-            let outcome = match self.open_portable(slot, Item::GrainSack) {
+            let outcome = match self.open_portable(InventorySlot::Bag(slot), Item::GrainSack) {
                 Ok(id) => Outcome::GrainSackOpened(id),
                 Err(label) => Outcome::SurvivalMessage(label),
             };
@@ -4842,6 +4892,8 @@ impl Survival {
                     self.seed_bag_action(id, action)
                 } else if let CraftingStation::MealBox(id) = station {
                     self.meal_box_action(id, action)
+                } else if let CraftingStation::CottonBackpack(id) = station {
+                    self.backpack_action(id, action)
                 } else if let CraftingStation::GrainSack(id) = station {
                     self.grain_sack_action(id, action)
                 } else if let CraftingStation::WoodenCart(id) = station {
@@ -9062,22 +9114,39 @@ impl Survival {
         player: Player,
         movement: &Movement,
         world: &World<DenseSection>,
+        load: CarryLoad,
     ) {
         if !self.is_alive() {
             return;
         }
         let [dx, dy, dz] = std::array::from_fn(|axis| player.feet[axis] - previous.feet[axis]);
         let horizontal = dx.hypot(dz);
-        let centimeters = |distance: f32| (distance * 100.0).round() as u32;
-        // One unit is 0.0001 exhaustion, the vanilla cost of swimming one centimeter.
-        let travel = if player.swimming || player.submerged(world) {
-            centimeters(horizontal.hypot(dy))
+        // A cost unit is the original swimming cost per centimetre. Dry walking
+        // only incurs the extra load cost, using the same rate as wading.
+        let (distance, rate) = if player.swimming || player.submerged(world) {
+            (horizontal.hypot(dy), 1)
         } else if player.feet_fluid(world) == Some(FluidKind::Water) {
-            centimeters(horizontal)
-        } else if movement.sprinting && player.vertical_speed == 0.0 && player.grounded(world) {
-            10 * centimeters(horizontal)
+            (horizontal, 1)
+        } else if player.vertical_speed == 0.0 && player.grounded(world) {
+            (horizontal, if movement.sprinting { 10 } else { 0 })
         } else {
+            (0.0, 0)
+        };
+        let travel = if load.over_limit() {
             0
+        } else if load.points() <= CarryLoad::NORMAL {
+            (distance * 100.0).round() as u32 * rate
+        } else {
+            let factor = load.exertion_factor();
+            let per_cm = if rate == 0 {
+                factor - 1.0
+            } else {
+                factor * rate as f32
+            };
+            let units =
+                (distance * 100_000.0 * per_cm).round() as u32 + u32::from(self.movement_fraction);
+            self.movement_fraction = (units % 1000) as u16;
+            units / 1000
         };
         let jump = if movement.jumped {
             EXHAUSTION_POINT / if movement.sprinting { 5 } else { 20 }
@@ -9764,10 +9833,8 @@ impl Survival {
         let alive = self.is_alive();
         let hotbar_before: [_; 9] = std::array::from_fn(|slot| self.inventory.held(slot));
         let stone_age = self.crafting.is_stone_age();
+        let mut carried = (stone_age && !self.drops.is_empty()).then(|| self.carry_load());
         let progress = &mut self.stone_age_progress;
-        let bags = &mut self.portable_stores.contents;
-        let meals = &mut self.portable_stores.meals;
-        let grain = &mut self.portable_stores.grain;
         self.drops.retain_mut(|drop| {
             drop.landing_from = None;
             if drop.stack.count == 0 {
@@ -9775,11 +9842,7 @@ impl Survival {
             }
             drop.age += 1;
             if drop.age >= DROP_LIFETIME {
-                if let Some(id) = drop.stack.storage_id() {
-                    bags.remove(&id);
-                    meals.remove(&id);
-                    grain.remove(&id);
-                }
+                self.portable_stores.discard(drop.stack);
                 activity.drops_expired += 1;
                 return false;
             }
@@ -9813,18 +9876,24 @@ impl Survival {
                 .block(drop.position)
                 .is_some_and(|state| state == FIRE || FluidKind::at(state) == Some(FluidKind::Lava))
             {
-                if let Some(id) = drop.stack.storage_id() {
-                    bags.remove(&id);
-                    meals.remove(&id);
-                    grain.remove(&id);
-                }
+                self.portable_stores.discard(drop.stack);
                 activity.drops_burned += 1;
                 return false;
             }
             if alive && drop.lockout == 0 && player.reaches_drop(drop.center()) {
                 let original = drop.stack;
-                let left = self.inventory.deposit(original);
-                let picked_up = original.count - left;
+                let load = self.portable_stores.load(original.single(), false);
+                let offered = carried.map_or(original.count, |current| {
+                    current.pickup_count(original.count, load)
+                });
+                if offered == 0 {
+                    return true;
+                }
+                let left = self.inventory.deposit(original.with_count(offered));
+                let picked_up = offered - left;
+                if let Some(current) = &mut carried {
+                    current.add(load, picked_up);
+                }
                 drop.stack = original.food_suffix(picked_up);
                 if picked_up != 0 {
                     if stone_age {
@@ -11632,7 +11701,7 @@ mod tests {
         after.feet[0] += 1.0;
         let mut mode = Survival::new(0);
         let exert = |mode: &mut Survival, motion: &Movement, world: &World<DenseSection>| {
-            mode.exert_movement(before, after, motion, world);
+            mode.exert_movement(before, after, motion, world, CarryLoad::default());
             mode.vitals
                 .tick_food(&mut mode.food, &mut mode.saturation, false, false);
         };

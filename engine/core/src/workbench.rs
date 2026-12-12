@@ -36,6 +36,7 @@ pub enum CraftingStation {
     SeedBag(NonZeroU64),
     MealBox(NonZeroU64),
     GrainSack(NonZeroU64),
+    CottonBackpack(NonZeroU64),
     WoodenCart(u64),
     Furnace(BlockPosition),
     Kiln(BlockPosition),
@@ -108,9 +109,11 @@ impl CraftingStation {
     pub fn storage_rows(self) -> usize {
         match self {
             Self::Chest(_) | Self::LargeGrainJar(_) => 3,
-            Self::WoodenBox(_) | Self::KitchenDrawer(_) | Self::MealBox(_) | Self::GrainSack(_) => {
-                1
-            }
+            Self::WoodenBox(_)
+            | Self::KitchenDrawer(_)
+            | Self::MealBox(_)
+            | Self::GrainSack(_)
+            | Self::CottonBackpack(_) => 1,
             Self::GrainCabinet(_) | Self::CellarShelf(_) => 2,
             Self::WoodenCart(_) => crate::cart::CART_SLOTS / 9,
             Self::SeedBag(_) => SEED_BAG_ROWS,
@@ -139,6 +142,7 @@ impl CraftingStation {
             Self::SeedBag(_) => item == Item::Seeds,
             Self::MealBox(_) => crate::meal_box::accepts(item),
             Self::GrainSack(_) => crate::grain_sack::accepts(item),
+            Self::CottonBackpack(_) => item != Item::CottonBackpack,
             Self::KitchenDrawer(_) => crate::kitchen::stores(item),
             Self::CellarShelf(_) => crate::cellar::stores(item),
             Self::LargeGrainJar(_) => matches!(
@@ -166,6 +170,7 @@ impl CraftingStation {
             Self::SeedBag(_) => "种子袋只能装种子",
             Self::MealBox(_) => "餐盒只能装已做好的食物",
             Self::GrainSack(_) => "粮袋可装干谷、干豆、干粉和干秆",
+            Self::CottonBackpack(_) => "棉布背包不能装入另一个棉布背包",
             Self::GrainCabinet(_) => "储粮柜可存种子和农产",
             Self::LargeGrainJar(_) => "大罐可存种批、干谷、豆和粗粉",
             Self::KitchenDrawer(_) => "厨台抽屉可存食材和器具",
@@ -212,6 +217,7 @@ impl CraftingStation {
             | Self::SeedBag(_)
             | Self::MealBox(_)
             | Self::GrainSack(_)
+            | Self::CottonBackpack(_)
             | Self::WoodenCart(_) => 0,
         }
     }
@@ -227,6 +233,7 @@ pub enum InventorySlot {
     Chest(usize),
     Furnace(usize),
     Equipment(usize),
+    Backpack,
     Offhand,
     Result,
 }
@@ -259,6 +266,8 @@ pub struct CraftingInventory {
     cursor: Option<Stack>,
     #[serde(default)]
     equipment: [Option<Stack>; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backpack: Option<Stack>,
     #[serde(default)]
     offhand: Option<Stack>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -385,6 +394,7 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::FarmTable => 120, // Duration of an order saved before retirement.
         Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox | Item::AdvancedWorkbench => 80,
         Item::Seeds | Item::SeedBag => 40,
+        Item::CottonBackpack => 120,
         Item::Cup | Item::Bowl => 80,
         Item::WetAdobe | Item::WetBrick | Item::BrickMud => 80,
         Item::BrickMold | Item::FineFlour | Item::SeedWinnower => 120,
@@ -1335,6 +1345,17 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: Stack::new(GrainSack, 1),
         },
         ShapelessRecipe {
+            ingredients: &[
+                One(CottonCloth),
+                One(CottonCloth),
+                One(CottonCloth),
+                One(CottonThread),
+                One(LeatherStrip),
+                One(LeatherStrip),
+            ],
+            output: Stack::new(CottonBackpack, 1),
+        },
+        ShapelessRecipe {
             ingredients: &[One(Strawberry), One(RawSugar)],
             output: Stack::new(SugaredStrawberries, 1),
         },
@@ -2201,6 +2222,14 @@ impl CraftingInventory {
     pub fn equipment(&self) -> &[Option<Stack>; 4] {
         &self.equipment
     }
+    pub fn backpack(&self) -> Option<Stack> {
+        self.backpack
+    }
+
+    pub(crate) fn backpack_mut(&mut self) -> Option<&mut Stack> {
+        self.backpack.as_mut()
+    }
+
     pub fn offhand(&self) -> Option<Stack> {
         self.offhand
     }
@@ -2213,6 +2242,7 @@ impl CraftingInventory {
         self.cursor.is_none()
             && self.grid.iter().all(Option::is_none)
             && self.equipment.iter().all(Option::is_none)
+            && self.backpack.is_none()
             && self.offhand.is_none()
     }
 
@@ -2251,6 +2281,9 @@ impl CraftingInventory {
             .chain([self.cursor, self.offhand])
             .flatten()
             .all(Stack::valid)
+            && self
+                .backpack
+                .is_none_or(|stack| stack.valid() && stack.item == Item::CottonBackpack)
             && self.equipment.iter().enumerate().all(|(i, entry)| {
                 entry.is_none_or(|s| s.valid() && s.item.equipment_slot() == Some(i))
             })
@@ -2280,7 +2313,7 @@ impl CraftingInventory {
     pub(crate) fn take_all(&mut self) -> impl Iterator<Item = Stack> + use<> {
         let stored = std::mem::take(self);
         self.stone_age = stored.stone_age;
-        [stored.cursor, stored.offhand]
+        [stored.cursor, stored.offhand, stored.backpack]
             .into_iter()
             .chain(stored.grid)
             .chain(stored.equipment)
@@ -2534,6 +2567,7 @@ impl CraftingInventory {
                 self.grid.get(i).copied().flatten()
             }
             InventorySlot::Offhand if station == CraftingStation::Player => self.offhand,
+            InventorySlot::Backpack if station == CraftingStation::Player => self.backpack,
             InventorySlot::Equipment(i) if station == CraftingStation::Player => {
                 self.equipment.get(i).copied().flatten()
             }
@@ -2557,6 +2591,7 @@ impl CraftingInventory {
             )
             .chain((0..if personal { 4 } else { 0 }).map(InventorySlot::Equipment))
             .chain(personal.then_some(InventorySlot::Offhand))
+            .chain(personal.then_some(InventorySlot::Backpack))
     }
 
     pub(crate) fn drag_preview(
@@ -2850,6 +2885,13 @@ impl CraftingInventory {
                         let left = bag.food.deposit_limited(target, stack, storage, capacity);
                         bag.take(i, stack.count - left);
                     }
+                } else if station == CraftingStation::Player
+                    && self.backpack.is_none()
+                    && bag
+                        .held(i)
+                        .is_some_and(|stack| stack.item == Item::CottonBackpack)
+                {
+                    self.backpack = bag.slot_mut(i).unwrap().take();
                 } else if let Some(gear) = bag.held(i).and_then(|s| s.item.equipment_slot())
                     && self.equipment[gear].is_none()
                 {
@@ -2872,6 +2914,9 @@ impl CraftingInventory {
                 return_to_bag(entry, bag);
             }
             SlotAction::Quick(InventorySlot::Offhand) => return_to_bag(&mut self.offhand, bag),
+            SlotAction::Quick(InventorySlot::Backpack) if station == CraftingStation::Player => {
+                return_to_bag(&mut self.backpack, bag);
+            }
             SlotAction::Quick(InventorySlot::Grid(i)) if station.has_grid_slot(i) => {
                 return_to_bag(&mut self.grid[i], bag);
             }
@@ -2929,6 +2974,14 @@ impl CraftingInventory {
                         index(slot).and_then(|i| container.and_then(|slots| slots.get_mut(i)))
                     }
                     InventorySlot::Offhand => Some(&mut self.offhand),
+                    InventorySlot::Backpack
+                        if station == CraftingStation::Player
+                            && self
+                                .cursor
+                                .is_none_or(|stack| stack.item == Item::CottonBackpack) =>
+                    {
+                        Some(&mut self.backpack)
+                    }
                     InventorySlot::Equipment(i)
                         if self
                             .cursor
@@ -2977,6 +3030,14 @@ impl CraftingInventory {
                     *entry = held.map(|stack| bag.food.relocate(stack, storage));
                     *bag.slot_mut(selected).unwrap() =
                         before.map(|stack| bag.food.relocate(stack, Storage::Carried));
+                }
+                InventorySlot::Backpack
+                    if station == CraftingStation::Player
+                        && bag
+                            .held(selected)
+                            .is_none_or(|stack| stack.item == Item::CottonBackpack) =>
+                {
+                    std::mem::swap(&mut self.backpack, bag.slot_mut(selected).unwrap())
                 }
                 InventorySlot::Offhand => {
                     std::mem::swap(&mut self.offhand, bag.slot_mut(selected).unwrap())
@@ -3047,6 +3108,7 @@ impl CraftingInventory {
                             }
                             InventorySlot::Equipment(i) => &mut self.equipment[i],
                             InventorySlot::Offhand => &mut self.offhand,
+                            InventorySlot::Backpack => &mut self.backpack,
                             InventorySlot::Result => unreachable!(),
                         };
                         Stack::take_from(entry, stack.count - remaining);

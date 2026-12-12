@@ -130,13 +130,7 @@ impl Player {
         ];
         if fluid == Some(FluidKind::Water) {
             self.ice_inertia = false;
-            self.advance_water(
-                motion,
-                world,
-                direction.map(|value| value * travel),
-                swim,
-                dt,
-            );
+            self.advance_water(motion, world, direction, travel, swim, dt);
             return Movement::default();
         }
         let support = on_ground.then(|| self.supporting_block(world)).flatten();
@@ -180,13 +174,13 @@ impl Player {
         let distance = if jumped {
             self.jump_cooldown = JUMP_COOLDOWN;
             self.vertical_speed = JUMP_DISPLACEMENT * jump / dt;
-            let boost = if sprint { 0.2 } else { 0.0 };
+            let boost = if sprint { 0.2 * travel } else { 0.0 };
             [
                 self.horizontal_motion[0] + direction[0] * ground_acceleration + sine * boost,
                 self.horizontal_motion[1] + direction[1] * ground_acceleration - cosine * boost,
             ]
         } else if fluid.is_none() && !on_ground {
-            let acceleration = if sprint { 0.026 } else { 0.02 } * 0.98;
+            let acceleration = if sprint { 0.026 } else { 0.02 } * 0.98 * travel;
             std::array::from_fn(|i| self.horizontal_motion[i] + direction[i] * acceleration)
         } else if on_ground && self.ice_inertia {
             std::array::from_fn(|i| self.horizontal_motion[i] + direction[i] * ground_acceleration)
@@ -273,12 +267,14 @@ impl Player {
         motion: Motion,
         world: &World<DenseSection>,
         direction: [f32; 2],
+        travel: f32,
         swim: bool,
         dt: f32,
     ) {
         // Drag and pitch steering follow the 26.3 water-travel model.
         let (acceleration, drag) = if swim { (0.02, 0.90) } else { (0.025, 0.80) };
         let immersed = swim || self.submerged(world);
+        let direction = direction.map(|value| value * travel);
         for (i, axis) in [0, 2].into_iter().enumerate() {
             let distance = if immersed {
                 self.horizontal_motion[i] + direction[i] * acceleration
@@ -294,7 +290,7 @@ impl Player {
         }
         let mut rise = self.vertical_speed * dt;
         if swim {
-            let look_y = self.direction()[1];
+            let look_y = self.direction()[1] * travel;
             let mut above = self.feet;
             above[1] += 0.9;
             if look_y <= 0.0 || motion.jump || liquid_at(world, above) == Some(FluidKind::Water) {
@@ -302,7 +298,7 @@ impl Player {
                 rise += (look_y - rise) * response;
             }
         }
-        rise += 0.04 * (f32::from(motion.jump) - f32::from(motion.sneak));
+        rise += 0.04 * travel * (f32::from(motion.jump) - f32::from(motion.sneak));
         self.vertical_speed = if self.move_axis(world, 1, rise) {
             0.0
         } else if self.feet_fluid(world) != Some(FluidKind::Water) {

@@ -435,7 +435,10 @@ impl PackPress {
             InventorySlot::Bag(i) => self.bag |= 1_u64 << i,
             InventorySlot::Grid(i) => self.grid |= 1_u16 << i,
             InventorySlot::Chest(i) | InventorySlot::Furnace(i) => self.container |= 1_u32 << i,
-            InventorySlot::Result | InventorySlot::Equipment(_) | InventorySlot::Offhand => return,
+            InventorySlot::Result
+            | InventorySlot::Equipment(_)
+            | InventorySlot::Offhand
+            | InventorySlot::Backpack => return,
         }
         if previous != (self.bag, self.grid, self.container)
             && mode
@@ -2266,6 +2269,11 @@ impl App {
                     .survival()
                     .and_then(|mode| mode.meal_box_slots(id))
                     .is_none(),
+                CraftingStation::CottonBackpack(id) => self
+                    .game
+                    .survival()
+                    .and_then(|mode| mode.backpack_slots(id))
+                    .is_none(),
                 CraftingStation::GrainSack(id) => self
                     .game
                     .survival()
@@ -2317,6 +2325,15 @@ impl App {
                 {
                     Some(CraftingStation::MealBox(id))
                 }
+                Outcome::CottonBackpackOpened(id)
+                    if self
+                        .game
+                        .survival()
+                        .and_then(|mode| mode.backpack_slots(id))
+                        .is_some() =>
+                {
+                    Some(CraftingStation::CottonBackpack(id))
+                }
                 Outcome::GrainSackOpened(id)
                     if self
                         .game
@@ -2328,10 +2345,17 @@ impl App {
                 }
                 _ => None,
             };
-            if let Some(station) = portable
-                && self.inventory.is_none()
-            {
-                self.open_inventory(station);
+            if let Some(station) = portable {
+                if self.inventory.is_none() {
+                    self.open_inventory(station);
+                } else if self.inventory == Some(CraftingStation::Player)
+                    && matches!(station, CraftingStation::CottonBackpack(_))
+                {
+                    self.inventory = Some(station);
+                    self.catalog.close();
+                    self.lookup.close();
+                    self.sync_text_ime();
+                }
             }
             if let Outcome::WoodenCartOpened(id) = outcome
                 && self.inventory.is_none()
@@ -3202,6 +3226,7 @@ impl App {
             }
             (InventorySlot::Equipment(slot), _) => crafting.equipment()[slot],
             (InventorySlot::Offhand, _) => crafting.offhand(),
+            (InventorySlot::Backpack, _) => crafting.backpack(),
             (InventorySlot::Furnace(slot), CraftingStation::Furnace(at)) => {
                 mode.furnace(at)?.slots()[slot]
             }
@@ -3215,7 +3240,8 @@ impl App {
                 slot @ InventorySlot::Chest(_),
                 station @ (CraftingStation::SeedBag(_)
                 | CraftingStation::MealBox(_)
-                | CraftingStation::GrainSack(_)),
+                | CraftingStation::GrainSack(_)
+                | CraftingStation::CottonBackpack(_)),
             ) => mode.pack_stack_at(station, slot),
             (InventorySlot::Chest(slot), station) => mode
                 .output_bin(station.storage_position()?)?
@@ -3462,6 +3488,9 @@ impl App {
             Some(Item::SeedBag) => Some(SurvivalAction::OpenSeedBag(self.material)),
             Some(Item::MealBox) => Some(SurvivalAction::OpenMealBox(self.material)),
             Some(Item::GrainSack) => Some(SurvivalAction::OpenGrainSack(self.material)),
+            Some(Item::CottonBackpack) => Some(SurvivalAction::OpenCottonBackpack(
+                InventorySlot::Bag(self.material),
+            )),
             _ => None,
         };
         if let Some(open) = portable {
@@ -3929,6 +3958,7 @@ impl ApplicationHandler for App {
                             | CraftingStation::SeedBag(_)
                             | CraftingStation::MealBox(_)
                             | CraftingStation::GrainSack(_)
+                            | CraftingStation::CottonBackpack(_)
                     )
                 ) && !self.paused
                 {
@@ -4407,6 +4437,17 @@ impl ApplicationHandler for App {
                     {
                         let quick = self.modifiers.shift_key();
                         let held = mode.crafting().cursor();
+                        if slot == InventorySlot::Backpack
+                            && right
+                            && !quick
+                            && held.is_none()
+                            && mode.crafting().backpack().is_some()
+                        {
+                            self.pack_press = None;
+                            self.input
+                                .push(Action::Survival(SurvivalAction::OpenCottonBackpack(slot)));
+                            return;
+                        }
                         let source = if !right && (quick || held.is_none()) {
                             mode.pack_stack_at(station, slot)
                         } else {
@@ -4864,6 +4905,7 @@ fn message(outcome: Outcome) -> String {
         Outcome::SeedBagOpened(_)
         | Outcome::MealBoxOpened(_)
         | Outcome::GrainSackOpened(_)
+        | Outcome::CottonBackpackOpened(_)
         | Outcome::WoodenCartOpened(_) => String::new(),
         Outcome::Control(Ok(label) | Err(label)) => label.into(),
         Outcome::BinLids { open, changed } => format!(

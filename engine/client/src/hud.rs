@@ -119,7 +119,13 @@ struct TooltipLine {
     size: f32,
 }
 
-fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> Vec<TooltipLine> {
+fn item_tooltip(
+    player: &engine_core::Survival,
+    stack: Stack,
+    details: bool,
+    station: CraftingStation,
+    slot: InventorySlot,
+) -> Vec<TooltipLine> {
     let line = stack.seed_line();
     let name_item = line.map_or(stack.item, |line| line.crop.produce());
     let english = line.map_or_else(
@@ -149,6 +155,17 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
             text: english,
             color: TEXT,
             size: 1.12,
+        });
+    }
+    if stack.item == Item::CottonBackpack {
+        lines.push(TooltipLine {
+            text: if slot == InventorySlot::Backpack {
+                "右键打开  左键卸下".into()
+            } else {
+                "在随身界面按 Shift 点击装备".into()
+            },
+            color: MUTED,
+            size: 0.86,
         });
     }
     if stack.item == Item::SeedBag {
@@ -203,6 +220,10 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
         },
     ]);
     let mut facts = Vec::new();
+    let contribution = player.stack_load(stack, station, slot);
+    if contribution.points() > 0.0 {
+        facts.push(format!("负重  {} 点", contribution.points()));
+    }
     for detail in stack.details() {
         match detail {
             ItemDetail::Food {
@@ -904,7 +925,8 @@ impl PackLayout {
             | CraftingStation::KitchenDrawer(_)
             | CraftingStation::CellarShelf(_)
             | CraftingStation::MealBox(_)
-            | CraftingStation::GrainSack(_) => [
+            | CraftingStation::GrainSack(_)
+            | CraftingStation::CottonBackpack(_) => [
                 352.0,
                 (Self::storage_tops(station).1 + Self::PLAYER_SLOT + 16) as f32,
             ],
@@ -986,6 +1008,7 @@ impl PackLayout {
                 InventorySlot::Grid(i) => (grid_left + i % 3 * pitch, grid_top + i / 3 * pitch),
                 InventorySlot::Equipment(i) => (16, 16 + i * pitch),
                 InventorySlot::Offhand => (154, 124),
+                InventorySlot::Backpack => (154, 88),
                 InventorySlot::Result if portable => (308, 56),
                 InventorySlot::Result
                     if matches!(
@@ -1049,6 +1072,7 @@ impl PackLayout {
             )
             .chain((0..if player_slots { 4 } else { 0 }).map(InventorySlot::Equipment))
             .chain(player_slots.then_some(InventorySlot::Offhand))
+            .chain(player_slots.then_some(InventorySlot::Backpack))
             .chain((!container).then_some(InventorySlot::Result))
     }
 
@@ -2680,7 +2704,15 @@ impl Canvas {
     }
 
     fn slot_hint(&mut self, rect: [f32; 4], slot: InventorySlot, size: ItemIconSize) {
-        if let Some(tile) = crate::materials::slot_hint_tile(slot) {
+        if slot == InventorySlot::Backpack
+            && let Some(tile) = crate::materials::item_tile(Item::CottonBackpack)
+        {
+            self.quad(
+                self.item_rect(rect, false, size),
+                [0.16, 0.16, 0.16, 0.62],
+                tile,
+            );
+        } else if let Some(tile) = crate::materials::slot_hint_tile(slot) {
             self.quad(
                 self.item_rect(rect, matches!(slot, InventorySlot::Equipment(_)), size),
                 [1.0; 4],
@@ -4122,6 +4154,51 @@ impl Canvas {
         }
     }
 
+    fn carry_panel(&mut self, layout: &PackLayout, load: engine_core::CarryLoad) {
+        use engine_core::CarryLoad;
+        let scale = self.scale;
+        let s = scale.min((layout.top - 2.0) / 31.0);
+        if s <= 0.0 {
+            return;
+        }
+        self.scale = s;
+        let width = layout.width * scale;
+        let x = layout.left;
+        let top = layout.top - 31.0 * s;
+        let color = if load.over_limit() {
+            [1.0, 0.48, 0.40, 1.0]
+        } else if load.points() > CarryLoad::NORMAL {
+            [1.0, 0.81, 0.41, 1.0]
+        } else {
+            TEXT
+        };
+        self.soft_rect([x, top, width, 28.0 * s], 3.0 * s, PANEL);
+        let title = format!("负重  {} / {}", load.points(), CarryLoad::NORMAL);
+        self.text(x + 6.0 * s, top + 3.0 * s, &title, color);
+        let status = if load.over_limit() {
+            format!("至少卸下 {} 点", load.points() - CarryLoad::LIMIT)
+        } else {
+            format!(
+                "移速 {:.0}%  行进消耗 ×{:.2}",
+                load.speed_factor() * 100.0,
+                load.exertion_factor()
+            )
+        };
+        self.text(
+            x + width - 6.0 * s - self.text_width(&status),
+            top + 3.0 * s,
+            &status,
+            color,
+        );
+        let mut pen = x + 6.0 * s;
+        for (name, amount) in load.sources() {
+            let label = format!("{name} {amount}");
+            self.text(pen, top + 15.0 * s, &label, MUTED);
+            pen += self.text_width(&label) + 12.0 * s;
+        }
+        self.scale = scale;
+    }
+
     fn pack(
         &mut self,
         game: &Game,
@@ -4160,6 +4237,9 @@ impl Canvas {
             &layout,
             player_pack || matches!(station, CraftingStation::WoodenBox(_)),
         );
+        if work.is_stone_age() {
+            self.carry_panel(&layout, player.carry_load());
+        }
         let kiln_panel = matches!(station, CraftingStation::Kiln(_));
         let grid_width = PackLayout::grid_width(station) as f32;
         let grid_x = x + (width - grid_width) * 0.5 * s;
@@ -4206,6 +4286,10 @@ impl Canvas {
                 CraftingStation::SeedBag(_) => "种子袋  仅存种子",
                 CraftingStation::MealBox(_) => "餐盒  最多四份",
                 CraftingStation::GrainSack(_) => "粮袋  同种干料",
+                CraftingStation::CottonBackpack(id) if player.backpack_equipped(id) => {
+                    "棉布背包  已装备，包内减重一半"
+                }
+                CraftingStation::CottonBackpack(_) => "棉布背包  装备后减重",
                 _ => "Chest",
             };
             self.text(grid_x, y + 12.0 * s, title, [0.10, 0.10, 0.09, 1.0]);
@@ -4597,6 +4681,7 @@ impl Canvas {
                     InventorySlot::Furnace(i) => furnace_slots.get(i).copied().flatten(),
                     InventorySlot::Equipment(i) => work.equipment()[i],
                     InventorySlot::Offhand => work.offhand(),
+                    InventorySlot::Backpack => work.backpack(),
                     InventorySlot::Result => result,
                 }
             };
@@ -4623,7 +4708,7 @@ impl Canvas {
                     self.scale = s;
                 }
                 if hovered_slot == Some(slot) {
-                    hover = Some(stack);
+                    hover = Some((stack, slot));
                 }
             } else {
                 self.slot_hint(rect, slot, icon_size);
@@ -4650,8 +4735,8 @@ impl Canvas {
                 self.text(left + 5.0 * s, top + 3.0 * s, &label, TEXT);
             } else if let Some(stack) = work.cursor() {
                 self.stack([cx - 10.0 * s, cy - 12.0 * s, 28.0 * s, 28.0 * s], stack);
-            } else if let Some(stack) = hover {
-                let lines = item_tooltip(player, stack, details);
+            } else if let Some((stack, slot)) = hover {
+                let lines = item_tooltip(player, stack, details, station, slot);
                 let width = lines
                     .iter()
                     .map(|line| {
@@ -5210,7 +5295,16 @@ pub fn compose(
         world_status_band([width, height], scale, recipes.is_some()),
         None,
     );
-    if debug.is_some() && !notice.is_empty() && survival.is_alive() {
+    let load = survival.carry_load();
+    let overload = (load.over_limit() && survival.is_alive()).then(|| {
+        format!(
+            "负重 {}　至少卸下 {} 点才能移动",
+            load.points(),
+            load.points() - engine_core::CarryLoad::LIMIT
+        )
+    });
+    let notice = overload.as_deref().unwrap_or(notice);
+    if (debug.is_some() || overload.is_some()) && !notice.is_empty() && survival.is_alive() {
         let text_width = canvas.text_width(notice).min(width - 32.0);
         let left = (width - text_width) / 2.0;
         canvas.rect(
@@ -6358,13 +6452,28 @@ fn shift_tooltip_uses_registered_item_properties_and_observed_seed_information()
         r#"{"item":"minecraft:stone_pickaxe","count":1,"attributes":{"damage":1}}"#,
     )
     .unwrap();
-    let short = item_tooltip(&player, pick, false);
+    let tooltip = |stack, details| {
+        item_tooltip(
+            &player,
+            stack,
+            details,
+            CraftingStation::Player,
+            InventorySlot::Bag(0),
+        )
+    };
+    let short = tooltip(pick, false);
     assert!(
         short
             .iter()
             .all(|line| !line.text.contains("minecraft:stone_pickaxe"))
     );
-    let full = item_tooltip(&player, pick, true);
+    let full = tooltip(pick, true);
+    assert!(full.iter().all(|line| !line.text.contains("负重")));
+    assert!(
+        tooltip(Stack::new(Item::Log, 16), true)
+            .iter()
+            .any(|line| line.text == "负重  96 点")
+    );
     assert!(full.iter().any(|line| line.text == pick.definition().id));
     assert!(full.iter().any(|line| line.text.contains("堆叠上限 1")));
     assert!(full.iter().any(|line| line.text.contains("耐久")));
@@ -6372,7 +6481,7 @@ fn shift_tooltip_uses_registered_item_properties_and_observed_seed_information()
         engine_core::SeedLine::standard(engine_core::CropKind::Rice),
         1,
     );
-    let detail = item_tooltip(&player, seeds, true);
+    let detail = tooltip(seeds, true);
     assert!(detail.iter().any(|line| line.text.contains("紧邻水格")));
     assert!(detail.iter().any(|line| line.text.contains("采收成熟作物")));
     assert!(detail.iter().all(|line| !line.text.contains("丰产迹象")));

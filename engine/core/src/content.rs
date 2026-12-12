@@ -1803,6 +1803,7 @@ items! {
     SeedBag => ("sandbox:seed_bag", Container),
     MealBox => ("sandbox:meal_box", Container),
     GrainSack => ("sandbox:grain_sack", Container),
+    CottonBackpack => ("sandbox:cotton_backpack", Container),
     FruitPlate => ("sandbox:fruit_plate", Food),
     StoneFishingSpear => ("sandbox:stone_fishing_spear", Tool),
     CuttingBoard => ("sandbox:cutting_board", Workstation),
@@ -2274,6 +2275,7 @@ impl Item {
             Self::SeedBag => "Seed bag",
             Self::MealBox => "Meal box",
             Self::GrainSack => "Grain sack",
+            Self::CottonBackpack => "Cotton backpack",
             Self::FruitPlate => "Fruit and vegetable plate",
             Self::StoneFishingSpear => "Stone fishing spear",
             Self::CuttingBoard => "Cutting board",
@@ -2494,6 +2496,7 @@ impl Item {
             | Self::SeedBag
             | Self::MealBox
             | Self::GrainSack
+            | Self::CottonBackpack
             | Self::PaperAndPen
             | Self::CowCarcass
             | Self::SheepCarcass
@@ -3151,7 +3154,7 @@ impl Stack {
     pub(crate) fn assign_storage_id(&mut self, id: NonZeroU64) {
         debug_assert!(matches!(
             self.item,
-            Item::SeedBag | Item::MealBox | Item::GrainSack
+            Item::SeedBag | Item::MealBox | Item::GrainSack | Item::CottonBackpack
         ));
         self.attributes.seed_bag_id = Some(id);
     }
@@ -3269,6 +3272,10 @@ impl Stack {
             .then_some(self.attributes.sheaf_yield.unwrap_or(SheafYield::STANDARD))
     }
 
+    pub(crate) fn sheaf_grain(self) -> Option<u16> {
+        self.sheaf_yield().map(|yield_| yield_.grain)
+    }
+
     pub(crate) fn thresh_sheaf(self) -> Option<[Stack; 3]> {
         let yield_ = self.sheaf_yield()?;
         let line = self.produce_line()?;
@@ -3327,7 +3334,10 @@ impl Stack {
                     && self.produce_line().is_some_and(|line| yield_.valid(line))
             })
             && (self.storage_id().is_none()
-                || matches!(self.item, Item::SeedBag | Item::MealBox | Item::GrainSack))
+                || matches!(
+                    self.item,
+                    Item::SeedBag | Item::MealBox | Item::GrainSack | Item::CottonBackpack
+                ))
             && (self.attributes.notebook_id.is_none() || self.item == Item::PaperAndPen)
             && self.count > 0
             && self.count <= self.item.capacity()
