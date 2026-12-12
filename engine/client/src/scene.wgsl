@@ -363,14 +363,33 @@ struct OutlineFragment {
 fn outline_vertex(@builtin(vertex_index) index: u32) -> OutlineFragment {
     let edge = index / 6u;
     let axis = edge / 4u;
-    let a = (axis + 1u) % 3u;
-    let b = (axis + 2u) % 3u;
-    var start = view.selection_min.xyz - vec3<f32>(0.002);
+    let low = view.selection_min.xyz - vec3<f32>(0.002);
     let high = view.selection_max.xyz + vec3<f32>(0.002);
-    start[a] = select(start[a], high[a], (edge & 1u) != 0u);
-    start[b] = select(start[b], high[b], (edge & 2u) != 0u);
-    var end = start;
-    end[axis] = high[axis];
+    let upper_a = (edge & 1u) != 0u;
+    let upper_b = (edge & 2u) != 0u;
+    var start: vec3<f32>;
+    var end: vec3<f32>;
+    // FXC rejects stores through dynamically indexed vector components.
+    switch axis {
+        case 0u: {
+            let y = select(low.y, high.y, upper_a);
+            let z = select(low.z, high.z, upper_b);
+            start = vec3<f32>(low.x, y, z);
+            end = vec3<f32>(high.x, y, z);
+        }
+        case 1u: {
+            let z = select(low.z, high.z, upper_a);
+            let x = select(low.x, high.x, upper_b);
+            start = vec3<f32>(x, low.y, z);
+            end = vec3<f32>(x, high.y, z);
+        }
+        default: {
+            let x = select(low.x, high.x, upper_a);
+            let y = select(low.y, high.y, upper_b);
+            start = vec3<f32>(x, y, low.z);
+            end = vec3<f32>(x, y, high.z);
+        }
+    }
     var pa = view.projection_view * vec4<f32>(start, 1.0);
     var pb = view.projection_view * vec4<f32>(end, 1.0);
     if pa.z < 0.0 && pb.z < 0.0 {
