@@ -400,6 +400,14 @@ pub(crate) fn grid_entry(
 }
 
 pub fn entries(stone_age: bool, smelter: Option<crate::SmelterModule>) -> Vec<Entry> {
+    entries_for_profile(stone_age, smelter, false)
+}
+
+pub fn entries_for_profile(
+    stone_age: bool,
+    smelter: Option<crate::SmelterModule>,
+    has_research: bool,
+) -> Vec<Entry> {
     let mut entries = workbench::guide_entries(stone_age);
     crate::smelting::guide_entries(
         crate::SmeltingRules::for_world(stone_age, smelter),
@@ -415,7 +423,7 @@ pub fn entries(stone_age: bool, smelter: Option<crate::SmelterModule>) -> Vec<En
         crate::brickwork::guide_entries(&mut entries);
         crate::charcoal::guide_entries(&mut entries);
         crate::sieve::guide_entries(&mut entries);
-        crate::farmstead::guide_entries(&mut entries);
+        crate::farmstead::guide_entries(&mut entries, has_research);
         crate::kitchen::guide_entries(&mut entries);
         crate::shelter::guide(&mut entries);
         crate::lamp::guide(&mut entries);

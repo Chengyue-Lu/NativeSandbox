@@ -160,7 +160,7 @@ pub(crate) struct DeskNotes {
     pub trials: Vec<SeedTrial>,
 }
 
-pub(super) fn guide_structure(entries: &mut Vec<Entry>) {
+pub(super) fn guide_structure(entries: &mut Vec<Entry>, has_research: bool) {
     let mut placement = Entry::from_rule(
         Method::Processing,
         "放置双格农作台",
@@ -170,6 +170,21 @@ pub(super) fn guide_structure(entries: &mut Vec<Entry>) {
     placement.note = "预留两格水平净空和完整的支撑顶面。对准任一格打开同一工作台。";
     placement.structure = Some(BREEDING_DESK.blueprint());
     entries.push(placement);
+
+    if has_research {
+        let mut study = Entry::from_rule(
+            Method::Processing,
+            "记录观察并研究",
+            "research.rs",
+            vec![
+                Part::one(Role::Station, Item::BreedingTable, 1),
+                Part::one(Role::Tool, Item::PaperAndPen, 1),
+            ],
+        );
+        study.note = "手持纸笔对准研究目标，用使用键记录。带纸笔和所需材料回农作台开始研究，在高级工作台制作已解锁的方案。";
+        entries.push(study);
+        return;
+    }
 
     let mut crossing = Entry::from_rule(
         Method::Processing,

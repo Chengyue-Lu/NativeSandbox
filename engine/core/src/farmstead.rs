@@ -358,7 +358,7 @@ pub(crate) fn power_for_load(
     available
 }
 
-pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
+pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>, has_research: bool) {
     use crate::{
         CraftingStation,
         guide::{Entry, Method, Part, Role},
@@ -402,7 +402,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     dam::guide_entries(entries);
     heat::guide(entries);
     mixing::guide(entries);
-    breeding::guide_structure(entries);
+    breeding::guide_structure(entries, has_research);
     irrigation::guide_entries(entries);
 }
 

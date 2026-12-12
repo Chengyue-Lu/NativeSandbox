@@ -327,7 +327,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::LongStraw, "长秆", "麦秆 秸秆"),
             (Item::FiberPaper, "蔗纤维纸", "抄纸 纸"),
             (Item::WritingStylus, "炭笔", "书写 记录"),
-            (Item::PaperAndPen, "纸笔", "农作台 试种记录"),
+            (Item::PaperAndPen, "纸笔", "农作台 观察 研究记录"),
             (Item::Potato, "马铃薯", "土豆"),
             (Item::Soybean, "大豆", "黄豆"),
             (Item::Cabbage, "卷心菜", "包菜"),

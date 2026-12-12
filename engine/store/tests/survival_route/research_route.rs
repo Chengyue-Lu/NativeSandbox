@@ -95,7 +95,22 @@ fn forestry_world_requires_a_live_water_observation_and_a_saved_research_order()
     let desk_item = slot(&game, Item::BreedingTable);
     action(&mut game, SurvivalAction::Place(desk_item), "Block placed");
     let station = CraftingStation::AdvancedTable(bench);
-    let rules = guide::entries(true, None);
+    aim_at(&mut game, desk.0);
+    let inspection =
+        engine_core::inspection::inspect_block(&game, game.aim().unwrap(), true).unwrap();
+    assert!(inspection.details.iter().any(|detail| matches!(
+        detail,
+        engine_core::inspection::InspectionDetail::Text(text) if text == "使用键打开研究记录"
+    )));
+    let rules = guide::entries_for_profile(true, None, game.survival().unwrap().research_enabled());
+    assert!(rules.iter().any(|entry| {
+        entry.title == "记录观察并研究"
+            && entry.uses(Item::BreedingTable)
+            && entry.uses(Item::PaperAndPen)
+    }));
+    assert!(!rules.iter().any(|entry| {
+        entry.uses(Item::BreedingTable) && (entry.gets(Item::Seeds) || entry.uses(Item::Seeds))
+    }));
     let wheel = rules
         .iter()
         .find(|entry| entry.gets(Item::WoodenWaterwheel) && entry.transfer_for(station).is_some())

@@ -77,7 +77,7 @@ impl Topic {
 
 #[derive(Default)]
 pub(crate) struct Lookup {
-    world: Option<(bool, Option<SmelterModule>)>,
+    world: Option<(bool, Option<SmelterModule>, bool)>,
     research: Option<u16>,
     entries: Vec<Entry>,
     page: Option<Page>,
@@ -108,10 +108,11 @@ impl Lookup {
         let world = (
             game.is_stone_age(),
             game.survival().and_then(|mode| mode.smelter_module()),
+            self.research.is_some(),
         );
         if self.world != Some(world) {
             self.world = Some(world);
-            self.entries = guide::entries(world.0, world.1);
+            self.entries = guide::entries_for_profile(world.0, world.1, world.2);
             self.history.clear();
             if let Some(page) = self.page {
                 self.page = Some(self.start(page.topic, page.tab));
