@@ -3412,6 +3412,10 @@ impl Canvas {
             engine_core::content::BRICK_MOLD
         } else if engine_core::content::brick_dryer_core(state).is_some() {
             engine_core::content::BRICK_DRYER_CORE
+        } else if engine_core::large_kiln::bellows_facing(state).is_some() {
+            engine_core::content::WOODEN_BELLOWS
+        } else if engine_core::content::is_large_grain_jar(state) {
+            engine_core::content::LARGE_GRAIN_JAR
         } else {
             state
         };
