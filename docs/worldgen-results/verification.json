@@ -1,0 +1,24 @@
+{
+  "db_integrity_and_initial_state": 27,
+  "schema": 2,
+  "fingerprints": {
+    "128": "3a4448522f59ec3c",
+    "256": "65feacc6ab7c1766",
+    "512": "7fdaab5c3772e311",
+    "1024": "ccf0a872afda819e"
+  },
+  "core_cases_per_side": 48,
+  "dx12_tick0_image_diff": {
+    "width": 1855,
+    "height": 1190,
+    "different_pixels": 0
+  },
+  "ecology_v13_before_and_after": {
+    "snapshots": 15,
+    "winter_weather_expected": "Snow",
+    "winter_weather_before": "Clear",
+    "winter_weather_after": "Clear"
+  },
+  "release_test_count": 597,
+  "legacy_motion_final_state_equal": true
+}
