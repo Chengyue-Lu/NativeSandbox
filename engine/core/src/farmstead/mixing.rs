@@ -7,7 +7,7 @@ use crate::{
         COMPOST_BIN, FERTILIZER_VAT, FERTILIZER_VAT_LAST, Item, Stack, WATER_MIXER,
         WATER_MIXER_WEST,
     },
-    guide::{Entry, Method, Part, Role},
+    guide::{Entry, Method, Part, Phase, Role},
 };
 
 use super::{RATED_WHEEL_FLOW, irrigation::Irrigation, power_for_load};
@@ -538,13 +538,22 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
         "farmstead/mixing.rs",
         vec![
             Part::one(Role::Station, Item::WaterMixer, 1),
+            Part::one(Role::Station, Item::WoodenWaterwheel, 1),
             Part::one(Role::Station, Item::ShortAxle, 1),
             Part::one(Role::Station, Item::FertilizerVat, 1),
+            Part::options(
+                Role::Station,
+                &[Item::WoodenWaterPipe, Item::WideWoodenWaterPipe],
+                0,
+            ),
             Part::one(Role::Input, Item::RawCompost, 1),
         ],
     );
-    mother.note = "从背面接清水，短轴供力。前方出液口可直连或经水平木管接大木缸正面左下方。清水满十份后投原肥，空手开工；工单用机内存水，断力保留进度。";
-    mother.ticks = Some(MIX_TICKS);
+    mother.note = "清水从背面入机，水轮经短轴供力。前方出液口可直连或经水平木管接木缸正面左下方。水量足够后加入原肥，空手开工。工单使用机内存水，断力保留进度。";
+    mother.phases.push(Phase::FertilizerMix {
+        units: MIX_WATER,
+        rated_ticks: MIX_TICKS,
+    });
     entries.push(mother);
     let mut tank = Entry::from_rule(
         Method::Processing,

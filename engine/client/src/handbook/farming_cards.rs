@@ -392,12 +392,17 @@ pub(super) const GROUPS: &[Group] = &[
             },
             Card {
                 id: NodeId::Fertilizer,
-                title: "拌第一缸肥液",
-                condition: "用原肥和配方用水得到一缸母液。",
+                title: "母液首次入缸",
+                condition: "搅拌产出的母液第一次进入肥液木缸。",
                 steps: "往堆肥箱投入四份植物余料。取原肥交给搅拌机，接好清水和短轴后空手开工。用肥液木缸接出液。",
                 frame: TaskFrame::Side,
                 proof: Proof::MotherLiquid,
-                items: &[Item::CompostBin, Item::WaterMixer, Item::FertilizerVat],
+                items: &[
+                    Item::CompostBin,
+                    Item::RawCompost,
+                    Item::WaterMixer,
+                    Item::FertilizerVat,
+                ],
             },
             Card {
                 id: NodeId::Dose,

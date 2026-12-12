@@ -129,7 +129,7 @@ pub(super) const NODES: &[Node] = &[
     Node::new(NodeId::Trough, [700.0, 44.0], "接水槽清水"),
     Node::new(NodeId::Dam, [840.0, 44.0], "选坝址造坝"),
     Node::new(NodeId::Tailwater, [980.0, 44.0], "利用水轮尾水"),
-    Node::new(NodeId::Fertilizer, [700.0, -44.0], "拌第一缸肥液"),
+    Node::new(NodeId::Fertilizer, [700.0, -44.0], "母液首次入缸"),
     Node::new(NodeId::Dose, [840.0, -44.0], "给一片田兑肥"),
     Node::new(NodeId::Warm, [840.0, 0.0], "给冷田供暖"),
     Node::new(NodeId::StoneStove, [140.0, 132.0], "砌石灶"),

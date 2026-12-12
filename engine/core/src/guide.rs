@@ -76,6 +76,7 @@ pub enum Phase {
     Seal { within_seconds: u16 },
     Hold { seconds: u16, min_celsius: u16 },
     Cool { max_celsius: u16 },
+    FertilizerMix { units: u16, rated_ticks: u16 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

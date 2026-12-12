@@ -1,5 +1,5 @@
 use engine_core::{
-    CraftingStation, Game, SmelterModule,
+    CraftingStation, Game, SmelterModule, TICK_INTERVAL,
     content::Item,
     guide::{self, CampStation, Entry, Grid, KilnBatch, Method, Part, Phase, Role, Variant},
 };
@@ -1430,6 +1430,10 @@ fn phase_label(phase: Phase) -> String {
             format!("{stage}保温 {seconds} 秒")
         }
         Phase::Cool { .. } => "冷却到可操作后继续".into(),
+        Phase::FertilizerMix { units, rated_ticks } => {
+            let seconds = (TICK_INTERVAL * u32::from(rated_ticks)).as_secs_f32();
+            format!("每批用清水 {units} 份，产母液 {units} 份。额定轮力下耗时 {seconds} 秒。")
+        }
     }
 }
 
@@ -1869,6 +1873,45 @@ mod tests {
         assert_eq!(
             rule_name("Supply drinking water to a trough"),
             "木管给牲畜水槽补水"
+        );
+    }
+
+    #[test]
+    fn fertilizer_mixing_is_shared_by_its_workstations_and_materials() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        let mixing = lookup
+            .entries
+            .iter()
+            .position(|rule| rule.title == "水力搅拌肥液")
+            .unwrap();
+        for item in [
+            Item::WoodenWaterwheel,
+            Item::WoodenWaterPipe,
+            Item::WideWoodenWaterPipe,
+            Item::RawCompost,
+            Item::WaterMixer,
+            Item::FertilizerVat,
+        ] {
+            let matches = lookup
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, rule)| {
+                    rule.title == "水力搅拌肥液" && Lookup::matches(rule, item.into(), Tab::Uses)
+                })
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>();
+            assert_eq!(matches, [mixing], "{item:?}");
+        }
+        let rule = &lookup.entries[mixing];
+        assert_eq!(rule.ticks, None);
+        let [phase] = rule.phases.as_slice() else {
+            panic!("expected one rated mixing phase");
+        };
+        assert_eq!(
+            phase_label(*phase),
+            "每批用清水 10 份，产母液 10 份。额定轮力下耗时 8 秒。"
         );
     }
 

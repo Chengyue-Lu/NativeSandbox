@@ -859,12 +859,37 @@ mod tests {
             (NodeId::Waterbag, Item::Waterskin),
             (NodeId::Kitchen, Item::KitchenTable),
             (NodeId::DailyMeal, Item::HomestyleMeal),
+            (NodeId::Fertilizer, Item::CompostBin),
         ] {
             view.farming.apply(Pick::Card(id));
             for tab in [Tab::Obtain, Tab::Uses] {
                 assert_eq!(view.farming.guide_target(&lookup, tab), Some(item));
             }
         }
+    }
+
+    #[test]
+    fn fertilizer_card_links_to_raw_compost_and_marks_the_first_vat_delivery() {
+        let size = (900, 570);
+        let layout = Layout::new(size);
+        let mut view = book();
+        let mut lookup = Lookup::default();
+        lookup.sync(&engine_core::Game::stone_age_world(1122));
+        let mut progress = StoneAgeProgress::default();
+        view.farming.apply(Pick::Card(NodeId::Fertilizer));
+        let pick = click_at(size, point(item_slot(&layout, 1)), &view, &progress);
+        assert_eq!(pick, Click::Farming(Pick::Item(1)));
+        view.farming.apply(Pick::Item(1));
+        for tab in [Tab::Obtain, Tab::Uses] {
+            assert_eq!(
+                view.farming.guide_target(&lookup, tab),
+                Some(Item::RawCompost)
+            );
+        }
+        assert_eq!(status(Proof::MotherLiquid, &progress), Some(false));
+        progress.first_fertilizer_vat = Some(engine_core::BlockPosition([1, 2, 3]));
+        assert_eq!(status(Proof::MotherLiquid, &progress), Some(true));
+        assert_eq!(status(Proof::FertilizedSoil, &progress), Some(false));
     }
 
     #[test]

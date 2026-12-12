@@ -872,6 +872,8 @@ SQLite 版本 2 将液体种类及坐标写在地形索引之外，版本 1 的�
 
 棉铃分出棉籽和棉絮后，用手纺锭纺线，两股线在木织机合成一块棉布。小刀剪出的滤布可装进空闲木榨，蹲下空手右键取回。木榨每批使用一段甘蔗和一个空木杯，装布后会在领蔗汁时一并交付蔗渣。蔗段与蔗渣都能抄纸。将蔗汁倒入空陶锅会马上返还木杯，点火后有效加热 36 秒，再冷却 8 秒即可空手取粗糖，粗糖可用于糖渍草莓。火灭会暂停收浓，已经开始的冷却仍会继续。图鉴读取实际配方，任务卡由领取和装配记录点亮。可用 `cargo test --locked -p engine-store textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work` 回放采集、工单重开、停火恢复、冷却取糖和蔗渣抄纸。
 
+水轮和木管的用途页可反查水力搅拌。搅拌条目从工单读取用水、母液产量和额定工时。「母液首次入缸」任务卡可查原肥获取与用途，第一批母液进入肥液木缸时点亮。
+
 ## P2 原版基础玩法世界原型
 
 从统一菜单选择 `survival-p2`，或在 PowerShell 的开发目录运行 `cargo run --locked -p engine-client -- --world worlds/survival-p2.sqlite3`。新建此场景使用种子 `1122` 的 64×64 方块原型世界。点击窗口捕获鼠标。另开一份试玩存档时，可用 `cargo run --locked -p engine-client -- --world worlds/review.sqlite3 --seed 1122`。已有存档按自身内容打开，`--seed` 用于指定新世界种子。
