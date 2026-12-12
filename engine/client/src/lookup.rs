@@ -21,6 +21,15 @@ pub(crate) enum Tab {
     Uses,
 }
 
+impl Tab {
+    pub fn binding(self) -> crate::bindings::Control {
+        match self {
+            Self::Obtain => crate::bindings::Control::Obtain,
+            Self::Uses => crate::bindings::Control::Uses,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Page {
     topic: Topic,
@@ -1674,6 +1683,7 @@ pub(super) fn draw(
     placement: Placement,
     station: CraftingStation,
     cursor: Option<PhysicalPosition<f64>>,
+    controls: crate::bindings::Bindings,
 ) {
     let Some(view) = lookup.view(placement, station) else {
         return;
@@ -1793,6 +1803,12 @@ pub(super) fn draw(
                 };
                 canvas.rect(x, y, w, h, background);
                 let inset = 2.0;
+                let tab_label = match widget.action {
+                    Some(Action::Tab(tab)) => {
+                        Some(format!("{label}   {}", controls.caption(tab.binding())))
+                    }
+                    _ => None,
+                };
                 canvas.catalog_text(
                     [
                         x + inset * s,
@@ -1800,7 +1816,7 @@ pub(super) fn draw(
                         (w - (inset + 1.0) * s).max(0.0),
                         h,
                     ],
-                    label,
+                    tab_label.as_deref().unwrap_or(label),
                     if *selected { theme::HOVER } else { TEXT },
                 );
             }

@@ -13,6 +13,7 @@ macro_rules! visual_str {
 mod actor;
 mod animal_art;
 mod audio;
+mod bindings;
 mod block_model;
 mod cartography;
 mod catalog;
@@ -358,6 +359,8 @@ impl Options {
     }
 }
 
+use bindings::{Bindings, Button, Control};
+
 #[derive(Default)]
 struct Input {
     keys: std::collections::BTreeSet<KeyCode>,
@@ -543,24 +546,33 @@ struct Eating {
 }
 
 impl Input {
-    fn motion(&mut self) -> Motion {
+    fn held(&self, bindings: Bindings, control: Control) -> bool {
+        let Button::Key(key) = bindings.button(control) else {
+            return false;
+        };
+        let second = match key {
+            KeyCode::ControlLeft => Some(KeyCode::ControlRight),
+            KeyCode::ShiftLeft => Some(KeyCode::ShiftRight),
+            _ => None,
+        };
+        self.keys.contains(&key) || second.is_some_and(|key| self.keys.contains(&key))
+    }
+
+    fn motion(&mut self, bindings: Bindings) -> Motion {
         let axis = |positive, negative| {
             f32::from(
-                i8::from(self.keys.contains(&positive)) - i8::from(self.keys.contains(&negative)),
+                i8::from(self.held(bindings, positive)) - i8::from(self.held(bindings, negative)),
             )
         };
         Motion {
             held_slot: None,
             use_held: self.use_held,
-            forward: axis(KeyCode::KeyW, KeyCode::KeyS),
-            right: axis(KeyCode::KeyD, KeyCode::KeyA),
+            forward: axis(Control::Forward, Control::Backward),
+            right: axis(Control::Right, Control::Left),
+            jump: self.held(bindings, Control::Jump),
+            sprint: self.sprint || self.held(bindings, Control::Sprint),
+            sneak: self.held(bindings, Control::Sneak),
             look: std::mem::take(&mut self.look),
-            jump: self.keys.contains(&KeyCode::Space),
-            sprint: self.sprint
-                || self.keys.contains(&KeyCode::ControlLeft)
-                || self.keys.contains(&KeyCode::ControlRight),
-            sneak: self.keys.contains(&KeyCode::ShiftLeft)
-                || self.keys.contains(&KeyCode::ShiftRight),
         }
     }
 
@@ -837,6 +849,15 @@ impl App {
             self.finish_volume_drag();
             if menu.page == pause::Page::Pause {
                 self.toggle_pause_menu();
+            } else if let pause::Page::Bindings(mut keys) = menu.page {
+                if keys.listening.take().is_some() {
+                    keys.error = None;
+                    menu.page = pause::Page::Bindings(keys);
+                } else {
+                    menu.page = pause::Page::Video;
+                    menu.selected = pause::BINDINGS_ROW;
+                }
+                self.pause_menu = Some(menu);
             } else {
                 menu.selected = if menu.page == pause::Page::Audio {
                     2
@@ -861,7 +882,7 @@ impl App {
             KeyCode::ArrowLeft | KeyCode::ArrowRight => {
                 let step = if key == KeyCode::ArrowLeft { -1 } else { 1 };
                 match menu.page {
-                    pause::Page::Video if menu.selected < pause::SETTINGS_BACK => {
+                    pause::Page::Video if menu.selected < pause::BINDINGS_ROW => {
                         self.change_video(menu.selected, step)
                     }
                     pause::Page::Audio => {
@@ -888,7 +909,30 @@ impl App {
         self.pause_menu = Some(menu);
         self.button_sound();
         match menu.page {
-            pause::Page::Video if index < pause::SETTINGS_BACK => self.change_video(index, step),
+            pause::Page::Bindings(mut keys) => {
+                let controls = keys.group.actions();
+                keys.error = None;
+                if let Some(&action) = controls.get(index) {
+                    keys.listening = Some(action);
+                } else if index == controls.len() {
+                    keys.group = keys.group.next();
+                    menu.selected = 0;
+                } else if index == controls.len() + 1 {
+                    self.video.controls = Bindings::default();
+                    self.save_controls();
+                } else {
+                    self.pause_input(KeyCode::Escape);
+                    return;
+                }
+                menu.page = pause::Page::Bindings(keys);
+                self.pause_menu = Some(menu);
+            }
+            pause::Page::Video if index == pause::BINDINGS_ROW => {
+                menu.page = pause::Page::Bindings(pause::KeyMenu::default());
+                menu.selected = 0;
+                self.pause_menu = Some(menu);
+            }
+            pause::Page::Video if index < pause::BINDINGS_ROW => self.change_video(index, step),
             pause::Page::Audio if index < audio::VolumeChannel::ALL.len() => (),
             pause::Page::Audio | pause::Page::Video => self.pause_input(KeyCode::Escape),
             pause::Page::Pause => match index {
@@ -905,6 +949,46 @@ impl App {
                 3 if self.return_to_launcher => self.return_requested = true,
                 _ => (),
             },
+        }
+    }
+
+    fn capture_binding(&mut self, button: Button) -> bool {
+        let Some(mut menu) = self.pause_menu else {
+            return false;
+        };
+        let pause::Page::Bindings(mut keys) = menu.page else {
+            return false;
+        };
+        let Some(control) = keys.listening else {
+            return false;
+        };
+        match self.video.controls.bind(control, button) {
+            Ok(()) => {
+                keys.listening = None;
+                keys.error = None;
+                self.save_controls();
+            }
+            Err(error) => keys.error = Some(error),
+        }
+        menu.page = pause::Page::Bindings(keys);
+        self.pause_menu = Some(menu);
+        true
+    }
+
+    fn save_controls(&mut self) {
+        self.input.keys.clear();
+        self.input.sprint = false;
+        self.input.forward_at = None;
+        let settings = if self.persist_video {
+            self.video
+        } else {
+            pause::Video {
+                controls: self.video.controls,
+                ..pause::Video::load()
+            }
+        };
+        if let Err(error) = settings.save() {
+            self.set_message(format!("设置保存失败  {error}"));
         }
     }
 
@@ -1028,6 +1112,7 @@ impl App {
                 progress,
                 self.cursor,
                 &self.lookup,
+                self.video.controls,
             );
             loaded.renderer.draw_menu(&screen)?;
             return Ok(());
@@ -1245,6 +1330,7 @@ impl App {
             }),
             (&self.catalog, catalog_grants),
             &self.lookup,
+            self.video.controls,
             drag.as_ref(),
             target_progress,
             damage_trail,
@@ -1391,8 +1477,7 @@ impl App {
                 && self.inventory.is_none()
                 && self.pause_menu.is_none()
                 && self.perspective != Perspective::Front
-                && (self.input.keys.contains(&KeyCode::ShiftLeft)
-                    || self.input.keys.contains(&KeyCode::ShiftRight))
+                && self.input.held(self.video.controls, Control::Sneak)
                 && let Some(hit) = hit
             {
                 let cells = mode.wheat_sheaf_targets(self.material, hit.block, self.game.world());
@@ -1892,7 +1977,7 @@ impl App {
             if self.rest_menu {
                 Motion::default()
             } else {
-                self.input.motion()
+                self.input.motion(self.video.controls)
             }
         };
         let start = (self.show_debug || self.controller.is_some() || self.profile.is_some())
@@ -2227,10 +2312,7 @@ impl App {
         if (tapped || self.input.mine_held)
             && let Some(id) = self.game.target_wooden_cart()
         {
-            if tapped
-                && (self.input.keys.contains(&KeyCode::ShiftLeft)
-                    || self.input.keys.contains(&KeyCode::ShiftRight))
-            {
+            if tapped && self.input.held(self.video.controls, Control::Sneak) {
                 self.input
                     .push(Action::Survival(SurvivalAction::PackWoodenCart(id)));
             }
@@ -2320,6 +2402,50 @@ impl App {
         self.rest_menu = false;
         self.input
             .push(Action::Survival(SurvivalAction::Sleep(hours)));
+    }
+
+    fn world_button(&mut self, control: Control, state: ElementState) {
+        if state == ElementState::Released {
+            match control {
+                Control::Mine => {
+                    self.input.mine_held = false;
+                    self.mining = None;
+                }
+                Control::Use => {
+                    self.input.use_held = false;
+                    if self
+                        .eating
+                        .as_ref()
+                        .is_some_and(|eating| eating.held_button)
+                    {
+                        self.cancel_eating();
+                    }
+                }
+                _ => (),
+            }
+            return;
+        }
+        if !self.input.captured || self.paused || self.mesh.is_entering() {
+            return;
+        }
+        match control {
+            Control::Mine if self.game.survival().is_some() => {
+                if self.eating.is_none() {
+                    self.animation.swing_if_ready(Instant::now());
+                    self.input.mine_held = true;
+                    self.input.mine_tapped = true;
+                }
+            }
+            Control::Use if self.game.survival().is_some_and(|mode| mode.is_alive()) => {
+                self.input.use_held = true;
+                self.use_held();
+            }
+            Control::Mine => self.input.push(Action::Mine),
+            Control::Use => self
+                .input
+                .push(Action::Place(SECTION_MATERIALS[self.material])),
+            _ => (),
+        }
     }
 
     fn press(&mut self, key: KeyCode) {
@@ -3217,8 +3343,7 @@ impl App {
                 .block(hit.block)
                 .map(|state| (hit.block, state))
         });
-        let sneaking = self.input.keys.contains(&KeyCode::ShiftLeft)
-            || self.input.keys.contains(&KeyCode::ShiftRight);
+        let sneaking = self.input.held(self.video.controls, Control::Sneak);
         if sneaking
             && let Some((at, state)) = target
             && engine_core::content::is_campfire(state)
@@ -3792,10 +3917,22 @@ impl ApplicationHandler for App {
                 let PhysicalKey::Code(key) = event.physical_key else {
                     return;
                 };
+                let control = self.video.controls.control(Button::Key(key));
                 if event.state == ElementState::Released {
                     self.input.keys.remove(&key);
-                    if key == KeyCode::KeyW {
+                    if control == Some(Control::Forward) {
                         self.input.sprint = false;
+                    }
+                    if let Some(control) = control.filter(|action| action.is_world_button()) {
+                        self.world_button(control, event.state);
+                    }
+                    return;
+                }
+                if self.pause_menu.is_some() {
+                    if !event.repeat && !self.modifiers.alt_key() && !self.modifiers.super_key() {
+                        if key == KeyCode::Escape || !self.capture_binding(Button::Key(key)) {
+                            self.pause_input(key);
+                        }
                     }
                     return;
                 }
@@ -3811,7 +3948,16 @@ impl ApplicationHandler for App {
                                 | KeyCode::KeyE
                         )
                     {
-                        self.map_key(key, event.text.as_deref());
+                        let close = self
+                            .map_view
+                            .as_ref()
+                            .is_some_and(|view| view.editor.is_none())
+                            && control == Some(Control::Map)
+                            && !system_modifier(self.modifiers);
+                        self.map_key(
+                            if close { KeyCode::Escape } else { key },
+                            event.text.as_deref(),
+                        );
                     }
                     return;
                 }
@@ -3841,24 +3987,14 @@ impl ApplicationHandler for App {
                         return;
                     }
                 }
-                if self.lookup_key(key) {
+                let shortcut = self.video.controls.shortcut(key);
+                if shortcut.is_some_and(|key| self.lookup_key(key)) {
                     return;
                 }
                 let sprint_control = self.input.captured
                     && !self.modifiers.alt_key()
                     && !self.modifiers.super_key()
-                    && matches!(
-                        key,
-                        KeyCode::ControlLeft
-                            | KeyCode::ControlRight
-                            | KeyCode::KeyW
-                            | KeyCode::KeyA
-                            | KeyCode::KeyS
-                            | KeyCode::KeyD
-                            | KeyCode::Space
-                            | KeyCode::ShiftLeft
-                            | KeyCode::ShiftRight
-                    );
+                    && control.is_some_and(|action| action.is_movement());
                 if system_modifier(self.modifiers) && !sprint_control {
                     return;
                 }
@@ -3868,7 +4004,7 @@ impl ApplicationHandler for App {
                 if event.repeat {
                     return;
                 }
-                if key == KeyCode::KeyW && self.input.captured {
+                if control == Some(Control::Forward) && self.input.captured {
                     let now = Instant::now();
                     self.input.sprint = self
                         .input
@@ -3876,7 +4012,20 @@ impl ApplicationHandler for App {
                         .is_some_and(|previous| now - previous < Duration::from_millis(320));
                     self.input.forward_at = Some(now);
                 }
-                self.press(key);
+                if let Some(action) = control.filter(|action| action.is_world_button()) {
+                    if self.inventory.is_none() && !self.handbook.open {
+                        self.world_button(action, event.state);
+                    }
+                } else if control == Some(Control::Jump)
+                    && self
+                        .game
+                        .survival()
+                        .is_some_and(|mode| mode.sleep_session().is_some())
+                {
+                    self.press(KeyCode::Space);
+                } else if let Some(key) = shortcut.filter(|&key| key != KeyCode::Space) {
+                    self.press(key);
+                }
             }
             WindowEvent::Ime(event) if self.map_view.is_some() => {
                 if let Some(view) = &mut self.map_view {
@@ -3889,6 +4038,9 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
                 if self.mesh.is_entering() => {}
             WindowEvent::MouseInput { state, button, .. } if self.pause_menu.is_some() => {
+                if state == ElementState::Pressed && self.capture_binding(Button::Mouse(button)) {
+                    return;
+                }
                 if button != MouseButton::Left {
                     return;
                 }
@@ -4191,25 +4343,12 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
-                button: MouseButton::Right,
+                button,
                 ..
             } => {
-                self.input.use_held = false;
-                if self
-                    .eating
-                    .as_ref()
-                    .is_some_and(|eating| eating.held_button)
-                {
-                    self.cancel_eating();
+                if let Some(control) = self.video.controls.control(Button::Mouse(button)) {
+                    self.world_button(control, ElementState::Released);
                 }
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Left,
-                ..
-            } => {
-                self.input.mine_held = false;
-                self.mining = None;
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -4272,28 +4411,8 @@ impl ApplicationHandler for App {
                     } else {
                         self.set_capture(true);
                     }
-                } else if self.input.captured && !self.paused {
-                    match button {
-                        MouseButton::Left if self.game.survival().is_some() => {
-                            if self.eating.is_some() {
-                                return;
-                            }
-                            self.animation.swing_if_ready(Instant::now());
-                            self.input.mine_held = true;
-                            self.input.mine_tapped = true;
-                        }
-                        MouseButton::Right
-                            if self.game.survival().is_some_and(|mode| mode.is_alive()) =>
-                        {
-                            self.input.use_held = true;
-                            self.use_held()
-                        }
-                        MouseButton::Left => self.input.push(Action::Mine),
-                        MouseButton::Right => self
-                            .input
-                            .push(Action::Place(SECTION_MATERIALS[self.material])),
-                        _ => {}
-                    }
+                } else if let Some(control) = self.video.controls.control(Button::Mouse(button)) {
+                    self.world_button(control, ElementState::Pressed);
                 }
             }
             _ => {}

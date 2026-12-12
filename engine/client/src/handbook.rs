@@ -1474,7 +1474,9 @@ fn intro(
     view: &View,
     progress: &StoneAgeProgress,
     cursor: Option<PhysicalPosition<f64>>,
+    controls: crate::bindings::Bindings,
 ) {
+    use crate::bindings::Control;
     let s = layout.scale;
     for (index, topic) in IntroTopic::ALL.into_iter().enumerate() {
         let area @ [x, y, w, h] = layout.intro_row(index);
@@ -1517,6 +1519,19 @@ fn intro(
     canvas.scale = s;
     canvas.rect(left, y + 41.0 * s, width, s, theme::LINE);
 
+    let lookups = format!(
+        "{} 查获取，{} 查用途。",
+        controls.caption(Control::Obtain),
+        controls.caption(Control::Uses)
+    );
+    let information = format!(
+        "{} 打开背包，{} 打开地图。查看物品或对准工位时，{lookups}",
+        controls.caption(Control::Inventory),
+        controls.caption(Control::Map)
+    );
+    let grammar = format!(
+        "金边是主线，蓝边是选做，绿边切角是毕业任务。箭头指向后续步骤，完成玩法后自动打勾。任务详情可点物品图标查图鉴，{lookups}"
+    );
     let blocks: [(&str, &str); 4] = match topic {
         IntroTopic::Basics => [
             (
@@ -1527,14 +1542,8 @@ fn intro(
                 "健康度与营养",
                 "底部四条中，左上是健康度。蛋白质、脂肪、维生素和微量元素各有 0 至 20 点。先算四项平均值，再和最低的一项取平均，就是健康度。降到 6 或以下会营养不足。按住 Shift 悬停食物可查补给量，左侧「生存指标」有搭配示例。",
             ),
-            (
-                "查资料",
-                "E 打开背包，M 打开地图。查图鉴或对准工位时，R 查来源，U 查用途。",
-            ),
-            (
-                "怎么看任务格",
-                "金边是主线，蓝边是选做，绿边切角是毕业任务。箭头指向后续步骤，完成玩法后自动打勾。任务详情可点物品图标查图鉴，R 查获取，U 查用途。",
-            ),
+            ("查资料", &information),
+            ("怎么看任务格", &grammar),
         ],
         IntroTopic::Vitals => [
             (
@@ -1637,7 +1646,9 @@ fn detail(
     progress: &StoneAgeProgress,
     cursor: Option<PhysicalPosition<f64>>,
     focused: Option<Item>,
+    controls: crate::bindings::Bindings,
 ) {
+    use crate::bindings::Control;
     let area @ [x, y, w, h] = layout.detail;
     let s = layout.scale;
     canvas.rect(
@@ -1695,7 +1706,7 @@ fn detail(
         top = wrapped(
             canvas,
             [left + 17.0 * s, top, text_width - 17.0 * s, 0.0],
-            step,
+            &controls.world_prompt(step),
             TEXT,
         ) + 6.0 * s;
     }
@@ -1708,11 +1719,15 @@ fn detail(
             .map(|item| crate::catalog_data::chinese_name(item).unwrap_or_else(|| item.label()))
             .unwrap_or("相关物品");
         canvas.text(left, y + 182.0 * s, label, ACTIVE);
-        let help = "点击查看   R 获取   U 用途";
+        let help = format!(
+            "点击查看   {} 获取   {} 用途",
+            controls.caption(Control::Obtain),
+            controls.caption(Control::Uses)
+        );
         canvas.text(
-            x + w - 16.0 * s - canvas.text_width(help),
+            x + w - 16.0 * s - canvas.text_width(&help),
             y + 182.0 * s,
-            help,
+            &help,
             MUTED,
         );
         for (index, &item) in items.iter().enumerate() {
@@ -1782,6 +1797,7 @@ pub(crate) fn screen(
     progress: &StoneAgeProgress,
     cursor: Option<PhysicalPosition<f64>>,
     lookup: &super::lookup::Lookup,
+    controls: crate::bindings::Bindings,
 ) -> Vec<super::HudVertex> {
     let layout = Layout::new(size);
     let s = layout.scale;
@@ -1875,9 +1891,17 @@ pub(crate) fn screen(
     }
     canvas.guide_panel(layout.board, theme::BOARD, 0.11);
     if view.chapter == Chapter::Start {
-        intro(&mut canvas, &layout, view, progress, cursor);
+        intro(&mut canvas, &layout, view, progress, cursor, controls);
     } else if view.chapter == Chapter::Farming {
-        farming::draw(&mut canvas, &layout, view, progress, cursor, lookup);
+        farming::draw(
+            &mut canvas,
+            &layout,
+            view,
+            progress,
+            cursor,
+            lookup,
+            controls,
+        );
     } else if view.chapter == Chapter::Artisan {
         let [bx, by, bw, _] = layout.board;
         let left = bx + 20.0 * s;
@@ -1993,20 +2017,21 @@ pub(crate) fn screen(
         }
         button(&mut canvas, layout.fit(), "全图", false);
     }
-    canvas.text(
-        20.0 * s,
-        layout.height - 24.0 * s,
-        match view.chapter {
-            Chapter::Start | Chapter::Artisan => "[ ] 章节   Esc 返回",
-            Chapter::Farming if view.farming.modal_open() => "Esc 返回",
-            Chapter::Farming if farming_field(game, progress).is_some() => {
-                "拖动空白处移动   滚轮缩放   M 定位田块   [ ] 章节"
-            }
-            Chapter::Farming => "拖动空白处移动   滚轮缩放   M 查种源   [ ] 章节",
-            _ => "拖动空白处移动   滚轮缩放   点击任务查看详情   [ ] 章节",
-        },
-        MUTED,
-    );
+    let help = match view.chapter {
+        Chapter::Start | Chapter::Artisan => "[ ] 章节   Esc 返回".into(),
+        Chapter::Farming if view.farming.modal_open() => "Esc 返回".into(),
+        Chapter::Farming => {
+            let action = if farming_field(game, progress).is_some() {
+                "定位田块"
+            } else {
+                "查种源"
+            };
+            let map = controls.caption(crate::bindings::Control::Map);
+            format!("拖动空白处移动   滚轮缩放   {map} {action}   [ ] 章节")
+        }
+        _ => "拖动空白处移动   滚轮缩放   点击任务查看详情   [ ] 章节".into(),
+    };
+    canvas.text(20.0 * s, layout.height - 24.0 * s, &help, MUTED);
     if view.detail {
         detail(
             &mut canvas,
@@ -2015,6 +2040,7 @@ pub(crate) fn screen(
             progress,
             cursor,
             view.focused_item(),
+            controls,
         );
     }
     canvas.vertices

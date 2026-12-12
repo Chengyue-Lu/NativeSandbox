@@ -2354,6 +2354,7 @@ pub(crate) fn pause_screen(
             crate::pause::Page::Pause => "游戏已暂停",
             crate::pause::Page::Video => "画面设置",
             crate::pause::Page::Audio => "音量设置",
+            crate::pause::Page::Bindings(_) => "按键绑定",
         },
         TEXT,
     );
@@ -2369,7 +2370,25 @@ pub(crate) fn pause_screen(
             },
         );
         canvas.text(a + 9.0 * s, b + 8.0 * s, label, TEXT);
-        if menu.page == crate::pause::Page::Audio
+        if let crate::pause::Page::Bindings(keys) = menu.page
+            && let Some(&action) = keys.group.actions().get(index)
+        {
+            let value = if keys.listening == Some(action) {
+                "等待输入".into()
+            } else {
+                video.controls.caption(action)
+            };
+            canvas.text(
+                a + width - 10.0 * s - canvas.text_width(&value),
+                b + 8.0 * s,
+                &value,
+                if keys.listening == Some(action) {
+                    ACTIVE
+                } else {
+                    MUTED
+                },
+            );
+        } else if menu.page == crate::pause::Page::Audio
             && let Some(&channel) = crate::audio::VolumeChannel::ALL.get(index)
         {
             let [track_x, _, track_width, _] = pause_volume_track(layout, channel);
@@ -2412,11 +2431,18 @@ pub(crate) fn pause_screen(
     let after = y + (52.0 + 32.0 * rows.len() as f32) * s;
     let help = match menu.page {
         crate::pause::Page::Pause => None,
-        crate::pause::Page::Video => Some("左右键调整，Enter 选择"),
-        crate::pause::Page::Audio => Some("拖动滑块或用左右键调整"),
+        crate::pause::Page::Video => Some("左右键调整，Enter 选择".into()),
+        crate::pause::Page::Audio => Some("拖动滑块或用左右键调整".into()),
+        crate::pause::Page::Bindings(keys) => Some(keys.prompt()),
     };
     if let Some(help) = help {
-        canvas.text(x + 16.0 * s, after, help, MUTED);
+        let tint = if matches!(menu.page, crate::pause::Page::Bindings(keys) if keys.error.is_some())
+        {
+            [1.0, 0.56, 0.38, 1.0]
+        } else {
+            MUTED
+        };
+        canvas.text(x + 16.0 * s, after, &help, tint);
     }
     if !notice.is_empty() {
         canvas.text(x + 16.0 * s, after + 15.0 * s, notice, ACTIVE);
@@ -5029,6 +5055,7 @@ pub fn compose(
     )>,
     catalog: (&Catalog, bool),
     lookup: &lookup::Lookup,
+    controls: crate::bindings::Bindings,
     drag: Option<&engine_core::DragPreview>,
     mining: Option<MiningProgress>,
     damage_trail: f32,
@@ -5093,7 +5120,14 @@ pub fn compose(
             let (state, authorized) = catalog;
             canvas.catalog(state, authorized, cursor);
         }
-        lookup::draw(&mut canvas, lookup, lookup_place, station, lookup_cursor);
+        lookup::draw(
+            &mut canvas,
+            lookup,
+            lookup_place,
+            station,
+            lookup_cursor,
+            controls,
+        );
         if player_pack && let Some(band) = pack_status_band([width, height]) {
             canvas.scale = lookup_place.scale;
             canvas.player_statuses(
@@ -5136,13 +5170,16 @@ pub fn compose(
         canvas.runtime_lab(survival.smelter_module());
     }
     if survival.is_alive()
-        && let Some((probe, mining)) = Probe::read_wooden_cart(game, probe_details)
+        && let Some((mut probe, mining)) = Probe::read_wooden_cart(game, probe_details)
             .or_else(|| Probe::read_animal(game, probe_details))
             .or_else(|| {
                 hit.and_then(|target| Probe::read(game, target, probe_details))
                     .map(|probe| (probe, mining))
             })
     {
+        if let std::borrow::Cow::Owned(status) = controls.world_prompt(&probe.status) {
+            probe.status = status;
+        }
         canvas.probe(
             probe,
             recipes.is_some(),

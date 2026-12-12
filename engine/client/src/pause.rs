@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audio::{VolumeChannel, Volumes},
+    bindings::{BindError, Bindings, Control, Group},
     view::MAX_RADIUS,
 };
 
@@ -11,7 +12,8 @@ const FILE: &str = "worlds/demo-video.json";
 const FRAME_LIMITS: [u16; 4] = [30, 60, 120, 0];
 pub(crate) const ENTRY_RADIUS: u32 = 16;
 pub(crate) const GUI_SCALE_ROW: usize = 4;
-pub(crate) const SETTINGS_BACK: usize = 5;
+pub(crate) const BINDINGS_ROW: usize = GUI_SCALE_ROW + 1;
+pub(crate) const SETTINGS_BACK: usize = BINDINGS_ROW + 1;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,6 +65,7 @@ pub(crate) struct Video {
     pub gui_scale: GuiScale,
     pub climate_panel: bool,
     pub volumes: Volumes,
+    pub controls: Bindings,
 }
 
 impl Default for Video {
@@ -75,6 +78,7 @@ impl Default for Video {
             gui_scale: GuiScale::Normal,
             climate_panel: false,
             volumes: Volumes::default(),
+            controls: Bindings::default(),
         }
     }
 }
@@ -134,6 +138,7 @@ impl Video {
                 "准星详情  潜行展开".into()
             },
             format!("界面大小  {}", self.gui_scale.label()),
+            "按键绑定".into(),
             "返回".into(),
         ]
     }
@@ -162,6 +167,38 @@ pub(crate) enum Page {
     Pause,
     Video,
     Audio,
+    Bindings(KeyMenu),
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct KeyMenu {
+    pub group: Group,
+    pub listening: Option<Control>,
+    pub error: Option<BindError>,
+}
+
+impl KeyMenu {
+    pub fn rows(self) -> [String; 3] {
+        [
+            format!("分类  {}", self.group.name()),
+            "恢复默认按键".into(),
+            "返回".into(),
+        ]
+    }
+
+    pub fn prompt(self) -> String {
+        if let Some(conflict) = self.error {
+            return match conflict {
+                BindError::UsedBy(action) => format!("与「{}」冲突，请试另一个键", action.name()),
+                BindError::Reserved => "该键已有固定用途，请试另一个键".into(),
+            };
+        }
+        if let Some(action) = self.listening {
+            format!("为「{}」按下新键，Esc 取消", action.name())
+        } else {
+            "点选操作改键，所有世界通用".into()
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -177,12 +214,20 @@ impl Menu {
             Page::Pause => 3 + usize::from(can_return),
             Page::Video => SETTINGS_BACK + 1,
             Page::Audio => VolumeChannel::ALL.len() + 1,
+            Page::Bindings(keys) => keys.group.actions().len() + 3,
         }
     }
 
     pub fn rows(self, video: Video, can_return: bool) -> Vec<String> {
         match self.page {
             Page::Video => video.labels().into_iter().collect(),
+            Page::Bindings(keys) => keys
+                .group
+                .actions()
+                .iter()
+                .map(|action| action.name().into())
+                .chain(keys.rows())
+                .collect(),
             Page::Audio => VolumeChannel::ALL
                 .into_iter()
                 .map(|channel| channel.label().into())

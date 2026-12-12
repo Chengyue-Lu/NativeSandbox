@@ -407,6 +407,7 @@ pub(super) fn draw(
     progress: &StoneAgeProgress,
     cursor: Option<PhysicalPosition<f64>>,
     lookup: &Lookup,
+    controls: crate::bindings::Bindings,
 ) {
     let view = &book.farming;
     let s = layout.scale;
@@ -470,6 +471,7 @@ pub(super) fn draw(
             progress,
             view.selected_item,
             links,
+            controls,
         );
     }
 }
@@ -638,6 +640,7 @@ fn draw_detail(
     progress: &StoneAgeProgress,
     selected_item: usize,
     links: [bool; 2],
+    controls: crate::bindings::Bindings,
 ) {
     let area @ [x, y, w, h] = layout.detail;
     let s = layout.scale;
@@ -685,7 +688,7 @@ fn draw_detail(
     wrapped(
         canvas,
         [left, guide_y + 20.0 * s, width, 0.0],
-        card.steps,
+        &controls.world_prompt(card.steps),
         TEXT,
     );
     let Some(&item) = card.items.get(selected_item) else {
@@ -712,15 +715,16 @@ fn draw_detail(
         canvas.catalog_icon([ix + 4.0 * s, iy + 4.0 * s, 20.0 * s, 20.0 * s], item);
     }
     for ((tab, available, pending), ready) in [
-        (Tab::Obtain, "R  查获取", "暂无获取条目"),
-        (Tab::Uses, "U  查用途", "暂无用途条目"),
+        (Tab::Obtain, "查获取", "暂无获取条目"),
+        (Tab::Uses, "查用途", "暂无用途条目"),
     ]
     .into_iter()
     .zip(links)
     {
         let area @ [x, y, _, h] = guide_button(layout, tab);
         if ready {
-            button(canvas, area, available, false);
+            let label = format!("{}  {available}", controls.caption(tab.binding()));
+            button(canvas, area, &label, false);
         } else {
             canvas.text(x + 8.0 * s, y + h * 0.5 - 4.0 * s, pending, MUTED);
         }

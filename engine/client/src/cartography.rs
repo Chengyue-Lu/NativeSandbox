@@ -559,7 +559,7 @@ impl MapView {
             return false;
         }
         match key {
-            KeyCode::KeyM | KeyCode::Escape => return true,
+            KeyCode::Escape => return true,
             KeyCode::KeyR => self.recenter(player),
             KeyCode::Delete => {
                 map.remove_selected();
