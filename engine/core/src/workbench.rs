@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BlockPosition, BlockState,
     content::{CRAFTING_TABLE, Inventory, Item, Stack, WoodSpecies, deposit_to},
+    farmstead::timber::{self, TimberOrder},
     guide::{self, Entry, Grid, Ingredient},
 };
 
@@ -18,6 +19,7 @@ pub enum CraftingStation {
     // Identifies a reserved flour order so the old mortar can be salvaged.
     Mortar(BlockPosition),
     WaterMill(BlockPosition),
+    TimberMachine(BlockPosition),
     Chest(BlockPosition),
     WoodenBox(BlockPosition),
     GrainCabinet(BlockPosition),
@@ -32,6 +34,7 @@ impl CraftingStation {
             CRAFTING_TABLE => Some(Self::Table(at)),
             state if crate::content::is_advanced_workbench(state) => Some(Self::AdvancedTable(at)),
             state if crate::content::is_water_mill(state) => Some(Self::WaterMill(at)),
+            state if timber::is_controller(state) => Some(Self::TimberMachine(at)),
             _ => None,
         }
     }
@@ -42,7 +45,8 @@ impl CraftingStation {
             | Self::AdvancedTable(at)
             | Self::FarmTable(at)
             | Self::Mortar(at)
-            | Self::WaterMill(at) => Some(at),
+            | Self::WaterMill(at)
+            | Self::TimberMachine(at) => Some(at),
             _ => None,
         }
     }
@@ -88,7 +92,7 @@ impl CraftingStation {
 
     pub fn edge(self) -> usize {
         match self {
-            Self::Mortar(_) | Self::WaterMill(_) => 1,
+            Self::Mortar(_) | Self::WaterMill(_) | Self::TimberMachine(_) => 1,
             Self::Player => 2,
             Self::Table(_) | Self::AdvancedTable(_) | Self::FarmTable(_) => 3,
             Self::Chest(_)
@@ -149,6 +153,8 @@ pub struct CraftingInventory {
     stone_age: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     carve_bowl: bool,
+    #[serde(default, skip_serializing_if = "TimberOrder::is_default")]
+    timber_order: TimberOrder,
 }
 
 fn requires_advanced_bench(item: Item) -> bool {
@@ -163,6 +169,8 @@ fn requires_advanced_bench(item: Item) -> bool {
             | Item::WoodenWaterValve
             | Item::WoodenSprinkler
             | Item::WaterwheelBuckets
+            | Item::WoodenWheelHub
+            | Item::WoodTimberMachine
     )
 }
 
@@ -191,6 +199,10 @@ pub struct BenchWork {
     advanced: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     water_mill: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    timber_machine: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secondary_result: Option<Stack>,
 }
 
 pub(crate) fn work_ticks(item: Item) -> u16 {
@@ -221,6 +233,7 @@ impl BenchWork {
             Some(at) if self.farm => CraftingStation::FarmTable(at),
             Some(at) if self.advanced => CraftingStation::AdvancedTable(at),
             Some(at) if self.water_mill => CraftingStation::WaterMill(at),
+            Some(at) if self.timber_machine => CraftingStation::TimberMachine(at),
             Some(at) => CraftingStation::Table(at),
         }
     }
@@ -250,7 +263,14 @@ impl BenchWork {
         let mut inputs = CraftingInventory::default();
         inputs.begin_stone_age();
         inputs.carve_bowl = crafting.carve_bowl;
+        inputs.timber_order = crafting.timber_order;
         inputs.grid = std::mem::take(&mut crafting.grid);
+        let timber_machine = matches!(station, CraftingStation::TimberMachine(_));
+        let secondary_result = if timber_machine {
+            inputs.timber_product().and_then(|(_, bark)| bark)
+        } else {
+            None
+        };
         let cup_return = if result.item == Item::WetAdobe {
             inputs
                 .grid
@@ -274,6 +294,8 @@ impl BenchWork {
             mortar: matches!(station, CraftingStation::Mortar(_)),
             advanced: matches!(station, CraftingStation::AdvancedTable(_)),
             water_mill: matches!(station, CraftingStation::WaterMill(_)),
+            timber_machine,
+            secondary_result,
         })
     }
 
@@ -282,7 +304,12 @@ impl BenchWork {
             return;
         }
         let mut tray = [self.output];
-        if deposit_to(&mut tray, self.result) != 0 {
+        let secondary = self.secondary();
+        if deposit_to(&mut tray, self.result) != 0
+            || secondary.is_some_and(|stack| {
+                self.byproduct_count.saturating_add(stack.count) > stack.item.capacity()
+            })
+        {
             return;
         }
         self.elapsed += 1;
@@ -291,8 +318,8 @@ impl BenchWork {
             self.output = tray[0];
             if let Some((_, count)) = &mut self.cup_return {
                 *count += 1;
-            } else if recipe_byproduct(self.result.item).is_some() {
-                self.byproduct_count += 1;
+            } else if let Some(stack) = secondary {
+                self.byproduct_count += stack.count;
             }
             self.remaining -= 1;
             self.completed += 1;
@@ -305,7 +332,11 @@ impl BenchWork {
     }
 
     pub fn duration(&self) -> u16 {
-        work_ticks(self.result.item)
+        if self.timber_machine {
+            self.inputs.timber_order.ticks()
+        } else {
+            work_ticks(self.result.item)
+        }
     }
 
     pub fn planned_result(&self) -> Option<Stack> {
@@ -435,10 +466,10 @@ impl BenchWork {
         if let Some(byproduct) = self.byproduct_stack()
             && trial.deposit(byproduct) != 0
         {
-            return Err(if byproduct.item == Item::Cup {
-                "No room for returned wooden cups"
-            } else {
-                "No room for bark"
+            return Err(match byproduct.item {
+                Item::Cup => "No room for returned wooden cups",
+                Item::Bark => "No room for bark",
+                _ => "No room for the byproduct",
             });
         }
         if quick {
@@ -458,9 +489,14 @@ impl BenchWork {
         Ok(())
     }
 
+    fn secondary(&self) -> Option<Stack> {
+        self.secondary_result
+            .or_else(|| recipe_byproduct(self.result.item).map(|item| Stack::new(item, 1)))
+    }
+
     fn byproduct_stack(&self) -> Option<Stack> {
-        let item = recipe_byproduct(self.result.item)?;
-        (self.byproduct_count != 0).then(|| Stack::new(item, self.byproduct_count))
+        let stack = self.secondary()?;
+        (self.byproduct_count != 0).then(|| stack.with_count(self.byproduct_count))
     }
 
     pub fn take_byproduct(&mut self) -> Option<Stack> {
@@ -476,13 +512,26 @@ impl BenchWork {
     }
 
     pub fn valid(&self) -> bool {
-        [self.farm, self.mortar, self.advanced, self.water_mill]
-            .into_iter()
-            .filter(|&typed| typed)
-            .count()
+        [
+            self.farm,
+            self.mortar,
+            self.advanced,
+            self.water_mill,
+            self.timber_machine,
+        ]
+        .into_iter()
+        .filter(|&typed| typed)
+        .count()
             <= 1
             && (self.position.is_some()
-                || !(self.farm || self.mortar || self.advanced || self.water_mill))
+                || !(self.farm
+                    || self.mortar
+                    || self.advanced
+                    || self.water_mill
+                    || self.timber_machine))
+            && self
+                .secondary_result
+                .is_none_or(|stack| self.timber_machine && stack.valid())
             && self.inputs.is_stone_age()
             && self.inputs.valid()
             && self.result.valid()
@@ -492,9 +541,11 @@ impl BenchWork {
                     && count <= self.completed
                     && count <= Item::Cup.capacity()
                     && self.byproduct_count == 0
-            } else if recipe_byproduct(self.result.item).is_some() {
-                self.output.map_or(0, |stack| stack.count)
-                    == self.byproduct_count.saturating_mul(self.result.count)
+            } else if let Some(stack) = self.secondary() {
+                self.byproduct_count <= stack.item.capacity()
+                    && u32::from(self.output.map_or(0, |stack| stack.count))
+                        * u32::from(stack.count)
+                        == u32::from(self.byproduct_count) * u32::from(self.result.count)
             } else {
                 self.byproduct_count == 0
             }
@@ -506,6 +557,9 @@ impl BenchWork {
     }
 
     fn matches_saved_recipe(&self) -> bool {
+        if self.timber_machine {
+            return self.inputs.timber_product() == Some((self.result, self.secondary_result));
+        }
         if self.inputs.result(self.station()) == Some(self.result) {
             return true;
         }
@@ -547,6 +601,7 @@ impl GridRecipe {
             b'c' => Ingredient::One(Item::StoneChisel),
             b'|' => Ingredient::One(Item::Stick),
             b'&' => Ingredient::One(Item::GrassCord),
+            b'@' => Ingredient::One(Item::WoodenWheelHub),
             b'%' => Ingredient::Any(&[Item::CrudeStoneTool, Item::StoneAxe]),
             b'!' => Ingredient::One(Item::StoneKnife),
             b'd' => Ingredient::One(Item::DryGrass),
@@ -750,13 +805,20 @@ const T0_PATTERNS: &[GridRecipe] = &[
         1,
     ),
     sample(
-        &[b"p|p", b"|&|", b"p|p"],
+        &[b"p|p", b"|@|", b"p|p"],
         Item::Lumber,
         Item::WoodenWaterwheel,
         1,
     ),
     sample(&[b"##", b"& "], Item::Lumber, Item::CuttingBoard, 1),
     sample(&[b"p|p"], Item::Lumber, Item::ShortAxle, 1),
+    sample(&[b"p p", b" r "], Item::Lumber, Item::WoodenWheelHub, 1),
+    sample(
+        &[b"p@p", b"r p", b"p&p"],
+        Item::Lumber,
+        Item::WoodTimberMachine,
+        1,
+    ),
     sample(&[b" r ", b"p|p", b"ppp"], Item::Lumber, Item::WaterMill, 1),
     sample(
         &[b"p p", b"p&p", b"ppp"],
@@ -862,6 +924,33 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             Some(Item::WaterMill),
             Some(work_ticks(Item::CoarseFlour)),
         ));
+        for order in TimberOrder::ALL {
+            for logs in [&TimberOrder::LOGS[..2], &TimberOrder::LOGS[2..]] {
+                let (output, bark) = order.product(Stack::new(logs[0], 1)).unwrap();
+                let mut cells = [None; 9];
+                cells[0] = Some(Ingredient::Any(logs));
+                let mut entry = guide::grid_entry(
+                    "水力木料加工",
+                    Grid { cells, edge: 1 },
+                    output,
+                    Some(Item::WoodTimberMachine),
+                    Some(order.ticks()),
+                );
+                entry.parts.extend([
+                    guide::Part::one(guide::Role::Station, Item::WoodenWaterwheel, 1),
+                    guide::Part::one(guide::Role::Station, Item::ShortAxle, 1),
+                ]);
+                if let Some(bark) = bark {
+                    entry.parts.push(guide::Part::one(
+                        guide::Role::Product,
+                        bark.item,
+                        bark.count,
+                    ));
+                }
+                entry.note = "投入整段原木，右键产物格可在木材、木棍、木渠之间切换。断力暂停，完成后在产物格领取。";
+                entries.push(entry);
+            }
+        }
     }
     for (index, entry) in entries.iter_mut().enumerate() {
         if entry.grid.is_some() {
@@ -889,7 +978,12 @@ impl CraftingInventory {
             return None;
         }
         let result = self.result(station)?;
-        Some((self.batch_count(result), work_ticks(result.item)))
+        let ticks = if matches!(station, CraftingStation::TimberMachine(_)) {
+            self.timber_order.ticks()
+        } else {
+            work_ticks(result.item)
+        };
+        Some((self.batch_count(result), ticks))
     }
 
     fn batch_count(&self, result: Stack) -> u16 {
@@ -937,6 +1031,10 @@ impl CraftingInventory {
     }
 
     pub(crate) fn select_other_vessel(&mut self, station: CraftingStation) -> bool {
+        if matches!(station, CraftingStation::TimberMachine(_)) && self.timber_product().is_some() {
+            self.timber_order = self.timber_order.next();
+            return true;
+        }
         if self
             .result(station)
             .is_some_and(|stack| matches!(stack.item, Item::Cup | Item::Bowl))
@@ -980,7 +1078,17 @@ impl CraftingInventory {
         index % 3 < edge && index / 3 < edge
     }
 
+    fn timber_product(&self) -> Option<(Stack, Option<Stack>)> {
+        if !self.stone_age || self.grid[1..].iter().any(Option::is_some) {
+            return None;
+        }
+        self.timber_order.product(self.grid[0]?)
+    }
+
     pub fn result(&self, station: CraftingStation) -> Option<Stack> {
+        if matches!(station, CraftingStation::TimberMachine(_)) {
+            return self.timber_product().map(|(wood, _)| wood);
+        }
         if matches!(
             station,
             CraftingStation::FarmTable(_) | CraftingStation::Mortar(_)
@@ -1280,6 +1388,12 @@ impl CraftingInventory {
         let mut trial = self.clone();
         trial.grid.fill(None);
         trial.carve_bowl = output.items == [Item::Bowl];
+        if matches!(station, CraftingStation::TimberMachine(_))
+            && let [item] = output.items.as_slice()
+            && let Some(order) = TimberOrder::for_product(*item)
+        {
+            trial.timber_order = order;
+        }
         for ((source, _), target) in units.into_iter().zip(assigned) {
             if let Some(cell) = target {
                 let stack = available[source].expect("matching reserves existing units");

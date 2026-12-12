@@ -222,12 +222,17 @@ impl Entry {
                             part.role == Role::Station && part.items == [Item::AdvancedWorkbench]
                         }))
             }
-            crate::CraftingStation::WaterMill(_) => {
+            crate::CraftingStation::WaterMill(_) | crate::CraftingStation::TimberMachine(_) => {
+                let worksite = if matches!(station, crate::CraftingStation::WaterMill(_)) {
+                    Item::WaterMill
+                } else {
+                    Item::WoodTimberMachine
+                };
                 grid.edge == station.edge()
                     && self
                         .parts
                         .iter()
-                        .any(|part| part.role == Role::Station && part.items == [Item::WaterMill])
+                        .any(|part| part.role == Role::Station && part.items == [worksite])
             }
             _ => false,
         };
@@ -539,6 +544,7 @@ mod tests {
                     CraftingStation::Table(origin),
                     CraftingStation::AdvancedTable(origin),
                     CraftingStation::WaterMill(origin),
+                    CraftingStation::TimberMachine(origin),
                 ] {
                     let fits = match station {
                         CraftingStation::Player => {
@@ -550,6 +556,9 @@ mod tests {
                         CraftingStation::AdvancedTable(_) => recipe.is_grid_crafting(),
                         CraftingStation::WaterMill(_) => {
                             worksite.is_some_and(|part| part.items == [Item::WaterMill])
+                        }
+                        CraftingStation::TimberMachine(_) => {
+                            worksite.is_some_and(|part| part.items == [Item::WoodTimberMachine])
                         }
                         _ => unreachable!(),
                     };
@@ -596,6 +605,17 @@ mod tests {
                         }
                         if result.items[0] == Item::Bowl {
                             assert!(craft.select_other_vessel(station));
+                        }
+                        if matches!(station, CraftingStation::TimberMachine(_)) {
+                            for _ in 0..crate::farmstead::timber::TimberOrder::ALL.len() - 1 {
+                                if craft
+                                    .result(station)
+                                    .is_some_and(|stack| stack.item == result.items[0])
+                                {
+                                    break;
+                                }
+                                assert!(craft.select_other_vessel(station));
+                            }
                         }
                         let live = craft
                             .result(station)

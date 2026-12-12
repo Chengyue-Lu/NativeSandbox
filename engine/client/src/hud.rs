@@ -3387,6 +3387,15 @@ impl Canvas {
             _ => {}
         }
         let height = engine_core::content::vertical_bounds(state)[1];
+        if state == engine_core::content::WOOD_TIMBER_MACHINE {
+            self.custom_block_icon(
+                [x, y, size],
+                crate::mesh::timber_item_model,
+                0.5,
+                &BOUND_ICONS[state as usize],
+            );
+            return;
+        }
         if crate::visual_assets::world_model(state).is_some() {
             self.custom_block_icon(
                 [x, y, size],
@@ -4211,6 +4220,13 @@ impl Canvas {
                 && matches!(stack.item, Item::Cup | Item::Bowl)
             {
                 self.text(order_x, baseline + 12.0 * s, "RMB: cup / bowl", text_color);
+            } else if matches!(station, CraftingStation::TimberMachine(_)) {
+                self.text(
+                    order_x,
+                    baseline + 12.0 * s,
+                    "右键产物　切换木料",
+                    text_color,
+                );
             }
         }
         let hovered_slot = cursor.and_then(|pos| layout.slot_at(station, pos));

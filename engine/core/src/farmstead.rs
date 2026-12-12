@@ -7,6 +7,7 @@ use crate::{
 };
 
 pub(crate) mod irrigation;
+pub mod timber;
 
 pub static WATERWHEEL: MultiblockDefinition<8> = MultiblockDefinition {
     id: "sandbox:wooden_waterwheel",
@@ -209,9 +210,17 @@ pub(crate) fn powered_load(
         state if crate::content::is_advanced_workbench(state) => {
             Some(HorizontalFacing::ALL[((state - ADVANCED_WORKBENCH) % 2) as usize])
         }
+        state if timber::is_controller(state) => Some(
+            HorizontalFacing::ALL[((state - crate::content::WOOD_TIMBER_MACHINE) % 2) as usize],
+        ),
         _ => None,
     };
-    let Some(facing) = world.block(load).and_then(load_axis) else {
+    let Some(facing) = world.block(load).and_then(|state| {
+        if timber::is_controller(state) && timber::controller_at(world, load) != Some(load) {
+            return None;
+        }
+        load_axis(state)
+    }) else {
         return false;
     };
     let axle = if facing == HorizontalFacing::North {
@@ -291,6 +300,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     );
     entry.note = "高级工作台可手动作业。用一格同轴短轴接到转动的木水轮，可加快台面支持的木作订单。装上提水斗的水轮用于提水。";
     entries.push(entry);
+    timber::guide_structure(entries);
     irrigation::guide_entries(entries);
 }
 

@@ -52,7 +52,7 @@ impl Voxel for Cell {
                 | content::WOODEN_BOX
                 | content::GRAIN_CABINET..=content::GRAIN_CABINET_WEST
                 | content::ADVANCED_WORKBENCH..=content::ADVANCED_WORKBENCH_WEST
-                | content::WOODEN_WATERWHEEL..=content::WOODEN_SPRINKLER_WEST
+                | content::WOODEN_WATERWHEEL..=content::WOOD_TIMBER_MACHINE_PART_WEST
                 | FIRE
                 | WILD_GRASS
                 | FERN
@@ -1378,6 +1378,7 @@ fn add_special_geometry(
                             static PIPE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static VALVE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static SPRINKLER: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static TIMBER: OnceLock<Vec<Vertex>> = OnceLock::new();
                             let state = content::oriented_farm_model(block).unwrap();
                             let cache = match state {
                                 content::GRAIN_CABINET => &CABINET,
@@ -1388,6 +1389,7 @@ fn add_special_geometry(
                                 content::WOODEN_WATER_PIPE => &PIPE,
                                 content::WOODEN_WATER_VALVE => &VALVE,
                                 content::WOODEN_SPRINKLER => &SPRINKLER,
+                                content::WOOD_TIMBER_MACHINE => &TIMBER,
                                 _ => &BENCH,
                             };
                             let model = cache.get_or_init(|| {
@@ -3304,6 +3306,18 @@ pub(crate) fn bound_model_or_box(
         cuboid(&mut vertices, min, max, |_| true, |_| layer);
         vertices
     }
+}
+
+pub(crate) fn timber_item_model() -> &'static [Vertex] {
+    static MODEL: OnceLock<Vec<Vertex>> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        let mut vertices = vessel_geometry(visual_str!("models/t1/wood_timber_machine/item.json"));
+        let layer = crate::materials::face_layer(content::WOOD_TIMBER_MACHINE, 0);
+        for vertex in &mut vertices {
+            vertex.layer = layer;
+        }
+        vertices
+    })
 }
 
 fn waterwheel_position([x, y, z]: [f32; 3], base: [f32; 3], turned: bool) -> [f32; 3] {

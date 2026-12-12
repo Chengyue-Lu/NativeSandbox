@@ -2805,6 +2805,7 @@ impl App {
             state if engine_core::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
             SHORT_AXLE => Item::ShortAxle,
             WATER_MILL => Item::WaterMill,
+            state if engine_core::farmstead::timber::is_part(state) => Item::WoodTimberMachine,
             WOODEN_WATER_TANK => Item::WoodenWaterTank,
             WOODEN_FLUME => Item::WoodenFlume,
             WOODEN_WATER_PIPE => Item::WoodenWaterPipe,
@@ -2950,6 +2951,7 @@ impl App {
             CraftingStation::Table(_) => Some(Item::CraftingTable),
             CraftingStation::AdvancedTable(_) => Some(Item::AdvancedWorkbench),
             CraftingStation::WaterMill(_) => Some(Item::WaterMill),
+            CraftingStation::TimberMachine(_) => Some(Item::WoodTimberMachine),
             _ => None,
         };
         if let Some(item) = worksite {
@@ -3209,8 +3211,13 @@ impl App {
         });
         let (hand, kind) = choose_use(block, sneaking, true, usable);
         if kind == HeldUse::Interact && (!sneaking || (main.is_none() && off.is_none())) {
-            if let Some(station) = target.and_then(|(at, state)| CraftingStation::bench(at, state))
-            {
+            if let Some(station) = target.and_then(|(at, state)| {
+                if engine_core::farmstead::timber::is_part(state) {
+                    return engine_core::farmstead::timber::controller_at(self.game.world(), at)
+                        .map(CraftingStation::TimberMachine);
+                }
+                CraftingStation::bench(at, state)
+            }) {
                 self.open_inventory(station);
                 return;
             }
@@ -4273,6 +4280,8 @@ fn choose_use(
                 | engine_core::content::ADVANCED_WORKBENCH
                     ..=engine_core::content::ADVANCED_WORKBENCH_WEST
                 | engine_core::content::WATER_MILL..=engine_core::content::WATER_MILL_Z
+                | engine_core::content::WOOD_TIMBER_MACHINE
+                    ..=engine_core::content::WOOD_TIMBER_MACHINE_PART_WEST
                 | OUTPUT_BIN
                 | WOODEN_BOX
                 | engine_core::content::GRAIN_CABINET..=engine_core::content::GRAIN_CABINET_WEST

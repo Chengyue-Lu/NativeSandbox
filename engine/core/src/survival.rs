@@ -548,6 +548,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_powered_product: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_timber_product: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_sprinkler_delivery: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_flint_ignition: Option<BlockPosition>,
@@ -1649,9 +1651,17 @@ impl Survival {
                 )?;
                 if let Some(stack) = taken {
                     self.stone_age_progress.acquire(stack.item);
-                    if matches!(station, CraftingStation::WaterMill(_)) {
+                    if matches!(
+                        station,
+                        CraftingStation::WaterMill(_) | CraftingStation::TimberMachine(_)
+                    ) {
                         self.stone_age_progress
                             .first_powered_product
+                            .get_or_insert(at);
+                    }
+                    if matches!(station, CraftingStation::TimberMachine(_)) {
+                        self.stone_age_progress
+                            .first_timber_product
                             .get_or_insert(at);
                     }
                     if stack.item == Item::CrudeStoneTool {
@@ -2855,9 +2865,14 @@ impl Survival {
                         .block(at)
                         .and_then(|state| CraftingStation::bench(at, state))
                         != Some(station)
-                        || player
-                            .aim(world, Some(self))
-                            .is_none_or(|hit| hit.block != at))
+                        || player.aim(world, Some(self)).is_none_or(|hit| {
+                            if matches!(station, CraftingStation::TimberMachine(_)) {
+                                crate::farmstead::timber::controller_at(world, hit.block)
+                                    != Some(at)
+                            } else {
+                                hit.block != at
+                            }
+                        }))
                 {
                     Err("Workbench is outside reach")
                 } else if self.crafting.is_stone_age()
@@ -3369,10 +3384,34 @@ impl Survival {
             self.drop_harvest(block, state, vec![Stack::new(Item::FoldingShelter, 1)]);
             return Ok("木棚已拆成一件掉落物");
         }
+        let timber_parts = if crate::farmstead::timber::is_part(state) {
+            Some(
+                crate::farmstead::timber::Installation::at(world, block)
+                    .and_then(|installation| installation.removal())
+                    .ok_or("水力木料机需要两格机身均已加载")?,
+            )
+        } else {
+            None
+        };
+        let (block, state) = if let Some(parts) = timber_parts {
+            let controller = parts[0].position;
+            (
+                controller,
+                world
+                    .block(controller)
+                    .expect("timber controller was checked"),
+            )
+        } else {
+            (block, state)
+        };
         let unsupported_shelter = crate::shelter::Shelter::standing_on(world, block)
             .map(|shelter| shelter.removal(world))
             .transpose()?;
-        if offset(block, 1).is_some_and(|above| self.campfire_index(above).is_ok()) {
+        if offset(block, 1).is_some_and(|above| self.campfire_index(above).is_ok())
+            || timber_parts.is_some_and(|parts| {
+                offset(parts[1].position, 1).is_some_and(|above| self.campfire_index(above).is_ok())
+            })
+        {
             return Err("Take down the campfire before removing its support");
         }
         let camp_loot = if let Ok(index) = self.campfire_index(block) {
@@ -3477,6 +3516,9 @@ impl Survival {
                 AIR
             },
         }];
+        if let Some(parts) = timber_parts {
+            edits.push(parts[1]);
+        }
         let uprooted = offset(block, 1)
             .and_then(|above| world.block(above).map(|state| (above, state)))
             .filter(|&(_, state)| crate::is_wild_crop(state))
@@ -4618,6 +4660,47 @@ impl Survival {
                 Item::FarmTable => "The old farm table cannot be placed",
                 _ => "This retired workstation cannot be placed",
             });
+        }
+        if held.item == Item::WoodTimberMachine {
+            let at = hit
+                .block
+                .checked_offset(hit.face)
+                .ok_or("机器超出建造范围")?;
+            let installation = crate::farmstead::timber::Installation::toward(at, player, hit.face);
+            let parts = installation.parts().ok_or("机器超出建造范围")?;
+            let on_axle = hit.face[1] == 0
+                && matches!(
+                    world.block(hit.block),
+                    Some(crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z)
+                );
+            if !on_axle
+                && !parts.iter().all(|part| {
+                    offset(part.position, -1)
+                        .and_then(|below| world.block(below))
+                        .is_some_and(|state| {
+                            is_solid(state) && crate::content::vertical_bounds(state)[1] == 1.0
+                        })
+                })
+            {
+                return Err("把木料机放在两格实心台面，或直接接短轴");
+            }
+            if parts.iter().any(|&edit| {
+                !world
+                    .block(edit.position)
+                    .is_some_and(|state| state == AIR || replaceable_vegetation(state))
+                    || !world.accepts_terrain_edit(edit)
+                    || player.overlaps(edit.position)
+                    || self
+                        .wildlife
+                        .animals()
+                        .iter()
+                        .any(|animal| animal.cell_at(tick) == edit.position)
+            }) {
+                return Err("木料机需要水平两格净空");
+            }
+            self.rules.apply(world, changed, &parts);
+            Stack::take_from(self.held_mut(slot), 1);
+            return Ok(parts[0]);
         }
         if held.item == Item::WoodenWaterwheel {
             if hit.face != [0, 1, 0] || !world.block(hit.block).is_some_and(is_solid) {
@@ -5971,7 +6054,7 @@ impl Survival {
         }
         for work in &mut self.bench_work {
             match work.station() {
-                CraftingStation::WaterMill(at) => {
+                CraftingStation::WaterMill(at) | CraftingStation::TimberMachine(at) => {
                     if crate::farmstead::powered_load(world, at, &self.irrigation.buckets) {
                         work.tick();
                     }
@@ -6462,6 +6545,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         state if crate::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
         crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z => Item::ShortAxle,
         state if crate::content::is_water_mill(state) => Item::WaterMill,
+        state if crate::farmstead::timber::is_part(state) => Item::WoodTimberMachine,
         crate::content::WOODEN_WATER_TANK => Item::WoodenWaterTank,
         crate::content::WOODEN_FLUME..=crate::content::WOODEN_FLUME_WEST => Item::WoodenFlume,
         crate::content::WOODEN_WATER_PIPE..=crate::content::WOODEN_WATER_PIPE_Y => {

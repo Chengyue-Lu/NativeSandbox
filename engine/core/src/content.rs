@@ -248,7 +248,11 @@ pub const WOODEN_WATER_VALVE_OPEN: BlockState = WOODEN_WATER_VALVE_Z + 1;
 pub const WOODEN_WATER_VALVE_OPEN_Z: BlockState = WOODEN_WATER_VALVE_OPEN + 1;
 pub const WOODEN_SPRINKLER: BlockState = WOODEN_WATER_VALVE_OPEN_Z + 1;
 pub const WOODEN_SPRINKLER_WEST: BlockState = WOODEN_SPRINKLER + 3;
-pub const LAST_BLOCK: BlockState = WOODEN_SPRINKLER_WEST;
+pub const WOOD_TIMBER_MACHINE: BlockState = WOODEN_SPRINKLER_WEST + 1;
+pub const WOOD_TIMBER_MACHINE_WEST: BlockState = WOOD_TIMBER_MACHINE + 3;
+pub const WOOD_TIMBER_MACHINE_PART: BlockState = WOOD_TIMBER_MACHINE_WEST + 1;
+pub const WOOD_TIMBER_MACHINE_PART_WEST: BlockState = WOOD_TIMBER_MACHINE_PART + 3;
+pub const LAST_BLOCK: BlockState = WOOD_TIMBER_MACHINE_PART_WEST;
 
 pub const fn is_water_mill(state: BlockState) -> bool {
     matches!(state, WATER_MILL | WATER_MILL_Z)
@@ -274,6 +278,7 @@ pub const fn oriented_farm_model(state: BlockState) -> Option<BlockState> {
             WOODEN_WATER_PIPE..=WOODEN_WATER_PIPE_Y => Some(WOODEN_WATER_PIPE),
             WOODEN_WATER_VALVE..=WOODEN_WATER_VALVE_OPEN_Z => Some(WOODEN_WATER_VALVE),
             WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => Some(WOODEN_SPRINKLER),
+            WOOD_TIMBER_MACHINE..=WOOD_TIMBER_MACHINE_WEST => Some(WOOD_TIMBER_MACHINE),
             _ => None,
         }
     }
@@ -678,6 +683,14 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:wooden_sprinkler_east",
     "sandbox:wooden_sprinkler_south",
     "sandbox:wooden_sprinkler_west",
+    "sandbox:wood_timber_machine",
+    "sandbox:wood_timber_machine_east",
+    "sandbox:wood_timber_machine_south",
+    "sandbox:wood_timber_machine_west",
+    "sandbox:wood_timber_machine_part",
+    "sandbox:wood_timber_machine_part_east",
+    "sandbox:wood_timber_machine_part_south",
+    "sandbox:wood_timber_machine_part_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1018,7 +1031,7 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         | WOODEN_BOX
         | GRAIN_CABINET..=GRAIN_CABINET_WEST
         | ADVANCED_WORKBENCH..=ADVANCED_WORKBENCH_WEST
-        | WOODEN_WATERWHEEL..=WOODEN_SPRINKLER_WEST
+        | WOODEN_WATERWHEEL..=WOOD_TIMBER_MACHINE_PART_WEST
         | SIEVE_FRAME
         | SIEVE
         | BUTCHER_RACK..=HANGING_CHICKEN
@@ -1305,6 +1318,8 @@ items! {
     WoodenWaterValve => ("sandbox:wooden_water_valve", Workstation),
     WoodenSprinkler => ("sandbox:wooden_sprinkler", Workstation),
     WaterwheelBuckets => ("sandbox:waterwheel_buckets", Material),
+    WoodenWheelHub => ("sandbox:wooden_wheel_hub", Material),
+    WoodTimberMachine => ("sandbox:wood_timber_machine", Workstation),
 }
 
 impl Item {
@@ -1493,6 +1508,8 @@ impl Item {
             Self::WoodenWaterValve => "Wooden water valve",
             Self::WoodenSprinkler => "Wooden sprinkler",
             Self::WaterwheelBuckets => "Waterwheel buckets",
+            Self::WoodenWheelHub => "Wooden wheel hub",
+            Self::WoodTimberMachine => "Water-powered timber machine",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1639,6 +1656,7 @@ impl Item {
             Self::WoodenWaterPipe => Some(WOODEN_WATER_PIPE),
             Self::WoodenWaterValve => Some(WOODEN_WATER_VALVE),
             Self::WoodenSprinkler => Some(WOODEN_SPRINKLER),
+            Self::WoodTimberMachine => Some(WOOD_TIMBER_MACHINE),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),

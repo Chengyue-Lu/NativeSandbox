@@ -151,6 +151,7 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::DryGrass, "dry_grass", [0; 3]),
     (Item::CrudeStoneTool, "crude_stone_tool", [0; 3]),
     (Item::StoneKnife, "stone_knife", [0; 3]),
+    (Item::WoodenWheelHub, "wooden_wheel_hub", [117, 80, 47]),
     (Item::ButcherKnife, "butcher_knife", [164, 164, 154]),
     (Item::CompressedBiscuit, "compressed_biscuit", [0; 3]),
     (Item::WetJar, "wet_jar", [0; 3]),
@@ -532,6 +533,8 @@ pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
         PLANKS
     } else if engine_core::farmstead::is_waterwheel(state) {
         engine_core::content::WOODEN_WATERWHEEL
+    } else if engine_core::farmstead::timber::is_part(state) {
+        engine_core::content::WOOD_TIMBER_MACHINE
     } else {
         engine_core::content::oriented_farm_model(state).unwrap_or(state)
     };

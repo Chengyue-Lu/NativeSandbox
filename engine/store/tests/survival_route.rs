@@ -41,6 +41,157 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn t1_timber_machine_keeps_log_origin_and_only_credits_collected_powered_output() {
+    use engine_core::{
+        content::{DIRT, FluidKind, SHORT_AXLE, Stack, WoodSpecies},
+        farmstead,
+    };
+    let wheel = BlockPosition([8, 3, 8]);
+    let axle = BlockPosition([9, 3, 8]);
+    let machine = BlockPosition([10, 3, 8]);
+    let mut snapshot = Game::stone_age_world(1122).snapshot();
+    snapshot.stream = None;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    let mut put = |at: BlockPosition, state| blocks[at.split().1.offset()] = state;
+    for x in 0..16 {
+        for z in 0..16 {
+            put(BlockPosition([x, 0, z]), DIRT);
+        }
+    }
+    for (offset, state) in farmstead::WATERWHEEL.blueprint().cells() {
+        put(wheel.checked_offset(offset).unwrap(), state);
+    }
+    put(axle, SHORT_AXLE);
+    put(BlockPosition([8, 1, 6]), FluidKind::Water.source());
+    put(BlockPosition([8, 1, 7]), FluidKind::Water.flow_state(6));
+    snapshot.sections.insert(wheel.split().0, blocks);
+
+    // From the east the axle end, rather than a neighboring wheel cell, is selected.
+    snapshot.player.feet = [12.25, 1.96, 8.5];
+    snapshot.player.yaw = -std::f32::consts::FRAC_PI_2;
+    snapshot.player.pitch = 0.0;
+    let mut game = Game::restore(snapshot).unwrap();
+    for (item, count) in [
+        (Item::WoodTimberMachine, 1),
+        (Item::BirchLog, 1),
+        (Item::StrippedLog, 1),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    }
+    assert_eq!(
+        (game.aim().unwrap().block, game.aim().unwrap().face),
+        (axle, [1, 0, 0])
+    );
+    let item = slot(&game, Item::WoodTimberMachine);
+    action(&mut game, SurvivalAction::Place(item), "Block placed");
+    let annex = [1, -1]
+        .into_iter()
+        .filter_map(|dz| machine.checked_offset([0, 0, dz]))
+        .find(|&part| farmstead::timber::controller_at(game.world(), part) == Some(machine))
+        .unwrap();
+    let station = CraftingStation::TimberMachine(machine);
+    let command = |action| SurvivalAction::Inventory { station, action };
+    let guide = engine_core::guide::entries(true, None);
+    let output = |product, input| {
+        guide
+            .iter()
+            .filter(|entry| entry.gets(product) && entry.uses(input))
+            .find_map(|entry| entry.transfer_for(station))
+            .unwrap()
+    };
+
+    aim_at(&mut game, annex.0);
+    action(
+        &mut game,
+        command(SlotAction::FillRecipe(output(Item::Stick, Item::BirchLog))),
+        "",
+    );
+    action(
+        &mut game,
+        command(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench order started",
+    );
+    advance(&mut game, 40);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    assert!(game.survival().unwrap().farm_powered(game.world(), machine));
+    advance(&mut game, 70);
+    let progress = |game: &Game| {
+        let p = game.survival().unwrap().stone_age_progress().unwrap();
+        (p.first_powered_product, p.first_timber_product)
+    };
+    assert_eq!(progress(&game), (None, None));
+    assert_eq!(count(&game, Item::Bark), 0);
+    aim_at(&mut game, annex.0);
+    action(
+        &mut game,
+        command(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench output taken",
+    );
+    assert_eq!(progress(&game), (Some(machine), Some(machine)));
+    assert_eq!(count(&game, Item::BirchLog), 0);
+    assert_eq!(count(&game, Item::Bark), 1);
+    let crafted = game.survival().unwrap().inventory().slots()[slot(&game, Item::Stick)].unwrap();
+    assert_eq!(
+        (crafted.count, crafted.wood_species()),
+        (12, Some(WoodSpecies::Birch))
+    );
+
+    action(
+        &mut game,
+        command(SlotAction::FillRecipe(output(
+            Item::WoodenFlume,
+            Item::StrippedLog,
+        ))),
+        "",
+    );
+    action(
+        &mut game,
+        command(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench order started",
+    );
+    advance(&mut game, 150);
+    aim_at(&mut game, annex.0);
+    action(
+        &mut game,
+        command(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench output taken",
+    );
+    assert_eq!(count(&game, Item::WoodenFlume), 1);
+    assert_eq!(count(&game, Item::Bark), 1);
+
+    let empty = BAG_SIZE - 1;
+    action(
+        &mut game,
+        SurvivalAction::Mine(empty),
+        "Block mined - move close to pick up",
+    );
+    assert_eq!(game.world().block(machine), Some(AIR));
+    assert_eq!(game.world().block(annex), Some(AIR));
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .filter(|drop| drop.stack == Stack::new(Item::WoodTimberMachine, 1))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn t1_watermill_pauses_on_detached_power_and_records_only_taken_output() {
     use engine_core::{
         content::{DIRT, FluidKind, SHORT_AXLE, WATER_MILL},
