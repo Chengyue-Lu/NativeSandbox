@@ -79,6 +79,7 @@ enum Proof {
     FilledMold,
     Dryer,
     Demold,
+    CellarFood,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,6 +323,7 @@ fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
         Proof::FilledMold => Some(progress.first_filled_brick_mold.is_some()),
         Proof::Dryer => Some(progress.first_brick_dryer.is_some()),
         Proof::Demold => Some(progress.first_demolded_bricks.is_some()),
+        Proof::CellarFood => Some(progress.first_cellar_food.is_some()),
     }
 }
 

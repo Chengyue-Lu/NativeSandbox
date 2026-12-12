@@ -204,6 +204,8 @@ struct DirectCook {
     ready: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     watered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    food_batch: Option<crate::food_freshness::BatchSlice>,
 }
 
 impl DirectCook {
@@ -211,6 +213,15 @@ impl DirectCook {
         DIRECT_DISHES
             .iter()
             .find_map(|&(item, output, seconds)| (item == input).then_some((output, seconds)))
+    }
+
+    fn stack(self) -> Stack {
+        let item = if self.ready {
+            Self::recipe(self.input).expect("direct cooking recipe").0
+        } else {
+            self.input
+        };
+        with_batch(Stack::new(item, 1), self.food_batch)
     }
 
     fn needs_water(self) -> bool {
@@ -222,6 +233,10 @@ impl DirectCook {
 struct Pot {
     water: WaterPortions,
     ingredients: [Option<Item>; 2],
+    #[serde(default, skip_serializing_if = "empty_food_batches")]
+    ingredient_batches: [Option<crate::food_freshness::BatchSlice>; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meal_batch: Option<crate::food_freshness::BatchSlice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     soybean_line: Option<SeedLine>,
     elapsed: u16,
@@ -234,6 +249,14 @@ struct Pot {
 
 fn sugar_is_cool(seconds: &u16) -> bool {
     *seconds == 0
+}
+
+fn empty_food_batches(batches: &[Option<crate::food_freshness::BatchSlice>; 2]) -> bool {
+    batches.iter().all(Option::is_none)
+}
+
+fn with_batch(stack: Stack, batch: Option<crate::food_freshness::BatchSlice>) -> Stack {
+    batch.map_or(stack, |batch| stack.with_food_batch(batch))
 }
 
 impl Pot {
@@ -275,11 +298,13 @@ impl Pot {
         Self::cooked_meal(self.ingredients).map(|meal| (Some(meal), POT_MEAL_SECONDS))
     }
 
-    fn ingredient_stack(self, item: Item) -> Stack {
-        match (item, self.soybean_line) {
+    fn ingredient_stack(self, slot: usize) -> Option<Stack> {
+        let item = self.ingredients[slot]?;
+        let stack = match (item, self.soybean_line) {
             (Item::Soybean, Some(line)) => Stack::soybean(line, 1),
             _ => Stack::new(item, 1),
-        }
+        };
+        Some(with_batch(stack, self.ingredient_batches[slot]))
     }
 
     fn add_ingredient(&mut self, stack: Stack) -> Result<(), &'static str> {
@@ -614,7 +639,69 @@ impl Campfire {
         self.lit || self.pot.is_some_and(|pot| pot.sugar_cooling != 0)
     }
 
+    #[cfg(test)]
     pub fn tick_second(&mut self, raining: bool) -> Option<CampCompletion> {
+        self.step_second(raining, true)
+    }
+
+    pub(crate) fn tag_ingredient(&mut self, stack: Stack) {
+        if let Some(pot) = &mut self.pot {
+            let slot = if pot.ingredients[1].is_some() { 1 } else { 0 };
+            pot.ingredient_batches[slot] = stack.food_batch();
+        } else if let Some(cook) = &mut self.direct {
+            cook.food_batch = stack.food_batch();
+        }
+    }
+
+    pub(crate) fn food_stacks(&self) -> impl Iterator<Item = Stack> {
+        let pot_items = [0, 1].map(|slot| self.pot.and_then(|pot| pot.ingredient_stack(slot)));
+        let meal = self.pot.and_then(|pot| {
+            pot.serving
+                .map(|item| with_batch(Stack::new(item, 1), pot.meal_batch))
+        });
+        [
+            self.direct.map(DirectCook::stack),
+            pot_items[0],
+            pot_items[1],
+            meal,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    pub(crate) fn food_valid(&self, book: &crate::food_freshness::FoodBook) -> bool {
+        self.food_stacks().all(|stack| book.valid(stack))
+    }
+
+    pub(crate) fn tick_with_food(
+        &mut self,
+        raining: bool,
+        book: &mut crate::food_freshness::FoodBook,
+    ) -> Option<CampCompletion> {
+        use crate::food_freshness::Storage;
+        let can_cook = self
+            .direct
+            .is_none_or(|cook| cook.ready || book.fresh_enough(cook.stack()))
+            && self.pot.is_none_or(|pot| {
+                (0..2)
+                    .filter_map(|slot| pot.ingredient_stack(slot))
+                    .all(|stack| book.fresh_enough(stack))
+            });
+        let completed = self.step_second(raining, can_cook);
+        if completed == Some(CampCompletion::Food) {
+            let storage = Storage::Air(self.position);
+            if let Some(cook) = &mut self.direct {
+                cook.food_batch = book.relocate(cook.stack(), storage).food_batch();
+            } else if let Some(pot) = &mut self.pot
+                && let Some(item) = pot.serving
+            {
+                pot.meal_batch = book.relocate(Stack::new(item, 1), storage).food_batch();
+            }
+        }
+        completed
+    }
+
+    fn step_second(&mut self, raining: bool, can_cook: bool) -> Option<CampCompletion> {
         if let Some(pot) = &mut self.pot {
             pot.sugar_cooling = pot.sugar_cooling.saturating_sub(1);
         }
@@ -625,7 +712,7 @@ impl Campfire {
             self.extinguish();
             return None;
         }
-        let completed = self.tick_cooking();
+        let completed = if can_cook { self.tick_cooking() } else { None };
         self.fuel_elapsed += 1;
         if self.fuel_elapsed == SECONDS_PER_FUEL_UNIT {
             self.spend_fuel();
@@ -642,6 +729,7 @@ impl Campfire {
             cook.elapsed += 1;
             if cook.elapsed == duration {
                 cook.ready = true;
+                cook.food_batch = None;
                 return Some(if cook.input == Item::WaterCup {
                     CampCompletion::Water
                 } else {
@@ -665,6 +753,7 @@ impl Campfire {
                 }
                 if serving.is_some() {
                     pot.ingredients = [None; 2];
+                    pot.ingredient_batches = [None; 2];
                     pot.soybean_line = None;
                     pot.water.draw().expect("meal has water");
                 }
@@ -824,6 +913,7 @@ impl Campfire {
                     elapsed: 0,
                     ready: false,
                     watered: false,
+                    food_batch: None,
                 });
                 if item == Item::WaterCup {
                     Ok((Consume, "Placed over the fire"))
@@ -906,7 +996,8 @@ impl Campfire {
                     return Err("粗糖冷却后用空手取");
                 }
                 let serving = pot.serving.take().ok_or("The pot has no ready meal")?;
-                Ok((Replace(Stack::new(serving, 1)), "Meal served"))
+                let meal = with_batch(Stack::new(serving, 1), pot.meal_batch.take());
+                Ok((Replace(meal), "Meal served"))
             }
             item if Pot::ingredient(item) => {
                 pot.add_ingredient(stack)?;
@@ -920,8 +1011,7 @@ impl Campfire {
         use CampTransfer::{None, Take};
         if let Some(cook) = self.direct.filter(|cook| cook.ready) {
             self.direct = Option::None;
-            let (output, _) = DirectCook::recipe(cook.input).expect("direct cooking recipe");
-            return Ok((Take(Stack::new(output, 1)), "Food or water taken"));
+            return Ok((Take(cook.stack()), "Food or water taken"));
         }
         if self.direct.is_some_and(|cook| cook.watered) {
             return Err(if self.lit {
@@ -931,10 +1021,7 @@ impl Campfire {
             });
         }
         if let Some(cook) = self.direct.take() {
-            return Ok((
-                Take(Stack::new(cook.input, 1)),
-                "Unfinished food or water taken",
-            ));
+            return Ok((Take(cook.stack()), "Unfinished food or water taken"));
         }
         if let Some(pot) = &mut self.pot {
             if pot.serving == Some(Item::RawSugar) {
@@ -944,10 +1031,14 @@ impl Campfire {
                 pot.serving = Option::None;
                 return Ok((Take(Stack::new(Item::RawSugar, 1)), "已取出粗糖"));
             }
-            if let Some(item) = pot.ingredients.iter_mut().rev().find_map(Option::take) {
+            if let Some(slot) = pot.ingredients.iter().rposition(Option::is_some) {
+                let ingredient = pot
+                    .ingredient_stack(slot)
+                    .expect("occupied ingredient slot");
+                pot.ingredients[slot] = Option::None;
+                pot.ingredient_batches[slot] = Option::None;
                 pot.elapsed = 0;
-                let ingredient = pot.ingredient_stack(item);
-                if item == Item::Soybean {
+                if ingredient.item == Item::Soybean {
                     pot.soybean_line = Option::None;
                 }
                 return Ok((Take(ingredient), "Uncooked ingredient taken"));
@@ -1049,10 +1140,12 @@ impl Campfire {
             } else {
                 pot.water.stack()
             };
-            for (slot, ingredient) in contents[3..5].iter_mut().zip(pot.ingredients) {
-                *slot = ingredient.map(|item| pot.ingredient_stack(item));
+            for (index, slot) in contents[3..5].iter_mut().enumerate() {
+                *slot = pot.ingredient_stack(index);
             }
-            contents[5] = pot.serving.map(|item| Stack::new(item, 1));
+            contents[5] = pot
+                .serving
+                .map(|item| with_batch(Stack::new(item, 1), pot.meal_batch));
             if pot.cane_juice {
                 detail = Some("正在收浓蔗汁");
             } else if pot.serving == Some(Item::RawSugar) {
@@ -1065,11 +1158,10 @@ impl Campfire {
                 detail = Some("Meal ready");
             }
         } else if let Some(cook) = self.direct {
-            let (output, _) = DirectCook::recipe(cook.input).expect("direct cooking recipe");
             if cook.needs_water() {
                 detail = Some("Add a cup of boiled water");
             }
-            contents[5] = Some(Stack::new(if cook.ready { output } else { cook.input }, 1));
+            contents[5] = Some(cook.stack());
             if cook.ready {
                 detail = Some("Ready to take");
             }

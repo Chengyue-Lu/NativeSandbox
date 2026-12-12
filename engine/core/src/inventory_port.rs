@@ -308,7 +308,7 @@ impl OutputBin {
             if left != stack.count {
                 moved = true;
                 other_items |= stack.item != Item::Iron;
-                *entry = (left != 0).then(|| stack.with_count(left));
+                Stack::take_from(entry, stack.count - left);
             }
         }
         match (moved, other_items) {

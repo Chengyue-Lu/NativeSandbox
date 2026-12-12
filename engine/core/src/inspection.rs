@@ -716,7 +716,10 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         if content::is_cutting_board(state) {
             if let Some(raw) = content::cutting_board_input(state) {
                 view.text("Hold right-click with a stone knife");
-                view.items([Some(Stack::new(raw, 1))], false);
+                let stack = mode
+                    .exposed_food_at(at)
+                    .unwrap_or_else(|| Stack::new(raw, 1));
+                view.items([Some(stack)], false);
             } else {
                 view.text("Place whole fish or bone-in mutton");
             }

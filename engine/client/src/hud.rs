@@ -296,6 +296,13 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
             }
         }
     }
+    if let Some(reading) = player.food_freshness(stack) {
+        facts.push(format!(
+            "鲜度  {}　变质 {}%",
+            reading.stage.label(),
+            reading.spoilage
+        ));
+    }
     if !facts.is_empty() {
         lines.push(TooltipLine {
             text: String::new(),

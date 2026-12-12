@@ -10,7 +10,7 @@ use crate::{
 };
 
 const ROOM_LIMIT: usize = 180;
-const ROOM_REACH: [u32; 3] = [6, 4, 6];
+pub(crate) const ROOM_REACH: [u32; 3] = [6, 4, 6];
 const SIDES: [[i32; 3]; 6] = [
     [-1, 0, 0],
     [1, 0, 0],

@@ -254,6 +254,18 @@ impl Carts {
         self.towing
     }
 
+    pub(crate) fn towing_cell(&self) -> Option<BlockPosition> {
+        self.towing
+            .and_then(|id| self.carts.get(&id))
+            .map(WoodenCart::cell)
+    }
+
+    pub(crate) fn towing_cargo(&mut self) -> Option<&mut [Option<Stack>; CART_SLOTS]> {
+        self.towing
+            .and_then(|id| self.carts.get_mut(&id))
+            .map(WoodenCart::cargo_mut)
+    }
+
     pub(crate) fn slots(&self, id: u64) -> Option<&[Option<Stack>]> {
         self.carts.get(&id).map(|cart| cart.cargo().as_slice())
     }

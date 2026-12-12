@@ -8424,7 +8424,7 @@ fn stack_uses_the_registry_id_and_nested_attributes_without_losing_old_data() {
 fn cellar_shelf_recognizes_the_room_and_preserves_actual_inventory() {
     use engine_core::{
         cellar::Survey,
-        content::{CELLAR_SHELF, DIRT, GATE_X, Stack},
+        content::{CELLAR_SHELF, DIRT, GATE_X},
     };
 
     let act = |game: &mut Game, event| {
@@ -8505,13 +8505,40 @@ fn cellar_shelf_recognizes_the_room_and_preserves_actual_inventory() {
     action(&mut game, put(beef), "");
     assert_eq!(count(&game, Item::Beef), 0);
     let stock = |game: &Game| game.survival().unwrap().output_bin(shelf).unwrap().slots()[0];
-    assert_eq!(stock(&game), Some(Stack::new(Item::Beef, 3)));
+    let food = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .food_freshness(stock(game).unwrap())
+            .unwrap()
+    };
+    let amount = |game: &Game| stock(game).map(|stack| (stack.item, stack.count));
+    let day = engine_core::WORLD_DAY_TICKS;
+    let skip = |game: &Game| {
+        let mut fixture = game.snapshot();
+        fixture.tick += day;
+        let mut game = Game::restore(fixture).unwrap();
+        advance(&mut game, 1);
+        game
+    };
+    assert_eq!(amount(&game), Some((Item::Beef, 3)));
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_cellar_food,
+        Some(shelf)
+    );
+    let game = skip(&game);
+    let preserved = food(&game);
+    assert!((2..20).contains(&preserved.spoilage));
 
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
-    assert_eq!(stock(&game), Some(Stack::new(Item::Beef, 3)));
+    assert_eq!(amount(&game), Some((Item::Beef, 3)));
+    assert_eq!(food(&game), preserved);
     assert_eq!(
         game.world().cellar_survey(shelf),
         Survey::Formed { entrance: gate }
@@ -8527,7 +8554,10 @@ fn cellar_shelf_recognizes_the_room_and_preserves_actual_inventory() {
         game.world().cellar_survey(shelf),
         Survey::Formed { .. }
     ));
-    assert_eq!(stock(&game), Some(Stack::new(Item::Beef, 3)));
+    assert_eq!(amount(&game), Some((Item::Beef, 3)));
+    assert_eq!(food(&game), preserved);
+    let mut game = skip(&game);
+    assert!(food(&game).spoilage >= preserved.spoilage + 20);
 
     aim_at(&mut game, shelf.0);
     assert_eq!(

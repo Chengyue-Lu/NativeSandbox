@@ -2503,6 +2503,8 @@ pub struct ItemAttributes {
     brick_kind: Option<crate::brickwork::BrickKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mold: Option<crate::brickwork::MoldBatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    food_batch: Option<crate::food_freshness::BatchSlice>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2688,6 +2690,7 @@ impl Stack {
                     None
                 },
                 mold: None,
+                food_batch: None,
             },
         }
     }
@@ -2699,6 +2702,25 @@ impl Stack {
     pub(crate) fn with_notebook_id(mut self, id: NonZeroU64) -> Self {
         debug_assert_eq!(self.item, Item::PaperAndPen);
         self.attributes.notebook_id = Some(id);
+        self
+    }
+
+    pub(crate) fn food_batch(self) -> Option<crate::food_freshness::BatchSlice> {
+        self.attributes.food_batch
+    }
+
+    pub(crate) fn with_food_batch(mut self, batch: crate::food_freshness::BatchSlice) -> Self {
+        self.attributes.food_batch = Some(batch);
+        self
+    }
+
+    pub(crate) fn food_suffix(mut self, removed: u16) -> Self {
+        self.count -= removed;
+        if let Some(batch) = self.attributes.food_batch
+            && self.count > 0
+        {
+            self.attributes.food_batch = Some(batch.skip(removed));
+        }
         self
     }
 
@@ -3010,10 +3032,8 @@ impl Stack {
 
     pub(crate) fn take_from(entry: &mut Option<Self>, count: u16) {
         let stack = entry.as_mut().expect("caller checked the slot");
-        stack.count -= count;
-        if stack.count == 0 {
-            *entry = None;
-        }
+        let remainder = stack.food_suffix(count);
+        *entry = (remainder.count != 0).then_some(remainder);
     }
 
     pub(crate) fn wear_entry(entry: &mut Option<Self>) {
@@ -3033,12 +3053,18 @@ pub const BAG_SIZE: usize = 36;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Inventory {
     slots: Vec<Option<Stack>>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::food_freshness::FoodBook::is_disabled"
+    )]
+    pub(crate) food: crate::food_freshness::FoodBook,
 }
 
 impl Default for Inventory {
     fn default() -> Self {
         Self {
             slots: vec![None; BAG_SIZE],
+            food: Default::default(),
         }
     }
 }
@@ -3046,6 +3072,10 @@ impl Default for Inventory {
 impl Inventory {
     pub fn slots(&self) -> &[Option<Stack>] {
         &self.slots
+    }
+
+    pub(crate) fn take_all(&mut self) -> Vec<Stack> {
+        self.slots.iter_mut().filter_map(Option::take).collect()
     }
 
     pub(crate) fn slot_mut(&mut self, index: usize) -> Option<&mut Option<Stack>> {
@@ -3062,12 +3092,21 @@ impl Inventory {
     }
 
     pub(crate) fn valid(&self) -> bool {
-        self.slots.len() == BAG_SIZE && self.slots.iter().flatten().all(|stack| stack.valid())
+        self.slots.len() == BAG_SIZE
+            && self
+                .slots
+                .iter()
+                .flatten()
+                .all(|stack| stack.valid() && self.food.valid(*stack))
     }
 
     /// Deposits available units and returns the amount still held by the caller.
     pub(crate) fn deposit(&mut self, stack: Stack) -> u16 {
-        deposit_to(&mut self.slots, stack)
+        self.food.deposit_into(
+            &mut self.slots,
+            stack,
+            crate::food_freshness::Storage::Carried,
+        )
     }
 
     pub(crate) fn held(&self, slot: usize) -> Option<Stack> {
@@ -3125,11 +3164,9 @@ impl Inventory {
 
 pub(crate) fn deposit_to(slots: &mut [Option<Stack>], stack: Stack) -> u16 {
     let mut remaining = stack.count;
-    for slot in slots
-        .iter_mut()
-        .flatten()
-        .filter(|slot| slot.can_merge(stack))
-    {
+    for slot in slots.iter_mut().flatten().filter(|slot| {
+        slot.can_merge(stack) && slot.food_batch().is_none() && stack.food_batch().is_none()
+    }) {
         let moved = remaining.min(stack.item.capacity() - slot.count);
         slot.count += moved;
         remaining -= moved;
@@ -3139,10 +3176,7 @@ pub(crate) fn deposit_to(slots: &mut [Option<Stack>], stack: Stack) -> u16 {
             break;
         }
         let moved = remaining.min(stack.item.capacity());
-        *empty = Some(Stack {
-            count: moved,
-            ..stack
-        });
+        *empty = Some(stack.food_suffix(stack.count - remaining).with_count(moved));
         remaining -= moved;
     }
     remaining
@@ -3150,7 +3184,7 @@ pub(crate) fn deposit_to(slots: &mut [Option<Stack>], stack: Stack) -> u16 {
 
 impl Inventory {
     pub(crate) fn move_to_other_section(&mut self, index: usize) {
-        let Some(mut stack) = self.slots.get_mut(index).and_then(Option::take) else {
+        let Some(stack) = self.slots.get_mut(index).and_then(Option::take) else {
             return;
         };
         let target = if index < 9 {
@@ -3158,9 +3192,11 @@ impl Inventory {
         } else {
             &mut self.slots[..9]
         };
-        stack.count = deposit_to(target, stack);
-        if stack.count != 0 {
-            self.slots[index] = Some(stack);
+        let left = self
+            .food
+            .deposit_into(target, stack, crate::food_freshness::Storage::Carried);
+        if left != 0 {
+            self.slots[index] = Some(stack.food_suffix(stack.count - left));
         }
     }
 }
@@ -3311,6 +3347,7 @@ mod tests {
     fn full_bag_keeps_inputs_when_output_cannot_fit() {
         let mut bag = Inventory {
             slots: vec![Some(Stack::new(Item::Dirt, 64)); BAG_SIZE],
+            ..Default::default()
         };
         bag.slots[0] = Some(Stack::new(Item::Log, 2));
         let before = bag.clone();
@@ -3322,6 +3359,7 @@ mod tests {
     fn pickup_uses_available_space_and_returns_the_rest() {
         let mut bag = Inventory {
             slots: vec![Some(Stack::new(Item::Stone, 64)); BAG_SIZE],
+            ..Default::default()
         };
         bag.slots[0] = Some(Stack::new(Item::Stone, 63));
         assert_eq!(bag.deposit(Stack::new(Item::Stone, 3)), 2);
@@ -3371,6 +3409,7 @@ mod tests {
     fn crafting_commits_product_and_remainder_together() {
         let mut bag = Inventory {
             slots: vec![Some(Stack::new(Item::Stone, 64)); BAG_SIZE],
+            ..Default::default()
         };
         bag.slots[0] = Some(Stack::new(Item::WaterCup, 1));
         bag.slots[1] = Some(Stack::new(Item::Wheat, 2));

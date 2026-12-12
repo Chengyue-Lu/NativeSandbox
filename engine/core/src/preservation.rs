@@ -93,6 +93,10 @@ impl DryingBatch {
         self.work == required
     }
 
+    pub(crate) fn input(self) -> Stack {
+        self.input
+    }
+
     pub(crate) fn output(self) -> Stack {
         if self.ready() {
             Stack::new(

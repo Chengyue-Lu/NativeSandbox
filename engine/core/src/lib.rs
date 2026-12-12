@@ -16,6 +16,7 @@ mod finite_water;
 mod fire;
 mod fluid;
 mod fluid_state;
+pub mod food_freshness;
 mod game;
 mod gravity;
 pub mod guide;

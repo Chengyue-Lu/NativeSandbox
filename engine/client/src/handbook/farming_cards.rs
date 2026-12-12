@@ -519,8 +519,8 @@ pub(super) const GROUPS: &[Group] = &[
                 condition: "实际向窖架放入鲜食，并保存原有鲜度。",
                 steps: "取同批肉或奶分成两份，分别放在地面与窖里。经过一段时间再领回，比较保存状况。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::MilkCup, Item::Beef],
+                proof: Proof::CellarFood,
+                items: &[Item::CellarShelf, Item::MilkCup, Item::Beef],
             },
             Card {
                 id: NodeId::Cane,

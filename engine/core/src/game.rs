@@ -957,6 +957,7 @@ impl Game {
             .unwrap_or_default();
         if let Some(mode) = &mut self.survival {
             mode.check_sleep(&self.world);
+            mode.update_food_time(self.tick);
         }
         // Mouse actions use the aim displayed before this tick moves the player.
         let aim_player = self.player;
@@ -1221,12 +1222,14 @@ impl Game {
                     &mut self.world,
                     &mut changed_sections,
                 );
-                survival.tick(
+                let activity = survival.tick(
                     self.tick,
                     self.player,
                     &mut self.world,
                     &mut changed_sections,
-                )
+                );
+                survival.refresh_cellar_food(&self.world, &changed_sections);
+                activity
             });
         if let Some(profile) = self.stream.as_ref().and_then(StreamState::geology_profile)
             && let Some(mode) = &mut self.survival
@@ -1408,7 +1411,10 @@ impl Game {
             relay_enabled: self.relay_enabled,
             relays: self.relays.clone(),
             sections,
-            survival: self.survival.clone(),
+            survival: self
+                .survival
+                .as_ref()
+                .map(Survival::snapshot_with_live_food),
             stream: self.stream.clone(),
             finite_water: self.world.finite_water().map(crate::FiniteWater::snapshot),
         }

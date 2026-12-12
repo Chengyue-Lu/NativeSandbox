@@ -37,6 +37,7 @@ use crate::{
     },
     fire::{self, FireActivity, FireTicks},
     fluid::{FluidActivity, FluidTicks},
+    food_freshness::Storage as FoodStorage,
     gravity::SandTicks,
     husbandry::{CAPACITY as BUCKET_CAPACITY, FeedFamily, TroughContents, Troughs},
     inventory_port::step_hoppers,
@@ -156,6 +157,12 @@ pub enum HeldUse {
 enum HeldSlot {
     Bag(usize),
     Offhand,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+struct ExposedFood {
+    position: BlockPosition,
+    stack: Stack,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -593,6 +600,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_cellar_shelf: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_cellar_food: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pen: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_tool: Option<BlockPosition>,
@@ -851,6 +860,8 @@ pub struct Survival {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     drying_batches: Vec<crate::preservation::DryingBatch>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    exposed_food: Vec<ExposedFood>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     kilns: Vec<Kiln>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     charcoal_pits: Vec<CharcoalPit>,
@@ -947,6 +958,7 @@ impl Survival {
             slaughter: None,
             drying_ware: Vec::new(),
             drying_batches: Vec::new(),
+            exposed_food: Vec::new(),
             kilns: Vec::new(),
             charcoal_pits: Vec::new(),
             brick_molds: Vec::new(),
@@ -988,6 +1000,7 @@ impl Survival {
 
     pub(crate) fn begin_stone_age(&mut self) {
         self.crafting.begin_stone_age();
+        self.inventory.food.enable(self.seed);
         self.inventory.deposit(STARTING_RATION);
     }
 
@@ -1625,6 +1638,17 @@ impl Survival {
             return Err("Leave the space above the stove clear for the pot");
         }
         let (transfer, label) = trial.use_item(held)?;
+        if transfer == CampTransfer::AddFood {
+            let input = held.expect("cooking ingredient is held");
+            if !self.inventory.food.fresh_enough(input) {
+                return Err("腐败食材无法烹煮");
+            }
+            trial.tag_ingredient(
+                self.inventory
+                    .food
+                    .relocate(input.single(), FoodStorage::Air(trial.position)),
+            );
+        }
         match transfer {
             CampTransfer::None => {}
             CampTransfer::Consume | CampTransfer::AddFood => {
@@ -1831,7 +1855,7 @@ impl Survival {
             }
             let rain = overcast && rain_reaches(world, self.seed, tick, camp.position);
             let previous_display = (camp.rack_display(), camp.pot_display());
-            if let Some(completed) = camp.tick_second(rain) {
+            if let Some(completed) = camp.tick_with_food(rain, &mut self.inventory.food) {
                 camp.mark_steaming(tick);
                 if self.crafting.is_stone_age() {
                     if camp.is_stove() {
@@ -2146,6 +2170,13 @@ impl Survival {
             Ok(_) => return Err("Use an empty hand to take the material off the rack"),
             Err(index) => {
                 let input = self.held(slot).ok_or("Hold a material that can be dried")?;
+                if !self.inventory.food.fresh_enough(input) {
+                    return Err("腐败食材无法晾晒");
+                }
+                let input = self
+                    .inventory
+                    .food
+                    .relocate(input.single(), FoodStorage::Air(at));
                 let batch = crate::preservation::DryingBatch::new(at, input)
                     .ok_or("This material has no drying recipe")?;
                 Stack::take_from(self.held_mut(slot), 1);
@@ -2171,6 +2202,7 @@ impl Survival {
         for batch in &mut self.drying_batches {
             let at = batch.position;
             if batch.ready()
+                || !self.inventory.food.fresh_enough(batch.output())
                 || world.block(at) != Some(crate::content::DRYING_RACK)
                 || (overcast && rain_reaches(world, self.seed, tick, at))
             {
@@ -2245,10 +2277,10 @@ impl Survival {
             let work = &mut self.bench_work[index];
             let cancel = action == SlotAction::Click(InventorySlot::Result, true);
             let message = if cancel {
-                for mut stack in work.cancel() {
-                    stack.count = self.inventory.deposit(stack);
-                    if stack.count != 0 {
-                        self.spawn_drop(at, stack, 20);
+                for stack in work.cancel() {
+                    let left = self.inventory.deposit(stack);
+                    if left != 0 {
+                        self.spawn_drop(at, stack.food_suffix(stack.count - left), 20);
                     }
                 }
                 "Workbench order cancelled"
@@ -2357,16 +2389,25 @@ impl Survival {
             let work = &self.bench_work[index];
             if work.remaining == 0 && work.output.is_none() {
                 let work = self.bench_work.remove(index);
-                for mut stack in work.return_to_grid(&mut self.crafting) {
-                    stack.count = self.inventory.deposit(stack);
-                    if stack.count != 0 {
-                        self.spawn_drop(at, stack, 20);
+                for stack in work.return_to_grid(&mut self.crafting) {
+                    let left = self.inventory.deposit(stack);
+                    if left != 0 {
+                        self.spawn_drop(at, stack.food_suffix(stack.count - left), 20);
                     }
                 }
             }
             return Ok(message);
         }
         if start {
+            if self
+                .crafting
+                .grid()
+                .iter()
+                .flatten()
+                .any(|&stack| !self.inventory.food.fresh_enough(stack))
+            {
+                return Err("腐败食材无法加工");
+            }
             self.bench_work.push(BenchWork::submit_at(
                 station,
                 &mut self.crafting,
@@ -2796,7 +2837,118 @@ impl Survival {
             })
     }
     pub fn can_consume_stack(&self, stack: Stack) -> bool {
-        self.can_consume(stack.consumed_item())
+        self.inventory.food.fresh_enough(stack) && self.can_consume(stack.consumed_item())
+    }
+
+    pub(crate) fn snapshot_with_live_food(&self) -> Self {
+        let mut saved = self.clone();
+        if saved.inventory.food.needs_compaction() {
+            let held = self.inventory.slots().iter().flatten().copied();
+            let container = self
+                .bins
+                .iter()
+                .flat_map(|bin| bin.slots().iter().flatten().copied())
+                .chain(
+                    self.carts
+                        .iter()
+                        .flat_map(|(_, cart)| cart.cargo().iter().flatten().copied()),
+                )
+                .chain(
+                    self.hoppers
+                        .iter()
+                        .flat_map(|hopper| hopper.slots().iter().flatten().copied()),
+                )
+                .chain(
+                    self.furnaces
+                        .iter()
+                        .flat_map(|furnace| furnace.slots().into_iter().flatten()),
+                );
+            let world = self
+                .campfires
+                .iter()
+                .flat_map(Campfire::food_stacks)
+                .chain(self.drops.iter().map(|drop| drop.stack))
+                .chain(self.exposed_food.iter().map(|food| food.stack))
+                .chain(
+                    self.drying_batches
+                        .iter()
+                        .copied()
+                        .map(crate::preservation::DryingBatch::input),
+                );
+            let crafting = self
+                .crafting
+                .food_stacks()
+                .chain(self.bench_work.iter().flat_map(BenchWork::food_stacks));
+            saved
+                .inventory
+                .food
+                .retain_pages(held.chain(container).chain(world).chain(crafting));
+        }
+        saved
+    }
+
+    pub fn food_freshness(&self, stack: Stack) -> Option<crate::food_freshness::Reading> {
+        self.inventory.food.reading(stack)
+    }
+
+    pub(crate) fn update_food_time(&mut self, tick: u64) {
+        self.inventory.food.update_clock(
+            self.seed,
+            tick,
+            self.exposure.ambient_temperature().unwrap_or(20),
+            self.exposure.humidity.unwrap_or(crate::AirHumidity::Normal),
+        );
+    }
+
+    pub(crate) fn refresh_cellar_food(
+        &mut self,
+        world: &World<DenseSection>,
+        changed: &BTreeSet<SectionPosition>,
+    ) {
+        if !self.inventory.food.shelves_used() || changed.is_empty() {
+            return;
+        }
+        let mut affected = BTreeSet::new();
+        let reach = crate::cellar::ROOM_REACH.map(|axis| axis as i32 + 2);
+        for section in changed {
+            let low = section.origin().0;
+            let high = low.map(|axis| axis.saturating_add(crate::SECTION_EDGE as i32 - 1));
+            let start = self
+                .bins
+                .partition_point(|bin| bin.position.0[0] < low[0].saturating_sub(reach[0]));
+            for (index, bin) in self.bins.iter().enumerate().skip(start) {
+                if bin.position.0[0] > high[0].saturating_add(reach[0]) {
+                    break;
+                }
+                if bin.is_cellar_shelf()
+                    && (1..3).all(|axis| {
+                        (low[axis].saturating_sub(reach[axis])
+                            ..=high[axis].saturating_add(reach[axis]))
+                            .contains(&bin.position.0[axis])
+                    })
+                    && bin
+                        .slots()
+                        .iter()
+                        .flatten()
+                        .any(|stack| stack.food_batch().is_some())
+                {
+                    affected.insert(index);
+                }
+            }
+        }
+        for index in affected {
+            let bin = &mut self.bins[index];
+            if !world
+                .block(bin.position)
+                .is_some_and(crate::cellar::is_shelf)
+            {
+                continue;
+            }
+            let storage = cellar_storage(world, bin.position);
+            for stack in bin.slots_mut().iter_mut().flatten() {
+                *stack = self.inventory.food.relocate(*stack, storage);
+            }
+        }
     }
 
     pub fn health(&self) -> f32 {
@@ -3298,8 +3450,14 @@ impl Survival {
         let bins: BTreeSet<_> = self.bins.iter().map(|bin| bin.position).collect();
         self.inventory.valid()
             && self.crafting.valid()
+            && self.crafting.freshness_valid(&self.inventory.food)
             && self.seed_bags.valid()
             && self.carts.valid()
+            && self
+                .carts
+                .iter()
+                .flat_map(|(_, cart)| cart.cargo().iter().flatten())
+                .all(|&stack| self.inventory.food.valid(stack))
             && self.seed_observations.iter().all(|entry| {
                 entry.line.valid() && entry.harvests > 0 && (1..=2).contains(&entry.largest_yield)
             })
@@ -3360,6 +3518,7 @@ impl Survival {
                 .all(|pair| pair[0].position < pair[1].position)
             && self.campfires.iter().all(|camp| {
                 camp.valid()
+                    && camp.food_valid(&self.inventory.food)
                     && world
                         .block(camp.position)
                         .is_none_or(|state| state == camp.state())
@@ -3389,12 +3548,28 @@ impl Survival {
                 .all(|pair| pair[0].position < pair[1].position)
             && self.drying_batches.iter().all(|batch| {
                 batch.valid()
+                    && self.inventory.food.valid(batch.input())
                     && world
                         .block(batch.position)
                         .is_none_or(|state| state == crate::content::DRYING_RACK)
             })
+            && self.exposed_food.iter().all(|entry| {
+                self.inventory.food.valid(entry.stack)
+                    && world.block(entry.position).is_none_or(|state| {
+                        crate::content::placed_cup_item(state)
+                            .or_else(|| crate::content::cutting_board_input(state))
+                            == Some(entry.stack.item)
+                    })
+            })
+            && self
+                .exposed_food
+                .windows(2)
+                .all(|pair| pair[0].position < pair[1].position)
             && self.bench_work.iter().all(|work| {
                 work.valid()
+                    && work
+                        .food_stacks()
+                        .all(|stack| self.inventory.food.valid(stack))
                     && work.position.is_none_or(|at| {
                         world.block(at).is_none_or(|state| match work.station() {
                             CraftingStation::FarmTable(_) => state == crate::content::FARM_TABLE,
@@ -3422,6 +3597,11 @@ impl Survival {
             && bins.len() == self.bins.len()
             && self.bins.iter().all(|bin| {
                 bin.valid(tick)
+                    && bin
+                        .slots()
+                        .iter()
+                        .flatten()
+                        .all(|&stack| self.inventory.food.valid(stack))
                     && world.block(bin.position).is_none_or(|state| {
                         state == bin.state()
                             && (!bin.is_kitchen_drawer()
@@ -3455,6 +3635,7 @@ impl Survival {
             })
             && self.drops.iter().all(|drop| {
                 drop.stack.valid()
+                    && self.inventory.food.valid(drop.stack)
                     && (drop.wild_seed_source.is_none() || seed_source_line(drop.stack).is_some())
                     && drop.flight.is_none_or(|flight| {
                         flight.valid(world) && flight.cell() == Some(drop.position)
@@ -3854,8 +4035,15 @@ impl Survival {
                         return (Outcome::SurvivalMessage("木车未打开或不在附近"), None);
                     };
                     let before = cart.load_count();
+                    let storage = FoodStorage::Air(cart.cell());
                     self.crafting
-                        .apply(&mut self.inventory, Some(cart.cargo_mut()), station, action)
+                        .apply_at(
+                            &mut self.inventory,
+                            Some(cart.cargo_mut()),
+                            station,
+                            action,
+                            storage,
+                        )
                         .map(|()| {
                             if cart.record_loading(before) {
                                 self.stone_age_progress
@@ -3881,6 +4069,11 @@ impl Survival {
                             <= 36.0
                     {
                         let bin = &mut self.bins[index];
+                        let storage = if bin.is_cellar_shelf() {
+                            cellar_storage(world, at)
+                        } else {
+                            FoodStorage::Sealed(at)
+                        };
                         let grain_store = bin.is_grain_cabinet() || bin.is_large_grain_jar();
                         let before = ((grain_store
                             && self.stone_age_progress.first_grain_storage.is_none())
@@ -3888,8 +4081,32 @@ impl Survival {
                                 && self.stone_age_progress.first_grain_jar_storage.is_none()))
                         .then(|| bin.slots().to_vec());
                         self.crafting
-                            .apply(&mut self.inventory, Some(bin.slots_mut()), station, action)
+                            .apply_at(
+                                &mut self.inventory,
+                                Some(bin.slots_mut()),
+                                station,
+                                action,
+                                storage,
+                            )
                             .map(|()| {
+                                if bin.is_cellar_shelf()
+                                    && bin
+                                        .slots()
+                                        .iter()
+                                        .flatten()
+                                        .any(|item| item.food_batch().is_some())
+                                {
+                                    self.inventory.food.note_shelf();
+                                }
+                                if matches!(storage, FoodStorage::Cellar(_))
+                                    && bin
+                                        .slots()
+                                        .iter()
+                                        .flatten()
+                                        .any(|item| item.food_batch().is_some())
+                                {
+                                    self.stone_age_progress.first_cellar_food.get_or_insert(at);
+                                }
                                 if let Some(before) = before
                                     && before.into_iter().zip(bin.slots()).any(|(old, new)| {
                                         new.is_some_and(|item| {
@@ -3965,10 +4182,10 @@ impl Survival {
                     });
                 }
                 let at = BlockPosition(player.feet.map(|value| value.floor() as i32));
-                for mut stack in self.crafting.take_inputs() {
-                    stack.count = self.inventory.deposit(stack);
-                    if stack.count != 0 {
-                        self.spawn_drop(at, stack, 20);
+                for stack in self.crafting.take_inputs() {
+                    let left = self.inventory.deposit(stack);
+                    if left != 0 {
+                        self.spawn_drop(at, stack.food_suffix(stack.count - left), 20);
                     }
                 }
                 Ok("")
@@ -4845,6 +5062,11 @@ impl Survival {
         } else {
             drops_for(state)?
         };
+        if let Some(stack) = self.take_exposed_food(block)
+            && let Some(drop) = produce.iter_mut().find(|drop| drop.item == stack.item)
+        {
+            *drop = stack;
+        }
         let mut edits = vec![BlockEdit {
             position: block,
             state: if matches!(state, crate::content::RIVER_GRASS | crate::content::KELP) {
@@ -4902,7 +5124,13 @@ impl Survival {
                     || crate::content::is_chicken_nest(state)
             })
         {
-            produce.extend(drops_for(placed)?);
+            let mut drops = drops_for(placed)?;
+            if let Some(stack) = self.take_exposed_food(above)
+                && let Some(drop) = drops.iter_mut().find(|drop| drop.item == stack.item)
+            {
+                *drop = stack;
+            }
+            produce.extend(drops);
             edits.push(BlockEdit {
                 position: above,
                 state: AIR,
@@ -5374,6 +5602,38 @@ impl Survival {
         Ok("Fence gate closed")
     }
 
+    fn exposed_food_index(&self, position: BlockPosition) -> Result<usize, usize> {
+        self.exposed_food
+            .binary_search_by_key(&position, |food| food.position)
+    }
+
+    fn expose_food(&mut self, position: BlockPosition, stack: Stack) {
+        let stack = self
+            .inventory
+            .food
+            .relocate(stack.single(), FoodStorage::Air(position));
+        if stack.food_batch().is_none() {
+            return;
+        }
+        let entry = ExposedFood { position, stack };
+        match self.exposed_food_index(position) {
+            Ok(index) => self.exposed_food[index] = entry,
+            Err(index) => self.exposed_food.insert(index, entry),
+        }
+    }
+
+    pub(crate) fn exposed_food_at(&self, position: BlockPosition) -> Option<Stack> {
+        self.exposed_food_index(position)
+            .ok()
+            .map(|index| self.exposed_food[index].stack)
+    }
+
+    fn take_exposed_food(&mut self, position: BlockPosition) -> Option<Stack> {
+        self.exposed_food_index(position)
+            .ok()
+            .map(|index| self.exposed_food.remove(index).stack)
+    }
+
     fn use_cutting_board(
         &mut self,
         at: BlockPosition,
@@ -5388,6 +5648,11 @@ impl Survival {
         let selected = self.held(slot).map(|stack| stack.item);
         let (state, label) = match (cutting_board_input(state), selected) {
             (None, Some(item @ (Item::Fish | Item::BoneInMutton))) => {
+                let input = self.held(slot).expect("selected ingredient");
+                if !self.inventory.food.fresh_enough(input) {
+                    return Err("腐败食材无法分切");
+                }
+                self.expose_food(at, input);
                 Stack::take_from(self.held_mut(slot), 1);
                 let loaded = if item == Item::Fish {
                     CUTTING_BOARD_FISH
@@ -5397,9 +5662,13 @@ impl Survival {
                 (loaded, "Ingredient set on cutting board")
             }
             (Some(raw), None) => {
-                if self.inventory.deposit(Stack::new(raw, 1)) != 0 {
+                let stack = self
+                    .exposed_food_at(at)
+                    .unwrap_or_else(|| Stack::new(raw, 1));
+                if self.inventory.deposit(stack) != 0 {
                     return Err("Inventory is full");
                 }
+                self.take_exposed_food(at);
                 (CUTTING_BOARD, "Ingredient taken from cutting board")
             }
             (None, _) => return Err("Place a whole fish or bone-in mutton on the board"),
@@ -5416,21 +5685,23 @@ impl Survival {
         Ok(label)
     }
 
-    fn cutting_inventory(&self, raw: Item, slot: HeldSlot) -> Result<Inventory, &'static str> {
+    fn cutting_inventory(&self, input: Stack, slot: HeldSlot) -> Result<Inventory, &'static str> {
+        if !self.inventory.food.fresh_enough(input) {
+            return Err("腐败食材无法分切");
+        }
         let mut trial = self.inventory.clone();
         if let HeldSlot::Bag(slot) = slot {
             trial.wear(slot);
         }
         let outputs = CUTTING_RECIPES
             .iter()
-            .find_map(|&(input, output)| (raw == input).then_some(output))
+            .find_map(|&(item, output)| (input.item == item).then_some(output))
             .expect("cutting board holds an ingredient with a recipe");
-        if outputs
-            .into_iter()
-            .flatten()
-            .any(|stack| trial.deposit(stack) != 0)
-        {
-            return Err("Make room for all cut ingredients");
+        for output in outputs.into_iter().flatten() {
+            let stack = trial.food.prepare_raw(input, output);
+            if trial.deposit(stack) != 0 {
+                return Err("Make room for all cut ingredients");
+            }
         }
         Ok(trial)
     }
@@ -5896,7 +6167,10 @@ impl Survival {
                     .held(slot)
                     .is_some_and(|stack| stack.item == Item::StoneKnife)
             {
-                self.cutting_inventory(raw, slot)?;
+                let input = self
+                    .exposed_food_at(hit.block)
+                    .unwrap_or_else(|| Stack::new(raw, 1));
+                self.cutting_inventory(input, slot)?;
                 return Ok(self.begin_handwork(hit, state, slot, tick));
             }
             return self.use_cutting_board(hit.block, state, slot, world, changed);
@@ -6588,6 +6862,7 @@ impl Survival {
                 return Err("The cup needs a clear, dry spot");
             }
             self.rules.apply(world, changed, &[edit]);
+            self.expose_food(position, held);
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(edit);
         }
@@ -7250,6 +7525,9 @@ impl Survival {
 
     fn eat(&mut self, slot: HeldSlot, tick: u64) -> Result<&'static str, &'static str> {
         let held = self.held(slot).ok_or("Select food")?;
+        if !self.inventory.food.fresh_enough(held) {
+            return Err("这份食物已经腐败");
+        }
         let serving = held.consumed_item();
         let meal = nutrition::profile(serving).ok_or("Select food or a filled waterskin")?;
         if !self.can_consume(serving) {
@@ -7504,6 +7782,10 @@ impl Survival {
 
     fn replace_held(&mut self, slot: HeldSlot, replacement: Stack) -> Result<(), &'static str> {
         if self.held(slot).is_some_and(|stack| stack.count == 1) {
+            let replacement = self
+                .inventory
+                .food
+                .relocate(replacement, FoodStorage::Carried);
             *self.held_mut(slot) = Some(replacement);
             return Ok(());
         }
@@ -7533,8 +7815,7 @@ impl Survival {
 
     fn drop_death_inventory(&mut self, player: Player) {
         let position = BlockPosition(player.feet.map(|coordinate| coordinate.floor() as i32));
-        let inventory = std::mem::take(&mut self.inventory);
-        for &stack in inventory.slots().iter().flatten() {
+        for stack in self.inventory.take_all() {
             self.spawn_drop(position, stack, 40);
         }
         for stack in self.crafting.take_all() {
@@ -7554,7 +7835,10 @@ impl Survival {
             (crate::terrain::hash(self.seed ^ self.drop_sequence, x, z) as u16 & 0x7f7f) + 0x4040;
         self.drops.push(GroundDrop {
             position,
-            stack,
+            stack: self
+                .inventory
+                .food
+                .relocate(stack, FoodStorage::Air(position)),
             lockout,
             age: 0,
             scatter: Some(scatter),
@@ -7901,9 +8185,13 @@ impl Survival {
                 self.spawn_drop(work.position, stack, 8);
             }
         } else if let Some(raw) = crate::content::cutting_board_input(work.input) {
-            let Ok(inventory) = self.cutting_inventory(raw, work.slot) else {
+            let input = self
+                .exposed_food_at(work.position)
+                .unwrap_or_else(|| Stack::new(raw, 1));
+            let Ok(inventory) = self.cutting_inventory(input, work.slot) else {
                 return;
             };
+            self.take_exposed_food(work.position);
             self.inventory = inventory;
         } else if state == crate::content::CRAFTING_TABLE {
             self.stone_age_progress.workbench_site = Some(work.position);
@@ -7941,6 +8229,7 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
     ) -> ObjectActivity {
         let next_tick = tick.saturating_add(1);
+        self.update_food_time(next_tick);
         if self.crafting.is_stone_age() {
             for position in self.wildlife.broken_leads(world, player, tick) {
                 self.spawn_drop(position, Stack::new(Item::GrassCord, 1), 10);
@@ -7976,7 +8265,16 @@ impl Survival {
             self.carts.detach();
             self.carts.close();
         } else if !asleep {
+            let before = self.carts.towing_cell();
             self.carts.advance(player, world);
+            if let Some(at) = self.carts.towing_cell()
+                && Some(at) != before
+                && let Some(cargo) = self.carts.towing_cargo()
+            {
+                for stack in cargo.iter_mut().flatten() {
+                    *stack = self.inventory.food.relocate(*stack, FoodStorage::Air(at));
+                }
+            }
         }
         let metabolism_divisor = if asleep {
             crate::rest::SLEEP_METABOLISM_DIVISOR
@@ -8051,7 +8349,7 @@ impl Survival {
                     work.tick_powered(power(at));
                 }
                 CraftingStation::AdvancedTable(at) => {
-                    work.tick();
+                    work.tick_with_food(&mut self.inventory.food);
                     let woodwork = work.planned_result().is_some_and(|stack| {
                         matches!(
                             stack.item,
@@ -8066,7 +8364,7 @@ impl Survival {
                         work.tick_powered(power(at));
                     }
                 }
-                _ => work.tick(),
+                _ => work.tick_with_food(&mut self.inventory.food),
             }
         }
         if tick.is_multiple_of(20) && !self.grass_regrowth.is_empty() {
@@ -8219,15 +8517,16 @@ impl Survival {
                 return false;
             }
             if alive && drop.lockout == 0 && player.reaches_drop(drop.center()) {
-                let count = drop.stack.count;
-                drop.stack.count = self.inventory.deposit(drop.stack);
-                let picked_up = count - drop.stack.count;
+                let original = drop.stack;
+                let left = self.inventory.deposit(original);
+                let picked_up = original.count - left;
+                drop.stack = original.food_suffix(picked_up);
                 if picked_up != 0 {
                     if stone_age {
                         progress.acquire(drop.stack.item);
                     }
                     activity.drop_pickups.push(GroundDrop {
-                        stack: drop.stack.with_count(picked_up),
+                        stack: original.with_count(picked_up),
                         ..*drop
                     });
                     if progress.first_seed_trip.is_none()
@@ -8367,6 +8666,17 @@ impl Survival {
             .farmland
             .tick(world, tick, self.seed, rain_terrain);
         self.rules.apply(world, changed, &edits);
+    }
+}
+
+fn cellar_storage(world: &World<DenseSection>, at: BlockPosition) -> FoodStorage {
+    if matches!(
+        world.cellar_survey(at),
+        crate::cellar::Survey::Formed { .. }
+    ) {
+        FoodStorage::Cellar(at)
+    } else {
+        FoodStorage::Air(at)
     }
 }
 
@@ -9733,7 +10043,7 @@ mod tests {
         *survival.inventory.slot_mut(0).unwrap() = Some(knife);
         *survival.inventory.slot_mut(1).unwrap() = None;
         assert!(matches!(
-            survival.cutting_inventory(Item::BoneInMutton, HeldSlot::Bag(0)),
+            survival.cutting_inventory(Stack::new(Item::BoneInMutton, 1), HeldSlot::Bag(0)),
             Err("Make room for all cut ingredients")
         ));
         assert_eq!(survival.inventory.held(0), Some(knife));
@@ -9742,7 +10052,7 @@ mod tests {
 
         *survival.inventory.slot_mut(2).unwrap() = None;
         let output = survival
-            .cutting_inventory(Item::BoneInMutton, HeldSlot::Bag(0))
+            .cutting_inventory(Stack::new(Item::BoneInMutton, 1), HeldSlot::Bag(0))
             .unwrap();
         assert_eq!(output.held(0).unwrap().remaining_durability(), Some(31));
         assert_eq!(output.count(Item::Mutton), 1);
