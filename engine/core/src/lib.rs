@@ -6,6 +6,7 @@ mod cart;
 pub mod cellar;
 mod ceramics;
 mod charcoal;
+mod collision;
 pub mod content;
 mod crop;
 pub mod dairy;

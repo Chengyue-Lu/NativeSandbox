@@ -2925,6 +2925,7 @@ pub struct ItemAttributes {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ItemDetail {
+    UseHint(&'static str),
     Food {
         recovery: [u8; 3],
         nutrients: [u8; 4],
@@ -3027,6 +3028,9 @@ impl Stack {
 
     pub fn details(self) -> impl Iterator<Item = ItemDetail> {
         [
+            (self.item == Item::StrawBed).then_some(ItemDetail::UseHint(
+                "在相邻两格平地放下，右键休息以缓解疲劳。",
+            )),
             self.meal().map(|meal| ItemDetail::Food {
                 recovery: [meal.food, meal.saturation, meal.water],
                 nutrients: meal.nutrients,

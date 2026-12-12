@@ -229,6 +229,7 @@ fn item_tooltip(
     }
     for detail in stack.details() {
         match detail {
+            ItemDetail::UseHint(text) => facts.push(text.into()),
             ItemDetail::Food {
                 recovery: [food, saturation, water],
                 nutrients: [protein, fat, vitamins, minerals],

@@ -67,6 +67,7 @@ const MAX_PROJECTILES: usize = 256;
 #[derive(Default)]
 pub(crate) struct ObjectActivity {
     pub hopper_moves: u32,
+    pub player_contact: [f32; 2],
     pub drops_burned: usize,
     pub drops_expired: usize,
     pub hotbar_pickups: [Option<HotbarPickup>; 9],
@@ -2432,27 +2433,41 @@ impl Survival {
             .filter(|&i| self.kilns[i].center == at && self.kilns[i].intact(world))
             .ok_or("Check the kiln walls and opening")?;
         let airflow = self.kilns[index].airflow(world, &self.irrigation);
-        match action {
-            SlotAction::Click(InventorySlot::Furnace(0), _)
-            | SlotAction::Quick(InventorySlot::Furnace(0))
+        let requested = match action {
+            SlotAction::Click(InventorySlot::Furnace(slot), _)
                 if self.crafting.cursor().is_none() =>
             {
-                let kiln = &mut self.kilns[index];
-                let fuel = kiln
-                    .reclaimable_fuel()
-                    .ok_or("No unburned fuel to take from the cool kiln")?;
+                Some(slot)
+            }
+            SlotAction::Quick(InventorySlot::Furnace(slot))
+                if slot == 2 || self.crafting.cursor().is_none() =>
+            {
+                Some(slot)
+            }
+            _ => None,
+        };
+        if let Some(slot @ 0..=2) = requested {
+            let kiln = &mut self.kilns[index];
+            if let Some(stack) = kiln.reclaimable_input(slot) {
                 let mut inventory = self.inventory.clone();
-                if inventory.deposit(fuel) != 0 {
+                if inventory.deposit(stack) != 0 {
                     return Err("Inventory is full");
                 }
                 self.inventory = inventory;
-                kiln.take_queued_fuel();
-                Ok("Unused kiln fuel taken")
+                kiln.take_input(slot);
+                return Ok(match slot {
+                    0 => "Unused kiln fuel taken",
+                    1 => "已取回引火料",
+                    _ => "已取回待烧材料",
+                });
             }
-            SlotAction::Click(InventorySlot::Furnace(2), _) if self.crafting.cursor().is_none() => {
-                self.take_kiln_output(index)
-            }
-            SlotAction::Quick(InventorySlot::Furnace(2)) => self.take_kiln_output(index),
+            return match slot {
+                0 => Err("No unburned fuel to take from the cool kiln"),
+                1 => Err("冷窑里没有可取回的引火料"),
+                _ => self.take_kiln_output(index),
+            };
+        }
+        match action {
             SlotAction::Click(InventorySlot::Furnace(slot), _) if slot < 3 => {
                 let stack = self
                     .crafting
@@ -4115,6 +4130,13 @@ impl Survival {
         self.climate_enabled
     }
 
+    pub fn falling_sand<'a>(
+        &'a self,
+        world: &'a World<DenseSection>,
+    ) -> impl Iterator<Item = (BlockPosition, bool)> + 'a {
+        self.rules.sand.falling(world)
+    }
+
     pub fn animals(&self) -> &[Animal] {
         self.wildlife.animals()
     }
@@ -4850,7 +4872,7 @@ impl Survival {
                         if let Some(gate) =
                             world.block(hit.block).and_then(crate::fence::Gate::at) =>
                     {
-                        self.toggle_fence_gate(hit.block, gate, player, tick, world, changed)
+                        self.toggle_fence_gate(hit.block, gate, tick, world, changed)
                     }
                     HeldUse::Interact
                         if aim_player.crouched
@@ -6651,22 +6673,11 @@ impl Survival {
         &mut self,
         at: BlockPosition,
         gate: crate::fence::Gate,
-        player: Player,
         tick: u64,
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<&'static str, &'static str> {
         let opening = !gate.open;
-        if !opening
-            && (player.overlaps(at)
-                || self
-                    .wildlife
-                    .animals()
-                    .iter()
-                    .any(|animal| animal.position == at || animal.cell_at(tick) == at))
-        {
-            return Err("Clear the gate before closing");
-        }
         let edit = BlockEdit {
             position: at,
             state: crate::fence::Gate {
@@ -9626,12 +9637,13 @@ impl Survival {
                 .set_research_mask(Some(self.farm_research.completed()));
         }
         self.update_food_time(next_tick);
+        let mut player_contact = [0.0; 2];
         if self.crafting.is_stone_age() {
             for position in self.wildlife.broken_leads(world, player, tick) {
                 self.spawn_drop(position, Stack::new(Item::GrassCord, 1), 10);
             }
             if self.rest.sleep.is_none() {
-                self.wildlife.step_contacts(player, world, tick);
+                player_contact = self.wildlife.step_contacts(player, world, tick);
             }
             let cell = BlockPosition(player.feet.map(|coord| coord.floor() as i32));
             let events =
@@ -9886,6 +9898,7 @@ impl Survival {
         );
         let mut activity = ObjectActivity {
             hopper_moves,
+            player_contact,
             ..Default::default()
         };
         if let Some(vat) = self.mixing.tick(world, &mut self.irrigation) {
@@ -10660,7 +10673,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "放置草床",
             SURVIVAL,
             vec![Part::one(Station, Item::StrawBed, 1)],
-            "预留同层相邻两格平地，整张草床一次放下。",
+            "在同层相邻两格平地放下草床。右键选择睡多久，可缓解疲劳。",
         );
         guide(
             Processing,
@@ -12174,6 +12187,52 @@ mod tests {
             .unwrap();
         assert_eq!(world.block(position), Some(SPRING));
         assert_eq!(survival.drops()[0].stack.item, Item::Seagrass);
+    }
+
+    #[test]
+    fn opening_and_closing_gates_separate_a_player_from_the_new_shape() {
+        use crate::content::{GATE_X, GATE_X_OPEN, GATE_Z, GATE_Z_OPEN};
+        for along_z in [false, true] {
+            let gate = BlockPosition([5, 1, 5]);
+            let (closed, open) = if along_z {
+                (GATE_Z, GATE_Z_OPEN)
+            } else {
+                (GATE_X, GATE_X_OPEN)
+            };
+            let orient = |[x, y, z]: [f32; 3]| if along_z { [11.0 - z, y, x] } else { [x, y, z] };
+            for (before, after, feet, target) in [
+                (closed, open, [5.88, 1.0, 5.03], [5.87, 1.51, 5.50]),
+                (open, closed, [5.50, 1.0, 5.50], [5.10, 1.65, 5.50]),
+            ] {
+                let mut fixture = Game::stone_age_world(1122).snapshot();
+                fixture.stream = None;
+                fixture.sections.clear();
+                let mut blocks = vec![AIR; crate::SECTION_BLOCKS];
+                blocks[..256].fill(STONE);
+                blocks[gate.split().1.offset()] = before;
+                fixture.sections.insert(gate.split().0, blocks);
+                fixture.survival.as_mut().unwrap().vitals.spawn = Some(BlockPosition([7, 1, 7]));
+                fixture.player.feet = orient(feet);
+                fixture.player.vertical_speed = 0.0;
+                fixture.player.horizontal_motion = [0.0; 2];
+                let eye = fixture.player.eye();
+                let target = orient(target);
+                let [x, y, z] = std::array::from_fn(|i| target[i] - eye[i]);
+                fixture.player.yaw = x.atan2(-z);
+                fixture.player.pitch = y.atan2(x.hypot(z));
+                let mut game = Game::restore(fixture).unwrap();
+                assert_eq!(game.aim().map(|hit| hit.block), Some(gate));
+                assert!(!game.player().collides(game.world()));
+
+                game.step(
+                    Motion::default(),
+                    &[Action::Survival(SurvivalAction::Load(8))],
+                );
+                assert_eq!(game.world().block(gate), Some(after));
+                assert_ne!(game.player().feet, orient(feet));
+                assert!(!game.player().collides(game.world()));
+            }
+        }
     }
 
     #[test]

@@ -3,13 +3,15 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Animal, AnimalKind, LeadAnchor, OFFSET_SCALE, foot_drop, horizontal_distance, valid_home,
+    Animal, AnimalKind, LeadAnchor, OFFSET_SCALE, foot_drop, horizontal_distance, land_support,
+    valid_home,
 };
 use crate::{BlockPosition, DenseSection, Player, World, content::WOOD_FENCE, terrain::hash};
 
 const MAX_SPEED: f32 = 0.16;
 const MAX_SHIFT: f32 = 1.5;
 const DAMPING: f32 = 0.55;
+const FOOTPRINT: f32 = 0.14;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Motion {
@@ -86,18 +88,37 @@ struct Body {
     aquatic: bool,
 }
 
+pub(super) fn clear_overlap(animal: &mut Animal, world: &World<DenseSection>, tick: u64) {
+    let feet = animal.pose(tick, 0.0).feet;
+    let body = crate::collision::body(feet, FOOTPRINT, animal.kind.height() * animal.scale());
+    let moved = |[x, z]: [f32; 2]| [feet[0] + x, feet[1], feet[2] + z];
+    let Some(offset) = crate::collision::exit(world, body, |offset| {
+        let (at, _) = animal.body_location(moved(offset));
+        if animal.kind == AnimalKind::Fish {
+            world.water_presence(at) == Some(true)
+        } else {
+            land_support(world, at)
+        }
+    }) else {
+        return;
+    };
+    let (position, offset) = animal.body_location(moved(offset));
+    animal.position = position;
+    animal.offset = offset;
+    animal.contact = Motion::default();
+    animal.motion = None;
+    animal.follow_retry_at = tick;
+    animal.roam_after = tick;
+}
+
 pub(super) fn advance(
     animals: &mut [Animal],
     player: Player,
     world: &World<DenseSection>,
     tick: u64,
-) {
-    if animals.len() < 2
-        && animals
-            .iter()
-            .all(|animal| animal.lead.is_none() && animal.contact.is_idle())
-    {
-        return;
+) -> [f32; 2] {
+    if animals.is_empty() {
+        return [0.0; 2];
     }
     let [x, _, z] = player.feet.map(|axis| axis.floor() as i32);
     let mut cells = BTreeMap::<_, Vec<Body>>::new();
@@ -131,8 +152,27 @@ pub(super) fn advance(
     }
 
     let mut forces = vec![[0.0; 2]; animals.len()];
+    let player_cell = [x, z];
+    let player_pose = player;
+    let (radius, height) = player.contact_size();
+    let player = Body {
+        index: animals.len(),
+        id: 0,
+        feet: player.feet,
+        radius,
+        height,
+        aquatic: player.swimming,
+    };
+    let mut player_force = [0.0; 2];
     for (&[x, z], bucket) in &cells {
         for &body in bucket {
+            if x.abs_diff(player_cell[0]).max(z.abs_diff(player_cell[1])) <= 1 {
+                let push = separation(body, player);
+                for axis in 0..2 {
+                    forces[body.index][axis] += push[axis];
+                    player_force[axis] -= push[axis];
+                }
+            }
             for dx in -1..=1 {
                 for dz in -1..=1 {
                     if let Some(neighbors) = cells.get(&[x + dx, z + dz]) {
@@ -152,7 +192,7 @@ pub(super) fn advance(
     for bucket in cells.into_values() {
         for Body { index, feet, .. } in bucket {
             let animal = &mut animals[index];
-            let pull = leash_pull(*animal, feet, player, world);
+            let pull = leash_pull(*animal, feet, player_pose, world);
             for axis in 0..2 {
                 forces[index][axis] += pull[axis];
             }
@@ -165,6 +205,7 @@ pub(super) fn advance(
             }
         }
     }
+    limit(player_force, MAX_SPEED)
 }
 
 fn separation(a: Body, b: Body) -> [f32; 2] {

@@ -1182,6 +1182,13 @@ impl Game {
             }
             outcomes.push(outcome);
         }
+        if self
+            .survival
+            .as_ref()
+            .is_none_or(|mode| mode.sleep_session().is_none())
+        {
+            self.player.clear_overlap(&self.world);
+        }
         let finite = self.world.step_finite_water(
             self.tick,
             |position| self.player.overlaps(position),
@@ -1271,6 +1278,8 @@ impl Game {
                 survival.refresh_cellar_food(&self.world, &changed_sections);
                 activity
             });
+        self.player
+            .apply_contact(&self.world, objects.player_contact);
         if let Some(profile) = self.stream.as_ref().and_then(StreamState::geology_profile)
             && let Some(mode) = &mut self.survival
             && mode.climate_enabled()

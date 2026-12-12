@@ -50,6 +50,23 @@ impl SandTicks {
         }
     }
 
+    pub(crate) fn falling<'a>(
+        &'a self,
+        world: &'a World<DenseSection>,
+    ) -> impl Iterator<Item = (BlockPosition, bool)> + 'a {
+        self.queued
+            .iter()
+            .map(|&position| (position, false))
+            .chain(self.ready.iter().map(|&position| (position, true)))
+            .filter(|&(position, _)| {
+                world.block(position) == Some(SAND)
+                    && position
+                        .checked_offset([0, -1, 0])
+                        .and_then(|below| world.block(below))
+                        == Some(AIR)
+            })
+    }
+
     pub(crate) fn tick(
         &mut self,
         player: Player,
@@ -101,6 +118,31 @@ impl SandTicks {
 mod tests {
     use super::*;
     use crate::WorldBounds;
+
+    #[test]
+    fn each_sand_step_exposes_both_halves_of_its_visible_fall() {
+        let start = BlockPosition([4, 4, 4]);
+        let mut world = World::new([start.split().0]);
+        let mut sand = SandTicks::default();
+        let mut changed = BTreeSet::new();
+        sand.apply(
+            &mut world,
+            &mut changed,
+            &[BlockEdit {
+                position: start,
+                state: SAND,
+            }],
+        );
+        assert_eq!(sand.falling(&world).collect::<Vec<_>>(), [(start, false)]);
+        let mut player = crate::Game::runtime_lab().player();
+        player.feet = [12.0, 1.0, 12.0];
+        sand.tick(player, &mut world, &mut changed);
+        assert_eq!(sand.falling(&world).collect::<Vec<_>>(), [(start, true)]);
+        sand.tick(player, &mut world, &mut changed);
+        let below = BlockPosition([4, 3, 4]);
+        assert_eq!(world.block(below), Some(SAND));
+        assert_eq!(sand.falling(&world).collect::<Vec<_>>(), [(below, false)]);
+    }
 
     #[test]
     fn sand_waits_for_the_adjacent_section_without_disappearing() {

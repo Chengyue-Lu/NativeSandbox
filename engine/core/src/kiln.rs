@@ -983,11 +983,54 @@ impl Kiln {
     pub fn reclaimable_fuel(&self) -> Option<Stack> {
         if self.repair.is_some()
             || self.temperature > HANDLING
-            || !matches!(self.stage, Stage::Ready | Stage::Finished)
+            || self.burning
+            || !matches!(self.stage, Stage::SetReady | Stage::Ready | Stage::Finished)
         {
             return None;
         }
         self.queued_fuel()
+    }
+
+    pub fn reclaimable_input(&self, slot: usize) -> Option<Stack> {
+        if self.temperature > HANDLING || self.burning {
+            return None;
+        }
+        if let Some(repair) = &self.repair {
+            if repair.stage != RepairStage::Ready || repair.burning {
+                return None;
+            }
+            let item = match slot {
+                0 => repair.fuel,
+                1 => repair.tinder,
+                _ => None,
+            };
+            return item.map(|item| Stack::new(item, 1));
+        }
+        match slot {
+            0 => self.reclaimable_fuel(),
+            1 if matches!(self.stage, Stage::SetReady | Stage::Ready | Stage::Finished) => {
+                self.tinder.map(|item| Stack::new(item, 1))
+            }
+            2 if self.stage == Stage::Ready => self.raw_charge(),
+            _ => None,
+        }
+    }
+
+    pub fn take_input(&mut self, slot: usize) {
+        if let Some(repair) = &mut self.repair {
+            match slot {
+                0 => repair.fuel = None,
+                1 => repair.tinder = None,
+                _ => (),
+            }
+        } else {
+            match slot {
+                0 => self.take_queued_fuel(),
+                1 => self.tinder = None,
+                2 => self.clear_charge(),
+                _ => (),
+            }
+        }
     }
 
     pub fn take_queued_fuel(&mut self) {
@@ -1044,11 +1087,15 @@ impl Kiln {
         .flatten()
     }
 
-    pub fn take_output(&mut self) {
+    fn clear_charge(&mut self) {
         self.vessel = None;
         self.bricks = 0;
         self.brick_kind = None;
         self.refractory = false;
+    }
+
+    pub fn take_output(&mut self) {
+        self.clear_charge();
         self.stage = Stage::Ready;
         if self.queued == 0 {
             self.fuel = None;
@@ -1232,6 +1279,33 @@ mod tests {
             assert_eq!(kiln.wall_states(), [FIRED_ADOBE; SHELL_BLOCKS]);
             assert_eq!(kiln.core_state(true), KILN_CORE_FIRED + rotation as u32);
         }
+    }
+
+    #[test]
+    fn the_kiln_returns_unfired_inputs_with_their_brick_kind_and_count() {
+        let mut kiln = Kiln::new(BlockPosition([6, 2, 6]), HorizontalFacing::South, None);
+        kiln.stage = Stage::SetReady;
+        kiln.insert(Item::Log).unwrap();
+        kiln.insert(Item::Bark).unwrap();
+        assert_eq!(kiln.reclaimable_input(0), Some(Stack::new(Item::Log, 1)));
+        assert_eq!(kiln.reclaimable_input(1), Some(Stack::new(Item::Bark, 1)));
+        kiln.take_input(0);
+        kiln.take_input(1);
+        assert_eq!(kiln.reclaimable_input(0), None);
+        assert_eq!(kiln.reclaimable_input(1), None);
+        kiln.stage = Stage::Ready;
+        kiln.insert_bricks(Some(BrickKind::Refractory), 3, 0)
+            .unwrap();
+        let bricks = Stack::dry_bricks(BrickKind::Refractory, 3);
+        assert_eq!(kiln.reclaimable_input(2), Some(bricks));
+        kiln.take_input(2);
+        assert_eq!(kiln.reclaimable_input(2), None);
+        kiln.insert_bricks(bricks.brick_kind(), bricks.count, 0)
+            .unwrap();
+        kiln.stage = Stage::Firing;
+        assert_eq!(kiln.reclaimable_input(2), None);
+        kiln.stage = Stage::Ready;
+        assert_eq!(kiln.reclaimable_input(2), Some(bricks));
     }
 
     #[test]
@@ -1734,7 +1808,8 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         cool,
     ];
     shell.structure = Some(KILN_STRUCTURE.blueprint());
-    shell.note = "用一块湿土坯和一块木材合成窑芯。阴干后装满燃料再从正面点火，定型冷却后再装干坯。";
+    shell.note =
+        "用一块可塑土坯和一块木材合成窑芯。阴干后装满燃料再从正面点火，定型冷却后再装干坯。";
     entries.push(shell);
 
     let mut repair = Entry::from_rule(
@@ -1760,7 +1835,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         },
         cool,
     ];
-    repair.note = "每个缺口补一块湿土坯。修补面阴干、干烧并冷却后，再点火可继续原批次。";
+    repair.note = "每个缺口补一块可塑土坯。修补面阴干、干烧并冷却后，再点火可继续原批次。";
     entries.push(repair);
 
     firing_guide(

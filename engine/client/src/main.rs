@@ -1474,6 +1474,12 @@ impl App {
         ));
         let mut drops = self.game.survival().map_or_else(Vec::new, |mode| {
             let mut instances = mesh::entities(mode.drops(), mode.projectiles(), blend);
+            instances.extend(mesh::moving_sand(
+                mode.falling_sand(self.game.world()),
+                self.game.player(),
+                blend,
+                |point| loaded.renderer.point_light(point).packed(),
+            ));
             if let Some((at, material)) = mode.active_screening()
                 && let Some(block) = material.block()
                 && let Some(progress) = mode.handwork_progress(at, self.game.tick())
@@ -1606,7 +1612,7 @@ impl App {
                 blend,
                 |at| loaded.renderer.hand_light(at),
             );
-            avatar.extend(actor::dropped_carcasses(
+            avatar.extend(actor::dropped_models(
                 mode.drops(),
                 camera.eye(),
                 blend,

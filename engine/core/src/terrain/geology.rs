@@ -677,17 +677,22 @@ pub(crate) fn surface_mesh_sections(
 ) -> std::ops::RangeInclusive<i32> {
     let [x0, z0] = [sx * SECTION_EDGE, sz * SECTION_EDGE];
     let mut lowest = i32::MAX;
+    let mut lowest_bed = RIVER_LEVEL;
     let mut highest = RIVER_LEVEL;
     // Tree crowns can come from anchors two columns outside the page.
     for x in x0 - 2..x0 + SECTION_EDGE + 2 {
         for z in z0 - 2..z0 + SECTION_EDGE + 2 {
             let terrain = column(seed, profile, x, z);
             lowest = lowest.min(terrain.top);
+            if terrain.wet() {
+                lowest_bed = lowest_bed.min(terrain.top);
+            }
             highest = highest.max(terrain.top + TREE_TOP_OFFSET);
         }
     }
     let surface = profile.surface_sections();
-    (lowest.div_euclid(SECTION_EDGE) - 1).max(*surface.start())
+    let floor = (*surface.start()).min(lowest_bed.div_euclid(SECTION_EDGE));
+    (lowest.div_euclid(SECTION_EDGE) - 1).max(floor)
         ..=highest.div_euclid(SECTION_EDGE).min(*surface.end())
 }
 

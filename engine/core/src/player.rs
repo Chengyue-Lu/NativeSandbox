@@ -429,7 +429,7 @@ impl Player {
                 for y in y.clone() {
                     if let Some(state) = world
                         .block(BlockPosition([x, y, z]))
-                        .filter(|&state| is_solid(state))
+                        .filter(|&state| is_solid(state) || crate::content::is_trough(state))
                     {
                         let rise = y as f32 + vertical_bounds(state)[1] - self.feet[1];
                         if rise > 0.0 && rise <= STEP_HEIGHT && !heights.contains(&rise) {
@@ -462,13 +462,18 @@ impl Player {
             world
                 .block(position)
                 .filter(|&state| {
-                    if !is_solid(state) || contact_y as f32 + vertical_bounds(state)[1] <= below {
+                    if (!is_solid(state) && !crate::content::is_trough(state))
+                        || contact_y as f32 + vertical_bounds(state)[1] <= below
+                    {
                         return false;
                     }
                     let [lower, upper] = match state {
                         crate::content::WOODEN_BOX => crate::content::WOODEN_BOX_BOUNDS,
                         state if crate::content::is_large_grain_jar(state) => {
                             crate::content::GRAIN_JAR_BOUNDS
+                        }
+                        state if crate::content::is_trough(state) => {
+                            crate::content::selection_bounds(state, None)
                         }
                         _ => return true,
                     };
@@ -566,7 +571,7 @@ impl Player {
         }
     }
 
-    pub(crate) fn overlaps(self, block: BlockPosition) -> bool {
+    pub fn overlaps(self, block: BlockPosition) -> bool {
         self.overlaps_shape(block, [[0.0; 3], [1.0; 3]])
     }
 
@@ -584,48 +589,23 @@ impl Player {
 
     pub(crate) fn collides(self, world: &World<DenseSection>) -> bool {
         let (min, max) = self.bounds();
-        let fence_collides = |block: BlockPosition, state| {
-            crate::fence::boxes(world, block, state, true).any(|[lower, upper]| {
-                (0..3).all(|axis| {
-                    let edge = block.0[axis] as f32;
-                    min[axis] < edge + upper[axis] && max[axis] > edge + lower[axis]
-                })
-            })
-        };
-        self.body_blocks().any(|block| match world.sample(block) {
-            BlockSample::Resident(state) if crate::fence::is_fence(state) => {
-                fence_collides(block, state)
-            }
-            BlockSample::Resident(state) if crate::shelter::is_part(state) => {
-                crate::shelter::boxes(state).any(|bounds| self.overlaps_shape(block, bounds))
-            }
-            BlockSample::Resident(state) if crate::cellar::is_shelf(state) => {
-                self.overlaps_shape(block, crate::cellar::shelf_bounds(state))
-            }
-            BlockSample::Resident(crate::content::WOODEN_BOX) => {
-                self.overlaps_shape(block, crate::content::WOODEN_BOX_BOUNDS)
-            }
-            BlockSample::Resident(state) if crate::content::is_large_grain_jar(state) => {
-                self.overlaps_shape(block, crate::content::GRAIN_JAR_BOUNDS)
-            }
-            BlockSample::Resident(state) => {
-                let [floor, ceiling] = vertical_bounds(state);
-                let altitude = block.0[1] as f32;
-                is_solid(state)
-                    && self.feet[1] < altitude + ceiling
-                    && self.feet[1] + self.height() > altitude + floor
-            }
-            BlockSample::Unresident | BlockSample::Outside => true,
-        }) || (min[1] - min[1].floor() < 0.5
-            && self
-                .body_blocks()
-                .filter(|block| block.0[1] == min[1].floor() as i32)
-                .filter_map(|block| block.checked_offset([0, -1, 0]))
-                .any(|block| {
-                    world.block(block).is_some_and(|state| {
-                        crate::fence::is_fence(state) && fence_collides(block, state)
-                    })
-                }))
+        crate::collision::collides(world, [min, max])
+    }
+
+    pub(crate) fn clear_overlap(&mut self, world: &World<DenseSection>) {
+        let (min, max) = self.bounds();
+        if let Some([x, z]) = crate::collision::exit(world, [min, max], |_| true) {
+            self.feet[0] += x;
+            self.feet[2] += z;
+        }
+    }
+
+    pub(crate) fn contact_size(self) -> (f32, f32) {
+        (HALF_WIDTH, self.height())
+    }
+
+    pub(crate) fn apply_contact(&mut self, world: &World<DenseSection>, offset: [f32; 2]) {
+        self.clip_horizontal(world, offset, [0, 1]);
     }
 
     pub(crate) fn body_blocks(self) -> impl Iterator<Item = BlockPosition> {
@@ -1001,6 +981,31 @@ mod tests {
         );
         player.feet[0] = 4.82;
         assert!(player.supporting_block(&world).is_none());
+    }
+
+    #[test]
+    fn trough_edges_collide_at_their_actual_height_and_footprint() {
+        use crate::content::{FEED_TROUGH, WATER_TROUGH};
+        let at = BlockPosition([5, 1, 5]);
+        let mut world = World::new([at.split().0]);
+        for state in [FEED_TROUGH, WATER_TROUGH] {
+            world
+                .apply(&[BlockEdit {
+                    position: at,
+                    state,
+                }])
+                .unwrap();
+            let mut player = Player {
+                feet: [5.5, 1.0, 5.5],
+                ..Game::runtime_lab().player()
+            };
+            assert!(player.collides(&world));
+            player.feet[2] = 4.85;
+            assert!(!player.collides(&world));
+            player.feet = [5.5, 1.0 + vertical_bounds(state)[1], 5.5];
+            assert!(!player.collides(&world));
+            assert_eq!(player.supporting_block(&world), Some((at, state)));
+        }
     }
 
     #[test]

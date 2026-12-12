@@ -133,7 +133,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::KilnCore, "陶窑芯", "小陶窑 窑口"),
             (Item::FieldHeater, "田间暖炉", "木炭 保温"),
             (Item::LargeKilnCore, "大陶窑芯", "窑炉 烧砖 窑口"),
-            (Item::WetAdobe, "可塑土坯", "泥砖"),
+            (Item::WetAdobe, "可塑土坯", "湿土坯 泥砖"),
             (Item::WetJar, "陶罐湿坯", "陶罐"),
             (Item::WetPot, "陶锅湿坯", "陶锅"),
             (Item::DryJar, "陶罐干坯", "陶罐"),

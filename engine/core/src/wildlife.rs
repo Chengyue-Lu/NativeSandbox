@@ -627,12 +627,20 @@ struct WildRecovery {
 }
 
 impl Wildlife {
-    pub(crate) fn step_contacts(&mut self, player: Player, world: &World<DenseSection>, tick: u64) {
+    pub(crate) fn step_contacts(
+        &mut self,
+        player: Player,
+        world: &World<DenseSection>,
+        tick: u64,
+    ) -> [f32; 2] {
         let next_tick = tick.saturating_add(1);
         let [x, _, z] = player.feet.map(|axis| axis.floor() as i32);
         for animal in &mut self.animals {
+            if horizontal_distance(animal.position, [x, z]) > 64 {
+                continue;
+            }
+            contact::clear_overlap(animal, world, tick);
             if animal.kind == AnimalKind::Fish
-                || horizontal_distance(animal.position, [x, z]) > 64
                 || animal.motion.is_none_or(|motion| motion.end() < next_tick)
             {
                 continue;
@@ -655,7 +663,7 @@ impl Wildlife {
                 animal.roam_after = next_tick;
             }
         }
-        contact::advance(&mut self.animals, player, world, tick);
+        contact::advance(&mut self.animals, player, world, tick)
     }
 
     pub(crate) fn animals(&self) -> &[Animal] {
@@ -1545,7 +1553,11 @@ fn valid_home(world: &World<DenseSection>, at: BlockPosition, kind: AnimalKind) 
         || is_plant(cell)
         || crate::content::is_chicken_nest(cell)
         || crate::fence::Gate::at(cell).is_some_and(|gate| gate.open))
-        && world.fluid_at(at).is_none()
+        && land_support(world, at)
+}
+
+fn land_support(world: &World<DenseSection>, at: BlockPosition) -> bool {
+    world.fluid_at(at).is_none()
         && at
             .checked_offset([0, -1, 0])
             .and_then(|below| world.block(below))
@@ -2763,6 +2775,37 @@ mod tests {
         assert!(wildlife.animals[0].trough_visit.is_none());
         assert_eq!(wildlife.animals[0].pose(next_second + 1, 0.0).feeding, 0.0);
         assert_eq!(troughs, initial_stock);
+    }
+
+    #[test]
+    fn an_animal_inside_a_closed_gate_is_displaced_and_contacts_push_both_bodies() {
+        let mut world = flat_walkway();
+        let at = BlockPosition([5, 1, 5]);
+        world
+            .apply(&[crate::BlockEdit {
+                position: at,
+                state: crate::content::GATE_X,
+            }])
+            .unwrap();
+        let mut wildlife = Wildlife::default();
+        wildlife.spawn(AnimalKind::Sheep, at, 0, false);
+        let mut player = crate::Game::courtyard().player();
+        player.feet = [8.5, 1.0, 5.5];
+        wildlife.step_contacts(player, &world, 0);
+        let moved = wildlife.animals[0].pose(1, 0.0).feet;
+        assert_ne!(moved, [5.5, 1.0, 5.5]);
+        assert!(!crate::collision::collides(
+            &world,
+            crate::collision::body(moved, 0.14, AnimalKind::Sheep.height()),
+        ));
+
+        let bare = flat_walkway();
+        let mut crowd = Wildlife::default();
+        crowd.spawn(AnimalKind::Sheep, at, 0, false);
+        player.feet = [5.2, 1.0, 5.5];
+        let response = crowd.step_contacts(player, &bare, 0);
+        assert!(response[0] < 0.0);
+        assert!(crowd.animals[0].pose(1, 0.0).feet[0] > 5.5);
     }
 
     #[test]

@@ -170,12 +170,22 @@ impl Cartography {
                 let mut missing = TILE_COLUMNS;
                 for (position, section, preview) in sections.into_iter().rev() {
                     let base = position.origin().0[1];
-                    for (offset, &state) in section.states().iter().enumerate().rev() {
+                    let fluids = if preview {
+                        None
+                    } else {
+                        world.section_fluids(position)
+                    };
+                    for (offset, &terrain) in section.states().iter().enumerate().rev() {
                         let column = offset % TILE_COLUMNS;
-                        if surface[column].is_none()
-                            && state != AIR
+                        if surface[column].is_some() {
+                            continue;
+                        }
+                        let state = fluids
+                            .and_then(|cells| cells[offset])
+                            .map_or(terrain, |fluid| fluid.project(terrain));
+                        if state != AIR
                             && state != FIRE
-                            && !is_plant(state)
+                            && (!is_plant(state) || FluidKind::at(state).is_some())
                         {
                             surface[column] = Some(Surface {
                                 state,
@@ -735,6 +745,41 @@ mod tests {
         assert_eq!(map.pixel([32, 0]), [1, 2, 3, 255]);
         assert_eq!(map.pixel([33, 0]), [99, 133, 78, 255]);
         assert_eq!(map.pixel([47, 15]), [0; 4]);
+    }
+
+    #[test]
+    fn a_live_river_keeps_the_color_of_its_terrain_preview() {
+        let mut fixture = Game::runtime_lab().snapshot();
+        fixture.survival = None;
+        fixture.sections.clear();
+        let mut ground = vec![AIR; SECTION_BLOCKS];
+        ground[..TILE_COLUMNS].fill(STONE);
+        fixture
+            .sections
+            .insert(SectionPosition::new([0, 0, 0]).unwrap(), ground);
+        fixture.player.feet = [0.5, 1.0, 0.5];
+        let lower = SectionPosition::new([2, 0, 0]).unwrap();
+        let upper = SectionPosition::new([2, 1, 0]).unwrap();
+        let mut bed = vec![AIR; SECTION_BLOCKS];
+        bed[SECTION_BLOCKS - TILE_COLUMNS..].fill(SAND);
+        fixture.sections.insert(lower, bed);
+        let mut water = DenseSection::default();
+        for index in SectionIndex::all().take(TILE_COLUMNS) {
+            water.set(index, SPRING);
+        }
+        let water_states = water.states().to_vec();
+        let preview = BTreeMap::from([(upper, water)]);
+        let game = Game::restore(fixture).unwrap();
+        let mut map = Cartography::new(MapArchive::default());
+        map.observe(&game, &preview, true);
+        assert_eq!(map.pixel([33, 1]), [45, 110, 147, 255]);
+
+        let mut fixture = game.snapshot();
+        fixture.sections.insert(upper, water_states);
+        fixture.tick += 10;
+        let live = Game::restore(fixture).unwrap();
+        map.observe(&live, &BTreeMap::new(), true);
+        assert_eq!(map.pixel([33, 1]), [45, 110, 147, 255]);
     }
 
     #[test]

@@ -1349,7 +1349,21 @@ fn carcass_faces(faces: &mut Vec<Face>, mesh: &[crate::mesh::Vertex], pose: Mat4
     );
 }
 
-pub(crate) fn dropped_carcasses(
+fn fence_item_model(item: Item) -> Option<&'static [crate::mesh::Vertex]> {
+    static FENCE: std::sync::OnceLock<Vec<crate::mesh::Vertex>> = std::sync::OnceLock::new();
+    match item {
+        Item::WoodFence => Some(FENCE.get_or_init(|| {
+            let mut mesh = Vec::new();
+            let fence = Some(engine_core::content::WOOD_FENCE);
+            crate::mesh::fence_geometry(&mut mesh, [0.0; 3], [fence, None, fence, None]);
+            mesh
+        })),
+        Item::FenceGate => Some(crate::mesh::gate_model(false)),
+        _ => None,
+    }
+}
+
+pub(crate) fn dropped_models(
     drops: &[GroundDrop],
     eye: [f32; 3],
     blend: f32,
@@ -1357,21 +1371,39 @@ pub(crate) fn dropped_carcasses(
 ) -> Vec<ActorVertex> {
     let mut vertices = Vec::new();
     for drop in drops {
-        let Some(state) = drop
+        let fence = fence_item_model(drop.stack.item);
+        let carcass = drop
             .stack
             .block()
-            .filter(|&state| engine_core::content::carcass_item(state).is_some())
-        else {
+            .filter(|&state| engine_core::content::carcass_item(state).is_some());
+        if fence.is_none() && carcass.is_none() {
             continue;
-        };
+        }
         let center = drop.flying_center(blend).unwrap_or_else(|| drop.center());
         let range = Vec3::from(center).distance_squared(Vec3::from(eye));
         if range > 48.0 * 48.0 {
             continue;
         }
         let mut faces = Vec::new();
-        let pose = Mat4::from_translation(Vec3::from(center) - 0.5 * Vec3::Y);
-        carcass_faces(&mut faces, crate::mesh::carcass_model(state), pose);
+        if let Some(state) = carcass {
+            let pose = Mat4::from_translation(Vec3::from(center) - 0.5 * Vec3::Y);
+            carcass_faces(&mut faces, crate::mesh::carcass_model(state), pose);
+        } else if let Some(geometry) = fence {
+            const SIZE: f32 = 0.36;
+            let Some((center, turn)) = crate::mesh::dropping_block_pose(drop, blend, SIZE) else {
+                continue;
+            };
+            let model = Mat4::from_translation(Vec3::from(center))
+                * Mat4::from_rotation_y(turn)
+                * Mat4::from_scale(Vec3::splat(SIZE));
+            vessel_faces(
+                &mut faces,
+                geometry,
+                |point| model.transform_point3(Vec3::from(point) - Vec3::splat(0.5)),
+                [1.0; 3],
+                |layer| layer,
+            );
+        }
         let illumination = 0.45 + light(center) * 0.55;
         vertices.extend(
             faces
@@ -1483,20 +1515,7 @@ fn wooden_bowl_faces(faces: &mut Vec<Face>, joint: Mat4, surface: Option<u32>, s
 
 fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
     let joint = grip * Mat4::from_rotation_y(0.45);
-    if matches!(held.item, Item::WoodFence | Item::FenceGate) {
-        static FENCE: std::sync::OnceLock<Vec<crate::mesh::Vertex>> = std::sync::OnceLock::new();
-        let geometry = if held.item == Item::WoodFence {
-            FENCE
-                .get_or_init(|| {
-                    let mut mesh = Vec::new();
-                    let fence = Some(engine_core::content::WOOD_FENCE);
-                    crate::mesh::fence_geometry(&mut mesh, [0.0; 3], [fence, None, fence, None]);
-                    mesh
-                })
-                .as_slice()
-        } else {
-            crate::mesh::gate_model(false)
-        };
+    if let Some(geometry) = fence_item_model(held.item) {
         let point = |[x, y, z]: [f32; 3]| {
             joint.transform_point3(Vec3::new(x - 0.5, y + 0.14, z - 0.5) * size)
         };

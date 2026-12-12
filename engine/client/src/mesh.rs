@@ -41,6 +41,19 @@ use crate::{
 };
 
 const CACHE_GRACE: Duration = Duration::from_millis(250);
+const PAGE_FLOOR: usize = SECTION_EDGE as usize * SECTION_EDGE as usize;
+
+fn riverbed_page(
+    preview: TerrainPreview<'_>,
+    position: SectionPosition,
+    water_at_floor: impl FnOnce() -> bool,
+) -> Option<SectionPosition> {
+    let [x, y, z] = position.coordinates();
+    if y != *preview.surface_sections().start() || !water_at_floor() {
+        return None;
+    }
+    SectionPosition::new([x, y - 1, z]).filter(|&section| preview.contains(section))
+}
 
 impl Voxel for Cell {
     fn get_visibility(&self) -> VoxelVisibility {
@@ -517,7 +530,7 @@ impl MeshWorker {
         });
         let radius = view.radius as i32 + 1;
         let [cx, cz] = view.center;
-        let targets: BTreeSet<_> = (cx - radius..=cx + radius)
+        let mut targets: BTreeSet<_> = (cx - radius..=cx + radius)
             .flat_map(|x| {
                 (cz - radius..=cz + radius).flat_map(move |z| {
                     preview
@@ -527,6 +540,29 @@ impl MeshWorker {
             })
             .filter(|&section| preview.contains(section))
             .collect();
+        targets.extend(self.preview_pages.iter().filter_map(|(&position, page)| {
+            if !view.keeps(position) {
+                return None;
+            }
+            riverbed_page(preview, position, || {
+                page.states()[..PAGE_FLOOR]
+                    .iter()
+                    .any(|&state| FluidKind::at(state) == Some(FluidKind::Water))
+            })
+        }));
+        targets.extend(world.section_positions().filter_map(|position| {
+            if !view.keeps(position) {
+                return None;
+            }
+            riverbed_page(preview, position, || {
+                world.section_fluids(position).is_some_and(|fluids| {
+                    fluids[..PAGE_FLOOR]
+                        .iter()
+                        .flatten()
+                        .any(|fluid| fluid.kind() == FluidKind::Water)
+                })
+            })
+        }));
         let mut evicted = Vec::new();
         for &section in self.preview_targets.difference(&targets) {
             if world.section(section).is_none() {
@@ -651,6 +687,10 @@ impl MeshWorker {
                 stats.stale += 1;
             }
         }
+        let falling_sand: Vec<_> = survival
+            .into_iter()
+            .flat_map(|mode| mode.falling_sand(world).map(|(position, _)| position))
+            .collect();
         let loading = self.entry_targets.is_some();
         let capacity = if loading { self.worker_count * 2 } else { 2 };
         let dispatch_until = Instant::now() + Duration::from_millis(10);
@@ -669,13 +709,42 @@ impl MeshWorker {
                                     self.preview_pages.entry(pos)
                                 && let Some(page) = preview.section(pos)
                             {
+                                let bed = riverbed_page(preview, pos, || {
+                                    page.states()[..PAGE_FLOOR].iter().any(|&state| {
+                                        FluidKind::at(state) == Some(FluidKind::Water)
+                                    })
+                                });
                                 slot.insert(page);
+                                if let Some(bed) = bed
+                                    && self.interest.is_none_or(|view| view.keeps(bed))
+                                    && self.preview_targets.insert(bed)
+                                    && let std::collections::btree_map::Entry::Vacant(entry) =
+                                        self.versions.entry(bed)
+                                {
+                                    entry.insert(Version {
+                                        section: self.section_version,
+                                        resources: self.resource_version,
+                                    });
+                                    self.pending.insert(bed);
+                                }
                             }
                         }
                     }
                 }
             }
             let mut cells = capture_cells(world, &self.preview_pages, section);
+            let origin = section.origin().0;
+            for position in &falling_sand {
+                let local =
+                    std::array::from_fn(|axis| position.0[axis] - origin[axis] + PADDING as i32);
+                if local
+                    .into_iter()
+                    .all(|axis| (0..EDGE as i32).contains(&axis))
+                {
+                    cells[Halo::linearize(local.map(|axis| axis as u32)) as usize] =
+                        Cell(Some(AIR));
+                }
+            }
             let finite_water = capture_finite_water(world, section, &mut cells);
             let job = Job {
                 section,
@@ -2516,6 +2585,26 @@ fn cube_instance(
     }
 }
 
+pub(crate) fn moving_sand(
+    sand: impl Iterator<Item = (BlockPosition, bool)>,
+    player: Player,
+    blend: f32,
+    point_light: impl Fn([f32; 3]) -> u32,
+) -> impl Iterator<Item = EntityInstance> {
+    sand.map(move |(position, ready)| {
+        let mut center = position.0.map(|coordinate| coordinate as f32 + 0.5);
+        if position
+            .checked_offset([0, -1, 0])
+            .is_some_and(|below| !player.overlaps(below))
+        {
+            center[1] -= (blend + if ready { 1.0 } else { 0.0 }) * 0.5;
+        }
+        let mut instance = cube_instance(center, 1.0, content::SAND, -1.0, [1.0, 0.0]);
+        instance.illumination = point_light(center);
+        instance
+    })
+}
+
 pub(crate) fn screening_particles(
     at: BlockPosition,
     material: BlockState,
@@ -2614,12 +2703,40 @@ pub fn entities(
 ) -> Vec<EntityInstance> {
     let drops = drops
         .iter()
+        .filter(|drop| {
+            !matches!(
+                drop.stack.item,
+                content::Item::WoodFence | content::Item::FenceGate
+            )
+        })
         .filter_map(|drop| drop_instance(drop, fraction));
     let projectiles = projectiles
         .iter()
         .filter(|p| p.lodged_in().is_none())
         .map(|p| cube_instance(p.drawn_position(fraction), 0.17, STONE, -1.0, [1.0, 0.0]));
     drops.chain(projectiles).collect()
+}
+
+fn grounded_drop_pose(drop: &GroundDrop, fraction: f32) -> Option<EntityInstance> {
+    let mut pose = drop_instance(drop, fraction)?;
+    if pose.phase >= 0.0 {
+        pose.center[1] += drop_bob(pose.phase, fraction, pose.sprite != 0);
+        pose.phase = -1.0;
+    }
+    Some(pose)
+}
+
+pub(crate) fn dropping_block_pose(
+    drop: &GroundDrop,
+    fraction: f32,
+    size: f32,
+) -> Option<([f32; 3], f32)> {
+    let pose = grounded_drop_pose(drop, fraction)?;
+    let mut center = pose.center;
+    if drop.flying_center(fraction).is_none() {
+        center[1] += (size - pose.extent[1]) * 0.5;
+    }
+    Some((center, pose.turn[1].atan2(pose.turn[0])))
 }
 
 pub(crate) struct PickupFlight {
@@ -2632,13 +2749,8 @@ impl PickupFlight {
     pub const LIMIT: usize = 128;
 
     pub fn new(drop: &GroundDrop, tick: u64) -> Option<Self> {
-        let mut source = drop_instance(drop, 0.0)?;
-        if source.phase >= 0.0 {
-            source.center[1] += drop_bob(source.phase, 0.0, source.sprite != 0);
-            source.phase = -1.0;
-        }
         Some(Self {
-            source,
+            source: grounded_drop_pose(drop, 0.0)?,
             started: tick,
         })
     }
@@ -3524,7 +3636,14 @@ fn posed_adult_mesh(kind: AnimalKind, pose: CarcassPose) -> Vec<Vertex> {
     use glam::{Quat, Vec3};
     let cube = entity_cube();
     let mut vertices = Vec::new();
-    let mut part = |center: [f32; 3], extent: [f32; 3], skin, bend, yaw| {
+    let mut part = |mut center: [f32; 3], extent: [f32; 3], skin, bend, yaw| {
+        if matches!(skin, crate::animal_art::AnimalPart::CowLeg)
+            && bend > 0.0
+            && matches!(pose, CarcassPose::Carried | CarcassPose::Hanging)
+        {
+            // The folded front and rear legs otherwise share an exactly coplanar side.
+            center[2] += center[2].signum() * (1.0 / 64.0);
+        }
         let layer = crate::materials::animal_tile(skin);
         let bend = Quat::from_rotation_y(yaw) * Quat::from_rotation_z(bend);
         vertices.extend(cube.iter().map(|vertex| {
@@ -5215,6 +5334,29 @@ fn cuboid(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bottom_water_adds_a_riverbed_target_for_the_distant_mesh() {
+        let game = engine_core::Game::stone_age_world(1122);
+        let preview = game.terrain_preview().unwrap();
+        let [x, z] = [12, 13];
+        let view = Interest {
+            center: [x, z],
+            radius: 2,
+        };
+        let page = SectionPosition::new([x, 1, z]).unwrap();
+        let lower = SectionPosition::new([x, 0, z]).unwrap();
+        let mut mesh = MeshWorker::new([]).unwrap();
+        let mut wet = DenseSection::default();
+        use engine_core::{SectionIndex, SectionStorage};
+        wet.set(SectionIndex::all().next().unwrap(), content::SPRING);
+        mesh.preview_pages.insert(page, wet);
+        mesh.update_preview(game.world(), preview, view);
+        assert!(mesh.preview_targets.contains(&lower));
+        assert!(mesh.pending.contains(&lower));
+        let dry = SectionPosition::new([x + 1, 0, z]).unwrap();
+        assert!(!mesh.preview_targets.contains(&dry));
+    }
+
     #[test]
     fn carcass_poses_keep_adult_animal_face_layers_and_dimensions() {
         for state in content::COW_CARCASS..=content::CHICKEN_CARCASS {
