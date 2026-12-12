@@ -20,7 +20,8 @@ const MIX_TICKS: u16 = 160;
 const MIX_CAPACITY: u16 = 100;
 pub(crate) const VAT_CAPACITY: u16 = 400;
 pub(crate) const LIQUID_UNIT: u16 = 100;
-pub(crate) const FULL_DOSE: u16 = 6 * LIQUID_UNIT;
+const MIXED_LIMIT: u16 = 20 * LIQUID_UNIT;
+pub(crate) const FULL_DOSE: u16 = 4 * LIQUID_UNIT;
 const VALVE_RATIOS: [u8; 4] = [0, 5, 10, 20];
 const INPUT_RESERVE: u8 = 4;
 const CLAY_RESERVE: u8 = INPUT_RESERVE * BrickKind::CLAY_PER_BATCH;
@@ -126,6 +127,8 @@ impl Composter {
 
 const COMPOSTABLES: &[Item] = &[
     Item::Manure,
+    Item::LongStraw,
+    Item::CaneFiber,
     Item::GrassFiber,
     Item::T0Leaf,
     Item::Cabbage,
@@ -373,7 +376,17 @@ pub(crate) struct Vat {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 struct Dose {
     soil: BlockPosition,
+    // Hundredths of mother liquid and of fertilized irrigation volume in this crop cycle.
     received: u16,
+    mixed: u16,
+}
+
+pub(super) struct DoseRequest {
+    source: BlockPosition,
+    soil: BlockPosition,
+    requested: u16,
+    // At 5%, 10% and 20%, one hundredth of concentrate treats 20, 10 or 5 hundredths.
+    dilution: u16,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -536,37 +549,76 @@ impl Mixing {
         }
     }
 
-    pub(crate) fn dose_zone(
+    pub(super) fn dose_request(
+        &self,
+        world: &World<DenseSection>,
+        source: BlockPosition,
+        soil: BlockPosition,
+        percent: u8,
+    ) -> Option<DoseRequest> {
+        let crop = world.block(soil.checked_offset([0, 1, 0])?)?;
+        if percent == 0 || !crate::is_cultivated_crop(crop) || crate::is_ripe_crop(crop) {
+            return None;
+        }
+        let mixed = self
+            .doses
+            .binary_search_by_key(&soil, |dose| dose.soil)
+            .map_or(0, |index| self.doses[index].mixed);
+        let dilution = LIQUID_UNIT / u16::from(percent);
+        // A watered cell receives one unit per pulse. Any unmeterable remainder is clean water.
+        let requested = (MIXED_LIMIT - mixed).min(LIQUID_UNIT) / dilution;
+        (requested != 0).then_some(DoseRequest {
+            source,
+            soil,
+            requested,
+            dilution,
+        })
+    }
+
+    pub(super) fn dose_zone(
         &mut self,
         vat: BlockPosition,
-        requests: &[(BlockPosition, u16)],
-    ) -> u16 {
+        requests: Vec<DoseRequest>,
+        mut delivered: impl FnMut(BlockPosition, BlockPosition, u16),
+    ) {
         let Ok(index) = self.vats.binary_search_by_key(&vat, |tank| tank.at) else {
-            return 0;
+            return;
         };
         let total = requests
             .iter()
-            .map(|&(_, amount)| u32::from(amount))
+            .map(|request| u32::from(request.requested))
             .sum::<u32>();
         let removed = u32::from(self.vats[index].mother).min(total);
         if removed == 0 {
-            return 0;
+            return;
         }
         self.vats[index].mother -= removed as u16;
         let mut remainder = 0;
-        for &(soil, requested) in requests {
-            let share = u32::from(requested) * removed + remainder;
+        for request in requests {
+            let share = u32::from(request.requested) * removed + remainder;
             remainder = share % total;
             let received = (share / total) as u16;
             if received == 0 {
                 continue;
             }
+            let soil = request.soil;
+            let mixed = received * request.dilution;
             match self.doses.binary_search_by_key(&soil, |dose| dose.soil) {
-                Ok(index) => self.doses[index].received += received,
-                Err(index) => self.doses.insert(index, Dose { soil, received }),
+                Ok(index) => {
+                    self.doses[index].received += received;
+                    self.doses[index].mixed += mixed;
+                }
+                Err(index) => self.doses.insert(
+                    index,
+                    Dose {
+                        soil,
+                        received,
+                        mixed,
+                    },
+                ),
             }
+            delivered(request.source, soil, received);
         }
-        removed as u16
     }
 
     pub(crate) fn valid(&self, world: &World<DenseSection>) -> bool {
@@ -623,6 +675,9 @@ impl Mixing {
                 .all(|pair| pair[0].soil < pair[1].soil)
             && self.doses.iter().all(|dose| {
                 (1..=FULL_DOSE).contains(&dose.received)
+                    && dose.mixed <= MIXED_LIMIT
+                    && dose.mixed.is_multiple_of(5)
+                    && (dose.received * 5..=dose.received * 20).contains(&dose.mixed)
                     && world
                         .block(dose.soil)
                         .is_none_or(crate::content::is_farmland)
@@ -824,7 +879,7 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
             Part::one(Role::Station, Item::WoodenSprinkler, 1),
         ],
     );
-    dose.note = "肥液缸接入喷灌阀上游。空手蹲下右键依次调至 5%、10%、20% 或清水；同一块耕地每秒最多喷灌一次。";
+    dose.note = "肥液缸接在阀门上游。空手蹲下右键切换 5%、10%、20% 和清水。生长期每格每茬最多兑肥 20 份，三档分别消耗 1、2、4 份母液。缺肥时补清水，换档只影响剩余额度。";
     entries.push(dose);
 }
 
@@ -834,11 +889,270 @@ mod tests {
     use crate::{
         AIR, SectionPosition,
         content::{
-            FARMLAND, WOODEN_SPRINKLER, WOODEN_WATER_JUNCTION, WOODEN_WATER_PIPE,
-            WOODEN_WATER_TANK, WOODEN_WATER_VALVE_OPEN_Z, WOODEN_WATER_VALVE_Z,
+            CROP, FARMLAND, RIPE_CROP, STRAWBERRY_CROP, WOODEN_SPRINKLER, WOODEN_WATER_JUNCTION,
+            WOODEN_WATER_PIPE, WOODEN_WATER_TANK, WOODEN_WATER_VALVE_OPEN_Z, WOODEN_WATER_VALVE_Z,
         },
         farmstead::RoutedWheel,
     };
+
+    // A horizontal main at z=7. Each (x, sign) branch feeds a 3x3 plot to
+    // its north or south. The far end can also have a second clean-water tank.
+    const ROOT: BlockPosition = BlockPosition([1, 4, 8]);
+    const TANK: BlockPosition = BlockPosition([1, 5, 7]);
+    const VALVE: BlockPosition = BlockPosition([4, 4, 6]);
+
+    fn fields(branches: &[(i32, i32)]) -> (World<DenseSection>, Irrigation, Mixing) {
+        use crate::content::WIDE_WATER_PIPE;
+        let mut world = World::new([SectionPosition::new([0; 3]).unwrap()]);
+        let mut irrigation = Irrigation::default();
+        let mut mixes = Mixing::default();
+        let mut edits = vat_edits(ROOT).unwrap().to_vec();
+        mixes.place(ROOT, FERTILIZER_VAT);
+        let mut place = |position, state| edits.push(BlockEdit { position, state });
+        place(TANK, WOODEN_WATER_TANK);
+        irrigation.place_tank(TANK);
+        irrigation.tank_mut(TANK).unwrap().amount = super::super::irrigation::TANK_CAPACITY;
+        place(BlockPosition([1, 4, 7]), WOODEN_WATER_JUNCTION);
+        for x in 2..=branches.last().unwrap().0 {
+            let junction = BlockPosition([x, 4, 7]);
+            let Some(&(_, dz)) = branches.iter().find(|&&(branch, _)| branch == x) else {
+                place(junction, WIDE_WATER_PIPE);
+                continue;
+            };
+            let (tee, head) = if dz < 0 { (2, 3) } else { (0, 1) };
+            place(junction, WOODEN_WATER_JUNCTION + tee);
+            place(BlockPosition([x, 4, 7 + dz]), WOODEN_WATER_VALVE_OPEN_Z);
+            let nozzle_z = 7 + 2 * dz;
+            place(BlockPosition([x, 4, nozzle_z]), WOODEN_SPRINKLER + head);
+            for i in 0..9 {
+                let x = x + i / 3 - 1;
+                let z = nozzle_z + i % 3 - 1;
+                place(BlockPosition([x, 1, z]), FARMLAND);
+                place(
+                    BlockPosition([x, 2, z]),
+                    if i < 4 { CROP } else { STRAWBERRY_CROP },
+                );
+            }
+        }
+        world.apply(&edits).unwrap();
+        (world, irrigation, mixes)
+    }
+
+    #[test]
+    fn four_wheat_five_strawberries_use_twenty_mixed_units_each_then_only_clean_water() {
+        for (turns, per_plant) in [(0, 0), (1, 100), (2, 200), (3, FULL_DOSE)] {
+            let (world, mut irrigation, mut mixes) = fields(&[(4, -1)]);
+            let stock = if turns == 1 {
+                MIX_WATER * LIQUID_UNIT
+            } else {
+                4000
+            };
+            mixes.vats[0].mother = stock;
+            let mut troughs = crate::husbandry::Troughs::default();
+            for _ in 0..turns {
+                mixes.cycle_ratio(VALVE);
+            }
+            let before = irrigation.tank(TANK).unwrap().amount;
+            for _ in 0..20 {
+                irrigation.pulse(&world, &mut troughs, &mut mixes);
+            }
+            assert_eq!(irrigation.irrigated.len(), 9);
+            for &soil in &irrigation.irrigated {
+                assert_eq!(mixes.soil_dose(soil), per_plant);
+            }
+            let left = stock - 9 * per_plant;
+            assert_eq!(mixes.vat(ROOT).unwrap().mother, left);
+            assert_eq!(
+                irrigation.tank(TANK).unwrap().amount,
+                before - 180 + 9 * per_plant / LIQUID_UNIT
+            );
+            if turns == 1 {
+                assert_eq!(left, LIQUID_UNIT);
+            }
+            assert!(mixes.doses.iter().all(|dose| dose.mixed == MIXED_LIMIT));
+            assert!(mixes.valid(&world));
+            let extra = irrigation.pulse(&world, &mut troughs, &mut mixes);
+            assert_eq!(extra.fertilized, None);
+            assert_eq!(irrigation.irrigated.len(), 9);
+            assert_eq!(mixes.vat(ROOT).unwrap().mother, left);
+        }
+    }
+
+    #[test]
+    fn one_vat_shares_partial_and_full_batches_across_four_fields_and_two_water_sources() {
+        let branches = [(4, -1), (5, 1), (10, -1), (11, 1)];
+        let (mut world, mut irrigation, mut mixes) = fields(&branches);
+        let other = BlockPosition([11, 5, 7]);
+        world
+            .apply(&[BlockEdit {
+                position: other,
+                state: WOODEN_WATER_TANK,
+            }])
+            .unwrap();
+        irrigation.place_tank(other);
+        irrigation.tank_mut(other).unwrap().amount = 400;
+        for (x, dz) in branches {
+            mixes.cycle_ratio(BlockPosition([x, 4, 7 + dz]));
+        }
+        let mut troughs = crate::husbandry::Troughs::default();
+        // Distribute two hundredths per plant even when the second tank starts later.
+        mixes.vats[0].mother = 72;
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(irrigation.irrigated.len(), 36);
+        assert_eq!(mixes.doses.len(), 36);
+        assert!(
+            mixes
+                .doses
+                .iter()
+                .all(|dose| dose.received == 2 && dose.mixed == 40)
+        );
+        assert_eq!(mixes.vat(ROOT).unwrap().mother, 0);
+        let water = |irrigation: &Irrigation| {
+            [TANK, other]
+                .into_iter()
+                .map(|at| {
+                    let tank = irrigation.tank(at).unwrap();
+                    u32::from(tank.amount) * 100 + u32::from(tank.stored_fraction_for_test())
+                })
+                .sum::<u32>()
+        };
+        assert_eq!(water(&irrigation), 80000 - 3600 + 72);
+        let dry = irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(dry.fertilized, None);
+        assert_eq!(water(&irrigation), 80000 - 7200 + 72);
+        // Refill the shared main through the first tank's gravity inlet.
+        world
+            .apply(&[
+                BlockEdit {
+                    position: BlockPosition([1, 5, 5]),
+                    state: crate::content::FluidKind::Water.source(),
+                },
+                BlockEdit {
+                    position: BlockPosition([1, 5, 6]),
+                    state: crate::content::WOODEN_FLUME + 1,
+                },
+            ])
+            .unwrap();
+        mixes.vats[0].mother = 4 * MIX_WATER * LIQUID_UNIT - 72;
+        let initial_water = water(&irrigation);
+        for _ in 0..20 {
+            irrigation.pulse(&world, &mut troughs, &mut mixes);
+            assert!(irrigation.tank(TANK).unwrap().supplied);
+        }
+        assert_eq!(
+            water(&irrigation),
+            initial_water + 20 * 18 * 100 - 20 * 36 * 100 + 36 * 98
+        );
+        assert!(
+            mixes
+                .doses
+                .iter()
+                .all(|dose| dose.mixed == MIXED_LIMIT && dose.received == 100)
+        );
+        assert_eq!(mixes.vat(ROOT).unwrap().mother, 400);
+        assert!(mixes.valid(&world));
+    }
+
+    #[test]
+    fn clear_water_empty_plots_and_ripe_crops_preserve_budget_across_valve_changes_and_rebuilds() {
+        let (mut world, mut irrigation, mut mixes) = fields(&[(4, -1)]);
+        let mut troughs = crate::husbandry::Troughs::default();
+        let soil = BlockPosition([4, 1, 5]);
+        let crop = BlockPosition([4, 2, 5]);
+        let pipe = BlockPosition([3, 4, 7]);
+        let empty = BlockPosition([3, 2, 4]);
+        let ripe = BlockPosition([3, 2, 5]);
+        let set = |world: &mut World<DenseSection>, position, state| {
+            world.apply(&[BlockEdit { position, state }]).unwrap();
+        };
+        set(&mut world, empty, AIR);
+        set(&mut world, ripe, RIPE_CROP);
+        mixes.vats[0].mother = 4000;
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(mixes.vat(ROOT).unwrap().mother, 4000);
+        assert_eq!(mixes.cycle_ratio(VALVE), 5);
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(mixes.vat(ROOT).unwrap().mother, 3965);
+        assert_eq!(mixes.soil_dose(soil), 5);
+        assert_eq!(mixes.soil_dose(BlockPosition([3, 1, 4])), 0);
+        assert_eq!(mixes.soil_dose(BlockPosition([3, 1, 5])), 0);
+        set(&mut world, crop, RIPE_CROP);
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(mixes.soil_dose(soil), 5);
+        set(&mut world, crop, CROP);
+        set(&mut world, pipe, AIR);
+        let stock = mixes.vat(ROOT).unwrap().mother;
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(mixes.vat(ROOT).unwrap().mother, stock);
+        set(&mut world, pipe, WOODEN_WATER_PIPE);
+        irrigation.tank_mut(TANK).unwrap().amount = 0;
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(mixes.vat(ROOT).unwrap().mother, stock);
+        assert_eq!(mixes.cycle_ratio(VALVE), 10);
+        irrigation.tank_mut(TANK).unwrap().amount = 400;
+        irrigation.reset_after_world_restore();
+        assert!(mixes.valid(&world));
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(mixes.soil_dose(soil), 15);
+        assert_eq!(mixes.cycle_ratio(VALVE), 20);
+        for _ in 0..20 {
+            irrigation.pulse(&world, &mut troughs, &mut mixes);
+        }
+        assert_eq!(mixes.soil_dose(soil), 5 + 10 + 18 * 20);
+        mixes.clear_dose(soil);
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(mixes.soil_dose(soil), 20);
+        assert!(mixes.valid(&world));
+    }
+
+    #[test]
+    fn overlapping_heads_and_short_water_charge_only_the_unique_watered_crops() {
+        let (world, mut irrigation, mut mixes) = fields(&[(4, -1), (6, -1)]);
+        let mut troughs = crate::husbandry::Troughs::default();
+        mixes.vats[0].mother = 1000;
+        mixes.cycle_ratio(VALVE);
+        mixes.cycle_ratio(BlockPosition([6, 4, 6]));
+        irrigation.tank_mut(TANK).unwrap().amount = 3;
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(irrigation.irrigated.len(), 3);
+        assert_eq!(mixes.doses.len(), 3);
+        assert_eq!(mixes.vat(ROOT).unwrap().mother, 985);
+        irrigation.tank_mut(TANK).unwrap().amount = 300;
+        irrigation.pulse(&world, &mut troughs, &mut mixes);
+        assert_eq!(irrigation.irrigated.len(), 15);
+        assert_eq!(mixes.doses.len(), 15);
+        assert_eq!(mixes.vat(ROOT).unwrap().mother, 910);
+    }
+
+    #[test]
+    fn last_fraction_is_limited_by_the_active_dilution_and_invalid_ledgers_are_rejected() {
+        let (world, _, mut mixes) = fields(&[(4, -1)]);
+        let soil = BlockPosition([4, 1, 5]);
+        mixes.vats[0].mother = FULL_DOSE - 1;
+        for _ in 0..20 {
+            let request = mixes.dose_request(&world, TANK, soil, 20).unwrap();
+            mixes.dose_zone(ROOT, vec![request], |_, _, _| {});
+        }
+        assert!(mixes.valid(&world));
+        assert_eq!(mixes.soil_dose(soil), 399);
+        assert_eq!(mixes.doses[0].mixed, 1995);
+        assert!(mixes.dose_request(&world, TANK, soil, 5).is_none());
+        assert!(mixes.dose_request(&world, TANK, soil, 10).is_none());
+        mixes.vats[0].mother = 5;
+        let request = mixes.dose_request(&world, TANK, soil, 20).unwrap();
+        mixes.dose_zone(ROOT, vec![request], |_, _, _| {});
+        assert_eq!(mixes.vat(ROOT).unwrap().mother, 4);
+        assert_eq!(mixes.soil_dose(soil), FULL_DOSE);
+        assert!(mixes.valid(&world));
+        for (received, mixed) in [(1, 0), (1, 21), (2, 5), (90, 2000), (400, 2005)] {
+            mixes.doses[0] = Dose {
+                soil,
+                received,
+                mixed,
+            };
+            assert!(!mixes.valid(&world));
+        }
+    }
 
     #[test]
     fn a_powered_mixer_and_one_vat_feed_two_zones_with_metered_water() {
@@ -909,6 +1223,14 @@ mod tests {
                     position: right_soil,
                     state: FARMLAND,
                 },
+                BlockEdit {
+                    position: left_soil.checked_offset([0, 1, 0]).unwrap(),
+                    state: CROP,
+                },
+                BlockEdit {
+                    position: right_soil.checked_offset([0, 1, 0]).unwrap(),
+                    state: STRAWBERRY_CROP,
+                },
             ])
             .unwrap();
         // Move the feed port out of the part that faces the output. This path is
@@ -930,8 +1252,10 @@ mod tests {
             .unwrap();
         mixes.place(composter, COMPOST_BIN);
         let bin = mixes.composter_mut(composter).unwrap();
+        assert!(bin.accepts(Item::CaneFiber));
         for _ in 0..COMPOST_INPUTS {
-            bin.add(Stack::new(Item::T0Leaf, 1), 40);
+            assert!(bin.accepts(Item::LongStraw));
+            bin.add(Stack::new(Item::LongStraw, 1), 40);
         }
         assert!(!bin.ready(39 + COMPOST_TICKS));
         assert!(bin.ready(40 + COMPOST_TICKS));

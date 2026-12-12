@@ -20,7 +20,7 @@ use super::{
     RATED_WHEEL_FLOW, RoutedWheel, Waterwheel,
     dam::{Dam, DamReading, is_gate},
     hydraulics::{Node, distribute, reachability},
-    mixing::{self, FULL_DOSE, LIQUID_UNIT, Mixing, VAT_CAPACITY},
+    mixing::{self, DoseRequest, LIQUID_UNIT, Mixing, VAT_CAPACITY},
 };
 use crate::content::{
     WIDE_WATER_PIPE, WIDE_WATER_PIPE_Y, WIDE_WATER_PIPE_Z, WOODEN_WATER_JUNCTION,
@@ -98,6 +98,7 @@ pub(crate) struct Delivery {
     pub mill_water: BTreeMap<BlockPosition, u16>,
     mill_requests: BTreeMap<BlockPosition, u16>,
     fertilizer: BTreeMap<(BlockPosition, BlockPosition), BlockPosition>,
+    dosing: BTreeMap<BlockPosition, Vec<DoseRequest>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,7 +111,6 @@ pub struct FlowReading {
 #[derive(Default)]
 struct SourceDelivery {
     consumed: u16,
-    displaced: u16,
     outlets: BTreeSet<BlockPosition>,
     fields: BTreeSet<BlockPosition>,
 }
@@ -298,12 +298,8 @@ impl Irrigation {
                     height: tank.head(),
                     continuous: tank.supplied,
                 };
-                let (used, displaced) =
-                    self.deliver(world, ports, budget, troughs, mixes, &mut delivered);
-                let tank = &mut self.tanks[index];
-                let credit = tank.water_fraction + displaced;
-                tank.amount -= used - credit / LIQUID_UNIT;
-                tank.water_fraction = credit % LIQUID_UNIT;
+                let used = self.deliver(world, ports, budget, troughs, mixes, &mut delivered);
+                self.tanks[index].amount -= used;
             }
         }
 
@@ -333,6 +329,18 @@ impl Irrigation {
                 );
             }
         }
+        // Split a shared vat once across every live water source, then credit back
+        // only the clean water displaced by concentrate that actually reached a crop.
+        for (vat, requests) in std::mem::take(&mut delivered.dosing) {
+            mixes.dose_zone(vat, requests, |source, soil, received| {
+                if let Some(tank) = self.tank_mut(source) {
+                    let credit = tank.water_fraction + received;
+                    tank.amount += credit / LIQUID_UNIT;
+                    tank.water_fraction = credit % LIQUID_UNIT;
+                }
+                delivered.fertilized.get_or_insert(soil);
+            });
+        }
         delivered
     }
 
@@ -344,7 +352,7 @@ impl Irrigation {
         troughs: &mut Troughs,
         mixes: &mut Mixing,
         delivered: &mut Delivery,
-    ) -> (u16, u16) {
+    ) -> u16 {
         let tree = self.circuit(world, source.at, ports);
         let mut nodes = tree.nodes.clone();
         let mut grounds = BTreeMap::new();
@@ -399,7 +407,6 @@ impl Irrigation {
             }
         }
         let mut zones: Vec<(BlockPosition, Vec<BlockPosition>)> = Vec::new();
-        let mut dosing: BTreeMap<BlockPosition, Vec<(BlockPosition, u16)>> = BTreeMap::new();
 
         for (index, port) in tree.ports.iter().enumerate() {
             let reading = FlowReading {
@@ -469,7 +476,7 @@ impl Irrigation {
                             return None;
                         }
                         let vat = delivered.fertilizer.get(&(valve, terminal.position))?;
-                        Some((*vat, u16::from(ratio)))
+                        Some((*vat, ratio))
                     });
                     for soil in soils {
                         if received == reading.received {
@@ -479,12 +486,11 @@ impl Irrigation {
                             received += 1;
                             result.consumed += 1;
                             result.outlets.insert(terminal.position);
-                            if let Some((vat, ratio)) = mix {
-                                let needed = FULL_DOSE - mixes.soil_dose(soil);
-                                let dose = ratio.min(needed);
-                                if dose != 0 {
-                                    dosing.entry(vat).or_default().push((soil, dose));
-                                }
+                            if let Some((vat, ratio)) = mix
+                                && let Some(request) =
+                                    mixes.dose_request(world, source.at, soil, ratio)
+                            {
+                                delivered.dosing.entry(vat).or_default().push(request);
                             }
                             if source.continuous && terminal.valve.is_some() {
                                 delivered.field.get_or_insert(soil);
@@ -515,21 +521,9 @@ impl Irrigation {
                 delivered.tailwater.get_or_insert(terminal.position);
             }
         }
-        for (vat, requests) in dosing {
-            let dosed = mixes.dose_zone(vat, &requests);
-            if dosed != 0 {
-                result.displaced += dosed;
-                if let Some(&(soil, _)) = requests
-                    .iter()
-                    .find(|&&(soil, _)| mixes.soil_dose(soil) != 0)
-                {
-                    delivered.fertilized.get_or_insert(soil);
-                }
-            }
-        }
         self.outlets.extend(result.outlets);
         self.irrigated.extend(result.fields);
-        (result.consumed, result.displaced)
+        result.consumed
     }
 
     fn fertilizer_routes(
