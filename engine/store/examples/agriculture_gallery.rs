@@ -77,15 +77,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     snapshot.relay_enabled = false;
     let mut mode = serde_json::to_value(Survival::new(1122))?;
     // Keep labelled specimens available in the bag as well as on the seed benches.
+    let seed_stack = |crop: CropKind| {
+        if crop.planting_item() == Item::Seeds {
+            Stack::seeds(SeedLine::standard(crop), 1)
+        } else {
+            Stack::new(crop.planting_item(), 1)
+        }
+    };
     for (slot, crop) in CropKind::ALL.into_iter().enumerate() {
-        mode["inventory"]["slots"][slot] = json!(Stack::seeds(SeedLine::standard(crop), 1));
+        mode["inventory"]["slots"][slot] = json!(seed_stack(crop));
     }
     let mut samples = Vec::new();
     let mut drops = Vec::new();
     let mut coordinates = Vec::new();
     let mut irrigation = Vec::new();
 
-    for z in -4..100 {
+    for z in -4..116 {
         for x in 0..=20 {
             let surface = if x <= 3 || x >= 17 || z < 7 || z % 16 == 0 {
                 PLANKS
@@ -138,7 +145,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for (offset, state) in [(2, sprout), (4, mature)] {
                 let root = BlockPosition([x, 0, z + offset]);
                 put(&mut snapshot, root, FARMLAND);
-                if crop == CropKind::Rice {
+                if crop.requires_adjacent_water() {
                     let water = BlockPosition([x + 1, 0, z + offset]);
                     put(&mut snapshot, water, SPRING);
                     irrigation.push(water);
@@ -154,7 +161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             put(&mut snapshot, BlockPosition([x, 1, z - 3]), PLANKS);
             let seed = BlockPosition([x, 2, z - 3]);
-            drops.push(json!({"position": seed, "stack": Stack::seeds(line, 1), "lockout": 0, "animation_seed": 0}));
+            drops.push(json!({"position": seed, "stack": seed_stack(crop), "lockout": 0, "animation_seed": 0}));
             coordinates.push(json!({"crop": crop.label(), "wild": plant(z), "sprout": plant(z + 2), "mature": plant(z + 4), "seed": seed}));
         }
         viewpoints.push((format!("crops_{}", row + 1), 4.7, z as f32 - 3.2, -0.61));
@@ -169,7 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let original = WorldStore::open(world)?
         .load()?
         .ok_or("gallery save missing")?;
-    assert_eq!(irrigation.len(), 2);
+    assert_eq!(irrigation.len(), 4);
     for water in irrigation {
         assert_eq!(original.world().block(water), Some(SPRING));
         let bed = water.checked_offset([0, -1, 0]).unwrap();

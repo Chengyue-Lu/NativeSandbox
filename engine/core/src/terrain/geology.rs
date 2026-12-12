@@ -757,6 +757,11 @@ pub(crate) fn section(
                 .then(|| wild_crop_at(seed, x, z, biome.unwrap(), roll))
                 .flatten()
             };
+            let wild = wild.or_else(|| {
+                (profile == Profile::Farmstead && !column.wet())
+                    .then(|| fiber_crop_at(seed, profile, x, z, column, ground, roll))
+                    .flatten()
+            });
             let plant = if let Some(crop) = wild {
                 crop
             } else if let Some(flower) = (profile.has_flora() && ground == GRASS && !column.wet())
@@ -998,6 +1003,38 @@ fn wild_crop_at(seed: u64, x: i32, z: i32, biome: SurfaceBiome, roll: u64) -> Op
     };
     let kind = candidates[((roll >> 16) % candidates.len() as u64) as usize];
     Some(kind.blocks()[0])
+}
+
+fn fiber_crop_at(
+    seed: u64,
+    profile: Profile,
+    x: i32,
+    z: i32,
+    column: Column,
+    ground: BlockState,
+    roll: u64,
+) -> Option<BlockState> {
+    let biome = column.beds?.biome;
+    let roll = roll >> 23;
+    if matches!(biome, SurfaceBiome::Riverside)
+        && column.top == RIVER_LEVEL
+        && matches!(ground, GRASS | SAND)
+        && roll.is_multiple_of(13)
+        && [[1, 0], [-1, 0], [0, 1], [0, -1]]
+            .into_iter()
+            .any(|[dx, dz]| self::column(seed, profile, x + dx, z + dz).wet())
+    {
+        return Some(crate::content::WILD_SUGAR_CANE);
+    }
+    if !roll.is_multiple_of(149) || !matches!(ground, GRASS | COARSE_DIRT) {
+        return None;
+    }
+    let open_ground = matches!(
+        biome,
+        SurfaceBiome::Meadow | SurfaceBiome::Scrub | SurfaceBiome::Riverside
+    ) || (matches!(biome, SurfaceBiome::Woodland | SurfaceBiome::ColdForest)
+        && forest_density(seed, x, z, biome) < 44);
+    open_ground.then_some(crate::content::WILD_COTTON)
 }
 
 const CROP_PATCH_CELL: i32 = 12;

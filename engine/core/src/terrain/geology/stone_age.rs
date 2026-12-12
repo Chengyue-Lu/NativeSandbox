@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use crate::{
-    AIR, BlockPosition, BlockState, CropKind, DenseSection, Player, SectionPosition,
-    SectionStorage,
+    AIR, BlockPosition, BlockState, DenseSection, Player, SectionPosition, SectionStorage,
     content::{
         BIRCH_LOG, CLAY, COARSE_DIRT, DIRT, FERN, GRASS, GRAVEL, LOG, SAND, SNOW, SPRING,
         WILD_GRASS, is_leaves, is_plant, is_solid,
@@ -203,7 +202,7 @@ impl Survey {
                 && let Some((crop, _)) = crop_stage_for_block(surface)
             {
                 // Rice needs its own irrigated plot; verify a dry-land option around camp.
-                seeds |= crop != CropKind::Rice;
+                seeds |= !crop.requires_adjacent_water();
                 edible |= crop.produce().is_food();
             }
             if !timber || leaves.len() < 6 {
@@ -281,6 +280,7 @@ impl Survey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CropKind;
 
     #[test]
     fn river_network_openings_keep_walkable_stone_age_materials() {
@@ -295,6 +295,36 @@ mod tests {
             }
         }
         assert!(unsupplied.is_empty(), "unsupplied openings: {unsupplied:?}");
+    }
+
+    #[test]
+    fn farmstead_places_cotton_on_dry_ground_and_cane_beside_same_level_water() {
+        let mut survey = Survey::new(1122, Profile::Farmstead);
+        let start = stone_age_spawn(1122, Profile::Farmstead);
+        let [x, _, z] = start.feet.map(|coordinate| coordinate.floor() as i32);
+        let [mut cotton, mut cane] = [0, 0];
+        for dx in -64..=64 {
+            for dz in -64..=64 {
+                let at = [x + dx, z + dz];
+                let ground = survey.column(at).top;
+                match survey.block(at, ground + 1) {
+                    crate::content::WILD_COTTON => {
+                        assert!(matches!(survey.block(at, ground), GRASS | COARSE_DIRT));
+                        cotton += 1;
+                    }
+                    crate::content::WILD_SUGAR_CANE => {
+                        assert!(matches!(survey.block(at, ground), GRASS | SAND));
+                        assert!(
+                            neighbors(at).any(|neighbor| survey.block(neighbor, ground) == SPRING)
+                        );
+                        cane += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        eprintln!("wild cotton: {cotton}; wild cane: {cane}");
+        assert!(cotton > 0 && cane > 0);
     }
 
     #[test]

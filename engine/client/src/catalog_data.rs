@@ -273,6 +273,9 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::Peanut, "花生", "peanut"),
             (Item::WhiteMushroom, "白蘑菇", "white mushroom"),
             (Item::Kelp, "海带", "kelp"),
+            (Item::CottonBoll, "棉铃", "棉花 棉籽"),
+            (Item::CottonLint, "棉絮", "棉花 纤维"),
+            (Item::SugarCane, "甘蔗茎段", "甘蔗 蔗段 可播种"),
         ],
     },
     Group {

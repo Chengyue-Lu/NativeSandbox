@@ -268,7 +268,7 @@ pub(crate) fn grid_entry(
         parts.push(Part::one(Role::Station, station, 1));
     }
     parts.push(Part::one(Role::Product, output.item, output.count));
-    if let Some(item) = workbench::recipe_byproduct(output.item) {
+    if let Some(item) = workbench::recipe_byproduct(output) {
         let role = if item == Item::Cup {
             Role::Returned
         } else {

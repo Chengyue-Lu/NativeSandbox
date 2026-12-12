@@ -191,6 +191,9 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::FishMeat, "fish_fillet", [0; 3]),
     (Item::BoneInMutton, "bone_in_mutton", [0; 3]),
     (Item::BoneBlank, "bone_blank", [0; 3]),
+    (Item::CottonBoll, "cotton_boll", [225, 209, 178]),
+    (Item::CottonLint, "cotton_lint", [235, 228, 204]),
+    (Item::SugarCane, "sugar_cane", [131, 158, 65]),
 ];
 const CROP_START: u32 = ITEM_START + ITEM_TILES.len() as u32;
 const IGNITER_PIXELS: [&[u8; 16]; 16] = [

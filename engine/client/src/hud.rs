@@ -125,13 +125,12 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
         || stack.item.label().to_owned(),
         |line| format!("{} Seeds", line.crop.label()),
     );
-    let chinese = crate::catalog_data::chinese_name(name_item).map(|name| {
-        if line.is_some() {
-            format!("{name}种子")
-        } else {
-            name.to_owned()
-        }
-    });
+    let chinese =
+        crate::catalog_data::chinese_name(name_item).map(|name| match line.map(|line| line.crop) {
+            Some(engine_core::CropKind::Cotton) => "棉籽".to_owned(),
+            Some(_) => format!("{name}种子"),
+            None => name.to_owned(),
+        });
     let mut lines = Vec::new();
     if let Some(chinese) = chinese {
         lines.push(TooltipLine {
@@ -154,6 +153,13 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
     if stack.item == Item::SeedBag {
         lines.push(TooltipLine {
             text: "主手持有时右键打开".into(),
+            color: MUTED,
+            size: 0.86,
+        });
+    }
+    if stack.item == Item::SugarCane && details {
+        lines.push(TooltipLine {
+            text: "可播在同层共边有水的土、沙或耕地".into(),
             color: MUTED,
             size: 0.86,
         });
@@ -267,7 +273,7 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
                 }
                 append_seed_observations(player, line, &mut facts);
             }
-            ItemDetail::SoybeanLine(line) => append_seed_observations(player, line, &mut facts),
+            ItemDetail::CropLine(line) => append_seed_observations(player, line, &mut facts),
             ItemDetail::Drying { elapsed, total } => {
                 facts.push(format!(
                     "阴干进度  {}%",

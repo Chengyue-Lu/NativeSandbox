@@ -3884,6 +3884,173 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
 }
 
 #[test]
+fn cotton_ginning_reopens_mid_order_and_replants_the_same_line() {
+    use engine_core::{
+        CropKind, SeedLine,
+        content::{COTTON_CROP, DIRT, RIPE_COTTON},
+        guide,
+    };
+    use serde_json::json;
+
+    let source = BlockPosition([5, 2, 6]);
+    let soil = BlockPosition([7, 1, 6]);
+    let line: SeedLine = serde_json::from_value(json!({
+        "crop": "cotton",
+        "selection": 2,
+        "parents": {"primary": 3000, "secondary": 3001}
+    }))
+    .unwrap();
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.tick = 6_000;
+    fixture.player.feet = [8.5, 1.0, 10.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    for (at, state) in [
+        (source, RIPE_COTTON),
+        (BlockPosition([5, 1, 6]), FARMLAND),
+        (soil, DIRT),
+    ] {
+        blocks[at.split().1.offset()] = state;
+    }
+    fixture.sections.insert(source.split().0, blocks);
+    let mut mode = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
+    mode["crops"] = json!([{"position": source, "age": 6_000, "line": line}]);
+    fixture.survival = Some(serde_json::from_value(mode).unwrap());
+    let mut game = Game::restore(fixture).unwrap();
+
+    gather(&mut game, source.0, RIPE_COTTON, Item::CottonBoll, None);
+    assert_eq!(count(&game, Item::CottonBoll), 1);
+    assert_eq!(count(&game, Item::Seeds), 0);
+    let station = CraftingStation::Player;
+    let recipe = guide::entries(true, None)
+        .into_iter()
+        .find(|entry| entry.gets(Item::CottonLint) && entry.uses(Item::CottonBoll))
+        .and_then(|entry| entry.transfer_for(station))
+        .expect("cotton processing has an actual fillable recipe");
+    let work = |action| SurvivalAction::Inventory { station, action };
+    action(&mut game, work(SlotAction::FillRecipe(recipe)), "");
+    action(
+        &mut game,
+        work(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench order started",
+    );
+    advance(&mut game, 13);
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    advance(&mut game, 40);
+    action(
+        &mut game,
+        work(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench output taken",
+    );
+    assert_eq!(count(&game, Item::CottonBoll), 0);
+    assert_eq!(count(&game, Item::CottonLint), 1);
+    assert_eq!(count(&game, Item::Seeds), 2);
+    let seeds = slot(&game, Item::Seeds);
+    assert_eq!(
+        game.survival().unwrap().inventory().slots()[seeds]
+            .unwrap()
+            .seed_line(),
+        Some(line)
+    );
+
+    assert!(matches!(
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item: Item::Hoe,
+                count: 1
+            })]
+        )
+        .outcomes
+        .as_slice(),
+        [Outcome::Control(Ok(_))]
+    ));
+    aim_at(&mut game, soil.0);
+    let hoe = slot(&game, Item::Hoe);
+    action(&mut game, SurvivalAction::Till(hoe), "Soil tilled");
+    action(&mut game, SurvivalAction::Sow(seeds), "Seeds planted");
+    let plant = soil.checked_offset([0, 1, 0]).unwrap();
+    assert_eq!(game.world().block(plant), Some(COTTON_CROP));
+    assert_eq!(count(&game, Item::Seeds), 1);
+    let growth = serde_json::to_value(game.snapshot().survival.unwrap()).unwrap();
+    assert_eq!(growth["crops"][0]["line"], json!(line));
+    assert_eq!(
+        engine_core::crop_stage_for_block(COTTON_CROP),
+        Some((CropKind::Cotton, 0))
+    );
+}
+
+#[test]
+fn sugar_cane_stem_plants_only_beside_real_water_and_regrows_after_harvest() {
+    use engine_core::content::{
+        DIRT, RIPE_SUGAR_CANE, SAND, SPRING, SUGAR_CANE_CROP, WILD_SUGAR_CANE,
+    };
+
+    let wild = BlockPosition([5, 1, 6]);
+    let dry = BlockPosition([8, 0, 9]);
+    let soil = BlockPosition([5, 0, 9]);
+    let plant = soil.checked_offset([0, 1, 0]).unwrap();
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [8.5, 1.0, 10.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    for (at, state) in [
+        (wild, WILD_SUGAR_CANE),
+        (BlockPosition([6, 0, 6]), SPRING),
+        (BlockPosition([6, 0, 9]), SPRING),
+        (soil, SAND),
+    ] {
+        blocks[at.split().1.offset()] = state;
+    }
+    fixture.sections.insert(wild.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    gather(&mut game, wild.0, WILD_SUGAR_CANE, Item::SugarCane, None);
+    assert_eq!(game.world().block(wild), Some(SUGAR_CANE_CROP));
+    assert_eq!(count(&game, Item::SugarCane), 2);
+    assert_eq!(count(&game, Item::Seeds), 0);
+
+    aim_at(&mut game, dry.0);
+    let held = slot(&game, Item::SugarCane);
+    action(
+        &mut game,
+        SurvivalAction::Sow(held),
+        "Sugar cane needs soil beside water",
+    );
+    assert_eq!(count(&game, Item::SugarCane), 2);
+    aim_at(&mut game, soil.0);
+    action(&mut game, SurvivalAction::Sow(held), "Seeds planted");
+    assert_eq!(count(&game, Item::SugarCane), 1);
+    assert_eq!(game.world().block(plant), Some(SUGAR_CANE_CROP));
+
+    advance(&mut game, 2_400);
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    advance(&mut game, 3_600);
+    gather(&mut game, plant.0, RIPE_SUGAR_CANE, Item::SugarCane, None);
+    assert_eq!(game.world().block(plant), Some(SUGAR_CANE_CROP));
+    assert_eq!(count(&game, Item::SugarCane), 3);
+    gather(&mut game, soil.0, SAND, Item::Sand, None);
+    assert_eq!(game.world().block(plant), Some(AIR));
+    store.save(&game).unwrap();
+    assert!(store.load().unwrap().is_some());
+}
+
+#[test]
 fn stone_age_waters_wheat_by_hand_and_reopens_a_short_sleep_without_losing_growth() {
     use engine_core::{
         SleepHours, TICK_INTERVAL,

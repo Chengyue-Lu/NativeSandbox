@@ -3,16 +3,17 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BlockState, WORLD_DAY_TICKS,
     content::{
-        BEAN_CROP, CABBAGE_CROP, CARROT_CROP, CROP, CUCUMBER_CROP, Item, ONION_CROP, PEANUT_CROP,
-        POTATO_CROP, RICE_CROP, RIPE_BEAN, RIPE_CABBAGE, RIPE_CARROT, RIPE_CROP, RIPE_CUCUMBER,
-        RIPE_ONION, RIPE_PEANUT, RIPE_POTATO, RIPE_RICE, RIPE_SOYBEAN, RIPE_STRAWBERRY,
-        RIPE_TOMATO, RIPE_WATERMELON, RIPE_WHITE_MUSHROOM, SOYBEAN_CROP, STRAWBERRY_CROP,
-        TOMATO_CROP, WATERMELON_CROP, WHITE_MUSHROOM_CROP, WILD_BEAN, WILD_CABBAGE, WILD_CARROT,
-        WILD_CUCUMBER, WILD_ONION, WILD_PEANUT, WILD_POTATO, WILD_RICE, WILD_SOYBEAN,
-        WILD_STRAWBERRY, WILD_TOMATO, WILD_WATERMELON, WILD_WHEAT, WILD_WHITE_MUSHROOM, YOUNG_BEAN,
-        YOUNG_CABBAGE, YOUNG_CARROT, YOUNG_CROP, YOUNG_CUCUMBER, YOUNG_ONION, YOUNG_PEANUT,
-        YOUNG_POTATO, YOUNG_RICE, YOUNG_SOYBEAN, YOUNG_STRAWBERRY, YOUNG_TOMATO, YOUNG_WATERMELON,
-        YOUNG_WHITE_MUSHROOM,
+        BEAN_CROP, CABBAGE_CROP, CARROT_CROP, COTTON_CROP, CROP, CUCUMBER_CROP, Item, ONION_CROP,
+        PEANUT_CROP, POTATO_CROP, RICE_CROP, RIPE_BEAN, RIPE_CABBAGE, RIPE_CARROT, RIPE_COTTON,
+        RIPE_CROP, RIPE_CUCUMBER, RIPE_ONION, RIPE_PEANUT, RIPE_POTATO, RIPE_RICE, RIPE_SOYBEAN,
+        RIPE_STRAWBERRY, RIPE_SUGAR_CANE, RIPE_TOMATO, RIPE_WATERMELON, RIPE_WHITE_MUSHROOM, SAND,
+        SOYBEAN_CROP, STRAWBERRY_CROP, SUGAR_CANE_CROP, TOMATO_CROP, WATERMELON_CROP,
+        WHITE_MUSHROOM_CROP, WILD_BEAN, WILD_CABBAGE, WILD_CARROT, WILD_COTTON, WILD_CUCUMBER,
+        WILD_ONION, WILD_PEANUT, WILD_POTATO, WILD_RICE, WILD_SOYBEAN, WILD_STRAWBERRY,
+        WILD_SUGAR_CANE, WILD_TOMATO, WILD_WATERMELON, WILD_WHEAT, WILD_WHITE_MUSHROOM, YOUNG_BEAN,
+        YOUNG_CABBAGE, YOUNG_CARROT, YOUNG_COTTON, YOUNG_CROP, YOUNG_CUCUMBER, YOUNG_ONION,
+        YOUNG_PEANUT, YOUNG_POTATO, YOUNG_RICE, YOUNG_SOYBEAN, YOUNG_STRAWBERRY, YOUNG_SUGAR_CANE,
+        YOUNG_TOMATO, YOUNG_WATERMELON, YOUNG_WHITE_MUSHROOM, is_farmland, plantable_soil,
     },
 };
 
@@ -35,10 +36,12 @@ pub enum CropKind {
     Watermelon,
     Peanut,
     WhiteMushroom,
+    Cotton,
+    SugarCane,
 }
 
 impl CropKind {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::Wheat,
         Self::Potato,
         Self::Soybean,
@@ -53,6 +56,8 @@ impl CropKind {
         Self::Watermelon,
         Self::Peanut,
         Self::WhiteMushroom,
+        Self::Cotton,
+        Self::SugarCane,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -71,6 +76,8 @@ impl CropKind {
             Self::Watermelon => "Watermelon",
             Self::Peanut => "Peanut",
             Self::WhiteMushroom => "White mushroom",
+            Self::Cotton => "Cotton",
+            Self::SugarCane => "Sugar cane",
         }
     }
 
@@ -88,8 +95,8 @@ impl CropKind {
             Self::Wheat => 160,
             _ => 1_000,
         };
-        let soil_percent = if self == Self::Rice {
-            // Its adjacent water requirement is checked before growth.
+        let soil_percent = if self.requires_adjacent_water() {
+            // The adjacent water requirement is checked before growth.
             100
         } else {
             match moisture {
@@ -121,7 +128,24 @@ impl CropKind {
             Self::Watermelon => Item::Watermelon,
             Self::Peanut => Item::Peanut,
             Self::WhiteMushroom => Item::WhiteMushroom,
+            Self::Cotton => Item::CottonBoll,
+            Self::SugarCane => Item::SugarCane,
         }
+    }
+
+    pub const fn planting_item(self) -> Item {
+        match self {
+            Self::SugarCane => Item::SugarCane,
+            _ => Item::Seeds,
+        }
+    }
+
+    pub fn supports_soil(self, state: BlockState) -> bool {
+        is_farmland(state) || (self == Self::SugarCane && (plantable_soil(state) || state == SAND))
+    }
+
+    pub const fn requires_adjacent_water(self) -> bool {
+        matches!(self, Self::Rice | Self::SugarCane)
     }
 
     pub const fn blocks(self) -> [BlockState; 4] {
@@ -154,6 +178,13 @@ impl CropKind {
                 WHITE_MUSHROOM_CROP,
                 YOUNG_WHITE_MUSHROOM,
                 RIPE_WHITE_MUSHROOM,
+            ],
+            Self::Cotton => [WILD_COTTON, COTTON_CROP, YOUNG_COTTON, RIPE_COTTON],
+            Self::SugarCane => [
+                WILD_SUGAR_CANE,
+                SUGAR_CANE_CROP,
+                YOUNG_SUGAR_CANE,
+                RIPE_SUGAR_CANE,
             ],
         }
     }
@@ -192,6 +223,13 @@ impl SeedLine {
             abundant: false,
             parents: None,
         }
+    }
+
+    pub(crate) const fn is_plain_wheat(self) -> bool {
+        matches!(self.crop, CropKind::Wheat)
+            && self.selection == 0
+            && !self.abundant
+            && self.parents.is_none()
     }
 
     pub fn identity(self) -> u64 {
@@ -275,22 +313,28 @@ pub fn crop_stage_for_block(state: BlockState) -> Option<(CropKind, u8)> {
         WILD_WATERMELON | WATERMELON_CROP..=RIPE_WATERMELON => CropKind::Watermelon,
         WILD_PEANUT | PEANUT_CROP..=RIPE_PEANUT => CropKind::Peanut,
         WILD_WHITE_MUSHROOM | WHITE_MUSHROOM_CROP..=RIPE_WHITE_MUSHROOM => CropKind::WhiteMushroom,
+        WILD_COTTON | COTTON_CROP..=RIPE_COTTON => CropKind::Cotton,
+        WILD_SUGAR_CANE | SUGAR_CANE_CROP..=RIPE_SUGAR_CANE => CropKind::SugarCane,
         _ => return None,
     };
     let stage = match state {
         CROP | POTATO_CROP | SOYBEAN_CROP | CABBAGE_CROP | RICE_CROP | BEAN_CROP | CARROT_CROP
         | TOMATO_CROP | CUCUMBER_CROP | ONION_CROP | STRAWBERRY_CROP | WATERMELON_CROP
-        | PEANUT_CROP | WHITE_MUSHROOM_CROP => 0,
+        | PEANUT_CROP | WHITE_MUSHROOM_CROP | COTTON_CROP | SUGAR_CANE_CROP => 0,
         YOUNG_CROP | YOUNG_POTATO | YOUNG_SOYBEAN | YOUNG_CABBAGE | YOUNG_RICE | YOUNG_BEAN
         | YOUNG_CARROT | YOUNG_TOMATO | YOUNG_CUCUMBER | YOUNG_ONION | YOUNG_STRAWBERRY
-        | YOUNG_WATERMELON | YOUNG_PEANUT | YOUNG_WHITE_MUSHROOM => 4,
+        | YOUNG_WATERMELON | YOUNG_PEANUT | YOUNG_WHITE_MUSHROOM | YOUNG_COTTON
+        | YOUNG_SUGAR_CANE => 4,
         _ => 7,
     };
     Some((crop, stage))
 }
 
 pub fn is_wild_crop(state: BlockState) -> bool {
-    matches!(state, WILD_WHEAT..=WILD_CABBAGE | WILD_RICE..=WILD_WHITE_MUSHROOM)
+    matches!(
+        state,
+        WILD_WHEAT..=WILD_CABBAGE | WILD_RICE..=WILD_WHITE_MUSHROOM | WILD_COTTON | WILD_SUGAR_CANE
+    )
 }
 
 pub fn is_ripe_crop(state: BlockState) -> bool {
@@ -310,6 +354,8 @@ pub fn is_ripe_crop(state: BlockState) -> bool {
             | RIPE_WATERMELON
             | RIPE_PEANUT
             | RIPE_WHITE_MUSHROOM
+            | RIPE_COTTON
+            | RIPE_SUGAR_CANE
     )
 }
 
@@ -317,6 +363,7 @@ pub fn is_cultivated_crop(state: BlockState) -> bool {
     matches!(
         state,
         CROP | YOUNG_CROP | RIPE_CROP | POTATO_CROP..=RIPE_CABBAGE | RICE_CROP..=RIPE_WHITE_MUSHROOM
+            | COTTON_CROP..=RIPE_COTTON | SUGAR_CANE_CROP..=RIPE_SUGAR_CANE
     )
 }
 

@@ -252,7 +252,15 @@ pub const WOOD_TIMBER_MACHINE: BlockState = WOODEN_SPRINKLER_WEST + 1;
 pub const WOOD_TIMBER_MACHINE_WEST: BlockState = WOOD_TIMBER_MACHINE + 3;
 pub const WOOD_TIMBER_MACHINE_PART: BlockState = WOOD_TIMBER_MACHINE_WEST + 1;
 pub const WOOD_TIMBER_MACHINE_PART_WEST: BlockState = WOOD_TIMBER_MACHINE_PART + 3;
-pub const LAST_BLOCK: BlockState = WOOD_TIMBER_MACHINE_PART_WEST;
+pub const WILD_COTTON: BlockState = WOOD_TIMBER_MACHINE_PART_WEST + 1;
+pub const COTTON_CROP: BlockState = WILD_COTTON + 1;
+pub const YOUNG_COTTON: BlockState = COTTON_CROP + 1;
+pub const RIPE_COTTON: BlockState = COTTON_CROP + 2;
+pub const WILD_SUGAR_CANE: BlockState = RIPE_COTTON + 1;
+pub const SUGAR_CANE_CROP: BlockState = WILD_SUGAR_CANE + 1;
+pub const YOUNG_SUGAR_CANE: BlockState = SUGAR_CANE_CROP + 1;
+pub const RIPE_SUGAR_CANE: BlockState = SUGAR_CANE_CROP + 2;
+pub const LAST_BLOCK: BlockState = RIPE_SUGAR_CANE;
 
 pub const fn is_water_mill(state: BlockState) -> bool {
     matches!(state, WATER_MILL | WATER_MILL_Z)
@@ -691,6 +699,14 @@ const NAMES: [&str; LAST_BLOCK as usize + 1] = [
     "sandbox:wood_timber_machine_part_east",
     "sandbox:wood_timber_machine_part_south",
     "sandbox:wood_timber_machine_part_west",
+    "sandbox:wild_cotton",
+    "sandbox:cotton_crop",
+    "sandbox:young_cotton",
+    "sandbox:ripe_cotton",
+    "sandbox:wild_sugar_cane",
+    "sandbox:sugar_cane_crop",
+    "sandbox:young_sugar_cane",
+    "sandbox:ripe_sugar_cane",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -759,6 +775,7 @@ pub fn is_plant(state: BlockState) -> bool {
             | SEAGRASS
             | RIVER_GRASS
             | WILD_WHEAT..=KELP
+            | WILD_COTTON..=RIPE_SUGAR_CANE
     ) || is_flower(state)
         || is_sapling(state)
 }
@@ -1320,6 +1337,9 @@ items! {
     WaterwheelBuckets => ("sandbox:waterwheel_buckets", Material),
     WoodenWheelHub => ("sandbox:wooden_wheel_hub", Material),
     WoodTimberMachine => ("sandbox:wood_timber_machine", Workstation),
+    CottonBoll => ("sandbox:cotton_boll", Produce),
+    CottonLint => ("sandbox:cotton_lint", Material),
+    SugarCane => ("sandbox:sugar_cane", Plant),
 }
 
 impl Item {
@@ -1350,6 +1370,15 @@ impl Item {
 
     pub fn nutrients(self) -> Option<[u8; 4]> {
         crate::nutrition::profile(self).map(|meal| meal.nutrients)
+    }
+
+    pub(crate) const fn produce_line_crop(self) -> Option<CropKind> {
+        match self {
+            Self::Soybean => Some(CropKind::Soybean),
+            Self::CottonBoll => Some(CropKind::Cotton),
+            Self::SugarCane => Some(CropKind::SugarCane),
+            _ => None,
+        }
     }
 
     pub fn label(self) -> &'static str {
@@ -1510,6 +1539,9 @@ impl Item {
             Self::WaterwheelBuckets => "Waterwheel buckets",
             Self::WoodenWheelHub => "Wooden wheel hub",
             Self::WoodTimberMachine => "Water-powered timber machine",
+            Self::CottonBoll => "Cotton boll",
+            Self::CottonLint => "Cotton lint",
+            Self::SugarCane => "Sugar cane stem",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1957,7 +1989,7 @@ pub enum ItemDetail {
     },
     Wood(WoodSpecies),
     Seed(SeedLine),
-    SoybeanLine(SeedLine),
+    CropLine(SeedLine),
     Drying {
         elapsed: u16,
         total: u16,
@@ -2053,10 +2085,10 @@ impl Stack {
                 .map(|(remaining, maximum)| ItemDetail::Durability { remaining, maximum }),
             self.wood_species().map(ItemDetail::Wood),
             self.seed_line().map(ItemDetail::Seed),
-            (self.item == Item::Soybean)
-                .then_some(self.attributes.seed_line)
-                .flatten()
-                .map(ItemDetail::SoybeanLine),
+            self.item
+                .produce_line_crop()
+                .and(self.attributes.seed_line)
+                .map(ItemDetail::CropLine),
             self.item.dries_in().map(|total| ItemDetail::Drying {
                 elapsed: self.attributes.drying_ticks,
                 total,
@@ -2133,9 +2165,11 @@ impl Stack {
         self.item.block()
     }
 
-    pub fn seeds(line: SeedLine, count: u16) -> Self {
+    pub const fn seeds(line: SeedLine, count: u16) -> Self {
         let mut stack = Self::new(Item::Seeds, count);
-        stack.attributes.seed_line = (line != SeedLine::default()).then_some(line);
+        if !line.is_plain_wheat() {
+            stack.attributes.seed_line = Some(line);
+        }
         stack
     }
 
@@ -2143,20 +2177,42 @@ impl Stack {
         (self.item == Item::Seeds).then(|| self.attributes.seed_line.unwrap_or_default())
     }
 
-    pub(crate) fn soybean(line: SeedLine, count: u16) -> Self {
-        debug_assert_eq!(line.crop, CropKind::Soybean);
-        let mut stack = Self::new(Item::Soybean, count);
-        stack.attributes.seed_line =
-            (line != SeedLine::standard(CropKind::Soybean)).then_some(line);
+    pub(crate) fn crop_produce(line: SeedLine, count: u16) -> Self {
+        let item = line.crop.produce();
+        let mut stack = Self::new(item, count);
+        if item.produce_line_crop().is_some() && line != SeedLine::standard(line.crop) {
+            stack.attributes.seed_line = Some(line);
+        }
         stack
     }
 
+    pub(crate) fn soybean(line: SeedLine, count: u16) -> Self {
+        debug_assert_eq!(line.crop, CropKind::Soybean);
+        Self::crop_produce(line, count)
+    }
+
     pub fn soybean_line(self) -> Option<SeedLine> {
-        (self.item == Item::Soybean).then(|| {
+        (self.item == Item::Soybean)
+            .then(|| self.produce_line())
+            .flatten()
+    }
+
+    pub(crate) fn produce_line(self) -> Option<SeedLine> {
+        self.item.produce_line_crop().map(|crop| {
             self.attributes
                 .seed_line
-                .unwrap_or_else(|| SeedLine::standard(CropKind::Soybean))
+                .unwrap_or_else(|| SeedLine::standard(crop))
         })
+    }
+
+    pub(crate) fn planting_line(self) -> Option<SeedLine> {
+        match self.item {
+            Item::SugarCane => self.produce_line(),
+            Item::Seeds => self
+                .seed_line()
+                .filter(|line| line.crop.planting_item() == Item::Seeds),
+            _ => None,
+        }
     }
 
     pub fn can_merge(self, other: Self) -> bool {
@@ -2164,8 +2220,8 @@ impl Stack {
             && self.attributes.damage == other.attributes.damage
             && self.wood_species() == other.wood_species()
             && self.seed_bag_id() == other.seed_bag_id()
-            && self.seed_line().or_else(|| self.soybean_line())
-                == other.seed_line().or_else(|| other.soybean_line())
+            && self.seed_line().or_else(|| self.produce_line())
+                == other.seed_line().or_else(|| other.produce_line())
             && self.attributes.drying_ticks == other.attributes.drying_ticks
             && self.attributes.water == other.attributes.water
     }
@@ -2174,10 +2230,10 @@ impl Stack {
         if self.item == Item::CeramicJar && !self.attributes.water.is_empty() {
             return format!("Clay jar - {}", self.attributes.water.label());
         }
-        if self.item == Item::Soybean
+        if self.item.produce_line_crop().is_some()
             && let Some(line) = self.attributes.seed_line
         {
-            return line.product_label("Soybean");
+            return line.product_label(self.item.label());
         }
         self.seed_line()
             .map_or_else(|| self.item.label().to_owned(), SeedLine::label)
@@ -2186,8 +2242,8 @@ impl Stack {
     pub(crate) fn valid(self) -> bool {
         self.attributes.seed_line.is_none_or(|line| {
             line.valid()
-                && (self.item == Item::Seeds
-                    || (self.item == Item::Soybean && line.crop == CropKind::Soybean))
+                && ((self.item == Item::Seeds && line.crop.planting_item() == Item::Seeds)
+                    || self.item.produce_line_crop() == Some(line.crop))
         }) && (self.attributes.seed_bag_id.is_none() || self.item == Item::SeedBag)
             && self.count > 0
             && self.count <= self.item.capacity()

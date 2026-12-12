@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BlockPosition, BlockState,
+    BlockPosition, BlockState, CropKind, SeedLine,
     content::{CRAFTING_TABLE, Inventory, Item, Stack, WoodSpecies, deposit_to},
     farmstead::timber::{self, TimberOrder},
     guide::{self, Entry, Grid, Ingredient},
@@ -469,7 +469,7 @@ impl BenchWork {
             return Err(match byproduct.item {
                 Item::Cup => "No room for returned wooden cups",
                 Item::Bark => "No room for bark",
-                _ => "No room for the byproduct",
+                _ => "No room for the other product",
             });
         }
         if quick {
@@ -491,7 +491,7 @@ impl BenchWork {
 
     fn secondary(&self) -> Option<Stack> {
         self.secondary_result
-            .or_else(|| recipe_byproduct(self.result.item).map(|item| Stack::new(item, 1)))
+            .or_else(|| recipe_byproduct(self.result).map(|item| Stack::new(item, 1)))
     }
 
     fn byproduct_stack(&self) -> Option<Stack> {
@@ -693,6 +693,10 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
         ShapelessRecipe {
             ingredients: &[One(GrassFiber), One(GrassFiber)],
             output: Stack::new(GrassCord, 1),
+        },
+        ShapelessRecipe {
+            ingredients: &[One(CottonBoll)],
+            output: Stack::seeds(SeedLine::standard(CropKind::Cotton), 2),
         },
         ShapelessRecipe {
             ingredients: &[One(Bark), Ingredient::Any(&[CrudeStoneTool, StoneKnife])],
@@ -912,7 +916,15 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 None,
                 Some(work_ticks(rule.output.item)),
             );
-            entry.note = "无序合成，材料可放在任意格。";
+            entry.note = if rule
+                .output
+                .seed_line()
+                .is_some_and(|line| line.crop == CropKind::Cotton)
+            {
+                "棉铃可放入任意一格，分离出的棉籽继承棉铃的品系，并同时交付棉絮。"
+            } else {
+                "无序合成，材料可放在任意格。"
+            };
             entries.push(entry);
         }
         let mut cells = [None; 9];
@@ -1169,12 +1181,22 @@ impl CraftingInventory {
                 .find(|recipe| recipe.matches(&self.grid, occupied))
                 .map(|recipe| recipe.output)
         })?;
-        self.woodworking_result(output)
+        self.inherited_result(output)
     }
 
-    fn woodworking_result(&self, output: Stack) -> Option<Stack> {
+    fn inherited_result(&self, output: Stack) -> Option<Stack> {
         let mut inputs = self.grid.iter().flatten();
         match output.item {
+            Item::Seeds
+                if output
+                    .seed_line()
+                    .is_some_and(|line| line.crop == CropKind::Cotton) =>
+            {
+                let line = inputs
+                    .find(|stack| stack.item == Item::CottonBoll)?
+                    .produce_line()?;
+                Some(Stack::seeds(line, output.count))
+            }
             Item::Lumber => {
                 let source = inputs
                     .find(|stack| matches!(stack.item, Item::StrippedLog | Item::StrippedBirchLog))?
@@ -1730,10 +1752,17 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
     )
 }
 
-pub(crate) fn recipe_byproduct(output: Item) -> Option<Item> {
-    match output {
+pub(crate) fn recipe_byproduct(output: Stack) -> Option<Item> {
+    match output.item {
         Item::WetAdobe => Some(Item::Cup),
         Item::StrippedLog | Item::StrippedBirchLog => Some(Item::Bark),
+        Item::Seeds
+            if output
+                .seed_line()
+                .is_some_and(|line| line.crop == CropKind::Cotton) =>
+        {
+            Some(Item::CottonLint)
+        }
         _ => None,
     }
 }
@@ -1782,6 +1811,43 @@ fn click(entry: &mut Option<Stack>, cursor: &mut Option<Stack>, right: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cotton_gin_keeps_the_incoming_line_and_claims_both_outputs_atomically() {
+        let line = SeedLine::standard(CropKind::Cotton).selected(0);
+        let mut crafting = CraftingInventory::default();
+        crafting.begin_stone_age();
+        crafting.grid[4] = Some(Stack::crop_produce(line, 2));
+        let mut job = BenchWork::submit_at(CraftingStation::Player, &mut crafting, true).unwrap();
+        let ticks = job.duration() * 2;
+        for _ in 0..ticks {
+            job.tick();
+        }
+        assert_eq!(job.output, Some(Stack::seeds(line, 4)));
+        assert_eq!(job.byproduct_stack(), Some(Stack::new(Item::CottonLint, 2)));
+        assert!(job.valid());
+
+        let mut inventory = Inventory::default();
+        for _ in 0..crate::content::BAG_SIZE - 1 {
+            assert_eq!(inventory.deposit(Stack::new(Item::Stone, 64)), 0);
+        }
+        let prior_bag = inventory.clone();
+        assert_eq!(
+            job.take_output(&mut crafting, &mut inventory, true),
+            Err("No result can fit in the inventory")
+        );
+        assert_eq!(inventory, prior_bag);
+        assert_eq!(job.output, Some(Stack::seeds(line, 4)));
+        assert_eq!(job.byproduct_stack(), Some(Stack::new(Item::CottonLint, 2)));
+
+        inventory.take(0, 64);
+        job.take_output(&mut crafting, &mut inventory, true)
+            .unwrap();
+        assert_eq!(inventory.count(Item::CottonLint), 2);
+        assert!(inventory.slots().contains(&Some(Stack::seeds(line, 4))));
+        assert_eq!(job.byproduct_stack(), None);
+        assert_eq!(job.output, None);
+    }
+
     #[test]
     fn guide_transfer_keeps_handle_material_through_the_finished_order() {
         let station = CraftingStation::Table(BlockPosition([0; 3]));

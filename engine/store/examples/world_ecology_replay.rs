@@ -474,10 +474,12 @@ fn main_seed_habitat(crop: CropKind) -> SurfaceBiome {
     match crop {
         CropKind::Wheat | CropKind::Bean | CropKind::Strawberry => SurfaceBiome::Meadow,
         CropKind::Onion | CropKind::WhiteMushroom => SurfaceBiome::Woodland,
-        CropKind::Tomato | CropKind::Peanut => SurfaceBiome::Scrub,
-        CropKind::Rice | CropKind::Soybean | CropKind::Cucumber | CropKind::Watermelon => {
-            SurfaceBiome::Riverside
-        }
+        CropKind::Tomato | CropKind::Peanut | CropKind::Cotton => SurfaceBiome::Scrub,
+        CropKind::Rice
+        | CropKind::Soybean
+        | CropKind::Cucumber
+        | CropKind::Watermelon
+        | CropKind::SugarCane => SurfaceBiome::Riverside,
         CropKind::Potato => SurfaceBiome::ColdForest,
         CropKind::Carrot | CropKind::Cabbage => SurfaceBiome::AlpineMeadow,
     }
@@ -495,6 +497,12 @@ fn replay_seed_sources(
             .count(Item::EmergencyRation),
         1
     );
+    // This replay documents the older geology profile. The Farmstead seed routes run
+    // through the T0 survival tests.
+    let crops: Vec<_> = CropKind::ALL
+        .into_iter()
+        .filter(|crop| !matches!(crop, CropKind::Cotton | CropKind::SugarCane))
+        .collect();
     let preview = game
         .terrain_preview()
         .ok_or("missing seed review terrain")?;
@@ -543,8 +551,7 @@ fn replay_seed_sources(
                         }
                     }
                 }
-                if sources.len() == CropKind::ALL.len()
-                    && sources.values().all(|points| points.len() >= 3)
+                if sources.len() == crops.len() && sources.values().all(|points| points.len() >= 3)
                 {
                     break 'survey;
                 }
@@ -563,7 +570,7 @@ fn replay_seed_sources(
             .sum::<u16>()
     };
     let mut report = BTreeMap::new();
-    for crop in CropKind::ALL {
+    for crop in crops {
         let points = sources
             .get(crop.label())
             .ok_or_else(|| format!("missing main habitat seed source for {}", crop.label()))?;

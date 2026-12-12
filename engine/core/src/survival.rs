@@ -275,6 +275,16 @@ impl Sapling {
 }
 
 impl Crop {
+    fn new(position: BlockPosition, line: SeedLine, planted_at: u64) -> Self {
+        Self {
+            position,
+            age: 0,
+            growth_fraction: CropFraction::default(),
+            line,
+            planted_at,
+        }
+    }
+
     fn advance_growth(&mut self, rate: u16) {
         let progress = self.growth_fraction.growth_fraction + rate;
         let mature = self.line.crop.grow_ticks();
@@ -2628,11 +2638,11 @@ impl Survival {
                     && world.block(crop.position) == Some(crop.state())
                     && offset(crop.position, -1)
                         .and_then(|below| world.block(below))
-                        .is_some_and(is_farmland)
+                        .is_some_and(|soil| crop.line.crop.supports_soil(soil))
             })
             && self.drops.iter().all(|drop| {
                 drop.stack.valid()
-                    && (drop.wild_seed_source.is_none() || drop.stack.seed_line().is_some())
+                    && (drop.wild_seed_source.is_none() || seed_source_line(drop.stack).is_some())
                     && drop.flight.is_none_or(|flight| {
                         flight.valid(world) && flight.cell() == Some(drop.position)
                     })
@@ -3329,7 +3339,15 @@ impl Survival {
         // Starting at the top lets normal mining handle anything supported by the trunk.
         for height in (0..blocks).rev() {
             let trunk = offset(block, i32::from(height)).expect("checked trunk");
-            outcome = self.harvest_using(trunk, state, held, block, world, changed)?;
+            outcome = if matches!(
+                state,
+                crate::content::WILD_SUGAR_CANE | crate::content::RIPE_SUGAR_CANE
+            ) && self.cut_sugar_cane(trunk, state, tick, world, changed)
+            {
+                "Block mined - move close to pick up"
+            } else {
+                self.harvest_using(trunk, state, held, block, world, changed)?
+            };
         }
         if self.crafting.is_stone_age()
             && matches!(state, WILD_GRASS | FERN)
@@ -3359,6 +3377,51 @@ impl Survival {
             }
         }
         Ok(if blocks > 1 { "Tree felled" } else { outcome })
+    }
+
+    fn cut_sugar_cane(
+        &mut self,
+        at: BlockPosition,
+        state: BlockState,
+        tick: u64,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> bool {
+        let Some(soil) = offset(at, -1)
+            .and_then(|ground| world.block(ground))
+            .filter(|&soil| CropKind::SugarCane.supports_soil(soil))
+        else {
+            return false;
+        };
+        let (line, produce) = if state == crate::content::WILD_SUGAR_CANE {
+            let line = SeedLine::standard(CropKind::SugarCane);
+            (line, cultivated_drops(line, true, false))
+        } else {
+            let Some(crop) = self.crops.iter().find(|crop| crop.position == at) else {
+                return false;
+            };
+            (crop.line, crop.harvest(is_degraded_farmland(soil)))
+        };
+        if let Some(crop) = self.crops.iter_mut().find(|crop| crop.position == at) {
+            crop.age = 0;
+            crop.growth_fraction = CropFraction::default();
+        } else {
+            self.crops.push(Crop::new(at, line, tick));
+        }
+        if self.crafting.is_stone_age() && is_ripe_crop(state) {
+            self.observe_harvest(line, produce[0].count);
+            self.stone_age_progress.first_harvest.get_or_insert(at);
+        }
+        self.rules.apply(
+            world,
+            changed,
+            &[BlockEdit {
+                position: at,
+                state: crate::content::SUGAR_CANE_CROP,
+            }],
+        );
+        self.drop_harvest(at, state, produce);
+        true
     }
 
     fn harvest(
@@ -3591,8 +3654,7 @@ impl Survival {
                 produce.push(Stack::new(Item::StrawBed, 1));
             }
         }
-        if is_farmland(state)
-            && let Some(above) = offset(block, 1)
+        if let Some(above) = offset(block, 1)
             && let Some(index) = self.crops.iter().position(|crop| crop.position == above)
         {
             let crop = self.crops.remove(index);
@@ -3705,7 +3767,7 @@ impl Survival {
             let random = hash(self.seed ^ self.drop_sequence ^ y as u64, x, z);
             let drop = self.spawn_drop(block, stack, 10);
             drop.flight = Some(Projectile::from_mined_block(block, random));
-            if from_wild_crop && stack.seed_line().is_some() {
+            if from_wild_crop && seed_source_line(stack).is_some() {
                 drop.wild_seed_source = Some(block);
             }
         }
@@ -5272,22 +5334,28 @@ impl Survival {
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<BlockEdit, &'static str> {
-        let seeds = self.held(slot).ok_or("Select seeds")?;
-        let line = seeds.seed_line().ok_or("Select seeds")?;
+        let seeds = self.held(slot).ok_or("Select seeds or a cane stem")?;
+        let line = seeds.planting_line().ok_or("Select seeds or a cane stem")?;
         let position = offset(block, 1).ok_or("World boundary")?;
-        if !world.block(block).is_some_and(is_farmland) || world.block(position) != Some(AIR) {
-            return Err("Aim at empty farmland");
+        if !world
+            .block(block)
+            .is_some_and(|ground| line.crop.supports_soil(ground))
+            || world.block(position) != Some(AIR)
+        {
+            return Err(if line.crop == CropKind::SugarCane {
+                "Aim at an empty planting surface"
+            } else {
+                "Aim at empty farmland"
+            });
         }
-        if line.crop == CropKind::Rice && !rice_has_water(world, block) {
-            return Err("Rice needs farmland beside water");
+        if line.crop.requires_adjacent_water() && !has_adjacent_crop_water(world, block) {
+            return Err(if line.crop == CropKind::Rice {
+                "Rice needs farmland beside water"
+            } else {
+                "Sugar cane needs soil beside water"
+            });
         }
-        let crop = Crop {
-            position,
-            age: 0,
-            growth_fraction: CropFraction::default(),
-            line,
-            planted_at: tick,
-        };
+        let crop = Crop::new(position, line, tick);
         let edit = BlockEdit {
             position,
             state: crop.state(),
@@ -5315,6 +5383,9 @@ impl Survival {
             .position(|crop| crop.position == position)
             .ok_or("Plant and cultivate a crop before selection")?;
         let crop = &self.crops[index];
+        if crop.line.crop.planting_item() != Item::Seeds {
+            return Err("Use cane stems for planting");
+        }
         if tick.saturating_sub(crop.planted_at) < WORLD_DAY_TICKS / 4 {
             return Err("Wait until the crop is ready for seed selection");
         }
@@ -6154,8 +6225,8 @@ impl Survival {
         for crop in &mut self.crops {
             let soil = offset(crop.position, -1);
             if crop.age == crop.line.crop.grow_ticks()
-                || (crop.line.crop == CropKind::Rice
-                    && !soil.is_some_and(|soil| rice_has_water(world, soil)))
+                || (crop.line.crop.requires_adjacent_water()
+                    && !soil.is_some_and(|soil| has_adjacent_crop_water(world, soil)))
             {
                 continue;
             }
@@ -6248,7 +6319,7 @@ impl Survival {
                     });
                     if progress.first_seed_trip.is_none()
                         && let Some(source) = drop.wild_seed_source
-                        && let Some(seed) = drop.stack.seed_line()
+                        && let Some(seed) = seed_source_line(drop.stack)
                         && !progress
                             .seed_sources
                             .iter()
@@ -6282,7 +6353,7 @@ impl Survival {
                 .copied()
                 .chain([self.crafting.offhand()])
                 .flatten()
-                .filter_map(Stack::seed_line)
+                .filter_map(Stack::planting_line)
                 .find_map(|line| {
                     progress
                         .seed_sources
@@ -6465,23 +6536,34 @@ impl WorldRules {
     }
 }
 
+fn seed_source_line(stack: Stack) -> Option<SeedLine> {
+    if stack.item == Item::CottonBoll {
+        stack.produce_line()
+    } else {
+        stack.planting_line()
+    }
+}
+
 fn cultivated_drops(line: SeedLine, ripe: bool, degraded: bool) -> Vec<Stack> {
+    let bonus = u16::from(line.abundant && !degraded);
+    if line.crop == CropKind::SugarCane {
+        return vec![Stack::crop_produce(line, if ripe { 2 + bonus } else { 1 })];
+    }
     if !ripe {
         return vec![Stack::seeds(line, 1)];
     }
-    let count = 1 + u16::from(line.abundant && !degraded);
-    let produce = if line.crop == CropKind::Soybean {
-        Stack::soybean(line, count)
+    let produce = Stack::crop_produce(line, 1 + bonus);
+    if line.crop == CropKind::Cotton {
+        vec![produce]
     } else {
-        Stack::new(line.crop.produce(), count)
-    };
-    vec![produce, Stack::seeds(line, if degraded { 1 } else { 2 })]
+        vec![produce, Stack::seeds(line, if degraded { 1 } else { 2 })]
+    }
 }
 
-fn rice_has_water(world: &World<DenseSection>, farmland: BlockPosition) -> bool {
+fn has_adjacent_crop_water(world: &World<DenseSection>, soil: BlockPosition) -> bool {
     [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
         .into_iter()
-        .filter_map(|offset| farmland.checked_offset(offset))
+        .filter_map(|offset| soil.checked_offset(offset))
         .any(|neighbor| world.water_presence(neighbor) == Some(true))
 }
 
@@ -6526,7 +6608,11 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         .into_iter()
         .find(|crop| crop.blocks()[0] == state)
     {
-        let mut drops = vec![Stack::seeds(SeedLine::standard(crop), 1)];
+        let line = SeedLine::standard(crop);
+        if matches!(crop, CropKind::Cotton | CropKind::SugarCane) {
+            return Ok(cultivated_drops(line, true, false));
+        }
+        let mut drops = vec![Stack::seeds(line, 1)];
         if crop != CropKind::Wheat {
             drops.push(Stack::new(crop.produce(), 1));
         }
@@ -6767,12 +6853,16 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             crop.label(),
             "crop.rs",
             products,
-            "收获野生植株并拾取对应品种的种子。",
+            match crop {
+                CropKind::Cotton => "采野棉得棉铃。把棉铃放进任意合成格分出棉籽和棉絮。",
+                CropKind::SugarCane => "在水岸割成熟蔗，拾取茎段。保留根部时可继续长。",
+                _ => "收获野生植株并拾取对应品种的种子。",
+            },
         );
-        let mut parts = vec![
-            Part::one(Input, Item::Seeds, 1),
-            Part::one(Tool, Item::Hoe, 1),
-        ];
+        let mut parts = vec![Part::one(Input, crop.planting_item(), 1)];
+        if crop.planting_item() == Item::Seeds {
+            parts.push(Part::one(Tool, Item::Hoe, 1));
+        }
         parts.extend(
             cultivated_drops(SeedLine::standard(crop), true, false)
                 .into_iter()
@@ -6783,10 +6873,15 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             crop.label(),
             "crop.rs",
             parts,
-            if crop == CropKind::Rice {
-                "将水稻种子播在紧邻水格的耕地上，等待成熟。"
-            } else {
-                "在耕地播种，成熟后采收作物与种子。"
+            match crop {
+                CropKind::Rice => "将水稻种子播在紧邻水格的耕地上，等待成熟。",
+                CropKind::Cotton => {
+                    "播棉籽收棉铃。成熟时采下的棉铃可再次分离出同品系的两粒种子和棉絮。"
+                }
+                CropKind::SugarCane => {
+                    "持蔗段在同层共边有水的土、沙或耕地播种。采收成熟蔗可留根复长。"
+                }
+                _ => "在耕地播种，成熟后采收作物与种子。",
             },
         );
     }

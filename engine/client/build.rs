@@ -104,6 +104,9 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::CookedChicken,
     Item::StrawBed,
     Item::FoldingShelter,
+    Item::CottonBoll,
+    Item::CottonLint,
+    Item::SugarCane,
     Item::FruitPlate,
     Item::StoneFishingSpear,
     Item::FishMeat,
@@ -390,6 +393,8 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         CropKind::Cucumber,
         CropKind::Peanut,
         CropKind::WhiteMushroom,
+        CropKind::Cotton,
+        CropKind::SugarCane,
     ];
     let crop_textures = field_crops
         .into_iter()
@@ -398,6 +403,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
     let crop_seeds = field_crops
         .into_iter()
         .chain([CropKind::Potato, CropKind::Carrot])
+        .filter(|crop| crop.planting_item() == Item::Seeds)
         .map(|crop| (crop.produce().id(), "seed_icon"));
     let meals = engine_core::pot_meal_items().map(|meal| (meal.id(), "meal_surface"));
     for (id, role) in cutting_board

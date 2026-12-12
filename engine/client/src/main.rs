@@ -4351,6 +4351,11 @@ fn choose_use(
                 HeldUse::Till
             }
             (Some(state), Item::Seeds) if is_farmland(state) => HeldUse::Sow,
+            (Some(state), Item::SugarCane)
+                if engine_core::CropKind::SugarCane.supports_soil(state) =>
+            {
+                HeldUse::Sow
+            }
             (Some(state), Item::Hoe) if engine_core::is_ripe_crop(state) => HeldUse::Interact,
             (_, item) if hungry && item.is_food() => HeldUse::Eat,
             (Some(_), _) if item.block().is_some() => HeldUse::Place,
