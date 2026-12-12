@@ -217,6 +217,8 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::CottonCloth, "cotton_cloth", [217, 204, 178]),
     (Item::FilterCloth, "filter_cloth", [212, 206, 179]),
     (Item::CaneJuiceCup, "cane_juice_cup", [165, 160, 91]),
+    (Item::PeanutOil, "peanut_oil", [222, 159, 65]),
+    (Item::PeanutOilCake, "peanut_oil_cake", [155, 110, 74]),
     (Item::CaneFiber, "cane_fiber", [186, 159, 102]),
     (Item::RawSugar, "raw_sugar", [190, 138, 66]),
     (

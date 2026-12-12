@@ -372,7 +372,7 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::WetPot | Item::WetLargeGrainJar | Item::FiberPaper | Item::WoodenPress => 160,
         Item::HandSpindle | Item::FilterCloth => 40,
         Item::CottonThread => 80,
-        Item::CottonCloth | Item::CaneJuiceCup | Item::WoodenLoom => 120,
+        Item::CottonCloth | Item::CaneJuiceCup | Item::PeanutOil | Item::WoodenLoom => 120,
         _ => 60,
     }
 }
@@ -432,7 +432,7 @@ impl BenchWork {
         let secondary_result = if timber_machine {
             inputs.timber_product().and_then(|(_, bark)| bark)
         } else {
-            (press_filter == Some(true)).then_some(Stack::new(Item::CaneFiber, 1))
+            press_filter.and_then(|filtered| press_residue(result, filtered))
         };
         let thresh_result = inputs
             .thresh_product()
@@ -853,9 +853,11 @@ impl BenchWork {
             })
             && match self.press_filter {
                 Some(filtered) => {
-                    self.result == CANE_PRESS_RECIPE.output
-                        && self.secondary_result
-                            == filtered.then_some(Stack::new(Item::CaneFiber, 1))
+                    press_recipes(filtered)
+                        .into_iter()
+                        .flatten()
+                        .any(|recipe| recipe.output == self.result)
+                        && self.secondary_result == press_residue(self.result, filtered)
                 }
                 None => self
                     .secondary_result
@@ -1044,6 +1046,22 @@ const CANE_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
     ingredients: &[Ingredient::One(Item::SugarCane), Ingredient::One(Item::Cup)],
     output: Stack::new(Item::CaneJuiceCup, 1),
 };
+const PEANUT_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
+    ingredients: &[Ingredient::One(Item::Peanut), Ingredient::One(Item::Cup)],
+    output: Stack::new(Item::PeanutOil, 1),
+};
+
+fn press_recipes(filtered: bool) -> [Option<&'static ShapelessRecipe>; 2] {
+    [
+        Some(&CANE_PRESS_RECIPE),
+        filtered.then_some(&PEANUT_PRESS_RECIPE),
+    ]
+}
+
+fn press_residue(result: Stack, filtered: bool) -> Option<Stack> {
+    (filtered && result == CANE_PRESS_RECIPE.output).then_some(Stack::new(Item::CaneFiber, 1))
+}
+
 const MILLING_RECIPES: &[([Option<Item>; 2], Item)] = &[
     ([Some(Item::Wheat), None], Item::CoarseFlour),
     (
@@ -1571,6 +1589,12 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 "手压甘蔗",
                 "把蔗段和空木杯放进木榨并开工。装上滤布后，同批还能收回蔗渣抄纸。",
             ),
+            (
+                &PEANUT_PRESS_RECIPE,
+                Item::WoodenPress,
+                "压花生油",
+                "先把滤布装进空闲木榨，再放花生和空木杯。取油时一并领取油饼，滤布留在榨内。",
+            ),
         ] {
             let mut cells = [None; 9];
             for (cell, ingredient) in cells.iter_mut().zip(rule.ingredients) {
@@ -1583,6 +1607,11 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 Some(station),
                 Some(work_ticks(rule.output.item)),
             );
+            if rule.output.item == Item::PeanutOil {
+                entry
+                    .parts
+                    .push(guide::Part::one(guide::Role::Tool, Item::FilterCloth, 1));
+            }
             entry.note = note;
             entries.push(entry);
         }
@@ -1925,13 +1954,16 @@ impl CraftingInventory {
         if min[0] == 3 {
             return None;
         }
-        if let Some(recipe) = match station {
-            CraftingStation::Loom(_) => Some(&LOOM_RECIPE),
-            CraftingStation::WoodenPress(_, _) => Some(&CANE_PRESS_RECIPE),
+        if let Some(recipes) = match station {
+            CraftingStation::Loom(_) => Some([Some(&LOOM_RECIPE), None]),
+            CraftingStation::WoodenPress(_, filtered) => Some(press_recipes(filtered)),
             _ => None,
         } {
-            return (self.stone_age && recipe.matches(&self.grid, occupied))
-                .then_some(recipe.output);
+            return recipes
+                .into_iter()
+                .flatten()
+                .find(|recipe| self.stone_age && recipe.matches(&self.grid, occupied))
+                .map(|recipe| recipe.output);
         }
         let width = max[0] - min[0] + 1;
         let height = max[1] - min[1] + 1;
@@ -2638,6 +2670,7 @@ pub(crate) fn recipe_byproduct(output: Stack) -> Option<Item> {
         Item::FineFlour => Some(Item::WheatBran),
         Item::SoySlurry => Some(Item::SoyPulp),
         Item::PotatoSlurry => Some(Item::PotatoPulp),
+        Item::PeanutOil => Some(Item::PeanutOilCake),
         Item::StrippedLog | Item::StrippedBirchLog => Some(Item::Bark),
         Item::Seeds
             if output

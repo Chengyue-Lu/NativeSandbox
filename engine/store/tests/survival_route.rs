@@ -5037,6 +5037,7 @@ fn textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work() {
         (Item::Bark, 2),
         (Item::FireDrill, 1),
         (Item::Strawberry, 1),
+        (Item::Peanut, 1),
     ] {
         assert!(matches!(
             game.step(
@@ -5281,7 +5282,62 @@ fn textile_and_sugar_orders_use_real_crops_tools_fire_and_saved_work() {
     );
     assert_eq!(count(&game, Item::FilterCloth), 1);
 
+    let oil_rule = guide::entries(true, None)
+        .into_iter()
+        .find(|entry| entry.gets(Item::PeanutOil) && entry.uses(Item::Peanut))
+        .unwrap();
+    assert_eq!(oil_rule.transfer_for(bare), None);
+    assert!(oil_rule.transfer_for(filtered).is_some());
+    assert!(oil_rule.gets(Item::PeanutOilCake));
+    for (index, item) in [Item::Peanut, Item::Cup].into_iter().enumerate() {
+        let source = slot(&game, item);
+        aim_at(&mut game, press.0);
+        action(
+            &mut game,
+            order_action(bare, SlotAction::Click(InventorySlot::Bag(source), true)),
+            "",
+        );
+        aim_at(&mut game, press.0);
+        action(
+            &mut game,
+            order_action(bare, SlotAction::Click(InventorySlot::Grid(index), false)),
+            "",
+        );
+    }
+    assert_eq!(game.survival().unwrap().crafting().result(bare), None);
+    action(&mut game, SurvivalAction::CloseInventory, "");
+    assert_eq!(count(&game, Item::Peanut), 1);
+    assert_eq!(count(&game, Item::Cup), 2);
+
+    use_at(&mut game, press, Item::FilterCloth, "滤布已装入木榨");
+    assert_eq!(open_order(&mut game, filtered, Item::PeanutOil), 120);
+    advance(&mut game, 43);
+    let reserved = game
+        .survival()
+        .unwrap()
+        .craft_order(filtered)
+        .unwrap()
+        .clone();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    assert_eq!(
+        game.survival().unwrap().craft_order(filtered),
+        Some(&reserved)
+    );
+    advance(&mut game, 120);
+    take_order(&mut game, filtered);
+    assert_eq!(count(&game, Item::Peanut), 0);
+    assert_eq!(count(&game, Item::Cup), 1);
+    assert_eq!(count(&game, Item::PeanutOil), 1);
+    assert_eq!(count(&game, Item::PeanutOilCake), 1);
+    assert_eq!(count(&game, Item::CaneFiber), 0);
+    assert_eq!(
+        wooden_press_filter(game.world().block(press).unwrap()),
+        Some(true)
+    );
+
     let progress = game.survival().unwrap().stone_age_progress().unwrap();
+    assert_eq!(progress.first_peanut_oil, Some(press));
     assert!(progress.first_cotton_thread.is_some());
     assert_eq!(progress.first_woven_cloth, loom.bench_position());
     assert_eq!(progress.first_installed_filter, Some(press));

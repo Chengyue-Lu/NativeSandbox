@@ -244,7 +244,13 @@ impl Entry {
                     crate::CraftingStation::WoodenPress(_, _) => Item::WoodenPress,
                     _ => Item::WoodTimberMachine,
                 };
-                grid.edge == station.edge()
+                let filter_ready =
+                    !matches!(station, crate::CraftingStation::WoodenPress(_, false))
+                        || !self.parts.iter().any(|part| {
+                            part.role == Role::Tool && part.items == [Item::FilterCloth]
+                        });
+                filter_ready
+                    && grid.edge == station.edge()
                     && self
                         .parts
                         .iter()
@@ -595,8 +601,9 @@ mod tests {
                         CraftingStation::Loom(_) => {
                             worksite.is_some_and(|part| part.items == [Item::WoodenLoom])
                         }
-                        CraftingStation::WoodenPress(_, _) => {
+                        CraftingStation::WoodenPress(_, filtered) => {
                             worksite.is_some_and(|part| part.items == [Item::WoodenPress])
+                                && (filtered || !recipe.gets(Item::PeanutOil))
                         }
                         _ => unreachable!(),
                     };

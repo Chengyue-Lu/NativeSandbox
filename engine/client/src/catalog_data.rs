@@ -350,6 +350,8 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::Shears, "剪刀", "Shears"),
             (Item::WaterCup, "杯装生水", "水杯"),
             (Item::CaneJuiceCup, "杯装蔗汁", "甘蔗 榨汁"),
+            (Item::PeanutOil, "杯装花生油", "花生 手榨 食用油"),
+            (Item::PeanutOilCake, "花生油饼", "榨油 油渣 堆肥"),
             (Item::RawSugar, "粗糖", "蔗糖 蔗汁"),
             (Item::SugaredStrawberries, "糖渍草莓", "点心 水果 甜食"),
         ],

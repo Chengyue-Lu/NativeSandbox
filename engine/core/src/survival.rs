@@ -593,6 +593,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_raw_sugar: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_peanut_oil: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fruit_plate: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fish: Option<BlockPosition>,
@@ -2377,6 +2379,9 @@ impl Survival {
                         }
                         Item::CaneJuiceCup => {
                             progress.first_cane_juice.get_or_insert(at);
+                        }
+                        Item::PeanutOil => {
+                            progress.first_peanut_oil.get_or_insert(at);
                         }
                         _ => {}
                     }
