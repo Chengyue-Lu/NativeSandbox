@@ -766,7 +766,7 @@ impl Lookup {
                             };
                             let action = Some(Action::Item(item));
                             let count = if variable {
-                                Some(format!("×1–{}", part.count))
+                                Some(format!("×1-{}", part.count))
                             } else {
                                 (part.count > 1).then(|| format!("×{}", part.count))
                             };
