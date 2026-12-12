@@ -1110,6 +1110,7 @@ fn rule_name(title: &'static str) -> &'static str {
         "Feed a tank from upstream" => "上游木槽供水",
         "Lift water with buckets" => "用水轮提水",
         "Irrigate from a tank" => "木箱供水喷灌",
+        "Supply drinking water to a trough" => "木管给牲畜水槽补水",
         "Build and light a campfire" => "搭建并点燃火堆",
         "Boil one cup" => "热石烧水",
         "Boil a pot of water" => "陶锅煮水",
@@ -1346,6 +1347,9 @@ fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
     if rule.is_grid_crafting()
         && let Some(output) = rule.parts.iter().find(|part| part.role == Role::Product)
     {
+        if rule.uses(Item::CottonBoll) && rule.gets(Item::CottonLint) {
+            return "分离棉铃".into();
+        }
         let name = item_name(output.items[0]);
         return if output.count > 1 {
             format!("制作{name} ×{}", output.count)
@@ -1357,7 +1361,16 @@ fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
         engine_core::CropKind::ALL
             .into_iter()
             .find(|crop| crop.label() == rule.title)
-            .map_or(rule.title, |crop| item_name(crop.produce()))
+            .map_or(rule.title, |crop| {
+                let cultivated = rule.uses(crop.planting_item());
+                match (crop, cultivated) {
+                    (engine_core::CropKind::Cotton, false) => "采野棉",
+                    (engine_core::CropKind::Cotton, true) => "栽培棉花",
+                    (engine_core::CropKind::SugarCane, false) => "采野生甘蔗",
+                    (engine_core::CropKind::SugarCane, true) => "栽培甘蔗",
+                    _ => item_name(crop.produce()),
+                }
+            })
     } else {
         rule_name(rule.title)
     };
@@ -1807,6 +1820,47 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cotton_and_cane_show_current_operations_and_keep_the_real_inputs() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        let title = |rule: &Entry, item: Item| rule_title(rule, item.into(), Tab::Obtain);
+        let cotton: Vec<_> = lookup
+            .entries
+            .iter()
+            .filter(|rule| rule.gets(Item::CottonBoll))
+            .map(|rule| title(rule, Item::CottonBoll))
+            .collect();
+        assert_eq!(cotton, ["采野棉", "栽培棉花"]);
+        let ginning = lookup
+            .entries
+            .iter()
+            .find(|rule| rule.gets(Item::CottonLint))
+            .unwrap();
+        assert_eq!(title(ginning, Item::CottonLint), "分离棉铃");
+        assert!(ginning.uses(Item::CottonBoll));
+        assert!(ginning.gets(Item::Seeds));
+        assert!(ginning.transfer_for(CraftingStation::Player).is_some());
+
+        let cane = lookup
+            .entries
+            .iter()
+            .filter(|rule| rule.gets(Item::SugarCane))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            cane.iter()
+                .map(|rule| title(rule, Item::SugarCane))
+                .collect::<Vec<_>>(),
+            ["采野生甘蔗 ×2", "栽培甘蔗 ×2"]
+        );
+        assert!(cane[1].uses(Item::SugarCane));
+        assert!(!cane[1].uses(Item::Seeds));
+        assert_eq!(
+            rule_name("Supply drinking water to a trough"),
+            "木管给牲畜水槽补水"
+        );
+    }
 
     #[test]
     fn timber_orders_group_by_output_and_keep_source_specific_fill_actions() {

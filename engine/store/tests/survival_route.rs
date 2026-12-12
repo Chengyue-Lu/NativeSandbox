@@ -158,6 +158,65 @@ fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() 
 }
 
 #[test]
+fn advanced_workbench_guide_can_fill_and_make_the_table_before_t0_graduation() {
+    use engine_core::{
+        content::{CRAFTING_TABLE, DIRT},
+        guide::{self, Role},
+    };
+
+    let at = BlockPosition([5, 1, 9]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [5.5, 1.0, 6.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[at.split().1.offset()] = CRAFTING_TABLE;
+    fixture.sections.insert(at.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    let station = CraftingStation::Table(at);
+    let recipe = guide::entries(true, None)
+        .into_iter()
+        .find(|rule| rule.gets(Item::AdvancedWorkbench))
+        .unwrap();
+    for part in recipe.parts.iter().filter(|part| part.role == Role::Input) {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item: part.items[0],
+                count: part.count,
+            })],
+        );
+    }
+    aim_at(&mut game, at.0);
+    let inventory = |action| SurvivalAction::Inventory { station, action };
+    let finished = inventory(SlotAction::Quick(InventorySlot::Result));
+    action(
+        &mut game,
+        inventory(SlotAction::FillRecipe(
+            recipe.transfer_for(station).unwrap(),
+        )),
+        "",
+    );
+    action(&mut game, finished, "Workbench order started");
+    advance(&mut game, recipe.ticks.unwrap() + 1);
+    aim_at(&mut game, at.0);
+    action(&mut game, finished, "Workbench output taken");
+    assert_eq!(count(&game, Item::AdvancedWorkbench), 1);
+    assert!(
+        !game
+            .survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .complete()
+    );
+}
+
+#[test]
 fn t1_timber_machine_keeps_log_origin_and_only_credits_collected_powered_output() {
     use engine_core::{
         content::{DIRT, FluidKind, SHORT_AXLE, Stack, WoodSpecies},
