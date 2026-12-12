@@ -8755,6 +8755,14 @@ fn grain_sack_moves_three_stacks_of_one_dry_grain_through_sqlite_and_into_the_ca
     let slots = |game: &Game| *game.survival().unwrap().grain_sack_slots(id).unwrap();
     assert_eq!(slots(&game).map(|slot| slot.unwrap().count), [64; 3]);
     assert_eq!(count(&game, Item::Wheat), 10);
+    let transferred = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_grain_transfer
+    };
+    assert!(!transferred(&game));
 
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
@@ -8772,6 +8780,7 @@ fn grain_sack_moves_three_stacks_of_one_dry_grain_through_sqlite_and_into_the_ca
     );
     assert_eq!(count(&game, Item::Wheat), 202);
     assert!(slots(&game).iter().all(Option::is_none));
+    assert!(transferred(&game));
     action(&mut game, SurvivalAction::CloseInventory, "");
 
     aim_at(&mut game, [9, 0, 8]);
@@ -8804,6 +8813,8 @@ fn grain_sack_moves_three_stacks_of_one_dry_grain_through_sqlite_and_into_the_ca
         .unwrap();
     assert_eq!((stored.item, stored.count), (Item::Wheat, 64));
     assert_eq!(count(&game, Item::Wheat), 138);
+    store.save(&game).unwrap();
+    assert!(transferred(&store.load().unwrap().unwrap()));
 }
 
 #[test]

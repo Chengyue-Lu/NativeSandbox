@@ -19,6 +19,7 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     let wheel = at(8, 4, 8);
     let valve = at(12, 4, 10);
     let soil = at(12, 1, 11);
+    let advanced = at(14, 1, 12);
 
     let mut view = Game::stone_age_world(1122).snapshot();
     view.stream = None;
@@ -55,6 +56,7 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     put(valve, WOODEN_WATER_VALVE_Z);
     put(at(12, 4, 11), WOODEN_SPRINKLER + 1);
     put(soil, DIRT);
+    put(advanced, engine_core::content::ADVANCED_WORKBENCH);
     for (offset, state) in WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(offset).unwrap(), state);
     }
@@ -267,23 +269,31 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     }
     let rules = engine_core::guide::entries(true, None);
     let craft = |game: &mut Game, item, uses| {
-        let station = CraftingStation::Player;
+        let station = if item == Item::WoodenFlume {
+            aim_at(game, advanced.0);
+            CraftingStation::AdvancedTable(advanced)
+        } else {
+            CraftingStation::Player
+        };
         let recipe = rules
             .iter()
             .filter(|entry| entry.gets(item) && entry.uses(uses))
             .find_map(|entry| entry.transfer_for(station))
-            .unwrap();
-        let on_player = |action| SurvivalAction::Inventory { station, action };
-        action(game, on_player(SlotAction::FillRecipe(recipe)), "");
+            .unwrap_or_else(|| panic!("missing {item:?} recipe with {uses:?} at {station:?}"));
+        let at_station = |action| SurvivalAction::Inventory { station, action };
+        action(game, at_station(SlotAction::FillRecipe(recipe)), "");
         action(
             game,
-            on_player(SlotAction::Quick(InventorySlot::Result)),
+            at_station(SlotAction::Quick(InventorySlot::Result)),
             "Workbench order started",
         );
         advance(game, 100);
+        if matches!(station, CraftingStation::AdvancedTable(_)) {
+            aim_at(game, advanced.0);
+        }
         action(
             game,
-            on_player(SlotAction::Quick(InventorySlot::Result)),
+            at_station(SlotAction::Quick(InventorySlot::Result)),
             "Workbench output taken",
         );
     };

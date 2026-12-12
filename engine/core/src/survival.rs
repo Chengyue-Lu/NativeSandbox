@@ -621,6 +621,8 @@ pub struct StoneAgeProgress {
     pub first_cellar_food: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first_packed_meal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_grain_transfer: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_fresh_cheese: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2836,6 +2838,14 @@ impl Survival {
         action: SlotAction,
     ) -> Result<&'static str, &'static str> {
         let mut slots = *self.grain_sack_slots(id).ok_or("粮袋已离开背包")?;
+        let quantity = |contents: &[Option<Stack>]| {
+            contents
+                .iter()
+                .flatten()
+                .map(|stack| stack.count)
+                .sum::<u16>()
+        };
+        let before = quantity(&slots);
         let mut inventory = self.inventory.clone();
         let mut crafting = self.crafting.clone();
         crafting.apply_at(
@@ -2853,6 +2863,7 @@ impl Survival {
         } else {
             self.portable_stores.grain.remove(&id);
         }
+        self.stone_age_progress.first_grain_transfer |= quantity(&slots) < before;
         self.inventory = inventory;
         self.crafting = crafting;
         Ok("")

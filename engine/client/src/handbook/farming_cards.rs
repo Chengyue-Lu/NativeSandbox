@@ -123,11 +123,11 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::GrainBag,
                 title: "缝一只粮袋",
-                condition: "从粮袋整批装入并取回同类干粮。",
-                steps: "用纺织料做一只粮袋，在田边装粮后带回仓。搬运干粮时比较整批搬运和普通存取的操作。",
+                condition: "粮袋装过干料，并实际取出至少一份。",
+                steps: "用棉布和棉线缝袋，手持右键打开。三格可装同种干料，Shift 快移，Shift 双击可批量取回。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::Wheat],
+                proof: Proof::GrainTransfer,
+                items: &[Item::GrainSack, Item::CottonCloth, Item::Wheat],
             },
             Card {
                 id: NodeId::Parents,

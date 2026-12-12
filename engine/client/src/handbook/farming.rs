@@ -34,7 +34,7 @@ struct Card {
 
 #[derive(Clone, Copy)]
 enum Proof {
-    Pending,
+    GrainTransfer,
     Guidance,
     Harvest,
     Scythe,
@@ -296,7 +296,8 @@ fn guide_button(layout: &Layout, tab: Tab) -> Rect {
 
 fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
     match proof {
-        Proof::Pending | Proof::Guidance => None,
+        Proof::Guidance => None,
+        Proof::GrainTransfer => Some(progress.first_grain_transfer),
         Proof::Harvest => Some(progress.first_harvest.is_some()),
         Proof::Scythe => Some(progress.first_scythe_harvest.is_some()),
         Proof::WheatSheaf => Some(progress.first_wheat_sheaf.is_some()),
