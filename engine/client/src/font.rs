@@ -28,6 +28,7 @@ struct Atlas {
 struct CjkAtlas {
     builder: AtlasBuilder,
     face: Font,
+    fallback: Font,
     glyphs: HashMap<(char, usize), Option<Glyph>>,
     glyph_rows: Vec<(usize, usize)>,
 }
@@ -35,10 +36,14 @@ struct CjkAtlas {
 impl CjkAtlas {
     fn glyph(&mut self, letter: char, size: usize) -> Option<Glyph> {
         *self.glyphs.entry((letter, size)).or_insert_with(|| {
-            if self.face.lookup_glyph_index(letter) == 0 {
+            let face = if self.face.lookup_glyph_index(letter) != 0 {
+                &self.face
+            } else if self.fallback.lookup_glyph_index(letter) != 0 {
+                &self.fallback
+            } else {
                 return None;
-            }
-            let glyph = self.builder.glyph(&self.face, letter, size)?;
+            };
+            let glyph = self.builder.glyph(face, letter, size)?;
             if glyph.size[1] > 0.0 && glyph.size[0] > 0.0 {
                 let top = glyph.atlas[1] as usize;
                 self.glyph_rows.push((top, top + glyph.size[1] as usize));
@@ -137,6 +142,7 @@ fn atlas() -> &'static Atlas {
             cjk: Mutex::new(CjkAtlas {
                 builder,
                 face: catalog_font,
+                fallback: regular,
                 glyphs: HashMap::new(),
                 glyph_rows: Vec::new(),
             }),
@@ -215,6 +221,20 @@ pub(crate) fn upload(queue: &wgpu::Queue, texture: &wgpu::Texture, uploaded: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_language_hud_symbols_use_the_embedded_typefaces() {
+        for scale in [0.8, 1.0, 2.0] {
+            let missing = interface(scale, '?').atlas;
+            for ch in "·°×–".chars() {
+                let glyph = interface(scale, ch);
+                assert_ne!(glyph.atlas, missing, "{ch}");
+                assert!(glyph.size[0] > 0.0 && glyph.size[1] > 0.0);
+                assert_eq!(interface(scale, ch).atlas, glyph.atlas);
+            }
+            assert_eq!(interface(scale, '\u{10ffff}').atlas, missing);
+        }
+    }
 
     #[test]
     fn catalog_glyphs_are_rasterized_at_the_same_pixel_size_as_interface_text() {
