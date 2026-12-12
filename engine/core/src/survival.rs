@@ -20,8 +20,8 @@ use crate::{
     ceramics::DryingWare,
     charcoal::{BrickPit, CharcoalPit, CharcoalView, PitTransfer, pit_log},
     content::{
-        ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, COAL_ORE, COBBLESTONE, DIRT, FARMLAND, FERN,
-        FIRE, FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER, IRON_ORE, Inventory, Item,
+        ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, COAL_ORE, COBBLESTONE, DIRT, FERN, FIRE,
+        FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER, IRON_ORE, Inventory, Item,
         LAVA_SOURCE, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS, SAND, SIGNAL_SWITCH,
         SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SNOW, SPRING, STONE, STRIPPED_LOG, Stack,
         TUFF, WILD_GRASS, WOODEN_BOX, WoodSpecies, catalog_items, farmland_moisture,
@@ -241,6 +241,8 @@ struct Crop {
     growth_fraction: CropFraction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     harvest: Option<Harvest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    starting_fertility: Option<u8>,
     #[serde(default)]
     line: SeedLine,
     #[serde(default)]
@@ -262,7 +264,7 @@ struct Sapling {
     covered: bool,
 }
 
-const GROWTH_SCALE: u16 = 1_000;
+const SUBUNITS_PER_MILLI: u32 = crate::crop::GROWTH_SCALE / 1_000;
 const HAND_WATER_LEVELS: u8 = 2;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -270,12 +272,16 @@ const HAND_WATER_LEVELS: u8 = 2;
 struct CropFraction {
     #[serde(skip_serializing_if = "zero_growth_fraction")]
     growth_fraction: u16,
+    #[serde(skip_serializing_if = "zero_growth_fraction")]
+    growth_subunit: u16,
 }
 
 #[derive(Deserialize)]
 struct SavedCropFraction {
     #[serde(default)]
     growth_fraction: Option<u16>,
+    #[serde(default)]
+    growth_subunit: u16,
     #[serde(default)]
     growth_remainder: u8,
     #[serde(default)]
@@ -286,11 +292,11 @@ impl From<SavedCropFraction> for CropFraction {
     fn from(saved: SavedCropFraction) -> Self {
         // Older saves use fifths and a half-fifth. Keep the original stored age intact.
         let fraction = saved.growth_fraction.unwrap_or_else(|| {
-            (u16::from(saved.growth_remainder) * 2 + u16::from(saved.growth_half))
-                * (GROWTH_SCALE / 10)
+            (u16::from(saved.growth_remainder) * 2 + u16::from(saved.growth_half)) * 100
         });
         Self {
             growth_fraction: fraction,
+            growth_subunit: saved.growth_subunit,
         }
     }
 }
@@ -325,26 +331,30 @@ impl Crop {
             age: 0,
             growth_fraction: CropFraction::default(),
             harvest: None,
+            starting_fertility: None,
             line,
             planted_at,
         }
     }
 
-    fn regrow(&mut self) {
-        self.age = 0;
-        self.growth_fraction = CropFraction::default();
-        self.harvest = None;
+    fn regrow(&mut self, tick: u64) {
+        *self = Self::new(self.position, self.line, tick);
     }
 
-    fn advance_growth(&mut self, rate: u16) {
-        let progress = self.growth_fraction.growth_fraction + rate;
+    fn advance_growth(&mut self, rate: u32) {
+        let fraction = &mut self.growth_fraction;
+        let progress = u32::from(fraction.growth_fraction) * SUBUNITS_PER_MILLI
+            + u32::from(fraction.growth_subunit)
+            + rate;
         let mature = self.line.crop.grow_ticks();
-        self.age = (self.age + progress / GROWTH_SCALE).min(mature);
-        self.growth_fraction.growth_fraction = if self.age == mature {
-            0
+        self.age = (self.age + (progress / crate::crop::GROWTH_SCALE) as u16).min(mature);
+        if self.age == mature {
+            *fraction = CropFraction::default();
         } else {
-            progress % GROWTH_SCALE
-        };
+            let remainder = progress % crate::crop::GROWTH_SCALE;
+            fraction.growth_fraction = (remainder / SUBUNITS_PER_MILLI) as u16;
+            fraction.growth_subunit = (remainder % SUBUNITS_PER_MILLI) as u16;
+        }
     }
 
     fn visual_stage(&self) -> u8 {
@@ -366,7 +376,10 @@ impl Crop {
         // Some pre-existing ripe plants predate the saved maturity sample.
         self.harvest.unwrap_or_else(|| {
             let [x, _, z] = self.position.0;
-            Harvest::for_plant(self.line, degraded, 4, 0, hash(self.planted_at, x, z))
+            let fertility =
+                self.starting_fertility
+                    .unwrap_or(if degraded { 0 } else { crate::soil::NATURAL });
+            Harvest::for_plant(self.line, fertility, 4, 0, hash(self.planted_at, x, z))
         })
     }
 
@@ -3942,6 +3955,30 @@ impl Survival {
         self.mixing.application(soil)
     }
 
+    /// Current reserve and the estimated reserve after the growing crop matures.
+    pub fn soil_fertility(
+        &self,
+        world: &World<DenseSection>,
+        soil: BlockPosition,
+    ) -> Option<(u8, u8)> {
+        let state = world.block(soil).filter(|&state| is_farmland(state))?;
+        let current = self.rules.farmland.fertility.get(soil, state);
+        let above = soil.checked_offset([0, 1, 0])?;
+        let plant = self.crops.iter().find(|crop| crop.position == above);
+        let forecast =
+            if let Some(crop) = plant.filter(|crop| crop.age < crop.line.crop.grow_ticks()) {
+                crate::soil::after_crop(
+                    current,
+                    crop.line.crop,
+                    farmland_moisture(state)?,
+                    self.mixing.soil_dose(soil),
+                )
+            } else {
+                current
+            };
+        Some((current, forecast))
+    }
+
     pub fn compost_fills(&self) -> impl Iterator<Item = BlockPosition> + '_ {
         self.mixing.filled_composters().map(|bin| bin.at)
     }
@@ -4421,7 +4458,11 @@ impl Survival {
                 .all(|f| world.block(f.position) == Some(f.block_state()) && f.valid())
             && self.crops.iter().all(|crop| {
                 crop.age <= crop.line.crop.grow_ticks()
-                    && crop.growth_fraction.growth_fraction < GROWTH_SCALE
+                    && crop.growth_fraction.growth_fraction < 1000
+                    && u32::from(crop.growth_fraction.growth_subunit) < SUBUNITS_PER_MILLI
+                    && crop
+                        .starting_fertility
+                        .is_none_or(|value| value <= crate::soil::RICH)
                     && crop.line.valid()
                     && crop.harvest.is_none_or(|yield_| {
                         crop.age == crop.line.crop.grow_ticks() && yield_.valid(crop.line)
@@ -5449,6 +5490,7 @@ impl Survival {
                 HeldSlot::Bag(slot),
                 block,
                 ScytheCut::Stubble(crop),
+                tick,
                 world,
                 changed,
             );
@@ -5576,6 +5618,7 @@ impl Survival {
         slot: HeldSlot,
         center: BlockPosition,
         cut: ScytheCut,
+        tick: u64,
         world: &mut World<DenseSection>,
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<&'static str, &'static str> {
@@ -5600,7 +5643,7 @@ impl Survival {
             let produce = Stack::crop_produce(line, harvest.units);
             let state = match cut {
                 ScytheCut::Stubble(_) => {
-                    crop.regrow();
+                    crop.regrow(tick);
                     let state = crop.state();
                     self.drop_harvest(at, kind.blocks()[3], vec![produce]);
                     state
@@ -5674,7 +5717,7 @@ impl Survival {
             self.mixing.clear_dose(ground);
         }
         if let Some(crop) = self.crops.iter_mut().find(|crop| crop.position == at) {
-            crop.regrow();
+            crop.regrow(tick);
         } else {
             self.crops.push(Crop::new(at, line, tick));
         }
@@ -6863,7 +6906,7 @@ impl Survival {
                 crate::content::CROP | crate::content::YOUNG_CROP | crate::content::RIPE_CROP
             )
         {
-            return self.reap_crops(slot, hit.block, ScytheCut::Sheaves, world, changed);
+            return self.reap_crops(slot, hit.block, ScytheCut::Sheaves, tick, world, changed);
         }
         if state == crate::content::COMPOST_BIN {
             let held = self.held(slot);
@@ -8621,7 +8664,7 @@ impl Survival {
             changed,
             &[BlockEdit {
                 position: block,
-                state: FARMLAND,
+                state: farmland_state(0, self.rules.farmland.fertility.get(block, DIRT) == 0),
             }],
         );
         Stack::wear_entry(self.held_mut(slot));
@@ -9795,7 +9838,17 @@ impl Survival {
             let ground = soil.and_then(|at| world.block(at));
             let moisture = ground.and_then(farmland_moisture).unwrap_or(0);
             let warmed = winter && self.field_heat.covers(crop.position);
-            crop.advance_growth(crop.line.crop.growth_rate(moisture, winter && !warmed));
+            let field = soil.zip(ground).filter(|&(_, state)| is_farmland(state));
+            let start = *crop.starting_fertility.get_or_insert_with(|| {
+                field.map_or(crate::soil::NATURAL, |(at, state)| {
+                    self.rules.farmland.fertility.get(at, state)
+                })
+            });
+            crop.advance_growth(crop.line.crop.growth_rate(
+                moisture,
+                winter && !warmed,
+                start == 0,
+            ));
             if crop.age == crop.line.crop.grow_ticks() {
                 let [x, y, z] = crop.position.0;
                 let season_seed = self.seed
@@ -9805,7 +9858,7 @@ impl Survival {
                 let dose = soil.map_or(0, |at| self.mixing.soil_dose(at));
                 crop.harvest = Some(Harvest::for_plant(
                     crop.line,
-                    ground.is_some_and(is_degraded_farmland),
+                    start,
                     if crop.line.crop.requires_adjacent_water() {
                         7
                     } else {
@@ -9814,6 +9867,21 @@ impl Survival {
                     dose,
                     hash(season_seed, x, z),
                 ));
+                if let Some((at, state)) = field {
+                    let current = self.rules.farmland.fertility.get(at, state);
+                    let next = crate::soil::after_crop(current, crop.line.crop, moisture, dose);
+                    self.rules.farmland.fertility.set(at, next);
+                    if is_degraded_farmland(state) != (next == 0) {
+                        self.rules.apply(
+                            world,
+                            changed,
+                            &[BlockEdit {
+                                position: at,
+                                state: farmland_state(moisture, next == 0),
+                            }],
+                        );
+                    }
+                }
             }
             if warmed {
                 self.stone_age_progress
@@ -10279,7 +10347,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         let line = SeedLine::standard(crop);
         return Ok(cultivated_drops(
             line,
-            is_ripe_crop(state).then(|| Harvest::for_plant(line, false, 4, 0, 0)),
+            is_ripe_crop(state).then(|| Harvest::for_plant(line, crate::soil::NATURAL, 4, 0, 0)),
         ));
     }
     if let Some(tree) = tree_for(state) {
@@ -11246,6 +11314,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::content::FARMLAND;
     use crate::content::{CROP, RIPE_CROP};
 
     #[test]
@@ -12195,6 +12264,7 @@ mod tests {
             age: CropKind::Wheat.grow_ticks(),
             growth_fraction: CropFraction::default(),
             harvest: None,
+            starting_fertility: None,
             line: SeedLine::standard(CropKind::Wheat),
             planted_at: 0,
         };
@@ -12523,6 +12593,7 @@ mod tests {
                 age: 0,
                 growth_fraction: CropFraction::default(),
                 harvest: None,
+                starting_fertility: None,
                 line: SeedLine::default(),
                 planted_at,
             });
@@ -12625,7 +12696,7 @@ mod tests {
         let (hand, _) = simulate(4, Some(2980));
         let (ordinary, plain) = simulate(4, None);
         let (late, watered) = simulate(4, Some(3000));
-        assert_eq!((irrigated, hand, ordinary, late), (2728, 2999, 3000, 3000));
+        assert_eq!((irrigated, hand, ordinary, late), (2400, 2996, 3000, 3000));
         assert_eq!(plain, watered);
     }
 
@@ -12633,12 +12704,12 @@ mod tests {
     fn soil_moisture_sets_growth_rate_and_degradation_sets_yield() {
         let soil = BlockPosition([7, 1, 7]);
         let plant = offset(soil, 1).unwrap();
-        let expected = [4, 7, 11, 15, 19, 19, 21, 21];
+        let expected = [10, 12, 13, 16, 19, 19, 24, 24];
         for (state, expected) in expected
             .into_iter()
             .enumerate()
             .map(|(level, age)| (farmland_state(level as u8, false), age))
-            .chain([(farmland_state(7, true), 21)])
+            .chain([(farmland_state(7, true), 16)])
         {
             let mut world = World::new([soil.split().0]);
             let mut mode = Survival::new(1122);
@@ -12647,6 +12718,7 @@ mod tests {
                 age: 0,
                 growth_fraction: CropFraction::default(),
                 harvest: None,
+                starting_fertility: None,
                 line: SeedLine::default(),
                 planted_at: 0,
             };
@@ -12672,8 +12744,11 @@ mod tests {
         }
         let mut line = SeedLine::default();
         line.abundant = true;
-        let normal = cultivated_drops(line, Some(Harvest::for_plant(line, false, 4, 0, 0)));
-        let degraded = cultivated_drops(line, Some(Harvest::for_plant(line, true, 4, 0, 0)));
+        let normal = cultivated_drops(
+            line,
+            Some(Harvest::for_plant(line, crate::soil::NATURAL, 4, 0, 0)),
+        );
+        let degraded = cultivated_drops(line, Some(Harvest::for_plant(line, 0, 4, 0, 0)));
         assert_eq!((normal[0].count, normal[1].count), (3, 2));
         assert_eq!((degraded[0].count, degraded[1].count), (1, 1));
         assert_eq!(degraded[1].seed_line(), Some(line));
@@ -12963,6 +13038,7 @@ mod tests {
                 age,
                 growth_fraction: CropFraction::default(),
                 harvest: None,
+                starting_fertility: None,
                 line: SeedLine::default(),
                 planted_at: 0,
             };

@@ -47,6 +47,7 @@ mod sieve;
 mod signals;
 mod simulation;
 mod smelting;
+mod soil;
 mod survival;
 mod terrain;
 mod vitals;

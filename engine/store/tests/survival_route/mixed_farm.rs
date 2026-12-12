@@ -208,6 +208,10 @@ fn wait_for_crop(game: &mut Game, fields: &[BlockPosition]) {
 }
 
 fn harvest(game: &mut Game, fields: &[BlockPosition], product: Item) -> u16 {
+    pull(game, fields, product, 2)
+}
+
+fn pull(game: &mut Game, fields: &[BlockPosition], product: Item, seeds_per_plant: u16) -> u16 {
     let before = count(game, product);
     let seeds = count(game, Item::Seeds);
     let straw = count(game, Item::LongStraw);
@@ -223,7 +227,10 @@ fn harvest(game: &mut Game, fields: &[BlockPosition], product: Item) -> u16 {
         advance(game, 16);
         assert!(game.survival().unwrap().drops().is_empty());
     }
-    assert_eq!(count(game, Item::Seeds) - seeds, 2 * fields.len() as u16);
+    assert_eq!(
+        count(game, Item::Seeds) - seeds,
+        seeds_per_plant * fields.len() as u16
+    );
     let expected_straw = if product == Item::Wheat {
         fields.len() as u16
     } else {
@@ -279,7 +286,7 @@ fn finish_batch(game: &mut Game) {
     assert!(mode.is_alive());
 }
 
-fn set_thin_dose(game: &mut Game) {
+fn cycle_valve(game: &mut Game, expected: &'static str) {
     let mut view = game.snapshot();
     view.player.crouched = true;
     *game = Game::restore(view).unwrap();
@@ -291,10 +298,7 @@ fn set_thin_dose(game: &mut Game) {
         },
         &[Action::Survival(SurvivalAction::Load(EMPTY))],
     );
-    assert_eq!(
-        changed.outcomes,
-        [Outcome::SurvivalMessage("支路母液比例 5%")]
-    );
+    assert_eq!(changed.outcomes, [Outcome::SurvivalMessage(expected)]);
 }
 
 #[test]
@@ -306,6 +310,7 @@ fn mixed_farm_recycles_straw_in_time_for_replanted_wheat_and_five_berries() {
     assert_eq!(count(&game, Item::Seeds), 0);
     wait_for_crop(&mut game, &WHEAT);
     let first = game.tick();
+    assert!(WHEAT.iter().all(|&at| reserve(&game, at) == (2, 2)));
     let wheat = harvest(&mut game, &WHEAT, Item::Wheat);
     assert!((8..=12).contains(&wheat));
     assert!(BERRIES.iter().all(|at| {
@@ -319,7 +324,7 @@ fn mixed_farm_recycles_straw_in_time_for_replanted_wheat_and_five_berries() {
     let mixed = game.tick();
     let until_next_pulse = 20 - (game.tick() % 20) as u16;
     advance(&mut game, until_next_pulse);
-    set_thin_dose(&mut game);
+    cycle_valve(&mut game, "支路母液比例 5%");
     // After eight pulses, every field received 0.4 mother liquid. Shut the valve
     // and reload while it is closed. Neither the pause nor the reload renews the quota.
     let run_pulses = |game: &mut Game, pulses| {
@@ -361,6 +366,8 @@ fn mixed_farm_recycles_straw_in_time_for_replanted_wheat_and_five_berries() {
     wait_for_crop(&mut game, &WHEAT);
     wait_for_crop(&mut game, &BERRIES);
     let second = game.tick();
+    assert!(WHEAT.iter().all(|&at| reserve(&game, at) == (2, 2)));
+    assert!(BERRIES.iter().all(|&at| reserve(&game, at) == (3, 3)));
     let next_wheat = harvest(&mut game, &WHEAT, Item::Wheat);
     assert!((8..=16).contains(&next_wheat));
     let fruit = harvest(&mut game, &BERRIES, Item::Strawberry);
@@ -568,7 +575,7 @@ fn stubble_wheat_branches_into_bran_compost_for_a_separate_strawberry_plot() {
     let field: Vec<_> = plots().collect();
     sow(&mut game, &field, CropKind::Strawberry);
     let mut clear = Game::restore(game.snapshot()).unwrap();
-    set_thin_dose(&mut game);
+    cycle_valve(&mut game, "支路母液比例 5%");
     advance(&mut clear, 1);
     stand_over(&mut game, field[0]);
     stand_over(&mut clear, field[0]);
@@ -621,4 +628,195 @@ fn stubble_wheat_branches_into_bran_compost_for_a_separate_strawberry_plot() {
     println!(
         "External 5% berry field versus water only: {fed:?} vs {plain:?}; verified cell by cell after SQLite reload and reverse harvest, 1 portion remains."
     );
+}
+
+fn reserve(game: &Game, soil: BlockPosition) -> (u8, u8) {
+    game.survival()
+        .unwrap()
+        .soil_fertility(game.world(), soil)
+        .unwrap()
+}
+
+fn grow_wheat(game: &mut Game, field: &[BlockPosition], duration: u16) {
+    sow(game, field, CropKind::Wheat);
+    let last = field.last().unwrap().checked_offset([0, 1, 0]).unwrap();
+    // Sowing accounts for the first tick of this plant.
+    advance(game, duration - 2);
+    assert!(!game.world().block(last).is_some_and(is_ripe_crop));
+    advance(game, 1);
+    assert!(game.world().block(last).is_some_and(is_ripe_crop));
+}
+
+#[test]
+fn clear_water_exhausts_nine_plots_while_real_doses_maintain_and_rebuild_them() {
+    let field: Vec<_> = plots().collect();
+    let mut base = mixed_farm(5);
+    let give = |game: &mut Game, item, count| {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    };
+    give(&mut base, Item::Seeds, 5);
+    for _ in 0..4 {
+        give(&mut base, Item::LongStraw, 4);
+        start_compost(&mut base, Item::LongStraw);
+        finish_batch(&mut base);
+    }
+    assert_eq!(base.survival().unwrap().fertilizer_amount(VAT), Some(4000));
+
+    let mut thin = Game::restore(base.snapshot()).unwrap();
+    cycle_valve(&mut thin, "支路母液比例 5%");
+    let mut fed = 0;
+    for _ in 0..4 {
+        grow_wheat(&mut thin, &field, 2400);
+        assert!(plots().all(|at| reserve(&thin, at) == (3, 3)));
+        assert!(
+            plots().all(|at| thin.survival().unwrap().fertilizer_application(at) == (100, 2000))
+        );
+        fed += harvest(&mut thin, &field, Item::Wheat);
+    }
+    assert_eq!(thin.survival().unwrap().fertilizer_amount(VAT), Some(400));
+
+    let mut clear = base;
+    let mut grain = 0;
+    for next in [2, 1, 0] {
+        grow_wheat(&mut clear, &field, 2400);
+        assert!(plots().all(|at| reserve(&clear, at) == (next, next)));
+        let batch = harvest(&mut clear, &field, Item::Wheat);
+        assert!((18..=27).contains(&batch));
+        grain += batch;
+        if next == 1 {
+            let mut partial = Game::restore(clear.snapshot()).unwrap();
+            let mut regular = Game::restore(clear.snapshot()).unwrap();
+            cycle_valve(&mut regular, "支路母液比例 5%");
+            cycle_valve(&mut regular, "支路母液比例 10%");
+            grow_wheat(&mut regular, &field, 2400);
+            assert!(plots().all(|at| reserve(&regular, at) == (2, 2)));
+            assert!(plots().all(|at| regular.survival().unwrap().fertilizer_application(at) == (200, 2000)));
+            assert_eq!(
+                regular.survival().unwrap().fertilizer_amount(VAT),
+                Some(2200)
+            );
+
+            // Cut the mother liquid midway. The valve still reads 5%, but the field
+            // never received a full portion and loses one point at maturity.
+            sow(&mut partial, &field, CropKind::Wheat);
+            let wait = 20 - (partial.tick() % 20) as u16;
+            advance(&mut partial, wait);
+            cycle_valve(&mut partial, "支路母液比例 5%");
+            advance(&mut partial, 8 * 20);
+            aim_at(&mut partial, VALVE.0);
+            action(&mut partial, SurvivalAction::Load(EMPTY), "水阀已关闭");
+            assert!(plots().all(|at| reserve(&partial, at) == (1, 0)));
+            wait_for_crop(&mut partial, &field);
+            assert!(plots().all(|at| reserve(&partial, at) == (0, 0)));
+            assert!(
+                plots()
+                    .all(|at| partial.survival().unwrap().fertilizer_application(at) == (40, 800))
+            );
+            assert_eq!(
+                partial.survival().unwrap().fertilizer_amount(VAT),
+                Some(3640)
+            );
+        }
+    }
+    let mut restore = Game::restore(clear.snapshot()).unwrap();
+    // Give both trials the same maturity ticks and therefore the same harvest rolls.
+    advance(&mut clear, 3);
+    grow_wheat(&mut clear, &field, 3600);
+    let last = pull(&mut clear, &field, Item::Wheat, 1);
+    assert!((9..=18).contains(&last));
+    assert!(plots().all(|at| reserve(&clear, at) == (0, 0)));
+    assert_eq!(clear.survival().unwrap().fertilizer_amount(VAT), Some(4000));
+
+    for expected in ["支路母液比例 5%", "支路母液比例 10%", "支路母液比例 20%"] {
+        cycle_valve(&mut restore, expected);
+    }
+    grow_wheat(&mut restore, &field, 3600);
+    assert!(plots().all(|at| reserve(&restore, at) == (4, 4)));
+    assert!(
+        plots().all(|at| restore.survival().unwrap().fertilizer_application(at) == (400, 2000))
+    );
+    assert_eq!(
+        restore.survival().unwrap().fertilizer_amount(VAT),
+        Some(400)
+    );
+    // The depleted cycle keeps its one returned seed despite restoring the plot at maturity.
+    let repaired = pull(&mut restore, &field, Item::Wheat, 1);
+    assert_eq!(repaired, last + 9);
+    cycle_valve(&mut restore, "支路清水供给");
+    grow_wheat(&mut restore, &field, 2400);
+    assert_eq!(harvest(&mut restore, &field, Item::Wheat), 27);
+    assert!(plots().all(|at| reserve(&restore, at) == (3, 3)));
+    println!(
+        "36 wheat harvests: clear {} grain including {} on exhausted soil, thin {} grain using 36 concentrate. Strong dose restored nine plots and following clear harvest gave 27.",
+        grain + last,
+        last,
+        fed
+    );
+}
+
+#[test]
+fn rebuilding_the_ground_does_not_replenish_it_and_an_unripe_legume_cannot_restore_it() {
+    let mut game = mixed_farm(5);
+    let at = WHEAT[0];
+    grow_wheat(&mut game, &[at], 2400);
+    harvest(&mut game, &[at], Item::Wheat);
+    assert_eq!(reserve(&game, at), (2, 2));
+    stand_over(&mut game, at);
+    action(
+        &mut game,
+        SurvivalAction::Mine(EMPTY),
+        "Block mined - move close to pick up",
+    );
+    advance(&mut game, 16);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let game = store.load().unwrap().unwrap();
+    let mut view = game.snapshot();
+    view.player.feet = [12.5, 2.7, 11.5];
+    view.player.vertical_speed = 0.0;
+    let mut game = Game::restore(view).unwrap();
+    let dirt = slot(&game, Item::Dirt);
+    action(&mut game, SurvivalAction::Place(dirt), "Block placed");
+    stand_over(&mut game, at);
+    let hoe = slot(&game, Item::Hoe);
+    action(&mut game, SurvivalAction::Till(hoe), "Soil tilled");
+    assert_eq!(reserve(&game, at), (2, 2));
+
+    let mut view = game.snapshot();
+    let mut mode = serde_json::to_value(view.survival.take().unwrap()).unwrap();
+    mode["inventory"]["slots"][20] = json!(Stack::seeds(SeedLine::standard(CropKind::Bean), 1));
+    view.survival = Some(serde_json::from_value(mode).unwrap());
+    game = Game::restore(view).unwrap();
+    advance(&mut game, 740);
+    sow(&mut game, &[at], CropKind::Bean);
+    assert_eq!(reserve(&game, at), (2, 3));
+    advance(&mut game, 100);
+    action(
+        &mut game,
+        SurvivalAction::Mine(EMPTY),
+        "Block mined - move close to pick up",
+    );
+    advance(&mut game, 16);
+    assert_eq!(reserve(&game, at), (2, 2));
+    assert_eq!(count(&game, Item::Bean), 0);
+    sow(&mut game, &[at], CropKind::Bean);
+    advance(&mut game, 4799);
+    assert_eq!(reserve(&game, at), (3, 3));
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    advance(&mut game, 100);
+    assert_eq!(reserve(&game, at), (3, 3));
+    harvest(&mut game, &[at], Item::Bean);
+    assert_eq!(reserve(&game, at), (3, 3));
 }

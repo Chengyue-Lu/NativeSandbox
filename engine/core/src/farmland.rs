@@ -10,6 +10,7 @@ use crate::{
         is_solid,
     },
     crop::is_cultivated_crop,
+    soil::{Fertility, NATURAL},
     weather::{Season, Weather, WeatherKind, precipitation_kind},
 };
 
@@ -39,6 +40,8 @@ impl NearbyWater {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Farmland {
     plots: Vec<Plot>,
+    #[serde(default, skip_serializing_if = "Fertility::is_empty")]
+    pub(crate) fertility: Fertility,
     #[serde(skip)]
     water_edits: BTreeSet<BlockPosition>,
     #[serde(skip)]
@@ -71,7 +74,7 @@ impl Plot {
 
 impl Farmland {
     pub(crate) fn is_empty(&self) -> bool {
-        self.plots.is_empty()
+        self.plots.is_empty() && self.fertility.is_empty()
     }
 
     pub(crate) fn receives_sprinkler(&self, position: BlockPosition) -> bool {
@@ -100,16 +103,17 @@ impl Farmland {
     }
 
     pub(crate) fn notice_water_presence(&mut self, changed: &[BlockPosition]) {
-        if !self.is_empty() {
+        if !self.plots.is_empty() {
             self.water_edits.extend(changed.iter().copied());
         }
     }
 
     pub(crate) fn restore(&mut self, blocks: &BTreeSet<BlockPosition>) -> Result<(), &'static str> {
-        if self
-            .plots
-            .windows(2)
-            .any(|pair| pair[0].position >= pair[1].position)
+        if !self.fertility.valid()
+            || self
+                .plots
+                .windows(2)
+                .any(|pair| pair[0].position >= pair[1].position)
             || self
                 .plots
                 .iter()
@@ -129,7 +133,7 @@ impl Farmland {
     }
 
     pub(crate) fn notice(&mut self, world: &World<DenseSection>, edits: &[BlockEdit]) {
-        if self.is_empty() && !edits.iter().any(|edit| is_farmland(edit.state)) {
+        if self.plots.is_empty() && !edits.iter().any(|edit| is_farmland(edit.state)) {
             return;
         }
         for &BlockEdit { position, state } in edits {
@@ -146,6 +150,9 @@ impl Farmland {
                     }
                 }
                 (true, false) => {
+                    if is_degraded_farmland(before) {
+                        self.fertility.set(position, 0);
+                    }
                     if let Ok(index) = self
                         .plots
                         .binary_search_by_key(&position, |plot| plot.position)
@@ -155,7 +162,7 @@ impl Farmland {
                 }
                 _ => {}
             }
-            if !self.is_empty()
+            if !self.plots.is_empty()
                 && world.finite_water().is_none()
                 && (world.water_presence(position) == Some(true))
                     != (FluidKind::at(state) == Some(FluidKind::Water))
@@ -180,7 +187,7 @@ impl Farmland {
         rain_terrain: Option<TerrainPreview<'_>>,
     ) -> Vec<BlockEdit> {
         let mut edits = Vec::new();
-        if self.is_empty() {
+        if self.plots.is_empty() {
             self.water_edits.clear();
             return edits;
         }
@@ -203,7 +210,7 @@ impl Farmland {
             let Some(level) = farmland_moisture(state) else {
                 continue;
             };
-            let degraded = is_degraded_farmland(state);
+            let fertility = self.fertility.get(plot.position, state);
             plot.next_check = tick.saturating_add(HOUR);
             let water = water_nearby(world, plot.position);
             let rain = storm.is_some_and(|terrain| {
@@ -247,33 +254,38 @@ impl Farmland {
                 }
             }
 
-            let next_degraded = if !degraded && new_level == 0 && target == 0 && can_dry {
+            let mut reserve = fertility;
+            if new_level == 0 && target == 0 && can_dry {
                 let dry = *plot.dry_since.get_or_insert(tick);
-                tick.saturating_sub(dry) >= WORLD_DAY_TICKS / 2
+                if tick.saturating_sub(dry) >= WORLD_DAY_TICKS / 2 {
+                    reserve = 0;
+                }
             } else {
                 plot.dry_since = None;
-                let fallow = degraded
-                    && target > 0
-                    && plot
-                        .position
-                        .checked_offset([0, 1, 0])
-                        .and_then(|at| world.block(at))
-                        == Some(crate::AIR);
-                if fallow {
-                    let since = *plot.wet_fallow_since.get_or_insert(tick);
-                    let recovered_at = since.saturating_add(WORLD_DAY_TICKS);
-                    if tick < recovered_at {
-                        plot.next_check = plot.next_check.min(recovered_at);
-                    } else {
-                        plot.wet_fallow_since = None;
-                    }
-                    tick < recovered_at
+            }
+            let fallow = reserve < NATURAL
+                && target > 0
+                && plot
+                    .position
+                    .checked_offset([0, 1, 0])
+                    .and_then(|at| world.block(at))
+                    == Some(crate::AIR);
+            if fallow {
+                let since = *plot.wet_fallow_since.get_or_insert(tick);
+                let recovered_at = since.saturating_add(WORLD_DAY_TICKS);
+                if tick < recovered_at {
+                    plot.next_check = plot.next_check.min(recovered_at);
                 } else {
                     plot.wet_fallow_since = None;
-                    degraded
+                    reserve = NATURAL;
                 }
-            };
-            let next = farmland_state(new_level, next_degraded);
+            } else {
+                plot.wet_fallow_since = None;
+            }
+            if reserve != fertility {
+                self.fertility.set(plot.position, reserve);
+            }
+            let next = farmland_state(new_level, reserve == 0);
             if next != state {
                 edits.push(BlockEdit {
                     position: plot.position,
@@ -484,6 +496,16 @@ mod tests {
             step(&mut soil, &mut world, empty + WORLD_DAY_TICKS),
             farmland_state(4, false)
         );
+        assert!(soil.fertility.is_empty());
+        for reserve in [1, 2] {
+            let start = empty + u64::from(reserve) * WORLD_DAY_TICKS * 2;
+            soil.fertility.set(plot, reserve);
+            step(&mut soil, &mut world, start);
+            step(&mut soil, &mut world, start + WORLD_DAY_TICKS - 1);
+            assert_eq!(soil.fertility.get(plot, FARMLAND), reserve);
+            step(&mut soil, &mut world, start + WORLD_DAY_TICKS);
+            assert!(soil.fertility.is_empty());
+        }
     }
 }
 

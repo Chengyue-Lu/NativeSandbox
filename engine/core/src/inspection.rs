@@ -529,6 +529,14 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             Some(at).filter(|_| content::is_farmland(state))
         };
         if let Some(soil) = soil {
+            if let Some((reserve, next)) = mode.soil_fertility(game.world(), soil) {
+                let grade = match reserve {
+                    0 => "退化",
+                    crate::soil::RICH => "肥沃",
+                    _ => "正常",
+                };
+                view.text(format!("地力 {reserve}/4  {grade}  下茬预计 {next}/4"));
+            }
             let (applied, mixed) = mode.fertilizer_application(soil);
             if applied != 0 {
                 use crate::farmstead::mixing::{LIQUID_UNIT, MIXED_LIMIT};

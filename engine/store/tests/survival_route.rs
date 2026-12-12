@@ -7699,8 +7699,8 @@ fn seeded_world_starter_bag_to_iron_and_a_crop_with_sqlite_reopen() {
     WorldStore::open(&file.0).unwrap().save(&game).unwrap();
     let mut restored = WorldStore::open(&file.0).unwrap().load().unwrap().unwrap();
     assert_eq!(before, restored.snapshot());
-    // A dry wheat plot reaches the 150-second wet baseline at one quarter of the rate.
-    advance(&mut restored, 11_998);
+    // Dry soil needs 270 seconds. The planting action already advanced the first tick.
+    advance(&mut restored, 5_398);
     assert_eq!(
         restored.world().block(BlockPosition([1, 5, 8])),
         Some(engine_core::content::YOUNG_CROP)
