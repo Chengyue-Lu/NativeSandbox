@@ -430,6 +430,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         _ if block::straw_bed(state).is_some() => "草床",
         _ if block::is_charcoal_pit(state) => "炭坑",
         _ if block::is_cutting_board(state) => "分切板",
+        block::STONE_MORTAR => "旧石臼",
         _ if block::waymarker_direction(state).is_some() => "石路标",
         _ if engine_core::fence::Gate::at(state).is_some() => "栅栏门",
         _ if block::is_campfire(state) => {
@@ -477,7 +478,6 @@ fn probe_status(status: &str) -> &str {
         "West" => "朝向西",
         "Flour ready" => "面粉可取",
         "Grinding" => "研磨中",
-        "Right-click to grind wheat" => "右键研磨小麦",
         "Empty jar" => "空罐",
         "Empty" => "空",
         "Lit" => "燃烧中",

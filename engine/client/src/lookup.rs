@@ -43,6 +43,10 @@ impl From<Item> for Topic {
 }
 
 impl Topic {
+    pub fn is_retired(self) -> bool {
+        matches!(self, Self::Item(item) if item.is_retired())
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Item(item) => item_name(item),
@@ -108,9 +112,11 @@ impl Lookup {
 
     pub fn has_entries(&self, topic: impl Into<Topic>, tab: Tab) -> bool {
         let topic = topic.into();
-        self.entries
-            .iter()
-            .any(|entry| Self::matches(entry, topic, tab))
+        !topic.is_retired()
+            && self
+                .entries
+                .iter()
+                .any(|entry| Self::matches(entry, topic, tab))
     }
 
     pub fn close(&mut self) {
@@ -165,6 +171,9 @@ impl Lookup {
 
     pub fn open(&mut self, topic: impl Into<Topic>, tab: Tab) {
         let topic = topic.into();
+        if topic.is_retired() {
+            return;
+        }
         if let Some(page) = self.page {
             if page.topic == topic && page.tab == tab {
                 return;
@@ -1007,7 +1016,6 @@ fn rule_name(title: &'static str) -> &'static str {
         "Pig" => "猪",
         "Chicken" => "鸡",
         "Freshwater fish" => "淡水鱼",
-        "Grind wheat" => "研磨小麦",
         "Watermill wheat" => "水力磨粉",
         "Install the wooden waterwheel" => "安装木水轮",
         "Assist woodworking at the advanced bench" => "水轮辅助木作",
@@ -1639,6 +1647,37 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_workstations_leave_the_current_flour_query_untouched() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        for tab in [Tab::Obtain, Tab::Uses] {
+            lookup.open(Item::StoneMortar, tab);
+            assert!(!lookup.is_open());
+        }
+
+        lookup.open(Item::CoarseFlour, Tab::Uses);
+        let flour_page = lookup.page;
+        for item in [Item::StoneMortar, Item::FarmTable] {
+            lookup.open(item, Tab::Obtain);
+            assert_eq!(lookup.page, flour_page);
+            assert!(lookup.history.is_empty());
+        }
+        let flour = Topic::Item(Item::CoarseFlour);
+        assert!(
+            lookup
+                .entries
+                .iter()
+                .any(|entry| entry.uses(Item::WaterMill)
+                    && Lookup::matches(entry, flour, Tab::Obtain))
+        );
+        assert!(
+            lookup.entries.iter().any(
+                |entry| entry.gets(Item::Flatbread) && Lookup::matches(entry, flour, Tab::Uses)
+            )
+        );
+    }
 
     #[test]
     fn kiln_firing_groups_keep_fuel_and_batch_details_after_lookup_filtering() {

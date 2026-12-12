@@ -2799,7 +2799,6 @@ impl App {
             state if kiln_core(state).is_some() => Item::KilnCore,
             PLANKS | BIRCH_PLANKS => Item::Lumber,
             CRAFTING_TABLE => Item::CraftingTable,
-            STONE_MORTAR => Item::StoneMortar,
             GRAIN_CABINET => Item::GrainCabinet,
             ADVANCED_WORKBENCH => Item::AdvancedWorkbench,
             state if engine_core::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
@@ -2825,11 +2824,15 @@ impl App {
     }
 
     fn open_pack_lookup(&mut self, item: impl Into<hud::lookup::Topic>, tab: hud::lookup::Tab) {
+        let topic = item.into();
+        if topic.is_retired() {
+            return;
+        }
         let return_to_handbook = std::mem::take(&mut self.handbook.open);
         self.open_inventory(CraftingStation::Player);
         self.lookup.return_to_handbook = return_to_handbook;
         self.lookup.sync(&self.game);
-        self.lookup.open(item, tab);
+        self.lookup.open(topic, tab);
     }
 
     fn open_farming_lookup(&mut self, tab: hud::lookup::Tab) -> bool {
