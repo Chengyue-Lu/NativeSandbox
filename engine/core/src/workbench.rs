@@ -175,6 +175,7 @@ fn requires_advanced_bench(item: Item) -> bool {
             | Item::WoodenWaterJunction
             | Item::WoodenDamGate
             | Item::WoodenDamKit
+            | Item::StoneScythe
     )
 }
 
@@ -874,6 +875,12 @@ const T0_PATTERNS: &[GridRecipe] = &[
         1,
     ),
     sample(&[b"ppp", b"pgp"], Item::Lumber, Item::WoodenDamKit, 1),
+    sample(
+        &[b"##&", b"  |", b"  |"],
+        Item::Pebble,
+        Item::StoneScythe,
+        1,
+    ),
     sample(&[b"###", b"| |"], Item::Lumber, Item::SieveFrame, 1),
     sample(&[b"|#|", b"|#|"], Item::Lumber, Item::WoodFence, 3),
     sample(&[b"#|#", b"#|#"], Item::Lumber, Item::FenceGate, 1),

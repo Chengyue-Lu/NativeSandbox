@@ -4060,6 +4060,191 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
 }
 
 #[test]
+fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
+    use engine_core::{
+        CropKind, SeedLine,
+        content::{ADVANCED_WORKBENCH, DIRT, RIPE_CARROT},
+        guide,
+    };
+    use serde_json::json;
+
+    let station = BlockPosition([7, 1, 11]);
+    let center = BlockPosition([5, 2, 6]);
+    let neighbor = BlockPosition([6, 2, 6]);
+    let young = BlockPosition([4, 2, 6]);
+    let higher = BlockPosition([5, 3, 7]);
+    let carrot = BlockPosition([5, 2, 5]);
+    let far = BlockPosition([7, 2, 6]);
+    let wheat = SeedLine::default();
+    let selected: SeedLine = serde_json::from_value(json!({
+        "crop": "wheat", "selection": 2,
+        "parents": {"primary": 5401, "secondary": 5402}
+    }))
+    .unwrap();
+    let plants = [
+        (center, wheat, 480, RIPE_CROP),
+        (neighbor, selected, 480, RIPE_CROP),
+        (young, wheat, 40, CROP),
+        (higher, wheat, 480, RIPE_CROP),
+        (
+            carrot,
+            SeedLine::standard(CropKind::Carrot),
+            6000,
+            RIPE_CARROT,
+        ),
+        (far, wheat, 480, RIPE_CROP),
+    ];
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.tick = 6000;
+    fixture.player.feet = [7.5, 1.0, 13.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[station.split().1.offset()] = ADVANCED_WORKBENCH;
+    for (at, _, _, state) in plants {
+        let soil = at.checked_offset([0, -1, 0]).unwrap();
+        blocks[soil.split().1.offset()] = FARMLAND;
+        blocks[at.split().1.offset()] = state;
+    }
+    fixture.sections.insert(station.split().0, blocks);
+    let mut mode = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
+    mode["crops"] = json!(
+        plants
+            .iter()
+            .map(|&(at, line, age, _)| { json!({"position": at, "line": line, "age": age}) })
+            .collect::<Vec<_>>()
+    );
+    fixture.survival = Some(serde_json::from_value(mode).unwrap());
+    let mut game = Game::restore(fixture).unwrap();
+
+    for (item, count) in [(Item::Pebble, 2), (Item::GrassCord, 1), (Item::Stick, 2)] {
+        assert!(matches!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })]
+            )
+            .outcomes
+            .as_slice(),
+            [Outcome::Control(Ok(_))]
+        ));
+    }
+    aim_at(&mut game, station.0);
+    let site = CraftingStation::AdvancedTable(station);
+    let rule = guide::entries(true, None)
+        .into_iter()
+        .find(|entry| entry.gets(Item::StoneScythe) && entry.transfer_for(site).is_some())
+        .expect("the actual advanced-bench recipe");
+    assert!(rule.transfer_for(CraftingStation::Player).is_none());
+    let work = |action| SurvivalAction::Inventory {
+        station: site,
+        action,
+    };
+    let take_result = work(SlotAction::Quick(InventorySlot::Result));
+    action(
+        &mut game,
+        work(SlotAction::FillRecipe(rule.transfer_for(site).unwrap())),
+        "",
+    );
+    action(&mut game, take_result, "Workbench order started");
+    advance(&mut game, 80);
+    aim_at(&mut game, station.0);
+    action(&mut game, take_result, "Workbench output taken");
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_scythe_harvest,
+        None
+    );
+
+    let slot = slot(&game, Item::StoneScythe);
+    let durability = |game: &Game| {
+        game.survival().unwrap().inventory().slots()[slot]
+            .unwrap()
+            .remaining_durability()
+            .unwrap()
+    };
+    let full = durability(&game);
+    aim_at(&mut game, center.0);
+    action(
+        &mut game,
+        SurvivalAction::MineTarget {
+            slot,
+            position: center,
+            state: RIPE_CROP,
+        },
+        "Block mined - move close to pick up",
+    );
+    assert_eq!(durability(&game), full - 2);
+    for (at, _, _, old) in plants {
+        let expected = if [center, neighbor].contains(&at) {
+            CROP
+        } else {
+            old
+        };
+        assert_eq!(
+            game.world().block(at),
+            Some(expected),
+            "changed unexpected plot {at:?}"
+        );
+    }
+    let drops = game.survival().unwrap().drops();
+    assert_eq!(drops.len(), 2);
+    assert!(
+        drops
+            .iter()
+            .all(|drop| drop.stack.item == Item::Wheat && drop.stack.count == 1)
+    );
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_scythe_harvest,
+        Some(center)
+    );
+
+    aim_at(&mut game, center.0);
+    action(
+        &mut game,
+        SurvivalAction::MineTarget {
+            slot,
+            position: center,
+            state: CROP,
+        },
+        "附近没有可收的同种成熟作物",
+    );
+    assert_eq!(durability(&game), full - 2);
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let loaded = store.load().unwrap().unwrap();
+    let save = serde_json::to_value(loaded.snapshot().survival.unwrap()).unwrap();
+    for (index, expected) in [(0, wheat), (1, selected)] {
+        assert_eq!(save["crops"][index]["line"], json!(expected));
+        assert_eq!(save["crops"][index]["age"], json!(0));
+    }
+    assert_eq!(durability(&loaded), full - 2);
+    assert_eq!(
+        loaded
+            .survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_scythe_harvest,
+        Some(center)
+    );
+}
+
+#[test]
 fn cotton_ginning_reopens_mid_order_and_replants_the_same_line() {
     use engine_core::{
         CropKind, SeedLine,

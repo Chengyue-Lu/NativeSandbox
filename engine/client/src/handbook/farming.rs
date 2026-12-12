@@ -37,6 +37,7 @@ enum Proof {
     Pending,
     Guidance,
     Harvest,
+    Scythe,
     Sow,
     Stock,
     Bench,
@@ -247,6 +248,7 @@ fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
     match proof {
         Proof::Pending | Proof::Guidance => None,
         Proof::Harvest => Some(progress.first_harvest.is_some()),
+        Proof::Scythe => Some(progress.first_scythe_harvest.is_some()),
         Proof::Sow => Some(progress.first_sown.is_some()),
         Proof::Stock => Some(progress.first_grain_storage.is_some()),
         Proof::Bench => Some(progress.first_advanced_workbench.is_some()),

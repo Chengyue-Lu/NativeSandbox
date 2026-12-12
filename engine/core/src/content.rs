@@ -1367,6 +1367,7 @@ items! {
     WoodenWaterJunction => ("sandbox:wooden_water_junction", Workstation),
     WoodenDamGate => ("sandbox:wooden_dam_gate", Workstation),
     WoodenDamKit => ("sandbox:wooden_dam_kit", Workstation),
+    StoneScythe => ("sandbox:stone_scythe", Tool),
 }
 
 impl Item {
@@ -1573,6 +1574,7 @@ impl Item {
             Self::WoodenWaterJunction => "Wooden water junction",
             Self::WoodenDamGate => "Wooden dam gate",
             Self::WoodenDamKit => "Wooden dam kit",
+            Self::StoneScythe => "Stone scythe",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1796,6 +1798,7 @@ impl Item {
             Self::CrudeStoneTool => Some(24),
             Self::StoneKnife | Self::StoneFishingSpear | Self::StoneChisel => Some(32),
             Self::StoneHammer | Self::ButcherKnife => Some(48),
+            Self::StoneScythe => Some(96),
             Self::FireDrill => Some(8),
             Self::Shears => Some(238),
             Self::StonePick | Self::StoneAxe | Self::StoneShovel | Self::Hoe => Some(131),
@@ -1814,6 +1817,7 @@ impl Item {
                 | Self::StoneKnife
                 | Self::StoneFishingSpear
                 | Self::ButcherKnife
+                | Self::StoneScythe
                 | Self::StoneChisel
                 | Self::StoneHammer
                 | Self::FireDrill

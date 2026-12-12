@@ -235,6 +235,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::StoneAxe, "石斧", ""),
             (Item::StoneShovel, "石锹", ""),
             (Item::Hoe, "石锄", ""),
+            (Item::StoneScythe, "石镰", "镰刀 留茬 收割"),
         ],
     },
     Group {

@@ -120,6 +120,7 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::CoarseFlour,
     Item::Flatbread,
     Item::WaterwheelBuckets,
+    Item::StoneScythe,
     Item::WoodenWheelHub,
     Item::WoodTimberMachine,
     Item::WoodenWaterJunction,

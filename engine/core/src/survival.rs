@@ -285,6 +285,11 @@ impl Crop {
         }
     }
 
+    fn regrow(&mut self) {
+        self.age = 0;
+        self.growth_fraction = CropFraction::default();
+    }
+
     fn advance_growth(&mut self, rate: u16) {
         let progress = self.growth_fraction.growth_fraction + rate;
         let mature = self.line.crop.grow_ticks();
@@ -561,6 +566,8 @@ pub struct StoneAgeProgress {
     pub first_timber_product: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_sprinkler_delivery: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_scythe_harvest: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_irrigation_zones: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3363,6 +3370,14 @@ impl Survival {
         let state = world.block(block).ok_or("No target within reach")?;
         let tool = self.inventory.held(slot);
         let held = tool.map(|stack| stack.item);
+        if self.crafting.is_stone_age()
+            && held == Some(Item::StoneScythe)
+            && is_cultivated_crop(state)
+            && let Some((crop, _)) = crate::crop_stage_for_block(state)
+        {
+            let remaining = tool.and_then(Stack::remaining_durability).unwrap_or(0);
+            return self.reap_crops(slot, remaining, block, crop, world, changed);
+        }
         let blocks = self.mining_block_count(world, block, state, tool)?;
         let mut outcome = "";
         // Starting at the top lets normal mining handle anything supported by the trunk.
@@ -3408,6 +3423,64 @@ impl Survival {
         Ok(if blocks > 1 { "Tree felled" } else { outcome })
     }
 
+    fn reap_crops(
+        &mut self,
+        slot: usize,
+        remaining: u16,
+        center: BlockPosition,
+        kind: CropKind,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        let [x, y, z] = center.0;
+        let mut ripe = Vec::with_capacity(9);
+        for (index, crop) in self.crops.iter().enumerate() {
+            let [px, py, pz] = crop.position.0;
+            let (dx, dz) = (x.abs_diff(px), z.abs_diff(pz));
+            if py == y
+                && dx <= 1
+                && dz <= 1
+                && crop.line.crop == kind
+                && crop.age == kind.grow_ticks()
+                && world.block(crop.position) == Some(crop.state())
+            {
+                ripe.push((dx + dz, crop.position, index));
+            }
+        }
+        // Center first, then nearer neighbors. Low remaining durability limits the actual cut.
+        ripe.sort_unstable();
+        ripe.truncate(usize::from(remaining));
+        if ripe.is_empty() {
+            return Err("附近没有可收的同种成熟作物");
+        }
+        let mut edits = Vec::with_capacity(ripe.len());
+        for (_, at, index) in ripe {
+            let crop = &mut self.crops[index];
+            let degraded = offset(at, -1)
+                .and_then(|soil| world.block(soil))
+                .is_some_and(is_degraded_farmland);
+            let line = crop.line;
+            let produce = cultivated_produce(line, degraded);
+            crop.regrow();
+            edits.push(BlockEdit {
+                position: at,
+                state: crop.state(),
+            });
+            self.observe_harvest(line, produce.count);
+            self.drop_harvest(at, kind.blocks()[3], vec![produce]);
+            self.inventory.wear(slot);
+        }
+        self.rules.apply(world, changed, &edits);
+        self.stone_age_progress
+            .first_harvest
+            .get_or_insert(edits[0].position);
+        self.stone_age_progress
+            .first_scythe_harvest
+            .get_or_insert(edits[0].position);
+        spend_food(&mut self.food, &mut self.saturation, EXHAUSTION_POINT / 200);
+        Ok("Block mined - move close to pick up")
+    }
+
     fn cut_sugar_cane(
         &mut self,
         at: BlockPosition,
@@ -3432,8 +3505,7 @@ impl Survival {
             (crop.line, crop.harvest(is_degraded_farmland(soil)))
         };
         if let Some(crop) = self.crops.iter_mut().find(|crop| crop.position == at) {
-            crop.age = 0;
-            crop.growth_fraction = CropFraction::default();
+            crop.regrow();
         } else {
             self.crops.push(Crop::new(at, line, tick));
         }
@@ -6630,16 +6702,26 @@ fn seed_source_line(stack: Stack) -> Option<SeedLine> {
     }
 }
 
+fn cultivated_produce(line: SeedLine, degraded: bool) -> Stack {
+    let base = if line.crop == CropKind::SugarCane {
+        2
+    } else {
+        1
+    };
+    Stack::crop_produce(line, base + u16::from(line.abundant && !degraded))
+}
+
 fn cultivated_drops(line: SeedLine, ripe: bool, degraded: bool) -> Vec<Stack> {
-    let bonus = u16::from(line.abundant && !degraded);
-    if line.crop == CropKind::SugarCane {
-        return vec![Stack::crop_produce(line, if ripe { 2 + bonus } else { 1 })];
-    }
     if !ripe {
-        return vec![Stack::seeds(line, 1)];
+        let planting_material = if line.crop == CropKind::SugarCane {
+            Stack::crop_produce(line, 1)
+        } else {
+            Stack::seeds(line, 1)
+        };
+        return vec![planting_material];
     }
-    let produce = Stack::crop_produce(line, 1 + bonus);
-    if line.crop == CropKind::Cotton {
+    let produce = cultivated_produce(line, degraded);
+    if matches!(line.crop, CropKind::Cotton | CropKind::SugarCane) {
         vec![produce]
     } else {
         vec![produce, Stack::seeds(line, if degraded { 1 } else { 2 })]
@@ -6978,6 +7060,35 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             },
         );
     }
+    const SCYTHE_NOTE: &str = "持石镰对准作物左键。同层 3×3 内只割所指同种的成熟株。每收一株耗一点耐久，原株保留品系并复长。需要种子时另留几株逐株收。";
+    let mut standard = Vec::new();
+    for crop in CropKind::ALL {
+        let produce = cultivated_produce(SeedLine::standard(crop), false);
+        if produce.count == 1 {
+            standard.push(produce.item);
+        } else {
+            guide(
+                Gathering,
+                "留茬收割",
+                SURVIVAL,
+                vec![
+                    Part::one(Tool, Item::StoneScythe, 1),
+                    Part::one(Product, produce.item, produce.count),
+                ],
+                SCYTHE_NOTE,
+            );
+        }
+    }
+    guide(
+        Gathering,
+        "留茬收割",
+        SURVIVAL,
+        vec![
+            Part::one(Tool, Item::StoneScythe, 1),
+            Part::options(Product, &standard, 1),
+        ],
+        SCYTHE_NOTE,
+    );
     if stone_age {
         guide(
             Processing,

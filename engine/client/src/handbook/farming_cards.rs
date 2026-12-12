@@ -44,11 +44,11 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::Scythe,
                 title: "留茬收一片",
-                condition: "收取范围内成熟的同种作物，原株保留。",
-                steps: "持石镰扫过一片成熟田。检查原株和品系是否保留，然后等它复长。需要种子时可留几株手收。",
+                condition: "用石镰实际割到至少一株成熟作物。",
+                steps: "手持石镰对准作物左键，割同层 3×3 内的同种成熟株。原株保留品系并复长；留种时逐株手收。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::Wheat, Item::Seeds],
+                proof: Proof::Scythe,
+                items: &[Item::StoneScythe, Item::Wheat, Item::Seeds],
             },
             Card {
                 id: NodeId::Bundle,

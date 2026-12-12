@@ -151,6 +151,7 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::DryGrass, "dry_grass", [0; 3]),
     (Item::CrudeStoneTool, "crude_stone_tool", [0; 3]),
     (Item::StoneKnife, "stone_knife", [0; 3]),
+    (Item::StoneScythe, "stone_scythe", [88, 86, 80]),
     (Item::WoodenWheelHub, "wooden_wheel_hub", [117, 80, 47]),
     (Item::WoodenDamKit, "wooden_dam_kit", [133, 102, 67]),
     (Item::ButcherKnife, "butcher_knife", [164, 164, 154]),
