@@ -340,6 +340,8 @@ cargo run --release --locked -p p0-lab -- benchmark
 
 ### 新世界启动与地形基准
 
+[冷启动与运行性能联合验收](docs/performance-integration.md)记录了主线对照、深河床预览、跨后端回放与复核命令。
+
 固定种子和半径的 Release 基准记录首次可游玩、完整预生成、地形指纹、后台帧时间与资源峰值。 [性能审计与复现](docs/worldgen-performance.md)
 
 ### 天光、方块光与太阳能查询

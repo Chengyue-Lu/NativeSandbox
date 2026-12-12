@@ -1,0 +1,657 @@
+{
+  "main": "1895f38",
+  "cold_branch": "06365fa",
+  "runtime_branch": "d4bea3e",
+  "tested": "2026-12-13",
+  "release_tests_passed": 617,
+  "hardware": {
+    "ram_bytes": 34021433344,
+    "os": {
+      "Caption": "Microsoft Windows 11 专业工作站版",
+      "Version": "10.0.26300",
+      "BuildNumber": "26300"
+    },
+    "gpu": [
+      {
+        "Name": "NVIDIA GeForce RTX 5060 Laptop GPU",
+        "DriverVersion": "32.0.16.1656"
+      }
+    ],
+    "cpu": [
+      {
+        "Name": "Intel(R) Core(TM) Ultra 7 255H",
+        "NumberOfCores": 16,
+        "NumberOfLogicalProcessors": 16
+      }
+    ]
+  },
+  "rustc": "rustc 1.96.1 (31fca3adb 2026-06-26)\nbinary: rustc\ncommit-hash: 31fca3adb283cc9dfd56b49cdee9a96eb9c96ffd\ncommit-date: 2026-06-26\nhost: x86_64-pc-windows-msvc\nrelease: 1.96.1\nLLVM version: 22.1.2",
+  "resource_pack_26_3_sha256": "4508d006323f24fa02876310c192d739af56516eb259000ac50f0909a68c9a2d",
+  "terrain": {
+    "reference": "4 workers forward",
+    "integrated": "1 and 8 workers forward and reverse",
+    "matched": 16,
+    "seed": 1122,
+    "by_radius": {
+      "128": {
+        "columns": 289,
+        "sections": 750,
+        "fingerprint": "c4fa09699e536485"
+      },
+      "256": {
+        "columns": 1089,
+        "sections": 2796,
+        "fingerprint": "cd034bdfda26ec66"
+      },
+      "512": {
+        "columns": 4225,
+        "sections": 10706,
+        "fingerprint": "261427647d73f5e2"
+      },
+      "1024": {
+        "columns": 16641,
+        "sections": 42370,
+        "fingerprint": "653d6c0d41dab5a0"
+      }
+    }
+  },
+  "cold_default": [
+    {
+      "run": "client-rdefault-1",
+      "initial_sections": 90,
+      "entry_sections": 197,
+      "prepared_columns_including_halo": 4225,
+      "playable_ms": 874.4023,
+      "complete_ms": 5718.2096,
+      "background_frames": {
+        "count": 284,
+        "p50_ms": 17.02,
+        "p95_ms": 18.536,
+        "p99_ms": 20.94,
+        "p100_ms": 25.349
+      },
+      "steady_frames": {
+        "count": 178,
+        "p50_ms": 17.0,
+        "p95_ms": 17.897,
+        "p99_ms": 18.762,
+        "p100_ms": 19.078
+      },
+      "peak_working_set_bytes": 961052672,
+      "peak_commit_bytes": 1395851264,
+      "peak_gpu_local_bytes": 485011456
+    },
+    {
+      "run": "client-rdefault-2",
+      "initial_sections": 90,
+      "entry_sections": 197,
+      "prepared_columns_including_halo": 4225,
+      "playable_ms": 818.5803999999999,
+      "complete_ms": 5547.506,
+      "background_frames": {
+        "count": 278,
+        "p50_ms": 17.035,
+        "p95_ms": 18.447,
+        "p99_ms": 19.164,
+        "p100_ms": 22.475
+      },
+      "steady_frames": {
+        "count": 178,
+        "p50_ms": 16.951,
+        "p95_ms": 17.799,
+        "p99_ms": 18.503,
+        "p100_ms": 18.572
+      },
+      "peak_working_set_bytes": 960876544,
+      "peak_commit_bytes": 1395798016,
+      "peak_gpu_local_bytes": 485011456
+    },
+    {
+      "run": "client-rdefault-3",
+      "initial_sections": 90,
+      "entry_sections": 197,
+      "prepared_columns_including_halo": 4225,
+      "playable_ms": 872.5282,
+      "complete_ms": 5633.3935,
+      "background_frames": {
+        "count": 280,
+        "p50_ms": 16.961,
+        "p95_ms": 18.296,
+        "p99_ms": 19.413,
+        "p100_ms": 22.755
+      },
+      "steady_frames": {
+        "count": 178,
+        "p50_ms": 16.956,
+        "p95_ms": 17.801,
+        "p99_ms": 18.084,
+        "p100_ms": 18.374
+      },
+      "peak_working_set_bytes": 965787648,
+      "peak_commit_bytes": 1401032704,
+      "peak_gpu_local_bytes": 485011456
+    }
+  ],
+  "cold_save": {
+    "tick": 0,
+    "sections": 90,
+    "sha256": "51b56b2d9a1626d92c3ad58b975ab031a33f137e23ad8a6b9f057325ecd8e076"
+  },
+  "frame_checks": {
+    "construction": {
+      "radius_sections": 12,
+      "size": [
+        1855,
+        1190
+      ],
+      "matched_sha256": "1dfa139fd8ef3b0a8302baa8f0e296bb9aa6a9ea26a1222325b35b5796dbf697"
+    },
+    "natural": {
+      "radius_sections": 4,
+      "size": [
+        1855,
+        1190
+      ],
+      "matched_sha256": "cb1362646d27babf6772b12263cbb8d813a1b58319f4221ff19ea44523136431"
+    }
+  },
+  "matched_replays": {
+    "natural": {
+      "radius_sections": 6,
+      "tick": 400,
+      "sections": 256,
+      "sha256": "06d4855a7d00605e94cf70242eabc0fff4b671a279e854959d43bd617b909b20"
+    },
+    "edits": {
+      "radius_sections": 12,
+      "tick": 400,
+      "sections": 5244,
+      "sha256": "dfc5000647f19ad0358ab92a610ede3a9077cf7a3de63129c94af42ec9677272"
+    }
+  },
+  "client_runs": [
+    {
+      "case": "construction",
+      "group": "runtime",
+      "mode": "capped",
+      "backend": "dx12",
+      "size": [
+        1600,
+        1000
+      ],
+      "warmup_s": 15,
+      "sample_s": 15,
+      "view": 12,
+      "preparation": 12,
+      "fps": 116.13000427321084,
+      "fps_1pct_low": 103.45243774174824,
+      "fps_0_1pct_low": 91.77258752810536,
+      "frame_interval_us": {
+        "p50": 8598,
+        "p95": 9081,
+        "p99": 9306,
+        "p99.9": 10747,
+        "mean": 8601.712399540758,
+        "max": 11046
+      },
+      "frames": 1742,
+      "gpu_observations": 1742,
+      "observed_tps": 19.999426683101753,
+      "tick_us": {
+        "p50": 11,
+        "p95": 18,
+        "p99": 27,
+        "p99.9": 132,
+        "mean": 13.173333333333334,
+        "max": 132
+      },
+      "blended_frames": 1742,
+      "blended_frames_without_upload": 1742,
+      "mesh_worker_totals": {
+        "mesh_jobs_completed": 0,
+        "mesh_queue_work_us": 0,
+        "mesh_build_work_us": 0,
+        "mesh_light_work_us": 0,
+        "mesh_result_wait_us": 0
+      },
+      "memory_peak_bytes": {
+        "working_set": 768552960,
+        "private_commit": 933892096,
+        "wddm_local_usage": 200904704
+      },
+      "reopened": {
+        "sections": 60,
+        "streaming": false,
+        "tick": 600
+      },
+      "gpu_pass_us": {
+        "p50": 195.488,
+        "p95": 205.248,
+        "p99": 544.064,
+        "p99.9": 889.984,
+        "mean": 203.10326521239952,
+        "max": 1364.736
+      }
+    },
+    {
+      "case": "natural",
+      "group": "runtime",
+      "mode": "capped",
+      "backend": "dx12",
+      "size": [
+        1600,
+        1000
+      ],
+      "warmup_s": 15,
+      "sample_s": 15,
+      "view": 12,
+      "preparation": 12,
+      "fps": 115.50696694301247,
+      "fps_1pct_low": 97.68539874637071,
+      "fps_0_1pct_low": 82.98066550493735,
+      "frame_interval_us": {
+        "p50": 8635,
+        "p95": 9274,
+        "p99": 9650,
+        "p99.9": 11733,
+        "mean": 8652.242931332949,
+        "max": 12369
+      },
+      "frames": 1733,
+      "gpu_observations": 1733,
+      "observed_tps": 19.995435708542264,
+      "tick_us": {
+        "p50": 65,
+        "p95": 139,
+        "p99": 232,
+        "p99.9": 291,
+        "mean": 77.25666666666666,
+        "max": 291
+      },
+      "blended_frames": 1733,
+      "blended_frames_without_upload": 1733,
+      "mesh_worker_totals": {
+        "mesh_jobs_completed": 0,
+        "mesh_queue_work_us": 0,
+        "mesh_build_work_us": 0,
+        "mesh_light_work_us": 0,
+        "mesh_result_wait_us": 0
+      },
+      "memory_peak_bytes": {
+        "working_set": 857665536,
+        "private_commit": 1284796416,
+        "wddm_local_usage": 469344256
+      },
+      "reopened": {
+        "sections": 250,
+        "streaming": true,
+        "tick": 600
+      },
+      "gpu_pass_us": {
+        "p50": 227.936,
+        "p95": 246.464,
+        "p99": 599.264,
+        "p99.9": 867.584,
+        "mean": 240.6005216387767,
+        "max": 867.872
+      }
+    },
+    {
+      "case": "edits",
+      "group": "runtime",
+      "mode": "capped",
+      "backend": "dx12",
+      "size": [
+        1600,
+        1000
+      ],
+      "warmup_s": 15,
+      "sample_s": 15,
+      "view": 16,
+      "preparation": 32,
+      "fps": 115.30241691194534,
+      "fps_1pct_low": 78.21496078388772,
+      "fps_0_1pct_low": 33.08574169961455,
+      "frame_interval_us": {
+        "p50": 8630,
+        "p95": 9445,
+        "p99": 10000,
+        "p99.9": 15565,
+        "mean": 8664.228323699423,
+        "max": 44884
+      },
+      "frames": 1730,
+      "gpu_observations": 1730,
+      "observed_tps": 19.994638770857573,
+      "tick_us": {
+        "p50": 215,
+        "p95": 508,
+        "p99": 671,
+        "p99.9": 871,
+        "mean": 241.94333333333333,
+        "max": 871
+      },
+      "blended_frames": 628,
+      "blended_frames_without_upload": 28,
+      "mesh_worker_totals": {
+        "mesh_jobs_completed": 3322,
+        "mesh_queue_work_us": 89733,
+        "mesh_build_work_us": 2290903,
+        "mesh_light_work_us": 1557539,
+        "mesh_result_wait_us": 25323332
+      },
+      "memory_peak_bytes": {
+        "working_set": 888295424,
+        "private_commit": 1568559104,
+        "wddm_local_usage": 1006219264
+      },
+      "reopened": {
+        "sections": 5244,
+        "streaming": false,
+        "tick": 600
+      },
+      "ore": 30748,
+      "iron": 1252,
+      "gpu_pass_us": {
+        "p50": 216.224,
+        "p95": 263.168,
+        "p99": 535.904,
+        "p99.9": 786.368,
+        "mean": 232.05090404624278,
+        "max": 801.056
+      }
+    },
+    {
+      "case": "signals",
+      "group": "runtime",
+      "mode": "capped",
+      "backend": "dx12",
+      "size": [
+        1600,
+        1000
+      ],
+      "warmup_s": 15,
+      "sample_s": 15,
+      "view": 8,
+      "preparation": 8,
+      "fps": 114.2099271748462,
+      "fps_1pct_low": 83.93643214205775,
+      "fps_0_1pct_low": 76.81081496274676,
+      "frame_interval_us": {
+        "p50": 8654,
+        "p95": 9775,
+        "p99": 11223,
+        "p99.9": 12879,
+        "mean": 8745.896149358226,
+        "max": 13159
+      },
+      "frames": 1714,
+      "gpu_observations": 1714,
+      "observed_tps": 19.99006893375371,
+      "tick_us": {
+        "p50": 28,
+        "p95": 202,
+        "p99": 341,
+        "p99.9": 2533,
+        "mean": 63.78,
+        "max": 2533
+      },
+      "blended_frames": 0,
+      "blended_frames_without_upload": 0,
+      "mesh_worker_totals": {
+        "mesh_jobs_completed": 480,
+        "mesh_queue_work_us": 14760,
+        "mesh_build_work_us": 319343,
+        "mesh_light_work_us": 180868,
+        "mesh_result_wait_us": 3816904
+      },
+      "memory_peak_bytes": {
+        "working_set": 795705344,
+        "private_commit": 954195968,
+        "wddm_local_usage": 200904704
+      },
+      "reopened": {
+        "sections": 60,
+        "streaming": false,
+        "tick": 600
+      },
+      "signals": {
+        "signal_switch_on": 256,
+        "powered_wires": 3072,
+        "actuator_on": 256
+      },
+      "gpu_pass_us": {
+        "p50": 112.832,
+        "p95": 121.376,
+        "p99": 335.008,
+        "p99.9": 665.344,
+        "mean": 121.58287981330223,
+        "max": 672.576
+      }
+    },
+    {
+      "case": "construction-motion",
+      "group": "unlimited",
+      "mode": "uncapped",
+      "backend": "dx12",
+      "size": [
+        1600,
+        1000
+      ],
+      "warmup_s": 15,
+      "sample_s": 10,
+      "view": 12,
+      "preparation": 12,
+      "fps": 796.1277116037863,
+      "fps_1pct_low": 416.1226729639898,
+      "fps_0_1pct_low": 306.8425897514575,
+      "frame_interval_us": {
+        "p50": 1217,
+        "p95": 1816,
+        "p99": 2134,
+        "p99.9": 2757,
+        "mean": 1255.553127354936,
+        "max": 3770
+      },
+      "frames": 7962,
+      "gpu_observations": 7961,
+      "observed_tps": 19.998184164877827,
+      "tick_us": {
+        "p50": 12,
+        "p95": 21,
+        "p99": 28,
+        "p99.9": 44,
+        "mean": 12.23,
+        "max": 44
+      },
+      "blended_frames": 7962,
+      "blended_frames_without_upload": 0,
+      "mesh_worker_totals": {
+        "mesh_jobs_completed": 0,
+        "mesh_queue_work_us": 0,
+        "mesh_build_work_us": 0,
+        "mesh_light_work_us": 0,
+        "mesh_result_wait_us": 0
+      },
+      "memory_peak_bytes": {
+        "working_set": 773914624,
+        "private_commit": 936439808,
+        "wddm_local_usage": 207474688
+      },
+      "reopened": {
+        "sections": 60,
+        "streaming": false,
+        "tick": 500
+      },
+      "gpu_pass_us": {
+        "p50": 147.168,
+        "p95": 173.056,
+        "p99": 328.8,
+        "p99.9": 738.048,
+        "mean": 154.10023464388897,
+        "max": 1825.6
+      }
+    },
+    {
+      "case": "construction",
+      "group": "vulkan",
+      "mode": "capped",
+      "backend": "vulkan",
+      "size": [
+        1600,
+        1000
+      ],
+      "warmup_s": 15,
+      "sample_s": 5,
+      "view": 12,
+      "preparation": 12,
+      "fps": 116.1946782837346,
+      "fps_1pct_low": 103.01490282260833,
+      "fps_0_1pct_low": 94.2684766214178,
+      "frame_interval_us": {
+        "p50": 8575,
+        "p95": 9018,
+        "p99": 9375,
+        "p99.9": 10608,
+        "mean": 8593.73321858864,
+        "max": 10608
+      },
+      "frames": 581,
+      "gpu_observations": 581,
+      "observed_tps": 19.99908404195088,
+      "tick_us": {
+        "p50": 15,
+        "p95": 20,
+        "p99": 28,
+        "p99.9": 50,
+        "mean": 14.65,
+        "max": 50
+      },
+      "blended_frames": 581,
+      "blended_frames_without_upload": 581,
+      "mesh_worker_totals": {
+        "mesh_jobs_completed": 0,
+        "mesh_queue_work_us": 0,
+        "mesh_build_work_us": 0,
+        "mesh_light_work_us": 0,
+        "mesh_result_wait_us": 0
+      },
+      "memory_peak_bytes": {
+        "working_set": 327020544,
+        "private_commit": 549052416,
+        "wddm_local_usage": 275734528
+      },
+      "reopened": {
+        "sections": 60,
+        "streaming": false,
+        "tick": 400
+      },
+      "gpu_pass_us": {
+        "p50": 180.032,
+        "p95": 183.552,
+        "p99": 572.672,
+        "p99.9": 1760.992,
+        "mean": 188.96115662650604,
+        "max": 1760.992
+      }
+    },
+    {
+      "case": "edits",
+      "group": "alloc",
+      "mode": "capped",
+      "backend": "dx12",
+      "size": [
+        1600,
+        1000
+      ],
+      "warmup_s": 15,
+      "sample_s": 5,
+      "view": 16,
+      "preparation": 32,
+      "fps": 115.75453161997967,
+      "fps_1pct_low": 96.11841789084151,
+      "fps_0_1pct_low": 77.86342754808067,
+      "frame_interval_us": {
+        "p50": 8589,
+        "p95": 9347,
+        "p99": 9807,
+        "p99.9": 12843,
+        "mean": 8621.067357512953,
+        "max": 12843
+      },
+      "frames": 579,
+      "gpu_observations": 0,
+      "observed_tps": 19.99214708462516,
+      "tick_us": {
+        "p50": 97,
+        "p95": 469,
+        "p99": 550,
+        "p99.9": 663,
+        "mean": 145.4,
+        "max": 663
+      },
+      "blended_frames": 63,
+      "blended_frames_without_upload": 0,
+      "mesh_worker_totals": {
+        "mesh_jobs_completed": 1158,
+        "mesh_queue_work_us": 27652,
+        "mesh_build_work_us": 758372,
+        "mesh_light_work_us": 495425,
+        "mesh_result_wait_us": 8850656
+      },
+      "memory_peak_bytes": {
+        "working_set": 825425920,
+        "private_commit": 1362501632,
+        "wddm_local_usage": 737914880
+      },
+      "rust_allocator_sample": {
+        "wall_s": 5.000824,
+        "allocations": 122657,
+        "reallocations": 103528,
+        "deallocations": 116498,
+        "allocated_bytes": 1637681281,
+        "deallocated_bytes": 1631831393,
+        "allocations_per_s": 24527.357891419495,
+        "allocated_bytes_per_s": 327482287.1190828
+      },
+      "reopened": {
+        "sections": 5244,
+        "streaming": false,
+        "tick": 400
+      },
+      "ore": 31248,
+      "iron": 752,
+      "gpu_pass_us": null
+    }
+  ],
+  "ecology_replay": {
+    "initial_assertion_both": "Clear instead of Snow",
+    "sample_interval_ticks": 12000,
+    "matched_databases": 27,
+    "reports_match": true,
+    "winter": {
+      "feet": [
+        80.5,
+        31.0,
+        0.5
+      ],
+      "name": "season_winter",
+      "snow": 314,
+      "tick": 614880,
+      "weather": {
+        "cloud_cover": 1.0,
+        "kind": "snow",
+        "season": "winter",
+        "thunder": false
+      }
+    },
+    "spring_melt": {
+      "after": 43,
+      "before": 314
+    },
+    "final_tick": 783806,
+    "probe_revision": "4420b61"
+  },
+  "engine_revision": "78d0522c68c9516a37adc5f25fdbf20b12268084",
+  "release_test_revision": "4420b61"
+}

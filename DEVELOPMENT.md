@@ -45,6 +45,8 @@ pwsh -NoProfile -File ./tools/publish-playtest.ps1
 
 ## 画面和性能
 
+合并性能专项时，按[联合验收记录](docs/performance-integration.md)核对默认入场、地表指纹、网格上传、画面与存档回放。
+
 把状态验证交给自动测试、存档或 `control` 的读回。画面比较使用相同场景、机位、窗口和资源。固定画面走引擎截图入口，动态场景走 [回放录制](tools/visual-reference/record.py)，FPS、MSPT 和队列数据走 [压测脚本](tools/pressure/run.py)。
 
 ```powershell

@@ -1,24 +1,26 @@
 # 游戏运行性能审计与优化
 
-本轮从主线 `ad25f78b31fcef53d38523d6461c1e899a1fe9ff` 开始。审计覆盖进入世界后的运行链路和调用方。结合[现有性能验收记录](../README.md#256512-方块与-4-gib-压测)，检查了客户端、权威模拟、SQLite 存储、锁定依赖和压力脚本。世界生成在本专项的测量范围是主线程占用及其与网格、模拟、绘制的资源竞争。
+独立专项从主线 `ad25f78b31fcef53d38523d6461c1e899a1fe9ff` 开始。审计覆盖进入世界后的运行链路和调用方。结合[现有性能验收记录](../README.md#256512-方块与-4-gib-压测)，检查了客户端、权威模拟、SQLite 存储、锁定依赖和压力脚本。世界生成在本专项的测量范围是主线程占用及其与网格、模拟、绘制的资源竞争。
+
+以下代码入口已对齐联合分支，文末的独立 A/B 数据保留原始版本与场景。主开发核对使用[冷启动与运行性能联合验收](performance-integration.md)。
 
 ## 代码审计
 
 | 范围 | 已核对的实现和开销 |
 | --- | --- |
 | 图形 API 和 GPU | `Renderer::with_backend` 在 Windows 使用 wgpu 29.0.1 的 DX12 或 Vulkan。世界和第一人称模型使用独立深度处理，界面复用现有管线。常规设备请求使用基线功能，压测可以单独请求时间戳。 [设备和表面](../engine/client/src/render.rs#L316) |
-| 静态网格 | 主线程捕获分段、邻域、天空列和工位外观，后台构建并在主线程上传。普通时两份在途，入场时每个 worker 可有两份在途。脏分段用待处理集合合并，接收时按分段和材质版本淘汰旧结果。已开始的过期构建会完成。 [MeshWorker::poll](../engine/client/src/mesh.rs#L648) |
-| 面生成与光照 | 客户端用 block-mesh 生成单位面，另处理特殊形状。每顶点 32 字节，光照打包为位字段。网格任务做邻域光照传播。面剔除覆盖标准方块及叶片、玻璃、流体和部分高度方块。 [网格构建](../engine/client/src/mesh.rs#L917) |
+| 静态网格 | 主线程捕获分段、邻域、天空列和工位外观，后台构建并在主线程上传。流式世界最多每个网格线程三份在途任务。非流式场景在正常运行时最多两份。脏分段用待处理集合合并，接收时按分段和材质版本淘汰旧结果。已开始的过期构建会完成。 [MeshWorker::poll](../engine/client/src/mesh.rs#L921) |
+| 面生成与光照 | 客户端用 block-mesh 生成单位面，另处理特殊形状。每顶点 32 字节，光照打包为位字段。网格任务做邻域光照传播。面剔除覆盖标准方块及叶片、玻璃、流体和部分高度方块。 [网格构建](../engine/client/src/mesh.rs#L1264) |
 | 可见性和提交 | 按水平范围、距离和视锥取分段，实心分段各自绑定并绘制，分段离开区域后按宽限期淘汰。旧透明路径每帧重排并上传顶点，静止画面也会产生相同工作。 [Renderer::draw_frame](../engine/client/src/render.rs#L1065) |
-| 动态对象 | 掉落物、箱盖、天气和蒸汽已实例化。箱体和部分附件由分段烘焙。牲畜部件由 CPU 生成实例，水轮、风箱、木车和人物的部件顶点走动态缓冲。箱盖每帧全体扫描后按视锥筛选。 [动物实例](../engine/client/src/mesh.rs#L2718) · [水轮](../engine/client/src/mesh.rs#L4170) |
-| 世界状态和线程 | 窗口线程推进常态 50 ms 的权威 Tick，并在同一线程准备画面。输入、Tick 提交与保存由它持有。网格任务接收捕获的副本，经有界队列分派，接收端用一个互斥锁共享。后台网格构建无需访问世界写锁。 [App::update](../engine/client/src/main.rs#L1745) · [MeshWorker::new](../engine/client/src/mesh.rs#L229) |
-| 流式与任务预算 | Tick 补载权威页，画面线程准备预览页、天空列、网格输入及 GPU 上传。网格优先级参考距离、相机高度和朝向，生成、网格、上传、存档和重载各自使用运行上限。 [权威页](../engine/core/src/game.rs#L348) · [预览页](../engine/client/src/mesh.rs#L514) |
-| 数据布局 | 世界按分段坐标索引页面。分段放 4,096 个连续 u32 状态，流体和果点另存。每份网格任务复制带光照邻域的数据及模型输入。 [World](../engine/core/src/simulation.rs#L199) · [DenseSection](../engine/core/src/voxel.rs#L78) · [capture_cells](../engine/client/src/mesh.rs#L821) |
+| 动态对象 | 掉落物、箱盖、天气和蒸汽已实例化。箱体和部分附件由分段烘焙。牲畜部件由 CPU 生成实例，水轮、风箱、木车和人物的部件顶点走动态缓冲。箱盖每帧全体扫描后按视锥筛选。 [动物实例](../engine/client/src/mesh.rs#L3112) · [水轮](../engine/client/src/mesh.rs#L4571) |
+| 世界状态和线程 | 窗口线程推进常态 50 ms 的权威 Tick，并在同一线程准备画面。输入、Tick 提交与保存由它持有。网格任务接收捕获的副本，经有界队列分派，接收端用一个互斥锁共享。后台网格构建无需访问世界写锁。 [App::update](../engine/client/src/main.rs#L1885) · [MeshWorker::new](../engine/client/src/mesh.rs#L305) |
+| 流式与任务预算 | Tick 补载权威页。后台线程按列生成地表，画面线程准备邻页缺口、天空列、网格输入及 GPU 上传。预览优先近处，网格按距离、高度和朝向排序。进入游戏后每帧派工目标为 3 ms，存档和重载仍同步。 [权威页](../engine/core/src/game.rs#L419) · [预览页](../engine/client/src/mesh.rs#L622) |
+| 数据布局 | 世界按分段坐标索引页面。空页共享只读数据，分配后的分段放 4,096 个连续 u32 状态，流体和果点另存。每份网格任务复制带光照邻域的数据及模型输入。 [World](../engine/core/src/simulation.rs#L199) · [DenseSection](../engine/core/src/voxel.rs#L80) · [capture_cells](../engine/client/src/mesh.rs#L1163) |
 | 工业与物流 | 熔炉已有运行队列。物流通过按位置索引的端口、有序漏斗访问和冷却期，仍逐项判断漏斗能否传输。水工工位按周期汇集工单和树苗请求、批量结算实际水量。 [库存接口](../engine/core/src/inventory_port.rs#L321) · [水工结算](../engine/core/src/farmstead/irrigation.rs#L265) |
-| 规则与实体 | 普通流体、火和信号有按到期和脏状态处理的路径，有限流体有单独队列。农业、畜牧和工位各用自己的状态和时间，动物有局部活动与接触检查。统一高密度实体 broad phase 属于后续采样。 [世界规则](../engine/core/src/survival.rs#L9263) · [工位和生物](../engine/core/src/survival.rs#L9568) |
-| 地图和界面 | 小地图和大地图有增量缓存，图鉴按状态同步，字形复用图集，HUD 走统一顶点批。物品目录已按可见行生成格子，筛选与分组行仍从当前目录建立。 [小地图](../engine/client/src/cartography.rs#L630) · [图鉴](../engine/client/src/lookup.rs#L104) · [目录可见行](../engine/client/src/catalog.rs#L410) |
-| 保存与重载 | 保存调用同步建快照、编码和提交带修订号检查的 SQLite 事务。数据库可跳过相同分段的写入，扫描和编码仍发生。重载在窗口线程读取、解析、应用图集，再刷新网格的资源版本。 [保存事务](../engine/store/src/lib.rs#L402) · [资源重载](../engine/client/src/main.rs#L3866) |
-| 首方功能开关 | 中继器在进入遍历前检查开关，关闭时 `use_relay` 拒绝专项交互，方块与计数照常保存。其他功能各自持有规则和状态。 [Tick](../engine/core/src/game.rs#L987) · [交互](../engine/core/src/game.rs#L1450) |
+| 规则与实体 | 普通流体、火和信号有按到期和脏状态处理的路径，有限流体有单独队列。农业、畜牧和工位各用自己的状态和时间，动物有局部活动与接触检查。统一高密度实体 broad phase 属于后续采样。 [世界规则](../engine/core/src/survival.rs#L9333) · [工位和生物](../engine/core/src/survival.rs#L9638) |
+| 地图和界面 | 小地图和大地图有增量缓存，图鉴按状态同步，字形复用图集，HUD 走统一顶点批。物品目录已按可见行生成格子，筛选与分组行仍从当前目录建立。 [小地图](../engine/client/src/cartography.rs#L651) · [图鉴](../engine/client/src/lookup.rs#L121) · [目录可见行](../engine/client/src/catalog.rs#L424) |
+| 保存与重载 | 保存调用同步建快照、编码和提交带修订号检查的 SQLite 事务。数据库可跳过相同分段的写入，扫描和编码仍发生。重载在窗口线程读取、解析、应用图集，再刷新网格的资源版本。 [保存事务](../engine/store/src/lib.rs#L402) · [资源重载](../engine/client/src/main.rs#L4165) |
+| 首方功能开关 | 中继器在进入遍历前检查开关，关闭时 `use_relay` 拒绝专项交互，方块与计数照常保存。其他功能各自持有规则和状态。 [Tick](../engine/core/src/game.rs#L1080) · [交互](../engine/core/src/game.rs#L1552) |
 | Release | Workspace 固定 Rust 1.96.1 和锁定依赖。未定义局部 Release profile，使用 Cargo 默认设置。本轮构建读取工作室共用资产，DX12 和 Vulkan 来自同一个可执行文件。 [Cargo.toml](../Cargo.toml) |
 
 ## 优化技术覆盖矩阵
@@ -50,7 +52,7 @@
 
 **透明几何。** 透明分段持有上传版本。可见的透明分段或版本变化时重建合并顶点缓冲。相机位置或朝向变化时，按原深度公式计算索引。同深度保持原分段与面顺序。几何、版本、可见集合和相机稳定时直接复用两个缓冲。每面使用六个 u32 索引，原透明批次每面上传六个 32 字节顶点。缓存增加了索引缓冲和 CPU 辅助数组。 [BlendedBatch](../engine/client/src/render.rs#L89)
 
-**光照。** 预计算注册方块的静态发光级、遮光损耗和下表面阻光标志。燃烧熔炉仍由各网格 job 的状态决定发光。传播队列、衰减和跨区块采样继续走现有代码。单个 job 的光照工作量下降，整帧结果还取决于主线程、交换链和队列。 [lighting::propagate](../engine/core/src/lighting.rs#L258)
+**光照。** 预计算注册方块的静态发光级、遮光损耗和下表面阻光标志。燃烧熔炉仍由各网格 job 的状态决定发光。传播队列、衰减和跨区块采样继续走现有代码。单个 job 的光照工作量下降，整帧结果还取决于主线程、交换链和队列。 [lighting::propagate](../engine/core/src/lighting.rs#L276)
 
 ## 可重复基准
 
@@ -60,7 +62,7 @@ python -X utf8 tools/pressure/runtime.py artifacts/runs/runtime-perf-local --cas
 python -X utf8 tools/pressure/runtime.py artifacts/runs/runtime-perf-all --case all --mode capped --trials 1
 ```
 
-对照运行传入 `--before <参考引擎.exe> --after <候选引擎.exe>` 及对应的 `--before-revision`、`--after-revision`。参考提交 `4f26119` 带同一采集协议，渲染和光照沿用优化前实现。每场只生成一次夹具，各轮从它复制。结束后调用 Rust 加载器重开，A/B 对照世界元数据和存档分段。夹具、采样参数和版本存入 `manifest.json`。原始 CSV、JSON、PNG 和 SQLite 位于附带 worktree 的 `artifacts/runs/`。[逐轮数据汇总](runtime-performance-results.json)随分支保存。
+对照运行传入 `--before <参考引擎.exe> --after <候选引擎.exe>` 及对应的 `--before-revision`、`--after-revision`。参考提交 `4f26119` 带同一采集协议，渲染和光照沿用优化前实现。每场只生成一次夹具，各轮从它复制。结束后调用 Rust 加载器重开，A/B 对照世界元数据和存档分段。夹具、采样参数和版本存入 `manifest.json`。原始 CSV、JSON、PNG 和 SQLite 位于独立分支 `codex/runtime-performance` 工作区的 `artifacts/runs/`。[逐轮数据汇总](runtime-performance-results.json)随分支保存。
 
 默认每轮为 15 秒预热、60 秒采样和三次独立试次。限帧用 120 FPS 配 FIFO。不限帧用 Immediate 和 0 软件限帧。默认 1600×1000，使用本地 26.3 资料、平滑光照和固定 Tick 路线。采样覆盖实际窗口运行，入场等待和末尾保存另计。客户端沿用现有回放模式的固定输入和音乐进度抑制。
 
@@ -95,7 +97,7 @@ python -X utf8 tools/pressure/runtime.py artifacts/runs/runtime-perf-all --case 
 
 ### DX12 三轮玻璃建筑对照
 
-2026-12-13，Core Ultra 7 255H（16 逻辑处理器）、RTX 5060 Laptop GPU（驱动 32.0.16.1656）、约 31.7 GiB 系统内存、Windows 11 Build 26300、平衡电源计划。参考 `4f26119`，候选 `b7d9025`。两者使用相同 Release 工具链、1600×1000、26.3 包、平滑光照、192 格画面和准备半径、相同夹具和静止相机。每个模式先预热 15 秒，再测 60 秒，前后各三轮。表内为各轮指标的中位数。 [测试清单](../artifacts/runs/runtime-construction-ab/manifest.json) · [逐轮索引](../artifacts/runs/runtime-construction-ab/runs.json)
+2026-12-13，Core Ultra 7 255H（16 逻辑处理器）、RTX 5060 Laptop GPU（驱动 32.0.16.1656）、约 31.7 GiB 系统内存、Windows 11 Build 26300、平衡电源计划。参考 `4f26119`，候选 `b7d9025`。两者使用相同 Release 工具链、1600×1000、26.3 包、平滑光照、192 格画面和准备半径、相同夹具和静止相机。每个模式先预热 15 秒，再测 60 秒，前后各三轮。表内为各轮指标的中位数。 [测试清单和逐轮索引](runtime-performance-results.json#L2)
 
 | 呈现与版本 | FPS | 1% Low | 0.1% Low | P95 ms | P99 ms | P99.9 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -104,34 +106,34 @@ python -X utf8 tools/pressure/runtime.py artifacts/runs/runtime-perf-all --case 
 | Immediate，不限帧，优化前 | 200.91 | 126.63 | 97.47 | 6.05 | 7.00 | 9.37 |
 | Immediate，不限帧，优化后 | 1,414.08 | 464.15 | 286.61 | 1.29 | 1.80 | 2.55 |
 
-不限帧时，去掉取图和提交/呈现的 redraw 中位时间从 4.027 ms 降至 0.127 ms。GPU pass 中位时间从 0.1900 ms 到 0.1899 ms，透明几何从每帧 9,870,144 字节到稳态零上传。私有提交量的逐轮峰值中位数从 891.5 MiB 到 898.9 MiB，WDDM 本地显存两组均约 197.9 MiB。该场景提交三角形和 draw 以逐帧记录为准。优化后不限帧三轮约为 1,463、1,414 和 849 FPS。第三轮 CPU redraw 和提交耗时同时上升，GPU pass 中位数接近前两轮，透明缓冲仍全程命中。原因尚待线程级跟踪，各轮均纳入统计。12 次回放的权威元数据和分段指纹一致，均约 20 TPS。 [逐轮数据](../artifacts/runs/runtime-construction-ab/runs.json)
+不限帧时，去掉取图和提交/呈现的 redraw 中位时间从 4.027 ms 降至 0.127 ms。GPU pass 中位时间从 0.1900 ms 到 0.1899 ms，透明几何从每帧 9,870,144 字节到稳态零上传。私有提交量的逐轮峰值中位数从 891.5 MiB 到 898.9 MiB，WDDM 本地显存两组均约 197.9 MiB。该场景提交三角形和 draw 以逐帧记录为准。优化后不限帧三轮约为 1,463、1,414 和 849 FPS。第三轮 CPU redraw 和提交耗时同时上升，GPU pass 中位数接近前两轮，透明缓冲仍全程命中。原因尚待线程级跟踪，各轮均纳入统计。12 次回放的权威元数据和分段指纹一致，均约 20 TPS。 [逐轮数据](runtime-performance-results.json#L2)
 
-移动玻璃建筑的 8 秒探索性 A/B 从 582.7 到 967.9 FPS，帧时间 P99 从 2.86 到 1.83 ms，每帧平均透明批字节由 3.86 MB 到 0.55 MB。自然场景的一轮短对照 P99 为 1.35 和 1.36 ms，稳态透明上传下降，长尾接近。这里使用短测定位变化范围。 [四场景前后短测](../artifacts/runs/runtime-indexed-check/runs.json)
+移动玻璃建筑的 8 秒探索性 A/B 从 582.7 到 967.9 FPS，帧时间 P99 从 2.86 到 1.83 ms，每帧平均透明批字节由 3.86 MB 到 0.55 MB。自然场景的一轮短对照 P99 为 1.35 和 1.36 ms，稳态透明上传下降，长尾接近。这里使用短测定位变化范围。 [四场景前后短测](runtime-performance-results.json#L3728)
 
 ### 独立光照对照
 
 两轮分别以 15 秒预热和 15 秒采样运行 500 档高频改块，用相同透明绘制，只增加光学属性查表。平均每个完成网格的光照工作由 779 到 503 µs、由 879 到 495 µs。测量区的完成量约 4,800 个，采样结束时的权威状态一致，每轮均守恒 32,000 份铁矿和铁锭总量。第一轮帧 P99 由 1.37 到 1.45 ms，第二轮由 2.13 到 1.52 ms。它证明该回放的光照工作减少，帧时间改善在两轮间有波动。
 
-两轮候选的总进程私有提交峰值约 1,825 MiB，基线约 1,636 MiB。上升出现在启动后约 5 秒，20 秒后的提交量中位数均约 1,517 MiB，WDDM 本地显存约 966 MiB。初期并行负载与短时内存峰值仍需进一步归因。 [光照 A/B](../artifacts/runs/runtime-optics-check/runs.json)
+两轮候选的总进程私有提交峰值约 1,825 MiB，基线约 1,636 MiB。上升出现在启动后约 5 秒，20 秒后的提交量中位数均约 1,517 MiB，WDDM 本地显存约 966 MiB。初期并行负载与短时内存峰值仍需进一步归因。 [光照 A/B](runtime-performance-results.json#L6270)
 
 ### 正确性与额外诊断
 
-- 全工作区 `cargo test --workspace --release --locked` 共 596 项通过，覆盖保存重开、提交回滚、跨分段光照、流体和现有玩法回放。新增测试验证相机转向或出现同深度面时的索引顺序。`cargo fmt` 检查通过。 [Release 测试日志](../artifacts/runs/runtime-validation/workspace-tests-final.log)
-- DX12 的玻璃建筑和自然世界参考帧，优化前后各自 PNG 字节一致。自然世界首次用 8 个分段半径的固定截图入口，15 秒截止时网格未就绪，随后在同机位以 2 个分段完成画面对照。性能对照保持表中半径。 [玻璃建筑](../artifacts/runs/runtime-validation/construction-after.png) · [自然世界](../artifacts/runs/runtime-validation/natural-after.png) · [字节对照](../artifacts/runs/runtime-validation/frames.jsonl)
-- Vulkan 的 5 秒 FIFO 前后各一轮均采得 581 条 GPU 时间戳，结束 Tick 和存档指纹相同。 [Vulkan 核验](../artifacts/runs/runtime-vulkan-check/runs.json)
-- 独立分配诊断在改块负载的 15 秒内记录到 419,075 次分配、378,393 次重新分配和 4.75 GB 申请量，约 27,929 次分配每秒、316.7 MB 每秒。该组用于定位 Rust 堆工作量，采样主表使用默认分配器。 [分配诊断](../artifacts/runs/runtime-allocation-check/edits/capped-1-after/summary.json)
+- 全工作区 `cargo test --workspace --release --locked` 共 596 项通过，覆盖保存重开、提交回滚、跨分段光照、流体和现有玩法回放。新增测试验证相机转向或出现同深度面时的索引顺序。`cargo fmt` 检查通过。 日志在原工作区 `artifacts/runs/runtime-validation/workspace-tests-final.log`。
+- DX12 的玻璃建筑和自然世界参考帧，优化前后各自 PNG 字节一致。自然世界首次用 8 个分段半径的固定截图入口，15 秒截止时网格未就绪，随后在同机位以 2 个分段完成画面对照。性能对照保持表中半径。 图片和字节对照见原工作区 `artifacts/runs/runtime-validation/`。
+- Vulkan 的 5 秒 FIFO 前后各一轮均采得 581 条 GPU 时间戳，结束 Tick 和存档指纹相同。 [Vulkan 核验](runtime-performance-results.json#L13062)
+- 独立分配诊断在改块负载的 15 秒内记录到 419,075 次分配、378,393 次重新分配和 4.75 GB 申请量，约 27,929 次分配每秒、316.7 MB 每秒。该组用于定位 Rust 堆工作量，采样主表使用默认分配器。 [分配诊断](runtime-performance-results.json#L13743)
 
 ### 场景覆盖与操作响应
 
-整套窗口短测固定 15 秒预热、5 秒采样和 120 FPS FIFO。同区域的 1,000 档物流在采样区执行了 12,000 次漏斗转移。箱盖场景完成 2,000 次打开和 2,000 次关闭。中继器试次包含 512 个对象，重开后的每个计数都是 350，关闭期间的 Tick 按测试脚本从计数中扣除。UI 走真实背包开合。初版红石脚本的通用地形指令被受管理方块的校验拒绝，这个试次从性能汇总剔除。红石的修正版通过专用回放动作复用原生开关逻辑，并检查动力是否到达导线和执行器。 [批量场景索引](../artifacts/runs/runtime-scenario-check/runs.json)
+整套窗口短测固定 15 秒预热、5 秒采样和 120 FPS FIFO。同区域的 1,000 档物流在采样区执行了 12,000 次漏斗转移。箱盖场景完成 2,000 次打开和 2,000 次关闭。中继器试次包含 512 个对象，重开后的每个计数都是 350，关闭期间的 Tick 按测试脚本从计数中扣除。UI 走真实背包开合。初版红石脚本的通用地形指令被受管理方块的校验拒绝，这个试次从性能汇总剔除。红石的修正版通过专用回放动作复用原生开关逻辑，并检查动力是否到达导线和执行器。 [批量场景索引](runtime-performance-results.json#L7563)
 
-保存场在采样区同步保存耗时 193.88 ms，最大呈现间隔 196.63 ms。资源重载同步耗时 133.56 ms，最大呈现间隔 143.52 ms。两组的 P99 都约为 10 ms，说明低频操作阻塞还需查看单次持续时间和最大帧。 [保存](../artifacts/runs/runtime-scenario-check/saves/capped-1-after/summary.json) · [重载](../artifacts/runs/runtime-scenario-check/reload/capped-1-after/summary.json)
+保存场在采样区同步保存耗时 193.88 ms，最大呈现间隔 196.63 ms。资源重载同步耗时 133.56 ms，最大呈现间隔 143.52 ms。两组的 P99 都约为 10 ms，说明低频操作阻塞还需查看单次持续时间和最大帧。 [保存帧统计](runtime-performance-results.json#L11465) · [重载帧统计](runtime-performance-results.json#L11769)
 
-经典流式世界在 192 格显示、256 格准备范围内跑完 15 秒预热和 600 秒采样，平均 115.55 FPS，P99/P99.9 为 9.70/12.51 ms，采样交付 69,330 帧与 12,000 Tick，平均 20.00 TPS，Tick 无积压。一次 95.62 ms 帧发生于启动后约 463 秒，读到的 redraw 1.96 ms、取图 0.026 ms、网格队列与在途均为零。根因待线程级记录。本地显存中位数在第 60–120 秒与第 550–610 秒均为 703.6 MiB。对应私有提交为 1,130.22 与 1,130.23 MiB。存档在 Tick 12,300 重开并确认 60 个驻留分段。 [长测汇总](../artifacts/runs/runtime-long-check/long/capped-1-after/summary.json) · [内存轨迹](../artifacts/runs/runtime-long-check/long/capped-1-after/memory.csv)
+经典流式世界在 192 格显示、256 格准备范围内跑完 15 秒预热和 600 秒采样，平均 115.55 FPS，P99/P99.9 为 9.70/12.51 ms，采样交付 69,330 帧与 12,000 Tick，平均 20.00 TPS，Tick 无积压。一次 95.62 ms 帧发生于启动后约 463 秒，读到的 redraw 1.96 ms、取图 0.026 ms、网格队列与在途均为零。根因待线程级记录。本地显存中位数在第 60–120 秒与第 550–610 秒均为 703.6 MiB。对应私有提交为 1,130.22 与 1,130.23 MiB。存档在 Tick 12,300 重开并确认 60 个驻留分段。 [长测汇总](runtime-performance-results.json#L14120)
 
-红石修正版的采样区为 20 秒，按 Tick 切换 256 组开关。重开时读到 256 个打开开关、3,072 个带电线格和 256 个启动执行器，Tick P99 为 0.45 ms。合计覆盖并核验 17 个场景配置，真实电网、复杂机械和 LOD 仍用表中的替代负载。 [红石复验](../artifacts/runs/runtime-signals-confirmed/signals/capped-1-after/summary.json)
+红石修正版的采样区为 20 秒，按 Tick 切换 256 组开关。重开时读到 256 个打开开关、3,072 个带电线格和 256 个启动执行器，Tick P99 为 0.45 ms。合计覆盖并核验 17 个场景配置，真实电网、复杂机械和 LOD 仍用表中的替代负载。 [红石复验](runtime-performance-results.json#L12685)
 
-另用既有 256/512 格、4 GiB 压力入口追加单世界 10,000 漏斗，保留各 1,000 台熔炉和箱体。DX12 FIFO 在 15 秒采样内达到 165.0 FPS、约 20 TPS，帧 P99 为 6.64 ms，Tick P99 为 2.19 ms，模拟无积压。采样区有 368,249 次漏斗转移，末尾保留 190,000 份循环石料、64,000 份铁矿与铁锭总量，SQLite 在 Tick 600 重开。4 GiB 限制下的进程私有提交峰值为 1,664 MiB。这组是当前物流模型的规模观测。 [10,000 漏斗测量](../artifacts/runs/runtime-logistics-10000/target-chests-1000-stagger-15-hoppers-10000/summary.json)
+另用既有 256/512 格、4 GiB 压力入口追加单世界 10,000 漏斗，保留各 1,000 台熔炉和箱体。DX12 FIFO 在 15 秒采样内达到 165.0 FPS、约 20 TPS，帧 P99 为 6.64 ms，Tick P99 为 2.19 ms，模拟无积压。采样区有 368,249 次漏斗转移，末尾保留 190,000 份循环石料、64,000 份铁矿与铁锭总量，SQLite 在 Tick 600 重开。4 GiB 限制下的进程私有提交峰值为 1,664 MiB。这组是当前物流模型的规模观测。 [10,000 漏斗测量](runtime-performance-results.json#L14491)
 
 
 
