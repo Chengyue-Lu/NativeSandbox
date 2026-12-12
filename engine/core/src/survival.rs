@@ -680,6 +680,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_wheat_threshed: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seed_winnowed: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_irrigation_zones: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_plumbed_trough: Option<BlockPosition>,
@@ -2547,6 +2549,7 @@ impl Survival {
             } else if start {
                 let taken = work.output;
                 let threshed = work.threshes_wheat();
+                let winnowed = work.winnows_seeds();
                 let parents = work.crossing_parents();
                 let used_copper = work.used_copper_chisel();
                 work.take_output(
@@ -2600,11 +2603,17 @@ impl Survival {
                             .first_wheat_threshed
                             .get_or_insert(at);
                     }
+                    if winnowed {
+                        self.stone_age_progress
+                            .first_seed_winnowed
+                            .get_or_insert(at);
+                    }
                     if matches!(
                         station,
                         CraftingStation::WaterMill(_)
                             | CraftingStation::TimberMachine(_)
                             | CraftingStation::WaterThresher(_)
+                            | CraftingStation::SeedWinnower(_)
                     ) {
                         self.stone_age_progress
                             .first_powered_product
@@ -4410,6 +4419,27 @@ impl Survival {
                         });
                     }),
                     HeldUse::Sow => {
+                        if player.crouched
+                            && self.crafting.is_stone_age()
+                            && self
+                                .held(slot)
+                                .is_some_and(|stack| stack.item == Item::Seeds)
+                        {
+                            let soil = if world
+                                .block(hit.block)
+                                .is_some_and(crate::is_cultivated_crop)
+                            {
+                                offset(hit.block, -1).unwrap_or(hit.block)
+                            } else {
+                                hit.block
+                            };
+                            return match self.sweep_sow(slot, soil, tick, world, changed) {
+                                Ok(edit) => {
+                                    (Outcome::SurvivalMessage("已扫播可用田格"), Some(edit))
+                                }
+                                Err(label) => (Outcome::SurvivalMessage(label), None),
+                            };
+                        }
                         return match self.sow(slot, hit.block, tick, world, changed) {
                             Ok(edit) => (Outcome::SurvivalMessage("Seeds planted"), Some(edit)),
                             Err(label) => (Outcome::SurvivalMessage(label), None),
@@ -7620,6 +7650,7 @@ impl Survival {
                 | Item::WideWoodenWaterPipe
                 | Item::WoodenWaterValve
                 | Item::WaterThresher
+                | Item::SeedWinnower
         ) {
             let [x, _, z] = player.direction();
             let along_z = hit.face[2] != 0 || (hit.face[0] == 0 && z.abs() >= x.abs());
@@ -8088,6 +8119,46 @@ impl Survival {
         );
         Stack::wear_entry(self.held_mut(slot));
         Ok("Soil tilled")
+    }
+
+    fn sweep_sow(
+        &mut self,
+        slot: HeldSlot,
+        soil: BlockPosition,
+        tick: u64,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<BlockEdit, &'static str> {
+        const OFFSETS: [[i32; 2]; 9] = [
+            [0, 0],
+            [0, -1],
+            [1, 0],
+            [0, 1],
+            [-1, 0],
+            [-1, -1],
+            [1, -1],
+            [1, 1],
+            [-1, 1],
+        ];
+        let mut first = None;
+        let mut first_error = None;
+        for [x, z] in OFFSETS {
+            if self.held(slot).is_none() {
+                break;
+            }
+            let Some(at) = soil.checked_offset([x, 0, z]) else {
+                continue;
+            };
+            match self.sow(slot, at, tick, world, changed) {
+                Ok(edit) => {
+                    first.get_or_insert(edit);
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        first.ok_or(first_error.unwrap_or("Aim at empty farmland"))
     }
 
     fn sow(
@@ -9014,7 +9085,8 @@ impl Survival {
             match work.station() {
                 CraftingStation::WaterMill(at)
                 | CraftingStation::TimberMachine(at)
-                | CraftingStation::WaterThresher(at) => {
+                | CraftingStation::WaterThresher(at)
+                | CraftingStation::SeedWinnower(at) => {
                     work.tick_powered(power(at), &mut self.inventory.food);
                 }
                 CraftingStation::AdvancedTable(at) => {
@@ -9613,6 +9685,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z => Item::ShortAxle,
         state if crate::content::is_water_mill(state) => Item::WaterMill,
         state if crate::content::is_water_thresher(state) => Item::WaterThresher,
+        state if crate::content::is_seed_winnower(state) => Item::SeedWinnower,
         state if crate::farmstead::timber::is_part(state) => Item::WoodTimberMachine,
         crate::content::WIDE_WATER_PIPE..=crate::content::WIDE_WATER_PIPE_Y => {
             Item::WideWoodenWaterPipe

@@ -21,6 +21,8 @@ mod fertilizer;
 mod handoff;
 #[path = "survival_route/milling.rs"]
 mod milling;
+#[path = "survival_route/winnowing.rs"]
+mod winnowing;
 #[path = "survival_route/workshop_shelter.rs"]
 mod workshop_shelter;
 

@@ -462,6 +462,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::SHORT_AXLE | block::SHORT_AXLE_Z => "短轴",
         state if block::is_water_mill(state) => "水力石磨",
         state if block::is_water_thresher(state) => "水力脱粒机",
+        state if block::is_seed_winnower(state) => "水力风选机",
         state if engine_core::farmstead::breeding::is_part(state) => "农作台",
         block::WOODEN_WATER_TANK => "木蓄水箱",
         block::COMPOST_BIN => "堆肥箱",
@@ -4501,6 +4502,18 @@ impl Canvas {
                 && matches!(stack.item, Item::Cup | Item::Bowl)
             {
                 self.text(order_x, baseline + 12.0 * s, "RMB: cup / bowl", text_color);
+            } else if let Some(keeps_chaff) = work.thresh_keeps_chaff(station) {
+                let mode = if keeps_chaff {
+                    "带糠收集"
+                } else {
+                    "直接留种"
+                };
+                self.text(
+                    order_x,
+                    baseline + 12.0 * s,
+                    &format!("{mode} · 右键产物切换"),
+                    text_color,
+                );
             } else if matches!(station, CraftingStation::TimberMachine(_)) {
                 self.text(
                     order_x,

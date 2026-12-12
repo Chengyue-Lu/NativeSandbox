@@ -2913,6 +2913,7 @@ impl App {
             SHORT_AXLE => Item::ShortAxle,
             state if engine_core::content::is_water_mill(state) => Item::WaterMill,
             state if engine_core::content::is_water_thresher(state) => Item::WaterThresher,
+            state if engine_core::content::is_seed_winnower(state) => Item::SeedWinnower,
             state if engine_core::farmstead::breeding::is_part(state) => Item::BreedingTable,
             engine_core::content::WOODEN_LOOM => Item::WoodenLoom,
             engine_core::content::WOODEN_PRESS | engine_core::content::WOODEN_PRESS_FILTERED => {
@@ -3081,6 +3082,7 @@ impl App {
             CraftingStation::AdvancedTable(_) => Some(Item::AdvancedWorkbench),
             CraftingStation::WaterMill(_) => Some(Item::WaterMill),
             CraftingStation::WaterThresher(_) => Some(Item::WaterThresher),
+            CraftingStation::SeedWinnower(_) => Some(Item::SeedWinnower),
             CraftingStation::BreedingTable(_) => Some(Item::BreedingTable),
             CraftingStation::Loom(_) => Some(Item::WoodenLoom),
             CraftingStation::WoodenPress(_, _) => Some(Item::WoodenPress),
@@ -4501,6 +4503,7 @@ fn choose_use(
                     ..=engine_core::content::ADVANCED_WORKBENCH_WEST
                 | engine_core::content::WATER_MILL..=engine_core::content::WATER_MILL_Z
                 | engine_core::content::WATER_THRESHER..=engine_core::content::WATER_THRESHER_Z
+                | engine_core::content::SEED_WINNOWER..=engine_core::content::SEED_WINNOWER_Z
                 | engine_core::content::WOODEN_LOOM
                     ..=engine_core::content::WOODEN_PRESS_FILTERED_WEST
                 | engine_core::content::WOOD_TIMBER_MACHINE
@@ -4567,7 +4570,11 @@ fn choose_use(
             (Some(engine_core::content::DIRT | engine_core::content::GRASS), Item::Hoe) => {
                 HeldUse::Till
             }
-            (Some(state), Item::Seeds) if is_farmland(state) => HeldUse::Sow,
+            (Some(state), Item::Seeds)
+                if is_farmland(state) || sneak && engine_core::is_cultivated_crop(state) =>
+            {
+                HeldUse::Sow
+            }
             (Some(state), Item::SugarCane)
                 if engine_core::CropKind::SugarCane.supports_soil(state) =>
             {

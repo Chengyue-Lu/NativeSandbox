@@ -234,12 +234,14 @@ impl Entry {
             }
             crate::CraftingStation::WaterMill(_)
             | crate::CraftingStation::WaterThresher(_)
+            | crate::CraftingStation::SeedWinnower(_)
             | crate::CraftingStation::TimberMachine(_)
             | crate::CraftingStation::Loom(_)
             | crate::CraftingStation::WoodenPress(_, _) => {
                 let worksite = match station {
                     crate::CraftingStation::WaterMill(_) => Item::WaterMill,
                     crate::CraftingStation::WaterThresher(_) => Item::WaterThresher,
+                    crate::CraftingStation::SeedWinnower(_) => Item::SeedWinnower,
                     crate::CraftingStation::Loom(_) => Item::WoodenLoom,
                     crate::CraftingStation::WoodenPress(_, _) => Item::WoodenPress,
                     _ => Item::WoodTimberMachine,
@@ -578,6 +580,7 @@ mod tests {
                     CraftingStation::AdvancedTable(origin),
                     CraftingStation::WaterMill(origin),
                     CraftingStation::WaterThresher(origin),
+                    CraftingStation::SeedWinnower(origin),
                     CraftingStation::TimberMachine(origin),
                     CraftingStation::Loom(origin),
                     CraftingStation::WoodenPress(origin, false),
@@ -596,6 +599,9 @@ mod tests {
                         }
                         CraftingStation::WaterThresher(_) => {
                             worksite.is_some_and(|part| part.items == [Item::WaterThresher])
+                        }
+                        CraftingStation::SeedWinnower(_) => {
+                            worksite.is_some_and(|part| part.items == [Item::SeedWinnower])
                         }
                         CraftingStation::TimberMachine(_) => {
                             worksite.is_some_and(|part| part.items == [Item::WoodTimberMachine])

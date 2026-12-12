@@ -58,6 +58,7 @@ impl Voxel for Cell {
                 | content::FIELD_HEATER..=content::FIELD_HEATER_LAST
                 | content::COMPOST_BIN..=content::FERTILIZER_VAT_LAST
                 | content::WATER_THRESHER..=content::WATER_THRESHER_Z
+                | content::SEED_WINNOWER..=content::SEED_WINNOWER_Z
                 | content::LARGE_KILN_CORE..=content::LARGE_KILN_CORE_LAST
                 | content::WOODEN_BELLOWS..=content::WOODEN_BELLOWS_WEST
                 | content::BRICK_OVEN..=content::BRICK_OVEN_LAST
@@ -1454,6 +1455,7 @@ fn add_special_geometry(
                             static AXLE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static MILL: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static THRESHER: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static WINNOWER: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static LOOM: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static PRESS: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static FILTERED_PRESS: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -1479,6 +1481,7 @@ fn add_special_geometry(
                                 content::SHORT_AXLE => &AXLE,
                                 content::WATER_MILL => &MILL,
                                 content::WATER_THRESHER => &THRESHER,
+                                content::SEED_WINNOWER => &WINNOWER,
                                 content::WOODEN_LOOM => &LOOM,
                                 content::WOODEN_PRESS => &PRESS,
                                 content::WOODEN_PRESS_FILTERED => &FILTERED_PRESS,
@@ -1555,6 +1558,7 @@ fn add_special_geometry(
                                 content::WOODEN_LOOM
                                     | content::WOODEN_PRESS
                                     | content::WOODEN_PRESS_FILTERED
+                                    | content::SEED_WINNOWER
                             ) {
                                 // The hollow workstation's own cell blocks light for gameplay.
                                 // Its recessed faces receive light from the open working side.

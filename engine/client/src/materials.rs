@@ -209,6 +209,8 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::CottonLint, "cotton_lint", [235, 228, 204]),
     (Item::SugarCane, "sugar_cane", [131, 158, 65]),
     (Item::WheatSheaf, "wheat_sheaf", [182, 143, 55]),
+    (Item::MixedSeedBatch, "mixed_seed_batch", [196, 158, 99]),
+    (Item::WheatChaff, "wheat_chaff", [205, 170, 110]),
     (Item::LongStraw, "long_straw", [208, 170, 71]),
     (Item::FiberPaper, "paper", [221, 213, 182]),
     (Item::WritingStylus, "writing_stylus", [128, 89, 53]),

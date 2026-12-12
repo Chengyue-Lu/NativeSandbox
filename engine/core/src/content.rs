@@ -336,8 +336,10 @@ pub const MORTARED_BRICKS: BlockState = NATIVE_COPPER_ORE + 1;
 pub const BRICK_OVEN: BlockState = MORTARED_BRICKS + 1;
 pub const BRICK_OVEN_LIT: BlockState = BRICK_OVEN + 4;
 pub const BRICK_OVEN_LAST: BlockState = BRICK_OVEN_LIT + 3;
+pub const SEED_WINNOWER: BlockState = BRICK_OVEN_LAST + 1;
+pub const SEED_WINNOWER_Z: BlockState = SEED_WINNOWER + 1;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == BRICK_OVEN_LAST);
+const _: () = assert!(LAST_BLOCK == SEED_WINNOWER_Z);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -375,6 +377,10 @@ pub const fn is_water_thresher(state: BlockState) -> bool {
     matches!(state, WATER_THRESHER | WATER_THRESHER_Z)
 }
 
+pub const fn is_seed_winnower(state: BlockState) -> bool {
+    matches!(state, SEED_WINNOWER | SEED_WINNOWER_Z)
+}
+
 pub const fn is_water_mill(state: BlockState) -> bool {
     matches!(state, WATER_MILL | WATER_MILL_Z)
 }
@@ -394,6 +400,8 @@ pub const fn oriented_farm_model(state: BlockState) -> Option<BlockState> {
         Some(SHORT_AXLE)
     } else if is_water_mill(state) {
         Some(WATER_MILL)
+    } else if is_seed_winnower(state) {
+        Some(SEED_WINNOWER)
     } else if is_water_thresher(state) {
         Some(WATER_THRESHER)
     } else {
@@ -1087,6 +1095,8 @@ const NAMES: &[&str] = &[
     "sandbox:brick_oven_lit_east",
     "sandbox:brick_oven_lit_south",
     "sandbox:brick_oven_lit_west",
+    "sandbox:seed_winnower",
+    "sandbox:seed_winnower_z",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1820,6 +1830,9 @@ items! {
     StoneStove => ("sandbox:stone_stove", Workstation),
     Waterskin => ("sandbox:waterskin", Container),
     WheatSheaf => ("sandbox:wheat_sheaf", Produce),
+    MixedSeedBatch => ("sandbox:mixed_seed_batch", Produce),
+    WheatChaff => ("sandbox:wheat_chaff", Material),
+    SeedWinnower => ("sandbox:seed_winnower", Workstation),
     LongStraw => ("sandbox:long_straw", Material),
     WaterThresher => ("sandbox:water_thresher", Workstation),
     LargeKilnCore => ("sandbox:large_kiln_core", Workstation),
@@ -1889,7 +1902,7 @@ impl Item {
             Self::Soybean => Some(CropKind::Soybean),
             Self::CottonBoll => Some(CropKind::Cotton),
             Self::SugarCane => Some(CropKind::SugarCane),
-            Self::WheatSheaf => Some(CropKind::Wheat),
+            Self::WheatSheaf | Self::MixedSeedBatch => Some(CropKind::Wheat),
             _ => None,
         }
     }
@@ -2088,6 +2101,9 @@ impl Item {
             Self::StoneStove => "Stone stove",
             Self::Waterskin => "Waterskin",
             Self::WheatSheaf => "Wheat sheaf",
+            Self::MixedSeedBatch => "Wheat seeds with chaff",
+            Self::WheatChaff => "Wheat chaff",
+            Self::SeedWinnower => "Seed winnower",
             Self::LongStraw => "Long straw",
             Self::WaterThresher => "Water-powered thresher",
             Self::LargeKilnCore => "Large kiln core",
@@ -2284,6 +2300,7 @@ impl Item {
             Self::ShortAxle => Some(SHORT_AXLE),
             Self::WaterMill => Some(WATER_MILL),
             Self::WaterThresher => Some(WATER_THRESHER),
+            Self::SeedWinnower => Some(SEED_WINNOWER),
             Self::BreedingTable => Some(BREEDING_TABLE),
             Self::WoodenLoom => Some(WOODEN_LOOM),
             Self::WoodenPress => Some(WOODEN_PRESS),
@@ -2917,6 +2934,14 @@ impl Stack {
 
     pub const fn seeds(line: SeedLine, count: u16) -> Self {
         let mut stack = Self::new(Item::Seeds, count);
+        if !line.is_plain_wheat() {
+            stack.attributes.seed_line = Some(line);
+        }
+        stack
+    }
+
+    pub(crate) const fn mixed_seed_batch(line: SeedLine, count: u16) -> Self {
+        let mut stack = Self::new(Item::MixedSeedBatch, count);
         if !line.is_plain_wheat() {
             stack.attributes.seed_line = Some(line);
         }
