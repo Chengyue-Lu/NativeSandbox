@@ -46,7 +46,7 @@ impl BrickKind {
     pub(crate) const fn aggregate(self) -> Item {
         match self {
             Self::Common | Self::Paving => Item::SievedSand,
-            Self::Refractory => Item::FiredBrick,
+            Self::Refractory => Item::CrushedCeramic,
         }
     }
 

@@ -195,10 +195,41 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     assert!(reopened.survival().unwrap().fertilizer_amount(vat).unwrap() < before);
 
     use engine_core::brickwork::BrickKind;
+    let rules = engine_core::guide::entries(true, None);
+    let craft = |game: &mut Game, item, uses| {
+        let station = if item == Item::WoodenFlume {
+            aim_at(game, advanced.0);
+            CraftingStation::AdvancedTable(advanced)
+        } else {
+            CraftingStation::Player
+        };
+        let recipe = rules
+            .iter()
+            .filter(|entry| entry.gets(item) && entry.uses(uses))
+            .find_map(|entry| entry.transfer_for(station))
+            .unwrap_or_else(|| panic!("missing {item:?} recipe with {uses:?} at {station:?}"));
+        let at_station = |action| SurvivalAction::Inventory { station, action };
+        action(game, at_station(SlotAction::FillRecipe(recipe)), "");
+        action(
+            game,
+            at_station(SlotAction::Quick(InventorySlot::Result)),
+            "Workbench order started",
+        );
+        advance(game, 100);
+        if matches!(station, CraftingStation::AdvancedTable(_)) {
+            aim_at(game, advanced.0);
+        }
+        action(
+            game,
+            at_station(SlotAction::Quick(InventorySlot::Result)),
+            "Workbench output taken",
+        );
+    };
     for (item, count) in [
         (Item::SievedClay, 6),
         (Item::SievedSand, 3),
-        (Item::FiredBrick, 1),
+        (Item::FiredBrick, 2),
+        (Item::StoneHammer, 1),
     ] {
         reopened.step(
             Motion::default(),
@@ -208,9 +239,40 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
             })],
         );
     }
+    assert_eq!(
+        rules
+            .iter()
+            .filter(|rule| rule.gets(Item::BrickMud) && rule.uses(Item::CrushedCeramic))
+            .count(),
+        2
+    );
+    assert!(
+        rules
+            .iter()
+            .all(|rule| !(rule.gets(Item::BrickMud) && rule.uses(Item::FiredBrick)))
+    );
+    craft(&mut reopened, Item::CrushedCeramic, Item::StoneHammer);
+    assert_eq!(count(&reopened, Item::FiredBrick), 1);
+    assert_eq!(count(&reopened, Item::CrushedCeramic), 1);
+    let worn = reopened
+        .survival()
+        .unwrap()
+        .crafting()
+        .grid()
+        .iter()
+        .flatten()
+        .find(|stack| stack.item == Item::StoneHammer)
+        .unwrap();
+    assert_eq!(
+        worn.remaining_durability(),
+        Item::StoneHammer
+            .durability()
+            .map(|durability| durability - 1)
+    );
+
     for (label, kind, aggregate) in [
         ("普通砖泥", BrickKind::Common, Item::SievedSand),
-        ("耐热砖泥", BrickKind::Refractory, Item::FiredBrick),
+        ("耐热砖泥", BrickKind::Refractory, Item::CrushedCeramic),
         ("铺地砖泥", BrickKind::Paving, Item::SievedSand),
     ] {
         let mut snapshot = reopened.snapshot();
@@ -224,6 +286,15 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
         for _ in 0..2 {
             action(&mut reopened, SurvivalAction::Load(clay), "已投砖泥原料");
         }
+        if kind == BrickKind::Refractory {
+            let intact = slot(&reopened, Item::FiredBrick);
+            action(
+                &mut reopened,
+                SurvivalAction::Load(intact),
+                "此物品与当前搅拌工单不符",
+            );
+            assert_eq!(count(&reopened, Item::FiredBrick), 1);
+        }
         let stock = slot(&reopened, aggregate);
         for _ in 0..if kind == BrickKind::Paving { 2 } else { 1 } {
             action(&mut reopened, SurvivalAction::Load(stock), "已投砖泥原料");
@@ -235,6 +306,12 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
         );
 
         let stored_liquid = reopened.survival().unwrap().fertilizer_amount(vat).unwrap();
+        if kind == BrickKind::Refractory {
+            let mut store = WorldStore::open(&file.0).unwrap();
+            store.save(&reopened).unwrap();
+            reopened = store.load().unwrap().unwrap();
+            assert!(reopened.survival().unwrap().mixer_status(mixer).unwrap().3);
+        }
         advance(&mut reopened, 180);
         aim_at(&mut reopened, mixer.0);
         action(
@@ -267,36 +344,6 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
             })],
         );
     }
-    let rules = engine_core::guide::entries(true, None);
-    let craft = |game: &mut Game, item, uses| {
-        let station = if item == Item::WoodenFlume {
-            aim_at(game, advanced.0);
-            CraftingStation::AdvancedTable(advanced)
-        } else {
-            CraftingStation::Player
-        };
-        let recipe = rules
-            .iter()
-            .filter(|entry| entry.gets(item) && entry.uses(uses))
-            .find_map(|entry| entry.transfer_for(station))
-            .unwrap_or_else(|| panic!("missing {item:?} recipe with {uses:?} at {station:?}"));
-        let at_station = |action| SurvivalAction::Inventory { station, action };
-        action(game, at_station(SlotAction::FillRecipe(recipe)), "");
-        action(
-            game,
-            at_station(SlotAction::Quick(InventorySlot::Result)),
-            "Workbench order started",
-        );
-        advance(game, 100);
-        if matches!(station, CraftingStation::AdvancedTable(_)) {
-            aim_at(game, advanced.0);
-        }
-        action(
-            game,
-            at_station(SlotAction::Quick(InventorySlot::Result)),
-            "Workbench output taken",
-        );
-    };
     craft(&mut reopened, Item::SlakedLime, Item::Quicklime);
 
     let mut snapshot = reopened.snapshot();

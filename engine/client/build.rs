@@ -100,6 +100,7 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::DryBrick,
     Item::BrickMud,
     Item::FiredBrick,
+    Item::CrushedCeramic,
     Item::RefractoryBrick,
     Item::GrassFiber,
     Item::GrassCord,

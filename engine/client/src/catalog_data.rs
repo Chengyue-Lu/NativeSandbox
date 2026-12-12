@@ -195,6 +195,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::BrickMold, "四联石模", "砖坯 模具"),
             (Item::BrickDryerCore, "烘干炉芯", "低温 干坯"),
             (Item::FiredBrick, "烧成砖", "陶砖"),
+            (Item::CrushedCeramic, "熟陶料", "碎陶 耐热砖 泥料"),
             (Item::BrickCharcoalPit, "大炭坑炉门", "砖砌大炭坑 烧炭"),
             (Item::RefractoryBrick, "高温砖", "耐火砖"),
             (Item::BoiledWaterCup, "杯装熟水", "烧水 煮水"),

@@ -6067,7 +6067,7 @@ fn brick_molds_air_dry_or_heat_dry_and_return_typed_blanks_and_the_mold() {
             .iter()
             .filter(|rule| {
                 rule.gets(item)
-                    && (item != Item::BrickMud || rule.uses(Item::FiredBrick) == refractory)
+                    && (item != Item::BrickMud || rule.uses(Item::CrushedCeramic) == refractory)
             })
             .find_map(|rule| rule.transfer_for(table))
             .unwrap();
@@ -6128,7 +6128,14 @@ fn brick_molds_air_dry_or_heat_dry_and_return_typed_blanks_and_the_mold() {
 
     for (at, kind) in [(mold_a, BrickKind::Common), (mold_b, BrickKind::Refractory)] {
         craft(&mut game, Item::BrickMold, false);
+        if kind == BrickKind::Refractory {
+            let bricks = count(&game, Item::FiredBrick);
+            craft(&mut game, Item::CrushedCeramic, false);
+            assert_eq!(count(&game, Item::CrushedCeramic), 1);
+            assert_eq!(count(&game, Item::FiredBrick), bricks - 1);
+        }
         craft(&mut game, Item::BrickMud, kind == BrickKind::Refractory);
+        assert_eq!(count(&game, Item::CrushedCeramic), 0);
         look_down(&mut game, at.0);
         place(&mut game, Item::BrickMold);
         assert_eq!(game.world().block(at), Some(BRICK_MOLD));

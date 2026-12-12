@@ -831,10 +831,15 @@ pub(super) const GROUPS: &[Group] = &[
                 id: NodeId::Mix,
                 title: "水力搅拌一批砖泥",
                 condition: "从水力搅拌机领出能装模的砖泥。",
-                steps: "空手蹲下右键切换砖种，按选定配方供水、供料、接短轴。工单完成后空手取料。",
+                steps: "空手蹲下右键切换砖种，按选定配方供水、供料、接短轴。做耐热砖泥时先用石锤敲碎普通烧成砖。工单完成后空手取料。",
                 frame: TaskFrame::Side,
                 proof: Proof::MixedBrickMud,
-                items: &[Item::WaterMixer, Item::BrickMud, Item::BrickMold],
+                items: &[
+                    Item::WaterMixer,
+                    Item::BrickMud,
+                    Item::BrickMold,
+                    Item::CrushedCeramic,
+                ],
             },
             Card {
                 id: NodeId::Mold,

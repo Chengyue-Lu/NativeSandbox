@@ -217,7 +217,8 @@ pub(crate) struct Mixer {
 struct MasonryInputs {
     clay: u8,
     sand: u8,
-    fired: u8,
+    #[serde(alias = "fired")]
+    ceramic: u8,
     #[serde(default, skip_serializing_if = "zero_lime")]
     lime: u8,
 }
@@ -235,7 +236,7 @@ impl MasonryInputs {
         match item {
             Item::SievedClay => self.clay,
             Item::SievedSand => self.sand,
-            Item::FiredBrick => self.fired,
+            Item::CrushedCeramic => self.ceramic,
             Item::SlakedLime => self.lime,
             _ => 0,
         }
@@ -245,7 +246,7 @@ impl MasonryInputs {
         Some(match item {
             Item::SievedClay => &mut self.clay,
             Item::SievedSand => &mut self.sand,
-            Item::FiredBrick => &mut self.fired,
+            Item::CrushedCeramic => &mut self.ceramic,
             Item::SlakedLime => &mut self.lime,
             _ => return None,
         })
@@ -590,7 +591,7 @@ impl Mixing {
                     && mixer.compost <= INPUT_RESERVE
                     && mixer.masonry.clay <= CLAY_RESERVE
                     && mixer.masonry.sand <= INPUT_RESERVE
-                    && mixer.masonry.fired <= INPUT_RESERVE
+                    && mixer.masonry.ceramic <= INPUT_RESERVE
                     && mixer.masonry.lime <= INPUT_RESERVE
                     && mixer.product.is_none_or(|stack| {
                         matches!(stack.item, Item::BrickMud | Item::LimeMortar)
@@ -662,7 +663,7 @@ impl Mixing {
                 (Item::RawCompost, stock.compost),
                 (Item::SievedClay, stock.masonry.clay),
                 (Item::SievedSand, stock.masonry.sand),
-                (Item::FiredBrick, stock.masonry.fired),
+                (Item::CrushedCeramic, stock.masonry.ceramic),
                 (Item::SlakedLime, stock.masonry.lime),
             ] {
                 if count != 0 {

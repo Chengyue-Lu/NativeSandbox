@@ -1278,6 +1278,10 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             output: Stack::new(WetBrick, 2),
         },
         ShapelessRecipe {
+            ingredients: &[One(FiredBrick), One(StoneHammer)],
+            output: Stack::new(CrushedCeramic, 1),
+        },
+        ShapelessRecipe {
             ingredients: &[
                 BRICK_CLAY[0],
                 BRICK_CLAY[1],
@@ -1291,7 +1295,6 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 BRICK_CLAY[0],
                 BRICK_CLAY[1],
                 One(crate::brickwork::BrickKind::Refractory.aggregate()),
-                One(StoneHammer),
                 WOODEN_WATER_CUP,
             ],
             output: crate::brickwork::BrickKind::Refractory.wet_batch(),
@@ -1740,13 +1743,15 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 "整张熟皮裁缝成可装八杯水的水袋，保留石刀并耗一点耐久。"
             } else if rule.output.item == Item::FilterCloth {
                 "剪裁一块棉布。手持滤布右键装进空闲木榨，蹲下空手右键可拆。"
+            } else if rule.output.item == Item::CrushedCeramic {
+                "用石锤破碎一块普通烧成砖。完工耗一点石锤耐久。"
             } else if let Some(kind) = rule.output.brick_kind() {
                 match kind {
                     crate::brickwork::BrickKind::Common => {
                         "手拌普通砖泥，装模后避雨晾干或低温烘干。空杯返投料格。"
                     }
                     crate::brickwork::BrickKind::Refractory => {
-                        "用石锤将熟砖作掺料，手拌耐热砖泥。空杯返投料格。"
+                        "用净黏土与熟陶料手拌耐热砖泥。空杯返投料格。"
                     }
                     crate::brickwork::BrickKind::Paving => {
                         "加两份细砂拌铺地砖泥，空杯返投料格。脱出的干坯进大陶窑。"
@@ -2951,7 +2956,7 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
             Item::Cup | Item::Bowl | Item::LeatherStrip,
             Item::StoneKnife
         ) | (Item::GrassFiber, Item::CrudeStoneTool | Item::StoneKnife)
-            | (Item::Pebble | Item::BrickMud, Item::StoneHammer)
+            | (Item::Pebble | Item::CrushedCeramic, Item::StoneHammer)
             | (Item::StoneWaymarker | Item::BrickMold, Item::StoneChisel)
             | (Item::WoodenFlume, Item::StoneChisel | Item::CopperChisel)
             | (Item::FiberPaper, Item::StoneHammer)
