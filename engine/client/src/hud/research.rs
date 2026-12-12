@@ -1,7 +1,7 @@
 use engine_core::{
     BlockPosition, Survival,
     content::Item,
-    research::{Project, STUDIES, Status, Study},
+    research::{Project, STUDIES, Status, Study, Unlock},
 };
 use winit::dpi::PhysicalPosition;
 
@@ -21,12 +21,24 @@ const PAPER: Color = [0.927, 0.814, 0.581, 1.0];
 const CLOSE: Rect = [413., 23., 34., 19.];
 const HELP: Rect = [174., 23., 37., 19.];
 const START: Rect = [285., 222., 130., 24.];
+const SKETCH: Rect = [266., 56., 168., 72.];
+const PREVIOUS_PAGE: Rect = [23., 246., 26., 18.];
+const NEXT_PAGE: Rect = [187., 246., 26., 18.];
+const STUDIES_PER_PAGE: usize = 10;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Navigation {
+    pub selected: Option<Project>,
+    pub page: Option<usize>,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Pick {
     Close,
     Help,
     Select(Project),
+    Page(usize),
+    Lookup(Unlock),
     Start(Project),
 }
 
@@ -249,25 +261,24 @@ impl Page<'_> {
     }
 }
 
-fn illustration(project: Project) -> Item {
-    match project {
-        Project::Waterwheel => Item::WoodenWaterwheel,
-        Project::FlourMill => Item::WaterMill,
-        Project::Thresher => Item::WaterThresher,
-        Project::Winnower => Item::SeedWinnower,
-        Project::TimberMill => Item::WoodTimberMachine,
-        Project::BarkPaper => Item::FiberPaper,
-        Project::RootIrrigation => Item::RootWaterOutlet,
-        Project::Mixer => Item::WaterMixer,
-        Project::Junction => Item::WoodenWaterJunction,
-        Project::Bellows => Item::WoodenBellows,
+fn unlock_name(unlock: Unlock) -> &'static str {
+    match unlock {
+        Unlock::BarkPaper => "树皮抄纸",
+        Unlock::Mulch => "树皮覆盖",
+        Unlock::Item(item) => crate::catalog_data::chinese_name(item).unwrap_or(item.label()),
     }
+}
+
+fn result_slot(index: usize, total: usize) -> Rect {
+    let width = 184. / total as f32;
+    [258. + index as f32 * width, 169., width, 55.]
 }
 
 pub(crate) struct Book {
     layout: Layout,
     studies: Vec<(&'static Study, Status)>,
     selected: Option<usize>,
+    page: usize,
     current: Option<Project>,
     kit: bool,
     help: bool,
@@ -279,7 +290,7 @@ impl Book {
         mode: &Survival,
         desk: BlockPosition,
         tick: u64,
-        selected: Option<Project>,
+        navigation: Navigation,
         help: bool,
     ) -> Self {
         let current = mode.research_at(desk, tick).map(|(project, _)| project);
@@ -292,21 +303,38 @@ impl Book {
             .collect();
         let selected = studies
             .iter()
-            .position(|(study, _)| Some(study.project) == selected.or(current))
+            .position(|(study, _)| Some(study.project) == navigation.selected.or(current))
             .or_else(|| {
                 studies
                     .iter()
                     .position(|(_, s)| matches!(s, Status::Waiting | Status::Paused { .. }))
             })
             .or_else(|| (!studies.is_empty()).then_some(0));
+        let page = navigation
+            .page
+            .unwrap_or_else(|| selected.unwrap_or(0) / STUDIES_PER_PAGE)
+            .min(studies.len().div_ceil(STUDIES_PER_PAGE).saturating_sub(1));
         Self {
             layout: Layout::new(size),
             studies,
             selected,
+            page,
             current,
             kit: mode.has_research_kit(),
             help,
         }
+    }
+
+    fn page_count(&self) -> usize {
+        self.studies.len().div_ceil(STUDIES_PER_PAGE)
+    }
+
+    fn index_rows(&self) -> impl Iterator<Item = (usize, &(&'static Study, Status))> {
+        self.studies
+            .iter()
+            .enumerate()
+            .skip(self.page * STUDIES_PER_PAGE)
+            .take(STUDIES_PER_PAGE)
     }
 
     fn can_start(&self, status: Status) -> bool {
@@ -326,14 +354,30 @@ impl Book {
         if self.help {
             return None;
         }
+        if hit(PREVIOUS_PAGE) && self.page > 0 {
+            return Some(Pick::Page(self.page - 1));
+        }
+        if hit(NEXT_PAGE) && self.page + 1 < self.page_count() {
+            return Some(Pick::Page(self.page + 1));
+        }
         let (study, status) = self.studies[self.selected?];
         if hit(START) && self.can_start(status) {
             return Some(Pick::Start(study.project));
         }
-        self.studies
-            .iter()
-            .enumerate()
-            .find_map(|(i, (study, _))| hit(Layout::row(i)).then_some(Pick::Select(study.project)))
+        if hit(SKETCH) {
+            return study.unlocks.first().copied().map(Pick::Lookup);
+        }
+        if status == Status::Complete
+            && let Some(unlock) =
+                study.unlocks.iter().enumerate().find_map(|(i, unlock)| {
+                    hit(result_slot(i, study.unlocks.len())).then_some(*unlock)
+                })
+        {
+            return Some(Pick::Lookup(unlock));
+        }
+        self.index_rows().find_map(|(i, (study, _))| {
+            hit(Layout::row(i % STUDIES_PER_PAGE)).then_some(Pick::Select(study.project))
+        })
     }
 
     pub(super) fn draw(
@@ -355,17 +399,14 @@ impl Book {
             return;
         }
         let Some(index) = self.selected else {
-            page.header(false, "田间观察");
-            page.icon([68., 77., 100., 100.], Item::Wheat);
-            page.center(118., 191., "暂无课题", BROWN);
-            page.icon([300., 77., 100., 100.], Item::PaperAndPen);
-            page.center(350., 191., "暂无观察记录", BROWN);
+            page.header(false, "");
+            page.center(118., 125., "持纸笔记录后，课题会显示在这里。", BROWN);
             return;
         };
         let (study, status) = self.studies[index];
         page.header(false, study.title);
-        for (i, (topic, state)) in self.studies.iter().enumerate() {
-            let row @ [x, y, w, h] = Layout::row(i);
+        for (i, (topic, state)) in self.index_rows() {
+            let row @ [x, y, w, h] = Layout::row(i % STUDIES_PER_PAGE);
             let active = i == index;
             if active || page.hovering(row) {
                 page.fill(
@@ -414,12 +455,30 @@ impl Book {
             .iter()
             .filter(|(_, s)| *s == Status::Complete)
             .count();
-        page.center(
-            118.,
-            248.,
-            &format!("已完成  {done} / {}", self.studies.len()),
-            BROWN,
-        );
+        if self.page_count() > 1 {
+            if self.page > 0 {
+                page.control(PREVIOUS_PAGE, "<", false);
+            }
+            if self.page + 1 < self.page_count() {
+                page.control(NEXT_PAGE, ">", false);
+            }
+            page.center(
+                118.,
+                250.,
+                &format!("{} / {}", self.page + 1, self.page_count()),
+                BROWN,
+            );
+        } else {
+            page.center(
+                118.,
+                248.,
+                &format!("已完成  {done} / {}", self.studies.len()),
+                BROWN,
+            );
+        }
+        if page.hovering(SKETCH) {
+            page.fill(SKETCH, [0.58, 0.49, 0.29, 0.16]);
+        }
         // An ink-grid sketch area for the actual equipment or material.
         for i in 0..=14 {
             page.fill(
@@ -433,7 +492,9 @@ impl Book {
                 [0.22, 0.31, 0.102, 0.12],
             );
         }
-        page.icon([302., 44., 96., 96.], illustration(study.project));
+        if let Some(unlock) = study.unlocks.first() {
+            page.icon([302., 44., 96., 96.], unlock.item());
+        }
         page.center(
             350.,
             135.,
@@ -467,8 +528,16 @@ impl Book {
                     page.fill([272., 190., 156. * progress, 6.], LEAF);
                 }
                 Status::Complete => {
-                    page.icon([326., 154., 48., 48.], Item::AdvancedWorkbench);
-                    page.center(350., 207., "已完成，可在高级工作台制作", LEAF);
+                    page.label(259., 157., "已解锁", LEAF);
+                    for (i, &unlock) in study.unlocks.iter().enumerate() {
+                        let slot @ [x, y, width, _] = result_slot(i, study.unlocks.len());
+                        if page.hovering(slot) {
+                            page.fill(slot, [0.66, 0.694, 0.368, 0.6]);
+                        }
+                        let center = x + width * 0.5;
+                        page.icon([center - 17., y + 1., 34., 34.], unlock.item());
+                        page.center(center, y + 38., unlock_name(unlock), INK);
+                    }
                 }
                 _ => (),
             }
@@ -518,6 +587,7 @@ mod tests {
                     .map(|study| (study, Status::Waiting))
                     .collect(),
                 selected: Some(0),
+                page: 0,
                 current: None,
                 kit: true,
                 help: false,
@@ -543,6 +613,25 @@ mod tests {
             assert!(book.click(center(START)).is_none());
             assert!(matches!(book.click(center(HELP)), Some(Pick::Help)));
             assert!(matches!(book.click(center(CLOSE)), Some(Pick::Close)));
+            book.help = false;
+            assert!(book.click(center(NEXT_PAGE)).is_none());
+            book.studies.push((&STUDIES[0], Status::Waiting));
+            assert!(matches!(book.click(center(NEXT_PAGE)), Some(Pick::Page(1))));
+            book.page = 1;
+            assert!(matches!(
+                book.click(center(PREVIOUS_PAGE)),
+                Some(Pick::Page(0))
+            ));
+            assert!(book.click(center(Layout::row(1))).is_none());
+            book.studies[0].1 = Status::Complete;
+            assert!(matches!(
+                book.click(center(result_slot(1, 2))),
+                Some(Pick::Lookup(Unlock::Item(Item::WaterwheelBuckets)))
+            ));
+            assert!(matches!(
+                book.click(center(SKETCH)),
+                Some(Pick::Lookup(Unlock::Item(Item::WoodenWaterwheel)))
+            ));
         }
     }
 }

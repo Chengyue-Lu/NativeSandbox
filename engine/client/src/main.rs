@@ -671,6 +671,12 @@ struct MeshProbe {
     started: Instant,
 }
 
+#[derive(Clone, Copy)]
+enum LookupReturn {
+    Handbook,
+    Research(engine_core::BlockPosition),
+}
+
 struct App {
     perspective: Perspective,
     steve_skin: Option<LocalSkin>,
@@ -711,7 +717,8 @@ struct App {
     rest_capture: Option<bool>,
     inventory: Option<CraftingStation>,
     station_help: bool,
-    research_selection: Option<engine_core::research::Project>,
+    research_navigation: hud::research::Navigation,
+    lookup_return: Option<LookupReturn>,
     catalog: catalog::Catalog,
     lookup: hud::lookup::Lookup,
     text_ime: bool,
@@ -1351,7 +1358,7 @@ impl App {
                     self.animation.skin,
                     self.modifiers.shift_key(),
                     self.station_help,
-                    self.research_selection,
+                    self.research_navigation,
                 )
             }),
             (&self.catalog, catalog_grants),
@@ -1401,25 +1408,15 @@ impl App {
             && self.pause_menu.is_none()
             && self.profile.is_none()
             && self.capture.is_none()
-            && self.game.survival().is_some_and(|mode| {
-                mode.research_enabled()
-                    && (mode.inventory().slots()[self.material]
-                        .is_some_and(|stack| stack.item == Item::PaperAndPen)
-                        || mode
-                            .crafting()
-                            .offhand()
-                            .is_some_and(|stack| stack.item == Item::PaperAndPen))
-            })
-            && let Some(observation) = self
-                .game
-                .survival()
-                .and_then(|mode| mode.observation(self.game.world(), self.game.player()))
+            && let Some(preview) = self.game.research_observation(self.material)
         {
-            let use_key = self.video.controls.caption(Control::Use);
-            overlay.extend(hud::research::hint(
-                loaded.renderer.size(),
-                &format!("{use_key}  记录  {}", observation.label()),
-            ));
+            let label = if preview.recorded {
+                "已记录".into()
+            } else {
+                let use_key = self.video.controls.caption(Control::Use);
+                format!("{use_key}  记录  {}", preview.observation.label())
+            };
+            overlay.extend(hud::research::hint(loaded.renderer.size(), &label));
         }
         overlay.extend(hud::rest_panel(
             loaded.renderer.size(),
@@ -2807,7 +2804,7 @@ impl App {
     }
 
     fn hovered_slot(&self, station: CraftingStation) -> Option<InventorySlot> {
-        if self.station_help {
+        if self.station_help || self.active_research_desk().is_some() {
             return None;
         }
         let (cursor, loaded) = self.cursor.zip(self.window.as_ref())?;
@@ -3145,6 +3142,7 @@ impl App {
             WIDE_WATER_PIPE => Item::WideWoodenWaterPipe,
             WOODEN_WATER_JUNCTION => Item::WoodenWaterJunction,
             WOODEN_DAM_GATE => Item::WoodenDamGate,
+            engine_core::content::ROUGH_MASONRY => Item::RoughMasonry,
             COMPOST_BIN => Item::CompostBin,
             WATER_MIXER => Item::WaterMixer,
             state if engine_core::farmstead::mixing::is_vat(state) => Item::FertilizerVat,
@@ -3173,11 +3171,29 @@ impl App {
         if topic.is_retired() {
             return;
         }
-        let return_to_handbook = std::mem::take(&mut self.handbook.open);
+        let was_handbook = std::mem::take(&mut self.handbook.open);
         self.open_inventory(CraftingStation::Player);
-        self.lookup.return_to_handbook = return_to_handbook;
+        if was_handbook {
+            self.lookup.return_to_parent = true;
+            self.lookup_return = Some(LookupReturn::Handbook);
+        }
         self.lookup.sync(&self.game);
         self.lookup.open(topic, tab);
+    }
+
+    fn open_research_lookup(
+        &mut self,
+        desk: engine_core::BlockPosition,
+        unlock: engine_core::research::Unlock,
+    ) {
+        self.lookup.sync(&self.game);
+        if self.lookup.open_research_result(unlock) {
+            self.inventory = Some(CraftingStation::Player);
+            self.lookup.return_to_parent = true;
+            self.lookup_return = Some(LookupReturn::Research(desk));
+            self.sync_text_ime();
+            self.button_sound();
+        }
     }
 
     fn open_farming_lookup(&mut self, tab: hud::lookup::Tab) -> bool {
@@ -3271,11 +3287,11 @@ impl App {
             return false;
         };
         match key {
-            KeyCode::Escape if self.lookup.return_to_handbook => self.close_inventory(),
+            KeyCode::Escape if self.lookup_return.is_some() => self.close_inventory(),
             KeyCode::Escape if self.lookup.is_open() => self.lookup.close(),
             KeyCode::Backspace if self.lookup.is_open() => {
                 self.lookup.activate(hud::lookup::Action::Back, false);
-                if self.lookup.back_to_handbook {
+                if self.lookup.back_to_parent {
                     self.close_inventory();
                 }
             }
@@ -3295,11 +3311,12 @@ impl App {
         self.return_to_capture = self.input.captured;
         self.set_capture(false);
         self.inventory = Some(station);
-        self.research_selection = None;
+        self.research_navigation = Default::default();
+        self.lookup_return = None;
         self.last_pack_click = None;
         self.station_help = false;
         self.lookup.close();
-        self.lookup.return_to_handbook = false;
+        self.lookup.return_to_parent = false;
         self.recipes_open = false;
         let worksite = match station {
             CraftingStation::Table(_) => Some(Item::CraftingTable),
@@ -3333,13 +3350,23 @@ impl App {
         self.last_pack_click = None;
         self.catalog.close();
         self.lookup.close();
-        self.sync_text_ime();
+        self.lookup.return_to_parent = false;
         self.input.push(Action::Survival(action));
-        if std::mem::take(&mut self.lookup.return_to_handbook) {
-            self.handbook.open = true;
-        } else if std::mem::take(&mut self.return_to_capture) {
-            self.set_capture(true);
+        match self.lookup_return.take() {
+            Some(LookupReturn::Handbook) => self.handbook.open = true,
+            Some(LookupReturn::Research(desk))
+                if engine_core::farmstead::breeding::controller_at(self.game.world(), desk)
+                    == Some(desk) =>
+            {
+                self.inventory = Some(CraftingStation::BreedingTable(desk));
+            }
+            _ => {
+                if std::mem::take(&mut self.return_to_capture) {
+                    self.set_capture(true);
+                }
+            }
         }
+        self.sync_text_ime();
     }
 
     fn held_stacks(&self) -> [Option<Stack>; 2] {
@@ -3446,35 +3473,40 @@ impl App {
                 .map(|state| (hit.block, state))
         });
         let sneaking = self.input.held(self.video.controls, Control::Sneak);
+        let research_enabled = self
+            .game
+            .survival()
+            .is_some_and(|mode| mode.research_enabled());
+        if research_enabled
+            && !sneaking
+            && let Some(desk) = target.and_then(|(at, _)| {
+                engine_core::farmstead::breeding::controller_at(self.game.world(), at)
+            })
+        {
+            self.open_inventory(CraftingStation::BreedingTable(desk));
+            return;
+        }
+        if let Some(preview) = self.game.research_observation(self.material) {
+            if !preview.recorded {
+                let hand = if preview.offhand {
+                    Hand::Off
+                } else {
+                    Hand::Main
+                };
+                self.animation.play(hand, Gesture::Use, Instant::now());
+                self.input
+                    .push(Action::Survival(SurvivalAction::RecordResearch {
+                        main_slot: self.material,
+                    }));
+            }
+            return;
+        }
         if !sneaking
             && self.game.target_hanging_apple().is_some()
             && main != Some(Item::PaperAndPen)
         {
             self.queue_held(Hand::Main, HeldUse::Interact);
             return;
-        }
-        if self
-            .game
-            .survival()
-            .is_some_and(|mode| mode.research_enabled())
-        {
-            if !sneaking
-                && let Some(desk) = target.and_then(|(at, _)| {
-                    engine_core::farmstead::breeding::controller_at(self.game.world(), at)
-                })
-            {
-                self.open_inventory(CraftingStation::BreedingTable(desk));
-                return;
-            }
-            let pen = match (main, off) {
-                (Some(Item::PaperAndPen), _) => Some(Hand::Main),
-                (None, Some(Item::PaperAndPen)) => Some(Hand::Off),
-                _ => None,
-            };
-            if let Some(hand) = pen {
-                self.queue_held(hand, HeldUse::Interact);
-                return;
-            }
         }
         if sneaking
             && let Some((at, state)) = target
@@ -3653,6 +3685,7 @@ impl App {
             return;
         }
         if stone_age
+            && !research_enabled
             && !sneaking
             && let Some((at, state)) = target
             && engine_core::farmstead::breeding::is_part(state)
@@ -4370,7 +4403,7 @@ impl ApplicationHandler for App {
                         mode,
                         desk,
                         self.game.tick(),
-                        self.research_selection,
+                        self.research_navigation,
                         self.station_help,
                     )
                     .click(cursor)
@@ -4382,11 +4415,18 @@ impl ApplicationHandler for App {
                             self.button_sound();
                         }
                         hud::research::Pick::Select(project) => {
-                            self.research_selection = Some(project);
+                            self.research_navigation.selected = Some(project);
                             self.button_sound();
                         }
+                        hud::research::Pick::Page(page) => {
+                            self.research_navigation.page = Some(page);
+                            self.button_sound();
+                        }
+                        hud::research::Pick::Lookup(unlock) => {
+                            self.open_research_lookup(desk, unlock)
+                        }
                         hud::research::Pick::Start(project) => {
-                            self.research_selection = Some(project);
+                            self.research_navigation.selected = Some(project);
                             self.button_sound();
                             self.input
                                 .push(Action::Survival(SurvivalAction::StartResearch {
@@ -4426,7 +4466,9 @@ impl ApplicationHandler for App {
                         right,
                     ) {
                         self.catalog.blur();
-                        if self.lookup.back_to_handbook {
+                        if self.lookup.back_to_parent
+                            || (self.lookup_return.is_some() && !self.lookup.is_open())
+                        {
                             self.close_inventory();
                         } else {
                             self.sync_text_ime();
@@ -5157,7 +5199,8 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         rest_capture: None,
         inventory: None,
         station_help: false,
-        research_selection: None,
+        research_navigation: Default::default(),
+        lookup_return: None,
         catalog: catalog::Catalog::default(),
         lookup: hud::lookup::Lookup::default(),
         text_ime: false,

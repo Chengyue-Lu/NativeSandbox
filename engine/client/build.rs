@@ -459,6 +459,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                             engine_core::content::LIMESTONE
                                 | engine_core::content::NATIVE_COPPER_ORE
                                 | engine_core::content::MORTARED_BRICKS
+                                | engine_core::content::ROUGH_MASONRY
                         )
                         || crop_stage_for_block(state).is_some()
                         || (engine_core::content::SPRUCE_LOG
@@ -524,6 +525,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         engine_core::content::LIMESTONE,
         engine_core::content::NATIVE_COPPER_ORE,
         engine_core::content::MORTARED_BRICKS,
+        engine_core::content::ROUGH_MASONRY,
     ]
     .map(|state| {
         (

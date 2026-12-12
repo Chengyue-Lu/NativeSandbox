@@ -1,7 +1,9 @@
 use crate::{
     BlockEdit, BlockPosition, BlockState, DenseSection, HorizontalFacing, MultiblockDefinition,
     MultiblockPort, World,
-    content::{BIRCH_PLANKS, FluidKind, Item, PLANKS, WOODEN_DAM_GATE, WOODEN_DAM_GATE_WEST},
+    content::{
+        BIRCH_PLANKS, FluidKind, Item, PLANKS, ROUGH_MASONRY, WOODEN_DAM_GATE, WOODEN_DAM_GATE_WEST,
+    },
     guide::{Entry, Method, Part, Role},
 };
 
@@ -9,7 +11,7 @@ pub static DAM: MultiblockDefinition<5> = MultiblockDefinition {
     id: "sandbox:wooden_dam_gate",
     controller_block: WOODEN_DAM_GATE,
     controller_item: Item::WoodenDamGate,
-    shell_block: PLANKS,
+    shell_block: ROUGH_MASONRY,
     shell: [[-1, 0, 0], [1, 0, 0], [-1, 1, 0], [0, 1, 0], [1, 1, 0]],
     ports: &[
         MultiblockPort {
@@ -82,7 +84,7 @@ impl Dam {
         {
             *edit = BlockEdit {
                 position,
-                state: PLANKS,
+                state: DAM.shell_block,
             };
         }
         Some(parts)
@@ -93,10 +95,17 @@ impl Dam {
     }
 
     pub(crate) fn read(self, world: &World<DenseSection>) -> Option<DamReading> {
+        let state_at = |x, y| self.position([x, y, 0]).and_then(|at| world.block(at));
+        let wood_wall = |state| matches!(state, PLANKS | BIRCH_PLANKS);
+        // A wooden base can stay in service while its original boards are replaced.
+        // A completed masonry base uses masonry alone for all its extensions.
+        let legacy = DAM
+            .shell
+            .iter()
+            .any(|&[x, y, _]| state_at(x, y).is_some_and(wood_wall));
         let wall = |x, y| {
-            self.position([x, y, 0])
-                .and_then(|at| world.block(at))
-                .is_some_and(|state| matches!(state, PLANKS | BIRCH_PLANKS))
+            state_at(x, y)
+                .is_some_and(|state| state == DAM.shell_block || (legacy && wood_wall(state)))
         };
         if DAM.shell.iter().any(|&[x, y, _]| !wall(x, y)) {
             return None;

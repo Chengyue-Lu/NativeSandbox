@@ -741,6 +741,14 @@ impl Game {
         self.survival.as_ref()
     }
 
+    pub fn research_observation(
+        &self,
+        main_slot: usize,
+    ) -> Option<crate::research::ObservationPreview> {
+        self.survival()?
+            .observation_preview(&self.world, self.player, main_slot)
+    }
+
     pub fn is_streaming(&self) -> bool {
         self.stream.is_some()
     }

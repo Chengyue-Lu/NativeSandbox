@@ -127,6 +127,9 @@ pub enum SurvivalAction {
     Craft(usize),
     Load(usize),
     Collect,
+    RecordResearch {
+        main_slot: usize,
+    },
     StartResearch {
         desk: BlockPosition,
         project: crate::research::Project,
@@ -1230,6 +1233,34 @@ impl Survival {
         self.farm_research
             .observed(project)
             .then(|| self.farm_research.status(project, tick))
+    }
+
+    pub fn observation_preview(
+        &self,
+        world: &World<DenseSection>,
+        player: Player,
+        main_slot: usize,
+    ) -> Option<crate::research::ObservationPreview> {
+        if !self.research_enabled() || !self.is_alive() || main_slot >= self.inventory.slots().len()
+        {
+            return None;
+        }
+        let offhand = match self.held(HeldSlot::Bag(main_slot)).map(|stack| stack.item) {
+            Some(Item::PaperAndPen) => false,
+            None if self
+                .held(HeldSlot::Offhand)
+                .is_some_and(|stack| stack.item == Item::PaperAndPen) =>
+            {
+                true
+            }
+            _ => return None,
+        };
+        let observation = self.observation(world, player)?;
+        Some(crate::research::ObservationPreview {
+            observation,
+            offhand,
+            recorded: self.farm_research.has_observation(observation),
+        })
     }
 
     pub fn observation(
@@ -4617,6 +4648,30 @@ impl Survival {
             };
             return (outcome, None);
         }
+        let record_slot = match action {
+            SurvivalAction::RecordResearch { main_slot } => Some(main_slot),
+            SurvivalAction::Load(slot)
+                if self.research_enabled()
+                    && self
+                        .held(HeldSlot::Bag(slot))
+                        .is_some_and(|stack| stack.item == Item::PaperAndPen) =>
+            {
+                Some(slot)
+            }
+            _ => None,
+        };
+        if let Some(slot) = record_slot {
+            let message = match self.observation_preview(world, aim_player, slot) {
+                Some(preview) if preview.recorded => "已记录",
+                Some(preview) => {
+                    self.farm_research.record(preview.observation);
+                    self.stone_age_progress.first_farm_note = true;
+                    "已记录观察，请带材料到农作台"
+                }
+                None => "",
+            };
+            return (Outcome::SurvivalMessage(message), None);
+        }
         let held = match action {
             SurvivalAction::Place(slot) => Some((HeldSlot::Bag(slot), HeldUse::Place)),
             SurvivalAction::Load(slot) => Some((HeldSlot::Bag(slot), HeldUse::Interact)),
@@ -4639,20 +4694,6 @@ impl Survival {
                         || crate::farmstead::irrigation::toggled_valve(state).is_some()
                 });
             let result = if kind == HeldUse::Interact
-                && self.research_enabled()
-                && self
-                    .held(slot)
-                    .is_some_and(|stack| stack.item == Item::PaperAndPen)
-            {
-                match self.observation(world, aim_player) {
-                    Some(target) if self.farm_research.record(target) => {
-                        self.stone_age_progress.first_farm_note = true;
-                        Ok("已记录观察，请带材料到农作台")
-                    }
-                    Some(_) => Ok("这类目标已记在研究记录"),
-                    None => Err("对准可记录的流水、作物或工位"),
-                }
-            } else if kind == HeldUse::Interact
                 && self.crafting.is_stone_age()
                 && let Some(fruit) = aim_player.hanging_apple(world, self, tick)
             {
@@ -5373,6 +5414,7 @@ impl Survival {
                     | COAL_ORE
                     | crate::content::LIMESTONE
                     | crate::content::MORTARED_BRICKS
+                    | crate::content::ROUGH_MASONRY
                     | FURNACE
                     | MODULE_SMELTER
                     | OUTPUT_BIN
@@ -7019,9 +7061,10 @@ impl Survival {
                 _ => return Err("给暖炉添木炭后用引火工具点火"),
             }
         }
-        if let Some(kit) = self
-            .held(slot)
-            .filter(|held| held.item == Item::PaperAndPen)
+        if !self.research_enabled()
+            && let Some(kit) = self
+                .held(slot)
+                .filter(|held| held.item == Item::PaperAndPen)
             && breeding::is_part(state)
         {
             let mut desk =
@@ -10275,6 +10318,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         crate::content::LIMESTONE => Some(Item::Limestone),
         crate::content::NATIVE_COPPER_ORE => Some(Item::NativeCopper),
         crate::content::MORTARED_BRICKS => Some(Item::MortaredBricks),
+        crate::content::ROUGH_MASONRY => Some(Item::RoughMasonry),
         _ => None,
     } {
         return Ok(vec![Stack::new(item, 1)]);

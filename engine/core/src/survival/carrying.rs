@@ -92,9 +92,8 @@ impl CarryLoad {
             }
             CoalBlock | IronBlock | CopperBlock | GoldBlock => self.minerals += 9 * 6 * quantity,
             Stone | Cobblestone | Obsidian | Limestone | WetAdobe | FiredAdobe | WetBrick
-            | DryBrick | FiredBrick | RefractoryBrick | PavingBrick | MortaredBricks | BrickMud => {
-                self.masonry += 4 * quantity
-            }
+            | DryBrick | FiredBrick | RefractoryBrick | PavingBrick | MortaredBricks
+            | RoughMasonry | BrickMud => self.masonry += 4 * quantity,
             BrickMold if let Some(batch) = stack.mold_batch() => {
                 self.masonry += 4 * quantity * u32::from(batch.count);
             }

@@ -357,9 +357,10 @@ pub const ROOT_WATER_OUTLET: BlockState = POPLAR_RED_LEAVES + 1;
 pub const ROOT_WATER_OUTLET_Z: BlockState = ROOT_WATER_OUTLET + 1;
 
 pub const APPLE_FRUIT_SITE: BlockState = ROOT_WATER_OUTLET_Z + 1;
+pub const ROUGH_MASONRY: BlockState = APPLE_FRUIT_SITE + 1;
 
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == APPLE_FRUIT_SITE);
+const _: () = assert!(LAST_BLOCK == ROUGH_MASONRY);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -1134,6 +1135,7 @@ const NAMES: &[&str] = &[
     "sandbox:root_water_outlet",
     "sandbox:root_water_outlet_z",
     "sandbox:apple_fruit_site",
+    "sandbox:rough_masonry",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1534,10 +1536,11 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         STONE if pick_speed == 0 => 45,
         COBBLESTONE | ANDESITE | TUFF | COAL_ORE | FURNACE | MODULE_SMELTER if pick_speed == 0 => 1,
         IRON_ORE | NATIVE_COPPER_ORE if item != Some(Item::StonePick) => 1,
-        MORTARED_BRICKS | LIMESTONE if pick_speed == 0 => 1,
+        MORTARED_BRICKS | ROUGH_MASONRY | LIMESTONE if pick_speed == 0 => 1,
         STONE | COBBLESTONE | ANDESITE | TUFF => 45_u16.div_ceil(pick_speed),
         IRON_ORE | COAL_ORE | NATIVE_COPPER_ORE => 90_u16.div_ceil(pick_speed),
         MORTARED_BRICKS => 105_u16.div_ceil(pick_speed),
+        ROUGH_MASONRY => 60_u16.div_ceil(pick_speed),
         LIMESTONE => 66_u16.div_ceil(pick_speed),
         FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
         state if log_item(state).is_some() => 60_u16.div_ceil(axe_speed),
@@ -1948,6 +1951,7 @@ items! {
     TreeCutting => ("sandbox:tree_cutting", Plant),
     RootWaterOutlet => ("sandbox:root_water_outlet", Workstation),
     CottonseedOil => ("sandbox:cottonseed_oil", Material),
+    RoughMasonry => ("sandbox:rough_masonry", Building),
 }
 
 impl Item {
@@ -2078,6 +2082,7 @@ impl Item {
             Self::StrippedAcaciaLog => "Peeled acacia log",
             Self::TreeCutting => "Budded tree cutting",
             Self::RootWaterOutlet => "Root watering outlet",
+            Self::RoughMasonry => "Rough masonry",
             Self::Lumber => "Lumber",
             Self::BirchSapling => "Birch sapling",
             Self::Dandelion => "Dandelion",
@@ -2185,8 +2190,8 @@ impl Item {
             Self::SugarCane => "Sugar cane stem",
             Self::WideWoodenWaterPipe => "Wide wooden pipe",
             Self::WoodenWaterJunction => "Wooden water junction",
-            Self::WoodenDamGate => "Wooden dam gate",
-            Self::WoodenDamKit => "Wooden dam kit",
+            Self::WoodenDamGate => "Timber sluice gate",
+            Self::WoodenDamKit => "Prefabricated sluice dam",
             Self::StoneScythe => "Stone scythe",
             Self::BrickCharcoalPit => "Brick charcoal pit door",
             Self::StoneStove => "Stone stove",
@@ -2365,6 +2370,7 @@ impl Item {
             Self::StrippedLog => Some(STRIPPED_LOG),
             Self::StrippedBirchLog => Some(STRIPPED_BIRCH_LOG),
             Self::RootWaterOutlet => Some(ROOT_WATER_OUTLET),
+            Self::RoughMasonry => Some(ROUGH_MASONRY),
             Self::SpruceLog => Some(SPRUCE_LOG),
             Self::PoplarLog => Some(POPLAR_LOG),
             Self::AcaciaLog => Some(ACACIA_LOG),

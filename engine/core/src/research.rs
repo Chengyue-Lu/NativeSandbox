@@ -82,12 +82,37 @@ impl Observation {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Unlock {
+    Item(Item),
+    BarkPaper,
+    Mulch,
+}
+
+impl Unlock {
+    pub const fn item(self) -> Item {
+        match self {
+            Self::Item(item) => item,
+            Self::BarkPaper => Item::FiberPaper,
+            Self::Mulch => Item::Bark,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ObservationPreview {
+    pub observation: Observation,
+    pub offhand: bool,
+    pub recorded: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct Study {
     pub project: Project,
     pub title: &'static str,
     pub observation: Observation,
     pub cost: &'static [(Item, u16)],
+    pub unlocks: &'static [Unlock],
     pub seconds: u16,
 }
 
@@ -100,6 +125,10 @@ pub const STUDIES: &[Study] = {
             title: "水车与提水斗",
             observation: FlowingWater,
             cost: &[(Lumber, 2), (Stick, 2)],
+            unlocks: &[
+                Unlock::Item(WoodenWaterwheel),
+                Unlock::Item(WaterwheelBuckets),
+            ],
             seconds: 120,
         },
         Study {
@@ -107,6 +136,7 @@ pub const STUDIES: &[Study] = {
             title: "水力石磨",
             observation: RipeWheat,
             cost: &[(Wheat, 1), (Stone, 1)],
+            unlocks: &[Unlock::Item(WaterMill)],
             seconds: 60,
         },
         Study {
@@ -114,6 +144,7 @@ pub const STUDIES: &[Study] = {
             title: "水力脱粒机",
             observation: RipeWheat,
             cost: &[(WheatSheaf, 1), (Stick, 2)],
+            unlocks: &[Unlock::Item(WaterThresher)],
             seconds: 60,
         },
         Study {
@@ -121,6 +152,7 @@ pub const STUDIES: &[Study] = {
             title: "水力风选机",
             observation: BuiltScreen,
             cost: &[(MixedSeedBatch, 1), (Lumber, 1)],
+            unlocks: &[Unlock::Item(SeedWinnower)],
             seconds: 60,
         },
         Study {
@@ -128,6 +160,7 @@ pub const STUDIES: &[Study] = {
             title: "水力木料机",
             observation: PeeledWood,
             cost: &[(Lumber, 2), (Stick, 1)],
+            unlocks: &[Unlock::Item(WoodTimberMachine)],
             seconds: 60,
         },
         Study {
@@ -135,6 +168,7 @@ pub const STUDIES: &[Study] = {
             title: "树皮抄纸",
             observation: PeeledWood,
             cost: &[(Bark, 2), (GrassFiber, 1)],
+            unlocks: &[Unlock::BarkPaper],
             seconds: 60,
         },
         Study {
@@ -142,6 +176,7 @@ pub const STUDIES: &[Study] = {
             title: "林地根灌",
             observation: PlantedTree,
             cost: &[(WoodenWaterPipe, 1), (GrassCord, 1), (Bark, 1)],
+            unlocks: &[Unlock::Item(RootWaterOutlet), Unlock::Mulch],
             seconds: 90,
         },
         Study {
@@ -149,6 +184,7 @@ pub const STUDIES: &[Study] = {
             title: "水力搅拌机",
             observation: WetMixture,
             cost: &[(Lumber, 1), (GrassCord, 1), (WaterCup, 1)],
+            unlocks: &[Unlock::Item(WaterMixer)],
             seconds: 90,
         },
         Study {
@@ -156,6 +192,10 @@ pub const STUDIES: &[Study] = {
             title: "分水构件",
             observation: StoredWater,
             cost: &[(WoodenWaterPipe, 2), (GrassCord, 1)],
+            unlocks: &[
+                Unlock::Item(WoodenWaterJunction),
+                Unlock::Item(WideWoodenWaterPipe),
+            ],
             seconds: 60,
         },
         Study {
@@ -163,6 +203,7 @@ pub const STUDIES: &[Study] = {
             title: "木风箱",
             observation: FiredKiln,
             cost: &[(LeatherStrip, 2), (Stick, 1)],
+            unlocks: &[Unlock::Item(WoodenBellows)],
             seconds: 90,
         },
     ]
@@ -174,19 +215,15 @@ impl Project {
     }
 
     pub fn for_recipe(item: Item, bark: bool) -> Option<Self> {
-        Some(match item {
-            Item::WoodenWaterwheel | Item::WaterwheelBuckets => Self::Waterwheel,
-            Item::WaterMill => Self::FlourMill,
-            Item::WaterThresher => Self::Thresher,
-            Item::SeedWinnower => Self::Winnower,
-            Item::WoodTimberMachine => Self::TimberMill,
-            Item::FiberPaper if bark => Self::BarkPaper,
-            Item::RootWaterOutlet => Self::RootIrrigation,
-            Item::WaterMixer => Self::Mixer,
-            Item::WoodenWaterJunction | Item::WideWoodenWaterPipe => Self::Junction,
-            Item::WoodenBellows => Self::Bellows,
-            _ => return None,
-        })
+        let result = if item == Item::FiberPaper && bark {
+            Unlock::BarkPaper
+        } else {
+            Unlock::Item(item)
+        };
+        STUDIES
+            .iter()
+            .find(|study| study.unlocks.contains(&result))
+            .map(|study| study.project)
     }
 
     const fn mask(self) -> u16 {
@@ -232,8 +269,12 @@ impl Notebook {
         first
     }
 
+    pub(crate) fn has_observation(&self, observation: Observation) -> bool {
+        self.observed & observation.mask() != 0
+    }
+
     pub(crate) fn observed(&self, project: Project) -> bool {
-        self.observed & project.study().observation.mask() != 0
+        self.has_observation(project.study().observation)
     }
 
     pub(crate) fn complete(&self, project: Project) -> bool {

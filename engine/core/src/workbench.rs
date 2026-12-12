@@ -305,6 +305,7 @@ fn requires_advanced_bench(item: Item) -> bool {
             | Item::RootWaterOutlet
             | Item::WoodenDamGate
             | Item::WoodenDamKit
+            | Item::RoughMasonry
             | Item::StoneScythe
             | Item::WaterThresher
             | Item::SeedWinnower
@@ -1046,7 +1047,7 @@ impl BenchWork {
         }
         if !matches!(
             self.result.item,
-            Item::WetAdobe | Item::WetJar | Item::WetPot | Item::WetBrick
+            Item::WetAdobe | Item::WetJar | Item::WetPot | Item::WetBrick | Item::WoodenDamKit
         ) {
             return false;
         }
@@ -1056,6 +1057,7 @@ impl BenchWork {
             let item = match stack.item {
                 Item::Sand => Item::SievedSand,
                 Item::Clay => Item::SievedClay,
+                Item::Lumber if self.result.item == Item::WoodenDamKit => Item::RoughMasonry,
                 _ => continue,
             };
             *stack = Stack::new(item, stack.count);
@@ -1754,7 +1756,8 @@ const T0_PATTERNS: &[GridRecipe] = &[
         Item::WoodenDamGate,
         1,
     ),
-    sample(&[b"ppp", b"pgp"], Item::Lumber, Item::WoodenDamKit, 1),
+    sample(&[b"rrr", b"rcr"], Item::Stone, Item::RoughMasonry, 5),
+    sample(&[b"###", b"#g#"], Item::RoughMasonry, Item::WoodenDamKit, 1),
     sample(
         &[b"##&", b"  |", b"  |"],
         Item::Pebble,
@@ -1902,7 +1905,11 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             entry.note = if is_winnow {
                 "放入一份带糠种子，手拣出同品系同数量的净种，秕壳可堆肥。"
             } else if rule.output.item == Item::FiberPaper {
-                "用甘蔗茎段或滤出的蔗渣打浆均可。完工耗一点石锤耐久，空杯留在原格。"
+                if entry.required_research() == Some(crate::research::Project::BarkPaper) {
+                    "用两份树皮配石锤和杯水打浆。完工耗一点石锤耐久，空杯留在原格。"
+                } else {
+                    "用甘蔗茎段或滤出的蔗渣打浆均可。完工耗一点石锤耐久，空杯留在原格。"
+                }
             } else if rule.output.item == Item::CottonThread {
                 "一份棉絮纺成一股棉线。纺锭保留，完工耗一点耐久。"
             } else if rule.output.item == Item::WoolYarn {
@@ -3232,7 +3239,10 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
                 Item::StoneKnife
             ) | (Item::GrassFiber, Item::CrudeStoneTool | Item::StoneKnife)
                 | (Item::Pebble | Item::CrushedCeramic, Item::StoneHammer)
-                | (Item::StoneWaymarker | Item::BrickMold, Item::StoneChisel)
+                | (
+                    Item::StoneWaymarker | Item::BrickMold | Item::RoughMasonry,
+                    Item::StoneChisel
+                )
                 | (Item::WoodenFlume, Item::StoneChisel | Item::CopperChisel)
                 | (Item::FiberPaper, Item::StoneHammer)
                 | (Item::CottonThread | Item::WoolYarn, Item::HandSpindle)

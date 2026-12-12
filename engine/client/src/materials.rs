@@ -1023,6 +1023,7 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             HOPPER if face == TOP => [60, 70, 77],
             HOPPER => [90, 104, 112],
             COBBLESTONE => [111, 113, 124],
+            engine_core::content::ROUGH_MASONRY => [119, 113, 104],
             OBSIDIAN => [35, 25, 56],
             FIRE => [246, 101, 27],
             COARSE_DIRT => [118, 88, 65],
