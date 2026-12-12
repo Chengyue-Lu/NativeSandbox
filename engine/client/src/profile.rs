@@ -16,6 +16,11 @@ use engine_core::{
 
 use crate::{mesh::MeshWorker, render::Renderer};
 
+#[cfg(feature = "allocation-profile")]
+#[global_allocator]
+static PROFILE_ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> =
+    &stats_alloc::INSTRUMENTED_SYSTEM;
+
 pub const WARMUP: u64 = 15;
 const EMPTY_FLUID_COLUMNS: &str = ",,,,,,,,,";
 const HEADER: &str = "event,elapsed_us,tick,present_interval_us,tick_us,backlog,width,height,cached,visible,vertex_bytes,wanted,in_flight,queued,discarded,max_result_age_us,upload_us,hopper_moves,fluid_edits,blended_faces,redraw_us,acquire_us,submit_present_us,surface_misses,failed_acquire_us,terrain_placed,terrain_removed,water_edits,lava_edits,fluid_reactions,drops_spawned,drops_removed,drops_burned,drops_expired,bin_lids_opened,bin_lids_closed,fluid_pending,visible_bins,moving_lids,bin_upload_bytes,fires_spread,fires_extinguished,fires_expired,fluid_examined,fluid_unchanged,fluid_ready,fluid_missing_terrain,fluid_scheduled,fluid_due,fluid_max_ready_wait_ticks,fluid_max_overdue_ticks,fluid_skipped_notices";
@@ -66,6 +71,8 @@ enum ReplayAction {
 
 pub struct Profile {
     output: BufWriter<File>,
+    #[cfg(feature = "allocation-profile")]
+    allocation_log: BufWriter<File>,
     start: Instant,
     last_present: Instant,
     pub through_tick: u64,
@@ -92,9 +99,24 @@ impl Profile {
         let mut output =
             BufWriter::new(OpenOptions::new().write(true).create_new(true).open(path)?);
         writeln!(output, "{HEADER},{DETAILS}")?;
+        #[cfg(feature = "allocation-profile")]
+        let allocation_log = {
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path.with_extension("allocations.csv"))?;
+            let mut log = BufWriter::new(file);
+            writeln!(
+                log,
+                "elapsed_us,tick,allocations,reallocations,deallocations,allocated_bytes,deallocated_bytes"
+            )?;
+            log
+        };
         let now = Instant::now();
         Ok(Self {
             output,
+            #[cfg(feature = "allocation-profile")]
+            allocation_log,
             start: now,
             last_present: now,
             through_tick,
@@ -192,7 +214,22 @@ impl Profile {
         ] {
             write!(self.output, ",{value}")?;
         }
-        writeln!(self.output, ",")
+        writeln!(self.output, ",")?;
+        #[cfg(feature = "allocation-profile")]
+        if tick.is_multiple_of(20) || tick == self.through_tick {
+            let stats = PROFILE_ALLOCATOR.stats();
+            writeln!(
+                self.allocation_log,
+                "{},{tick},{},{},{},{},{}",
+                self.start.elapsed().as_micros(),
+                stats.allocations,
+                stats.reallocations,
+                stats.deallocations,
+                stats.bytes_allocated,
+                stats.bytes_deallocated,
+            )?;
+        }
+        Ok(())
     }
 
     pub fn frame(
@@ -274,6 +311,8 @@ impl Profile {
     }
 
     pub fn finish(&mut self) -> io::Result<()> {
+        #[cfg(feature = "allocation-profile")]
+        self.allocation_log.flush()?;
         self.output.flush()
     }
 

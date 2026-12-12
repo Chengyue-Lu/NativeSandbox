@@ -260,6 +260,20 @@ def summarize(folder, seconds, expected_size):
         "operations": {name: len(values) for name, values in operations.items()},
         "operation_us": operations,
     }
+    allocation_file = folder / "profile.allocations.csv"
+    if allocation_file.is_file():
+        with allocation_file.open(newline="", encoding="utf8") as file:
+            observations = [row for row in csv.DictReader(file) if int(row["elapsed_us"]) >= cutoff]
+        if len(observations) >= 2:
+            start, end = observations[0], observations[-1]
+            elapsed = (int(end["elapsed_us"]) - int(start["elapsed_us"])) / 1_000_000
+            changes = {key: int(end[key]) - int(start[key]) for key in (
+                "allocations", "reallocations", "deallocations", "allocated_bytes", "deallocated_bytes")}
+            result["rust_allocator_sample"] = {
+                "wall_s": elapsed, **changes,
+                "allocations_per_s": changes["allocations"] / elapsed,
+                "allocated_bytes_per_s": changes["allocated_bytes"] / elapsed,
+            }
     return result
 
 
