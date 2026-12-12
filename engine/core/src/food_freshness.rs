@@ -103,6 +103,7 @@ impl Reading {
 pub(crate) enum Storage {
     #[default]
     Carried,
+    Packed,
     Air(BlockPosition),
     Sealed(BlockPosition),
     Cellar(BlockPosition),
@@ -116,13 +117,13 @@ fn rate(temperature: i16, humidity: AirHumidity, storage: Storage) -> u64 {
         _ => 140,
     };
     let humidity_factor = match (storage, humidity) {
-        (Storage::Sealed(_), _) | (_, AirHumidity::Normal) => 100,
+        (Storage::Sealed(_) | Storage::Packed, _) | (_, AirHumidity::Normal) => 100,
         (_, AirHumidity::Dry) => 85,
         (_, AirHumidity::Damp) => 120,
     };
     let storage_factor = match storage {
         Storage::Carried | Storage::Air(_) => 100,
-        Storage::Sealed(_) => 75,
+        Storage::Sealed(_) | Storage::Packed => 75,
         Storage::Cellar(_) => 20,
     };
     temperature_factor * humidity_factor * storage_factor / 10_000
@@ -178,6 +179,10 @@ pub(crate) struct FoodBook {
     tick: u64,
     carried_time: u64,
     carried_rate: u64,
+    #[serde(default)]
+    packed_time: u64,
+    #[serde(default)]
+    packed_rate: u64,
     seed: u64,
     pages: BTreeMap<u64, Arc<Vec<Batch>>>,
 }
@@ -206,8 +211,18 @@ impl FoodBook {
         stack: Stack,
         storage: Storage,
     ) -> u16 {
+        self.deposit_limited(slots, stack, storage, stack.item.capacity())
+    }
+
+    pub(crate) fn deposit_limited(
+        &mut self,
+        slots: &mut [Option<Stack>],
+        stack: Stack,
+        storage: Storage,
+        capacity: u16,
+    ) -> u16 {
         if !self.enabled || limit(stack.item).is_none() {
-            return crate::content::deposit_to(slots, stack);
+            return crate::content::deposit_with_capacity(slots, stack, capacity);
         }
         let mut incoming = stack;
         for existing in slots
@@ -215,7 +230,7 @@ impl FoodBook {
             .flatten()
             .filter(|existing| existing.can_merge(stack))
         {
-            let moved = incoming.count.min(stack.item.capacity() - existing.count);
+            let moved = incoming.count.min(capacity.saturating_sub(existing.count));
             *existing = self.merge(*existing, incoming, moved, storage);
             incoming = incoming.food_suffix(moved);
             if incoming.count == 0 {
@@ -223,7 +238,7 @@ impl FoodBook {
             }
         }
         for empty in slots.iter_mut().filter(|entry| entry.is_none()) {
-            let moved = incoming.count.min(stack.item.capacity());
+            let moved = incoming.count.min(capacity);
             *empty = Some(self.relocate(incoming.with_count(moved), storage));
             incoming = incoming.food_suffix(moved);
             if incoming.count == 0 {
@@ -252,14 +267,20 @@ impl FoodBook {
             tick.saturating_sub(self.tick)
                 .saturating_mul(self.carried_rate.max(1)),
         );
+        self.packed_time = self.packed_time.saturating_add(
+            tick.saturating_sub(self.tick)
+                .saturating_mul(self.packed_rate.max(1)),
+        );
         self.tick = tick;
         self.seed = seed;
         self.carried_rate = rate(temperature, humidity, Storage::Carried);
+        self.packed_rate = rate(temperature, humidity, Storage::Packed);
     }
 
     fn time(&self, storage: Storage) -> u64 {
         match storage {
             Storage::Carried => self.carried_time,
+            Storage::Packed => self.packed_time,
             _ => self.tick,
         }
     }
@@ -267,7 +288,7 @@ impl FoodBook {
     fn elapsed(&self, storage: Storage, since: u64, max: u64) -> u64 {
         let until = self.time(storage);
         let at = match storage {
-            Storage::Carried => return until.saturating_sub(since).min(max),
+            Storage::Carried | Storage::Packed => return until.saturating_sub(since).min(max),
             Storage::Air(at) | Storage::Sealed(at) | Storage::Cellar(at) => at,
         };
         let mut time = since;

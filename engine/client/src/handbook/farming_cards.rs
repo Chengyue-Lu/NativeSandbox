@@ -506,10 +506,10 @@ pub(super) const GROUPS: &[Group] = &[
                 id: NodeId::MealBox,
                 title: "装一份餐盒",
                 condition: "食物在装盒、携带和分次取用时承接原鲜度。",
-                steps: "选做好的一餐装盒，带到别处取一份。剩下的餐食留在盒里，核对当前鲜度。",
+                steps: "手持餐盒右键打开，装入最多四份同种熟食。带到别处取用，按住 Shift 可查看鲜度。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::Bowl],
+                proof: Proof::MealBox,
+                items: &[Item::MealBox, Item::HomestyleMeal],
             },
             Card {
                 id: NodeId::Cellar,

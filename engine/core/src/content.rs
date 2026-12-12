@@ -1691,6 +1691,7 @@ items! {
     FarmTable => ("sandbox:farm_table", Workstation),
     Leather => ("minecraft:leather", Material),
     SeedBag => ("sandbox:seed_bag", Container),
+    MealBox => ("sandbox:meal_box", Container),
     FruitPlate => ("sandbox:fruit_plate", Food),
     StoneFishingSpear => ("sandbox:stone_fishing_spear", Tool),
     CuttingBoard => ("sandbox:cutting_board", Workstation),
@@ -2078,6 +2079,7 @@ impl Item {
             Self::FarmTable => "Farm table",
             Self::Leather => "Leather",
             Self::SeedBag => "Seed bag",
+            Self::MealBox => "Meal box",
             Self::FruitPlate => "Fruit and vegetable plate",
             Self::StoneFishingSpear => "Stone fishing spear",
             Self::CuttingBoard => "Cutting board",
@@ -2275,6 +2277,7 @@ impl Item {
             | Self::CeramicJar
             | Self::Waterskin
             | Self::SeedBag
+            | Self::MealBox
             | Self::PaperAndPen
             | Self::CowCarcass
             | Self::SheepCarcass
@@ -2779,11 +2782,17 @@ impl Stack {
     }
 
     pub fn seed_bag_id(self) -> Option<NonZeroU64> {
+        (self.item == Item::SeedBag)
+            .then_some(self.storage_id())
+            .flatten()
+    }
+
+    pub(crate) fn storage_id(self) -> Option<NonZeroU64> {
         self.attributes.seed_bag_id
     }
 
-    pub(crate) fn assign_seed_bag(&mut self, id: NonZeroU64) {
-        debug_assert_eq!(self.item, Item::SeedBag);
+    pub(crate) fn assign_storage_id(&mut self, id: NonZeroU64) {
+        debug_assert!(matches!(self.item, Item::SeedBag | Item::MealBox));
         self.attributes.seed_bag_id = Some(id);
     }
 
@@ -2897,7 +2906,7 @@ impl Stack {
         self.item == other.item
             && self.attributes.damage == other.attributes.damage
             && self.wood_species() == other.wood_species()
-            && self.seed_bag_id() == other.seed_bag_id()
+            && self.storage_id() == other.storage_id()
             && self.notebook_id() == other.notebook_id()
             && self.seed_line().or_else(|| self.produce_line())
                 == other.seed_line().or_else(|| other.produce_line())
@@ -2940,7 +2949,7 @@ impl Stack {
                 .attributes
                 .sheaf_yield
                 .is_none_or(|yield_| self.item == Item::WheatSheaf && yield_.valid())
-            && (self.attributes.seed_bag_id.is_none() || self.item == Item::SeedBag)
+            && (self.storage_id().is_none() || matches!(self.item, Item::SeedBag | Item::MealBox))
             && (self.attributes.notebook_id.is_none() || self.item == Item::PaperAndPen)
             && self.count > 0
             && self.count <= self.item.capacity()
@@ -3230,11 +3239,19 @@ impl Inventory {
 }
 
 pub(crate) fn deposit_to(slots: &mut [Option<Stack>], stack: Stack) -> u16 {
+    deposit_with_capacity(slots, stack, stack.item.capacity())
+}
+
+pub(crate) fn deposit_with_capacity(
+    slots: &mut [Option<Stack>],
+    stack: Stack,
+    capacity: u16,
+) -> u16 {
     let mut remaining = stack.count;
     for slot in slots.iter_mut().flatten().filter(|slot| {
         slot.can_merge(stack) && slot.food_batch().is_none() && stack.food_batch().is_none()
     }) {
-        let moved = remaining.min(stack.item.capacity() - slot.count);
+        let moved = remaining.min(capacity.saturating_sub(slot.count));
         slot.count += moved;
         remaining -= moved;
     }
@@ -3242,7 +3259,7 @@ pub(crate) fn deposit_to(slots: &mut [Option<Stack>], stack: Stack) -> u16 {
         if remaining == 0 {
             break;
         }
-        let moved = remaining.min(stack.item.capacity());
+        let moved = remaining.min(capacity);
         *empty = Some(stack.food_suffix(stack.count - remaining).with_count(moved));
         remaining -= moved;
     }

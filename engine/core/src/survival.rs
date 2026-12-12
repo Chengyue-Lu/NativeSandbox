@@ -106,6 +106,7 @@ pub enum SurvivalAction {
     CloseInventory,
     OpenChest(BlockPosition),
     OpenSeedBag(usize),
+    OpenMealBox(usize),
     PackWoodenCart(u64),
     UseWoodenCart {
         id: u64,
@@ -601,6 +602,8 @@ pub struct StoneAgeProgress {
     pub first_cellar_shelf: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_cellar_food: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_packed_meal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pen: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -810,24 +813,35 @@ pub struct SeedObservation {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-struct SeedBags {
+struct PortableStores {
     sequence: u64,
     contents: BTreeMap<NonZeroU64, [Option<Stack>; SEED_BAG_SLOTS]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    meals: BTreeMap<NonZeroU64, [Option<Stack>; 1]>,
 }
 
-impl SeedBags {
+impl PortableStores {
     const EMPTY: [Option<Stack>; SEED_BAG_SLOTS] = [None; SEED_BAG_SLOTS];
 
     fn unopened(&self) -> bool {
-        self.sequence == 0 && self.contents.is_empty()
+        self.sequence == 0 && self.contents.is_empty() && self.meals.is_empty()
     }
 
     fn slots(&self, id: NonZeroU64) -> &[Option<Stack>; SEED_BAG_SLOTS] {
         self.contents.get(&id).unwrap_or(&Self::EMPTY)
     }
 
-    fn valid(&self) -> bool {
-        self.contents.iter().all(|(id, slots)| {
+    fn valid(&self, food: &crate::food_freshness::FoodBook) -> bool {
+        self.meals.iter().all(|(id, slots)| {
+            id.get() <= self.sequence
+                && !self.contents.contains_key(id)
+                && slots[0].is_some_and(|stack| {
+                    crate::meal_box::accepts(stack.item)
+                        && stack.count <= crate::meal_box::CAPACITY
+                        && stack.valid()
+                        && food.valid(stack)
+                })
+        }) && self.contents.iter().all(|(id, slots)| {
             id.get() <= self.sequence
                 && slots
                     .iter()
@@ -853,8 +867,12 @@ pub struct Survival {
     seed_observations: Vec<SeedObservation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     breeding_notes: Vec<DeskNotes>,
-    #[serde(default, skip_serializing_if = "SeedBags::unopened")]
-    seed_bags: SeedBags,
+    #[serde(
+        default,
+        rename = "seed_bags",
+        skip_serializing_if = "PortableStores::unopened"
+    )]
+    portable_stores: PortableStores,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bench_work: Vec<BenchWork>,
     #[serde(skip)]
@@ -961,7 +979,7 @@ impl Survival {
             stone_age_progress: StoneAgeProgress::default(),
             seed_observations: Vec::new(),
             breeding_notes: Vec::new(),
-            seed_bags: SeedBags::default(),
+            portable_stores: PortableStores::default(),
             bench_work: Vec::new(),
             handwork: None,
             grass_regrowth: Vec::new(),
@@ -2512,31 +2530,31 @@ impl Survival {
         &self.inventory
     }
 
-    fn open_seed_bag(&mut self, slot: usize) -> Result<NonZeroU64, &'static str> {
+    fn open_portable(&mut self, slot: usize, item: Item) -> Result<NonZeroU64, &'static str> {
         let stack = self
             .inventory
             .slot_mut(slot)
             .and_then(Option::as_mut)
-            .filter(|stack| stack.item == Item::SeedBag)
-            .ok_or("背包格中没有种子袋")?;
-        if let Some(id) = stack.seed_bag_id() {
-            return (id.get() <= self.seed_bags.sequence)
+            .filter(|stack| stack.item == item)
+            .ok_or("手持容器已离开该物品格")?;
+        if let Some(id) = stack.storage_id() {
+            return (id.get() <= self.portable_stores.sequence)
                 .then_some(id)
-                .ok_or("种子袋不可用");
+                .ok_or("随身容器不可用");
         }
         let id = self
-            .seed_bags
+            .portable_stores
             .sequence
             .checked_add(1)
             .and_then(NonZeroU64::new)
-            .ok_or("种子袋编号已满")?;
-        self.seed_bags.sequence = id.get();
-        stack.assign_seed_bag(id);
+            .ok_or("随身容器编号已满")?;
+        self.portable_stores.sequence = id.get();
+        stack.assign_storage_id(id);
         Ok(id)
     }
 
-    pub fn seed_bag_slots(&self, id: NonZeroU64) -> Option<&[Option<Stack>; SEED_BAG_SLOTS]> {
-        (id.get() <= self.seed_bags.sequence
+    fn owns_portable(&self, id: NonZeroU64, item: Item) -> bool {
+        id.get() <= self.portable_stores.sequence
             && self
                 .inventory
                 .slots()
@@ -2544,8 +2562,39 @@ impl Survival {
                 .copied()
                 .chain([self.crafting.cursor(), self.crafting.offhand()])
                 .flatten()
-                .any(|stack| stack.seed_bag_id() == Some(id)))
-        .then(|| self.seed_bags.slots(id))
+                .any(|stack| stack.item == item && stack.storage_id() == Some(id))
+    }
+
+    pub fn seed_bag_slots(&self, id: NonZeroU64) -> Option<&[Option<Stack>; SEED_BAG_SLOTS]> {
+        self.owns_portable(id, Item::SeedBag)
+            .then(|| self.portable_stores.slots(id))
+    }
+
+    pub fn meal_box_slots(&self, id: NonZeroU64) -> Option<&[Option<Stack>; 1]> {
+        self.owns_portable(id, Item::MealBox)
+            .then(|| self.portable_stores.meals.get(&id).unwrap_or(&[None]))
+    }
+
+    fn meal_box_action(
+        &mut self,
+        id: NonZeroU64,
+        action: SlotAction,
+    ) -> Result<&'static str, &'static str> {
+        let mut slots = *self.meal_box_slots(id).ok_or("餐盒已离开背包")?;
+        self.crafting.apply_at(
+            &mut self.inventory,
+            Some(&mut slots),
+            CraftingStation::MealBox(id),
+            action,
+            FoodStorage::Packed,
+        )?;
+        if slots[0].is_some() {
+            self.portable_stores.meals.insert(id, slots);
+            self.stone_age_progress.first_packed_meal = true;
+        } else {
+            self.portable_stores.meals.remove(&id);
+        }
+        Ok("")
     }
 
     fn seed_bag_action(
@@ -2561,9 +2610,9 @@ impl Survival {
             action,
         )?;
         if slots.iter().any(Option::is_some) {
-            self.seed_bags.contents.insert(id, slots);
+            self.portable_stores.contents.insert(id, slots);
         } else {
-            self.seed_bags.contents.remove(&id);
+            self.portable_stores.contents.remove(&id);
         }
         Ok("")
     }
@@ -2571,6 +2620,9 @@ impl Survival {
     fn storage_slots(&self, station: CraftingStation) -> Option<&[Option<Stack>]> {
         if let CraftingStation::SeedBag(id) = station {
             return self.seed_bag_slots(id).map(|slots| slots.as_slice());
+        }
+        if let CraftingStation::MealBox(id) = station {
+            return self.meal_box_slots(id).map(|slots| slots.as_slice());
         }
         if let CraftingStation::WoodenCart(id) = station {
             return self.carts.slots(id);
@@ -2870,7 +2922,12 @@ impl Survival {
     pub(crate) fn snapshot_with_live_food(&self) -> Self {
         let mut saved = self.clone();
         if saved.inventory.food.needs_compaction() {
-            let held = self.inventory.slots().iter().flatten().copied();
+            let held = self.inventory.slots().iter().flatten().copied().chain(
+                self.portable_stores
+                    .meals
+                    .values()
+                    .filter_map(|slots| slots[0]),
+            );
             let container = self
                 .bins
                 .iter()
@@ -3483,7 +3540,7 @@ impl Survival {
         self.inventory.valid()
             && self.crafting.valid()
             && self.crafting.freshness_valid(&self.inventory.food)
-            && self.seed_bags.valid()
+            && self.portable_stores.valid(&self.inventory.food)
             && self.carts.valid()
             && self
                 .carts
@@ -3708,7 +3765,7 @@ impl Survival {
             return (Outcome::SurvivalMessage("Respawn before acting"), None);
         }
         if let SurvivalAction::OpenSeedBag(slot) = action {
-            let outcome = match self.open_seed_bag(slot) {
+            let outcome = match self.open_portable(slot, Item::SeedBag) {
                 Ok(id) => Outcome::SeedBagOpened(id),
                 Err(label) => Outcome::SurvivalMessage(label),
             };
@@ -3724,6 +3781,13 @@ impl Survival {
                     Ok(()) => Outcome::WoodenCartOpened(id),
                     Err(label) => Outcome::SurvivalMessage(label),
                 }
+            };
+            return (outcome, None);
+        }
+        if let SurvivalAction::OpenMealBox(slot) = action {
+            let outcome = match self.open_portable(slot, Item::MealBox) {
+                Ok(id) => Outcome::MealBoxOpened(id),
+                Err(label) => Outcome::SurvivalMessage(label),
             };
             return (outcome, None);
         }
@@ -4064,6 +4128,8 @@ impl Survival {
                     self.workbench_action(station, at, action)
                 } else if let CraftingStation::SeedBag(id) = station {
                     self.seed_bag_action(id, action)
+                } else if let CraftingStation::MealBox(id) = station {
+                    self.meal_box_action(id, action)
                 } else if let CraftingStation::WoodenCart(id) = station {
                     let Some(cart) = self.carts.opened(id, player) else {
                         return (Outcome::SurvivalMessage("木车未打开或不在附近"), None);
@@ -8615,7 +8681,8 @@ impl Survival {
         let hotbar_before: [_; 9] = std::array::from_fn(|slot| self.inventory.held(slot));
         let stone_age = self.crafting.is_stone_age();
         let progress = &mut self.stone_age_progress;
-        let bags = &mut self.seed_bags.contents;
+        let bags = &mut self.portable_stores.contents;
+        let meals = &mut self.portable_stores.meals;
         self.drops.retain_mut(|drop| {
             drop.landing_from = None;
             if drop.stack.count == 0 {
@@ -8623,8 +8690,9 @@ impl Survival {
             }
             drop.age += 1;
             if drop.age >= DROP_LIFETIME {
-                if let Some(id) = drop.stack.seed_bag_id() {
+                if let Some(id) = drop.stack.storage_id() {
                     bags.remove(&id);
+                    meals.remove(&id);
                 }
                 activity.drops_expired += 1;
                 return false;
@@ -8659,8 +8727,9 @@ impl Survival {
                 .block(drop.position)
                 .is_some_and(|state| state == FIRE || FluidKind::at(state) == Some(FluidKind::Lava))
             {
-                if let Some(id) = drop.stack.seed_bag_id() {
+                if let Some(id) = drop.stack.storage_id() {
                     bags.remove(&id);
+                    meals.remove(&id);
                 }
                 activity.drops_burned += 1;
                 return false;

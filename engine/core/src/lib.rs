@@ -28,6 +28,7 @@ pub mod kitchen;
 pub mod lamp;
 pub mod large_kiln;
 pub mod lighting;
+pub mod meal_box;
 mod multiblock;
 mod nutrition;
 mod player;

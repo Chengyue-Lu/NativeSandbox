@@ -890,7 +890,8 @@ impl PackLayout {
             | CraftingStation::LargeGrainJar(_)
             | CraftingStation::WoodenCart(_)
             | CraftingStation::KitchenDrawer(_)
-            | CraftingStation::CellarShelf(_) => [
+            | CraftingStation::CellarShelf(_)
+            | CraftingStation::MealBox(_) => [
                 352.0,
                 (Self::storage_tops(station).1 + Self::PLAYER_SLOT + 16) as f32,
             ],
@@ -929,6 +930,9 @@ impl PackLayout {
             let (column, y) = match slot {
                 InventorySlot::Bag(i) if i < 9 => (i, hotbar_top),
                 InventorySlot::Bag(i) => ((i - 9) % 9, bag_top + (i - 9) / 9 * pitch),
+                InventorySlot::Chest(0) if matches!(station, CraftingStation::MealBox(_)) => {
+                    (4, Self::CHEST_TOP)
+                }
                 InventorySlot::Chest(i) => (i % 9, Self::CHEST_TOP + i / 9 * pitch),
                 _ => unreachable!("Slot is outside the storage inventory layout"),
             };
@@ -1013,7 +1017,7 @@ impl PackLayout {
     }
 
     fn slots(station: CraftingStation) -> impl Iterator<Item = InventorySlot> {
-        let storage_slots = station.storage_rows() * 9;
+        let storage_slots = station.storage_slots();
         let furnace = matches!(station, CraftingStation::Furnace(_));
         let kiln = matches!(station, CraftingStation::Kiln(_));
         let container = storage_slots != 0 || furnace || kiln;
@@ -4086,13 +4090,6 @@ impl Canvas {
         };
         let work = player.crafting();
         let bench = player.craft_order(station);
-        let chest = station
-            .storage_position()
-            .and_then(|at| player.output_bin(at));
-        let seed_bag = match station {
-            CraftingStation::SeedBag(id) => player.seed_bag_slots(id),
-            _ => None,
-        };
         let furnace = match station {
             CraftingStation::Furnace(at) => player.furnace(at),
             _ => None,
@@ -4159,6 +4156,7 @@ impl Canvas {
                 CraftingStation::KitchenDrawer(_) => "厨台抽屉",
                 CraftingStation::CellarShelf(_) => "窖架",
                 CraftingStation::SeedBag(_) => "种子袋  仅存种子",
+                CraftingStation::MealBox(_) => "餐盒  最多四份",
                 _ => "Chest",
             };
             self.text(grid_x, y + 12.0 * s, title, [0.10, 0.10, 0.09, 1.0]);
@@ -4530,9 +4528,7 @@ impl Canvas {
                     InventorySlot::Grid(i) => {
                         bench.map_or_else(|| work.grid()[i], |job| job.grid_stack(i))
                     }
-                    InventorySlot::Chest(i) => seed_bag
-                        .and_then(|slots| slots.get(i).copied().flatten())
-                        .or_else(|| chest.and_then(|bin| bin.slots()[i])),
+                    InventorySlot::Chest(_) => player.pack_stack_at(station, slot),
                     InventorySlot::Furnace(i) => furnace_slots.get(i).copied().flatten(),
                     InventorySlot::Equipment(i) => work.equipment()[i],
                     InventorySlot::Offhand => work.offhand(),

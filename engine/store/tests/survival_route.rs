@@ -8423,6 +8423,153 @@ fn stack_uses_the_registry_id_and_nested_attributes_without_losing_old_data() {
 }
 
 #[test]
+fn meal_box_opens_in_hand_limits_four_portions_and_keeps_freshness_through_a_save() {
+    use engine_core::{
+        content::{CRAFTING_TABLE, DIRT},
+        meal_box::CAPACITY,
+    };
+    let bench = BlockPosition([6, 1, 6]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.tick = 5400;
+    fixture.player.feet = [6.5, 1.0, 8.25];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[bench.split().1.offset()] = CRAFTING_TABLE;
+    fixture.sections.insert(bench.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, count) in [
+        (Item::Lumber, 3),
+        (Item::GrassCord, 1),
+        (Item::HomestyleMeal, 6),
+        (Item::Beef, 1),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })]
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    }
+    aim_at(&mut game, bench.0);
+    let station = CraftingStation::Table(bench);
+    let recipe = engine_core::guide::entries(true, None)
+        .iter()
+        .find_map(|entry| {
+            entry
+                .gets(Item::MealBox)
+                .then(|| entry.transfer_for(station))
+                .flatten()
+        })
+        .unwrap();
+    let click = |station, action| SurvivalAction::Inventory { station, action };
+    action(
+        &mut game,
+        click(station, SlotAction::FillRecipe(recipe)),
+        "",
+    );
+    action(
+        &mut game,
+        click(station, SlotAction::Quick(InventorySlot::Result)),
+        "Workbench order started",
+    );
+    advance(&mut game, 100);
+    aim_at(&mut game, bench.0);
+    action(
+        &mut game,
+        click(station, SlotAction::Quick(InventorySlot::Result)),
+        "Workbench output taken",
+    );
+
+    let hand = slot(&game, Item::MealBox);
+    let mut snapshot = game.snapshot();
+    snapshot.tick += engine_core::WORLD_DAY_TICKS;
+    let mut game = Game::restore(snapshot).unwrap();
+    let open = |game: &mut Game, slot| {
+        let step = game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::OpenMealBox(slot))],
+        );
+        match step.outcomes.as_slice() {
+            [Outcome::MealBoxOpened(id)] => *id,
+            other => panic!("unexpected meal box response {other:?}"),
+        }
+    };
+    let id = open(&mut game, hand);
+    let station = CraftingStation::MealBox(id);
+    let rations = slot(&game, Item::HomestyleMeal);
+    let raw = slot(&game, Item::Beef);
+    let reading = |game: &Game, stack| game.survival().unwrap().food_freshness(stack).unwrap();
+    let bag_stack =
+        |game: &Game, slot: usize| game.survival().unwrap().inventory().slots()[slot].unwrap();
+    let stock = |game: &Game| game.survival().unwrap().meal_box_slots(id).unwrap()[0];
+    let before = reading(&game, bag_stack(&game, rations));
+    assert!(before.spoilage >= 25);
+    action(
+        &mut game,
+        click(station, SlotAction::Quick(InventorySlot::Bag(raw))),
+        "餐盒只能装已做好的食物",
+    );
+    action(
+        &mut game,
+        click(station, SlotAction::Quick(InventorySlot::Bag(rations))),
+        "",
+    );
+    assert_eq!(count(&game, Item::HomestyleMeal), 2);
+    assert_eq!(stock(&game).unwrap().count, CAPACITY);
+    assert_eq!(reading(&game, stock(&game).unwrap()), before);
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_packed_meal
+    );
+    action(
+        &mut game,
+        click(station, SlotAction::Click(InventorySlot::Chest(1), false)),
+        "Inventory slot unavailable",
+    );
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(open(&mut game, hand), id);
+    assert_eq!(reading(&game, stock(&game).unwrap()), before);
+
+    let mut snapshot = game.snapshot();
+    snapshot.tick += engine_core::WORLD_DAY_TICKS;
+    let mut game = Game::restore(snapshot).unwrap();
+    assert_eq!(open(&mut game, hand), id);
+    let same = reading(&game, stock(&game).unwrap());
+    assert!(same.spoilage > before.spoilage);
+    assert!(same.spoilage < reading(&game, bag_stack(&game, rations)).spoilage);
+
+    action(
+        &mut game,
+        click(station, SlotAction::Click(InventorySlot::Chest(0), true)),
+        "",
+    );
+    assert_eq!(stock(&game).unwrap().count, CAPACITY / 2);
+    let portion = game.survival().unwrap().crafting().cursor().unwrap();
+    assert_eq!(portion.count, CAPACITY / 2);
+    assert_eq!(reading(&game, portion), same);
+    action(&mut game, SurvivalAction::CloseInventory, "");
+    assert_eq!(count(&game, Item::HomestyleMeal), 4);
+    assert_eq!(stock(&game).unwrap().count, 2);
+}
+
+#[test]
 fn cellar_shelf_recognizes_the_room_and_preserves_actual_inventory() {
     use engine_core::{
         cellar::Survey,

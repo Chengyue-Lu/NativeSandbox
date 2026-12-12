@@ -2100,12 +2100,20 @@ impl App {
                 .is_none()
         {
             self.close_inventory();
-        } else if let Some(CraftingStation::SeedBag(id)) = self.inventory
-            && self
-                .game
-                .survival()
-                .and_then(|mode| mode.seed_bag_slots(id))
-                .is_none()
+        } else if let Some(station) = self.inventory
+            && match station {
+                CraftingStation::SeedBag(id) => self
+                    .game
+                    .survival()
+                    .and_then(|mode| mode.seed_bag_slots(id))
+                    .is_none(),
+                CraftingStation::MealBox(id) => self
+                    .game
+                    .survival()
+                    .and_then(|mode| mode.meal_box_slots(id))
+                    .is_none(),
+                _ => false,
+            }
         {
             self.close_inventory();
         }
@@ -2131,15 +2139,31 @@ impl App {
         self.mesh.invalidate(step.changed_sections);
         self.sync_furnace_materials();
         for outcome in step.outcomes {
-            if let Outcome::SeedBagOpened(id) = outcome
+            let portable = match outcome {
+                Outcome::SeedBagOpened(id)
+                    if self
+                        .game
+                        .survival()
+                        .and_then(|mode| mode.seed_bag_slots(id))
+                        .is_some() =>
+                {
+                    Some(CraftingStation::SeedBag(id))
+                }
+                Outcome::MealBoxOpened(id)
+                    if self
+                        .game
+                        .survival()
+                        .and_then(|mode| mode.meal_box_slots(id))
+                        .is_some() =>
+                {
+                    Some(CraftingStation::MealBox(id))
+                }
+                _ => None,
+            };
+            if let Some(station) = portable
                 && self.inventory.is_none()
-                && self
-                    .game
-                    .survival()
-                    .and_then(|mode| mode.seed_bag_slots(id))
-                    .is_some()
             {
-                self.open_inventory(CraftingStation::SeedBag(id));
+                self.open_inventory(station);
             }
             if let Outcome::WoodenCartOpened(id) = outcome
                 && self.inventory.is_none()
@@ -2966,9 +2990,10 @@ impl App {
                 .get(slot)
                 .copied()
                 .flatten(),
-            (slot @ InventorySlot::Chest(_), station @ CraftingStation::SeedBag(_)) => {
-                mode.pack_stack_at(station, slot)
-            }
+            (
+                slot @ InventorySlot::Chest(_),
+                station @ (CraftingStation::SeedBag(_) | CraftingStation::MealBox(_)),
+            ) => mode.pack_stack_at(station, slot),
             (InventorySlot::Chest(slot), station) => mode
                 .output_bin(station.storage_position()?)?
                 .slots()
@@ -3178,9 +3203,13 @@ impl App {
                 }));
             return;
         }
-        if main == Some(Item::SeedBag) {
-            self.input
-                .push(Action::Survival(SurvivalAction::OpenSeedBag(self.material)));
+        let portable = match main {
+            Some(Item::SeedBag) => Some(SurvivalAction::OpenSeedBag(self.material)),
+            Some(Item::MealBox) => Some(SurvivalAction::OpenMealBox(self.material)),
+            _ => None,
+        };
+        if let Some(open) = portable {
+            self.input.push(Action::Survival(open));
             return;
         }
         if let Some(animal) = self.game.target_animal() {
@@ -3634,6 +3663,7 @@ impl ApplicationHandler for App {
                             | CraftingStation::WoodenCart(_)
                             | CraftingStation::Furnace(_)
                             | CraftingStation::SeedBag(_)
+                            | CraftingStation::MealBox(_)
                     )
                 ) && !self.paused
                 {
@@ -4544,7 +4574,9 @@ fn message(outcome: Outcome) -> String {
         Outcome::RelayCount(count) => format!("relay count {count}"),
         Outcome::SurvivalMessage(label) => label.into(),
         Outcome::ChestOpened(_) => "Chest opened".into(),
-        Outcome::SeedBagOpened(_) | Outcome::WoodenCartOpened(_) => String::new(),
+        Outcome::SeedBagOpened(_) | Outcome::MealBoxOpened(_) | Outcome::WoodenCartOpened(_) => {
+            String::new()
+        }
         Outcome::Control(Ok(label) | Err(label)) => label.into(),
         Outcome::BinLids { open, changed } => format!(
             "{changed} output bins {}",

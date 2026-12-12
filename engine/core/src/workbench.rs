@@ -33,6 +33,7 @@ pub enum CraftingStation {
     KitchenDrawer(BlockPosition),
     CellarShelf(BlockPosition),
     SeedBag(NonZeroU64),
+    MealBox(NonZeroU64),
     WoodenCart(u64),
     Furnace(BlockPosition),
     Kiln(BlockPosition),
@@ -103,7 +104,7 @@ impl CraftingStation {
     pub fn storage_rows(self) -> usize {
         match self {
             Self::Chest(_) | Self::LargeGrainJar(_) => 3,
-            Self::WoodenBox(_) | Self::KitchenDrawer(_) => 1,
+            Self::WoodenBox(_) | Self::KitchenDrawer(_) | Self::MealBox(_) => 1,
             Self::GrainCabinet(_) | Self::CellarShelf(_) => 2,
             Self::WoodenCart(_) => crate::cart::CART_SLOTS / 9,
             Self::SeedBag(_) => SEED_BAG_ROWS,
@@ -111,9 +112,26 @@ impl CraftingStation {
         }
     }
 
+    pub fn storage_slots(self) -> usize {
+        if matches!(self, Self::MealBox(_)) {
+            1
+        } else {
+            self.storage_rows() * 9
+        }
+    }
+
+    fn slot_capacity(self, slot: InventorySlot, stack: Stack) -> u16 {
+        if matches!((self, slot), (Self::MealBox(_), InventorySlot::Chest(_))) {
+            crate::meal_box::CAPACITY.min(stack.item.capacity())
+        } else {
+            stack.item.capacity()
+        }
+    }
+
     pub(crate) fn accepts_storage(self, item: Item) -> bool {
         match self {
             Self::SeedBag(_) => item == Item::Seeds,
+            Self::MealBox(_) => crate::meal_box::accepts(item),
             Self::KitchenDrawer(_) => crate::kitchen::stores(item),
             Self::CellarShelf(_) => crate::cellar::stores(item),
             Self::LargeGrainJar(_) => matches!(
@@ -139,6 +157,7 @@ impl CraftingStation {
     fn storage_rejection(self) -> &'static str {
         match self {
             Self::SeedBag(_) => "种子袋只能装种子",
+            Self::MealBox(_) => "餐盒只能装已做好的食物",
             Self::GrainCabinet(_) => "储粮柜可存种子和农产",
             Self::LargeGrainJar(_) => "大罐可存种批、干谷、豆和粗粉",
             Self::KitchenDrawer(_) => "厨台抽屉可存食材和器具",
@@ -176,6 +195,7 @@ impl CraftingStation {
             | Self::Furnace(_)
             | Self::Kiln(_)
             | Self::SeedBag(_)
+            | Self::MealBox(_)
             | Self::WoodenCart(_) => 0,
         }
     }
@@ -1255,6 +1275,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b" d ", b"r#r"], Item::FiredBrick, Item::ClayOilLamp, 1),
     sample(&[b"#%"], Item::Lumber, Item::Stick, 2),
     sample(&[b"##", b"##"], Item::Lumber, Item::WoodenBox, 1),
+    sample(&[b"p&p", b" p "], Item::Lumber, Item::MealBox, 1),
     sample(
         &[b"| |", b"ppp", b"| |"],
         Item::Lumber,
@@ -1986,7 +2007,7 @@ impl CraftingInventory {
 
     fn container_index(station: CraftingStation, slot: InventorySlot) -> Option<usize> {
         match (station, slot) {
-            (_, InventorySlot::Chest(i)) if i < station.storage_rows() * 9 => Some(i),
+            (_, InventorySlot::Chest(i)) if i < station.storage_slots() => Some(i),
             (CraftingStation::Furnace(_), InventorySlot::Furnace(i)) => Some(i),
             _ => None,
         }
@@ -2019,7 +2040,7 @@ impl CraftingInventory {
         (0..9)
             .filter(move |&i| station.has_grid_slot(i))
             .map(InventorySlot::Grid)
-            .chain((0..station.storage_rows() * 9).map(InventorySlot::Chest))
+            .chain((0..station.storage_slots()).map(InventorySlot::Chest))
             .chain((0..if furnace { 3 } else { 0 }).map(InventorySlot::Furnace))
             .chain(
                 (9..crate::content::BAG_SIZE)
@@ -2066,7 +2087,7 @@ impl CraftingInventory {
             };
             if chosen {
                 let entry = self.stack_at(bag, container, station, slot);
-                if accepts(entry, held) {
+                if accepts(entry, held, station.slot_capacity(slot, held)) {
                     targets.push((slot, entry));
                 }
             }
@@ -2084,7 +2105,7 @@ impl CraftingInventory {
             .into_iter()
             .map(|(slot, mut target)| {
                 let existing = target.map_or(0, |stack| stack.count);
-                let added = share.min(held.item.capacity() - existing);
+                let added = share.min(station.slot_capacity(slot, held) - existing);
                 target = Some(target.unwrap_or(held).with_count(existing + added));
                 held = held.food_suffix(added);
                 (slot, target.expect("drag into a compatible slot"), added)
@@ -2247,7 +2268,7 @@ impl CraftingInventory {
         let furnace = matches!(station, CraftingStation::Furnace(_));
         let accepts_insert = |i| !furnace || i < 2;
         let index = |slot| match (station, slot) {
-            (_, InventorySlot::Chest(i)) if i < station.storage_rows() * 9 => Some(i),
+            (_, InventorySlot::Chest(i)) if i < station.storage_slots() => Some(i),
             (CraftingStation::Furnace(_), InventorySlot::Furnace(i)) => Some(i),
             _ => None,
         };
@@ -2291,7 +2312,8 @@ impl CraftingInventory {
                         } else {
                             slots
                         };
-                        let left = bag.food.deposit_into(target, stack, storage);
+                        let capacity = station.slot_capacity(InventorySlot::Chest(0), stack);
+                        let left = bag.food.deposit_limited(target, stack, storage, capacity);
                         bag.take(i, stack.count - left);
                     }
                 } else if let Some(gear) = bag.held(i).and_then(|s| s.item.equipment_slot())
@@ -2319,12 +2341,20 @@ impl CraftingInventory {
             SlotAction::Quick(InventorySlot::Grid(i)) if station.has_grid_slot(i) => {
                 return_to_bag(&mut self.grid[i], bag);
             }
-            SlotAction::Click(InventorySlot::Furnace(2), right) if furnace => {
+            SlotAction::Click(slot @ InventorySlot::Furnace(2), right) if furnace => {
                 let output = container
                     .and_then(|slots| slots.get_mut(2))
                     .ok_or("Furnace output unavailable")?;
                 if self.cursor.is_none() {
-                    click(output, &mut self.cursor, right, &mut bag.food, storage);
+                    click(
+                        output,
+                        &mut self.cursor,
+                        right,
+                        &mut bag.food,
+                        storage,
+                        station,
+                        slot,
+                    );
                 } else if let Some(stack) = *output {
                     let offered = if right { stack.single() } else { stack };
                     let left = bag.food.deposit_into(
@@ -2348,6 +2378,8 @@ impl CraftingInventory {
                             right,
                             &mut bag.food,
                             Storage::Carried,
+                            station,
+                            slot,
                         );
                         *bag.slot_mut(i).ok_or("Inventory slot unavailable")? = entry;
                         return Ok(());
@@ -2379,6 +2411,8 @@ impl CraftingInventory {
                     right,
                     &mut bag.food,
                     slot_storage(slot),
+                    station,
+                    slot,
                 );
             }
             SlotAction::Swap(slot, selected) if selected < 9 => match slot {
@@ -2397,6 +2431,9 @@ impl CraftingInventory {
                     let held = bag.held(selected);
                     if held.is_some_and(|stack| !station.accepts_storage(stack.item)) {
                         return Err(station.storage_rejection());
+                    }
+                    if held.is_some_and(|stack| stack.count > station.slot_capacity(slot, stack)) {
+                        return Err("餐盒最多装四份");
                     }
                     let entry = index(slot)
                         .filter(|&i| accepts_insert(i) || held.is_none())
@@ -2427,10 +2464,11 @@ impl CraftingInventory {
                         let held = cursor.expect("drag shares a known stack");
                         let previous = self.stack_at(bag, container.as_deref(), station, slot);
                         let mut next = [previous];
-                        let left = bag.food.deposit_into(
+                        let left = bag.food.deposit_limited(
                             &mut next,
                             held.with_count(share),
                             slot_storage(slot),
+                            station.slot_capacity(slot, held),
                         );
                         assert_eq!(left, 0, "drag deposits its precomputed amount");
                         *match slot {
@@ -2598,8 +2636,8 @@ fn return_to_bag(entry: &mut Option<Stack>, bag: &mut Inventory) {
     }
 }
 
-fn accepts(entry: Option<Stack>, held: Stack) -> bool {
-    entry.is_none_or(|stack| stack.can_merge(held) && stack.count < stack.item.capacity())
+fn accepts(entry: Option<Stack>, held: Stack, capacity: u16) -> bool {
+    entry.is_none_or(|stack| stack.can_merge(held) && stack.count < capacity)
 }
 
 fn click(
@@ -2608,18 +2646,23 @@ fn click(
     right: bool,
     book: &mut FoodBook,
     storage: Storage,
+    station: CraftingStation,
+    slot: InventorySlot,
 ) {
     if let Some(held) = *cursor {
-        if accepts(*entry, held) {
+        let capacity = station.slot_capacity(slot, held);
+        if accepts(*entry, held, capacity) {
             let occupied = entry.map_or(0, |stack| stack.count);
-            let moved = held.count.min(if right {
-                1
-            } else {
-                held.item.capacity() - occupied
-            });
-            book.deposit_into(std::slice::from_mut(entry), held.with_count(moved), storage);
+            let moved = held.count.min(if right { 1 } else { capacity - occupied });
+            book.deposit_limited(
+                std::slice::from_mut(entry),
+                held.with_count(moved),
+                storage,
+                capacity,
+            );
             Stack::take_from(cursor, moved);
         } else if !right
+            && held.count <= capacity
             && entry.is_some_and(|stack| !stack.can_merge(held) || stack.item.capacity() == 1)
         {
             *cursor = entry.map(|stack| book.relocate(stack, Storage::Carried));
