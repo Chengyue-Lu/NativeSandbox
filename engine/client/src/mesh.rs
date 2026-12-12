@@ -56,6 +56,7 @@ impl Voxel for Cell {
                 | content::WIDE_WATER_PIPE..=content::WOODEN_DAM_GATE_WEST
                 | content::FIELD_HEATER..=content::FIELD_HEATER_LAST
                 | content::WATER_THRESHER..=content::WATER_THRESHER_Z
+                | content::LARGE_KILN_CORE..=content::LARGE_KILN_CORE_LAST
                 | FIRE
                 | WILD_GRASS
                 | FERN
