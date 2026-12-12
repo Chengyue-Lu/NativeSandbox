@@ -100,7 +100,7 @@ fn forestry_world_requires_a_live_water_observation_and_a_saved_research_order()
         engine_core::inspection::inspect_block(&game, game.aim().unwrap(), true).unwrap();
     assert!(inspection.details.iter().any(|detail| matches!(
         detail,
-        engine_core::inspection::InspectionDetail::Text(text) if text == "使用键打开研究记录"
+        engine_core::inspection::InspectionDetail::Text(text) if text == "农耕时代科研"
     )));
     let rules = guide::entries_for_profile(true, None, game.survival().unwrap().research_enabled());
     assert!(rules.iter().any(|entry| {
@@ -176,12 +176,36 @@ fn forestry_world_requires_a_live_water_observation_and_a_saved_research_order()
             .research_status(Project::Waterwheel, game.tick()),
         Some(Status::Running { seconds: 80 })
     ));
+    // Both halves refer to the same running order after a save and reload.
+    let other = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+        .into_iter()
+        .filter_map(|offset| desk.checked_offset(offset))
+        .find(|&part| {
+            engine_core::farmstead::breeding::controller_at(game.world(), part) == Some(desk)
+        })
+        .unwrap();
+    for part in [desk, other] {
+        aim_at(&mut game, part.0);
+        let probe =
+            engine_core::inspection::inspect_block(&game, game.aim().unwrap(), false).unwrap();
+        assert!(probe.details.iter().any(|detail| matches!(detail,
+            engine_core::inspection::InspectionDetail::Text(text) if text.contains("水车与提水斗") && text.contains("80 秒")
+        )));
+        assert!(probe.details.iter().any(|detail| matches!(detail,
+            engine_core::inspection::InspectionDetail::Progress {fraction, .. } if (*fraction - 1.0 / 3.0).abs() < 0.001
+        )));
+    }
     advance(&mut game, 1_600);
     assert_eq!(
         game.survival()
             .unwrap()
             .research_status(Project::Waterwheel, game.tick()),
         Some(Status::Complete)
+    );
+    aim_at(&mut game, desk.0);
+    let idle = engine_core::inspection::inspect_block(&game, game.aim().unwrap(), false).unwrap();
+    assert!(
+        matches!(idle.details.as_slice(), [engine_core::inspection::InspectionDetail::Text(text)] if text == "农耕时代科研")
     );
     for ingredient in wheel.grid.unwrap().cells.into_iter().flatten() {
         let stack = ingredient.sample();

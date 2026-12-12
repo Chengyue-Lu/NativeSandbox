@@ -1491,22 +1491,7 @@ fn add_special_geometry(
                             );
                         }
                         block if engine_core::farmstead::breeding::is_controller(block) => {
-                            static BARE: OnceLock<Vec<Vertex>> = OnceLock::new();
-                            static RECORDING: OnceLock<Vec<Vertex>> = OnceLock::new();
-                            let (canonical, model) =
-                                if engine_core::farmstead::breeding::is_recording(block) {
-                                    (content::BREEDING_TABLE_RECORDING, &RECORDING)
-                                } else {
-                                    (content::BREEDING_TABLE, &BARE)
-                                };
-                            let vertices_for_table = model.get_or_init(|| {
-                                bound_model_or_box(
-                                    canonical,
-                                    surface_layer(canonical, [0, 1, 0], false),
-                                    [0.0625, 0.0, 0.0625],
-                                    [1.9375, 0.9375, 0.9375],
-                                )
-                            });
+                            let (canonical, vertices_for_table) = research_table_model(block);
                             vertices.extend(vertices_for_table.iter().map(|vertex| {
                                 let [x, y, z] = vertex.position;
                                 let (x, z) = match block - canonical {
@@ -4504,6 +4489,9 @@ fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
 
 pub(crate) fn structure_preview_model(blueprint: engine_core::MultiblockBlueprint) -> Vec<Vertex> {
     let mut vertices = Vec::new();
+    if blueprint == engine_core::farmstead::breeding::BREEDING_DESK.blueprint() {
+        return research_table_model(content::BREEDING_TABLE).1.to_vec();
+    }
     if blueprint == engine_core::farmstead::WATERWHEEL.blueprint() {
         let origin = [0.0; 3];
         let layer = crate::materials::face_layer(blueprint.controller_block, 0);
@@ -4772,8 +4760,31 @@ fn kitchen_model(open: bool) -> &'static [Vertex] {
     cache.get_or_init(|| bound_model_or_box(state, layer, [0.0; 3], [2.0, 1.0, 1.0]))
 }
 
+pub(crate) fn research_table_model(block: BlockState) -> (BlockState, &'static [Vertex]) {
+    static BARE: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static RECORDING: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let (canonical, model) = if engine_core::farmstead::breeding::is_recording(block) {
+        (content::BREEDING_TABLE_RECORDING, &RECORDING)
+    } else {
+        (content::BREEDING_TABLE, &BARE)
+    };
+    let vertices = model.get_or_init(|| {
+        bound_model_or_box(
+            canonical,
+            surface_layer(canonical, [0, 1, 0], false),
+            [0.0625, 0.0, 0.0625],
+            [1.9375, 0.9375, 0.9375],
+        )
+    });
+    (canonical, vertices)
+}
+
 pub(crate) fn kitchen_inventory_model() -> Vec<Vertex> {
-    kitchen_model(false)
+    double_table_icon(kitchen_model(false))
+}
+
+pub(crate) fn double_table_icon(model: &[Vertex]) -> Vec<Vertex> {
+    model
         .iter()
         .map(|vertex| {
             let [x, y, z] = vertex.position;

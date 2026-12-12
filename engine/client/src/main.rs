@@ -710,7 +710,7 @@ struct App {
     rest_menu: bool,
     rest_capture: Option<bool>,
     inventory: Option<CraftingStation>,
-    kiln_help: bool,
+    station_help: bool,
     catalog: catalog::Catalog,
     lookup: hud::lookup::Lookup,
     text_ime: bool,
@@ -1141,7 +1141,7 @@ impl App {
             loaded.renderer.draw_menu(&screen)?;
             return Ok(());
         }
-        if self.active_research_desk().is_some()
+        if let Some(desk) = self.active_research_desk()
             && let Some(mode) = self.game.survival()
             && let Some(loaded) = &mut self.window
         {
@@ -1153,6 +1153,9 @@ impl App {
             let screen = hud::research::screen(
                 loaded.renderer.size(),
                 mode,
+                desk,
+                self.cursor,
+                self.station_help,
                 self.game.tick(),
                 self.video.controls,
                 notice,
@@ -1368,7 +1371,7 @@ impl App {
                     self.cursor,
                     self.animation.skin,
                     self.modifiers.shift_key(),
-                    self.kiln_help,
+                    self.station_help,
                 )
             }),
             (&self.catalog, catalog_grants),
@@ -2251,7 +2254,7 @@ impl App {
                 self.close_inventory();
             } else {
                 self.inventory = None;
-                self.kiln_help = false;
+                self.station_help = false;
                 self.catalog.close();
                 self.sync_text_ime();
                 self.pack_press = None;
@@ -2668,7 +2671,7 @@ impl App {
         }
         if let Some(station) = self.inventory {
             match key {
-                KeyCode::Escape if self.kiln_help => self.kiln_help = false,
+                KeyCode::Escape if self.station_help => self.station_help = false,
                 KeyCode::Escape | KeyCode::KeyE => self.close_inventory(),
                 KeyCode::F5 => self.save_requested = true,
                 KeyCode::KeyQ => {
@@ -2824,7 +2827,7 @@ impl App {
     }
 
     fn hovered_slot(&self, station: CraftingStation) -> Option<InventorySlot> {
-        if self.kiln_help {
+        if self.station_help {
             return None;
         }
         let (cursor, loaded) = self.cursor.zip(self.window.as_ref())?;
@@ -3273,7 +3276,7 @@ impl App {
     }
 
     fn lookup_key(&mut self, key: KeyCode) -> bool {
-        if system_modifier(self.modifiers) || self.kiln_help {
+        if system_modifier(self.modifiers) || self.station_help {
             return false;
         }
         let Some(station) = self.inventory else {
@@ -3313,7 +3316,7 @@ impl App {
         self.set_capture(false);
         self.inventory = Some(station);
         self.last_pack_click = None;
-        self.kiln_help = false;
+        self.station_help = false;
         self.lookup.close();
         self.lookup.return_to_handbook = false;
         self.recipes_open = false;
@@ -3338,7 +3341,7 @@ impl App {
     }
 
     fn close_inventory(&mut self) {
-        self.kiln_help = false;
+        self.station_help = false;
         let action = match self.inventory.take() {
             Some(station) if station.storage_position().is_some() => {
                 SurvivalAction::CloseChest(station.storage_position().unwrap())
@@ -4228,7 +4231,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { .. } if self.pause_menu.is_some() => {}
-            WindowEvent::MouseWheel { .. } if self.kiln_help => {}
+            WindowEvent::MouseWheel { .. } if self.station_help => {}
             WindowEvent::MouseWheel { delta, .. } if self.inventory.is_some() => {
                 if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref()) {
                     let lines = match delta {
@@ -4381,11 +4384,21 @@ impl ApplicationHandler for App {
                     && let Some(desk) = self.active_research_desk()
                     && let Some(mode) = self.game.survival()
                     && let Some((cursor, window)) = self.cursor.zip(self.window.as_ref())
-                    && let Some(action) =
-                        hud::research::click(window.renderer.size(), mode, self.game.tick(), cursor)
+                    && let Some(action) = hud::research::click(
+                        window.renderer.size(),
+                        mode,
+                        desk,
+                        self.station_help,
+                        self.game.tick(),
+                        cursor,
+                    )
                 {
                     match action {
                         hud::research::Pick::Close => self.close_inventory(),
+                        hud::research::Pick::Help => {
+                            self.station_help = !self.station_help;
+                            self.button_sound();
+                        }
                         hud::research::Pick::Start(project) => {
                             self.button_sound();
                             self.input
@@ -4409,14 +4422,14 @@ impl ApplicationHandler for App {
                     let size = loaded.renderer.size();
                     if matches!(station, CraftingStation::Kiln(_))
                         && !right
-                        && hud::kiln_guide_hit(size, station, cursor, self.kiln_help)
+                        && hud::kiln_guide_hit(size, station, cursor, self.station_help)
                     {
-                        self.kiln_help = !self.kiln_help;
+                        self.station_help = !self.station_help;
                         self.pack_press = None;
                         self.button_sound();
                         return;
                     }
-                    if self.kiln_help {
+                    if self.station_help {
                         return;
                     }
                     if self.lookup.click(
@@ -4452,7 +4465,7 @@ impl ApplicationHandler for App {
                         self.sync_text_ime();
                     }
                 }
-                if self.paused || self.kiln_help {
+                if self.paused || self.station_help {
                     return;
                 }
                 if state == ElementState::Pressed {
@@ -5156,7 +5169,7 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         rest_menu: false,
         rest_capture: None,
         inventory: None,
-        kiln_help: false,
+        station_help: false,
         catalog: catalog::Catalog::default(),
         lookup: hud::lookup::Lookup::default(),
         text_ime: false,

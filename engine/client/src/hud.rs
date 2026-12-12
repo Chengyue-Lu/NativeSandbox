@@ -3541,6 +3541,16 @@ impl Canvas {
         static FENCE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         static GATE: OnceLock<Vec<HudVertex>> = OnceLock::new();
         match state {
+            block if engine_core::farmstead::breeding::is_part(block) => {
+                let (canonical, model) = crate::mesh::research_table_model(block);
+                self.custom_block_icon(
+                    [x, y, size],
+                    || crate::mesh::double_table_icon(model),
+                    0.5,
+                    &BOUND_ICONS[canonical as usize],
+                );
+                return;
+            }
             engine_core::content::KITCHEN_TABLE => {
                 self.custom_block_icon(
                     [x, y, size],

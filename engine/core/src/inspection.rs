@@ -466,10 +466,12 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
     }
     if crate::farmstead::breeding::is_part(state) {
         if let Some(controller) = crate::farmstead::breeding::controller_at(game.world(), at) {
-            if mode.is_some_and(|mode| mode.research_enabled()) {
-                view.text("使用键打开研究记录");
-                if expanded {
-                    view.text("持纸笔对准研究目标进行记录");
+            if let Some(mode) = mode.filter(|mode| mode.research_enabled()) {
+                view.text("农耕时代科研");
+                if let Some((project, seconds)) = mode.research_at(controller, game.tick()) {
+                    let study = project.study();
+                    view.text(format!("{}　剩余 {seconds} 秒", study.title));
+                    view.progress(None, Some(1.0 - seconds as f32 / f32::from(study.seconds)));
                 }
             } else if let Some(trials) = mode.and_then(|mode| mode.breeding_trials(controller)) {
                 view.text("纸笔已装入");

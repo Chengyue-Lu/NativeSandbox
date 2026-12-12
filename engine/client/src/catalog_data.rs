@@ -180,7 +180,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::FlourScreen, "磨坊筛框", "细筛 面粉 麸皮"),
             (Item::WaterThresher, "水力脱粒机", "麦捆 打麦 脱粒"),
             (Item::SeedWinnower, "水力风选机", "风选 手拣 净种 去糠"),
-            (Item::BreedingTable, "农作台", "选亲 品系 试种 纸笔"),
+            (Item::BreedingTable, "农作台", "科研 农机 研究 观察 纸笔"),
             (Item::WoodenLoom, "木织机", "织布 棉线"),
             (Item::WoodenPress, "木榨", "手榨 压榨 榨汁 滤布"),
             (Item::HandSpindle, "手纺锭", "纺线 纺织"),

@@ -1213,6 +1213,15 @@ impl Survival {
             .any(|stack| stack.item == Item::PaperAndPen)
     }
 
+    /// Only the order attached to this table, independent of other active desks.
+    pub fn research_at(
+        &self,
+        desk: BlockPosition,
+        tick: u64,
+    ) -> Option<(crate::research::Project, u64)> {
+        self.farm_research.active_at(desk, tick)
+    }
+
     pub fn research_status(
         &self,
         project: crate::research::Project,

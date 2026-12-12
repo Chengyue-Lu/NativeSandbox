@@ -608,7 +608,7 @@ pub(super) const GROUPS: &[Group] = &[
                 id: NodeId::Paper,
                 title: "抄一张蔗纤维纸",
                 condition: "在高级工作台实际制成一张蔗纤维纸。",
-                steps: "蔗段或滤出的蔗渣都能打浆压纸。用炭笔和纸装配农作台，便于记录试种。",
+                steps: "蔗段或滤出的蔗渣都能打浆压纸。把纸和炭笔制成纸笔，拿在手里记录观察，再回农作台研究。",
                 frame: TaskFrame::Side,
                 proof: Proof::FiberPaper,
                 items: &[

@@ -248,6 +248,15 @@ impl Notebook {
         mask & project.mask() != 0
     }
 
+    pub(crate) fn active_at(&self, at: BlockPosition, tick: u64) -> Option<(Project, u64)> {
+        self.orders.iter().find_map(|order| match order.work {
+            Work::Active { desk, due } if desk == at => {
+                Some((order.project, due.saturating_sub(tick).div_ceil(20)))
+            }
+            _ => None,
+        })
+    }
+
     pub(crate) fn status(&self, project: Project, tick: u64) -> Status {
         if self.complete(project) {
             return Status::Complete;
