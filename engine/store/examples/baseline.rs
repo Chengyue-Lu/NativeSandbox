@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 mod finite_pressure;
 #[path = "support/generator.rs"]
 mod generator;
+#[path = "support/runtime_pressure.rs"]
+mod runtime_pressure;
 #[path = "support/target.rs"]
 mod target;
 
@@ -195,6 +197,11 @@ fn main() -> Result<()> {
             let config = target::Load::parse("chests", count, timing)?.scaled(kind, quantity.parse()?)?;
             fresh_store(Path::new(file))?.save(&target::fixture(config, true)?)?;
         }
+        ["runtime-fixture", file, name] => {
+            let game = runtime_pressure::fixture_for(name)?;
+            println!("{}", json!({"tick": game.tick(), "feet": game.player().feet}));
+            fresh_store(Path::new(file))?.save(&game)?;
+        }
         ["target-stream", file] => {
             fresh_store(Path::new(file))?.save(&Game::streaming_world(1122))?;
         }
@@ -222,7 +229,7 @@ fn main() -> Result<()> {
                 "streaming": game.is_streaming(),
             }));
         }
-        _ => return Err("usage: baseline fixture FILE 0|64 | save FILE 50|200|500 | sim 1|64|256 active|blocked|idle | target-fixture FILE LOAD COUNT TIMING | target-sim LOAD COUNT TIMING | target-stream FILE | terrain-script END_TICK COUNT | finite-sim DIRECTORY | finite-profile DIRECTORY | check FILE".into()),
+        _ => return Err("usage: baseline fixture FILE 0|64 | save FILE 50|200|500 | sim 1|64|256 active|blocked|idle | target-fixture FILE LOAD COUNT TIMING | target-sim LOAD COUNT TIMING | target-stream FILE | runtime-fixture FILE NAME | terrain-script END_TICK COUNT | finite-sim DIRECTORY | finite-profile DIRECTORY | check FILE".into()),
     }
     Ok(())
 }

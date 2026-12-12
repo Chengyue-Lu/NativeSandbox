@@ -32,6 +32,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControlAction {
     ToggleFurnaceStrategy(BlockPosition),
+    ToggleSignalSwitch(BlockPosition),
     SetSmelterModule(Option<SmelterModule>),
     DeployModuleSmelter(BlockPosition),
     SetSparseTrees(bool),
@@ -114,7 +115,22 @@ pub struct WorldSound {
     pub cue: SoundCue,
 }
 
+#[derive(Default)]
+pub struct StepTimings {
+    pub prepare_us: u64,
+    pub stream_load_us: u64,
+    pub movement_us: u64,
+    pub world_rules_us: u64,
+    pub actions_us: u64,
+    pub finite_fluids_us: u64,
+    pub relays_us: u64,
+    pub objects_us: u64,
+    pub wildlife_snow_us: u64,
+    pub stream_evict_us: u64,
+}
+
 pub struct GameStep {
+    pub timings: StepTimings,
     pub changed_sections: BTreeSet<SectionPosition>,
     pub water_presence_changed: Vec<BlockPosition>,
     pub added_sections: Vec<SectionPosition>,
@@ -178,9 +194,9 @@ impl TerrainPreview<'_> {
     }
 
     pub fn surface_mesh_sections(self, column: [i32; 2]) -> std::ops::RangeInclusive<i32> {
-        self.stream.geology_profile().map_or_else(
+        self.column(column).map_or_else(
             || self.surface_sections(),
-            |profile| geology::surface_mesh_sections(self.seed, profile, column),
+            |source| source.prepare().surface_mesh_sections(),
         )
     }
 
@@ -197,8 +213,66 @@ impl TerrainPreview<'_> {
             .then(|| self.stream.section(self.seed, position))
     }
 
+    pub fn column(self, [x, z]: [i32; 2]) -> Option<TerrainColumn> {
+        let probe = SectionPosition::new([x, *self.surface_sections().start(), z])?;
+        self.contains(probe)
+            .then(|| self.stream.column(self.seed, [x, z]))
+    }
+
     pub(crate) fn is_empty_above_ground(self, position: SectionPosition) -> bool {
         position.coordinates()[1] > *self.surface_sections().end()
+    }
+}
+
+/// The complete generator inputs for one horizontal chunk. It owns no world state.
+#[derive(Clone, Copy)]
+pub struct TerrainColumn {
+    seed: u64,
+    position: [i32; 2],
+    profile: Option<geology::Profile>,
+    sparse: bool,
+    bounds: WorldBounds,
+}
+
+impl TerrainColumn {
+    pub fn prepare(self) -> PreparedTerrainColumn {
+        PreparedTerrainColumn {
+            source: self,
+            terrain: self
+                .profile
+                .map(|profile| geology::ColumnTerrain::new(self.seed, profile, self.position)),
+        }
+    }
+}
+
+pub struct PreparedTerrainColumn {
+    source: TerrainColumn,
+    terrain: Option<geology::ColumnTerrain>,
+}
+
+impl PreparedTerrainColumn {
+    pub fn surface_mesh_sections(&self) -> std::ops::RangeInclusive<i32> {
+        self.terrain
+            .as_ref()
+            .map_or(0..=0, geology::ColumnTerrain::surface_mesh_sections)
+    }
+
+    pub fn section(&self, y: i32) -> Option<DenseSection> {
+        let TerrainColumn {
+            seed,
+            position: [x, z],
+            sparse,
+            bounds,
+            ..
+        } = self.source;
+        let position = SectionPosition::new([x, y, z])?;
+        if !bounds.contains(position.origin()) || (self.terrain.is_none() && y != 0) {
+            return None;
+        }
+        Some(self.terrain.as_ref().map_or_else(
+            || terrain::stream_section(seed, position, sparse, bounds),
+            |terrain| terrain.section(y, sparse),
+        ))
     }
 }
 
@@ -268,6 +342,7 @@ const fn stream_generator_version() -> u8 {
     1
 }
 
+// Keep saved versions mapped to their original rules. Assign changed terrain output a new version.
 const FIRST_GEOLOGY_GENERATOR_VERSION: u8 = 2;
 const VARIED_GEOLOGY_GENERATOR_VERSION: u8 = 3;
 const FLOODPLAINS_GENERATOR_VERSION: u8 = 4;
@@ -317,16 +392,27 @@ impl StreamState {
             .map_or(0..=0, geology::Profile::surface_sections)
     }
 
-    fn section(&self, seed: u64, position: SectionPosition) -> DenseSection {
-        let [x, _, z] = position.coordinates();
+    fn column(&self, seed: u64, position: [i32; 2]) -> TerrainColumn {
         let sparse = self
             .terrain_rules
             .as_ref()
-            .is_some_and(|rules| rules.profile([x, z]).unwrap_or(rules.sparse));
-        if let Some(profile) = self.geology_profile() {
-            geology::section(seed, profile, position, sparse)
+            .is_some_and(|rules| rules.profile(position).unwrap_or(rules.sparse));
+        TerrainColumn {
+            seed,
+            position,
+            profile: self.geology_profile(),
+            sparse,
+            bounds: self.bounds,
+        }
+    }
+
+    fn section(&self, seed: u64, position: SectionPosition) -> DenseSection {
+        let [x, _, z] = position.coordinates();
+        let source = self.column(seed, [x, z]);
+        if let Some(profile) = source.profile {
+            geology::section(seed, profile, position, source.sparse)
         } else {
-            terrain::stream_section(seed, position, sparse, self.bounds)
+            terrain::stream_section(seed, position, source.sparse, self.bounds)
         }
     }
 
@@ -368,6 +454,7 @@ impl StreamState {
             (dx.max(dz).max(dy), dx + dz + dy, y, x, z)
         });
         missing.truncate(budget);
+        let mut terrain = BTreeMap::new();
         for &position in &missing {
             let [x, y, z] = position.coordinates();
             if (geology || y == 0)
@@ -375,7 +462,15 @@ impl StreamState {
             {
                 rules.record_profile([x, z]);
             }
-            let storage = self.section(seed, position);
+            let storage = if geology {
+                terrain
+                    .entry([x, z])
+                    .or_insert_with(|| self.column(seed, [x, z]).prepare())
+                    .section(y)
+                    .expect("stream requested a page inside its bounds")
+            } else {
+                self.section(seed, position)
+            };
             assert!(
                 world.insert_section(position, storage),
                 "stream requested an invalid section"
@@ -974,7 +1069,23 @@ impl Game {
             .map_or(0, StoneAgeProgress::completion_mask)
     }
 
-    pub fn step(&mut self, mut motion: Motion, actions: &[Action]) -> GameStep {
+    pub fn step(&mut self, motion: Motion, actions: &[Action]) -> GameStep {
+        self.advance(motion, actions, false)
+    }
+
+    pub fn step_profiled(&mut self, motion: Motion, actions: &[Action]) -> GameStep {
+        self.advance(motion, actions, true)
+    }
+
+    fn advance(&mut self, mut motion: Motion, actions: &[Action], profile: bool) -> GameStep {
+        let mut last = profile.then(std::time::Instant::now);
+        let mut phase_us = || {
+            last.as_mut().map_or(0, |last| {
+                let now = std::time::Instant::now();
+                (now - std::mem::replace(last, now)).as_micros() as u64
+            })
+        };
+        let mut timings = StepTimings::default();
         let completed_before = self.completed_task_mask();
         let drops_before = self
             .survival
@@ -989,6 +1100,7 @@ impl Game {
         let aim_player = self.player;
         let before = aim_player.feet;
         let center = self.stream.as_ref().map(|_| stream_center(self.player));
+        timings.prepare_us = phase_us();
         let mut added_sections = Vec::new();
         if let (Some(stream), Some(survival), Some(center)) =
             (&mut self.stream, &self.survival, center)
@@ -1001,6 +1113,7 @@ impl Game {
                 STREAM_LOADS_PER_TICK,
             );
         }
+        timings.stream_load_us = phase_us();
         let load = self
             .survival
             .as_ref()
@@ -1036,6 +1149,7 @@ impl Game {
         let mut changed_sections = BTreeSet::new();
         let mut sounds = Vec::new();
         let mut fall_damage = None;
+        timings.movement_us = phase_us();
         let (mut fluids, fire) = self
             .survival
             .as_mut()
@@ -1051,6 +1165,7 @@ impl Game {
                     &mut sounds,
                 )
             });
+        timings.world_rules_us = phase_us();
         let mut outcomes = Vec::with_capacity(actions.len());
         let mut placed_blocks = Vec::new();
         let mut terrain_placed = 0;
@@ -1189,6 +1304,7 @@ impl Game {
         {
             self.player.clear_overlap(&self.world);
         }
+        timings.actions_us = phase_us();
         let finite = self.world.step_finite_water(
             self.tick,
             |position| self.player.overlaps(position),
@@ -1230,12 +1346,14 @@ impl Game {
                 cue: SoundCue::Thunder,
             });
         }
+        timings.finite_fluids_us = phase_us();
         let water_presence_changed = finite.wetness_changed;
         if self.relay_enabled {
             for count in self.relays.values_mut() {
                 *count = count.saturating_add(1);
             }
         }
+        timings.relays_us = phase_us();
         let objects = self
             .survival
             .as_mut()
@@ -1280,6 +1398,7 @@ impl Game {
             });
         self.player
             .apply_contact(&self.world, objects.player_contact);
+        timings.objects_us = phase_us();
         if let Some(profile) = self.stream.as_ref().and_then(StreamState::geology_profile)
             && let Some(mode) = &mut self.survival
             && mode.climate_enabled()
@@ -1309,6 +1428,7 @@ impl Game {
                 surface,
             );
         }
+        timings.wildlife_snow_us = phase_us();
         let drops_after = self
             .survival
             .as_ref()
@@ -1338,7 +1458,9 @@ impl Game {
         }
         self.tick = self.tick.saturating_add(1);
         let newly_completed = self.completed_task_mask() & !completed_before;
+        timings.stream_evict_us = phase_us();
         GameStep {
+            timings,
             changed_sections,
             water_presence_changed,
             added_sections,
@@ -2011,4 +2133,100 @@ mod tests {
                 .eq(newly_generated)
         );
     }
+}
+
+#[cfg(test)]
+fn generator_fingerprints() -> [u64; FORESTRY_GENERATOR_VERSION as usize] {
+    let mut output = [0; FORESTRY_GENERATOR_VERSION as usize];
+    for version in 1..=FORESTRY_GENERATOR_VERSION {
+        let mut stream = StreamState {
+            generator_version: version,
+            bounds: terrain::stream_bounds(),
+            retained: BTreeSet::new(),
+            terrain_rules: Some(TerrainRules::new()),
+        };
+        if let Some(profile) = stream.geology_profile() {
+            stream.bounds = profile.bounds();
+        }
+        let rules = stream.terrain_rules.as_mut().unwrap();
+        rules.record_profile([-1, 0]);
+        rules.sparse = true;
+        rules.record_profile([0, -1]);
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for seed in [0, 1122, 45241, u64::MAX] {
+            let preview = TerrainPreview {
+                stream: &stream,
+                seed,
+            };
+            for [x, z] in [
+                [-256, -256],
+                [-9, 5],
+                [-2, -1],
+                [-1, 0],
+                [0, -1],
+                [0, 0],
+                [1, 0],
+                [17, -31],
+                [45, 41],
+                [127, 127],
+                [255, 255],
+            ] {
+                let prepared = preview.column([x, z]).map(TerrainColumn::prepare);
+                let surface = prepared
+                    .as_ref()
+                    .map(PreparedTerrainColumn::surface_mesh_sections);
+                for y in -3..=11 {
+                    let pos = SectionPosition::new([x, y, z]).unwrap();
+                    let isolated = preview.section(pos);
+                    let shared = prepared.as_ref().and_then(|column| column.section(y));
+                    assert_eq!(
+                        isolated.as_ref().map(DenseSection::states),
+                        shared.as_ref().map(DenseSection::states),
+                        "version {version}, seed {seed}, section {pos:?}"
+                    );
+                    if let Some(page) = isolated {
+                        if surface.as_ref().is_some_and(|surface| y > *surface.end()) {
+                            assert!(page.states().iter().all(|&state| state == crate::AIR));
+                        }
+                        for value in [x, y, z]
+                            .map(|v| v as u64)
+                            .into_iter()
+                            .chain(page.states().iter().map(|&state| u64::from(state)))
+                        {
+                            hash = (hash ^ value).wrapping_mul(0x100_0000_01b3);
+                        }
+                    }
+                }
+            }
+        }
+        output[version as usize - 1] = hash;
+    }
+    output
+}
+
+#[test]
+fn shared_column_generation_preserves_all_saved_generator_versions() {
+    // Reference captured from ad25f78 with the same coordinates, seeds and tree rules.
+    assert_eq!(
+        generator_fingerprints(),
+        [
+            0x5769_08da_02c0_241e,
+            0x8ac9_38ed_cbc8_842d,
+            0x3a48_fc3e_6d9f_aff0,
+            0x9f38_f65e_3dea_79d3,
+            0x287b_cd20_81b1_33f9,
+            0x2d89_14d2_1358_9cef,
+            0x8d79_7760_cd39_78c1,
+            0xd7eb_ff55_0d5e_4472,
+            0x2060_5b76_4593_679f,
+            0x08f7_91a9_6825_a6f0,
+            0x54a3_3bed_cb38_317e,
+            0x4177_35a5_df9f_7280,
+            0x3e26_35ef_085a_5e2d,
+            0x3e26_35ef_085a_5e2d,
+            0x3c0f_5d07_5a75_e058,
+            0x2237_546c_9a0b_4447,
+            0x2779_52e2_6e9d_8bc8,
+        ]
+    );
 }

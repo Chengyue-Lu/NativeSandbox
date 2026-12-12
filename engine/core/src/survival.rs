@@ -5344,6 +5344,13 @@ impl Survival {
     ) -> Result<&'static str, &'static str> {
         match action {
             ControlAction::ToggleFurnaceStrategy(position) => self.toggle_furnace(position),
+            ControlAction::ToggleSignalSwitch(position) => {
+                let state = world
+                    .block(position)
+                    .and_then(toggle_switch)
+                    .ok_or("No signal switch at target")?;
+                Ok(self.apply_signal_switch(position, state, world, changed))
+            }
             ControlAction::SetSmelterModule(module) => self.set_smelter_module(module),
             ControlAction::DeployModuleSmelter(position) => {
                 self.deploy_smelter(Some(position), player, world, changed)
@@ -5431,6 +5438,22 @@ impl Survival {
             }
             TerrainEdit::Set(_) => Err("Terrain placement rejected"),
             TerrainEdit::Harvest(_) => self.harvest(position, state, world, changed),
+        }
+    }
+
+    fn apply_signal_switch(
+        &mut self,
+        position: BlockPosition,
+        state: BlockState,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> &'static str {
+        self.rules
+            .apply(world, changed, &[BlockEdit { position, state }]);
+        if state == SIGNAL_SWITCH_ON {
+            "Signal enabled"
+        } else {
+            "Signal disabled"
         }
     }
 
@@ -7556,25 +7579,14 @@ impl Survival {
         }
 
         if let Some(state) = block.and_then(toggle_switch) {
-            self.rules.apply(
-                world,
-                changed,
-                &[BlockEdit {
-                    position: hit.block,
-                    state,
-                }],
-            );
+            let message = self.apply_signal_switch(hit.block, state, world, changed);
             sounds.push(WorldSound {
                 position: hit.block,
                 cue: SoundCue::Lever {
                     powered: state == SIGNAL_SWITCH_ON,
                 },
             });
-            return Ok(if state == SIGNAL_SWITCH_ON {
-                "Signal enabled"
-            } else {
-                "Signal disabled"
-            });
+            return Ok(message);
         }
         match self.held(slot).map(|stack| stack.item) {
             Some(Item::Hoe) if block.is_some_and(is_ripe_crop) && !self.research_enabled() => {

@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use crate::{
     BlockPosition, BlockState, DenseSection, Game, SECTION_EDGE, SectionPosition, TerrainPreview,
     WORLD_DAY_TICKS, Weather, World,
@@ -33,12 +35,19 @@ impl LightLevel {
     }
 }
 
+#[inline]
 pub fn emission(state: BlockState, lit_furnace: bool) -> u8 {
+    if lit_furnace && matches!(state, FURNACE | MODULE_SMELTER) {
+        return 13;
+    }
+    block_optics(state).emission
+}
+
+fn intrinsic_emission(state: BlockState) -> u8 {
     match state {
         TORCH => 14,
         content::CLAY_OIL_LAMP_LIT..=content::CLAY_OIL_LAMP_LAST => 10,
         content::FIELD_HEATER_LIT..=content::FIELD_HEATER_LAST => 8,
-        FURNACE | MODULE_SMELTER if lit_furnace => 13,
         LAMP | FIRE => 15,
         content::CHARCOAL_LIT => 5,
         state if let Some((phase, _)) = content::brick_charcoal_pit(state) => match phase {
@@ -128,7 +137,18 @@ pub const SKY_COLUMN_COUNT: usize = (SECTION_EDGE * SECTION_EDGE) as usize;
 pub fn sky_columns(
     world: &World<DenseSection>,
     preview: Option<TerrainPreview<'_>>,
+    column: [i32; 2],
+) -> [SkyColumn; SKY_COLUMN_COUNT] {
+    sky_columns_cached(world, preview, column, None, |_| None)
+}
+
+/// Skip known empty generated pages and reuse cached terrain. Live pages and their fluids take precedence.
+pub fn sky_columns_cached<'a>(
+    world: &World<DenseSection>,
+    preview: Option<TerrainPreview<'_>>,
     [sx, sz]: [i32; 2],
+    generated_top: Option<i32>,
+    cached: impl Fn(SectionPosition) -> Option<&'a DenseSection>,
 ) -> [SkyColumn; SKY_COLUMN_COUNT] {
     let Some(bounds) = world.bounds() else {
         return [SkyColumn::UNKNOWN; SKY_COLUMN_COUNT];
@@ -146,10 +166,14 @@ pub fn sky_columns(
             break;
         };
         let resident = world.section(pos);
-        if resident.is_none() && preview.is_some_and(|source| source.is_empty_above_ground(pos)) {
+        if resident.is_none()
+            && (generated_top.is_some_and(|top| sy > top)
+                || preview.is_some_and(|source| source.is_empty_above_ground(pos)))
+        {
             continue;
         }
-        let generated = if resident.is_none() {
+        let available = resident.or_else(|| cached(pos));
+        let generated = if available.is_none() {
             preview.and_then(|source| source.section(pos))
         } else {
             None
@@ -157,7 +181,7 @@ pub fn sky_columns(
         let y0 = pos.origin().0[1];
         let low = min.max(y0);
         let high = max.min(y0 + SECTION_EDGE - 1);
-        let Some(page) = resident.or(generated.as_ref()) else {
+        let Some(page) = available.or(generated.as_ref()) else {
             for (sample, open) in result.iter_mut().zip(open) {
                 if open {
                     *sample = SkyColumn {
@@ -168,8 +192,11 @@ pub fn sky_columns(
             }
             break;
         };
-        let data = page.states();
         let fluids = world.section_fluids(pos);
+        if page.is_implicit_air() && fluids.is_none() {
+            continue;
+        }
+        let data = page.states();
         for y in (low..=high).rev() {
             let offset = (y - y0) as usize * SKY_COLUMN_COUNT;
             for z in 0..width {
@@ -212,9 +239,37 @@ pub struct LightCell {
     pub emission: u8,
 }
 
+#[derive(Clone, Copy)]
 struct Optics {
     loss: u8,
     lower_face: bool,
+}
+
+#[derive(Clone, Copy)]
+struct BlockOptics {
+    propagation: Optics,
+    emission: u8,
+}
+
+fn compute_block_optics(state: BlockState) -> BlockOptics {
+    BlockOptics {
+        propagation: Optics {
+            loss: opacity(state).max(1),
+            lower_face: covers_bottom(state),
+        },
+        emission: intrinsic_emission(state),
+    }
+}
+
+static BLOCK_OPTICS: LazyLock<[BlockOptics; content::LAST_BLOCK as usize + 1]> =
+    LazyLock::new(|| std::array::from_fn(|state| compute_block_optics(state as BlockState)));
+
+#[inline]
+fn block_optics(state: BlockState) -> BlockOptics {
+    BLOCK_OPTICS
+        .get(state as usize)
+        .copied()
+        .unwrap_or_else(|| compute_block_optics(state))
 }
 
 /// The samples are laid out X first, then Y, then Z. All values are independent of rendering.
@@ -231,10 +286,13 @@ pub fn propagate(edge: usize, mut sample: impl FnMut(usize) -> LightCell) -> Vec
         } else {
             0
         };
-        optics.push(Optics {
-            loss: cell.block.map_or(MAX_LIGHT, |state| opacity(state).max(1)),
-            lower_face: cell.block.is_some_and(covers_bottom),
-        });
+        optics.push(cell.block.map_or(
+            Optics {
+                loss: MAX_LIGHT,
+                lower_face: false,
+            },
+            |state| block_optics(state).propagation,
+        ));
         result.push(LightLevel::new(sky, cell.emission));
         if cell.emission > 1 {
             sources[cell.emission as usize].push(index);

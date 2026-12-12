@@ -75,30 +75,42 @@ pub trait SectionStorage: Default {
     fn storage_bytes(&self) -> usize;
 }
 
-pub struct DenseSection(Box<[BlockState; SECTION_BLOCKS]>);
+/// Blank pages share a read-only air array until the first write.
+#[derive(Default)]
+pub struct DenseSection(Option<Box<[BlockState; SECTION_BLOCKS]>>);
+
+static AIR_SECTION: [BlockState; SECTION_BLOCKS] = [AIR; SECTION_BLOCKS];
 
 impl DenseSection {
     pub fn states(&self) -> &[BlockState; SECTION_BLOCKS] {
-        &self.0
+        self.0.as_deref().unwrap_or(&AIR_SECTION)
     }
-}
 
-impl Default for DenseSection {
-    fn default() -> Self {
-        Self(Box::new([AIR; SECTION_BLOCKS]))
+    pub(crate) fn states_mut(&mut self) -> &mut [BlockState; SECTION_BLOCKS] {
+        self.0.get_or_insert_with(|| Box::new(AIR_SECTION))
+    }
+
+    pub(crate) fn is_implicit_air(&self) -> bool {
+        self.0.is_none()
     }
 }
 
 impl SectionStorage for DenseSection {
     fn get(&self, index: SectionIndex) -> BlockState {
-        self.0[index.offset()]
+        self.states()[index.offset()]
     }
 
     fn set(&mut self, index: SectionIndex, state: BlockState) {
-        self.0[index.offset()] = state;
+        if state != AIR || self.0.is_some() {
+            self.states_mut()[index.offset()] = state;
+        }
     }
 
     fn storage_bytes(&self) -> usize {
-        size_of::<Self>() + size_of_val(self.0.as_ref())
+        size_of::<Self>()
+            + self
+                .0
+                .as_ref()
+                .map_or(0, |states| size_of_val(states.as_ref()))
     }
 }

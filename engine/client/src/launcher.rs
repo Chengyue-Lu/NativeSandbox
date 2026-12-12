@@ -488,7 +488,9 @@ impl Launcher {
             capture_path: None,
             profile: None,
             profile_actions: None,
-            profile_fixed_camera: false,
+            profile_route: Default::default(),
+            profile_window: Default::default(),
+            benchmark_entry: None,
         };
         match open_world(options, false) {
             Ok(mut app) => {
@@ -508,7 +510,7 @@ impl Launcher {
                 app.attach(loaded);
                 app.return_to_launcher = true;
                 if !self.developer {
-                    app.enter_player_world(video);
+                    app.enter_player_world(video, new_name.is_some());
                 }
                 app.audio = self.audio.take();
                 if let Some(audio) = &mut app.audio {
@@ -806,7 +808,7 @@ impl ApplicationHandler for Launcher {
         if self.window.is_some() || self.session.is_some() {
             return;
         }
-        match WindowState::open(event_loop, TITLE, false) {
+        match WindowState::open(event_loop, TITLE, false, Default::default()) {
             Ok(loaded) => {
                 loaded.window.request_redraw();
                 self.window = Some(loaded);

@@ -45,6 +45,8 @@ pwsh -NoProfile -File ./tools/publish-playtest.ps1
 
 ## 画面和性能
 
+合并性能专项时，按[联合验收记录](docs/performance-integration.md)核对默认入场、地表指纹、网格上传、画面与存档回放。
+
 把状态验证交给自动测试、存档或 `control` 的读回。画面比较使用相同场景、机位、窗口和资源。固定画面走引擎截图入口，动态场景走 [回放录制](tools/visual-reference/record.py)，FPS、MSPT 和队列数据走 [压测脚本](tools/pressure/run.py)。
 
 ```powershell
@@ -53,6 +55,10 @@ python -X utf8 tools/pressure/run.py --help
 ```
 
 用隔离的测试实例复现输入与动作，避免向桌面全局发送按键。新存档、回放和帧时间记录归入本 worktree 的 `worlds/`、`target/` 或 `artifacts/runs/`。单次压力测试记录视距、内存上限、采样时段以及帧时间和模拟 Tick 两类结果。
+
+新世界冷启动复测用 `tools/pressure/worldgen.py`，将每次运行的世界、日志和采样放在各自的 `target/worldgen/` 目录。半径参数以方块为单位。 [基准命令与数据定义](docs/worldgen-performance.md#基准与复现)
+
+运行性能的同场 A/B 使用 [runtime.py](tools/pressure/runtime.py)。脚本创建新夹具，交替启动两个 Release 客户端，保存重开并比较权威数据。默认有 15 秒预热、60 秒采样和三轮对照，按需开启 GPU 时间戳。分配诊断使用独立的 `--features allocation-profile` 构建。 [运行性能审计、指标与命令](docs/runtime-performance.md)
 
 ## 字体和参考资源
 

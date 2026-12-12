@@ -1,0 +1,260 @@
+{
+  "before": {
+    "size": [
+      1855,
+      1190
+    ],
+    "frames": 2476,
+    "wall_us": 30001671,
+    "fps": 165.04828028824252,
+    "observed_tps": 19.99777224817155,
+    "mean_mspt": 0.027690000000000003,
+    "longest_slow_frame_streak": 0,
+    "over_frame_budget_ms": 0.0,
+    "present_interval_us": {
+      "p50": 6052,
+      "p95": 6432,
+      "p99": 6704
+    },
+    "frames_over_8333us": 0,
+    "max_present_interval_us": 8255,
+    "frames_over_50ms": 0,
+    "max_acquire_us": 6939,
+    "max_submit_present_us": 1090,
+    "surface_misses": 0,
+    "tick_us": {
+      "p50": 26,
+      "p95": 38,
+      "p99": 58
+    },
+    "over_50ms_ticks": 0,
+    "peak_tick_backlog": 0,
+    "hopper_moves": 0,
+    "fluid_edits": 0,
+    "fluid_edits_total": 0,
+    "activity": {
+      "terrain_placed": 0,
+      "terrain_removed": 0,
+      "water_edits": 0,
+      "lava_edits": 0,
+      "fluid_reactions": 0,
+      "drops_spawned": 0,
+      "drops_removed": 0,
+      "drops_burned": 0,
+      "drops_expired": 0,
+      "bin_lids_opened": 0,
+      "bin_lids_closed": 0,
+      "fires_spread": 0,
+      "fires_extinguished": 0,
+      "fires_expired": 0
+    },
+    "activity_ticks": 0,
+    "reaction_tick_range": null,
+    "activity_present_interval_us": null,
+    "first_mesh_us": 28346,
+    "cached_range": [
+      4225,
+      4225
+    ],
+    "visible_peak": 255,
+    "wanted_peak": 0,
+    "in_flight_peak": 0,
+    "vertex_bytes_peak": 2005702656,
+    "queued": 0,
+    "discarded": 0,
+    "max_result_age_us": 0,
+    "max_upload_us": 0,
+    "max_blended_faces": 0,
+    "peak_fluid_pending": 0,
+    "final_fluid_pending": 0,
+    "peak_visible_bins": 0,
+    "peak_moving_lids": 0,
+    "peak_bin_upload_bytes": 0,
+    "moving_lid_present_us": null,
+    "peak_bytes": {
+      "working_set": 779411456,
+      "private_commit": 2966728704,
+      "wddm_local_usage": 2354565120
+    },
+    "dxgi_budget_bytes": null,
+    "fluid_scheduler": {
+      "examined": 0,
+      "unchanged": 0,
+      "skipped_notices": 0,
+      "unchanged_share": null,
+      "actual_edits": 0,
+      "first": {
+        "ready": 0,
+        "missing_terrain": 0,
+        "scheduled": 0,
+        "due": 0
+      },
+      "last": {
+        "ready": 0,
+        "missing_terrain": 0,
+        "scheduled": 0,
+        "due": 0
+      },
+      "peaks": {
+        "ready": 0,
+        "missing_terrain": 0,
+        "scheduled": 0,
+        "due": 0
+      },
+      "max_ready_wait_ticks": 0,
+      "max_overdue_ticks": 0
+    },
+    "final_counts": {
+      "furnaces": 0,
+      "hoppers": 0,
+      "drops": 0
+    },
+    "drop_block_positions": 0,
+    "memory_limit_bytes": 4294967296,
+    "job_peak_process_commit": 2967601152,
+    "iron": 0,
+    "ore": 0,
+    "turn_interval_us": {
+      "p50": 6050,
+      "p95": 6461,
+      "p99": 6713
+    },
+    "reopened": {
+      "sections": 52,
+      "streaming": true,
+      "tick": 600
+    },
+    "circulating_stone": 0,
+    "passed_fps": true,
+    "passed_ticks": true
+  },
+  "after": {
+    "size": [
+      1855,
+      1190
+    ],
+    "frames": 2475,
+    "wall_us": 30000403,
+    "fps": 164.99556711909676,
+    "observed_tps": 19.999462681102635,
+    "mean_mspt": 0.032086666666666666,
+    "longest_slow_frame_streak": 0,
+    "over_frame_budget_ms": 0.0,
+    "present_interval_us": {
+      "p50": 6053,
+      "p95": 6459,
+      "p99": 6622
+    },
+    "frames_over_8333us": 0,
+    "max_present_interval_us": 8239,
+    "frames_over_50ms": 0,
+    "max_acquire_us": 7201,
+    "max_submit_present_us": 1518,
+    "surface_misses": 0,
+    "tick_us": {
+      "p50": 30,
+      "p95": 41,
+      "p99": 68
+    },
+    "over_50ms_ticks": 0,
+    "peak_tick_backlog": 0,
+    "hopper_moves": 0,
+    "fluid_edits": 0,
+    "fluid_edits_total": 0,
+    "activity": {
+      "terrain_placed": 0,
+      "terrain_removed": 0,
+      "water_edits": 0,
+      "lava_edits": 0,
+      "fluid_reactions": 0,
+      "drops_spawned": 0,
+      "drops_removed": 0,
+      "drops_burned": 0,
+      "drops_expired": 0,
+      "bin_lids_opened": 0,
+      "bin_lids_closed": 0,
+      "fires_spread": 0,
+      "fires_extinguished": 0,
+      "fires_expired": 0
+    },
+    "activity_ticks": 0,
+    "reaction_tick_range": null,
+    "activity_present_interval_us": null,
+    "first_mesh_us": 33732,
+    "cached_range": [
+      4225,
+      4225
+    ],
+    "visible_peak": 255,
+    "wanted_peak": 0,
+    "in_flight_peak": 0,
+    "vertex_bytes_peak": 2005702656,
+    "queued": 0,
+    "discarded": 0,
+    "max_result_age_us": 0,
+    "max_upload_us": 0,
+    "max_blended_faces": 0,
+    "peak_fluid_pending": 0,
+    "final_fluid_pending": 0,
+    "peak_visible_bins": 0,
+    "peak_moving_lids": 0,
+    "peak_bin_upload_bytes": 0,
+    "moving_lid_present_us": null,
+    "peak_bytes": {
+      "working_set": 873086976,
+      "private_commit": 3183714304,
+      "wddm_local_usage": 2354565120
+    },
+    "dxgi_budget_bytes": null,
+    "fluid_scheduler": {
+      "examined": 0,
+      "unchanged": 0,
+      "skipped_notices": 0,
+      "unchanged_share": null,
+      "actual_edits": 0,
+      "first": {
+        "ready": 0,
+        "missing_terrain": 0,
+        "scheduled": 0,
+        "due": 0
+      },
+      "last": {
+        "ready": 0,
+        "missing_terrain": 0,
+        "scheduled": 0,
+        "due": 0
+      },
+      "peaks": {
+        "ready": 0,
+        "missing_terrain": 0,
+        "scheduled": 0,
+        "due": 0
+      },
+      "max_ready_wait_ticks": 0,
+      "max_overdue_ticks": 0
+    },
+    "final_counts": {
+      "furnaces": 0,
+      "hoppers": 0,
+      "drops": 0
+    },
+    "drop_block_positions": 0,
+    "memory_limit_bytes": 4294967296,
+    "job_peak_process_commit": 3192954880,
+    "iron": 0,
+    "ore": 0,
+    "turn_interval_us": {
+      "p50": 6050,
+      "p95": 6496,
+      "p99": 6700
+    },
+    "reopened": {
+      "sections": 52,
+      "streaming": true,
+      "tick": 600
+    },
+    "circulating_stone": 0,
+    "passed_fps": true,
+    "passed_ticks": true
+  }
+}

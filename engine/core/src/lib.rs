@@ -77,8 +77,8 @@ pub use fire::{FireActivity, FireShape, can_ignite};
 pub use fluid::FluidActivity;
 pub use fluid_state::FluidState;
 pub use game::{
-    Action, ControlAction, Game, GameSnapshot, GameStep, Outcome, SoundCue, StreamState,
-    TerrainEdit, TerrainPreview, WorldSound,
+    Action, ControlAction, Game, GameSnapshot, GameStep, Outcome, PreparedTerrainColumn, SoundCue,
+    StreamState, TerrainColumn, TerrainEdit, TerrainPreview, WorldSound,
 };
 pub use husbandry::{FeedFamily, TroughContents};
 pub use inventory_port::{BinFacing, Hopper, OutputBin};
