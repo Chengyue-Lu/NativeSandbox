@@ -275,8 +275,10 @@ pub const BRICK_CHARCOAL_PIT_SEALED: BlockState = BRICK_CHARCOAL_PIT_COOLING + 4
 pub const BRICK_CHARCOAL_PIT_LAST: BlockState = BRICK_CHARCOAL_PIT_SEALED + 3;
 pub const STONE_STOVE: BlockState = BRICK_CHARCOAL_PIT_LAST + 1;
 const STOVE_LAST: BlockState = STONE_STOVE + 15;
+pub const WATER_THRESHER: BlockState = STOVE_LAST + 1;
+pub const WATER_THRESHER_Z: BlockState = WATER_THRESHER + 1;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == STOVE_LAST);
+const _: () = assert!(LAST_BLOCK == WATER_THRESHER_Z);
 
 pub const fn is_stone_stove(state: BlockState) -> bool {
     matches!(state, STONE_STOVE..=STOVE_LAST)
@@ -302,6 +304,10 @@ pub(crate) const fn stove_state(
     STONE_STOVE + facing as BlockState * 4 + pot as BlockState * 2 + lit as BlockState
 }
 
+pub const fn is_water_thresher(state: BlockState) -> bool {
+    matches!(state, WATER_THRESHER | WATER_THRESHER_Z)
+}
+
 pub const fn is_water_mill(state: BlockState) -> bool {
     matches!(state, WATER_MILL | WATER_MILL_Z)
 }
@@ -319,6 +325,8 @@ pub const fn oriented_farm_model(state: BlockState) -> Option<BlockState> {
         Some(SHORT_AXLE)
     } else if is_water_mill(state) {
         Some(WATER_MILL)
+    } else if is_water_thresher(state) {
+        Some(WATER_THRESHER)
     } else {
         match state {
             WOODEN_WATER_TANK => Some(WOODEN_WATER_TANK),
@@ -797,6 +805,8 @@ const NAMES: &[&str] = &[
     "sandbox:stone_stove_west_lit",
     "sandbox:stone_stove_west_pot",
     "sandbox:stone_stove_west_pot_lit",
+    "sandbox:water_thresher",
+    "sandbox:water_thresher_z",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1451,6 +1461,9 @@ items! {
     BrickCharcoalPit => ("sandbox:brick_charcoal_pit", Workstation),
     StoneStove => ("sandbox:stone_stove", Workstation),
     Waterskin => ("sandbox:waterskin", Container),
+    WheatSheaf => ("sandbox:wheat_sheaf", Produce),
+    LongStraw => ("sandbox:long_straw", Material),
+    WaterThresher => ("sandbox:water_thresher", Workstation),
 }
 
 impl Item {
@@ -1488,6 +1501,7 @@ impl Item {
             Self::Soybean => Some(CropKind::Soybean),
             Self::CottonBoll => Some(CropKind::Cotton),
             Self::SugarCane => Some(CropKind::SugarCane),
+            Self::WheatSheaf => Some(CropKind::Wheat),
             _ => None,
         }
     }
@@ -1661,6 +1675,9 @@ impl Item {
             Self::BrickCharcoalPit => "Brick charcoal pit door",
             Self::StoneStove => "Stone stove",
             Self::Waterskin => "Waterskin",
+            Self::WheatSheaf => "Wheat sheaf",
+            Self::LongStraw => "Long straw",
+            Self::WaterThresher => "Water-powered thresher",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1802,6 +1819,7 @@ impl Item {
             Self::WoodenWaterwheel => Some(WOODEN_WATERWHEEL),
             Self::ShortAxle => Some(SHORT_AXLE),
             Self::WaterMill => Some(WATER_MILL),
+            Self::WaterThresher => Some(WATER_THRESHER),
             Self::WoodenWaterTank => Some(WOODEN_WATER_TANK),
             Self::WoodenFlume => Some(WOODEN_FLUME),
             Self::WoodenWaterPipe => Some(WOODEN_WATER_PIPE),
@@ -2092,6 +2110,20 @@ impl WoodSpecies {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct SheafYield {
+    grain: u16,
+    seeds: u16,
+}
+
+impl SheafYield {
+    const STANDARD: Self = Self { grain: 1, seeds: 2 };
+
+    fn valid(self) -> bool {
+        (1..=2).contains(&self.grain) && (1..=2).contains(&self.seeds)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ItemAttributes {
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -2102,6 +2134,8 @@ pub struct ItemAttributes {
     seed_bag_id: Option<NonZeroU64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed_line: Option<SeedLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sheaf_yield: Option<SheafYield>,
     #[serde(default, skip_serializing_if = "is_zero")]
     drying_ticks: u16,
     #[serde(default, skip_serializing_if = "crate::camp::WaterPortions::is_empty")]
@@ -2125,6 +2159,10 @@ pub enum ItemDetail {
     Wood(WoodSpecies),
     Seed(SeedLine),
     CropLine(SeedLine),
+    SheafYield {
+        grain: u16,
+        seeds: u16,
+    },
     Drying {
         elapsed: u16,
         total: u16,
@@ -2227,6 +2265,10 @@ impl Stack {
                 .produce_line_crop()
                 .and(self.attributes.seed_line)
                 .map(ItemDetail::CropLine),
+            self.sheaf_yield().map(|yield_| ItemDetail::SheafYield {
+                grain: yield_.grain,
+                seeds: yield_.seeds,
+            }),
             self.item.dries_in().map(|total| ItemDetail::Drying {
                 elapsed: self.attributes.drying_ticks,
                 total,
@@ -2262,6 +2304,7 @@ impl Stack {
                 wood_species: None,
                 seed_bag_id: None,
                 seed_line: None,
+                sheaf_yield: None,
                 drying_ticks: 0,
                 water: crate::camp::WaterPortions::EMPTY,
                 bucket_water: 0,
@@ -2358,6 +2401,30 @@ impl Stack {
         }
     }
 
+    pub(crate) fn wheat_sheaf(line: SeedLine, grain: u16, seeds: u16) -> Self {
+        debug_assert_eq!(line.crop, CropKind::Wheat);
+        let mut stack = Self::new(Item::WheatSheaf, 1);
+        stack.attributes.seed_line = (!line.is_plain_wheat()).then_some(line);
+        let yield_ = SheafYield { grain, seeds };
+        stack.attributes.sheaf_yield = (yield_ != SheafYield::STANDARD).then_some(yield_);
+        stack
+    }
+
+    fn sheaf_yield(self) -> Option<SheafYield> {
+        (self.item == Item::WheatSheaf)
+            .then_some(self.attributes.sheaf_yield.unwrap_or(SheafYield::STANDARD))
+    }
+
+    pub(crate) fn thresh_sheaf(self) -> Option<[Stack; 3]> {
+        let yield_ = self.sheaf_yield()?;
+        let line = self.produce_line()?;
+        Some([
+            Stack::new(Item::Wheat, yield_.grain),
+            Stack::seeds(line, yield_.seeds),
+            Stack::new(Item::LongStraw, 1),
+        ])
+    }
+
     pub fn can_merge(self, other: Self) -> bool {
         self.item == other.item
             && self.attributes.damage == other.attributes.damage
@@ -2365,6 +2432,7 @@ impl Stack {
             && self.seed_bag_id() == other.seed_bag_id()
             && self.seed_line().or_else(|| self.produce_line())
                 == other.seed_line().or_else(|| other.produce_line())
+            && self.sheaf_yield() == other.sheaf_yield()
             && self.attributes.drying_ticks == other.attributes.drying_ticks
             && self.attributes.water == other.attributes.water
     }
@@ -2393,7 +2461,11 @@ impl Stack {
             line.valid()
                 && ((self.item == Item::Seeds && line.crop.planting_item() == Item::Seeds)
                     || self.item.produce_line_crop() == Some(line.crop))
-        }) && (self.attributes.seed_bag_id.is_none() || self.item == Item::SeedBag)
+        }) && self
+            .attributes
+            .sheaf_yield
+            .is_none_or(|yield_| self.item == Item::WheatSheaf && yield_.valid())
+            && (self.attributes.seed_bag_id.is_none() || self.item == Item::SeedBag)
             && self.count > 0
             && self.count <= self.item.capacity()
             && self

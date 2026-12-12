@@ -466,6 +466,97 @@ fn t1_watermill_pauses_on_detached_power_and_records_only_taken_output() {
 }
 
 #[test]
+fn t1_water_thresher_retains_three_outputs_when_power_is_lost_and_restored() {
+    use engine_core::{
+        content::{DIRT, FluidKind, SHORT_AXLE, WATER_THRESHER},
+        farmstead, guide,
+    };
+    let wheel = BlockPosition([8, 3, 8]);
+    let axle = BlockPosition([9, 3, 8]);
+    let machine = BlockPosition([10, 3, 8]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [10.5, 1.0, 10.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    let mut put = |at: BlockPosition, state| blocks[at.split().1.offset()] = state;
+    for x in 0..16 {
+        for z in 0..16 {
+            put(BlockPosition([x, 0, z]), DIRT);
+        }
+    }
+    for (offset, state) in farmstead::WATERWHEEL.blueprint().cells() {
+        put(wheel.checked_offset(offset).unwrap(), state);
+    }
+    put(machine, WATER_THRESHER);
+    put(BlockPosition([8, 1, 6]), FluidKind::Water.source());
+    put(BlockPosition([8, 1, 7]), FluidKind::Water.flow_state(7));
+    fixture.sections.insert(wheel.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+
+    let power = |game: &Game, state| {
+        let mut snapshot = game.snapshot();
+        let (page, cell) = axle.split();
+        snapshot.sections.get_mut(&page).unwrap()[cell.offset()] = state;
+        Game::restore(snapshot).unwrap()
+    };
+    let station = CraftingStation::WaterThresher(machine);
+    let cmd = |action| SurvivalAction::Inventory { station, action };
+    let job = |game: &Game| game.survival().unwrap().workbench(machine).unwrap().elapsed;
+    let recipe = guide::entries(true, None)
+        .into_iter()
+        .find_map(|entry| {
+            entry
+                .uses(Item::WheatSheaf)
+                .then(|| entry.transfer_for(station))
+                .flatten()
+        })
+        .expect("actual mechanical threshing recipe");
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveDirectItem {
+            item: Item::WheatSheaf,
+            count: 2,
+        })],
+    );
+    aim_at(&mut game, machine.0);
+    action(&mut game, cmd(SlotAction::FillRecipe(recipe)), "");
+    let sheaf = slot(&game, Item::WheatSheaf);
+    for item_slot in [InventorySlot::Bag(sheaf), InventorySlot::Grid(0)] {
+        action(&mut game, cmd(SlotAction::Click(item_slot, false)), "");
+    }
+    assert_eq!(count(&game, Item::WheatSheaf), 0);
+    let take = cmd(SlotAction::Quick(InventorySlot::Result));
+    action(&mut game, take, "Workbench order started");
+    advance(&mut game, 45);
+    assert_eq!(job(&game), 0);
+
+    game = power(&game, SHORT_AXLE);
+    advance(&mut game, 20);
+    assert_eq!(job(&game), 20);
+    game = power(&game, AIR);
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    advance(&mut game, 45);
+    assert_eq!(job(&game), 20);
+    game = power(&game, SHORT_AXLE);
+    advance(&mut game, 60);
+    assert_eq!(count(&game, Item::Wheat), 0);
+    assert_eq!(count(&game, Item::Seeds), 0);
+    assert_eq!(count(&game, Item::LongStraw), 0);
+    aim_at(&mut game, machine.0);
+    action(&mut game, take, "Workbench output taken");
+    assert_eq!(count(&game, Item::Wheat), 2);
+    assert_eq!(count(&game, Item::Seeds), 4);
+    assert_eq!(count(&game, Item::LongStraw), 2);
+    assert_eq!(count(&game, Item::WheatSheaf), 0);
+    let progress = game.survival().unwrap().stone_age_progress().unwrap();
+    assert_eq!(progress.first_powered_product, Some(machine));
+    assert_eq!(progress.first_wheat_threshed, Some(machine));
+}
+
+#[test]
 fn t1_unlocks_t2_after_real_storage_milling_and_controlled_irrigation() {
     use engine_core::{
         StoneAgeProgress, StoneAgeTask,
@@ -4063,7 +4154,7 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
 fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
     use engine_core::{
         CropKind, SeedLine,
-        content::{ADVANCED_WORKBENCH, DIRT, RIPE_CARROT},
+        content::{ADVANCED_WORKBENCH, DEGRADED_FARMLAND, DIRT, RIPE_CARROT},
         guide,
     };
     use serde_json::json;
@@ -4107,7 +4198,11 @@ fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
     blocks[station.split().1.offset()] = ADVANCED_WORKBENCH;
     for (at, _, _, state) in plants {
         let soil = at.checked_offset([0, -1, 0]).unwrap();
-        blocks[soil.split().1.offset()] = FARMLAND;
+        blocks[soil.split().1.offset()] = if at == neighbor {
+            DEGRADED_FARMLAND + 4
+        } else {
+            FARMLAND
+        };
         blocks[at.split().1.offset()] = state;
     }
     fixture.sections.insert(station.split().0, blocks);
@@ -4173,6 +4268,7 @@ fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
             .unwrap()
     };
     let full = durability(&game);
+    let before_harvest = game.snapshot();
     aim_at(&mut game, center.0);
     action(
         &mut game,
@@ -4223,6 +4319,19 @@ fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
         "附近没有可收的同种成熟作物",
     );
     assert_eq!(durability(&game), full - 2);
+    action(
+        &mut game,
+        SurvivalAction::Load(slot),
+        "附近没有可收的同种成熟作物",
+    );
+    assert!(
+        game.survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .all(|drop| drop.stack.item == Item::Wheat)
+    );
+    assert_eq!(durability(&game), full - 2);
     let scratch = Scratch::new();
     let mut store = WorldStore::open(&scratch.0).unwrap();
     store.save(&game).unwrap();
@@ -4242,6 +4351,113 @@ fn scythe_order_and_same_species_harvest_reopen_with_the_original_lines() {
             .first_scythe_harvest,
         Some(center)
     );
+
+    // Switching to whole stalks only succeeds on the original ripe crop, not immediately after a cut.
+    let mut stocks = Game::restore(before_harvest).unwrap();
+    aim_at(&mut stocks, center.0);
+    assert_eq!(
+        stocks
+            .survival()
+            .unwrap()
+            .wheat_sheaf_targets(slot, center, stocks.world()),
+        [center, neighbor]
+    );
+    action(
+        &mut stocks,
+        SurvivalAction::Load(slot),
+        "Block mined - move close to pick up",
+    );
+    action(
+        &mut stocks,
+        SurvivalAction::MineTarget {
+            slot,
+            position: center,
+            state: RIPE_CROP,
+        },
+        "Mining target changed",
+    );
+    assert_eq!(stocks.world().block(center), Some(AIR));
+    assert_eq!(stocks.world().block(neighbor), Some(AIR));
+    assert_eq!(stocks.world().block(carrot), Some(RIPE_CARROT));
+    assert_eq!(durability(&stocks), full - 2);
+    assert_eq!(stocks.survival().unwrap().drops().len(), 2);
+    assert!(
+        stocks
+            .survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .all(|drop| drop.stack.item == Item::WheatSheaf)
+    );
+    assert_eq!(count(&stocks, Item::Wheat), 0);
+    assert_eq!(count(&stocks, Item::Seeds), 0);
+    collect_ground(&mut stocks, center.0, Item::WheatSheaf, 0);
+    if count(&stocks, Item::WheatSheaf) < 2 {
+        collect_ground(&mut stocks, center.0, Item::WheatSheaf, 1);
+    }
+    let selected_bundle = stocks
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(|stack| {
+            stack.is_some_and(|stack| {
+                stack.item == Item::WheatSheaf && stack.details().any(|detail| {
+            matches!(detail, engine_core::content::ItemDetail::CropLine(line) if line == selected)
+        })
+            })
+        })
+        .unwrap();
+    let hand = |action| SurvivalAction::Inventory {
+        station: CraftingStation::Player,
+        action,
+    };
+    action(
+        &mut stocks,
+        hand(SlotAction::Click(
+            InventorySlot::Bag(selected_bundle),
+            false,
+        )),
+        "",
+    );
+    action(
+        &mut stocks,
+        hand(SlotAction::Click(InventorySlot::Grid(1), false)),
+        "",
+    );
+    action(
+        &mut stocks,
+        hand(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench order started",
+    );
+    advance(&mut stocks, 47);
+    store.save(&stocks).unwrap();
+    stocks = store.load().unwrap().unwrap();
+    assert_eq!(count(&stocks, Item::Wheat), 0);
+    assert_eq!(count(&stocks, Item::LongStraw), 0);
+    advance(&mut stocks, 60);
+    action(
+        &mut stocks,
+        hand(SlotAction::Quick(InventorySlot::Result)),
+        "Workbench output taken",
+    );
+    assert_eq!(count(&stocks, Item::WheatSheaf), 1);
+    assert_eq!(count(&stocks, Item::Wheat), 1);
+    assert_eq!(count(&stocks, Item::Seeds), 1);
+    assert_eq!(count(&stocks, Item::LongStraw), 1);
+    assert!(
+        stocks
+            .survival()
+            .unwrap()
+            .inventory()
+            .slots()
+            .contains(&Some(engine_core::content::Stack::seeds(selected, 1),))
+    );
+    let progress = stocks.survival().unwrap().stone_age_progress().unwrap();
+    assert_eq!(progress.first_wheat_sheaf, Some(center));
+    assert!(progress.first_wheat_threshed.is_some());
+    assert_eq!(progress.first_powered_product, None);
 }
 
 #[test]

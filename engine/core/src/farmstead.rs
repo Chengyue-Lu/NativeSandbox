@@ -266,10 +266,13 @@ fn axle_for(facing: HorizontalFacing) -> BlockState {
 }
 
 fn load_axis(state: BlockState) -> Option<HorizontalFacing> {
-    use crate::content::{ADVANCED_WORKBENCH, WATER_MILL, WATER_MILL_Z, WOOD_TIMBER_MACHINE};
+    use crate::content::{
+        ADVANCED_WORKBENCH, WATER_MILL, WATER_MILL_Z, WATER_THRESHER, WATER_THRESHER_Z,
+        WOOD_TIMBER_MACHINE,
+    };
     match state {
-        WATER_MILL => Some(HorizontalFacing::North),
-        WATER_MILL_Z => Some(HorizontalFacing::East),
+        WATER_MILL | WATER_THRESHER => Some(HorizontalFacing::North),
+        WATER_MILL_Z | WATER_THRESHER_Z => Some(HorizontalFacing::East),
         state if crate::content::is_advanced_workbench(state) => {
             Some(HorizontalFacing::ALL[((state - ADVANCED_WORKBENCH) % 2) as usize])
         }

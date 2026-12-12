@@ -137,6 +137,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::WoodenWaterwheel, "木水轮", "水力 提水 轮毂"),
             (Item::ShortAxle, "短轴", "水力 木轴"),
             (Item::WaterMill, "水力石磨", "麦粉 磨坊"),
+            (Item::WaterThresher, "水力脱粒机", "麦捆 打麦 脱粒"),
             (Item::WoodenWaterTank, "木蓄水箱", "灌溉 水头"),
             (Item::WoodenFlume, "木渠", "水槽 高差"),
             (Item::WoodenWaterPipe, "木水管", "灌溉 管线"),
@@ -265,6 +266,8 @@ pub(crate) const GROUPS: &[Group] = &[
         items: &[
             (Item::Seeds, "种子", "小麦种子 野生种子"),
             (Item::Wheat, "小麦", "Wheat"),
+            (Item::WheatSheaf, "带穗麦捆", "麦捆 脱粒"),
+            (Item::LongStraw, "长秆", "麦秆 秸秆"),
             (Item::Potato, "马铃薯", "土豆"),
             (Item::Soybean, "大豆", "黄豆"),
             (Item::Cabbage, "卷心菜", "包菜"),

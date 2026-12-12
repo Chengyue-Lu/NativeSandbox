@@ -274,6 +274,12 @@ impl Sapling {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ScytheCut {
+    Stubble(CropKind),
+    Sheaves,
+}
+
 impl Crop {
     fn new(position: BlockPosition, line: SeedLine, planted_at: u64) -> Self {
         Self {
@@ -576,6 +582,10 @@ pub struct StoneAgeProgress {
     pub first_sprinkler_delivery: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_scythe_harvest: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_wheat_sheaf: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_wheat_threshed: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_irrigation_zones: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1719,6 +1729,7 @@ impl Survival {
                 "Workbench order cancelled"
             } else if start {
                 let taken = work.output;
+                let threshed = work.threshes_wheat();
                 work.take_output(
                     &mut self.crafting,
                     &mut self.inventory,
@@ -1726,9 +1737,16 @@ impl Survival {
                 )?;
                 if let Some(stack) = taken {
                     self.stone_age_progress.acquire(stack.item);
+                    if threshed {
+                        self.stone_age_progress
+                            .first_wheat_threshed
+                            .get_or_insert(at);
+                    }
                     if matches!(
                         station,
-                        CraftingStation::WaterMill(_) | CraftingStation::TimberMachine(_)
+                        CraftingStation::WaterMill(_)
+                            | CraftingStation::TimberMachine(_)
+                            | CraftingStation::WaterThresher(_)
                     ) {
                         self.stone_age_progress
                             .first_powered_product
@@ -3457,8 +3475,13 @@ impl Survival {
             && is_cultivated_crop(state)
             && let Some((crop, _)) = crate::crop_stage_for_block(state)
         {
-            let remaining = tool.and_then(Stack::remaining_durability).unwrap_or(0);
-            return self.reap_crops(slot, remaining, block, crop, world, changed);
+            return self.reap_crops(
+                HeldSlot::Bag(slot),
+                block,
+                ScytheCut::Stubble(crop),
+                world,
+                changed,
+            );
         }
         let blocks = self.mining_block_count(world, block, state, tool)?;
         let mut outcome = "";
@@ -3505,15 +3528,21 @@ impl Survival {
         Ok(if blocks > 1 { "Tree felled" } else { outcome })
     }
 
-    fn reap_crops(
-        &mut self,
-        slot: usize,
-        remaining: u16,
+    fn scythe_targets(
+        &self,
+        slot: HeldSlot,
         center: BlockPosition,
         kind: CropKind,
-        world: &mut World<DenseSection>,
-        changed: &mut BTreeSet<SectionPosition>,
-    ) -> Result<&'static str, &'static str> {
+        world: &World<DenseSection>,
+    ) -> Vec<(BlockPosition, usize)> {
+        let remaining = self
+            .held(slot)
+            .filter(|held| held.item == Item::StoneScythe)
+            .and_then(Stack::remaining_durability)
+            .unwrap_or(0);
+        if remaining == 0 {
+            return Vec::new();
+        }
         let [x, y, z] = center.0;
         let mut ripe = Vec::with_capacity(9);
         for (index, crop) in self.crops.iter().enumerate() {
@@ -3532,33 +3561,95 @@ impl Survival {
         // Center first, then nearer neighbors. Low remaining durability limits the actual cut.
         ripe.sort_unstable();
         ripe.truncate(usize::from(remaining));
-        if ripe.is_empty() {
-            return Err("附近没有可收的同种成熟作物");
+        ripe.into_iter().map(|(_, at, index)| (at, index)).collect()
+    }
+
+    pub fn wheat_sheaf_targets(
+        &self,
+        slot: usize,
+        center: BlockPosition,
+        world: &World<DenseSection>,
+    ) -> Vec<BlockPosition> {
+        if !self.crafting.is_stone_age()
+            || !world.block(center).is_some_and(|state| {
+                matches!(
+                    state,
+                    crate::content::CROP | crate::content::YOUNG_CROP | crate::content::RIPE_CROP
+                )
+            })
+        {
+            return Vec::new();
         }
+        self.scythe_targets(HeldSlot::Bag(slot), center, CropKind::Wheat, world)
+            .into_iter()
+            .map(|(at, _)| at)
+            .collect()
+    }
+
+    fn reap_crops(
+        &mut self,
+        slot: HeldSlot,
+        center: BlockPosition,
+        cut: ScytheCut,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        let kind = match cut {
+            ScytheCut::Stubble(kind) => kind,
+            ScytheCut::Sheaves => CropKind::Wheat,
+        };
+        let ripe = self.scythe_targets(slot, center, kind, world);
+        let Some(&(first, _)) = ripe.first() else {
+            return Err("附近没有可收的同种成熟作物");
+        };
         let mut edits = Vec::with_capacity(ripe.len());
-        for (_, at, index) in ripe {
+        let mut sheaves = Vec::<Stack>::new();
+        for (at, index) in ripe {
             let crop = &mut self.crops[index];
             let degraded = offset(at, -1)
                 .and_then(|soil| world.block(soil))
                 .is_some_and(is_degraded_farmland);
             let line = crop.line;
             let produce = cultivated_produce(line, degraded);
-            crop.regrow();
+            let state = match cut {
+                ScytheCut::Stubble(_) => {
+                    crop.regrow();
+                    let state = crop.state();
+                    self.observe_harvest(line, produce.count);
+                    self.drop_harvest(at, kind.blocks()[3], vec![produce]);
+                    state
+                }
+                ScytheCut::Sheaves => {
+                    let sheaf =
+                        Stack::wheat_sheaf(line, produce.count, harvest_seed_count(degraded));
+                    if let Some(stack) = sheaves.iter_mut().find(|stack| stack.can_merge(sheaf)) {
+                        stack.count += 1;
+                    } else {
+                        sheaves.push(sheaf);
+                    }
+                    AIR
+                }
+            };
             edits.push(BlockEdit {
                 position: at,
-                state: crop.state(),
+                state,
             });
-            self.observe_harvest(line, produce.count);
-            self.drop_harvest(at, kind.blocks()[3], vec![produce]);
-            self.inventory.wear(slot);
+            Stack::wear_entry(self.held_mut(slot));
         }
         self.rules.apply(world, changed, &edits);
-        self.stone_age_progress
-            .first_harvest
-            .get_or_insert(edits[0].position);
-        self.stone_age_progress
-            .first_scythe_harvest
-            .get_or_insert(edits[0].position);
+        if matches!(cut, ScytheCut::Sheaves) {
+            self.crops
+                .retain(|crop| edits.iter().all(|edit| edit.position != crop.position));
+            self.drop_harvest(first, kind.blocks()[3], sheaves);
+            self.stone_age_progress
+                .first_wheat_sheaf
+                .get_or_insert(first);
+        } else {
+            self.stone_age_progress
+                .first_scythe_harvest
+                .get_or_insert(first);
+        }
+        self.stone_age_progress.first_harvest.get_or_insert(first);
         spend_food(&mut self.food, &mut self.saturation, EXHAUSTION_POINT / 200);
         Ok("Block mined - move close to pick up")
     }
@@ -3922,7 +4013,7 @@ impl Survival {
             let mut work = self.bench_work.remove(index);
             produce.extend(work.cancel());
             produce.extend(work.output);
-            produce.extend(work.take_byproduct());
+            produce.extend(work.take_side_products());
             produce.extend(work.take_returned_cups());
         }
         if let Some(index) = self.bins.iter().position(|bin| bin.position == block) {
@@ -4405,6 +4496,17 @@ impl Survival {
             return Ok("已浇湿耕地");
         }
         let state = world.block(hit.block).ok_or("No target within reach")?;
+        if self.crafting.is_stone_age()
+            && self
+                .held(slot)
+                .is_some_and(|held| held.item == Item::StoneScythe)
+            && matches!(
+                state,
+                crate::content::CROP | crate::content::YOUNG_CROP | crate::content::RIPE_CROP
+            )
+        {
+            return self.reap_crops(slot, hit.block, ScytheCut::Sheaves, world, changed);
+        }
         if let Some(next) = crate::farmstead::irrigation::toggled_valve(state) {
             self.rules.apply(
                 world,
@@ -5265,6 +5367,7 @@ impl Survival {
                 | Item::WoodenWaterPipe
                 | Item::WideWoodenWaterPipe
                 | Item::WoodenWaterValve
+                | Item::WaterThresher
         ) {
             let [x, _, z] = player.direction();
             let along_z = hit.face[2] != 0 || (hit.face[0] == 0 && z.abs() >= x.abs());
@@ -6486,7 +6589,9 @@ impl Survival {
         };
         for work in &mut self.bench_work {
             match work.station() {
-                CraftingStation::WaterMill(at) | CraftingStation::TimberMachine(at) => {
+                CraftingStation::WaterMill(at)
+                | CraftingStation::TimberMachine(at)
+                | CraftingStation::WaterThresher(at) => {
                     work.tick_powered(power(at));
                 }
                 CraftingStation::AdvancedTable(at) => {
@@ -6888,6 +6993,10 @@ fn cultivated_produce(line: SeedLine, degraded: bool) -> Stack {
     Stack::crop_produce(line, base + u16::from(line.abundant && !degraded))
 }
 
+fn harvest_seed_count(degraded: bool) -> u16 {
+    if degraded { 1 } else { 2 }
+}
+
 fn cultivated_drops(line: SeedLine, ripe: bool, degraded: bool) -> Vec<Stack> {
     if !ripe {
         let planting_material = if line.crop == CropKind::SugarCane {
@@ -6901,7 +7010,7 @@ fn cultivated_drops(line: SeedLine, ripe: bool, degraded: bool) -> Vec<Stack> {
     if matches!(line.crop, CropKind::Cotton | CropKind::SugarCane) {
         vec![produce]
     } else {
-        vec![produce, Stack::seeds(line, if degraded { 1 } else { 2 })]
+        vec![produce, Stack::seeds(line, harvest_seed_count(degraded))]
     }
 }
 
@@ -7001,6 +7110,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         state if crate::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
         crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z => Item::ShortAxle,
         state if crate::content::is_water_mill(state) => Item::WaterMill,
+        state if crate::content::is_water_thresher(state) => Item::WaterThresher,
         state if crate::farmstead::timber::is_part(state) => Item::WoodTimberMachine,
         crate::content::WIDE_WATER_PIPE..=crate::content::WIDE_WATER_PIPE_Y => {
             Item::WideWoodenWaterPipe
@@ -7240,6 +7350,16 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             },
         );
     }
+    guide(
+        Gathering,
+        "连秆取麦捆",
+        SURVIVAL,
+        vec![
+            Part::one(Tool, Item::StoneScythe, 1),
+            Part::one(Product, Item::WheatSheaf, 1),
+        ],
+        "手持石镰对准麦株，Shift 加右键收割同层 3×3 内成熟小麦。原处腾空，麦捆保留收成量和品系，脱粒前没有散粮或种子。",
+    );
     const SCYTHE_NOTE: &str = "持石镰对准作物左键。同层 3×3 内只割所指同种的成熟株。每收一株耗一点耐久，原株保留品系并复长。需要种子时另留几株逐株收。";
     let mut standard = Vec::new();
     for crop in CropKind::ALL {

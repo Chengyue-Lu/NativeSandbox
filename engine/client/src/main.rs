@@ -1387,6 +1387,17 @@ impl App {
                 )
             });
         if !sleeping && let Some(mode) = self.game.survival() {
+            if !clean_view
+                && self.inventory.is_none()
+                && self.pause_menu.is_none()
+                && self.perspective != Perspective::Front
+                && (self.input.keys.contains(&KeyCode::ShiftLeft)
+                    || self.input.keys.contains(&KeyCode::ShiftRight))
+                && let Some(hit) = hit
+            {
+                let cells = mode.wheat_sheaf_targets(self.material, hit.block, self.game.world());
+                mesh::mark_wheat_cut(&mut avatar, &cells);
+            }
             mesh::rotating_waterwheels(&mut avatar, mode, self.game.world(), camera, blend, |at| {
                 loaded.renderer.hand_light(at)
             });
@@ -2816,7 +2827,8 @@ impl App {
             ADVANCED_WORKBENCH => Item::AdvancedWorkbench,
             state if engine_core::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
             SHORT_AXLE => Item::ShortAxle,
-            WATER_MILL => Item::WaterMill,
+            state if engine_core::content::is_water_mill(state) => Item::WaterMill,
+            state if engine_core::content::is_water_thresher(state) => Item::WaterThresher,
             state if engine_core::farmstead::timber::is_part(state) => Item::WoodTimberMachine,
             WOODEN_WATER_TANK => Item::WoodenWaterTank,
             WOODEN_FLUME => Item::WoodenFlume,
@@ -2970,6 +2982,7 @@ impl App {
             CraftingStation::Table(_) => Some(Item::CraftingTable),
             CraftingStation::AdvancedTable(_) => Some(Item::AdvancedWorkbench),
             CraftingStation::WaterMill(_) => Some(Item::WaterMill),
+            CraftingStation::WaterThresher(_) => Some(Item::WaterThresher),
             CraftingStation::TimberMachine(_) => Some(Item::WoodTimberMachine),
             _ => None,
         };
@@ -3220,6 +3233,21 @@ impl App {
                 self.queue_held(hand, HeldUse::Interact);
                 return;
             }
+        }
+        if stone_age
+            && sneaking
+            && main == Some(Item::StoneScythe)
+            && block.is_some_and(|state| {
+                matches!(
+                    state,
+                    engine_core::content::CROP
+                        | engine_core::content::YOUNG_CROP
+                        | engine_core::content::RIPE_CROP
+                )
+            })
+        {
+            self.queue_held(Hand::Main, HeldUse::Interact);
+            return;
         }
         let usable = self.held_stacks().map(|stack| {
             let stack = stack?;
@@ -4304,6 +4332,7 @@ fn choose_use(
                 | engine_core::content::ADVANCED_WORKBENCH
                     ..=engine_core::content::ADVANCED_WORKBENCH_WEST
                 | engine_core::content::WATER_MILL..=engine_core::content::WATER_MILL_Z
+                | engine_core::content::WATER_THRESHER..=engine_core::content::WATER_THRESHER_Z
                 | engine_core::content::WOOD_TIMBER_MACHINE
                     ..=engine_core::content::WOOD_TIMBER_MACHINE_PART_WEST
                 | OUTPUT_BIN

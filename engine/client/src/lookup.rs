@@ -1343,6 +1343,9 @@ fn grid_options(group: &[(usize, &Entry)]) -> Vec<Vec<Part>> {
 }
 
 fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
+    if rule.title == "手打麦捆" {
+        return rule.title.into();
+    }
     if rule.is_grid_crafting()
         && let Some(output) = rule.parts.iter().find(|part| part.role == Role::Product)
     {

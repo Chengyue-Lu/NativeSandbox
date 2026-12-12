@@ -308,7 +308,7 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             "水阀已打开"
         });
     }
-    if let Some(load) = if content::is_water_mill(state) {
+    if let Some(load) = if content::is_water_mill(state) || content::is_water_thresher(state) {
         Some(at)
     } else {
         crate::farmstead::timber::controller_at(game.world(), at)

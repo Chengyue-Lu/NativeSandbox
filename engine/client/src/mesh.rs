@@ -54,6 +54,7 @@ impl Voxel for Cell {
                 | content::ADVANCED_WORKBENCH..=content::ADVANCED_WORKBENCH_WEST
                 | content::WOODEN_WATERWHEEL..=content::WOOD_TIMBER_MACHINE_PART_WEST
                 | content::WIDE_WATER_PIPE..=content::WOODEN_DAM_GATE_WEST
+                | content::WATER_THRESHER..=content::WATER_THRESHER_Z
                 | FIRE
                 | WILD_GRASS
                 | FERN
@@ -1375,6 +1376,7 @@ fn add_special_geometry(
                             static BENCH: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static AXLE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static MILL: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static THRESHER: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static TANK: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static FLUME: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static PIPE: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -1390,6 +1392,7 @@ fn add_special_geometry(
                                 content::GRAIN_CABINET => &CABINET,
                                 content::SHORT_AXLE => &AXLE,
                                 content::WATER_MILL => &MILL,
+                                content::WATER_THRESHER => &THRESHER,
                                 content::WOODEN_WATER_TANK => &TANK,
                                 content::WOODEN_FLUME => &FLUME,
                                 content::WOODEN_WATER_PIPE => &PIPE,
@@ -3523,6 +3526,31 @@ fn waterwheel_shaft() -> &'static [Vertex] {
             "models/t1/first_route/wooden_waterwheel/shaft.json"
         ))
     })
+}
+
+pub fn mark_wheat_cut(vertices: &mut Vec<crate::actor::ActorVertex>, cells: &[BlockPosition]) {
+    const INSET: f32 = 0.07;
+    const WIDTH: f32 = 0.025;
+    for &BlockPosition([x, y, z]) in cells {
+        let (x, z) = (x as f32, z as f32);
+        let height = y as f32 - 1.0 / 16.0 + 0.015;
+        let [near, far] = [INSET, 1.0 - INSET];
+        for [x0, x1, z0, z1] in [
+            [near, far, near, near + WIDTH],
+            [near, far, far - WIDTH, far],
+            [near, near + WIDTH, near, far],
+            [far - WIDTH, far, near, far],
+        ] {
+            for (dx, dz) in [(x0, z0), (x0, z1), (x1, z0), (x1, z0), (x0, z1), (x1, z1)] {
+                vertices.push(crate::actor::ActorVertex {
+                    position: [x + dx, height, z + dz, 1.0],
+                    color: [0.89, 0.66, 0.25, 0.82],
+                    uv: [0.0; 2],
+                    tile: u32::MAX,
+                });
+            }
+        }
+    }
 }
 
 pub fn rotating_waterwheels(

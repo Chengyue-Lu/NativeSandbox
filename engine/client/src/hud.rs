@@ -274,6 +274,9 @@ fn item_tooltip(player: &engine_core::Survival, stack: Stack, details: bool) -> 
                 append_seed_observations(player, line, &mut facts);
             }
             ItemDetail::CropLine(line) => append_seed_observations(player, line, &mut facts),
+            ItemDetail::SheafYield { grain, seeds } => {
+                facts.push(format!("每捆脱粒  麦粮 {grain} · 麦种 {seeds} · 长秆 1"));
+            }
             ItemDetail::Drying { elapsed, total } => {
                 facts.push(format!(
                     "阴干进度  {}%",
@@ -419,6 +422,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         state if engine_core::farmstead::is_waterwheel(state) => "木水轮",
         block::SHORT_AXLE | block::SHORT_AXLE_Z => "短轴",
         state if block::is_water_mill(state) => "水力石磨",
+        state if block::is_water_thresher(state) => "水力脱粒机",
         block::WOODEN_WATER_TANK => "木蓄水箱",
         block::WOODEN_FLUME..=block::WOODEN_FLUME_WEST => "木渠",
         block::WOODEN_WATER_PIPE..=block::WOODEN_WATER_PIPE_Y => "木水管",

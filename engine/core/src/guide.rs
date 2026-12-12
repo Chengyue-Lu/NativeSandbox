@@ -223,11 +223,13 @@ impl Entry {
                             part.role == Role::Station && part.items == [Item::AdvancedWorkbench]
                         }))
             }
-            crate::CraftingStation::WaterMill(_) | crate::CraftingStation::TimberMachine(_) => {
-                let worksite = if matches!(station, crate::CraftingStation::WaterMill(_)) {
-                    Item::WaterMill
-                } else {
-                    Item::WoodTimberMachine
+            crate::CraftingStation::WaterMill(_)
+            | crate::CraftingStation::WaterThresher(_)
+            | crate::CraftingStation::TimberMachine(_) => {
+                let worksite = match station {
+                    crate::CraftingStation::WaterMill(_) => Item::WaterMill,
+                    crate::CraftingStation::WaterThresher(_) => Item::WaterThresher,
+                    _ => Item::WoodTimberMachine,
                 };
                 grid.edge == station.edge()
                     && self
@@ -546,6 +548,7 @@ mod tests {
                     CraftingStation::Table(origin),
                     CraftingStation::AdvancedTable(origin),
                     CraftingStation::WaterMill(origin),
+                    CraftingStation::WaterThresher(origin),
                     CraftingStation::TimberMachine(origin),
                 ] {
                     let fits = match station {
@@ -558,6 +561,9 @@ mod tests {
                         CraftingStation::AdvancedTable(_) => recipe.is_grid_crafting(),
                         CraftingStation::WaterMill(_) => {
                             worksite.is_some_and(|part| part.items == [Item::WaterMill])
+                        }
+                        CraftingStation::WaterThresher(_) => {
+                            worksite.is_some_and(|part| part.items == [Item::WaterThresher])
                         }
                         CraftingStation::TimberMachine(_) => {
                             worksite.is_some_and(|part| part.items == [Item::WoodTimberMachine])
