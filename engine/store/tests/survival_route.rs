@@ -15,6 +15,8 @@ use engine_core::{
 use engine_core::{CraftingStation, InventorySlot, SlotAction};
 use engine_store::WorldStore;
 
+#[path = "survival_route/fertilizer.rs"]
+mod fertilizer;
 #[path = "survival_route/handoff.rs"]
 mod handoff;
 
