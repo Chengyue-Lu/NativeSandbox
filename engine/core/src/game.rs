@@ -100,6 +100,7 @@ pub enum SoundCue {
     Till,
     FillCup,
     PourLava,
+    Drink,
     Burp,
     Fizz,
     Quench,

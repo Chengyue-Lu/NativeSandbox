@@ -40,14 +40,19 @@ pub enum Gesture {
     Swing,
     Use,
     Eat,
+    Drink,
 }
 
 impl Gesture {
+    pub const CONSUME_TICKS: u64 = 32;
+
     pub fn seconds(self) -> f32 {
         match self {
             Self::Swing => 0.30,
             Self::Use => 0.22,
-            Self::Eat => 32.0 * TICK_INTERVAL.as_secs_f32(),
+            Self::Eat => Self::CONSUME_TICKS as f32 * TICK_INTERVAL.as_secs_f32(),
+            // Keep the rim at the mouth through the tick that actually draws a portion.
+            Self::Drink => (Self::CONSUME_TICKS + 8) as f32 * TICK_INTERVAL.as_secs_f32(),
         }
     }
 }
@@ -67,6 +72,7 @@ struct Travel {
 struct HeldItem {
     item: Item,
     block: Option<BlockState>,
+    jar_filled: bool,
 }
 
 impl HeldItem {
@@ -74,6 +80,7 @@ impl HeldItem {
         Self {
             item: stack.item,
             block: stack.block(),
+            jar_filled: stack.item == Item::CeramicJar && !stack.water_portions().is_empty(),
         }
     }
 
@@ -97,16 +104,18 @@ struct Grip {
     item: Option<HeldItem>,
     change: Option<EquipChange>,
     action: Option<(Gesture, Instant)>,
-    interrupted_eat: Option<(f32, Instant)>,
+    interrupted: Option<(GesturePose, Instant)>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct GesturePose {
     windup: f32,
     strike: f32,
     use_item: f32,
     eat: f32,
     bite: f32,
+    drink: f32,
+    tip: f32,
 }
 
 fn ease(t: f32) -> f32 {
@@ -116,7 +125,16 @@ fn ease(t: f32) -> f32 {
 
 impl Grip {
     fn update(&mut self, item: Option<HeldItem>, now: Instant, snap: bool) {
-        if snap {
+        // Returning a wooden cup changes its contents, not the object in the hand.
+        let emptied = item.is_some_and(|held| held.item == Item::Cup)
+            && self.item.is_some_and(|held| {
+                held.item.category() == engine_core::content::ItemCategory::Drink
+            })
+            && self.gesture(now).drink > 0.0;
+        let jar_changed = self.item.zip(item).is_some_and(|(old, new)| {
+            old.item == Item::CeramicJar && new.item == old.item && old.jar_filled != new.jar_filled
+        });
+        if snap || emptied || jar_changed {
             self.item = item;
             self.change = None;
         } else if self.item != item {
@@ -149,10 +167,13 @@ impl Grip {
     }
 
     fn gesture(&self, now: Instant) -> GesturePose {
-        if let Some((amplitude, from)) = self.interrupted_eat {
-            let t = now.saturating_duration_since(from).as_secs_f32() / 0.17;
+        if let Some((pose, from)) = self.interrupted {
+            let remaining = 1.0 - ease(now.saturating_duration_since(from).as_secs_f32() / 0.20);
             return GesturePose {
-                eat: amplitude * (1.0 - ease(t)),
+                eat: pose.eat * remaining,
+                bite: pose.bite * remaining,
+                drink: pose.drink * remaining,
+                tip: pose.tip * remaining,
                 ..Default::default()
             };
         }
@@ -172,6 +193,11 @@ impl Grip {
             },
             Gesture::Use => GesturePose {
                 use_item: ease(t / 0.34) * ease((1.0 - t) / 0.66),
+                ..Default::default()
+            },
+            Gesture::Drink => GesturePose {
+                drink: ease(t / 0.32) * ease((1.0 - t) / 0.17),
+                tip: ease((t - 0.25) / 0.21) * ease((0.94 - t) / 0.13),
                 ..Default::default()
             },
             Gesture::Eat => {
@@ -243,7 +269,7 @@ impl Animation {
 
     pub fn play(&mut self, hand: Hand, action: Gesture, now: Instant) {
         let grip = &mut self.hands[hand as usize];
-        grip.interrupted_eat = None;
+        grip.interrupted = None;
         grip.action = Some((action, now));
     }
 
@@ -262,11 +288,9 @@ impl Animation {
 
     pub fn cancel(&mut self, hand: Hand, now: Instant) {
         let grip = &mut self.hands[hand as usize];
-        if matches!(grip.action, Some((Gesture::Eat, _))) {
-            // Settle from the interrupted pose instead of snapping the arm down.
-            let eat = grip.gesture(now).eat;
+        if matches!(grip.action, Some((Gesture::Eat | Gesture::Drink, _))) {
+            grip.interrupted = Some((grip.gesture(now), now));
             grip.action = None;
-            grip.interrupted_eat = Some((eat, now));
         }
     }
 
@@ -336,11 +360,12 @@ impl Animation {
             * Mat4::from_rotation_x((PI * 0.5 + player.pitch) * swim)
             * Mat4::from_translation(-Vec3::Y * (0.78 * swim))
             * Mat4::from_scale(Vec3::new(1.0, 1.04 - 0.16 * crouch, 1.0));
-        let hands = self.hands.each_ref().map(|hand| {
-            let pose = hand.gesture(now);
-            (hand.model(now).0, pose.strike + pose.use_item + pose.eat)
-        });
-        let tilt = -player.pitch * (1.0 - swim) - 0.20 * swim;
+        let hands = self
+            .hands
+            .each_ref()
+            .map(|hand| (hand.model(now).0, hand.gesture(now)));
+        let lift = hands[0].1.drink.max(hands[1].1.drink);
+        let tilt = (-player.pitch * (1.0 - swim) - 0.20 * swim) * (1.0 - 0.80 * lift) - 0.10 * lift;
         avatar(
             root,
             [0.0, tilt],
@@ -439,8 +464,16 @@ impl Animation {
                 use_item,
                 eat,
                 bite,
+                drink,
+                tip,
             } = grip.gesture(now);
-            if hand == Hand::Off && item.is_none() && use_item == 0.0 && eat == 0.0 && swim < 0.08 {
+            if hand == Hand::Off
+                && item.is_none()
+                && use_item == 0.0
+                && eat == 0.0
+                && drink == 0.0
+                && swim < 0.08
+            {
                 continue;
             }
             let dip = ease(depth);
@@ -489,13 +522,31 @@ impl Animation {
                     * Mat4::from_rotation_y(side * 0.17)
                     * Mat4::from_rotation_z(-side * 0.14);
                 let size = if sprite { 0.223 } else { 0.179 };
-                if sprite && eat > 0.0 {
+                if drink > 0.0 {
+                    grip = drink_at_mouth(
+                        grip,
+                        item,
+                        size,
+                        Vec3::new(0.026 * side, -0.105, -0.48),
+                        side,
+                        drink,
+                        tip,
+                    );
+                    (shoulder, elbow) =
+                        eating_joints(shoulder, elbow, grip.w_axis.truncate(), side, drink);
+                } else if sprite && eat > 0.0 {
                     grip = food_at_mouth(grip, side, size, eat, bite);
                     (shoulder, elbow) =
                         eating_joints(shoulder, elbow, grip.w_axis.truncate(), side, eat);
                 }
                 (item, grip, size)
             });
+            if item.is_none() && drink > 0.0 {
+                // Bare hands bring water from the bank without conjuring a cup.
+                let mouth = Vec3::new(0.091 * side, -0.15 + tip * 0.03, -0.38);
+                let target = wrist_joint(elbow).w_axis.truncate().lerp(mouth, drink);
+                (shoulder, elbow) = eating_joints(shoulder, elbow, target, side, drink);
+            }
             arm_parts(
                 &mut faces,
                 hand,
@@ -584,6 +635,36 @@ fn food_at_mouth(grip: Mat4, side: f32, size: f32, eat: f32, bite: f32) -> Mat4 
     Mat4::from_rotation_translation(rotation, anchor + (mouth - item_center) * eat)
 }
 
+// The local +Y axis runs from the palm to the rim. Pivot around the rim while
+// tipping so the vessel stays at the lips. A flexible bag needs less rotation.
+fn drink_at_mouth(
+    rest: Mat4,
+    item: HeldItem,
+    size: f32,
+    mouth: Vec3,
+    side: f32,
+    lift: f32,
+    tip: f32,
+) -> Mat4 {
+    let (_, rotation, anchor) = rest.to_scale_rotation_translation();
+    let bag = item.item.is_waterskin();
+    let direction = -mouth.z.signum();
+    let pitch = direction * (0.12 + tip * if bag { 0.40 } else { 0.68 });
+    let raised = Quat::from_rotation_z(if bag { 0.25 + side * 0.44 } else { side * 0.15 })
+        * Quat::from_rotation_x(pitch)
+        * Quat::from_rotation_y(side * 0.12);
+    // Both waterskin sprites put the spout at pixel (11, 2) of a 16x16 tile.
+    let rim = if bag {
+        Vec3::new(0.255, 1.0075, 0.0)
+    } else {
+        Vec3::Y
+    } * size;
+    Mat4::from_rotation_translation(
+        rotation.slerp(raised, lift),
+        anchor.lerp(mouth - raised * rim, lift),
+    )
+}
+
 fn eating_joints(shoulder: Mat4, elbow: Mat4, grip: Vec3, side: f32, eat: f32) -> (Mat4, Mat4) {
     let shoulder_point = shoulder
         .w_axis
@@ -593,6 +674,16 @@ fn eating_joints(shoulder: Mat4, elbow: Mat4, grip: Vec3, side: f32, eat: f32) -
         .w_axis
         .truncate()
         .lerp(Vec3::new(side * 0.73, -0.31, -0.61), eat);
+    reach_joints(shoulder, elbow, shoulder_point, elbow_pole, grip)
+}
+
+fn reach_joints(
+    shoulder: Mat4,
+    elbow: Mat4,
+    shoulder_point: Vec3,
+    elbow_pole: Vec3,
+    grip: Vec3,
+) -> (Mat4, Mat4) {
     let hand = grip - shoulder_point;
     let axis = hand.normalize();
     let reach = hand
@@ -1020,7 +1111,7 @@ pub fn preview(
         root,
         [turn * 0.55, tilt * 0.55],
         equipment,
-        held.map(|item| (item.map(HeldItem::from_stack), 0.0)),
+        held.map(|item| (item.map(HeldItem::from_stack), GesturePose::default())),
         skin,
         0.0,
         0.0,
@@ -1031,7 +1122,7 @@ fn avatar(
     root: Mat4,
     [turn, tilt]: [f32; 2],
     equipment: &[Option<Stack>; 4],
-    held: [(Option<HeldItem>, f32); 2],
+    held: [(Option<HeldItem>, GesturePose); 2],
     skin: PlayerSkin,
     stride: f32,
     crouch: f32,
@@ -1094,7 +1185,8 @@ fn avatar(
     }
     for hand in Hand::BOTH {
         let side = -hand.side();
-        let (item, gesture) = held[hand as usize];
+        let (item, pose) = held[hand as usize];
+        let gesture = pose.strike + pose.use_item + pose.eat;
         let leg = if hand == Hand::Main {
             SkinPart::RightLeg
         } else {
@@ -1135,8 +1227,8 @@ fn avatar(
         } else {
             SkinPart::LeftArm
         };
-        let shoulder = root
-            * Mat4::from_translation(pivot(skin, arm_part, Vec3::new(side * 0.309, 1.220, 0.0)));
+        let pivot = pivot(skin, arm_part, Vec3::new(side * 0.309, 1.220, 0.0));
+        let shoulder = root * Mat4::from_translation(pivot);
         if let Some(state) = carried {
             let (reach, flexion) = if state == engine_core::content::CHICKEN_CARCASS {
                 (-0.86, -0.29)
@@ -1162,12 +1254,53 @@ fn avatar(
                     - side * 0.47 * stride
                     - 0.90 * gesture,
             );
+        let bend = (if item.is_some() { -0.49 } else { -0.07 }) - 0.36 * gesture;
+        if pose.drink > 0.0 {
+            let inverse = root.inverse();
+            let local = inverse * shoulder;
+            let elbow = elbow_joint(local, bend);
+            let wrist = wrist_joint(elbow);
+            let mouth = (inverse * head).transform_point3(Vec3::new(
+                side * if item.is_some() { 0.045 } else { 0.093 },
+                0.11,
+                0.25,
+            ));
+            let grip = match item {
+                Some(item) => drink_at_mouth(
+                    wrist * Mat4::from_rotation_x(0.70) * Mat4::from_rotation_z(side * 0.22),
+                    item,
+                    0.20,
+                    mouth,
+                    side,
+                    pose.drink,
+                    pose.tip,
+                ),
+                None => Mat4::from_translation(wrist.w_axis.truncate().lerp(mouth, pose.drink)),
+            };
+            let pole = elbow
+                .w_axis
+                .truncate()
+                .lerp(pivot + Vec3::new(side * 0.21, -0.16, 0.26), pose.drink);
+            let (upper, forearm) = reach_joints(local, elbow, pivot, pole, grip.w_axis.truncate());
+            arm_parts(
+                &mut faces,
+                hand,
+                skin,
+                root * upper,
+                root * forearm,
+                equipment[1].is_some(),
+            );
+            if let Some(item) = item {
+                item_faces(&mut faces, root * grip, item, 0.20);
+            }
+            continue;
+        }
         let wrist = arm(
             &mut faces,
             hand,
             skin,
             shoulder,
-            (if item.is_some() { -0.49 } else { -0.07 }) - 0.36 * gesture,
+            bend,
             equipment[1].is_some(),
         );
         if let Some(item) = item {
@@ -1282,31 +1415,40 @@ fn vessel_faces(
 }
 
 fn wooden_cup_faces(faces: &mut Vec<Face>, joint: Mat4, item: Item, size: f32) {
-    let wood = |normal| materials::face_layer(engine_core::content::PLANKS, normal);
+    // Match the placed cups (handle and all), using the same liquid colour and
+    // UVs in the player's hand. Unplaceable oils and juice use the empty shell.
+    let state = item
+        .placed_cup()
+        .unwrap_or(engine_core::content::PLACED_CUP);
     let point = |[x, y, z]: [f32; 3]| {
-        joint.transform_point3(Vec3::new((x - 0.5) * 1.35, y * 2.75, (z - 0.5) * 1.35) * size)
+        joint.transform_point3(
+            (Vec3::new(x - 7.5 / 16.0, y, z - 0.5) * 2.15 + Vec3::Y * 0.32) * size,
+        )
     };
     vessel_faces(
         faces,
-        crate::mesh::wooden_cup_model(),
+        crate::mesh::placed_cup_model(state),
         point,
-        [0.84, 0.68, 0.50],
-        |layer| wood(i32::from(layer != 0)),
+        [1.0; 3],
+        |layer| layer,
     );
     let tint = match item {
-        Item::WaterCup => [0.09, 0.34, 0.55],
-        Item::BoiledWaterCup => [0.19, 0.48, 0.68],
-        Item::MilkCup => [0.90, 0.85, 0.72],
         Item::CaneJuiceCup => [0.72, 0.68, 0.37],
         Item::RenderedAnimalOil => [0.80, 0.58, 0.23],
         Item::PeanutOil => [0.94, 0.64, 0.26],
         Item::CottonseedOil => [0.79, 0.70, 0.27],
         _ => return,
     };
-    let [lo, hi] = [4.5 / 16.0, 11.5 / 16.0];
-    let y = 4.6 / 16.0;
+    let [left, right, front, back] = [5.0, 10.0, 6.0, 10.0].map(|p| p / 16.0);
+    let y = 3.0 / 16.0;
     faces.push(Face {
-        points: [[lo, y, hi], [hi, y, hi], [lo, y, lo], [hi, y, lo]].map(point),
+        points: [
+            [left, y, back],
+            [right, y, back],
+            [left, y, front],
+            [right, y, front],
+        ]
+        .map(point),
         normal: joint.transform_vector3(Vec3::Y).normalize(),
         tint,
         uv: UV,
@@ -1359,6 +1501,35 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
             joint.transform_point3(Vec3::new(x - 0.5, y + 0.14, z - 0.5) * size)
         };
         vessel_faces(faces, geometry, point, [1.0; 3], |layer| layer);
+        return;
+    }
+    if held.item == Item::CeramicJar {
+        vessel_faces(
+            faces,
+            crate::mesh::held_jar_model(),
+            |[x, y, z]| joint.transform_point3(Vec3::new(x - 0.5, y, z - 0.5) * size * 2.0),
+            [1.0; 3],
+            |layer| layer,
+        );
+        // Leave a one-pixel rim around the neck of the shared fired-jar model.
+        let half = 1.5 / 8.0;
+        let tile = if held.jar_filled {
+            materials::surface_layer(engine_core::content::SPRING, [0, 1, 0], true)
+        } else {
+            SOLID
+        };
+        faces.push(Face {
+            points: [[-half, half], [half, half], [-half, -half], [half, -half]]
+                .map(|[x, z]| joint.transform_point3(Vec3::new(x, 1.002, z) * size)),
+            normal: joint.transform_vector3(Vec3::Y).normalize(),
+            tint: if held.jar_filled {
+                [1.0; 3]
+            } else {
+                [0.038, 0.018, 0.009]
+            },
+            uv: UV,
+            tile,
+        });
         return;
     }
     let block_model = held.block.and_then(|state| match state {
@@ -1720,6 +1891,79 @@ mod tests {
         animation.update_items([None, Some(Stack::new(Item::Bread, 1))], now, true);
         let hands = animation.view_mesh(1.6, now, 0.0, &[None; 4], 1.0, &HeldItemMeshes::default());
         assert!(hands.iter().any(|v| v.position[0] < 0.0));
+    }
+
+    #[test]
+    fn drinking_holds_the_rim_at_the_lips_and_returns_without_an_equip_dip() {
+        let now = Instant::now();
+        for hand in Hand::BOTH {
+            let side = hand.side();
+            for item in [
+                Item::WaterCup,
+                Item::BoiledWaterCup,
+                Item::MilkCup,
+                Item::CeramicJar,
+                Item::Waterskin,
+                Item::DurableWaterskin,
+            ] {
+                let mut animation = Animation::default();
+                let index = hand as usize;
+                let mut stacks = [None; 2];
+                stacks[index] = Some(Stack::new(item, 1));
+                animation.update_items(stacks, now, true);
+                animation.play(hand, Gesture::Drink, now);
+                let at = |t| now + Duration::from_millis(t);
+                for t in [0, 350, 750, 1050, 1250, 1600, 1760, 2000] {
+                    let pose = animation.hands[index].gesture(at(t));
+                    assert_eq!(pose.eat + pose.bite, 0.0);
+                    if (1050..=1600).contains(&t) {
+                        assert_eq!((pose.drink, pose.tip), (1.0, 1.0));
+                    }
+                    let vertices = animation.view_mesh(
+                        1.6,
+                        at(t),
+                        0.0,
+                        &[None; 4],
+                        1.0,
+                        &HeldItemMeshes::default(),
+                    );
+                    assert!(
+                        vertices
+                            .iter()
+                            .all(|v| v.position.iter().all(|p| p.is_finite())
+                                && v.position[3] > 0.06)
+                    );
+                }
+                for mouth in [
+                    Vec3::new(0.026 * side, -0.105, -0.48),
+                    Vec3::new(-side * 0.045, 1.35, 0.25),
+                ] {
+                    let rim = if item.is_waterskin() {
+                        Vec3::new(1.36 * (11.0 / 16.0 - 0.5), 1.18 - 1.38 * 2.0 / 16.0, 0.0)
+                    } else {
+                        Vec3::Y
+                    } * 0.2;
+                    for tip in [0.0, 0.5, 1.0] {
+                        let grip =
+                            drink_at_mouth(Mat4::IDENTITY, held(item), 0.2, mouth, side, 1.0, tip);
+                        assert!(grip.transform_point3(rim).distance(mouth) < 0.001);
+                        assert!(grip.transform_vector3(Vec3::Y).z * mouth.z < 0.0);
+                    }
+                }
+                if item.placed_cup().is_some() {
+                    stacks[index] = Some(Stack::new(Item::Cup, 1));
+                    animation.update_items(stacks, at(1600), false);
+                    assert_eq!(
+                        animation.hands[index].model(at(1650)),
+                        (Some(held(Item::Cup)), 0.0)
+                    );
+                }
+                assert_eq!(animation.hands[index].gesture(at(2000)).drink, 0.0);
+                animation.cancel(hand, at(1250));
+                assert!((animation.hands[index].gesture(at(1350)).drink - 0.5).abs() < 0.001);
+                assert_eq!(animation.hands[index].gesture(at(1450)).drink, 0.0);
+            }
+        }
     }
 
     #[test]

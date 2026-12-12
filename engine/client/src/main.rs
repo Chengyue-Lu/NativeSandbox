@@ -540,12 +540,20 @@ impl PickupPop {
     }
 }
 
-struct Eating {
+struct Consuming {
     hand: Hand,
     slot: usize,
     item: Item,
+    drinking: bool,
     through: u64,
     held_button: bool,
+}
+
+impl Consuming {
+    fn chewing(&self, tick: u64) -> bool {
+        let remaining = self.through.saturating_sub(tick);
+        !self.drinking && (1..=24).contains(&remaining) && remaining.is_multiple_of(4)
+    }
 }
 
 impl Input {
@@ -728,7 +736,7 @@ struct App {
     mining_particles: Vec<mesh::MiningParticle>,
     animation: Animation,
     damage_trail: hud::DamageTrail,
-    eating: Option<Eating>,
+    consuming: Option<Consuming>,
     message: String,
     message_at: Instant,
     frame_due: Instant,
@@ -1941,7 +1949,7 @@ impl App {
             self.input.mine_tapped = false;
             self.input.use_held = false;
             self.mining = None;
-            self.cancel_eating();
+            self.cancel_consuming();
         }
         let label = if paused { "Paused" } else { "Running" };
         self.set_message(label);
@@ -1986,21 +1994,20 @@ impl App {
         let mut chewing = false;
         self.mining_particles
             .retain_mut(|particle| particle.tick(self.game.world()));
-        if let Some(eating) = &self.eating {
-            if self.material != eating.slot
-                || self.held_items()[eating.hand as usize] != Some(eating.item)
+        if let Some(consuming) = &self.consuming {
+            if self.material != consuming.slot
+                || self.held_items()[consuming.hand as usize] != Some(consuming.item)
             {
-                self.cancel_eating();
-            } else if self.game.tick() >= eating.through {
-                let eating = self.eating.take().expect("currently eating");
+                self.cancel_consuming();
+            } else if self.game.tick() >= consuming.through {
+                let consuming = self.consuming.take().expect("currently consuming");
                 actions.push(Action::Survival(held_action(
-                    eating.hand,
-                    eating.slot,
+                    consuming.hand,
+                    consuming.slot,
                     HeldUse::Eat,
                 )));
             } else {
-                let remaining = eating.through - self.game.tick();
-                chewing = remaining <= 24 && remaining.is_multiple_of(4);
+                chewing = consuming.chewing(self.game.tick());
             }
         }
         let breaking = if let Some((hit, state, timed)) = self.advance_mining() {
@@ -2146,6 +2153,17 @@ impl App {
         let player = self.game.player();
         let stepped_at = Instant::now();
         self.previous_camera = (previous, stepped_at);
+        // Shore drinking remains an immediate action. Only lift empty hands when
+        // the simulation has accepted a sip, never on a failed interaction.
+        if step
+            .sounds
+            .iter()
+            .any(|event| event.cue == engine_core::SoundCue::Drink)
+            && self.held_items() == [None, None]
+        {
+            self.animation.play(Hand::Main, Gesture::Drink, stepped_at);
+            self.animation.play(Hand::Off, Gesture::Drink, stepped_at);
+        }
         let respawned = step
             .outcomes
             .contains(&Outcome::SurvivalMessage("Respawned"));
@@ -2224,7 +2242,7 @@ impl App {
         if self.game.survival().is_some_and(|mode| !mode.is_alive()) {
             self.handbook.open = false;
             self.handbook.release_drag();
-            self.cancel_eating();
+            self.cancel_consuming();
             if self
                 .inventory
                 .and_then(CraftingStation::storage_position)
@@ -2504,11 +2522,11 @@ impl App {
                 Control::Use => {
                     self.input.use_held = false;
                     if self
-                        .eating
+                        .consuming
                         .as_ref()
-                        .is_some_and(|eating| eating.held_button)
+                        .is_some_and(|consuming| consuming.held_button)
                     {
-                        self.cancel_eating();
+                        self.cancel_consuming();
                     }
                 }
                 _ => (),
@@ -2520,7 +2538,7 @@ impl App {
         }
         match control {
             Control::Mine if self.game.survival().is_some() => {
-                if self.eating.is_none() {
+                if self.consuming.is_none() {
                     self.animation.swing_if_ready(Instant::now());
                     self.input.mine_held = true;
                     self.input.mine_tapped = true;
@@ -2774,7 +2792,7 @@ impl App {
                 self.queue_held(Hand::Main, HeldUse::Sow);
             }
             KeyCode::KeyZ if survival => {
-                self.begin_eating(Hand::Main, false);
+                self.begin_consuming(Hand::Main, false);
             }
             KeyCode::KeyQ if survival => self
                 .input
@@ -2787,7 +2805,7 @@ impl App {
             }
             KeyCode::KeyF if !survival => self.input.push(Action::ToggleRelay),
             KeyCode::KeyF if survival => {
-                self.cancel_eating();
+                self.cancel_consuming();
                 self.input.push(Action::Survival(SurvivalAction::Inventory {
                     station: CraftingStation::Player,
                     action: SlotAction::Swap(InventorySlot::Offhand, slot),
@@ -3380,11 +3398,10 @@ impl App {
             .push(Action::Survival(held_action(hand, self.material, kind)));
     }
 
-    fn begin_eating(&mut self, hand: Hand, held_button: bool) {
-        let Some(stack) = self.held_stacks()[hand as usize].filter(|stack| {
-            stack.item.is_food()
-                || (stack.item.is_waterskin() && !stack.water_portions().is_empty())
-        }) else {
+    fn begin_consuming(&mut self, hand: Hand, held_button: bool) {
+        let Some(stack) = self.held_stacks()[hand as usize]
+            .filter(|stack| stack.item.is_food() || stack.is_drink())
+        else {
             self.set_message("Select food");
             return;
         };
@@ -3396,24 +3413,31 @@ impl App {
             self.set_message("Food or water meter is full");
             return;
         }
-        if self.eating.is_none() {
+        if self.consuming.is_none() {
             self.input.mine_held = false;
             self.input.mine_tapped = false;
             self.mining = None;
-            self.animation.play(hand, Gesture::Eat, Instant::now());
-            self.eating = Some(Eating {
+            let drinking = stack.is_drink();
+            let gesture = if drinking {
+                Gesture::Drink
+            } else {
+                Gesture::Eat
+            };
+            self.animation.play(hand, gesture, Instant::now());
+            self.consuming = Some(Consuming {
                 hand,
                 slot: self.material,
                 item: stack.item,
-                through: self.game.tick() + 32,
+                drinking,
+                through: self.game.tick() + Gesture::CONSUME_TICKS,
                 held_button,
             });
         }
     }
 
-    fn cancel_eating(&mut self) {
-        if let Some(eating) = self.eating.take() {
-            self.animation.cancel(eating.hand, Instant::now());
+    fn cancel_consuming(&mut self) {
+        if let Some(consuming) = self.consuming.take() {
+            self.animation.cancel(consuming.hand, Instant::now());
         }
     }
 
@@ -3426,7 +3450,7 @@ impl App {
         {
             return;
         }
-        if self.eating.is_some() {
+        if self.consuming.is_some() {
             return;
         }
         let [main, off] = self.held_items();
@@ -3680,7 +3704,8 @@ impl App {
             let stack = stack?;
             let item = stack.item;
             ((sneaking && item.placed_cup().is_some())
-                || (!item.is_food() && !item.is_waterskin())
+                || (block.is_some() && item == Item::CeramicJar)
+                || (!item.is_food() && item.water_capacity().is_none())
                 || self
                     .game
                     .survival()
@@ -3774,7 +3799,7 @@ impl App {
             }
         }
         if kind == HeldUse::Eat {
-            self.begin_eating(hand, true);
+            self.begin_consuming(hand, true);
         } else if kind != HeldUse::Place
             || ![main, off][hand as usize].is_some_and(|item| item.placed_cup().is_some())
         {
@@ -3854,7 +3879,7 @@ impl App {
     fn set_capture(&mut self, captured: bool) {
         if !captured {
             self.input.use_held = false;
-            self.cancel_eating();
+            self.cancel_consuming();
         }
         if let Some(loaded) = &self.window {
             let window = &loaded.window;
@@ -4722,6 +4747,39 @@ mod tests {
     }
 
     #[test]
+    fn drinking_is_quiet_until_commit_and_jars_still_place_on_a_block() {
+        let mut serving = Consuming {
+            hand: Hand::Main,
+            slot: 0,
+            item: Item::WaterCup,
+            drinking: true,
+            through: Gesture::CONSUME_TICKS,
+            held_button: true,
+        };
+        assert!((0..=32).all(|tick| !serving.chewing(tick)));
+        serving.drinking = false;
+        serving.item = Item::Bread;
+        assert_eq!((0..=32).filter(|&tick| serving.chewing(tick)).count(), 6);
+        let jar = Some(Item::CeramicJar);
+        assert_eq!(
+            choose_use(None, false, true, [jar, None]),
+            (Hand::Main, HeldUse::Eat)
+        );
+        assert_eq!(
+            choose_use(None, false, true, [None, jar]),
+            (Hand::Off, HeldUse::Eat)
+        );
+        assert_eq!(
+            choose_use(Some(OUTPUT_BIN), true, true, [jar, None]),
+            (Hand::Main, HeldUse::Place)
+        );
+        assert_eq!(
+            choose_use(Some(OUTPUT_BIN), false, true, [jar, None]),
+            (Hand::Main, HeldUse::Interact)
+        );
+    }
+
+    #[test]
     fn wooden_bucket_uses_world_interaction_from_either_hand() {
         assert_eq!(
             choose_use(
@@ -4873,6 +4931,7 @@ fn choose_use(
                 HeldUse::Sow
             }
             (Some(state), Item::Hoe) if engine_core::is_ripe_crop(state) => HeldUse::Interact,
+            (None, Item::CeramicJar) if hungry && !sneak => HeldUse::Eat,
             (_, item) if hungry && (item.is_food() || item.is_waterskin()) => HeldUse::Eat,
             (Some(_), _)
                 if item.block().is_some()
@@ -5128,7 +5187,7 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         mining_particles: Vec::new(),
         animation: Animation::with_skin(options.skin),
         damage_trail: hud::DamageTrail::default(),
-        eating: None,
+        consuming: None,
         message: if is_survival {
             "Click to capture. Start with a log."
         } else {

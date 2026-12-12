@@ -3470,8 +3470,12 @@ impl Stack {
         self.attributes.water
     }
 
+    pub fn is_drink(self) -> bool {
+        self.consumed_item().category() == ItemCategory::Drink
+    }
+
     pub(crate) fn consumed_item(self) -> Item {
-        if self.item.is_waterskin() && !self.attributes.water.is_empty() {
+        if self.item.water_capacity().is_some() && !self.attributes.water.is_empty() {
             self.attributes.water.cup()
         } else {
             self.item

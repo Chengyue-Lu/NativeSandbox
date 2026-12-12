@@ -4554,7 +4554,7 @@ pub(crate) fn structure_preview_model(blueprint: engine_core::MultiblockBlueprin
     vertices
 }
 
-fn placed_cup_model(state: BlockState) -> &'static [Vertex] {
+pub(crate) fn placed_cup_model(state: BlockState) -> &'static [Vertex] {
     static MODELS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
     &MODELS.get_or_init(|| {
         std::array::from_fn(|index| {
@@ -5110,9 +5110,13 @@ fn small_flame(vertices: &mut Vec<Vertex>, base: [f32; 3], height: f32) {
     }
 }
 
-pub(crate) fn wooden_cup_model() -> &'static [Vertex] {
-    static CUP: std::sync::OnceLock<Vec<Vertex>> = std::sync::OnceLock::new();
-    CUP.get_or_init(|| vessel_geometry(visual_str!("engine/t0/pot-blank.json")))
+pub(crate) fn held_jar_model() -> &'static [Vertex] {
+    static JAR: OnceLock<Vec<Vertex>> = OnceLock::new();
+    JAR.get_or_init(|| {
+        let mut vertices = Vec::new();
+        clay_blank(&mut vertices, [0.0; 3], content::CERAMIC_JAR);
+        vertices
+    })
 }
 
 pub(crate) fn wooden_bowl_model() -> &'static [Vertex] {

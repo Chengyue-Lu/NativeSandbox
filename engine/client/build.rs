@@ -669,15 +669,51 @@ fn record<'a, T>(
     }
 }
 
+// 26.3 assets/indexes/34.json: minecraft/sounds/random/drink.ogg. Builds are
+// offline. The studio can also provide a project recording at engine/audio/drink.ogg.
+fn drink_audio(project: &Path, assets: &Path) {
+    const HASH: &str = "ed402bb1c240a70fa9eb05fe5eec436c248598f2";
+    let cache = project.join("references/minecraft-26.3/assets");
+    println!("cargo:rustc-check-cfg=cfg(has_drink_audio)");
+    for (directory, name) in [
+        (cache.join("world-audio"), format!("{HASH}.ogg")),
+        (cache.join("objects"), format!("ed/{HASH}")),
+        (assets.join("engine/audio"), "drink.ogg".to_owned()),
+    ] {
+        if !directory.is_dir() {
+            continue;
+        }
+        println!("cargo:rerun-if-changed={}", directory.display());
+        let file = directory.join(&name);
+        if file.metadata().is_ok_and(|info| {
+            info.is_file()
+                && if name == "drink.ogg" {
+                    (1..=1024 * 1024).contains(&info.len())
+                } else {
+                    info.len() == 9167
+                }
+        }) {
+            println!("cargo:rustc-cfg=has_drink_audio");
+            println!("cargo:rustc-env=DRINK_AUDIO={}", file.display());
+            return;
+        }
+    }
+    println!(
+        "cargo:warning=No cached drinking sample. Only a world-audio manifest can supply entity.generic.drink."
+    );
+}
+
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest path"));
-    let assets = manifest
+    let project = manifest
         .ancestors()
         .nth(3)
-        .expect("engine checkout must sit beside MC_Pixel_Studio")
+        .expect("engine checkout must sit beside MC_Pixel_Studio");
+    let assets = project
         .join("MC_Pixel_Studio/assets")
         .canonicalize()
         .expect("shared MC_Pixel_Studio/assets is required");
+    drink_audio(project, &assets);
     println!("cargo:rustc-env=MC_PIXEL_ASSETS={}", assets.display());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/block_model.rs");

@@ -25,6 +25,7 @@ const WATER_LOOP: &str = "ambient.underwater.loop";
 const MUSIC_GAIN: f32 = 0.35;
 const WORLD_SOUND_RADIUS: f32 = 16.0;
 const COOKING_PLACE: &str = "sandbox.cooking_place";
+const DRINK: &str = "entity.generic.drink";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum VolumeChannel {
@@ -355,26 +356,37 @@ impl WorldAudio {
             }
             samples.push(SamplesBuffer::new(channels, sample_rate, pcm));
         }
-        let bytes = include_bytes!(concat!(
-            env!("MC_PIXEL_ASSETS"),
-            "/engine/audio/cooking-place.ogg"
-        ));
-        let cue = Decoder::try_from(Cursor::new(bytes.as_slice()))?;
-        let sample = samples.len();
-        samples.push(SamplesBuffer::new(
-            cue.channels(),
-            cue.sample_rate(),
-            cue.collect::<Vec<_>>(),
-        ));
-        manifest.events.insert(
-            COOKING_PLACE.into(),
-            vec![Variant {
-                sample,
-                weight: 1,
-                volume: 1.0,
-                pitch: 1.0,
-            }],
-        );
+        let mut register = |event: &str, bytes: &'static [u8]| -> Result<(), Box<dyn Error>> {
+            if manifest.events.contains_key(event) {
+                return Ok(());
+            }
+            let cue = Decoder::try_from(Cursor::new(bytes))?;
+            let sample = samples.len();
+            samples.push(SamplesBuffer::new(
+                cue.channels(),
+                cue.sample_rate(),
+                cue.take_duration(Duration::from_secs(120))
+                    .collect::<Vec<_>>(),
+            ));
+            manifest.events.insert(
+                event.into(),
+                vec![Variant {
+                    sample,
+                    weight: 1,
+                    volume: 1.0,
+                    pitch: 1.0,
+                }],
+            );
+            Ok(())
+        };
+        register(
+            COOKING_PLACE,
+            visual_bytes!("engine/audio/cooking-place.ogg"),
+        )?;
+        #[cfg(has_drink_audio)]
+        if let Err(error) = register(DRINK, include_bytes!(env!("DRINK_AUDIO"))) {
+            eprintln!("Drinking sound unavailable: {error}");
+        }
         let mut blocks: Vec<_> = (0..=LAST_BLOCK).map(|_| None).collect();
         for (name, sounds) in manifest.blocks {
             let state = engine_core::block_state(&name).ok_or("unknown sound block")?;
@@ -638,6 +650,7 @@ impl WorldAudio {
                     0.73,
                     0.82 + self.unit() * 0.16,
                 ),
+                SoundCue::Drink => (DRINK, 0.70, 0.97 + self.unit() * 0.06),
                 SoundCue::Burp => ("entity.player.burp", 0.5, 0.9 + self.unit() * 0.1),
                 SoundCue::Fizz | SoundCue::Quench => {
                     let quench = sound.cue == SoundCue::Quench;
@@ -663,7 +676,7 @@ impl WorldAudio {
             let channel = match sound.cue {
                 SoundCue::Animal(..) => VolumeChannel::Animals,
                 SoundCue::Thunder => VolumeChannel::Ambience,
-                SoundCue::Burp => VolumeChannel::Player,
+                SoundCue::Drink | SoundCue::Burp => VolumeChannel::Player,
                 _ => VolumeChannel::Blocks,
             };
             self.play(channel, event, roll, volume * gain, pitch);

@@ -478,6 +478,10 @@ DX12 实机完成三种材质间的步行、疾跑和短跳，Windows 进程回�
 
 ### 日常交互音效与受伤反馈
 
+手持生水杯、熟水杯、牛奶杯、装水陶罐或水袋，对空按住右键饮一份。陶罐与水杯分持双手时优先倒水，蹲下仍可放置陶罐。右键提前松开不会扣水。岸边空手直接喝生水。饮用只在模拟确认成功后发出一次 `SoundCue::Drink`，取水沿用取水声。用 `cargo test --release --locked -p engine-store --test drinking` 复查实际份量、容器返还和声音事件，用 `cargo test --release --locked -p engine-client drinking` 复查手部动作和输入。
+
+饮用音走玩家音量。26.3 的 `Consumables.defaultDrink` 对应 `entity.generic.drink`，样本为 `random/drink.ogg`，见[事件入口](../mc_native_plan_v0.2/research/vanilla_sound_26.3/code_references.csv)和[声音索引](../mc_native_plan_v0.2/research/vanilla_sound_26.3/ogg_assets.csv)。运行时优先用现有 world-audio 清单。构建时可从 26.3 本机 `assets/world-audio` 或 `assets/objects` 读取索引 34 这条样本，或由美术提供可替换的 `MC_Pixel_Studio/assets/engine/audio/drink.ogg`。构建不下载音频。两处都缺样本时保留动作，饮用静音。
+
 **Esc → 音量**可调主音量、背景音乐、环境音效、方块与装置、玩家音效、生物音效和界面提示。拖动滑块或用左右键调整，从 0% 静音到 100%，修改立即应用并保存到试玩目录的 `worlds/demo-video.json`。食材上架音归「方块与装置」。
 
 掉落物距玩家碰撞箱不超过 1.5 格即可拾取，入包的部分伴随拾取声，用约 150 毫秒向玩家飞去。背包只能收下一部分时，余下的物品留在原地。 DX12 验收时，玩家原地拾取距身体中心 1.67 格的纸，再使用居中工作台完成第一件小石工具。 [拾取实录](artifacts/runs/t0-pickup-completion-review/pickup.mp4) · [箭头进度](artifacts/runs/t0-pickup-completion-review/02-crafting-arrow.png) · [完成提示](artifacts/runs/t0-pickup-completion-review/04-task-completed.png)箱盖状态切换才播放开合声。进食期间播放咀嚼，吃完播放完成声。打火石、锄地、杯子取水、倒岩浆、开关和活塞使用 26.3 的对应采样，杯子取水借用水桶取水声。

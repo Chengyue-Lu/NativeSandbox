@@ -4660,20 +4660,16 @@ impl Survival {
                 );
                 Ok("已摘下苹果，可拾取")
             } else if kind == HeldUse::Eat {
-                let drink = self.held(slot).is_some_and(|stack| {
-                    stack.item.is_waterskin()
-                        || matches!(
-                            stack.item,
-                            Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup
-                        )
-                });
+                let drink = self.held(slot).is_some_and(Stack::is_drink);
                 self.eat(slot, tick).inspect(|_| {
-                    if !drink {
-                        sounds.push(WorldSound {
-                            position: BlockPosition(player.feet.map(|x| x.floor() as i32)),
-                            cue: SoundCue::Burp,
-                        });
-                    }
+                    sounds.push(WorldSound {
+                        position: BlockPosition(player.feet.map(|x| x.floor() as i32)),
+                        cue: if drink {
+                            SoundCue::Drink
+                        } else {
+                            SoundCue::Burp
+                        },
+                    });
                 })
             } else if kind == HeldUse::Interact
                 && self.held(slot).is_some_and(|stack| {
@@ -4740,6 +4736,12 @@ impl Survival {
                             .consume(nutrition::profile(Item::WaterCup).expect("water profile"));
                         mode.raw_drink(tick);
                         Ok("Water drunk from shore")
+                    })
+                    .inspect(|_| {
+                        sounds.push(WorldSound {
+                            position: BlockPosition(player.feet.map(|x| x.floor() as i32)),
+                            cue: SoundCue::Drink,
+                        });
                     })
                 }
             } else if let Some(hit) = aim {
@@ -8805,11 +8807,14 @@ impl Survival {
         if !self.can_eat(meal) {
             return Err("Food or water meter is full");
         }
-        if held.item.is_waterskin() {
+        if held.item.water_capacity().is_some() {
             let mut water = held.water_portions();
             water.draw()?;
             *self.held_mut(slot) = Some(held.with_water(water));
-            if serving == Item::BoiledWaterCup && self.crafting.is_stone_age() {
+            if held.item.is_waterskin()
+                && serving == Item::BoiledWaterCup
+                && self.crafting.is_stone_age()
+            {
                 self.stone_age_progress.drank_from_waterskin = true;
                 self.stone_age_progress.drank_from_durable_waterskin |=
                     held.item == Item::DurableWaterskin;
@@ -10892,7 +10897,7 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             Part::one(Station, Item::CeramicJar, 1),
             Part::one(Returned, Item::Cup, 1),
         ],
-        "可向放置或手持的陶罐倒水。换装生水或熟水之前，先取空罐里的水。",
+        "可向放置或手持的陶罐倒水。另一只手空着时，拿起装水的陶罐，对空按住右键喝一份。换装生水或熟水前先清空。",
     );
     for &water in crate::camp::WATER_CUPS {
         guide(
