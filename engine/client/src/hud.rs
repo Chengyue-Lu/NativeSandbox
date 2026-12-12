@@ -5212,6 +5212,7 @@ pub fn compose(
         crate::materials::PlayerSkin,
         bool,
         bool,
+        Option<engine_core::research::Project>,
     )>,
     catalog: (&Catalog, bool),
     lookup: &lookup::Lookup,
@@ -5247,10 +5248,24 @@ pub fn compose(
             VIGNETTE_TILE,
         );
     }
-    if let Some((station, cursor, skin, details, kiln_help)) = inventory
+    if let Some((station, cursor, skin, details, station_help, research_selection)) = inventory
         && survival.is_alive()
     {
-        if kiln_help
+        if let CraftingStation::BreedingTable(desk) = station
+            && survival.research_enabled()
+        {
+            research::Book::new(
+                (width as u32, height as u32),
+                survival,
+                desk,
+                game.tick(),
+                research_selection,
+                station_help,
+            )
+            .draw(&mut canvas, cursor, controls, notice);
+            return canvas.vertices;
+        }
+        if station_help
             && let CraftingStation::Kiln(at) = station
             && let Some(kiln) = survival.kiln_at(at, game.world())
         {

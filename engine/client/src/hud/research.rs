@@ -10,318 +10,541 @@ use crate::bindings::{Bindings, Control};
 use super::{Canvas, HudVertex, TEXT, guide_theme as theme, inside};
 
 type Color = [f32; 4];
-const FOREST: Color = [0.033, 0.086, 0.056, 1.0];
-const LEAF: Color = [0.074, 0.187, 0.089, 1.0];
-const PAPER: Color = [0.88, 0.78, 0.55, 1.0];
-const INK: Color = [0.032, 0.067, 0.036, 1.0];
-const BROWN: Color = [0.125, 0.088, 0.046, 1.0];
-const STRAW: Color = [0.91, 0.62, 0.20, 1.0];
+type Rect = [f32; 4];
+const INK: Color = [0.026, 0.061, 0.033, 1.0];
+const LEAF: Color = [0.070, 0.159, 0.065, 1.0];
+const COVER: Color = [0.031, 0.087, 0.054, 1.0];
+const BROWN: Color = [0.173, 0.098, 0.042, 1.0];
+const STRAW: Color = [0.73, 0.424, 0.109, 1.0];
+const RULE: Color = [0.56, 0.406, 0.20, 0.56];
+const PAPER: Color = [0.927, 0.814, 0.581, 1.0];
+const CLOSE: Rect = [413., 23., 34., 19.];
+const HELP: Rect = [174., 23., 37., 19.];
+const START: Rect = [285., 222., 130., 24.];
 
 #[derive(Clone, Copy)]
 pub(crate) enum Pick {
     Close,
     Help,
+    Select(Project),
     Start(Project),
 }
 
-type Rect = [f32; 4];
-
+// Coordinates are on a 468 × 284 spread. The same transform is used for text,
+// the paper edges and hit testing, including when the GUI scale is clamped.
+#[derive(Clone, Copy)]
 struct Layout {
-    panel: Rect,
+    x: f32,
+    y: f32,
     scale: f32,
 }
 
 impl Layout {
-    fn new(size: (u32, u32), visible: usize) -> Self {
-        let width = size.0 as f32;
-        let height = size.1 as f32;
-        let content_height = 94.0 + visible.max(1) as f32 * 39.0;
-        let scale = super::gui_scale((width / 640.0).clamp(0.75, 2.6))
-            .min((width - 24.0) / 490.0)
-            .min((height - 16.0) / content_height);
-        let panel_width = 490.0 * scale;
-        let panel_height = content_height * scale;
+    fn new((width, height): (u32, u32)) -> Self {
+        let (w, h) = (width as f32, height as f32);
+        let scale = super::gui_scale((w / 648.).clamp(0.85, 3.0))
+            .min(w / 514.)
+            .min(h / 332.);
         Self {
-            panel: [
-                (width - panel_width) * 0.5,
-                (height - panel_height) * 0.5,
-                panel_width,
-                panel_height,
-            ],
+            x: ((w - 468. * scale) * 0.5).round(),
+            y: ((h - 284. * scale) * 0.5).round(),
             scale,
         }
     }
 
-    fn row(&self, index: usize) -> Rect {
-        let [x, y, w, _] = self.panel;
-        let s = self.scale;
+    fn rect(self, [x, y, w, h]: Rect) -> Rect {
         [
-            x + 13.0 * s,
-            y + (56.0 + index as f32 * 39.0) * s,
-            w - 26.0 * s,
-            34.0 * s,
+            self.x + x * self.scale,
+            self.y + y * self.scale,
+            w * self.scale,
+            h * self.scale,
         ]
     }
 
-    fn start(&self, row: Rect) -> Rect {
-        let [x, y, w, _] = row;
-        let s = self.scale;
-        [x + w - 104.0 * s, y + 5.0 * s, 99.0 * s, 24.0 * s]
-    }
-
-    fn help(&self) -> Rect {
-        let [x, y, w, h] = self.close();
-        [x - w - 6.0 * self.scale, y, w, h]
-    }
-
-    fn close(&self) -> Rect {
-        let [x, y, w, _] = self.panel;
-        let s = self.scale;
-        [x + w - 75.0 * s, y + 10.0 * s, 62.0 * s, 24.0 * s]
+    fn row(index: usize) -> Rect {
+        [23., 54. + index as f32 * 19., 190., 18.]
     }
 }
 
-fn observed(mode: &Survival, tick: u64) -> Vec<(&'static Study, Status)> {
-    STUDIES
-        .iter()
-        .filter_map(|study| {
-            mode.research_status(study.project, tick)
-                .map(|status| (study, status))
-        })
-        .collect()
-}
-
-pub(crate) fn click(
-    size: (u32, u32),
-    mode: &Survival,
-    desk: BlockPosition,
-    help: bool,
-    tick: u64,
-    pointer: PhysicalPosition<f64>,
-) -> Option<Pick> {
-    let studies = observed(mode, tick);
-    let layout = Layout::new(size, if help { 3 } else { studies.len() });
-    if inside(layout.help(), pointer) {
-        return Some(Pick::Help);
-    }
-    if inside(layout.close(), pointer) {
-        return Some(Pick::Close);
-    }
-    if help || !mode.has_research_kit() || mode.research_at(desk, tick).is_some() {
-        return None;
-    }
-    studies
-        .iter()
-        .enumerate()
-        .find_map(|(index, (study, status))| {
-            (matches!(status, Status::Waiting | Status::Paused { .. })
-                && inside(layout.start(layout.row(index)), pointer))
-            .then_some(Pick::Start(study.project))
-        })
-}
-
-fn button(canvas: &mut Canvas, bounds: Rect, text: &str, hover: bool, enabled: bool) {
-    let [x, y, w, h] = bounds;
-    let s = canvas.scale;
-    let (fill, ink) = match (enabled, hover) {
-        (true, true) => (STRAW, INK),
-        (true, false) => (LEAF, TEXT),
-        (false, _) => ([0.68, 0.61, 0.40, 1.0], INK),
-    };
-    canvas.soft_rect(bounds, 2.0 * s, fill);
-    let width = canvas.text_width(text);
-    canvas.text(x + (w - width) * 0.5, y + h * 0.5 - 5.0 * s, text, ink);
-}
-
-pub(crate) fn screen(
-    size: (u32, u32),
-    mode: &Survival,
-    desk: BlockPosition,
+struct Page<'a> {
+    canvas: &'a mut Canvas,
+    layout: Layout,
     cursor: Option<PhysicalPosition<f64>>,
-    help: bool,
-    tick: u64,
-    controls: Bindings,
-    notice: &str,
-) -> Vec<HudVertex> {
-    let studies = observed(mode, tick);
-    let layout = Layout::new(size, if help { 3 } else { studies.len() });
-    let [x, y, w, h] = layout.panel;
-    let s = layout.scale;
-    let hovered = |rect| cursor.is_some_and(|pointer| inside(rect, pointer));
-    let current = mode.research_at(desk, tick).map(|(project, _)| project);
-    let has_kit = mode.has_research_kit();
-    let can_start = current.is_none() && has_kit;
-    let mut canvas = Canvas {
-        size: [size.0 as f32, size.1 as f32],
-        scale: s,
-        vertices: Vec::new(),
-    };
-    canvas.rect(
-        0.0,
-        0.0,
-        size.0 as f32,
-        size.1 as f32,
-        [0.012, 0.023, 0.017, 1.0],
-    );
-    canvas.guide_panel(layout.panel, FOREST, 0.06);
-    canvas.catalog_icon([x + 11.0 * s, y + 8.0 * s, 28.0 * s, 28.0 * s], Item::Wheat);
-    canvas.text(x + 44.0 * s, y + 17.0 * s, "农作台", STRAW);
-    canvas.text(
-        x + 89.0 * s,
-        y + 17.0 * s,
-        if help { "工位说明" } else { "研究记录" },
-        PAPER,
-    );
-    canvas.rect(
-        x + 13.0 * s,
-        y + 43.0 * s,
-        w - 26.0 * s,
-        s,
-        [0.48, 0.34, 0.12, 1.0],
-    );
-    button(
-        &mut canvas,
-        layout.close(),
-        "关闭",
-        hovered(layout.close()),
-        true,
-    );
-    button(
-        &mut canvas,
-        layout.help(),
-        if help { "返回" } else { "说明" },
-        hovered(layout.help()),
-        true,
-    );
-    if help {
-        let use_key = controls.caption(Control::Use);
-        let record = format!("手持纸笔，对准流动的水、成熟麦穗或栽下的树苗按 {use_key}。");
-        for (i, (icon, title, detail)) in [
-            (Item::PaperAndPen, "记录观察", record.as_str()),
+}
+
+impl Page<'_> {
+    fn hovering(&self, rect: Rect) -> bool {
+        self.cursor
+            .is_some_and(|p| inside(self.layout.rect(rect), p))
+    }
+
+    fn fill(&mut self, rect: Rect, color: Color) {
+        let [x, y, w, h] = self.layout.rect(rect);
+        self.canvas.rect(x, y, w, h, color);
+    }
+
+    fn icon(&mut self, rect: Rect, item: Item) {
+        self.canvas.catalog_icon(self.layout.rect(rect), item);
+    }
+
+    fn label(&mut self, x: f32, y: f32, text: &str, color: Color) {
+        let [x, y, ..] = self.layout.rect([x, y, 0., 0.]);
+        self.canvas.text(x, y, text, color);
+    }
+
+    fn center(&mut self, x: f32, y: f32, text: &str, color: Color) {
+        self.label(
+            x - self.canvas.text_width(text) * 0.5 / self.layout.scale,
+            y,
+            text,
+            color,
+        );
+    }
+
+    fn control(&mut self, rect: Rect, label: &str, primary: bool) {
+        let [x, y, w, h] = rect;
+        let hover = self.hovering(rect);
+        let (fill, ink) = match (primary, hover) {
+            (true, true) => (LEAF, TEXT),
+            (true, false) => (COVER, PAPER),
+            (false, true) => ([0.66, 0.65, 0.33, 1.], INK),
+            (false, false) => ([0.80, 0.676, 0.416, 1.], BROWN),
+        };
+        self.fill([x, y + 1., w, h], if primary { BROWN } else { RULE });
+        self.fill(rect, fill);
+        if primary {
+            self.fill([x + 2., y + 2., w - 4., 1.], [0.61, 0.71, 0.32, 0.4]);
+            for dx in [7., w - 10.] {
+                self.fill([x + dx, y + h * 0.5 - 1., 3., 3.], STRAW);
+            }
+        }
+        self.center(x + w * 0.5, y + h * 0.5 - 5., label, ink);
+    }
+
+    fn binding(&mut self) {
+        // Dark green cloth, stepped fore-edges and a shadow confined to the book.
+        self.fill([1., 10., 468., 273.], [0., 0., 0., 0.32]);
+        self.fill([0., 6., 468., 273.], INK);
+        self.fill([2., 8., 464., 269.], COVER);
+        for x in [3., 451.] {
+            for y in [9., 264.] {
+                self.fill([x, y, 14., 12.], STRAW);
+                self.fill([x + 5., y + 4., 4., 4.], BROWN);
+            }
+        }
+        for side in [0., 1.] {
+            let edge = 8. + side * 226.;
+            for (dy, color) in [
+                (9., BROWN),
+                (7., [0.55, 0.38, 0.19, 1.]),
+                (5., [0.86, 0.676, 0.37, 1.]),
+                (4., RULE),
+                (2., [0.80, 0.585, 0.282, 1.]),
+                (0., PAPER),
+            ] {
+                self.fill([edge, dy + 6., 226., 255.], color);
+                self.fill([edge + 9., dy + 4., 208., 259.], color);
+                self.fill([edge + 26., dy + 2., 174., 263.], color);
+                self.fill([edge + 56., dy, 114., 267.], color);
+            }
+            let inward = if side == 0. { 1. } else { -1. };
+            for (width, alpha) in [(15., 0.055), (8., 0.09), (4., 0.14), (2., 0.23)] {
+                let start = if side == 0. { 234. - width } else { 234. };
+                self.fill([start, 6., width, 255.], [0.24, 0.112, 0.037, alpha]);
+            }
+            self.fill([234. - inward * 7., 8., 1., 251.], [1., 0.96, 0.73, 0.55]);
+            self.fill([edge + 16., 48., 190., 1.], RULE);
+        }
+        self.fill([233., 6., 2., 258.], BROWN);
+        for y in [28., 80., 132., 184., 236.] {
+            self.fill([230., y, 8., 3.], BROWN);
+            self.fill([231., y, 6., 1.], STRAW);
+        }
+        // The cloth bookmark is sandwiched between the lower page edges.
+        self.fill([393., 265., 15., 13.], [0.42, 0.062, 0.021, 1.]);
+        for n in [0., 1., 2., 3.] {
+            self.fill(
+                [393. + n * 2., 278., 2., 7. - n * 2.],
+                [0.42, 0.062, 0.021, 1.],
+            );
+            self.fill(
+                [406. - n * 2., 278., 2., 7. - n * 2.],
+                [0.42, 0.062, 0.021, 1.],
+            );
+        }
+        self.fill([396., 266., 1., 12.], STRAW);
+    }
+
+    fn header(&mut self, help: bool, title: &str) {
+        self.icon([21., 17., 29., 29.], Item::Wheat);
+        self.canvas.scale *= 1.19;
+        self.label(
+            52.,
+            26.,
+            if help {
+                "田间观察"
+            } else {
+                "农作台手记"
+            },
+            INK,
+        );
+        self.label(257., 26., title, INK);
+        self.canvas.scale = self.layout.scale;
+        self.control(HELP, if help { "返回" } else { "说明" }, false);
+        self.control(CLOSE, "关闭", false);
+    }
+
+    fn leaflet(&mut self, controls: Bindings) {
+        self.header(true, "研究与制作");
+        self.icon([81., 53., 74., 74.], Item::PaperAndPen);
+        self.center(118., 131., "带上纸笔", INK);
+        self.center(
+            118.,
+            149.,
+            &format!("手持纸笔，按 {} 记录", controls.caption(Control::Use)),
+            BROWN,
+        );
+        self.fill([38., 171., 160., 1.], RULE);
+        for (i, (icon, example)) in [
+            (Item::WaterCup, "流水　水车与提水斗"),
+            (Item::Wheat, "熟麦　石磨与脱粒机"),
+            (Item::OakSapling, "树苗　林地根灌"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 180. + i as f32 * 22.;
+            self.icon([47., y, 20., 20.], icon);
+            self.label(73., y + 5., example, INK);
+        }
+        for (i, (icon, title, a, b)) in [
             (
                 Item::BreedingTable,
-                "开始研究",
-                "带纸笔和所列材料回农作台，选一项课题。启动时扣材料，纸笔保留。",
+                "选择课题",
+                "带纸笔和材料回到农作台。",
+                "开始研究时扣除材料，保留纸笔。",
+            ),
+            (
+                Item::FiberPaper,
+                "等待研究",
+                "每台同时研究一项，离开后继续。",
+                "拆台保留进度，可换一台继续。",
             ),
             (
                 Item::AdvancedWorkbench,
                 "制作设备",
-                "离开后研究继续。完成后，在高级工作台按图鉴制作对应设备。",
+                "完成研究后，按图鉴准备材料，",
+                "在高级工作台制作对应设备。",
             ),
         ]
         .into_iter()
         .enumerate()
         {
-            let row @ [left, top, width, _] = layout.row(i);
-            canvas.soft_rect(row, 2.0 * s, PAPER);
-            canvas.catalog_icon([left + 3.0 * s, top + 2.0 * s, 30.0 * s, 30.0 * s], icon);
-            canvas.text(left + 37.0 * s, top + 5.0 * s, title, INK);
-            canvas.catalog_text(
-                [left + 37.0 * s, top + 20.0 * s, width - 44.0 * s, 12.0 * s],
-                detail,
+            let y = 60. + i as f32 * 65.;
+            self.icon([256., y - 6., 25., 25.], icon);
+            self.label(284., y + 1., title, LEAF);
+            self.label(259., y + 21., a, BROWN);
+            self.label(259., y + 36., b, BROWN);
+        }
+    }
+}
+
+fn illustration(project: Project) -> Item {
+    match project {
+        Project::Waterwheel => Item::WoodenWaterwheel,
+        Project::FlourMill => Item::WaterMill,
+        Project::Thresher => Item::WaterThresher,
+        Project::Winnower => Item::SeedWinnower,
+        Project::TimberMill => Item::WoodTimberMachine,
+        Project::BarkPaper => Item::FiberPaper,
+        Project::RootIrrigation => Item::RootWaterOutlet,
+        Project::Mixer => Item::WaterMixer,
+        Project::Junction => Item::WoodenWaterJunction,
+        Project::Bellows => Item::WoodenBellows,
+    }
+}
+
+pub(crate) struct Book {
+    layout: Layout,
+    studies: Vec<(&'static Study, Status)>,
+    selected: Option<usize>,
+    current: Option<Project>,
+    kit: bool,
+    help: bool,
+}
+
+impl Book {
+    pub(crate) fn new(
+        size: (u32, u32),
+        mode: &Survival,
+        desk: BlockPosition,
+        tick: u64,
+        selected: Option<Project>,
+        help: bool,
+    ) -> Self {
+        let current = mode.research_at(desk, tick).map(|(project, _)| project);
+        let studies: Vec<_> = STUDIES
+            .iter()
+            .filter_map(|study| {
+                mode.research_status(study.project, tick)
+                    .map(|status| (study, status))
+            })
+            .collect();
+        let selected = studies
+            .iter()
+            .position(|(study, _)| Some(study.project) == selected.or(current))
+            .or_else(|| {
+                studies
+                    .iter()
+                    .position(|(_, s)| matches!(s, Status::Waiting | Status::Paused { .. }))
+            })
+            .or_else(|| (!studies.is_empty()).then_some(0));
+        Self {
+            layout: Layout::new(size),
+            studies,
+            selected,
+            current,
+            kit: mode.has_research_kit(),
+            help,
+        }
+    }
+
+    fn can_start(&self, status: Status) -> bool {
+        self.kit
+            && self.current.is_none()
+            && matches!(status, Status::Waiting | Status::Paused { .. })
+    }
+
+    pub(crate) fn click(&self, pointer: PhysicalPosition<f64>) -> Option<Pick> {
+        let hit = |rect| inside(self.layout.rect(rect), pointer);
+        if hit(CLOSE) {
+            return Some(Pick::Close);
+        }
+        if hit(HELP) {
+            return Some(Pick::Help);
+        }
+        if self.help {
+            return None;
+        }
+        let (study, status) = self.studies[self.selected?];
+        if hit(START) && self.can_start(status) {
+            return Some(Pick::Start(study.project));
+        }
+        self.studies
+            .iter()
+            .enumerate()
+            .find_map(|(i, (study, _))| hit(Layout::row(i)).then_some(Pick::Select(study.project)))
+    }
+
+    pub(super) fn draw(
+        &self,
+        canvas: &mut Canvas,
+        cursor: Option<PhysicalPosition<f64>>,
+        controls: Bindings,
+        notice: &str,
+    ) {
+        canvas.scale = self.layout.scale;
+        let mut page = Page {
+            canvas,
+            layout: self.layout,
+            cursor,
+        };
+        page.binding();
+        if self.help {
+            page.leaflet(controls);
+            return;
+        }
+        let Some(index) = self.selected else {
+            page.header(false, "田间观察");
+            page.icon([68., 77., 100., 100.], Item::Wheat);
+            page.center(118., 191., "暂无课题", BROWN);
+            page.icon([300., 77., 100., 100.], Item::PaperAndPen);
+            page.center(350., 191., "暂无观察记录", BROWN);
+            return;
+        };
+        let (study, status) = self.studies[index];
+        page.header(false, study.title);
+        for (i, (topic, state)) in self.studies.iter().enumerate() {
+            let row @ [x, y, w, h] = Layout::row(i);
+            let active = i == index;
+            if active || page.hovering(row) {
+                page.fill(
+                    row,
+                    if active {
+                        [0.66, 0.694, 0.368, 1.]
+                    } else {
+                        [0.874, 0.757, 0.445, 1.]
+                    },
+                );
+                page.fill([x, y, 2., h], LEAF);
+            }
+            let marker = match state {
+                Status::Waiting => "待研究",
+                Status::Running { .. } if Some(topic.project) == self.current => "研究中",
+                Status::Running { .. } => "其他台",
+                Status::Paused { .. } => "已暂停",
+                Status::Complete => "已完成",
+            };
+            page.label(x + 7., y + 4., &format!("{:02}", i + 1), BROWN);
+            page.label(x + 29., y + 4., topic.title, INK);
+            page.label(x + 148., y + 4., marker, if active { INK } else { BROWN });
+            page.fill([x + 3., y + h, w - 6., 0.6], RULE);
+        }
+        if self.studies.len() <= 6 {
+            // A pressed wheat sprig in the unused margin of the index.
+            for (x, y, dir) in [(109., 196., -1.), (118., 179., 0.), (127., 190., 1.)] {
+                for i in 0..10 {
+                    let d = i as f32;
+                    page.fill(
+                        [x - dir * d, y + 19. + d * 2., 1.5, 3.],
+                        [0.38, 0.38, 0.106, 1.],
+                    );
+                }
+                for i in 0..4 {
+                    let z = y + 4. * i as f32;
+                    page.fill([x - 4., z, 3., 3.], STRAW);
+                    page.fill([x + 1., z + 2., 3., 3.], STRAW);
+                    page.fill([x - 1., z + 2., 2., 5.], [0.51, 0.29, 0.055, 1.]);
+                }
+                page.fill([x - 1., y - 4., 2., 5.], STRAW);
+            }
+        }
+        let done = self
+            .studies
+            .iter()
+            .filter(|(_, s)| *s == Status::Complete)
+            .count();
+        page.center(
+            118.,
+            248.,
+            &format!("已完成  {done} / {}", self.studies.len()),
+            BROWN,
+        );
+        // An ink-grid sketch area for the actual equipment or material.
+        for i in 0..=14 {
+            page.fill(
+                [266. + i as f32 * 12., 56., 0.55, 72.],
+                [0.22, 0.31, 0.102, 0.12],
+            );
+        }
+        for i in 0..=6 {
+            page.fill(
+                [266., 56. + i as f32 * 12., 168., 0.55],
+                [0.22, 0.31, 0.102, 0.12],
+            );
+        }
+        page.icon([302., 44., 96., 96.], illustration(study.project));
+        page.center(
+            350.,
+            135.,
+            &format!("观察　{}", study.observation.label()),
+            BROWN,
+        );
+        page.fill([257., 150., 186., 1.], RULE);
+        if status == Status::Waiting {
+            page.label(259., 157., "研究材料", INK);
+            page.label(400., 157., &format!("{} 秒", study.seconds), BROWN);
+            let step = 184. / study.cost.len() as f32;
+            for (i, &(item, count)) in study.cost.iter().enumerate() {
+                let x = 258. + step * (i as f32 + 0.5);
+                page.icon([x - 15., 169., 30., 30.], item);
+                let name = crate::catalog_data::chinese_name(item).unwrap_or(item.label());
+                page.center(x, 201., &format!("{name}×{count}"), INK);
+            }
+        } else {
+            match status {
+                Status::Running { seconds } | Status::Paused { seconds } => {
+                    let label = if matches!(status, Status::Paused { .. }) {
+                        "已暂停"
+                    } else if self.current == Some(study.project) {
+                        "研究中"
+                    } else {
+                        "另一台研究中"
+                    };
+                    page.center(350., 169., &format!("{label}　剩余 {seconds} 秒"), INK);
+                    let progress = 1. - seconds as f32 / f32::from(study.seconds);
+                    page.fill([272., 190., 156., 6.], RULE);
+                    page.fill([272., 190., 156. * progress, 6.], LEAF);
+                }
+                Status::Complete => {
+                    page.icon([326., 154., 48., 48.], Item::AdvancedWorkbench);
+                    page.center(350., 207., "已完成，可在高级工作台制作", LEAF);
+                }
+                _ => (),
+            }
+        }
+        if self.can_start(status) {
+            page.control(
+                START,
+                if status == Status::Waiting {
+                    "开始研究"
+                } else {
+                    "继续研究"
+                },
+                true,
+            );
+        } else if matches!(status, Status::Waiting | Status::Paused { .. }) {
+            page.center(
+                350.,
+                229.,
+                if !self.kit {
+                    "需随身携带纸笔"
+                } else {
+                    "本台正在研究其他课题"
+                },
                 BROWN,
             );
         }
-        canvas.text(
-            x + 14.0 * s,
-            y + h - 23.0 * s,
-            "每台同时研究一项。拆台后保留进度，可在另一台继续。",
-            PAPER,
-        );
-        return canvas.vertices;
+        if !notice.is_empty() {
+            let width = page.canvas.text_width(notice) / self.layout.scale;
+            let start = 350. - width.min(181.) * 0.5;
+            page.canvas
+                .catalog_text(self.layout.rect([start, 249., 181., 12.]), notice, BROWN);
+        }
     }
-    if studies.is_empty() {
-        let row @ [left, top, width, _] = layout.row(0);
-        canvas.soft_rect(row, 2.0 * s, PAPER);
-        canvas.catalog_icon(
-            [left + 4.0 * s, top + 3.0 * s, 28.0 * s, 28.0 * s],
-            Item::PaperAndPen,
-        );
-        canvas.catalog_text(
-            [left + 36.0 * s, top + 12.0 * s, width - 42.0 * s, 12.0 * s],
-            "暂无观察记录",
-            INK,
-        );
-    }
-    for (index, (study, status)) in studies.iter().enumerate() {
-        let row @ [left, top, width, _] = layout.row(index);
-        canvas.soft_rect(row, 2.0 * s, PAPER);
-        let title_left = left + 10.0 * s;
-        canvas.text(title_left, top + 5.0 * s, study.title, INK);
-        let offset = canvas.text_width(study.title) + 12.0 * s;
-        canvas.catalog_text(
-            [
-                title_left + offset,
-                top + 5.0 * s,
-                width - offset - 120.0 * s,
-                12.0 * s,
-            ],
-            study.observation.label(),
-            BROWN,
-        );
-        let (label, enabled) = match status {
-            Status::Waiting => ("开始研究".into(), can_start),
-            Status::Running { seconds } => {
-                let progress = 1.0 - *seconds as f32 / f32::from(study.seconds);
-                let span = width - 124.0 * s;
-                canvas.rect(
-                    title_left,
-                    top + 22.0 * s,
-                    span,
-                    4.0 * s,
-                    [0.54, 0.43, 0.26, 1.0],
-                );
-                canvas.rect(title_left, top + 22.0 * s, span * progress, 4.0 * s, LEAF);
-                let scope = if current == Some(study.project) {
-                    "剩余"
-                } else {
-                    "其他台"
-                };
-                (format!("{scope} {seconds} 秒"), false)
-            }
-            Status::Paused { seconds } => (format!("续研 {seconds} 秒"), can_start),
-            Status::Complete => ("已完成".into(), false),
-        };
-        let subtitle = match status {
-            Status::Waiting => {
-                let materials = study
-                    .cost
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn both_pages_keep_controls_in_bounds_and_help_blocks_orders() {
+        for size in [(640, 360), (1280, 720), (1024, 768), (2560, 1080)] {
+            let layout = Layout::new(size);
+            let mut book = Book {
+                layout,
+                studies: STUDIES
                     .iter()
-                    .map(|&(item, count)| {
-                        let name = crate::catalog_data::chinese_name(item).unwrap_or(item.label());
-                        format!("{name}×{count}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join("　");
-                format!("{materials}    {} 秒", study.seconds)
+                    .map(|study| (study, Status::Waiting))
+                    .collect(),
+                selected: Some(0),
+                current: None,
+                kit: true,
+                help: false,
+            };
+            let center = |rect| {
+                let [x, y, w, h] = layout.rect(rect);
+                assert!(x >= 0. && y >= 0. && x + w <= size.0 as f32 && y + h <= size.1 as f32);
+                PhysicalPosition::new((x + w / 2.) as f64, (y + h / 2.) as f64)
+            };
+            for (i, study) in STUDIES.iter().enumerate() {
+                assert!(
+                    matches!(book.click(center(Layout::row(i))),Some(Pick::Select(p)) if p==study.project)
+                );
             }
-            Status::Paused { .. } => "已投入材料，可继续研究".into(),
-            Status::Complete => "可在高级工作台制作".into(),
-            Status::Running { .. } => String::new(),
-        };
-        canvas.catalog_text(
-            [title_left, top + 20.0 * s, width - 120.0 * s, 12.0 * s],
-            &subtitle,
-            BROWN,
-        );
-        let start = layout.start(row);
-        button(&mut canvas, start, &label, hovered(start), enabled);
+            assert!(matches!(
+                book.click(center(START)),
+                Some(Pick::Start(Project::Waterwheel))
+            ));
+            book.current = Some(Project::FlourMill);
+            assert!(book.click(center(START)).is_none());
+            book.current = None;
+            book.help = true;
+            assert!(book.click(center(START)).is_none());
+            assert!(matches!(book.click(center(HELP)), Some(Pick::Help)));
+            assert!(matches!(book.click(center(CLOSE)), Some(Pick::Close)));
+        }
     }
-    let hint = if !notice.is_empty() {
-        notice
-    } else if current.is_some() {
-        "本台研究中"
-    } else if !has_kit {
-        "开始研究时需随身携带纸笔"
-    } else {
-        ""
-    };
-    canvas.catalog_text(
-        [x + 14.0 * s, y + h - 23.0 * s, w - 28.0 * s, 12.0 * s],
-        hint,
-        PAPER,
-    );
-    canvas.vertices
 }
 
 pub(crate) fn hint(size: (u32, u32), label: &str) -> Vec<HudVertex> {

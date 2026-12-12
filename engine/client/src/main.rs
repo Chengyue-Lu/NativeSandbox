@@ -711,6 +711,7 @@ struct App {
     rest_capture: Option<bool>,
     inventory: Option<CraftingStation>,
     station_help: bool,
+    research_selection: Option<engine_core::research::Project>,
     catalog: catalog::Catalog,
     lookup: hud::lookup::Lookup,
     text_ime: bool,
@@ -1141,28 +1142,6 @@ impl App {
             loaded.renderer.draw_menu(&screen)?;
             return Ok(());
         }
-        if let Some(desk) = self.active_research_desk()
-            && let Some(mode) = self.game.survival()
-            && let Some(loaded) = &mut self.window
-        {
-            let notice = if self.message_at.elapsed() < Duration::from_secs(3) {
-                &self.message
-            } else {
-                ""
-            };
-            let screen = hud::research::screen(
-                loaded.renderer.size(),
-                mode,
-                desk,
-                self.cursor,
-                self.station_help,
-                self.game.tick(),
-                self.video.controls,
-                notice,
-            );
-            loaded.renderer.draw_menu(&screen)?;
-            return Ok(());
-        }
         if self
             .game
             .survival()
@@ -1372,6 +1351,7 @@ impl App {
                     self.animation.skin,
                     self.modifiers.shift_key(),
                     self.station_help,
+                    self.research_selection,
                 )
             }),
             (&self.catalog, catalog_grants),
@@ -3315,6 +3295,7 @@ impl App {
         self.return_to_capture = self.input.captured;
         self.set_capture(false);
         self.inventory = Some(station);
+        self.research_selection = None;
         self.last_pack_click = None;
         self.station_help = false;
         self.lookup.close();
@@ -4384,14 +4365,15 @@ impl ApplicationHandler for App {
                     && let Some(desk) = self.active_research_desk()
                     && let Some(mode) = self.game.survival()
                     && let Some((cursor, window)) = self.cursor.zip(self.window.as_ref())
-                    && let Some(action) = hud::research::click(
+                    && let Some(action) = hud::research::Book::new(
                         window.renderer.size(),
                         mode,
                         desk,
-                        self.station_help,
                         self.game.tick(),
-                        cursor,
+                        self.research_selection,
+                        self.station_help,
                     )
+                    .click(cursor)
                 {
                     match action {
                         hud::research::Pick::Close => self.close_inventory(),
@@ -4399,7 +4381,12 @@ impl ApplicationHandler for App {
                             self.station_help = !self.station_help;
                             self.button_sound();
                         }
+                        hud::research::Pick::Select(project) => {
+                            self.research_selection = Some(project);
+                            self.button_sound();
+                        }
                         hud::research::Pick::Start(project) => {
+                            self.research_selection = Some(project);
                             self.button_sound();
                             self.input
                                 .push(Action::Survival(SurvivalAction::StartResearch {
@@ -5170,6 +5157,7 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         rest_capture: None,
         inventory: None,
         station_help: false,
+        research_selection: None,
         catalog: catalog::Catalog::default(),
         lookup: hud::lookup::Lookup::default(),
         text_ime: false,
