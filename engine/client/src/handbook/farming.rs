@@ -61,6 +61,7 @@ enum Proof {
     LargeKilnBricks,
     Kitchen,
     Meal,
+    DriedFood,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,6 +287,7 @@ fn status(proof: Proof, progress: &StoneAgeProgress) -> Option<bool> {
         Proof::LargeKilnBricks => Some(progress.first_large_kiln_bricks.is_some()),
         Proof::Kitchen => Some(progress.first_kitchen_table.is_some()),
         Proof::Meal => Some(progress.first_homestyle_meal.is_some()),
+        Proof::DriedFood => Some(progress.first_dried_food.is_some()),
     }
 }
 

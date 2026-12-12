@@ -68,6 +68,7 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::COMPOST_BIN,
     engine_core::content::WATER_MIXER,
     engine_core::content::FERTILIZER_VAT,
+    engine_core::content::DRYING_RACK,
 ];
 const T0_ITEM_VISUALS: &[Item] = &[
     Item::KilnCore,
@@ -149,6 +150,7 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::Waterskin,
     Item::HomestyleMeal,
     Item::RawCompost,
+    Item::DriedVegetables,
 ];
 
 #[derive(Default, serde::Deserialize)]

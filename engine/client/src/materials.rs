@@ -140,6 +140,7 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::WaterCup, "sandbox_water_cup", [100, 158, 185]),
     (Item::Waterskin, "waterskin", [123, 82, 46]),
     (Item::HomestyleMeal, "homestyle_meal", [147, 122, 63]),
+    (Item::DriedVegetables, "dried_vegetables", [142, 113, 45]),
     (Item::Porridge, "sandbox_porridge", [210, 170, 98]),
     (Item::RicePorridge, "rice_porridge", [228, 205, 158]),
     (Item::EmergencyRation, "cookie", [200, 142, 73]),

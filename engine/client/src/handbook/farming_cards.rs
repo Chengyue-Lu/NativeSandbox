@@ -103,11 +103,11 @@ pub(super) const GROUPS: &[Group] = &[
             Card {
                 id: NodeId::DryFood,
                 title: "晾一批干货",
-                condition: "在遮雨位置实际晾成一批干货。",
-                steps: "把图鉴标为可干制的农产挂上晾架。收成后存进柜架，观察保存状况。",
+                condition: "从晾晒架实际领出一份菜干。",
+                steps: "把胡萝卜或卷心菜挂上晾架，看湿度和晾晒进度。屋檐能挡雨，晾好后用空手取下，可存入储粮柜。",
                 frame: TaskFrame::Side,
-                proof: Proof::Pending,
-                items: &[Item::Wheat],
+                proof: Proof::DriedFood,
+                items: &[Item::DryingRack, Item::DriedVegetables, Item::Carrot],
             },
             Card {
                 id: NodeId::GrainBag,

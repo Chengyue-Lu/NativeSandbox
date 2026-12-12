@@ -4764,7 +4764,7 @@ fn t0_status_guide(
     let width = (184.0 * scale).min(canvas.size[0] - 24.0);
     let [x, y] = [12.0, top];
     let left = x + 8.0 * scale;
-    canvas.rect(x, y, width, 122.0 * scale, [0.014, 0.024, 0.032, 0.43]);
+    canvas.rect(x, y, width, 140.0 * scale, [0.014, 0.024, 0.032, 0.43]);
     canvas.text(left, y + 10.0 * scale, "世界与体感", ACTIVE);
     let (day, clock) = world_clock(tick);
     let season = season_name(weather.season.unwrap_or_else(|| Season::at(tick)));
@@ -4802,6 +4802,13 @@ fn t0_status_guide(
         (format!("第 {day} 天  {clock}  {season}"), TEXT),
         (format!("天气  {sky}"), TEXT),
         (format!("环境温度  {ambient}"), TEXT),
+        (
+            format!(
+                "空气湿度  {}",
+                survival.air_humidity().map_or("感知中", |air| air.label())
+            ),
+            TEXT,
+        ),
         (format!("个人体感  {felt}"), TEXT),
         (format!("状态  {climate_status}"), MUTED),
     ]

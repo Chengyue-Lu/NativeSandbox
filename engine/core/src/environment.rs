@@ -52,9 +52,48 @@ pub(crate) fn rain_reaches(
         && !covered(world, at.0)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AirHumidity {
+    Dry,
+    Normal,
+    Damp,
+}
+
+impl AirHumidity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dry => "干爽",
+            Self::Normal => "普通",
+            Self::Damp => "潮湿",
+        }
+    }
+}
+
+fn humidity(biome: SurfaceBiome, overcast: bool) -> AirHumidity {
+    if overcast {
+        return AirHumidity::Damp;
+    }
+    match biome {
+        SurfaceBiome::Desert | SurfaceBiome::Scrub | SurfaceBiome::Snowfield => AirHumidity::Dry,
+        SurfaceBiome::Riverside | SurfaceBiome::Woodland => AirHumidity::Damp,
+        _ => AirHumidity::Normal,
+    }
+}
+
 pub(crate) fn air_temperature(seed: u64, tick: u64, at: BlockPosition, sheltered: bool) -> i16 {
+    air_conditions(seed, tick, at, sheltered).0
+}
+
+pub(crate) fn air_conditions(
+    seed: u64,
+    tick: u64,
+    at: BlockPosition,
+    sheltered: bool,
+) -> (i16, AirHumidity) {
     let [x, y, z] = at.0;
     let biome = surface_sample(seed, Profile::Climate, x, z).biome;
+    let overcast = Weather::at(seed, tick).kind == WeatherKind::Overcast;
     let base = match biome {
         SurfaceBiome::Meadow => 18,
         SurfaceBiome::Woodland => 17,
@@ -74,13 +113,12 @@ pub(crate) fn air_temperature(seed: u64, tick: u64, at: BlockPosition, sheltered
     };
     let altitude = (y.saturating_sub(20) / 12).clamp(0, 24) as i16;
     let daylight = if daylight(tick) { 2 } else { -5 };
-    let weather = if Weather::at(seed, tick).kind == WeatherKind::Overcast {
-        -2
-    } else {
-        0
-    };
+    let weather = if overcast { -2 } else { 0 };
     let insulation = if sheltered { 3 } else { 0 };
-    (base + season - altitude + daylight + weather + insulation).clamp(-30, 39)
+    (
+        (base + season - altitude + daylight + weather + insulation).clamp(-30, 39),
+        humidity(biome, overcast),
+    )
 }
 
 pub(crate) fn cool_worksite(temperature: u16, ambient: i16) -> u16 {
@@ -140,6 +178,8 @@ pub(crate) struct Exposure {
     felt_tenths: i16,
     #[serde(default)]
     ambient: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub humidity: Option<AirHumidity>,
     wet: Option<WetExposure>,
     #[serde(default)]
     dry_risk: ColdExposure,
@@ -154,6 +194,7 @@ impl Default for Exposure {
         Self {
             felt_tenths: 180,
             ambient: None,
+            humidity: None,
             wet: None,
             dry_risk: ColdExposure::default(),
             cold: false,

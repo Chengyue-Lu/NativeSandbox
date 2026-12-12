@@ -25,6 +25,7 @@ mod multiblock;
 mod nutrition;
 mod player;
 mod player_status;
+pub mod preservation;
 mod projectile;
 mod rest;
 pub mod shelter;
@@ -49,7 +50,7 @@ pub use content::{RELAY, SECTION_MATERIALS, block_name, block_state};
 pub use crop::{
     CropKind, SeedLine, crop_stage_for_block, is_cultivated_crop, is_ripe_crop, is_wild_crop,
 };
-pub use environment::precipitation_floor;
+pub use environment::{AirHumidity, precipitation_floor};
 pub use finite_water::{
     FiniteFluidProfile, FiniteWater, FiniteWaterSnapshot, LavaBalance, LavaSnapshot,
     MAX_WATER_FEED, MIN_COOLING_LAVA, MIN_COOLING_WATER, MIN_FLOWING_WATER, WATER_CAPACITY,

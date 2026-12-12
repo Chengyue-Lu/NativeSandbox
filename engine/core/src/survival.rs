@@ -560,6 +560,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_homestyle_meal: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_dried_food: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pen: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_tool: Option<BlockPosition>,
@@ -804,6 +806,8 @@ pub struct Survival {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     drying_ware: Vec<DryingWare>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    drying_batches: Vec<crate::preservation::DryingBatch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     kilns: Vec<Kiln>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     charcoal_pits: Vec<CharcoalPit>,
@@ -892,6 +896,7 @@ impl Survival {
             grass_regrowth: Vec::new(),
             slaughter: None,
             drying_ware: Vec::new(),
+            drying_batches: Vec::new(),
             kilns: Vec::new(),
             charcoal_pits: Vec::new(),
             campfires: Vec::new(),
@@ -1712,6 +1717,85 @@ impl Survival {
         }
     }
 
+    pub fn drying_at(&self, at: BlockPosition) -> Option<crate::preservation::DryingView> {
+        let index = self.drying_index(at).ok()?;
+        Some(self.drying_batches[index].view())
+    }
+
+    pub fn drying_contents(&self) -> impl Iterator<Item = (BlockPosition, Item)> + '_ {
+        self.drying_batches
+            .iter()
+            .map(|batch| (batch.position, batch.output().item))
+    }
+
+    fn drying_index(&self, at: BlockPosition) -> Result<usize, usize> {
+        self.drying_batches
+            .binary_search_by_key(&at, |batch| batch.position)
+    }
+
+    fn use_drying_rack(
+        &mut self,
+        at: BlockPosition,
+        slot: HeldSlot,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) -> Result<&'static str, &'static str> {
+        let message = match self.drying_index(at) {
+            Ok(index) if self.held(slot).is_none() => {
+                let batch = self.drying_batches[index];
+                let stack = batch.output();
+                if self.inventory.deposit(stack) != 0 {
+                    return Err("Inventory is full");
+                }
+                self.drying_batches.remove(index);
+                if stack.item == Item::DriedVegetables && self.crafting.is_stone_age() {
+                    self.stone_age_progress.first_dried_food.get_or_insert(at);
+                }
+                if batch.ready() {
+                    "Dried goods collected"
+                } else {
+                    "Unfinished material recovered"
+                }
+            }
+            Ok(_) => return Err("Use an empty hand to take the material off the rack"),
+            Err(index) => {
+                let input = self.held(slot).ok_or("Hold a material that can be dried")?;
+                let batch = crate::preservation::DryingBatch::new(at, input)
+                    .ok_or("This material has no drying recipe")?;
+                Stack::take_from(self.held_mut(slot), 1);
+                self.drying_batches.insert(index, batch);
+                "Material hung on drying rack"
+            }
+        };
+        changed.insert(at.split().0);
+        Ok(message)
+    }
+
+    fn tick_drying_racks(
+        &mut self,
+        tick: u64,
+        world: &World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) {
+        if self.drying_batches.is_empty() || !tick.is_multiple_of(20) {
+            return;
+        }
+        let overcast =
+            self.climate_enabled && Weather::at(self.seed, tick).kind == WeatherKind::Overcast;
+        for batch in &mut self.drying_batches {
+            let at = batch.position;
+            if batch.ready()
+                || world.block(at) != Some(crate::content::DRYING_RACK)
+                || (overcast && rain_reaches(world, self.seed, tick, at))
+            {
+                continue;
+            }
+            let (_, humidity) = crate::environment::air_conditions(self.seed, tick, at, false);
+            if batch.advance(humidity) {
+                changed.insert(at.split().0);
+            }
+        }
+    }
+
     fn tick_drying_ware(
         &mut self,
         tick: u64,
@@ -2148,6 +2232,10 @@ impl Survival {
 
     pub fn ambient_temperature(&self) -> Option<i16> {
         self.exposure.ambient_temperature()
+    }
+
+    pub fn air_humidity(&self) -> Option<crate::AirHumidity> {
+        self.exposure.humidity
     }
 
     fn disease_resistant(&self) -> bool {
@@ -2818,6 +2906,16 @@ impl Survival {
                 .windows(2)
                 .all(|pair| pair[0].center < pair[1].center)
             && self.drying_ware.iter().all(|ware| ware.valid(world))
+            && self
+                .drying_batches
+                .windows(2)
+                .all(|pair| pair[0].position < pair[1].position)
+            && self.drying_batches.iter().all(|batch| {
+                batch.valid()
+                    && world
+                        .block(batch.position)
+                        .is_none_or(|state| state == crate::content::DRYING_RACK)
+            })
             && self.bench_work.iter().all(|work| {
                 work.valid()
                     && work.position.is_none_or(|at| {
@@ -3907,6 +4005,27 @@ impl Survival {
             .is_some_and(crate::kitchen::is_kitchen)
         {
             return Err("Take down the kitchen table before removing its support");
+        }
+        if offset(block, 1).and_then(|at| world.block(at)) == Some(crate::content::DRYING_RACK) {
+            return Err("Take down the drying rack before removing its support");
+        }
+        if state == crate::content::DRYING_RACK {
+            let batch = self
+                .drying_index(block)
+                .ok()
+                .map(|index| self.drying_batches.remove(index));
+            let mut drops = vec![Stack::new(Item::DryingRack, 1)];
+            drops.extend(batch.map(crate::preservation::DryingBatch::output));
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: block,
+                    state: AIR,
+                }],
+            );
+            self.drop_harvest(block, state, drops);
+            return Ok("Drying rack taken down");
         }
         if let Some(kitchen) = crate::kitchen::Kitchen::from_part(block, state) {
             if !kitchen.intact(world) {
@@ -5003,6 +5122,9 @@ impl Survival {
             );
             return Ok("已抱起胴体");
         }
+        if state == crate::content::DRYING_RACK {
+            return self.use_drying_rack(hit.block, slot, changed);
+        }
         if let Ok(index) = self.campfire_index(hit.block) {
             return self.use_campfire(index, slot, world, changed, sounds);
         }
@@ -5891,7 +6013,7 @@ impl Survival {
             || state == crate::content::CERAMIC_JAR
             || state == crate::content::SIEVE_FRAME
             || held.item == Item::KilnCore
-            || held.item == Item::StoneStove
+            || matches!(held.item, Item::StoneStove | Item::DryingRack)
             || crate::content::waymarker_direction(state).is_some()
             || wood_pile)
             && !offset(position, -1)
@@ -6454,11 +6576,11 @@ impl Survival {
             .map(|kiln| radiant_heat(world, kiln.center, at, kiln.radiant_output()))
             .max()
             .unwrap_or(0);
-        self.exposure.adjust_temperature(
-            air_temperature(self.seed, tick, at, covered(world, at.0)),
-            camp_heat,
-            kiln_heat,
-        );
+        let (temperature, humidity) =
+            crate::environment::air_conditions(self.seed, tick, at, covered(world, at.0));
+        self.exposure
+            .adjust_temperature(temperature, camp_heat, kiln_heat);
+        self.exposure.humidity = Some(humidity);
         let ill = self.statuses.contains_key(&StatusKind::ColdIllness);
         let resistant = self.disease_resistant();
         let extra = if self.exposure.cold {
@@ -7068,6 +7190,7 @@ impl Survival {
             });
         }
         self.tick_drying_ware(tick, world, changed);
+        self.tick_drying_racks(tick, world, changed);
         self.tick_kilns(tick, world, changed);
         self.tick_campfires(tick, world, changed);
         self.tick_charcoal(tick, world, changed);
@@ -7553,6 +7676,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         OUTPUT_BIN => Item::OutputBin,
         WOODEN_BOX => Item::WoodenBox,
         state if crate::content::is_grain_cabinet(state) => Item::GrainCabinet,
+        crate::content::DRYING_RACK => Item::DryingRack,
         state if crate::content::is_advanced_workbench(state) => Item::AdvancedWorkbench,
         state if crate::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
         crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z => Item::ShortAxle,
@@ -9604,6 +9728,52 @@ mod tests {
         lower.position.0[1] -= 1;
         assert_eq!(first.center()[0], lower.center()[0]);
         assert_eq!(first.center()[2], lower.center()[2]);
+    }
+
+    #[test]
+    fn drying_racks_pause_under_rain_and_keep_drying_under_a_roof() {
+        let exposed = BlockPosition([6, 1, 6]);
+        let sheltered = BlockPosition([10, 1, 6]);
+        let tick = WORLD_DAY_TICKS + 200;
+        let mut world = World::new([exposed.split().0]);
+        world
+            .apply(&[
+                BlockEdit {
+                    position: exposed,
+                    state: crate::content::DRYING_RACK,
+                },
+                BlockEdit {
+                    position: sheltered,
+                    state: crate::content::DRYING_RACK,
+                },
+                BlockEdit {
+                    position: BlockPosition([10, 4, 6]),
+                    state: crate::content::STONE,
+                },
+            ])
+            .unwrap();
+        let seed = (0..256)
+            .find(|&seed| {
+                Weather::at(seed, tick).kind == WeatherKind::Overcast
+                    && rain_reaches(&world, seed, tick, exposed)
+            })
+            .expect("spring rain in the test area");
+        let mut mode = Survival::new(seed);
+        mode.enable_climate();
+        mode.drying_batches = [exposed, sheltered]
+            .into_iter()
+            .map(|at| {
+                crate::preservation::DryingBatch::new(at, Stack::new(Item::Carrot, 1)).unwrap()
+            })
+            .collect();
+        let mut changed = BTreeSet::new();
+        mode.tick_drying_racks(tick, &world, &mut changed);
+        assert_eq!(mode.drying_at(exposed).unwrap().progress, 0.0);
+        assert_eq!(mode.drying_at(sheltered).unwrap().progress, 0.01);
+        let clear_tick = tick + WORLD_DAY_TICKS;
+        assert_eq!(Weather::at(seed, clear_tick).kind, WeatherKind::Clear);
+        mode.tick_drying_racks(clear_tick, &world, &mut changed);
+        assert!(mode.drying_at(exposed).unwrap().progress > 0.0);
     }
 
     #[test]

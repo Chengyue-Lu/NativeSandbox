@@ -307,6 +307,29 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             });
         }
     }
+    if state == content::DRYING_RACK {
+        let seed = mode.map(|mode| mode.seed()).unwrap_or(1122);
+        let (_, humidity) = crate::environment::air_conditions(seed, game.tick(), at, false);
+        let rained_on = crate::Weather::at(seed, game.tick()).kind == crate::WeatherKind::Overcast
+            && crate::environment::rain_reaches(game.world(), seed, game.tick(), at);
+        view.text(format!("空气湿度  {}", humidity.label()));
+        if let Some(batch) = mode.and_then(|mode| mode.drying_at(at)) {
+            if batch.ready {
+                view.text("晾晒完成");
+            } else if rained_on {
+                view.text("淋雨暂停");
+            }
+            view.details.push(InspectionDetail::Progress {
+                label: Some("晾晒"),
+                fraction: batch.progress,
+            });
+            if expanded {
+                view.items([Some(batch.item)], false);
+            }
+        } else if expanded {
+            view.text("持可晾晒材料右键挂架");
+        }
+    }
     if crate::kitchen::is_kitchen(state) {
         match crate::kitchen::Kitchen::station(game.world(), hit) {
             Some(crate::CraftingStation::Kitchen(_)) => view.text("右键配餐"),

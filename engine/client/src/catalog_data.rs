@@ -305,6 +305,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::RawCompost, "原肥", "堆肥 灌溉"),
             (Item::WaterMixer, "水力搅拌机", "水轮 混料 搅拌"),
             (Item::FertilizerVat, "肥液木缸", "母液 存液"),
+            (Item::DriedVegetables, "菜干", "风干 晾晒 干蔬菜"),
             (Item::RicePorridge, "米粥", "稻米 米饭"),
             (Item::SoyPorridge, "豆麦粥", "大豆 麦粥"),
             (Item::FruitPlate, "果蔬拼盘", "草莓 胡萝卜"),
@@ -356,6 +357,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::Furnace, "熔炉", "Furnace"),
             (Item::StoneStove, "石灶", "陶锅 煮水 做饭"),
             (Item::KitchenTable, "简易厨台", "备料 配餐 抽屉"),
+            (Item::DryingRack, "晾晒架", "风干 菜干 草料"),
         ],
     },
     Group {

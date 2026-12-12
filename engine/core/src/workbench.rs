@@ -96,7 +96,7 @@ impl CraftingStation {
             Self::SeedBag(_) => item == Item::Seeds,
             Self::KitchenDrawer(_) => crate::kitchen::stores(item),
             Self::GrainCabinet(_) => {
-                item == Item::Seeds
+                matches!(item, Item::Seeds | Item::DriedVegetables)
                     || crate::CropKind::ALL
                         .into_iter()
                         .any(|crop| crop.produce() == item)
@@ -1047,6 +1047,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
     ),
     sample(&[b"r r", b"r r", b"rrr"], Item::Stone, Item::StoneStove, 1),
     sample(&[b"#r#"], Item::FiredBrick, Item::LargeKilnCore, 1),
+    sample(&[b"|&|", b"p p"], Item::Lumber, Item::DryingRack, 1),
     sample(
         &[b"r#r", b"r r", b" r "],
         Item::FiredBrick,

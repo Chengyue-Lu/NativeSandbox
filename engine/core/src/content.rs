@@ -291,8 +291,9 @@ pub const WATER_MIXER: BlockState = COMPOST_BIN + 1;
 pub const WATER_MIXER_WEST: BlockState = WATER_MIXER + 3;
 pub const FERTILIZER_VAT: BlockState = WATER_MIXER_WEST + 1;
 pub const FERTILIZER_VAT_LAST: BlockState = FERTILIZER_VAT + 7;
+pub const DRYING_RACK: BlockState = FERTILIZER_VAT_LAST + 1;
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == FERTILIZER_VAT_LAST);
+const _: () = assert!(LAST_BLOCK == DRYING_RACK);
 
 pub const fn is_stone_stove(state: BlockState) -> bool {
     matches!(state, STONE_STOVE..=STOVE_LAST)
@@ -877,6 +878,7 @@ const NAMES: &[&str] = &[
     "sandbox:fertilizer_vat_xy",
     "sandbox:fertilizer_vat_yz",
     "sandbox:fertilizer_vat_xyz",
+    "sandbox:drying_rack",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1038,7 +1040,7 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
         WOOD_SLAB => [0.0, 0.5],
         STONE_MORTAR => [0.0, 0.625],
         FIELD_HEATER..=FIELD_HEATER_LAST => [0.0, 0.75],
-        SIEVE_FRAME | SIEVE => [0.0, 0.875],
+        SIEVE_FRAME | SIEVE | DRYING_RACK => [0.0, 0.875],
         FEED_TROUGH => [0.0, 7.0 / 16.0],
         WATER_TROUGH => [0.0, 8.0 / 16.0],
         CHICKEN_NEST | CHICKEN_NEST_WITH_EGG => CHICKEN_NEST_BOUNDS.map(|corner| corner[1]),
@@ -1086,6 +1088,10 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
             [15.0 / 16.0, vertical_bounds(state)[1], 13.0 / 16.0],
         ],
         CHICKEN_NEST | CHICKEN_NEST_WITH_EGG => CHICKEN_NEST_BOUNDS,
+        DRYING_RACK => [
+            [1.0 / 16.0, 0.0, 2.0 / 16.0],
+            [15.0 / 16.0, vertical_bounds(state)[1], 14.0 / 16.0],
+        ],
         SIEVE_FRAME | SIEVE => [[0.0625, 0.0, 0.0625], [0.9375, 0.875, 0.9375]],
         PLACED_CUP..=PLACED_MILK_CUP => [
             [4.0 / 16.0, 0.0, 5.0 / 16.0],
@@ -1543,6 +1549,8 @@ items! {
     RawCompost => ("sandbox:raw_compost", Material),
     WaterMixer => ("sandbox:water_mixer", Workstation),
     FertilizerVat => ("sandbox:fertilizer_vat", Container),
+    DryingRack => ("sandbox:drying_rack", Workstation),
+    DriedVegetables => ("sandbox:dried_vegetables", Food),
 }
 
 impl Item {
@@ -1765,6 +1773,8 @@ impl Item {
             Self::RawCompost => "Raw compost",
             Self::WaterMixer => "Water-powered mixer",
             Self::FertilizerVat => "Fertilizer vat",
+            Self::DryingRack => "Drying rack",
+            Self::DriedVegetables => "Dried vegetables",
             Self::StrippedLog => "Peeled oak log",
             Self::StrippedBirchLog => "Peeled birch log",
             Self::CompressedBiscuit => "Compressed biscuit",
@@ -1924,6 +1934,7 @@ impl Item {
             Self::CompostBin => Some(COMPOST_BIN),
             Self::WaterMixer => Some(WATER_MIXER),
             Self::FertilizerVat => Some(FERTILIZER_VAT),
+            Self::DryingRack => Some(DRYING_RACK),
             Self::SieveFrame => Some(SIEVE_FRAME),
             Self::WoodFence => Some(WOOD_FENCE),
             Self::FenceGate => Some(GATE_X),

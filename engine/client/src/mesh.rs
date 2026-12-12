@@ -72,6 +72,7 @@ impl Voxel for Cell {
                 | RIPE_CROP
                 | content::FARM_TABLE
                 | content::STONE_MORTAR
+                | content::DRYING_RACK
                 | content::SIEVE_FRAME
                 | content::SIEVE,
             ) => VoxelVisibility::Empty,
@@ -142,6 +143,7 @@ struct Job {
     crop_stages: BTreeMap<BlockPosition, u8>,
     camp_rack: BTreeMap<BlockPosition, engine_core::CampRackDisplay>,
     cooking_pots: BTreeMap<BlockPosition, engine_core::CampPotDisplay>,
+    drying_contents: BTreeMap<BlockPosition, content::Item>,
     trough_contents: BTreeMap<BlockPosition, TroughContents>,
     mounted_items: Arc<MountedItemMeshes>,
 }
@@ -705,6 +707,11 @@ impl MeshWorker {
                 cooking_pots: survival
                     .into_iter()
                     .flat_map(Survival::cooking_pots)
+                    .filter(|(position, _)| position.split().0 == section)
+                    .collect(),
+                drying_contents: survival
+                    .into_iter()
+                    .flat_map(Survival::drying_contents)
                     .filter(|(position, _)| position.split().0 == section)
                     .collect(),
                 trough_contents: survival
@@ -1305,6 +1312,7 @@ fn add_special_geometry(
                             FIRE | WILD_GRASS
                                 | content::FARM_TABLE
                                 | content::STONE_MORTAR
+                                | content::DRYING_RACK
                                 | content::SIEVE_FRAME
                                 | content::SIEVE
                                 | FERN
@@ -1345,6 +1353,14 @@ fn add_special_geometry(
                                 position: std::array::from_fn(|i| vertex.position[i] + base[i]),
                                 ..*vertex
                             }));
+                        }
+                        content::DRYING_RACK => {
+                            drying_rack_geometry(
+                                vertices,
+                                base,
+                                job.drying_contents.get(&position).copied(),
+                                &job.mounted_items,
+                            );
                         }
                         content::STONE_MORTAR => {
                             vertices.extend(stone_mortar_model().iter().map(|vertex| Vertex {
@@ -3992,6 +4008,7 @@ impl MountedItemMeshes {
         for item in BOARD_FOOD
             .into_iter()
             .chain(engine_core::grill_display_items())
+            .chain(engine_core::preservation::display_items())
             .chain([content::Item::Pebble])
         {
             if models.iter().any(|(entry, _)| *entry == item) {
@@ -4336,6 +4353,47 @@ fn campfire_geometry(
             },
         );
     }
+}
+
+fn drying_rack_geometry(
+    vertices: &mut Vec<Vertex>,
+    base: [f32; 3],
+    item: Option<content::Item>,
+    mounted: &MountedItemMeshes,
+) {
+    static FRAME: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let model = FRAME.get_or_init(|| {
+        bound_model_or_box(
+            content::DRYING_RACK,
+            crate::materials::face_layer(content::DRYING_RACK, 0),
+            [1.0 / 16.0, 0.0, 2.0 / 16.0],
+            [15.0 / 16.0, 14.0 / 16.0, 14.0 / 16.0],
+        )
+    });
+    vertices.extend(model.iter().map(|vertex| Vertex {
+        position: std::array::from_fn(|i| base[i] + vertex.position[i]),
+        ..*vertex
+    }));
+    let Some(item) = item else { return };
+    let mesh = mounted.get(item);
+    if mesh.is_empty() {
+        return;
+    }
+    let [[low_x, low_y, low_z], [high_x, high_y, _]] = mesh_bounds(mesh);
+    let center_x = (low_x + high_x) * 0.5;
+    let center_y = (low_y + high_y) * 0.5;
+    // Published model hang point is [8, 12, 8] and the contents hang underneath the beam.
+    vertices.extend(mesh.iter().map(|vertex| {
+        let [x, y, z] = vertex.position;
+        Vertex {
+            position: [
+                base[0] + 0.5 + (x - center_x) * 0.5,
+                base[1] + 12.0 / 16.0 - (z - low_z) * 0.72,
+                base[2] + 0.5 + (y - center_y),
+            ],
+            ..*vertex
+        }
+    }));
 }
 
 fn camp_rack_geometry(
@@ -5014,6 +5072,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -5064,6 +5123,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -5106,6 +5166,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -5141,6 +5202,7 @@ mod tests {
                 crop_stages: BTreeMap::new(),
                 camp_rack: BTreeMap::new(),
                 cooking_pots: BTreeMap::new(),
+                drying_contents: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
                 section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -5197,6 +5259,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -5285,6 +5348,7 @@ mod tests {
                 crop_stages: BTreeMap::new(),
                 camp_rack: BTreeMap::new(),
                 cooking_pots: BTreeMap::new(),
+                drying_contents: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
                 section,
@@ -5351,6 +5415,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section,
@@ -5424,6 +5489,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section,
@@ -5470,6 +5536,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section,
@@ -5526,6 +5593,7 @@ mod tests {
                 crop_stages: BTreeMap::new(),
                 camp_rack: BTreeMap::new(),
                 cooking_pots: BTreeMap::new(),
+                drying_contents: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
                 section: right,

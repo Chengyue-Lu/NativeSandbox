@@ -7463,6 +7463,144 @@ fn stack_uses_the_registry_id_and_nested_attributes_without_losing_old_data() {
 }
 
 #[test]
+fn drying_rack_keeps_progress_and_gives_one_collectible_batch() {
+    use engine_core::content::{CRAFTING_TABLE, DIRT, DRYING_RACK};
+
+    let at = BlockPosition([8, 1, 8]);
+    let bench = BlockPosition([5, 1, 8]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [8.5, 1.0, 10.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[BlockPosition([8, 4, 8]).split().1.offset()] = DIRT;
+    blocks[bench.split().1.offset()] = CRAFTING_TABLE;
+    fixture.sections.insert(at.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, count) in [
+        (Item::Lumber, 2),
+        (Item::Stick, 2),
+        (Item::GrassCord, 1),
+        (Item::Carrot, 2),
+    ] {
+        assert_eq!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count
+                })],
+            )
+            .outcomes,
+            [Outcome::Control(Ok(item.label()))]
+        );
+    }
+    aim_at(&mut game, bench.0);
+    let station = CraftingStation::Table(bench);
+    let rule = engine_core::guide::entries(true, None)
+        .iter()
+        .find_map(|entry| {
+            entry
+                .gets(Item::DryingRack)
+                .then(|| entry.transfer_for(station))
+                .flatten()
+        })
+        .unwrap();
+    let apply = |game: &mut Game, event, message| {
+        action(
+            game,
+            SurvivalAction::Inventory {
+                station,
+                action: event,
+            },
+            message,
+        );
+    };
+    apply(&mut game, SlotAction::FillRecipe(rule), "");
+    apply(
+        &mut game,
+        SlotAction::Quick(InventorySlot::Result),
+        "Workbench order started",
+    );
+    advance(&mut game, 65);
+    aim_at(&mut game, bench.0);
+    apply(
+        &mut game,
+        SlotAction::Quick(InventorySlot::Result),
+        "Workbench output taken",
+    );
+    aim_at(&mut game, [8, 0, 8]);
+    assert_eq!(game.aim().unwrap().face, [0, 1, 0]);
+    let rack = slot(&game, Item::DryingRack);
+    action(&mut game, SurvivalAction::Place(rack), "Block placed");
+    assert_eq!(game.world().block(at), Some(DRYING_RACK));
+    aim_at(&mut game, at.0);
+    let carrot = slot(&game, Item::Carrot);
+    action(
+        &mut game,
+        SurvivalAction::Load(carrot),
+        "Material hung on drying rack",
+    );
+    action(
+        &mut game,
+        SurvivalAction::Load(carrot),
+        "Use an empty hand to take the material off the rack",
+    );
+    assert_eq!(count(&game, Item::Carrot), 1);
+
+    advance(&mut game, 20 * 31);
+    let progress = |game: &Game| game.survival().unwrap().drying_at(at).unwrap();
+    let before = progress(&game);
+    assert!(before.progress > 0.0 && before.progress < 1.0 && !before.ready);
+    assert_eq!(before.item.item, Item::Carrot);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(progress(&game).progress, before.progress);
+    advance(&mut game, 20 * 75);
+    assert!(progress(&game).ready);
+    assert_eq!(progress(&game).item.item, Item::DriedVegetables);
+    assert_eq!(count(&game, Item::DriedVegetables), 0);
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_dried_food
+            .is_none()
+    );
+    aim_at(&mut game, at.0);
+    let hand = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(Option::is_none)
+        .unwrap();
+    action(
+        &mut game,
+        SurvivalAction::Load(hand),
+        "Dried goods collected",
+    );
+    assert_eq!(count(&game, Item::DriedVegetables), 1);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_dried_food,
+        Some(at)
+    );
+    assert!(game.survival().unwrap().drying_at(at).is_none());
+}
+
+#[test]
 fn t1_kitchen_keeps_two_parts_drawer_and_reserved_meals_through_save() {
     use engine_core::{
         HorizontalFacing,
