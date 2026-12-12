@@ -40,9 +40,14 @@ pub(crate) enum Profile {
     CropPatches,
     MeadowCabbage,
     RiverNetwork,
+    Farmstead,
 }
 
 impl Profile {
+    fn has_river_network(self) -> bool {
+        matches!(self, Self::RiverNetwork | Self::Farmstead)
+    }
+
     fn has_riverbanks(self) -> bool {
         self == Self::Riverbanks || self.has_shaped_riverbeds()
     }
@@ -62,6 +67,7 @@ impl Profile {
                 | Self::CropPatches
                 | Self::MeadowCabbage
                 | Self::RiverNetwork
+                | Self::Farmstead
         )
     }
 
@@ -74,6 +80,7 @@ impl Profile {
                 | Self::CropPatches
                 | Self::MeadowCabbage
                 | Self::RiverNetwork
+                | Self::Farmstead
         )
     }
 
@@ -84,16 +91,18 @@ impl Profile {
     fn has_crop_patches(self) -> bool {
         matches!(
             self,
-            Self::CropPatches | Self::MeadowCabbage | Self::RiverNetwork
+            Self::CropPatches | Self::MeadowCabbage | Self::RiverNetwork | Self::Farmstead
         )
     }
 
     pub(crate) fn bounds(self) -> WorldBounds {
         let (radius, ceiling) = match self {
             Self::First => (2048, 79),
-            Self::Climate | Self::CropPatches | Self::MeadowCabbage | Self::RiverNetwork => {
-                (4096, 191)
-            }
+            Self::Climate
+            | Self::CropPatches
+            | Self::MeadowCabbage
+            | Self::RiverNetwork
+            | Self::Farmstead => (4096, 191),
             _ => (4096, 111),
         };
         WorldBounds::new(
@@ -106,7 +115,11 @@ impl Profile {
     pub(crate) fn surface_sections(self) -> std::ops::RangeInclusive<i32> {
         match self {
             Self::First => 1..=3,
-            Self::Climate | Self::CropPatches | Self::MeadowCabbage | Self::RiverNetwork => 1..=10,
+            Self::Climate
+            | Self::CropPatches
+            | Self::MeadowCabbage
+            | Self::RiverNetwork
+            | Self::Farmstead => 1..=10,
             _ => 1..=5,
         }
     }
@@ -114,7 +127,11 @@ impl Profile {
     pub(crate) fn ceiling_section(self) -> i32 {
         match self {
             Self::First => 4,
-            Self::Climate | Self::CropPatches | Self::MeadowCabbage | Self::RiverNetwork => 11,
+            Self::Climate
+            | Self::CropPatches
+            | Self::MeadowCabbage
+            | Self::RiverNetwork
+            | Self::Farmstead => 11,
             _ => 6,
         }
     }
@@ -377,7 +394,7 @@ fn varied_column(seed: u64, profile: Profile, x: i32, z: i32) -> Column {
         0
     };
     let upland = (lowland * (20 - terrace) + highland_top * terrace) / 20 + mountain_rise;
-    let river = if profile == Profile::RiverNetwork {
+    let river = if profile.has_river_network() {
         river_network::channel(seed, x, z, upland)
     } else {
         strip_river(seed, profile, x, z, upland, terrace)
@@ -1064,7 +1081,32 @@ fn crop_site(seed: u64, profile: Profile, x: i32, z: i32) -> &'static [crate::Cr
         return &[];
     }
     let ground = local.block(local.top);
-    match local.beds.unwrap().biome {
+    let biome = local.beds.unwrap().biome;
+    if profile == Profile::Farmstead {
+        match (biome, ground) {
+            (SurfaceBiome::Meadow, GRASS) => {
+                return if smooth_noise(seed ^ 0xb10a, x, z, 27, 25) >= 12 {
+                    &[Wheat, Wheat, Wheat, Bean, Cabbage, Carrot, Strawberry]
+                } else {
+                    &[Wheat, Wheat, Wheat, Potato, Bean]
+                };
+            }
+            (SurfaceBiome::Riverside, GRASS) if local.top > RIVER_LEVEL => {
+                return if climate_heat(seed, x, z) >= 36 {
+                    &[Wheat, Wheat, Wheat, Soybean, Bean, Cucumber, Watermelon]
+                } else {
+                    &[Wheat, Wheat, Wheat, Soybean, Carrot, Cucumber]
+                };
+            }
+            (SurfaceBiome::ColdForest, GRASS)
+                if forest_density(seed, x, z, SurfaceBiome::ColdForest) < 20 =>
+            {
+                return &[Wheat, Potato, Carrot];
+            }
+            _ => {}
+        }
+    }
+    match biome {
         SurfaceBiome::Meadow if ground == GRASS => {
             if smooth_noise(seed ^ 0xb10a, x, z, 27, 25) >= 12 {
                 if matches!(profile, Profile::MeadowCabbage | Profile::RiverNetwork) {
@@ -1096,6 +1138,8 @@ fn crop_site(seed: u64, profile: Profile, x: i32, z: i32) -> &'static [crate::Cr
                 .any(|[dx, dz]| column(seed, profile, x + dx, z + dz).wet())
             {
                 &[Rice]
+            } else if profile == Profile::Farmstead && ground == GRASS {
+                &[Wheat, Wheat, Soybean, Cabbage]
             } else {
                 &[]
             }

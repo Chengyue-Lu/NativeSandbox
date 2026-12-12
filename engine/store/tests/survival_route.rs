@@ -637,8 +637,8 @@ fn finite_water_reaches_farmland_across_sections_and_drying_resumes_after_drain(
     assert_eq!(moisture(&game, adjacent), 4);
     assert_eq!(moisture(&game, diagonal_four), 1);
     advance(&mut game, 2_400);
-    assert_eq!(moisture(&game, adjacent), 7);
-    assert_eq!(moisture(&game, diagonal_four), 7);
+    assert_eq!(moisture(&game, adjacent), 4);
+    assert_eq!(moisture(&game, diagonal_four), 1);
     assert_eq!(moisture(&game, fifth), 0);
     assert_eq!(moisture(&game, above), 0);
     assert_eq!(game.world().terrain_block(water), Some(AIR));
@@ -657,20 +657,20 @@ fn finite_water_reaches_farmland_across_sections_and_drying_resumes_after_drain(
         restored.world().finite_water().unwrap().balance().collected,
         dose
     );
-    assert_eq!(moisture(&restored, adjacent), 7);
+    assert_eq!(moisture(&restored, adjacent), 4);
     for _ in 0..WORLD_DAY_TICKS / 24 {
         restored.step(Motion::default(), &[]);
     }
-    assert_eq!(moisture(&restored, adjacent), 6);
-    assert_eq!(moisture(&restored, diagonal_four), 6);
+    assert_eq!(moisture(&restored, adjacent), 3);
+    assert_eq!(moisture(&restored, diagonal_four), 0);
     let wet = restored.step(Motion::default(), &[outlet(false), feed(1)]);
     assert_eq!(wet.water_presence_changed, [water]);
-    assert_eq!(moisture(&restored, adjacent), 6);
-    assert_eq!(moisture(&restored, diagonal_four), 6);
+    assert_eq!(moisture(&restored, adjacent), 3);
+    assert_eq!(moisture(&restored, diagonal_four), 0);
     restored.step(Motion::default(), &[feed(0)]);
     advance(&mut restored, 400);
-    assert_eq!(moisture(&restored, adjacent), 7);
-    assert_eq!(moisture(&restored, diagonal_four), 7);
+    assert_eq!(moisture(&restored, adjacent), 4);
+    assert_eq!(moisture(&restored, diagonal_four), 1);
 }
 
 #[test]
@@ -818,7 +818,7 @@ fn finite_lava_cooling_notifies_farmland_after_a_water_cell_is_replaced() {
     assert_eq!(moisture(&game), Some(0));
     game.step(Motion::default(), &[feed(0)]);
     advance(&mut game, 700);
-    assert_eq!(moisture(&game), Some(7));
+    assert_eq!(moisture(&game), Some(4));
     let pour = Action::Control(ControlAction::PourFiniteLava {
         position: lava,
         units: MIN_COOLING_LAVA,
@@ -850,7 +850,7 @@ fn finite_lava_cooling_notifies_farmland_after_a_water_cell_is_replaced() {
     for _ in 0..WORLD_DAY_TICKS / 24 {
         game.step(Motion::default(), &[]);
     }
-    assert_eq!(moisture(&game), Some(6));
+    assert_eq!(moisture(&game), Some(3));
 }
 
 #[test]
@@ -3733,6 +3733,106 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
 }
 
 #[test]
+fn stone_age_waters_wheat_by_hand_and_reopens_a_short_sleep_without_losing_growth() {
+    use engine_core::{
+        SleepHours, TICK_INTERVAL,
+        content::{DIRT, SPRING, STRAW_BED, farmland_moisture},
+    };
+
+    let soil = BlockPosition([7, 1, 7]);
+    let plant = BlockPosition([7, 2, 7]);
+    let bed = BlockPosition([10, 1, 10]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [8.5, 1.0, 10.5];
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    for (at, state) in [
+        (soil, DIRT),
+        (BlockPosition([6, 1, 7]), SPRING),
+        (bed, STRAW_BED),
+        (BlockPosition([10, 1, 9]), STRAW_BED + 1),
+    ] {
+        blocks[at.split().1.offset()] = state;
+    }
+    fixture.sections.insert(soil.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    for item in [Item::Hoe, Item::Seeds, Item::WaterCup] {
+        assert!(matches!(
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item,
+                    count: 1
+                })]
+            )
+            .outcomes
+            .as_slice(),
+            [Outcome::Control(Ok(_))]
+        ));
+    }
+
+    aim_at(&mut game, soil.0);
+    let hoe = slot(&game, Item::Hoe);
+    action(&mut game, SurvivalAction::Till(hoe), "Soil tilled");
+    let seeds = slot(&game, Item::Seeds);
+    action(&mut game, SurvivalAction::Sow(seeds), "Seeds planted");
+    advance(&mut game, 1200);
+    let moisture = |game: &Game| farmland_moisture(game.world().block(soil).unwrap()).unwrap();
+    let growth = |game: &Game| game.survival().unwrap().crop_growth_at(plant).unwrap();
+    assert_eq!(moisture(&game), 4);
+    assert!(growth(&game) > 0.3 && growth(&game) < 0.4);
+
+    aim_at(&mut game, plant.0);
+    let cup = slot(&game, Item::WaterCup);
+    action(&mut game, SurvivalAction::Load(cup), "已浇湿耕地");
+    assert_eq!(moisture(&game), 6);
+    assert_eq!(count(&game, Item::WaterCup), 0);
+    assert_eq!(count(&game, Item::Cup), 1);
+
+    let mut in_front_of_bed = game.snapshot();
+    in_front_of_bed.player.feet = [10.5, 1.0, 13.5];
+    in_front_of_bed.player.yaw = 0.0;
+    in_front_of_bed.player.pitch = -0.44;
+    in_front_of_bed.player.vertical_speed = 0.0;
+    in_front_of_bed.player.horizontal_motion = [0.0; 2];
+    game = Game::restore(in_front_of_bed).unwrap();
+    assert_eq!(game.aim().map(|hit| hit.block), Some(bed));
+    action(
+        &mut game,
+        SurvivalAction::Sleep(SleepHours::Two),
+        "Resting in the straw bed",
+    );
+    advance(&mut game, 349);
+    assert_eq!(game.tick_interval(), TICK_INTERVAL / 10);
+    let before = game.snapshot();
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let mut reopened = store.load().unwrap().unwrap();
+    assert_eq!(reopened.snapshot(), before);
+    let wake = reopened
+        .survival()
+        .unwrap()
+        .sleep_session()
+        .unwrap()
+        .wake_at;
+    let remaining = (wake - reopened.tick()) as u16;
+    advance(&mut reopened, remaining);
+    assert!(reopened.survival().unwrap().sleep_session().is_none());
+    assert_eq!(reopened.world().block(plant), Some(RIPE_CROP));
+    assert_eq!(moisture(&reopened), 4);
+    gather(&mut reopened, plant.0, RIPE_CROP, Item::Wheat, None);
+    assert_eq!(count(&reopened, Item::Wheat), 1);
+    collect_ground(&mut reopened, plant.0, Item::Seeds, 0);
+    assert_eq!(count(&reopened, Item::Seeds), 2);
+}
+
+#[test]
 fn stone_age_short_sleep_resumes_after_sqlite_and_advances_placed_clay() {
     use engine_core::{
         Player, SleepHours, StatusKind, TICK_INTERVAL,
@@ -4490,6 +4590,52 @@ fn craft(game: &mut Game, item: Item) {
 }
 
 #[test]
+fn old_crop_fraction_keeps_its_exact_age_and_stage_on_reopen() {
+    use engine_core::{
+        SectionPosition,
+        content::{DIRT, YOUNG_CROP},
+    };
+    use serde_json::json;
+    let mut fixture = Game::survival_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.survival = Some(engine_core::Survival::new(1122));
+    fixture.sections.clear();
+    fixture.player.feet = [4.5, 1.0, 4.5];
+    let page = SectionPosition::new([0, 0, 0]).unwrap();
+    let at = BlockPosition([4, 2, 6]);
+    let soil = BlockPosition([4, 1, 6]);
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[soil.split().1.offset()] = FARMLAND;
+    blocks[at.split().1.offset()] = YOUNG_CROP;
+    fixture.sections.insert(page, blocks);
+
+    let mut mode = serde_json::to_value(fixture.survival.take().unwrap()).unwrap();
+    mode["crops"] = json!([{
+        "position": at,
+        "age": 312,
+        "growth_remainder": 4,
+        "growth_half": true
+    }]);
+    fixture.survival = Some(serde_json::from_value(mode).unwrap());
+    let game = Game::restore(fixture).unwrap();
+    assert_eq!(game.world().block(at), Some(YOUNG_CROP));
+    let snapshot = game.snapshot();
+    let mode = serde_json::to_value(snapshot.survival.as_ref().unwrap()).unwrap();
+    assert_eq!(mode["crops"][0]["growth_fraction"], json!(900));
+    assert_eq!(mode["crops"][0]["age"], json!(312));
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let loaded = store.load().unwrap().unwrap();
+    assert_eq!(loaded.snapshot(), snapshot);
+}
+
+#[test]
 fn seeded_world_starter_bag_to_iron_and_a_crop_with_sqlite_reopen() {
     let seed = 1122;
     let mut game = Game::survival_world(seed);
@@ -4598,9 +4744,8 @@ fn seeded_world_starter_bag_to_iron_and_a_crop_with_sqlite_reopen() {
     WorldStore::open(&file.0).unwrap().save(&game).unwrap();
     let mut restored = WorldStore::open(&file.0).unwrap().load().unwrap().unwrap();
     assert_eq!(before, restored.snapshot());
-    for _ in 0..1065 {
-        restored.step(Motion::default(), &[]);
-    }
+    // A dry wheat plot reaches the 150-second wet baseline at one quarter of the rate.
+    advance(&mut restored, 11_998);
     assert_eq!(
         restored.world().block(BlockPosition([1, 5, 8])),
         Some(engine_core::content::YOUNG_CROP)

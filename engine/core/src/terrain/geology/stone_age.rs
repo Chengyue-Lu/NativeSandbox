@@ -29,7 +29,7 @@ pub(crate) fn stone_age_spawn(seed: u64, profile: Profile) -> Player {
     let Some((site, bank)) = camp else {
         return original;
     };
-    let ([x, z], bank) = if profile == Profile::RiverNetwork {
+    let ([x, z], bank) = if profile.has_river_network() {
         survey.camp_near_leather(site).unwrap_or((site, bank))
     } else {
         (site, bank)
@@ -83,7 +83,7 @@ impl Survey {
 
     fn find_camp(&mut self, [x, z]: [i32; 2]) -> Option<([i32; 2], [i32; 2])> {
         // Test the closest promising shelf first. The coarse search only proposes start cells.
-        let network = self.profile == Profile::RiverNetwork;
+        let network = self.profile.has_river_network();
         let spacing = if network { 8 } else { 16 };
         let per_region = if network { 5 } else { 3 };
         let mut candidates = Vec::new();
@@ -190,8 +190,7 @@ impl Survey {
             let ground = self.block(at, y);
             let surface = self.block(at, y + 1);
             fibers += usize::from(matches!(surface, WILD_GRASS | FERN));
-            sand |=
-                ground == SAND || (self.profile == Profile::RiverNetwork && ground == COARSE_DIRT);
+            sand |= ground == SAND || (self.profile.has_river_network() && ground == COARSE_DIRT);
             pebbles += if ground == GRAVEL {
                 5
             } else if ground == SAND {
@@ -245,7 +244,7 @@ impl Survey {
                 && pebbles >= 60
                 && sand
                 && edible
-                && (seeds || self.profile == Profile::RiverNetwork)
+                && (seeds || self.profile.has_river_network())
                 && soil
                 && bank.is_some()
             {
@@ -296,6 +295,40 @@ mod tests {
             }
         }
         assert!(unsupplied.is_empty(), "unsupplied openings: {unsupplied:?}");
+    }
+
+    #[test]
+    fn farmstead_openings_reach_a_wild_wheat_patch_on_dry_land() {
+        let profile = Profile::Farmstead;
+        let mut distances = Vec::new();
+        for seed in (0..=16).chain([20, 42, 1122, 8675309]) {
+            let player = stone_age_spawn(seed, profile);
+            let [x, _, z] = player.feet.map(|coord| coord.floor() as i32);
+            let mut survey = Survey::new(seed, profile);
+            let height = survey.column([x, z]).top;
+            let mut visited = HashSet::from([[x, z]]);
+            let mut queue = VecDeque::from([([x, z], height, 0)]);
+            let mut wheat = None;
+            while let Some((at, y, distance)) = queue.pop_front() {
+                if survey.block(at, y + 1) == CropKind::Wheat.blocks()[0] {
+                    wheat = Some(distance);
+                    break;
+                }
+                for next in neighbors(at) {
+                    let next_y = survey.column(next).top;
+                    if distance < WALK_LIMIT
+                        && y.abs_diff(next_y) <= 1
+                        && visited.insert(next)
+                        && survey.walkable(next, next_y)
+                    {
+                        queue.push_back((next, next_y, distance + 1));
+                    }
+                }
+            }
+            distances.push((seed, wheat));
+        }
+        eprintln!("path lengths to wheat: {distances:?}");
+        assert!(distances.iter().all(|(_, wheat)| wheat.is_some()));
     }
 
     #[test]

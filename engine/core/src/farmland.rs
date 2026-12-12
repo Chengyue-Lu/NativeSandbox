@@ -15,13 +15,25 @@ use crate::{
 
 const HOUR: u64 = WORLD_DAY_TICKS / 24;
 const WET_STEP_TICKS: u64 = 100;
-const WATER_REACH: i32 = 4;
+const PASSIVE_WATER_TARGETS: [u8; 4] = [4, 2, 1, 1];
+const WATER_REACH: i32 = PASSIVE_WATER_TARGETS.len() as i32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum NearbyWater {
-    AtDistance(u64),
-    Dry,
-    Unknown,
+struct NearbyWater {
+    distance: Option<usize>,
+    uncertain: bool,
+}
+
+impl NearbyWater {
+    fn target(self) -> (u8, u64) {
+        match self.distance {
+            Some(distance) => (
+                PASSIVE_WATER_TARGETS[distance - 1],
+                distance as u64 * WET_STEP_TICKS,
+            ),
+            None => (0, WET_STEP_TICKS),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -69,6 +81,18 @@ impl Farmland {
             }
         }
         self.sprinklers.clone_from(coverage);
+    }
+
+    pub(crate) fn hand_water(&mut self, position: BlockPosition, tick: u64) {
+        if let Ok(index) = self
+            .plots
+            .binary_search_by_key(&position, |plot| plot.position)
+        {
+            let plot = &mut self.plots[index];
+            plot.next_check = 0;
+            plot.last_dry_sample = Some(tick);
+            plot.dry_since = None;
+        }
     }
 
     pub(crate) fn notice_water_presence(&mut self, changed: &[BlockPosition]) {
@@ -185,75 +209,67 @@ impl Farmland {
                 ) == WeatherKind::Rain
                     && exposed(world, Some(terrain), plot.position, &mut rain_pages)
             });
-            let wet_interval = match water {
-                _ if rain || self.sprinklers.contains(&plot.position) => Some(WET_STEP_TICKS),
-                NearbyWater::AtDistance(distance) => Some(distance * WET_STEP_TICKS),
-                NearbyWater::Dry | NearbyWater::Unknown => None,
+            let irrigated = self.sprinklers.contains(&plot.position);
+            let (target, interval) = if rain || irrigated {
+                (7, WET_STEP_TICKS)
+            } else {
+                water.target()
             };
-            let next = if let Some(interval) = wet_interval {
+            let can_dry = !water.uncertain && !rain && !irrigated;
+            let mut new_level = level;
+            if level < target {
                 plot.last_dry_sample = None;
-                plot.dry_since = None;
-                let mut new_level = level;
-                if level < 7 {
-                    let sample = plot.last_wet_sample.get_or_insert(tick);
-                    if tick.saturating_sub(*sample) >= interval {
-                        *sample = tick;
-                        new_level += 1;
-                    }
-                    if new_level < 7 {
-                        plot.next_check = sample.saturating_add(interval);
-                    }
+                let sample = plot.last_wet_sample.get_or_insert(tick);
+                if tick.saturating_sub(*sample) >= interval {
+                    *sample = tick;
+                    new_level += 1;
                 }
-                if new_level == 7 {
+                if new_level < target {
+                    plot.next_check = plot.next_check.min(sample.saturating_add(interval));
+                } else {
                     plot.last_wet_sample = None;
                 }
-                let fallow = plot
-                    .position
-                    .checked_offset([0, 1, 0])
-                    .and_then(|at| world.block(at))
-                    == Some(crate::AIR);
-                let still_degraded = degraded
-                    && if fallow {
-                        let since = *plot.wet_fallow_since.get_or_insert(tick);
-                        let recovered_at = since.saturating_add(WORLD_DAY_TICKS);
-                        if tick < recovered_at {
-                            plot.next_check = plot.next_check.min(recovered_at);
-                        }
-                        tick < recovered_at
-                    } else {
-                        plot.wet_fallow_since = None;
-                        true
-                    };
-                if !still_degraded {
-                    plot.wet_fallow_since = None;
-                }
-                farmland_state(new_level, still_degraded)
-            } else if water == NearbyWater::Unknown {
-                plot.last_wet_sample = None;
-                plot.last_dry_sample = None;
-                plot.dry_since = None;
-                plot.wet_fallow_since = None;
-                continue;
             } else {
                 plot.last_wet_sample = None;
-                plot.wet_fallow_since = None;
-                let sample = plot.last_dry_sample.get_or_insert(tick);
-                let new_level = if tick.saturating_sub(*sample) >= HOUR {
-                    *sample = tick;
-                    level.saturating_sub(1)
+                if level > target && can_dry {
+                    let sample = plot.last_dry_sample.get_or_insert(tick);
+                    if tick.saturating_sub(*sample) >= HOUR {
+                        *sample = tick;
+                        new_level -= 1;
+                    }
+                    plot.next_check = plot.next_check.min(sample.saturating_add(HOUR));
                 } else {
-                    plot.next_check = sample.saturating_add(HOUR);
-                    level
-                };
-                let became_degraded = if !degraded && new_level == 0 {
-                    let dry = *plot.dry_since.get_or_insert(tick);
-                    tick.saturating_sub(dry) >= WORLD_DAY_TICKS / 2
+                    plot.last_dry_sample = None;
+                }
+            }
+
+            let next_degraded = if !degraded && new_level == 0 && target == 0 && can_dry {
+                let dry = *plot.dry_since.get_or_insert(tick);
+                tick.saturating_sub(dry) >= WORLD_DAY_TICKS / 2
+            } else {
+                plot.dry_since = None;
+                let fallow = degraded
+                    && target > 0
+                    && plot
+                        .position
+                        .checked_offset([0, 1, 0])
+                        .and_then(|at| world.block(at))
+                        == Some(crate::AIR);
+                if fallow {
+                    let since = *plot.wet_fallow_since.get_or_insert(tick);
+                    let recovered_at = since.saturating_add(WORLD_DAY_TICKS);
+                    if tick < recovered_at {
+                        plot.next_check = plot.next_check.min(recovered_at);
+                    } else {
+                        plot.wet_fallow_since = None;
+                    }
+                    tick < recovered_at
                 } else {
-                    plot.dry_since = None;
-                    false
-                };
-                farmland_state(new_level, degraded || became_degraded)
+                    plot.wet_fallow_since = None;
+                    degraded
+                }
             };
+            let next = farmland_state(new_level, next_degraded);
             if next != state {
                 edits.push(BlockEdit {
                     position: plot.position,
@@ -287,18 +303,71 @@ mod tests {
         for offset in [[5, 0, 0], [0, 1, 1], [0, -1, 1]] {
             edit(&mut world, plot.checked_offset(offset).unwrap(), SPRING);
         }
-        assert_eq!(water_nearby(&world, plot), NearbyWater::Dry);
+        assert_eq!(
+            water_nearby(&world, plot),
+            NearbyWater {
+                distance: None,
+                uncertain: false
+            }
+        );
         edit(&mut world, plot.checked_offset([5, 0, 0]).unwrap(), AIR);
         assert_eq!(
             water_nearby(&world, BlockPosition([15, 7, 7])),
-            NearbyWater::Unknown
+            NearbyWater {
+                distance: None,
+                uncertain: true
+            }
         );
         edit(&mut world, plot.checked_offset([4, 0, 4]).unwrap(), SPRING);
-        assert_eq!(water_nearby(&world, plot), NearbyWater::AtDistance(4));
+        assert_eq!(
+            water_nearby(&world, plot),
+            NearbyWater {
+                distance: Some(4),
+                uncertain: false
+            }
+        );
         assert_eq!(
             water_nearby(&world, BlockPosition([15, 7, 7])),
-            NearbyWater::AtDistance(4)
+            NearbyWater {
+                distance: Some(4),
+                uncertain: true
+            }
         );
+    }
+
+    #[test]
+    fn distance_caps_passive_water_and_sprinklers_top_up_without_instant_drying() {
+        let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        let source = BlockPosition([7, 7, 7]);
+        let plots: [BlockPosition; 5] =
+            std::array::from_fn(|index| source.checked_offset([index as i32 + 1, 0, 0]).unwrap());
+        edit(&mut world, source, SPRING);
+        for at in plots {
+            edit(&mut world, at, FARMLAND);
+        }
+        let mut soil = Farmland::default();
+        soil.restore(&BTreeSet::from(plots)).unwrap();
+        let advance = |soil: &mut Farmland, world: &mut World<DenseSection>, ticks| {
+            for tick in ticks {
+                let wetness = soil.tick(world, tick, 0, None);
+                world.apply(&wetness).unwrap();
+            }
+        };
+        let levels = |world: &World<DenseSection>| {
+            plots.map(|at| farmland_moisture(world.block(at).unwrap()).unwrap())
+        };
+        advance(&mut soil, &mut world, 0..WET_STEP_TICKS);
+        assert_eq!(levels(&world), [0; 5]);
+        advance(&mut soil, &mut world, WET_STEP_TICKS..800);
+        assert_eq!(levels(&world), [4, 2, 1, 1, 0]);
+        soil.update_sprinklers(&BTreeSet::from([plots[2]]));
+        advance(&mut soil, &mut world, 800..1401);
+        assert_eq!(levels(&world), [4, 2, 7, 1, 0]);
+        soil.update_sprinklers(&BTreeSet::new());
+        advance(&mut soil, &mut world, 1401..1401 + HOUR);
+        assert_eq!(levels(&world), [4, 2, 7, 1, 0]);
+        advance(&mut soil, &mut world, 1401 + HOUR..1402 + 7 * HOUR);
+        assert_eq!(levels(&world), [4, 2, 1, 1, 0]);
     }
 
     #[test]
@@ -338,7 +407,7 @@ mod tests {
         let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
         let plot = BlockPosition([7, 7, 7]);
         let plant = plot.checked_offset([0, 1, 0]).unwrap();
-        let channel = plot.checked_offset([4, 0, 4]).unwrap();
+        let channel = plot.checked_offset([1, 0, 0]).unwrap();
         edit(&mut world, plot, FARMLAND);
         let mut soil = Farmland::default();
         soil.restore(&BTreeSet::from([plot])).unwrap();
@@ -355,26 +424,26 @@ mod tests {
         alter(&mut soil, &mut world, channel, SPRING);
         alter(&mut soil, &mut world, plant, CROP);
         assert_eq!(step(&mut soil, &mut world, 0), FARMLAND);
-        for level in 1..=7 {
+        for level in 1..=4 {
             assert_eq!(
-                step(&mut soil, &mut world, u64::from(level) * 4 * WET_STEP_TICKS),
+                step(&mut soil, &mut world, u64::from(level) * WET_STEP_TICKS),
                 farmland_state(level, false)
             );
         }
         assert_eq!(world.block(channel), Some(SPRING));
         alter(&mut soil, &mut world, channel, AIR);
-        let drained_at = 7 * 4 * WET_STEP_TICKS + 1;
+        let drained_at = 4 * WET_STEP_TICKS + 1;
         assert_eq!(
             step(&mut soil, &mut world, drained_at),
-            farmland_state(7, false)
+            farmland_state(4, false)
         );
-        for hour in 1..19 {
+        for hour in 1..16 {
             assert_eq!(
                 step(&mut soil, &mut world, drained_at + hour * HOUR),
-                farmland_state(7_u8.saturating_sub(hour as u8), false)
+                farmland_state(4_u8.saturating_sub(hour as u8), false)
             );
         }
-        let degraded = drained_at + 19 * HOUR;
+        let degraded = drained_at + 16 * HOUR;
         assert_eq!(
             step(&mut soil, &mut world, degraded),
             farmland_state(0, true)
@@ -385,12 +454,12 @@ mod tests {
             step(&mut soil, &mut world, rewetted_at),
             farmland_state(0, true)
         );
-        for level in 1..=7 {
+        for level in 1..=4 {
             assert_eq!(
                 step(
                     &mut soil,
                     &mut world,
-                    rewetted_at + u64::from(level) * 4 * WET_STEP_TICKS
+                    rewetted_at + u64::from(level) * WET_STEP_TICKS
                 ),
                 farmland_state(level, true)
             );
@@ -398,25 +467,26 @@ mod tests {
         let still_planted = rewetted_at + WORLD_DAY_TICKS;
         assert_eq!(
             step(&mut soil, &mut world, still_planted),
-            farmland_state(7, true)
+            farmland_state(4, true)
         );
         alter(&mut soil, &mut world, plant, AIR);
         let empty = still_planted + 1;
-        assert_eq!(step(&mut soil, &mut world, empty), farmland_state(7, true));
+        assert_eq!(step(&mut soil, &mut world, empty), farmland_state(4, true));
         assert_eq!(
             step(&mut soil, &mut world, empty + WORLD_DAY_TICKS - HOUR),
-            farmland_state(7, true)
+            farmland_state(4, true)
         );
         assert_eq!(
             step(&mut soil, &mut world, empty + WORLD_DAY_TICKS),
-            farmland_state(7, false)
+            farmland_state(4, false)
         );
     }
 }
 
 fn water_nearby(world: &World<DenseSection>, position: BlockPosition) -> NearbyWater {
-    let mut known = true;
+    let mut uncertain = false;
     for distance in 1..=WATER_REACH {
+        let mut ring_unknown = false;
         for dx in -distance..=distance {
             for dz in -distance..=distance {
                 if dx.abs().max(dz.abs()) != distance {
@@ -426,17 +496,23 @@ fn water_nearby(world: &World<DenseSection>, position: BlockPosition) -> NearbyW
                     continue;
                 };
                 match world.water_presence(at) {
-                    Some(true) => return NearbyWater::AtDistance(distance as u64),
-                    None => known = false,
+                    Some(true) => {
+                        return NearbyWater {
+                            distance: Some(distance as usize),
+                            uncertain,
+                        };
+                    }
+                    None => ring_unknown = true,
                     Some(false) => {}
                 }
             }
         }
+        // An unloaded cell in the same ring cannot yield a higher cap than known water.
+        uncertain |= ring_unknown;
     }
-    if known {
-        NearbyWater::Dry
-    } else {
-        NearbyWater::Unknown
+    NearbyWater {
+        distance: None,
+        uncertain,
     }
 }
 

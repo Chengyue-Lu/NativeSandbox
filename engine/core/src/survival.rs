@@ -24,9 +24,9 @@ use crate::{
         Inventory, Item, LAVA_SOURCE, LOG, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS, SAND,
         SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SNOW, SPRING, STONE,
         STRIPPED_BIRCH_LOG, STRIPPED_LOG, Stack, TUFF, WILD_GRASS, WOODEN_BOX, WoodSpecies,
-        catalog_items, farmland_moisture, is_degraded_farmland, is_farmland, is_flow, is_flower,
-        is_leaves, is_sapling, is_signal_wire, is_solid, plantable_soil, recipe_by_id,
-        replaceable_vegetation,
+        catalog_items, farmland_moisture, farmland_state, is_degraded_farmland, is_farmland,
+        is_flow, is_flower, is_leaves, is_sapling, is_signal_wire, is_solid, plantable_soil,
+        recipe_by_id, replaceable_vegetation,
     },
     crop::{CropKind, is_cultivated_crop, is_ripe_crop},
     environment::{Exposure, air_temperature, covered, radiant_heat, rain_reaches},
@@ -210,10 +210,8 @@ struct GrassRegrowth {
 struct Crop {
     position: BlockPosition,
     age: u16,
-    #[serde(default, skip_serializing_if = "zero_progress")]
-    growth_remainder: u8,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    growth_half: bool,
+    #[serde(flatten)]
+    growth_fraction: CropFraction,
     #[serde(default)]
     line: SeedLine,
     #[serde(default)]
@@ -229,7 +227,40 @@ struct Sapling {
     legacy_age: Option<u64>,
 }
 
-fn zero_progress(value: &u8) -> bool {
+const GROWTH_SCALE: u16 = 1_000;
+const HAND_WATER_LEVELS: u8 = 2;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(from = "SavedCropFraction")]
+struct CropFraction {
+    #[serde(skip_serializing_if = "zero_growth_fraction")]
+    growth_fraction: u16,
+}
+
+#[derive(Deserialize)]
+struct SavedCropFraction {
+    #[serde(default)]
+    growth_fraction: Option<u16>,
+    #[serde(default)]
+    growth_remainder: u8,
+    #[serde(default)]
+    growth_half: bool,
+}
+
+impl From<SavedCropFraction> for CropFraction {
+    fn from(saved: SavedCropFraction) -> Self {
+        // Older saves use fifths and a half-fifth. Keep the original stored age intact.
+        let fraction = saved.growth_fraction.unwrap_or_else(|| {
+            (u16::from(saved.growth_remainder) * 2 + u16::from(saved.growth_half))
+                * (GROWTH_SCALE / 10)
+        });
+        Self {
+            growth_fraction: fraction,
+        }
+    }
+}
+
+fn zero_growth_fraction(value: &u16) -> bool {
     *value == 0
 }
 
@@ -244,6 +275,17 @@ impl Sapling {
 }
 
 impl Crop {
+    fn advance_growth(&mut self, rate: u16) {
+        let progress = self.growth_fraction.growth_fraction + rate;
+        let mature = self.line.crop.grow_ticks();
+        self.age = (self.age + progress / GROWTH_SCALE).min(mature);
+        self.growth_fraction.growth_fraction = if self.age == mature {
+            0
+        } else {
+            progress % GROWTH_SCALE
+        };
+    }
+
     fn visual_stage(&self) -> u8 {
         (u32::from(self.age) * 8 / u32::from(self.line.crop.grow_ticks())).min(7) as u8
     }
@@ -2291,6 +2333,12 @@ impl Survival {
         }
     }
 
+    /// Apply the current set of plots reached by engineering water outlets.
+    /// Coverage is transient and can be recalculated from the pipe network after loading.
+    pub fn update_sprinkler_coverage(&mut self, coverage: &BTreeSet<BlockPosition>) {
+        self.rules.farmland.update_sprinklers(coverage);
+    }
+
     pub fn crop_growth_at(&self, at: BlockPosition) -> Option<f32> {
         self.crops
             .iter()
@@ -2530,7 +2578,7 @@ impl Survival {
                 .all(|f| world.block(f.position) == Some(f.block_state()) && f.valid())
             && self.crops.iter().all(|crop| {
                 crop.age <= crop.line.crop.grow_ticks()
-                    && crop.growth_remainder < 5
+                    && crop.growth_fraction.growth_fraction < GROWTH_SCALE
                     && crop.line.valid()
                     && crop.planted_at <= tick
                     && world.block(crop.position) == Some(crop.state())
@@ -3980,6 +4028,20 @@ impl Survival {
         }
     }
 
+    fn watering_target(
+        &self,
+        block: BlockPosition,
+        world: &World<DenseSection>,
+    ) -> Option<BlockPosition> {
+        let state = world.block(block)?;
+        let at = if is_cultivated_crop(state) {
+            offset(block, -1)?
+        } else {
+            block
+        };
+        world.block(at).is_some_and(is_farmland).then_some(at)
+    }
+
     fn interact(
         &mut self,
         slot: HeldSlot,
@@ -3989,6 +4051,32 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
+        if self.crafting.is_stone_age()
+            && self
+                .held(slot)
+                .is_some_and(|stack| stack.item == Item::WaterCup)
+            && let Some(soil) = self.watering_target(hit.block, world)
+        {
+            let state = world.block(soil).expect("watering target is loaded");
+            let moisture = farmland_moisture(state).expect("watering target is farmland");
+            if moisture == 7 {
+                return Err("耕地已湿透");
+            }
+            self.replace_held(slot, Stack::new(Item::Cup, 1))?;
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: soil,
+                    state: farmland_state(
+                        (moisture + HAND_WATER_LEVELS).min(7),
+                        is_degraded_farmland(state),
+                    ),
+                }],
+            );
+            self.rules.farmland.hand_water(soil, tick);
+            return Ok("已浇湿耕地");
+        }
         let state = world.block(hit.block).ok_or("No target within reach")?;
         if let Some(next) = crate::farmstead::irrigation::toggled_valve(state) {
             self.rules.apply(
@@ -5079,8 +5167,7 @@ impl Survival {
         let crop = Crop {
             position,
             age: 0,
-            growth_remainder: 0,
-            growth_half: false,
+            growth_fraction: CropFraction::default(),
             line,
             planted_at: tick,
         };
@@ -5949,31 +6036,13 @@ impl Survival {
             {
                 continue;
             }
-            // Wheat grows on three of every four ticks without changing saved growth stages.
-            if crop.line.crop == CropKind::Wheat
-                && tick.saturating_sub(crop.planted_at).is_multiple_of(4)
-            {
-                continue;
-            }
             let before = crop.state();
             let visual_before = crop.visual_stage();
             let moisture = soil
                 .and_then(|at| world.block(at))
                 .and_then(farmland_moisture)
                 .unwrap_or(0);
-            let rate = match moisture {
-                _ if crop.line.crop == CropKind::Rice => 5,
-                0 => 3,
-                1..=3 => 4,
-                _ => 5,
-            };
-            // Saved remainders are in fifths; winter can also leave a half unit.
-            let progress = u16::from(crop.growth_remainder) * 2
-                + u16::from(crop.growth_half)
-                + rate * if winter { 1 } else { 2 };
-            crop.age = (crop.age + progress / 10).min(crop.line.crop.grow_ticks());
-            crop.growth_remainder = (progress % 10 / 2) as u8;
-            crop.growth_half = progress % 2 != 0;
+            crop.advance_growth(crop.line.crop.growth_rate(moisture, winter));
             if before != crop.state() {
                 self.rules.apply(
                     world,
@@ -6552,6 +6621,16 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         TimedHandwork::recipe(STRIPPED_LOG, Item::CrudeStoneTool).expect("workbench handwork");
     carve.ticks = Some(ticks);
     carve.note = "用工具对准去皮木段并按住右键，在原地雕成工作台。";
+    guide(
+        Processing,
+        "Water a field by hand",
+        SURVIVAL,
+        vec![
+            Part::one(Input, Item::WaterCup, 1),
+            Part::one(Product, Item::Cup, 1),
+        ],
+        "持一杯生水对耕地或已播的作物右键，湿度补两级并退空杯。湿透后不再耗水；离开供水后逐级回落。",
+    );
     for crop in CropKind::ALL {
         let [wild, ..] = crop.blocks();
         let products = drops_for(wild)
@@ -8086,8 +8165,7 @@ mod tests {
         let crop = Crop {
             position,
             age: CropKind::Wheat.grow_ticks(),
-            growth_remainder: 0,
-            growth_half: false,
+            growth_fraction: CropFraction::default(),
             line: SeedLine::standard(CropKind::Wheat),
             planted_at: 0,
         };
@@ -8355,10 +8433,10 @@ mod tests {
     fn same_conditions_ripen_at_the_same_elapsed_tick() {
         use crate::content::FARMLAND_WET;
         for (seed, x, planted_at, duration) in [
-            (42, -1, 0, 640),
-            (1122, 0, 1, 640),
-            (42, 15, 24 * WORLD_DAY_TICKS, 1280),
-            (1122, 16, 24 * WORLD_DAY_TICKS + 1, 1280),
+            (42, -1, 0, 3000),
+            (1122, 0, 1, 3000),
+            (42, 15, 24 * WORLD_DAY_TICKS, 6000),
+            (1122, 16, 24 * WORLD_DAY_TICKS + 1, 6000),
         ] {
             let soil = BlockPosition([x, 1, 7]);
             let plant = offset(soil, 1).unwrap();
@@ -8368,8 +8446,7 @@ mod tests {
             mode.crops.push(Crop {
                 position: plant,
                 age: 0,
-                growth_remainder: 0,
-                growth_half: false,
+                growth_fraction: CropFraction::default(),
                 line: SeedLine::default(),
                 planted_at,
             });
@@ -8400,22 +8477,21 @@ mod tests {
 
     #[test]
     fn soil_moisture_sets_growth_rate_and_degradation_sets_yield() {
-        use crate::content::{DEGRADED_FARMLAND, FARMLAND_DAMP, FARMLAND_WET};
         let soil = BlockPosition([7, 1, 7]);
         let plant = offset(soil, 1).unwrap();
-        for (state, expected) in [
-            (FARMLAND, 54),
-            (FARMLAND_DAMP, 72),
-            (FARMLAND_WET, 90),
-            (DEGRADED_FARMLAND + 7, 90),
-        ] {
+        let expected = [4, 7, 11, 15, 19, 19, 21, 21];
+        for (state, expected) in expected
+            .into_iter()
+            .enumerate()
+            .map(|(level, age)| (farmland_state(level as u8, false), age))
+            .chain([(farmland_state(7, true), 21)])
+        {
             let mut world = World::new([soil.split().0]);
             let mut mode = Survival::new(1122);
             let crop = Crop {
                 position: plant,
                 age: 0,
-                growth_remainder: 0,
-                growth_half: false,
+                growth_fraction: CropFraction::default(),
                 line: SeedLine::default(),
                 planted_at: 0,
             };
@@ -8730,8 +8806,7 @@ mod tests {
             let crop = Crop {
                 position,
                 age,
-                growth_remainder: 0,
-                growth_half: false,
+                growth_fraction: CropFraction::default(),
                 line: SeedLine::default(),
                 planted_at: 0,
             };

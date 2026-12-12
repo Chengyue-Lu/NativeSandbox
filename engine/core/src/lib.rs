@@ -44,7 +44,9 @@ pub use camp::{
 };
 pub use charcoal::CharcoalView;
 pub use content::{RELAY, SECTION_MATERIALS, block_name, block_state};
-pub use crop::{CropKind, SeedLine, crop_stage_for_block, is_ripe_crop, is_wild_crop};
+pub use crop::{
+    CropKind, SeedLine, crop_stage_for_block, is_cultivated_crop, is_ripe_crop, is_wild_crop,
+};
 pub use environment::precipitation_floor;
 pub use finite_water::{
     FiniteFluidProfile, FiniteWater, FiniteWaterSnapshot, LavaBalance, LavaSnapshot,

@@ -3182,6 +3182,21 @@ impl App {
             self.queue_held(Hand::Main, HeldUse::Interact);
             return;
         }
+        if stone_age
+            && block
+                .is_some_and(|state| is_farmland(state) || engine_core::is_cultivated_crop(state))
+            && !sneaking
+        {
+            let hand = match (main, off) {
+                (Some(Item::WaterCup), _) => Some(Hand::Main),
+                (None, Some(Item::WaterCup)) => Some(Hand::Off),
+                _ => None,
+            };
+            if let Some(hand) = hand {
+                self.queue_held(hand, HeldUse::Interact);
+                return;
+            }
+        }
         let usable = [main, off].map(|item| {
             item.filter(|item| {
                 (sneaking && item.placed_cup().is_some())

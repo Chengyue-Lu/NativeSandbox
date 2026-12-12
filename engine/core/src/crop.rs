@@ -81,6 +81,30 @@ impl CropKind {
         }
     }
 
+    /// Growth units per game tick, measured in thousandths of one stored age unit.
+    pub(crate) fn growth_rate(self, moisture: u8, winter: bool) -> u16 {
+        let base: u32 = match self {
+            // 480 saved units / 3,000 game ticks (150 seconds).
+            Self::Wheat => 160,
+            _ => 1_000,
+        };
+        let soil_percent = if self == Self::Rice {
+            // Its adjacent water requirement is checked before growth.
+            100
+        } else {
+            match moisture {
+                0 => 25,
+                1 => 40,
+                2 => 60,
+                3 => 80,
+                4..=5 => 100,
+                _ => 110,
+            }
+        };
+        let rate = base * soil_percent / 100;
+        (if winter { rate / 2 } else { rate }) as u16
+    }
+
     pub const fn produce(self) -> Item {
         match self {
             Self::Wheat => Item::Wheat,
@@ -289,7 +313,7 @@ pub fn is_ripe_crop(state: BlockState) -> bool {
     )
 }
 
-pub(crate) fn is_cultivated_crop(state: BlockState) -> bool {
+pub fn is_cultivated_crop(state: BlockState) -> bool {
     matches!(
         state,
         CROP | YOUNG_CROP | RIPE_CROP | POTATO_CROP..=RIPE_CABBAGE | RICE_CROP..=RIPE_WHITE_MUSHROOM

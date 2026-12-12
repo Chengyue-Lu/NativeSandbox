@@ -277,6 +277,7 @@ const CLIMATE_GENERATOR_VERSION: u8 = 12;
 const GEOLOGY_GENERATOR_VERSION: u8 = 13;
 const MEADOW_CABBAGE_GENERATOR_VERSION: u8 = 14;
 const STONE_AGE_GENERATOR_VERSION: u8 = 15;
+const FARMSTEAD_GENERATOR_VERSION: u8 = 16;
 
 impl StreamState {
     fn geology_profile(&self) -> Option<geology::Profile> {
@@ -295,6 +296,7 @@ impl StreamState {
             GEOLOGY_GENERATOR_VERSION => Some(geology::Profile::CropPatches),
             MEADOW_CABBAGE_GENERATOR_VERSION => Some(geology::Profile::MeadowCabbage),
             STONE_AGE_GENERATOR_VERSION => Some(geology::Profile::RiverNetwork),
+            FARMSTEAD_GENERATOR_VERSION => Some(geology::Profile::Farmstead),
             _ => None,
         }
     }
@@ -610,10 +612,10 @@ impl Game {
     }
 
     pub fn stone_age_world(seed: u64) -> Self {
-        let profile = geology::Profile::RiverNetwork;
+        let profile = geology::Profile::Farmstead;
         let mut game = Self::new_streaming_world(
             seed,
-            STONE_AGE_GENERATOR_VERSION,
+            FARMSTEAD_GENERATOR_VERSION,
             profile.bounds(),
             geology::stone_age_spawn(seed, profile),
         );
@@ -650,7 +652,10 @@ impl Game {
             player
         };
         world.track_edits();
-        let mut survival = if generator_version == STONE_AGE_GENERATOR_VERSION {
+        let mut survival = if matches!(
+            generator_version,
+            STONE_AGE_GENERATOR_VERSION | FARMSTEAD_GENERATOR_VERSION
+        ) {
             Survival::new(seed)
         } else {
             Survival::new_player(seed)
@@ -1453,6 +1458,7 @@ impl Game {
                 GEOLOGY_GENERATOR_VERSION,
                 MEADOW_CABBAGE_GENERATOR_VERSION,
                 STONE_AGE_GENERATOR_VERSION,
+                FARMSTEAD_GENERATOR_VERSION,
             ]
             .contains(&state.generator_version)
             {
@@ -1753,7 +1759,7 @@ mod tests {
     #[test]
     fn streaming_restore_rejects_unknown_generator_versions() {
         let mut snapshot = Game::streaming_world(1122).snapshot();
-        snapshot.stream.as_mut().unwrap().generator_version = STONE_AGE_GENERATOR_VERSION + 1;
+        snapshot.stream.as_mut().unwrap().generator_version = FARMSTEAD_GENERATOR_VERSION + 1;
         assert!(matches!(
             Game::restore(snapshot),
             Err("unsupported streaming generator version")
