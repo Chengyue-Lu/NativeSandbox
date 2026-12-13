@@ -941,7 +941,7 @@ impl PackLayout {
     fn aligned_slots(station: CraftingStation) -> bool {
         !matches!(
             station,
-            CraftingStation::Chest(_) | CraftingStation::Furnace(_) | CraftingStation::SeedBag(_)
+            CraftingStation::Chest(_) | CraftingStation::Furnace(_)
         )
     }
 
@@ -965,11 +965,12 @@ impl PackLayout {
             | CraftingStation::CellarShelf(_)
             | CraftingStation::MealBox(_)
             | CraftingStation::GrainSack(_)
+            | CraftingStation::SeedBag(_)
             | CraftingStation::CottonBackpack(_) => [
                 352.0,
                 (Self::storage_tops(station).1 + Self::PLAYER_SLOT + 16) as f32,
             ],
-            CraftingStation::Chest(_) | CraftingStation::SeedBag(_) => [
+            CraftingStation::Chest(_) => [
                 (Self::GRID_WIDTH + 24) as f32,
                 (Self::storage_tops(station).1 + Self::SLOT + 12) as f32,
             ],
@@ -4189,7 +4190,7 @@ impl Canvas {
         }
     }
 
-    fn inventory_surface(&mut self, layout: &PackLayout, player_pack: bool) {
+    fn inventory_surface(&mut self, layout: &PackLayout, rounded: bool) {
         let PackLayout {
             left: x,
             top: y,
@@ -4204,7 +4205,7 @@ impl Canvas {
             self.size[1],
             [0.012, 0.018, 0.021, 0.50],
         );
-        let radius = if player_pack { 5.0 * s } else { 0.0 };
+        let radius = if rounded { 5.0 * s } else { 0.0 };
         self.soft_rect(
             [
                 x - 2.0 * s,
@@ -4438,7 +4439,11 @@ impl Canvas {
         let player_pack = station == CraftingStation::Player;
         self.inventory_surface(
             &layout,
-            player_pack || matches!(station, CraftingStation::WoodenBox(_)),
+            player_pack
+                || matches!(
+                    station,
+                    CraftingStation::WoodenBox(_) | CraftingStation::SeedBag(_)
+                ),
         );
         if work.is_stone_age() {
             self.carry_panel(&layout, player.carry_load());
@@ -6032,39 +6037,63 @@ mod icon_tests {
     }
 
     #[test]
-    fn wooden_box_shares_player_inventory_slot_pixels_and_keeps_the_groups_separate() {
-        let station = CraftingStation::WoodenBox(engine_core::BlockPosition([0, 0, 0]));
-        for size in [(480, 300), (976, 730), (1856, 1190)] {
-            let window = [size.0 as f32, size.1 as f32];
-            let layout = PackLayout::new(window, station);
-            let player = PackLayout::new(window, CraftingStation::Player);
-            assert_eq!(layout.width, player.width);
-            assert_eq!(layout.scale, player.scale);
-            let [x, y, w, h] = layout.slot(station, InventorySlot::Container(0));
-            assert_eq!(
-                w,
-                player.slot(CraftingStation::Player, InventorySlot::Bag(9))[2]
-            );
-            let spacing = layout.slot(station, InventorySlot::Container(1))[0] - x;
-            assert!((spacing - 36.0 * layout.scale).abs() < 0.001);
-            assert_eq!(
-                PackLayout::slots(station)
-                    .filter(|slot| matches!(slot, InventorySlot::Container(_)))
-                    .count(),
-                9
-            );
-            let first_bag_row = layout.slot(station, InventorySlot::Bag(9))[1];
-            let last_bag_row = layout.slot(station, InventorySlot::Bag(27))[1];
-            let hotbar = layout.slot(station, InventorySlot::Bag(0))[1];
-            assert!(first_bag_row - y - h > 4.0 * layout.scale);
-            assert!(hotbar - last_bag_row - h > 4.0 * layout.scale);
-            for slot in PackLayout::slots(station) {
-                let [x, y, w, h] = layout.slot(station, slot);
-                let rim =
-                    PhysicalPosition::new(f64::from(x + w + layout.scale), f64::from(y + h / 2.0));
-                assert_eq!(pack_slot_at(size, station, rim), Some(slot));
+    fn wooden_box_and_seed_bag_share_player_slot_geometry_and_keep_groups_separate() {
+        use crate::pause::GuiScale;
+
+        let stations = [
+            (
+                CraftingStation::WoodenBox(engine_core::BlockPosition([0; 3])),
+                9,
+            ),
+            (CraftingStation::SeedBag(std::num::NonZeroU64::MIN), 18),
+        ];
+        for scale in [
+            GuiScale::ExtraSmall,
+            GuiScale::Small,
+            GuiScale::Normal,
+            GuiScale::Large,
+        ] {
+            set_gui_scale(scale);
+            for size in [(480, 300), (976, 610), (1280, 720), (1856, 1160)] {
+                let window = [size.0 as f32, size.1 as f32];
+                let player = PackLayout::new(window, CraftingStation::Player);
+                for (station, slots) in stations {
+                    let layout = PackLayout::new(window, station);
+                    assert_eq!(layout.width, player.width);
+                    assert_eq!(layout.scale, player.scale);
+                    assert_eq!(station.container_slots(), slots);
+                    for slot in PackLayout::slots(station) {
+                        let col = match slot {
+                            InventorySlot::Bag(i) | InventorySlot::Container(i) => i % 9,
+                            _ => panic!("unexpected storage slot: {slot:?}"),
+                        };
+                        let [x, y, w, h] = layout.slot(station, slot);
+                        let [player_x, _, player_w, player_h] =
+                            player.slot(CraftingStation::Player, InventorySlot::Bag(9 + col));
+                        assert!((x - player_x).abs() < 0.001);
+                        assert_eq!([w, h], [player_w, player_h]);
+                        let rim = PhysicalPosition::new(
+                            f64::from(x + w + layout.scale),
+                            f64::from(y + h / 2.0),
+                        );
+                        assert_eq!(pack_slot_at(size, station, rim), Some(slot));
+                    }
+
+                    let bottom = |slot| {
+                        let [_, y, _, h] = layout.slot(station, slot);
+                        y + h
+                    };
+                    let first_bag_row = layout.slot(station, InventorySlot::Bag(9))[1];
+                    let hotbar = layout.slot(station, InventorySlot::Bag(0))[1];
+                    assert!(
+                        first_bag_row - bottom(InventorySlot::Container(slots - 1))
+                            > 4.0 * layout.scale
+                    );
+                    assert!(hotbar - bottom(InventorySlot::Bag(27)) > 4.0 * layout.scale);
+                }
             }
         }
+        set_gui_scale(GuiScale::Normal);
     }
 
     #[test]
