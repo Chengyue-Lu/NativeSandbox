@@ -1404,6 +1404,7 @@ fn build_measured(job: &Job, times: &mut MeshWork) -> (Vec<Vertex>, Vec<LightLev
                 }
             }
             let emission = lighting::emission(state, job.lit_furnaces.contains(&position));
+            let face_start = vertices.len();
             vertices.extend(face.quad_mesh_indices(0).map(|index| {
                 Vertex {
                     position: std::array::from_fn(|axis| {
@@ -1461,6 +1462,23 @@ fn build_measured(job: &Job, times: &mut MeshWork) -> (Vec<Vertex>, Vec<LightLev
                     },
                 }
             }));
+            if normal[1] == 1
+                && content::farmland_moisture(state).is_some_and(|level| level >= 6)
+                && matches!(
+                    cell_at(&job.cells, neighbor).0,
+                    Some(content::RICE_CROP | content::YOUNG_RICE | content::RIPE_RICE)
+                )
+            {
+                // The water sits in the farmland's recess and uses its top-face lighting.
+                let surface_start = vertices.len();
+                vertices.extend_from_within(face_start..surface_start);
+                let layer = surface_layer(FluidKind::Water.source(), normal, false);
+                let height = position.0[1] as f32 + 63.0 / 64.0;
+                for vertex in &mut vertices[surface_start..] {
+                    vertex.position[1] = height;
+                    vertex.layer = layer;
+                }
+            }
         }
     }
     let mut section_light = Vec::with_capacity(engine_core::SECTION_BLOCKS);
@@ -6309,6 +6327,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn shallow_surface_only_covers_planted_rice_at_high_moisture() {
+        let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
+        for (position, state) in [
+            ([2, 2, 2], content::FARMLAND_DAMP + 6),
+            ([2, 3, 2], content::YOUNG_RICE),
+            ([3, 2, 2], content::FARMLAND_WET),
+            ([3, 3, 2], content::RIPE_RICE),
+            ([4, 2, 2], content::FARMLAND_DAMP + 6),
+            ([4, 3, 2], YOUNG_CROP),
+            ([5, 2, 2], content::FARMLAND_DAMP + 6),
+        ] {
+            cells[Halo::linearize(position.map(|axis| axis + PADDING)) as usize] =
+                Cell(Some(state));
+        }
+        let vertices = build_vertices(&Job {
+            finite_water: None,
+            queued: None,
+            benchmark: false,
+            lit_furnaces: BTreeSet::new(),
+            hopper_outlets: BTreeMap::new(),
+            crop_stages: BTreeMap::new(),
+            camp_rack: BTreeMap::new(),
+            cooking_pots: BTreeMap::new(),
+            drying_contents: BTreeMap::new(),
+            trough_contents: BTreeMap::new(),
+            mounted_items: Arc::default(),
+            section: SectionPosition::new([0, 0, 0]).unwrap(),
+            version: Version {
+                section: 0,
+                resources: 0,
+            },
+            sky: vec![SkyColumn::UNKNOWN; (EDGE * EDGE) as usize],
+            world_bounds: None,
+            cells,
+        });
+        let water = surface_layer(FluidKind::Water.source(), [0, 1, 0], false);
+        let surface: Vec<_> = vertices
+            .iter()
+            .filter(|vertex| vertex.layer == water)
+            .collect();
+        assert_eq!(surface.len(), 6);
+        assert!(surface.iter().all(|vertex| {
+            let [x, y, z] = vertex.position;
+            (2.0..=3.0).contains(&x) && (2.0..=3.0).contains(&z) && y == 2.0 + 63.0 / 64.0
+        }));
     }
 
     #[test]

@@ -598,8 +598,12 @@ pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
         }
     } else if let Some(lamp) = engine_core::lamp::LampState::for_block(state) {
         lamp.model()
-    } else if engine_core::content::irrigation_brick_facing(state).is_some() && normal_y != 0 {
-        engine_core::content::PAVING_BRICKS
+    } else if engine_core::content::irrigation_brick_facing(state).is_some() {
+        if normal_y == 0 {
+            engine_core::content::IRRIGATION_BRICK
+        } else {
+            engine_core::content::PAVING_BRICKS
+        }
     } else if state == engine_core::content::WOODEN_BOX {
         PLANKS
     } else if engine_core::fence::is_fence(state) {
@@ -1027,6 +1031,7 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             | engine_core::content::MANURE_TRAY
             | engine_core::content::TANNING_VAT => [147, 100, 62],
             _ if engine_core::shelter::is_part(state) => [150, 107, 63],
+            engine_core::content::PAVING_BRICKS => [141, 103, 78],
             _ if state >= engine_core::content::WILD_WHEAT => match crop_stage_for_block(state) {
                 Some((CropKind::Wheat, _)) => [207, 159, 63],
                 Some((CropKind::Potato, _)) => [94, 132, 62],
@@ -1058,9 +1063,6 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             HOPPER => [90, 104, 112],
             COBBLESTONE => [111, 113, 124],
             engine_core::content::ROUGH_MASONRY => [119, 113, 104],
-            state if engine_core::content::irrigation_brick_facing(state).is_some() => {
-                [141, 103, 78]
-            }
             OBSIDIAN => [35, 25, 56],
             FIRE => [246, 101, 27],
             COARSE_DIRT => [118, 88, 65],
@@ -1138,12 +1140,6 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                     state if is_farmland(state) && face == TOP && x % 4 == 0 => grain - 21,
                     COAL_ORE | IRON_ORE if grain < 4 => {
                         color = palette[face_layer(STONE, 0) as usize];
-                        grain
-                    }
-                    engine_core::content::IRRIGATION_BRICK
-                        if face == SIDE && (6..10).contains(&x) && (8..12).contains(&y) =>
-                    {
-                        color = [33, 54, 63, 255];
                         grain
                     }
                     FURNACE | MODULE_SMELTER
@@ -1534,6 +1530,15 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
         for face in [-1, 1] {
             let offset = face_layer(state, face) as usize * TILE_BYTES;
             pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
+        }
+    }
+    let paving_side = face_layer(engine_core::content::PAVING_BRICKS, 0) as usize * TILE_BYTES;
+    let outlet_side = face_layer(engine_core::content::IRRIGATION_BRICK, 0) as usize * TILE_BYTES;
+    pixels.copy_within(paving_side..paving_side + TILE_BYTES, outlet_side);
+    for y in 8..12 {
+        for x in 6..10 {
+            let at = outlet_side + (y * TILE_EDGE as usize + x) * 4;
+            pixels[at..at + 4].copy_from_slice(&[33, 54, 63, 255]);
         }
     }
     color_birch_leaves(&mut pixels);
@@ -1933,6 +1938,37 @@ mod tests {
         }
         assert_ne!(tile(&pixels, OUTPUT_BIN, 1), tile(&pixels, OUTPUT_BIN, 0));
         assert_ne!(tile(&pixels, OUTPUT_BIN, 0), tile(&pixels, PLANKS, 0));
+    }
+
+    #[test]
+    fn irrigation_brick_uses_the_paving_texture_with_one_outlet() {
+        use engine_core::{HorizontalFacing, content::*};
+
+        let pixels = default_pixels();
+        let paving = tile(&pixels, PAVING_BRICKS, 0);
+        let outlet = tile(&pixels, IRRIGATION_BRICK, 0);
+        for (index, (paver, port)) in paving
+            .chunks_exact(4)
+            .zip(outlet.chunks_exact(4))
+            .enumerate()
+        {
+            let (x, y) = (index % TILE_EDGE as usize, index / TILE_EDGE as usize);
+            assert_eq!(paver != port, (6..10).contains(&x) && (8..12).contains(&y));
+        }
+        for facing in HorizontalFacing::ALL {
+            let state = IRRIGATION_BRICK + facing as BlockState;
+            for (_, normal) in CUBE_FACES {
+                let material = if normal == facing.front() {
+                    IRRIGATION_BRICK
+                } else {
+                    PAVING_BRICKS
+                };
+                assert_eq!(
+                    surface_layer(state, normal, false),
+                    face_layer(material, normal[1])
+                );
+            }
+        }
     }
 
     #[test]
