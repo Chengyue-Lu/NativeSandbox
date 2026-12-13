@@ -184,7 +184,7 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
             Part::options(Role::Tool, &[Item::FireDrill, Item::Igniter], 1),
         ],
     );
-    entry.note = "炉芯与田面齐平。每臂从内向外铺高温砖、铺地砖、铺地砖，中段可用含管砖。每两条相邻完整臂暖一块 3×3 田，燃烧只抵消冬季作物减速。每块炭燃烧 180 秒，可另备四块。";
+    entry.note = "首畦需要相邻两臂。炉芯与田面齐平，每臂从内向外铺一块高温砖和两块铺地砖。每臂中段可换含管砖。点火后抵消夹角内 3×3 作物的冬季减速。每块炭燃烧 180 秒，可另备四块。";
     entry.ticks = Some(BURN_TICKS as u16);
     entries.push(entry);
 }
@@ -193,6 +193,22 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
 mod tests {
     use super::*;
     use crate::{AIR, SectionPosition};
+
+    #[test]
+    fn guide_lists_materials_for_the_first_warmed_plot() {
+        let mut entries = Vec::new();
+        guide(&mut entries);
+        let materials: Vec<_> = entries[0]
+            .parts
+            .iter()
+            .filter(|part| part.role == Role::Input)
+            .map(|part| (part.items[0], part.count))
+            .collect();
+        assert_eq!(
+            materials,
+            [(Item::RefractoryBrick, 2), (Item::PavingBrick, 4)]
+        );
+    }
 
     #[test]
     fn consecutive_brick_arms_heat_only_their_quadrants() {

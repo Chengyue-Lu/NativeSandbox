@@ -601,6 +601,11 @@ mod tests {
         let roots = [Bench, Sickle, DryRack, StoneStove, Compost];
         assert_eq!(reveal(0), flags(&roots));
         assert_eq!(reveal(u128::MAX).count_ones(), 82);
+        let kiln_and_oven = reveal(flags(&[Bench, BakeOven, Kiln]));
+        assert_eq!(
+            kiln_and_oven & flags(&[Oven, Pastry, Warm]),
+            flags(&[Oven, Pastry, Warm])
+        );
         for (id, cell) in [
             (Bench, [-8, 0]),
             (Research, [17, 0]),
