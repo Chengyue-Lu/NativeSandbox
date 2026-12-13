@@ -178,8 +178,8 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
         "farmstead/heat.rs",
         vec![
             Part::one(Role::Station, Item::FieldHeater, 1),
-            Part::one(Role::Input, Item::RefractoryBrick, 1),
-            Part::one(Role::Input, Item::PavingBrick, 2),
+            Part::one(Role::Input, Item::RefractoryBrick, 2),
+            Part::one(Role::Input, Item::PavingBrick, 4),
             Part::one(Role::Fuel, Item::Charcoal, 1),
             Part::options(Role::Tool, &[Item::FireDrill, Item::Igniter], 1),
         ],

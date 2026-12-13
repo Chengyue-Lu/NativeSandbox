@@ -453,7 +453,7 @@ pub(super) fn draw(
                     bright: graph::bright(ROUTES, hover, card.id),
                     done: view.done(card.id),
                     favorite: has_task(view.favorites, card.id),
-                    label_min_scale: if hover == Some(card.id) || view.revealed.count_ones() <= 4 {
+                    label_min_scale: if hover == Some(card.id) || view.revealed.count_ones() <= 5 {
                         0.75
                     } else {
                         0.0
@@ -597,8 +597,8 @@ mod tests {
     fn approved_radial_grid_is_square_and_both_fit_modes_only_use_revealed_cards() {
         use NodeId::*;
         assert_eq!(CARDS.len(), 82);
-        assert_eq!(ROUTES.len(), 82);
-        let roots = [Bench, Sickle, DryRack, StoneStove];
+        assert_eq!(ROUTES.len(), 81);
+        let roots = [Bench, Sickle, DryRack, StoneStove, Compost];
         assert_eq!(reveal(0), flags(&roots));
         assert_eq!(reveal(u128::MAX).count_ones(), 82);
         for (id, cell) in [
@@ -610,7 +610,7 @@ mod tests {
             (Spindle, [-6, 5]),
             (Branch, [17, 7]),
             (Zones, [17, 12]),
-            (Paddy, [9, -16]),
+            (Paddy, [0, -16]),
         ] {
             assert_eq!(card(id).cell, cell);
         }

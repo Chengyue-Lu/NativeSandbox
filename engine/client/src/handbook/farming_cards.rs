@@ -58,7 +58,13 @@ pub(super) fn items(id: NodeId) -> &'static [Item] {
             WaterwheelBuckets,
         ],
         NodeId::Trough => &[WaterTrough, WoodenWaterPipe],
-        NodeId::Spray => &[WoodenSprinkler, WoodenWaterValve, WoodenWaterTank],
+        NodeId::Spray => &[
+            WoodenSprinkler,
+            IrrigationBrick,
+            WoodenWaterValve,
+            WoodenWaterPipe,
+            Farmland,
+        ],
         NodeId::Paddy => &[IrrigationBrick, Rice, WoodenWaterValve, WoodenWaterPipe],
         NodeId::Irrigated => &[
             WoodenSprinkler,
@@ -116,7 +122,13 @@ pub(super) fn items(id: NodeId) -> &'static [Item] {
             Seeds,
         ],
         NodeId::Road => &[PavingBrick, WoodenCart],
-        NodeId::Warm => &[FieldHeater, Charcoal],
+        NodeId::Warm => &[
+            FieldHeater,
+            RefractoryBrick,
+            PavingBrick,
+            IrrigationBrick,
+            Charcoal,
+        ],
         NodeId::WaterwheelStudy => &[
             WaterwheelBuckets,
             BreedingTable,
