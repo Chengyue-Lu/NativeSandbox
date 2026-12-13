@@ -105,7 +105,9 @@ pub(crate) fn boxes(
     let height = if colliding { 1.5 } else { 1.0 };
     let mut boxes = [None; 5];
     if let Some(gate) = Gate::at(state) {
-        boxes[..3].copy_from_slice(&gate.boxes(height));
+        if !colliding || !gate.open {
+            boxes[..3].copy_from_slice(&gate.boxes(height));
+        }
     } else {
         boxes[0] = Some([POST[0], [POST[1][0], height, POST[1][2]]]);
         for (i, offset) in DIRECTIONS.into_iter().enumerate() {

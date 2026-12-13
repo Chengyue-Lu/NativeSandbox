@@ -46,14 +46,88 @@ impl GuiScale {
             Self::Large => "大",
         }
     }
-
-    fn stepped(self, step: i32) -> Self {
-        Self::OPTIONS[(self as i32 + step).clamp(0, Self::OPTIONS.len() as i32 - 1) as usize]
-    }
 }
 
-pub(crate) fn has_adjustment_arrows(index: usize) -> bool {
-    index < 2 || index == GUI_SCALE_ROW
+#[derive(Clone, Copy)]
+pub(crate) enum Slider {
+    Radius,
+    FrameLimit,
+    GuiScale,
+    Volume(VolumeChannel),
+}
+
+impl Slider {
+    pub fn at(page: Page, row: usize) -> Option<Self> {
+        match (page, row) {
+            (Page::Video, 0) => Some(Self::Radius),
+            (Page::Video, 1) => Some(Self::FrameLimit),
+            (Page::Video, GUI_SCALE_ROW) => Some(Self::GuiScale),
+            (Page::Audio, row) => VolumeChannel::ALL.get(row).copied().map(Self::Volume),
+            _ => None,
+        }
+    }
+
+    pub fn row(self) -> usize {
+        match self {
+            Self::Radius => 0,
+            Self::FrameLimit => 1,
+            Self::GuiScale => GUI_SCALE_ROW,
+            Self::Volume(channel) => channel as usize,
+        }
+    }
+
+    fn maximum(self) -> u8 {
+        match self {
+            Self::Radius => (MAX_RADIUS - 2) as u8,
+            Self::FrameLimit => (FRAME_LIMITS.len() - 1) as u8,
+            Self::GuiScale => (GuiScale::OPTIONS.len() - 1) as u8,
+            Self::Volume(_) => 100,
+        }
+    }
+
+    fn value(self, settings: Video) -> u8 {
+        match self {
+            Self::Radius => settings.radius.saturating_sub(2).min(MAX_RADIUS - 2) as u8,
+            Self::FrameLimit => FRAME_LIMITS
+                .iter()
+                .position(|&fps| fps == settings.frame_limit)
+                .unwrap_or(1) as u8,
+            Self::GuiScale => settings.gui_scale as u8,
+            Self::Volume(channel) => settings.volumes.level(channel),
+        }
+    }
+
+    pub fn set(self, settings: &mut Video, step: u8) {
+        let step = step.min(self.maximum());
+        match self {
+            Self::Radius => settings.radius = u32::from(step) + 2,
+            Self::FrameLimit => settings.frame_limit = FRAME_LIMITS[step as usize],
+            Self::GuiScale => settings.gui_scale = GuiScale::OPTIONS[step as usize],
+            Self::Volume(channel) => settings.volumes.set(channel, step),
+        }
+    }
+
+    pub fn position(self, settings: Video) -> f32 {
+        f32::from(self.value(settings)) / f32::from(self.maximum())
+    }
+
+    pub fn step_at(self, fraction: f32) -> u8 {
+        (fraction.clamp(0.0, 1.0) * f32::from(self.maximum())).round() as u8
+    }
+
+    pub fn caption(self, settings: Video) -> String {
+        match self {
+            Self::Radius => format!(
+                "{} 分段 / {} 格",
+                settings.radius,
+                settings.radius * engine_core::SECTION_EDGE as u32
+            ),
+            Self::FrameLimit if settings.frame_limit == 0 => "不限".into(),
+            Self::FrameLimit => format!("{} FPS", settings.frame_limit),
+            Self::GuiScale => settings.gui_scale.label().into(),
+            Self::Volume(channel) => format!("{}%", settings.volumes.level(channel)),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -116,18 +190,9 @@ impl Video {
     }
 
     pub fn labels(self) -> [String; SETTINGS_BACK + 1] {
-        let fps = if self.frame_limit == 0 {
-            "不限".into()
-        } else {
-            self.frame_limit.to_string()
-        };
         [
-            format!(
-                "视距  {} 分段 / {} 格",
-                self.radius,
-                self.radius * engine_core::SECTION_EDGE as u32
-            ),
-            format!("帧率上限  {fps}"),
+            "视距".into(),
+            "帧率上限".into(),
             if self.flat {
                 "平滑光照  关".into()
             } else {
@@ -138,32 +203,28 @@ impl Video {
             } else {
                 "准星详情  潜行展开".into()
             },
-            format!("界面大小  {}", self.gui_scale.label()),
+            "界面大小".into(),
             "按键绑定".into(),
             "返回".into(),
         ]
     }
 
     pub fn adjust(&mut self, row: usize, step: i32) {
-        match row {
-            0 => self.radius = (self.radius as i32 + step).clamp(2, MAX_RADIUS as i32) as u32,
-            1 => {
-                let index = FRAME_LIMITS
-                    .iter()
-                    .position(|&value| value == self.frame_limit)
-                    .unwrap_or(1) as i32;
-                self.frame_limit =
-                    FRAME_LIMITS[(index + step).rem_euclid(FRAME_LIMITS.len() as i32) as usize];
+        if let Some(slider) = Slider::at(Page::Video, row) {
+            let next =
+                (i32::from(slider.value(*self)) + step).clamp(0, i32::from(slider.maximum()));
+            slider.set(self, next as u8);
+        } else {
+            match row {
+                2 => self.flat = !self.flat,
+                3 => self.expanded_probe = !self.expanded_probe,
+                _ => (),
             }
-            2 => self.flat = !self.flat,
-            3 => self.expanded_probe = !self.expanded_probe,
-            GUI_SCALE_ROW => self.gui_scale = self.gui_scale.stepped(step),
-            _ => (),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Page {
     Pause,
     Video,
@@ -171,20 +232,77 @@ pub(crate) enum Page {
     Bindings(KeyMenu),
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy)]
+pub(crate) enum KeyRow {
+    Category(Group),
+    Binding(Control),
+}
+
+impl KeyRow {
+    pub fn index(self) -> Option<usize> {
+        match self {
+            Self::Category(_) => None,
+            Self::Binding(control) => Some(control as usize),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct KeyMenu {
-    pub group: Group,
+    scroll: f32,
     pub listening: Option<Control>,
     pub error: Option<BindError>,
 }
 
 impl KeyMenu {
-    pub fn rows(self) -> [String; 3] {
-        [
-            format!("分类  {}", self.group.name()),
-            "恢复默认按键".into(),
-            "返回".into(),
-        ]
+    pub const RESET: usize = Control::COUNT;
+    pub const BACK: usize = Self::RESET + 1;
+    pub const ROWS: usize = Control::COUNT + Group::ALL.len();
+
+    fn rows() -> impl Iterator<Item = KeyRow> {
+        Group::ALL.into_iter().flat_map(|group| {
+            std::iter::once(KeyRow::Category(group))
+                .chain(group.actions().iter().copied().map(KeyRow::Binding))
+        })
+    }
+
+    fn limit(visible: usize) -> f32 {
+        Self::ROWS.saturating_sub(visible) as f32
+    }
+
+    pub fn first(self, visible: usize) -> usize {
+        self.scroll.min(Self::limit(visible)) as usize
+    }
+
+    pub fn visible(self, count: usize) -> impl Iterator<Item = KeyRow> {
+        Self::rows().skip(self.first(count)).take(count)
+    }
+
+    pub fn reveal(&mut self, selected: usize, visible: usize) {
+        if let Some(row) = Self::rows().position(|row| row.index() == Some(selected)) {
+            let first = self.first(visible);
+            if row < first {
+                self.scroll = row as f32;
+            } else if row >= first + visible {
+                self.scroll = (row + 1 - visible) as f32;
+            }
+        }
+    }
+
+    pub fn scroll(&mut self, lines: f32, visible: usize, selected: &mut usize) {
+        if !lines.is_finite() || self.listening.is_some() {
+            return;
+        }
+        let limit = Self::limit(visible);
+        self.scroll = (self.scroll.min(limit) + lines).clamp(0.0, limit);
+        if *selected < Self::RESET
+            && !self
+                .visible(visible)
+                .any(|row| row.index() == Some(*selected))
+            && let Some(first) = self.visible(visible).find_map(KeyRow::index)
+        {
+            *selected = first;
+        }
     }
 
     pub fn prompt(self) -> String {
@@ -197,7 +315,7 @@ impl KeyMenu {
         if let Some(action) = self.listening {
             format!("为「{}」按下新键，Esc 取消", action.name())
         } else {
-            "点选操作改键，所有世界通用".into()
+            "滚轮浏览，点击操作改键".into()
         }
     }
 }
@@ -227,20 +345,14 @@ impl Menu {
             Page::Pause => world.return_row() + usize::from(world.can_return),
             Page::Video => SETTINGS_BACK + 1,
             Page::Audio => VolumeChannel::ALL.len() + 1,
-            Page::Bindings(keys) => keys.group.actions().len() + 3,
+            Page::Bindings(_) => KeyMenu::BACK + 1,
         }
     }
 
     pub fn rows(self, video: Video, world: WorldActions) -> Vec<String> {
         match self.page {
             Page::Video => video.labels().into_iter().collect(),
-            Page::Bindings(keys) => keys
-                .group
-                .actions()
-                .iter()
-                .map(|action| action.name().into())
-                .chain(keys.rows())
-                .collect(),
+            Page::Bindings(_) => unreachable!("bindings use the settings list"),
             Page::Audio => VolumeChannel::ALL
                 .into_iter()
                 .map(|channel| channel.label().into())

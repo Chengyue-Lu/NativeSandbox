@@ -132,6 +132,42 @@ fn craft(game: &mut Game, output: Item, station: CraftingStation, ticks: u16) {
 }
 
 #[test]
+fn livestock_fixtures_face_the_player_and_reopen_in_all_four_directions() {
+    use engine_core::{
+        HorizontalFacing,
+        content::{livestock_fixture, mining_ticks},
+    };
+    let spot = BlockPosition([8, 1, 8]);
+    for item in [Item::FeedTrough, Item::WaterTrough, Item::ManureTray] {
+        let base = item.block().unwrap();
+        for facing in HorizontalFacing::ALL {
+            let mut fixture = camp(false).snapshot();
+            let [dx, _, dz] = facing.front().map(|v| v as f32);
+            fixture.player.feet = [8.5 + 2.5 * dx, 1.0, 8.5 + 2.5 * dz];
+            fixture.player.yaw = (-dx).atan2(dz);
+            fixture.player.pitch = -0.60;
+            let mut game = Game::restore(fixture).unwrap();
+            give(&mut game, item, 1);
+            let hit = game.aim().unwrap();
+            assert_eq!(hit.block, BlockPosition([8, 0, 8]));
+            assert_eq!(hit.face, [0, 1, 0]);
+            let item_slot = slot(&game, item);
+            action(&mut game, SurvivalAction::Place(item_slot), "Block placed");
+            let state = game.world().block(spot).unwrap();
+            assert_eq!(livestock_fixture(state), Some((base, facing)));
+            assert_eq!(mining_ticks(state, None), 45);
+            assert!(mining_ticks(state, Some(Item::StoneAxe)) < mining_ticks(state, None));
+
+            let disk = Scratch::new();
+            let mut store = WorldStore::open(&disk.0).unwrap();
+            store.save(&game).unwrap();
+            let restored = store.load().unwrap().unwrap();
+            assert_eq!(restored.world().block(spot), Some(state));
+        }
+    }
+}
+
+#[test]
 fn paid_husbandry_stocks_one_manure_tray_and_composts_after_reopen() {
     let mut game = camp(true);
     let trays = [[5, 1, 7], [8, 1, 7]];

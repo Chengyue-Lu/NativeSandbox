@@ -66,6 +66,7 @@ struct Travel {
     air: f32,
     landing: f32,
     sprint: f32,
+    run: f32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -293,7 +294,7 @@ impl Animation {
         }
     }
 
-    pub fn travel(&mut self, before: Player, after: Player, wet: bool) {
+    pub fn travel(&mut self, before: Player, after: Player, wet: bool, sprinting: bool) {
         self.previous = self.travel;
         let distance = (after.feet[0] - before.feet[0]).hypot(after.feet[2] - before.feet[2]);
         if distance > 0.9 || (before.feet[1] - after.feet[1]).abs() > 1.0 {
@@ -322,6 +323,12 @@ impl Animation {
             ((distance / TICK_INTERVAL.as_secs_f32() - 4.2) / 1.3).clamp(0.0, 1.0)
         };
         t.sprint += (sprint - t.sprint) * 0.26;
+        let run = if sprinting && on_ground && !after.crouched {
+            (distance / 0.22).min(1.0)
+        } else {
+            0.0
+        };
+        t.run += (run - t.run) * 0.32;
         let air = if wet {
             0.0
         } else {
@@ -346,37 +353,47 @@ impl Animation {
         fraction: f32,
         equipment: &[Option<Stack>; 4],
         light: f32,
-    ) -> Vec<ActorVertex> {
+    ) -> (Vec<ActorVertex>, [[f32; 3]; 2]) {
         let previous = self.previous;
         let travel = self.travel;
         let sample = |a, b| a + (b - a) * fraction;
-        let stride =
-            sample(previous.phase, travel.phase).sin() * sample(previous.stride, travel.stride);
+        let phase = sample(previous.phase, travel.phase);
+        let stride = phase.sin() * sample(previous.stride, travel.stride);
         let crouch = f32::from(player.crouched);
         let swim = f32::from(player.swimming);
-        let root = Mat4::from_translation(Vec3::from_slice(&player.feet) + Vec3::Y * (0.29 * swim))
-            * Mat4::from_rotation_y(PI - player.yaw)
-            * Mat4::from_rotation_x((PI * 0.5 + player.pitch) * swim)
-            * Mat4::from_translation(-Vec3::Y * (0.78 * swim))
-            * Mat4::from_scale(Vec3::new(1.0, 1.04 - 0.16 * crouch, 1.0));
+        let run = sample(previous.run, travel.run) * (1.0 - crouch) * (1.0 - swim);
+        let dip = 0.045 * run * phase.sin().abs();
+        let root =
+            Mat4::from_translation(Vec3::from_slice(&player.feet) + Vec3::Y * (0.29 * swim - dip))
+                * Mat4::from_rotation_y(PI - player.yaw)
+                * Mat4::from_rotation_x((PI * 0.5 + player.pitch) * swim)
+                * Mat4::from_translation(-Vec3::Y * (0.78 * swim))
+                * Mat4::from_scale(Vec3::new(1.0, 1.04 - 0.16 * crouch, 1.0));
         let hands = self
             .hands
             .each_ref()
             .map(|hand| (hand.model(now).0, hand.gesture(now)));
         let lift = hands[0].1.drink.max(hands[1].1.drink);
         let tilt = (-player.pitch * (1.0 - swim) - 0.20 * swim) * (1.0 - 0.80 * lift) - 0.10 * lift;
-        avatar(
+        let (faces, hands) = avatar(
             root,
             [0.0, tilt],
             equipment,
             hands,
             self.skin,
-            stride,
-            crouch,
-        )
-        .into_iter()
-        .flat_map(|face| face.vertices(Mat4::IDENTITY, 0.45 + light * 0.55, self.hurt_tint(now)))
-        .collect()
+            AvatarGait {
+                stride,
+                crouch,
+                run,
+                phase,
+            },
+        );
+        let hurt = self.hurt_tint(now);
+        let vertices = faces
+            .into_iter()
+            .flat_map(|face| face.vertices(Mat4::IDENTITY, 0.45 + light * 0.55, hurt))
+            .collect();
+        (vertices, hands)
     }
 
     pub fn view_mesh(
@@ -520,7 +537,18 @@ impl Animation {
                     * Mat4::from_rotation_x(-1.78)
                     * Mat4::from_rotation_y(side * 0.17)
                     * Mat4::from_rotation_z(-side * 0.14);
-                let size = if sprite { 0.223 } else { 0.179 };
+                let size = if livestock_item_model(item.item).is_some() {
+                    grip = Mat4::from_translation(Vec3::new(
+                        side * (0.43 - 0.14 * strike) + self.sway[0],
+                        -0.38 - 0.34 * dip + self.sway[1],
+                        -0.99 - 0.10 * use_item,
+                    )) * Mat4::from_rotation_x(0.22);
+                    0.40
+                } else if sprite {
+                    0.223
+                } else {
+                    0.179
+                };
                 if drink > 0.0 {
                     grip = drink_at_mouth(
                         grip,
@@ -1112,9 +1140,17 @@ pub fn preview(
         equipment,
         held.map(|item| (item.map(HeldItem::from_stack), GesturePose::default())),
         skin,
-        0.0,
-        0.0,
+        AvatarGait::default(),
     )
+    .0
+}
+
+#[derive(Default)]
+struct AvatarGait {
+    stride: f32,
+    crouch: f32,
+    run: f32,
+    phase: f32,
 }
 
 fn avatar(
@@ -1123,16 +1159,33 @@ fn avatar(
     equipment: &[Option<Stack>; 4],
     held: [(Option<HeldItem>, GesturePose); 2],
     skin: PlayerSkin,
-    stride: f32,
-    crouch: f32,
-) -> Vec<Face> {
+    AvatarGait {
+        stride,
+        crouch,
+        run,
+        phase,
+    }: AvatarGait,
+) -> (Vec<Face>, [[f32; 3]; 2]) {
     let mut faces = Vec::with_capacity(145);
+    let mut hands = [[0.0; 3]; 2];
     let carried = held.into_iter().find_map(|(item, _)| carcass_state(item));
+    let lean = (0.16 + 0.025 * phase.cos().abs()) * run;
+    let twist = 0.11 * stride * run;
+    let pelvis = Vec3::Y * 0.653;
+    let torso = root
+        * Mat4::from_translation(pelvis)
+        * Mat4::from_rotation_x(lean)
+        * Mat4::from_rotation_y(twist)
+        * Mat4::from_translation(-pelvis);
+    let hips = root
+        * Mat4::from_translation(pelvis)
+        * Mat4::from_rotation_y(-0.55 * twist)
+        * Mat4::from_translation(-pelvis);
     skin_part(
         &mut faces,
         SkinPart::Torso,
         skin,
-        root,
+        torso,
         [-0.222, 0.652, -0.130],
         [0.222, 1.246, 0.130],
         [0.0, 1.0],
@@ -1140,16 +1193,16 @@ fn avatar(
     if equipment[1].is_some() {
         part(
             &mut faces,
-            root,
+            torso,
             [-0.238, 0.82, -0.149],
             [0.238, 1.244, 0.149],
             STEEL,
         );
     }
-    let head = root
+    let head = torso
         * Mat4::from_translation(pivot(skin, SkinPart::Head, Vec3::new(0.0, 1.241, 0.0)))
-        * Mat4::from_rotation_y(turn)
-        * Mat4::from_rotation_x(tilt);
+        * Mat4::from_rotation_y(turn - twist)
+        * Mat4::from_rotation_x(tilt - 0.85 * lean);
     skin_part(
         &mut faces,
         SkinPart::Head,
@@ -1191,33 +1244,73 @@ fn avatar(
         } else {
             SkinPart::LeftLeg
         };
-        let hip = root
+        const UPPER_LEG: f32 = 0.327;
+        let hip = hips
             * Mat4::from_translation(pivot(skin, leg, Vec3::new(side * 0.111, 0.653, 0.0)))
-            * Mat4::from_rotation_x(side * 0.62 * stride - crouch * 0.17);
-        skin_part(
-            &mut faces,
-            leg,
-            skin,
-            hip,
-            [-0.108, -0.653, -0.108],
-            [0.108, 0.001, 0.108],
-            [0.0, 1.0],
-        );
+            * Mat4::from_rotation_x(side * (0.62 + 0.20 * run) * stride - crouch * 0.17);
+        let bend = run * (0.09 + 0.65 * (0.5 + 0.5 * side * phase.cos()).powi(2));
+        let knee = hip * Mat4::from_translation(-Vec3::Y * UPPER_LEG) * Mat4::from_rotation_x(bend);
+        if bend < 0.01 {
+            skin_part(
+                &mut faces,
+                leg,
+                skin,
+                hip,
+                [-0.108, -0.653, -0.108],
+                [0.108, 0.001, 0.108],
+                [0.0, 1.0],
+            );
+        } else if let Some(model) = appearance(skin) {
+            append_character_part(&mut faces, model, leg, |mut point| {
+                if point.y < -UPPER_LEG {
+                    point.y += UPPER_LEG;
+                    knee.transform_point3(point)
+                } else {
+                    hip.transform_point3(point)
+                }
+            });
+        } else {
+            skin_part(
+                &mut faces,
+                leg,
+                skin,
+                hip,
+                [-0.108, -UPPER_LEG, -0.108],
+                [0.108, 0.001, 0.108],
+                [0.0, 0.5],
+            );
+            skin_part(
+                &mut faces,
+                leg,
+                skin,
+                knee,
+                [-0.108, -0.326, -0.108],
+                [0.108, 0.014, 0.108],
+                [0.5, 1.0],
+            );
+        }
         if equipment[2].is_some() {
             part(
                 &mut faces,
                 hip,
-                [-0.110, -0.49, -0.122],
+                [-0.110, -UPPER_LEG, -0.122],
                 [0.110, -0.018, 0.122],
+                STEEL,
+            );
+            part(
+                &mut faces,
+                knee,
+                [-0.110, -0.163, -0.122],
+                [0.110, 0.004, 0.122],
                 STEEL,
             );
         }
         if equipment[3].is_some() {
             part(
                 &mut faces,
-                hip,
-                [-0.110, -0.654, -0.115],
-                [0.110, -0.495, 0.135],
+                knee,
+                [-0.110, -0.327, -0.115],
+                [0.110, -0.168, 0.135],
                 STEEL,
             );
         }
@@ -1227,7 +1320,7 @@ fn avatar(
             SkinPart::LeftArm
         };
         let pivot = pivot(skin, arm_part, Vec3::new(side * 0.309, 1.220, 0.0));
-        let shoulder = root * Mat4::from_translation(pivot);
+        let shoulder = torso * Mat4::from_translation(pivot);
         if let Some(state) = carried {
             let (reach, flexion) = if state == engine_core::content::CHICKEN_CARCASS {
                 (-0.86, -0.29)
@@ -1236,7 +1329,7 @@ fn avatar(
             };
             let pose =
                 shoulder * Mat4::from_rotation_x(reach) * Mat4::from_rotation_z(-side * 0.13);
-            arm(
+            let wrist = arm(
                 &mut faces,
                 hand,
                 skin,
@@ -1244,18 +1337,24 @@ fn avatar(
                 flexion,
                 equipment[1].is_some(),
             );
+            hands[hand as usize] = wrist.w_axis.truncate().to_array();
             continue;
         }
+        let pump = run * (1.0 - gesture.max(pose.drink).min(1.0));
         let shoulder = shoulder
-            * Mat4::from_rotation_z(side * 0.025)
+            * Mat4::from_rotation_z(side * (0.025 + 0.06 * pump))
             * Mat4::from_rotation_x(
                 (if item.is_some() { -0.29 } else { -0.04 })
-                    - side * 0.47 * stride
+                    - side * (0.47 + 0.23 * pump) * stride
                     - 0.90 * gesture,
             );
-        let bend = (if item.is_some() { -0.49 } else { -0.07 }) - 0.36 * gesture;
+        let bend = (if item.is_some() {
+            -0.49 - 0.24 * pump
+        } else {
+            -0.07 - 0.74 * pump
+        }) - 0.36 * gesture;
         if pose.drink > 0.0 {
-            let inverse = root.inverse();
+            let inverse = torso.inverse();
             let local = inverse * shoulder;
             let elbow = elbow_joint(local, bend);
             let wrist = wrist_joint(elbow);
@@ -1285,12 +1384,13 @@ fn avatar(
                 &mut faces,
                 hand,
                 skin,
-                root * upper,
-                root * forearm,
+                torso * upper,
+                torso * forearm,
                 equipment[1].is_some(),
             );
+            hands[hand as usize] = (torso * wrist_joint(forearm)).w_axis.truncate().to_array();
             if let Some(item) = item {
-                item_faces(&mut faces, root * grip, item, 0.20);
+                item_faces(&mut faces, torso * grip, item, 0.20);
             }
             continue;
         }
@@ -1302,6 +1402,7 @@ fn avatar(
             bend,
             equipment[1].is_some(),
         );
+        hands[hand as usize] = wrist.w_axis.truncate().to_array();
         if let Some(item) = item {
             item_faces(
                 &mut faces,
@@ -1320,12 +1421,13 @@ fn avatar(
         carried_carcass_faces(
             &mut faces,
             state,
-            root * Mat4::from_translation(Vec3::new(0.0, height, distance))
+            torso
+                * Mat4::from_translation(Vec3::new(0.0, height, distance))
                 * Mat4::from_rotation_y(PI)
                 * Mat4::from_rotation_x(-0.22),
         );
     }
-    faces
+    (faces, hands)
 }
 
 fn carcass_state(held: Option<HeldItem>) -> Option<BlockState> {
@@ -1362,6 +1464,47 @@ fn fence_item_model(item: Item) -> Option<&'static [crate::mesh::Vertex]> {
     }
 }
 
+fn livestock_item_model(item: Item) -> Option<&'static [crate::mesh::Vertex]> {
+    match item {
+        Item::FeedTrough | Item::WaterTrough | Item::ManureTray | Item::TanningVat => {
+            item.block().map(crate::mesh::livestock_fixture_model)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn dropped_block_model(item: Item) -> Option<&'static [crate::mesh::Vertex]> {
+    match item {
+        Item::WoodenBox => Some(crate::mesh::wooden_box_model()),
+        Item::SieveFrame => Some(crate::mesh::sieve_model(engine_core::content::SIEVE_FRAME)),
+        _ => fence_item_model(item).or_else(|| livestock_item_model(item)),
+    }
+}
+
+pub(crate) fn append_dropped_block(
+    vertices: &mut Vec<ActorVertex>,
+    item: Item,
+    model: &[crate::mesh::Vertex],
+    pose: crate::mesh::EntityInstance,
+    light: f32,
+) {
+    let mut faces = Vec::new();
+    let height = item.block().map_or(1.0, |state| vertical_bounds(state)[1]);
+    let transform = pose.block_model_transform();
+    vessel_faces(
+        &mut faces,
+        model,
+        |point| transform.transform_point3(Vec3::from(point) - Vec3::new(0.5, height * 0.5, 0.5)),
+        [1.0; 3],
+        |layer| layer,
+    );
+    vertices.extend(
+        faces
+            .into_iter()
+            .flat_map(|face| face.vertices(Mat4::IDENTITY, 0.45 + 0.55 * light, 0.0)),
+    );
+}
+
 pub(crate) fn dropped_models(
     drops: &[GroundDrop],
     eye: [f32; 3],
@@ -1370,45 +1513,42 @@ pub(crate) fn dropped_models(
 ) -> Vec<ActorVertex> {
     let mut vertices = Vec::new();
     for drop in drops {
-        let fence = fence_item_model(drop.stack.item);
+        let block = dropped_block_model(drop.stack.item);
         let carcass = drop
             .stack
             .block()
             .filter(|&state| engine_core::content::carcass_item(state).is_some());
-        if fence.is_none() && carcass.is_none() {
+        if block.is_none() && carcass.is_none() {
             continue;
         }
-        let center = drop.flying_center(blend).unwrap_or_else(|| drop.center());
+        let center = drop
+            .flying_center(blend)
+            .unwrap_or_else(|| drop.settled_center(blend));
         let range = Vec3::from(center).distance_squared(Vec3::from(eye));
         if range > 48.0 * 48.0 {
             continue;
         }
-        let mut faces = Vec::new();
         if let Some(state) = carcass {
+            let mut faces = Vec::new();
             let pose = Mat4::from_translation(Vec3::from(center) - 0.5 * Vec3::Y);
             carcass_faces(&mut faces, crate::mesh::carcass_model(state), pose);
-        } else if let Some(geometry) = fence {
-            const SIZE: f32 = 0.36;
-            let Some((center, turn)) = crate::mesh::dropping_block_pose(drop, blend, SIZE) else {
-                continue;
-            };
-            let model = Mat4::from_translation(Vec3::from(center))
-                * Mat4::from_rotation_y(turn)
-                * Mat4::from_scale(Vec3::splat(SIZE));
-            vessel_faces(
-                &mut faces,
-                geometry,
-                |point| model.transform_point3(Vec3::from(point) - Vec3::splat(0.5)),
-                [1.0; 3],
-                |layer| layer,
+            let illumination = 0.45 + light(center) * 0.55;
+            vertices.extend(
+                faces
+                    .into_iter()
+                    .flat_map(|face| face.vertices(Mat4::IDENTITY, illumination, 0.0)),
+            );
+        } else if let Some(model) = block
+            && let Some(pose) = crate::mesh::dropping_block_pose(drop, blend)
+        {
+            append_dropped_block(
+                &mut vertices,
+                drop.stack.item,
+                model,
+                pose,
+                light(pose.position()),
             );
         }
-        let illumination = 0.45 + light(center) * 0.55;
-        vertices.extend(
-            faces
-                .into_iter()
-                .flat_map(|face| face.vertices(Mat4::IDENTITY, illumination, 0.0)),
-        );
     }
     vertices
 }
@@ -1514,13 +1654,6 @@ fn wooden_bowl_faces(faces: &mut Vec<Face>, joint: Mat4, surface: Option<u32>, s
 
 fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
     let joint = grip * Mat4::from_rotation_y(0.45);
-    if let Some(geometry) = fence_item_model(held.item) {
-        let point = |[x, y, z]: [f32; 3]| {
-            joint.transform_point3(Vec3::new(x - 0.5, y + 0.14, z - 0.5) * size)
-        };
-        vessel_faces(faces, geometry, point, [1.0; 3], |layer| layer);
-        return;
-    }
     if held.item == Item::CeramicJar {
         vessel_faces(
             faces,
@@ -1550,13 +1683,7 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
         });
         return;
     }
-    let block_model = held.block.and_then(|state| match state {
-        engine_core::content::WOODEN_BOX => Some(crate::mesh::wooden_box_model()),
-        engine_core::content::SIEVE_FRAME => Some(crate::mesh::sieve_model(state)),
-        state if engine_core::content::is_trough(state) => Some(crate::mesh::trough_model(state)),
-        _ => None,
-    });
-    if let Some(model) = block_model {
+    if let Some(model) = dropped_block_model(held.item) {
         let lift = if matches!(held.item, Item::WoodenBox | Item::SieveFrame) {
             0.50
         } else {
@@ -1782,6 +1909,64 @@ mod tests {
     }
 
     #[test]
+    fn livestock_fixtures_use_their_model_and_are_in_the_first_person_view() {
+        let now = Instant::now();
+        for item in [
+            Item::FeedTrough,
+            Item::WaterTrough,
+            Item::ManureTray,
+            Item::TanningVat,
+        ] {
+            let model = dropped_block_model(item).unwrap();
+            assert!(model.len() > 36);
+            let texture = model[0].layer;
+            let mut animation = Animation::default();
+            animation.update_items([Some(Stack::new(item, 1)), None], now, true);
+            for aspect in [1.6, 16.0 / 9.0] {
+                let vertices = animation.view_mesh(
+                    aspect,
+                    now,
+                    0.0,
+                    &[None; 4],
+                    1.0,
+                    &HeldItemMeshes::default(),
+                );
+                let projected: Vec<_> = vertices.iter().filter(|v| v.tile == texture).collect();
+                assert_eq!(projected.len(), model.len());
+                assert!(
+                    projected
+                        .iter()
+                        .filter(|vertex| {
+                            let [x, y, _, w] = vertex.position;
+                            w > 0.0 && x.abs() < w && y.abs() < w
+                        })
+                        .count()
+                        * 2
+                        > projected.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn animated_world_hand_moves_with_the_sprinting_body() {
+        let now = Instant::now();
+        let mut animation = Animation::default();
+        let mut player = engine_core::Game::courtyard().player();
+        animation.travel.phase = -PI * 0.5;
+        animation.travel.stride = 0.9;
+        animation.travel.run = 1.0;
+        let (_, backstroke) = animation.world_model(player, now, 1.0, &[None; 4], 1.0);
+        animation.travel.phase = PI * 0.5;
+        let (_, running) = animation.world_model(player, now, 1.0, &[None; 4], 1.0);
+        assert!(Vec3::from(backstroke[0]).distance(Vec3::from(running[0])) > 0.15);
+        let shift = Vec3::new(3.0, 0.0, -2.0);
+        player.feet = (Vec3::from(player.feet) + shift).to_array();
+        let (_, after) = animation.world_model(player, now, 1.0, &[None; 4], 1.0);
+        assert!(Vec3::from(after[0]).distance(Vec3::from(running[0]) + shift) < 0.001);
+    }
+
+    #[test]
     fn first_person_pick_uses_its_own_full_size_pose() {
         let now = Instant::now();
         let mut animation = Animation::default();
@@ -1864,7 +2049,7 @@ mod tests {
             let animation = Animation::with_skin(skin);
             let tiles = skin.first_tile()..skin.first_tile() + materials::PLAYER_SKIN_TILES;
             let preview = preview([0.0; 2], &equipment, [None; 2], skin);
-            let world = animation.world_model(player, now, 1.0, &equipment, 1.0);
+            let (world, _) = animation.world_model(player, now, 1.0, &equipment, 1.0);
             let hands =
                 animation.view_mesh(1.56, now, 1.0, &equipment, 1.0, &HeldItemMeshes::default());
             assert!(!preview.is_empty() && !world.is_empty() && !hands.is_empty());

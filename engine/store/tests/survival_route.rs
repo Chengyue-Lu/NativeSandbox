@@ -2178,6 +2178,49 @@ fn catalog_cheats_default_to_off_and_remain_specific_to_each_world() {
 }
 
 #[test]
+fn cheating_passes_handbook_tasks_only_when_enabled_and_persists_without_real_milestones() {
+    use engine_core::{FarmingTask, HandbookTask, StoneAgeTask};
+
+    let path = Scratch::new();
+    let mut store = WorldStore::open(&path.0).unwrap();
+    let mut game = Game::stone_age_world(1122);
+    let stone = |task| SurvivalAction::PassHandbookTask(HandbookTask::Stone(task));
+    let farm = |task| SurvivalAction::PassHandbookTask(HandbookTask::Farming(task));
+
+    action(&mut game, stone(StoneAgeTask::Tool), "需要开启作弊模式");
+    assert!(
+        !game
+            .survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .achieved(StoneAgeTask::Tool)
+    );
+    game.set_catalog_cheats_enabled(true);
+    action(&mut game, farm(FarmingTask::Bench), "当前任务未开放");
+    for task in StoneAgeTask::T0_GRADUATION {
+        action(&mut game, stone(task), "已通过任务");
+    }
+    assert!(
+        game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .complete()
+    );
+    for task in FarmingTask::GRADUATION {
+        action(&mut game, farm(task), "已通过任务");
+    }
+    game.set_catalog_cheats_enabled(false);
+    store.save(&game).unwrap();
+    let game = store.load().unwrap().unwrap();
+    let progress = game.survival().unwrap().stone_age_progress().unwrap();
+    assert!(progress.farming_complete());
+    assert!(progress.first_fired_kiln.is_none());
+    assert_eq!(count(&game, Item::CeramicJar), 0);
+}
+
+#[test]
 fn catalog_grant_keeps_exact_durability_after_reopen_and_rejects_partial_deposits() {
     let path = Scratch::new();
     let mut store = WorldStore::open(&path.0).unwrap();
@@ -2563,6 +2606,85 @@ fn stone_age_world_keeps_its_player_recipes_and_reports_new_tasks_once() {
             .completed_tasks
             .is_empty()
     );
+}
+
+#[test]
+fn bench_delivers_bark_and_reopens_inputs_while_finished_output_waits() {
+    use InventorySlot::{Bag, Grid, Result};
+    use engine_core::content::CRAFTING_TABLE;
+
+    let table = BlockPosition([5, 1, 8]);
+    let mut fixture = Game::stone_age_world(1122).snapshot();
+    fixture.stream = None;
+    fixture.player.feet = [5.5, 1.0, 5.5];
+    fixture.player.yaw = std::f32::consts::PI;
+    fixture.player.pitch = -0.35;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    blocks[..256].fill(GRASS);
+    blocks[table.split().1.offset()] = CRAFTING_TABLE;
+    fixture.sections.insert(table.split().0, blocks);
+    let mut game = Game::restore(fixture).unwrap();
+    for (item, count) in [(Item::Log, 3), (Item::StoneAxe, 1)] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    let apply = |game: &mut Game, slot, expected| {
+        action(
+            game,
+            SurvivalAction::Inventory {
+                station: CraftingStation::Table(table),
+                action: slot,
+            },
+            expected,
+        );
+    };
+    for (item, grid) in [(Item::Log, 0), (Item::StoneAxe, 1)] {
+        let index = slot(&game, item);
+        apply(&mut game, SlotAction::Click(Bag(index), false), "");
+        apply(&mut game, SlotAction::Click(Grid(grid), false), "");
+    }
+    apply(
+        &mut game,
+        SlotAction::Click(Result, false),
+        "Workbench order started",
+    );
+    for _ in 0..40 {
+        game.step(Motion::default(), &[]);
+    }
+    assert_eq!(count(&game, Item::Bark), 1);
+    assert_eq!(count(&game, Item::StrippedLog), 0);
+    let work = game.survival().unwrap().workbench(table).unwrap();
+    assert_eq!(work.remaining, 0);
+    assert_eq!(work.output.unwrap().count, 1);
+
+    apply(&mut game, SlotAction::Quick(Grid(0)), "");
+    apply(&mut game, SlotAction::Quick(Grid(1)), "");
+    assert_eq!(count(&game, Item::Log), 2);
+    let axe = slot(&game, Item::StoneAxe);
+    apply(&mut game, SlotAction::Click(Bag(axe), false), "");
+    apply(&mut game, SlotAction::Click(Grid(1), false), "");
+
+    let scratch = Scratch::new();
+    let mut store = WorldStore::open(&scratch.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    let tool = game.survival().unwrap().workbench(table).unwrap().grid()[1].unwrap();
+    assert_eq!(
+        tool.remaining_durability(),
+        Item::StoneAxe.durability().map(|uses| uses - 1)
+    );
+    apply(
+        &mut game,
+        SlotAction::Quick(Result),
+        "Workbench output taken",
+    );
+    assert_eq!(count(&game, Item::StrippedLog), 1);
+    assert_eq!(count(&game, Item::Bark), 1);
 }
 
 #[test]
@@ -6083,7 +6205,7 @@ fn stone_age_waters_wheat_by_hand_and_reopens_a_short_sleep_without_losing_growt
         "Resting in the straw bed",
     );
     advance(&mut game, 349);
-    assert_eq!(game.tick_interval(), TICK_INTERVAL / 10);
+    assert_eq!(game.tick_interval(), TICK_INTERVAL / 20);
     let before = game.snapshot();
     let scratch = Scratch::new();
     let mut store = WorldStore::open(&scratch.0).unwrap();
@@ -6247,7 +6369,7 @@ fn stone_age_short_sleep_resumes_after_sqlite_and_advances_placed_clay() {
         act(&mut game, SurvivalAction::Sleep(SleepHours::Two)),
         [Outcome::SurvivalMessage("Resting in the straw bed")]
     );
-    assert_eq!(game.tick_interval(), TICK_INTERVAL / 10);
+    assert_eq!(game.tick_interval(), TICK_INTERVAL / 20);
     assert_eq!(game.survival().unwrap().health(), health);
     let position = game.player().feet;
     wait(&mut game, 229);
@@ -6264,7 +6386,7 @@ fn stone_age_short_sleep_resumes_after_sqlite_and_advances_placed_clay() {
     let mut store = WorldStore::open(&scratch.0).unwrap();
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
-    assert_eq!(game.tick_interval(), TICK_INTERVAL / 10);
+    assert_eq!(game.tick_interval(), TICK_INTERVAL / 20);
     assert_eq!(game.survival().unwrap().health(), health);
     let sleep = game.survival().unwrap().sleep_session().unwrap();
     assert_eq!((sleep.started_at, sleep.wake_at), (started, started + 2000));

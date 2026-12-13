@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Animal, AnimalKind, LeadAnchor, OFFSET_SCALE, foot_drop, horizontal_distance, land_support,
-    valid_home,
+    Animal, AnimalKind, LeadAnchor, OFFSET_SCALE, foot_drop, horizontal_distance, land_body_fits,
+    land_support, valid_home,
 };
 use crate::{
     BlockEdit, BlockPosition, DenseSection, Player, World, collision, content::WOOD_FENCE,
@@ -310,14 +310,24 @@ fn advance_one(
     let (cell, _) = animal.body_location(base);
     let floor = foot_drop(world, cell, animal.kind);
     let fits = |offset: [f32; 2]| {
-        [-0.14, 0.14].into_iter().all(|dx| {
-            [-0.14, 0.14].into_iter().all(|dz| {
+        let center = [base[0] + offset[0], base[1], base[2] + offset[1]];
+        if animal.kind != AnimalKind::Fish
+            && !land_body_fits(world, center, animal.kind, animal.scale())
+        {
+            return false;
+        }
+        [-FOOTPRINT, FOOTPRINT].into_iter().all(|dx| {
+            [-FOOTPRINT, FOOTPRINT].into_iter().all(|dz| {
                 let at = BlockPosition([
-                    (base[0] + offset[0] + dx).floor() as i32,
+                    (center[0] + dx).floor() as i32,
                     cell.0[1],
-                    (base[2] + offset[1] + dz).floor() as i32,
+                    (center[2] + dz).floor() as i32,
                 ]);
-                valid_home(world, at, animal.kind) && foot_drop(world, at, animal.kind) == floor
+                if animal.kind == AnimalKind::Fish {
+                    valid_home(world, at, animal.kind)
+                } else {
+                    land_support(world, at) && foot_drop(world, at, animal.kind) == floor
+                }
             })
         })
     };

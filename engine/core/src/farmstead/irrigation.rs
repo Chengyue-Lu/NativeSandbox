@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BlockPosition, BlockState, DenseSection, HorizontalFacing, TroughContents, World,
     content::{
-        FluidKind, WATER_TROUGH, WOODEN_FLUME, WOODEN_FLUME_WEST, WOODEN_SPRINKLER,
-        WOODEN_SPRINKLER_WEST, WOODEN_WATER_PIPE, WOODEN_WATER_PIPE_Y, WOODEN_WATER_PIPE_Z,
-        WOODEN_WATER_TANK, WOODEN_WATER_VALVE, WOODEN_WATER_VALVE_OPEN, WOODEN_WATER_VALVE_OPEN_Z,
-        irrigation_brick_facing, is_farmland, is_solid,
+        FluidKind, WOODEN_FLUME, WOODEN_FLUME_WEST, WOODEN_SPRINKLER, WOODEN_SPRINKLER_WEST,
+        WOODEN_WATER_PIPE, WOODEN_WATER_PIPE_Y, WOODEN_WATER_PIPE_Z, WOODEN_WATER_TANK,
+        WOODEN_WATER_VALVE, WOODEN_WATER_VALVE_OPEN, WOODEN_WATER_VALVE_OPEN_Z,
+        irrigation_brick_facing, is_farmland, is_solid, is_water_trough,
     },
     husbandry::Troughs,
 };
@@ -682,8 +682,9 @@ impl Irrigation {
 pub(crate) fn is_network_cell(state: BlockState) -> bool {
     matches!(
         state,
-        WATER_TROUGH | WOODEN_WATER_TANK..=WOODEN_SPRINKLER_WEST | WIDE_WATER_PIPE..=WOODEN_WATER_JUNCTION_WEST
-    ) || super::is_waterwheel(state)
+        WOODEN_WATER_TANK..=WOODEN_SPRINKLER_WEST | WIDE_WATER_PIPE..=WOODEN_WATER_JUNCTION_WEST
+    ) || is_water_trough(state)
+        || super::is_waterwheel(state)
         || crate::content::is_water_mill(state)
         || is_gate(state)
         || mixing::mixer_facing(state).is_some()
@@ -773,7 +774,7 @@ fn has_port(state: BlockState, direction: [i32; 3]) -> bool {
     match state {
         WOODEN_WATER_TANK => true,
         state if irrigation_brick_facing(state).is_some() => direction == [0, -1, 0],
-        WATER_TROUGH => direction[1] == 0,
+        state if is_water_trough(state) => direction[1] == 0,
         state if let Some(z) = crate::content::root_water_outlet(state) => {
             direction[if z { 2 } else { 0 }] != 0
         }
@@ -890,7 +891,7 @@ fn network(
             }
             cells.push(at);
             let port_head = match state {
-                WATER_TROUGH => HEAD_UNITS / 4 + HEAD_MINIMUM,
+                state if is_water_trough(state) => HEAD_UNITS / 4 + HEAD_MINIMUM,
                 WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => HEAD_UNITS / 8 + HEAD_MINIMUM,
                 _ => 7 * HEAD_UNITS / 16,
             };
@@ -916,7 +917,7 @@ fn network(
             matches!(state, WOODEN_WATER_VALVE_OPEN | WOODEN_WATER_VALVE_OPEN_Z).then_some(at)
         });
         let outlet = match state {
-            WATER_TROUGH => Some(OutletKind::Trough),
+            state if is_water_trough(state) => Some(OutletKind::Trough),
             state if crate::content::root_water_outlet(state).is_some() => {
                 Some(OutletKind::TreeRoots)
             }
@@ -1381,7 +1382,13 @@ mod tests {
             (BlockPosition([7, 4, 5]), FluidKind::Water.source()),
             (BlockPosition([7, 4, 6]), WOODEN_FLUME + 1),
             (BlockPosition([7, 4, 8]), WOODEN_WATER_PIPE_Z),
-            (trough, WATER_TROUGH),
+            (
+                trough,
+                crate::content::face_livestock_fixture(
+                    crate::content::WATER_TROUGH,
+                    HorizontalFacing::East,
+                ),
+            ),
             (west, WOODEN_SPRINKLER + 2),
             (east, WOODEN_SPRINKLER),
             (west_valve, WOODEN_WATER_VALVE_OPEN),

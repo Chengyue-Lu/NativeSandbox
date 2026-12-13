@@ -108,6 +108,7 @@ impl Target {
 
 pub(crate) enum WidgetKind {
     Label(String),
+    Heading(String),
     Category(Target, String),
     Divider,
     Notice(&'static str, bool),
@@ -131,6 +132,7 @@ impl Widget {
             WidgetKind::Tile(item) => Some(Target::Item(item)),
             WidgetKind::Divider
             | WidgetKind::Label(_)
+            | WidgetKind::Heading(_)
             | WidgetKind::Notice(_, _)
             | WidgetKind::Preview(_) => None,
         }
@@ -154,6 +156,15 @@ impl View {
 
     fn button(&mut self, placement: Placement, rect: Rect, target: Target, label: &str) {
         self.add(placement, rect, WidgetKind::Button(target, label.into()));
+    }
+
+    fn header(&mut self, placement: Placement, title: &str) {
+        self.button(placement, [5.0, 4.0, 15.0, 15.0], Target::Back, "");
+        self.add(
+            placement,
+            [25.0, 4.0, placement.width() - 30.0, 15.0],
+            WidgetKind::Heading(title.into()),
+        );
     }
 
     fn label(&mut self, placement: Placement, rect: Rect, label: impl Into<String>) {
@@ -303,7 +314,7 @@ pub(crate) struct Catalog {
     group: Option<usize>,
     scroll: usize,
     wheel_remainder: f32,
-    pub pending: Option<Grant>,
+    pub pending: Vec<Grant>,
     pub pending_lookup: Option<Item>,
     feedback: Option<(&'static str, bool)>,
 }
@@ -454,12 +465,7 @@ impl Catalog {
                 }
             }
             Page::Categories(section) => {
-                view.button(p, [5.0, 5.0, 30.0, 14.0], Target::Back, "返回");
-                view.label(
-                    p,
-                    [41.0, 7.0, w - 47.0, 12.0],
-                    section.map_or("物品分类", |i| SECTIONS[i]),
-                );
+                view.header(p, section.map_or("物品分类", |i| SECTIONS[i]));
                 let choices: Vec<_> = if let Some(section) = section {
                     std::iter::once((Target::WholeSection(section), "本分类全部"))
                         .chain(GROUPS.iter().enumerate().filter_map(|(index, group)| {
@@ -493,7 +499,16 @@ impl Catalog {
                 let group = &GROUPS[entry.group];
                 let custom = matches!(self.page, Page::Customize(_)) && authorized;
                 let compact = w < 95.0;
-                view.button(p, [5.0, 5.0, 30.0, 14.0], Target::Back, "返回");
+                let title = if custom {
+                    if w < 64.0 {
+                        "自定义"
+                    } else {
+                        "自定义领取"
+                    }
+                } else {
+                    "物品详情"
+                };
+                view.header(p, title);
                 if compact {
                     view.label(p, [5.0, 25.0, w - 10.0, 13.0], entry.name);
                     view.add(p, [5.0, 42.0, 26.0, 26.0], WidgetKind::Preview(item));
@@ -529,25 +544,16 @@ impl Catalog {
                             view.label(p, [5.0, 144.0, w - 10.0, 13.0], format!("耐久 {max}"));
                         }
                         if authorized {
-                            view.button(p, [5.0, 161.0, w - 10.0, 16.0], Target::Give, "领取");
+                            view.button(p, [5.0, 161.0, w - 10.0, 17.0], Target::Give, "领取");
                             view.button(
                                 p,
-                                [5.0, 181.0, w - 10.0, 16.0],
+                                [5.0, 181.0, w - 10.0, 17.0],
                                 Target::Customize,
-                                "自定义",
+                                "自定义领取",
                             );
                         }
                     }
                 } else {
-                    view.label(
-                        p,
-                        [41.0, 7.0, w - 47.0, 13.0],
-                        if custom {
-                            "自定义领取"
-                        } else {
-                            "物品详情"
-                        },
-                    );
                     view.add(p, [7.0, 25.0, 26.0, 26.0], WidgetKind::Preview(item));
                     view.label(p, [38.0, 28.0, w - 44.0, 13.0], entry.name);
                 }
@@ -567,7 +573,12 @@ impl Catalog {
                         );
                         view.label(p, [7.0, 103.0, w - 14.0, 13.0], format!("最大耐久 {max}"));
                     }
-                    view.button(p, [6.0, 120.0, w - 12.0, 17.0], Target::Confirm, "确认领取");
+                    view.button(
+                        p,
+                        [6.0, 120.0, (w - 12.0).min(64.0), 17.0],
+                        Target::Confirm,
+                        "确认领取",
+                    );
                 } else if !compact {
                     view.label(p, [7.0, 56.0, w - 14.0, 13.0], SECTIONS[group.section]);
                     view.label(p, [7.0, 70.0, w - 14.0, 13.0], group.label);
@@ -581,10 +592,10 @@ impl Catalog {
                         view.label(p, [7.0, 118.0, w - 14.0, 13.0], format!("最大耐久 {max}"));
                     }
                     if authorized {
-                        view.button(p, [6.0, 139.0, 39.0, 17.0], Target::Give, "领取");
+                        view.button(p, [6.0, 139.0, 31.0, 17.0], Target::Give, "领取");
                         view.button(
                             p,
-                            [48.0, 139.0, w - 54.0, 17.0],
+                            [41.0, 139.0, (w - 47.0).min(54.0), 17.0],
                             Target::Customize,
                             "自定义领取",
                         );
@@ -635,7 +646,7 @@ impl Catalog {
         {
             self.focus = Some(target);
             self.composition.clear();
-            self.queue(Grant::one(item));
+            self.enqueue(Grant::one(item));
         } else {
             self.activate(target);
         }
@@ -811,10 +822,14 @@ impl Catalog {
     }
 
     fn queue(&mut self, grant: Grant) {
-        if self.pending.is_none() {
-            self.pending = Some(grant);
-            self.feedback = Some(("正在领取", true));
+        if self.pending.is_empty() {
+            self.enqueue(grant);
         }
+    }
+
+    fn enqueue(&mut self, grant: Grant) {
+        self.pending.push(grant);
+        self.feedback = Some(("正在领取", true));
     }
 
     pub(crate) fn finish(&mut self, result: Result<(), &'static str>) {
@@ -853,7 +868,6 @@ impl Catalog {
     pub(crate) fn close(&mut self) {
         self.page = Page::Browse;
         self.feedback = None;
-        self.pending = None;
         self.blur();
     }
 
@@ -1218,7 +1232,7 @@ mod tests {
             .collect();
         assert!(!catalog.click(layout, false, false, first_two[0], first_two[1]));
         assert!(!catalog.click(layout, true, true, first_two[0], first_two[1]));
-        assert!(catalog.pending.is_none());
+        assert!(catalog.pending.is_empty());
         assert!(catalog.pending_lookup.is_none());
         assert!(catalog.click(layout, false, false, first_two[1], first_two[1]));
         assert!(catalog.pending_lookup.is_some());
@@ -1240,11 +1254,14 @@ mod tests {
 
         for (authorized, quick) in [(false, true), (true, false)] {
             assert!(catalog.click(layout, authorized, quick, cursor, cursor));
-            assert!(catalog.pending.is_none());
+            assert!(catalog.pending.is_empty());
             assert_eq!(catalog.pending_lookup.take(), Some(Item::StonePick));
         }
-        assert!(catalog.click(layout, true, true, cursor, cursor));
-        let grant = catalog.pending.take().unwrap();
+        for _ in 0..3 {
+            assert!(catalog.click(layout, true, true, cursor, cursor));
+        }
+        assert_eq!(catalog.pending.len(), 3);
+        let grant = catalog.pending.remove(0);
         assert_eq!(
             (grant.item, grant.count, grant.remaining),
             (Item::StonePick, 1, None)
@@ -1270,7 +1287,7 @@ mod tests {
         click(&mut state, layout, true, Target::Customize);
         state.remaining.set("0".into());
         click(&mut state, layout, true, Target::Confirm);
-        assert!(state.pending.is_none());
+        assert!(state.pending.is_empty());
         state.remaining.set("7".into());
         assert!(
             state
@@ -1282,7 +1299,8 @@ mod tests {
         click(&mut state, layout, true, Target::Confirm);
         state.remaining.set("8".into());
         click(&mut state, layout, true, Target::Confirm);
-        let request = state.pending.take().unwrap();
+        assert_eq!(state.pending.len(), 1);
+        let request = state.pending.remove(0);
         assert_eq!(
             (request.item, request.count, request.remaining),
             (Item::StonePick, 1, Some(7))

@@ -289,7 +289,7 @@ pub(super) fn draw_detail_header(
         frame.color(),
     );
     canvas.guide_panel(area, [0.02, 0.031, 0.054, 1.0], 0.035);
-    button(canvas, layout.back(), "关闭", false);
+    super::close_button(canvas, layout.back());
     canvas.catalog_icon([x + 16.0 * s, y + 13.0 * s, 27.0 * s, 27.0 * s], icon);
     canvas.scale = 1.3 * s;
     canvas.text(x + 50.0 * s, y + 21.0 * s, title, TEXT);

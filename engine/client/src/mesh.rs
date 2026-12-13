@@ -96,7 +96,6 @@ impl Voxel for Cell {
                 | content::FARM_TABLE
                 | content::STONE_MORTAR
                 | content::DRYING_RACK
-                | content::MANURE_TRAY
                 | content::TANNING_VAT
                 | content::SIEVE_FRAME
                 | content::SIEVE,
@@ -109,7 +108,7 @@ impl Voxel for Cell {
                     || content::is_cutting_board(state)
                     || content::carcass_item(state).is_some()
                     || content::is_butcher_rack(state)
-                    || content::is_trough(state)
+                    || content::livestock_fixture(state).is_some()
                     || content::is_chicken_nest(state)
                     || engine_core::shelter::is_part(state)
                     || content::placed_cup_item(state).is_some()
@@ -1752,7 +1751,7 @@ fn add_special_geometry(
                         || content::is_cutting_board(block)
                         || content::carcass_item(block).is_some()
                         || content::is_butcher_rack(block)
-                        || content::is_trough(block)
+                        || content::livestock_fixture(block).is_some()
                         || content::is_chicken_nest(block)
                         || content::oriented_farm_model(block).is_some()
                         || engine_core::farmstead::breeding::is_controller(block)
@@ -1782,7 +1781,6 @@ fn add_special_geometry(
                                 | content::FARM_TABLE
                                 | content::STONE_MORTAR
                                 | content::DRYING_RACK
-                                | content::MANURE_TRAY
                                 | content::TANNING_VAT
                                 | content::SIEVE_FRAME
                                 | content::SIEVE
@@ -1826,30 +1824,25 @@ fn add_special_geometry(
                                 ..*vertex
                             }));
                         }
-                        content::MANURE_TRAY | content::TANNING_VAT => {
-                            static MANURE_TRAY: OnceLock<Vec<Vertex>> = OnceLock::new();
-                            static TANNING_VAT: OnceLock<Vec<Vertex>> = OnceLock::new();
-                            let model = if special == content::MANURE_TRAY {
-                                &MANURE_TRAY
-                            } else {
-                                &TANNING_VAT
-                            };
-                            let model = model.get_or_init(|| {
-                                bound_model_or_box(
-                                    special,
-                                    crate::materials::face_layer(special, 0),
-                                    [1.0 / 16.0, 0.0, 1.0 / 16.0],
-                                    [
-                                        15.0 / 16.0,
-                                        content::vertical_bounds(special)[1],
-                                        14.0 / 16.0,
-                                    ],
-                                )
-                            });
-                            vertices.extend(model.iter().map(|vertex| Vertex {
-                                position: std::array::from_fn(|i| base[i] + vertex.position[i]),
-                                ..*vertex
+                        state if let Some((model, facing)) = content::livestock_fixture(state) => {
+                            vertices.extend(livestock_fixture_model(model).iter().map(|vertex| {
+                                let rotated = facing.rotate_in_cell(vertex.position);
+                                Vertex {
+                                    position: std::array::from_fn(|i| base[i] + rotated[i]),
+                                    ..*vertex
+                                }
                             }));
+                            if let Some(&contents) = job.trough_contents.get(&position) {
+                                trough_contents_geometry(vertices, base, facing, contents);
+                            }
+                        }
+                        content::TANNING_VAT => {
+                            vertices.extend(livestock_fixture_model(special).iter().map(
+                                |vertex| Vertex {
+                                    position: std::array::from_fn(|i| base[i] + vertex.position[i]),
+                                    ..*vertex
+                                },
+                            ));
                         }
                         content::DRYING_RACK => {
                             drying_rack_geometry(
@@ -2039,17 +2032,6 @@ fn add_special_geometry(
                                 }),
                                 ..*vertex
                             }));
-                        }
-                        content::FEED_TROUGH | content::WATER_TROUGH => {
-                            vertices.extend(trough_model(special).iter().map(|vertex| Vertex {
-                                position: std::array::from_fn(|axis| {
-                                    vertex.position[axis] + base[axis]
-                                }),
-                                ..*vertex
-                            }));
-                            if let Some(&contents) = job.trough_contents.get(&position) {
-                                trough_contents_geometry(vertices, base, contents);
-                            }
                         }
                         block if content::is_butcher_rack(block) => {
                             vertices.extend(butcher_rack_model(block).iter().map(|vertex| {
@@ -2755,6 +2737,18 @@ pub struct EntityInstance {
     illumination: u32,
 }
 
+impl EntityInstance {
+    pub(crate) fn position(self) -> [f32; 3] {
+        self.center
+    }
+
+    pub(crate) fn block_model_transform(self) -> glam::Mat4 {
+        glam::Mat4::from_translation(glam::Vec3::from(self.center))
+            * glam::Mat4::from_rotation_y(self.turn[1].atan2(self.turn[0]))
+            * glam::Mat4::from_scale(glam::Vec3::from(self.extent))
+    }
+}
+
 pub struct MiningParticle {
     center: glam::Vec3,
     previous: glam::Vec3,
@@ -2993,7 +2987,7 @@ fn drop_instance(drop: &GroundDrop, fraction: f32) -> Option<EntityInstance> {
     }
     const DROP_SCALE: f32 = 0.8;
     let flying = drop.flying_center(fraction);
-    let mut center = flying.unwrap_or_else(|| drop.center());
+    let mut center = flying.unwrap_or_else(|| drop.settled_center(fraction));
     let drop_phase = drop.animation_phase();
     let (sin, cos) = ((drop_phase + fraction * 0.1) * 0.52).sin_cos();
     let turn = [cos, sin];
@@ -3042,12 +3036,7 @@ pub fn entities(
 ) -> Vec<EntityInstance> {
     let drops = drops
         .iter()
-        .filter(|drop| {
-            !matches!(
-                drop.stack.item,
-                content::Item::WoodFence | content::Item::FenceGate
-            )
-        })
+        .filter(|drop| crate::actor::dropped_block_model(drop.stack.item).is_none())
         .filter_map(|drop| drop_instance(drop, fraction));
     let projectiles = projectiles
         .iter()
@@ -3065,20 +3054,23 @@ fn grounded_drop_pose(drop: &GroundDrop, fraction: f32) -> Option<EntityInstance
     Some(pose)
 }
 
-pub(crate) fn dropping_block_pose(
-    drop: &GroundDrop,
-    fraction: f32,
-    size: f32,
-) -> Option<([f32; 3], f32)> {
-    let pose = grounded_drop_pose(drop, fraction)?;
-    let mut center = pose.center;
+pub(crate) fn dropping_block_pose(drop: &GroundDrop, fraction: f32) -> Option<EntityInstance> {
+    const SIZE: f32 = 0.36;
+    let mut pose = grounded_drop_pose(drop, fraction)?;
     if drop.flying_center(fraction).is_none() {
-        center[1] += (size - pose.extent[1]) * 0.5;
+        let height = drop
+            .stack
+            .block()
+            .map_or(1.0, |state| content::vertical_bounds(state)[1]);
+        pose.center[1] += (SIZE * height - pose.extent[1]) * 0.5;
     }
-    Some((center, pose.turn[1].atan2(pose.turn[0])))
+    pose.extent = [SIZE; 3];
+    pose.sprite = 0;
+    Some(pose)
 }
 
 pub(crate) struct PickupFlight {
+    pub item: content::Item,
     source: EntityInstance,
     started: u64,
 }
@@ -3088,8 +3080,15 @@ impl PickupFlight {
     pub const LIMIT: usize = 128;
 
     pub fn new(drop: &GroundDrop, tick: u64) -> Option<Self> {
+        let item = drop.stack.item;
+        let source = if crate::actor::dropped_block_model(item).is_some() {
+            dropping_block_pose(drop, 0.0)?
+        } else {
+            grounded_drop_pose(drop, 0.0)?
+        };
         Some(Self {
-            source: grounded_drop_pose(drop, 0.0)?,
+            item,
+            source,
             started: tick,
         })
     }
@@ -3130,6 +3129,7 @@ impl PickupFlight {
 pub fn animal_entities(
     animals: &[Animal],
     player: Player,
+    hand: Option<[f32; 3]>,
     tick: u64,
     blend: f32,
     light: impl Fn([f32; 3]) -> LightLevel,
@@ -3191,11 +3191,11 @@ pub fn animal_entities(
         if let Some(anchor) = animal.lead() {
             let (sin_yaw, cos_yaw) = player.yaw.sin_cos();
             let end = match anchor {
-                engine_core::LeadAnchor::Player => [
+                engine_core::LeadAnchor::Player => hand.unwrap_or([
                     player.feet[0] + 0.33 * cos_yaw + 0.33 * sin_yaw,
-                    player.feet[1] + 1.03,
+                    player.eye()[1] - 0.57,
                     player.feet[2] + 0.33 * sin_yaw - 0.33 * cos_yaw,
-                ],
+                ]),
                 engine_core::LeadAnchor::Fence(post) => [
                     post.0[0] as f32 + 0.5,
                     post.0[1] as f32 + 0.87,
@@ -4168,7 +4168,10 @@ pub(crate) fn farm_water(
     }
     static MANURE: OnceLock<Vec<Vertex>> = OnceLock::new();
     for at in mode.filled_manure_trays() {
-        if let Some(base) = visible(at, 48.0) {
+        if let Some(base) = visible(at, 48.0)
+            && let Some((content::MANURE_TRAY, facing)) =
+                world.block(at).and_then(content::livestock_fixture)
+        {
             let tile = crate::materials::face_layer(content::MANURE_TRAY, 0);
             let model = MANURE.get_or_init(|| {
                 vessel_geometry(visual_str!("models/t1/manure_tray/manure_fill.json"))
@@ -4176,8 +4179,9 @@ pub(crate) fn farm_water(
             let luminance = light((base + Vec3::new(0.5, 1.0, 0.5)).to_array());
             vertices.extend(model.iter().map(|vertex| {
                 let shade = vertex.light * luminance;
+                let position = Vec3::from(facing.rotate_in_cell(vertex.position)) + base;
                 crate::actor::ActorVertex {
-                    position: (Vec3::from(vertex.position) + base).extend(1.0).to_array(),
+                    position: position.extend(1.0).to_array(),
                     uv: vertex.uv,
                     color: [shade, shade, shade, 1.0],
                     tile,
@@ -4747,25 +4751,34 @@ fn shelter_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockStat
     }
 }
 
-pub(crate) fn trough_model(state: BlockState) -> &'static [Vertex] {
+pub(crate) fn livestock_fixture_model(state: BlockState) -> &'static [Vertex] {
     static FEED: OnceLock<Vec<Vertex>> = OnceLock::new();
     static WATER: OnceLock<Vec<Vertex>> = OnceLock::new();
-    let model = if state == content::WATER_TROUGH {
-        &WATER
-    } else {
-        &FEED
+    static TRAY: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static VAT: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let (model, front, back) = match state {
+        content::FEED_TROUGH => (&FEED, 3.0, 13.0),
+        content::WATER_TROUGH => (&WATER, 3.0, 13.0),
+        content::MANURE_TRAY => (&TRAY, 1.0, 14.0),
+        content::TANNING_VAT => (&VAT, 1.0, 15.0),
+        _ => unreachable!("expected the canonical livestock fixture state"),
     };
     model.get_or_init(|| {
         bound_model_or_box(
             state,
             surface_layer(state, [0, 1, 0], false),
-            [1.0 / 16.0, 0.0, 3.0 / 16.0],
-            [15.0 / 16.0, content::vertical_bounds(state)[1], 13.0 / 16.0],
+            [1.0 / 16.0, 0.0, front / 16.0],
+            [15.0 / 16.0, content::vertical_bounds(state)[1], back / 16.0],
         )
     })
 }
 
-fn trough_contents_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], contents: TroughContents) {
+fn trough_contents_geometry(
+    vertices: &mut Vec<Vertex>,
+    base: [f32; 3],
+    facing: engine_core::HorizontalFacing,
+    contents: TroughContents,
+) {
     use engine_core::FeedFamily;
     let quantity = contents.points();
     if quantity == 0 {
@@ -4787,19 +4800,20 @@ fn trough_contents_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], contents
             },
         ),
     };
-    let [x, y, z] = base;
     let fullness = f32::from(quantity) / f32::from(contents.capacity());
-    let height = y + (3.15 + (top - 3.15) * fullness) / 16.0;
+    let height = (3.15 + (top - 3.15) * fullness) / 16.0;
     let start = vertices.len();
     cuboid(
         vertices,
-        [x + 3.125 / 16.0, height, z + 5.125 / 16.0],
-        [x + 12.875 / 16.0, height, z + 10.875 / 16.0],
+        [3.125 / 16.0, height, 5.125 / 16.0],
+        [12.875 / 16.0, height, 10.875 / 16.0],
         |normal| normal == [0, 1, 0],
         |_| layer,
     );
     let [left, top, right, bottom] = region;
     for vertex in &mut vertices[start..] {
+        let rotated = facing.rotate_in_cell(vertex.position);
+        vertex.position = std::array::from_fn(|i| base[i] + rotated[i]);
         let [u, v] = vertex.uv;
         vertex.uv = [
             (left + u * (right - left)) / 16.0,
@@ -6145,7 +6159,12 @@ mod tests {
     fn trough_fill_uses_stock_height_and_current_material() {
         let fill = |contents| {
             let mut vertices = Vec::new();
-            trough_contents_geometry(&mut vertices, [1.0, 2.0, 3.0], contents);
+            trough_contents_geometry(
+                &mut vertices,
+                [1.0, 2.0, 3.0],
+                engine_core::HorizontalFacing::North,
+                contents,
+            );
             vertices
         };
         assert!(fill(TroughContents::Water(0)).is_empty());
@@ -6163,6 +6182,21 @@ mod tests {
             2.0 + (3.15 + (7.5 - 3.15) * 0.25) / 16.0
         );
         assert_eq!(high[0].position[1], 2.0 + 7.5 / 16.0);
+        let mut turned = Vec::new();
+        trough_contents_geometry(
+            &mut turned,
+            [1.0, 2.0, 3.0],
+            engine_core::HorizontalFacing::East,
+            TroughContents::Water(400),
+        );
+        let [min, max] = mesh_bounds(&turned);
+        assert!((max[2] - min[2]) > (max[0] - min[0]));
+        assert!(
+            turned
+                .iter()
+                .zip(&high)
+                .all(|(east, north)| east.uv == north.uv && east.position[1] == north.position[1])
+        );
         let feed = fill(TroughContents::Feed {
             family: engine_core::FeedFamily::Grain,
             points: TroughContents::Feed {
@@ -6729,6 +6763,7 @@ mod tests {
         let mut source = cube_instance([1.6, 0.25, 0.0], 0.26, STONE, -1.0, [0.0, 1.0]);
         source.sprite = 1;
         let flight = PickupFlight {
+            item: content::Item::Pebble,
             source,
             started: 22,
         };

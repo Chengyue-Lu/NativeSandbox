@@ -683,7 +683,7 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             }
         }
     }
-    if state == content::MANURE_TRAY {
+    if content::is_manure_tray(state) {
         let portions = mode.map_or(0, |mode| mode.manure_at(at));
         view.details.push(InspectionDetail::Ratio {
             label: "可收圈肥",
@@ -727,7 +727,7 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
     }
     if content::is_trough(state) {
         let stock = mode.and_then(|mode| mode.trough_view(at));
-        let water = state == content::WATER_TROUGH;
+        let water = content::is_water_trough(state);
         view.details.push(InspectionDetail::Ratio {
             label: stock.map_or(
                 if water { "水量" } else { "口粮份数" },

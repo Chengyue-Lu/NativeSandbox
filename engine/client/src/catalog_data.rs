@@ -388,7 +388,6 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::Wool, "羊毛", "Wool"),
             (Item::FishStew, "鱼汤", "Fish stew"),
             (Item::Apple, "苹果", "Apple"),
-            (Item::Shears, "剪刀", "Shears"),
             (Item::WaterCup, "杯装生水", "水杯"),
             (Item::CaneJuiceCup, "杯装蔗汁", "甘蔗 榨汁"),
             (Item::PeanutOil, "杯装花生油", "花生 手榨 食用油"),

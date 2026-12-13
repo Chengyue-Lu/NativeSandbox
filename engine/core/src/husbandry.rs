@@ -105,8 +105,9 @@ impl TroughContents {
     pub(crate) fn valid_for(self, state: BlockState) -> bool {
         (1..=self.capacity()).contains(&self.points())
             && matches!(
-                (self, state),
-                (Self::Water(_), content::WATER_TROUGH) | (Self::Feed { .. }, content::FEED_TROUGH)
+                (self, content::trough_item(state)),
+                (Self::Water(_), Some(Item::WaterTrough))
+                    | (Self::Feed { .. }, Some(Item::FeedTrough))
             )
     }
 

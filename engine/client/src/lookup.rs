@@ -6,7 +6,7 @@ use engine_core::{
 };
 use winit::dpi::PhysicalPosition;
 
-use super::{ACTIVE, Canvas, MUTED, TEXT};
+use super::{ACTIVE, Canvas, MUTED, TEXT, chrome::Navigation};
 use crate::{
     catalog::{Placement, Rect, contains},
     catalog_data, font,
@@ -16,8 +16,7 @@ const BODY_SCALE: f32 = 0.90;
 const NOTE_SCALE: f32 = 0.77;
 const NOTE_COLOR: [f32; 4] = [0.68, 0.84, 0.80, 1.0];
 const OPTION_PITCH: f32 = 12.0;
-const NARROW_PANEL: f32 = 83.0;
-const NARROW_RULE_SCALE: f32 = 0.78;
+const MIN_CONTENT_WIDTH: f32 = 100.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -35,23 +34,27 @@ impl Tab {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Page {
-    topic: Topic,
-    tab: Tab,
+struct TabView {
     expanded: Option<usize>,
     offset: Option<f32>,
     layer: Option<i32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Page {
+    topic: Topic,
+    tab: Tab,
+    worksite: bool,
+    tabs: [TabView; 2],
+}
+
 impl Page {
-    fn collapsed(topic: Topic, tab: Tab) -> Self {
-        Self {
-            topic,
-            tab,
-            expanded: None,
-            offset: Some(0.0),
-            layer: None,
-        }
+    fn current(&self) -> &TabView {
+        &self.tabs[self.tab as usize]
+    }
+
+    fn current_mut(&mut self) -> &mut TabView {
+        &mut self.tabs[self.tab as usize]
     }
 }
 
@@ -134,7 +137,7 @@ impl Lookup {
             self.entries = guide::entries_for_profile(world.0, world.1, world.2);
             self.history.clear();
             if let Some(page) = self.page {
-                self.page = Some(self.start(page.topic, page.tab));
+                self.page = Some(self.start(page.topic, page.tab, page.worksite));
             }
         }
     }
@@ -189,8 +192,9 @@ impl Lookup {
         }
     }
 
-    fn start(&self, topic: Topic, tab: Tab) -> Page {
+    fn initial_view(&self, topic: Topic, tab: Tab, worksite: bool) -> TabView {
         let expanded = match topic {
+            _ if worksite && tab == Tab::Uses => None,
             Topic::Item(item) => METHODS
                 .into_iter()
                 .find_map(|method| {
@@ -209,18 +213,28 @@ impl Lookup {
                 }),
             Topic::Camp(_) => None,
         };
-        Page {
+        TabView {
             expanded,
-            ..Page::collapsed(topic, tab)
+            offset: Some(0.0),
+            layer: None,
+        }
+    }
+
+    fn start(&self, topic: Topic, tab: Tab, worksite: bool) -> Page {
+        Page {
+            topic,
+            tab,
+            worksite,
+            tabs: [Tab::Obtain, Tab::Uses].map(|tab| self.initial_view(topic, tab, worksite)),
         }
     }
 
     pub fn open(&mut self, topic: impl Into<Topic>, tab: Tab) {
-        self.open_page(self.start(topic.into(), tab));
+        self.open_page(self.start(topic.into(), tab, false));
     }
 
     pub(crate) fn open_worksite(&mut self, item: Item) {
-        self.open_page(Page::collapsed(item.into(), Tab::Uses));
+        self.open_page(self.start(item.into(), Tab::Uses, true));
     }
 
     fn open_page(&mut self, next: Page) {
@@ -261,9 +275,10 @@ impl Lookup {
         self.pending_transfer = None;
         self.transfer_feedback = None;
         if let Some(page) = &mut self.page {
-            page.expanded = Some(index);
-            page.offset = None;
-            page.layer = None;
+            let tab = page.current_mut();
+            tab.expanded = Some(index);
+            tab.offset = None;
+            tab.layer = None;
         }
         true
     }
@@ -278,8 +293,9 @@ impl Lookup {
                 && entry.uses(crop.planting_item()) == cultivated
                 && Self::matches(entry, page.topic, page.tab)
         }) {
-            page.expanded = Some(index);
-            page.offset = None;
+            let tab = page.current_mut();
+            tab.expanded = Some(index);
+            tab.offset = None;
         }
     }
 
@@ -299,9 +315,9 @@ impl Lookup {
     pub fn panel(&self, placement: Placement) -> Option<Rect> {
         self.page?;
         let s = placement.scale;
-        let edge = placement.pack_left - 8.0 * s;
-        let width = (edge - 8.0 * s).min(placement.panel[3] * 0.46);
-        (width >= 45.0 * s).then_some([edge - width, placement.panel[1], width, placement.panel[3]])
+        let inset = 8.0 * s;
+        let width = placement.pack_left - 2.0 * inset;
+        (width >= 45.0 * s).then_some([inset, placement.panel[1], width, placement.panel[3]])
     }
 
     pub fn topic_at(
@@ -318,7 +334,7 @@ impl Lookup {
     }
 
     pub fn activate(&mut self, action: Action, alternative: bool) {
-        let Some(page) = self.page else { return };
+        let Some(mut page) = self.page else { return };
         match action {
             Action::Back => {
                 if let Some(back) = self.history.pop() {
@@ -328,16 +344,20 @@ impl Lookup {
                 }
             }
             Action::Close => self.close(),
-            Action::Tab(tab) if tab != page.tab => self.page = Some(self.start(page.topic, tab)),
-            Action::Tab(_) => {}
-            Action::Toggle(index) => {
-                self.page = Some(Page {
-                    expanded: (page.expanded != Some(index)).then_some(index),
-                    layer: None,
-                    ..page
-                });
+            Action::Tab(tab) => {
+                page.tab = tab;
+                self.page = Some(page);
             }
-            Action::Layer(layer) => self.page = Some(Page { layer, ..page }),
+            Action::Toggle(index) => {
+                let tab = page.current_mut();
+                tab.expanded = (tab.expanded != Some(index)).then_some(index);
+                tab.layer = None;
+                self.page = Some(page);
+            }
+            Action::Layer(layer) => {
+                page.current_mut().layer = layer;
+                self.page = Some(page);
+            }
             Action::Item(item) => {
                 self.open(item, if alternative { Tab::Uses } else { Tab::Obtain })
             }
@@ -375,7 +395,7 @@ impl Lookup {
             if matches!(action, Action::Toggle(_))
                 && let Some(page) = &mut self.page
             {
-                page.offset = Some(view.offset);
+                page.current_mut().offset = Some(view.offset);
             }
             self.activate(action, alternative);
             true
@@ -400,17 +420,18 @@ impl Lookup {
         if lines.is_finite()
             && let Some(page) = &mut self.page
         {
-            page.offset =
-                Some((view.offset + 23.0 * placement.scale * lines).clamp(0.0, view.max_offset));
+            page.current_mut().offset =
+                Some((view.offset + 23.0 * view.scale * lines).clamp(0.0, view.max_offset));
         }
         true
     }
 
     fn view(&self, placement: Placement, station: CraftingStation) -> Option<View> {
         let page = self.page?;
+        let tab = page.current();
         let panel = self.panel(placement)?;
         let [left, top, width, height] = panel;
-        let s = placement.scale;
+        let s = placement.scale.min(width / MIN_CONTENT_WIDTH);
         let button = 12.0 * s;
         let nav = 13.0 * s;
         let inner = width - 8.0 * s;
@@ -419,6 +440,7 @@ impl Lookup {
         let note_scale = font::relative_interface_scale(s, NOTE_SCALE);
         let mut view = View {
             panel,
+            scale: s,
             widgets: Vec::new(),
             max_offset: 0.0,
             offset: 0.0,
@@ -437,13 +459,7 @@ impl Lookup {
             Face::Navigation(Navigation::Close),
             Some(Action::Close),
         );
-        let narrow = width < NARROW_PANEL * s;
-        let rule_scale = font::relative_interface_scale(s, NARROW_RULE_SCALE);
-        let name_x = if narrow {
-            left + width * 0.5 - 6.0 * s
-        } else {
-            left + if can_back { 18.0 } else { 4.0 } * s
-        };
+        let name_x = left + if can_back { 18.0 } else { 4.0 } * s;
         let name_w = (left + width - 18.0 * s - name_x).max(0.0);
         let icon_space = if let Some(item) = page.topic.icon() {
             view.add(
@@ -456,16 +472,12 @@ impl Lookup {
             0.0
         };
         view.add(
-            if narrow {
-                [left + 4.0 * s, top + 18.0 * s, inner, button]
-            } else {
-                [
-                    name_x + icon_space,
-                    top + 5.0 * s,
-                    (name_w - icon_space).max(0.0),
-                    button,
-                ]
-            },
+            [
+                name_x + icon_space,
+                top + 3.0 * s,
+                (name_w - icon_space).max(0.0),
+                nav,
+            ],
             Face::Title(page.topic.label()),
             None,
         );
@@ -478,23 +490,15 @@ impl Lookup {
             view.add(
                 [
                     left + 4.0 * s + index as f32 * (tab_width + tab_gap),
-                    top + if narrow { 33.0 } else { 21.0 } * s,
+                    top + 21.0 * s,
                     tab_width,
                     14.0 * s,
                 ],
-                Face::Button(
-                    (if tab == Tab::Obtain && advance(label, body_scale) > tab_width - 4.0 * s {
-                        "获取"
-                    } else {
-                        label
-                    })
-                    .into(),
-                    page.tab == tab,
-                ),
+                Face::Button(label.into(), page.tab == tab),
                 Some(Action::Tab(tab)),
             );
         }
-        let mut start = top + if narrow { 51.0 } else { 39.0 } * s;
+        let mut start = top + 39.0 * s;
         if matches!(
             page.topic,
             Topic::Camp(_) | Topic::Item(Item::CookingRack | Item::CeramicPot)
@@ -557,7 +561,7 @@ impl Lookup {
             rows.push(Row::Category(method_name(method)));
             for group in groups {
                 let (index, rule) = group[0];
-                let expanded = page.expanded == Some(index);
+                let expanded = tab.expanded == Some(index);
                 let timber = is_timber_order(rule);
                 let title = if timber {
                     rule.title.into()
@@ -593,12 +597,8 @@ impl Lookup {
                         .and_then(|part| part.items.first())
                         .copied()
                 };
-                let lines = if narrow {
-                    let width = inner - (if icon.is_some() { 13.0 } else { 3.0 } + 9.0) * s;
-                    compact_rule_title(&title, width, rule_scale)
-                } else {
-                    None
-                };
+                let width = inner - (if icon.is_some() { 15.0 } else { 3.0 } + 9.0) * s;
+                let lines = compact_rule_title(&title, width, body_scale);
                 rows.push(Row::Rule(index, title, expanded, icon, lines));
                 if !expanded
                     && (rule.kiln_batch.is_some()
@@ -648,7 +648,7 @@ impl Lookup {
                     }
                     rows.push(Row::Preview(index, previews));
                 }
-                if page.expanded == Some(index) {
+                if tab.expanded == Some(index) {
                     if timber {
                         timber_rows(
                             &mut rows,
@@ -851,15 +851,13 @@ impl Lookup {
                 rows.push(Row::Category("容器返还"));
             }
             for (index, rule) in returns {
-                let expanded = page.expanded == Some(index);
+                let expanded = tab.expanded == Some(index);
                 let title = if rule.is_grid_crafting() && rule.title != "Crafting" {
                     rule_name(rule.title).to_owned()
                 } else {
                     rule_title(rule, page.topic, page.tab)
                 };
-                let lines = narrow
-                    .then(|| compact_rule_title(&title, inner - 22.0 * s, rule_scale))
-                    .flatten();
+                let lines = compact_rule_title(&title, inner - 24.0 * s, body_scale);
                 rows.push(Row::Rule(index, title, expanded, Some(item), lines));
                 if !expanded {
                     continue;
@@ -914,10 +912,10 @@ impl Lookup {
             .sum::<f32>();
         let body = (bottom - start).max(0.0);
         view.max_offset = (length - body).max(0.0);
-        let offset = page.offset.unwrap_or_else(|| {
+        let offset = tab.offset.unwrap_or_else(|| {
             rows.iter()
                 .take_while(
-                    |row| !matches!(row, Row::Rule(index, ..) if Some(*index) == page.expanded),
+                    |row| !matches!(row, Row::Rule(index, ..) if Some(*index) == tab.expanded),
                 )
                 .map(|row| row.height(s, note_scale))
                 .sum()
@@ -1155,7 +1153,7 @@ impl Lookup {
                     }
                     Row::Structure(structure) => {
                         let bounds = structure.axis_bounds(1);
-                        let layer = page.layer.filter(|y| bounds.contains(y));
+                        let layer = tab.layer.filter(|y| bounds.contains(y));
                         let button = (inner - 3.0 * s) / 4.0;
                         let cells = |column: f32| [x + column * (button + s), y, button, 14.0 * s];
                         view.add(
@@ -1784,12 +1782,6 @@ impl Row<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Navigation {
-    Back,
-    Close,
-}
-
 enum Face {
     Navigation(Navigation),
     Button(String, bool),
@@ -1813,6 +1805,7 @@ struct Widget {
 
 struct View {
     panel: Rect,
+    scale: f32,
     widgets: Vec<Widget>,
     max_offset: f32,
     offset: f32,
@@ -1840,45 +1833,6 @@ impl View {
     }
 }
 
-fn navigation_button(canvas: &mut Canvas, rect: Rect, icon: Navigation, hovered: bool) {
-    let [x, y, w, h] = rect;
-    let s = canvas.scale;
-    let down = canvas.button_surface(
-        rect,
-        super::chrome::Button {
-            hovered,
-            ..Default::default()
-        },
-    );
-    let center = [x + w * 0.5, y + h * 0.5 + down];
-    let tint = if hovered { ACTIVE } else { TEXT };
-    let strokes: &[([f32; 2], [f32; 2])] = match icon {
-        Navigation::Back => &[
-            ([-3.0, 0.0], [3.0, 0.0]),
-            ([-3.0, 0.0], [-0.3, -2.7]),
-            ([-3.0, 0.0], [-0.3, 2.7]),
-        ],
-        Navigation::Close => &[([-2.5, -2.5], [2.5, 2.5]), ([-2.5, 2.5], [2.5, -2.5])],
-    };
-    for &(a, b) in strokes {
-        let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
-        let half_width = (0.56 * s).max(0.62);
-        let length = dx.hypot(dy);
-        let [nx, ny] = [-dy * half_width / length, dx * half_width / length];
-        let [x0, y0] = [center[0] + a[0] * s, center[1] + a[1] * s];
-        let [x1, y1] = [center[0] + b[0] * s, center[1] + b[1] * s];
-        canvas.polygon(
-            &[
-                [x0 + nx, y0 + ny],
-                [x1 + nx, y1 + ny],
-                [x1 - nx, y1 - ny],
-                [x0 - nx, y0 - ny],
-            ],
-            tint,
-        );
-    }
-}
-
 pub(super) fn draw(
     canvas: &mut Canvas,
     lookup: &Lookup,
@@ -1890,20 +1844,14 @@ pub(super) fn draw(
         return;
     };
     let old = canvas.scale;
-    canvas.scale = placement.scale;
-    let s = placement.scale;
+    let s = view.scale;
+    canvas.scale = s;
     let body_scale = font::relative_interface_scale(s, BODY_SCALE);
     use super::{
         chrome::{Button, PANEL_GRAIN, Tone},
         guide_theme as theme,
     };
     let [x, y, w, h] = view.panel;
-    let narrow = w < NARROW_PANEL * s;
-    let rule_scale = if narrow {
-        font::relative_interface_scale(s, NARROW_RULE_SCALE)
-    } else {
-        body_scale
-    };
     canvas.guide_panel([x, y, w, h], theme::PANEL, PANEL_GRAIN);
     canvas.rect(
         x + 1.0,
@@ -1917,7 +1865,14 @@ pub(super) fn draw(
         let hovered =
             widget.action.is_some() && cursor.is_some_and(|point| contains(widget.rect, point));
         match &widget.face {
-            Face::Navigation(icon) => navigation_button(canvas, widget.rect, *icon, hovered),
+            Face::Navigation(icon) => canvas.navigation_button(
+                widget.rect,
+                *icon,
+                super::chrome::Button {
+                    hovered,
+                    ..Default::default()
+                },
+            ),
             Face::Arrow => {
                 let mid = y + h * 0.5;
                 canvas.rect(x + s, mid - 0.5 * s, w - 4.0 * s, s, MUTED);
@@ -1931,7 +1886,7 @@ pub(super) fn draw(
                 );
             }
             Face::Title(name) => {
-                canvas.catalog_text([x, y + (h - 11.0 * s) * 0.5, w, h], name, TEXT);
+                canvas.aligned_label(widget.rect, name, false, TEXT);
             }
             Face::Text(text, color) => {
                 if hovered {
@@ -1962,24 +1917,24 @@ pub(super) fn draw(
                         [x + 2.0 * s, y + (h - 11.0 * s) * 0.5, 11.0 * s, 11.0 * s],
                         *item,
                     );
-                    if narrow { 13.0 * s } else { 15.0 * s }
+                    15.0 * s
                 } else {
                     3.0 * s
                 };
-                canvas.scale = rule_scale;
+                canvas.scale = body_scale;
                 let color = if *selected { theme::HOVER } else { TEXT };
                 let width = w - inset - 9.0 * s;
                 if let Some([first, second]) = lines {
-                    let text_y = y + (h - 22.0 * rule_scale) * 0.5;
+                    let text_y = y + (h - 22.0 * body_scale) * 0.5;
                     canvas.catalog_text([x + inset, text_y, width, h], first, color);
                     canvas.catalog_text(
-                        [x + inset, text_y + 11.0 * rule_scale, width, h],
+                        [x + inset, text_y + 11.0 * body_scale, width, h],
                         second,
                         color,
                     );
                 } else {
                     canvas.catalog_text(
-                        [x + inset, y + (h - 11.0 * rule_scale) * 0.5, width, h],
+                        [x + inset, y + (h - 11.0 * body_scale) * 0.5, width, h],
                         label,
                         color,
                     );
@@ -2040,14 +1995,12 @@ pub(super) fn draw(
                     ..Button::default()
                 };
                 let down = canvas.button_surface(widget.rect, state);
+                let [x, y, w, h] = canvas.button_face(widget.rect, down);
                 canvas.scale = body_scale;
-                let text = canvas.fit_catalog_text(label, w - 4.0 * s);
-                let text_x = x + (w - canvas.text_width(&text)) * 0.5;
-                let text_y = y + (h - 11.0 * body_scale) * 0.5 + down;
-                canvas.text(
-                    text_x,
-                    text_y,
-                    &text,
+                canvas.aligned_label(
+                    [x + 2.0 * s, y, w - 4.0 * s, h],
+                    label,
+                    true,
                     if *selected { ACTIVE } else { state.label() },
                 );
                 canvas.scale = s;
@@ -2330,7 +2283,7 @@ mod tests {
         let mut lookup = Lookup::default();
         lookup.sync(&Game::stone_age_world(1122));
         lookup.open(Item::FireDrill, Tab::Uses);
-        lookup.page.as_mut().unwrap().expanded = None;
+        lookup.page.as_mut().unwrap().current_mut().expanded = None;
         let view = lookup
             .view(
                 Placement::new([1855.0, 1190.0], 4.0),
@@ -2552,6 +2505,9 @@ mod tests {
             lookup.close();
             lookup.open_worksite(item);
 
+            lookup.activate(Action::Tab(Tab::Obtain), false);
+            assert_eq!(lookup.page.unwrap().tab, Tab::Obtain);
+            lookup.activate(Action::Tab(Tab::Uses), false);
             let layout = lookup.view(placement, station).unwrap();
             assert_eq!(lookup.page.unwrap().tab, Tab::Uses);
             assert!(layout.widgets.iter().all(|widget| {
@@ -2567,7 +2523,11 @@ mod tests {
                 .rect;
             let cursor = PhysicalPosition::new(f64::from(x + w / 2.0), f64::from(y + h / 2.0));
             assert!(lookup.click(placement, station, cursor, cursor, false));
-            assert!(lookup.page.unwrap().expanded.is_some());
+            let expanded = lookup.page.unwrap().current().expanded;
+            assert!(expanded.is_some());
+            lookup.activate(Action::Tab(Tab::Obtain), false);
+            lookup.activate(Action::Tab(Tab::Uses), false);
+            assert_eq!(lookup.page.unwrap().current().expanded, expanded);
             assert!(
                 lookup
                     .view(placement, station)
@@ -2579,7 +2539,7 @@ mod tests {
         }
 
         lookup.open(Item::StoneAxe, Tab::Obtain);
-        let index = lookup.page.unwrap().expanded.unwrap();
+        let index = lookup.page.unwrap().current().expanded.unwrap();
         assert!(lookup.entries[index].gets(Item::StoneAxe));
     }
 
@@ -2640,7 +2600,7 @@ mod tests {
                 lookup.close();
                 assert!(lookup.open_research_result(unlock), "{unlock:?}");
                 let page = lookup.page.unwrap();
-                let index = page.expanded.unwrap();
+                let index = page.current().expanded.unwrap();
                 let entry = &lookup.entries[index];
                 let expected = match unlock {
                     Unlock::Item(item) => (item, Tab::Obtain),
@@ -2691,7 +2651,7 @@ mod tests {
         lookup.sync(&game);
         lookup.open(Item::FiberPaper, Tab::Obtain);
         assert!(lookup.research_note(project).unwrap().starts_with("未观察"));
-        let sugar = &lookup.entries[lookup.page.unwrap().expanded.unwrap()];
+        let sugar = &lookup.entries[lookup.page.unwrap().current().expanded.unwrap()];
         assert!(sugar.uses(Item::SugarCane));
         assert!(sugar.required_research().is_none());
         assert!(!no_transfers(&lookup));
@@ -2783,12 +2743,12 @@ mod tests {
     }
 
     #[test]
-    fn wider_windows_grow_lookup_only_until_the_height_cap() {
+    fn lookup_uses_the_available_width_independently_of_window_height() {
         let mut lookup = Lookup::default();
         lookup.open(Item::FireDrill, Tab::Obtain);
-        let width = |width| lookup.panel(Placement::new([width, 500.0], 2.0)).unwrap()[2];
-        assert!(width(690.0) < width(1000.0));
-        assert_eq!(width(1400.0), width(2000.0));
+        let panel = |width, height| lookup.panel(Placement::new([width, height], 2.0)).unwrap();
+        assert!(panel(1400.0, 790.0)[2] < panel(2000.0, 1125.0)[2]);
+        assert_eq!(panel(1280.0, 720.0)[2], panel(1280.0, 800.0)[2]);
     }
 
     #[test]
@@ -2840,7 +2800,7 @@ mod tests {
             .iter()
             .position(|entry| entry.title == "种子饲料（鸡）")
             .unwrap();
-        if lookup.page.unwrap().expanded != Some(index) {
+        if lookup.page.unwrap().current().expanded != Some(index) {
             lookup.activate(Action::Toggle(index), false);
         }
         for size in [(1600, 1000), (900, 600)] {
@@ -2867,7 +2827,7 @@ mod tests {
 
     #[test]
     fn narrow_guide_captions_keep_the_animal_group_together() {
-        let scale = font::relative_interface_scale(2.0, NARROW_RULE_SCALE);
+        let scale = font::relative_interface_scale(2.0, BODY_SCALE);
         let width = advance("种子饲料", scale).max(advance("（牛羊）", scale));
         assert_eq!(
             compact_rule_title("种子饲料（鸡）", width, scale),
@@ -2932,7 +2892,7 @@ mod tests {
             .unwrap();
         lookup.activate(Action::Toggle(paper), false);
         let page = lookup.page.as_mut().unwrap();
-        page.offset = None;
+        page.current_mut().offset = None;
         let view = lookup.view(placement, station).unwrap();
         assert!(view.widgets.iter().any(|widget| {
             matches!(widget.action, Some(Action::Toggle(index)) if index == paper)
@@ -3010,12 +2970,12 @@ mod tests {
             let p = super::super::catalog_placement(size);
             let view = lookup.view(p, CraftingStation::Player).unwrap();
             let [x, y, w, _] = view.panel;
-            assert_eq!(x + w, p.pack_left - 8.0 * p.scale);
+            assert!((x + w - (p.pack_left - 8.0 * p.scale)).abs() < 0.001);
             assert!(x >= 8.0 * p.scale);
             let scroll = PhysicalPosition::new(f64::from(x + 4.0), f64::from(y + 40.0));
             assert!(lookup.scroll(p, CraftingStation::Player, scroll, 2.0));
             let page = lookup.page.unwrap();
-            assert!(page.offset.is_some_and(|offset| offset > 0.0));
+            assert!(page.current().offset.is_some_and(|offset| offset > 0.0));
             lookup.activate(Action::Item(Item::CrudeStoneTool), false);
             assert_eq!(lookup.page.unwrap().tab, Tab::Obtain);
             lookup.activate(Action::Back, false);

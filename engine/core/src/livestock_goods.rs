@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BlockPosition, DenseSection, World,
-    content::{Item, MANURE_TRAY, Stack, TANNING_VAT},
+    content::{Item, Stack, TANNING_VAT, is_manure_tray},
     husbandry::{ANIMAL_MINUTES_PER_MANURE, MANURE_CAPACITY},
 };
 
@@ -74,7 +74,7 @@ impl ManureTrays {
         self.0.windows(2).all(|pair| pair[0].0 < pair[1].0)
             && self.0.iter().all(|&(at, minutes)| {
                 (1..=MANURE_MINUTES_CAPACITY).contains(&minutes)
-                    && world.block(at).is_none_or(|state| state == MANURE_TRAY)
+                    && world.block(at).is_none_or(is_manure_tray)
             })
     }
 }

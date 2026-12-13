@@ -338,7 +338,8 @@ pub const BRICK_OVEN_LIT: BlockState = BRICK_OVEN + 4;
 pub const BRICK_OVEN_LAST: BlockState = BRICK_OVEN_LIT + 3;
 pub const SEED_WINNOWER: BlockState = BRICK_OVEN_LAST + 1;
 pub const SEED_WINNOWER_Z: BlockState = SEED_WINNOWER + 1;
-pub const MANURE_TRAY: BlockState = SEED_WINNOWER_Z + 1;
+pub const MANURE_TRAY: BlockState = 569;
+const _: () = assert!(MANURE_TRAY == SEED_WINNOWER_Z + 1);
 pub const TANNING_VAT: BlockState = MANURE_TRAY + 1;
 pub const SPRUCE_LOG: BlockState = 571;
 const _: () = assert!(SPRUCE_LOG == TANNING_VAT + 1);
@@ -362,7 +363,13 @@ pub const IRRIGATION_BRICK: BlockState = ROUGH_MASONRY + 1;
 pub const IRRIGATION_BRICK_WEST: BlockState = IRRIGATION_BRICK + 3;
 
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == IRRIGATION_BRICK_WEST);
+// Keep the original states as the north-facing variants for existing worlds.
+const FEED_TROUGH_EAST: BlockState = IRRIGATION_BRICK_WEST + 1;
+const WATER_TROUGH_EAST: BlockState = FEED_TROUGH_EAST + 3;
+const MANURE_TRAY_EAST: BlockState = WATER_TROUGH_EAST + 3;
+const MANURE_TRAY_WEST: BlockState = MANURE_TRAY_EAST + 2;
+
+const _: () = assert!(LAST_BLOCK == MANURE_TRAY_WEST);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -461,14 +468,55 @@ pub const fn is_chicken_nest(state: BlockState) -> bool {
     matches!(state, CHICKEN_NEST | CHICKEN_NEST_WITH_EGG)
 }
 
+pub const fn livestock_fixture(state: BlockState) -> Option<(BlockState, crate::HorizontalFacing)> {
+    use crate::HorizontalFacing;
+    let (base, east) = match state {
+        FEED_TROUGH | FEED_TROUGH_EAST..WATER_TROUGH_EAST => (FEED_TROUGH, FEED_TROUGH_EAST),
+        WATER_TROUGH | WATER_TROUGH_EAST..MANURE_TRAY_EAST => (WATER_TROUGH, WATER_TROUGH_EAST),
+        MANURE_TRAY | MANURE_TRAY_EAST..=MANURE_TRAY_WEST => (MANURE_TRAY, MANURE_TRAY_EAST),
+        _ => return None,
+    };
+    let facing = if state == base {
+        HorizontalFacing::North
+    } else {
+        HorizontalFacing::ALL[(state - east + 1) as usize]
+    };
+    Some((base, facing))
+}
+
+pub(crate) const fn face_livestock_fixture(
+    state: BlockState,
+    facing: crate::HorizontalFacing,
+) -> BlockState {
+    let east = match state {
+        FEED_TROUGH => FEED_TROUGH_EAST,
+        WATER_TROUGH => WATER_TROUGH_EAST,
+        MANURE_TRAY => MANURE_TRAY_EAST,
+        _ => return state,
+    };
+    if matches!(facing, crate::HorizontalFacing::North) {
+        state
+    } else {
+        east + (facing as BlockState - 1)
+    }
+}
+
 pub const fn is_trough(state: BlockState) -> bool {
-    matches!(state, FEED_TROUGH | WATER_TROUGH)
+    trough_item(state).is_some()
+}
+
+pub const fn is_water_trough(state: BlockState) -> bool {
+    matches!(livestock_fixture(state), Some((WATER_TROUGH, _)))
+}
+
+pub const fn is_manure_tray(state: BlockState) -> bool {
+    matches!(livestock_fixture(state), Some((MANURE_TRAY, _)))
 }
 
 pub const fn trough_item(state: BlockState) -> Option<Item> {
-    match state {
-        FEED_TROUGH => Some(Item::FeedTrough),
-        WATER_TROUGH => Some(Item::WaterTrough),
+    match livestock_fixture(state) {
+        Some((FEED_TROUGH, _)) => Some(Item::FeedTrough),
+        Some((WATER_TROUGH, _)) => Some(Item::WaterTrough),
         _ => None,
     }
 }
@@ -1143,6 +1191,15 @@ const NAMES: &[&str] = &[
     "sandbox:irrigation_brick_east",
     "sandbox:irrigation_brick_south",
     "sandbox:irrigation_brick_west",
+    "sandbox:feed_trough_east",
+    "sandbox:feed_trough_south",
+    "sandbox:feed_trough_west",
+    "sandbox:water_trough_east",
+    "sandbox:water_trough_south",
+    "sandbox:water_trough_west",
+    "sandbox:manure_tray_east",
+    "sandbox:manure_tray_south",
+    "sandbox:manure_tray_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1248,8 +1305,8 @@ pub fn is_solid(state: BlockState) -> bool {
         && !is_cutting_board(state)
         && carcass_item(state).is_none()
         && !is_butcher_rack(state)
-        && !is_trough(state)
-        && !matches!(state, MANURE_TRAY | TANNING_VAT)
+        && livestock_fixture(state).is_none()
+        && state != TANNING_VAT
         && !is_chicken_nest(state)
         && placed_cup_item(state).is_none()
         && !crate::fence::is_fence(state)
@@ -1340,6 +1397,7 @@ pub const WOODEN_BOX_BOUNDS: [[f32; 3]; 2] = [
 ];
 
 pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
+    let state = livestock_fixture(state).map_or(state, |(base, _)| base);
     match state {
         BREEDING_TABLE..=BREEDING_TABLE_PART_WEST => [0.0, 15.0 / 16.0],
         WOOD_SLAB => [0.0, 0.5],
@@ -1404,14 +1462,20 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
             [[x, 0.0, z], [1.0 - x, 15.0 / 16.0, 1.0 - z]]
         }
         WET_GRAIN_JAR..=LARGE_GRAIN_JAR_OPEN => GRAIN_JAR_BOUNDS,
-        FEED_TROUGH | WATER_TROUGH => [
-            [1.0 / 16.0, 0.0, 3.0 / 16.0],
-            [15.0 / 16.0, vertical_bounds(state)[1], 13.0 / 16.0],
-        ],
-        MANURE_TRAY => [
-            [1.0 / 16.0, 0.0, 1.0 / 16.0],
-            [15.0 / 16.0, 5.0 / 16.0, 14.0 / 16.0],
-        ],
+        state if let Some((base, facing)) = livestock_fixture(state) => {
+            let [front, back] = if base == MANURE_TRAY {
+                [1.0, 14.0]
+            } else {
+                [3.0, 13.0]
+            };
+            crate::fence::rotate(
+                [
+                    [1.0 / 16.0, 0.0, front / 16.0],
+                    [15.0 / 16.0, vertical_bounds(base)[1], back / 16.0],
+                ],
+                facing as usize,
+            )
+        }
         TANNING_VAT => [
             [1.0 / 16.0, 0.0, 1.0 / 16.0],
             [15.0 / 16.0, 13.0 / 16.0, 15.0 / 16.0],
@@ -1564,6 +1628,7 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         LIMESTONE => 66_u16.div_ceil(pick_speed),
         FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
         state if log_item(state).is_some() => 60_u16.div_ceil(axe_speed),
+        state if livestock_fixture(state).is_some() => 45_u16.div_ceil(axe_speed),
         PLANKS
         | BIRCH_PLANKS
         | SPRUCE_LUMBER
@@ -1581,8 +1646,6 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         | SIEVE_FRAME
         | SIEVE
         | BUTCHER_RACK..=HANGING_CHICKEN
-        | FEED_TROUGH
-        | WATER_TROUGH
         | CHICKEN_NEST
         | CHICKEN_NEST_WITH_EGG
         | SHELTER_POST..=SHELTER_ROOF_LAST
@@ -2000,7 +2063,7 @@ items! {
 
 impl Item {
     pub const fn is_retired(self) -> bool {
-        matches!(self, Self::FarmTable | Self::StoneMortar)
+        matches!(self, Self::FarmTable | Self::StoneMortar | Self::Shears)
     }
 
     pub(crate) fn is_mining_tool(self) -> bool {
@@ -3820,7 +3883,7 @@ pub struct Recipe {
 }
 
 const RETIRED_SPRING_RECIPE: usize = 8;
-const RECIPES: [Recipe; 19] = [
+static RECIPES: [Recipe; 19] = [
     Recipe {
         ingredients: &[Stack::new(Item::Log, 1)],
         result: Stack::lumber(WoodSpecies::Oak, 4),
@@ -3934,6 +3997,7 @@ pub fn recipe_entries(item: Option<Item>) -> impl Iterator<Item = (usize, &'stat
     RECIPES
         .iter()
         .enumerate()
+        .filter(|(_, recipe)| !recipe.result.item.is_retired())
         .filter_map(move |(index, recipe)| {
             item.is_none_or(|item| {
                 recipe.result.item == item
@@ -3948,7 +4012,9 @@ pub(crate) fn recipe_by_id(id: usize) -> Option<&'static Recipe> {
     if id == RETIRED_SPRING_RECIPE {
         return None;
     }
-    RECIPES.get(id - usize::from(id > RETIRED_SPRING_RECIPE))
+    RECIPES
+        .get(id - usize::from(id > RETIRED_SPRING_RECIPE))
+        .filter(|recipe| !recipe.result.item.is_retired())
 }
 
 #[cfg(test)]

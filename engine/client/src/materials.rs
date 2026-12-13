@@ -604,6 +604,8 @@ pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
         } else {
             engine_core::content::PAVING_BRICKS
         }
+    } else if let Some((base, _)) = engine_core::content::livestock_fixture(state) {
+        base
     } else if state == engine_core::content::WOODEN_BOX {
         PLANKS
     } else if engine_core::fence::is_fence(state) {
@@ -1026,10 +1028,8 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             engine_core::content::CHICKEN_NEST | engine_core::content::CHICKEN_NEST_WITH_EGG => {
                 [165, 125, 65]
             }
-            engine_core::content::FEED_TROUGH
-            | engine_core::content::WATER_TROUGH
-            | engine_core::content::MANURE_TRAY
-            | engine_core::content::TANNING_VAT => [147, 100, 62],
+            engine_core::content::TANNING_VAT => [147, 100, 62],
+            _ if engine_core::content::livestock_fixture(state).is_some() => [147, 100, 62],
             _ if engine_core::shelter::is_part(state) => [150, 107, 63],
             engine_core::content::PAVING_BRICKS => [141, 103, 78],
             _ if state >= engine_core::content::WILD_WHEAT => match crop_stage_for_block(state) {

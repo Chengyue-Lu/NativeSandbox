@@ -8,7 +8,7 @@ use winit::{
     event::{ElementState, MouseButton, WindowEvent},
 };
 
-use super::{Canvas, MUTED, TEXT, guide_theme as color, inside};
+use super::{ACTIVE, Canvas, MUTED, TEXT, font, guide_theme as color, inside};
 use crate::catalog::Rect;
 
 const RETURN: Duration = Duration::from_millis(80);
@@ -141,15 +141,25 @@ fn snap([x, y, w, h]: Rect) -> Rect {
     [left, top, (x + w).round() - left, (y + h).round() - top]
 }
 
+fn button_geometry(rect: Rect, scale: f32) -> (Rect, f32, f32) {
+    let rect @ [_, _, w, h] = snap(rect);
+    let edge = (0.52 * scale).round().clamp(1.0, (w.min(h) / 3.0).max(1.0));
+    let travel = (scale * 0.76).round().max(1.0).min(edge * 2.0);
+    (rect, edge, travel)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Navigation {
+    Back,
+    Close,
+}
+
 impl Canvas {
     pub(super) fn button_surface(&mut self, rect: Rect, state: Button) -> f32 {
-        let [x, y, w, h] = snap(rect);
+        let ([x, y, w, h], edge, travel) = button_geometry(rect, self.scale);
         if w <= 2.0 || h <= 2.0 {
             return 0.0;
         }
-        let edge = (0.52 * self.scale)
-            .round()
-            .clamp(1.0, (w.min(h) / 3.0).max(1.0));
         let press = if state.hovered && !state.disabled {
             let press = PRESS.get();
             if press.origin.is_some_and(|point| inside(rect, point)) {
@@ -160,7 +170,6 @@ impl Canvas {
         } else {
             0.0
         };
-        let travel = (self.scale * 0.76).round().max(1.0).min(edge * 2.0);
         let offset = (press * travel).round();
         let shade = if state.disabled {
             color::RECESS
@@ -204,6 +213,78 @@ impl Canvas {
             );
         }
         offset
+    }
+
+    pub(super) fn button_face(&self, rect: Rect, down: f32) -> Rect {
+        let ([x, y, w, h], _, travel) = button_geometry(rect, self.scale);
+        [x, y + down, w, h - travel]
+    }
+
+    pub(super) fn aligned_label(
+        &mut self,
+        [x, y, w, h]: Rect,
+        label: &str,
+        center: bool,
+        tint: [f32; 4],
+    ) {
+        let label = self.fit_catalog_text(label, w);
+        let mut low = [f32::INFINITY; 2];
+        let mut high = [f32::NEG_INFINITY; 2];
+        let mut advance = 0.0;
+        for letter in label.chars() {
+            let glyph = font::interface(self.scale, letter);
+            let [gx, gy] = glyph.bearing;
+            let [gw, gh] = glyph.size;
+            if gw > 0.0 && gh > 0.0 {
+                low[0] = low[0].min(advance + gx);
+                low[1] = low[1].min(gy);
+                high[0] = high[0].max(advance + gx + gw);
+                high[1] = high[1].max(gy + gh);
+            }
+            advance += glyph.advance;
+        }
+        if low[1].is_finite() {
+            let left = if center {
+                x + (w - low[0] - high[0]) * 0.5
+            } else {
+                x
+            };
+            let top = y + (h - low[1] - high[1]) * 0.5 - 9.0 * self.scale;
+            self.text(left, top, &label, tint);
+        }
+    }
+
+    pub(super) fn navigation_button(&mut self, rect: Rect, icon: Navigation, state: Button) {
+        let down = self.button_surface(rect, state);
+        let [x, y, w, h] = self.button_face(rect, down);
+        let s = w.min(h) / 13.0;
+        let center = [x + w * 0.5, y + h * 0.5];
+        let tint = if state.hovered { ACTIVE } else { TEXT };
+        let strokes: &[([f32; 2], [f32; 2])] = match icon {
+            Navigation::Back => &[
+                ([-3.0, 0.0], [3.0, 0.0]),
+                ([-3.0, 0.0], [-0.3, -2.7]),
+                ([-3.0, 0.0], [-0.3, 2.7]),
+            ],
+            Navigation::Close => &[([-2.5, -2.5], [2.5, 2.5]), ([-2.5, 2.5], [2.5, -2.5])],
+        };
+        for &(a, b) in strokes {
+            let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+            let half_width = (0.56 * s).max(0.62);
+            let length = dx.hypot(dy);
+            let [nx, ny] = [-dy * half_width / length, dx * half_width / length];
+            let [x0, y0] = [center[0] + a[0] * s, center[1] + a[1] * s];
+            let [x1, y1] = [center[0] + b[0] * s, center[1] + b[1] * s];
+            self.polygon(
+                &[
+                    [x0 + nx, y0 + ny],
+                    [x1 + nx, y1 + ny],
+                    [x1 - nx, y1 - ny],
+                    [x0 - nx, y0 - ny],
+                ],
+                tint,
+            );
+        }
     }
 
     pub(super) fn recess(&mut self, rect: Rect, active: bool) {

@@ -285,6 +285,7 @@ pub(crate) struct View {
     crops: crop_guide::View,
     pub return_to_capture: bool,
     favorites_only: bool,
+    allow_cheats: bool,
     stone_done: u64,
     stone_revealed: u128,
     farming_home: bool,
@@ -306,6 +307,7 @@ impl Default for View {
             crops: crop_guide::View::default(),
             return_to_capture: false,
             favorites_only: false,
+            allow_cheats: false,
             stone_done: 0,
             stone_revealed: reveal_stone(0),
             farming_home: false,
@@ -344,6 +346,7 @@ impl View {
     }
 
     pub fn sync_tasks(&mut self, survival: &Survival, size: (u32, u32)) {
+        self.allow_cheats = survival.catalog_cheats_enabled();
         if let Some(progress) = survival.stone_age_progress() {
             self.sync_stone(progress);
         }
@@ -667,6 +670,7 @@ pub(crate) enum Click {
     Read(IntroTopic),
     ConfirmRead(IntroTopic),
     Favorite,
+    Pass(Task),
     Filter,
     Fit,
     Lookup(Item),
@@ -789,19 +793,24 @@ impl Layout {
 
     fn close(&self) -> Rect {
         let s = self.scale;
-        [self.width - 70.0 * s, 13.0 * s, 55.0 * s, 28.0 * s]
+        [self.width - 44.0 * s, 13.0 * s, 28.0 * s, 28.0 * s]
     }
 
     fn back(&self) -> Rect {
         let [x, y, w, _] = self.detail;
         let s = self.scale;
-        [x + w - 60.0 * s, y + 12.0 * s, 48.0 * s, 24.0 * s]
+        [x + w - 38.0 * s, y + 12.0 * s, 24.0 * s, 24.0 * s]
     }
 
     fn favorite(&self) -> Rect {
         let [x, y, _, h] = self.detail;
         let s = self.scale;
-        [x + 12.0 * s, y + h - 39.0 * s, 78.0 * s, 27.0 * s]
+        [x + 12.0 * s, y + h - 39.0 * s, 27.0 * s, 27.0 * s]
+    }
+
+    fn pass(&self) -> Rect {
+        let [x, y, w, h] = self.favorite();
+        [x + w + 8.0 * self.scale, y, 96.0 * self.scale, h]
     }
 
     fn graph_area(&self) -> Rect {
@@ -949,6 +958,11 @@ pub(crate) fn click_at(
             cursor,
             view.selected,
             &view.visible_stone_routes(progress),
+            view.allow_cheats
+                && view
+                    .selected
+                    .task()
+                    .is_some_and(|task| !progress.achieved(task)),
         );
     }
     if view.chapter == Chapter::Farming && view.farming.modal_open() {
@@ -1037,12 +1051,19 @@ fn modal_click(
     cursor: PhysicalPosition<f64>,
     id: StoneId,
     routes: &[Route<StoneId>],
+    can_pass: bool,
 ) -> Click {
     if !inside(layout.detail, cursor) || inside(layout.back(), cursor) {
         return Click::Back;
     }
     if id.task().is_some() && inside(layout.favorite(), cursor) {
         return Click::Favorite;
+    }
+    if can_pass
+        && inside(layout.pass(), cursor)
+        && let Some(task) = id.task()
+    {
+        return Click::Pass(task);
     }
     if let Some(item) = layout.item_at(id, cursor) {
         return Click::Lookup(item);
@@ -1190,7 +1211,7 @@ fn item_links(id: impl Into<StoneId>) -> &'static [Item] {
     }
 }
 
-fn button(canvas: &mut Canvas, area @ [x, y, _, h]: Rect, label: &str, active: bool) {
+fn button(canvas: &mut Canvas, area: Rect, label: &str, active: bool) {
     let s = canvas.scale;
     let down = canvas.button_surface(
         area,
@@ -1200,12 +1221,54 @@ fn button(canvas: &mut Canvas, area @ [x, y, _, h]: Rect, label: &str, active: b
             ..Default::default()
         },
     );
-    canvas.text(
-        x + 8.0 * s,
-        y + h * 0.5 - 4.0 * s + down,
+    let [x, y, w, h] = canvas.button_face(area, down);
+    canvas.aligned_label(
+        [x + 3.0 * s, y, w - 6.0 * s, h],
         label,
+        true,
         if active { theme::HOVER } else { TEXT },
     );
+}
+
+fn close_button(canvas: &mut Canvas, area: Rect) {
+    canvas.navigation_button(
+        area,
+        super::chrome::Navigation::Close,
+        super::chrome::Button {
+            hovered: super::chrome::hovered(area),
+            ..Default::default()
+        },
+    );
+}
+
+fn task_footer(canvas: &mut Canvas, layout: &Layout, favorite: bool, can_pass: bool) {
+    let area = layout.favorite();
+    let down = canvas.button_surface(
+        area,
+        super::chrome::Button {
+            hovered: super::chrome::hovered(area),
+            ..Default::default()
+        },
+    );
+    let [x, y, w, h] = canvas.button_face(area, down);
+    let center = [x + w * 0.5, y + h * 0.5];
+    let radius = h * 0.34;
+    let color = if favorite {
+        [1.0, 0.84, 0.26, 1.0]
+    } else {
+        [1.0; 4]
+    };
+    let points: [[f32; 2]; 10] = std::array::from_fn(|i| {
+        let angle = i as f32 * std::f32::consts::TAU / 10.0;
+        let r = if i % 2 == 0 { radius } else { radius * 0.45 };
+        [center[0] + angle.sin() * r, center[1] - angle.cos() * r]
+    });
+    for i in 0..points.len() {
+        canvas.polygon(&[center, points[i], points[(i + 1) % points.len()]], color);
+    }
+    if can_pass {
+        button(canvas, layout.pass(), "直接通过", false);
+    }
 }
 
 fn connector(canvas: &mut Canvas, a: [f32; 2], b: [f32; 2], color: [f32; 4], scale: f32) {
@@ -1451,6 +1514,7 @@ fn detail(
     focused: Option<Item>,
     controls: crate::bindings::Bindings,
     routes: &[Route<StoneId>],
+    allow_cheats: bool,
 ) {
     use crate::bindings::Control;
     let [x, y, w, _] = layout.detail;
@@ -1459,7 +1523,7 @@ fn detail(
     let task = id.task();
     let achieved = |id: StoneId| id.task().is_some_and(|task| progress.achieved(task));
     let done = achieved(id);
-    let status = if task == Some(ToolCollection) {
+    let status = if task == Some(ToolCollection) && !done {
         let tools = StoneAgeProgress::COLLECTIBLE_STONE_TOOLS;
         let collected = tools
             .iter()
@@ -1524,15 +1588,11 @@ fn detail(
         cursor,
     );
     if let Some(task) = task {
-        button(
+        task_footer(
             canvas,
-            layout.favorite(),
-            if progress.favorite(task) {
-                "取消收藏"
-            } else {
-                "收藏"
-            },
+            layout,
             progress.favorite(task),
+            allow_cheats && !done,
         );
     }
 }
@@ -1649,7 +1709,7 @@ pub(crate) fn screen(
         2.0 * s,
         theme::COMPLETE,
     );
-    button(&mut canvas, layout.close(), "关闭", false);
+    close_button(&mut canvas, layout.close());
     canvas.guide_panel(layout.sidebar, theme::PANEL, 0.10);
     for (i, &ch) in Chapter::visible(progress).iter().enumerate() {
         button(
@@ -1788,6 +1848,7 @@ pub(crate) fn screen(
             view.focused_item(),
             controls,
             &view.visible_stone_routes(progress),
+            view.allow_cheats,
         );
     }
     canvas.vertices

@@ -8,7 +8,7 @@ use crate::{
 };
 
 pub const BED_HEIGHT: f32 = 0.25;
-pub const SLEEP_REAL_TIME: Duration = Duration::from_secs(10);
+pub const SLEEP_REAL_TIME: Duration = Duration::from_secs(5);
 pub(crate) const SLEEP_METABOLISM_DIVISOR: u32 = 8;
 pub(crate) const HOUR: u64 = WORLD_DAY_TICKS / 24;
 const MAX_AWAKE: u32 = 36 * HOUR as u32;
@@ -248,7 +248,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_sleep_options_map_exactly_to_ten_real_seconds() {
+    fn all_sleep_options_map_exactly_to_five_real_seconds() {
         for hours in [SleepHours::Two, SleepHours::Four, SleepHours::Six] {
             let mut rest = Rest::default();
             let start = 1234;
@@ -268,9 +268,9 @@ mod tests {
             assert_eq!(session.elapsed_real_time(start), Duration::ZERO);
             assert_eq!(
                 session.elapsed_real_time(start + hours.ticks() / 2),
-                Duration::from_secs(5)
+                Duration::from_millis(2500)
             );
-            assert_eq!(time, SLEEP_REAL_TIME);
+            assert_eq!(time, Duration::from_secs(5));
         }
     }
 

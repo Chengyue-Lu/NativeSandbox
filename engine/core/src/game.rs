@@ -138,6 +138,7 @@ pub struct GameStep {
     pub outcomes: Vec<Outcome>,
     /// Vertical rise from auto-stepping during horizontal movement.
     pub step_up: f32,
+    pub sprinting: bool,
     pub hopper_moves: u32,
     pub fluid_edits: usize,
     pub fluids: crate::fluid::FluidActivity,
@@ -1467,6 +1468,7 @@ impl Game {
             removed_sections,
             outcomes,
             step_up: movement.step_up,
+            sprinting: movement.sprinting,
             hopper_moves: objects.hopper_moves,
             fluid_edits: fluids.total(),
             fluids,

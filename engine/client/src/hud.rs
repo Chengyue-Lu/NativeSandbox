@@ -21,6 +21,7 @@ use crate::materials::VitalIcon;
 pub(crate) mod chrome;
 #[path = "handbook.rs"]
 pub(crate) mod handbook;
+pub(crate) mod key_bindings;
 #[path = "lookup.rs"]
 pub(crate) mod lookup;
 pub(crate) mod research;
@@ -121,6 +122,16 @@ struct TooltipLine {
     size: f32,
 }
 
+fn chinese_stack_name(stack: Stack) -> Option<String> {
+    let line = stack.seed_line();
+    let name_item = line.map_or(stack.item, |line| line.crop.produce());
+    catalog_data::chinese_name(name_item).map(|name| match line.map(|line| line.crop) {
+        Some(engine_core::CropKind::Cotton) => "棉籽".to_owned(),
+        Some(_) => format!("{name}种子"),
+        None => name.to_owned(),
+    })
+}
+
 fn item_tooltip(
     player: &engine_core::Survival,
     stack: Stack,
@@ -129,17 +140,11 @@ fn item_tooltip(
     slot: InventorySlot,
 ) -> Vec<TooltipLine> {
     let line = stack.seed_line();
-    let name_item = line.map_or(stack.item, |line| line.crop.produce());
     let english = line.map_or_else(
         || stack.item.label().to_owned(),
         |line| format!("{} Seeds", line.crop.label()),
     );
-    let chinese =
-        crate::catalog_data::chinese_name(name_item).map(|name| match line.map(|line| line.crop) {
-            Some(engine_core::CropKind::Cotton) => "棉籽".to_owned(),
-            Some(_) => format!("{name}种子"),
-            None => name.to_owned(),
-        });
+    let chinese = chinese_stack_name(stack);
     let mut lines = Vec::new();
     if let Some(chinese) = chinese {
         lines.push(TooltipLine {
@@ -1203,8 +1208,8 @@ pub(crate) fn gui_scale(base: f32) -> f32 {
     base * GUI_SCALE.get().factor()
 }
 
-fn inventory_gui_scale([width, height]: [f32; 2]) -> f32 {
-    gui_scale((width / 320.0).min(height / 240.0).floor().max(1.0))
+fn inventory_gui_scale([width, _]: [f32; 2]) -> f32 {
+    gui_scale((width / 480.0).max(1.0))
 }
 
 pub(crate) fn catalog_placement((width, height): (u32, u32)) -> Placement {
@@ -2386,37 +2391,39 @@ pub(crate) fn pause_hit(
     menu: crate::pause::Menu,
     world: crate::pause::WorldActions,
     cursor: PhysicalPosition<f64>,
-) -> Option<(usize, i32)> {
+) -> Option<usize> {
+    if let crate::pause::Page::Bindings(keys) = menu.page {
+        return key_bindings::hit(size, keys, cursor);
+    }
     let rows = menu.len(world);
     let layout = pause_layout(size, rows);
-    (0..rows).find_map(|index| {
-        let row @ [left, _, width, _] = pause_row(layout, index);
-        let decrease = menu.page == crate::pause::Page::Video
-            && crate::pause::has_adjustment_arrows(index)
-            && (left + width - 45.0 * layout[3]..left + width - 26.0 * layout[3])
-                .contains(&(cursor.x as f32));
-        inside(row, cursor).then_some((index, if decrease { -1 } else { 1 }))
-    })
+    (0..rows).find(|&index| inside(pause_row(layout, index), cursor))
 }
 
-fn pause_volume_track(layout: [f32; 4], channel: crate::audio::VolumeChannel) -> [f32; 4] {
-    let [x, y, width, height] = pause_row(layout, channel as usize);
+fn pause_slider_track(layout: [f32; 4], slider: crate::pause::Slider) -> catalog::Rect {
+    let [x, y, width, height] = pause_row(layout, slider.row());
     let scale = layout[3];
-    [x + 116.0 * scale, y, width - 171.0 * scale, height]
+    let (left, right) = if matches!(slider, crate::pause::Slider::Volume(_)) {
+        (116.0, 55.0)
+    } else {
+        (102.0, 96.0)
+    };
+    [x + left * scale, y, width - (left + right) * scale, height]
 }
 
-pub(crate) fn pause_volume_at(
+pub(crate) fn pause_slider_at(
     size: (u32, u32),
-    channel: crate::audio::VolumeChannel,
+    slider: crate::pause::Slider,
     cursor: PhysicalPosition<f64>,
     allow_outside: bool,
 ) -> Option<u8> {
-    let layout = pause_layout(size, crate::audio::VolumeChannel::ALL.len() + 1);
-    let track @ [x, _, width, _] = pause_volume_track(layout, channel);
-    let level = ((cursor.x as f32 - x) / width * 100.0)
-        .round()
-        .clamp(0.0, 100.0) as u8;
-    (allow_outside || inside(track, cursor)).then_some(level)
+    let rows = if matches!(slider, crate::pause::Slider::Volume(_)) {
+        crate::audio::VolumeChannel::ALL.len() + 1
+    } else {
+        crate::pause::SETTINGS_BACK + 1
+    };
+    let track @ [x, _, width, _] = pause_slider_track(pause_layout(size, rows), slider);
+    (allow_outside || inside(track, cursor)).then(|| slider.step_at((cursor.x as f32 - x) / width))
 }
 
 pub(crate) fn pause_screen(
@@ -2427,6 +2434,9 @@ pub(crate) fn pause_screen(
     notice: &str,
     cursor: Option<PhysicalPosition<f64>>,
 ) -> Vec<HudVertex> {
+    if let crate::pause::Page::Bindings(keys) = menu.page {
+        return key_bindings::screen(size, menu.selected, keys, video.controls, notice, cursor);
+    }
     let rows = menu.rows(video, world);
     let layout @ [x, y, w, s] = pause_layout(size, rows.len());
     let size = [size.0 as f32, size.1 as f32];
@@ -2455,7 +2465,7 @@ pub(crate) fn pause_screen(
             crate::pause::Page::Pause => "游戏已暂停",
             crate::pause::Page::Video => "画面设置",
             crate::pause::Page::Audio => "音量设置",
-            crate::pause::Page::Bindings(_) => "按键绑定",
+            crate::pause::Page::Bindings(_) => unreachable!(),
         },
         TEXT,
     );
@@ -2488,32 +2498,11 @@ pub(crate) fn pause_screen(
         );
         let b = row_y + offset;
         canvas.text(a + 9.0 * s, b + 8.0 * s, label, TEXT);
-        if let crate::pause::Page::Bindings(keys) = menu.page
-            && let Some(&action) = keys.group.actions().get(index)
-        {
-            let value = if keys.listening == Some(action) {
-                "等待输入".into()
-            } else {
-                video.controls.caption(action)
-            };
-            canvas.text(
-                a + width - 10.0 * s - canvas.text_width(&value),
-                b + 8.0 * s,
-                &value,
-                if keys.listening == Some(action) {
-                    ACTIVE
-                } else {
-                    MUTED
-                },
-            );
-        } else if menu.page == crate::pause::Page::Audio
-            && let Some(&channel) = crate::audio::VolumeChannel::ALL.get(index)
-        {
-            let [track_x, _, track_width, _] = pause_volume_track(layout, channel);
-            let level = video.volumes.level(channel);
-            let fill = track_width * f32::from(level) / 100.0;
+        if let Some(slider) = crate::pause::Slider::at(menu.page, index) {
+            let [track_x, _, track_width, _] = pause_slider_track(layout, slider);
+            let fill = track_width * slider.position(video);
             canvas.recess([track_x, b + 11.0 * s, track_width, 5.0 * s], false);
-            if level != 0 {
+            if fill > 0.0 {
                 canvas.soft_rect([track_x, b + 12.0 * s, fill, 3.0 * s], 1.0 * s, ACTIVE);
             }
             canvas.soft_rect(
@@ -2521,18 +2510,13 @@ pub(crate) fn pause_screen(
                 s,
                 TEXT,
             );
-            let percent = format!("{level}%");
+            let caption = slider.caption(video);
             canvas.text(
-                a + width - 10.0 * s - canvas.text_width(&percent),
+                a + width - 10.0 * s - canvas.text_width(&caption),
                 b + 8.0 * s,
-                &percent,
+                &caption,
                 MUTED,
             );
-        } else if menu.page == crate::pause::Page::Video
-            && crate::pause::has_adjustment_arrows(index)
-        {
-            canvas.text(a + width - 40.0 * s, b + 8.0 * s, "<", MUTED);
-            canvas.text(a + width - 23.0 * s, b + 8.0 * s, ">", MUTED);
         } else if menu.page == crate::pause::Page::Video && index == 2 {
             canvas.text(
                 a + width - 10.0 * s - canvas.text_width("切换"),
@@ -2546,19 +2530,13 @@ pub(crate) fn pause_screen(
     let help = match menu.page {
         crate::pause::Page::Pause => (menu.selected == crate::pause::CHEATS_ROW
             && world.catalog_cheats.is_some())
-        .then(|| "开启后，在图鉴物品上按 Shift + 左键领取 1 件".into()),
-        crate::pause::Page::Video => Some("左右键调整，Enter 选择".into()),
-        crate::pause::Page::Audio => Some("拖动滑块或用左右键调整".into()),
-        crate::pause::Page::Bindings(keys) => Some(keys.prompt()),
+        .then_some("开启后，在图鉴物品上按 Shift + 左键领取 1 件"),
+        crate::pause::Page::Video => Some("拖动滑块或用左右键调整"),
+        crate::pause::Page::Audio => Some("拖动滑块或用左右键调整"),
+        crate::pause::Page::Bindings(_) => unreachable!(),
     };
     if let Some(help) = help {
-        let tint = if matches!(menu.page, crate::pause::Page::Bindings(keys) if keys.error.is_some())
-        {
-            [1.0, 0.56, 0.38, 1.0]
-        } else {
-            MUTED
-        };
-        canvas.text(x + 16.0 * s, after, &help, tint);
+        canvas.text(x + 16.0 * s, after, help, MUTED);
     }
     if !notice.is_empty() {
         canvas.text(x + 16.0 * s, after + 15.0 * s, notice, ACTIVE);
@@ -3044,6 +3022,7 @@ impl Canvas {
                 WidgetKind::Label(label) => {
                     self.catalog_text(rect, &label, TEXT);
                 }
+                WidgetKind::Heading(label) => self.aligned_label(rect, &label, false, TEXT),
                 WidgetKind::Category(target, label) => {
                     let down = self.button_surface(
                         rect,
@@ -3053,20 +3032,21 @@ impl Canvas {
                             ..UiButton::default()
                         },
                     );
-                    let text_y = y + (h - 9.0 * self.scale) * 0.5 + down;
+                    let [x, y, w, h] = self.button_face(rect, down);
                     let opens_menu = matches!(
                         target,
                         catalog::Target::Categories | catalog::Target::Section(_)
                     );
                     let trailing = if opens_menu { 11.0 * s } else { 4.0 * s };
-                    self.catalog_text(
-                        [x + 4.0 * s, text_y, w - 4.0 * s - trailing, h],
+                    self.aligned_label(
+                        [x + 4.0 * s, y, w - 4.0 * s - trailing, h],
                         &label,
+                        false,
                         TEXT,
                     );
                     if opens_menu {
                         let cx = x + w - 7.0 * s;
-                        let cy = y + h * 0.5 + down;
+                        let cy = y + h * 0.5;
                         for side in [-1.0, 1.0] {
                             self.polygon(
                                 &[
@@ -3101,6 +3081,22 @@ impl Canvas {
                     };
                     self.catalog_text(rect, label, tint);
                 }
+                WidgetKind::Button(
+                    target @ (catalog::Target::Back | catalog::Target::Clear),
+                    _,
+                ) => self.navigation_button(
+                    rect,
+                    if target == catalog::Target::Back {
+                        chrome::Navigation::Back
+                    } else {
+                        chrome::Navigation::Close
+                    },
+                    UiButton {
+                        hovered,
+                        focused,
+                        ..UiButton::default()
+                    },
+                ),
                 WidgetKind::Button(target, label) => {
                     let tone = match target {
                         catalog::Target::Inspect(_)
@@ -3117,16 +3113,8 @@ impl Canvas {
                             ..UiButton::default()
                         },
                     );
-                    self.catalog_text(
-                        [
-                            x + 3.0 * s,
-                            y + (h - 9.0 * self.scale) * 0.5 + down,
-                            w - 6.0 * s,
-                            h,
-                        ],
-                        &label,
-                        TEXT,
-                    );
+                    let [x, y, w, h] = self.button_face(rect, down);
+                    self.aligned_label([x + 3.0 * s, y, w - 6.0 * s, h], &label, true, TEXT);
                 }
                 WidgetKind::Field(_, label, caret, selected) => {
                     self.catalog_field(rect, &label, caret, selected, s);
@@ -3598,6 +3586,8 @@ impl Canvas {
     fn block_icon(&mut self, [x, y, size]: [f32; 3], state: engine_core::BlockState) {
         let state = if engine_core::content::is_chicken_nest(state) {
             engine_core::content::CHICKEN_NEST
+        } else if let Some((base, _)) = engine_core::content::livestock_fixture(state) {
+            base
         } else if engine_core::content::brick_charcoal_pit(state).is_some() {
             engine_core::content::BRICK_CHARCOAL_PIT
         } else if engine_core::content::is_stone_stove(state) {
@@ -5579,7 +5569,7 @@ pub fn compose(
         hotbar_pickups,
     );
     if let Some(stack) = survival.inventory().slots()[slot] {
-        let label = stack.label();
+        let label = chinese_stack_name(stack).unwrap_or_else(|| stack.label());
         let text_width = canvas.text_width(&label);
         let left = (width - text_width) / 2.0;
         let top = y - HELD_LABEL_TOP * scale;
@@ -5936,10 +5926,8 @@ mod icon_tests {
                 w,
                 player.slot(CraftingStation::Player, InventorySlot::Bag(9))[2]
             );
-            assert_eq!(
-                layout.slot(station, InventorySlot::Chest(1))[0] - x,
-                36.0 * layout.scale
-            );
+            let spacing = layout.slot(station, InventorySlot::Chest(1))[0] - x;
+            assert!((spacing - 36.0 * layout.scale).abs() < 0.001);
             assert_eq!(
                 PackLayout::slots(station)
                     .filter(|slot| matches!(slot, InventorySlot::Chest(_)))
@@ -6039,7 +6027,8 @@ mod icon_tests {
             } else {
                 let last_input = layout.slot(station, InventorySlot::Grid(2));
                 let grid_center = (first_input[0] + last_input[0] + last_input[2]) * 0.5;
-                assert_eq!(grid_center, layout.left + layout.width * layout.scale * 0.5);
+                let panel_center = layout.left + layout.width * layout.scale * 0.5;
+                assert!((grid_center - panel_center).abs() < 0.001);
                 assert!(result[0] > last_input[0] + last_input[2]);
                 assert!(!PackLayout::slots(station).any(|slot| matches!(
                     slot,
@@ -6072,7 +6061,7 @@ mod icon_tests {
             set_gui_scale(selection);
             assert_eq!(
                 inventory_gui_scale([1500.0, 900.0]),
-                3.0 * selection.factor()
+                (1500.0 / 480.0) * selection.factor()
             );
             assert_eq!(overlay_scale(1500.0), 2.0 * selection.factor());
             let world = crate::pause::WorldActions {
@@ -6080,19 +6069,18 @@ mod icon_tests {
                 catalog_cheats: None,
             };
             let layout = pause_layout(size, menu.len(world));
-            let [x, y, w, h] = pause_row(layout, GUI_SCALE_ROW);
-            let decrease =
-                PhysicalPosition::new(f64::from(x + w - 35.0 * layout[3]), f64::from(y + h / 2.0));
-            let increase =
-                PhysicalPosition::new(f64::from(x + w - 18.0 * layout[3]), f64::from(y + h / 2.0));
+            let track @ [x, y, w, h] = pause_slider_track(layout, crate::pause::Slider::GuiScale);
+            let point = |x| PhysicalPosition::new(f64::from(x), f64::from(y + h * 0.5));
+            assert_eq!(pause_hit(size, menu, world, point(x)), Some(GUI_SCALE_ROW));
             assert_eq!(
-                pause_hit(size, menu, world, decrease),
-                Some((GUI_SCALE_ROW, -1))
+                pause_slider_at(size, crate::pause::Slider::GuiScale, point(x), false),
+                Some(0)
             );
             assert_eq!(
-                pause_hit(size, menu, world, increase),
-                Some((GUI_SCALE_ROW, 1))
+                pause_slider_at(size, crate::pause::Slider::GuiScale, point(x + w), true),
+                Some(3)
             );
+            assert!(!inside(track, point(x - 1.0)));
         }
         set_gui_scale(GuiScale::Normal);
     }
@@ -6100,27 +6088,23 @@ mod icon_tests {
     #[test]
     fn player_panel_uses_gui_units_at_both_window_scales() {
         let station = CraftingStation::Player;
-        for (size, gui_scale) in [((480, 300), 1.0), ((976, 730), 3.0)] {
+        for (size, gui_scale) in [((480, 300), 1.0), ((976, 610), 976.0 / 480.0)] {
             let layout = PackLayout::new([size.0 as f32, size.1 as f32], station);
             assert_eq!(layout.width * layout.scale, 176.0 * gui_scale);
             assert_eq!(layout.height * layout.scale, 166.0 * gui_scale);
             let [x, y, w, h] = layout.slot(station, InventorySlot::Bag(9));
             assert_eq!([w, h], [16.0 * gui_scale; 2]);
-            assert_eq!(
-                layout.slot(station, InventorySlot::Bag(10))[0] - x,
-                18.0 * gui_scale
-            );
-            assert_eq!(
-                layout.slot(station, InventorySlot::Bag(0))[1] - y,
-                58.0 * gui_scale
-            );
+            let adjacent = layout.slot(station, InventorySlot::Bag(10))[0] - x;
+            let hotbar = layout.slot(station, InventorySlot::Bag(0))[1] - y;
+            assert!((adjacent - 18.0 * gui_scale).abs() < 0.001);
+            assert!((hotbar - 58.0 * gui_scale).abs() < 0.001);
             let point = |dx| PhysicalPosition::new(f64::from(x + w + dx), f64::from(y + h / 2.0));
             assert_eq!(
-                pack_slot_at(size, station, point(0.0)),
+                pack_slot_at(size, station, point(-0.125)),
                 Some(InventorySlot::Bag(9))
             );
             assert_eq!(
-                pack_slot_at(size, station, point(gui_scale)),
+                pack_slot_at(size, station, point(1.125 * gui_scale)),
                 Some(InventorySlot::Bag(10))
             );
         }

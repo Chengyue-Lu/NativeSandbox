@@ -22,6 +22,15 @@ impl HorizontalFacing {
         }
     }
 
+    pub fn rotate_in_cell(self, [x, y, z]: [f32; 3]) -> [f32; 3] {
+        match self {
+            Self::North => [x, y, z],
+            Self::East => [1.0 - z, y, x],
+            Self::South => [1.0 - x, y, 1.0 - z],
+            Self::West => [z, y, 1.0 - x],
+        }
+    }
+
     pub const fn front(self) -> [i32; 3] {
         self.rotate([0, 0, -1])
     }

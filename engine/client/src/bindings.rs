@@ -30,6 +30,7 @@ pub(crate) enum Control {
 }
 
 impl Control {
+    pub const COUNT: usize = Self::TABLE.len();
     const TABLE: [(Self, Button, &'static str); 18] = {
         use Button::{Key, Mouse};
         use Control::*;
@@ -55,6 +56,10 @@ impl Control {
             (Perspective, Key(F11), "切换视角"),
         ]
     };
+
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::TABLE.get(index).map(|&(control, _, _)| control)
+    }
 
     pub fn name(self) -> &'static str {
         Self::TABLE[self as usize].2
@@ -247,29 +252,22 @@ impl Bindings {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Group {
-    #[default]
     Movement,
     Items,
     Panels,
 }
 
 impl Group {
+    pub const ALL: [Self; 3] = [Self::Movement, Self::Items, Self::Panels];
+
     pub fn actions(self) -> &'static [Control] {
         use Control::*;
         match self {
             Self::Movement => &[Forward, Backward, Left, Right, Jump, Sprint, Sneak],
             Self::Items => &[Mine, Use, Inventory, Drop, SwapHands],
             Self::Panels => &[Map, Handbook, Obtain, Uses, Climate, Perspective],
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Movement => Self::Items,
-            Self::Items => Self::Panels,
-            Self::Panels => Self::Movement,
         }
     }
 

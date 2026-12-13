@@ -679,10 +679,10 @@ fn bounded_window_size(size: PhysicalSize<u32>) -> PhysicalSize<u32> {
     if width == 0 || height == 0 {
         return size;
     }
-    // Keep restored windows between 4:3 and 21:9, shrinking only the longer axis.
+    // Keep restored windows in the 16:10 to 16:9 range.
     PhysicalSize::new(
-        width.min(height * 7 / 3) as u32,
-        height.min(width * 3 / 4) as u32,
+        width.min(height * 16 / 9).max(1) as u32,
+        height.min(width * 5 / 8).max(1) as u32,
     )
 }
 
@@ -690,11 +690,11 @@ fn bounded_window_size(size: PhysicalSize<u32>) -> PhysicalSize<u32> {
 #[test]
 fn restored_window_aspect_limits_keep_valid_and_minimized_sizes() {
     let size = PhysicalSize::new;
-    assert_eq!(bounded_window_size(size(1060, 680)), size(1060, 680));
-    assert_eq!(bounded_window_size(size(3200, 600)), size(1400, 600));
-    assert_eq!(bounded_window_size(size(600, 1800)), size(600, 450));
+    assert_eq!(bounded_window_size(size(1280, 800)), size(1280, 800));
+    assert_eq!(bounded_window_size(size(1280, 720)), size(1280, 720));
+    assert_eq!(bounded_window_size(size(3200, 720)), size(1280, 720));
+    assert_eq!(bounded_window_size(size(640, 1800)), size(640, 400));
     assert_eq!(bounded_window_size(size(0, 700)), size(0, 700));
-    assert_eq!(bounded_window_size(size(1400, 600)), size(1400, 600));
 }
 
 impl WindowState {
@@ -706,7 +706,7 @@ impl WindowState {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut attributes = Window::default_attributes()
             .with_title(title)
-            .with_inner_size(LogicalSize::new(1060.0, 680.0))
+            .with_inner_size(LogicalSize::new(1088.0, 680.0))
             .with_min_inner_size(LogicalSize::new(480.0, 300.0));
         if let Some(size) = profile.size {
             attributes = attributes.with_inner_size(size);
@@ -787,7 +787,7 @@ struct App {
     return_to_launcher: bool,
     return_requested: bool,
     pause_menu: Option<pause::Menu>,
-    volume_drag: Option<audio::VolumeChannel>,
+    slider_drag: Option<pause::Slider>,
     video: pause::Video,
     persist_video: bool,
     entry_capture: bool,
@@ -986,7 +986,7 @@ impl App {
             return;
         };
         if key == KeyCode::Escape {
-            self.finish_volume_drag();
+            self.finish_slider_drag();
             if menu.page == pause::Page::Pause {
                 self.toggle_pause_menu();
             } else if let pause::Page::Bindings(mut keys) = menu.page {
@@ -1012,11 +1012,22 @@ impl App {
 
         let count = menu.len(self.pause_world_actions());
         match key {
-            KeyCode::ArrowUp => menu.selected = (menu.selected + count - 1) % count,
-            KeyCode::ArrowDown => menu.selected = (menu.selected + 1) % count,
+            KeyCode::ArrowUp | KeyCode::ArrowDown => {
+                let step = if key == KeyCode::ArrowUp {
+                    count - 1
+                } else {
+                    1
+                };
+                menu.selected = (menu.selected + step) % count;
+                if let pause::Page::Bindings(keys) = &mut menu.page
+                    && let Some(loaded) = &self.window
+                {
+                    hud::key_bindings::reveal(loaded.renderer.size(), keys, menu.selected);
+                }
+            }
             KeyCode::Enter | KeyCode::NumpadEnter => {
                 self.pause_menu = Some(menu);
-                self.pause_select(menu.selected, 1);
+                self.pause_select(menu.selected);
                 return;
             }
             KeyCode::ArrowLeft | KeyCode::ArrowRight => {
@@ -1041,7 +1052,7 @@ impl App {
         self.pause_menu = Some(menu);
     }
 
-    fn pause_select(&mut self, index: usize, step: i32) {
+    fn pause_select(&mut self, index: usize) {
         let Some(mut menu) = self.pause_menu else {
             return;
         };
@@ -1051,14 +1062,13 @@ impl App {
         let world = self.pause_world_actions();
         match menu.page {
             pause::Page::Bindings(mut keys) => {
-                let controls = keys.group.actions();
                 keys.error = None;
-                if let Some(&action) = controls.get(index) {
+                if let Some(action) = Control::from_index(index) {
+                    if let Some(loaded) = &self.window {
+                        hud::key_bindings::reveal(loaded.renderer.size(), &mut keys, index);
+                    }
                     keys.listening = Some(action);
-                } else if index == controls.len() {
-                    keys.group = keys.group.next();
-                    menu.selected = 0;
-                } else if index == controls.len() + 1 {
+                } else if index == pause::KeyMenu::RESET {
                     self.video.controls = Bindings::default();
                     self.save_controls();
                 } else {
@@ -1073,7 +1083,8 @@ impl App {
                 menu.selected = 0;
                 self.pause_menu = Some(menu);
             }
-            pause::Page::Video if index < pause::BINDINGS_ROW => self.change_video(index, step),
+            pause::Page::Video if pause::Slider::at(menu.page, index).is_some() => (),
+            pause::Page::Video if index < pause::BINDINGS_ROW => self.change_video(index, 1),
             pause::Page::Audio if index < audio::VolumeChannel::ALL.len() => (),
             pause::Page::Audio | pause::Page::Video => self.pause_input(KeyCode::Escape),
             pause::Page::Pause => match index {
@@ -1172,14 +1183,30 @@ impl App {
         }
     }
 
-    fn finish_volume_drag(&mut self) {
-        if self.volume_drag.take().is_some() {
-            self.save_audio_settings();
+    fn preview_slider(&mut self, slider: pause::Slider, step: u8) {
+        match slider {
+            pause::Slider::Volume(channel) => self.set_volume(channel, step),
+            _ => slider.set(&mut self.video, step),
+        }
+    }
+
+    fn finish_slider_drag(&mut self) {
+        match self.slider_drag.take() {
+            Some(pause::Slider::Volume(_)) => self.save_audio_settings(),
+            Some(slider) => self.apply_video_setting(slider.row()),
+            None => (),
         }
     }
 
     fn change_video(&mut self, row: usize, step: i32) {
+        let previous = self.video;
         self.video.adjust(row, step);
+        if self.video != previous {
+            self.apply_video_setting(row);
+        }
+    }
+
+    fn apply_video_setting(&mut self, row: usize) {
         match row {
             0 => {
                 self.render_radius = self.video.radius;
@@ -1613,20 +1640,8 @@ impl App {
                     |point| loaded.renderer.point_light(point).packed(),
                 ));
             }
-            instances.extend(mesh::animal_entities(
-                mode.animals(),
-                camera,
-                self.game.tick(),
-                blend,
-                |at| loaded.renderer.point_light(at),
-            ));
             instances
         });
-        drops.extend(
-            self.pickup_flights
-                .iter()
-                .filter_map(|flight| flight.instance(self.game.tick(), blend, actor)),
-        );
         drops.extend(
             self.mining_particles.iter().map(|particle| {
                 particle.instance(blend, |point| loaded.renderer.point_light(point))
@@ -1677,7 +1692,7 @@ impl App {
         } else {
             Vec::new()
         };
-        let mut avatar = self
+        let (mut avatar, lead_hand) = self
             .game
             .survival()
             .filter(|mode| {
@@ -1688,16 +1703,44 @@ impl App {
                         .distance_squared(glam::Vec3::from_slice(&anchor.eye()))
                         > 0.14
             })
-            .map_or_else(Vec::new, |mode| {
-                self.animation.world_model(
-                    actor,
-                    now,
-                    blend,
-                    mode.crafting().equipment(),
-                    loaded.renderer.hand_light(actor.eye()),
-                )
-            });
+            .map_or_else(
+                || (Vec::new(), None),
+                |mode| {
+                    let (vertices, hands) = self.animation.world_model(
+                        actor,
+                        now,
+                        blend,
+                        mode.crafting().equipment(),
+                        loaded.renderer.hand_light(actor.eye()),
+                    );
+                    (vertices, Some(hands[Hand::Main as usize]))
+                },
+            );
         if !sleeping && let Some(mode) = self.game.survival() {
+            for flight in &self.pickup_flights {
+                let Some(pose) = flight.instance(self.game.tick(), blend, actor) else {
+                    continue;
+                };
+                if let Some(model) = actor::dropped_block_model(flight.item) {
+                    actor::append_dropped_block(
+                        &mut avatar,
+                        flight.item,
+                        model,
+                        pose,
+                        loaded.renderer.hand_light(pose.position()),
+                    );
+                } else {
+                    drops.push(pose);
+                }
+            }
+            drops.extend(mesh::animal_entities(
+                mode.animals(),
+                actor,
+                lead_hand,
+                self.game.tick(),
+                blend,
+                |at| loaded.renderer.point_light(at),
+            ));
             if !clean_view
                 && self.inventory.is_none()
                 && self.pause_menu.is_none()
@@ -2148,21 +2191,22 @@ impl App {
                     }));
                     index
                 });
-        let catalog_action = self.catalog.pending.take().and_then(|grant| {
-            if !self.can_grant_catalog() {
+        let catalog_start = actions.len();
+        if !self.catalog.pending.is_empty() {
+            if self.can_grant_catalog() {
+                actions.extend(self.catalog.pending.drain(..).map(|grant| {
+                    Action::Control(engine_core::ControlAction::GiveCatalogItem {
+                        item: grant.item,
+                        count: grant.count,
+                        remaining_durability: grant.remaining,
+                    })
+                }));
+            } else {
+                self.catalog.pending.clear();
                 self.catalog.finish(Err("Not authorized"));
-                return None;
             }
-            let index = actions.len();
-            actions.push(Action::Control(
-                engine_core::ControlAction::GiveCatalogItem {
-                    item: grant.item,
-                    count: grant.count,
-                    remaining_durability: grant.remaining,
-                },
-            ));
-            Some(index)
-        });
+        }
+        let catalog_actions = catalog_start..actions.len();
         let mut chewing = false;
         self.mining_particles
             .retain_mut(|particle| particle.tick(self.game.world()));
@@ -2266,7 +2310,7 @@ impl App {
         {
             self.set_capture(capture);
         }
-        if let Some(index) = catalog_action {
+        for index in catalog_actions {
             let result = match step.outcomes.get(index) {
                 Some(Outcome::Control(result)) => result.map(|_| ()),
                 _ => Err("Catalog grant not executed"),
@@ -2390,6 +2434,7 @@ impl App {
             previous,
             player,
             player.feet_fluid(self.game.world()).is_some(),
+            step.sprinting,
         );
         if let Some(profile) = &mut self.profile
             && let Some(elapsed) = self.last_step_us
@@ -3387,6 +3432,12 @@ impl App {
                     self.open_farming_lookup(hud::lookup::Tab::Uses);
                 }
             }
+            Click::Farming(hud::handbook::farming::Pick::Pass(task)) => {
+                self.input
+                    .push(Action::Survival(SurvivalAction::PassHandbookTask(
+                        engine_core::HandbookTask::Farming(task),
+                    )))
+            }
             Click::Farming(hud::handbook::farming::Pick::ConfirmResearch) => self
                 .input
                 .push(Action::Survival(SurvivalAction::ConfirmFarmResearchGuide)),
@@ -3407,6 +3458,12 @@ impl App {
             Click::Filter => self.handbook.toggle_filter(),
             Click::Fit => self.handbook.fit(size, progress),
             Click::Favorite => self.handbook_key(KeyCode::KeyB),
+            Click::Pass(task) => {
+                self.input
+                    .push(Action::Survival(SurvivalAction::PassHandbookTask(
+                        engine_core::HandbookTask::Stone(task),
+                    )))
+            }
             Click::Lookup(item) => self.open_pack_lookup(item, hud::lookup::Tab::Obtain),
             Click::Back => self.handbook.detail = false,
             Click::Close => self.close_handbook(),
@@ -3521,7 +3578,7 @@ impl App {
             state if let Some(item) = trough_item(state) => item,
             state if is_chicken_nest(state) => Item::ChickenNest,
             DRYING_RACK => Item::DryingRack,
-            MANURE_TRAY => Item::ManureTray,
+            state if is_manure_tray(state) => Item::ManureTray,
             TANNING_VAT => Item::TanningVat,
             state if engine_core::cellar::is_shelf(state) => Item::CellarShelf,
             state if let Some(item) = engine_core::content::carcass_item(state) => item,
@@ -3921,7 +3978,7 @@ impl App {
         if let Some(animal) = self.game.target_animal() {
             if matches!(main, Some(Item::StoneFishingSpear | Item::ButcherKnife))
                 || (animal.kind == engine_core::AnimalKind::Sheep
-                    && matches!(main, Some(Item::StoneKnife | Item::Shears)))
+                    && matches!(main, Some(Item::StoneKnife)))
             {
                 self.animation.swing_if_ready(Instant::now());
             }
@@ -3977,14 +4034,13 @@ impl App {
                     || engine_core::content::is_cutting_board(state)
                     || engine_core::content::carcass_item(state).is_some()
                     || engine_core::content::is_butcher_rack(state)
-                    || engine_core::content::is_trough(state)
+                    || engine_core::content::livestock_fixture(state).is_some()
                     || engine_core::content::is_chicken_nest(state)
                     || matches!(
                         state,
                         engine_core::content::SIEVE_FRAME
                             | engine_core::content::SIEVE
                             | engine_core::content::DRYING_RACK
-                            | engine_core::content::MANURE_TRAY
                             | engine_core::content::TANNING_VAT
                     )
                     || engine_core::fence::Gate::at(state).is_some()
@@ -4425,7 +4481,7 @@ impl ApplicationHandler for App {
             .and_then(|loaded| loaded.buttons.handle(&event, self.cursor));
         match event {
             WindowEvent::CloseRequested => {
-                self.finish_volume_drag();
+                self.finish_slider_drag();
                 if self.capture.is_some()
                     || self.profile.is_some()
                     || self.entry_benchmark.is_some()
@@ -4456,7 +4512,7 @@ impl ApplicationHandler for App {
                 self.save_requested = true;
             }
             WindowEvent::Focused(false) => {
-                self.finish_volume_drag();
+                self.finish_slider_drag();
                 self.handbook.release_drag();
                 self.modifiers = ModifiersState::empty();
                 self.pack_press = None;
@@ -4477,12 +4533,12 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(channel) = self.volume_drag
+                if let Some(slider) = self.slider_drag
                     && let Some(window) = &self.window
-                    && let Some(level) =
-                        hud::pause_volume_at(window.renderer.size(), channel, position, true)
+                    && let Some(step) =
+                        hud::pause_slider_at(window.renderer.size(), slider, position, true)
                 {
-                    self.set_volume(channel, level);
+                    self.preview_slider(slider, step);
                 }
                 if self.handbook.open
                     && self.map_view.is_none()
@@ -4665,13 +4721,13 @@ impl ApplicationHandler for App {
                 if button != MouseButton::Left {
                     return;
                 }
-                if state == ElementState::Released && self.volume_drag.is_some() {
-                    self.finish_volume_drag();
+                if state == ElementState::Released && self.slider_drag.is_some() {
+                    self.finish_slider_drag();
                     return;
                 }
                 if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
                     && let Some(mut menu) = self.pause_menu
-                    && let Some((index, step)) = hud::pause_hit(
+                    && let Some(index) = hud::pause_hit(
                         loaded.renderer.size(),
                         menu,
                         self.pause_world_actions(),
@@ -4679,15 +4735,15 @@ impl ApplicationHandler for App {
                     )
                 {
                     if state == ElementState::Pressed
-                        && menu.page == pause::Page::Audio
-                        && let Some(&channel) = audio::VolumeChannel::ALL.get(index)
-                        && let Some(level) =
-                            hud::pause_volume_at(loaded.renderer.size(), channel, cursor, false)
+                        && let Some(slider) = pause::Slider::at(menu.page, index)
+                        && let Some(step) =
+                            hud::pause_slider_at(loaded.renderer.size(), slider, cursor, false)
                     {
                         menu.selected = index;
                         self.pause_menu = Some(menu);
-                        self.set_volume(channel, level);
-                        self.volume_drag = Some(channel);
+                        // Keep this track fixed while the interface-size thumb moves.
+                        self.preview_slider(slider, step);
+                        self.slider_drag = Some(slider);
                     } else if state == ElementState::Released
                         && released_at.is_some_and(|origin| {
                             hud::pause_hit(
@@ -4695,14 +4751,27 @@ impl ApplicationHandler for App {
                                 menu,
                                 self.pause_world_actions(),
                                 origin,
-                            ) == Some((index, step))
+                            ) == Some(index)
                         })
                     {
-                        self.pause_select(index, step);
+                        self.pause_select(index);
                     }
                 }
             }
-            WindowEvent::MouseWheel { .. } if self.pause_menu.is_some() => {}
+            WindowEvent::MouseWheel { delta, .. } if self.pause_menu.is_some() => {
+                if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
+                    && let Some(menu) = &mut self.pause_menu
+                    && let pause::Page::Bindings(keys) = &mut menu.page
+                {
+                    hud::key_bindings::wheel(
+                        loaded.renderer.size(),
+                        keys,
+                        &mut menu.selected,
+                        cursor,
+                        delta,
+                    );
+                }
+            }
             WindowEvent::MouseWheel { .. } if self.station_help => {}
             WindowEvent::MouseWheel { delta, .. } if self.inventory.is_some() => {
                 if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref()) {
@@ -5642,7 +5711,7 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         return_to_launcher: false,
         return_requested: false,
         pause_menu: None,
-        volume_drag: None,
+        slider_drag: None,
         video: pause::Video {
             radius: options.render_radius,
             frame_limit: 60,

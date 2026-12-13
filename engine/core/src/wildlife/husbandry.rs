@@ -265,7 +265,7 @@ impl Wildlife {
                 && let Some(&tray) = pen
                     .cells
                     .iter()
-                    .find(|&&at| world.block(at) == Some(crate::content::MANURE_TRAY))
+                    .find(|&&at| world.block(at).is_some_and(crate::content::is_manure_tray))
             {
                 events.manure.push((tray, fed_animals));
             }

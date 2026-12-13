@@ -95,8 +95,8 @@ pub use simulation::{
 };
 pub use smelting::{Furnace, SmelterModule, SmeltingRules};
 pub use survival::{
-    CarryLoad, FieldAchievement, GroundDrop, HeldUse, HotbarPickup, SeedTrip, StoneAgeProgress,
-    StoneAgeTask, Survival, SurvivalAction,
+    CarryLoad, FieldAchievement, GroundDrop, HandbookTask, HeldUse, HotbarPickup, SeedTrip,
+    StoneAgeProgress, StoneAgeTask, Survival, SurvivalAction,
 };
 pub use survival::{FarmingTask, GRAIN_RESERVE};
 pub use terrain::geology::{Landform, SurfaceBiome, TerrainSurface};

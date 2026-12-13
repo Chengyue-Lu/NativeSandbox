@@ -179,13 +179,13 @@ impl CraftingStation {
         }
     }
 
-    fn hand_threshes(self) -> bool {
+    pub(crate) fn has_crafting_grid(self) -> bool {
         matches!(self, Self::Player | Self::Table(_) | Self::AdvancedTable(_))
     }
 
     pub(crate) fn allows_bench_recipe(self, access: BenchAccess) -> bool {
         match access {
-            BenchAccess::Grid => self.hand_threshes(),
+            BenchAccess::Grid => self.has_crafting_grid(),
             BenchAccess::Table => matches!(self, Self::Table(_) | Self::AdvancedTable(_)),
             BenchAccess::Advanced => matches!(self, Self::AdvancedTable(_)),
         }
@@ -309,6 +309,8 @@ pub struct BenchWork {
     mill_water_credit: u16,
     #[serde(default, alias = "empty_cups")]
     byproduct_count: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    used_copper_chisel: Option<bool>,
     #[serde(
         default,
         alias = "cup_return",
@@ -449,11 +451,13 @@ impl BenchWork {
     }
 
     pub(crate) fn used_copper_chisel(&self) -> bool {
-        self.inputs
-            .grid
-            .iter()
-            .flatten()
-            .any(|stack| stack.item == Item::CopperChisel)
+        self.used_copper_chisel.unwrap_or_else(|| {
+            self.inputs
+                .grid
+                .iter()
+                .flatten()
+                .any(|stack| stack.item == Item::CopperChisel)
+        })
     }
 
     pub(crate) fn station(&self) -> CraftingStation {
@@ -524,6 +528,7 @@ impl BenchWork {
         };
         let containers = GridReturns::holding(result.item, inputs.grid());
         let has = |item| inputs.grid.iter().flatten().any(|stack| stack.item == item);
+        let used_copper_chisel = has(Item::CopperChisel);
         let farming_recipe = match result.item {
             Item::FiberPaper if has(Item::Bark) => Some(crate::FarmingTask::BarkPaper),
             Item::WoodenFlume if has(Item::StoneChisel) || has(Item::CopperChisel) => {
@@ -543,6 +548,7 @@ impl BenchWork {
             assisted: false,
             mill_water_credit: 0,
             byproduct_count: 0,
+            used_copper_chisel: Some(used_copper_chisel),
             containers,
             farm: false,
             mortar: matches!(station, CraftingStation::Mortar(_)),
@@ -796,6 +802,32 @@ impl BenchWork {
         self.inputs.grid.into_iter().flatten().chain(containers)
     }
 
+    pub(crate) fn edit_finished_grid(
+        &mut self,
+        crafting: &mut CraftingInventory,
+        inventory: &mut Inventory,
+        action: SlotAction,
+    ) -> Result<(), &'static str> {
+        debug_assert_eq!(self.remaining, 0);
+        self.used_copper_chisel = Some(self.used_copper_chisel());
+        let station = self.station();
+        std::mem::swap(&mut self.inputs.grid, &mut crafting.grid);
+        let result = crafting.apply(inventory, None, station, action);
+        std::mem::swap(&mut self.inputs.grid, &mut crafting.grid);
+        result
+    }
+
+    pub(crate) fn preview_finished_grid(
+        &self,
+        crafting: &CraftingInventory,
+        inventory: &Inventory,
+        action: SlotAction,
+    ) -> Option<DragPreview> {
+        let mut editing = crafting.clone();
+        editing.grid = self.inputs.grid;
+        editing.drag_preview(inventory, None, self.station(), action)
+    }
+
     pub(crate) fn take_grid_output(
         &mut self,
         crafting: &mut CraftingInventory,
@@ -937,6 +969,23 @@ impl BenchWork {
         products
     }
 
+    pub(crate) fn ready_byproducts(&mut self) -> impl Iterator<Item = Stack> + use<> {
+        let products = self.take_side_products();
+        let containers = if self.remaining == 0 {
+            for (stored, cell) in self.containers.0.iter_mut().zip(&mut self.inputs.grid) {
+                if let Some((item, count)) = stored
+                    && *count != 0
+                {
+                    *count = deposit_to(std::slice::from_mut(cell), Stack::new(*item, *count));
+                }
+            }
+            Some(self.take_returned_containers())
+        } else {
+            None
+        };
+        products.chain(containers.into_iter().flatten())
+    }
+
     pub(crate) fn threshes_wheat(&self) -> bool {
         self.thresh_result.is_some()
     }
@@ -1011,7 +1060,7 @@ impl BenchWork {
                         Item::Seeds => seeds
                             .seed_line()
                             .is_some_and(|line| line.crop == CropKind::Wheat),
-                        Item::MixedSeedBatch => self.station().hand_threshes(),
+                        Item::MixedSeedBatch => self.station().has_crafting_grid(),
                         _ => false,
                     }
                     && straw == Stack::new(Item::LongStraw, 1)
@@ -1030,7 +1079,7 @@ impl BenchWork {
                     self.secondary_result == Some(crate::sieve::WHEAT_CHAFF)
                 }
                 None if self.winnows_seeds() => {
-                    (self.seed_winnower || self.station().hand_threshes())
+                    (self.seed_winnower || self.station().has_crafting_grid())
                         && self.result.count == 1
                         && self
                             .result
@@ -1062,9 +1111,9 @@ impl BenchWork {
                 })
             && if let Some(stack) = self.secondary() {
                 self.byproduct_count <= stack.item.capacity()
-                    && u32::from(self.output.map_or(0, |stack| stack.count))
-                        * u32::from(stack.count)
-                        == u32::from(self.byproduct_count) * u32::from(self.result.count)
+                    && u32::from(self.byproduct_count) * u32::from(self.result.count)
+                        <= u32::from(self.output.map_or(0, |stack| stack.count))
+                            * u32::from(stack.count)
             } else {
                 self.byproduct_count == 0
             }
@@ -1118,7 +1167,7 @@ impl BenchWork {
         }
         let station = self.station();
         // An already-submitted order keeps its reserved inputs after a recipe changes worksite.
-        let validation_station = if station.hand_threshes() {
+        let validation_station = if station.has_crafting_grid() {
             CraftingStation::AdvancedTable(self.position.unwrap_or(BlockPosition([0; 3])))
         } else {
             station
@@ -2575,7 +2624,7 @@ impl CraftingInventory {
     }
 
     fn batch_count(&self, station: CraftingStation, result: Stack) -> u16 {
-        if station.hand_threshes()
+        if station.has_crafting_grid()
             && (self.thresh_product().is_some() || self.winnow_result().is_some())
         {
             return 1;

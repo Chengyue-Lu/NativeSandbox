@@ -103,6 +103,7 @@ struct WorldRules {
 pub enum SurvivalAction {
     Respawn,
     ToggleTaskFavorite(StoneAgeTask),
+    PassHandbookTask(HandbookTask),
     ReadIntro(crate::IntroTopic),
     ConfirmFarmResearchGuide,
     Sleep(SleepHours),
@@ -425,6 +426,8 @@ pub struct GroundDrop {
     flight: Option<Projectile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     landing_from: Option<[i64; 3]>,
+    #[serde(skip)]
+    slide_from: Option<[i64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     animation_seed: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -443,6 +446,17 @@ impl GroundDrop {
             let [x, z] = scatter.to_le_bytes();
             center[0] = self.position.0[0] as f32 + (f32::from(x) + 0.5) / 256.0;
             center[2] = self.position.0[2] as f32 + (f32::from(z) + 0.5) / 256.0;
+        }
+        center
+    }
+
+    pub fn settled_center(self, fraction: f32) -> [f32; 3] {
+        let mut center = self.center();
+        if let Some([x, z]) = self.slide_from {
+            for (axis, previous) in [(0, x), (2, z)] {
+                let previous = (previous as f64 / 512.0) as f32;
+                center[axis] = previous + (center[axis] - previous) * fraction;
+            }
         }
         center
     }
@@ -600,6 +614,12 @@ impl StoneAgeTask {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HandbookTask {
+    Stone(StoneAgeTask),
+    Farming(FarmingTask),
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SeedTrip {
     pub crop: CropKind,
@@ -608,6 +628,10 @@ pub struct SeedTrip {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct StoneAgeProgress {
+    #[serde(default, skip_serializing_if = "is_zero_mask")]
+    passed_stone_tasks: u64,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    passed_farming_tasks: BTreeSet<FarmingTask>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     farming_events: BTreeSet<FarmingTask>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -892,6 +916,9 @@ impl StoneAgeProgress {
     }
 
     pub fn achieved(&self, task: StoneAgeTask) -> bool {
+        if self.passed_stone_tasks & task.bit() != 0 {
+            return true;
+        }
         use StoneAgeTask::*;
         match task {
             Tool => self.first_tool.is_some(),
@@ -3003,12 +3030,20 @@ impl Survival {
                 | SlotAction::Quick(InventorySlot::Result)
         );
         if let Some(index) = existing {
-            if matches!(action, SlotAction::FillRecipe(_)) {
-                return Err("当前工单结束后才能填充配方");
+            if station.has_crafting_grid() {
+                let products = self.bench_work[index].ready_byproducts();
+                self.deliver_work_products(at, products);
             }
             let work = &mut self.bench_work[index];
+            let editable = work.remaining == 0 && station.has_crafting_grid();
+            if !editable && matches!(action, SlotAction::FillRecipe(_)) {
+                return Err("当前工单结束后才能填充配方");
+            }
             let cancel = action == SlotAction::Click(InventorySlot::Result, true);
             let message = if cancel {
+                if editable {
+                    return Err("当前工单已完成");
+                }
                 for stack in work.cancel() {
                     let left = self.inventory.deposit(stack);
                     if left != 0 {
@@ -3154,6 +3189,11 @@ impl Survival {
                 }
                 "Workbench output taken"
             } else {
+                if editable {
+                    return work
+                        .edit_finished_grid(&mut self.crafting, &mut self.inventory, action)
+                        .map(|()| "");
+                }
                 if matches!(
                     action,
                     SlotAction::Click(InventorySlot::Grid(_), _)
@@ -3217,6 +3257,19 @@ impl Survival {
         self.crafting
             .apply(&mut self.inventory, None, station, action)
             .map(|()| "")
+    }
+
+    fn deliver_work_products(
+        &mut self,
+        at: BlockPosition,
+        products: impl IntoIterator<Item = Stack>,
+    ) {
+        for stack in products {
+            let remaining = self.inventory.deposit(stack);
+            if remaining != 0 {
+                self.spawn_drop(at, stack.food_suffix(stack.count - remaining), 20);
+            }
+        }
     }
 
     pub(crate) fn new_player(seed: u64) -> Self {
@@ -3446,8 +3499,14 @@ impl Survival {
     }
 
     pub fn pack_stack_at(&self, station: CraftingStation, slot: InventorySlot) -> Option<Stack> {
-        if matches!(slot, InventorySlot::Grid(_)) && self.craft_order(station).is_some() {
-            return None;
+        if let InventorySlot::Grid(index) = slot
+            && let Some(order) = self.craft_order(station)
+        {
+            return (order.remaining == 0
+                && station.has_crafting_grid()
+                && station.has_grid_slot(index))
+            .then(|| order.grid_stack(index))
+            .flatten();
         }
         let furnace = match station {
             CraftingStation::Furnace(at) => self.furnace(at).map(crate::Furnace::slots),
@@ -3466,10 +3525,13 @@ impl Survival {
         station: CraftingStation,
         mut action: SlotAction,
     ) -> Option<crate::workbench::DragPreview> {
-        if let SlotAction::Drag { grid, .. } = &mut action
-            && self.craft_order(station).is_some()
-        {
-            *grid = 0;
+        if let Some(order) = self.craft_order(station) {
+            if order.remaining == 0 && station.has_crafting_grid() {
+                return order.preview_finished_grid(&self.crafting, &self.inventory, action);
+            }
+            if let SlotAction::Drag { grid, .. } = &mut action {
+                *grid = 0;
+            }
         }
         let furnace = match station {
             CraftingStation::Furnace(at) => self.furnace(at).map(crate::Furnace::slots),
@@ -3974,6 +4036,104 @@ impl Survival {
     pub(crate) fn drop_state(&self) -> (u64, usize) {
         (self.drop_sequence, self.drops.len())
     }
+    fn coalesce_ground_drops(&mut self, world: &World<DenseSection>) {
+        if self.drops.len() < 2 {
+            return;
+        }
+        let supported = |at: BlockPosition| {
+            world.block(at).is_some_and(|state| {
+                !is_solid(state) && state != FIRE && FluidKind::at(state) != Some(FluidKind::Lava)
+            }) && offset(at, -1)
+                .and_then(|below| world.block(below))
+                .is_some_and(is_solid)
+        };
+        let mut anchors: BTreeMap<BlockPosition, Vec<usize>> = BTreeMap::new();
+        for index in 0..self.drops.len() {
+            let drop = self.drops[index];
+            let capacity = drop.stack.item.capacity();
+            if capacity < 2
+                || drop.flight.is_some()
+                || drop.lockout != 0
+                || !supported(drop.position)
+            {
+                continue;
+            }
+            let center = drop.center();
+            let mut nearest = None;
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(indices) = drop
+                        .position
+                        .checked_offset([dx, 0, dz])
+                        .and_then(|at| anchors.get(&at))
+                    else {
+                        continue;
+                    };
+                    for &other in indices {
+                        let anchor = self.drops[other];
+                        if anchor.stack.count >= capacity
+                            || !anchor.stack.can_merge(drop.stack)
+                            || anchor.wild_seed_source != drop.wild_seed_source
+                            || anchor.from_cleaning_grain != drop.from_cleaning_grain
+                        {
+                            continue;
+                        }
+                        let at = anchor.center();
+                        let delta = [at[0] - center[0], at[2] - center[2]];
+                        let squared = delta[0] * delta[0] + delta[1] * delta[1];
+                        if squared <= 0.9 * 0.9 && nearest.is_none_or(|(_, _, best)| squared < best)
+                        {
+                            nearest = Some((other, delta, squared));
+                        }
+                    }
+                }
+            }
+            if let Some((other, delta, squared)) = nearest {
+                let anchor = self.drops[other];
+                if squared <= 0.15 * 0.15 {
+                    let count = drop.stack.count.min(capacity - anchor.stack.count);
+                    self.drops[other].stack = self.inventory.food.merge(
+                        anchor.stack,
+                        drop.stack,
+                        count,
+                        FoodStorage::Air(anchor.position),
+                    );
+                    self.drops[index].stack = drop.stack.food_suffix(count);
+                } else {
+                    let step = 0.11 / squared.sqrt();
+                    let xz = [center[0] + delta[0] * step, center[2] + delta[1] * step];
+                    let at = BlockPosition([
+                        xz[0].floor() as i32,
+                        drop.position.0[1],
+                        xz[1].floor() as i32,
+                    ]);
+                    if supported(at) {
+                        let moving = &mut self.drops[index];
+                        moving.position = at;
+                        moving.animation_seed = Some(drop.phase_seed());
+                        moving.scatter = Some(u16::from_le_bytes(
+                            xz.map(|value| ((value - value.floor()) * 256.0) as u8),
+                        ));
+                        moving.slide_from = Some([
+                            (f64::from(center[0]) * 512.0) as i64,
+                            (f64::from(center[2]) * 512.0) as i64,
+                        ]);
+                        moving.stack = self
+                            .inventory
+                            .food
+                            .relocate(drop.stack, FoodStorage::Air(at));
+                        continue;
+                    }
+                }
+            }
+            let remaining = self.drops[index].stack.count;
+            if remaining != 0 && remaining < capacity {
+                anchors.entry(drop.position).or_default().push(index);
+            }
+        }
+        self.drops.retain(|drop| drop.stack.count != 0);
+    }
+
     pub fn projectiles(&self) -> &[Projectile] {
         &self.projectiles
     }
@@ -4510,7 +4670,9 @@ impl Survival {
                     .is_none_or(|at| world.block(at).is_none_or(breeding::is_recording))
                     && desk.trials.iter().all(|trial| trial.valid(tick))
             })
-            && self.stone_age_progress.favorites >> (StoneAgeTask::CollectNestEgg as u8 + 1) == 0
+            && (self.stone_age_progress.favorites | self.stone_age_progress.passed_stone_tasks)
+                >> (StoneAgeTask::T0Manure as u8 + 1)
+                == 0
             && self.stone_age_progress.seed_sources.len() <= CropKind::ALL.len()
             && self.stone_age_progress.field_achievements >> FieldAchievement::PackedRation as u8
                 == 0
@@ -5131,6 +5293,22 @@ impl Survival {
                 Outcome::SurvivalMessage(result.unwrap_or_else(|label| label)),
                 None,
             );
+        }
+        if let SurvivalAction::PassHandbookTask(task) = action {
+            if self.crafting.is_stone_age() && self.catalog_cheats_enabled {
+                let progress = &mut self.stone_age_progress;
+                match task {
+                    HandbookTask::Stone(task) if StoneAgeTask::ALL.contains(&task) => {
+                        progress.passed_stone_tasks |= task.bit();
+                    }
+                    HandbookTask::Farming(task) if progress.complete() => {
+                        progress.passed_farming_tasks.insert(task);
+                    }
+                    _ => return (Outcome::SurvivalMessage("当前任务未开放"), None),
+                }
+                return (Outcome::SurvivalMessage("已通过任务"), None);
+            }
+            return (Outcome::SurvivalMessage("需要开启作弊模式"), None);
         }
         if action == SurvivalAction::ConfirmFarmResearchGuide {
             let progress = &mut self.stone_age_progress;
@@ -6099,19 +6277,13 @@ impl Survival {
         if offset(block, 1)
             .and_then(|at| world.block(at))
             .is_some_and(|state| {
-                matches!(
-                    state,
-                    crate::content::MANURE_TRAY | crate::content::TANNING_VAT
-                )
+                crate::content::is_manure_tray(state) || state == crate::content::TANNING_VAT
             })
         {
             return Err("先收起地面上的托盘或鞣制槽");
         }
-        if matches!(
-            state,
-            crate::content::MANURE_TRAY | crate::content::TANNING_VAT
-        ) {
-            let (item, content) = if state == crate::content::MANURE_TRAY {
+        if crate::content::is_manure_tray(state) || state == crate::content::TANNING_VAT {
+            let (item, content) = if crate::content::is_manure_tray(state) {
                 (Item::ManureTray, self.manure_trays.remove(block))
             } else {
                 (Item::TanningVat, self.tanning_vats.remove(block))
@@ -6853,9 +7025,8 @@ impl Survival {
                 sounds.push(animal.sound(tick, AnimalSound::Milk));
                 Ok("Milk collected")
             }
-            (AnimalKind::Sheep, Item::Shears | Item::StoneKnife)
-                if held.item == Item::Shears
-                    || (self.crafting.is_stone_age() && animal.domesticated) =>
+            (AnimalKind::Sheep, Item::StoneKnife)
+                if self.crafting.is_stone_age() && animal.domesticated =>
             {
                 if !self.wildlife.take_product(id, AnimalKind::Sheep, tick) {
                     return Err("Sheep is not ready to shear");
@@ -7553,7 +7724,7 @@ impl Survival {
             );
             return Ok("已抱起胴体");
         }
-        if state == crate::content::MANURE_TRAY {
+        if crate::content::is_manure_tray(state) {
             return self.collect_manure(hit.block, slot, changed);
         }
         if state == crate::content::TANNING_VAT {
@@ -7884,7 +8055,7 @@ impl Survival {
                 "槽是空的"
             });
         };
-        if state == crate::content::WATER_TROUGH {
+        if crate::content::is_water_trough(state) {
             if held.item != Item::WoodenBucket {
                 return Err("用木提桶装取水");
             }
@@ -8398,12 +8569,9 @@ impl Survival {
             return Ok(edit);
         }
         if let Some(state) = held.item.block().filter(|&state| {
-            crate::content::is_trough(state)
+            crate::content::livestock_fixture(state).is_some()
                 || crate::content::is_chicken_nest(state)
-                || matches!(
-                    state,
-                    crate::content::MANURE_TRAY | crate::content::TANNING_VAT
-                )
+                || state == crate::content::TANNING_VAT
         }) {
             let is_nest = crate::content::is_chicken_nest(state);
             if hit.face != [0, 1, 0]
@@ -8414,6 +8582,10 @@ impl Survival {
                 return Err("需要放在平整的实心表面");
             }
             let position = offset(hit.block, 1).ok_or("Placement is outside the world")?;
+            let state = crate::content::face_livestock_fixture(
+                state,
+                crate::HorizontalFacing::facing_player(player.direction()),
+            );
             let edit = BlockEdit { position, state };
             if !world
                 .block(position)
@@ -9483,6 +9655,7 @@ impl Survival {
             scatter: Some(scatter),
             flight: None,
             landing_from: None,
+            slide_from: None,
             animation_seed: None,
             wild_seed_source: None,
             from_cleaning_grain: false,
@@ -10142,6 +10315,8 @@ impl Survival {
                 &self.irrigation.routed_wheels,
             )
         };
+        let mut ready_products = Vec::new();
+        let at_player = BlockPosition(player.feet.map(|axis| axis.floor() as i32));
         for work in &mut self.bench_work {
             match work.station() {
                 CraftingStation::WaterMill(at)
@@ -10175,6 +10350,13 @@ impl Survival {
                 }
                 _ => work.tick_with_food(&mut self.inventory.food),
             }
+            if work.station().has_crafting_grid() {
+                let at = work.position.unwrap_or(at_player);
+                ready_products.extend(work.ready_byproducts().map(|stack| (at, stack)));
+            }
+        }
+        for (at, stack) in ready_products {
+            self.deliver_work_products(at, [stack]);
         }
         if tick.is_multiple_of(20) && !self.grass_regrowth.is_empty() {
             self.grass_regrowth.retain(|entry| {
@@ -10376,6 +10558,7 @@ impl Survival {
         let progress = &mut self.stone_age_progress;
         self.drops.retain_mut(|drop| {
             drop.landing_from = None;
+            drop.slide_from = None;
             if drop.stack.count == 0 {
                 return false;
             }
@@ -10458,6 +10641,7 @@ impl Survival {
             }
             drop.stack.count != 0
         });
+        self.coalesce_ground_drops(world);
         activity.hotbar_pickups = std::array::from_fn(|slot| {
             let after = self.inventory.held(slot)?;
             match hotbar_before[slot] {
@@ -12585,8 +12769,88 @@ mod tests {
                     &[Action::Survival(SurvivalAction::Load(8))],
                 );
                 assert_eq!(game.world().block(gate), Some(after));
-                assert_ne!(game.player().feet, orient(feet));
+                if after == open {
+                    assert_eq!(game.player().feet, orient(feet));
+                } else {
+                    assert_ne!(game.player().feet, orient(feet));
+                }
                 assert!(!game.player().collides(game.world()));
+            }
+        }
+    }
+
+    #[test]
+    fn open_gate_can_be_crossed_off_center_in_both_orientations() {
+        use crate::content::{GATE_X, GATE_X_OPEN, GATE_Z, GATE_Z_OPEN, WOOD_FENCE};
+        let gate = BlockPosition([5, 1, 5]);
+        let section = gate.split().0;
+        let mut world = World::<DenseSection>::new([section]);
+        let floor = (3..8)
+            .flat_map(|x| {
+                (3..8).map(move |z| BlockEdit {
+                    position: BlockPosition([x, 0, z]),
+                    state: STONE,
+                })
+            })
+            .collect::<Vec<_>>();
+        world.apply(&floor).unwrap();
+
+        for (open, closed, wings, start, yaw, through) in [
+            (
+                GATE_X_OPEN,
+                GATE_X,
+                [[-1, 0, 0], [1, 0, 0]],
+                [5.32, 1.0, 6.5],
+                0.0,
+                2,
+            ),
+            (
+                GATE_Z_OPEN,
+                GATE_Z,
+                [[0, 0, -1], [0, 0, 1]],
+                [6.5, 1.0, 5.32],
+                -std::f32::consts::FRAC_PI_2,
+                0,
+            ),
+        ] {
+            for state in [closed, open] {
+                let mut wall = vec![BlockEdit {
+                    position: gate,
+                    state,
+                }];
+                for dir in wings {
+                    wall.push(BlockEdit {
+                        position: gate.checked_offset(dir).unwrap(),
+                        state: WOOD_FENCE,
+                    });
+                }
+                world.apply(&wall).unwrap();
+                let mut player = Game::courtyard().player();
+                player.feet = start;
+                player.yaw = yaw;
+                for _ in 0..20 {
+                    player.advance(
+                        Motion {
+                            forward: 1.0,
+                            ..Motion::default()
+                        },
+                        &world,
+                    );
+                }
+                assert_eq!(
+                    player.feet[through] < 5.0,
+                    state == open,
+                    "{:?}",
+                    player.feet
+                );
+            }
+            for dir in wings {
+                world
+                    .apply(&[BlockEdit {
+                        position: gate.checked_offset(dir).unwrap(),
+                        state: AIR,
+                    }])
+                    .unwrap();
             }
         }
     }
@@ -13087,6 +13351,7 @@ mod tests {
             scatter: None,
             flight: None,
             landing_from: None,
+            slide_from: None,
             animation_seed: None,
             wild_seed_source: None,
             from_cleaning_grain: false,
@@ -13098,6 +13363,44 @@ mod tests {
         survival.tick(1, player, &mut world, &mut changed);
         assert!(survival.drops.is_empty());
         assert_eq!(survival.inventory.count(Item::Stone), 0);
+    }
+
+    #[test]
+    fn grounded_drops_slide_together_within_capacity_and_match_material() {
+        use crate::content::WoodSpecies;
+        let section = SectionPosition::new([0, 0, 0]).unwrap();
+        let mut world = World::new([section]);
+        world
+            .apply(&[4, 5].map(|x| BlockEdit {
+                position: BlockPosition([x, 0, 5]),
+                state: STONE,
+            }))
+            .unwrap();
+        let mut mode = Survival::new(1122);
+        let capacity = Item::Stick.capacity();
+        let stick = |species, n| Stack::new(Item::Stick, n).with_wood_species(species);
+        let anchor = BlockPosition([4, 1, 5]);
+        let neighbor = BlockPosition([5, 1, 5]);
+        mode.spawn_drop(anchor, stick(WoodSpecies::Oak, capacity - 1), 0);
+        mode.spawn_drop(neighbor, stick(WoodSpecies::Oak, 3), 0);
+        mode.spawn_drop(neighbor, stick(WoodSpecies::Birch, 2), 0);
+        for (drop, scatter) in mode
+            .drops
+            .iter_mut()
+            .zip([[180, 128], [90, 128], [92, 132]])
+        {
+            drop.scatter = Some(u16::from_le_bytes(scatter));
+        }
+        let start = mode.drops[1].center();
+        mode.coalesce_ground_drops(&world);
+        assert_eq!(mode.drops[1].settled_center(0.0), start);
+        assert!(mode.drops[1].center()[0] < start[0]);
+        for _ in 0..12 {
+            mode.coalesce_ground_drops(&world);
+        }
+        assert_eq!(mode.drops[0].stack, stick(WoodSpecies::Oak, capacity));
+        assert_eq!(mode.drops[1].stack, stick(WoodSpecies::Oak, 2));
+        assert_eq!(mode.drops[2].stack, stick(WoodSpecies::Birch, 2));
     }
 
     #[test]

@@ -180,7 +180,8 @@ impl AnimalKind {
     pub(crate) fn height(self) -> f32 {
         match self {
             Self::Cow => 1.35,
-            Self::Sheep | Self::Pig => 1.10,
+            Self::Sheep => 1.10,
+            Self::Pig => 0.90,
             Self::Chicken => 0.72,
             Self::Fish => 0.42,
         }
@@ -1035,6 +1036,29 @@ impl Wildlife {
             }
             animal.grazing_since = None;
             let navigator = animal.navigator(step_start);
+            if let Some(motion) = animal.motion
+                && motion.end() <= step_start
+            {
+                let from = horizontal_point(motion.from, motion.from_offset);
+                let planned = horizontal_point(animal.position, animal.offset);
+                let actual = horizontal_point(navigator.position, navigator.offset);
+                let distance = |[x, z]: [f32; 2]| (x - from[0]).hypot(z - from[1]);
+                if distance(planned) > 0.25 && distance(actual) < 0.12 {
+                    animal.move_to_offset(
+                        world,
+                        navigator.position,
+                        navigator.offset,
+                        animal.direction,
+                        step_start,
+                        1,
+                    );
+                    animal.roam_target = None;
+                    animal.trough_visit = None;
+                    animal.follow_retry_at = step_start.saturating_add(16);
+                    animal.roam_after = step_start.saturating_add(20);
+                    continue;
+                }
+            }
             let region = animal.pen.and_then(|gate| {
                 let checks = pens.entry(gate).or_insert_with(|| pens_at(world, gate));
                 if let Some(region) = checks.iter().find_map(|check| match check {
@@ -1132,7 +1156,7 @@ impl Wildlife {
                         },
                         |cells| cells.contains(&at),
                     )
-                    && valid_home(world, at, animal_kind)
+                    && route_stand(world, at, animal_kind, navigator.scale())
             };
 
             animal.trough_visit = animal.trough_visit.filter(|visit| {
@@ -1148,7 +1172,8 @@ impl Wildlife {
                 animal.roam_target = [0, 1, -1, 2, -2, 3, -3]
                     .into_iter()
                     .filter_map(|dy| animal.home.checked_offset([0, dy, 0]))
-                    .find(|&at| allowed(at));
+                    .find(|&at| allowed(at))
+                    .or(Some(animal.home));
             } else if animal.trough_visit.is_none() && animal.roam_target.is_none() {
                 match activity::choose(*animal, animal.can_graze(world), roll) {
                     Activity::Rest => {
@@ -1203,13 +1228,13 @@ impl Wildlife {
                 .map(|visit| visit.approach)
                 .or(animal.roam_target);
             if let Some(next) =
-                target.and_then(|goal| roam_waypoint(world, navigator, goal, &allowed))
+                target.and_then(|goal| roam_waypoint(world, navigator, goal, &allowed, returning))
             {
                 let from = navigator.position;
                 let jitter = [roll as i16, (roll >> 16) as i16].map(|bits| bits % 205);
                 let offset = if animal_kind != AnimalKind::Fish
                     && animal.trough_visit.is_none()
-                    && clear_fractional_route(navigator, next, jitter, &allowed)
+                    && clear_fractional_route(world, navigator, next, jitter, &allowed)
                 {
                     jitter
                 } else {
@@ -1554,29 +1579,51 @@ fn valid_spawn(world: &World<DenseSection>, at: BlockPosition, kind: AnimalKind)
 }
 
 fn valid_home(world: &World<DenseSection>, at: BlockPosition, kind: AnimalKind) -> bool {
-    let Some(cell) = world.block(at) else {
-        return false;
-    };
+    route_stand(world, at, kind, 1.0)
+}
+
+fn route_stand(
+    world: &World<DenseSection>,
+    at: BlockPosition,
+    kind: AnimalKind,
+    scale: f32,
+) -> bool {
     if kind == AnimalKind::Fish {
         return world.water_presence(at) == Some(true);
     }
-    (cell == AIR
-        || is_plant(cell)
-        || crate::content::is_chicken_nest(cell)
-        || crate::fence::Gate::at(cell).is_some_and(|gate| gate.open))
-        && land_support(world, at)
+    let [x, y, z] = at.0.map(|axis| axis as f32);
+    land_support(world, at)
+        && land_body_fits(
+            world,
+            [
+                x + 0.5,
+                y - f32::from(foot_drop(world, at, kind)) / 16.0,
+                z + 0.5,
+            ],
+            kind,
+            scale,
+        )
+}
+
+fn land_body_fits(
+    world: &World<DenseSection>,
+    feet: [f32; 3],
+    kind: AnimalKind,
+    scale: f32,
+) -> bool {
+    !crate::collision::collides(
+        world,
+        crate::collision::body(feet, 0.14 * scale, kind.height() * scale),
+    )
 }
 
 fn land_support(world: &World<DenseSection>, at: BlockPosition) -> bool {
-    world.fluid_at(at).is_none()
+    world.block(at).is_some()
+        && world.fluid_at(at).is_none()
         && at
             .checked_offset([0, -1, 0])
             .and_then(|below| world.block(below))
             .is_some_and(|ground| is_solid(ground) && !is_leaves(ground))
-        && at
-            .checked_offset([0, 1, 0])
-            .and_then(|above| world.block(above))
-            == Some(AIR)
 }
 
 enum PenCheck {
@@ -1639,12 +1686,11 @@ fn enclosed(world: &World<DenseSection>, start: BlockPosition) -> PenCheck {
             unloaded = true;
             continue;
         }
-        if !matches!(clear, Some(AIR))
-            || !supported.is_some_and(is_solid)
+        if !supported.is_some_and(is_solid)
             || !(state == AIR
                 || is_plant(state)
                 || crate::content::is_trough(state)
-                || state == crate::content::MANURE_TRAY
+                || crate::content::is_manure_tray(state)
                 || crate::content::is_chicken_nest(state))
         {
             return PenCheck::Open;
@@ -1763,6 +1809,7 @@ fn roam_waypoint(
     animal: Animal,
     goal: BlockPosition,
     allowed: &impl Fn(BlockPosition) -> bool,
+    approach_unreachable: bool,
 ) -> Option<BlockPosition> {
     let start = animal.position;
     let floor = foot_drop(world, start, animal.kind);
@@ -1772,7 +1819,7 @@ fn roam_waypoint(
                 allowed(at) && foot_drop(world, at, animal.kind) == floor
             })
     };
-    if start == goal || !allowed(goal) {
+    if start == goal || (!allowed(goal) && !approach_unreachable) {
         return None;
     }
     if clear(goal) {
@@ -1788,20 +1835,7 @@ fn roam_waypoint(
     let mut visit = VecDeque::from([start]);
     while let Some(at) = visit.pop_front() {
         if at == goal {
-            let mut route = Vec::new();
-            let mut at = goal;
-            while at != start {
-                route.push(at);
-                at = came_from[&at];
-            }
-            let mut next = route.pop()?;
-            for at in route.into_iter().rev() {
-                if horizontal_span(start, at) > ROAM_SEGMENT || !clear(at) {
-                    break;
-                }
-                next = at;
-            }
-            return Some(next);
+            break;
         }
         if came_from.len() >= MAX_ROUTE_CELLS {
             break;
@@ -1816,7 +1850,33 @@ fn roam_waypoint(
             }
         }
     }
-    None
+    let destination = if came_from.contains_key(&goal) {
+        goal
+    } else if approach_unreachable {
+        let score =
+            |at: BlockPosition| horizontal_span(at, goal) + at.0[1].abs_diff(goal.0[1]) as f32;
+        came_from
+            .keys()
+            .copied()
+            .filter(|&at| score(at) < score(start))
+            .min_by(|&a, &b| score(a).total_cmp(&score(b)))?
+    } else {
+        return None;
+    };
+    let mut route = Vec::new();
+    let mut at = destination;
+    while at != start {
+        route.push(at);
+        at = came_from[&at];
+    }
+    let mut next = route.pop()?;
+    for at in route.into_iter().rev() {
+        if horizontal_span(start, at) > ROAM_SEGMENT || !clear(at) {
+            break;
+        }
+        next = at;
+    }
+    Some(next)
 }
 
 fn horizontal_point(position: BlockPosition, offset: [i16; 2]) -> [f32; 2] {
@@ -1832,6 +1892,7 @@ fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 fn clear_fractional_route(
+    world: &World<DenseSection>,
     animal: Animal,
     next: BlockPosition,
     offset: [i16; 2],
@@ -1847,13 +1908,10 @@ fn clear_fractional_route(
         let t = index as f32 / count as f32;
         let x = x + (tx - x) * t;
         let z = z + (tz - z) * t;
-        [-0.14, 0.14].into_iter().all(|dx| {
-            [-0.14, 0.14].into_iter().all(|dz| {
-                let at =
-                    BlockPosition([(x + dx).floor() as i32, next.0[1], (z + dz).floor() as i32]);
-                at == animal.position || allowed(at)
-            })
-        })
+        let at = BlockPosition([x.floor() as i32, next.0[1], z.floor() as i32]);
+        let y = at.0[1] as f32 - f32::from(foot_drop(world, at, animal.kind)) / 16.0;
+        (at == animal.position || allowed(at))
+            && land_body_fits(world, [x, y, z], animal.kind, animal.scale())
     })
 }
 
@@ -1929,7 +1987,7 @@ fn follow_step(
     let allowed = |at| {
         at != target_cell
             && post_limit.is_none_or(|(post, range)| horizontal_span(at, post) <= range)
-            && valid_home(world, at, animal.kind)
+            && route_stand(world, at, animal.kind, animal.scale())
             && region.is_none_or(|cells| cells.contains(&at))
     };
     let direct = across_fence
@@ -1962,7 +2020,7 @@ fn follow_step(
                 let offset = [quantize(tx), quantize(tz)];
                 if (next != animal.position || offset != animal.offset)
                     && allowed(next)
-                    && clear_fractional_route(animal, next, offset, &|at| {
+                    && clear_fractional_route(world, animal, next, offset, &|at| {
                         allowed(at) && foot_drop(world, at, animal.kind) == floor
                     })
                 {
@@ -1996,9 +2054,14 @@ fn follow_step(
     };
     let mut visited = BTreeSet::from([start]);
     let mut queue = VecDeque::from([(start, start, 0)]);
+    let mut closest = None;
     while let Some((at, first, depth)) = queue.pop_front() {
         if at != start && near(at) {
             return Some((first, [0; 2]));
+        }
+        let gap = score(at);
+        if at != start && gap + 0.15 < distance && closest.is_none_or(|(_, best)| gap < best) {
+            closest = Some((first, gap));
         }
         if depth >= 16 || visited.len() >= MAX_ROUTE_CELLS {
             continue;
@@ -2011,7 +2074,7 @@ fn follow_step(
             }
         }
     }
-    None
+    closest.map(|(first, _)| (first, [0; 2]))
 }
 
 fn navigation_neighbor(
@@ -2216,7 +2279,9 @@ mod tests {
         assert!(
             crowd
                 .clone()
-                .all(|[x, _, z]| (x - 6.5).abs() < 1.1 && (5.0..=6.55).contains(&z))
+                .all(|[x, _, z]| (x - 6.5).abs() < 1.1 && (4.765..=6.55).contains(&z)),
+            "{:?}",
+            crowd.clone().collect::<Vec<_>>()
         );
         assert!(
             crowd
@@ -2468,6 +2533,55 @@ mod tests {
             .collect();
         world.apply(&floor).unwrap();
         world
+    }
+
+    #[test]
+    fn pigs_pass_below_a_low_canopy_and_replan_when_home_is_blocked() {
+        let mut world = flat_walkway();
+        let home = BlockPosition([5, 1, 5]);
+        let start = BlockPosition([4, 1, 5]);
+        let leaves = crate::content::LEAVES;
+        world
+            .apply(&[crate::BlockEdit {
+                position: home.checked_offset([0, 1, 0]).unwrap(),
+                state: leaves,
+            }])
+            .unwrap();
+
+        let mut wildlife = Wildlife::default();
+        let pig = *wildlife.spawn(AnimalKind::Pig, start, 0, false);
+        assert!(valid_home(&world, home, AnimalKind::Pig));
+        assert!(!valid_home(&world, home, AnimalKind::Cow));
+        assert_eq!(
+            roam_waypoint(
+                &world,
+                pig,
+                home,
+                &|at| valid_home(&world, at, AnimalKind::Pig),
+                false
+            ),
+            Some(home)
+        );
+
+        world
+            .apply(&[crate::BlockEdit {
+                position: home,
+                state: crate::content::LOG,
+            }])
+            .unwrap();
+        let away = BlockPosition([2, 1, 5]);
+        let pig = *wildlife.spawn(AnimalKind::Pig, away, 0, false);
+        let next = roam_waypoint(
+            &world,
+            pig,
+            home,
+            &|at| valid_home(&world, at, AnimalKind::Pig),
+            true,
+        )
+        .expect("reachable approach");
+        assert_ne!(next, home);
+        assert!(horizontal_span(next, home) < horizontal_span(away, home));
+        assert!(valid_home(&world, next, AnimalKind::Pig));
     }
 
     #[test]
@@ -2910,7 +3024,7 @@ mod tests {
             crowd.step_contacts(player, &world, tick);
             for animal in &crowd.animals {
                 let feet = animal.pose(tick + 1, 0.0).feet;
-                assert!(feet[0] < 6.0, "{feet:?}");
+                assert!(feet[0] <= 6.375 - 0.14 * animal.scale(), "{feet:?}");
             }
         }
         assert!(crowd.animals[1].pose(24, 0.0).feet[0] < 5.5);

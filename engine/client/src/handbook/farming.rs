@@ -113,6 +113,7 @@ pub(crate) enum Pick {
     Item(usize),
     Guide(Tab),
     ConfirmResearch,
+    Pass(NodeId),
     Favorite,
     Back,
 }
@@ -253,6 +254,9 @@ impl View {
             }
             if inside(layout.favorite(), cursor) {
                 return Some(Pick::Favorite);
+            }
+            if view.allow_cheats && !self.done(id) && inside(layout.pass(), cursor) {
+                return Some(Pick::Pass(id));
             }
             if id == NodeId::Research && !self.done(id) && inside(confirm_button(layout), cursor) {
                 return Some(Pick::ConfirmResearch);
@@ -561,12 +565,11 @@ fn draw_detail(
             );
         }
     }
-    let favorite = has_task(view.favorites, card.id);
-    button(
+    super::task_footer(
         canvas,
-        layout.favorite(),
-        if favorite { "取消收藏" } else { "收藏" },
-        favorite,
+        layout,
+        has_task(view.favorites, card.id),
+        book.allow_cheats && !achieved,
     );
 }
 

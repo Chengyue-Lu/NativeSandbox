@@ -134,6 +134,9 @@ impl FarmingTask {
 impl StoneAgeProgress {
     pub fn farming_task_achieved(&self, task: FarmingTask) -> bool {
         use FarmingTask::*;
+        if self.passed_farming_tasks.contains(&task) {
+            return true;
+        }
         let p = self;
         match task {
             GateCore => {
