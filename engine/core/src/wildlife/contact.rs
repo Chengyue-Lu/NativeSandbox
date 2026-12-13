@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Animal, AnimalKind, LeadAnchor, OFFSET_SCALE, foot_drop, horizontal_distance, land_body_fits,
-    land_support, valid_home,
+    Animal, AnimalKind, LAND_RADIUS, LeadAnchor, OFFSET_SCALE, foot_drop, horizontal_distance,
+    land_body_fits, land_support, valid_home,
 };
 use crate::{
     BlockEdit, BlockPosition, DenseSection, Player, World, collision, content::WOOD_FENCE,
@@ -14,7 +14,6 @@ use crate::{
 const MAX_SPEED: f32 = 0.16;
 const MAX_SHIFT: f32 = 1.5;
 const DAMPING: f32 = 0.55;
-const FOOTPRINT: f32 = 0.14;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Motion {
@@ -89,6 +88,7 @@ struct Body {
     radius: f32,
     height: f32,
     aquatic: bool,
+    walking: Option<[f32; 2]>,
 }
 
 fn supported(animal: &Animal, world: &World<DenseSection>, feet: [f32; 3]) -> bool {
@@ -111,7 +111,8 @@ pub(super) fn edit_traps(
     tick: u64,
 ) -> bool {
     let feet = animal.pose(tick, 0.0).feet;
-    let body = collision::body(feet, FOOTPRINT, animal.kind.height() * animal.scale());
+    let scale = animal.scale();
+    let body = collision::body(feet, LAND_RADIUS * scale, animal.kind.height() * scale);
     collision::edit_traps(world, edit, body, |offset| {
         supported(animal, world, shifted(feet, offset))
     })
@@ -119,19 +120,14 @@ pub(super) fn edit_traps(
 
 pub(super) fn clear_overlap(animal: &mut Animal, world: &World<DenseSection>, tick: u64) {
     let feet = animal.pose(tick, 0.0).feet;
-    let body = collision::body(feet, FOOTPRINT, animal.kind.height() * animal.scale());
+    let scale = animal.scale();
+    let body = collision::body(feet, LAND_RADIUS * scale, animal.kind.height() * scale);
     let Some(offset) = collision::exit(world, body, |offset| {
         supported(animal, world, shifted(feet, offset))
     }) else {
         return;
     };
-    let (position, offset) = animal.body_location(shifted(feet, offset));
-    animal.position = position;
-    animal.offset = offset;
-    animal.contact = Motion::default();
-    animal.motion = None;
-    animal.follow_retry_at = tick;
-    animal.roam_after = tick;
+    animal.stop_on_terrain(world, shifted(feet, offset), tick);
 }
 
 pub(super) fn advance(
@@ -170,6 +166,7 @@ pub(super) fn advance(
             radius: radius * scale,
             height: animal.kind.height() * scale,
             aquatic: animal.kind == AnimalKind::Fish,
+            walking: animal.walking_direction(tick),
         };
         cells.entry([x, z]).or_default().push(body);
     }
@@ -185,6 +182,7 @@ pub(super) fn advance(
         radius,
         height,
         aquatic: player.swimming,
+        walking: None,
     };
     let mut player_force = [0.0; 2];
     for (&[x, z], bucket) in &cells {
@@ -200,10 +198,10 @@ pub(super) fn advance(
                 for dz in -1..=1 {
                     if let Some(neighbors) = cells.get(&[x + dx, z + dz]) {
                         for &other in neighbors.iter().filter(|other| other.index > body.index) {
-                            let push = separation(body, other);
+                            let [first, second] = animal_separation(body, other);
                             for axis in 0..2 {
-                                forces[body.index][axis] += push[axis];
-                                forces[other.index][axis] -= push[axis];
+                                forces[body.index][axis] += first[axis];
+                                forces[other.index][axis] += second[axis];
                             }
                         }
                     }
@@ -226,16 +224,59 @@ pub(super) fn advance(
             if forces[index] != [0.0; 2] || (!contact.is_idle() && !stationary) {
                 advance_one(animal, world, feet, forces[index], next);
             }
+            if animal.kind != AnimalKind::Fish
+                && animal
+                    .motion
+                    .is_some_and(|motion| motion.tick <= tick && tick < motion.end())
+                && !land_body_fits(
+                    world,
+                    animal.pose(next, 0.0).feet,
+                    animal.kind,
+                    animal.scale(),
+                )
+            {
+                animal.stop_on_terrain(world, feet, next);
+            }
         }
     }
     limit(player_force, MAX_SPEED)
 }
 
+fn height_overlap(a: Body, b: Body) -> f32 {
+    (a.feet[1] + a.height).min(b.feet[1] + b.height) - a.feet[1].max(b.feet[1])
+}
+
+fn animal_separation(a: Body, b: Body) -> [[f32; 2]; 2] {
+    let push = separation(a, b);
+    if a.aquatic || push == [0.0; 2] {
+        return [push, push.map(|axis| -axis)];
+    }
+    let weight = (height_overlap(a, b) / a.height.min(b.height)).clamp(0.0, 1.0);
+    let push = push.map(|axis| axis * weight);
+    let dot = |a: [f32; 2], b: [f32; 2]| a[0] * b[0] + a[1] * b[1];
+    let crossing = match (a.walking, b.walking) {
+        (Some(a), Some(b)) => dot(a, b) < 0.8,
+        (a, b) => a.is_some() || b.is_some(),
+    };
+    let steer = |push, direction: Option<[f32; 2]>| {
+        let Some([x, z]) = direction.filter(|&heading| crossing && dot(push, heading) < 0.0) else {
+            return push;
+        };
+        // Walkers yield sideways instead of pushing back along each other's route.
+        let side = [-z, x];
+        let lateral = dot(push, side);
+        let amount = lateral.abs().max(-0.5 * dot(push, [x, z]));
+        let sign = if lateral < -0.001 { -1.0 } else { 1.0 };
+        side.map(|axis| axis * amount * sign)
+    };
+    [
+        steer(push, a.walking),
+        steer(push.map(|axis| -axis), b.walking),
+    ]
+}
+
 fn separation(a: Body, b: Body) -> [f32; 2] {
-    if a.aquatic != b.aquatic
-        || a.feet[1] + a.height <= b.feet[1]
-        || b.feet[1] + b.height <= a.feet[1]
-    {
+    if a.aquatic != b.aquatic || height_overlap(a, b) <= 0.0 {
         return [0.0; 2];
     }
     let [x, z] = [a.feet[0] - b.feet[0], a.feet[2] - b.feet[2]];
@@ -311,38 +352,48 @@ fn advance_one(
     let floor = foot_drop(world, cell, animal.kind);
     let fits = |offset: [f32; 2]| {
         let center = [base[0] + offset[0], base[1], base[2] + offset[1]];
-        if animal.kind != AnimalKind::Fish
-            && !land_body_fits(world, center, animal.kind, animal.scale())
-        {
-            return false;
-        }
-        [-FOOTPRINT, FOOTPRINT].into_iter().all(|dx| {
-            [-FOOTPRINT, FOOTPRINT].into_iter().all(|dz| {
-                let at = BlockPosition([
-                    (center[0] + dx).floor() as i32,
-                    cell.0[1],
-                    (center[2] + dz).floor() as i32,
-                ]);
-                if animal.kind == AnimalKind::Fish {
-                    valid_home(world, at, animal.kind)
-                } else {
-                    land_support(world, at) && foot_drop(world, at, animal.kind) == floor
-                }
+        let tile = |dx: f32, dz: f32| {
+            BlockPosition([
+                (center[0] + dx).floor() as i32,
+                cell.0[1],
+                (center[2] + dz).floor() as i32,
+            ])
+        };
+        if animal.kind == AnimalKind::Fish {
+            [-LAND_RADIUS, LAND_RADIUS].into_iter().all(|dx| {
+                [-LAND_RADIUS, LAND_RADIUS]
+                    .into_iter()
+                    .all(|dz| valid_home(world, tile(dx, dz), animal.kind))
             })
-        })
+        } else {
+            let ground = tile(0.0, 0.0);
+            land_support(world, ground)
+                && foot_drop(world, ground, animal.kind) == floor
+                && land_body_fits(world, center, animal.kind, animal.scale())
+        }
     };
     // Try sliding along a wall, then keep the current footprint if the planned step is blocked.
     let hold = limit([feet[0] - base[0], feet[2] - base[2]], MAX_SHIFT);
-    let resolved = [
-        target,
-        [target[0], shift[1]],
-        [shift[0], target[1]],
-        shift,
-        hold,
-    ]
-    .into_iter()
-    .find(|&offset| fits(offset))
-    .unwrap_or([0.0; 2]);
+    let crosses_step = animal.kind != AnimalKind::Fish
+        && animal.motion.is_some_and(|motion| {
+            motion.tick < tick && tick <= motion.end() && motion.changes_height(animal.position)
+        });
+    let resolved = if crosses_step {
+        // The timed rise/drop belongs to the selected step. A sideways shift here
+        // could reach the riser before lifting or leave the tread before landing.
+        [0.0; 2]
+    } else {
+        [
+            target,
+            [target[0], shift[1]],
+            [shift[0], target[1]],
+            shift,
+            hold,
+        ]
+        .into_iter()
+        .find(|&offset| fits(offset))
+        .unwrap_or([0.0; 2])
+    };
     let shift = fixed(resolved);
     let motion = Motion {
         previous: old,

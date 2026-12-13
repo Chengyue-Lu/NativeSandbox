@@ -34,6 +34,7 @@ const TEMPT_KEEP_RANGE: f32 = 14.0;
 const LEAD_BREAK_RANGE: f32 = 12.0;
 const FOLLOW_GAP: f32 = 2.25;
 const OFFSET_SCALE: f32 = 1024.0;
+const LAND_RADIUS: f32 = 0.14;
 const STRIDE_BLEND_TICKS: f32 = 2.0;
 
 fn legacy_move_ticks() -> u8 {
@@ -210,6 +211,8 @@ pub struct Animal {
     pub position: BlockPosition,
     #[serde(default)]
     offset: [i16; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resting_floor: Option<u8>,
     #[serde(default, skip_serializing_if = "contact::Motion::is_idle")]
     contact: contact::Motion,
     pub direction: u8,
@@ -275,6 +278,10 @@ impl AnimalMove {
     fn end(self) -> u64 {
         self.tick.saturating_add(u64::from(self.duration))
     }
+
+    fn changes_height(self, to: BlockPosition) -> bool {
+        self.from.0[1] != to.0[1] || self.from_floor != self.to_floor
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -328,6 +335,7 @@ impl Animal {
         });
         self.position = at;
         self.offset = offset;
+        self.resting_floor = None;
         self.contact.anchor(tick);
         self.direction = direction;
     }
@@ -364,14 +372,63 @@ impl Animal {
     }
 
     fn navigator(self, tick: u64) -> Self {
-        let (position, offset) = self.body_location(self.pose(tick, 0.0).feet);
+        let feet = self.pose(tick, 0.0).feet;
+        let (position, offset) = self.body_location(feet);
+        let floor = ((position.0[1] as f32 - feet[1]) * 16.0).round() as u8;
         Self {
             position,
             offset,
+            resting_floor: (floor != 0).then_some(floor),
             motion: None,
             contact: contact::Motion::default(),
             ..self
         }
+    }
+
+    fn stop_on_terrain(&mut self, world: &World<DenseSection>, feet: [f32; 3], tick: u64) {
+        let (position, offset) = self.body_location(feet);
+        let (position, offset) = if self.kind == AnimalKind::Fish {
+            (position, offset)
+        } else {
+            // While a step is in progress, the current height can be above the supporting tile.
+            let can_stand = |(at, offset)| {
+                if !land_support(world, at) {
+                    return false;
+                }
+                let [x, z] = horizontal_point(at, offset);
+                let y = at.0[1] as f32 - f32::from(foot_drop(world, at, self.kind)) / 16.0;
+                y <= feet[1] + 1.0 / OFFSET_SCALE
+                    && land_body_fits(world, [x, y, z], self.kind, self.scale())
+            };
+            std::iter::once((position, offset))
+                .chain(
+                    position
+                        .checked_offset([0, -1, 0])
+                        .map(|below| (below, offset)),
+                )
+                .chain(self.motion.map(|motion| (motion.from, motion.from_offset)))
+                .find(|&spot| can_stand(spot))
+                .unwrap_or((position, offset))
+        };
+        let floor = foot_drop(world, position, self.kind);
+        self.position = position;
+        self.offset = offset;
+        self.resting_floor = (floor != 0).then_some(floor);
+        self.motion = None;
+        self.contact = contact::Motion::default();
+        self.follow_retry_at = tick;
+        self.roam_after = tick;
+    }
+
+    fn walking_direction(self, tick: u64) -> Option<[f32; 2]> {
+        let motion = self
+            .motion
+            .filter(|motion| motion.tick <= tick && tick < motion.end())?;
+        let [x, z] = horizontal_point(motion.from, motion.from_offset);
+        let [tx, tz] = horizontal_point(self.position, self.offset);
+        let delta = [tx - x, tz - z];
+        let length = delta[0].hypot(delta[1]);
+        (length > 0.001).then(|| delta.map(|axis| axis / length))
     }
 
     fn walk_pose(self, tick: u64, fraction: f32) -> AnimalPose {
@@ -390,7 +447,10 @@ impl Animal {
             feet: point(
                 self.position,
                 self.offset,
-                self.motion.map_or(0, |motion| motion.to_floor),
+                self.motion
+                    .map_or(self.resting_floor.unwrap_or_default(), |motion| {
+                        motion.to_floor
+                    }),
             ),
             heading: -f32::from(self.direction) * FRAC_PI_2,
             stride: 0.0,
@@ -417,16 +477,18 @@ impl Animal {
             let progress = (elapsed / duration).clamp(0.0, 1.0);
             let from = point(motion.from, motion.from_offset, motion.from_floor);
             let to = pose.feet;
-            let ascent = self.position.0[1] - motion.from.0[1];
-            let vertical = if self.kind == AnimalKind::Fish || ascent == 0 {
-                progress
-            } else if ascent > 0 {
-                smooth((progress * 2.0).min(1.0))
+            let [horizontal, vertical] = if self.kind == AnimalKind::Fish || from[1] == to[1] {
+                [progress; 2]
             } else {
-                smooth((progress * 2.0 - 1.0).max(0.0))
+                let high = if from[1] < to[1] {
+                    self.position
+                } else {
+                    motion.from
+                };
+                step_progress(from, to, high, LAND_RADIUS * self.scale(), progress)
             };
             pose.feet = std::array::from_fn(|axis| {
-                let part = if axis == 1 { vertical } else { progress };
+                let part = if axis == 1 { vertical } else { horizontal };
                 from[axis] + (to[axis] - from[axis]) * part
             });
             let from_heading = motion
@@ -437,7 +499,7 @@ impl Animal {
             let dx = to[0] - from[0];
             let dz = to[2] - from[2];
             let heading = (-dz).atan2(dx);
-            pose.gait = f32::from(motion.stride_start) / 1_000.0 + progress * dx.hypot(dz) * 7.0;
+            pose.gait = f32::from(motion.stride_start) / 1_000.0 + horizontal * dx.hypot(dz) * 7.0;
             let turning = smooth((elapsed / 4.0).clamp(0.0, 1.0));
             let turn = (heading - from_heading + PI).rem_euclid(TAU) - PI;
             pose.heading = if turning == 1.0 {
@@ -634,34 +696,10 @@ impl Wildlife {
         world: &World<DenseSection>,
         tick: u64,
     ) -> [f32; 2] {
-        let next_tick = tick.saturating_add(1);
         let [x, _, z] = player.feet.map(|axis| axis.floor() as i32);
         for animal in &mut self.animals {
-            if horizontal_distance(animal.position, [x, z]) > 64 {
-                continue;
-            }
-            contact::clear_overlap(animal, world, tick);
-            if animal.kind == AnimalKind::Fish
-                || animal.motion.is_none_or(|motion| motion.end() < next_tick)
-            {
-                continue;
-            }
-            let now = animal.cell_at(tick);
-            let next = animal.cell_at(next_tick);
-            if next != now
-                && world.block(next).is_some_and(|state| {
-                    state == crate::content::WOOD_FENCE
-                        || crate::fence::Gate::at(state).is_some_and(|gate| !gate.open)
-                        || is_solid(state)
-                })
-            {
-                let (position, offset) = animal.body_location(animal.pose(tick, 0.0).feet);
-                animal.position = position;
-                animal.offset = offset;
-                animal.motion = None;
-                animal.contact = contact::Motion::default();
-                animal.follow_retry_at = next_tick;
-                animal.roam_after = next_tick;
+            if horizontal_distance(animal.position, [x, z]) <= 64 {
+                contact::clear_overlap(animal, world, tick);
             }
         }
         contact::advance(&mut self.animals, player, world, tick)
@@ -705,6 +743,9 @@ impl Wildlife {
                         .into_iter()
                         .all(|value| value.unsigned_abs() < OFFSET_SCALE as u16 / 2)
                     && (animal.kind != AnimalKind::Fish || animal.lead.is_none())
+                    && animal
+                        .resting_floor
+                        .is_none_or(|floor| (1..=16).contains(&floor))
                     && animal.contact.valid()
                     && (1..=animal.kind.health()).contains(&animal.health)
                     && animal
@@ -738,6 +779,7 @@ impl Wildlife {
             kind,
             position,
             offset: [0; 2],
+            resting_floor: None,
             contact: contact::Motion::default(),
             direction: (self.sequence % 4) as u8,
             age: if young { 0 } else { WORLD_DAY_TICKS },
@@ -1013,16 +1055,8 @@ impl Wildlife {
                         })
                     });
                 if cut_off || route_blocked {
-                    if let Some(motion) = animal.motion.filter(|motion| motion.end() > tick) {
-                        let current = animal.cell_at(tick);
-                        animal.position = if valid_home(world, current, animal.kind) {
-                            current
-                        } else {
-                            motion.from
-                        };
-                        animal.motion = None;
-                        animal.offset = [0; 2];
-                        animal.contact = contact::Motion::default();
+                    if animal.motion.is_some_and(|motion| motion.end() > tick) {
+                        animal.stop_on_terrain(world, animal.pose(tick, 0.0).feet, tick);
                     }
                     animal.trough_visit = None;
                     animal.roam_after = step_start.saturating_add(24);
@@ -1044,14 +1078,7 @@ impl Wildlife {
                 let actual = horizontal_point(navigator.position, navigator.offset);
                 let distance = |[x, z]: [f32; 2]| (x - from[0]).hypot(z - from[1]);
                 if distance(planned) > 0.25 && distance(actual) < 0.12 {
-                    animal.move_to_offset(
-                        world,
-                        navigator.position,
-                        navigator.offset,
-                        animal.direction,
-                        step_start,
-                        1,
-                    );
+                    animal.stop_on_terrain(world, animal.pose(step_start, 0.0).feet, step_start);
                     animal.roam_target = None;
                     animal.trough_visit = None;
                     animal.follow_retry_at = step_start.saturating_add(16);
@@ -1613,7 +1640,7 @@ fn land_body_fits(
 ) -> bool {
     !crate::collision::collides(
         world,
-        crate::collision::body(feet, 0.14 * scale, kind.height() * scale),
+        crate::collision::body(feet, LAND_RADIUS * scale, kind.height() * scale),
     )
 }
 
@@ -1841,7 +1868,7 @@ fn roam_waypoint(
             break;
         }
         for [dx, dz] in NEARBY[1..].iter().copied() {
-            let neighbor = navigation_neighbor(at, dx, dz, allowed);
+            let neighbor = navigation_neighbor(world, animal.kind, at, dx, dz, allowed);
             if let Some(neighbor) = neighbor
                 && let std::collections::btree_map::Entry::Vacant(entry) = came_from.entry(neighbor)
             {
@@ -1877,6 +1904,40 @@ fn roam_waypoint(
         next = at;
     }
     Some(next)
+}
+
+// A rise must finish before the footprint reaches the upper tile. A drop
+// starts after the trailing edge of the footprint has left that tile.
+fn step_progress(
+    from: [f32; 3],
+    to: [f32; 3],
+    high: BlockPosition,
+    radius: f32,
+    progress: f32,
+) -> [f32; 2] {
+    let radius = radius + 1.0 / OFFSET_SCALE;
+    let mut enter = 0.0_f32;
+    let mut leave = 1.0_f32;
+    for axis in [0, 2] {
+        let distance = to[axis] - from[axis];
+        if distance.abs() > 0.001 {
+            let low = high.0[axis] as f32;
+            let a = (low - radius - from[axis]) / distance;
+            let b = (low + 1.0 + radius - from[axis]) / distance;
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+        }
+    }
+    let rising = to[1] > from[1];
+    let edge = (if rising { enter } else { leave }).clamp(0.0, 1.0);
+    let split = edge.clamp(0.2, 0.8);
+    let before = (progress / split).min(1.0);
+    let after = ((progress - split) / (1.0 - split)).max(0.0);
+    let height = if rising { before } else { after };
+    [
+        edge * before + (1.0 - edge) * after,
+        height * height * (3.0 - 2.0 * height),
+    ]
 }
 
 fn horizontal_point(position: BlockPosition, offset: [i16; 2]) -> [f32; 2] {
@@ -2038,7 +2099,7 @@ fn follow_step(
     let adjacent = NEARBY[1..]
         .iter()
         .copied()
-        .filter_map(|[dx, dz]| navigation_neighbor(start, dx, dz, &allowed))
+        .filter_map(|[dx, dz]| navigation_neighbor(world, animal.kind, start, dx, dz, &allowed))
         .filter(|&at| score(at) + 0.14 < distance)
         .min_by(|&a, &b| score(a).total_cmp(&score(b)));
     if across_fence {
@@ -2067,7 +2128,7 @@ fn follow_step(
             continue;
         }
         for [dx, dz] in NEARBY[1..].iter().copied() {
-            if let Some(next) = navigation_neighbor(at, dx, dz, &allowed)
+            if let Some(next) = navigation_neighbor(world, animal.kind, at, dx, dz, &allowed)
                 && visited.insert(next)
             {
                 queue.push_back((next, if at == start { next } else { first }, depth + 1));
@@ -2078,6 +2139,8 @@ fn follow_step(
 }
 
 fn navigation_neighbor(
+    world: &World<DenseSection>,
+    kind: AnimalKind,
     at: BlockPosition,
     dx: i32,
     dz: i32,
@@ -2085,7 +2148,9 @@ fn navigation_neighbor(
 ) -> Option<BlockPosition> {
     let horizontal = at.checked_offset([dx, 0, dz])?;
     if dx != 0 && dz != 0 {
-        return (allowed(horizontal) && walk_flat(at, horizontal, allowed)).then_some(horizontal);
+        let floor = foot_drop(world, at, kind);
+        let level = |cell| allowed(cell) && foot_drop(world, cell, kind) == floor;
+        return walk_flat(at, horizontal, level).then_some(horizontal);
     }
     [0, 1, -1]
         .into_iter()
@@ -3055,6 +3120,182 @@ mod tests {
     }
 
     #[test]
+    fn opposing_animals_keep_walking_through_a_narrow_crossing() {
+        let mut world = flat_walkway();
+        let walls = (2..=10)
+            .flat_map(|x| {
+                [5, 7].map(move |z| crate::BlockEdit {
+                    position: BlockPosition([x, 1, z]),
+                    state: crate::content::STONE,
+                })
+            })
+            .collect::<Vec<_>>();
+        world.apply(&walls).unwrap();
+        let west = BlockPosition([4, 1, 6]);
+        let east = BlockPosition([8, 1, 6]);
+        let mut wildlife = Wildlife::default();
+        wildlife
+            .spawn(AnimalKind::Sheep, west, 0, false)
+            .move_to(&world, east, 0, 0, 80);
+        wildlife
+            .spawn(AnimalKind::Sheep, east, 0, false)
+            .move_to(&world, west, 2, 0, 80);
+        let mut player = crate::Game::courtyard().player();
+        player.feet = [12.5, 1.0, 12.5];
+
+        let mut before = [4.5, 8.5];
+        let mut consecutive_stopped = [0; 2];
+        let mut max_stopped = [0; 2];
+        for tick in 0..80 {
+            wildlife.step_contacts(player, &world, tick);
+            for (index, animal) in wildlife.animals().iter().enumerate() {
+                let after = animal.pose(tick + 1, 0.0).feet[0];
+                let sign = if index == 0 { 1.0 } else { -1.0 };
+                consecutive_stopped[index] = if (after - before[index]) * sign < 0.01 {
+                    consecutive_stopped[index] + 1
+                } else {
+                    0
+                };
+                max_stopped[index] = max_stopped[index].max(consecutive_stopped[index]);
+                before[index] = after;
+            }
+        }
+        assert!(
+            max_stopped.into_iter().all(|ticks| ticks <= 5),
+            "{max_stopped:?}, x={before:?}"
+        );
+        assert!(before[0] >= 8.2 && before[1] <= 4.8, "{before:?}");
+    }
+
+    #[test]
+    fn two_walkers_cross_right_angles_at_the_same_time() {
+        let world = flat_walkway();
+        let mut wildlife = Wildlife::default();
+        wildlife
+            .spawn(AnimalKind::Sheep, BlockPosition([4, 1, 6]), 0, false)
+            .move_to(&world, BlockPosition([8, 1, 6]), 0, 0, 80);
+        wildlife
+            .spawn(AnimalKind::Sheep, BlockPosition([6, 1, 4]), 0, false)
+            .move_to(&world, BlockPosition([6, 1, 8]), 1, 0, 80);
+        let player = Player {
+            feet: [12.5, 1.0, 12.5],
+            ..crate::Game::courtyard().player()
+        };
+        let mut moved_sideways = false;
+        for tick in 0..80 {
+            wildlife.step_contacts(player, &world, tick);
+            let feet = |index: usize, t| wildlife.animals()[index].pose(t, 0.0).feet;
+            moved_sideways |= (feet(0, tick + 1)[2] - 6.5).abs() > 0.03;
+            moved_sideways |= (feet(1, tick + 1)[0] - 6.5).abs() > 0.03;
+            assert!(
+                feet(0, tick + 1)[0] > feet(0, tick)[0],
+                "first animal stalled at tick {tick}"
+            );
+            assert!(
+                feet(1, tick + 1)[2] > feet(1, tick)[2],
+                "second animal stalled at tick {tick}"
+            );
+        }
+        assert!(moved_sideways);
+    }
+
+    #[test]
+    fn crossing_a_one_block_step_reaches_both_landing_tiles() {
+        let mut world = flat_walkway();
+        let upper = (6..=10)
+            .flat_map(|x| {
+                (3..=10).map(move |z| crate::BlockEdit {
+                    position: BlockPosition([x, 1, z]),
+                    state: GRASS,
+                })
+            })
+            .collect::<Vec<_>>();
+        world.apply(&upper).unwrap();
+        let low = BlockPosition([5, 1, 6]);
+        let high = BlockPosition([6, 2, 6]);
+        let mut wildlife = Wildlife::default();
+        wildlife
+            .spawn(AnimalKind::Sheep, low, 0, false)
+            .move_to(&world, high, 0, 0, 20);
+        wildlife
+            .spawn(AnimalKind::Sheep, high, 0, false)
+            .move_to(&world, low, 2, 0, 20);
+        let mut player = crate::Game::courtyard().player();
+        player.feet = [12.5, 1.0, 12.5];
+        let mut intersected = false;
+        for tick in 0..20 {
+            wildlife.step_contacts(player, &world, tick);
+            for animal in wildlife.animals() {
+                for fraction in [0.0, 0.5] {
+                    let feet = animal.render_pose(tick + 1, fraction).feet;
+                    intersected |= !land_body_fits(&world, feet, animal.kind, animal.scale());
+                }
+            }
+        }
+        let upward = wildlife.animals()[0].pose(20, 0.0).feet;
+        let downward = wildlife.animals()[1].pose(20, 0.0).feet;
+        assert!(
+            !intersected
+                && upward[0] > 6.2
+                && upward[1] == 2.0
+                && downward[0] < 5.8
+                && downward[1] == 1.0,
+            "up={upward:?} down={downward:?} intersected={intersected}"
+        );
+    }
+
+    #[test]
+    fn fractional_step_keeps_support_and_stops_before_a_new_obstacle() {
+        let mut world = flat_walkway();
+        let lower = BlockPosition([5, 1, 6]);
+        let upper = BlockPosition([6, 1, 6]);
+        world
+            .apply(&[crate::BlockEdit {
+                position: BlockPosition([5, 0, 6]),
+                state: crate::content::WOOD_SLAB,
+            }])
+            .unwrap();
+        let mut wildlife = Wildlife::default();
+        let animal = wildlife.spawn(AnimalKind::Sheep, lower, 0, false);
+        animal.resting_floor = Some(8);
+        animal.offset = [340, 0];
+        animal.move_to(&world, upper, 0, 0, 20);
+        let player = Player {
+            feet: [12.5, 1.0, 12.5],
+            ..crate::Game::courtyard().player()
+        };
+        let mut unblocked = wildlife.clone();
+        for tick in 0..20 {
+            unblocked.step_contacts(player, &world, tick);
+            let animal = unblocked.animals()[0];
+            for fraction in [0.0, 0.5] {
+                let feet = animal.render_pose(tick + 1, fraction).feet;
+                assert!(
+                    land_body_fits(&world, feet, animal.kind, animal.scale()),
+                    "{tick}: {feet:?}"
+                );
+            }
+        }
+        assert_eq!(unblocked.animals()[0].pose(20, 0.0).feet, [6.5, 1.0, 6.5]);
+
+        world
+            .apply(&[crate::BlockEdit {
+                position: upper,
+                state: crate::content::STONE,
+            }])
+            .unwrap();
+        for tick in 0..20 {
+            wildlife.step_contacts(player, &world, tick);
+        }
+        let animal = wildlife.animals()[0];
+        let feet = animal.pose(20, 0.0).feet;
+        assert_eq!(feet[1], 0.5);
+        assert!(feet[0] < 6.0 && animal.motion.is_none());
+        assert!(land_body_fits(&world, feet, animal.kind, animal.scale()));
+        assert!(wildlife.valid());
+    }
+
+    #[test]
     fn a_gate_closed_mid_stride_stops_animal_at_its_current_position() {
         let mut world = flat_walkway();
         let gate = BlockPosition([6, 1, 6]);
@@ -3077,7 +3318,9 @@ mod tests {
             wildlife.step_contacts(player, &world, tick);
         }
         let animal = wildlife.animals[0];
-        assert!(animal.pose(10, 0.0).feet[2] < 6.0);
+        let feet = animal.pose(10, 0.0).feet;
+        assert!(feet[2] < 6.375 - LAND_RADIUS * animal.scale(), "{feet:?}");
+        assert!(land_body_fits(&world, feet, animal.kind, animal.scale()));
         assert!(animal.motion.is_none());
     }
 

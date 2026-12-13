@@ -161,7 +161,7 @@ cargo run --release --locked -p engine-store --example finite_water_lab -- artif
 
 #### 动物模型、运动与声音复核
 
-牛、羊、猪、鸡和淡水鱼的头、躯干、四肢按物种比例绘制。默认使用构建时从共享资产目录嵌入的 26.3 原版贴图。贴图缺项时使用同目录提供的内置原创贴图，两条路径均覆盖陆生幼体与剪毛外观。五套原创面片的矩阵与 PNG 在 [MC Pixel Studio 共用资产目录](../MC_Pixel_Studio/assets/source/wildlife/README.md) 维护。野生动物群以各自的群落中心划定活动范围。动物随机选择可走的目的地，平地按目标方向直走，遇到障碍会绕行。到达后才重新决定去向或停留。陆地动物避开水格，鱼仅在水中选点。移动段在同一落点接续，摆腿从起步到停步渐变。羊在草地停留时会下移头部并轻轻点头，咬草时播放草材质音效。牛按原版保留正常的站姿和活动。
+牛、羊、猪、鸡和淡水鱼的头、躯干、四肢按物种比例绘制。默认使用构建时从共享资产目录嵌入的 26.3 原版贴图。贴图缺项时使用同目录提供的内置原创贴图，两条路径均覆盖陆生幼体与剪毛外观。五套原创面片的矩阵与 PNG 在 [MC Pixel Studio 共用资产目录](../MC_Pixel_Studio/assets/source/wildlife/README.md) 维护。野生动物群以各自的群落中心划定活动范围。动物随机选择可走的目的地，平地按目标方向直走，遇到障碍会绕行。到达后才重新决定去向或停留。陆地动物避开水格，鱼仅在水中选点。移动段在同一落点接续，摆腿从起步到停步渐变。相向或交叉的动物会侧让，窄处可以短暂交叠通过。上下台阶时按脚下表面高度和碰撞边界抬脚、落脚。用 `cargo test --locked --release -p engine-core --lib wildlife::tests` 可复查会车、一格台阶、半格台阶和关门中断。羊在草地停留时会下移头部并轻轻点头，咬草时播放草材质音效。牛按原版保留正常的站姿和活动。
 
 固定机位 DX12 场景放置三个群落共 15 只动物，前后分别预热 15 秒、采样 8 秒。Tick P95 为 0.096 → 0.087 ms，P99 为 0.136 → 0.203 ms，两轮都没有积压。原版的游走也先选随机目的地，再由寻路执行。 [改前断步回归](artifacts/runs/t0-animal-motion-review/baseline-motion-tests.txt) · [帧与 Tick 样本](artifacts/runs/t0-animal-motion-review/profile-comparison.json) · [羊吃草实拍](artifacts/runs/t0-sheep-grazing-review/sheep.png) · [1.12.2 羊头动画](../references/minecraft-1.12.2/sources/client/net/minecraft/client/model/ModelSheep2.java) · [1.12.2 随机游走](../references/minecraft-1.12.2/sources/server/net/minecraft/entity/ai/EntityAIWander.java)
 
