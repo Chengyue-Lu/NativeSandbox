@@ -187,6 +187,7 @@ pub struct Entry {
     pub parts: Vec<Part>,
     pub grid: Option<Grid>,
     pub transfer: Option<usize>,
+    pub instant_craft: Option<usize>,
     pub variants: Vec<Variant>,
     pub camp_stations: &'static [CampStation],
     pub starts_campfire: bool,
@@ -249,6 +250,7 @@ impl Entry {
             parts,
             grid: None,
             transfer: None,
+            instant_craft: None,
             variants: Vec::new(),
             camp_stations: &[],
             starts_campfire: false,
@@ -436,6 +438,35 @@ pub fn entries_for_profile(
     has_research: bool,
 ) -> Vec<Entry> {
     let mut entries = workbench::guide_entries(stone_age);
+    if !stone_age {
+        for (id, recipe) in crate::content::recipe_entries(None) {
+            if entries
+                .iter()
+                .any(|entry| entry.is_grid_crafting() && entry.gets(recipe.result.item))
+            {
+                continue;
+            }
+            let parts = recipe
+                .ingredients
+                .iter()
+                .map(|stack| Part::one(Role::Input, stack.item, stack.count))
+                .chain(std::iter::once(Part::one(
+                    Role::Product,
+                    recipe.result.item,
+                    recipe.result.count,
+                )))
+                .chain(
+                    recipe
+                        .remainders
+                        .iter()
+                        .map(|stack| Part::one(Role::Returned, stack.item, stack.count)),
+                )
+                .collect();
+            let mut entry = Entry::from_rule(Method::Crafting, "直接制作", "content.rs", parts);
+            entry.instant_craft = Some(id);
+            entries.push(entry);
+        }
+    }
     crate::smelting::guide_entries(
         crate::SmeltingRules::for_world(stone_age, smelter),
         &mut entries,

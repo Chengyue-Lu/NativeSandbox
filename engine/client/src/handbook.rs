@@ -57,7 +57,7 @@ impl Chapter {
         match self {
             Self::Start => "开始",
             Self::StoneAge => "T0 石器时代",
-            Self::Crops => "农作物",
+            Self::Crops => "农业",
             Self::Farming => "T1 农耕",
             Self::Artisan => "T2 匠作",
         }
@@ -1396,12 +1396,9 @@ fn intro(
         controls.caption(Control::Uses)
     );
     let information = format!(
-        "{} 打开背包，{} 打开地图。查看物品或对准工位时，{lookups}",
+        "{} 打开背包，{} 打开地图。{lookups} 任务格金边是主线，蓝边是选做，绿边切角是毕业。箭头指向后续步骤，完成后自动打勾。详情里的物品图标可点开图鉴。",
         controls.caption(Control::Inventory),
         controls.caption(Control::Map)
-    );
-    let grammar = format!(
-        "金边是主线，蓝边是选做，绿边切角是毕业任务。箭头指向后续步骤，完成玩法后自动打勾。任务详情可点物品图标查图鉴，{lookups}"
     );
     let blocks: [(&str, &str); 4] = match topic {
         IntroTopic::Basics => [
@@ -1411,10 +1408,13 @@ fn intro(
             ),
             (
                 "健康度与营养",
-                "左上是健康度。蛋白质、脂肪、维生素和微量元素各有 0 至 20 点，最低项和四项均值取平均就是健康度。降到 6 或以下会营养不足。同类连吃到第四份，饱和度补充减半。按 Shift 悬停食物查看本份补给，点「生存指标」查看短板和搭配建议。",
+                "蛋白质、脂肪、维生素和微量元素各有 0 至 20 点。最低项与四项平均值再取平均，就是左上的健康度。到 6 或以下会营养不足。同类连吃第四份起，饱和度补充减半。点「生存指标」查看搭配。",
             ),
-            ("查资料", &information),
-            ("怎么看任务格", &grammar),
+            (
+                "食物变质",
+                "按 Shift 悬停查看一堆食物的最高变质度。合堆会保留各批鲜度，拆分或取用时先取变质最严重的。温度、湿度和存放方式会改变变质速度。",
+            ),
+            ("操作与任务格", &information),
         ],
         IntroTopic::Vitals => {
             let player = game.survival().expect("stone age handbook");
@@ -1657,7 +1657,7 @@ pub(crate) fn screen(
             .iter()
             .filter(|&&kind| progress.field_achieved(kind))
             .count();
-        ("田间成就", done, FieldAchievement::ALL.len())
+        ("农业成就", done, FieldAchievement::ALL.len())
     };
     canvas.text(
         104.0 * s,

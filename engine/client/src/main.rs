@@ -50,7 +50,7 @@ use engine_core::{
     TICK_INTERVAL, block_name,
     content::{
         CRAFTING_TABLE, FURNACE, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, SIGNAL_SWITCH,
-        SIGNAL_SWITCH_ON, Stack, WOODEN_BOX, is_farmland, recipe_entries,
+        SIGNAL_SWITCH_ON, Stack, WOODEN_BOX, is_farmland,
     },
 };
 use engine_store::WorldStore;
@@ -847,8 +847,6 @@ struct App {
     pickup_flights: Vec<mesh::PickupFlight>,
     completion_toasts: hud::handbook::CompletionToasts,
     audio: Option<audio::WorldAudio>,
-    recipe: usize,
-    recipes_open: bool,
     handbook: hud::handbook::View,
     rest_menu: bool,
     rest_capture: Option<bool>,
@@ -865,7 +863,6 @@ struct App {
     pack_press: Option<PackPress>,
     last_pack_click: Option<PackClick>,
     return_to_capture: bool,
-    recipe_item: Option<Item>,
     module_manifest: Option<PathBuf>,
     controller: Option<control::Control>,
     mesh_probe: Option<MeshProbe>,
@@ -1601,7 +1598,6 @@ impl App {
             hotbar_position,
             self.pickup_pops
                 .map(|pop| pop.and_then(|pop| pop.amount(now))),
-            self.recipes_open.then_some((self.recipe, self.recipe_item)),
             self.video.climate_panel,
             notice,
             self.module_manifest.is_some(),
@@ -1628,7 +1624,6 @@ impl App {
         );
         let minimap_visible = self.game.is_geology()
             && !self.show_debug
-            && !self.recipes_open
             && self.inventory.is_none()
             && self.pause_menu.is_none()
             && !sleeping
@@ -1646,7 +1641,6 @@ impl App {
         if self.pause_menu.is_none()
             && !sleeping
             && !self.rest_menu
-            && !self.recipes_open
             && self.capture.is_none()
             && self.profile.is_none()
             && self.completion_toasts.draw(
@@ -2240,18 +2234,22 @@ impl App {
 
     fn tick(&mut self, control_action: Option<Action>) {
         let mut actions = std::mem::take(&mut self.input.actions);
-        let transfer_action =
+        let recipe_action =
             self.lookup
-                .pending_transfer
+                .pending_recipe
                 .take()
                 .zip(self.inventory)
-                .map(|(id, station)| {
+                .map(|(recipe, station)| {
                     let index = actions.len();
-                    actions.push(Action::Survival(SurvivalAction::Inventory {
-                        station,
-                        action: SlotAction::FillRecipe(id),
-                    }));
-                    index
+                    let action = match recipe {
+                        hud::lookup::RecipeAction::Fill(id) => SurvivalAction::Inventory {
+                            station,
+                            action: SlotAction::FillRecipe(id),
+                        },
+                        hud::lookup::RecipeAction::Craft(id) => SurvivalAction::Craft(id),
+                    };
+                    actions.push(Action::Survival(action));
+                    (index, recipe)
                 });
         let catalog_start = actions.len();
         if !self.catalog.pending.is_empty() {
@@ -2379,11 +2377,13 @@ impl App {
             };
             self.catalog.finish(result);
         }
-        if let Some(index) = transfer_action {
-            self.lookup.transfer_feedback = Some(match step.outcomes.get(index) {
-                Some(Outcome::SurvivalMessage("")) => "材料已填入格子",
-                Some(Outcome::SurvivalMessage(message)) => message,
-                _ => "未能填充配方",
+        if let Some((index, action)) = recipe_action {
+            self.lookup.transfer_feedback = Some(match (action, step.outcomes.get(index)) {
+                (hud::lookup::RecipeAction::Fill(_), Some(Outcome::SurvivalMessage(""))) => {
+                    "材料已填入格子"
+                }
+                (_, Some(Outcome::SurvivalMessage(message))) => message,
+                _ => "配方操作未完成",
             });
         }
         self.last_step_us =
@@ -2907,7 +2907,7 @@ impl App {
         }
         if key == KeyCode::F1 && self.return_to_launcher {
             if self.persist_video {
-                if self.inventory.is_none() && self.map_view.is_none() && !self.recipes_open {
+                if self.inventory.is_none() && self.map_view.is_none() {
                     self.toggle_pause_menu();
                 }
             } else {
@@ -2987,10 +2987,6 @@ impl App {
             }
             return;
         }
-        if self.recipes_open && self.game.is_stone_age() && key == KeyCode::Escape {
-            self.recipes_open = false;
-            return;
-        }
         if let Some(number) = number {
             if survival || number < SECTION_MATERIALS.len() {
                 self.material = number;
@@ -3027,51 +3023,18 @@ impl App {
                 self.video.climate_panel = !self.video.climate_panel;
                 self.save_video_settings(false);
             }
-            KeyCode::Tab if survival => {
-                self.recipes_open = !self.recipes_open || self.recipe_item.is_some();
-                self.recipe_item = None;
+            KeyCode::Tab if self.game.survival().is_some_and(|mode| mode.is_alive()) => {
+                self.open_inventory(CraftingStation::Player);
             }
-            KeyCode::F4 if survival => {
-                if self.game.is_stone_age() {
-                    if let Some(item) = self.held_items()[0] {
-                        self.open_pack_lookup(item, hud::lookup::Tab::Uses);
-                    } else {
-                        self.video.climate_panel = true;
-                        self.save_video_settings(false);
-                    }
-                    return;
-                }
-                let inventory = self.game.survival().expect("survival mode").inventory();
-                if let Some(stack) = inventory.slots()[slot] {
-                    self.recipe_item = Some(stack.item);
-                    self.recipes_open = true;
-                    if let Some((index, _)) = recipe_entries(self.recipe_item).next() {
-                        self.recipe = index;
-                    }
+            KeyCode::F4 if self.game.survival().is_some_and(|mode| mode.is_alive()) => {
+                if let Some(item) = self.held_items()[0] {
+                    self.open_pack_lookup(item, hud::lookup::Tab::Uses);
+                } else if self.game.is_stone_age() {
+                    self.video.climate_panel = true;
+                    self.save_video_settings(false);
                 } else {
-                    self.set_message("Select an item to show its recipes");
+                    self.open_inventory(CraftingStation::Player);
                 }
-            }
-            KeyCode::BracketLeft | KeyCode::BracketRight
-                if self.game.is_stone_age() && (self.video.climate_panel || self.recipes_open) =>
-            {
-                self.recipe_item = None;
-                self.recipes_open = !self.recipes_open;
-                self.recipe = hud::STONEWORK_PAGE;
-            }
-            KeyCode::BracketLeft if self.recipes_open && !self.game.is_stone_age() => {
-                self.cycle_recipe(false)
-            }
-            KeyCode::BracketRight if self.recipes_open && !self.game.is_stone_age() => {
-                self.cycle_recipe(true)
-            }
-            KeyCode::KeyC
-                if self.recipes_open
-                    && !self.game.is_stone_age()
-                    && recipe_entries(self.recipe_item).any(|(index, _)| index == self.recipe) =>
-            {
-                self.input
-                    .push(Action::Survival(SurvivalAction::Craft(self.recipe)))
             }
             KeyCode::KeyB => self.open_quick_backpack(),
             KeyCode::KeyE if self.game.survival().is_some_and(|mode| mode.is_alive()) => {
@@ -3409,7 +3372,6 @@ impl App {
         }
         self.handbook.open = true;
         self.handbook.return_to_capture = self.input.captured;
-        self.recipes_open = false;
         self.set_capture(false);
     }
 
@@ -3928,7 +3890,6 @@ impl App {
         self.station_help = false;
         self.lookup.close();
         self.lookup.return_to_parent = false;
-        self.recipes_open = false;
         let worksite = match station {
             CraftingStation::Table(_) => Some(Item::CraftingTable),
             CraftingStation::AdvancedTable(_) => Some(Item::AdvancedWorkbench),
@@ -4430,16 +4391,6 @@ impl App {
             || ![main, off][hand as usize].is_some_and(|item| item.placed_cup().is_some())
         {
             self.queue_held(hand, kind);
-        }
-    }
-
-    fn cycle_recipe(&mut self, forward: bool) {
-        let indices: Vec<_> = recipe_entries(self.recipe_item)
-            .map(|(index, _)| index)
-            .collect();
-        if let Some(current) = indices.iter().position(|&index| index == self.recipe) {
-            let delta = if forward { 1 } else { indices.len() - 1 };
-            self.recipe = indices[(current + delta) % indices.len()];
         }
     }
 
@@ -5343,26 +5294,6 @@ impl ApplicationHandler for App {
                         self.press(KeyCode::KeyP);
                         return;
                     }
-                    if self.recipes_open
-                        && !self.game.is_stone_age()
-                        && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
-                        && let Some(recipe) = hud::recipe_at(
-                            loaded.renderer.size(),
-                            cursor,
-                            self.recipe,
-                            self.recipe_item,
-                        )
-                    {
-                        if !matches!(recipe, hud::RecipeClick::Inside) {
-                            self.button_sound();
-                        }
-                        match recipe {
-                            hud::RecipeClick::Select(index) => self.recipe = index,
-                            hud::RecipeClick::Key(key) => self.press(key),
-                            hud::RecipeClick::Inside => {}
-                        }
-                        return;
-                    }
                     let control =
                         self.cursor
                             .zip(self.window.as_ref())
@@ -5371,9 +5302,7 @@ impl ApplicationHandler for App {
                                     loaded.renderer.size(),
                                     cursor,
                                     self.return_to_launcher,
-                                    self.show_debug
-                                        && self.controller.is_some()
-                                        && !self.recipes_open,
+                                    self.show_debug && self.controller.is_some(),
                                     self.game.survival().is_some(),
                                     self.game.survival().is_some_and(|mode| {
                                         mode.is_alive()
@@ -6011,8 +5940,6 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         pickup_flights: Vec::new(),
         completion_toasts: hud::handbook::CompletionToasts::default(),
         audio,
-        recipe: 0,
-        recipes_open: false,
         handbook: hud::handbook::View::default(),
         rest_menu: false,
         rest_capture: None,
@@ -6026,7 +5953,6 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         pack_press: None,
         last_pack_click: None,
         return_to_capture: false,
-        recipe_item: None,
         module_manifest: options.debug.then(|| {
             options
                 .module_manifest

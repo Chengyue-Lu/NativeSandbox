@@ -104,7 +104,7 @@ pub(crate) struct Lookup {
     history: Vec<Page>,
     pub return_to_parent: bool,
     pub back_to_parent: bool,
-    pub pending_transfer: Option<usize>,
+    pub pending_recipe: Option<RecipeAction>,
     pub transfer_feedback: Option<&'static str>,
 }
 
@@ -118,6 +118,13 @@ pub(crate) enum Action {
     Item(Item),
     Link(Topic, Tab),
     FillRecipe(usize),
+    CraftRecipe(usize),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RecipeAction {
+    Fill(usize),
+    Craft(usize),
 }
 
 impl Lookup {
@@ -159,7 +166,7 @@ impl Lookup {
         self.page = None;
         self.history.clear();
         self.back_to_parent = false;
-        self.pending_transfer = None;
+        self.pending_recipe = None;
         self.transfer_feedback = None;
     }
 
@@ -272,7 +279,7 @@ impl Lookup {
             return false;
         };
         self.open(topic, tab);
-        self.pending_transfer = None;
+        self.pending_recipe = None;
         self.transfer_feedback = None;
         if let Some(page) = &mut self.page {
             let tab = page.current_mut();
@@ -362,8 +369,12 @@ impl Lookup {
                 self.open(item, if alternative { Tab::Uses } else { Tab::Obtain })
             }
             Action::Link(topic, tab) => self.open(topic, if alternative { Tab::Uses } else { tab }),
-            Action::FillRecipe(id) => {
-                self.pending_transfer = Some(id);
+            Action::FillRecipe(id) | Action::CraftRecipe(id) => {
+                self.pending_recipe = Some(if matches!(action, Action::FillRecipe(_)) {
+                    RecipeAction::Fill(id)
+                } else {
+                    RecipeAction::Craft(id)
+                });
                 self.transfer_feedback = None;
             }
         }
@@ -764,6 +775,9 @@ impl Lookup {
                         );
                         continue;
                     }
+                    if let Some(id) = rule.instant_craft.filter(|_| super::has_catalog(station)) {
+                        rows.push(Row::Craft(id));
+                    }
                     if let Some(grid) = rule.grid {
                         if let Some(id) = rule.transfer_for(station).filter(|_| available(rule)) {
                             rows.push(Row::Fill(id, "填充配方"));
@@ -1109,6 +1123,11 @@ impl Lookup {
                         [x, y, inner, height - s],
                         Face::Button(label.into(), false),
                         Some(Action::FillRecipe(id)),
+                    ),
+                    Row::Craft(id) => view.add(
+                        [x, y, inner, height - s],
+                        Face::Button("制作一份".into(), false),
+                        Some(Action::CraftRecipe(id)),
                     ),
                     Row::Variant(variant) => {
                         let count = variant.input.len() + 1;
@@ -1784,6 +1803,7 @@ enum Row<'a> {
     GridOption(Vec<Part>),
     Batch(&'a Part, &'a Part, bool),
     Fill(usize, &'static str),
+    Craft(usize),
     TimberMode(&'a Part, u16),
     TimberInput(&'a [Item], Option<&'a Part>, Option<(usize, &'static str)>),
     Variant(&'a Variant),
@@ -1801,7 +1821,7 @@ impl Row<'_> {
             Self::Structure(_) => 83.0,
             Self::Note(_) => return 12.0 * note_scale,
             Self::Rule(_, _, _, _, Some(_)) => 24.0,
-            Self::Rule(..) | Self::Category(_) | Self::Fill(..) => 15.0,
+            Self::Rule(..) | Self::Category(_) | Self::Fill(..) | Self::Craft(_) => 15.0,
             Self::Item(..)
             | Self::Text(..)
             | Self::Variant(_)
@@ -2019,7 +2039,10 @@ pub(super) fn draw(
             }
             Face::Button(label, selected) => {
                 let state = Button {
-                    tone: if matches!(widget.action, Some(Action::FillRecipe(_))) {
+                    tone: if matches!(
+                        widget.action,
+                        Some(Action::FillRecipe(_) | Action::CraftRecipe(_))
+                    ) {
                         Tone::Primary
                     } else {
                         Tone::Secondary
@@ -2560,6 +2583,40 @@ mod tests {
     }
 
     #[test]
+    fn demo_only_direct_crafting_is_available_in_the_current_item_guide() {
+        let station = CraftingStation::Player;
+        let placement = super::super::lookup_placement((1440, 900), station);
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::survival_world(1122));
+        lookup.open(Item::Hopper, Tab::Obtain);
+        let view = lookup.view(placement, station).unwrap();
+        let action = view
+            .widgets
+            .iter()
+            .find_map(|widget| match widget.action {
+                Some(action @ Action::CraftRecipe(_)) => Some(action),
+                _ => None,
+            })
+            .expect("hopper's demo recipe should have a craft button");
+        lookup.activate(action, false);
+        let Some(RecipeAction::Craft(id)) = lookup.pending_recipe.take() else {
+            panic!("the guide did not request direct crafting");
+        };
+        assert!(
+            engine_core::content::recipe_entries(Some(Item::Hopper))
+                .any(|(index, recipe)| index == id && recipe.result.item == Item::Hopper)
+        );
+
+        lookup.sync(&Game::stone_age_world(1122));
+        assert!(
+            lookup
+                .entries
+                .iter()
+                .all(|entry| entry.instant_craft.is_none())
+        );
+    }
+
+    #[test]
     fn workbench_uses_have_a_working_transfer_target_and_the_camp_has_one_roast_group() {
         let mut lookup = Lookup::default();
         lookup.sync(&Game::stone_age_world(1122));
@@ -2575,7 +2632,7 @@ mod tests {
             .rect;
         let cursor = PhysicalPosition::new(f64::from(x + w * 0.5), f64::from(y + h * 0.5));
         assert!(lookup.click(placement, table, cursor, cursor, false));
-        assert!(lookup.pending_transfer.take().is_some());
+        assert!(lookup.pending_recipe.take().is_some());
         assert!(
             lookup
                 .view(placement, CraftingStation::Player)
@@ -2644,7 +2701,7 @@ mod tests {
                         .iter()
                         .any(|widget| { matches!(widget.action, Some(Action::FillRecipe(_))) })
                 );
-                assert!(lookup.pending_transfer.is_none());
+                assert!(lookup.pending_recipe.is_none());
             }
         }
     }
@@ -2687,7 +2744,7 @@ mod tests {
             lookup.sync(&Game::restore(snapshot).unwrap());
             assert!(lookup.research_note(project).unwrap().starts_with(prefix));
             assert_eq!(no_transfers(&lookup), !completed);
-            assert!(lookup.pending_transfer.is_none());
+            assert!(lookup.pending_recipe.is_none());
         }
     }
 

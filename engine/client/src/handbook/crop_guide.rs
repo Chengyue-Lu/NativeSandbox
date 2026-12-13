@@ -116,7 +116,7 @@ fn tabs(layout: &Layout) -> [(Panel, Rect, &'static str); 2] {
         (
             Panel::Achievements,
             [x + 146.0 * s, y + 12.0 * s, 128.0 * s, 27.0 * s],
-            "田间成就",
+            "成就",
         ),
     ]
 }
