@@ -139,10 +139,10 @@ impl CropKind {
                 4..=5 => 150,
                 _ => 120,
             };
-            if matches!(self, Self::Wheat) {
-                wheat
-            } else {
-                2 * wheat
+            match self {
+                Self::Wheat => wheat,
+                Self::Rice => 5 * wheat / 2,
+                _ => 2 * wheat,
             }
         })
     }
@@ -209,7 +209,7 @@ impl CropKind {
     }
 
     pub const fn requires_adjacent_water(self) -> bool {
-        matches!(self, Self::Rice | Self::SugarCane)
+        matches!(self, Self::SugarCane)
     }
 
     pub const fn blocks(self) -> [BlockState; 4] {
@@ -560,7 +560,8 @@ mod tests {
             for (moisture, wheat) in [240, 210, 180, 150, 150, 120, 120].into_iter().enumerate() {
                 let seconds = match crop {
                     CropKind::Wheat => wheat,
-                    CropKind::Rice | CropKind::SugarCane => 300,
+                    CropKind::SugarCane => 300,
+                    CropKind::Rice => 5 * wheat / 2,
                     _ => 2 * wheat,
                 };
                 for (winter, depleted, ticks_per_second) in [

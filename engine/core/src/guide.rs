@@ -506,6 +506,7 @@ mod tests {
             titles,
             [
                 "用木提桶存取水",
+                "向稻田侧灌",
                 "Supply drinking water to a trough",
                 "Feed a tank from upstream",
                 "Lift water with buckets",

@@ -4,11 +4,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BlockEdit, BlockPosition, BlockState, DenseSection, World,
-    content::{FIELD_HEATER, FIELD_HEATER_LAST, FIELD_HEATER_LIT, Item},
+    content::{
+        FIELD_HEATER, FIELD_HEATER_LAST, FIELD_HEATER_LIT, Item, PAVING_BRICKS, REFRACTORY_BRICKS,
+        irrigation_brick_facing,
+    },
     guide::{Entry, Method, Part, Role},
 };
 
-const RADIUS: i32 = 4;
+const DIRECTIONS: [[i32; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 const BURN_TICKS: u64 = 20 * 180;
 pub(crate) const FUEL_CAPACITY: u8 = 4;
 
@@ -110,7 +113,7 @@ impl FieldHeat {
                 }
             }
         }
-        if changed {
+        if changed || (tick.is_multiple_of(20) && !self.active_centers.is_empty()) {
             self.rebuild_coverage(world);
         }
         edits
@@ -120,14 +123,36 @@ impl FieldHeat {
         self.warm.clear();
         self.active_centers.clear();
         for heater in &self.heaters {
-            if heater.burns_until.is_none() || world.block(heater.at).is_none() {
+            if heater.burns_until.is_none() || !world.block(heater.at).is_some_and(is_heater) {
                 continue;
             }
             self.active_centers.insert(heater.at);
-            for x in -RADIUS..=RADIUS {
-                for z in -RADIUS..=RADIUS {
-                    if let Some(crop) = heater.at.checked_offset([x, 0, z]) {
-                        self.warm.insert(crop);
+            let arms = DIRECTIONS.map(|[x, z]| {
+                let at = |step| {
+                    heater
+                        .at
+                        .checked_offset([x * step, 0, z * step])
+                        .and_then(|cell| world.block(cell))
+                };
+                at(1) == Some(REFRACTORY_BRICKS)
+                    && at(2).is_some_and(|state| {
+                        state == PAVING_BRICKS || irrigation_brick_facing(state).is_some()
+                    })
+                    && at(3) == Some(PAVING_BRICKS)
+            });
+            for (index, [x, z]) in DIRECTIONS.into_iter().enumerate() {
+                let next = (index + 1) % DIRECTIONS.len();
+                if !arms[index] || !arms[next] {
+                    continue;
+                }
+                let [u, v] = DIRECTIONS[next];
+                for a in 1..=3 {
+                    for b in 1..=3 {
+                        if let Some(crop) =
+                            heater.at.checked_offset([x * a + u * b, 1, z * a + v * b])
+                        {
+                            self.warm.insert(crop);
+                        }
                     }
                 }
             }
@@ -153,12 +178,71 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
         "farmstead/heat.rs",
         vec![
             Part::one(Role::Station, Item::FieldHeater, 1),
+            Part::one(Role::Input, Item::RefractoryBrick, 1),
+            Part::one(Role::Input, Item::PavingBrick, 2),
             Part::one(Role::Fuel, Item::Charcoal, 1),
             Part::options(Role::Tool, &[Item::FireDrill, Item::Igniter], 1),
         ],
     );
-    entry.note =
-        "把田间暖炉放在田边的实心地面，装木炭后点燃。寒季燃烧时，抵消同层 9×9 内作物的低温减速。";
+    entry.note = "炉芯与田面齐平。每臂从内向外铺高温砖、铺地砖、铺地砖，中段可用含管砖。每两条相邻完整臂暖一块 3×3 田，燃烧只抵消冬季作物减速。每块炭燃烧 180 秒，可另备四块。";
     entry.ticks = Some(BURN_TICKS as u16);
     entries.push(entry);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AIR, SectionPosition};
+
+    #[test]
+    fn consecutive_brick_arms_heat_only_their_quadrants() {
+        let mut world = World::<DenseSection>::new([SectionPosition::new([0; 3]).unwrap()]);
+        let at = BlockPosition([7, 3, 7]);
+        world
+            .apply(&[BlockEdit {
+                position: at,
+                state: FIELD_HEATER_LIT,
+            }])
+            .unwrap();
+        let mut heat = FieldHeat::default();
+        heat.place(at);
+        heat.at_mut(at).unwrap().reserve = FUEL_CAPACITY;
+        assert!(heat.at_mut(at).unwrap().light(0));
+        let arm = |world: &mut World<DenseSection>, [x, z]: [i32; 2]| {
+            let blocks = [
+                REFRACTORY_BRICKS,
+                crate::content::IRRIGATION_BRICK,
+                PAVING_BRICKS,
+            ];
+            let blocks = std::array::from_fn::<_, 3, _>(|i| BlockEdit {
+                position: at
+                    .checked_offset([x * (i as i32 + 1), 0, z * (i as i32 + 1)])
+                    .unwrap(),
+                state: blocks[i],
+            });
+            world.apply(&blocks).unwrap();
+        };
+        for (index, direction) in DIRECTIONS.into_iter().enumerate() {
+            arm(&mut world, direction);
+            heat.refresh(index as u64 * 20, &world);
+            assert_eq!(heat.warm.len(), [0, 9, 18, 36][index]);
+        }
+        assert!(heat.covers(BlockPosition([10, 4, 10])));
+        assert!(!heat.covers(BlockPosition([10, 3, 10])));
+        assert!(!heat.covers(BlockPosition([11, 4, 10])));
+        world
+            .apply(&[BlockEdit {
+                position: BlockPosition([7, 3, 5]),
+                state: AIR,
+            }])
+            .unwrap();
+        heat.refresh(80, &world);
+        assert_eq!(heat.warm.len(), 18);
+        assert!(!heat.covers(BlockPosition([8, 4, 6])));
+        assert!(heat.covers(BlockPosition([8, 4, 8])));
+        heat.refresh(BURN_TICKS, &world);
+        let heater = heat.at(at).unwrap();
+        assert_eq!(heater.reserve, FUEL_CAPACITY - 2);
+        assert_eq!(heater.burns_until, Some(2 * BURN_TICKS));
+    }
 }

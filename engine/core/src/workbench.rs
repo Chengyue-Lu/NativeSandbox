@@ -1464,6 +1464,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 Ingredient::Any(&[CrudeStoneTool, StoneAxe]),
             ],
             output: Stack::new(Lumber, 4),
+            access: BenchAccess::Grid,
         },
         WINNOW_RECIPE,
         ShapelessRecipe {
@@ -1678,6 +1679,11 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             ingredients: &[Ingredient::Any(&[Leather, DriedHide]), One(StoneKnife)],
             output: Stack::new(LeatherStrip, 4),
             access: BenchAccess::Grid,
+        },
+        ShapelessRecipe {
+            ingredients: &[One(PavingBrick), One(WoodenWaterPipe)],
+            output: Stack::new(IrrigationBrick, 1),
+            access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(LeatherStrip), One(LeatherStrip), One(GrassCord)],

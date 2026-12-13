@@ -13,6 +13,7 @@ pub enum FarmingTask {
     Bench,
     Research,
     DamMaterials,
+    Paddy,
     BackpackEquipped,
     CompostCollected,
     ResearchDesk,

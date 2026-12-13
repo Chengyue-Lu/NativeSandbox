@@ -3514,6 +3514,7 @@ impl App {
             FIELD_HEATER | FIELD_HEATER_LIT => Item::FieldHeater,
             WOODEN_WATER_VALVE => Item::WoodenWaterValve,
             WOODEN_SPRINKLER => Item::WoodenSprinkler,
+            IRRIGATION_BRICK => Item::IrrigationBrick,
             FURNACE => Item::Furnace,
             state if is_cutting_board(state) => Item::CuttingBoard,
             state if engine_core::content::is_butcher_rack(state) => Item::ButcherRack,

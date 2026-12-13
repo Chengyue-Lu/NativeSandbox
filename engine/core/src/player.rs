@@ -140,7 +140,7 @@ impl Player {
             None if self.crouched => 1.35,
             None if sprint => 5.5,
             None if !jumped
-                && support.is_some_and(|(_, state)| state == crate::content::PAVING_BRICKS) =>
+                && support.is_some_and(|(_, state)| crate::content::is_paved_road(state)) =>
             {
                 4.2 * PAVING_SPEED
             }

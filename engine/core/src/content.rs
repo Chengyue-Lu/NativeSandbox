@@ -358,9 +358,11 @@ pub const ROOT_WATER_OUTLET_Z: BlockState = ROOT_WATER_OUTLET + 1;
 
 pub const APPLE_FRUIT_SITE: BlockState = ROOT_WATER_OUTLET_Z + 1;
 pub const ROUGH_MASONRY: BlockState = APPLE_FRUIT_SITE + 1;
+pub const IRRIGATION_BRICK: BlockState = ROUGH_MASONRY + 1;
+pub const IRRIGATION_BRICK_WEST: BlockState = IRRIGATION_BRICK + 3;
 
 pub const LAST_BLOCK: BlockState = NAMES.len() as BlockState - 1;
-const _: () = assert!(LAST_BLOCK == ROUGH_MASONRY);
+const _: () = assert!(LAST_BLOCK == IRRIGATION_BRICK_WEST);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -433,6 +435,7 @@ pub const fn oriented_farm_model(state: BlockState) -> Option<BlockState> {
             WOODEN_WATER_VALVE..=WOODEN_WATER_VALVE_OPEN_Z => Some(WOODEN_WATER_VALVE),
             WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => Some(WOODEN_SPRINKLER),
             ROOT_WATER_OUTLET | ROOT_WATER_OUTLET_Z => Some(ROOT_WATER_OUTLET),
+            IRRIGATION_BRICK..=IRRIGATION_BRICK_WEST => Some(IRRIGATION_BRICK),
             WOOD_TIMBER_MACHINE..=WOOD_TIMBER_MACHINE_WEST => Some(WOOD_TIMBER_MACHINE),
             WIDE_WATER_PIPE..=WIDE_WATER_PIPE_Y => Some(WIDE_WATER_PIPE),
             WOODEN_WATER_JUNCTION..=WOODEN_WATER_JUNCTION_WEST => Some(WOODEN_WATER_JUNCTION),
@@ -1136,6 +1139,10 @@ const NAMES: &[&str] = &[
     "sandbox:root_water_outlet_z",
     "sandbox:apple_fruit_site",
     "sandbox:rough_masonry",
+    "sandbox:irrigation_brick",
+    "sandbox:irrigation_brick_east",
+    "sandbox:irrigation_brick_south",
+    "sandbox:irrigation_brick_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1207,6 +1214,19 @@ pub fn is_plant(state: BlockState) -> bool {
             | WILD_COTTON..=RIPE_SUGAR_CANE
     ) || is_flower(state)
         || is_sapling(state)
+}
+
+pub const fn is_paved_road(state: BlockState) -> bool {
+    matches!(
+        state,
+        PAVING_BRICKS | IRRIGATION_BRICK..=IRRIGATION_BRICK_WEST
+    )
+}
+
+pub fn irrigation_brick_facing(state: BlockState) -> Option<crate::HorizontalFacing> {
+    (IRRIGATION_BRICK..=IRRIGATION_BRICK_WEST)
+        .contains(&state)
+        .then(|| crate::HorizontalFacing::ALL[(state - IRRIGATION_BRICK) as usize])
 }
 
 pub fn root_water_outlet(state: BlockState) -> Option<bool> {
@@ -1851,6 +1871,7 @@ items! {
     FoldingShelter => ("sandbox:folding_shelter", Building),
     WorkshopShelter => ("sandbox:workshop_shelter", Building),
     PavingBrick => ("sandbox:paving_brick", Building),
+    IrrigationBrick => ("sandbox:irrigation_brick", Building),
     Limestone => ("sandbox:limestone", Material),
     NativeCopper => ("sandbox:native_copper", Material),
     Quicklime => ("sandbox:quicklime", Material),
@@ -2174,6 +2195,7 @@ impl Item {
             Self::FoldingShelter => "Folding shelter",
             Self::WorkshopShelter => "Tall workshop shelter",
             Self::PavingBrick => "Paving brick",
+            Self::IrrigationBrick => "Irrigation brick",
             Self::Limestone => "Limestone",
             Self::NativeCopper => "Native copper",
             Self::Quicklime => "Quicklime",
@@ -2454,6 +2476,7 @@ impl Item {
             Self::FoldingShelter => Some(SHELTER_POST),
             Self::WorkshopShelter => Some(WORKSHOP_SHELTER_POST),
             Self::PavingBrick => Some(PAVING_BRICKS),
+            Self::IrrigationBrick => Some(IRRIGATION_BRICK),
             Self::Limestone => Some(LIMESTONE),
             Self::MortaredBricks => Some(MORTARED_BRICKS),
             Self::ClayOilLamp => Some(CLAY_OIL_LAMP),

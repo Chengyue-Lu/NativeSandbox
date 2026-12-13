@@ -598,6 +598,8 @@ pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
         }
     } else if let Some(lamp) = engine_core::lamp::LampState::for_block(state) {
         lamp.model()
+    } else if engine_core::content::irrigation_brick_facing(state).is_some() && normal_y != 0 {
+        engine_core::content::PAVING_BRICKS
     } else if state == engine_core::content::WOODEN_BOX {
         PLANKS
     } else if engine_core::fence::is_fence(state) {
@@ -717,7 +719,6 @@ pub(crate) fn large_icon_or<'a>(
 pub fn item_sprite(item: Item) -> Option<u32> {
     item_tile(item).or_else(|| {
         match item {
-            Item::ChaffedWheat => return item_tile(Item::MixedSeedBatch),
             Item::SievedSand => return Some(face_layer(SAND, 1)),
             Item::SievedClay => return Some(face_layer(engine_core::content::CLAY, 1)),
             _ => {}
@@ -824,6 +825,14 @@ pub fn flow_layer(kind: FluidKind) -> u32 {
 }
 
 pub fn surface_layer(state: BlockState, normal: [i32; 3], lit: bool) -> u32 {
+    if let Some(facing) = engine_core::content::irrigation_brick_facing(state) {
+        let material = if normal == facing.front() {
+            engine_core::content::IRRIGATION_BRICK
+        } else {
+            engine_core::content::PAVING_BRICKS
+        };
+        return face_layer(material, normal[1]);
+    }
     if state == engine_core::content::APPLE_FRUIT_SITE {
         return face_layer(engine_core::content::APPLE_LEAVES, normal[1]);
     }
@@ -1049,6 +1058,9 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             HOPPER => [90, 104, 112],
             COBBLESTONE => [111, 113, 124],
             engine_core::content::ROUGH_MASONRY => [119, 113, 104],
+            state if engine_core::content::irrigation_brick_facing(state).is_some() => {
+                [141, 103, 78]
+            }
             OBSIDIAN => [35, 25, 56],
             FIRE => [246, 101, 27],
             COARSE_DIRT => [118, 88, 65],
@@ -1126,6 +1138,12 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                     state if is_farmland(state) && face == TOP && x % 4 == 0 => grain - 21,
                     COAL_ORE | IRON_ORE if grain < 4 => {
                         color = palette[face_layer(STONE, 0) as usize];
+                        grain
+                    }
+                    engine_core::content::IRRIGATION_BRICK
+                        if face == SIDE && (6..10).contains(&x) && (8..12).contains(&y) =>
+                    {
+                        color = [33, 54, 63, 255];
                         grain
                     }
                     FURNACE | MODULE_SMELTER

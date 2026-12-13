@@ -11,7 +11,7 @@ use crate::{
         FluidKind, WATER_TROUGH, WOODEN_FLUME, WOODEN_FLUME_WEST, WOODEN_SPRINKLER,
         WOODEN_SPRINKLER_WEST, WOODEN_WATER_PIPE, WOODEN_WATER_PIPE_Y, WOODEN_WATER_PIPE_Z,
         WOODEN_WATER_TANK, WOODEN_WATER_VALVE, WOODEN_WATER_VALVE_OPEN, WOODEN_WATER_VALVE_OPEN_Z,
-        is_farmland, is_solid,
+        irrigation_brick_facing, is_farmland, is_solid,
     },
     husbandry::Troughs,
 };
@@ -68,6 +68,7 @@ impl Tank {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum OutletKind {
     Sprinkler,
+    Paddy,
     Trough,
     Mixer,
     Mill,
@@ -87,6 +88,7 @@ pub(crate) struct Delivery {
     pub gravity_fill: Option<BlockPosition>,
     pub lifted_fill: Option<BlockPosition>,
     pub valved_soils: BTreeSet<BlockPosition>,
+    pub watered_paddy: bool,
     pub zones: Option<BlockPosition>,
     pub trough: Option<BlockPosition>,
     pub tailwater: Option<BlockPosition>,
@@ -144,6 +146,8 @@ pub(crate) struct Irrigation {
     pub outlets: BTreeSet<BlockPosition>,
     #[serde(skip)]
     pub irrigated: BTreeSet<BlockPosition>,
+    #[serde(skip)]
+    pub paddy_ready: BTreeSet<BlockPosition>,
     #[serde(skip)]
     pub watered_roots: BTreeSet<BlockPosition>,
 }
@@ -231,6 +235,7 @@ impl Irrigation {
     fn reset_readings(&mut self) {
         self.outlets.clear();
         self.irrigated.clear();
+        self.paddy_ready.clear();
         self.watered_roots.clear();
         self.dam_readings.clear();
         self.flow_readings.clear();
@@ -364,13 +369,27 @@ impl Irrigation {
                     .mill_requests
                     .get(&terminal.position)
                     .map_or(0, |&need| u32::from(need)),
-                OutletKind::Sprinkler => {
-                    let footprint: Vec<_> = coverage(world, terminal.position).collect();
+                OutletKind::Sprinkler | OutletKind::Paddy => {
+                    let footprint: Vec<_> = if terminal.kind == OutletKind::Paddy {
+                        paddy_coverage(world, terminal.position).collect()
+                    } else {
+                        coverage(world, terminal.position).collect()
+                    };
+                    if terminal.kind == OutletKind::Paddy {
+                        self.paddy_ready.extend(footprint.iter().copied());
+                    }
                     let soils: Vec<_> = footprint
                         .iter()
                         .copied()
                         .filter(|soil| {
-                            !self.irrigated.contains(soil) && requested_soils.insert(*soil)
+                            let intended_crop = if terminal.kind == OutletKind::Paddy {
+                                growing_rice(world, *soil)
+                            } else {
+                                rice_at(world, *soil).is_none()
+                            };
+                            intended_crop
+                                && !self.irrigated.contains(soil)
+                                && requested_soils.insert(*soil)
                         })
                         .collect();
                     let demand = soils.len() as u32;
@@ -502,7 +521,7 @@ impl Irrigation {
                         delivered.trough.get_or_insert(terminal.position);
                     }
                 }
-                OutletKind::Sprinkler => {
+                OutletKind::Sprinkler | OutletKind::Paddy => {
                     let (soils, footprint) =
                         grounds.remove(&index).expect("outlet has eligible fields");
                     let mut received = 0;
@@ -529,6 +548,9 @@ impl Irrigation {
                             }
                             if source.continuous && terminal.valve.is_some() {
                                 delivered.valved_soils.insert(soil);
+                            }
+                            if terminal.kind == OutletKind::Paddy && terminal.valve.is_some() {
+                                delivered.watered_paddy = true;
                             }
                         }
                     }
@@ -585,7 +607,7 @@ impl Irrigation {
             {
                 if connected
                     && let Some(Outlet {
-                        kind: OutletKind::Sprinkler,
+                        kind: OutletKind::Sprinkler | OutletKind::Paddy,
                         valve: Some(valve),
                         position,
                     }) = pipe.outlet
@@ -659,6 +681,7 @@ pub(crate) fn is_network_cell(state: BlockState) -> bool {
         || mixing::mixer_facing(state).is_some()
         || mixing::is_vat(state)
         || crate::content::root_water_outlet(state).is_some()
+        || irrigation_brick_facing(state).is_some()
 }
 
 fn flume_flow(state: BlockState) -> Option<[i32; 3]> {
@@ -741,6 +764,7 @@ fn flume_feeds(
 fn has_port(state: BlockState, direction: [i32; 3]) -> bool {
     match state {
         WOODEN_WATER_TANK => true,
+        state if irrigation_brick_facing(state).is_some() => direction == [0, -1, 0],
         WATER_TROUGH => direction[1] == 0,
         state if let Some(z) = crate::content::root_water_outlet(state) => {
             direction[if z { 2 } else { 0 }] != 0
@@ -892,6 +916,7 @@ fn network(
             state if mixing::mixer_facing(state).is_some() => Some(OutletKind::Mixer),
             state if crate::content::is_water_mill(state) => Some(OutletKind::Mill),
             WOODEN_SPRINKLER..=WOODEN_SPRINKLER_WEST => Some(OutletKind::Sprinkler),
+            state if irrigation_brick_facing(state).is_some() => Some(OutletKind::Paddy),
             _ => None,
         }
         .map(|kind| Outlet {
@@ -953,6 +978,39 @@ fn coverage(
         })
 }
 
+fn rice_at(world: &World<DenseSection>, soil: BlockPosition) -> Option<BlockState> {
+    soil.checked_offset([0, 1, 0])
+        .and_then(|plant| world.block(plant))
+        .filter(|&state| matches!(state, crate::content::RICE_CROP..=crate::content::RIPE_RICE))
+}
+
+fn growing_rice(world: &World<DenseSection>, soil: BlockPosition) -> bool {
+    rice_at(world, soil).is_some_and(|state| !crate::is_ripe_crop(state))
+}
+
+fn paddy_coverage(
+    world: &World<DenseSection>,
+    outlet: BlockPosition,
+) -> impl Iterator<Item = BlockPosition> + '_ {
+    world
+        .block(outlet)
+        .and_then(irrigation_brick_facing)
+        .into_iter()
+        .flat_map(move |facing| {
+            (1..=3).flat_map(move |forward| {
+                (-1..=1).filter_map(move |across| {
+                    let soil = outlet.checked_offset(facing.rotate([across, 0, -forward]))?;
+                    let above = soil
+                        .checked_offset([0, 1, 0])
+                        .and_then(|at| world.block(at))?;
+                    (world.block(soil).is_some_and(is_farmland)
+                        && (above == crate::AIR || rice_at(world, soil).is_some()))
+                    .then_some(soil)
+                })
+            })
+        })
+}
+
 pub(crate) fn toggled_valve(state: BlockState) -> Option<BlockState> {
     match state {
         WOODEN_WATER_VALVE..=crate::content::WOODEN_WATER_VALVE_Z => Some(state + 2),
@@ -967,6 +1025,17 @@ pub(super) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         guide::{Entry, Method, Part, Role},
     };
     for (title, fixtures, note) in [
+        (
+            "向稻田侧灌",
+            &[
+                IrrigationBrick,
+                WoodenWaterTank,
+                WoodenWaterPipe,
+                WoodenWaterValve,
+                Rice,
+            ][..],
+            "含管砖与田面齐平，侧口朝同层 3×3 田，从下方接现有管网。来水后可在空田播水稻；每秒每株生长期水稻耗 1 份水，每口至多 9 份。",
+        ),
         (
             "Supply drinking water to a trough",
             &[WoodenWaterTank, WoodenWaterPipe, WaterTrough][..],
@@ -1015,6 +1084,66 @@ pub(super) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pad_coverage_follows_the_side_port_and_respects_each_edge() {
+        use super::*;
+        use crate::SectionPosition;
+        use crate::content::{FARMLAND, IRRIGATION_BRICK, RICE_CROP, RIPE_RICE};
+
+        let outlet = BlockPosition([7, 3, 7]);
+        let mut world = World::<DenseSection>::new([SectionPosition::new([0; 3]).unwrap()]);
+        let field: Vec<_> = (-3..=3)
+            .flat_map(|x| (-3..=3).map(move |z| BlockPosition([7 + x, 3, 7 + z])))
+            .map(|position| crate::BlockEdit {
+                position,
+                state: FARMLAND,
+            })
+            .collect();
+        world.apply(&field).unwrap();
+        for facing in HorizontalFacing::ALL {
+            world
+                .apply(&[crate::BlockEdit {
+                    position: outlet,
+                    state: IRRIGATION_BRICK + facing as u32,
+                }])
+                .unwrap();
+            let same_layer: Vec<_> = paddy_coverage(&world, outlet).collect();
+            assert_eq!(same_layer.len(), 9);
+            for depth in 1..=3 {
+                for across in -1..=1 {
+                    let at = outlet
+                        .checked_offset(facing.rotate([across, 0, -depth]))
+                        .unwrap();
+                    assert!(same_layer.contains(&at));
+                }
+            }
+            let behind = outlet.checked_offset(facing.rotate([0, 0, 1])).unwrap();
+            assert!(!same_layer.contains(&behind));
+            let crop = same_layer[0].checked_offset([0, 1, 0]).unwrap();
+            assert!(!growing_rice(&world, same_layer[0]));
+            world
+                .apply(&[crate::BlockEdit {
+                    position: crop,
+                    state: RICE_CROP,
+                }])
+                .unwrap();
+            assert!(growing_rice(&world, same_layer[0]));
+            world
+                .apply(&[crate::BlockEdit {
+                    position: crop,
+                    state: RIPE_RICE,
+                }])
+                .unwrap();
+            assert!(!growing_rice(&world, same_layer[0]));
+            world
+                .apply(&[crate::BlockEdit {
+                    position: crop,
+                    state: crate::AIR,
+                }])
+                .unwrap();
+        }
+    }
+
     use super::*;
     use crate::{AIR, BlockEdit, SectionPosition, content::FARMLAND, farmstead::WATERWHEEL};
 

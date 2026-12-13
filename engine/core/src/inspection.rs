@@ -517,6 +517,17 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             "检查来水、水头、阀门和耕地"
         });
     }
+    if let Some(facing) = content::irrigation_brick_facing(state) {
+        let side = ["北", "东", "南", "西"][facing as usize];
+        view.text(format!("侧口朝{side}，底部进水"));
+        if let Some(flow) = mode.and_then(|mode| mode.pipe_flow(at)) {
+            if flow.received > 0 {
+                view.text(format!("供水 {} / 9 份", flow.received));
+            } else if flow.reachable {
+                view.text("已来水，可播水稻");
+            }
+        }
+    }
     if state == content::APPLE_FRUIT_SITE {
         if hit.selection == crate::forestry::HANGING_APPLE_BOUNDS {
             view.text("熟苹果，右键摘取");

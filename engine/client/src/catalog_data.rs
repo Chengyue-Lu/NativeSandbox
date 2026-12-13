@@ -147,6 +147,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::FoldingShelter, "折叠木棚", "营地 避雨 庇护 顶盖"),
             (Item::WorkshopShelter, "高作业棚", "木棚 避雨 挂灯 屋顶"),
             (Item::PavingBrick, "铺地砖", "铺装 道路 地砖"),
+            (Item::IrrigationBrick, "含管砖", "稻田 侧灌 砖路"),
             (Item::Limestone, "石灰岩", "矿料 煅烧 石灰"),
             (Item::NativeCopper, "自然铜", "矿料 矿脉 铜矿"),
             (Item::Quicklime, "生石灰", "煅烧"),

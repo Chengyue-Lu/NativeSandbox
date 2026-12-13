@@ -31,6 +31,8 @@ mod milling;
 mod mixed_farm;
 #[path = "survival_route/nutrition.rs"]
 mod nutrition;
+#[path = "survival_route/paddy.rs"]
+mod paddy;
 #[path = "survival_route/ration.rs"]
 mod ration;
 #[path = "survival_route/research_route.rs"]
@@ -70,9 +72,10 @@ impl Drop for Scratch {
 #[test]
 fn t1_a_charcoal_heater_restores_growth_only_inside_its_cold_field() {
     use engine_core::content::{
-        ADVANCED_WORKBENCH, DIRT, FIELD_HEATER_LAST, FIELD_HEATER_LIT, SPRING,
+        ADVANCED_WORKBENCH, DIRT, FIELD_HEATER_LAST, FIELD_HEATER_LIT, PAVING_BRICKS,
+        REFRACTORY_BRICKS, SPRING,
     };
-    let heater = BlockPosition([7, 1, 7]);
+    let heater = BlockPosition([7, 0, 7]);
     let table = BlockPosition([5, 1, 11]);
     let crop_inside = BlockPosition([9, 1, 9]);
     let crop_outside = BlockPosition([13, 1, 9]);
@@ -87,6 +90,16 @@ fn t1_a_charcoal_heater_restores_growth_only_inside_its_cold_field() {
         }
     }
     blocks[table.split().1.offset()] = ADVANCED_WORKBENCH;
+    for [dx, dz] in [[1, 0], [0, 1]] {
+        for step in 1..=3 {
+            let at = heater.checked_offset([dx * step, 0, dz * step]).unwrap();
+            blocks[at.split().1.offset()] = if step == 1 {
+                REFRACTORY_BRICKS
+            } else {
+                PAVING_BRICKS
+            };
+        }
+    }
     for soil in [crop_inside, crop_outside] {
         let water = soil.checked_offset([0, -1, -1]).unwrap();
         blocks[water.split().1.offset()] = SPRING;
@@ -169,6 +182,25 @@ fn t1_a_charcoal_heater_restores_growth_only_inside_its_cold_field() {
         Some(crop_inside)
     );
     assert!(mode.heater_status(heater, game.tick()).unwrap().1 > 0);
+    aim_from_lab_floor(&mut game, [9, 0, 7]);
+    action(
+        &mut game,
+        SurvivalAction::Mine(0),
+        "Block mined - move close to pick up",
+    );
+    advance(&mut game, 20);
+    let before = [crop_inside, crop_outside].map(|at| growth(&game, at));
+    advance(&mut game, 400);
+    let after = [crop_inside, crop_outside].map(|at| growth(&game, at));
+    assert!(((after[0] - before[0]) - (after[1] - before[1])).abs() < 0.01);
+    assert!(
+        game.survival()
+            .unwrap()
+            .heater_status(heater, game.tick())
+            .unwrap()
+            .1
+            > 0
+    );
 }
 
 #[test]

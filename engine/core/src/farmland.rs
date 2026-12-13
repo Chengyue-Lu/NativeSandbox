@@ -268,14 +268,23 @@ impl Farmland {
                     && exposed(world, Some(terrain), plot.position, &mut rain_pages)
             });
             let irrigated = self.sprinklers.contains(&plot.position);
-            let (target, interval) = if irrigated {
+            let natural_paddy = water.distance == Some(1)
+                && plot
+                    .position
+                    .checked_offset([0, 1, 0])
+                    .and_then(|crop| world.block(crop))
+                    .is_some_and(|crop| {
+                        matches!(crop, crate::content::RICE_CROP..=crate::content::RIPE_RICE)
+                    })
+                && crate::survival::has_adjacent_crop_water(world, plot.position);
+            let (target, interval) = if irrigated || natural_paddy {
                 (7, WET_STEP_TICKS)
             } else if rain {
                 (SURFACE_WATER_LIMIT, WET_STEP_TICKS)
             } else {
                 water.target()
             };
-            let can_dry = !irrigated && (rain || !water.uncertain);
+            let can_dry = !irrigated && !natural_paddy && (rain || !water.uncertain);
             let mut new_level = level;
             if level > target && can_dry {
                 plot.last_wet_sample = None;

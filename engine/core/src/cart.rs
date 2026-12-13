@@ -418,7 +418,7 @@ impl Carts {
             .cell()
             .checked_offset([0, -1, 0])
             .and_then(|at| world.block(at));
-        let speed = if floor == Some(crate::content::PAVING_BRICKS) {
+        let speed = if floor.is_some_and(crate::content::is_paved_road) {
             SPEED * crate::player::PAVING_SPEED
         } else {
             SPEED

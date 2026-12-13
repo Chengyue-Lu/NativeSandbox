@@ -26,6 +26,10 @@ impl HorizontalFacing {
         self.rotate([0, 0, -1])
     }
 
+    pub const fn opposite(self) -> Self {
+        Self::ALL[(self as usize + 2) % Self::ALL.len()]
+    }
+
     pub fn from_front(front: [i32; 3]) -> Option<Self> {
         Self::ALL.into_iter().find(|facing| facing.front() == front)
     }

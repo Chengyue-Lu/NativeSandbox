@@ -1563,6 +1563,7 @@ fn draw_stone_chart(
                     bright: graph::bright(routes, hover, n.id),
                     done: n.id.task().is_some_and(|task| progress.achieved(task)),
                     favorite: n.id.task().is_some_and(|task| progress.favorite(task)),
+                    label_min_scale: 0.0,
                 },
             );
         }
@@ -1953,7 +1954,8 @@ mod tests {
         assert!(visible(leather, T0Waterskin));
         assert!(visible(leather, SieveReady));
         let fire = completed(&[Tool, Workbench, FireStarter, Campfire]);
-        assert!(visible(fire, Water));
+        assert!(!visible(fire, Water));
+        assert!(visible(fire | completed(&[CookingRack]), Water));
         assert!(
             NODES
                 .iter()

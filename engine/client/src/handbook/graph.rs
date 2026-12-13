@@ -193,6 +193,7 @@ pub(super) struct CardState {
     pub bright: bool,
     pub done: bool,
     pub favorite: bool,
+    pub label_min_scale: f32,
 }
 
 pub(super) fn draw_card(
@@ -248,7 +249,9 @@ pub(super) fn draw_card(
     if !state.bright {
         frame.draw(canvas, area, [0.013, 0.021, 0.036, 0.66]);
     }
-    canvas.scale = layout.scale.min(w / 53.0);
+    canvas.scale = layout
+        .scale
+        .min((w / 53.0).max(state.label_min_scale * layout.scale));
     let [left, _, width, _] = layout.graph_area();
     let width_label = canvas.text_width(title);
     let lx = x + (w - width_label) * 0.5;

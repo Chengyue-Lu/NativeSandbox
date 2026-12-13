@@ -8228,35 +8228,53 @@ impl Survival {
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(parts[0]);
         }
-        if held.item == Item::PavingBrick {
-            use crate::content::{DIRT, GRASS, GRAVEL, PAVING_BRICKS, SAND};
+        let flat_ground = hit.face == [0, 1, 0]
+            && world.block(hit.block).is_some_and(|state| {
+                matches!(state, DIRT | GRASS | GRAVEL | SAND | STONE | COBBLESTONE)
+                    || (held.item != Item::PavingBrick && state == crate::content::PAVING_BRICKS)
+            });
+        if held.item == Item::PavingBrick && !flat_ground {
+            return Err("铺地砖需要平坦的裸露地面");
+        }
+        if flat_ground
+            && matches!(
+                held.item,
+                Item::PavingBrick | Item::IrrigationBrick | Item::FieldHeater
+            )
+        {
             let base = hit.block;
-            if hit.face != [0, 1, 0]
-                || !world.block(base).is_some_and(|state| {
-                    matches!(state, DIRT | GRASS | GRAVEL | SAND | STONE | COBBLESTONE)
-                })
-            {
-                return Err("铺地砖需要平坦的裸露地面");
-            }
             if !offset(base, 1)
                 .and_then(|at| world.block(at))
                 .is_some_and(|state| state == AIR)
             {
                 return Err("请先清空地面上方");
             }
+            let facing = crate::HorizontalFacing::facing_player(player.direction());
+            let state = held.item.block().expect("surface worksite")
+                + match held.item {
+                    Item::FieldHeater => facing as BlockState,
+                    Item::IrrigationBrick => facing.opposite() as BlockState,
+                    _ => 0,
+                };
             let edit = BlockEdit {
                 position: base,
-                state: PAVING_BRICKS,
+                state,
             };
             if !world.accepts_terrain_edit(edit) {
                 return Err("铺装超出建造范围");
             }
             self.rules.apply(world, changed, &[edit]);
-            if [[-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]]
-                .into_iter()
-                .any(|side| {
-                    base.checked_offset(side).and_then(|at| world.block(at)) == Some(PAVING_BRICKS)
-                })
+            if held.item == Item::FieldHeater {
+                self.field_heat.place(base);
+            }
+            if crate::content::is_paved_road(state)
+                && [[-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]]
+                    .into_iter()
+                    .any(|side| {
+                        base.checked_offset(side)
+                            .and_then(|at| world.block(at))
+                            .is_some_and(crate::content::is_paved_road)
+                    })
             {
                 self.stone_age_progress.first_paved_road.get_or_insert(base);
             }
@@ -8481,6 +8499,10 @@ impl Survival {
             } else {
                 WAYMARKER_NORTH
             }
+        } else if held.item == Item::IrrigationBrick {
+            crate::content::IRRIGATION_BRICK
+                + crate::HorizontalFacing::facing_player(player.direction()).opposite()
+                    as BlockState
         } else if matches!(
             held.item,
             Item::WoodenDamGate | Item::WoodenWaterJunction | Item::FieldHeater | Item::WaterMixer
@@ -9061,12 +9083,14 @@ impl Survival {
                 "Aim at empty farmland"
             });
         }
+        if line.crop == CropKind::Rice
+            && !self.irrigation.paddy_ready.contains(&block)
+            && !has_adjacent_crop_water(world, block)
+        {
+            return Err("Rice needs farmland beside water or a supplied irrigation brick");
+        }
         if line.crop.requires_adjacent_water() && !has_adjacent_crop_water(world, block) {
-            return Err(if line.crop == CropKind::Rice {
-                "Rice needs farmland beside water"
-            } else {
-                "Sugar cane needs soil beside water"
-            });
+            return Err("Sugar cane needs soil beside water");
         }
         let crop = Crop::new(position, line, tick);
         let edit = BlockEdit {
@@ -9983,6 +10007,9 @@ impl Survival {
                 tree_requests,
                 (next_tick / 20) as usize,
             );
+            if delivery.watered_paddy {
+                self.stone_age_progress.record_farming(FarmingTask::Paddy);
+            }
             if !delivery.mill_water.is_empty() {
                 for work in &mut self.bench_work {
                     if let Some(at) = work.position
@@ -10237,6 +10264,10 @@ impl Survival {
                 } else {
                     0
                 }
+            } else if kind == CropKind::Rice
+                && soil.is_some_and(|soil| has_adjacent_crop_water(world, soil))
+            {
+                7
             } else {
                 soil_moisture
             };
@@ -10650,6 +10681,9 @@ pub(crate) fn has_adjacent_crop_water(world: &World<DenseSection>, soil: BlockPo
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     if let Some(item) = match state {
         crate::content::PAVING_BRICKS => Some(Item::PavingBrick),
+        state if crate::content::irrigation_brick_facing(state).is_some() => {
+            Some(Item::IrrigationBrick)
+        }
         crate::content::LIMESTONE => Some(Item::Limestone),
         crate::content::NATIVE_COPPER_ORE => Some(Item::NativeCopper),
         crate::content::MORTARED_BRICKS => Some(Item::MortaredBricks),
@@ -10805,6 +10839,9 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         }
         crate::content::WOODEN_SPRINKLER..=crate::content::WOODEN_SPRINKLER_WEST => {
             Item::WoodenSprinkler
+        }
+        crate::content::IRRIGATION_BRICK..=crate::content::IRRIGATION_BRICK_WEST => {
+            Item::IrrigationBrick
         }
         HOPPER => Item::Hopper,
         SPRING => return Err("Water requires a container"),
@@ -11085,7 +11122,9 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "crop.rs",
             parts,
             match crop {
-                CropKind::Rice => "在同层紧邻水格的耕地播种。整收成熟水稻时，每株另得一份长秆。",
+                CropKind::Rice => {
+                    "在同层贴水或有含管砖侧灌的耕地播种。湿度为 0 时暂停，复水续长。满湿约 300 秒，整收每株另得一份长秆。"
+                }
                 CropKind::Cotton => "播棉籽，成熟后收棉铃。分离棉铃可得同品系的棉籽和棉絮。",
                 CropKind::SugarCane => {
                     "手持甘蔗，在同层紧邻水格的土、沙或耕地播种。收割后根可再生。"
@@ -13283,10 +13322,16 @@ mod tests {
         let state = (mode.crops[0].age, mode.crops[0].growth_fraction);
         assert!(mode.crops[0].harvest.is_none());
         world
-            .apply(&[BlockEdit {
-                position: channel,
-                state: AIR,
-            }])
+            .apply(&[
+                BlockEdit {
+                    position: channel,
+                    state: AIR,
+                },
+                BlockEdit {
+                    position: soil,
+                    state: farmland_state(0, false),
+                },
+            ])
             .unwrap();
         let dry_until = 5980 + WORLD_DAY_TICKS / 2;
         for tick in 5980..dry_until {
