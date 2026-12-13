@@ -269,16 +269,17 @@ fn mixed_pen_pools_identical_feed_and_water_without_cross_feeding() {
     }
 
     advance(&mut game, 1_200);
-    assert_eq!(stocks(&game), ([0, 7, 18, 0], [0, 2]));
+    assert_eq!(stocks(&game), ([0, 7, 18, 0], [0, 3]));
     assert_eq!(pig_age(&game), 1_200);
     assert_eq!(
         game.world().block(BlockPosition(nest)),
         Some(CHICKEN_NEST_WITH_EGG)
     );
     advance(&mut game, 1_200);
-    // With too little water the remaining stocks are still eaten/drunk independently.
     assert_eq!(stocks(&game), ([0, 5, 17, 0], [0, 0]));
     assert_eq!(pig_age(&game), 1_200);
+    advance(&mut game, 1_200);
+    assert_eq!(stocks(&game), ([0, 5, 17, 0], [0, 0]));
 
     give(&mut game, Item::Wheat, 2);
     use_item(
@@ -289,7 +290,7 @@ fn mixed_pen_pools_identical_feed_and_water_without_cross_feeding() {
     );
     assert_eq!(count(&game, Item::Wheat), 2);
     use_item(&mut game, feeders[0], Some(Item::Wheat), "已向食槽加料");
-    assert_eq!(stocks(&game).0, [20, 5, 17, 0]);
+    assert_eq!(stocks(&game).0, [30, 5, 17, 0]);
 }
 
 #[test]
@@ -333,7 +334,7 @@ fn paid_husbandry_stocks_one_manure_tray_and_composts_after_reopen() {
             .trough_view(BlockPosition(feed))
             .unwrap()
             .points(),
-        96
+        156
     );
 
     use_item(&mut game, trays[0], None, "已收取圈肥");
@@ -629,7 +630,7 @@ fn grain_seeds_are_selected_by_hand_and_each_full_ration_fills_twenty_points() {
     action(
         &mut game,
         SurvivalAction::Load(10),
-        "可放干草捆、谷物、麦稻种子或根菜",
+        "可放草料、谷物、麦稻种子或根菜",
     );
     action(&mut game, SurvivalAction::Load(9), "已向食槽加料");
     assert_eq!(points(&game, grain), 20);
@@ -643,16 +644,21 @@ fn grain_seeds_are_selected_by_hand_and_each_full_ration_fills_twenty_points() {
         Some(Stack::seeds(rice, 3))
     );
     assert_eq!(count(&game, Item::Seeds), 7);
-    give(&mut game, Item::Wheat, 4);
-    for _ in 0..3 {
+    give(&mut game, Item::Wheat, 7);
+    for _ in 0..6 {
         use_item(&mut game, grain, Some(Item::Wheat), "已向食槽加料");
     }
-    assert_eq!(points(&game, grain), 80);
-    use_item(&mut game, grain, Some(Item::Wheat), "食槽剩余空间不足半份");
+    assert_eq!(points(&game, grain), 200);
+    use_item(
+        &mut game,
+        grain,
+        Some(Item::Wheat),
+        "食槽剩余空间不足这份饲料的一半",
+    );
     assert_eq!(count(&game, Item::Wheat), 1);
     give(&mut game, Item::Carrot, 1);
     use_item(&mut game, mash, Some(Item::Carrot), "已向食槽加料");
-    assert_eq!(points(&game, mash), 20);
+    assert_eq!(points(&game, mash), 30);
 }
 
 #[test]

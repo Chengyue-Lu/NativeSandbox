@@ -139,6 +139,19 @@ fn entity_vertex(
     return Fragment(view.projection_view * vec4<f32>(world, 1.0), light, uv, layers[select(2u, face, face < 4u)], vec2(1.0, 0.0), world, 1.0);
 }
 
+fn container_turn(point: vec2<f32>, facing: u32) -> vec2<f32> {
+    switch facing {
+        case 1u: { return vec2<f32>(-point.y, point.x); }
+        case 2u: { return -point; }
+        case 3u: { return vec2<f32>(point.y, -point.x); }
+        default: { return point; }
+    }
+}
+
+fn container_light(levels: vec2<u32>, face: u32) -> vec2<f32> {
+    return unpack_light(levels[face / 4u] >> (8u * (face % 4u)));
+}
+
 @vertex
 fn bin_vertex(
     @location(0) position: vec3<f32>,
@@ -149,8 +162,14 @@ fn bin_vertex(
     @location(5) origin: vec3<f32>,
     @location(6) progress: vec2<f32>,
     @location(7) facing: u32,
-    @location(8) light_levels: u32,
+    @location(8) light_levels: vec2<u32>,
 ) -> Fragment {
+    let face_normals = array(
+        vec3(1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0),
+        vec3(0.0, 1.0, 0.0), vec3(0.0, -1.0, 0.0),
+        vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, -1.0),
+    );
+    var normal = face_normals[flags & 7u];
     var point = position;
     if (flags & 1048576u) != 0u {
         let t = mix(progress.x, progress.y, view.lighting.w);
@@ -161,23 +180,24 @@ fn bin_vertex(
         let s = sin(angle);
         point.y = 0.625 + c * arm.x - s * arm.y;
         point.z = 0.9375 + s * arm.x + c * arm.y;
+        normal = vec3(normal.x, c * normal.y - s * normal.z, s * normal.y + c * normal.z);
     }
     if (flags & 2097152u) != 0u {
         let t = mix(progress.x, progress.y, view.lighting.w);
         point.z += 0.48 * t * t * (3.0 - 2.0 * t);
     }
-    let offset = point.xz - vec2<f32>(0.5);
-    var rotated = offset;
-    switch facing {
-        case 1u: { rotated = vec2<f32>(-offset.y, offset.x); }
-        case 2u: { rotated = -offset; }
-        case 3u: { rotated = vec2<f32>(offset.y, -offset.x); }
-        default: {}
-    }
+    let rotated = container_turn(point.xz - vec2<f32>(0.5), facing);
     point.x = rotated.x + 0.5;
     point.z = rotated.y + 0.5;
+    let normal_xz = container_turn(normal.xz, facing);
+    let weight = abs(vec3(normal_xz.x, normal.y, normal_xz.y));
+    let illumination = (
+        weight.x * container_light(light_levels, select(1u, 0u, normal_xz.x >= 0.0))
+        + weight.y * container_light(light_levels, select(3u, 2u, normal.y >= 0.0))
+        + weight.z * container_light(light_levels, select(5u, 4u, normal_xz.y >= 0.0))
+    ) / (weight.x + weight.y + weight.z);
     let world = origin + point;
-    return Fragment(view.projection_view * vec4<f32>(world, 1.0), light, uv, layer, unpack_light(light_levels), world, 1.0);
+    return Fragment(view.projection_view * vec4<f32>(world, 1.0), light, uv, layer, illumination, world, 1.0);
 }
 
 fn tile_pixel(uv: vec2<f32>, tile: u32) -> vec4<f32> {

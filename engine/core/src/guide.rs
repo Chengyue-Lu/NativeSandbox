@@ -931,19 +931,8 @@ mod tests {
                                 }
                             }
                         }
-                        if result.items[0] == Item::Bowl {
-                            assert!(craft.select_other_vessel(station));
-                        }
                         if matches!(station, CraftingStation::TimberMachine(_)) {
-                            for _ in 0..crate::farmstead::timber::TimberOrder::ALL.len() - 1 {
-                                if craft
-                                    .result(station)
-                                    .is_some_and(|stack| stack.item == result.items[0])
-                                {
-                                    break;
-                                }
-                                assert!(craft.select_other_vessel(station));
-                            }
+                            assert!(craft.select_timber_order(station, result.items[0]));
                         }
                         let live = craft
                             .result(station)

@@ -267,6 +267,7 @@ pub enum InventorySlot {
 pub enum SlotAction {
     Click(InventorySlot, bool),
     FillRecipe(usize),
+    SelectTimber(Item),
     CancelOrder,
     Quick(InventorySlot),
     Collect(Stack),
@@ -313,8 +314,6 @@ pub struct CraftingInventory {
     offhand: Option<Stack>,
     #[serde(default, skip_serializing_if = "is_false")]
     stone_age: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    carve_bowl: bool,
     #[serde(default, skip_serializing_if = "TimberOrder::is_default")]
     timber_order: TimberOrder,
     #[serde(skip)]
@@ -537,7 +536,6 @@ impl BenchWork {
         };
         let mut inputs = CraftingInventory::default();
         inputs.begin_stone_age();
-        inputs.carve_bowl = crafting.carve_bowl;
         inputs.timber_order = crafting.timber_order;
         inputs.grid = std::mem::take(&mut crafting.grid);
         let timber_machine = matches!(station, CraftingStation::TimberMachine(_));
@@ -2005,7 +2003,7 @@ const T0_PATTERNS: &[GridRecipe] = &[
     .advanced(),
     sample(&[b"#%"], Item::AcaciaLog, Item::StrippedAcaciaLog, 1),
     sample(&[b"#!"], Item::StrippedLog, Item::Cup, 2),
-    sample(&[b"#!"], Item::Lumber, Item::Cup, 1),
+    sample(&[b"#!"], Item::Lumber, Item::Bowl, 1),
     sample(&[b"#p"], Item::WetAdobe, Item::KilnCore, 1),
     sample(&[b"|&", b" |"], Item::Stick, Item::FireDrill, 1),
     sample(&[b"|||", b" & "], Item::Stick, Item::CookingRack, 1),
@@ -2250,17 +2248,6 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             entry.note = "石头和圆石可以混用。石凿保留并耗一点耐久。";
         }
         entries.push(entry);
-        if stone_age && rule.output.item == Item::Cup {
-            let mut bowl = guide::grid_entry(
-                "Crafting",
-                grid,
-                Stack::new(Item::Bowl, rule.output.count),
-                None,
-                duration,
-            );
-            bowl.note = "下单前，右键产物格切换杯子或碗。";
-            entries.push(bowl);
-        }
     }
     if stone_age {
         for rule in T0_SHAPELESS {
@@ -2534,7 +2521,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                         bark.count,
                     ));
                 }
-                entry.note = "投入整段原木，右键产物格切换木材、木棍或木渠。断力时保留进度。";
+                entry.note = "投入整段原木，点击要加工的木材、木棍或木渠。断力时保留进度。";
                 entries.push(entry);
             }
         }
@@ -2710,19 +2697,18 @@ impl CraftingInventory {
         !self.stone_age && self.is_empty()
     }
 
-    pub(crate) fn select_other_vessel(&mut self, station: CraftingStation) -> bool {
-        if matches!(station, CraftingStation::TimberMachine(_)) && self.timber_product().is_some() {
-            self.timber_order = self.timber_order.next();
-            return true;
-        }
-        if self
-            .result(station)
-            .is_some_and(|stack| matches!(stack.item, Item::Cup | Item::Bowl))
+    pub(crate) fn select_timber_order(&mut self, station: CraftingStation, item: Item) -> bool {
+        if matches!(station, CraftingStation::TimberMachine(_))
+            && let Some(order) = TimberOrder::for_product(item)
         {
-            self.carve_bowl = !self.carve_bowl;
+            self.timber_order = order;
             return true;
         }
         false
+    }
+
+    pub fn timber_output(&self) -> Item {
+        self.timber_order.output_item()
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -2921,13 +2907,7 @@ impl CraftingInventory {
                         })
                     })
             })
-            .map(|recipe| {
-                if self.stone_age && self.carve_bowl && recipe.output.item == Item::Cup {
-                    Stack::new(Item::Bowl, recipe.output.count)
-                } else {
-                    recipe.output
-                }
-            });
+            .map(|recipe| recipe.output);
         if !self.stone_age {
             return shaped;
         }
@@ -3218,7 +3198,6 @@ impl CraftingInventory {
         let mut trial = self.clone();
         let mut next_bag = bag.clone();
         trial.grid.fill(None);
-        trial.carve_bowl = output.items == [Item::Bowl];
         if matches!(station, CraftingStation::TimberMachine(_))
             && let [item] = output.items.as_slice()
             && let Some(order) = TimberOrder::for_product(*item)
@@ -3332,6 +3311,11 @@ impl CraftingInventory {
         };
         match action {
             SlotAction::FillRecipe(recipe) => self.fill_recipe(bag, station, recipe)?,
+            SlotAction::SelectTimber(item) => {
+                if !self.select_timber_order(station, item) {
+                    return Err("此工位没有该木料加工方式");
+                }
+            }
             SlotAction::Click(InventorySlot::Result, _) => {
                 let result = self
                     .result(station)
@@ -4214,26 +4198,29 @@ mod tests {
     }
 
     #[test]
-    fn grouped_bowl_transfer_uses_an_available_material_variant() {
+    fn cup_and_bowl_transfer_use_their_own_stock() {
         let station = CraftingStation::Player;
-        let mut craft = CraftingInventory::default();
-        craft.begin_stone_age();
-        let recipe = guide_entries(true)
-            .into_iter()
-            .filter(|rule| rule.gets(Item::Bowl))
-            .find_map(|rule| rule.transfer_for(station))
-            .unwrap();
-        let mut bag = Inventory::default();
-        assert_eq!(bag.deposit(Stack::new(Item::StrippedBirchLog, 1)), 0);
-        assert_eq!(bag.deposit(Stack::new(Item::StoneKnife, 1)), 0);
-        craft
-            .apply(&mut bag, None, station, SlotAction::FillRecipe(recipe))
-            .unwrap();
-        assert_eq!(craft.result(station), Some(Stack::new(Item::Bowl, 2)));
-        assert_eq!(
-            craft.grid()[0].map(|stack| stack.item),
-            Some(Item::StrippedBirchLog)
-        );
+        let recipes = guide_entries(true);
+        for (stock, item, count) in [
+            (Item::StrippedBirchLog, Item::Cup, 2),
+            (Item::Lumber, Item::Bowl, 1),
+        ] {
+            let mut craft = CraftingInventory::default();
+            craft.begin_stone_age();
+            let recipe = recipes
+                .iter()
+                .filter(|rule| rule.gets(item))
+                .find_map(|rule| rule.transfer_for(station))
+                .unwrap();
+            let mut bag = Inventory::default();
+            assert_eq!(bag.deposit(Stack::new(stock, 1)), 0);
+            assert_eq!(bag.deposit(Stack::new(Item::StoneKnife, 1)), 0);
+            craft
+                .apply(&mut bag, None, station, SlotAction::FillRecipe(recipe))
+                .unwrap();
+            assert_eq!(craft.result(station), Some(Stack::new(item, count)));
+            assert_eq!(craft.grid()[0].map(|stack| stack.item), Some(stock));
+        }
     }
 
     #[test]
@@ -4371,25 +4358,26 @@ mod tests {
     }
 
     #[test]
-    fn stone_age_carves_the_selected_vessel_without_consuming_the_knife() {
+    fn stone_age_carves_distinct_vessels_without_consuming_the_knife() {
         let at = BlockPosition([1, 1, 1]);
-        let mut grid = CraftingInventory::default();
-        grid.begin_stone_age();
-        grid.grid[0] = Some(Stack::new(Item::StrippedBirchLog, 1));
-        grid.grid[1] = Some(Stack::new(Item::StoneKnife, 1));
-        assert_eq!(
-            grid.result(CraftingStation::Table(at)),
-            Some(Stack::new(Item::Cup, 2))
-        );
-        assert!(grid.select_other_vessel(CraftingStation::Table(at)));
-        let mut work = BenchWork::submit(at, &mut grid, true).unwrap();
-        for _ in 0..80 {
-            work.tick();
+        for (stock, expected) in [
+            (Item::StrippedBirchLog, Stack::new(Item::Cup, 2)),
+            (Item::Lumber, Stack::new(Item::Bowl, 1)),
+        ] {
+            let mut grid = CraftingInventory::default();
+            grid.begin_stone_age();
+            grid.grid[0] = Some(Stack::new(stock, 1));
+            grid.grid[1] = Some(Stack::new(Item::StoneKnife, 1));
+            assert_eq!(grid.result(CraftingStation::Table(at)), Some(expected));
+            let mut work = BenchWork::submit(at, &mut grid, true).unwrap();
+            for _ in 0..80 {
+                work.tick();
+            }
+            assert_eq!(work.output, Some(expected));
+            let remaining: Vec<_> = work.cancel().collect();
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].remaining_durability(), Some(31));
         }
-        assert_eq!(work.output, Some(Stack::new(Item::Bowl, 2)));
-        let remaining: Vec<_> = work.cancel().collect();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].remaining_durability(), Some(31));
     }
 
     #[test]

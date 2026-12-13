@@ -692,7 +692,16 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             maximum: u32::from(crate::husbandry::MANURE_CAPACITY),
         });
         if expanded {
-            view.text("在闭合圈舍内按实际供养累积，空手右键收取。");
+            if portions < crate::husbandry::MANURE_CAPACITY
+                && let Some(mode) = mode
+            {
+                view.details.push(InspectionDetail::Ratio {
+                    label: "下一份积肥",
+                    current: u32::from(mode.manure_pending_at(at)),
+                    maximum: u32::from(crate::husbandry::ANIMAL_MINUTES_PER_MANURE),
+                });
+            }
+            view.text("闭圈且食水充足时，每只家畜每分钟积一点。积好后空手右键收取。");
         }
         return Some(view);
     }
@@ -731,7 +740,7 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         let water = content::is_water_trough(state);
         view.details.push(InspectionDetail::Ratio {
             label: stock.map_or(
-                if water { "水量" } else { "口粮份数" },
+                if water { "水量" } else { "饲料点数" },
                 crate::TroughContents::label,
             ),
             current: stock.map_or(0, |stock| u32::from(stock.points())),
@@ -740,7 +749,7 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
                     if water {
                         u32::from(crate::TroughContents::Water(0).capacity())
                     } else {
-                        4
+                        u32::from(crate::husbandry::FEED_TROUGH_CAPACITY)
                     }
                 },
                 |stock| u32::from(stock.capacity()),

@@ -1121,6 +1121,16 @@ impl PackLayout {
             .chain((!container).then_some(InventorySlot::Result))
     }
 
+    fn timber_mode_rect(&self, index: usize) -> [f32; 4] {
+        let s = self.scale;
+        [
+            self.left + (111 + index * 59) as f32 * s,
+            self.top + 106.0 * s,
+            55.0 * s,
+            20.0 * s,
+        ]
+    }
+
     fn kiln_cancel_rect(&self) -> [f32; 4] {
         [
             self.left + 200.0 * self.scale,
@@ -1199,6 +1209,24 @@ pub fn cart_load_hit(
             PackLayout::new([size.0 as f32, size.1 as f32], station).cart_load_rect(),
             cursor,
         )
+}
+
+const TIMBER_MODES: [(Item, &str); 3] = [
+    (Item::Lumber, "木材"),
+    (Item::Stick, "木棍"),
+    (Item::WoodenFlume, "木渠"),
+];
+
+pub fn timber_mode_at(
+    size: (u32, u32),
+    station: CraftingStation,
+    cursor: PhysicalPosition<f64>,
+) -> Option<Item> {
+    let layout = PackLayout::new([size.0 as f32, size.1 as f32], station);
+    TIMBER_MODES
+        .iter()
+        .enumerate()
+        .find_map(|(i, &(item, _))| inside(layout.timber_mode_rect(i), cursor).then_some(item))
 }
 
 pub fn pack_slot_at(
@@ -4770,16 +4798,21 @@ impl Canvas {
             let count = result.map_or(0, |stack| stack.count);
             let caption = format!("{count} in {seconds:.0}s   Shift: ×{batches}");
             self.text(order_x, baseline, &caption, text_color);
-            if let Some(stack) = result
-                && matches!(stack.item, Item::Cup | Item::Bowl)
-            {
-                self.text(order_x, baseline + 12.0 * s, "RMB: cup / bowl", text_color);
-            } else if matches!(station, CraftingStation::TimberMachine(_)) {
-                self.text(
-                    order_x,
-                    baseline + 12.0 * s,
-                    "右键产物　切换木料",
-                    text_color,
+        }
+        if matches!(station, CraftingStation::TimberMachine(_)) && bench.is_none() {
+            for (index, (item, label)) in TIMBER_MODES.into_iter().enumerate() {
+                let rect = layout.timber_mode_rect(index);
+                let appearance = UiButton {
+                    hovered: cursor.is_some_and(|point| inside(rect, point)),
+                    selected: item == work.timber_output(),
+                    ..UiButton::default()
+                };
+                let down = self.button_surface(rect, appearance);
+                self.aligned_label(
+                    self.button_face(rect, down),
+                    label,
+                    true,
+                    appearance.label(),
                 );
             }
         }

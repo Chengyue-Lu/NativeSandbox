@@ -783,6 +783,7 @@ enum InventoryOverlay {
     KilnGuide,
     CancelKiln,
     LoadCart,
+    TimberMode(Item),
     Lookup,
     Catalog,
 }
@@ -3152,6 +3153,15 @@ impl App {
         station: CraftingStation,
         cursor: PhysicalPosition<f64>,
     ) -> Option<InventoryOverlay> {
+        if matches!(station, CraftingStation::TimberMachine(_))
+            && self
+                .game
+                .survival()
+                .is_some_and(|mode| mode.craft_order(station).is_none())
+            && let Some(item) = hud::timber_mode_at(size, station, cursor)
+        {
+            return Some(InventoryOverlay::TimberMode(item));
+        }
         if hud::cart_load_hit(size, station, cursor) {
             return Some(InventoryOverlay::LoadCart);
         }
@@ -3197,6 +3207,16 @@ impl App {
     ) {
         let origin = press.origin;
         match overlay {
+            InventoryOverlay::TimberMode(item) => {
+                if !right {
+                    self.pack_press = None;
+                    self.button_sound();
+                    self.input.push(Action::Survival(SurvivalAction::Inventory {
+                        station,
+                        action: SlotAction::SelectTimber(item),
+                    }));
+                }
+            }
             InventoryOverlay::LoadCart => {
                 if !right && let CraftingStation::WoodenCart(id) = station {
                     self.pack_press = None;
@@ -3957,7 +3977,7 @@ impl App {
             self.input.mine_held = false;
             self.input.mine_tapped = false;
             self.mining = None;
-            let drinking = stack.is_drink();
+            let drinking = stack.is_sipped();
             let gesture = if drinking {
                 Gesture::Drink
             } else {

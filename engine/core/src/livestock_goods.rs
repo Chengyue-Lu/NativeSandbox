@@ -54,6 +54,10 @@ impl ManureTrays {
         self.minutes(at) / ANIMAL_MINUTES_PER_MANURE
     }
 
+    pub(crate) fn pending_minutes(&self, at: BlockPosition) -> u16 {
+        self.minutes(at) % ANIMAL_MINUTES_PER_MANURE
+    }
+
     pub(crate) fn portions_ready(&self) -> impl Iterator<Item = BlockPosition> + '_ {
         self.0
             .iter()

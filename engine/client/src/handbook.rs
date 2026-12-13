@@ -1154,7 +1154,23 @@ fn item_links(task: Task) -> &'static [Item] {
             Item::DryPot,
             Item::CeramicJar,
             Item::CeramicPot,
-            Item::Charcoal,
+        ],
+        JarWater => &[Item::CeramicJar, Item::Cup, Item::BoiledWaterCup],
+        PotBoil => &[
+            Item::CeramicPot,
+            Item::CookingRack,
+            Item::WaterCup,
+            Item::BoiledWaterCup,
+            Item::Waterskin,
+        ],
+        PotMeal => &[
+            Item::CeramicPot,
+            Item::Bowl,
+            Item::Wheat,
+            Item::Porridge,
+            Item::RicePorridge,
+            Item::SoyPorridge,
+            Item::FishStew,
         ],
         Charcoal => &[Item::Log, Item::DryGrass, Item::FireDrill, Item::Charcoal],
         Refractory => &[
@@ -2040,8 +2056,8 @@ mod tests {
             .collect();
         let routes = stone_routes(StoneAge);
         let links = |from: Task, to: Task| routes.iter().any(|r| r.from == from && r.to == to);
-        assert_eq!(nodes.len(), 38);
-        assert_eq!(routes.len(), 41);
+        assert_eq!(nodes.len(), 41);
+        assert_eq!(routes.len(), 44);
         assert!(links(CookingRack, Water));
         assert!(links(ScreenSand, KilnParts));
         assert!(links(ScreenClay, WareMade));

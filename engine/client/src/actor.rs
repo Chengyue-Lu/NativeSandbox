@@ -125,12 +125,12 @@ fn ease(t: f32) -> f32 {
 
 impl Grip {
     fn update(&mut self, item: Option<HeldItem>, now: Instant, snap: bool) {
-        // Returning a wooden cup changes its contents, not the object in the hand.
-        let emptied = item.is_some_and(|held| held.item == Item::Cup)
-            && self.item.is_some_and(|held| {
-                held.item.category() == engine_core::content::ItemCategory::Drink
-            })
-            && self.gesture(now).drink > 0.0;
+        // Sipping empties the same vessel already raised in the hand.
+        let emptied = self.item.zip(item).is_some_and(|(old, new)| {
+            (new.item == Item::Cup
+                && old.item.category() == engine_core::content::ItemCategory::Drink)
+                || (new.item == Item::Bowl && old.item.is_sipped_from_bowl())
+        }) && self.gesture(now).drink > 0.0;
         let jar_changed = self.item.zip(item).is_some_and(|(old, new)| {
             old.item == Item::CeramicJar && new.item == old.item && old.jar_filled != new.jar_filled
         });
@@ -559,8 +559,8 @@ impl Animation {
                         drink,
                         tip,
                     );
-                    (shoulder, elbow) =
-                        eating_joints(shoulder, elbow, grip.w_axis.truncate(), side, drink);
+                    let wrist = drinking_wrist(item, grip, size, side, drink);
+                    (shoulder, elbow) = eating_joints(shoulder, elbow, wrist, side, drink);
                 } else if sprite && eat > 0.0 {
                     grip = food_at_mouth(grip, side, size, eat, bite);
                     (shoulder, elbow) =
@@ -675,14 +675,26 @@ fn drink_at_mouth(
 ) -> Mat4 {
     let (_, rotation, anchor) = rest.to_scale_rotation_translation();
     let bag = item.item.is_waterskin();
+    let bowl = item.item == Item::Bowl || item.item.is_sipped_from_bowl();
     let direction = -mouth.z.signum();
-    let pitch = direction * (0.12 + tip * if bag { 0.40 } else { 0.68 });
+    let tilt = if bag {
+        0.40
+    } else if bowl {
+        0.53
+    } else {
+        0.68
+    };
+    let pitch = direction * (0.12 + tip * tilt);
     let raised = Quat::from_rotation_z(if bag { 0.25 + side * 0.44 } else { side * 0.15 })
         * Quat::from_rotation_x(pitch)
         * Quat::from_rotation_y(side * 0.12);
     // Both waterskin sprites put the spout at pixel (11, 2) of a 16x16 tile.
     let rim = if bag {
         Vec3::new(0.255, 1.0075, 0.0)
+    } else if bowl {
+        // Use the near edge of the actual rim, which is lower and wider than a cup.
+        Quat::from_rotation_y(HELD_VESSEL_TURN)
+            * held_bowl_point([0.5, 5.0 / 16.0, 0.5 + direction * 5.5 / 16.0])
     } else {
         Vec3::Y
     } * size;
@@ -690,6 +702,16 @@ fn drink_at_mouth(
         rotation.slerp(raised, lift),
         anchor.lerp(mouth - raised * rim, lift),
     )
+}
+
+fn drinking_wrist(item: HeldItem, grip: Mat4, size: f32, side: f32, lift: f32) -> Vec3 {
+    if item.item == Item::Bowl || item.item.is_sipped_from_bowl() {
+        // A wide bowl rests on the outer palm below its rim as it tips.
+        let support = Quat::from_rotation_y(HELD_VESSEL_TURN) * Vec3::new(side * 0.53, -0.46, 0.57);
+        grip.transform_point3(support * (size * lift))
+    } else {
+        grip.w_axis.truncate()
+    }
 }
 
 fn eating_joints(shoulder: Mat4, elbow: Mat4, grip: Vec3, side: f32, eat: f32) -> (Mat4, Mat4) {
@@ -1379,7 +1401,11 @@ fn avatar(
                 .w_axis
                 .truncate()
                 .lerp(pivot + Vec3::new(side * 0.21, -0.16, 0.26), pose.drink);
-            let (upper, forearm) = reach_joints(local, elbow, pivot, pole, grip.w_axis.truncate());
+            let wrist = item.map_or_else(
+                || grip.w_axis.truncate(),
+                |worn| drinking_wrist(worn, grip, 0.20, side, pose.drink),
+            );
+            let (upper, forearm) = reach_joints(local, elbow, pivot, pole, wrist);
             arm_parts(
                 &mut faces,
                 hand,
@@ -1627,11 +1653,14 @@ fn wooden_cup_faces(faces: &mut Vec<Face>, joint: Mat4, item: Item, size: f32) {
     });
 }
 
+const HELD_VESSEL_TURN: f32 = 0.45;
+
+fn held_bowl_point([x, y, z]: [f32; 3]) -> Vec3 {
+    Vec3::new((x - 0.5) * 1.55, y * 1.7 - 0.10, (z - 0.5) * 1.55 + 0.48)
+}
+
 fn wooden_bowl_faces(faces: &mut Vec<Face>, joint: Mat4, surface: Option<u32>, size: f32) {
-    let joint = joint * Mat4::from_translation(Vec3::new(0.0, -0.10, 0.48) * size);
-    let point = |[x, y, z]: [f32; 3]| {
-        joint.transform_point3(Vec3::new((x - 0.5) * 1.55, y * 1.7, (z - 0.5) * 1.55) * size)
-    };
+    let point = |position| joint.transform_point3(held_bowl_point(position) * size);
     vessel_faces(
         faces,
         crate::mesh::wooden_bowl_model(),
@@ -1653,7 +1682,7 @@ fn wooden_bowl_faces(faces: &mut Vec<Face>, joint: Mat4, surface: Option<u32>, s
 }
 
 fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
-    let joint = grip * Mat4::from_rotation_y(0.45);
+    let joint = grip * Mat4::from_rotation_y(HELD_VESSEL_TURN);
     if held.item == Item::CeramicJar {
         vessel_faces(
             faces,

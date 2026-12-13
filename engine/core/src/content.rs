@@ -2152,6 +2152,18 @@ impl Item {
                 | Self::StoneKnife
         )
     }
+    pub fn is_sipped_from_bowl(self) -> bool {
+        matches!(
+            self,
+            Self::Porridge
+                | Self::SoyPorridge
+                | Self::RicePorridge
+                | Self::FishStew
+                | Self::VegetableMushroomSoup
+                | Self::FishVegetableSoup
+        )
+    }
+
     pub fn is_food(self) -> bool {
         crate::nutrition::profile(self).is_some()
     }
@@ -3722,6 +3734,10 @@ impl Stack {
 
     pub fn is_drink(self) -> bool {
         self.consumed_item().category() == ItemCategory::Drink
+    }
+
+    pub fn is_sipped(self) -> bool {
+        self.is_drink() || self.item.is_sipped_from_bowl()
     }
 
     pub(crate) fn consumed_item(self) -> Item {

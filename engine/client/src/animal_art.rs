@@ -159,6 +159,18 @@ impl AnimalPart {
     }
 }
 
+pub(crate) fn project_skin(texture: &str) -> Option<&'static [u8]> {
+    match texture {
+        "assets/minecraft/textures/entity/sheep/sheep_wool.png" => {
+            Some(visual_bytes!("textures/wildlife/sheep_wool.png"))
+        }
+        "assets/minecraft/textures/entity/sheep/sheep_wool_baby.png" => {
+            Some(visual_bytes!("textures/wildlife/sheep_wool_baby.png"))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn fallback_tiles() -> &'static [u8] {
     use std::sync::OnceLock;
 
@@ -197,6 +209,7 @@ pub(crate) fn fallback_tiles() -> &'static [u8] {
                 }
             }
         }
+        crate::resource_pack::bake_project_animals(&mut pixels);
         pixels
     })
 }

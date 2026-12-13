@@ -1414,7 +1414,15 @@ mod tests {
         assert_eq!(farm.tank(tank).unwrap().amount, TANK_CAPACITY - 2);
 
         let drank = 3;
-        troughs.consume(&BTreeSet::from([trough]), [drank, 0, 0]);
+        let feeder = trough.checked_offset([1, 0, 0]).unwrap();
+        troughs.set(
+            feeder,
+            Some(TroughContents::Feed {
+                family: crate::FeedFamily::Hay,
+                points: drank,
+            }),
+        );
+        troughs.consume(&BTreeSet::from([trough, feeder]), [drank, 0, 0]);
         world
             .apply(&[BlockEdit {
                 position: west_valve,

@@ -498,7 +498,8 @@ pub enum CampRackDisplay {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CampCompletion {
-    Water,
+    CupWater,
+    PotWater,
     Food,
     Reduction,
     Curds,
@@ -870,7 +871,7 @@ impl Campfire {
                 cook.ready = true;
                 cook.food_batch = None;
                 return Some(if cook.input == Item::WaterCup {
-                    CampCompletion::Water
+                    CampCompletion::CupWater
                 } else {
                     CampCompletion::Food
                 });
@@ -914,7 +915,7 @@ impl Campfire {
                 pot.serving = serving;
                 pot.elapsed = 0;
                 return Some(if serving.is_none() {
-                    CampCompletion::Water
+                    CampCompletion::PotWater
                 } else {
                     CampCompletion::Food
                 });
@@ -2150,7 +2151,7 @@ mod tests {
         for _ in 0..CUP_BOIL_SECONDS - 1 {
             assert_eq!(fire.tick_second(false), None);
         }
-        assert_eq!(fire.tick_second(false), Some(CampCompletion::Water));
+        assert_eq!(fire.tick_second(false), Some(CampCompletion::CupWater));
         fire.mark_steaming(360);
         assert_eq!(fire.vapors(360)[1], Some(CampVapor::CupSteam));
         fire.extinguish();
@@ -2176,7 +2177,7 @@ mod tests {
         for _ in 0..13 {
             assert_eq!(fire.tick_second(false), None);
         }
-        assert_eq!(fire.tick_second(false), Some(CampCompletion::Water));
+        assert_eq!(fire.tick_second(false), Some(CampCompletion::PotWater));
         assert_eq!(
             fire.pot.unwrap().water.stack(),
             Some(Stack::new(Item::BoiledWaterCup, 4))
@@ -2190,7 +2191,7 @@ mod tests {
         pot.elapsed = 30;
         fire.restore_saved_state();
         assert!(fire.valid());
-        assert_eq!(fire.tick_second(false), Some(CampCompletion::Water));
+        assert_eq!(fire.tick_second(false), Some(CampCompletion::PotWater));
         assert_eq!(
             fire.pot.unwrap().water.stack(),
             Some(Stack::new(Item::BoiledWaterCup, 2))

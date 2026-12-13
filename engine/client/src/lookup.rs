@@ -2408,48 +2408,32 @@ mod tests {
     }
 
     #[test]
-    fn bowls_fold_material_variants_into_one_card() {
+    fn cups_and_bowls_show_their_own_carving_recipes() {
         let mut lookup = Lookup::default();
         lookup.sync(&Game::stone_age_world(1122));
-        lookup.open(Item::Bowl, Tab::Obtain);
-        let placement = Placement::new([1855.0, 1190.0], 4.0);
-        let view = lookup.view(placement, CraftingStation::Player).unwrap();
-        assert_eq!(
-            view.widgets
+        for (item, stock, amount) in [
+            (Item::Cup, Item::StrippedLog, 2),
+            (Item::Bowl, Item::Lumber, 1),
+        ] {
+            let recipes: Vec<_> = lookup
+                .entries
                 .iter()
-                .filter(|w| matches!(w.action, Some(Action::Toggle(index)) if lookup.entries[index].gets(Item::Bowl)))
-                .count(),
-            1
-        );
-        let candidates: Vec<_> = lookup
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.gets(Item::Bowl))
-            .collect();
-        assert!(
-            candidates
-                .iter()
-                .all(|(_, entry)| candidates[0].1.shares_grid_family(entry))
-        );
-        let amounts: Vec<_> = grid_options(&candidates)
-            .iter()
-            .map(|parts| {
-                parts
+                .filter(|entry| entry.is_grid_crafting() && entry.gets(item))
+                .collect();
+            assert_eq!(recipes.len(), 1);
+            let rule = recipes[0];
+            assert!(
+                rule.parts
                     .iter()
-                    .find(|part| part.role == Role::Product)
-                    .unwrap()
-                    .count
-            })
-            .collect();
-        assert_eq!(
-            amounts.len(),
-            amounts
-                .iter()
-                .copied()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-        );
+                    .any(|part| part.role == Role::Input && part.items.contains(&stock))
+            );
+            assert!(
+                rule.parts
+                    .iter()
+                    .any(|part| part.role == Role::Product && part.count == amount)
+            );
+            assert!(rule.transfer_for(CraftingStation::Player).is_some());
+        }
     }
 
     #[test]

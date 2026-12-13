@@ -4950,7 +4950,7 @@ fn trough_contents_geometry(
             },
         ),
     };
-    let fullness = f32::from(quantity) / f32::from(contents.capacity());
+    let fullness = f32::from(quantity.min(contents.capacity())) / f32::from(contents.capacity());
     let height = (3.15 + (top - 3.15) * fullness) / 16.0;
     let start = vertices.len();
     cuboid(
@@ -6419,7 +6419,7 @@ mod tests {
         });
         assert_eq!(
             hay[0].position[1],
-            2.0 + (3.15 + (5.75 - 3.15) * 0.25) / 16.0
+            2.0 + (3.15 + (5.75 - 3.15) * 0.5) / 16.0
         );
         assert!(
             feed.iter()

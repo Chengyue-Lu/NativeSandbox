@@ -559,23 +559,42 @@ impl Wildlife {
             if animal.young() {
                 return Err("动物尚未长成");
             }
-            let inside = animal.pen.is_some_and(|gate| {
-                let at = animal.pen_cell_at(world, now);
-                pens_at(world, gate)
+            let at = animal.pen_cell_at(world, now);
+            let cells = physically_enclosed(world, at).ok_or("先将动物引入完整圈舍并关门")?;
+            let gates = cells.iter().flat_map(|&cell| {
+                crate::fence::DIRECTIONS
                     .into_iter()
-                    .any(|check| matches!(check, PenCheck::Enclosed(cells) if cells.contains(&at)))
+                    .filter_map(move |direction| cell.checked_offset(direction))
             });
-            if !inside {
-                return Err("先将动物引入完整圈舍并关门");
-            }
+            let gate = animal
+                .pen
+                .into_iter()
+                .chain(gates)
+                .find(|&position| {
+                    world
+                        .block(position)
+                        .and_then(crate::fence::Gate::at)
+                        .is_some_and(|gate| {
+                            let normal = gate.normal();
+                            !gate.open
+                                && [normal, normal.map(|axis| -axis)]
+                                    .into_iter()
+                                    .filter_map(|direction| position.checked_offset(direction))
+                                    .any(|inside| cells.contains(&inside))
+                        })
+                })
+                .ok_or("圈舍需要一扇关闭的栅栏门")?;
             if !animal.can_tame_with(bait) {
                 return Err("需要适合这种动物的驯养饲料");
             }
             let household = &mut self.animals[index];
             household.domesticated = true;
             household.herd = None;
+            household.pen = Some(gate);
+            household.home = at;
+            household.roam_target = None;
             self.record_herd_departure(animal, now);
-            return Ok(FeedResult::Tamed);
+            return Ok(FeedResult::Tamed(gate));
         }
         if !animal.young() {
             return Err("成年家畜从食槽与水槽取食");

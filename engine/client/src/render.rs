@@ -214,7 +214,7 @@ struct BinInstance {
     origin: [f32; 3],
     progress: [f32; 2],
     facing: u32,
-    light: u32,
+    light: [u32; 2],
 }
 
 impl SectionGeometry {
@@ -582,7 +582,7 @@ impl Renderer {
             wgpu::VertexBufferLayout {
                 array_stride: size_of::<BinInstance>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![5 => Float32x3, 6 => Float32x2, 7 => Uint32, 8 => Uint32],
+                attributes: &wgpu::vertex_attr_array![5 => Float32x3, 6 => Float32x2, 7 => Uint32, 8 => Uint32x2],
             },
         ];
         let bin_pipeline = pipeline(
@@ -594,6 +594,24 @@ impl Renderer {
         let mut model = bin_model();
         let bin_vertices = model.len() as u32;
         model.extend_from_slice(wooden_box_model());
+        for quad in model.chunks_exact_mut(6) {
+            let a = Vec3::from(quad[0].position);
+            let b = Vec3::from(quad[1].position);
+            let c = Vec3::from(quad[2].position);
+            let normal = (b - a)
+                .cross(c - a)
+                .normalize()
+                .round()
+                .as_ivec3()
+                .to_array();
+            let index = light::MODEL_FACES
+                .iter()
+                .position(|&face| face == normal)
+                .expect("container model faces are axis aligned");
+            for vertex in quad {
+                vertex.light_levels |= index as u32;
+            }
+        }
         let box_vertices = model.len() as u32;
         let bin_geometry = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("shared output bin and lid"),
@@ -1265,13 +1283,19 @@ impl Renderer {
                         origin,
                         progress,
                         facing: bin.facing as u32,
-                        light: bin
-                            .position
-                            .checked_offset([0, 1, 0])
-                            .and_then(|position| Self::light_at(&self.sections, position))
-                            .or_else(|| Self::light_at(&self.sections, bin.position))
-                            .unwrap_or(LightLevel::SKY)
-                            .packed(),
+                        light: {
+                            let (page, _) = bin.position.split();
+                            let local = self.sections.get(&page);
+                            light::model_face_lights(bin.position, |position| {
+                                let (section, index) = position.split();
+                                let geometry = if section == page {
+                                    local
+                                } else {
+                                    self.sections.get(&section)
+                                }?;
+                                geometry.light.get(index.offset()).copied()
+                            })
+                        },
                     });
                 }
             }

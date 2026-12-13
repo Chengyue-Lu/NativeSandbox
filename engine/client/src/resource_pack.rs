@@ -539,7 +539,11 @@ fn bake_pack<R: Read + Seek>(
     bake_direct_tiles(archives, external_archives, &mut pixels, &mut large_icons)?;
     color_birch_leaves(&mut pixels);
     bake_farmland_tones(&mut pixels);
-    bake_animal_skins(archives, &mut pixels)?;
+    bake_animal_skins(
+        archives,
+        external_archives,
+        &mut pixels[ANIMAL_TILES as usize * TILE_BYTES..],
+    )?;
     let mut surface_animations = Vec::new();
     for kind in [FluidKind::Water, FluidKind::Lava] {
         if let Some(animation) = fluid_surface(archives, kind)? {
@@ -599,27 +603,41 @@ fn bake_farmland_tones(pixels: &mut [u8]) {
     }
 }
 
+pub(crate) fn bake_project_animals(pixels: &mut [u8]) {
+    bake_animal_skins::<Cursor<&[u8]>>(&mut [], 0, pixels)
+        .expect("shared project animal textures match their face layouts");
+}
+
 fn bake_animal_skins<R: Read + Seek>(
     archives: &mut [ZipArchive<R>],
+    external_archives: usize,
     pixels: &mut [u8],
 ) -> PackResult<()> {
-    use crate::animal_art::{SKIN_PARTS, rectangles};
+    use crate::animal_art::{SKIN_PARTS, project_skin, rectangles};
     let mut sheets = BTreeMap::new();
     let edge = TILE_EDGE as usize;
     for (index, &part) in SKIN_PARTS.iter().enumerate() {
         let sheet = match sheets.entry(part.texture) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(slot) => slot.insert(
-                entry(archives, part.texture)?
-                    .map(|bytes| png(&bytes))
-                    .transpose()?,
-            ),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                let (external, base) = archives.split_at_mut(external_archives);
+                let sheet = if let Some(bytes) = entry(external, part.texture)? {
+                    Some(png(&bytes)?)
+                } else if let Some(bytes) = project_skin(part.texture) {
+                    Some(png(bytes)?)
+                } else {
+                    entry(base, part.texture)?
+                        .map(|bytes| png(&bytes))
+                        .transpose()?
+                };
+                slot.insert(sheet)
+            }
         };
         let Some(sheet) = sheet else {
             continue;
         };
         for (face, [u, v, width, height]) in rectangles(part).into_iter().enumerate() {
-            let start = (ANIMAL_TILES as usize + index * 6 + face) * TILE_BYTES;
+            let start = (index * 6 + face) * TILE_BYTES;
             let tile = &mut pixels[start..start + TILE_BYTES];
             if width == 0 || height == 0 {
                 tile.fill(0);

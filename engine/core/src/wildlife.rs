@@ -707,8 +707,8 @@ impl Animal {
         self.breeding_feed(bait)
             || (self.kind != AnimalKind::Chicken && self.kind.opening_bait(bait))
             || FeedFamily::for_animal(self.kind)
-                .zip(FeedFamily::ration(bait.item))
-                .is_some_and(|(kind, ration)| kind == ration)
+                .zip(crate::husbandry::FeedRation::from_stack(bait))
+                .is_some_and(|(family, ration)| family == ration.family)
     }
 
     fn breeding_feed(self, bait: Stack) -> bool {
@@ -721,7 +721,7 @@ impl Animal {
     }
 
     fn can_tame_with(self, bait: Stack) -> bool {
-        self.kind.opening_bait(bait) || self.breeding_feed(bait)
+        self.kind.opening_bait(bait) || self.likes_bait(bait)
     }
 
     fn can_boost_with(self, bait: Stack) -> bool {
@@ -750,7 +750,7 @@ impl Animal {
 }
 
 pub(crate) enum FeedResult {
-    Tamed,
+    Tamed(BlockPosition),
     Boosted,
 }
 

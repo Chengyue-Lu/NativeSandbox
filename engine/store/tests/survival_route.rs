@@ -4086,14 +4086,14 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
             .trough_view(at)
             .map_or(0, |stock| stock.points())
     };
-    assert_eq!(provision(&game, feed), 100);
+    assert_eq!(provision(&game, feed), 160);
     assert_eq!(provision(&game, water), 100);
     let until = |game: &mut Game, tick: u64| {
         let remaining = (tick - game.tick()) as u16;
         advance(game, remaining);
     };
     until(&mut game, 1_200);
-    assert_eq!(provision(&game, feed), 98);
+    assert_eq!(provision(&game, feed), 158);
     assert_eq!(provision(&game, water), 98);
     assert!(
         game.survival()
@@ -4118,7 +4118,7 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     gate_reports(
         &game,
         false,
-        &["圈舍已闭合", "圈内 2 只", "水量 98 点", "草料 98 点"],
+        &["圈舍已闭合", "圈内 2 只", "水量 98 点", "草料 158 点"],
     );
     gate_reports(&game, true, &["牛 2 只  养育中 2"]);
     let mut open = game.snapshot();
@@ -4130,7 +4130,7 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     look(&mut game, water, 0.25, false);
     action(&mut game, SurvivalAction::Load(bucket), "已从水槽装水");
     until(&mut game, 2_400);
-    assert_eq!(provision(&game, feed), 96);
+    assert_eq!(provision(&game, feed), 158);
     assert_eq!(provision(&game, water), 0);
     aim_animal(&mut game, 1);
     let brief = inspect_animal(&game, false).unwrap();
@@ -4175,7 +4175,7 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     assert_eq!(game.survival().unwrap().animals().len(), 3);
     until(&mut game, 8_400);
     assert_eq!(provision(&game, water), 90);
-    assert_eq!(provision(&game, feed), 86);
+    assert_eq!(provision(&game, feed), 148);
     gate_reports(&game, true, &["牛 3 只  幼体 1  繁殖冷却 2"]);
     let young = game
         .survival()

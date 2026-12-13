@@ -133,11 +133,11 @@ impl TimberOrder {
         *self == Self::default()
     }
 
-    pub(crate) fn next(self) -> Self {
+    pub(crate) fn output_item(self) -> Item {
         match self {
-            Self::Boards => Self::Rods,
-            Self::Rods => Self::Flume,
-            Self::Flume => Self::Boards,
+            Self::Boards => Item::Lumber,
+            Self::Rods => Item::Stick,
+            Self::Flume => Item::WoodenFlume,
         }
     }
 

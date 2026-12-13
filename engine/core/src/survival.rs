@@ -38,7 +38,9 @@ use crate::{
     fluid::{FluidActivity, FluidTicks},
     food_freshness::Storage as FoodStorage,
     gravity::SandTicks,
-    husbandry::{CAPACITY as BUCKET_CAPACITY, FeedFamily, TroughContents, Troughs},
+    husbandry::{
+        CAPACITY as BUCKET_CAPACITY, FEED_RATIONS, FeedFamily, FeedRation, TroughContents, Troughs,
+    },
     inventory_port::step_hoppers,
     kiln::{Kiln, KilnChange, KilnView},
     nutrition::{self, Nutrition},
@@ -569,6 +571,9 @@ pub enum StoneAgeTask {
     WoodCup = 42,
     StrawBed = 43,
     TreePropagation = 44,
+    JarWater = 45,
+    PotBoil = 46,
+    PotMeal = 47,
 }
 
 impl StoneAgeTask {
@@ -593,7 +598,7 @@ impl StoneAgeTask {
     ];
     pub const T0_GRADUATION: [Self; 3] = [Self::TameAnimal, Self::KilnFired, Self::Pottery];
 
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 41] = [
         Self::Tool,
         Self::Workbench,
         Self::Water,
@@ -632,6 +637,9 @@ impl StoneAgeTask {
         Self::WoodCup,
         Self::StrawBed,
         Self::TreePropagation,
+        Self::JarWater,
+        Self::PotBoil,
+        Self::PotMeal,
     ];
 
     pub(crate) const fn bit(self) -> u64 {
@@ -2219,6 +2227,9 @@ impl Survival {
             }
             if crate::camp::is_hot_meal(stack.item) {
                 progress.first_hot_meal.get_or_insert(edit.position);
+                if crate::camp::pot_meal_items().any(|meal| meal == stack.item) {
+                    progress.record(StoneAgeTask::PotMeal);
+                }
             } else if stack.item == Item::RawSugar {
                 progress.first_raw_sugar.get_or_insert(edit.position);
             } else if stack.item == Item::RenderedAnimalOil {
@@ -2333,19 +2344,22 @@ impl Survival {
             );
             return Ok("Clay jar taken");
         };
-        if cup.item.is_waterskin() {
+        let (replacement, label) = if cup.item.is_waterskin() {
             let mut bag = cup.water_portions();
             bag.fill(
                 water.draw()?,
                 cup.item.water_capacity().expect("waterskin"),
                 false,
             )?;
-            self.replace_held(slot, cup.with_water(bag))?;
-            self.jars[index].water = water;
-            return Ok("Waterskin filled from jar");
+            (cup.with_water(bag), "Waterskin filled from jar")
+        } else {
+            let (item, label) = Self::exchange_cup(&mut water, cup.item, Item::CeramicJar)?;
+            (Stack::new(item, 1), label)
+        };
+        self.replace_held(slot, replacement)?;
+        if self.crafting.is_stone_age() && water.amount() < self.jars[index].water.amount() {
+            self.stone_age_progress.record(StoneAgeTask::JarWater);
         }
-        let (replacement, label) = Self::exchange_cup(&mut water, cup.item, Item::CeramicJar)?;
-        self.replace_held(slot, Stack::new(replacement, 1))?;
         self.jars[index].water = water;
         Ok(label)
     }
@@ -2402,6 +2416,9 @@ impl Survival {
         let (replacement, label) = Self::exchange_cup(&mut water, cup.item, jar.item)?;
         self.replace_held(cup_slot, Stack::new(replacement, 1))?;
         *self.held_mut(jar_slot) = Some(jar.with_water(water));
+        if self.crafting.is_stone_age() && jar.item == Item::CeramicJar && cup.item == Item::Cup {
+            self.stone_age_progress.record(StoneAgeTask::JarWater);
+        }
         Ok(label)
     }
 
@@ -2430,10 +2447,16 @@ impl Survival {
                             .first_stove_job
                             .get_or_insert(camp.position);
                     }
-                    if completed == CampCompletion::Water {
+                    if matches!(
+                        completed,
+                        CampCompletion::CupWater | CampCompletion::PotWater
+                    ) {
                         self.stone_age_progress
                             .first_boiled_water
                             .get_or_insert(camp.position);
+                    }
+                    if completed == CampCompletion::PotWater {
+                        self.stone_age_progress.record(StoneAgeTask::PotBoil);
                     }
                 }
             }
@@ -2839,6 +2862,10 @@ impl Survival {
         self.manure_trays.portions(at)
     }
 
+    pub(crate) fn manure_pending_at(&self, at: BlockPosition) -> u16 {
+        self.manure_trays.pending_minutes(at)
+    }
+
     pub fn filled_manure_trays(&self) -> impl Iterator<Item = BlockPosition> + '_ {
         self.manure_trays.portions_ready()
     }
@@ -3063,8 +3090,13 @@ impl Survival {
             }
             let work = &mut self.bench_work[index];
             let editable = work.remaining == 0 && station.has_crafting_grid();
-            if !editable && matches!(action, SlotAction::FillRecipe(_)) {
-                return Err("当前工单结束后才能填充配方");
+            if !editable
+                && matches!(
+                    action,
+                    SlotAction::FillRecipe(_) | SlotAction::SelectTimber(_)
+                )
+            {
+                return Err("当前工单结束后才能更改配方");
             }
             let cancel = action == SlotAction::Click(InventorySlot::Result, true);
             let message = if cancel {
@@ -3276,9 +3308,6 @@ impl Survival {
             return Ok("Workbench order started");
         }
         if action == SlotAction::Click(InventorySlot::Result, true) {
-            if self.crafting.select_other_vessel(station) {
-                return Ok("");
-            }
             return Err("There is no order to cancel");
         }
         self.crafting
@@ -4754,7 +4783,7 @@ impl Survival {
                     && desk.trials.iter().all(|trial| trial.valid(tick))
             })
             && (self.stone_age_progress.favorites | self.stone_age_progress.passed_stone_tasks)
-                >> (StoneAgeTask::TreePropagation as u8 + 1)
+                >> (StoneAgeTask::PotMeal as u8 + 1)
                 == 0
             && self.stone_age_progress.seed_sources.len() <= CropKind::ALL.len()
             && self.stone_age_progress.field_achievements >> FieldAchievement::PackedRation as u8
@@ -5151,7 +5180,7 @@ impl Survival {
             } else if kind == HeldUse::DiscardWater {
                 self.discard_water(slot, aim, world, changed)
             } else if kind == HeldUse::Eat {
-                let drink = self.held(slot).is_some_and(Stack::is_drink);
+                let drink = self.held(slot).is_some_and(Stack::is_sipped);
                 self.eat(slot, tick).inspect(|_| {
                     sounds.push(WorldSound {
                         position: BlockPosition(player.feet.map(|x| x.floor() as i32)),
@@ -7157,10 +7186,8 @@ impl Survival {
                 )?;
                 self.inventory.take(slot, 1);
                 match result {
-                    FeedResult::Tamed => {
-                        if let Some(gate) = animal.pen() {
-                            self.stone_age_progress.first_pen.get_or_insert(gate);
-                        }
+                    FeedResult::Tamed(gate) => {
+                        self.stone_age_progress.first_pen.get_or_insert(gate);
                         self.stone_age_progress.record(StoneAgeTask::TameAnimal);
                         Ok("已驯养")
                     }
@@ -8198,23 +8225,18 @@ impl Survival {
                 return Err("装满木提桶后再补水");
             }
             let filled = TroughContents::Water(current)
-                .replenish()
+                .replenish(u16::from(BUCKET_CAPACITY))
                 .ok_or("水槽剩余空间不足半桶")?;
             *self.held_mut(slot) = Some(held.with_bucket_water(0));
             self.troughs.set(at, Some(filled));
             return Ok("已向水槽补水");
         }
-        let (family, consumed) = if held
-            .seed_line()
-            .is_some_and(|line| matches!(line.crop, CropKind::Wheat | CropKind::Rice))
-        {
-            (FeedFamily::Grain, crate::husbandry::SEEDS_PER_RATION)
-        } else {
-            (
-                FeedFamily::ration(held.item).ok_or("可放干草捆、谷物、麦稻种子或根菜")?,
-                1,
-            )
-        };
+        let FeedRation {
+            family,
+            count: consumed,
+            points,
+            ..
+        } = FeedRation::from_stack(held).ok_or("可放草料、谷物、麦稻种子或根菜")?;
         if held.count < consumed {
             return Err("一份谷料需要同一批的四粒麦种或稻种");
         }
@@ -8227,7 +8249,9 @@ impl Survival {
             ) if present == family => contents,
             _ => return Err("这个食槽已有另一种口粮"),
         };
-        let filled = current.replenish().ok_or("食槽剩余空间不足半份")?;
+        let filled = current
+            .replenish(points)
+            .ok_or("食槽剩余空间不足这份饲料的一半")?;
         Stack::take_from(self.held_mut(slot), consumed);
         self.troughs.set(at, Some(filled));
         Ok("已向食槽加料")
@@ -11588,23 +11612,25 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
             "用木提桶向陶锅倒水。按杯倒入，倒不下的水留在桶里。",
         );
         for family in FeedFamily::ALL {
-            let items: &'static [Item] = match family {
-                FeedFamily::Hay => &[Item::HayBundle],
-                FeedFamily::Grain => &[Item::Wheat, Item::Rice],
-                FeedFamily::Mash => &[Item::Potato, Item::Carrot],
-            };
+            let items: Vec<_> = FEED_RATIONS
+                .iter()
+                .filter(|ration| ration.family == family && ration.count == 1)
+                .flat_map(|ration| ration.items.iter().copied())
+                .collect();
             guide(
                 Processing,
                 family.label(),
                 SURVIVAL,
                 vec![
-                    Part::options(Input, items, 1),
+                    Part::options(Input, &items, 1),
                     Part::one(Station, Item::FeedTrough, 1),
                 ],
                 match family {
-                    FeedFamily::Hay => "一捆干草加 100 草料点。牛羊共用，食槽要放在闭合圈舍内。",
-                    FeedFamily::Grain => "一份谷物加 20 谷料点。鸡在闭合圈舍内消费谷料。",
-                    FeedFamily::Mash => "一份根菜加 20 杂饲点。猪在闭合圈舍内消费杂饲。",
+                    FeedFamily::Hay => {
+                        "牛羊共用草料。散草可直接添，干草捆适合集中补料。圈舍还需供水。"
+                    }
+                    FeedFamily::Grain => "成年鸡与幼鸡都吃谷料。食槽和水槽要放在闭合圈舍内。",
+                    FeedFamily::Mash => "猪吃根菜。混养时为猪另摆一个食槽，圈内可以共用水槽。",
                 },
             );
         }

@@ -3,12 +3,14 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnimalKind, BlockPosition, BlockState, DenseSection, World,
-    content::{self, Item},
+    AnimalKind, BlockPosition, BlockState, CropKind, DenseSection, World,
+    content::{self, Item, Stack},
 };
 
 pub(crate) const CAPACITY: u8 = 100;
-const TROUGH_PORTIONS: u16 = 4;
+const WATER_TROUGH_PORTIONS: u16 = 4;
+pub(crate) const FEED_TROUGH_CAPACITY: u16 = 200;
+const LEGACY_HAY_CAPACITY: u16 = 400;
 pub(crate) const ANIMAL_MINUTES_PER_MANURE: u16 = 4;
 pub(crate) const MANURE_CAPACITY: u16 = 8;
 pub(crate) const SEEDS_PER_RATION: u16 = 4;
@@ -45,20 +47,74 @@ impl FeedFamily {
             AnimalKind::Fish => None,
         }
     }
+}
 
-    pub(crate) fn ration(item: Item) -> Option<Self> {
-        match item {
-            Item::HayBundle => Some(Self::Hay),
-            Item::Wheat | Item::Rice => Some(Self::Grain),
-            Item::Potato | Item::Carrot => Some(Self::Mash),
-            _ => None,
+#[derive(Clone, Copy)]
+pub(crate) struct FeedRation {
+    pub family: FeedFamily,
+    pub items: &'static [Item],
+    pub count: u16,
+    pub points: u16,
+}
+
+pub(crate) const FEED_RATIONS: &[FeedRation] = &[
+    FeedRation {
+        family: FeedFamily::Hay,
+        items: &[Item::HayBundle],
+        count: 1,
+        points: 160,
+    },
+    FeedRation {
+        family: FeedFamily::Hay,
+        items: &[Item::DryGrass],
+        count: 1,
+        points: 30,
+    },
+    FeedRation {
+        family: FeedFamily::Hay,
+        items: &[Item::LongStraw],
+        count: 1,
+        points: 20,
+    },
+    FeedRation {
+        family: FeedFamily::Hay,
+        items: &[Item::GrassFiber],
+        count: 1,
+        points: 10,
+    },
+    FeedRation {
+        family: FeedFamily::Grain,
+        items: &[Item::Wheat, Item::Rice],
+        count: 1,
+        points: 30,
+    },
+    FeedRation {
+        family: FeedFamily::Grain,
+        items: &[Item::Seeds],
+        count: SEEDS_PER_RATION,
+        points: 20,
+    },
+    FeedRation {
+        family: FeedFamily::Mash,
+        items: &[Item::Potato, Item::Carrot],
+        count: 1,
+        points: 30,
+    },
+];
+
+impl FeedRation {
+    pub(crate) fn from_stack(stack: Stack) -> Option<Self> {
+        if stack.item == Item::Seeds
+            && !stack
+                .seed_line()
+                .is_some_and(|line| matches!(line.crop, CropKind::Wheat | CropKind::Rice))
+        {
+            return None;
         }
-    }
-    pub fn portion_points(self) -> u16 {
-        match self {
-            Self::Hay => u16::from(CAPACITY),
-            Self::Grain | Self::Mash => 20,
-        }
+        FEED_RATIONS
+            .iter()
+            .copied()
+            .find(|rule| rule.items.contains(&stack.item))
     }
 }
 
@@ -83,27 +139,32 @@ impl TroughContents {
         }
     }
 
-    pub fn portion_points(self) -> u16 {
+    pub fn capacity(self) -> u16 {
         match self {
-            Self::Water(_) => u16::from(CAPACITY),
-            Self::Feed { family, .. } => family.portion_points(),
+            Self::Water(_) => WATER_TROUGH_PORTIONS * u16::from(CAPACITY),
+            Self::Feed { .. } => FEED_TROUGH_CAPACITY,
         }
     }
 
-    pub fn capacity(self) -> u16 {
-        TROUGH_PORTIONS * self.portion_points()
+    pub(crate) fn replenish(self, portion: u16) -> Option<Self> {
+        let room = self.capacity().saturating_sub(self.points());
+        (room >= portion.div_ceil(2)).then(|| self.with_points(self.points() + room.min(portion)))
     }
 
-    pub(crate) fn replenish(self) -> Option<Self> {
-        let portion = self.portion_points();
-        let capacity = self.capacity();
-        let room = capacity - self.points();
-        (room >= portion.div_ceil(2))
-            .then(|| self.with_points(capacity.min(self.points() + portion)))
+    fn valid_stock(self) -> bool {
+        // Let existing hay stocks run down to the new capacity without losing feed.
+        let maximum = match self {
+            Self::Feed {
+                family: FeedFamily::Hay,
+                ..
+            } => LEGACY_HAY_CAPACITY,
+            _ => self.capacity(),
+        };
+        (1..=maximum).contains(&self.points())
     }
 
     pub(crate) fn valid_for(self, state: BlockState) -> bool {
-        (1..=self.capacity()).contains(&self.points())
+        self.valid_stock()
             && matches!(
                 (self, content::trough_item(state)),
                 (Self::Water(_), Some(Item::WaterTrough))
@@ -179,7 +240,7 @@ impl Troughs {
     pub fn valid(&self, world: &World<DenseSection>) -> bool {
         self.stocks.windows(2).all(|pair| pair[0].0 < pair[1].0)
             && self.stocks.iter().all(|&(at, contents)| {
-                (1..=contents.capacity()).contains(&contents.points())
+                contents.valid_stock()
                     && world
                         .block(at)
                         .is_none_or(|state| contents.valid_for(state))
@@ -197,25 +258,28 @@ impl Troughs {
         quantities
     }
 
-    pub fn available(&self, cells: &BTreeSet<BlockPosition>, needs: [u16; 3]) -> [bool; 3] {
-        Self::evaluate_supply(self.stock_totals(cells), needs).1
-    }
-
     pub(crate) fn evaluate_supply(stock: [u32; 4], needs: [u16; 3]) -> (bool, [bool; 3]) {
-        let enough_water = stock[0] >= needs.into_iter().map(u32::from).sum();
-        let supplied = std::array::from_fn(|family| {
-            enough_water && stock[family + 1] >= u32::from(needs[family])
-        });
-        (enough_water, supplied)
+        let fed: [bool; 3] =
+            std::array::from_fn(|family| stock[family + 1] >= u32::from(needs[family]));
+        let water_demand: u32 = needs
+            .into_iter()
+            .zip(fed)
+            .filter_map(|(count, has_feed)| has_feed.then_some(u32::from(count)))
+            .sum();
+        let minimum = u32::from(needs != [0; 3]);
+        let enough_water = stock[0] >= water_demand.max(minimum);
+        (enough_water, fed.map(|has_feed| has_feed && enough_water))
     }
 
     pub fn consume(&mut self, cells: &BTreeSet<BlockPosition>, needs: [u16; 3]) -> [bool; 3] {
-        let supplies = self.available(cells, needs);
+        let (_, supplies) = Self::evaluate_supply(self.stock_totals(cells), needs);
+        let portions: [u16; 3] =
+            std::array::from_fn(|family| if supplies[family] { needs[family] } else { 0 });
         let mut unserved = [
-            needs.iter().copied().fold(0, u16::saturating_add),
-            needs[0],
-            needs[1],
-            needs[2],
+            portions.into_iter().fold(0, u16::saturating_add),
+            portions[0],
+            portions[1],
+            portions[2],
         ];
         for &at in cells {
             let Some(stock) = self.at(at) else { continue };
@@ -239,28 +303,39 @@ mod tests {
     fn a_trough_accepts_one_portion_when_space_is_at_least_half() {
         let mut water = TroughContents::Water(0);
         for filled in [100, 200, 300, 400] {
-            water = water.replenish().unwrap();
+            water = water.replenish(u16::from(CAPACITY)).unwrap();
             assert_eq!(water, TroughContents::Water(filled));
         }
-        assert!(water.replenish().is_none());
+        assert!(water.replenish(u16::from(CAPACITY)).is_none());
         assert_eq!(
-            TroughContents::Water(299).replenish(),
+            TroughContents::Water(299).replenish(u16::from(CAPACITY)),
             Some(TroughContents::Water(399))
         );
         assert_eq!(
-            TroughContents::Water(350).replenish(),
+            TroughContents::Water(350).replenish(u16::from(CAPACITY)),
             Some(TroughContents::Water(400))
         );
-        assert!(TroughContents::Water(351).replenish().is_none());
+        assert!(
+            TroughContents::Water(351)
+                .replenish(u16::from(CAPACITY))
+                .is_none()
+        );
 
-        for family in FeedFamily::ALL {
+        for ration in FEED_RATIONS {
+            let family = ration.family;
             let content = |points| TroughContents::Feed { family, points };
-            let unit = family.portion_points();
-            let capacity = content(0).capacity();
-            assert_eq!(content(0).replenish(), Some(content(unit)));
-            let tail = capacity - unit.div_ceil(2);
-            assert_eq!(content(tail).replenish(), Some(content(capacity)));
-            assert!(content(tail + 1).replenish().is_none());
+            let unit = ration.points;
+            assert_eq!(content(0).capacity(), 200);
+            assert_eq!(content(0).replenish(unit), Some(content(unit)));
+            let tail = 200 - unit.div_ceil(2);
+            assert_eq!(content(tail).replenish(unit), Some(content(200)));
+            assert!(content(tail + 1).replenish(unit).is_none());
         }
+        let legacy = TroughContents::Feed {
+            family: FeedFamily::Hay,
+            points: 400,
+        };
+        assert!(legacy.valid_for(content::FEED_TROUGH));
+        assert!(legacy.replenish(10).is_none());
     }
 }
