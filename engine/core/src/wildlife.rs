@@ -587,6 +587,54 @@ impl Animal {
         BlockPosition(feet.map(|axis| axis.floor() as i32))
     }
 
+    pub(crate) fn pen_cell_at(self, world: &World<DenseSection>, tick: u64) -> BlockPosition {
+        let at = self.cell_at(tick);
+        let Some(state) = world.block(at) else {
+            return at;
+        };
+        if state != crate::content::WOOD_FENCE
+            && !crate::fence::Gate::at(state).is_some_and(|gate| !gate.open)
+        {
+            return at;
+        }
+
+        // Contact can move the animal into the empty strip of a fence voxel.
+        // Assign it to the nearest room cell it can reach without crossing the fence.
+        let feet = self.pose(tick, 0.0).feet;
+        let body = crate::collision::body(
+            feet,
+            LAND_RADIUS * self.scale(),
+            self.kind.height() * self.scale(),
+        );
+        let inset = 1.0 / OFFSET_SCALE;
+        NEARBY[1..]
+            .iter()
+            .filter_map(|&[dx, dz]| at.checked_offset([dx, 0, dz]))
+            .filter(|&cell| {
+                land_support(world, cell)
+                    && world
+                        .block(cell)
+                        .is_some_and(|state| !crate::fence::is_fence(state))
+            })
+            .filter_map(|cell| {
+                let [x, _, z] = cell.0.map(|axis| axis as f32);
+                let goal = [
+                    feet[0].clamp(x + inset, x + 1.0 - inset),
+                    feet[1],
+                    feet[2].clamp(z + inset, z + 1.0 - inset),
+                ];
+                let delta = std::array::from_fn::<_, 3, _>(|axis| goal[axis] - feet[axis]);
+                let swept = [
+                    std::array::from_fn(|axis| body[0][axis] + delta[axis].min(0.0)),
+                    std::array::from_fn(|axis| body[1][axis] + delta[axis].max(0.0)),
+                ];
+                (!crate::collision::collides(world, swept))
+                    .then_some((distance_squared(feet, goal), cell))
+            })
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map_or(at, |(_, cell)| cell)
+    }
+
     pub fn center_at(self, tick: u64) -> [f32; 3] {
         let [x, y, z] = self.pose(tick, 0.0).feet;
         [x, y + self.kind.height() * 0.45 * self.scale(), z]
@@ -1052,13 +1100,13 @@ impl Wildlife {
                 }
             }
             if second && let Some(visit) = animal.trough_visit {
-                let current = animal.cell_at(tick);
+                let pen_cell = animal.pen_cell_at(world, tick);
                 let reachable_in_pen = if let Some(gate) = animal.pen {
                     pens.entry(gate).or_insert_with(|| pens_at(world, gate)).iter().any(|check| {
-                        matches!(check, PenCheck::Enclosed(cells) if cells.contains(&current) && cells.contains(&visit.trough))
+                        matches!(check, PenCheck::Enclosed(cells) if cells.contains(&pen_cell) && cells.contains(&visit.trough))
                     })
                 } else {
-                    matches!(enclosed(world, current), PenCheck::Enclosed(cells) if cells.contains(&visit.trough))
+                    matches!(enclosed(world, pen_cell), PenCheck::Enclosed(cells) if cells.contains(&visit.trough))
                 };
                 let cut_off = !visit.available(world, troughs, animal.kind) || !reachable_in_pen;
                 let route_blocked = animal
@@ -1102,12 +1150,11 @@ impl Wildlife {
                     continue;
                 }
             }
+            let pen_cell = animal.pen_cell_at(world, step_start);
             let region = animal.pen.and_then(|gate| {
                 let checks = pens.entry(gate).or_insert_with(|| pens_at(world, gate));
                 if let Some(region) = checks.iter().find_map(|check| match check {
-                    PenCheck::Enclosed(region) if region.contains(&navigator.position) => {
-                        Some(region)
-                    }
+                    PenCheck::Enclosed(region) if region.contains(&pen_cell) => Some(region),
                     _ => None,
                 }) {
                     return Some(region);
@@ -1132,9 +1179,7 @@ impl Wildlife {
                     }
                     let check =
                         player_room.get_or_init(|| enclosed(world, player_goal_cell(player_goal)));
-                    check
-                        .outline()
-                        .filter(|cells| cells.contains(&navigator.position))
+                    check.outline().filter(|cells| cells.contains(&pen_cell))
                 });
                 if let Some((next, offset)) =
                     follow_step(world, navigator, goal, step_start, region)
@@ -1166,7 +1211,7 @@ impl Wildlife {
             let [x, _, z] = animal.position.0;
             let roll = hash(seed ^ step_start ^ animal.id.wrapping_mul(79), x, z);
             let local_pen = if animal.domesticated && region.is_none() {
-                match enclosed(world, navigator.position) {
+                match enclosed(world, pen_cell) {
                     PenCheck::Enclosed(cells) => Some(cells),
                     _ => None,
                 }
@@ -1325,13 +1370,19 @@ impl Wildlife {
             let PenCheck::Enclosed(cells) = check else {
                 continue;
             };
-            for animal in self.animals.iter_mut().filter(|animal| {
-                animal.kind != AnimalKind::Fish && cells.contains(&animal.cell_at(tick))
-            }) {
+            for animal in self
+                .animals
+                .iter_mut()
+                .filter(|animal| animal.kind != AnimalKind::Fish)
+            {
+                let at = animal.pen_cell_at(world, tick);
+                if !cells.contains(&at) {
+                    continue;
+                }
                 animal.home = if cells.contains(&animal.position) {
                     animal.position
                 } else {
-                    animal.cell_at(tick)
+                    at
                 };
                 animal.roam_target = None;
                 animal.trough_visit = None;

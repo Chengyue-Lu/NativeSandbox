@@ -73,7 +73,8 @@ pub fn inspect_animal(game: &Game, expanded: bool) -> Option<AnimalInspection> {
                     "可用饲料引诱，入圈后首次喂食可驯养".into(),
                 ));
             } else {
-                let status = mode.husbandry_at(game.world(), animal.cell_at(now), now);
+                let at = animal.pen_cell_at(game.world(), now);
+                let status = mode.husbandry_at(game.world(), at, now);
                 let supply = match &status {
                     None => "等待闭合圈舍",
                     Some(pen) if !pen.water_ready => "缺水",

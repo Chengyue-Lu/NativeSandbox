@@ -210,7 +210,7 @@ impl Wildlife {
             if !animal.domesticated || animal.kind == AnimalKind::Fish {
                 continue;
             }
-            let at = animal.cell_at(now);
+            let at = animal.pen_cell_at(world, now);
             let key = if let Some(&key) = cells_to_pen.get(&at) {
                 key
             } else {
@@ -415,7 +415,7 @@ impl Wildlife {
         troughs: &Troughs,
     ) -> Option<PenStatus> {
         let cells = physically_enclosed(world, at)?;
-        let pen = self.husbandry_pen_at(cells, now);
+        let pen = self.husbandry_pen_with(world, cells, now, |animal| animal.domesticated);
         Some(self.pen_status(world, &pen, now, troughs))
     }
 
@@ -451,7 +451,7 @@ impl Wildlife {
             }
 
             let mut animals = SPECIES.map(|kind| (kind, SpeciesCount::default()));
-            let pen = self.husbandry_pen_with(cells, now, |animal| {
+            let pen = self.husbandry_pen_with(world, cells, now, |animal| {
                 let Some((_, count)) = animals.iter_mut().find(|(kind, _)| *kind == animal.kind)
                 else {
                     return false;
@@ -522,12 +522,9 @@ impl Wildlife {
         }
     }
 
-    fn husbandry_pen_at(&self, cells: BTreeSet<BlockPosition>, now: u64) -> Pen {
-        self.husbandry_pen_with(cells, now, |animal| animal.domesticated)
-    }
-
     fn husbandry_pen_with(
         &self,
+        world: &World<DenseSection>,
         cells: BTreeSet<BlockPosition>,
         now: u64,
         mut resident: impl FnMut(&Animal) -> bool,
@@ -536,7 +533,9 @@ impl Wildlife {
             .animals
             .iter()
             .enumerate()
-            .filter(|(_, animal)| cells.contains(&animal.cell_at(now)) && resident(animal))
+            .filter(|(_, animal)| {
+                cells.contains(&animal.pen_cell_at(world, now)) && resident(animal)
+            })
             .map(|(index, _)| index)
             .collect();
         Pen { cells, residents }
@@ -561,9 +560,10 @@ impl Wildlife {
                 return Err("动物尚未长成");
             }
             let inside = animal.pen.is_some_and(|gate| {
-                pens_at(world, gate).into_iter().any(|check| {
-                    matches!(check, PenCheck::Enclosed(cells) if cells.contains(&animal.cell_at(now)))
-                })
+                let at = animal.pen_cell_at(world, now);
+                pens_at(world, gate)
+                    .into_iter()
+                    .any(|check| matches!(check, PenCheck::Enclosed(cells) if cells.contains(&at)))
             });
             if !inside {
                 return Err("先将动物引入完整圈舍并关门");
@@ -596,7 +596,7 @@ impl Wildlife {
             return Err("幼体刚加过餐");
         }
         let provisioned = self
-            .husbandry_at(world, animal.cell_at(now), now, troughs)
+            .husbandry_at(world, animal.pen_cell_at(world, now), now, troughs)
             .is_some_and(|status| {
                 FeedFamily::for_animal(animal.kind)
                     .is_some_and(|family| status.supplied[family as usize])
@@ -679,6 +679,72 @@ mod tests {
                 state,
             }])
             .unwrap();
+    }
+
+    #[test]
+    fn pigs_on_the_inner_edge_share_their_pens_supply_without_counting_the_outer_side() {
+        use crate::husbandry::TroughContents;
+
+        let mut world = pen_world();
+        let mut wildlife = Wildlife::default();
+        for (at, offset) in [
+            ([5, 1, 8], [0, -330]),
+            ([6, 1, 6], [0, 0]),
+            ([3, 1, 8], [370, -370]),
+            ([5, 1, 8], [0, 330]),
+        ] {
+            let animal = wildlife.spawn(AnimalKind::Pig, BlockPosition(at), 0, false);
+            animal.domesticated = true;
+            animal.offset = offset;
+        }
+
+        let mut troughs = Troughs::default();
+        troughs.set(WATER, Some(TroughContents::Water(20)));
+        troughs.set(
+            FEED,
+            Some(TroughContents::Feed {
+                family: FeedFamily::Mash,
+                points: 20,
+            }),
+        );
+        let room_cells = [[5, 1, 7], [6, 1, 6], [4, 1, 7], [5, 1, 9]];
+        for (index, (animal, cell)) in wildlife.animals().iter().zip(room_cells).enumerate() {
+            let cell = BlockPosition(cell);
+            assert_eq!(animal.pen_cell_at(&world, 0), cell);
+            let status = wildlife.husbandry_at(&world, cell, 0, &troughs);
+            if index == 3 {
+                assert!(status.is_none());
+            } else {
+                let status = status.unwrap();
+                assert_eq!(status.needs, [0, 0, 3]);
+                assert!(status.supplied[FeedFamily::Mash as usize]);
+            }
+        }
+
+        let GatePenInspection::Formed(pens) = wildlife.gate_pen_at(&world, FIRST_GATE, 0, &troughs)
+        else {
+            panic!("the enclosure should be closed");
+        };
+        let pigs = pens[0]
+            .animals
+            .iter()
+            .find(|(kind, _)| *kind == AnimalKind::Pig)
+            .unwrap();
+        assert_eq!(pigs.1.adult, 3);
+
+        wildlife.tick_husbandry(&world, MINUTE, 0, PLAYER, &mut troughs);
+        assert_eq!(troughs.at(WATER), Some(TroughContents::Water(17)));
+        assert_eq!(
+            troughs.at(FEED),
+            Some(TroughContents::Feed {
+                family: FeedFamily::Mash,
+                points: 17
+            }),
+        );
+        set_gate(&mut world, GATE_X_OPEN);
+        let events = wildlife.tick_husbandry(&world, 2 * MINUTE, 0, PLAYER, &mut troughs);
+        assert!(!events.supplied);
+        assert_eq!(troughs.at(WATER), Some(TroughContents::Water(17)));
     }
 
     #[test]
