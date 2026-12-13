@@ -1172,6 +1172,29 @@ impl Wildlife {
                 }
             }
             let pen_cell = animal.pen_cell_at(world, step_start);
+            if pen_cell != navigator.position
+                && route_stand(world, pen_cell, animal.kind, animal.scale())
+                && clear_fractional_route(world, navigator, pen_cell, [0; 2], &|at| {
+                    land_support(world, at)
+                })
+            {
+                // A fence corner can have an open diagonal pocket but no walkable cardinal tile.
+                // Step out of that pocket before planning from the interior tile.
+                let start = navigator.position;
+                let [x, z] = horizontal_point(start, navigator.offset);
+                let [tx, tz] = horizontal_point(pen_cell, [0; 2]);
+                let duration = ((tx - x).hypot(tz - z) * ROAM_TICKS_PER_BLOCK)
+                    .ceil()
+                    .max(2.0) as u8;
+                animal.move_to(
+                    world,
+                    pen_cell,
+                    cardinal_direction(start, pen_cell),
+                    step_start,
+                    duration,
+                );
+                continue;
+            }
             let region = animal.pen.and_then(|gate| {
                 let checks = pens.entry(gate).or_insert_with(|| pens_at(world, gate));
                 if let Some(region) = checks.iter().find_map(|check| match check {

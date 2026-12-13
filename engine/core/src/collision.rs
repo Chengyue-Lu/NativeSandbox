@@ -122,7 +122,7 @@ enum Separation {
     Blocked,
 }
 
-/// The shortest horizontal move that clears the occupied shapes and ends in free space.
+/// The shortest horizontal move that clears the occupied shapes without crossing new ones.
 fn separate(
     sample: impl Fn(BlockPosition) -> BlockSample,
     bounds: Bounds,
@@ -131,31 +131,66 @@ fn separate(
     // Leave room for the fixed-point position used by animals.
     const CLEARANCE: f32 = 1.0 / 128.0;
     let [min, max] = bounds;
-    let mut distances = [0.0_f32; 4];
+    let mut coordinates = [Vec::new(), Vec::new()];
     visit(&sample, bounds, |[lower, upper]| {
-        distances[0] = distances[0].max(max[0] - lower[0] + CLEARANCE);
-        distances[1] = distances[1].max(upper[0] - min[0] + CLEARANCE);
-        distances[2] = distances[2].max(max[2] - lower[2] + CLEARANCE);
-        distances[3] = distances[3].max(upper[2] - min[2] + CLEARANCE);
+        for (candidates, axis) in coordinates.iter_mut().zip([0, 2]) {
+            candidates.extend([
+                lower[axis] - max[axis] - CLEARANCE,
+                upper[axis] - min[axis] + CLEARANCE,
+            ]);
+        }
         false
     });
-    if distances == [0.0; 4] {
+    if coordinates[0].is_empty() {
         return Separation::Clear;
     }
-    let mut axes = [0, 1, 2, 3];
-    axes.sort_by(|&a, &b| distances[a].total_cmp(&distances[b]));
-    for axis in axes {
-        let distance = distances[axis];
-        let offset = match axis {
-            0 => [-distance, 0.0],
-            1 => [distance, 0.0],
-            2 => [0.0, -distance],
-            _ => [0.0, distance],
-        };
-        let moved = bounds.map(|[x, y, z]| [x + offset[0], y, z + offset[1]]);
-        if !visit(&sample, moved, |_| true) && can_stand(offset) {
+    for axis in &mut coordinates {
+        axis.push(0.0);
+        axis.sort_by(f32::total_cmp);
+        axis.dedup();
+    }
+    let [xs, zs] = coordinates;
+    // Each obstacle contributes its own clearance; two perpendicular faces
+    // can require a short move along both axes to release the body.
+    let mut candidates: Vec<_> = xs
+        .into_iter()
+        .flat_map(|x| zs.iter().map(move |&z| [x, z]))
+        .filter(|&offset| offset != [0.0; 2])
+        .collect();
+    let length_squared = |[x, z]: [f32; 2]| x * x + z * z;
+    candidates.sort_by(|&a, &b| length_squared(a).total_cmp(&length_squared(b)));
+    for offset @ [x, z] in candidates {
+        if !can_stand(offset) {
+            continue;
+        }
+        let moved = bounds.map(|[px, y, pz]| [px + x, y, pz + z]);
+        let swept = [
+            [min[0].min(moved[0][0]), min[1], min[2].min(moved[0][2])],
+            [max[0].max(moved[1][0]), max[1], max[2].max(moved[1][2])],
+        ];
+        if !visit(&sample, swept, |obstacle| {
+            hits(moved, obstacle)
+                || (!hits(bounds, obstacle) && crosses_during_exit(bounds, offset, obstacle))
+        }) {
             return Separation::Push(offset);
         }
     }
     Separation::Blocked
+}
+
+fn crosses_during_exit([min, max]: Bounds, offset: [f32; 2], [lower, upper]: Bounds) -> bool {
+    let (mut enter, mut leave) = (0.0_f32, 1.0_f32);
+    for (axis, delta) in [0, 2].into_iter().zip(offset) {
+        if delta == 0.0 {
+            if max[axis] <= lower[axis] || min[axis] >= upper[axis] {
+                return false;
+            }
+        } else {
+            let a = (lower[axis] - max[axis]) / delta;
+            let b = (upper[axis] - min[axis]) / delta;
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+        }
+    }
+    enter < leave
 }

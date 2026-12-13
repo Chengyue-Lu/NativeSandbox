@@ -362,8 +362,8 @@ fn advance_one(
     let base = animal.walk_pose(tick, 0.0).feet;
     let (cell, _) = animal.body_location(base);
     let floor = foot_drop(world, cell, animal.kind);
-    let fits = |offset: [f32; 2]| {
-        let center = [base[0] + offset[0], base[1], base[2] + offset[1]];
+    let fits = |offset| {
+        let center = shifted(base, units(offset));
         let tile = |dx: f32, dz: f32| {
             BlockPosition([
                 (center[0] + dx).floor() as i32,
@@ -384,6 +384,24 @@ fn advance_one(
                 && land_body_fits(world, center, animal.kind, animal.scale())
         }
     };
+    // Test the stored coordinates. If rounding would push us into the wall,
+    // keep the next representable point toward the previous displacement.
+    let fitting_shift = |proposed: [f32; 2]| {
+        let nearest = fixed(proposed);
+        if fits(nearest) {
+            return Some(nearest);
+        }
+        let toward_previous = std::array::from_fn(|axis| {
+            let units = proposed[axis] * OFFSET_SCALE;
+            let units = if proposed[axis] >= shift[axis] {
+                units.floor()
+            } else {
+                units.ceil()
+            };
+            units as i16
+        });
+        (toward_previous != nearest && fits(toward_previous)).then_some(toward_previous)
+    };
     // Try sliding along a wall, then keep the current footprint if the planned step is blocked.
     let hold = limit([feet[0] - base[0], feet[2] - base[2]], MAX_SHIFT);
     let crosses_step = animal.kind != AnimalKind::Fish
@@ -393,7 +411,7 @@ fn advance_one(
     let resolved = if crosses_step {
         // The timed rise/drop belongs to the selected step. A sideways shift here
         // could reach the riser before lifting or leave the tread before landing.
-        [0.0; 2]
+        Some([0; 2])
     } else {
         [
             target,
@@ -403,10 +421,12 @@ fn advance_one(
             hold,
         ]
         .into_iter()
-        .find(|&offset| fits(offset))
-        .unwrap_or([0.0; 2])
+        .find_map(fitting_shift)
     };
-    let shift = fixed(resolved);
+    let Some(shift) = resolved else {
+        animal.stop_on_terrain(world, feet, tick);
+        return;
+    };
     let motion = Motion {
         previous: old,
         shift,
