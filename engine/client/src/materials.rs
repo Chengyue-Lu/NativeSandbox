@@ -355,12 +355,21 @@ pub(crate) const BOWL_WOOD: u32 = VITAL_START + VITAL_ART.len() as u32;
 const BOUND_ICON_START: u32 = BOWL_WOOD + 1;
 const MEAL_SURFACE_START: u32 = BOUND_ICON_START
     + (crate::visual_assets::ICONS.len() + crate::visual_assets::LARGE_ICONS.len()) as u32;
-pub(crate) const CHARACTER_MODEL_START: u32 =
+const FORMED_TEXTURE_START: u32 =
     MEAL_SURFACE_START + crate::visual_assets::MEAL_SURFACES.len() as u32;
+pub(crate) const CHARACTER_MODEL_START: u32 =
+    FORMED_TEXTURE_START + crate::visual_assets::FORMED_TEXTURES.len() as u32;
 pub const PLAYER_SKIN_START: u32 = CHARACTER_MODEL_START + crate::character_assets::LAYERS;
 pub const PLAYER_SKIN_TILES: u32 = 6 * 6;
 const PLAYER_SKIN_LAYERS: u32 = 3 * PLAYER_SKIN_TILES;
 pub const TILE_LAYERS: u32 = PLAYER_SKIN_START + PLAYER_SKIN_LAYERS;
+
+pub(crate) fn formed_layer(palette: BlockState) -> Option<u32> {
+    crate::visual_assets::FORMED_TEXTURES
+        .iter()
+        .position(|&(state, _)| state == palette)
+        .map(|index| FORMED_TEXTURE_START + index as u32)
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PlayerSkin {
@@ -1508,6 +1517,10 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
     }
     for (index, &(_, rgba)) in crate::visual_assets::MEAL_SURFACES.iter().enumerate() {
         let offset = (MEAL_SURFACE_START as usize + index) * TILE_BYTES;
+        pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
+    }
+    for (index, &(_, rgba)) in crate::visual_assets::FORMED_TEXTURES.iter().enumerate() {
+        let offset = (FORMED_TEXTURE_START as usize + index) * TILE_BYTES;
         pixels[offset..offset + TILE_BYTES].copy_from_slice(rgba);
     }
     for &(state, rgba) in crate::visual_assets::WORLD_TEXTURES {

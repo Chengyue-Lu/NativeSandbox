@@ -73,7 +73,35 @@ pub struct MultiblockBlueprint {
     pub ports: &'static [MultiblockPort],
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FormedPart {
+    pub controller: BlockState,
+    pub palette: BlockState,
+    pub facing: HorizontalFacing,
+    pub local: [i32; 3],
+}
+
 impl MultiblockBlueprint {
+    pub fn formed_parts(
+        self,
+        at: BlockPosition,
+        facing: HorizontalFacing,
+        palette: BlockState,
+    ) -> impl Iterator<Item = (BlockPosition, FormedPart)> {
+        self.cells().filter_map(move |(local, _)| {
+            let position = at.checked_offset(facing.rotate(local))?;
+            Some((
+                position,
+                FormedPart {
+                    controller: self.controller_block,
+                    palette,
+                    facing,
+                    local,
+                },
+            ))
+        })
+    }
+
     pub fn cells(self) -> impl Iterator<Item = ([i32; 3], BlockState)> {
         std::iter::once(([0; 3], self.controller_block)).chain(self.shell.iter().map(move |&at| {
             let material = self

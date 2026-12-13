@@ -169,6 +169,7 @@ struct Job {
     crop_stages: BTreeMap<BlockPosition, u8>,
     camp_rack: BTreeMap<BlockPosition, engine_core::CampRackDisplay>,
     cooking_pots: BTreeMap<BlockPosition, engine_core::CampPotDisplay>,
+    formed_parts: BTreeMap<[u32; 3], engine_core::FormedPart>,
     drying_contents: BTreeMap<BlockPosition, content::Item>,
     trough_contents: BTreeMap<BlockPosition, TroughContents>,
     mounted_items: Arc<MountedItemMeshes>,
@@ -257,6 +258,7 @@ pub struct MeshWorker {
     resource_version: u64,
     outstanding: usize,
     lit_furnaces: BTreeSet<BlockPosition>,
+    formed_parts: BTreeMap<BlockPosition, engine_core::FormedPart>,
     interest: Option<Interest>,
     focus: Option<(i32, [f32; 2])>,
     entry: Option<Entry>,
@@ -350,6 +352,7 @@ impl MeshWorker {
             resource_version: 0,
             outstanding: 0,
             lit_furnaces: BTreeSet::new(),
+            formed_parts: BTreeMap::new(),
             interest: None,
             focus: None,
             entry: None,
@@ -380,6 +383,20 @@ impl MeshWorker {
                 .collect(),
         );
         self.lit_furnaces = lit;
+    }
+
+    fn set_formed_parts(&mut self, parts: BTreeMap<BlockPosition, engine_core::FormedPart>) {
+        if self.formed_parts == parts {
+            return;
+        }
+        let changed = self
+            .formed_parts
+            .keys()
+            .chain(parts.keys())
+            .filter_map(|at| (self.formed_parts.get(at) != parts.get(at)).then_some(at.split().0))
+            .collect();
+        self.invalidate_neighborhoods(changed);
+        self.formed_parts = parts;
     }
 
     pub fn invalidate(&mut self, sections: BTreeSet<SectionPosition>) {
@@ -927,6 +944,18 @@ impl MeshWorker {
     ) -> PollStats {
         let poll_start = self.measure_timing.then(Instant::now);
         let mut stats = PollStats::default();
+        self.set_formed_parts(
+            survival
+                .into_iter()
+                .flat_map(|mode| mode.formed_parts(world))
+                .filter(|(_, part)| {
+                    crate::visual_assets::FORMED_MODELS
+                        .iter()
+                        .any(|&(state, _, _)| state == part.controller)
+                        && crate::materials::formed_layer(part.palette).is_some()
+                })
+                .collect(),
+        );
         if let Some(preview) = preview {
             stats.benchmark.preview += self.poll_preview(preview);
         }
@@ -1093,6 +1122,20 @@ impl MeshWorker {
                     .into_iter()
                     .flat_map(Survival::cooking_pots)
                     .filter(|(position, _)| position.split().0 == section)
+                    .collect(),
+                formed_parts: self
+                    .formed_parts
+                    .iter()
+                    .filter_map(|(position, &part)| {
+                        let local = std::array::from_fn(|axis| {
+                            i64::from(position.0[axis]) - i64::from(origin[axis])
+                                + i64::from(PADDING)
+                        });
+                        local
+                            .into_iter()
+                            .all(|i| (0..i64::from(EDGE)).contains(&i))
+                            .then(|| (local.map(|i| i as u32), part))
+                    })
                     .collect(),
                 drying_contents: survival
                     .into_iter()
@@ -1264,8 +1307,18 @@ fn build_measured(job: &Job, times: &mut MeshWork) -> (Vec<Vertex>, Vec<LightLev
     let meshing = Timer::start(job.benchmark);
     let faces = RIGHT_HANDED_Y_UP_CONFIG.faces;
     let mut output = UnitQuadBuffer::new();
+    let mut formed_cells = Vec::new();
+    let render_cells = if job.formed_parts.is_empty() {
+        &job.cells
+    } else {
+        formed_cells.clone_from(&job.cells);
+        for &position in job.formed_parts.keys() {
+            formed_cells[Halo::linearize(position) as usize] = Cell(Some(AIR));
+        }
+        &formed_cells
+    };
     visible_block_faces(
-        &job.cells,
+        render_cells,
         &Halo {},
         [PADDING - 1; 3],
         [PADDING + SECTION_EDGE as u32; 3],
@@ -1275,6 +1328,7 @@ fn build_measured(job: &Job, times: &mut MeshWork) -> (Vec<Vertex>, Vec<LightLev
     let mut vertices = Vec::with_capacity(output.num_quads() * 6);
     let origin = job.section.origin().0;
     let mut lit_models = Vec::new();
+    add_formed_geometry(job, &mut vertices, &mut lit_models);
     add_special_geometry(job, &mut output, &mut vertices, &mut lit_models);
     times.mesh += Timer::stop(meshing);
     if vertices.is_empty() && output.num_quads() == 0 {
@@ -1728,6 +1782,90 @@ fn fluid_corner_height(
 
 const HORIZONTAL_FACES: [[i32; 3]; 4] = [[-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]];
 
+fn formed_geometry() -> &'static BTreeMap<BlockState, BTreeMap<[i32; 3], Vec<Vertex>>> {
+    use glam::Vec3;
+    static PIECES: OnceLock<BTreeMap<BlockState, BTreeMap<[i32; 3], Vec<Vertex>>>> =
+        OnceLock::new();
+    PIECES.get_or_init(|| {
+        crate::visual_assets::FORMED_MODELS
+            .iter()
+            .map(|&(state, origin, bytes)| {
+                let model: crate::block_model::BlockModel =
+                    serde_json::from_slice(bytes).expect("validated formed model");
+                debug_assert!(model.formed_cells().is_some());
+                let vertices = block_model_geometry(model);
+                let mut pieces: BTreeMap<[i32; 3], Vec<Vertex>> = BTreeMap::new();
+                for face in vertices.chunks_exact(6) {
+                    let first = Vec3::from(face[0].position);
+                    let normal = (Vec3::from(face[1].position) - first)
+                        .cross(Vec3::from(face[2].position) - first)
+                        .normalize_or_zero()
+                        .round()
+                        .as_ivec3()
+                        .to_array();
+                    let (min, max) = face.iter().fold((first, first), |(min, max), vertex| {
+                        let point = Vec3::from(vertex.position);
+                        (min.min(point), max.max(point))
+                    });
+                    let cell = crate::block_model::formed_face_cell(
+                        min.to_array(),
+                        max.to_array(),
+                        normal,
+                    )
+                    .expect("validated formed structure face fits its cell");
+                    let local = std::array::from_fn(|axis| cell[axis] + origin[axis]);
+                    let piece = pieces.entry(local).or_default();
+                    piece.extend(face.iter().map(|vertex| Vertex {
+                        position: std::array::from_fn(|axis| {
+                            vertex.position[axis] - cell[axis] as f32
+                        }),
+                        ..*vertex
+                    }));
+                }
+                (state, pieces)
+            })
+            .collect()
+    })
+}
+
+fn add_formed_geometry(job: &Job, vertices: &mut Vec<Vertex>, models: &mut Vec<LitModel>) {
+    let end = PADDING + SECTION_EDGE as u32;
+    let origin = job.section.origin().0;
+    for (&cell, part) in &job.formed_parts {
+        if !cell.into_iter().all(|i| (PADDING..end).contains(&i)) {
+            continue;
+        }
+        let Some(piece) = formed_geometry()
+            .get(&part.controller)
+            .and_then(|shape| shape.get(&part.local))
+        else {
+            continue;
+        };
+        let Some(layer) = crate::materials::formed_layer(part.palette) else {
+            continue;
+        };
+        let base = std::array::from_fn::<_, 3, _>(|axis| {
+            (origin[axis] + cell[axis] as i32 - PADDING as i32) as f32
+        });
+        let start = vertices.len();
+        for face in piece.chunks_exact(6) {
+            for vertex in face {
+                let rotated = part.facing.rotate_in_cell(vertex.position);
+                vertices.push(Vertex {
+                    position: std::array::from_fn(|axis| base[axis] + rotated[axis]),
+                    layer,
+                    ..*vertex
+                });
+            }
+        }
+        models.push(LitModel {
+            vertices: start..vertices.len(),
+            cell,
+            lighting: ModelLighting::Workshop,
+        });
+    }
+}
+
 fn add_special_geometry(
     job: &Job,
     output: &mut UnitQuadBuffer,
@@ -1741,6 +1879,9 @@ fn add_special_geometry(
         for y in PADDING..end {
             for x in PADDING..end {
                 let minimum = [x, y, z];
+                if job.formed_parts.contains_key(&minimum) {
+                    continue;
+                }
                 let state = cell_at(cells, minimum).0;
                 if let Some(special) = state.filter(|&block| {
                     content::is_flower(block)
@@ -4986,6 +5127,19 @@ fn kiln_core_model(phase: BlockState) -> &'static [Vertex] {
 
 pub(crate) fn structure_preview_model(blueprint: engine_core::MultiblockBlueprint) -> Vec<Vertex> {
     let mut vertices = Vec::new();
+    if blueprint.controller_block == content::KILN_CORE
+        && let Some(shape) = formed_geometry().get(&blueprint.controller_block)
+        && let Some(layer) = crate::materials::formed_layer(content::KILN_CORE_FIRED)
+    {
+        for (cell, piece) in shape {
+            vertices.extend(piece.iter().map(|vertex| Vertex {
+                position: std::array::from_fn(|axis| cell[axis] as f32 + vertex.position[axis]),
+                layer,
+                ..*vertex
+            }));
+        }
+        return vertices;
+    }
     let occupied: BTreeSet<_> = blueprint.cells().map(|(at, _)| at).collect();
     for (at, state) in blueprint.cells() {
         let base = at.map(|coordinate| coordinate as f32);
@@ -5810,6 +5964,40 @@ mod tests {
     }
 
     #[test]
+    fn formed_kiln_parts_fit_the_blueprint_and_invalidate_both_sides_of_a_seam() {
+        let blueprint = engine_core::KILN_STRUCTURE.blueprint();
+        let shape = &formed_geometry()[&blueprint.controller_block];
+        assert_eq!(shape.len(), blueprint.cells().count());
+        assert!(blueprint.cells().all(|(cell, _)| shape.contains_key(&cell)));
+        assert!(shape.values().flatten().all(|vertex| {
+            vertex
+                .position
+                .iter()
+                .all(|axis| (0.0..=1.0).contains(axis))
+        }));
+        let palette = content::KILN_CORE_FIRED;
+        let layer = crate::materials::formed_layer(palette).unwrap();
+        let preview = structure_preview_model(blueprint);
+        assert!(preview.len() > shape.len() * 6 && preview.iter().all(|v| v.layer == layer));
+
+        for facing in engine_core::HorizontalFacing::ALL {
+            let parts: BTreeMap<_, _> = blueprint
+                .formed_parts(BlockPosition([15, 15, 15]), facing, palette)
+                .collect();
+            let sections: BTreeSet<_> = parts.keys().map(|at| at.split().0).collect();
+            assert!(sections.len() >= 2);
+            let mut worker = MeshWorker::new(sections.iter().copied()).unwrap();
+            worker.set_formed_parts(parts);
+            let before = worker.section_version;
+            worker.set_formed_parts(BTreeMap::new());
+            assert!(worker.section_version > before);
+            assert!(sections.iter().all(|s| {
+                worker.versions[s].section == worker.section_version && worker.pending.contains(s)
+            }));
+        }
+    }
+
+    #[test]
     fn camp_pot_draws_clear_water_and_ready_meals_even_after_consuming_water() {
         let water = surface_layer(FluidKind::Water.source(), [0, 1, 0], false);
         let stew = crate::materials::meal_surface_layer(content::Item::FishStew).unwrap();
@@ -6309,6 +6497,7 @@ mod tests {
                 crop_stages: BTreeMap::new(),
                 camp_rack: BTreeMap::new(),
                 cooking_pots: BTreeMap::new(),
+                formed_parts: BTreeMap::new(),
                 drying_contents: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
@@ -6350,6 +6539,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -6406,6 +6596,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -6450,6 +6641,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -6494,6 +6686,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -6531,6 +6724,7 @@ mod tests {
                 crop_stages: BTreeMap::new(),
                 camp_rack: BTreeMap::new(),
                 cooking_pots: BTreeMap::new(),
+                formed_parts: BTreeMap::new(),
                 drying_contents: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
@@ -6589,6 +6783,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -6679,6 +6874,7 @@ mod tests {
                 crop_stages: BTreeMap::new(),
                 camp_rack: BTreeMap::new(),
                 cooking_pots: BTreeMap::new(),
+                formed_parts: BTreeMap::new(),
                 drying_contents: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
@@ -6747,6 +6943,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -6823,6 +7020,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -6871,6 +7069,7 @@ mod tests {
             crop_stages: BTreeMap::new(),
             camp_rack: BTreeMap::new(),
             cooking_pots: BTreeMap::new(),
+            formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -6929,6 +7128,7 @@ mod tests {
                 crop_stages: BTreeMap::new(),
                 camp_rack: BTreeMap::new(),
                 cooking_pots: BTreeMap::new(),
+                formed_parts: BTreeMap::new(),
                 drying_contents: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),

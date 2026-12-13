@@ -1,6 +1,6 @@
 use std::sync::OnceLock;
 
-use engine_core::content::Item;
+use engine_core::content::{Item, ItemCategory};
 use pinyin::{PinyinMulti, ToPinyinMulti};
 
 pub(crate) const SECTIONS: &[&str] = &[
@@ -16,6 +16,7 @@ pub(crate) const SECTIONS: &[&str] = &[
 pub(crate) struct Group {
     pub section: usize,
     pub label: &'static str,
+    home_for: &'static [ItemCategory],
     items: &'static [(Item, &'static str, &'static str)],
 }
 
@@ -23,6 +24,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 0,
         label: "土壤与松散地表",
+        home_for: &[],
         items: &[
             (Item::Dirt, "泥土", "Dirt"),
             (Item::GrassBlock, "草方块", "Grass Block"),
@@ -40,6 +42,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 0,
         label: "岩石与冰雪",
+        home_for: &[],
         items: &[
             (Item::Stone, "石头", "Stone"),
             (Item::Obsidian, "黑曜石", "Obsidian"),
@@ -53,6 +56,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 0,
         label: "植被与水生",
+        home_for: &[],
         items: &[
             (Item::Leaves, "橡树树叶", "Oak Leaves"),
             (Item::ShortGrass, "矮草丛", "Short Grass"),
@@ -67,6 +71,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 0,
         label: "花卉",
+        home_for: &[],
         items: &[
             (Item::Dandelion, "蒲公英", "Dandelion"),
             (Item::Poppy, "虞美人", "罂粟 Poppy"),
@@ -79,6 +84,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 0,
         label: "树苗",
+        home_for: &[],
         items: &[
             (Item::OakSapling, "橡树树苗", "Oak Sapling"),
             (Item::BirchSapling, "白桦树苗", "Birch Sapling"),
@@ -91,6 +97,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 1,
         label: "木材",
+        home_for: &[],
         items: &[
             (Item::Log, "橡木原木", "Oak Log 原木"),
             (Item::BirchLog, "白桦原木", "Birch Log"),
@@ -104,6 +111,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 1,
         label: "开局与石器",
+        home_for: &[],
         items: &[
             (Item::GrassFiber, "植物纤维", "草纤维 Grass fiber 树皮纤维"),
             (Item::GrassCord, "草绳", ""),
@@ -238,6 +246,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 1,
         label: "圈养用品",
+        home_for: &[],
         items: &[
             (Item::WoodenBucket, "木提桶", "水桶 取水 供水"),
             (Item::HayBundle, "干草捆", "饲草 草料 饲料"),
@@ -249,6 +258,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 1,
         label: "矿物与燃料",
+        home_for: &[],
         items: &[
             (Item::Coal, "煤炭", "Coal"),
             (Item::CoalBlock, "煤炭块", "Block of Coal"),
@@ -267,7 +277,14 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 1,
         label: "其他材料",
+        home_for: &[],
         items: &[
+            (Item::WheatBran, "小麦麸皮", "麦麸 堆肥"),
+            (Item::PotatoPulp, "薯渣", "土豆 马铃薯 堆肥"),
+            (Item::SoyPulp, "豆渣", "大豆 堆肥"),
+            (Item::Manure, "圈肥", "畜牧 肥料 堆肥"),
+            (Item::Wool, "羊毛", "Wool"),
+            (Item::RawCompost, "原肥", "堆肥 灌溉"),
             (Item::ClayBall, "黏土球", "Clay Ball"),
             (Item::Paper, "纸", "Paper"),
         ],
@@ -275,6 +292,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 2,
         label: "砌块与构件",
+        home_for: &[],
         items: &[
             (Item::Cobblestone, "圆石", "Cobblestone"),
             (Item::WoodSlab, "橡木台阶", "Oak Slab"),
@@ -283,6 +301,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 2,
         label: "玻璃",
+        home_for: &[],
         items: &[
             (Item::Glass, "玻璃", "Glass"),
             (Item::GlassPane, "玻璃板", "Glass Pane"),
@@ -292,6 +311,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 3,
         label: "采集与耕作",
+        home_for: &[],
         items: &[
             (Item::StonePick, "石镐", "采矿 镐"),
             (Item::StoneAxe, "石斧", ""),
@@ -303,6 +323,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 3,
         label: "防具",
+        home_for: &[ItemCategory::Armor],
         items: &[
             (Item::WorkHelmet, "工装头盔", "头盔 防具"),
             (Item::WorkCoat, "工装上衣", "胸甲 防具"),
@@ -313,6 +334,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 3,
         label: "照明与随身用具",
+        home_for: &[],
         items: &[
             (Item::Torch, "火把", "Torch"),
             (Item::Igniter, "燧石引火器", "打火石 点火器 燧石"),
@@ -323,6 +345,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 4,
         label: "种子与农产",
+        home_for: &[],
         items: &[
             (Item::Seeds, "种子", "小麦种子 野生种子"),
             (Item::Wheat, "小麦", "Wheat"),
@@ -360,7 +383,12 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 4,
         label: "食物与饮水",
+        home_for: &[ItemCategory::Food, ItemCategory::Drink],
         items: &[
+            (Item::PotatoSlurry, "碗装生薯浆", "土豆 马铃薯 湿磨"),
+            (Item::SoySlurry, "碗装生豆浆", "大豆 湿磨"),
+            (Item::FineFlour, "细麦粉", "面粉 筛粉"),
+            (Item::CoarseFlour, "粗麦粉", "小麦 研磨"),
             (
                 Item::EmergencyRation,
                 "应急口粮",
@@ -369,10 +397,6 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::Bread, "面包", "Bread"),
             (Item::Porridge, "麦粥", ""),
             (Item::HomestyleMeal, "家常饭", "配餐 主食 豆肉"),
-            (Item::CompostBin, "堆肥箱", "发酵 植物余料"),
-            (Item::RawCompost, "原肥", "堆肥 灌溉"),
-            (Item::WaterMixer, "水力搅拌机", "水轮 混料 搅拌"),
-            (Item::FertilizerVat, "肥液木缸", "母液 存液"),
             (Item::DriedVegetables, "菜干", "风干 晾晒 干蔬菜"),
             (Item::RicePorridge, "米粥", "稻米 米饭"),
             (Item::SoyPorridge, "豆麦粥", "大豆 麦粥"),
@@ -384,7 +408,6 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::Fish, "淡水鱼", "Freshwater fish"),
             (Item::Egg, "鸡蛋", "Egg"),
             (Item::MilkCup, "牛奶杯", "Cup of milk"),
-            (Item::Wool, "羊毛", "Wool"),
             (Item::FishStew, "鱼汤", "Fish stew"),
             (Item::Apple, "苹果", "Apple"),
             (Item::WaterCup, "杯装生水", "水杯"),
@@ -422,6 +445,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 5,
         label: "器皿",
+        home_for: &[],
         items: &[
             (Item::Cup, "杯子", ""),
             (Item::Bowl, "碗", "Bowl"),
@@ -432,6 +456,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 5,
         label: "桶",
+        home_for: &[],
         items: &[
             (Item::Bucket, "铁桶", "Bucket"),
             (Item::WaterBucket, "水桶", "Water Bucket"),
@@ -441,27 +466,23 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 6,
         label: "工位与设备",
+        home_for: &[],
         items: &[
+            (Item::FertilizerVat, "肥液木缸", "母液 存液"),
+            (Item::WaterMixer, "水力搅拌机", "水轮 混料 搅拌"),
+            (Item::CompostBin, "堆肥箱", "发酵 植物余料"),
             (Item::CraftingTable, "工作台", "Crafting Table"),
             (Item::WoodFence, "木栅栏", "围栏 圈养"),
             (Item::FenceGate, "木栅栏门", "圈门"),
             (Item::SieveFrame, "手筛架", "筛砾 筛子"),
             (Item::CuttingBoard, "分切板", "鱼片 羊肉 骨料"),
             (Item::StoneWaymarker, "石路标", "刻石 指路"),
-            (Item::CoarseFlour, "粗麦粉", "小麦 研磨"),
-            (Item::FineFlour, "细麦粉", "面粉 筛粉"),
-            (Item::WheatBran, "小麦麸皮", "麦麸 堆肥"),
-            (Item::SoySlurry, "碗装生豆浆", "大豆 湿磨"),
-            (Item::PotatoSlurry, "碗装生薯浆", "土豆 马铃薯 湿磨"),
-            (Item::SoyPulp, "豆渣", "大豆 堆肥"),
-            (Item::PotatoPulp, "薯渣", "土豆 马铃薯 堆肥"),
             (Item::Flatbread, "麦饼", "熟食 火堆 面饼"),
             (Item::Furnace, "熔炉", "Furnace"),
             (Item::StoneStove, "石灶", "陶锅 煮水 做饭"),
             (Item::KitchenTable, "简易厨台", "备料 配餐 抽屉"),
             (Item::DryingRack, "晾晒架", "风干 菜干 草料 生皮"),
             (Item::ManureTray, "集肥托盘", "畜牧 圈舍 肥料"),
-            (Item::Manure, "圈肥", "畜牧 肥料 堆肥"),
             (Item::TanningVat, "鞣制槽", "皮料 鞣液 工位"),
             (Item::DriedHide, "晾干皮", "生皮 鞣制"),
             (Item::WetTannedHide, "湿鞣皮", "鞣制 皮料"),
@@ -475,6 +496,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 6,
         label: "储存与物流",
+        home_for: &[],
         items: &[
             (Item::WoodenBox, "木盒", "滑盖 储物盒 收纳"),
             (Item::MealBox, "餐盒", "随身装盒 熟食 盒饭"),
@@ -493,6 +515,7 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         section: 6,
         label: "控制与执行",
+        home_for: &[],
         items: &[
             (Item::SignalSwitch, "信号开关", ""),
             (Item::SignalWire, "信号线", ""),
@@ -609,8 +632,12 @@ pub(crate) fn entries() -> &'static [Entry] {
                     ""
                 };
                 let english = item.label();
-                let section = SECTIONS[group.section];
-                let group_name = group.label;
+                let group = GROUPS
+                    .iter()
+                    .position(|group| group.home_for.contains(&item.category()))
+                    .unwrap_or(index);
+                let section = SECTIONS[GROUPS[group].section];
+                let group_name = GROUPS[group].label;
                 let terms = normalize(&format!(
                     "{name} {aliases} {english} {section} {group_name} {fuel} {id} {search_alias} {}",
                     id.replace('_', " ")
@@ -619,13 +646,14 @@ pub(crate) fn entries() -> &'static [Entry] {
                 catalog.push(Entry {
                     item,
                     name,
-                    group: index,
+                    group,
                     id,
                     terms,
                     pinyin,
                 });
             }
         }
+        catalog.sort_by_key(|entry| entry.group);
         catalog
     })
 }
@@ -719,6 +747,33 @@ mod tests {
                 .map(|entry| entry.item)
                 .collect::<Vec<_>>(),
             [Item::IronOre, Item::Iron, Item::IronBlock],
+        );
+    }
+
+    #[test]
+    fn food_and_drink_use_the_registered_category_and_fertilizer_has_its_own_home() {
+        let group = GROUPS
+            .iter()
+            .position(|group| group.home_for.contains(&ItemCategory::Food))
+            .unwrap();
+        let entries: Vec<_> = matching("", Some(4), Some(group))
+            .map(|entry| entry.item)
+            .collect();
+        assert!(
+            Item::ALL
+                .iter()
+                .filter(|item| matches!(item.category(), ItemCategory::Food | ItemCategory::Drink))
+                .all(|item| entries.contains(item))
+        );
+        assert!(
+            [
+                Item::CompostBin,
+                Item::RawCompost,
+                Item::FertilizerVat,
+                Item::Wool
+            ]
+            .into_iter()
+            .all(|item| !entries.contains(&item))
         );
     }
 

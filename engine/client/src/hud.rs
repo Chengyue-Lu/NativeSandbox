@@ -1013,13 +1013,13 @@ impl PackLayout {
             let (column, y) = match slot {
                 InventorySlot::Bag(i) if i < 9 => (i, hotbar_top),
                 InventorySlot::Bag(i) => ((i - 9) % 9, bag_top + (i - 9) / 9 * pitch),
-                InventorySlot::Chest(0) if matches!(station, CraftingStation::MealBox(_)) => {
+                InventorySlot::Container(0) if matches!(station, CraftingStation::MealBox(_)) => {
                     (4, Self::CHEST_TOP)
                 }
-                InventorySlot::Chest(i) if matches!(station, CraftingStation::GrainSack(_)) => {
+                InventorySlot::Container(i) if matches!(station, CraftingStation::GrainSack(_)) => {
                     (3 + i, Self::CHEST_TOP)
                 }
-                InventorySlot::Chest(i) => (i % 9, Self::CHEST_TOP + i / 9 * pitch),
+                InventorySlot::Container(i) => (i % 9, Self::CHEST_TOP + i / 9 * pitch),
                 _ => unreachable!("Slot is outside the storage inventory layout"),
             };
             return self.slot_rect(left + column * pitch, y, size);
@@ -1052,7 +1052,7 @@ impl PackLayout {
             let (x, y) = match slot {
                 InventorySlot::Bag(i) if i < 9 => (16 + i * pitch, hotbar_top),
                 InventorySlot::Bag(i) => (16 + (i - 9) % 9 * pitch, main_top + (i - 9) / 9 * pitch),
-                InventorySlot::Furnace(i) if kiln => [(42, 53), (115, 53), (188, 53)][i],
+                InventorySlot::Container(i) if kiln => [(42, 53), (115, 53), (188, 53)][i],
                 InventorySlot::Grid(i) => (grid_left + i % 3 * pitch, grid_top + i / 3 * pitch),
                 InventorySlot::Equipment(i) => (16, 16 + i * pitch),
                 InventorySlot::Offhand => (154, 124),
@@ -1083,7 +1083,7 @@ impl PackLayout {
                 left + (index - 9) % 9 * Self::PITCH,
                 bag_top + (index - 9) / 9 * Self::PITCH,
             ),
-            InventorySlot::Furnace(index) => [(92, 33), (92, 97), (208, 65)][index],
+            InventorySlot::Container(index) => [(92, 33), (92, 97), (208, 65)][index],
             _ => unreachable!("Slot is outside the container inventory layout"),
         };
         self.slot_rect(x, y, Self::SLOT)
@@ -1104,15 +1104,12 @@ impl PackLayout {
     }
 
     fn slots(station: CraftingStation) -> impl Iterator<Item = InventorySlot> {
-        let storage_slots = station.storage_slots();
-        let furnace = matches!(station, CraftingStation::Furnace(_));
-        let kiln = matches!(station, CraftingStation::Kiln(_));
-        let container = storage_slots != 0 || furnace || kiln;
+        let container_slots = station.container_slots();
+        let container = container_slots != 0;
         let player_slots = Self::shows_player(station);
         (0..36)
             .map(InventorySlot::Bag)
-            .chain((0..storage_slots).map(InventorySlot::Chest))
-            .chain((0..if kiln || furnace { 3 } else { 0 }).map(InventorySlot::Furnace))
+            .chain((0..container_slots).map(InventorySlot::Container))
             .chain(
                 (0..9)
                     .filter(move |&slot| station.has_grid_slot(slot))
@@ -1122,6 +1119,15 @@ impl PackLayout {
             .chain(player_slots.then_some(InventorySlot::Offhand))
             .chain(player_slots.then_some(InventorySlot::Backpack))
             .chain((!container).then_some(InventorySlot::Result))
+    }
+
+    fn kiln_cancel_rect(&self) -> [f32; 4] {
+        [
+            self.left + 200.0 * self.scale,
+            self.top + 101.0 * self.scale,
+            66.0 * self.scale,
+            17.0 * self.scale,
+        ]
     }
 
     fn kiln_guide_rect(&self, help: bool) -> [f32; 4] {
@@ -1156,6 +1162,17 @@ impl PackLayout {
             )
         })
     }
+}
+
+pub(crate) fn kiln_cancel_hit(
+    size: (u32, u32),
+    station: CraftingStation,
+    cursor: PhysicalPosition<f64>,
+) -> bool {
+    inside(
+        PackLayout::new([size.0 as f32, size.1 as f32], station).kiln_cancel_rect(),
+        cursor,
+    )
 }
 
 pub(crate) fn kiln_guide_hit(
@@ -4346,11 +4363,6 @@ impl Canvas {
             CraftingStation::Kiln(at) => player.kiln_at(at, game.world()),
             _ => None,
         };
-        let furnace_slots = kiln
-            .as_ref()
-            .map(|kiln| kiln.contents)
-            .or_else(|| furnace.map(engine_core::Furnace::slots))
-            .unwrap_or([None; 3]);
         let layout = PackLayout::new(self.size, station);
         let old_scale = self.scale;
         self.scale = layout.scale;
@@ -4499,6 +4511,20 @@ impl Canvas {
                 label,
             );
             self.kiln_page_button(&layout, false, cursor);
+            if kiln.can_cancel_firing {
+                let rect = layout.kiln_cancel_rect();
+                let appearance = UiButton {
+                    hovered: cursor.is_some_and(|point| inside(rect, point)),
+                    ..UiButton::default()
+                };
+                let down = self.button_surface(rect, appearance);
+                self.aligned_label(
+                    self.button_face(rect, down),
+                    "取消烧制",
+                    true,
+                    appearance.label(),
+                );
+            }
             self.scale = s;
             if let Some(progress) = kiln.progress {
                 self.rect(
@@ -4762,7 +4788,9 @@ impl Canvas {
         let aligned = PackLayout::aligned_slots(station);
         for slot in PackLayout::slots(station) {
             let mut rect = layout.slot(station, slot);
-            if !kiln_panel && let InventorySlot::Furnace(i) = slot {
+            if matches!(station, CraftingStation::Furnace(_))
+                && let InventorySlot::Container(i) = slot
+            {
                 self.furnace_well(rect, i);
             } else {
                 let mut rim = s;
@@ -4800,8 +4828,7 @@ impl Canvas {
                     InventorySlot::Grid(i) => {
                         bench.map_or_else(|| work.grid()[i], |job| job.grid_stack(i))
                     }
-                    InventorySlot::Chest(_) => player.pack_stack_at(station, slot),
-                    InventorySlot::Furnace(i) => furnace_slots.get(i).copied().flatten(),
+                    InventorySlot::Container(_) => player.pack_stack_at(station, slot),
                     InventorySlot::Equipment(i) => work.equipment()[i],
                     InventorySlot::Offhand => work.offhand(),
                     InventorySlot::Backpack => work.backpack(),
@@ -5872,14 +5899,14 @@ mod icon_tests {
     fn chest_grid_has_uniform_slots_with_larger_group_gaps_and_shared_hit_bounds() {
         let station = CraftingStation::Chest(engine_core::BlockPosition([0, 0, 0]));
         let layout = PackLayout::new([976.0, 730.0], station);
-        let [x, y, w, h] = layout.slot(station, InventorySlot::Chest(0));
-        let columns = layout.slot(station, InventorySlot::Chest(1));
+        let [x, y, w, h] = layout.slot(station, InventorySlot::Container(0));
+        let columns = layout.slot(station, InventorySlot::Container(1));
         let gap = columns[0] - x - w;
         assert_eq!(gap, 3.0 * layout.scale);
         let rows = [
-            InventorySlot::Chest(0),
-            InventorySlot::Chest(9),
-            InventorySlot::Chest(18),
+            InventorySlot::Container(0),
+            InventorySlot::Container(9),
+            InventorySlot::Container(18),
             InventorySlot::Bag(9),
             InventorySlot::Bag(18),
             InventorySlot::Bag(27),
@@ -5899,14 +5926,14 @@ mod icon_tests {
             ),
             None
         );
-        let [x, y, w, h] = layout.slot(station, InventorySlot::Chest(26));
+        let [x, y, w, h] = layout.slot(station, InventorySlot::Container(26));
         assert_eq!(
             pack_slot_at(
                 (976, 730),
                 station,
                 PhysicalPosition::new(f64::from(x + w / 2.0), f64::from(y + h / 2.0))
             ),
-            Some(InventorySlot::Chest(26))
+            Some(InventorySlot::Container(26))
         );
     }
 
@@ -5919,16 +5946,16 @@ mod icon_tests {
             let player = PackLayout::new(window, CraftingStation::Player);
             assert_eq!(layout.width, player.width);
             assert_eq!(layout.scale, player.scale);
-            let [x, y, w, h] = layout.slot(station, InventorySlot::Chest(0));
+            let [x, y, w, h] = layout.slot(station, InventorySlot::Container(0));
             assert_eq!(
                 w,
                 player.slot(CraftingStation::Player, InventorySlot::Bag(9))[2]
             );
-            let spacing = layout.slot(station, InventorySlot::Chest(1))[0] - x;
+            let spacing = layout.slot(station, InventorySlot::Container(1))[0] - x;
             assert!((spacing - 36.0 * layout.scale).abs() < 0.001);
             assert_eq!(
                 PackLayout::slots(station)
-                    .filter(|slot| matches!(slot, InventorySlot::Chest(_)))
+                    .filter(|slot| matches!(slot, InventorySlot::Container(_)))
                     .count(),
                 9
             );
@@ -6328,14 +6355,14 @@ mod icon_tests {
         let b = kiln.slot(station, InventorySlot::Bag(10));
         assert_eq!(a[2], 16.0 * 2.0 * kiln.scale);
         assert_eq!(b[0] - a[0], 18.0 * 2.0 * kiln.scale);
-        let [x, y, w, h] = kiln.slot(station, InventorySlot::Furnace(2));
+        let [x, y, w, h] = kiln.slot(station, InventorySlot::Container(2));
         assert_eq!([w, h], [a[2], a[3]]);
         assert_eq!(
             kiln.slot_at(
                 station,
                 PhysicalPosition::new(f64::from(x + w / 2.0), f64::from(y + h / 2.0))
             ),
-            Some(InventorySlot::Furnace(2))
+            Some(InventorySlot::Container(2))
         );
     }
 

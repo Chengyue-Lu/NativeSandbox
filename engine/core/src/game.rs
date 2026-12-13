@@ -945,6 +945,12 @@ impl Game {
             .target_wooden_cart(self.player, &self.world)
     }
 
+    pub fn target_animal_for_use(&self, slot: usize) -> Option<crate::Animal> {
+        self.survival
+            .as_ref()?
+            .target_animal_for_use(self.player, &self.world, self.tick, slot)
+    }
+
     pub fn target_animal(&self) -> Option<crate::Animal> {
         self.survival
             .as_ref()?

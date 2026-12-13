@@ -250,6 +250,7 @@ pub struct KilnView {
     pub draft_capacity: Option<u8>,
     pub structure: crate::MultiblockBlueprint,
     pub contents: [Option<Stack>; 3],
+    pub can_cancel_firing: bool,
 }
 
 pub(crate) enum KilnFormation {
@@ -478,6 +479,21 @@ impl Kiln {
                 .into_iter()
                 .zip(self.wall_states())
                 .all(|(wall, state)| world.block(wall) == Some(state))
+    }
+
+    pub(crate) fn formed_appearance(
+        &self,
+        world: &World<DenseSection>,
+    ) -> Option<(BlockState, HorizontalFacing)> {
+        if self.is_large() || self.repair.is_some() {
+            return None;
+        }
+        let (palette, _) = world.block(self.center).and_then(kiln_core)?;
+        self.walls()
+            .into_iter()
+            .zip(self.wall_states())
+            .all(|(position, state)| world.block(position) == Some(state))
+            .then_some((palette, self.facing()))
     }
 
     pub fn formation(&self, world: &World<DenseSection>) -> KilnFormation {
@@ -1129,10 +1145,84 @@ impl Kiln {
         }
     }
 
+    fn can_cancel_firing(&self) -> bool {
+        self.repair.is_none()
+            && self.stage == Stage::Firing
+            && self.temperature <= HANDLING
+            && !self.burning
+    }
+
+    pub(crate) fn cancel_firing(&mut self) -> Result<&'static str, &'static str> {
+        if !self.can_cancel_firing() {
+            return Err("停火且窑冷却后才能取消烧制");
+        }
+        self.stage = Stage::Ready;
+        self.elapsed = 0;
+        self.burn_left = 0;
+        self.refractory = false;
+        if self.queued == 0 {
+            self.fuel = None;
+        }
+        Ok("烧制已取消，可取回坯料")
+    }
+
+    pub(crate) fn slots(&self) -> [Option<Stack>; 3] {
+        let charge = self.output_stack().or_else(|| self.raw_charge());
+        if let Some(repair) = &self.repair {
+            [
+                repair.fuel.map(|item| Stack::new(item, 1)),
+                repair.tinder.map(|item| Stack::new(item, 1)),
+                charge,
+            ]
+        } else {
+            [
+                self.queued_fuel(),
+                self.tinder.map(|item| Stack::new(item, 1)),
+                charge,
+            ]
+        }
+    }
+
+    pub(crate) fn with_port_rules<T>(
+        &self,
+        airflow: u8,
+        apply: impl FnOnce(&crate::workbench::ContainerRules<'_>) -> T,
+    ) -> T {
+        apply(&crate::workbench::ContainerRules {
+            output: &|i| i == 2 && self.output_stack().is_some(),
+            take: &|i| {
+                if (i == 2 && self.output_stack().is_some()) || self.reclaimable_input(i).is_some()
+                {
+                    Ok(())
+                } else {
+                    Err(match i {
+                        0 => "No unburned fuel to take from the cool kiln",
+                        1 => "冷窑里没有可取回的引火物",
+                        _ => "Wait until the batch is cool",
+                    })
+                }
+            },
+            put: &|i, stack, replace| {
+                if Self::input_slot(stack.item) != Some(i) {
+                    return Err("This item does not fit in that slot");
+                }
+                let mut trial = self.clone();
+                if replace {
+                    if trial.reclaimable_input(i).is_none() {
+                        return Err("请先等窑口冷却");
+                    }
+                    trial.take_input(i);
+                }
+                let existing = trial.slots()[i].map_or(0, |stack| stack.count);
+                let (added, _) = trial.insert_amount(stack, stack.item.capacity(), airflow)?;
+                Ok(existing + added)
+            },
+        })
+    }
+
     pub fn view(&self, world: &World<DenseSection>, airflow: u8) -> KilnView {
         let intact = self.intact(world);
         let fraction = |elapsed: u16, total| Some(f32::from(elapsed.min(total)) / f32::from(total));
-        let charge = self.output_stack().or_else(|| self.raw_charge());
         if let Some(repair) = &self.repair {
             let (status, progress) = match repair.stage {
                 RepairStage::Drying => (
@@ -1163,11 +1253,8 @@ impl Kiln {
                 chamber_capacity: None,
                 structure: self.blueprint(),
                 progress,
-                contents: [
-                    repair.fuel.map(|item| Stack::new(item, 1)),
-                    repair.tinder.map(|item| Stack::new(item, 1)),
-                    charge,
-                ],
+                contents: self.slots(),
+                can_cancel_firing: false,
             };
         }
         let status = if !intact {
@@ -1231,11 +1318,8 @@ impl Kiln {
                 .filter(|_| airflow != 0)
                 .map(|size| size.usable_capacity(airflow)),
             structure: self.blueprint(),
-            contents: [
-                self.queued_fuel(),
-                self.tinder.map(|item| Stack::new(item, 1)),
-                charge,
-            ],
+            contents: self.slots(),
+            can_cancel_firing: intact && self.can_cancel_firing(),
         }
     }
 }
@@ -1268,6 +1352,7 @@ mod tests {
                 .unwrap();
             let mut kiln = Kiln::detect(center, &world).unwrap();
             assert_eq!(kiln.front, front);
+            assert_eq!(kiln.formed_appearance(&world), Some((KILN_CORE, facing)));
             assert_eq!(kiln.core_state(true), KILN_CORE + rotation as u32);
             assert_eq!(
                 kiln.walls()
@@ -1280,7 +1365,9 @@ mod tests {
             for wall in walls {
                 world.apply(&[BlockEdit { state: AIR, ..wall }]).unwrap();
                 assert!(Kiln::detect(center, &world).is_none());
+                assert_eq!(kiln.formed_appearance(&world), None);
                 world.apply(&[wall]).unwrap();
+                assert_eq!(kiln.formed_appearance(&world), Some((KILN_CORE, facing)));
             }
             for _ in 0..59 {
                 kiln.advance(true, false, 20, 0);

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{Animal, AnimalKind, FeedResult, PenCheck, Wildlife, enclosed, pens_at, valid_home};
 use crate::{
     BlockPosition, DenseSection, World,
-    content::{CHICKEN_NEST, Item, Stack},
+    content::{CHICKEN_NEST, Stack},
     husbandry::{FeedFamily, HusbandryEvents, Troughs},
     terrain::hash,
 };
@@ -568,7 +568,7 @@ impl Wildlife {
             if !inside {
                 return Err("先将动物引入完整圈舍并关门");
             }
-            if !animal.kind.opening_bait(bait) && !animal.breeding_feed(bait) {
+            if !animal.can_tame_with(bait) {
                 return Err("需要适合这种动物的驯养饲料");
             }
             let household = &mut self.animals[index];
@@ -580,13 +580,7 @@ impl Wildlife {
         if !animal.young() {
             return Err("成年家畜从食槽与水槽取食");
         }
-        let boost = match animal.kind {
-            AnimalKind::Cow | AnimalKind::Sheep => bait.item == Item::Wheat,
-            AnimalKind::Chicken => matches!(bait.item, Item::Wheat | Item::Rice),
-            AnimalKind::Pig => bait.item == Item::Soybean,
-            AnimalKind::Fish => false,
-        };
-        if !boost {
+        if !animal.can_boost_with(bait) {
             return Err("这份饲料不能加快该幼体的成长");
         }
         if animal
@@ -614,6 +608,7 @@ impl Wildlife {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content::Item;
     use crate::{
         BlockEdit, BlockState,
         content::{DIRT, FEED_TROUGH, GATE_X, GATE_X_OPEN, WATER_TROUGH, WOOD_FENCE},

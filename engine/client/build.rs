@@ -22,6 +22,11 @@ mod character_model;
 mod block_model;
 
 const PROFILE_VAR: &str = "MC_PIXEL_CHECK_PROFILE";
+const FORMED_PALETTES: &[u32] = &[KILN_CORE, KILN_CORE_DRY, KILN_CORE_FIRED, KILN_CORE_LIT];
+
+fn formed_blueprint(state: u32) -> Option<engine_core::MultiblockBlueprint> {
+    (state == KILN_CORE).then(|| engine_core::KILN_STRUCTURE.blueprint())
+}
 const T0_MODELED_STATES: &[u32] = &[
     KILN_CORE,
     KILN_CORE_DRY,
@@ -251,6 +256,8 @@ struct Binding {
     world_model: Option<Asset>,
     world_texture: Option<Asset>,
     world_end_texture: Option<Asset>,
+    formed_model: Option<Asset>,
+    formed_texture: Option<Asset>,
 }
 
 #[derive(serde::Deserialize)]
@@ -342,6 +349,31 @@ fn model_bytes(data: Vec<u8>) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
+fn formed_model_bytes(
+    data: Vec<u8>,
+    blueprint: engine_core::MultiblockBlueprint,
+) -> Result<([i32; 3], Vec<u8>), String> {
+    let model: block_model::BlockModel =
+        serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+    if !model.is_drawable() {
+        return Err("invalid formed model elements or faces".into());
+    }
+    let origin = std::array::from_fn(|axis| *blueprint.axis_bounds(axis).start());
+    let occupied: BTreeSet<_> = blueprint
+        .cells()
+        .map(|(at, _)| std::array::from_fn(|axis| at[axis] - origin[axis]))
+        .collect();
+    let cells: BTreeSet<_> = model
+        .formed_cells()
+        .ok_or("each formed face must be axis-aligned, use #main, and fit one structure cell")?
+        .into_iter()
+        .collect();
+    if !cells.is_subset(&occupied) {
+        return Err("formed model occupies a cell outside the structure".into());
+    }
+    Ok((origin, data))
+}
+
 fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
     let manifest = read_asset(root, "bindings.json")
         .and_then(|bytes| {
@@ -375,6 +407,8 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
     let mut models = Vec::new();
     let mut textures = Vec::new();
     let mut end_textures = Vec::new();
+    let mut formed_models = Vec::new();
+    let mut formed_textures = Vec::new();
     let mut valid = BTreeSet::new();
     let mut errors = Vec::new();
 
@@ -495,6 +529,37 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                 &mut errors,
             );
         }
+        if let Some(model) = &binding.formed_model {
+            let checked = block
+                .and_then(|state| formed_blueprint(state).map(|blueprint| (state, blueprint)))
+                .ok_or_else(|| "this block does not own a formed structure model".to_owned())
+                .and_then(|(state, blueprint)| {
+                    let (origin, bytes) = formed_model_bytes(asset_bytes(root, model)?, blueprint)?;
+                    Ok((state, origin, bytes))
+                });
+            record(
+                id,
+                "formed_model",
+                checked,
+                &mut formed_models,
+                &mut valid,
+                &mut errors,
+            );
+        }
+        if let Some(texture) = &binding.formed_texture {
+            let checked = block
+                .filter(|state| FORMED_PALETTES.contains(state))
+                .ok_or_else(|| "this block has no formed palette slot".to_owned())
+                .and_then(|state| Ok((state, texture_pixels(&asset_bytes(root, texture)?)?)));
+            record(
+                id,
+                "formed_texture",
+                checked,
+                &mut formed_textures,
+                &mut valid,
+                &mut errors,
+            );
+        }
     }
     let mut missing = Vec::new();
     let placed_cups = (PLACED_CUP..=PLACED_MILK_CUP).flat_map(|state| {
@@ -566,6 +631,13 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         .filter(|crop| crop.planting_item() == Item::Seeds)
         .map(|crop| (crop.produce().id(), "seed_icon"));
     let meals = engine_core::pot_surface_items().map(|item| (item.id(), "meal_surface"));
+    let formed = [(block_name(KILN_CORE).unwrap(), "formed_model")]
+        .into_iter()
+        .chain(
+            FORMED_PALETTES
+                .iter()
+                .map(|&state| (block_name(state).unwrap(), "formed_texture")),
+        );
     for (id, role) in cutting_board
         .into_iter()
         .chain(placed_cups)
@@ -575,6 +647,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         .chain(crop_textures)
         .chain(crop_seeds)
         .chain(meals)
+        .chain(formed)
     {
         if !valid.contains(&(id, role)) {
             let message = format!("Required T0 visual {id}/{role} is missing or invalid");
@@ -648,6 +721,23 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
     table.push_str("];\npub(crate) const WORLD_END_TEXTURES: &[(BlockState, &[u8; 1024])] = &[\n");
     for (index, (state, bytes)) in end_textures.into_iter().enumerate() {
         let file = format!("visual-world-end-{index}.rgba");
+        fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
+        writeln!(&mut table, "    ({state}, include_bytes!({file:?})),").unwrap();
+    }
+    table.push_str("];\n");
+    table.push_str("pub(crate) const FORMED_MODELS: &[(BlockState, [i32; 3], &[u8])] = &[\n");
+    for (index, (state, origin, bytes)) in formed_models.into_iter().enumerate() {
+        let file = format!("visual-formed-model-{index}.json");
+        fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
+        writeln!(
+            &mut table,
+            "    ({state}, {origin:?}, include_bytes!({file:?})),"
+        )
+        .unwrap();
+    }
+    table.push_str("];\npub(crate) const FORMED_TEXTURES: &[(BlockState, &[u8; 1024])] = &[\n");
+    for (index, (state, bytes)) in formed_textures.into_iter().enumerate() {
+        let file = format!("visual-formed-texture-{index}.rgba");
         fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
         writeln!(&mut table, "    ({state}, include_bytes!({file:?})),").unwrap();
     }

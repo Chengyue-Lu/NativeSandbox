@@ -592,7 +592,7 @@ mod tests {
                 &mut inventory,
                 Some(&mut cellar),
                 station,
-                SlotAction::Click(InventorySlot::Chest(0), false),
+                SlotAction::Click(InventorySlot::Container(0), false),
                 Storage::Cellar(at),
             )
             .unwrap();
@@ -607,7 +607,7 @@ mod tests {
                 &mut inventory,
                 Some(&mut cellar),
                 station,
-                SlotAction::Quick(InventorySlot::Chest(0)),
+                SlotAction::Quick(InventorySlot::Container(0)),
                 Storage::Cellar(at),
             )
             .unwrap();

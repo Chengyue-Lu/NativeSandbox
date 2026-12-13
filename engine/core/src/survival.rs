@@ -200,6 +200,17 @@ struct TimedHandwork {
     duration: u16,
 }
 
+enum AnimalUse {
+    ReleaseLead,
+    CatchFish,
+    AttachLead,
+    Slaughter,
+    Milk,
+    Shear,
+    Feed,
+    Breed,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct TimedSlaughter {
     animal: u64,
@@ -2463,7 +2474,11 @@ impl Survival {
             return Err("Check the kiln walls and opening");
         }
         if kiln.output_stack().is_some() {
-            return self.take_kiln_output(index, None);
+            return self.apply_kiln_slots(
+                index,
+                airflow,
+                SlotAction::Quick(InventorySlot::Container(2)),
+            );
         }
         let result = match selected {
             Some(stack) if matches!(stack.item, Item::FireDrill | Item::Igniter) => {
@@ -2532,71 +2547,41 @@ impl Survival {
         }
     }
 
-    fn take_kiln_output(
-        &mut self,
-        index: usize,
-        cursor_click: Option<bool>,
-    ) -> Result<&'static str, &'static str> {
-        let kiln = &mut self.kilns[index];
-        let output = kiln.output_stack().ok_or("Wait until the batch is cool")?;
-        // Return the crucible and deliver the result in the same transaction.
-        let mut inventory = self.inventory.clone();
-        if kiln
-            .returned_vessel()
-            .is_some_and(|vessel| inventory.deposit(vessel) != 0)
-        {
-            return Err("Inventory is full");
-        }
-        let moved = if let Some(right) = cursor_click {
-            Self::take_to_cursor(self.crafting.cursor_slot(), output, right)?
-        } else {
-            let moved = output.count - inventory.deposit(output);
-            if moved == 0 {
-                return Err("Inventory is full");
-            }
-            moved
-        };
-        self.inventory = inventory;
-        if kiln.over_natural_capacity() {
+    fn record_kiln_output(&mut self, index: usize, output: Item, assisted: bool) -> &'static str {
+        let kiln = &self.kilns[index];
+        if assisted {
             self.stone_age_progress
                 .first_assisted_kiln_batch
                 .get_or_insert(kiln.center);
         }
-        kiln.take_output_amount(moved);
-        if output.item == Item::LargeGrainJar {
-            self.stone_age_progress
-                .first_fired_grain_jar
-                .get_or_insert(kiln.center);
-        }
-        Ok(
-            if matches!(
-                output.item,
-                Item::FiredBrick | Item::RefractoryBrick | Item::PavingBrick
-            ) {
+        match output {
+            Item::LargeGrainJar => {
+                self.stone_age_progress
+                    .first_fired_grain_jar
+                    .get_or_insert(kiln.center);
+                "Ceramic vessel taken"
+            }
+            Item::FiredBrick | Item::RefractoryBrick | Item::PavingBrick => {
                 if kiln.is_large() {
                     self.stone_age_progress
                         .first_large_kiln_bricks
                         .get_or_insert(kiln.center);
                 }
-                if output.item == Item::PavingBrick {
+                if output == Item::PavingBrick {
                     self.stone_age_progress
                         .first_paving_bricks
                         .get_or_insert(kiln.center);
                 }
                 "Fired bricks taken"
-            } else if output.item == Item::Quicklime {
-                "已取出生石灰"
-            } else if output.item == Item::CopperToolTip {
-                "已取出铜刀头并返还坩埚"
-            } else {
-                "Ceramic vessel taken"
-            },
-        )
+            }
+            Item::Quicklime => "已取出生石灰",
+            Item::CopperToolTip => "已取出铜刀头并返还坩埚",
+            _ => "Ceramic vessel taken",
+        }
     }
 
     fn kiln_inventory(
         &mut self,
-        station: CraftingStation,
         at: BlockPosition,
         action: SlotAction,
         player: Player,
@@ -2607,110 +2592,89 @@ impl Survival {
             .and_then(|hit| self.kiln_index(hit))
             .filter(|&i| self.kilns[i].center == at && self.kilns[i].intact(world))
             .ok_or("Check the kiln walls and opening")?;
+        if action == SlotAction::CancelOrder {
+            return self.kilns[index].cancel_firing();
+        }
         let airflow = self.kilns[index].airflow(world, &self.irrigation);
-        match action {
-            SlotAction::Click(InventorySlot::Furnace(slot), right) if slot < 3 => {
-                if slot == 2 && self.kilns[index].output_stack().is_some() {
-                    return self.take_kiln_output(index, Some(right));
-                }
-                if let Some(stack) = self.crafting.cursor() {
-                    if Kiln::input_slot(stack.item) != Some(slot) {
-                        return Err("This item does not fit in that slot");
-                    }
-                    let kiln = &mut self.kilns[index];
-                    if !right
-                        && let Some(current) = kiln.reclaimable_input(slot)
-                        && !current.can_merge(stack)
-                    {
-                        let mut trial = kiln.clone();
-                        trial.take_input(slot);
-                        let (moved, message) = trial.insert_amount(stack, stack.count, airflow)?;
-                        if moved != stack.count {
-                            return Err("请先取出窑口内的物品");
-                        }
-                        *kiln = trial;
-                        *self.crafting.cursor_slot() = Some(current);
-                        return Ok(message);
-                    }
-                    let offered = if right { 1 } else { stack.count };
-                    let (moved, message) = kiln.insert_amount(stack, offered, airflow)?;
-                    Stack::take_from(self.crafting.cursor_slot(), moved);
-                    Ok(message)
-                } else {
-                    self.take_kiln_input(index, slot, Some(right))
-                }
-            }
-            SlotAction::Quick(InventorySlot::Furnace(slot)) if slot < 3 => {
-                if slot == 2 && self.kilns[index].output_stack().is_some() {
-                    self.take_kiln_output(index, None)
-                } else {
-                    self.take_kiln_input(index, slot, None)
-                }
-            }
-            SlotAction::Quick(InventorySlot::Bag(slot)) => {
-                let stack = self.inventory.held(slot).ok_or("Selected slot is empty")?;
-                if Kiln::input_slot(stack.item).is_none() {
-                    return Err("Only fuel, tinder and dry blanks go in the kiln");
-                }
-                let (moved, message) =
-                    self.kilns[index].insert_amount(stack, stack.count, airflow)?;
-                self.inventory.take(slot, moved);
-                Ok(message)
-            }
-            _ => self
-                .crafting
-                .apply(&mut self.inventory, None, station, action)
-                .map(|()| ""),
-        }
+        self.apply_kiln_slots(index, airflow, action)
     }
 
-    fn take_to_cursor(
-        cursor: &mut Option<Stack>,
-        stack: Stack,
-        right: bool,
-    ) -> Result<u16, &'static str> {
-        let held = cursor.map_or(0, |entry| entry.count);
-        let room = stack.item.capacity().saturating_sub(held);
-        if room == 0 || cursor.is_some_and(|entry| !entry.can_merge(stack)) {
-            return Err("鼠标已拿着不能合并的物品");
-        }
-        let requested = if right {
-            stack.count.div_ceil(2)
-        } else {
-            stack.count
-        };
-        let moved = requested.min(room);
-        *cursor = Some(stack.with_count(held + moved));
-        Ok(moved)
-    }
-
-    fn take_kiln_input(
+    fn apply_kiln_slots(
         &mut self,
         index: usize,
-        slot: usize,
-        cursor_click: Option<bool>,
+        airflow: u8,
+        action: SlotAction,
     ) -> Result<&'static str, &'static str> {
-        let kiln = &mut self.kilns[index];
-        let stack = kiln.reclaimable_input(slot).ok_or(match slot {
-            0 => "No unburned fuel to take from the cool kiln",
-            1 => "冷窑里没有可取回的引火物",
-            _ => "Wait until the batch is cool",
+        let kiln = &self.kilns[index];
+        let station = CraftingStation::Kiln(kiln.center);
+        let before = kiln.slots();
+        let mut slots = before;
+        let mut inventory = self.inventory.clone();
+        let mut crafting = self.crafting.clone();
+        kiln.with_port_rules(airflow, |rules| {
+            crafting.apply_with_rules(
+                &mut inventory,
+                Some(&mut slots),
+                station,
+                action,
+                FoodStorage::Carried,
+                rules,
+            )
         })?;
-        let moved = if let Some(right) = cursor_click {
-            Self::take_to_cursor(self.crafting.cursor_slot(), stack, right)?
-        } else {
-            let moved = stack.count - self.inventory.deposit(stack);
-            if moved == 0 {
-                return Err("Inventory is full");
+        if let SlotAction::Quick(InventorySlot::Container(i)) = action
+            && before.get(i).is_some_and(|entry| entry.is_some())
+            && before == slots
+        {
+            return Err("Inventory is full");
+        }
+        let mut trial = kiln.clone();
+        let mut output = None;
+        let mut message = "";
+        for (slot, (old, next)) in before.into_iter().zip(slots).enumerate() {
+            if old == next {
+                continue;
             }
-            moved
-        };
-        kiln.take_input_amount(slot, moved);
-        Ok(match slot {
-            0 => "Unused kiln fuel taken",
-            1 => "已取回引火物",
-            _ => "已取回待烧材料",
-        })
+            let shared = old.zip(next).is_some_and(|(old, next)| old.can_merge(next));
+            let old_count = old.map_or(0, |s| s.count);
+            let next_count = next.map_or(0, |s| s.count);
+            let retained = if shared { old_count.min(next_count) } else { 0 };
+            let removed = old_count - retained;
+            let added = next_count - retained;
+            if slot == 2
+                && let Some(finished) = trial.output_stack()
+            {
+                if trial
+                    .returned_vessel()
+                    .is_some_and(|vessel| !inventory.deposit_whole(vessel))
+                {
+                    return Err("Inventory is full");
+                }
+                output = Some((finished.item, trial.over_natural_capacity()));
+                trial.take_output_amount(removed);
+                continue;
+            }
+            if removed != 0 {
+                trial.take_input_amount(slot, removed);
+                message = match slot {
+                    0 => "Unused kiln fuel taken",
+                    1 => "已取回引火物",
+                    _ => "已取回待烧材料",
+                };
+            }
+            if let Some(stack) = next.filter(|_| added != 0) {
+                let (moved, label) = trial.insert_amount(stack, added, airflow)?;
+                if moved != added {
+                    return Err("窑口没有足够空间");
+                }
+                message = label;
+            }
+        }
+        self.kilns[index] = trial;
+        self.inventory = inventory;
+        self.crafting = crafting;
+        Ok(output.map_or(message, |(item, assisted)| {
+            self.record_kiln_output(index, item, assisted)
+        }))
     }
 
     fn use_oven(
@@ -3571,11 +3535,12 @@ impl Survival {
             .then(|| order.grid_stack(index))
             .flatten();
         }
-        let furnace = match station {
+        let thermal_slots = match station {
             CraftingStation::Furnace(at) => self.furnace(at).map(crate::Furnace::slots),
+            CraftingStation::Kiln(at) => self.kiln_at_position(at).map(Kiln::slots),
             _ => None,
         };
-        let container = furnace
+        let container = thermal_slots
             .as_ref()
             .map(|slots| slots.as_slice())
             .or_else(|| self.storage_slots(station));
@@ -3583,10 +3548,18 @@ impl Survival {
             .stack_at(&self.inventory, container, station, slot)
     }
 
+    fn kiln_at_position(&self, at: BlockPosition) -> Option<&Kiln> {
+        self.kilns
+            .binary_search_by_key(&at, |kiln| kiln.center)
+            .ok()
+            .map(|index| &self.kilns[index])
+    }
+
     pub fn pack_drag_preview(
         &self,
         station: CraftingStation,
         mut action: SlotAction,
+        world: &World<DenseSection>,
     ) -> Option<crate::workbench::DragPreview> {
         if let Some(order) = self.craft_order(station) {
             if order.remaining == 0 && station.has_crafting_grid() {
@@ -3598,6 +3571,21 @@ impl Survival {
         }
         let furnace = match station {
             CraftingStation::Furnace(at) => self.furnace(at).map(crate::Furnace::slots),
+            CraftingStation::Kiln(at) => {
+                let kiln = self
+                    .kiln_at_position(at)
+                    .filter(|kiln| kiln.intact(world))?;
+                let slots = kiln.slots();
+                return kiln.with_port_rules(kiln.airflow(world, &self.irrigation), |rules| {
+                    self.crafting.drag_preview_with_rules(
+                        &self.inventory,
+                        Some(&slots),
+                        station,
+                        action,
+                        rules,
+                    )
+                });
+            }
             _ => None,
         };
         let container = furnace
@@ -4528,6 +4516,21 @@ impl Survival {
         self.wildlife.target(player, world, tick)
     }
 
+    pub(crate) fn target_animal_for_use(
+        &self,
+        player: Player,
+        world: &World<DenseSection>,
+        tick: u64,
+        slot: usize,
+    ) -> Option<Animal> {
+        let animal = self.target_animal(player, world, tick)?;
+        let held = self.inventory.held(slot);
+        if held.is_none() && self.crafting.offhand().is_some() {
+            return None;
+        }
+        self.animal_use(animal, held).map(|_| animal)
+    }
+
     pub(crate) fn tick_wildlife(
         &mut self,
         tick: u64,
@@ -4604,6 +4607,23 @@ impl Survival {
             corner[1] += crate::COOKING_RACK_SURFACE;
         }
         Some(bounds)
+    }
+
+    pub fn formed_parts<'a>(
+        &'a self,
+        world: &'a World<DenseSection>,
+    ) -> impl Iterator<Item = (BlockPosition, crate::FormedPart)> + 'a {
+        self.kilns
+            .iter()
+            .filter_map(move |kiln| {
+                let (palette, facing) = kiln.formed_appearance(world)?;
+                Some(
+                    crate::KILN_STRUCTURE
+                        .blueprint()
+                        .formed_parts(kiln.center, facing, palette),
+                )
+            })
+            .flatten()
     }
 
     pub fn cooking_pots(
@@ -5560,7 +5580,7 @@ impl Survival {
                         Err("Chest is outside reach or closed")
                     }
                 } else if let CraftingStation::Kiln(at) = station {
-                    self.kiln_inventory(station, at, action, player, world)
+                    self.kiln_inventory(at, action, player, world)
                 } else if let CraftingStation::Furnace(at) = station {
                     if player
                         .aim(world, Some(self))
@@ -7024,6 +7044,30 @@ impl Survival {
         Ok("Animal hit")
     }
 
+    fn animal_use(&self, animal: Animal, held: Option<Stack>) -> Option<AnimalUse> {
+        if animal.lead().is_some() && held.is_none_or(|stack| stack.item == Item::GrassCord) {
+            return Some(AnimalUse::ReleaseLead);
+        }
+        let held = held?;
+        let stone_age = self.crafting.is_stone_age();
+        match (animal.kind, held.item) {
+            (AnimalKind::Fish, Item::StoneFishingSpear) if stone_age => Some(AnimalUse::CatchFish),
+            (kind, Item::GrassCord) if stone_age && kind != AnimalKind::Fish => {
+                Some(AnimalUse::AttachLead)
+            }
+            (kind, Item::ButcherKnife) if stone_age && kind.carcass().is_some() => {
+                Some(AnimalUse::Slaughter)
+            }
+            (AnimalKind::Cow, Item::Cup) => Some(AnimalUse::Milk),
+            (AnimalKind::Sheep, Item::StoneKnife) if stone_age && animal.domesticated => {
+                Some(AnimalUse::Shear)
+            }
+            (_, _) if stone_age && animal.accepts_hand_feed(held) => Some(AnimalUse::Feed),
+            (kind, item) if !stone_age && kind.feed() == Some(item) => Some(AnimalUse::Breed),
+            _ => None,
+        }
+    }
+
     fn use_animal(
         &mut self,
         player: Player,
@@ -7038,14 +7082,16 @@ impl Survival {
             .filter(|animal| animal.id == id)
             .ok_or("Animal is out of reach")?;
         let held = self.inventory.held(slot);
-        if animal.lead().is_some() && held.is_none_or(|stack| stack.item == Item::GrassCord) {
-            self.wildlife.detach_lead(id);
-            self.return_leads(animal.cell_at(tick), 1);
-            return Ok("已解开并收回草绳");
-        }
-        let held = held.ok_or("Select animal feed or tools")?;
-        match (animal.kind, held.item) {
-            (AnimalKind::Fish, Item::StoneFishingSpear) if self.crafting.is_stone_age() => {
+        match self
+            .animal_use(animal, held)
+            .ok_or("Select the correct feed or tool")?
+        {
+            AnimalUse::ReleaseLead => {
+                self.wildlife.detach_lead(id);
+                self.return_leads(animal.cell_at(tick), 1);
+                Ok("已解开并收回草绳")
+            }
+            AnimalUse::CatchFish => {
                 let fish = self
                     .wildlife
                     .strike(id, tick)
@@ -7058,30 +7104,27 @@ impl Survival {
                 self.stone_age_progress.first_fish.get_or_insert(at);
                 Ok("Fish caught - move close to pick up")
             }
-            (_, Item::GrassCord) if self.crafting.is_stone_age() => {
+            AnimalUse::AttachLead => {
                 if !self.wildlife.attach_lead(id, tick) {
                     return Err("草绳可用于陆生家畜或野兽");
                 }
                 self.inventory.take(slot, 1);
                 Ok("已牵住动物，保持距离并引回圈内")
             }
-            (_, Item::ButcherKnife) if self.crafting.is_stone_age() => {
-                if animal.kind.carcass().is_none() {
-                    return Err("鱼需要用鱼叉捕获");
-                }
+            AnimalUse::Slaughter => {
                 if !animal.slaughterable() {
                     return Err("屠刀只用于自己驯养的成体");
                 }
                 self.handwork = None;
                 self.slaughter = Some(TimedSlaughter {
                     animal: id,
-                    tool: held,
+                    tool: held.expect("slaughter has a selected knife"),
                     slot,
                     started: tick,
                 });
                 Ok("屠宰中")
             }
-            (AnimalKind::Cow, Item::Cup) => {
+            AnimalUse::Milk => {
                 let mut trial = self.inventory.clone();
                 trial.take(slot, 1);
                 if trial.deposit(Stack::new(Item::MilkCup, 1)) != 0 {
@@ -7094,9 +7137,7 @@ impl Survival {
                 sounds.push(animal.sound(tick, AnimalSound::Milk));
                 Ok("Milk collected")
             }
-            (AnimalKind::Sheep, Item::StoneKnife)
-                if self.crafting.is_stone_age() && animal.domesticated =>
-            {
+            AnimalUse::Shear => {
                 if !self.wildlife.take_product(id, AnimalKind::Sheep, tick) {
                     return Err("Sheep is not ready to shear");
                 }
@@ -7106,10 +7147,14 @@ impl Survival {
                 sounds.push(animal.sound(tick, AnimalSound::Shear));
                 Ok("Wool trimmed")
             }
-            (_, _) if self.crafting.is_stone_age() => {
-                let result = self
-                    .wildlife
-                    .feed_livestock(id, held, tick, world, &self.troughs)?;
+            AnimalUse::Feed => {
+                let result = self.wildlife.feed_livestock(
+                    id,
+                    held.expect("feeding has a selected item"),
+                    tick,
+                    world,
+                    &self.troughs,
+                )?;
                 self.inventory.take(slot, 1);
                 match result {
                     FeedResult::Tamed => {
@@ -7122,14 +7167,13 @@ impl Survival {
                     FeedResult::Boosted => Ok("幼体加餐完成，成长提前 30 秒"),
                 }
             }
-            (kind, item) if kind.feed() == Some(item) => {
+            AnimalUse::Breed => {
                 if !self.wildlife.feed(id, tick) {
                     return Err("Animal is not ready to breed");
                 }
                 self.inventory.take(slot, 1);
                 Ok("Animal fed")
             }
-            _ => Err("Select the correct feed or tool"),
         }
     }
 
@@ -13012,7 +13056,7 @@ mod tests {
 
     #[test]
     fn furnace_screen_stores_any_input_and_only_processes_a_recipe_with_fuel() {
-        use crate::InventorySlot::{Bag, Furnace as FurnaceSlot};
+        use crate::InventorySlot::{Bag, Container as FurnaceSlot};
         let mut fixture = Game::runtime_lab().snapshot();
         let at = BlockPosition([5, 1, 5]);
         fixture.player.feet = [5.5, 1.0, 8.5];

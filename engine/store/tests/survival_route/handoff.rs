@@ -368,7 +368,7 @@ fn store_and_mill(game: &mut Game) {
     println!("T1 stored grain at tick {}", game.tick());
     action(
         game,
-        inventory(cabinet, SlotAction::Quick(InventorySlot::Chest(0))),
+        inventory(cabinet, SlotAction::Quick(InventorySlot::Container(0))),
         "",
     );
     assert!(count(game, Item::Wheat) > 0);
@@ -558,7 +558,7 @@ fn farming_handoff_requires_five_live_milestones_instead_of_original_three() {
         &mut game,
         SurvivalAction::Inventory {
             station: CraftingStation::Kiln(LARGE_KILN),
-            action: SlotAction::Quick(InventorySlot::Furnace(2)),
+            action: SlotAction::Quick(InventorySlot::Container(2)),
         },
         "Fired bricks taken",
     );

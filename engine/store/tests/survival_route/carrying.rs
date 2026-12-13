@@ -368,7 +368,7 @@ fn equipped_pack_halves_whole_logs_and_nested_grain_once_and_survives_removal() 
     transfer(
         &mut game,
         backpack,
-        SlotAction::Quick(InventorySlot::Chest(1)),
+        SlotAction::Quick(InventorySlot::Container(1)),
     );
     assert_eq!(load(&game).points(), 505.0);
     assert_eq!(
@@ -425,7 +425,7 @@ fn unloading_wood_at_a_nearby_cart_restores_motion() {
     transfer(
         &mut game,
         station,
-        SlotAction::Quick(InventorySlot::Chest(0)),
+        SlotAction::Quick(InventorySlot::Container(0)),
     );
     assert_eq!(load(&game).points(), 640.0);
     quick(&mut game, station, Item::Log);

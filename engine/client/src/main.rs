@@ -485,12 +485,10 @@ struct PackPress {
 }
 
 impl PackPress {
-    fn visit(
-        &mut self,
-        slot: InventorySlot,
-        mode: &engine_core::Survival,
-        station: CraftingStation,
-    ) {
+    fn visit(&mut self, slot: InventorySlot, game: &Game, station: CraftingStation) {
+        let Some(mode) = game.survival() else {
+            return;
+        };
         self.moved |= slot != self.slot;
         if !self.dragging_stack || (self.double.is_some() && !self.moved) {
             return;
@@ -507,7 +505,7 @@ impl PackPress {
         match slot {
             InventorySlot::Bag(i) => self.bag |= 1_u64 << i,
             InventorySlot::Grid(i) => self.grid |= 1_u16 << i,
-            InventorySlot::Chest(i) | InventorySlot::Furnace(i) => self.container |= 1_u32 << i,
+            InventorySlot::Container(i) => self.container |= 1_u32 << i,
             InventorySlot::Result
             | InventorySlot::Equipment(_)
             | InventorySlot::Offhand
@@ -515,7 +513,7 @@ impl PackPress {
         }
         if previous != (self.bag, self.grid, self.container)
             && mode
-                .pack_drag_preview(station, self.drag_action())
+                .pack_drag_preview(station, self.drag_action(), game.world())
                 .is_none_or(|plan| !plan.slots.iter().any(|&(at, _, _)| at == slot))
         {
             (self.bag, self.grid, self.container) = previous;
@@ -783,6 +781,7 @@ enum LookupReturn {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum InventoryOverlay {
     KilnGuide,
+    CancelKiln,
     LoadCart,
     Lookup,
     Catalog,
@@ -1561,9 +1560,11 @@ impl App {
             .zip(self.pack_press.as_ref())
             .filter(|(_, press)| press.dragging_stack && (press.double.is_none() || press.moved))
             .and_then(|(station, press)| {
-                self.game
-                    .survival()?
-                    .pack_drag_preview(station, press.drag_action())
+                self.game.survival()?.pack_drag_preview(
+                    station,
+                    press.drag_action(),
+                    self.game.world(),
+                )
             });
         let weather = self.game.weather();
         let mut overlay = hud::compose(
@@ -3162,6 +3163,16 @@ impl App {
         if self.station_help {
             return None;
         }
+        if let CraftingStation::Kiln(at) = station
+            && self
+                .game
+                .survival()
+                .and_then(|mode| mode.kiln_at(at, self.game.world()))
+                .is_some_and(|kiln| kiln.can_cancel_firing)
+            && hud::kiln_cancel_hit(size, station, cursor)
+        {
+            return Some(InventoryOverlay::CancelKiln);
+        }
         if self
             .lookup
             .panel(hud::lookup_placement(size, station))
@@ -3199,6 +3210,15 @@ impl App {
                     self.station_help = !self.station_help;
                     self.pack_press = None;
                     self.button_sound();
+                }
+            }
+            InventoryOverlay::CancelKiln => {
+                if !right {
+                    self.button_sound();
+                    self.input.push(Action::Survival(SurvivalAction::Inventory {
+                        station,
+                        action: SlotAction::CancelOrder,
+                    }));
                 }
             }
             InventoryOverlay::Lookup => {
@@ -3752,29 +3772,7 @@ impl App {
             (InventorySlot::Equipment(slot), _) => crafting.equipment()[slot],
             (InventorySlot::Offhand, _) => crafting.offhand(),
             (InventorySlot::Backpack, _) => crafting.backpack(),
-            (InventorySlot::Furnace(slot), CraftingStation::Furnace(at)) => {
-                mode.furnace(at)?.slots()[slot]
-            }
-            (InventorySlot::Furnace(slot), CraftingStation::Kiln(at)) => mode
-                .kiln_at(at, self.game.world())?
-                .contents
-                .get(slot)
-                .copied()
-                .flatten(),
-            (
-                slot @ InventorySlot::Chest(_),
-                station @ (CraftingStation::SeedBag(_)
-                | CraftingStation::MealBox(_)
-                | CraftingStation::GrainSack(_)
-                | CraftingStation::CottonBackpack(_)),
-            ) => mode.pack_stack_at(station, slot),
-            (InventorySlot::Chest(slot), station) => mode
-                .output_bin(station.storage_position()?)?
-                .slots()
-                .get(slot)
-                .copied()
-                .flatten(),
-            _ => None,
+            (slot @ InventorySlot::Container(_), station) => mode.pack_stack_at(station, slot),
         };
         item.map(|stack| stack.item.into())
     }
@@ -4040,6 +4038,7 @@ impl App {
             return;
         }
         if sneaking
+            && (main == Some(Item::CookingRack) || (main.is_none() && off.is_none()))
             && let Some((_, state)) = target
             && engine_core::content::is_campfire(state)
         {
@@ -4049,7 +4048,10 @@ impl App {
                 )));
             return;
         }
-        if let Some(id) = self.game.target_wooden_cart() {
+        if main.is_none()
+            && off.is_none()
+            && let Some(id) = self.game.target_wooden_cart()
+        {
             self.input
                 .push(Action::Survival(SurvivalAction::UseWoodenCart {
                     id,
@@ -4070,7 +4072,7 @@ impl App {
             self.input.push(Action::Survival(open));
             return;
         }
-        if let Some(animal) = self.game.target_animal() {
+        if let Some(animal) = self.game.target_animal_for_use(self.material) {
             if matches!(main, Some(Item::StoneFishingSpear | Item::ButcherKnife))
                 || (animal.kind == engine_core::AnimalKind::Sheep
                     && matches!(main, Some(Item::StoneKnife)))
@@ -4667,9 +4669,8 @@ impl ApplicationHandler for App {
                 if let Some(station) = self.inventory
                     && let Some(slot) = self.hovered_slot(station)
                     && let Some(press) = &mut self.pack_press
-                    && let Some(mode) = self.game.survival()
                 {
-                    press.visit(slot, mode, station);
+                    press.visit(slot, &self.game, station);
                 }
             }
             WindowEvent::CursorLeft { .. } => {
@@ -5173,11 +5174,7 @@ impl ApplicationHandler for App {
                                 !right && click.matches(station, slot, quick, Instant::now())
                             })
                             .filter(|click| {
-                                if quick {
-                                    !matches!(station, CraftingStation::Kiln(_))
-                                } else {
-                                    held.is_none_or(|stack| stack.can_merge(click.source))
-                                }
+                                quick || held.is_none_or(|stack| stack.can_merge(click.source))
                             })
                             .map(|click| click.source);
                         let mut press = PackPress {
@@ -5194,7 +5191,7 @@ impl ApplicationHandler for App {
                             grid: 0,
                             container: 0,
                         };
-                        press.visit(slot, mode, station);
+                        press.visit(slot, &self.game, station);
                         self.pack_press = Some(press);
                     }
                 } else if self

@@ -720,6 +720,27 @@ impl Animal {
         }
     }
 
+    fn can_tame_with(self, bait: Stack) -> bool {
+        self.kind.opening_bait(bait) || self.breeding_feed(bait)
+    }
+
+    fn can_boost_with(self, bait: Stack) -> bool {
+        match self.kind {
+            AnimalKind::Cow | AnimalKind::Sheep => bait.item == Item::Wheat,
+            AnimalKind::Chicken => matches!(bait.item, Item::Wheat | Item::Rice),
+            AnimalKind::Pig => bait.item == Item::Soybean,
+            AnimalKind::Fish => false,
+        }
+    }
+
+    pub(crate) fn accepts_hand_feed(self, bait: Stack) -> bool {
+        match (self.domesticated, self.young()) {
+            (false, _) => self.can_tame_with(bait),
+            (true, true) => self.can_boost_with(bait),
+            (true, false) => self.likes_bait(bait),
+        }
+    }
+
     fn can_feed(self, now: u64) -> bool {
         !self.young()
             && self

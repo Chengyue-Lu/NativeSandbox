@@ -186,7 +186,7 @@ impl Survival {
     ) -> CarryLoad {
         let reduced = match (station, slot) {
             (_, InventorySlot::Backpack) => true,
-            (CraftingStation::CottonBackpack(id), InventorySlot::Chest(_)) => {
+            (CraftingStation::CottonBackpack(id), InventorySlot::Container(_)) => {
                 self.backpack_equipped(id)
             }
             _ => false,

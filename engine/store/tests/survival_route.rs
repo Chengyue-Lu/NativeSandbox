@@ -1381,7 +1381,10 @@ fn early_t1_storage_milling_and_irrigation_persist_without_graduating() {
     assert!(!milestones(&game).farming_complete());
     action(
         &mut game,
-        inventory(cabinet_station, SlotAction::Quick(InventorySlot::Chest(0))),
+        inventory(
+            cabinet_station,
+            SlotAction::Quick(InventorySlot::Container(0)),
+        ),
         "",
     );
 
@@ -1577,7 +1580,7 @@ fn t1_cabinet_recipe_stores_farm_produce_and_records_only_a_real_deposit() {
         .unwrap();
     action(
         &mut reopened,
-        inventory(station, SlotAction::Quick(InventorySlot::Chest(wheat))),
+        inventory(station, SlotAction::Quick(InventorySlot::Container(wheat))),
         "",
     );
     assert_eq!(count(&reopened, Item::Wheat), 2);
@@ -2369,7 +2372,7 @@ fn geology_generator_and_terrain_edits_survive_sqlite() {
 
 #[test]
 fn seed_bag_recipe_and_contents_follow_the_carried_item_across_sqlite_saves() {
-    use InventorySlot::{Bag, Chest, Result};
+    use InventorySlot::{Bag, Container, Result};
 
     let mut game = Game::stone_age_world(1122);
     for (item, count) in [(Item::Leather, 2), (Item::GrassCord, 1), (Item::Seeds, 4)] {
@@ -2443,7 +2446,7 @@ fn seed_bag_recipe_and_contents_follow_the_carried_item_across_sqlite_saves() {
     assert_eq!(
         game.survival()
             .unwrap()
-            .pack_stack_at(bag, Chest(0))
+            .pack_stack_at(bag, Container(0))
             .unwrap()
             .count,
         4
@@ -2471,7 +2474,7 @@ fn seed_bag_recipe_and_contents_follow_the_carried_item_across_sqlite_saves() {
     let mut loaded = store.load().unwrap().unwrap();
     assert_eq!(loaded.snapshot(), game.snapshot());
     assert_eq!(open(&mut loaded, bag_index), id);
-    apply(&mut loaded, bag, SlotAction::Quick(Chest(0)), "");
+    apply(&mut loaded, bag, SlotAction::Quick(Container(0)), "");
     assert_eq!(count(&loaded, Item::Seeds), 4);
     assert_eq!(
         loaded.survival().unwrap().inventory().slots()[slot(&loaded, Item::Seeds)]
@@ -3612,7 +3615,7 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         let load = |game: &mut Game, item, expected| {
             if fired_vessel == Item::CeramicPot && expected != "Kiln lit" {
                 let input = match expected {
-                    "Ceramic vessel taken" => SlotAction::Quick(InventorySlot::Furnace(2)),
+                    "Ceramic vessel taken" => SlotAction::Quick(InventorySlot::Container(2)),
                     _ => SlotAction::Quick(InventorySlot::Bag(slot(game, item))),
                 };
                 gui(game, input, expected);
@@ -3633,7 +3636,7 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
             );
             gui(
                 &mut game,
-                SlotAction::Click(InventorySlot::Furnace(1), false),
+                SlotAction::Click(InventorySlot::Container(1), false),
                 "This item does not fit in that slot",
             );
             assert_eq!(
@@ -3839,6 +3842,7 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     survival["stone_age_progress"]["first_fired_kiln"] = json!(table);
     survival["stone_age_progress"]["first_pottery"] = json!(table);
     survival["vitals"]["spawn"] = json!([6, 1, 7]);
+    survival["nutrition"]["water"] = json!(12);
     fixture.survival = Some(serde_json::from_value(survival).unwrap());
     let mut game = Game::restore(fixture).unwrap();
     for (item, number) in [
@@ -3846,6 +3850,7 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
         (Item::GrassCord, 5),
         (Item::Stick, 5),
         (Item::GrassFiber, 3),
+        (Item::BoiledWaterCup, 1),
         (Item::DryGrass, 4),
         (Item::StoneKnife, 1),
         (Item::Lumber, 21),
@@ -3941,6 +3946,19 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
             message,
         );
     };
+    aim_animal(&mut game, 3);
+    let drinking = slot(&game, Item::BoiledWaterCup);
+    let bait = slot(&game, Item::GrassFiber);
+    assert_eq!(game.target_animal().unwrap().id, 3);
+    assert!(game.target_animal_for_use(drinking).is_none());
+    assert_eq!(game.target_animal_for_use(bait).unwrap().id, 3);
+    action(
+        &mut game,
+        SurvivalAction::Eat(drinking),
+        "Boiled water drunk",
+    );
+    assert_eq!(count(&game, Item::BoiledWaterCup), 0);
+    assert_eq!(count(&game, Item::GrassFiber), 3);
     let cords = count(&game, Item::GrassCord);
     use_on(
         &mut game,
@@ -7281,10 +7299,10 @@ fn independently_built_large_kilns_fire_real_brick_loads_under_natural_draft() {
         );
         action(
             &mut reopened,
-            panel(SlotAction::Click(InventorySlot::Furnace(2), true)),
+            panel(SlotAction::Click(InventorySlot::Container(2), true)),
             "Fired bricks taken",
         );
-        let held = charged.div_ceil(2);
+        let mut held = charged.div_ceil(2);
         assert_eq!(
             reopened.survival().unwrap().crafting().cursor(),
             Some(Stack::new(output, held))
@@ -7294,10 +7312,30 @@ fn independently_built_large_kilns_fire_real_brick_loads_under_natural_draft() {
             inspect(&reopened).contents[2],
             Some(Stack::new(output, charged - held))
         );
+        if charged > 4 {
+            action(
+                &mut reopened,
+                panel(SlotAction::Click(InventorySlot::Container(2), true)),
+                "Fired bricks taken",
+            );
+            held += 1;
+            assert_eq!(
+                reopened.survival().unwrap().crafting().cursor(),
+                Some(Stack::new(output, held))
+            );
+        }
+        let hotbar = reopened.survival().unwrap().inventory().slots()[..9]
+            .iter()
+            .position(Option::is_none)
+            .unwrap();
         action(
             &mut reopened,
-            panel(SlotAction::Quick(InventorySlot::Furnace(2))),
+            panel(SlotAction::Swap(InventorySlot::Container(2), hotbar)),
             "Fired bricks taken",
+        );
+        assert_eq!(
+            reopened.survival().unwrap().inventory().slots()[hotbar],
+            Some(Stack::new(output, charged - held))
         );
         assert_eq!(count(&reopened, output), charged - held);
         action(&mut reopened, SurvivalAction::CloseInventory, "");
@@ -7690,7 +7728,7 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
         }
     )));
     let charcoal = slot(&game, Item::Charcoal);
-    let fuel_port = InventorySlot::Furnace(0);
+    let fuel_port = InventorySlot::Container(0);
     assert_eq!(
         panel(&mut game, SlotAction::Quick(InventorySlot::Bag(charcoal))),
         [Outcome::SurvivalMessage("Kiln fuel loaded")]
@@ -7742,6 +7780,31 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     assert_eq!(fuel(&game).unwrap().count, 2);
     load(&mut game, Item::Bark, "Kiln tinder loaded");
     load(&mut game, Item::FireDrill, "Kiln lit");
+    let mut cancelled = Game::restore(game.snapshot()).unwrap();
+    assert_eq!(
+        panel(&mut cancelled, SlotAction::CancelOrder),
+        [Outcome::SurvivalMessage("停火且窑冷却后才能取消烧制")]
+    );
+    assert_eq!(
+        act(&mut cancelled, SurvivalAction::Load(empty)),
+        [Outcome::SurvivalMessage("Kiln extinguished")]
+    );
+    wait(&mut cancelled, 20);
+    assert_eq!(
+        panel(&mut cancelled, SlotAction::CancelOrder),
+        [Outcome::SurvivalMessage("烧制已取消，可取回坯料")]
+    );
+    assert_eq!(
+        panel(
+            &mut cancelled,
+            SlotAction::Quick(InventorySlot::Container(2))
+        ),
+        [Outcome::SurvivalMessage("已取回待烧材料")]
+    );
+    assert_eq!(count(&cancelled, Item::DryBrick), 5);
+    assert_eq!(count(&cancelled, Item::FiredBrick), 0);
+    assert_eq!(fuel(&cancelled).unwrap().count, 1);
+
     wait(&mut game, 70);
     let view = |game: &Game| {
         game.survival()
@@ -7750,7 +7813,11 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
             .unwrap()
     };
     assert_eq!(view(&game).target_temperature, Some(620));
-    let recover_fuel = SlotAction::Quick(InventorySlot::Furnace(0));
+    assert_eq!(
+        game.survival().unwrap().formed_parts(game.world()).count(),
+        12
+    );
+    let recover_fuel = SlotAction::Quick(InventorySlot::Container(0));
     assert_eq!(
         panel(&mut game, recover_fuel),
         [Outcome::SurvivalMessage(
@@ -7770,6 +7837,10 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     assert_eq!(game.aim().unwrap().block, patch);
     act(&mut game, SurvivalAction::Mine(empty));
     assert_eq!(game.world().block(patch), Some(AIR));
+    assert_eq!(
+        game.survival().unwrap().formed_parts(game.world()).count(),
+        0
+    );
     let patch_view = Player {
         feet: [6.5, 1.0, 8.5],
         yaw: std::f32::consts::FRAC_PI_2,
@@ -7789,6 +7860,10 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     move_view(&mut game, patch_view);
     act(&mut game, SurvivalAction::Place(wet));
     assert_eq!(game.world().block(patch), Some(WET_ADOBE));
+    assert_eq!(
+        game.survival().unwrap().formed_parts(game.world()).count(),
+        0
+    );
     move_view(&mut game, kiln_view);
     wait(&mut game, 29);
     store.save(&game).unwrap();
@@ -7801,6 +7876,10 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
     assert_eq!(game.world().block(chamber), Some(KILN_CORE_LIT + 2));
     wait(&mut game, 105);
     assert_eq!(game.world().block(patch), Some(FIRED_ADOBE));
+    assert_eq!(
+        game.survival().unwrap().formed_parts(game.world()).count(),
+        12
+    );
     assert_eq!(view(&game).progress, Some(progress));
     assert_eq!(view(&game).status, "Add fuel and relight");
     load(&mut game, Item::Bark, "Kiln tinder loaded");
@@ -7838,7 +7917,10 @@ fn stone_age_pit_charcoal_fires_bricks_after_a_kiln_wall_repair_and_reload() {
         Some(engine_core::content::Stack::new(Item::FiredBrick, 1))
     );
     assert_eq!(
-        panel(&mut reopened, SlotAction::Quick(InventorySlot::Furnace(2))),
+        panel(
+            &mut reopened,
+            SlotAction::Quick(InventorySlot::Container(2))
+        ),
         [Outcome::SurvivalMessage("Fired bricks taken")]
     );
     assert_eq!(count(&reopened, Item::FiredBrick), 5);
@@ -9597,7 +9679,7 @@ fn grain_sack_moves_three_stacks_of_one_dry_grain_through_sqlite_and_into_the_ca
         &mut game,
         click(
             station,
-            SlotAction::QuickMatching(InventorySlot::Chest(0), sample),
+            SlotAction::QuickMatching(InventorySlot::Container(0), sample),
         ),
         "",
     );
@@ -9754,7 +9836,10 @@ fn meal_box_opens_in_hand_limits_four_portions_and_keeps_freshness_through_a_sav
     );
     action(
         &mut game,
-        click(station, SlotAction::Click(InventorySlot::Chest(1), false)),
+        click(
+            station,
+            SlotAction::Click(InventorySlot::Container(1), false),
+        ),
         "Inventory slot unavailable",
     );
 
@@ -9775,7 +9860,10 @@ fn meal_box_opens_in_hand_limits_four_portions_and_keeps_freshness_through_a_sav
 
     action(
         &mut game,
-        click(station, SlotAction::Click(InventorySlot::Chest(0), true)),
+        click(
+            station,
+            SlotAction::Click(InventorySlot::Container(0), true),
+        ),
         "",
     );
     assert_eq!(stock(&game).unwrap().count, CAPACITY / 2);
@@ -9935,7 +10023,7 @@ fn cellar_shelf_recognizes_the_room_and_preserves_actual_inventory() {
         &mut game,
         SurvivalAction::Inventory {
             station,
-            action: SlotAction::Quick(InventorySlot::Chest(0)),
+            action: SlotAction::Quick(InventorySlot::Container(0)),
         },
         "",
     );
@@ -10263,7 +10351,7 @@ fn t1_kitchen_keeps_two_parts_drawer_and_reserved_meals_through_save() {
     apply(
         &mut game,
         storage,
-        SlotAction::Quick(InventorySlot::Chest(0)),
+        SlotAction::Quick(InventorySlot::Container(0)),
         "",
     );
     action(&mut game, SurvivalAction::CloseChest(drawer), "");
@@ -10613,7 +10701,7 @@ fn cart_crafts_tows_and_preserves_cargo_across_a_save() {
     action(&mut game, open, "停好木车再装卸");
     action(
         &mut game,
-        quick(InventorySlot::Chest(0)),
+        quick(InventorySlot::Container(0)),
         "木车未打开或不在附近",
     );
 
@@ -10664,7 +10752,7 @@ fn cart_crafts_tows_and_preserves_cargo_across_a_save() {
     assert_eq!(game.survival().unwrap().towing_cart(), None);
     action(
         &mut game,
-        quick(InventorySlot::Chest(0)),
+        quick(InventorySlot::Container(0)),
         "木车未打开或不在附近",
     );
     aim_cart(&mut game);
@@ -10683,7 +10771,7 @@ fn cart_crafts_tows_and_preserves_cargo_across_a_save() {
     assert_eq!(cart.cargo()[0].unwrap().count, 17);
     assert_eq!(cart.cargo()[0].unwrap().item, Item::Wheat);
 
-    action(&mut game, quick(InventorySlot::Chest(0)), "");
+    action(&mut game, quick(InventorySlot::Container(0)), "");
     assert_eq!(count(&game, Item::Wheat), 17);
     assert!(
         game.survival()
@@ -10863,7 +10951,7 @@ fn grain_jar_dries_fires_and_keeps_only_dry_goods() {
     );
     let take = SurvivalAction::Inventory {
         station: CraftingStation::Kiln(kiln),
-        action: SlotAction::Quick(InventorySlot::Furnace(2)),
+        action: SlotAction::Quick(InventorySlot::Container(2)),
     };
     action(&mut game, take, "Ceramic vessel taken");
     assert_eq!(count(&game, Item::LargeGrainJar), 1);
@@ -10931,8 +11019,8 @@ fn grain_jar_dries_fires_and_keeps_only_dry_goods() {
             .outcomes,
         [Outcome::ChestOpened(dried_position)]
     );
-    action(&mut game, quick(InventorySlot::Chest(0)), "");
-    action(&mut game, quick(InventorySlot::Chest(1)), "");
+    action(&mut game, quick(InventorySlot::Container(0)), "");
+    action(&mut game, quick(InventorySlot::Container(1)), "");
     assert_eq!(count(&game, Item::Wheat), 7);
     assert_eq!(count(&game, Item::Seeds), 1);
 }
@@ -11183,7 +11271,7 @@ fn wheel_driven_bellows_increases_real_firing_capacity_and_pauses_after_heat_is_
     assert!(proof(&game).is_none());
     action(
         &mut game,
-        quick(InventorySlot::Furnace(2)),
+        quick(InventorySlot::Container(2)),
         "Fired bricks taken",
     );
     assert_eq!(count(&game, Item::FiredBrick), 16);
