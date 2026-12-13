@@ -5948,7 +5948,6 @@ impl Survival {
                     | FURNACE
                     | MODULE_SMELTER
                     | OUTPUT_BIN
-                    | WOODEN_BOX
                     | HOPPER
             )
             && held != Some(Item::StonePick)
@@ -11865,6 +11864,41 @@ mod tests {
                 .iter()
                 .all(|drop| drop.position == base && drop.stack.item == Item::BirchLog)
         );
+    }
+
+    #[test]
+    fn a_wooden_box_can_be_mined_with_an_axe_or_by_hand_and_drops_its_contents() {
+        let at = BlockPosition([5, 1, 5]);
+        let slot = 1;
+        for tool in [Some(Item::StoneAxe), None] {
+            let mut mode = Survival::new(1122);
+            mode.begin_stone_age();
+            let mut world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+            world
+                .apply(&[BlockEdit {
+                    position: at,
+                    state: WOODEN_BOX,
+                }])
+                .unwrap();
+            *mode.inventory.slot_mut(slot).unwrap() = tool.map(|item| Stack::new(item, 1));
+            let mut bin = OutputBin::wooden_box(at, BinFacing::North);
+            let stored = Stack::new(Item::Stick, 7);
+            bin.slots_mut()[0] = Some(stored);
+            mode.bins.push(bin);
+
+            mode.mine(slot, at, 5, &mut world, &mut BTreeSet::new())
+                .unwrap();
+
+            assert_eq!(world.block(at), Some(AIR));
+            assert!(mode.output_bin(at).is_none());
+            assert_eq!(mode.drops.len(), 2);
+            assert!(
+                mode.drops
+                    .iter()
+                    .any(|drop| drop.stack == Stack::new(Item::WoodenBox, 1))
+            );
+            assert!(mode.drops.iter().any(|drop| drop.stack == stored));
+        }
     }
 
     #[test]

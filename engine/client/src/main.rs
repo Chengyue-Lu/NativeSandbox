@@ -472,7 +472,7 @@ impl PackClick {
 }
 
 struct PackPress {
-    slot: InventorySlot,
+    slot: Option<InventorySlot>,
     right: bool,
     quick: bool,
     dragging_stack: bool,
@@ -482,14 +482,33 @@ struct PackPress {
     bag: u64,
     grid: u16,
     container: u32,
+    quick_drag_slots: Vec<InventorySlot>,
 }
 
 impl PackPress {
+    fn visit_quick(&mut self, slot: InventorySlot) -> [Option<InventorySlot>; 2] {
+        if self.quick_drag_slots.contains(&slot) {
+            return [None, None];
+        }
+        let first = if self.quick_drag_slots.is_empty() {
+            if Some(slot) == self.slot {
+                return [None, None];
+            }
+            self.moved = true;
+            self.quick_drag_slots.extend(self.slot);
+            self.slot
+        } else {
+            None
+        };
+        self.quick_drag_slots.push(slot);
+        [first, Some(slot)]
+    }
+
     fn visit(&mut self, slot: InventorySlot, game: &Game, station: CraftingStation) {
         let Some(mode) = game.survival() else {
             return;
         };
-        self.moved |= slot != self.slot;
+        self.moved |= Some(slot) != self.slot;
         if !self.dragging_stack || (self.double.is_some() && !self.moved) {
             return;
         }
@@ -529,24 +548,28 @@ impl PackPress {
         }
     }
 
-    fn finish(&self) -> SlotAction {
+    fn finish(&self) -> Option<SlotAction> {
+        if !self.quick_drag_slots.is_empty() {
+            return None;
+        }
+        let slot = self.slot?;
         if let Some(template) = self.double.filter(|_| !self.moved) {
-            return if self.quick {
-                SlotAction::QuickMatching(self.slot, template)
+            return Some(if self.quick {
+                SlotAction::QuickMatching(slot, template)
             } else {
                 SlotAction::Collect(template)
-            };
+            });
         }
-        if self.quick {
-            SlotAction::Quick(self.slot)
+        Some(if self.quick {
+            SlotAction::Quick(slot)
         } else if self.dragging_stack
             && self.moved
             && (self.bag != 0 || self.grid != 0 || self.container != 0)
         {
             self.drag_action()
         } else {
-            SlotAction::Click(self.slot, self.right)
-        }
+            SlotAction::Click(slot, self.right)
+        })
     }
 }
 
@@ -3147,6 +3170,46 @@ impl App {
         hud::pack_slot_at(size, station, cursor)
     }
 
+    fn quick_drag_pack(
+        &mut self,
+        station: CraftingStation,
+        previous: PhysicalPosition<f64>,
+        current: PhysicalPosition<f64>,
+    ) {
+        if !self.modifiers.shift_key() || self.station_help {
+            return;
+        }
+        let Some(size) = self.window.as_ref().map(|window| window.renderer.size()) else {
+            return;
+        };
+        let Some(mode) = self.game.survival() else {
+            return;
+        };
+        for (slot, cursor) in hud::pack_slots_crossed(size, station, previous, current) {
+            if self.inventory_overlay_at(size, station, cursor).is_some() {
+                continue;
+            }
+            let Some(press) = &mut self.pack_press else {
+                return;
+            };
+            for slot in press.visit_quick(slot).into_iter().flatten() {
+                let occupied = if slot == InventorySlot::Result {
+                    // Taking finished output is a transfer. Recipe previews can place new orders.
+                    mode.craft_order(station)
+                        .is_some_and(|order| order.remaining == 0 && order.output.is_some())
+                } else {
+                    mode.pack_stack_at(station, slot).is_some()
+                };
+                if occupied {
+                    self.input.push(Action::Survival(SurvivalAction::Inventory {
+                        station,
+                        action: SlotAction::Quick(slot),
+                    }));
+                }
+            }
+        }
+    }
+
     fn inventory_overlay_at(
         &self,
         size: (u32, u32),
@@ -4685,12 +4748,19 @@ impl ApplicationHandler for App {
                         (position.y - previous.y) as f32,
                     );
                 }
-                self.cursor = Some(position);
-                if let Some(station) = self.inventory
-                    && let Some(slot) = self.hovered_slot(station)
-                    && let Some(press) = &mut self.pack_press
-                {
-                    press.visit(slot, &self.game, station);
+                let previous = self.cursor.replace(position).unwrap_or(position);
+                if let Some(station) = self.inventory {
+                    if self
+                        .pack_press
+                        .as_ref()
+                        .is_some_and(|press| press.quick && !press.right)
+                    {
+                        self.quick_drag_pack(station, previous, position);
+                    } else if let Some(slot) = self.hovered_slot(station)
+                        && let Some(press) = &mut self.pack_press
+                    {
+                        press.visit(slot, &self.game, station);
+                    }
                 }
             }
             WindowEvent::CursorLeft { .. } => {
@@ -5168,12 +5238,13 @@ impl ApplicationHandler for App {
                 }
                 if state == ElementState::Pressed {
                     let recent = self.last_pack_click.take();
-                    if let Some(slot) = self.hovered_slot(station)
-                        && let Some(mode) = self.game.survival()
+                    let slot = self.hovered_slot(station);
+                    let quick = self.modifiers.shift_key();
+                    if let Some(mode) = self.game.survival()
+                        && (slot.is_some() || (quick && !right))
                     {
-                        let quick = self.modifiers.shift_key();
                         let held = mode.crafting().cursor();
-                        if slot == InventorySlot::Backpack
+                        if slot == Some(InventorySlot::Backpack)
                             && right
                             && !quick
                             && held.is_none()
@@ -5181,17 +5252,22 @@ impl ApplicationHandler for App {
                         {
                             self.pack_press = None;
                             self.input
-                                .push(Action::Survival(SurvivalAction::OpenCottonBackpack(slot)));
+                                .push(Action::Survival(SurvivalAction::OpenCottonBackpack(
+                                    InventorySlot::Backpack,
+                                )));
                             return;
                         }
                         let source = if !right && (quick || held.is_none()) {
-                            mode.pack_stack_at(station, slot)
+                            slot.and_then(|slot| mode.pack_stack_at(station, slot))
                         } else {
                             None
                         };
                         let double = recent
                             .filter(|click| {
-                                !right && click.matches(station, slot, quick, Instant::now())
+                                !right
+                                    && slot.is_some_and(|slot| {
+                                        click.matches(station, slot, quick, Instant::now())
+                                    })
                             })
                             .filter(|click| {
                                 quick || held.is_none_or(|stack| stack.can_merge(click.source))
@@ -5205,13 +5281,16 @@ impl ApplicationHandler for App {
                             double,
                             moved: false,
                             dragging_stack: !quick
-                                && slot != InventorySlot::Result
+                                && slot.is_some_and(|slot| slot != InventorySlot::Result)
                                 && held.is_some(),
                             bag: 0,
                             grid: 0,
                             container: 0,
+                            quick_drag_slots: Vec::new(),
                         };
-                        press.visit(slot, &self.game, station);
+                        if let Some(slot) = slot {
+                            press.visit(slot, &self.game, station);
+                        }
                         self.pack_press = Some(press);
                     }
                 } else if self
@@ -5220,14 +5299,16 @@ impl ApplicationHandler for App {
                     .is_some_and(|press| press.right == right)
                 {
                     let press = self.pack_press.take().unwrap();
-                    let action = press.finish();
+                    let Some(action) = press.finish() else {
+                        return;
+                    };
                     if !press.moved
                         && matches!(action, SlotAction::Click(_, false) | SlotAction::Quick(_))
-                        && let Some(source) = press.source
+                        && let Some((slot, source)) = press.slot.zip(press.source)
                     {
                         self.last_pack_click = Some(PackClick {
                             station,
-                            slot: press.slot,
+                            slot,
                             source,
                             quick: press.quick,
                             at: Instant::now(),
@@ -5365,6 +5446,48 @@ fn system_modifier(state: ModifiersState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_sweep_visits_crossed_slots_once_and_preserves_individual_clicks() {
+        let origin = InventorySlot::Bag(0);
+        let stack = Stack::new(Item::Stick, 2);
+        let mut press = PackPress {
+            slot: Some(origin),
+            right: false,
+            quick: true,
+            dragging_stack: false,
+            moved: false,
+            source: Some(stack),
+            double: None,
+            bag: 0,
+            grid: 0,
+            container: 0,
+            quick_drag_slots: Vec::new(),
+        };
+        assert_eq!(press.visit_quick(origin), [None, None]);
+        assert_eq!(press.finish(), Some(SlotAction::Quick(origin)));
+        press.double = Some(stack);
+        assert_eq!(
+            press.finish(),
+            Some(SlotAction::QuickMatching(origin, stack))
+        );
+
+        let next = InventorySlot::Bag(1);
+        assert_eq!(press.visit_quick(next), [Some(origin), Some(next)]);
+        assert_eq!(press.visit_quick(origin), [None, None]);
+        assert_eq!(press.visit_quick(next), [None, None]);
+        assert_eq!(
+            press.visit_quick(InventorySlot::Grid(0)),
+            [None, Some(InventorySlot::Grid(0))]
+        );
+        assert_eq!(press.finish(), None);
+
+        press.slot = None;
+        press.quick_drag_slots.clear();
+        assert_eq!(press.finish(), None);
+        assert_eq!(press.visit_quick(origin), [None, Some(origin)]);
+        assert_eq!(press.visit_quick(origin), [None, None]);
+    }
 
     #[test]
     fn mining_crack_thresholds_follow_the_simulation_progress() {

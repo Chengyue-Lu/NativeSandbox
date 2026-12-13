@@ -691,16 +691,18 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             current: u32::from(portions),
             maximum: u32::from(crate::husbandry::MANURE_CAPACITY),
         });
+        if portions < crate::husbandry::MANURE_CAPACITY
+            && let Some(mode) = mode
+        {
+            view.progress(
+                Some("下一份积肥"),
+                Some(
+                    f32::from(mode.manure_pending_at(at))
+                        / f32::from(crate::husbandry::ANIMAL_MINUTES_PER_MANURE),
+                ),
+            );
+        }
         if expanded {
-            if portions < crate::husbandry::MANURE_CAPACITY
-                && let Some(mode) = mode
-            {
-                view.details.push(InspectionDetail::Ratio {
-                    label: "下一份积肥",
-                    current: u32::from(mode.manure_pending_at(at)),
-                    maximum: u32::from(crate::husbandry::ANIMAL_MINUTES_PER_MANURE),
-                });
-            }
             view.text("闭圈且食水充足时，每只家畜每分钟积一点。积好后空手右键收取。");
         }
         return Some(view);

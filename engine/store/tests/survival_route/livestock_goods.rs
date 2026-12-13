@@ -295,6 +295,11 @@ fn mixed_pen_pools_identical_feed_and_water_without_cross_feeding() {
 
 #[test]
 fn paid_husbandry_stocks_one_manure_tray_and_composts_after_reopen() {
+    use engine_core::{
+        RayHit,
+        inspection::{InspectionDetail, inspect_block},
+    };
+
     let mut game = camp(true);
     let trays = [[5, 1, 7], [8, 1, 7]];
     let feed = [5, 1, 5];
@@ -316,18 +321,43 @@ fn paid_husbandry_stocks_one_manure_tray_and_composts_after_reopen() {
     place(&mut game, compost, Item::CompostBin);
     let portions =
         |game: &Game| trays.map(|at| game.survival().unwrap().manure_at(BlockPosition(at)));
+    let progress = |game: &Game| {
+        inspect_block(
+            game,
+            RayHit {
+                block: BlockPosition(trays[0]),
+                face: [0, 1, 0],
+                selection: [[0.0; 3], [1.0; 3]],
+            },
+            false,
+        )
+        .unwrap()
+        .details
+        .into_iter()
+        .find_map(|line| match line {
+            InspectionDetail::Progress {
+                label: Some("下一份积肥"),
+                fraction,
+            } => Some(fraction),
+            _ => None,
+        })
+    };
     advance(&mut game, 1200);
     assert_eq!(portions(&game), [0, 0]);
+    assert_eq!(progress(&game), Some(0.0));
     use_item(&mut game, feed, Some(Item::HayBundle), "已向食槽加料");
     advance(&mut game, 1200);
     assert_eq!(portions(&game), [0, 0]);
+    assert_eq!(progress(&game), Some(0.5));
 
     let path = Scratch::new();
     let mut store = WorldStore::open(&path.0).unwrap();
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
+    assert_eq!(progress(&game), Some(0.5));
     advance(&mut game, 1200);
     assert_eq!(portions(&game), [1, 0]);
+    assert_eq!(progress(&game), Some(0.0));
     assert_eq!(
         game.survival()
             .unwrap()

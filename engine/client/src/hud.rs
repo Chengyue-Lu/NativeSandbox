@@ -1154,23 +1154,22 @@ impl PackLayout {
         station: CraftingStation,
         cursor: PhysicalPosition<f64>,
     ) -> Option<InventorySlot> {
+        Self::slots(station).find(|&slot| inside(self.slot_hit_rect(station, slot), cursor))
+    }
+
+    fn slot_hit_rect(&self, station: CraftingStation, slot: InventorySlot) -> [f32; 4] {
         let padding = if Self::aligned_slots(station) {
             2.0 * self.scale
         } else {
             0.0
         };
-        Self::slots(station).find(|&slot| {
-            let [x, y, w, h] = self.slot(station, slot);
-            inside(
-                [
-                    x - padding,
-                    y - padding,
-                    w + 2.0 * padding,
-                    h + 2.0 * padding,
-                ],
-                cursor,
-            )
-        })
+        let [x, y, w, h] = self.slot(station, slot);
+        [
+            x - padding,
+            y - padding,
+            w + 2.0 * padding,
+            h + 2.0 * padding,
+        ]
     }
 }
 
@@ -1235,6 +1234,47 @@ pub fn pack_slot_at(
     cursor: PhysicalPosition<f64>,
 ) -> Option<InventorySlot> {
     PackLayout::new([size.0 as f32, size.1 as f32], station).slot_at(station, cursor)
+}
+
+pub(super) fn pack_slots_crossed(
+    size: (u32, u32),
+    station: CraftingStation,
+    from: PhysicalPosition<f64>,
+    to: PhysicalPosition<f64>,
+) -> Vec<(InventorySlot, PhysicalPosition<f64>)> {
+    let layout = PackLayout::new([size.0 as f32, size.1 as f32], station);
+    let delta = [to.x - from.x, to.y - from.y];
+    let mut hits = Vec::new();
+    for slot in PackLayout::slots(station) {
+        let [x, y, w, h] = layout.slot_hit_rect(station, slot).map(f64::from);
+        let Some((enter, exit)) = [(from.x, delta[0], x, x + w), (from.y, delta[1], y, y + h)]
+            .into_iter()
+            .try_fold(
+                (0.0_f64, 1.0_f64),
+                |(enter, exit), (start, step, min, max)| {
+                    if step == 0.0 {
+                        return (min..max).contains(&start).then_some((enter, exit));
+                    }
+                    let a = (min - start) / step;
+                    let b = (max - start) / step;
+                    let (enter, exit) = (enter.max(a.min(b)), exit.min(a.max(b)));
+                    (enter < exit).then_some((enter, exit))
+                },
+            )
+        else {
+            continue;
+        };
+        let middle = (enter + exit) * 0.5;
+        hits.push((
+            enter,
+            slot,
+            PhysicalPosition::new(from.x + middle * delta[0], from.y + middle * delta[1]),
+        ));
+    }
+    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    hits.into_iter()
+        .map(|(_, slot, point)| (slot, point))
+        .collect()
 }
 
 thread_local! {
@@ -5968,6 +6008,27 @@ mod icon_tests {
             ),
             Some(InventorySlot::Container(26))
         );
+    }
+
+    #[test]
+    fn quick_sweep_crosses_intermediate_storage_slots_in_pointer_order() {
+        let size = (1280, 720);
+        let station = CraftingStation::WoodenBox(engine_core::BlockPosition([0, 0, 0]));
+        let layout = PackLayout::new([1280.0, 720.0], station);
+        let slot_center = |slot| {
+            let [x, y, w, h] = layout.slot(station, slot);
+            PhysicalPosition::new(f64::from(x + w * 0.5), f64::from(y + h * 0.5))
+        };
+        for row in [[0, 1, 2, 3], [3, 2, 1, 0]] {
+            let expected = row.map(InventorySlot::Container);
+            let swept = pack_slots_crossed(
+                size,
+                station,
+                slot_center(expected[0]),
+                slot_center(expected[3]),
+            );
+            assert!(swept.iter().map(|(slot, _)| *slot).eq(expected));
+        }
     }
 
     #[test]
