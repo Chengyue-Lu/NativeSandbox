@@ -245,9 +245,7 @@ impl Dryer {
             && self.draft_remainder < RATED_WHEEL_FLOW
             && (self.remaining == 0 || self.mold.is_some_and(|batch| !batch.dry()))
             && self.wood.is_none_or(Item::is_raw_log)
-            && self
-                .tinder
-                .is_none_or(|item| matches!(item, Item::Bark | Item::T0Leaf))
+            && self.tinder.is_none_or(Item::is_tinder)
             && world.block(self.position).is_none_or(|state| {
                 brick_dryer_core(state).is_some_and(|(_, facing)| facing == self.facing())
             })
@@ -300,11 +298,11 @@ impl Dryer {
                 self.wood = Some(stack.item);
                 Ok("柴火已放入")
             }
-            Item::Bark | Item::T0Leaf if self.tinder.is_none() => {
+            item if item.is_tinder() && self.tinder.is_none() => {
                 self.tinder = Some(stack.item);
-                Ok("引火料已放入")
+                Ok("引火物已放入")
             }
-            _ => Err("烘干炉接收整副湿模、一段柴和引火料"),
+            _ => Err("烘干炉接收整副湿模、一段柴和引火物"),
         }
     }
 
@@ -315,7 +313,7 @@ impl Dryer {
             || self.tinder.is_none()
             || !self.mold.is_some_and(|batch| !batch.dry())
         {
-            return Err("先装湿模、一段木柴和引火料");
+            return Err("先装湿模、一段木柴和引火物");
         }
         self.wood = None;
         self.tinder = None;
@@ -380,7 +378,7 @@ impl Dryer {
             (_, _, true) if airflow != 0 => "鼓风烘干中",
             (_, _, true) => "低温烘干中",
             (Some(batch), _, false) if batch.dry() => "等冷却后领取",
-            (Some(_), _, _) => "备柴与引火料，从炉口点火",
+            (Some(_), _, _) => "备柴与引火物，从炉口点火",
             _ => "从炉口放入整副湿模",
         });
         if expanded {
@@ -452,7 +450,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::one(Station, Item::BrickDryerCore, 1),
             Part::one(Input, Item::BrickMold, 1),
             Part::options(Fuel, crate::content::RAW_LOGS, 1),
-            Part::options(Input, &[Item::Bark, Item::T0Leaf], 1),
+            Part::tinder(),
             Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1),
             Part::one(Product, Item::DryBrick, u16::from(MOLD_SIZE)),
             Part::one(Returned, Item::BrickMold, 1),

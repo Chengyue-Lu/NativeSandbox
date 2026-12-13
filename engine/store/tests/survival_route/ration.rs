@@ -347,7 +347,7 @@ fn farm_ration_processes_twenty_harvest_units_and_counts_only_the_pressed_biscui
         action(&mut game, SurvivalAction::Load(log), "砖炉已装一份燃料");
     }
     let bark = slot(&game, Item::Bark);
-    action(&mut game, SurvivalAction::Load(bark), "砖炉已装引火料");
+    action(&mut game, SurvivalAction::Load(bark), "砖炉已装引火物");
     let igniter = slot(&game, Item::FireDrill);
     action(&mut game, SurvivalAction::Load(igniter), "砖炉已点燃");
     for (input, baked, powder, seconds) in [
@@ -521,7 +521,7 @@ fn everyday_cooking_serves_all_eight_dishes_and_returns_the_used_bowl() {
     for (item, message) in [
         (Item::Log, "砖炉已装一份燃料"),
         (Item::Log, "砖炉已装一份燃料"),
-        (Item::Bark, "砖炉已装引火料"),
+        (Item::Bark, "砖炉已装引火物"),
         (Item::FireDrill, "砖炉已点燃"),
     ] {
         let hand = slot(&game, item);

@@ -372,7 +372,10 @@ const MANURE_TRAY_WEST: BlockState = MANURE_TRAY_EAST + 2;
 const BUTCHER_RACK_EAST: BlockState = MANURE_TRAY_WEST + 1;
 const BUTCHER_RACK_LAST: BlockState =
     BUTCHER_RACK_EAST + (HANGING_CHICKEN - BUTCHER_RACK + 1) * 3 - 1;
-const _: () = assert!(LAST_BLOCK == BUTCHER_RACK_LAST);
+pub const CORNER_SHELTER_POST: BlockState = BUTCHER_RACK_LAST + 1;
+pub const CORNER_SHELTER_ROOF: BlockState = CORNER_SHELTER_POST + 8;
+pub const CORNER_SHELTER_LAST: BlockState = CORNER_SHELTER_ROOF + 15;
+const _: () = assert!(LAST_BLOCK == CORNER_SHELTER_LAST);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -1247,6 +1250,30 @@ const NAMES: &[&str] = &[
     "sandbox:hanging_chicken_east",
     "sandbox:hanging_chicken_south",
     "sandbox:hanging_chicken_west",
+    "sandbox:shelter_corner_post_0",
+    "sandbox:shelter_corner_post_1",
+    "sandbox:shelter_corner_post_2",
+    "sandbox:shelter_corner_post_3",
+    "sandbox:shelter_corner_post_4",
+    "sandbox:shelter_corner_post_5",
+    "sandbox:shelter_corner_post_6",
+    "sandbox:shelter_corner_post_7",
+    "sandbox:shelter_corner_roof_0",
+    "sandbox:shelter_corner_roof_1",
+    "sandbox:shelter_corner_roof_2",
+    "sandbox:shelter_corner_roof_3",
+    "sandbox:shelter_corner_roof_4",
+    "sandbox:shelter_corner_roof_5",
+    "sandbox:shelter_corner_roof_6",
+    "sandbox:shelter_corner_roof_7",
+    "sandbox:shelter_corner_roof_8",
+    "sandbox:shelter_corner_roof_9",
+    "sandbox:shelter_corner_roof_10",
+    "sandbox:shelter_corner_roof_11",
+    "sandbox:shelter_corner_roof_12",
+    "sandbox:shelter_corner_roof_13",
+    "sandbox:shelter_corner_roof_14",
+    "sandbox:shelter_corner_roof_15",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1459,7 +1486,7 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
         ROOT_WATER_OUTLET | ROOT_WATER_OUTLET_Z => [0.0, 11.0 / 16.0],
         CHICKEN_NEST | CHICKEN_NEST_WITH_EGG => CHICKEN_NEST_BOUNDS.map(|corner| corner[1]),
         WOODEN_BOX => WOODEN_BOX_BOUNDS.map(|corner| corner[1]),
-        SHELTER_ROOF..=SHELTER_ROOF_LAST | WORKSHOP_SHELTER_ROOF..=WORKSHOP_SHELTER_LAST => {
+        state if crate::shelter::is_part(state) && !crate::shelter::is_post(state) => {
             crate::shelter::ROOF_BOUNDS.map(|corner| corner[1])
         }
         SNOW => [0.0, 0.125],
@@ -1673,7 +1700,11 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         LIMESTONE => 66_u16.div_ceil(pick_speed),
         FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
         state if log_item(state).is_some() => 60_u16.div_ceil(axe_speed),
-        state if livestock_fixture(state).is_some() || is_butcher_rack(state) => {
+        state
+            if livestock_fixture(state).is_some()
+                || is_butcher_rack(state)
+                || crate::shelter::is_part(state) =>
+        {
             45_u16.div_ceil(axe_speed)
         }
         PLANKS
@@ -1693,9 +1724,7 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         | SIEVE_FRAME
         | SIEVE
         | CHICKEN_NEST
-        | CHICKEN_NEST_WITH_EGG
-        | SHELTER_POST..=SHELTER_ROOF_LAST
-        | WORKSHOP_SHELTER_POST..=WORKSHOP_SHELTER_LAST => 45_u16.div_ceil(axe_speed),
+        | CHICKEN_NEST_WITH_EGG => 45_u16.div_ceil(axe_speed),
         DIRT
         | GRASS
         | FARMLAND
@@ -2653,6 +2682,10 @@ impl Item {
         }
     }
 
+    pub const fn is_water_cup(self) -> bool {
+        matches!(self, Self::WaterCup | Self::BoiledWaterCup)
+    }
+
     pub const fn is_waterskin(self) -> bool {
         matches!(self, Self::Waterskin | Self::DurableWaterskin)
     }
@@ -2962,6 +2995,8 @@ impl WoodSpecies {
     }
 }
 
+pub(crate) const IGNITION_MATERIALS: &[Item] = &[Item::Bark, Item::T0Leaf, Item::DryGrass];
+
 pub const RAW_LOGS: &[Item] = &[
     Item::Log,
     Item::BirchLog,
@@ -3008,6 +3043,10 @@ pub const fn log_item(state: BlockState) -> Option<Item> {
 }
 
 impl Item {
+    pub(crate) fn is_tinder(self) -> bool {
+        IGNITION_MATERIALS.contains(&self)
+    }
+
     pub const fn is_raw_log(self) -> bool {
         matches!(
             self,

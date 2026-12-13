@@ -400,7 +400,6 @@ fn append_seed_observations(
 fn kiln_phase_label(status: &str) -> &str {
     match status {
         "Air drying" => "窑体阴干中",
-        "Load two logs for the first firing" => "装两段原木，准备干烧",
         "Relight the shell firing" => "窑火已熄，可重新点火",
         "Setting the kiln shell" => "干烧中",
         "Kiln shell cooling" => "窑体冷却中",
@@ -417,7 +416,6 @@ fn kiln_phase_label(status: &str) -> &str {
             "检查窑壁和窑口"
         }
         "Repair patches air drying" => "补土阴干中",
-        "Load one log and tinder for the repair" => "装一段木柴及引火料修补",
         "Relight the repair" => "补烧已熄，可重新点火",
         "Firing the repair" => "补烧中",
         "Repair cooling" => "修补面冷却中",
@@ -499,7 +497,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::SIEVE => "手筛",
         state if block::is_butcher_rack(state) => "木架钩",
         block::CHICKEN_NEST | block::CHICKEN_NEST_WITH_EGG => "鸡窝",
-        block::SHELTER_POST..=block::SHELTER_ROOF_LAST => "折叠木棚",
+        state if engine_core::shelter::item_for(state) == Some(Item::FoldingShelter) => "折叠木棚",
         block::WORKSHOP_SHELTER_POST..=block::WORKSHOP_SHELTER_LAST => "高作业棚",
         block::PAVING_BRICKS => "铺地砖",
         block::LIMESTONE => "石灰岩",
@@ -608,7 +606,6 @@ fn probe_status(status: &str) -> &str {
         "Add a cup of boiled water" => "加入一杯熟水",
         "Ready to take" | "Ready to collect" => "可以取出",
         "Use the fire drill" => "可用火钻点火",
-        "Load one to four logs and dry grass" => "放入一至四根原木和干草",
         "Burning - cover with dirt" => "燃烧中，可覆土",
         "Check the earth walls and opening" => "检查土壁和开口",
         "Covered - heating" => "覆土加热中",

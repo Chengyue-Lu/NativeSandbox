@@ -21,6 +21,7 @@ pub(crate) enum Control {
     Inventory,
     Backpack,
     Drop,
+    DiscardWater,
     SwapHands,
     Map,
     Handbook,
@@ -32,7 +33,7 @@ pub(crate) enum Control {
 
 impl Control {
     pub const COUNT: usize = Self::TABLE.len();
-    const TABLE: [(Self, Button, &'static str); 19] = {
+    const TABLE: [(Self, Button, &'static str); 20] = {
         use Button::{Key, Mouse};
         use Control::*;
         use KeyCode::*;
@@ -49,6 +50,7 @@ impl Control {
             (Inventory, Key(KeyE), "背包"),
             (Backpack, Key(KeyB), "快捷打开背包"),
             (Drop, Key(KeyQ), "丢弃物品"),
+            (DiscardWater, Key(Delete), "倒掉容器里的水"),
             (SwapHands, Key(KeyF), "切换主副手"),
             (Map, Key(KeyM), "大地图"),
             (Handbook, Key(KeyL), "任务书"),
@@ -108,6 +110,7 @@ impl Button {
             Self::Mouse(_) => control.is_world_button(),
             Self::Key(KeyCode::ShiftLeft | KeyCode::ControlLeft) => control.is_movement(),
             Self::Key(KeyCode::KeyB) => control == Control::Backpack,
+            Self::Key(KeyCode::Delete) => control == Control::DiscardWater,
             Self::Key(key) => {
                 // Fixed navigation, item slots, and development shortcuts remain available.
                 let name = format!("{key:?}");
@@ -268,7 +271,15 @@ impl Group {
         use Control::*;
         match self {
             Self::Movement => &[Forward, Backward, Left, Right, Jump, Sprint, Sneak],
-            Self::Items => &[Mine, Use, Inventory, Backpack, Drop, SwapHands],
+            Self::Items => &[
+                Mine,
+                Use,
+                Inventory,
+                Backpack,
+                Drop,
+                DiscardWater,
+                SwapHands,
+            ],
             Self::Panels => &[Map, Handbook, Obtain, Uses, Climate, Perspective],
         }
     }
@@ -308,6 +319,10 @@ mod tests {
         controls.bind(Control::Handbook, Key(KeyW)).unwrap();
         controls.bind(Control::Uses, Key(KeyJ)).unwrap();
         controls.bind(Control::Use, Key(KeyK)).unwrap();
+        assert_eq!(controls.control(Key(Delete)), Some(Control::DiscardWater));
+        controls.bind(Control::DiscardWater, Key(KeyY)).unwrap();
+        assert_eq!(controls.shortcut(KeyY), Some(Delete));
+        assert_eq!(controls.shortcut(Delete), None);
         controls
             .bind(Control::Mine, Mouse(MouseButton::Middle))
             .unwrap();

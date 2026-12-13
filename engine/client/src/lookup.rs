@@ -808,6 +808,7 @@ impl Lookup {
                         Role::Input,
                         Role::Tool,
                         Role::Fuel,
+                        Role::Tinder,
                         Role::Returned,
                     ] {
                         let mut parts = rule
@@ -815,10 +816,14 @@ impl Lookup {
                             .iter()
                             .filter(|part| part.role == role)
                             .peekable();
-                        if parts.peek().is_some() {
+                        if parts.peek().is_some() && role != Role::Tinder {
                             rows.push(Row::Text(role_name(role).into(), ACTIVE));
                         }
                         for part in parts {
+                            if role == Role::Tinder {
+                                rows.push(Row::Tinder(&part.items));
+                                continue;
+                            }
                             if rule.title == "留茬收割"
                                 && role == Role::Product
                                 && page.tab == Tab::Obtain
@@ -869,7 +874,7 @@ impl Lookup {
                             .map(Row::Note),
                     );
                 }
-                for role in [Role::Returned, Role::Station, Role::Input] {
+                for role in [Role::Returned, Role::Station, Role::Input, Role::Tinder] {
                     let mut parts = rule
                         .parts
                         .iter()
@@ -878,12 +883,14 @@ impl Lookup {
                                 && (role != Role::Returned || part.items.contains(&item))
                         })
                         .peekable();
-                    if parts.peek().is_some() {
+                    if parts.peek().is_some() && role != Role::Tinder {
                         rows.push(Row::Category(role_name(role)));
                     }
                     for part in parts {
                         if role == Role::Returned {
                             rows.push(Row::Item(item, false, quantity_label(part)));
+                        } else if role == Role::Tinder {
+                            rows.push(Row::Tinder(&part.items));
                         } else {
                             for (index, &related) in part.items.iter().enumerate() {
                                 rows.push(Row::Item(related, index > 0, quantity_label(part)));
@@ -956,6 +963,27 @@ impl Lookup {
                         for (column, &item) in items.iter().enumerate() {
                             view.add(
                                 [x + OPTION_PITCH * s * column as f32, y, 11.0 * s, height],
+                                Face::Icon(item),
+                                Some(Action::Item(item)),
+                            );
+                        }
+                    }
+                    Row::Tinder(items) => {
+                        let label = "引火物 ×1";
+                        let label_width = advance(label, body_scale) + 4.0 * s;
+                        view.add(
+                            [x, y, label_width, height],
+                            Face::Text(label.into(), ACTIVE),
+                            None,
+                        );
+                        for (column, &item) in items.iter().enumerate() {
+                            view.add(
+                                [
+                                    x + label_width + OPTION_PITCH * s * column as f32,
+                                    y,
+                                    11.0 * s,
+                                    height,
+                                ],
                                 Face::Icon(item),
                                 Some(Action::Item(item)),
                             );
@@ -1289,7 +1317,7 @@ fn rule_name(title: &'static str) -> &'static str {
         "Air-dry on the ground" => "在地面晾干陶坯",
         "Set the kiln walls" => "窑壁定型",
         "Repair a kiln wall" => "修补窑壁",
-        "Fire in the set kiln" => "用木柴烧制",
+        "Fire common bricks" => "烧制普通砖",
         "Fire refractory bricks" => "烧高温砖",
         "Fire a vessel with charcoal" => "木炭烧陶",
         "Carbonize logs in an earth pit" => "在土坑烧木炭",
@@ -1449,8 +1477,12 @@ fn kiln_rows<'a>(rows: &mut Vec<Row<'a>>, group: &[(usize, &'a Entry)], width: f
         .skip(1)
         .filter(|part| !matches!(part.role, Role::Product | Role::Fuel))
     {
-        for (index, &item) in part.items.iter().enumerate() {
-            rows.push(Row::Item(item, index != 0, quantity_label(part)));
+        if part.role == Role::Tinder {
+            rows.push(Row::Tinder(&part.items));
+        } else {
+            for (index, &item) in part.items.iter().enumerate() {
+                rows.push(Row::Item(item, index != 0, quantity_label(part)));
+            }
         }
     }
     let mut fuels = Vec::new();
@@ -1660,6 +1692,7 @@ fn role_name(role: Role) -> &'static str {
         Role::Input => "材料",
         Role::Tool => "工具",
         Role::Fuel => "燃料",
+        Role::Tinder => "引火物",
         Role::Station => "工位",
         Role::Product => "产出",
         Role::Returned => "返还",
@@ -1747,6 +1780,7 @@ enum Row<'a> {
     Rule(usize, String, bool, Option<Item>, Option<[String; 2]>),
     Preview(usize, Vec<Item>),
     ItemOptions(&'a [Item]),
+    Tinder(&'a [Item]),
     GridOption(Vec<Part>),
     Batch(&'a Part, &'a Part, bool),
     Fill(usize, &'static str),
@@ -1774,6 +1808,7 @@ impl Row<'_> {
             | Self::Batch(..)
             | Self::Preview(..)
             | Self::ItemOptions(_)
+            | Self::Tinder(_)
             | Self::TimberMode(..)
             | Self::TimberInput(..)
             | Self::GridOption(_) => 12.0,
@@ -2315,7 +2350,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let jar = select(KilnBatch::Pottery, Item::CeramicJar, Tab::Obtain);
-        assert_eq!(jar.len(), 2);
+        assert_eq!(jar.len(), 1);
         let mut rows = Vec::new();
         kiln_rows(&mut rows, &jar, 500.0, 4.0);
         assert_eq!(
@@ -2325,13 +2360,12 @@ mod tests {
             1
         );
         assert!(
-            rows.iter().any(
-                |row| matches!(row, Row::Note(text) if text == "原木或木炭 ×3 / 烧成档 300秒")
-            )
+            rows.iter()
+                .any(|row| matches!(row, Row::Note(text) if text == "木炭 ×1 / 烧成档 240秒"))
         );
 
         let refractory = select(KilnBatch::Bricks, Item::Charcoal, Tab::Uses);
-        assert_eq!(refractory.len(), 1);
+        assert_eq!(refractory.len(), 2);
         let mut rows = Vec::new();
         kiln_rows(&mut rows, &refractory, 500.0, 4.0);
         assert!(
@@ -2342,7 +2376,7 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .any(|row| matches!(row, Row::Note(text) if text == "木炭 ×2 / 高温档 180秒"))
+                .any(|row| matches!(row, Row::Note(text) if text == "木炭 ×1 / 高温档 140秒"))
         );
     }
 

@@ -2646,8 +2646,8 @@ impl CraftingInventory {
         self.cursor
     }
 
-    pub(crate) fn spend_cursor_item(&mut self) {
-        Stack::take_from(&mut self.cursor, 1);
+    pub(crate) fn cursor_slot(&mut self) -> &mut Option<Stack> {
+        &mut self.cursor
     }
 
     pub fn equipment(&self) -> &[Option<Stack>; 4] {

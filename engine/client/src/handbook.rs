@@ -64,45 +64,12 @@ impl Chapter {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StoneId {
-    Task(Task),
-    Note(StoneNote),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StoneNote {
-    Cup,
-    Bed,
-    Shelter,
-    Cutting,
-}
-
-impl StoneId {
-    fn bit(self) -> u128 {
-        let index = match self {
-            Self::Task(task) => task as u8,
-            Self::Note(note) => 64 + note as u8,
-        };
-        1_u128 << index
-    }
-
-    fn task(self) -> Option<Task> {
-        match self {
-            Self::Task(task) => Some(task),
-            Self::Note(_) => None,
-        }
-    }
-}
-
-impl From<Task> for StoneId {
-    fn from(task: Task) -> Self {
-        Self::Task(task)
-    }
+fn stone_bit(task: Task) -> u128 {
+    1_u128 << task as u8
 }
 
 struct Node {
-    id: StoneId,
+    id: Task,
     chapter: Chapter,
     point: [f32; 2],
     title: &'static str,
@@ -157,8 +124,7 @@ impl TaskFrame {
     }
 }
 
-fn node(id: impl Into<StoneId>) -> &'static Node {
-    let id = id.into();
+fn node(id: Task) -> &'static Node {
     NODES
         .iter()
         .find(|n| n.id == id)
@@ -276,7 +242,7 @@ impl CompletionToasts {
 
 pub(crate) struct View {
     pub open: bool,
-    selected: StoneId,
+    selected: Task,
     detail_item: Option<usize>,
     pub intro_selected: IntroTopic,
     pub detail: bool,
@@ -365,23 +331,21 @@ impl View {
         }
     }
 
-    fn stone_revealed(&self, id: StoneId) -> bool {
-        self.stone_revealed & id.bit() != 0
+    fn stone_revealed(&self, id: Task) -> bool {
+        self.stone_revealed & stone_bit(id) != 0
     }
 
     pub fn stone_task_revealed(&self, task: Task) -> bool {
-        self.stone_revealed(task.into())
+        self.stone_revealed(task)
     }
 
-    fn visible_stone_routes(&self, progress: &StoneAgeProgress) -> Vec<Route<StoneId>> {
+    fn visible_stone_routes(&self, progress: &StoneAgeProgress) -> Vec<Route<Task>> {
         stone_routes(self.chapter)
             .iter()
             .copied()
             .filter(|route| {
                 [route.from, route.to].into_iter().all(|id| {
-                    self.stone_revealed(id)
-                        && (!self.favorites_only
-                            || id.task().is_some_and(|task| progress.favorite(task)))
+                    self.stone_revealed(id) && (!self.favorites_only || progress.favorite(id))
                 })
             })
             .collect()
@@ -400,12 +364,12 @@ impl View {
         let revealed = self.stone_revealed;
         NODES.iter().filter(move |entry| {
             entry.chapter == chapter
-                && revealed & entry.id.bit() != 0
-                && (!favorites || entry.id.task().is_some_and(|task| progress.favorite(task)))
+                && revealed & stone_bit(entry.id) != 0
+                && (!favorites || progress.favorite(entry.id))
         })
     }
 
-    fn current_id(&self, progress: &StoneAgeProgress) -> Option<StoneId> {
+    fn current_id(&self, progress: &StoneAgeProgress) -> Option<Task> {
         if self.detail {
             return Some(self.selected);
         }
@@ -418,7 +382,7 @@ impl View {
     }
 
     pub fn current(&self, progress: &StoneAgeProgress) -> Option<Task> {
-        self.current_id(progress).and_then(StoneId::task)
+        self.current_id(progress)
     }
 
     pub fn open_selected(&mut self, progress: &StoneAgeProgress) {
@@ -451,8 +415,7 @@ impl View {
         self.select_chapter(chapters[(index + step) % chapters.len()], progress);
     }
 
-    pub fn select(&mut self, id: impl Into<StoneId>) {
-        let id = id.into();
+    pub fn select(&mut self, id: Task) {
         let chapter = node(id).chapter;
         if chapter == StoneAge && !self.stone_revealed(id) {
             return;
@@ -666,7 +629,7 @@ pub(crate) enum Click {
     Crops(crop_guide::Pick),
     Home,
     LocateField,
-    Task(StoneId),
+    Task(Task),
     Read(IntroTopic),
     ConfirmRead(IntroTopic),
     Favorite,
@@ -847,7 +810,7 @@ impl Layout {
         ]
     }
 
-    fn item_at(&self, id: StoneId, cursor: PhysicalPosition<f64>) -> Option<Item> {
+    fn item_at(&self, id: Task, cursor: PhysicalPosition<f64>) -> Option<Item> {
         item_links(id)
             .iter()
             .enumerate()
@@ -905,14 +868,11 @@ fn reveal_stone(done: u64) -> u128 {
                         .iter()
                         .filter(|route| route.kind != RouteKind::Use && route.to == node.id)
                         .all(|route| {
-                            shown & route.from.bit() != 0
-                                && route
-                                    .from
-                                    .task()
-                                    .is_none_or(|task| done & (1_u64 << task as u8) != 0)
+                            shown & stone_bit(route.from) != 0
+                                && (u128::from(done) & stone_bit(route.from) != 0)
                         })
             })
-            .fold(0, |bits, node| bits | node.id.bit())
+            .fold(0, |bits, node| bits | stone_bit(node.id))
     })
 }
 
@@ -926,7 +886,7 @@ fn point_bounds(mut points: impl Iterator<Item = [f32; 2]>) -> [[f32; 2]; 2] {
     })
 }
 
-fn stone_routes(chapter: Chapter) -> &'static [Route<StoneId>] {
+fn stone_routes(chapter: Chapter) -> &'static [Route<Task>] {
     match chapter {
         StoneAge => stone_data::ROUTES,
         _ => &[],
@@ -938,7 +898,7 @@ fn stone_hover(
     view: &View,
     progress: &StoneAgeProgress,
     cursor: PhysicalPosition<f64>,
-) -> Option<StoneId> {
+) -> Option<Task> {
     view.visible(progress).find_map(|node| {
         let area = layout.node(view, node.point);
         (layout.node_fits(area) && inside(area, cursor)).then_some(node.id)
@@ -958,11 +918,7 @@ pub(crate) fn click_at(
             cursor,
             view.selected,
             &view.visible_stone_routes(progress),
-            view.allow_cheats
-                && view
-                    .selected
-                    .task()
-                    .is_some_and(|task| !progress.achieved(task)),
+            view.allow_cheats && !progress.achieved(view.selected),
         );
     }
     if view.chapter == Chapter::Farming && view.farming.modal_open() {
@@ -1049,21 +1005,18 @@ pub(crate) fn click_at(
 fn modal_click(
     layout: &Layout,
     cursor: PhysicalPosition<f64>,
-    id: StoneId,
-    routes: &[Route<StoneId>],
+    id: Task,
+    routes: &[Route<Task>],
     can_pass: bool,
 ) -> Click {
     if !inside(layout.detail, cursor) || inside(layout.back(), cursor) {
         return Click::Back;
     }
-    if id.task().is_some() && inside(layout.favorite(), cursor) {
+    if inside(layout.favorite(), cursor) {
         return Click::Favorite;
     }
-    if can_pass
-        && inside(layout.pass(), cursor)
-        && let Some(task) = id.task()
-    {
-        return Click::Pass(task);
+    if can_pass && inside(layout.pass(), cursor) {
+        return Click::Pass(id);
     }
     if let Some(item) = layout.item_at(id, cursor) {
         return Click::Lookup(item);
@@ -1071,17 +1024,16 @@ fn modal_click(
     graph::related_at(layout, routes, id, cursor).map_or(Click::None, Click::Task)
 }
 
-fn item_links(id: impl Into<StoneId>) -> &'static [Item] {
-    let task = match id.into() {
-        StoneId::Task(task) => task,
-        StoneId::Note(StoneNote::Cup) => return &[Item::Cup],
-        StoneId::Note(StoneNote::Bed) => return &[Item::StrawBed],
-        StoneId::Note(StoneNote::Shelter) => return &[Item::FoldingShelter],
-        StoneId::Note(StoneNote::Cutting) => {
-            return &[Item::TreeCutting, Item::Stick, Item::GrassFiber];
-        }
-    };
+fn item_links(task: Task) -> &'static [Item] {
     match task {
+        WoodCup => &[Item::Cup],
+        StrawBed => &[Item::StrawBed],
+        TreePropagation => &[
+            Item::TreeCutting,
+            Item::Stick,
+            Item::GrassFiber,
+            Item::OakSapling,
+        ],
         Tool => &[
             Item::CrudeStoneTool,
             Item::Pebble,
@@ -1113,6 +1065,12 @@ fn item_links(id: impl Into<StoneId>) -> &'static [Item] {
         TameAnimal => &[Item::GrassFiber, Item::DryGrass, Item::Potato, Item::Seeds],
         ButcherLeather => &[Item::Leather, Item::ButcherKnife, Item::ButcherRack],
         T0Waterskin => &[Item::Waterskin, Item::LeatherStrip, Item::BoiledWaterCup],
+        FoldingShelter => &[
+            Item::FoldingShelter,
+            Item::Lumber,
+            Item::GrassCord,
+            Item::Stick,
+        ],
         T0Manure => &[
             Item::ManureTray,
             Item::Manure,
@@ -1181,7 +1139,7 @@ fn item_links(id: impl Into<StoneId>) -> &'static [Item] {
             Item::Lumber,
         ],
         KilnBuilt => &[Item::KilnCore, Item::WetAdobe],
-        KilnFired => &[Item::KilnCore, Item::Log, Item::Bark, Item::FireDrill],
+        KilnFired => &[Item::KilnCore, Item::Charcoal, Item::Bark, Item::FireDrill],
         WareMade => &[
             Item::SievedClay,
             Item::SievedSand,
@@ -1190,6 +1148,7 @@ fn item_links(id: impl Into<StoneId>) -> &'static [Item] {
         ],
         WareDry => &[Item::WetJar, Item::DryJar, Item::WetPot, Item::DryPot],
         Pottery => &[
+            Item::Charcoal,
             Item::KilnCore,
             Item::DryJar,
             Item::DryPot,
@@ -1508,30 +1467,27 @@ fn intro(
 fn detail(
     canvas: &mut Canvas,
     layout: &Layout,
-    id: StoneId,
+    id: Task,
     progress: &StoneAgeProgress,
     cursor: Option<PhysicalPosition<f64>>,
     focused: Option<Item>,
     controls: crate::bindings::Bindings,
-    routes: &[Route<StoneId>],
+    routes: &[Route<Task>],
     allow_cheats: bool,
 ) {
     use crate::bindings::Control;
     let [x, y, w, _] = layout.detail;
     let s = layout.scale;
     let entry = node(id);
-    let task = id.task();
-    let achieved = |id: StoneId| id.task().is_some_and(|task| progress.achieved(task));
+    let achieved = |id: Task| progress.achieved(id);
     let done = achieved(id);
-    let status = if task == Some(ToolCollection) && !done {
+    let status = if id == ToolCollection && !done {
         let tools = StoneAgeProgress::COLLECTIBLE_STONE_TOOLS;
         let collected = tools
             .iter()
             .filter(|&&item| progress.collected_tool(item))
             .count();
         format!("已收集 {collected} / {}", tools.len())
-    } else if task.is_none() {
-        "参考".into()
     } else if done {
         "已完成".into()
     } else {
@@ -1574,7 +1530,7 @@ fn detail(
                 layout.item_slot(index),
                 item,
                 hovered == Some(item),
-                task == Some(ToolCollection) && progress.collected_tool(item),
+                id == ToolCollection && progress.collected_tool(item),
             );
         }
     }
@@ -1587,14 +1543,7 @@ fn detail(
         achieved,
         cursor,
     );
-    if let Some(task) = task {
-        task_footer(
-            canvas,
-            layout,
-            progress.favorite(task),
-            allow_cheats && !done,
-        );
-    }
+    task_footer(canvas, layout, progress.favorite(id), allow_cheats && !done);
 }
 
 fn draw_stone_chart(
@@ -1604,10 +1553,10 @@ fn draw_stone_chart(
     progress: &StoneAgeProgress,
     cursor: Option<PhysicalPosition<f64>>,
 ) {
-    let visible = |id: StoneId| view.visible(progress).any(|node| node.id == id);
+    let visible = |id: Task| view.visible(progress).any(|node| node.id == id);
     let hover = cursor.and_then(|cursor| stone_hover(layout, view, progress, cursor));
     let routes = stone_routes(view.chapter);
-    graph::draw_legend(canvas, layout, false);
+    graph::draw_legend(canvas, layout, true);
     graph::draw_routes(canvas, layout, view, routes, hover, visible);
     for n in view.visible(progress) {
         let area = layout.node(view, n.point);
@@ -1621,8 +1570,8 @@ fn draw_stone_chart(
                     active: hover == Some(n.id)
                         || (hover.is_none() && Some(n.id) == view.current_id(progress)),
                     bright: graph::bright(routes, hover, n.id),
-                    done: n.id.task().is_some_and(|task| progress.achieved(task)),
-                    favorite: n.id.task().is_some_and(|task| progress.favorite(task)),
+                    done: progress.achieved(n.id),
+                    favorite: progress.favorite(n.id),
                     label_min_scale: 0.0,
                 },
             );
@@ -2002,8 +1951,8 @@ mod tests {
                 .iter()
                 .fold(0, |bits, &task| bits | (1_u64 << task as u8))
         };
-        let visible = |bits, task: Task| reveal_stone(bits) & StoneId::from(task).bit() != 0;
-        assert_eq!(reveal_stone(0), StoneId::from(Tool).bit());
+        let visible = |bits, task: Task| reveal_stone(bits) & stone_bit(task) != 0;
+        assert_eq!(reveal_stone(0), stone_bit(Tool));
         let early = completed(&[StockTroughs, T0Manure, ButcherLeather]);
         assert_eq!(reveal_stone(early), reveal_stone(0));
         let pen = early | completed(&[Tool, Workbench, Pen, TameAnimal]);
@@ -2016,12 +1965,13 @@ mod tests {
         assert!(visible(leather, SieveReady));
         let fire = completed(&[Tool, Workbench, FireStarter, Campfire]);
         assert!(!visible(fire, Water));
+        assert!(visible(fire, WoodCup));
         assert!(visible(fire | completed(&[CookingRack]), Water));
         assert!(
             NODES
                 .iter()
                 .filter(|entry| entry.chapter == StoneAge)
-                .all(|entry| reveal_stone(u64::MAX) & entry.id.bit() != 0)
+                .all(|entry| reveal_stone(u64::MAX) & stone_bit(entry.id) != 0)
         );
 
         let progress = StoneAgeProgress::default();
@@ -2089,11 +2039,7 @@ mod tests {
             .filter(|entry| entry.chapter == StoneAge)
             .collect();
         let routes = stone_routes(StoneAge);
-        let links = |from: Task, to: Task| {
-            routes
-                .iter()
-                .any(|r| r.from == from.into() && r.to == to.into())
-        };
+        let links = |from: Task, to: Task| routes.iter().any(|r| r.from == from && r.to == to);
         assert_eq!(nodes.len(), 38);
         assert_eq!(routes.len(), 41);
         assert!(links(CookingRack, Water));
@@ -2104,18 +2050,14 @@ mod tests {
         assert!(links(StockTroughs, CollectNestEgg));
         assert!(links(StockTroughs, T0Manure));
         assert!(links(ButcherLeather, T0Waterskin));
+        assert!(links(Workbench, FoldingShelter));
         assert!(links(Sowing, HarvestCrop));
         assert!(item_links(KilnParts).contains(&Item::WetAdobe));
         assert!(item_links(KilnParts).contains(&Item::KilnCore));
         assert_eq!(node(Sowing).chapter, StoneAge);
         assert_eq!(node(HarvestCrop).chapter, StoneAge);
-        assert_eq!(nodes.iter().filter(|n| n.id.task().is_none()).count(), 4);
         assert!(nodes.iter().all(|node| {
-            matches!(node.frame, TaskFrame::Graduation)
-                == node
-                    .id
-                    .task()
-                    .is_some_and(|task| Task::T0_GRADUATION.contains(&task))
+            matches!(node.frame, TaskFrame::Graduation) == Task::T0_GRADUATION.contains(&node.id)
         }));
         for route in routes {
             let start = node(route.from).point;

@@ -6,7 +6,7 @@ use crate::{
     dairy::{CURD_SECONDS, DRAIN_SECONDS, Dairy, REST_SECONDS},
 };
 
-const CAMP_POT_CAPACITY: u8 = 2;
+const CAMP_POT_CAPACITY: u8 = 4;
 pub(crate) const JAR_WATER_CAPACITY: u8 = 2;
 pub(crate) const WATERSKIN_CAPACITY: u8 = 4;
 const STOVE_POT_CAPACITY: u8 = 6;
@@ -27,7 +27,7 @@ const LOG_UNITS: u16 = 15;
 const CAMP_LOGS: [Item; 10] = crate::content::ALL_LOGS;
 const CUP_BOIL_SECONDS: u16 = 18;
 const ROAST_SECONDS: u16 = 25;
-const POT_BOIL_SECONDS: u16 = 32;
+const POT_BOIL_SECONDS: u16 = 14;
 const POT_MEAL_SECONDS: u16 = 35;
 const FAT_RENDER_SECONDS: u16 = 30;
 const CANE_REDUCTION_SECONDS: u16 = 36;
@@ -42,7 +42,6 @@ const CAMP_FUEL: &[Item] = &{
     }
     items
 };
-const TINDER: &[Item] = &[Item::Bark, Item::T0Leaf];
 pub(crate) const WATER_CUPS: &[Item] = &[Item::WaterCup, Item::BoiledWaterCup];
 const DIRECT_DISHES: &[(Item, Item, u16)] = &[
     (Item::WaterCup, Item::BoiledWaterCup, CUP_BOIL_SECONDS),
@@ -597,11 +596,7 @@ impl Campfire {
     }
 
     fn boil_minimum(&self) -> u8 {
-        if self.is_stove() {
-            1
-        } else {
-            CAMP_POT_CAPACITY
-        }
+        if self.is_stove() { 1 } else { 2 }
     }
 
     pub fn state(&self) -> BlockState {
@@ -611,8 +606,8 @@ impl Campfire {
         let base = match self.pot {
             Some(pot) => match pot.water.amount {
                 1 => content::CAMPFIRE_POT_ONE,
-                2 => content::CAMPFIRE_POT_TWO,
-                _ => content::CAMPFIRE_POT,
+                0 => content::CAMPFIRE_POT,
+                _ => content::CAMPFIRE_POT_TWO,
             },
             None if self.rack => content::CAMPFIRE_RACK,
             None => CAMPFIRE,
@@ -620,7 +615,7 @@ impl Campfire {
         base + u32::from(self.lit)
     }
 
-    pub(crate) fn restore_fuel_units(&mut self) {
+    pub(crate) fn restore_saved_state(&mut self) {
         if self.fuel_version == 0 {
             // Old worlds stored log and charcoal in 45-second units with the same order of fuel use.
             for log in &mut self.logs {
@@ -638,6 +633,12 @@ impl Campfire {
             };
             self.fuel_version = 2;
         }
+        let boil_minimum = self.boil_minimum();
+        if let Some(pot) = &mut self.pot
+            && let Some((None, duration)) = pot.recipe(boil_minimum)
+        {
+            pot.elapsed = pot.elapsed.min(duration - 1);
+        }
     }
 
     pub fn valid(&self) -> bool {
@@ -646,9 +647,7 @@ impl Campfire {
             && self.fuel_left() <= self.fuel_capacity()
             && (!self.lit || self.fuel_left() != 0)
             && self.fuel_elapsed < SECONDS_PER_FUEL_UNIT
-            && self
-                .tinder
-                .is_none_or(|item| matches!(item, Item::Bark | Item::T0Leaf))
+            && self.tinder.is_none_or(Item::is_tinder)
             && self.direct.is_none_or(|cook| {
                 self.pot.is_none()
                     && (!cook.watered || cook.input == Item::CoarseFlour)
@@ -1041,7 +1040,7 @@ impl Campfire {
                 }
                 Ok((Consume, "Campfire fuel added"))
             }
-            item if TINDER.contains(&item) && !self.lit && self.tinder.is_none() => {
+            item if item.is_tinder() && !self.lit && self.tinder.is_none() => {
                 self.tinder = Some(item);
                 Ok((Consume, "Campfire tinder added"))
             }
@@ -1483,11 +1482,11 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         SOURCE,
         vec![
             Part::one(Input, Item::Stick, PILE_STICKS),
-            Part::options(Input, TINDER, 1),
+            Part::tinder(),
             Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1),
         ],
     );
-    fire.note = "在有支撑的地面堆木棍，放引火料后用引火具点燃。木炭可续火，一块可多烧四分半钟。按住 Shift 右键取回完整燃料。";
+    fire.note = "在有支撑的地面堆木棍，放引火物后用引火具点燃。木炭可续火，一块可续燃五分钟。按住 Shift 右键取回完整燃料。";
     fire.camp_stations = &[CampStation::Fire, CampStation::Rack, CampStation::Pot];
     fire.starts_campfire = true;
     entries.push(fire);
@@ -1575,7 +1574,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     );
     boil.ticks = Some(POT_BOIL_SECONDS * 20);
     boil.camp_stations = &[CampStation::Pot];
-    boil.note = "蹲下右键装烤架，右键放陶锅，再添水。盛水时用刚返还的空杯，也可用陶罐储水。";
+    boil.note = "往陶锅加生水，两份起煮，满锅四份。烧熟后可用空杯、陶罐或水袋盛取。";
     entries.push(boil);
     let mut meal = Entry::from_rule(
         Processing,
@@ -1613,12 +1612,12 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         vec![
             stove.clone(),
             fuel.clone(),
-            Part::options(Input, TINDER, 1),
+            Part::tinder(),
             Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1),
         ],
     );
     light.note =
-        "把石灶放在实心地面，添燃料和引火料后点燃。陶锅可直接装上。蹲下右键取回剩余的完整燃料。";
+        "把石灶放在实心地面，添燃料和引火物后点燃。陶锅可直接装上。蹲下右键取回剩余的完整燃料。";
     entries.push(light);
     let mut stove_boil = Entry::from_rule(
         Processing,
@@ -2159,6 +2158,43 @@ mod tests {
         assert_eq!(fire.vapors(521), [None, None]);
         fire.use_item(None).unwrap();
         assert_eq!(fire.vapors(362), [None, None]);
+    }
+
+    #[test]
+    fn a_full_pot_boils_four_cups_faster_and_saved_boils_keep_their_water() {
+        let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+        fire.use_rack(Some(Stack::new(Item::CookingRack, 1)))
+            .unwrap();
+        for item in [Item::CeramicPot, Item::DryGrass, Item::FireDrill] {
+            fire.use_item(Some(Stack::new(item, 1))).unwrap();
+        }
+        let cup = Stack::new(Item::WaterCup, 1);
+        for _ in 0..4 {
+            fire.use_item(Some(cup)).unwrap();
+        }
+        assert!(fire.use_item(Some(cup)).is_err());
+        for _ in 0..13 {
+            assert_eq!(fire.tick_second(false), None);
+        }
+        assert_eq!(fire.tick_second(false), Some(CampCompletion::Water));
+        assert_eq!(
+            fire.pot.unwrap().water.stack(),
+            Some(Stack::new(Item::BoiledWaterCup, 4))
+        );
+
+        let pot = fire.pot.as_mut().unwrap();
+        pot.water = WaterPortions {
+            amount: 2,
+            boiled: false,
+        };
+        pot.elapsed = 30;
+        fire.restore_saved_state();
+        assert!(fire.valid());
+        assert_eq!(fire.tick_second(false), Some(CampCompletion::Water));
+        assert_eq!(
+            fire.pot.unwrap().water.stack(),
+            Some(Stack::new(Item::BoiledWaterCup, 2))
+        );
     }
 
     #[test]

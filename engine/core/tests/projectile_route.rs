@@ -129,3 +129,27 @@ fn dropping_upward_traces_an_arc_then_becomes_a_normal_drop() {
     }
     panic!("the thrown item did not settle");
 }
+
+#[test]
+fn dropping_a_whole_stack_keeps_its_count_through_reload() {
+    let mut game = Game::runtime_lab();
+    let (slot, stack) = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .enumerate()
+        .find_map(|(slot, entry)| entry.filter(|item| item.count > 1).map(|item| (slot, item)))
+        .unwrap();
+    let result = game.step(
+        Motion::default(),
+        &[Action::Survival(SurvivalAction::DropStack(slot))],
+    );
+    assert_eq!(result.outcomes, [Outcome::SurvivalMessage("Item dropped")]);
+    let game = Game::restore(game.snapshot()).unwrap();
+    let mode = game.survival().unwrap();
+    assert!(mode.inventory().slots()[slot].is_none());
+    assert_eq!(mode.drops().len(), 1);
+    assert_eq!(mode.drops()[0].stack, stack);
+}

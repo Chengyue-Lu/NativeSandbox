@@ -1,9 +1,9 @@
 use crate::{
     AIR, BlockEdit, BlockPosition, BlockState, DenseSection, HorizontalFacing, World,
     content::{
-        Item, SHELTER_POST, SHELTER_ROOF, SHELTER_ROOF_LAST, WORKSHOP_SHELTER_LAST,
-        WORKSHOP_SHELTER_POST, WORKSHOP_SHELTER_ROOF, is_solid, replaceable_vegetation,
-        vertical_bounds,
+        CORNER_SHELTER_LAST, CORNER_SHELTER_POST, CORNER_SHELTER_ROOF, Item, SHELTER_POST,
+        SHELTER_ROOF, SHELTER_ROOF_LAST, WORKSHOP_SHELTER_LAST, WORKSHOP_SHELTER_POST,
+        WORKSHOP_SHELTER_ROOF, is_solid, replaceable_vegetation, vertical_bounds,
     },
     guide::{Entry, Method, Part, Role},
 };
@@ -32,6 +32,13 @@ const PORTABLE: Layout = Layout {
     wall: 2,
 };
 
+const CORNER: Layout = Layout {
+    post: CORNER_SHELTER_POST,
+    roof: CORNER_SHELTER_ROOF,
+    last: CORNER_SHELTER_LAST,
+    ..PORTABLE
+};
+
 const WORKSHOP: Layout = Layout {
     item: Item::WorkshopShelter,
     post: WORKSHOP_SHELTER_POST,
@@ -45,6 +52,7 @@ impl Layout {
     const fn for_state(state: BlockState) -> Option<Self> {
         match state {
             SHELTER_POST..=SHELTER_ROOF_LAST => Some(PORTABLE),
+            CORNER_SHELTER_POST..=CORNER_SHELTER_LAST => Some(CORNER),
             WORKSHOP_SHELTER_POST..=WORKSHOP_SHELTER_LAST => Some(WORKSHOP),
             _ => None,
         }
@@ -52,7 +60,7 @@ impl Layout {
 
     const fn for_item(item: Item) -> Option<Self> {
         match item {
-            Item::FoldingShelter => Some(PORTABLE),
+            Item::FoldingShelter => Some(CORNER),
             Item::WorkshopShelter => Some(WORKSHOP),
             _ => None,
         }
@@ -105,15 +113,26 @@ pub fn roof_beam(state: BlockState) -> bool {
         && matches!(WORKSHOP.offset(state)[2], 1 | 4)
 }
 
+pub fn post_shift(state: BlockState) -> [f32; 2] {
+    if (CORNER_SHELTER_POST..=CORNER_SHELTER_LAST).contains(&state) {
+        let [x, _, z] = CORNER.offset(state);
+        [x, z].map(|axis| if axis == 0 { -0.375 } else { 0.375 })
+    } else {
+        [0.0; 2]
+    }
+}
+
 pub fn boxes(state: BlockState) -> impl Iterator<Item = [[f32; 3]; 2]> {
+    let [dx, dz] = post_shift(state);
+    let shift = |bounds: [[f32; 3]; 2]| bounds.map(|[x, y, z]| [x + dx, y, z + dz]);
     let body = if is_post(state) {
-        POST_BOUNDS
+        shift(POST_BOUNDS)
     } else {
         ROOF_BOUNDS
     };
     [
         is_part(state).then_some(body),
-        roof_corner(state).then_some(POST_CAP),
+        roof_corner(state).then(|| shift(POST_CAP)),
         roof_beam(state).then_some(BEAM_BOUNDS),
     ]
     .into_iter()
@@ -127,15 +146,23 @@ pub(crate) struct Shelter {
 }
 
 impl Shelter {
-    /// The support is the near edge cell immediately to the right of the center line.
+    /// The portable shelter starts at the near-right corner.
     pub(crate) fn from_placement(
         base: BlockPosition,
         facing: HorizontalFacing,
         item: Item,
     ) -> Option<Self> {
         let layout = Layout::for_item(item)?;
-        let a = facing.rotate([1 - layout.side / 2, 0, 0]);
-        let b = facing.rotate([layout.side / 2, 0, layout.side - 1]);
+        let (near, far) = if item == Item::FoldingShelter {
+            ([0, 0, 0], [layout.side - 1, 0, layout.side - 1])
+        } else {
+            (
+                [1 - layout.side / 2, 0, 0],
+                [layout.side / 2, 0, layout.side - 1],
+            )
+        };
+        let a = facing.rotate(near);
+        let b = facing.rotate(far);
         let origin = base.checked_offset(std::array::from_fn(|axis| a[axis].min(b[axis])))?;
         Some(Self { origin, layout })
     }
@@ -216,6 +243,40 @@ impl Shelter {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn folding_shelter_uses_the_near_right_corner_and_posts_reach_the_outer_edges() {
+    let anchor = BlockPosition([10, 2, 10]);
+    for (facing, expected) in
+        HorizontalFacing::ALL
+            .into_iter()
+            .zip([[10, 2, 10], [7, 2, 10], [7, 2, 7], [10, 2, 7]])
+    {
+        let shelter = Shelter::from_placement(anchor, facing, Item::FoldingShelter).unwrap();
+        assert_eq!(shelter.origin, BlockPosition(expected));
+        let edits = shelter.edits().unwrap();
+        assert_eq!(edits.len(), 24);
+        assert!(
+            edits
+                .iter()
+                .any(|edit| edit.position == anchor && is_post(edit.state))
+        );
+    }
+
+    for (post, roof, x, z) in [
+        (0, 0, 0.0, 0.0),
+        (1, 3, 0.75, 0.0),
+        (2, 12, 0.0, 0.75),
+        (3, 15, 0.75, 0.75),
+    ] {
+        let [[lo_x, _, lo_z], [hi_x, _, hi_z]] = boxes(CORNER_SHELTER_POST + post).next().unwrap();
+        assert_eq!([lo_x, lo_z, hi_x, hi_z], [x, z, x + 0.25, z + 0.25]);
+        let cap = boxes(CORNER_SHELTER_ROOF + roof).nth(1).unwrap();
+        assert_eq!(cap, [[x, 0.0, z], [x + 0.25, 0.75, z + 0.25]]);
+    }
+    assert_eq!(boxes(SHELTER_POST).next(), Some(POST_BOUNDS));
+}
+
 pub(crate) fn guide(entries: &mut Vec<Entry>) {
     let mut portable = Entry::from_rule(
         Method::Processing,
@@ -223,7 +284,7 @@ pub(crate) fn guide(entries: &mut Vec<Entry>) {
         "shelter.rs",
         vec![Part::one(Role::Station, Item::FoldingShelter, 1)],
     );
-    portable.note = "预留 4×4 地面与三格净高，四角要有同高的实心支撑。对准前沿中部的地面按使用键铺开，空手对棚体任一格使用可整件收起。";
+    portable.note = "面朝要覆盖的地方，点近侧右角地面，棚从落点向前、向左各延伸三格。四角要有同高的实地，留出三格高的柱位和棚顶。空手对棚体使用可整件收起。";
     entries.push(portable);
 
     let mut entry = Entry::from_rule(

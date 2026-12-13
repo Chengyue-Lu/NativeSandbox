@@ -72,6 +72,7 @@ fn opacity(state: BlockState) -> u8 {
         | FROSTED_GLASS
         | GLASS_PANE
         | OUTPUT_BIN
+        | content::WOODEN_BOX
         | HOPPER
         | WOOD_SLAB
         | SNOW
@@ -433,6 +434,40 @@ mod tests {
         AIR, BlockEdit,
         content::{GLASS, STONE, TINTED_GLASS},
     };
+
+    #[test]
+    fn stacked_half_height_wooden_boxes_leave_their_column_lit() {
+        let section = SectionPosition::new([0, 0, 0]).unwrap();
+        let mut world = World::new([section]);
+        let top = BlockPosition([4, 4, 4]);
+        world
+            .apply(&[
+                BlockEdit {
+                    position: BlockPosition([4, 3, 4]),
+                    state: content::WOODEN_BOX,
+                },
+                BlockEdit {
+                    position: top,
+                    state: content::WOODEN_BOX,
+                },
+            ])
+            .unwrap();
+        let column = 4 + 4 * SECTION_EDGE as usize;
+        assert_eq!(
+            sky_columns(&world, None, [0, 0])[column].exposed(3),
+            Some(true)
+        );
+        world
+            .apply(&[BlockEdit {
+                position: top,
+                state: STONE,
+            }])
+            .unwrap();
+        assert_eq!(
+            sky_columns(&world, None, [0, 0])[column].exposed(3),
+            Some(false)
+        );
+    }
 
     #[test]
     fn covered_room_matches_reference_light_levels_across_a_section_boundary() {

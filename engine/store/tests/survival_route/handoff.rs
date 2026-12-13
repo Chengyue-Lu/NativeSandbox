@@ -243,6 +243,7 @@ fn reach_farming(bank: Bank, store: &mut WorldStore) -> Game {
         (Item::WetAdobe, 11),
         (Item::KilnCore, 1),
         (Item::Log, 5),
+        (Item::Charcoal, 2),
         (Item::Bark, 2),
         (Item::FireDrill, 1),
         (Item::DryJar, 1),
@@ -310,9 +311,7 @@ fn reach_farming(bank: Bank, store: &mut WorldStore) -> Game {
         if round == 1 {
             kiln_load(&mut game, Item::DryJar, "Dry vessel loaded");
         }
-        for _ in 0..2 {
-            kiln_load(&mut game, Item::Log, "Kiln fuel loaded");
-        }
+        kiln_load(&mut game, Item::Charcoal, "Kiln fuel loaded");
         kiln_load(&mut game, Item::Bark, "Kiln tinder loaded");
         kiln_load(&mut game, Item::FireDrill, "Kiln lit");
         if round == 0 {
@@ -325,13 +324,12 @@ fn reach_farming(bank: Bank, store: &mut WorldStore) -> Game {
             println!("T0 kiln shell verified fired at tick {}", game.tick());
         }
     }
-    advance(&mut game, 143 * 20);
-    kiln_load(&mut game, Item::Log, "Kiln fuel loaded");
+    advance(&mut game, 120 * 20);
     game = reopen(store, &game);
     assert_eq!(milestones(&game).first_pottery, None);
-    advance(&mut game, 180 * 20);
+    advance(&mut game, 140 * 20);
     assert_eq!(milestones(&game).first_pottery, None);
-    advance(&mut game, 120 * 20);
+    advance(&mut game, 220 * 20);
     assert_eq!(milestones(&game).first_pottery, Some(KILN));
     kiln_load(&mut game, Item::FireDrill, "Ceramic vessel taken");
     assert_eq!(count(&game, Item::CeramicJar), 1);
@@ -497,6 +495,7 @@ fn farming_handoff_requires_five_live_milestones_instead_of_original_three() {
         (Item::LargeKilnCore, 1),
         (Item::FiredBrick, 1),
         (Item::DryBrick, 1),
+        (Item::Charcoal, 1),
         (Item::BrickCharcoalPit, 1),
         (Item::Log, 3),
         (Item::Bark, 1),
@@ -547,8 +546,7 @@ fn farming_handoff_requires_five_live_milestones_instead_of_original_three() {
     assert_eq!(game.aim().unwrap().block, LARGE_KILN);
     kiln_load(&mut game, Item::DryBrick, "Dry brick loaded");
     for (item, expected) in [
-        (Item::Log, "Kiln fuel loaded"),
-        (Item::Log, "Kiln fuel loaded"),
+        (Item::Charcoal, "Kiln fuel loaded"),
         (Item::Bark, "Kiln tinder loaded"),
         (Item::FireDrill, "Kiln lit"),
     ] {
@@ -573,7 +571,7 @@ fn farming_handoff_requires_five_live_milestones_instead_of_original_three() {
     assert_eq!(game.aim().unwrap().block, LARGE_PIT);
     for (item, expected) in [
         (Item::Log, "已放入第一段原木"),
-        (Item::DryGrass, "Dry grass loaded in the charcoal pit"),
+        (Item::DryGrass, "已装入引火物"),
         (Item::FireDrill, "已点火，空手右键封门"),
     ] {
         kiln_load(&mut game, item, expected);

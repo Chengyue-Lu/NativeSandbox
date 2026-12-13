@@ -62,6 +62,7 @@ impl Ingredient {
 pub enum Role {
     Input,
     Fuel,
+    Tinder,
     Tool,
     Station,
     Product,
@@ -93,6 +94,10 @@ impl Part {
             count,
             quantity: Quantity::Fixed,
         }
+    }
+
+    pub(crate) fn tinder() -> Self {
+        Self::options(Role::Tinder, crate::content::IGNITION_MATERIALS, 1)
     }
 
     pub(crate) fn crop_yield(crop: crate::CropKind) -> Self {
@@ -297,7 +302,7 @@ impl Entry {
             || self.parts.iter().any(|part| {
                 matches!(
                     part.role,
-                    Role::Input | Role::Tool | Role::Station | Role::Fuel
+                    Role::Input | Role::Tool | Role::Station | Role::Fuel | Role::Tinder
                 ) && part.items.contains(&item)
             })
     }
@@ -784,7 +789,7 @@ mod tests {
                 .any(|part| part.role == Role::Station && part.items == [Item::CookingRack])
         );
         assert!(!returned(rule("Boil one cup"), Item::Cup, 1));
-        assert!(returned(rule("Boil a pot of water"), Item::Cup, 2));
+        assert!(returned(rule("Boil a pot of water"), Item::Cup, 4));
         assert!(returned(rule("Bake flatbread"), Item::Cup, 1));
         assert!(returned(rule("Store water in a jar"), Item::Cup, 1));
         assert!(rules.iter().any(|entry| entry.method == Method::Eating

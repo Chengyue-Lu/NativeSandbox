@@ -144,10 +144,26 @@ pub(crate) struct CharcoalPit {
     brick_front: Option<[i32; 3]>,
     logs: Vec<Item>,
     stage: Stage,
-    tinder: bool,
+    #[serde(default, deserialize_with = "deserialize_tinder")]
+    tinder: Option<Item>,
     elapsed: u16,
     open_seconds: u16,
     temperature: u16,
+}
+
+fn deserialize_tinder<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Item>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedTinder {
+        Legacy(bool),
+        Material(Option<Item>),
+    }
+    Ok(match SavedTinder::deserialize(deserializer)? {
+        SavedTinder::Legacy(loaded) => loaded.then_some(Item::DryGrass),
+        SavedTinder::Material(item) => item,
+    })
 }
 
 pub struct CharcoalView {
@@ -190,7 +206,7 @@ impl CharcoalPit {
             brick_front: None,
             logs: vec![wood],
             stage: Stage::Loading,
-            tinder: false,
+            tinder: None,
             elapsed: 0,
             open_seconds: 0,
             temperature: 20,
@@ -279,7 +295,9 @@ impl CharcoalPit {
             && self.elapsed <= self.duration()
             && (self.elapsed == self.duration())
                 == matches!(self.stage, Stage::Cooling | Stage::Ready | Stage::Exposed)
-            && (!self.tinder || self.stage == Stage::Loading)
+            && self
+                .tinder
+                .is_none_or(|item| item.is_tinder() && self.stage == Stage::Loading)
     }
 
     pub fn use_item(
@@ -327,20 +345,20 @@ impl CharcoalPit {
                 self.logs.push(wood);
                 Ok((Consume, "Log loaded in the charcoal pit"))
             }
-            (Stage::Loading, Some(Item::DryGrass)) if !self.tinder => {
-                self.tinder = true;
-                Ok((Consume, "Dry grass loaded in the charcoal pit"))
+            (Stage::Loading, Some(item)) if item.is_tinder() && self.tinder.is_none() => {
+                self.tinder = Some(item);
+                Ok((Consume, "已装入引火物"))
             }
             (Stage::Loading, Some(Item::FireDrill | Item::Igniter)) => {
-                if !self.tinder || !self.intact(world) {
+                if self.tinder.is_none() || !self.intact(world) {
                     return Err(if brick {
-                        "需放干草、补齐砖壳并清空门前"
+                        "需放引火物、补齐砖壳并清空门前"
                     } else {
-                        "The pit needs dry grass, earth walls and a clear opening"
+                        "需要引火物、泥土围壁和敞开的坑口"
                     });
                 }
                 self.stage = Stage::Lighting;
-                self.tinder = false;
+                self.tinder = Option::None;
                 self.open_seconds = 0;
                 Ok((
                     WearDrill,
@@ -452,7 +470,7 @@ impl CharcoalPit {
                     .iter()
                     .copied()
                     .map(|log| Stack::new(log, 1))
-                    .chain(self.tinder.then(|| Stack::new(Item::DryGrass, 1)))
+                    .chain(self.tinder.map(|item| Stack::new(item, 1)))
                     .collect(),
             )),
             Stage::Exposed => Ok(Some(vec![Stack::new(
@@ -465,9 +483,9 @@ impl CharcoalPit {
 
     pub fn view(&self, world: &World<DenseSection>) -> CharcoalView {
         let status = match self.stage {
-            Stage::Loading if self.tinder => "Use the fire drill",
-            Stage::Loading if self.brick_front.is_some() => "加入原木与干草",
-            Stage::Loading => "Load one to four logs and dry grass",
+            Stage::Loading if self.tinder.is_some() => "Use the fire drill",
+            Stage::Loading if self.brick_front.is_some() => "加入原木与引火物",
+            Stage::Loading => "放入一至四段原木和引火物",
             Stage::Lighting if self.brick_front.is_some() => "已点火，空手右键封门",
             Stage::Lighting => "Burning - cover with dirt",
             Stage::Covered if !self.intact(world) => {
@@ -497,7 +515,7 @@ impl CharcoalPit {
                 .then_some((self.logs.len() as u16, BRICK_MAX_LOGS as u16)),
             contents: [
                 (!done).then(|| Stack::new(self.logs[0], self.logs.len() as u16)),
-                self.tinder.then(|| Stack::new(Item::DryGrass, 1)),
+                self.tinder.map(|item| Stack::new(item, 1)),
                 (self.stage == Stage::Exposed)
                     .then(|| Stack::new(Item::Charcoal, self.logs.len() as u16)),
             ],
@@ -509,6 +527,33 @@ impl CharcoalPit {
 mod tests {
     use super::*;
     use crate::{BlockEdit, SectionPosition, content::DIRT};
+
+    #[test]
+    fn each_tinder_is_returned_as_loaded_and_old_pits_restore_dry_grass() {
+        let position = BlockPosition([4, 1, 4]);
+        let world = World::new([SectionPosition::new([0, 0, 0]).unwrap()]);
+        for &item in crate::content::IGNITION_MATERIALS {
+            let mut pit = CharcoalPit::new(position, Item::Log);
+            assert!(matches!(
+                pit.use_item(Some(item), &world),
+                Ok((PitTransfer::Consume, "已装入引火物"))
+            ));
+            assert_eq!(pit.view(&world).contents[1], Some(Stack::new(item, 1)));
+            assert_eq!(
+                pit.take_down().unwrap().unwrap(),
+                [Stack::new(Item::Log, 1), Stack::new(item, 1)]
+            );
+        }
+        use serde::de::value::{BoolDeserializer, Error};
+        assert_eq!(
+            deserialize_tinder(BoolDeserializer::<Error>::new(true)).unwrap(),
+            Some(Item::DryGrass)
+        );
+        assert_eq!(
+            deserialize_tinder(BoolDeserializer::<Error>::new(false)).unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn brick_pits_pause_across_unloaded_sections_and_resume_after_the_wall_returns() {
@@ -623,7 +668,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             "charcoal.rs",
             vec![
                 Part::options(Input, PIT_WOOD, count),
-                Part::one(Input, Item::DryGrass, 1),
+                Part::tinder(),
                 Part::one(Input, Item::Dirt, 1),
                 Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1),
                 Part::one(Product, Item::Charcoal, count),
@@ -671,7 +716,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         vec![
             Part::one(Station, Item::BrickCharcoalPit, 1),
             Part::options(Input, PIT_WOOD, load),
-            Part::one(Input, Item::DryGrass, 1),
+            Part::tinder(),
             Part::options(Tool, &[Item::FireDrill, Item::Igniter], 1),
             Part::one(Product, Item::Charcoal, load),
         ],

@@ -57,7 +57,6 @@ const FUEL: &[Item] = &{
     }
     items
 };
-const TINDER: &[Item] = &[Item::Bark, Item::T0Leaf];
 const MAX_FUEL: u16 = 8;
 const OVEN_LIMIT: u16 = 285;
 const HANDLING: u16 = 70;
@@ -285,12 +284,12 @@ impl BrickOven {
             fuel.count += 1;
             return Ok("砖炉已装一份燃料");
         }
-        if TINDER.contains(&stack.item) {
+        if stack.item.is_tinder() {
             if self.lit || self.tinder.is_some() {
-                return Err("砖炉已有引火料或正在燃烧");
+                return Err("砖炉已有引火物或正在燃烧");
             }
             self.tinder = Some(stack.item);
-            return Ok("砖炉已装引火料");
+            return Ok("砖炉已装引火物");
         }
         if recipe(stack.item).is_none() {
             return Err("砖炉使用已成形的面团");
@@ -307,7 +306,7 @@ impl BrickOven {
 
     pub(crate) fn ignite(&mut self) -> Result<&'static str, &'static str> {
         if self.lit || self.tinder.is_none() || (self.remaining_fuel == 0 && self.fuel.is_none()) {
-            return Err("为冷炉装燃料和引火料后点火");
+            return Err("为冷炉装燃料和引火物后点火");
         }
         self.tinder = None;
         self.start_fuel();
@@ -440,7 +439,7 @@ impl BrickOven {
             && self
                 .fuel
                 .is_none_or(|fuel| FUEL.contains(&fuel.item) && fuel.count <= MAX_FUEL)
-            && self.tinder.is_none_or(|item| TINDER.contains(&item))
+            && self.tinder.is_none_or(Item::is_tinder)
             && match self.charge {
                 Some(stack) => {
                     self.output.is_none()
@@ -487,7 +486,7 @@ pub(crate) fn guide(entries: &mut Vec<Entry>) {
                 Part::one(Role::Station, Item::BrickOven, 1),
                 Part::one(Role::Input, rule.input, 1),
                 Part::options(Role::Fuel, FUEL, 1),
-                Part::options(Role::Input, TINDER, 1),
+                Part::tinder(),
                 Part::options(Role::Tool, &[Item::FireDrill, Item::Igniter], 1),
                 Part::one(Role::Product, rule.output, 1),
             ],
@@ -496,7 +495,7 @@ pub(crate) fn guide(entries: &mut Vec<Entry>) {
             seconds: rule.seconds,
             min_celsius: rule.temperature,
         });
-        entry.note = "从炉口放入坯料和燃料，添引火料后点燃。达到所需温度后开始烘烤，温度不足时暂停。烤好后空手右键取出。";
+        entry.note = "从炉口放入坯料和燃料，添引火物后点燃。达到所需温度后开始烘烤，温度不足时暂停。烤好后空手右键取出。";
         entries.push(entry);
     }
 }

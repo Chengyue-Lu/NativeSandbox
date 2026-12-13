@@ -2089,7 +2089,7 @@ fn add_special_geometry(
                                 vertices,
                                 base,
                                 block,
-                                job.cooking_pots.get(&position).and_then(|pot| pot.meal),
+                                job.cooking_pots.get(&position).copied(),
                             );
                             if let Some(&display) = job.camp_rack.get(&position) {
                                 camp_rack_geometry(vertices, base, display, &job.mounted_items);
@@ -4708,17 +4708,23 @@ fn oil_lamp_geometry(
 }
 
 fn shelter_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockState) {
-    use engine_core::shelter::{POST_BOUNDS, ROOF_BOUNDS, is_post, roof_beam, roof_corner};
+    use engine_core::shelter::{
+        POST_BOUNDS, ROOF_BOUNDS, is_post, post_shift, roof_beam, roof_corner,
+    };
     static POST: OnceLock<Vec<Vertex>> = OnceLock::new();
     static ROOF: OnceLock<Vec<Vertex>> = OnceLock::new();
     let load = |block, [min, max]: [[f32; 3]; 2]| {
         bound_model_or_box(block, crate::materials::face_layer(block, 0), min, max)
     };
-    let mut append = |mesh: &[Vertex], height_scale: f32| {
+    let mut append = |mesh: &[Vertex], height_scale: f32, [dx, dz]: [f32; 2]| {
         vertices.extend(mesh.iter().map(|vertex| {
             let [x, y, z] = vertex.position;
             Vertex {
-                position: [base[0] + x, base[1] + y * height_scale, base[2] + z],
+                position: [
+                    base[0] + x + dx,
+                    base[1] + y * height_scale,
+                    base[2] + z + dz,
+                ],
                 ..*vertex
             }
         }))
@@ -4732,12 +4738,14 @@ fn shelter_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], state: BlockStat
         append(
             POST.get_or_init(|| load(content::SHELTER_POST, POST_BOUNDS)),
             scale,
+            post_shift(state),
         );
     }
     if !is_post(state) {
         append(
             ROOF.get_or_init(|| load(content::SHELTER_ROOF, ROOF_BOUNDS)),
             1.0,
+            [0.0; 2],
         );
     }
     if roof_beam(state) {
@@ -5370,7 +5378,7 @@ fn campfire_geometry(
     vertices: &mut Vec<Vertex>,
     base: [f32; 3],
     state: BlockState,
-    meal: Option<content::Item>,
+    pot: Option<engine_core::CampPotDisplay>,
 ) {
     static LOGS: OnceLock<Vec<Vertex>> = OnceLock::new();
     static RACK: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -5419,16 +5427,20 @@ fn campfire_geometry(
     if state >= content::CAMPFIRE_POT {
         place_imported_model(vertices, base, state, cooking_pot_model());
     }
-    let meal_layer = meal.and_then(crate::materials::pot_surface_layer);
-    let water_height = match state {
-        // The imported pot floor ends at 7/16; leave the first portion above it.
-        content::CAMPFIRE_POT_ONE | content::CAMPFIRE_POT_ONE_LIT => Some(7.5 / 16.0),
-        content::CAMPFIRE_POT_TWO | content::CAMPFIRE_POT_TWO_LIT => Some(8.5 / 16.0),
-        content::CAMPFIRE_POT | content::CAMPFIRE_POT_LIT if meal_layer.is_some() => {
-            Some(7.5 / 16.0)
-        }
-        _ => None,
-    };
+    let meal_layer = pot
+        .and_then(|pot| pot.meal)
+        .and_then(crate::materials::pot_surface_layer);
+    let water = pot.map_or_else(
+        || match state {
+            content::CAMPFIRE_POT_ONE | content::CAMPFIRE_POT_ONE_LIT => 1,
+            content::CAMPFIRE_POT_TWO | content::CAMPFIRE_POT_TWO_LIT => 2,
+            _ => 0,
+        },
+        |pot| pot.water.amount(),
+    );
+    // The imported pot floor ends at 7/16.
+    let water_height = (water != 0 || meal_layer.is_some())
+        .then(|| (7.5 + f32::from(water.saturating_sub(1))) / 16.0);
     if let Some(height) = water_height {
         let [x, y, z] = base;
         pot_surface(
@@ -5816,7 +5828,13 @@ mod tests {
             (content::CAMPFIRE_POT, None, None),
         ] {
             let mut vertices = Vec::new();
-            campfire_geometry(&mut vertices, [0.0; 3], state, meal);
+            let pot = meal.map(|meal| engine_core::CampPotDisplay {
+                water: engine_core::WaterPortions::EMPTY,
+                capacity: 4,
+                meal: Some(meal),
+                dairy: false,
+            });
+            campfire_geometry(&mut vertices, [0.0; 3], state, pot);
             let surface: Vec<_> = vertices
                 .iter()
                 .filter(|vertex| [water, stew].contains(&vertex.layer))

@@ -2948,8 +2948,7 @@ impl App {
                             .survival()
                             .is_some_and(|mode| mode.pack_stack_at(station, target).is_some())
                     {
-                        self.input
-                            .push(Action::Survival(SurvivalAction::Drop(slot)));
+                        self.drop_slot(slot);
                     }
                 }
                 _ => {
@@ -3065,9 +3064,10 @@ impl App {
             KeyCode::KeyZ if survival => {
                 self.begin_consuming(Hand::Main, false);
             }
-            KeyCode::KeyQ if survival => self
-                .input
-                .push(Action::Survival(SurvivalAction::Drop(slot))),
+            KeyCode::KeyQ if survival => self.drop_slot(slot),
+            KeyCode::Delete if self.input.captured && self.game.is_stone_age() => {
+                self.discard_water();
+            }
             KeyCode::KeyX if survival => {
                 self.animation
                     .play(Hand::Main, Gesture::Use, Instant::now());
@@ -3086,6 +3086,40 @@ impl App {
             KeyCode::KeyR if !survival => self.input.push(Action::Pulse),
             _ => {}
         }
+    }
+
+    fn discard_water(&mut self) {
+        if self.consuming.is_some() || !self.game.survival().is_some_and(|mode| mode.is_alive()) {
+            return;
+        }
+        let [main, off] = self.held_items();
+        let held = main.or(off);
+        if held.is_some_and(|item| item.is_water_cup() || item.is_waterskin()) {
+            let hand = if main.is_some() {
+                Hand::Main
+            } else {
+                Hand::Off
+            };
+            self.queue_held(hand, HeldUse::DiscardWater);
+        } else if held.is_none()
+            && self
+                .game
+                .aim()
+                .and_then(|hit| self.game.world().block(hit.block))
+                .and_then(engine_core::content::placed_cup_item)
+                .is_some_and(Item::is_water_cup)
+        {
+            self.queue_held(Hand::Main, HeldUse::DiscardWater);
+        }
+    }
+
+    fn drop_slot(&mut self, slot: usize) {
+        let action = if self.modifiers.control_key() {
+            SurvivalAction::DropStack(slot)
+        } else {
+            SurvivalAction::Drop(slot)
+        };
+        self.input.push(Action::Survival(action));
     }
 
     fn button_sound(&mut self) {
@@ -3889,10 +3923,11 @@ impl App {
             {
                 self.animation.play(hand, Gesture::Swing, Instant::now());
             }
-        } else if (target.is_some()
-            && (kind != HeldUse::Place
-                || item.and_then(Item::block).is_some()
-                || (item == Some(Item::Stick) && self.game.is_stone_age())))
+        } else if kind == HeldUse::DiscardWater
+            || (target.is_some()
+                && (kind != HeldUse::Place
+                    || item.and_then(Item::block).is_some()
+                    || (item == Some(Item::Stick) && self.game.is_stone_age())))
             || (kind == HeldUse::Interact
                 && item.is_some_and(|item| {
                     matches!(item, Item::Cup | Item::WoodenBucket) || item.is_waterskin()
@@ -4753,7 +4788,11 @@ impl ApplicationHandler for App {
                     && !self.modifiers.alt_key()
                     && !self.modifiers.super_key()
                     && control.is_some_and(|action| action.is_movement());
-                if system_modifier(self.modifiers) && !sprint_control {
+                let stack_drop = self.modifiers.control_key()
+                    && !self.modifiers.alt_key()
+                    && !self.modifiers.super_key()
+                    && control == Some(Control::Drop);
+                if system_modifier(self.modifiers) && !sprint_control && !stack_drop {
                     return;
                 }
                 if self.input.captured {
@@ -5491,6 +5530,7 @@ fn held_action(hand: Hand, slot: usize, kind: HeldUse) -> SurvivalAction {
         HeldUse::Till => SurvivalAction::Till(slot),
         HeldUse::Sow => SurvivalAction::Sow(slot),
         HeldUse::Eat => SurvivalAction::Eat(slot),
+        HeldUse::DiscardWater => SurvivalAction::DiscardWater(slot),
     }
 }
 

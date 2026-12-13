@@ -216,7 +216,6 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::CrushedCeramic, "熟陶料", "碎陶 耐热砖 泥料"),
             (Item::BrickCharcoalPit, "大炭坑炉门", "砖砌大炭坑 烧炭"),
             (Item::RefractoryBrick, "高温砖", "耐火砖"),
-            (Item::BoiledWaterCup, "杯装熟水", "烧水 煮水"),
             (Item::BakedPotato, "烤马铃薯", "烤土豆"),
             (Item::RoastedFish, "烤鱼", ""),
             (Item::RoastedEgg, "烤鸡蛋", ""),
@@ -389,6 +388,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::FishStew, "鱼汤", "Fish stew"),
             (Item::Apple, "苹果", "Apple"),
             (Item::WaterCup, "杯装生水", "水杯"),
+            (Item::BoiledWaterCup, "杯装熟水", "熟水 饮水 烧水 煮水"),
             (Item::CaneJuiceCup, "杯装蔗汁", "甘蔗 榨汁"),
             (Item::PeanutOil, "杯装花生油", "花生 手榨 食用油"),
             (Item::CottonseedOil, "杯装棉籽油", "棉花 手榨 灯油"),
@@ -706,6 +706,13 @@ mod tests {
                 .map(|entry| entry.item)
                 .collect::<Vec<_>>(),
             [Item::Lumber],
+        );
+        let drinks = GROUPS.iter().position(|group| group.label == "食物与饮水");
+        assert_eq!(
+            matching("熟水", Some(4), drinks)
+                .map(|entry| entry.item)
+                .collect::<Vec<_>>(),
+            [Item::BoiledWaterCup],
         );
         assert_eq!(
             matching("iron", Some(1), None)
