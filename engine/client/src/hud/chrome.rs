@@ -6,6 +6,7 @@ use std::{
 use winit::{
     dpi::PhysicalPosition,
     event::{ElementState, MouseButton, WindowEvent},
+    keyboard::{KeyCode, PhysicalKey},
 };
 
 use super::{ACTIVE, Canvas, MUTED, TEXT, font, guide_theme as color, inside};
@@ -33,9 +34,15 @@ pub(super) fn hovered(rect: Rect) -> bool {
     CURSOR.get().is_some_and(|point| inside(rect, point))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PointerPress {
+    pub origin: PhysicalPosition<f64>,
+    pub shift: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Pointer {
-    held: Option<PhysicalPosition<f64>>,
+    held: Option<PointerPress>,
     released: Option<(PhysicalPosition<f64>, Instant)>,
 }
 
@@ -44,14 +51,15 @@ impl Pointer {
         &mut self,
         event: &WindowEvent,
         cursor: Option<PhysicalPosition<f64>>,
-    ) -> Option<PhysicalPosition<f64>> {
+        shift: bool,
+    ) -> Option<PointerPress> {
         match event {
             WindowEvent::MouseInput {
                 button: MouseButton::Left,
                 state: ElementState::Pressed,
                 ..
             } => {
-                self.held = cursor;
+                self.held = cursor.map(|origin| PointerPress { origin, shift });
                 self.released = None;
             }
             WindowEvent::MouseInput {
@@ -59,16 +67,24 @@ impl Pointer {
                 state: ElementState::Released,
                 ..
             } => {
-                let origin = self.held.take();
-                self.released = origin.map(|origin| (origin, Instant::now()));
-                return origin;
+                let press = self.held.take();
+                self.released = press.map(|press| (press.origin, Instant::now()));
+                return press;
+            }
+            // Key repeats and modifier changes do not start a new pointer gesture.
+            WindowEvent::KeyboardInput { event, .. }
+                if !event.repeat
+                    && !matches!(
+                        event.physical_key,
+                        PhysicalKey::Code(KeyCode::ShiftLeft | KeyCode::ShiftRight)
+                    ) =>
+            {
+                self.reset();
             }
             WindowEvent::Focused(false)
-            | WindowEvent::CursorLeft { .. }
             | WindowEvent::Resized(_)
             | WindowEvent::ScaleFactorChanged { .. }
-            | WindowEvent::MouseWheel { .. }
-            | WindowEvent::KeyboardInput { .. } => self.reset(),
+            | WindowEvent::MouseWheel { .. } => self.reset(),
             _ => {}
         }
         None
@@ -80,9 +96,9 @@ impl Pointer {
     }
 
     fn sample(&self, now: Instant) -> BrushPress {
-        if let Some(origin) = self.held {
+        if let Some(press) = self.held {
             return BrushPress {
-                origin: Some(origin),
+                origin: Some(press.origin),
                 depth: 1.0,
             };
         }
@@ -342,13 +358,19 @@ mod tests {
             ..Button::default()
         };
         Pointer {
-            held: Some(inside),
+            held: Some(PointerPress {
+                origin: inside,
+                shift: false,
+            }),
             released: None,
         }
         .paint(now, Some(inside));
         let lowered = canvas.button_surface(rect, state);
         Pointer {
-            held: Some(outside),
+            held: Some(PointerPress {
+                origin: outside,
+                shift: false,
+            }),
             released: None,
         }
         .paint(now, Some(inside));
@@ -359,11 +381,53 @@ mod tests {
     }
 
     #[test]
+    fn repeated_left_clicks_keep_shift_from_their_own_press_until_release() {
+        let cursor = PhysicalPosition::new(20.0, 18.0);
+        let mut pointer = Pointer::default();
+        let device_id = winit::event::DeviceId::dummy();
+        let mouse = |state| WindowEvent::MouseInput {
+            device_id,
+            state,
+            button: MouseButton::Left,
+        };
+
+        for shift_at_release in [true, true, false] {
+            pointer.handle(&mouse(ElementState::Pressed), Some(cursor), true);
+            pointer.handle(&WindowEvent::CursorLeft { device_id }, None, true);
+            let press = pointer
+                .handle(
+                    &mouse(ElementState::Released),
+                    Some(cursor),
+                    shift_at_release,
+                )
+                .unwrap();
+            assert_eq!(press.origin, cursor);
+            assert!(press.shift);
+            assert!(
+                pointer
+                    .handle(&mouse(ElementState::Released), Some(cursor), true)
+                    .is_none()
+            );
+        }
+
+        pointer.handle(&mouse(ElementState::Pressed), Some(cursor), true);
+        pointer.handle(&WindowEvent::Focused(false), None, false);
+        assert!(
+            pointer
+                .handle(&mouse(ElementState::Released), Some(cursor), false)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn button_depth_returns_to_rest_after_eighty_milliseconds() {
         let now = Instant::now();
         let origin = PhysicalPosition::new(20.0, 18.0);
         let mut pointer = Pointer {
-            held: Some(origin),
+            held: Some(PointerPress {
+                origin,
+                shift: false,
+            }),
             released: None,
         };
         assert_eq!(pointer.sample(now).depth, 1.0);

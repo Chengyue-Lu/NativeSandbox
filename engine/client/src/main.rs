@@ -3107,10 +3107,11 @@ impl App {
         overlay: InventoryOverlay,
         size: (u32, u32),
         station: CraftingStation,
-        origin: PhysicalPosition<f64>,
+        press: hud::chrome::PointerPress,
         cursor: PhysicalPosition<f64>,
         right: bool,
     ) {
+        let origin = press.origin;
         match overlay {
             InventoryOverlay::LoadCart => {
                 if !right && let CraftingStation::WoodenCart(id) = station {
@@ -3155,13 +3156,10 @@ impl App {
                         self.lookup.open(item, hud::lookup::Tab::Uses);
                         self.button_sound();
                     }
-                } else if self.catalog.click(
-                    placement,
-                    authorized,
-                    self.modifiers.shift_key(),
-                    origin,
-                    cursor,
-                ) {
+                } else if self
+                    .catalog
+                    .click(placement, authorized, press.shift, origin, cursor)
+                {
                     self.open_catalog_lookup();
                     self.button_sound();
                 }
@@ -4475,10 +4473,12 @@ impl ApplicationHandler for App {
         {
             return;
         }
-        let released_at = self
-            .window
-            .as_mut()
-            .and_then(|loaded| loaded.buttons.handle(&event, self.cursor));
+        let released_press = self.window.as_mut().and_then(|loaded| {
+            loaded
+                .buttons
+                .handle(&event, self.cursor, self.modifiers.shift_key())
+        });
+        let released_at = released_press.map(|press| press.origin);
         match event {
             WindowEvent::CloseRequested => {
                 self.finish_slider_drag();
@@ -4985,17 +4985,21 @@ impl ApplicationHandler for App {
                     if state == ElementState::Pressed && overlay.is_some() && !right {
                         return;
                     }
-                    let origin = if right {
-                        (state == ElementState::Pressed).then_some(cursor)
+                    let press = if right {
+                        (state == ElementState::Pressed).then_some(hud::chrome::PointerPress {
+                            origin: cursor,
+                            shift: false,
+                        })
                     } else {
-                        released_at
+                        released_press
                     };
-                    if let Some(origin) = origin
-                        && let Some(started) = self.inventory_overlay_at(size, station, origin)
+                    if let Some(press) = press
+                        && let Some(started) =
+                            self.inventory_overlay_at(size, station, press.origin)
                     {
                         if overlay == Some(started) {
                             self.click_inventory_overlay(
-                                started, size, station, origin, cursor, right,
+                                started, size, station, press, cursor, right,
                             );
                         }
                         return;

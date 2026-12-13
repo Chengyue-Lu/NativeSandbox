@@ -661,7 +661,12 @@ impl Launcher {
         let released_at = self
             .window
             .as_mut()
-            .and_then(|loaded| loaded.buttons.handle(&event, self.cursor));
+            .and_then(|loaded| {
+                loaded
+                    .buttons
+                    .handle(&event, self.cursor, self.modifiers.shift_key())
+            })
+            .map(|press| press.origin);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::CursorMoved { position, .. } => self.cursor = Some(position),

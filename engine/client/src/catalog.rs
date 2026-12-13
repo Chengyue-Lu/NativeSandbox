@@ -1252,23 +1252,31 @@ mod tests {
             .rect;
         let cursor = PhysicalPosition::new(f64::from(x + w * 0.5), f64::from(y + h * 0.5));
 
+        assert!(catalog.focus.is_none());
+        assert!(catalog.click(layout, true, true, cursor, cursor));
+        let grant = catalog.pending.pop().unwrap();
+        assert_eq!(
+            (grant.item, grant.count, grant.remaining),
+            (Item::StonePick, 1, None)
+        );
+        catalog.finish(Ok(()));
+
+        for _ in 0..3 {
+            assert!(catalog.click(layout, true, true, cursor, cursor));
+        }
+        assert_eq!(catalog.pending.len(), 3);
+        assert!(catalog.pending_lookup.is_none());
+        assert!(matches!(catalog.page, Page::Browse));
+        assert_eq!(catalog.search.text, "石镐");
+        catalog.pending.clear();
         for (authorized, quick) in [(false, true), (true, false)] {
             assert!(catalog.click(layout, authorized, quick, cursor, cursor));
             assert!(catalog.pending.is_empty());
             assert_eq!(catalog.pending_lookup.take(), Some(Item::StonePick));
         }
-        for _ in 0..3 {
-            assert!(catalog.click(layout, true, true, cursor, cursor));
-        }
-        assert_eq!(catalog.pending.len(), 3);
-        let grant = catalog.pending.remove(0);
-        assert_eq!(
-            (grant.item, grant.count, grant.remaining),
-            (Item::StonePick, 1, None)
-        );
-        assert!(catalog.pending_lookup.is_none());
-        assert!(matches!(catalog.page, Page::Browse));
-        assert_eq!(catalog.search.text, "石镐");
+
+        assert!(catalog.click(layout, true, true, cursor, cursor));
+        catalog.pending.clear();
         catalog.finish(Err("Inventory is full"));
         assert_eq!(
             catalog.quick_grant_feedback(Item::StonePick),
