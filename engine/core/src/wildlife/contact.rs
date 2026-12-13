@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Animal, AnimalKind, LAND_RADIUS, LeadAnchor, OFFSET_SCALE, foot_drop, horizontal_distance,
-    land_body_fits, land_support, valid_home,
+    Animal, AnimalKind, BlockedWalks, LAND_RADIUS, LeadAnchor, OFFSET_SCALE, foot_drop,
+    horizontal_distance, land_body_fits, land_support, valid_home,
 };
 use crate::{
     BlockEdit, BlockPosition, DenseSection, Player, World, collision, content::WOOD_FENCE,
@@ -127,7 +127,12 @@ pub(super) fn edit_traps(
     })
 }
 
-pub(super) fn clear_overlap(animal: &mut Animal, world: &World<DenseSection>, tick: u64) {
+pub(super) fn clear_overlap(
+    animal: &mut Animal,
+    world: &World<DenseSection>,
+    tick: u64,
+    blocked_walks: &mut BlockedWalks,
+) {
     let feet = animal.pose(tick, 0.0).feet;
     let scale = animal.scale();
     let body = collision::body(feet, LAND_RADIUS * scale, animal.kind.height() * scale);
@@ -136,7 +141,7 @@ pub(super) fn clear_overlap(animal: &mut Animal, world: &World<DenseSection>, ti
     }) else {
         return;
     };
-    animal.stop_on_terrain(world, shifted(feet, offset), tick);
+    animal.stop_at_obstacle(world, shifted(feet, offset), tick, blocked_walks);
 }
 
 pub(super) fn advance(
@@ -144,6 +149,7 @@ pub(super) fn advance(
     player: Player,
     world: &World<DenseSection>,
     tick: u64,
+    blocked_walks: &mut BlockedWalks,
 ) -> [f32; 2] {
     if animals.is_empty() {
         return [0.0; 2];
@@ -231,7 +237,7 @@ pub(super) fn advance(
                 && contact.velocity == [0; 2]
                 && animal.motion.is_none_or(|motion| motion.end() <= tick);
             if forces[index] != [0.0; 2] || (!contact.is_idle() && !stationary) {
-                advance_one(animal, world, feet, forces[index], next);
+                advance_one(animal, world, feet, forces[index], next, blocked_walks);
             }
             if animal.kind != AnimalKind::Fish
                 && let Some(motion) = animal
@@ -244,7 +250,7 @@ pub(super) fn advance(
                     animal.scale(),
                 )
             {
-                animal.stop_on_terrain(world, feet, next);
+                animal.stop_at_obstacle(world, feet, next, blocked_walks);
                 if motion.tick == tick {
                     animal.recenter_after_blockage(world, next);
                 }
@@ -342,6 +348,7 @@ fn advance_one(
     feet: [f32; 3],
     force: [f32; 2],
     tick: u64,
+    blocked_walks: &mut BlockedWalks,
 ) {
     let old = animal.contact.shift;
     let shift = units(old);
@@ -424,7 +431,7 @@ fn advance_one(
         .find_map(fitting_shift)
     };
     let Some(shift) = resolved else {
-        animal.stop_on_terrain(world, feet, tick);
+        animal.stop_at_obstacle(world, feet, tick, blocked_walks);
         return;
     };
     let motion = Motion {
