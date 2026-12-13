@@ -9072,9 +9072,8 @@ impl Survival {
         let seeds = self.held(slot).ok_or("Select seeds or a cane stem")?;
         let line = seeds.planting_line().ok_or("Select seeds or a cane stem")?;
         let position = offset(block, 1).ok_or("World boundary")?;
-        if !world
-            .block(block)
-            .is_some_and(|ground| line.crop.supports_soil(ground))
+        let ground = world.block(block);
+        if !ground.is_some_and(|ground| line.crop.supports_soil(ground))
             || world.block(position) != Some(AIR)
         {
             return Err(if line.crop == CropKind::SugarCane {
@@ -9083,9 +9082,12 @@ impl Survival {
                 "Aim at empty farmland"
             });
         }
-        if line.crop == CropKind::Rice
-            && !self.irrigation.paddy_ready.contains(&block)
-            && !has_adjacent_crop_water(world, block)
+        let supplied_paddy =
+            ground.is_some_and(is_farmland) && self.irrigation.paddy_ready.contains(&block);
+        if supplied_paddy && line.crop != CropKind::Rice {
+            return Err("侧灌中的稻田只能播种水稻");
+        }
+        if line.crop == CropKind::Rice && !supplied_paddy && !has_adjacent_crop_water(world, block)
         {
             return Err("Rice needs farmland beside water or a supplied irrigation brick");
         }

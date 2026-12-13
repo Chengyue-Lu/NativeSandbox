@@ -1,11 +1,11 @@
 use super::{Scratch, action, advance, aim_at, collect_ground, count, gather, slot};
 use engine_core::{
-    AIR, BlockPosition, CraftingStation, CropKind, FarmingTask, Game, HorizontalFacing,
-    InventorySlot, SECTION_BLOCKS, SeedLine, SlotAction, SurvivalAction,
+    AIR, Action, BlockPosition, CraftingStation, CropKind, FarmingTask, Game, HorizontalFacing,
+    InventorySlot, Motion, Outcome, SECTION_BLOCKS, SeedLine, SlotAction, SurvivalAction,
     content::{
-        ADVANCED_WORKBENCH, BAG_SIZE, DIRT, FARMLAND, FluidKind, IRRIGATION_BRICK, Item, RIPE_RICE,
-        Stack, WOODEN_FLUME, WOODEN_WATER_JUNCTION, WOODEN_WATER_PIPE_Y, WOODEN_WATER_PIPE_Z,
-        WOODEN_WATER_TANK, WOODEN_WATER_VALVE_Z, farmland_moisture,
+        ADVANCED_WORKBENCH, BAG_SIZE, CROP, DIRT, FARMLAND, FluidKind, IRRIGATION_BRICK, Item,
+        RIPE_RICE, Stack, WOODEN_FLUME, WOODEN_WATER_JUNCTION, WOODEN_WATER_PIPE_Y,
+        WOODEN_WATER_PIPE_Z, WOODEN_WATER_TANK, WOODEN_WATER_VALVE_Z, farmland_moisture,
     },
     guide,
 };
@@ -16,6 +16,8 @@ const OUTLET: BlockPosition = BlockPosition([10, 1, 8]);
 const VALVE: BlockPosition = BlockPosition([10, 0, 12]);
 const TANK: BlockPosition = BlockPosition([10, 4, 13]);
 const BENCH: BlockPosition = BlockPosition([6, 1, 12]);
+const DRY_PLOT: BlockPosition = BlockPosition([12, 1, 10]);
+const UNCULTIVATED: BlockPosition = BlockPosition([11, 1, 11]);
 
 fn soil() -> impl Iterator<Item = BlockPosition> {
     (9..=11).flat_map(|x| (9..=11).map(move |z| BlockPosition([x, 1, z])))
@@ -35,6 +37,8 @@ fn fixture() -> Game {
     for field in soil() {
         put(field.0, FARMLAND);
     }
+    put(DRY_PLOT.0, FARMLAND);
+    put(UNCULTIVATED.0, DIRT);
     // Align the terminal with the tilled soil. The pipe enters only through its underside.
     put(OUTLET.0, DIRT);
     put(TANK.0, WOODEN_WATER_TANK);
@@ -59,9 +63,24 @@ fn fixture() -> Game {
     mode["inventory"]["slots"][9] = json!(Stack::seeds(SeedLine::standard(CropKind::Rice), 9));
     mode["inventory"]["slots"][10] = json!(Stack::new(Item::PavingBrick, 1));
     mode["inventory"]["slots"][11] = json!(Stack::new(Item::WoodenWaterPipe, 1));
+    mode["inventory"]["slots"][12] = json!(Stack::seeds(SeedLine::standard(CropKind::Wheat), 2));
+    mode["inventory"]["slots"][13] = json!(Stack::new(Item::Hoe, 1));
     snapshot.survival = Some(serde_json::from_value(mode).unwrap());
     snapshot.sections.insert(OUTLET.split().0, terrain);
     Game::restore(snapshot).unwrap()
+}
+
+fn stand_over_field(game: &mut Game, field: BlockPosition) {
+    let [x, y, z] = field.0;
+    let mut view = game.snapshot();
+    view.player.feet = [x as f32 + 0.5, y as f32 + 1.0, z as f32 + 0.5];
+    view.player.yaw = 0.0;
+    view.player.pitch = -1.54;
+    view.player.vertical_speed = 0.0;
+    *game = Game::restore(view).unwrap();
+    // Moving the test camera by restoring a snapshot clears transient route readings.
+    advance(game, 20);
+    assert_eq!(game.aim().unwrap().block, field);
 }
 
 #[test]
@@ -118,19 +137,43 @@ fn bottom_fed_paddy_only_waters_live_rice_and_resumes_after_dry_storage() {
     let done = |game: &Game, task| game.survival().unwrap().farming_task_achieved(task);
     assert!(!done(&game, FarmingTask::Paddy));
     let plant = center.checked_offset([0, 1, 0]).unwrap();
+    let sow_wheat = SurvivalAction::Sow(12);
+    let wheat = Stack::seeds(SeedLine::standard(CropKind::Wheat), 2);
     for field in soil() {
-        let [x, y, z] = field.0;
-        let mut view = game.snapshot();
-        view.player.feet = [x as f32 + 0.5, y as f32 + 1.0, z as f32 + 0.5];
-        view.player.yaw = 0.0;
-        view.player.pitch = -1.54;
-        view.player.vertical_speed = 0.0;
-        game = Game::restore(view).unwrap();
-        // Restoring the fixture's camera clears transient route readings.
-        advance(&mut game, 20);
-        assert_eq!(game.aim().unwrap().block, field);
+        stand_over_field(&mut game, field);
+        if field == UNCULTIVATED {
+            let outcomes = game
+                .step(
+                    Motion::default(),
+                    &[
+                        Action::Survival(SurvivalAction::Till(13)),
+                        Action::Survival(sow_wheat),
+                    ],
+                )
+                .outcomes;
+            assert_eq!(
+                outcomes,
+                [
+                    Outcome::SurvivalMessage("Soil tilled"),
+                    Outcome::SurvivalMessage("侧灌中的稻田只能播种水稻"),
+                ]
+            );
+        } else {
+            action(&mut game, sow_wheat, "侧灌中的稻田只能播种水稻");
+        }
+        assert_eq!(
+            game.survival().unwrap().inventory().slots()[12],
+            Some(wheat)
+        );
         action(&mut game, SurvivalAction::Sow(9), "Seeds planted");
     }
+    stand_over_field(&mut game, DRY_PLOT);
+    action(&mut game, sow_wheat, "Seeds planted");
+    assert_eq!(
+        game.world()
+            .block(DRY_PLOT.checked_offset([0, 1, 0]).unwrap()),
+        Some(CROP)
+    );
     advance(&mut game, 750);
     assert_eq!(flow(&game).received, 9);
     assert!(done(&game, FarmingTask::Paddy));
@@ -167,4 +210,12 @@ fn bottom_fed_paddy_only_waters_live_rice_and_resumes_after_dry_storage() {
     assert!(count(&game, Item::Rice) > 0);
     assert!(done(&game, FarmingTask::Irrigated));
     assert!(!done(&game, FarmingTask::Warm));
+
+    stand_over_field(&mut game, center);
+    action(&mut game, sow_wheat, "侧灌中的稻田只能播种水稻");
+    aim_at(&mut game, VALVE.0);
+    action(&mut game, SurvivalAction::Load(BAG_SIZE - 1), "水阀已关闭");
+    stand_over_field(&mut game, center);
+    action(&mut game, sow_wheat, "Seeds planted");
+    assert_eq!(game.world().block(plant), Some(CROP));
 }

@@ -371,13 +371,21 @@ impl Irrigation {
                     .map_or(0, |&need| u32::from(need)),
                 OutletKind::Sprinkler | OutletKind::Paddy => {
                     let footprint: Vec<_> = if terminal.kind == OutletKind::Paddy {
-                        paddy_coverage(world, terminal.position).collect()
+                        paddy_coverage(world, terminal.position)
+                            .inspect(|&soil| {
+                                self.paddy_ready.insert(soil);
+                            })
+                            .filter(|&soil| {
+                                let plant = soil
+                                    .checked_offset([0, 1, 0])
+                                    .and_then(|at| world.block(at));
+                                world.block(soil).is_some_and(is_farmland)
+                                    && (plant == Some(crate::AIR) || rice_at(world, soil).is_some())
+                            })
+                            .collect()
                     } else {
                         coverage(world, terminal.position).collect()
                     };
-                    if terminal.kind == OutletKind::Paddy {
-                        self.paddy_ready.extend(footprint.iter().copied());
-                    }
                     let soils: Vec<_> = footprint
                         .iter()
                         .copied()
@@ -999,13 +1007,7 @@ fn paddy_coverage(
         .flat_map(move |facing| {
             (1..=3).flat_map(move |forward| {
                 (-1..=1).filter_map(move |across| {
-                    let soil = outlet.checked_offset(facing.rotate([across, 0, -forward]))?;
-                    let above = soil
-                        .checked_offset([0, 1, 0])
-                        .and_then(|at| world.block(at))?;
-                    (world.block(soil).is_some_and(is_farmland)
-                        && (above == crate::AIR || rice_at(world, soil).is_some()))
-                    .then_some(soil)
+                    outlet.checked_offset(facing.rotate([across, 0, -forward]))
                 })
             })
         })
@@ -1034,7 +1036,7 @@ pub(super) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 WoodenWaterValve,
                 Rice,
             ][..],
-            "含管砖与田面齐平，侧口朝同层 3×3 田，从下方接现有管网。来水后可在空田播水稻；每秒每株生长期水稻耗 1 份水，每口至多 9 份。",
+            "含管砖与田面齐平，侧口朝同层 3×3 田，从下方接现有管网。来水后覆盖区的耕地只接受稻种，停供后空田可改种。每秒每株生长期水稻耗 1 份水，每口至多 9 份。",
         ),
         (
             "Supply drinking water to a trough",
