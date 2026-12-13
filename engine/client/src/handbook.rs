@@ -2127,6 +2127,17 @@ mod tests {
             for (axis, &center) in end.iter().enumerate() {
                 assert!((route.points.last().unwrap()[axis] - center).abs() <= 60.0);
             }
+            for card in nodes.iter().filter(|card| !route.touches(card.id)) {
+                let [x, y] = card.point;
+                let card_and_label = [x - 34.0, y - 34.0, 68.0, 82.0];
+                assert!(
+                    route.points.windows(2).all(|edge| {
+                        clipped_segment(card_and_label, edge[0], edge[1]).is_none()
+                    }),
+                    "a route runs through {}",
+                    card.title,
+                );
+            }
         }
     }
 

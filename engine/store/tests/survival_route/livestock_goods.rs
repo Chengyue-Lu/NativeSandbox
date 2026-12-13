@@ -135,10 +135,15 @@ fn craft(game: &mut Game, output: Item, station: CraftingStation, ticks: u16) {
 fn livestock_fixtures_face_the_player_and_reopen_in_all_four_directions() {
     use engine_core::{
         HorizontalFacing,
-        content::{livestock_fixture, mining_ticks},
+        content::{BUTCHER_RACK_HOOK, butcher_rack_part, livestock_fixture, mining_ticks},
     };
     let spot = BlockPosition([8, 1, 8]);
-    for item in [Item::FeedTrough, Item::WaterTrough, Item::ManureTray] {
+    for item in [
+        Item::FeedTrough,
+        Item::WaterTrough,
+        Item::ManureTray,
+        Item::ButcherRack,
+    ] {
         let base = item.block().unwrap();
         for facing in HorizontalFacing::ALL {
             let mut fixture = camp(false).snapshot();
@@ -154,7 +159,17 @@ fn livestock_fixtures_face_the_player_and_reopen_in_all_four_directions() {
             let item_slot = slot(&game, item);
             action(&mut game, SurvivalAction::Place(item_slot), "Block placed");
             let state = game.world().block(spot).unwrap();
-            assert_eq!(livestock_fixture(state), Some((base, facing)));
+            if item == Item::ButcherRack {
+                assert_eq!(butcher_rack_part(state), Some((base, facing)));
+                assert_eq!(
+                    game.world()
+                        .block(BlockPosition([8, 2, 8]))
+                        .and_then(butcher_rack_part),
+                    Some((BUTCHER_RACK_HOOK, facing)),
+                );
+            } else {
+                assert_eq!(livestock_fixture(state), Some((base, facing)));
+            }
             assert_eq!(mining_ticks(state, None), 45);
             assert!(mining_ticks(state, Some(Item::StoneAxe)) < mining_ticks(state, None));
 
@@ -165,6 +180,116 @@ fn livestock_fixtures_face_the_player_and_reopen_in_all_four_directions() {
             assert_eq!(restored.world().block(spot), Some(state));
         }
     }
+}
+
+#[test]
+fn mixed_pen_pools_identical_feed_and_water_without_cross_feeding() {
+    use engine_core::{
+        FeedFamily, RayHit,
+        content::{CHICKEN_NEST, CHICKEN_NEST_WITH_EGG},
+        inspection::{InspectionDetail, inspect_block},
+    };
+    let feeders = [[5, 1, 5], [6, 1, 5], [7, 1, 5], [8, 1, 5]];
+    let waters = [[5, 1, 6], [9, 1, 7]];
+    let nest = [8, 1, 8];
+    let gates = [[7, 1, 10], [7, 1, 3]];
+    let mut snapshot = camp(true).snapshot();
+    let cells = snapshot
+        .sections
+        .get_mut(&BlockPosition([0; 3]).split().0)
+        .unwrap();
+    for (at, state) in feeders
+        .map(|at| (at, FEED_TROUGH))
+        .into_iter()
+        .chain(waters.map(|at| (at, WATER_TROUGH)))
+        .chain([(nest, CHICKEN_NEST), (gates[1], GATE_X)])
+    {
+        cells[BlockPosition(at).split().1.offset()] = state;
+    }
+    let mut mode = serde_json::to_value(snapshot.survival.take().unwrap()).unwrap();
+    let animal = |id, kind, at, age| {
+        json!({
+            "id": id, "kind": kind, "position": at, "home": at, "age": age,
+            "direction": 0, "health": 1, "product_at": 0, "pen": gates[0], "domesticated": true,
+            "roam_after": 100000, "breed_after": 100000,
+        })
+    };
+    mode["wildlife"]["animals"] = json!([
+        animal(1, "sheep", [6, 1, 6], 6000),
+        animal(2, "cow", [7, 1, 6], 6000),
+        animal(3, "pig", [6, 1, 8], 0),
+        animal(4, "chicken", [8, 1, 6], 6000),
+    ]);
+    mode["wildlife"]["sequence"] = json!(4);
+    let feed = |family, points| TroughContents::Feed { family, points };
+    mode["troughs"] = json!({ "stocks": [
+        [feeders[0], feed(FeedFamily::Hay, 1)], [waters[0], TroughContents::Water(1)],
+        [feeders[1], feed(FeedFamily::Hay, 10)], [feeders[2], feed(FeedFamily::Grain, 20)],
+        [feeders[3], feed(FeedFamily::Mash, 1)], [waters[1], TroughContents::Water(9)],
+    ] });
+    snapshot.survival = Some(serde_json::from_value(mode).unwrap());
+    let mut game = Game::restore(snapshot).unwrap();
+    let stocks = |game: &Game| {
+        let mode = game.survival().unwrap();
+        let points = |at| {
+            mode.trough_view(BlockPosition(at))
+                .map_or(0, TroughContents::points)
+        };
+        (feeders.map(points), waters.map(points))
+    };
+    let pig_age = |game: &Game| game.survival().unwrap().animals()[2].age;
+
+    advance(&mut game, 1_200);
+    assert_eq!(stocks(&game), ([0, 9, 19, 0], [0, 6]));
+    assert_eq!(pig_age(&game), 1_200);
+
+    let disk = Scratch::new();
+    let mut store = WorldStore::open(&disk.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    for gate in gates {
+        let details = inspect_block(
+            &game,
+            RayHit {
+                block: BlockPosition(gate),
+                face: [0, 0, 1],
+                selection: [[0.0; 3], [1.0; 3]],
+            },
+            true,
+        )
+        .unwrap()
+        .details;
+        for expected in ["圈内 4 只", "水量 6 点", "缺少根菜（猪）"] {
+            assert!(
+                details
+                    .iter()
+                    .any(|line| matches!(line, InspectionDetail::Text(text) if text == expected))
+            );
+        }
+    }
+
+    advance(&mut game, 1_200);
+    assert_eq!(stocks(&game), ([0, 7, 18, 0], [0, 2]));
+    assert_eq!(pig_age(&game), 1_200);
+    assert_eq!(
+        game.world().block(BlockPosition(nest)),
+        Some(CHICKEN_NEST_WITH_EGG)
+    );
+    advance(&mut game, 1_200);
+    // With too little water the remaining stocks are still eaten/drunk independently.
+    assert_eq!(stocks(&game), ([0, 5, 17, 0], [0, 0]));
+    assert_eq!(pig_age(&game), 1_200);
+
+    give(&mut game, Item::Wheat, 2);
+    use_item(
+        &mut game,
+        feeders[1],
+        Some(Item::Wheat),
+        "这个食槽已有另一种口粮",
+    );
+    assert_eq!(count(&game, Item::Wheat), 2);
+    use_item(&mut game, feeders[0], Some(Item::Wheat), "已向食槽加料");
+    assert_eq!(stocks(&game).0, [20, 5, 17, 0]);
 }
 
 #[test]

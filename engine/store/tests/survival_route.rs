@@ -3789,10 +3789,10 @@ fn stone_age_fishing_spear_catches_one_natural_fish_and_saves_the_catch() {
 #[test]
 fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() {
     use engine_core::{
-        StoneAgeTask,
+        HorizontalFacing, StoneAgeTask,
         content::{
             BUTCHER_RACK, BUTCHER_RACK_HOOK, COW_CARCASS, CRAFTING_TABLE, DIRT, FEED_TROUGH,
-            GATE_X, GATE_X_OPEN, HANGING_COW, SPRING, WATER_TROUGH, WOOD_FENCE,
+            GATE_X, GATE_X_OPEN, HANGING_COW, SPRING, WATER_TROUGH, WOOD_FENCE, butcher_rack_part,
         },
         inspection::{InspectionDetail, inspect_animal, inspect_block},
     };
@@ -4288,18 +4288,24 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
 
     let processing = BlockPosition([3, 2, 8]);
     let base = BlockPosition([3, 1, 8]);
+    let assert_rack_part = |game: &Game, at, part| {
+        assert_eq!(
+            game.world().block(at).and_then(butcher_rack_part),
+            Some((part, HorizontalFacing::South)),
+        );
+    };
     aim_from_lab_floor(&mut game, [3, 0, 8]);
     let rack = slot(&game, Item::ButcherRack);
     action(&mut game, SurvivalAction::Place(rack), "Block placed");
-    assert_eq!(game.world().block(base), Some(BUTCHER_RACK));
-    assert_eq!(game.world().block(processing), Some(BUTCHER_RACK_HOOK));
+    assert_rack_part(&game, base, BUTCHER_RACK);
+    assert_rack_part(&game, processing, BUTCHER_RACK_HOOK);
     let carcass = slot(&game, Item::CowCarcass);
     aim_from_lab_floor(&mut game, processing.0);
     action(&mut game, SurvivalAction::Load(carcass), "胴体已挂上木架");
-    assert_eq!(game.world().block(processing), Some(HANGING_COW));
+    assert_rack_part(&game, processing, HANGING_COW);
     store.save(&game).unwrap();
     game = store.load().unwrap().unwrap();
-    assert_eq!(game.world().block(processing), Some(HANGING_COW));
+    assert_rack_part(&game, processing, HANGING_COW);
     let mut dismantled = Game::restore(game.snapshot()).unwrap();
     aim_at(&mut dismantled, base.0);
     action(
@@ -4340,12 +4346,12 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     };
     start(&mut game);
     game.step(Motion::default(), &[]);
-    assert_eq!(game.world().block(processing), Some(HANGING_COW));
+    assert_rack_part(&game, processing, HANGING_COW);
     start(&mut game);
     for _ in 0..60 {
         game.step(held, &[]);
     }
-    assert_eq!(game.world().block(processing), Some(BUTCHER_RACK_HOOK));
+    assert_rack_part(&game, processing, BUTCHER_RACK_HOOK);
     for (item, units) in [
         (Item::Beef, 12),
         (Item::RawBeefSteak, 4),
@@ -6004,8 +6010,10 @@ fn t1_stove_crafts_and_boils_a_batch_that_a_waterskin_keeps_through_reopen() {
     }
 
     let guides = engine_core::guide::entries(true, None);
-    let station = CraftingStation::Table(table);
-    for item in [Item::StoneStove, Item::Waterskin] {
+    for (item, station) in [
+        (Item::StoneStove, CraftingStation::Table(table)),
+        (Item::Waterskin, CraftingStation::Player),
+    ] {
         aim_at(&mut game, table.0);
         let recipe = guides
             .iter()

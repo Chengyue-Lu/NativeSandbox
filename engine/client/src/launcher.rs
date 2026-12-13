@@ -679,7 +679,7 @@ impl Launcher {
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(loaded) = &mut self.window {
-                    loaded.sync_layout();
+                    loaded.window_resized();
                     loaded.window.request_redraw();
                 }
                 self.cursor = None;
@@ -698,10 +698,6 @@ impl Launcher {
                 let now = std::time::Instant::now();
                 if let Some(loaded) = &self.window {
                     loaded.buttons.paint(now, self.cursor);
-                    event_loop.set_control_flow(loaded.buttons.animation_deadline(now).map_or(
-                        winit::event_loop::ControlFlow::Wait,
-                        winit::event_loop::ControlFlow::WaitUntil,
-                    ));
                 }
                 crate::font::begin_frame();
                 let overlay = if self.developer && self.screen == Screen::List {
@@ -813,7 +809,13 @@ impl ApplicationHandler for Launcher {
         if self.window.is_some() || self.session.is_some() {
             return;
         }
-        match WindowState::open(event_loop, TITLE, false, Default::default()) {
+        match WindowState::open(
+            event_loop,
+            TITLE,
+            false,
+            Default::default(),
+            crate::pause::Video::load().fullscreen,
+        ) {
             Ok(loaded) => {
                 loaded.window.request_redraw();
                 self.window = Some(loaded);
@@ -840,7 +842,22 @@ impl ApplicationHandler for Launcher {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(app) = &mut self.session else { return };
+        let Some(app) = &mut self.session else {
+            if let Some(loaded) = &mut self.window {
+                let now = Instant::now();
+                loaded.settle_resize(now);
+                let wake = loaded
+                    .resize_due
+                    .into_iter()
+                    .chain(loaded.buttons.animation_deadline(now))
+                    .min();
+                event_loop.set_control_flow(wake.map_or(
+                    winit::event_loop::ControlFlow::Wait,
+                    winit::event_loop::ControlFlow::WaitUntil,
+                ));
+            }
+            return;
+        };
         app.about_to_wait(event_loop);
         if app.return_requested && app.input.actions.is_empty() && !event_loop.exiting() {
             app.return_requested = false;

@@ -223,7 +223,10 @@ impl TimedHandwork {
                     && held == Item::ButcherKnife =>
             {
                 Some((
-                    crate::content::BUTCHER_RACK_HOOK,
+                    crate::content::face_butcher_rack(
+                        crate::content::BUTCHER_RACK_HOOK,
+                        crate::content::butcher_rack_part(state)?.1,
+                    ),
                     CUTTING_TICKS,
                     "分切胴体中",
                 ))
@@ -7943,13 +7946,18 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<&'static str, &'static str> {
         use crate::content::{
-            BUTCHER_RACK, BUTCHER_RACK_HOOK, COW_CARCASS, HANGING_COW, carcass_item,
-            hanging_carcass,
+            BUTCHER_RACK, BUTCHER_RACK_HOOK, COW_CARCASS, HANGING_COW, butcher_rack_part,
+            carcass_item, face_butcher_rack, hanging_carcass,
         };
-        if state == BUTCHER_RACK {
+        let (part, facing) = butcher_rack_part(state).ok_or("这里没有木架钩")?;
+        if part == BUTCHER_RACK {
             return Err("对准木架上方的钩");
         }
-        if offset(hit.block, -1).and_then(|base| world.block(base)) != Some(BUTCHER_RACK) {
+        if offset(hit.block, -1)
+            .and_then(|base| world.block(base))
+            .and_then(butcher_rack_part)
+            != Some((BUTCHER_RACK, facing))
+        {
             return Err("木架缺少底座");
         }
         let held = self.held(slot).map(|stack| stack.item);
@@ -7985,7 +7993,7 @@ impl Survival {
             changed,
             &[BlockEdit {
                 position: hit.block,
-                state: new_state,
+                state: face_butcher_rack(new_state, facing),
             }],
         );
         Ok(message)
@@ -7998,16 +8006,20 @@ impl Survival {
         edits: &mut Vec<BlockEdit>,
         drops: &mut Vec<Stack>,
     ) {
-        use crate::content::{BUTCHER_RACK, carcass_item, hanging_carcass, is_butcher_rack};
-        let base = if state == BUTCHER_RACK {
-            Some(position)
-        } else if is_butcher_rack(state) {
-            offset(position, -1)
-        } else {
-            offset(position, 1).filter(|&above| world.block(above) == Some(BUTCHER_RACK))
+        use crate::content::{BUTCHER_RACK, butcher_rack_part, carcass_item, hanging_carcass};
+        let is_base = |at| {
+            matches!(
+                world.block(at).and_then(butcher_rack_part),
+                Some((BUTCHER_RACK, _))
+            )
+        };
+        let base = match butcher_rack_part(state) {
+            Some((BUTCHER_RACK, _)) => Some(position),
+            Some(_) => offset(position, -1),
+            None => offset(position, 1).filter(|&above| is_base(above)),
         };
         let Some(base) = base else { return };
-        if world.block(base) == Some(BUTCHER_RACK) {
+        if is_base(base) {
             drops.push(Stack::new(Item::ButcherRack, 1));
             if base != position {
                 edits.push(BlockEdit {
@@ -8017,9 +8029,9 @@ impl Survival {
             }
         }
         if let Some(hook) = offset(base, 1)
-            && let Some(state) = world
-                .block(hook)
-                .filter(|&state| state != BUTCHER_RACK && is_butcher_rack(state))
+            && let Some(state) = world.block(hook).filter(|&state| {
+                butcher_rack_part(state).is_some_and(|(part, _)| part != BUTCHER_RACK)
+            })
         {
             drops.extend(
                 hanging_carcass(state)
@@ -8609,7 +8621,7 @@ impl Survival {
             return Ok(edit);
         }
         if held.item == Item::ButcherRack {
-            use crate::content::{BUTCHER_RACK, BUTCHER_RACK_HOOK};
+            use crate::content::{BUTCHER_RACK, BUTCHER_RACK_HOOK, face_butcher_rack};
             if hit.face != [0, 1, 0]
                 || !world.block(hit.block).is_some_and(|state| {
                     is_solid(state) && crate::content::vertical_bounds(state)[1] == 1.0
@@ -8619,14 +8631,15 @@ impl Survival {
             }
             let base = offset(hit.block, 1).ok_or("Placement is outside the world")?;
             let hook = offset(base, 1).ok_or("Placement is outside the world")?;
+            let facing = crate::HorizontalFacing::facing_player(player.direction());
             let edits = [
                 BlockEdit {
                     position: base,
-                    state: BUTCHER_RACK,
+                    state: face_butcher_rack(BUTCHER_RACK, facing),
                 },
                 BlockEdit {
                     position: hook,
-                    state: BUTCHER_RACK_HOOK,
+                    state: face_butcher_rack(BUTCHER_RACK_HOOK, facing),
                 },
             ];
             if edits.iter().any(|&edit| {
@@ -10982,6 +10995,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         IRON_ORE => Item::IronOre,
         FURNACE => Item::Furnace,
         OUTPUT_BIN => Item::OutputBin,
+        state if crate::content::is_butcher_rack(state) => return Ok(Vec::new()),
         WOODEN_BOX => Item::WoodenBox,
         state if crate::content::is_grain_cabinet(state) => Item::GrainCabinet,
         state if crate::content::root_water_outlet(state).is_some() => Item::RootWaterOutlet,

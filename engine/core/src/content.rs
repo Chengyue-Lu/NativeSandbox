@@ -369,7 +369,10 @@ const WATER_TROUGH_EAST: BlockState = FEED_TROUGH_EAST + 3;
 const MANURE_TRAY_EAST: BlockState = WATER_TROUGH_EAST + 3;
 const MANURE_TRAY_WEST: BlockState = MANURE_TRAY_EAST + 2;
 
-const _: () = assert!(LAST_BLOCK == MANURE_TRAY_WEST);
+const BUTCHER_RACK_EAST: BlockState = MANURE_TRAY_WEST + 1;
+const BUTCHER_RACK_LAST: BlockState =
+    BUTCHER_RACK_EAST + (HANGING_CHICKEN - BUTCHER_RACK + 1) * 3 - 1;
+const _: () = assert!(LAST_BLOCK == BUTCHER_RACK_LAST);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -521,13 +524,39 @@ pub const fn trough_item(state: BlockState) -> Option<Item> {
     }
 }
 
+pub const fn butcher_rack_part(state: BlockState) -> Option<(BlockState, crate::HorizontalFacing)> {
+    use crate::HorizontalFacing;
+    match state {
+        BUTCHER_RACK..=HANGING_CHICKEN => Some((state, HorizontalFacing::North)),
+        BUTCHER_RACK_EAST..=BUTCHER_RACK_LAST => {
+            let variant = state - BUTCHER_RACK_EAST;
+            Some((
+                BUTCHER_RACK + variant / 3,
+                HorizontalFacing::ALL[(variant % 3 + 1) as usize],
+            ))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) const fn face_butcher_rack(
+    part: BlockState,
+    facing: crate::HorizontalFacing,
+) -> BlockState {
+    if matches!(facing, crate::HorizontalFacing::North) {
+        part
+    } else {
+        BUTCHER_RACK_EAST + (part - BUTCHER_RACK) * 3 + facing as BlockState - 1
+    }
+}
+
 pub const fn is_butcher_rack(state: BlockState) -> bool {
-    matches!(state, BUTCHER_RACK..=HANGING_CHICKEN)
+    butcher_rack_part(state).is_some()
 }
 
 pub const fn hanging_carcass(state: BlockState) -> Option<BlockState> {
-    match state {
-        HANGING_COW..=HANGING_CHICKEN => Some(COW_CARCASS + (state - HANGING_COW)),
+    match butcher_rack_part(state) {
+        Some((part @ HANGING_COW..=HANGING_CHICKEN, _)) => Some(COW_CARCASS + (part - HANGING_COW)),
         _ => None,
     }
 }
@@ -1200,6 +1229,24 @@ const NAMES: &[&str] = &[
     "sandbox:manure_tray_east",
     "sandbox:manure_tray_south",
     "sandbox:manure_tray_west",
+    "sandbox:butcher_rack_east",
+    "sandbox:butcher_rack_south",
+    "sandbox:butcher_rack_west",
+    "sandbox:butcher_rack_hook_east",
+    "sandbox:butcher_rack_hook_south",
+    "sandbox:butcher_rack_hook_west",
+    "sandbox:hanging_cow_east",
+    "sandbox:hanging_cow_south",
+    "sandbox:hanging_cow_west",
+    "sandbox:hanging_sheep_east",
+    "sandbox:hanging_sheep_south",
+    "sandbox:hanging_sheep_west",
+    "sandbox:hanging_pig_east",
+    "sandbox:hanging_pig_south",
+    "sandbox:hanging_pig_west",
+    "sandbox:hanging_chicken_east",
+    "sandbox:hanging_chicken_south",
+    "sandbox:hanging_chicken_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1502,9 +1549,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         CHARCOAL_LOGS | CHARCOAL_LIT => [[0.0; 3], [1.0, 0.25, 1.0]],
         CHARCOAL_EXPOSED => [[0.0; 3], [1.0, 0.25, 1.0]],
         state if carcass_item(state).is_some() => carcass_bounds(state),
-        BUTCHER_RACK => [[0.0625, 0.0, 0.0625], [0.9375, 1.0, 0.9375]],
-        BUTCHER_RACK_HOOK => [[0.0625, 0.0, 0.0625], [0.9375, 1.0, 0.9375]],
-        HANGING_COW..=HANGING_CHICKEN => [[0.0625, 0.0, 0.0625], [0.9375, 1.0, 0.9375]],
+        state if is_butcher_rack(state) => [[0.0625, 0.0, 0.0625], [0.9375, 1.0, 0.9375]],
         state if is_cutting_board(state) => [[0.0625, 0.0, 0.0625], [0.9375, 0.0625, 0.9375]],
         CAMPFIRE | CAMPFIRE_LIT => [[0.04, 0.0, 0.04], [0.96, 0.34, 0.96]],
         state if is_stone_stove(state) => [[0.0; 3], [1.0; 3]],
@@ -1628,7 +1673,9 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         LIMESTONE => 66_u16.div_ceil(pick_speed),
         FURNACE | MODULE_SMELTER => 105_u16.div_ceil(pick_speed),
         state if log_item(state).is_some() => 60_u16.div_ceil(axe_speed),
-        state if livestock_fixture(state).is_some() => 45_u16.div_ceil(axe_speed),
+        state if livestock_fixture(state).is_some() || is_butcher_rack(state) => {
+            45_u16.div_ceil(axe_speed)
+        }
         PLANKS
         | BIRCH_PLANKS
         | SPRUCE_LUMBER
@@ -1645,7 +1692,6 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         | WIDE_WATER_PIPE..=WOODEN_DAM_GATE_WEST
         | SIEVE_FRAME
         | SIEVE
-        | BUTCHER_RACK..=HANGING_CHICKEN
         | CHICKEN_NEST
         | CHICKEN_NEST_WITH_EGG
         | SHELTER_POST..=SHELTER_ROOF_LAST

@@ -12,7 +12,8 @@ const FILE: &str = "worlds/demo-video.json";
 const FRAME_LIMITS: [u16; 4] = [30, 60, 120, 0];
 const DEFAULT_RENDER_RADIUS: u32 = 16;
 pub(crate) const GUI_SCALE_ROW: usize = 4;
-pub(crate) const BINDINGS_ROW: usize = GUI_SCALE_ROW + 1;
+pub(crate) const FULLSCREEN_ROW: usize = GUI_SCALE_ROW + 1;
+pub(crate) const BINDINGS_ROW: usize = FULLSCREEN_ROW + 1;
 pub(crate) const SETTINGS_BACK: usize = BINDINGS_ROW + 1;
 pub(crate) const CHEATS_ROW: usize = 3;
 
@@ -138,6 +139,7 @@ pub(crate) struct Video {
     pub flat: bool,
     pub expanded_probe: bool,
     pub gui_scale: GuiScale,
+    pub fullscreen: bool,
     pub climate_panel: bool,
     pub volumes: Volumes,
     pub controls: Bindings,
@@ -151,6 +153,7 @@ impl Default for Video {
             flat: false,
             expanded_probe: false,
             gui_scale: GuiScale::Normal,
+            fullscreen: false,
             climate_panel: false,
             volumes: Volumes::default(),
             controls: Bindings::default(),
@@ -204,6 +207,11 @@ impl Video {
                 "准星详情  潜行展开".into()
             },
             "界面大小".into(),
+            if self.fullscreen {
+                "全屏  开".into()
+            } else {
+                "全屏  关".into()
+            },
             "按键绑定".into(),
             "返回".into(),
         ]
@@ -218,6 +226,7 @@ impl Video {
             match row {
                 2 => self.flat = !self.flat,
                 3 => self.expanded_probe = !self.expanded_probe,
+                FULLSCREEN_ROW => self.fullscreen = !self.fullscreen,
                 _ => (),
             }
         }
@@ -381,6 +390,9 @@ fn probe_settings_reflect_the_selected_default_and_keep_old_configurations() {
     assert!(!settings.expanded_probe);
     settings.adjust(3, 1);
     assert!(settings.expanded_probe);
+    assert!(!settings.fullscreen);
+    settings.adjust(FULLSCREEN_ROW, 1);
+    assert_eq!(settings.labels()[FULLSCREEN_ROW], "全屏  开");
     let encoded = serde_json::to_string(&settings).unwrap();
     assert_eq!(serde_json::from_str::<Video>(&encoded).unwrap(), settings);
     assert_eq!(settings.labels()[SETTINGS_BACK], "返回");

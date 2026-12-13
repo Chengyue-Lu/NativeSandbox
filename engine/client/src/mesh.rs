@@ -2033,10 +2033,11 @@ fn add_special_geometry(
                                 ..*vertex
                             }));
                         }
-                        block if content::is_butcher_rack(block) => {
-                            vertices.extend(butcher_rack_model(block).iter().map(|vertex| {
+                        block if let Some((part, facing)) = content::butcher_rack_part(block) => {
+                            vertices.extend(butcher_rack_model(part).iter().map(|vertex| {
+                                let rotated = facing.rotate_in_cell(vertex.position);
                                 Vertex {
-                                    position: std::array::from_fn(|i| vertex.position[i] + base[i]),
+                                    position: std::array::from_fn(|i| rotated[i] + base[i]),
                                     ..*vertex
                                 }
                             }));

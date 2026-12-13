@@ -1278,7 +1278,7 @@ impl Wildlife {
                     }
                     Activity::VisitTrough => {
                         animal.trough_visit = region.and_then(|cells| {
-                            activity::find_visit(*animal, world, troughs, cells, roll, &allowed)
+                            activity::find_visit(navigator, world, troughs, cells, roll, &allowed)
                         });
                         if animal.trough_visit.is_none() {
                             animal.roam_after =
@@ -3032,6 +3032,82 @@ mod tests {
         assert!(wildlife.animals[0].trough_visit.is_none());
         assert_eq!(wildlife.animals[0].pose(next_second + 1, 0.0).feeding, 0.0);
         assert_eq!(troughs, initial_stock);
+    }
+
+    #[test]
+    fn a_contact_shifted_animal_chooses_the_mixed_pens_reachable_feeder() {
+        use crate::{
+            BlockEdit,
+            content::{FEED_TROUGH, GATE_X, WOOD_FENCE},
+            husbandry::{FeedFamily, TroughContents},
+        };
+        let mut world = flat_walkway();
+        let gate = BlockPosition([5, 1, 3]);
+        let near = BlockPosition([4, 1, 6]);
+        let far = BlockPosition([8, 1, 6]);
+        let mut edits: Vec<_> = (3..=10)
+            .flat_map(|x| {
+                (3..=10).filter_map(move |z| {
+                    (x == 3 || x == 10 || z == 3 || z == 10).then(|| {
+                        let position = BlockPosition([x, 1, z]);
+                        BlockEdit {
+                            position,
+                            state: if position == gate { GATE_X } else { WOOD_FENCE },
+                        }
+                    })
+                })
+            })
+            .collect();
+        edits.extend((4..10).map(|z| BlockEdit {
+            position: BlockPosition([6, 1, z]),
+            state: FEED_TROUGH,
+        }));
+        edits.extend([near, far].map(|position| BlockEdit {
+            position,
+            state: FEED_TROUGH,
+        }));
+        world.apply(&edits).unwrap();
+
+        let mut troughs = Troughs::default();
+        for (at, family) in [
+            (near, FeedFamily::Hay),
+            (far, FeedFamily::Hay),
+            (BlockPosition([6, 1, 6]), FeedFamily::Mash),
+        ] {
+            troughs.set(at, Some(TroughContents::Feed { family, points: 20 }));
+        }
+        let mut wildlife = Wildlife::default();
+        let animal = wildlife.spawn(AnimalKind::Cow, BlockPosition([7, 1, 6]), 0, false);
+        animal.domesticated = true;
+        animal.pen = Some(gate);
+        animal.roam_after = 0;
+        // The saved route anchor remains on the other side after the player
+        // installs troughs between it and the animal's displaced body.
+        animal.offset = [-410, 0];
+        animal.contact = contact::Motion::stationary_shift([-1350, 0]);
+        assert_eq!(animal.cell_at(0), BlockPosition([5, 1, 6]));
+        let seed = (0..128)
+            .find(|seed| hash(seed ^ 1 ^ animal.id.wrapping_mul(79), 7, 6) % 100 >= 75)
+            .unwrap();
+        let mut player = crate::Game::courtyard().player();
+        player.feet = [12.5, 1.0, 12.5];
+        wildlife.track(
+            seed,
+            0,
+            player,
+            &world,
+            |_, _| None,
+            [None, None],
+            &mut Vec::new(),
+            &troughs,
+            true,
+        );
+        let visit = wildlife.animals[0]
+            .trough_visit
+            .expect("reachable feed remains on the animal's side");
+        assert_eq!(visit.trough, near);
+        assert_eq!(visit.action, TroughAction::Feed);
+        assert_eq!(visit.started, Some(1));
     }
 
     #[test]

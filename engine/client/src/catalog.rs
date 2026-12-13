@@ -880,6 +880,23 @@ impl Catalog {
             .map(|widget| widget.rect)
     }
 
+    pub(crate) fn leave_edit_on_click(
+        &mut self,
+        placement: Placement,
+        authorized: bool,
+        cursor: PhysicalPosition<f64>,
+    ) -> bool {
+        if self
+            .editable_rect(placement, authorized)
+            .is_some_and(|field| !contains(field, cursor))
+        {
+            self.blur();
+            true
+        } else {
+            false
+        }
+    }
+
     fn edit_text(&mut self, target: Target, text: &str) {
         if self.edit_mut(target).insert(text, target != Target::Search) {
             if target == Target::Search {
@@ -1213,6 +1230,30 @@ mod tests {
             );
             assert_eq!(state.scroll, 0);
         }
+    }
+
+    #[test]
+    fn clicking_catalog_padding_releases_search_input_and_preserves_the_query() {
+        let placement = Placement::new([1280.0, 720.0], 2.0);
+        let mut catalog = Catalog::default();
+        catalog.activate(Target::Search);
+        catalog.edit_text(Target::Search, "石镐");
+        let [x, y, w, h] = catalog.editable_rect(placement, false).unwrap();
+        let inside = PhysicalPosition::new(f64::from(x + w / 2.0), f64::from(y + h / 2.0));
+        let [left, top, _, _] = catalog.view(placement, false).panel.unwrap();
+        let padding = PhysicalPosition::new(f64::from(left + 1.0), f64::from(top + 1.0));
+        assert!(placement.contains(padding));
+        assert!(!catalog.leave_edit_on_click(placement, false, inside));
+        assert!(catalog.leave_edit_on_click(placement, false, padding));
+        assert!(catalog.editable_rect(placement, false).is_none());
+        assert_eq!(catalog.search.text, "石镐");
+        assert!(!catalog.key(
+            placement,
+            false,
+            KeyCode::KeyB,
+            Some("b"),
+            ModifiersState::empty()
+        ));
     }
 
     #[test]

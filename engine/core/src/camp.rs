@@ -18,10 +18,11 @@ pub const STOVE_POT_BOUNDS: [[f32; 3]; 2] = [
     [13.0 / 16.0, 25.0 / 16.0, 13.0 / 16.0],
 ];
 pub(crate) const PILE_STICKS: u16 = 3;
-const FUEL_CAPACITY: u16 = 150;
+const STOVE_FUEL_CAPACITY: u16 = 150;
 const SECONDS_PER_FUEL_UNIT: u16 = 10;
 pub const COOKING_RACK_SURFACE: f32 = 13.0 / 16.0;
 const CHARCOAL_UNITS: u16 = 30;
+const CAMP_FUEL_CAPACITY: u16 = 8 * CHARCOAL_UNITS;
 const LOG_UNITS: u16 = 15;
 const CAMP_LOGS: [Item; 10] = crate::content::ALL_LOGS;
 const CUP_BOIL_SECONDS: u16 = 18;
@@ -472,6 +473,8 @@ pub(crate) struct Campfire {
     stove: Option<HorizontalFacing>,
     fuel: u16,
     #[serde(default)]
+    starter_sticks: u16,
+    #[serde(default)]
     fuel_version: u8,
     #[serde(default, deserialize_with = "read_log_fuel")]
     logs: [u16; CAMP_LOGS.len()],
@@ -558,7 +561,8 @@ impl Campfire {
             position,
             stove: None,
             fuel: PILE_STICKS,
-            fuel_version: 1,
+            starter_sticks: PILE_STICKS,
+            fuel_version: 2,
             logs: [0; CAMP_LOGS.len()],
             charcoal: 0,
             tinder: None,
@@ -575,6 +579,7 @@ impl Campfire {
         Self {
             stove: Some(facing),
             fuel: 0,
+            starter_sticks: 0,
             ..Self::new(position)
         }
     }
@@ -623,13 +628,22 @@ impl Campfire {
             }
             self.charcoal = self.charcoal.saturating_mul(CHARCOAL_UNITS / 6);
             self.fuel_elapsed = self.fuel_elapsed.saturating_mul(SECONDS_PER_FUEL_UNIT) / 45;
-            self.fuel_version = 1;
+        }
+        if self.fuel_version < 2 {
+            // Earlier saves did not distinguish the pile from subsequently added sticks.
+            self.starter_sticks = if self.is_stove() {
+                0
+            } else {
+                self.fuel.min(PILE_STICKS)
+            };
+            self.fuel_version = 2;
         }
     }
 
     pub fn valid(&self) -> bool {
-        self.fuel_version == 1
-            && self.fuel_left() <= FUEL_CAPACITY
+        self.fuel_version == 2
+            && self.starter_sticks <= self.fuel.min(PILE_STICKS)
+            && self.fuel_left() <= self.fuel_capacity()
             && (!self.lit || self.fuel_left() != 0)
             && self.fuel_elapsed < SECONDS_PER_FUEL_UNIT
             && self
@@ -946,6 +960,7 @@ impl Campfire {
         self.fuel_elapsed = 0;
         if self.fuel > 0 {
             self.fuel -= 1;
+            self.starter_sticks = self.starter_sticks.saturating_sub(1);
         } else if let Some(log) = self.logs.iter_mut().find(|fuel| **fuel > 0) {
             *log -= 1;
         } else {
@@ -953,6 +968,14 @@ impl Campfire {
         }
         if self.fuel_left() == 0 {
             self.lit = false;
+        }
+    }
+
+    fn fuel_capacity(&self) -> u16 {
+        if self.is_stove() {
+            STOVE_FUEL_CAPACITY
+        } else {
+            CAMP_FUEL_CAPACITY + self.starter_sticks
         }
     }
 
@@ -1002,7 +1025,7 @@ impl Campfire {
                     Item::Charcoal => CHARCOAL_UNITS,
                     _ => LOG_UNITS,
                 };
-                if self.fuel_left() + units > FUEL_CAPACITY {
+                if self.fuel_left() + units > self.fuel_capacity() {
                     return Err("The firewood pile is full");
                 }
                 match item {
@@ -1347,6 +1370,7 @@ impl Campfire {
                 returned.push(Stack::new(item, count));
             }
         }
+        self.starter_sticks = self.starter_sticks.min(self.fuel);
         returned.extend(self.tinder.take().map(|item| Stack::new(item, 1)));
         if self.fuel_left() == 0 {
             self.extinguish();
@@ -1354,13 +1378,10 @@ impl Campfire {
         returned
     }
 
-    fn fuel_stack(&self) -> Option<Stack> {
-        (self.fuel != 0).then(|| Stack::new(Item::Stick, self.fuel))
-    }
-
     pub fn view(&self) -> CampfireView {
         let mut contents = [None; 7 + CAMP_LOGS.len()];
-        contents[0] = self.fuel_stack();
+        let added_sticks = self.fuel.saturating_sub(self.starter_sticks);
+        contents[0] = (added_sticks != 0).then(|| Stack::new(Item::Stick, added_sticks));
         for (slot, (units, log)) in contents[7..]
             .iter_mut()
             .zip(self.logs.into_iter().zip(CAMP_LOGS))
@@ -1961,10 +1982,7 @@ mod tests {
         ] {
             fire.use_item(Some(stack)).unwrap();
         }
-        assert_eq!(
-            fire.view().contents[0],
-            Some(Stack::new(Item::Stick, PILE_STICKS))
-        );
+        assert_eq!(fire.view().contents[0], None);
         assert!(fire.view().contents.contains(&Some(oak)));
         assert!(fire.view().contents.contains(&Some(birch)));
         for _ in 0..(PILE_STICKS + 1) * SECONDS_PER_FUEL_UNIT {
@@ -1972,6 +1990,36 @@ mod tests {
         }
         assert!(fire.view().contents.contains(&Some(oak)));
         assert_eq!(fire.take_down().unwrap(), [birch]);
+    }
+
+    #[test]
+    fn campfire_hides_its_starter_sticks_and_accepts_eight_charcoal() {
+        let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+        assert_eq!(fire.view().contents[0], None);
+        for _ in 0..8 {
+            fire.use_item(Some(Stack::new(Item::Charcoal, 1))).unwrap();
+        }
+        assert_eq!(fire.view().contents[6], Some(Stack::new(Item::Charcoal, 8)));
+        assert!(fire.use_item(Some(Stack::new(Item::Charcoal, 1))).is_err());
+        for item in [Item::Bark, Item::FireDrill] {
+            fire.use_item(Some(Stack::new(item, 1))).unwrap();
+        }
+        assert_eq!(fire.view().burn_seconds, Some(2430));
+        assert!(fire.valid());
+
+        let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+        for item in [Item::Stick, Item::Stick, Item::Bark, Item::FireDrill] {
+            fire.use_item(Some(Stack::new(item, 1))).unwrap();
+        }
+        for _ in 0..PILE_STICKS * SECONDS_PER_FUEL_UNIT {
+            assert_eq!(fire.view().contents[0], Some(Stack::new(Item::Stick, 2)));
+            fire.tick_second(false);
+        }
+        assert_eq!(fire.view().contents[0], Some(Stack::new(Item::Stick, 2)));
+        for _ in 0..SECONDS_PER_FUEL_UNIT {
+            fire.tick_second(false);
+        }
+        assert_eq!(fire.view().contents[0], Some(Stack::new(Item::Stick, 1)));
     }
 
     #[test]

@@ -1747,7 +1747,7 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 One(Stick),
             ],
             output: Stack::new(Waterskin, 1),
-            access: BenchAccess::Table,
+            access: BenchAccess::Grid,
         },
         ShapelessRecipe {
             ingredients: &[
@@ -3876,7 +3876,6 @@ mod tests {
 
         for item in [
             Item::StoneScythe,
-            Item::Waterskin,
             Item::ManureTray,
             Item::StoneStove,
             Item::DryingRack,

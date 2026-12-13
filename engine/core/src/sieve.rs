@@ -27,10 +27,10 @@ const LEATHER_SCREENING: &[Screening] = &[
     Screening {
         inputs: &[Item::Gravel],
         ticks: 36,
-        common: Stack::new(Item::Pebble, 1),
+        common: Stack::new(Item::Pebble, 4),
         bonus: Some((Stack::new(Item::Flint, 1), 10)),
         label: "筛沙砾",
-        note: "持沙砾对准装好筛网的手筛架，按住右键。每份出一个小石头，有 10% 的机会出燧石。",
+        note: "持沙砾对准装好筛网的手筛架，按住右键。每份固定出四个小石头，有 10% 的机会出燧石。",
     },
     Screening {
         inputs: &[Item::Sand, Item::CoarseDirt],
@@ -106,13 +106,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gravel_has_a_guaranteed_pebble_and_a_ten_percent_flint_roll() {
+    fn gravel_has_four_guaranteed_pebbles_and_a_ten_percent_flint_roll() {
         let rule = recipe(Item::Gravel).unwrap();
         let outputs = (0..100).map(|roll| rule.drops(roll)).collect::<Vec<_>>();
         assert!(
             outputs
                 .iter()
-                .all(|drops| drops[0] == Some(Stack::new(Item::Pebble, 1)))
+                .all(|drops| drops[0] == Some(Stack::new(Item::Pebble, 4)))
         );
         assert_eq!(
             outputs

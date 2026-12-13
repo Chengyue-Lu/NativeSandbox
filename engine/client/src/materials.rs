@@ -1018,9 +1018,7 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
                     [[129, 90, 58], [101, 66, 45], [72, 43, 31]][farmland_tone(level)]
                 }
             }
-            engine_core::content::BUTCHER_RACK..=engine_core::content::HANGING_CHICKEN => {
-                [147, 100, 62]
-            }
+            state if engine_core::content::is_butcher_rack(state) => [147, 100, 62],
             engine_core::content::COW_CARCASS => [108, 72, 52],
             engine_core::content::SHEEP_CARCASS => [196, 179, 157],
             engine_core::content::PIG_CARCASS => [180, 117, 104],

@@ -2077,16 +2077,14 @@ pub(super) fn draw(
             _ => None,
         })
     {
-        let width = canvas.text_width(name) + 8.0 * s;
+        let right = canvas.size[0] - 4.0;
+        let label = canvas.fit_catalog_text(name, right - 8.0 * s);
+        let width = canvas.text_width(&label) + 8.0 * s;
         let height = 14.0 * s;
-        let x = (pos.x as f32 + 6.0 * s).min(canvas.size[0] - width);
+        let x = (pos.x as f32 + 6.0 * s).min(right - width);
         let y = (pos.y as f32 + 8.0 * s).min(canvas.size[1] - height);
         canvas.rect(x, y, width, height, theme::RECESS);
-        canvas.catalog_text(
-            [x + 4.0 * s, y + 3.0 * s, width - 8.0 * s, height],
-            name,
-            TEXT,
-        );
+        canvas.text(x + 4.0 * s, y + 3.0 * s, &label, TEXT);
     }
     canvas.scale = old;
 }

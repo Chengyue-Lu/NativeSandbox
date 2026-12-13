@@ -19,6 +19,7 @@ pub(crate) enum Control {
     Mine,
     Use,
     Inventory,
+    Backpack,
     Drop,
     SwapHands,
     Map,
@@ -31,7 +32,7 @@ pub(crate) enum Control {
 
 impl Control {
     pub const COUNT: usize = Self::TABLE.len();
-    const TABLE: [(Self, Button, &'static str); 18] = {
+    const TABLE: [(Self, Button, &'static str); 19] = {
         use Button::{Key, Mouse};
         use Control::*;
         use KeyCode::*;
@@ -46,6 +47,7 @@ impl Control {
             (Mine, Mouse(MouseButton::Left), "采掘与攻击"),
             (Use, Mouse(MouseButton::Right), "使用与交互"),
             (Inventory, Key(KeyE), "背包"),
+            (Backpack, Key(KeyB), "快捷打开背包"),
             (Drop, Key(KeyQ), "丢弃物品"),
             (SwapHands, Key(KeyF), "切换主副手"),
             (Map, Key(KeyM), "大地图"),
@@ -105,6 +107,7 @@ impl Button {
         match self {
             Self::Mouse(_) => control.is_world_button(),
             Self::Key(KeyCode::ShiftLeft | KeyCode::ControlLeft) => control.is_movement(),
+            Self::Key(KeyCode::KeyB) => control == Control::Backpack,
             Self::Key(key) => {
                 // Fixed navigation, item slots, and development shortcuts remain available.
                 let name = format!("{key:?}");
@@ -113,8 +116,7 @@ impl Button {
                         && name.starts_with("Key")
                         && !matches!(
                             key,
-                            KeyCode::KeyB
-                                | KeyCode::KeyC
+                            KeyCode::KeyC
                                 | KeyCode::KeyG
                                 | KeyCode::KeyH
                                 | KeyCode::KeyP
@@ -266,7 +268,7 @@ impl Group {
         use Control::*;
         match self {
             Self::Movement => &[Forward, Backward, Left, Right, Jump, Sprint, Sneak],
-            Self::Items => &[Mine, Use, Inventory, Drop, SwapHands],
+            Self::Items => &[Mine, Use, Inventory, Backpack, Drop, SwapHands],
             Self::Panels => &[Map, Handbook, Obtain, Uses, Climate, Perspective],
         }
     }

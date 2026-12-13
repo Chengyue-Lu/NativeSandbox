@@ -435,7 +435,7 @@ fn heat_label(celsius: f32) -> &'static str {
     HEAT_LABELS[heat_band(celsius)]
 }
 
-fn probe_item(state: BlockState) -> Option<Item> {
+pub(crate) fn probe_item(state: BlockState) -> Option<Item> {
     if engine_core::large_kiln::bellows_facing(state).is_some() {
         return Some(Item::WoodenBellows);
     }
@@ -497,7 +497,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         OUTPUT_BIN => "箱子",
         block::SIEVE_FRAME => "空筛架",
         block::SIEVE => "手筛",
-        block::BUTCHER_RACK..=block::HANGING_CHICKEN => "木架钩",
+        state if block::is_butcher_rack(state) => "木架钩",
         block::CHICKEN_NEST | block::CHICKEN_NEST_WITH_EGG => "鸡窝",
         block::SHELTER_POST..=block::SHELTER_ROOF_LAST => "折叠木棚",
         block::WORKSHOP_SHELTER_POST..=block::WORKSHOP_SHELTER_LAST => "高作业棚",
@@ -1208,8 +1208,8 @@ pub(crate) fn gui_scale(base: f32) -> f32 {
     base * GUI_SCALE.get().factor()
 }
 
-fn inventory_gui_scale([width, _]: [f32; 2]) -> f32 {
-    gui_scale((width / 480.0).max(1.0))
+fn inventory_gui_scale([width, height]: [f32; 2]) -> f32 {
+    gui_scale((width.min(height * 16.0 / 9.0) / 480.0).max(1.0))
 }
 
 pub(crate) fn catalog_placement((width, height): (u32, u32)) -> Placement {
@@ -2489,6 +2489,7 @@ pub(crate) fn pause_screen(
                     crate::pause::Page::Video => match index {
                         2 => !video.flat,
                         3 => video.expanded_probe,
+                        crate::pause::FULLSCREEN_ROW => video.fullscreen,
                         _ => false,
                     },
                     _ => false,

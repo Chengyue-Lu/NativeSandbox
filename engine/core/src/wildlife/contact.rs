@@ -24,6 +24,15 @@ pub(super) struct Motion {
 }
 
 impl Motion {
+    #[cfg(test)]
+    pub(super) fn stationary_shift(shift: [i16; 2]) -> Self {
+        Self {
+            previous: shift,
+            shift,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn valid(&self) -> bool {
         self.previous
             .into_iter()

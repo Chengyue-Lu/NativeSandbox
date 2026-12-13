@@ -60,7 +60,7 @@ use winit::{
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
-    window::{CursorGrabMode, Window, WindowId},
+    window::{CursorGrabMode, Fullscreen, Window, WindowId},
 };
 
 use crate::{
@@ -670,7 +670,7 @@ impl Input {
 struct WindowState {
     window: Arc<Window>,
     renderer: Renderer,
-    requested_size: Option<PhysicalSize<u32>>,
+    resize_due: Option<Instant>,
     buttons: hud::chrome::Pointer,
 }
 
@@ -703,11 +703,13 @@ impl WindowState {
         title: &str,
         vsync: bool,
         profile: profile::WindowConfig,
+        fullscreen: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut attributes = Window::default_attributes()
             .with_title(title)
             .with_inner_size(LogicalSize::new(1088.0, 680.0))
-            .with_min_inner_size(LogicalSize::new(480.0, 300.0));
+            .with_min_inner_size(LogicalSize::new(480.0, 300.0))
+            .with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
         if let Some(size) = profile.size {
             attributes = attributes.with_inner_size(size);
         }
@@ -716,7 +718,7 @@ impl WindowState {
         Ok(Self {
             window,
             renderer,
-            requested_size: None,
+            resize_due: None,
             buttons: hud::chrome::Pointer::default(),
         })
     }
@@ -725,22 +727,44 @@ impl WindowState {
         if self.window.is_minimized().unwrap_or(false) {
             return self.renderer.resize(0, 0);
         }
-        let mut size = self.window.inner_size();
-        if size.width != 0 && size.height != 0 && self.window.fullscreen().is_none() {
-            let bounded = bounded_window_size(size);
-            if bounded == size {
-                self.requested_size = None;
-            } else if self.requested_size != Some(bounded) {
-                self.requested_size = Some(bounded);
-                if self.window.is_maximized() {
-                    self.window.set_maximized(false);
-                }
-                if let Some(actual) = self.window.request_inner_size(bounded) {
-                    size = actual;
-                }
+        let size = self.window.inner_size();
+        self.renderer.resize(size.width, size.height)
+    }
+
+    fn required_window_size(&self) -> Option<PhysicalSize<u32>> {
+        if self.window.is_maximized()
+            || self.window.fullscreen().is_some()
+            || self.window.is_minimized().unwrap_or(false)
+        {
+            return None;
+        }
+        let size = self.window.inner_size();
+        let bounded = bounded_window_size(size);
+        (bounded != size).then_some(bounded)
+    }
+
+    fn window_resized(&mut self) {
+        // Let the native sizing loop own the frame while the player is dragging it.
+        self.resize_due = self
+            .required_window_size()
+            .map(|_| Instant::now() + Duration::from_millis(180));
+    }
+
+    fn settle_resize(&mut self, now: Instant) {
+        if self.resize_due.is_some_and(|due| now >= due) {
+            self.resize_due = None;
+            if let Some(size) = self.required_window_size() {
+                let _ = self.window.request_inner_size(size);
+                self.window.request_redraw();
             }
         }
-        self.renderer.resize(size.width, size.height)
+    }
+
+    fn set_fullscreen(&mut self, enabled: bool) {
+        self.resize_due = None;
+        self.window
+            .set_fullscreen(enabled.then_some(Fullscreen::Borderless(None)));
+        self.window.request_redraw();
     }
 }
 
@@ -1218,6 +1242,11 @@ impl App {
             }
             2 => self.flat_lighting = self.video.flat,
             3 => (),
+            pause::FULLSCREEN_ROW => {
+                if let Some(loaded) = &mut self.window {
+                    loaded.set_fullscreen(self.video.fullscreen);
+                }
+            }
             pause::GUI_SCALE_ROW => {
                 let size = self.window.as_ref().map(|loaded| loaded.renderer.size());
                 let before = size.map(hud::catalog_placement);
@@ -1235,13 +1264,21 @@ impl App {
             loaded.renderer.set_render_radius(visible);
             loaded.renderer.set_flat_lighting(self.flat_lighting);
         }
-        self.save_video_settings();
+        self.save_video_settings(row == pause::FULLSCREEN_ROW);
     }
 
-    fn save_video_settings(&mut self) {
-        if self.persist_video
-            && let Err(error) = self.video.save()
-        {
+    fn save_video_settings(&mut self, save_fullscreen: bool) {
+        let settings = if self.persist_video {
+            self.video
+        } else if save_fullscreen {
+            pause::Video {
+                fullscreen: self.video.fullscreen,
+                ..pause::Video::load()
+            }
+        } else {
+            return;
+        };
+        if let Err(error) = settings.save() {
             self.set_message(format!("设置保存失败  {error}"));
         }
     }
@@ -2902,6 +2939,7 @@ impl App {
             match key {
                 KeyCode::Escape if self.station_help => self.station_help = false,
                 KeyCode::Escape | KeyCode::KeyE => self.close_inventory(),
+                KeyCode::KeyB => self.open_quick_backpack(),
                 KeyCode::F5 => self.save_requested = true,
                 KeyCode::KeyQ => {
                     if let Some(target @ InventorySlot::Bag(slot)) = self.hovered_slot(station)
@@ -2963,7 +3001,7 @@ impl App {
             KeyCode::KeyL if self.game.is_stone_age() => self.open_handbook(),
             KeyCode::Tab if self.game.is_stone_age() => {
                 self.video.climate_panel = !self.video.climate_panel;
-                self.save_video_settings();
+                self.save_video_settings(false);
             }
             KeyCode::Tab if survival => {
                 self.recipes_open = !self.recipes_open || self.recipe_item.is_some();
@@ -2975,7 +3013,7 @@ impl App {
                         self.open_pack_lookup(item, hud::lookup::Tab::Uses);
                     } else {
                         self.video.climate_panel = true;
-                        self.save_video_settings();
+                        self.save_video_settings(false);
                     }
                     return;
                 }
@@ -3011,10 +3049,11 @@ impl App {
                 self.input
                     .push(Action::Survival(SurvivalAction::Craft(self.recipe)))
             }
+            KeyCode::KeyB => self.open_quick_backpack(),
             KeyCode::KeyE if self.game.survival().is_some_and(|mode| mode.is_alive()) => {
                 self.open_inventory(CraftingStation::Player)
             }
-            KeyCode::KeyR if survival => {
+            KeyCode::KeyR if survival && !self.game.is_stone_age() => {
                 self.animation
                     .play(Hand::Main, Gesture::Use, Instant::now());
                 self.input.push(Action::Survival(SurvivalAction::Collect));
@@ -3582,6 +3621,7 @@ impl App {
             state if let Some(item) = engine_core::content::carcass_item(state) => item,
             engine_core::content::SIEVE_FRAME | engine_core::content::SIEVE => Item::SieveFrame,
             CHARCOAL_LOGS | CHARCOAL_LIT | CHARCOAL_COVER | CHARCOAL_EXPOSED => Item::Charcoal,
+            _ if self.game.is_stone_age() => hud::probe_item(state)?,
             _ => return None,
         };
         Some(item.into())
@@ -3739,6 +3779,28 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    fn open_quick_backpack(&mut self) {
+        let Some(mode) = self.game.survival().filter(|mode| mode.is_alive()) else {
+            return;
+        };
+        match self.inventory {
+            None | Some(CraftingStation::Player) if mode.crafting().backpack().is_some() => {
+                if mode.crafting().cursor().is_none() {
+                    self.pack_press = None;
+                    self.input
+                        .push(Action::Survival(SurvivalAction::OpenCottonBackpack(
+                            InventorySlot::Backpack,
+                        )));
+                }
+            }
+            None => self.open_inventory(CraftingStation::Player),
+            Some(CraftingStation::Player | CraftingStation::CottonBackpack(_)) => {
+                self.close_inventory()
+            }
+            _ => (),
+        }
     }
 
     fn open_inventory(&mut self, station: CraftingStation) {
@@ -4433,7 +4495,18 @@ impl ApplicationHandler for App {
             return;
         }
         let timer = Timer::start(self.entry_benchmark.is_some());
-        match WindowState::open(event_loop, self.title(), self.vsync, self.profile_window) {
+        let fullscreen = self.video.fullscreen
+            && self.profile.is_none()
+            && self.entry_benchmark.is_none()
+            && self.capture.is_none()
+            && self.smoke.is_none();
+        match WindowState::open(
+            event_loop,
+            self.title(),
+            self.vsync,
+            self.profile_window,
+            fullscreen,
+        ) {
             Ok(loaded) => {
                 self.attach(loaded);
                 if let Some(bench) = &mut self.entry_benchmark {
@@ -4570,7 +4643,12 @@ impl ApplicationHandler for App {
                     view.dragging = false;
                 }
             }
-            WindowEvent::Resized(_) => self.sync_window_layout(false),
+            WindowEvent::Resized(_) => {
+                if let Some(loaded) = &mut self.window {
+                    loaded.window_resized();
+                    loaded.window.request_redraw();
+                }
+            }
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.sync_window_layout(true);
                 if let Some(loaded) = &self.window {
@@ -4659,7 +4737,13 @@ impl ApplicationHandler for App {
                         return;
                     }
                 }
-                let shortcut = self.video.controls.shortcut(key);
+                let shortcut = if self.handbook.open
+                    && (key == KeyCode::KeyB || control == Some(Control::Backpack))
+                {
+                    (key == KeyCode::KeyB).then_some(key)
+                } else {
+                    self.video.controls.shortcut(key)
+                };
                 if self.active_research_desk().is_none()
                     && shortcut.is_some_and(|key| self.lookup_key(key))
                 {
@@ -4982,6 +5066,16 @@ impl ApplicationHandler for App {
                 if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref()) {
                     let size = loaded.renderer.size();
                     let overlay = self.inventory_overlay_at(size, station, cursor);
+                    if state == ElementState::Pressed
+                        && hud::has_catalog(station)
+                        && self.catalog.leave_edit_on_click(
+                            hud::catalog_placement(size),
+                            self.can_grant_catalog(),
+                            cursor,
+                        )
+                    {
+                        self.sync_text_ime();
+                    }
                     if state == ElementState::Pressed && overlay.is_some() && !right {
                         return;
                     }
@@ -5183,7 +5277,8 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        if self.window.is_some() {
+        if let Some(loaded) = &mut self.window {
+            loaded.settle_resize(now);
             self.update(now, event_loop);
         }
         if now >= self.frame_due {
