@@ -225,9 +225,9 @@ pub(super) fn advance(
                 advance_one(animal, world, feet, forces[index], next);
             }
             if animal.kind != AnimalKind::Fish
-                && animal
+                && let Some(motion) = animal
                     .motion
-                    .is_some_and(|motion| motion.tick <= tick && tick < motion.end())
+                    .filter(|motion| motion.tick <= tick && tick < motion.end())
                 && !land_body_fits(
                     world,
                     animal.pose(next, 0.0).feet,
@@ -236,6 +236,9 @@ pub(super) fn advance(
                 )
             {
                 animal.stop_on_terrain(world, feet, next);
+                if motion.tick == tick {
+                    animal.recenter_after_blockage(world, next);
+                }
             }
         }
     }

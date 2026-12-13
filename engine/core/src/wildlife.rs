@@ -420,6 +420,21 @@ impl Animal {
         self.roam_after = tick;
     }
 
+    fn recenter_after_blockage(&mut self, world: &World<DenseSection>, tick: u64) {
+        let [x, z] = self.offset.map(|units| f32::from(units) / OFFSET_SCALE);
+        let distance = x.hypot(z);
+        let cell = self.position;
+        if self.kind != AnimalKind::Fish
+            && distance >= 0.03125
+            && land_support(world, cell)
+            && clear_fractional_route(world, *self, cell, [0; 2], &|at| at == cell)
+        {
+            // Clear the inside corner at walking pace before starting the next leg.
+            let duration = (distance * ROAM_TICKS_PER_BLOCK).ceil().max(2.0) as u8;
+            self.move_to(world, cell, self.direction, tick, duration);
+        }
+    }
+
     fn walking_direction(self, tick: u64) -> Option<[f32; 2]> {
         let motion = self
             .motion
@@ -1079,6 +1094,7 @@ impl Wildlife {
                 let distance = |[x, z]: [f32; 2]| (x - from[0]).hypot(z - from[1]);
                 if distance(planned) > 0.25 && distance(actual) < 0.12 {
                     animal.stop_on_terrain(world, animal.pose(step_start, 0.0).feet, step_start);
+                    animal.recenter_after_blockage(world, step_start);
                     animal.roam_target = None;
                     animal.trough_visit = None;
                     animal.follow_retry_at = step_start.saturating_add(16);
@@ -3242,6 +3258,53 @@ mod tests {
                 && downward[1] == 1.0,
             "up={upward:?} down={downward:?} intersected={intersected}"
         );
+    }
+
+    #[test]
+    fn an_animal_at_the_corner_of_a_step_centers_before_trying_the_exit_again() {
+        let mut world = flat_walkway();
+        world
+            .apply(&[crate::BlockEdit {
+                position: BlockPosition([6, 1, 5]),
+                state: GRASS,
+            }])
+            .unwrap();
+        let start = BlockPosition([5, 1, 6]);
+        let exit = BlockPosition([5, 1, 5]);
+        let mut wildlife = Wildlife::default();
+        let animal = wildlife.spawn(AnimalKind::Sheep, start, 0, false);
+        animal.offset = [442, -336];
+        animal.move_to(&world, exit, 3, 0, 16);
+        animal.roam_target = Some(exit);
+        animal.roam_after = 0;
+        let player = Player {
+            feet: [12.5, 1.0, 12.5],
+            ..crate::Game::courtyard().player()
+        };
+        wildlife.step_contacts(player, &world, 0);
+        assert_eq!(wildlife.animals()[0].position, start);
+        assert!(wildlife.animals()[0].motion.is_some());
+        for tick in 1..55 {
+            wildlife.step_contacts(player, &world, tick);
+            wildlife.track(
+                1122,
+                tick,
+                player,
+                &world,
+                |_, _| None,
+                [None; 2],
+                &mut Vec::new(),
+                &Troughs::default(),
+                true,
+            );
+            let animal = wildlife.animals()[0];
+            let feet = animal.pose(tick + 1, 0.0).feet;
+            assert!(
+                land_body_fits(&world, feet, animal.kind, animal.scale()),
+                "{tick}: {feet:?}"
+            );
+        }
+        assert!(wildlife.animals()[0].pose(55, 0.0).feet[2] < 6.0);
     }
 
     #[test]
