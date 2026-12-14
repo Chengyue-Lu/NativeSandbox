@@ -1,0 +1,309 @@
+use std::collections::{BTreeSet, VecDeque};
+
+use crate::{
+    BlockPosition, BlockState, DenseSection, HorizontalFacing, World,
+    content::{CHEF_FIXTURE_FIRST, Item},
+};
+
+use super::{Kitchen, is_kitchen};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Role {
+    Counter,
+    Fixed,
+    Worktop,
+    SteamBasket,
+    Rack,
+    Independent,
+}
+
+macro_rules! fixtures {
+    ($( $kind:ident => $item:ident, $role:ident, $label:literal; )+) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum Fixture { $( $kind, )+ }
+
+        impl Fixture {
+            pub const ALL: &[Self] = &[ $(Self::$kind,)+ ];
+
+            pub const fn item(self) -> Item {
+                match self { $( Self::$kind => Item::$item, )+ }
+            }
+
+            const fn from_item(item: Item) -> Option<Self> {
+                match item { $( Item::$item => Some(Self::$kind), )+ _ => None }
+            }
+
+            const fn role(self) -> Role {
+                match self { $( Self::$kind => Role::$role, )+ }
+            }
+
+            pub const fn label(self) -> &'static str {
+                match self { $( Self::$kind => $label, )+ }
+            }
+        }
+    }
+}
+
+fixtures! {
+    Counter => KitchenCounter, Counter, "操作台面";
+    Drawer => KitchenCounterDrawer, Counter, "抽屉台面";
+    Cabinet => KitchenCabinet, Counter, "厨柜";
+    Stew => KitchenStewStove, Fixed, "炖煮灶";
+    Grill => KitchenGrillStove, Fixed, "煎烤灶";
+    Oven => KitchenOven, Fixed, "厨房烤炉";
+    Board => KitchenPrepBoard, Worktop, "厨房切配板";
+    Bowl => KitchenMixingBowl, Worktop, "和面盆";
+    Rolling => KitchenRollingBoard, Worktop, "揉面板";
+    Steamer => KitchenSteamer, SteamBasket, "蒸屉";
+    SpiceRack => KitchenSpiceRack, Rack, "调味架";
+    DishRack => KitchenDishRack, Rack, "餐具架";
+    ToolRack => KitchenToolRack, Rack, "厨具挂架";
+    CombinedRack => KitchenCombinedRack, Rack, "厨房置物架";
+    Fermenter => KitchenFermenter, Independent, "发酵容器";
+    Brewery => KitchenBrewery, Independent, "酿造大桶";
+    AgingRack => KitchenAgingRack, Independent, "熟成架";
+    TofuPress => KitchenTofuPress, Independent, "豆腐压模";
+    DiningTable => KitchenDiningTable, Independent, "餐桌";
+}
+
+const NEIGHBORS: [[i32; 3]; 4] = [[-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]];
+
+impl Fixture {
+    pub const fn item_state(item: Item) -> Option<BlockState> {
+        match Self::from_item(item) {
+            Some(fixture) => Some(fixture.state(HorizontalFacing::North)),
+            None => None,
+        }
+    }
+
+    pub const fn state(self, facing: HorizontalFacing) -> BlockState {
+        CHEF_FIXTURE_FIRST + self as BlockState * 4 + facing as BlockState
+    }
+
+    pub fn decode(state: BlockState) -> Option<(Self, HorizontalFacing)> {
+        let index = state.checked_sub(CHEF_FIXTURE_FIRST)? as usize;
+        Some((*Self::ALL.get(index / 4)?, HorizontalFacing::ALL[index % 4]))
+    }
+
+    pub fn at(world: &World<DenseSection>, at: BlockPosition) -> Option<Self> {
+        Self::decode(world.block(at)?).map(|(kind, _)| kind)
+    }
+
+    fn conducts(self) -> bool {
+        matches!(self.role(), Role::Counter | Role::Fixed)
+    }
+
+    pub fn accessible(self) -> bool {
+        matches!(self.role(), Role::Fixed | Role::Worktop | Role::Independent)
+    }
+
+    pub fn requires_top(self) -> bool {
+        matches!(self.role(), Role::Worktop | Role::SteamBasket)
+    }
+
+    pub fn has_storage(self) -> bool {
+        matches!(
+            self,
+            Self::Drawer | Self::Cabinet | Self::DishRack | Self::CombinedRack
+        )
+    }
+
+    pub fn can_rest_on(self, below: BlockState) -> bool {
+        let lower = Self::decode(below).map(|(kind, _)| kind);
+        match self.role() {
+            Role::Worktop => {
+                is_kitchen(below) || lower.is_some_and(|part| part.role() == Role::Counter)
+            }
+            Role::SteamBasket => lower == Some(Self::Stew),
+            _ => crate::content::is_solid(below),
+        }
+    }
+
+    pub fn height(self) -> f32 {
+        match self.role() {
+            Role::Worktop | Role::SteamBasket => match self {
+                Self::Bowl | Self::Steamer => 5.0 / 16.0,
+                _ => 2.0 / 16.0,
+            },
+            _ => 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConnectedDevice {
+    pub at: BlockPosition,
+    pub fixture: Fixture,
+    pub steamer: bool,
+}
+
+/// Computes ownership from the loaded blocks. Nothing about the aisle is stored
+/// in an order, so opening from the fixture and from a counter use the same address.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Connection {
+    pub centers: Vec<BlockPosition>,
+    pub devices: Vec<ConnectedDevice>,
+    pub racks: Vec<BlockPosition>,
+}
+
+impl Connection {
+    pub fn from_fixture(world: &World<DenseSection>, at: BlockPosition) -> Self {
+        let start = match Fixture::at(world, at).map(Fixture::role) {
+            Some(Role::Worktop | Role::SteamBasket) => {
+                let Some(base) = at.checked_offset([0, -1, 0]) else {
+                    return Self::default();
+                };
+                base
+            }
+            _ => at,
+        };
+        Self::scan(world, start)
+    }
+
+    pub fn owner(&self) -> Option<BlockPosition> {
+        match self.centers.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    }
+
+    pub fn conflicted(&self) -> bool {
+        self.centers.len() > 1
+    }
+
+    pub fn scan(world: &World<DenseSection>, start: BlockPosition) -> Self {
+        let mut queue = VecDeque::from([start]);
+        let mut seen = BTreeSet::new();
+        let mut centers = BTreeSet::new();
+        let mut devices = Vec::new();
+        let mut racks = BTreeSet::new();
+
+        while let Some(at) = queue.pop_front() {
+            if !seen.insert(at) {
+                continue;
+            }
+            let Some(block) = world.block(at) else {
+                continue;
+            };
+            let kitchen = Kitchen::from_part(at, block).filter(|kitchen| kitchen.intact(world));
+            let fixture = Fixture::decode(block).map(|(kind, _)| kind);
+            if kitchen.is_none() && !fixture.is_some_and(Fixture::conducts) {
+                continue;
+            }
+
+            if let Some(kitchen) = kitchen {
+                centers.insert(kitchen.anchor);
+            }
+
+            let above = at
+                .checked_offset([0, 1, 0])
+                .and_then(|position| Fixture::at(world, position).map(|kind| (position, kind)));
+            match fixture {
+                Some(kind) if kind.role() == Role::Fixed => {
+                    devices.push(ConnectedDevice {
+                        at,
+                        fixture: kind,
+                        steamer: kind == Fixture::Stew
+                            && above.is_some_and(|(_, k)| k == Fixture::Steamer),
+                    });
+                }
+                _ => {
+                    if let Some((at, kind)) = above.filter(|(_, kind)| kind.role() == Role::Worktop)
+                    {
+                        devices.push(ConnectedDevice {
+                            at,
+                            fixture: kind,
+                            steamer: false,
+                        });
+                    }
+                }
+            }
+
+            for next in NEIGHBORS
+                .into_iter()
+                .filter_map(|offset| at.checked_offset(offset))
+            {
+                if Fixture::at(world, next).is_some_and(|k| k.role() == Role::Rack) {
+                    racks.insert(next);
+                } else if !seen.contains(&next) {
+                    queue.push_back(next);
+                }
+            }
+        }
+        devices.sort_by_key(|device| device.at);
+        Self {
+            centers: centers.into_iter().collect(),
+            devices,
+            racks: racks.into_iter().collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AIR, BlockEdit, SectionPosition};
+
+    #[test]
+    fn side_connections_cross_sections_follow_alternate_routes_and_detect_conflict() {
+        let first = Kitchen {
+            anchor: BlockPosition([14, 1, 5]),
+            facing: HorizontalFacing::North,
+        };
+        let second = Kitchen {
+            anchor: BlockPosition([20, 1, 5]),
+            facing: HorizontalFacing::North,
+        };
+        let mut world =
+            World::new([[0, 0, 0], [1, 0, 0]].map(|pos| SectionPosition::new(pos).unwrap()));
+        world.apply(&first.edits(false).unwrap()).unwrap();
+        world.apply(&second.edits(false).unwrap()).unwrap();
+        let set = |world: &mut World<DenseSection>, pos, kind: Option<Fixture>| {
+            world
+                .apply(&[BlockEdit {
+                    position: BlockPosition(pos),
+                    state: kind.map_or(AIR, |k| k.state(HorizontalFacing::North)),
+                }])
+                .unwrap();
+        };
+        set(&mut world, [16, 1, 5], Some(Fixture::Counter));
+        set(&mut world, [16, 2, 5], Some(Fixture::Board));
+        set(&mut world, [17, 1, 5], Some(Fixture::Stew));
+        set(&mut world, [17, 2, 5], Some(Fixture::Steamer));
+        set(&mut world, [17, 1, 6], Some(Fixture::Stew));
+        set(&mut world, [16, 1, 6], Some(Fixture::Counter));
+        set(&mut world, [15, 1, 6], Some(Fixture::Counter));
+        set(&mut world, [18, 1, 5], Some(Fixture::Fermenter));
+        set(&mut world, [19, 1, 5], Some(Fixture::Counter));
+        let view = Connection::scan(&world, first.anchor);
+        assert_eq!(view.owner(), Some(first.anchor));
+        assert_eq!(view.devices.len(), 3);
+        assert_eq!(
+            view.devices
+                .iter()
+                .filter(|d| d.fixture == Fixture::Stew)
+                .count(),
+            2
+        );
+        assert_eq!(view.devices.iter().filter(|d| d.steamer).count(), 1);
+        assert_eq!(
+            Connection::from_fixture(&world, BlockPosition([16, 2, 5])),
+            view
+        );
+
+        set(&mut world, [16, 2, 5], None);
+        assert_eq!(Connection::scan(&world, first.anchor).devices.len(), 2);
+        set(&mut world, [16, 1, 5], None);
+        assert_eq!(Connection::scan(&world, first.anchor).devices.len(), 2);
+        set(&mut world, [18, 1, 5], Some(Fixture::Counter));
+        assert!(Connection::scan(&world, first.anchor).conflicted());
+        assert_eq!(Connection::scan(&world, first.anchor).owner(), None);
+        set(&mut world, [18, 1, 5], None);
+        assert_eq!(
+            Connection::scan(&world, first.anchor).owner(),
+            Some(first.anchor)
+        );
+        set(&mut world, [16, 1, 6], None);
+        assert!(Connection::scan(&world, first.anchor).devices.is_empty());
+    }
+}

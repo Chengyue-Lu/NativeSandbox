@@ -105,7 +105,7 @@ const RECIPES: &[BakeRecipe] = &[
         seconds: 60,
     },
     BakeRecipe {
-        input: Item::BoiledMixedBeans,
+        input: Item::MixedBeanPrep,
         output: Item::CrispMixedBeans,
         temperature: 170,
         seconds: 45,
@@ -115,24 +115,6 @@ const RECIPES: &[BakeRecipe] = &[
         output: Item::DriedVegetableMushrooms,
         temperature: 160,
         seconds: 75,
-    },
-    BakeRecipe {
-        input: Item::RationDough,
-        output: Item::BakedRation,
-        temperature: 165,
-        seconds: 120,
-    },
-    BakeRecipe {
-        input: Item::BeanFlatbreadDough,
-        output: Item::BeanFlatbread,
-        temperature: 180,
-        seconds: 50,
-    },
-    BakeRecipe {
-        input: Item::VegetableCrispDough,
-        output: Item::VegetableCrisp,
-        temperature: 175,
-        seconds: 50,
     },
 ];
 

@@ -303,8 +303,8 @@ fn milling_meters_real_water_preserves_partial_work_and_holds_both_outputs() {
     put(&mut game, Item::Bark, "Campfire tinder added");
     put(&mut game, Item::FireDrill, "Campfire lit");
     for (slurry, ingredient, product) in [
-        (Item::SoySlurry, Item::Wheat, Item::SoyPorridge),
-        (Item::PotatoSlurry, Item::FishMeat, Item::FishStew),
+        (Item::SoySlurry, Item::Wheat, Item::Porridge),
+        (Item::PotatoSlurry, Item::FishMeat, Item::FishSoup),
     ] {
         put(&mut game, slurry, "生浆入锅，已返还木碗");
         assert_eq!(count(&game, Item::Bowl), 1);

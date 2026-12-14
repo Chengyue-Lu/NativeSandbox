@@ -3021,7 +3021,10 @@ mod tests {
             title(Item::WaterCup, "Consume and keep the container", Tab::Uses),
             "饮用杯装生水"
         );
-        assert_eq!(title(Item::KitchenTable, "做家常饭", Tab::Uses), "做家常饭");
+        assert_eq!(
+            title(Item::KitchenTable, "揉小麦面团", Tab::Uses),
+            "揉小麦面团"
+        );
         assert_eq!(title(Item::Wheat, "Wheat", Tab::Obtain), "栽培小麦 ×2-3");
         assert_eq!(
             title(Item::LeatherMesh, "Install the leather mesh", Tab::Uses),

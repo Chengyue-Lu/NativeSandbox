@@ -145,15 +145,13 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::CookingRack,
     Item::BakedPotato,
     Item::RoastedFish,
+    Item::RoastedMeat,
+    Item::MeatSoup,
+    Item::FishSoup,
+    Item::DriedFruit,
+    Item::MixedBeanPrep,
     Item::RoastedEgg,
-    Item::RoastedMutton,
-    Item::RoastedBoneInMutton,
-    Item::RoastedFishFillet,
-    Item::CookedBeef,
     Item::RawBeefSteak,
-    Item::RoastedBeefSteak,
-    Item::CookedPork,
-    Item::CookedChicken,
     Item::StrawBed,
     Item::FoldingShelter,
     Item::WorkshopShelter,
@@ -170,11 +168,9 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::CottonBoll,
     Item::CottonLint,
     Item::SugarCane,
-    Item::FruitPlate,
     Item::StoneFishingSpear,
     Item::FishMeat,
     Item::BoneBlank,
-    Item::FishStew,
     Item::StoneHammer,
     Item::StoneChisel,
     Item::CoarseFlour,
@@ -222,7 +218,6 @@ const T0_ITEM_VISUALS: &[Item] = &[
     Item::WoodenDamGate,
     Item::WoodenDamKit,
     Item::Waterskin,
-    Item::HomestyleMeal,
     Item::MealBox,
     Item::FreshCheese,
     Item::GrainSack,
@@ -416,6 +411,9 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         let id = binding.id.as_str();
         let item = items.get(id).copied();
         let block = block_state(id);
+        if item.is_some_and(Item::is_retired) && block.is_none() {
+            continue;
+        }
         if item.is_none() && block.is_none() {
             println!("cargo:warning=Visual binding {id} is unused by this checkout");
             continue;
@@ -469,6 +467,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                 .filter(|&state| {
                     matches!(state, CUTTING_BOARD | PLACED_CUP..=PLACED_MILK_CUP)
                         || T0_MODELED_STATES.contains(&state)
+                        || engine_core::kitchen::Fixture::decode(state).is_some()
                 })
                 .ok_or_else(|| "this checkout has no world_model slot for the ID".to_owned())
                 .and_then(|state| Ok((state, model_bytes(asset_bytes(root, model)?)?)));
@@ -492,6 +491,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                             | engine_core::content::WOOD_FENCE
                             | PLACED_CUP..=PLACED_MILK_CUP
                     ) || T0_MODELED_STATES.contains(&state)
+                        || engine_core::kitchen::Fixture::decode(state).is_some()
                         || matches!(
                             state,
                             engine_core::content::LIMESTONE

@@ -1,3 +1,7 @@
+mod structure;
+
+pub use structure::{ConnectedDevice, Connection, Fixture};
+
 use crate::{
     AIR, BlockEdit, BlockPosition, BlockState, CraftingStation, DenseSection, HorizontalFacing,
     MultiblockDefinition, MultiblockPort, RayHit, World,

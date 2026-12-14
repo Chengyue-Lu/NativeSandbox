@@ -137,6 +137,16 @@ struct DryingRule {
 
 const DRYING_RULES: &[DryingRule] = &[
     DryingRule {
+        input: Item::Apple,
+        output: Item::DriedFruit,
+        seconds: 90,
+    },
+    DryingRule {
+        input: Item::Strawberry,
+        output: Item::DriedFruit,
+        seconds: 75,
+    },
+    DryingRule {
         input: Item::Carrot,
         output: Item::DriedVegetables,
         seconds: 75,
@@ -236,6 +246,7 @@ impl DryingBatch {
                     .output,
                 1,
             )
+            .with_food_sources([Some(self.input.item), None])
         } else {
             self.input
         }

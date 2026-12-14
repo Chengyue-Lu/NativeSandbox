@@ -78,11 +78,11 @@ fn fourth_grain_serving_survives_water_empty_cup_and_sqlite_reopen() {
 #[test]
 fn eggs_and_fish_share_a_streak_and_mixed_meals_do_not_build_one() {
     use Item::*;
-    let mut game = hungry_player(&[(Egg, 4), (HomestyleMeal, 4)]);
+    let mut game = hungry_player(&[(Egg, 4), (JamBread, 4)]);
     for _ in 0..3 {
         eat(&mut game, Egg, "Egg eaten");
     }
-    assert_eq!(preview(&game, RoastedFish).saturation(), 2.5);
+    assert_eq!(preview(&game, RoastedFish).saturation(), 1.5);
     assert_eq!(preview(&game, MilkCup).saturation(), 1.5);
     eat(&mut game, Egg, "Egg eaten");
     let player = game.survival().unwrap();
@@ -90,15 +90,15 @@ fn eggs_and_fish_share_a_streak_and_mixed_meals_do_not_build_one() {
     assert_eq!(player.food(), 11.0);
     assert_eq!(player.nutrition(), [12, 8, 8, 8]);
     for _ in 0..3 {
-        assert_eq!(preview(&game, HomestyleMeal).saturation(), 10.0);
-        eat(&mut game, HomestyleMeal, "Homestyle meal eaten");
+        assert_eq!(preview(&game, JamBread).saturation(), 7.0);
+        eat(&mut game, JamBread, "吃下果酱面包");
         assert_eq!(preview(&game, Egg).prior, 0);
     }
-    let next = preview(&game, HomestyleMeal);
-    assert_eq!(next.saturation(), 10.0);
+    let next = preview(&game, JamBread);
+    assert_eq!(next.saturation(), 7.0);
     assert_eq!(next.prior, 0);
-    eat(&mut game, HomestyleMeal, "Homestyle meal eaten");
-    assert_eq!(count(&game, Bowl), 4);
+    eat(&mut game, JamBread, "吃下果酱面包");
+    assert_eq!(count(&game, JamBread), 0);
 }
 
 #[test]

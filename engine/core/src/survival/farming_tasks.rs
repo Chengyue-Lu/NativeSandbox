@@ -200,7 +200,7 @@ impl StoneAgeProgress {
                 AnimalOil => p.first_rendered_animal_oil.is_some(),
                 Lamp => p.first_lit_oil_lamp.is_some(),
                 Kitchen => p.first_kitchen_table.is_some(),
-                DailyMeal => p.first_homestyle_meal.is_some(),
+                DailyMeal => p.first_chef_connection.is_some(),
                 MealBox => p.first_packed_meal,
                 Waterbag => p.drank_from_waterskin && !p.drank_from_durable_waterskin,
                 Tanning => p.drank_from_durable_waterskin,

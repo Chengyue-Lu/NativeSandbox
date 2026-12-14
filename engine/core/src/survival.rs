@@ -750,6 +750,8 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_kitchen_table: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_chef_connection: Option<BlockPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_homestyle_meal: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_dried_food: Option<BlockPosition>,
@@ -6868,6 +6870,8 @@ impl Survival {
                     || crate::content::placed_cup_item(state).is_some()
                     || crate::content::carcass_item(state).is_some()
                     || crate::content::is_chicken_nest(state)
+                    || crate::kitchen::Fixture::decode(state)
+                        .is_some_and(|(kind, _)| kind.requires_top())
             })
         {
             let mut drops = drops_for(placed)?;
@@ -8448,6 +8452,18 @@ impl Survival {
         Ok(label)
     }
 
+    fn record_chef_connection(&mut self, world: &World<DenseSection>, at: BlockPosition) {
+        if self.stone_age_progress.first_chef_connection.is_some() {
+            return;
+        }
+        let attached = crate::kitchen::Connection::from_fixture(world, at);
+        if let Some(owner) = attached.owner()
+            && !attached.devices.is_empty()
+        {
+            self.stone_age_progress.first_chef_connection = Some(owner);
+        }
+    }
+
     fn place(
         &mut self,
         slot: HeldSlot,
@@ -8603,6 +8619,41 @@ impl Survival {
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(parts[0]);
         }
+        if let Some((fixture, _)) = held.item.block().and_then(crate::kitchen::Fixture::decode) {
+            let at = offset(hit.block, 1).ok_or("厨具超出建造范围")?;
+            if hit.face != [0, 1, 0]
+                || !world
+                    .block(hit.block)
+                    .is_some_and(|floor| fixture.can_rest_on(floor))
+                || !world
+                    .block(at)
+                    .is_some_and(|state| state == AIR || replaceable_vegetation(state))
+                || player.overlaps(at)
+                || self
+                    .wildlife
+                    .animals()
+                    .iter()
+                    .any(|animal| animal.cell_at(tick) == at)
+            {
+                return Err(if fixture.requires_top() {
+                    "对准适配的厨房台面或灶面安装"
+                } else {
+                    "厨具需要有支撑的空格"
+                });
+            }
+            let facing = crate::HorizontalFacing::facing_player(player.direction());
+            let edit = BlockEdit {
+                position: at,
+                state: fixture.state(facing),
+            };
+            if !world.accepts_terrain_edit(edit) {
+                return Err("这里不能安装厨具");
+            }
+            self.rules.apply(world, changed, &[edit]);
+            Stack::take_from(self.held_mut(slot), 1);
+            self.record_chef_connection(world, at);
+            return Ok(edit);
+        }
         if held.item == Item::KitchenTable {
             let kitchen = crate::kitchen::Kitchen {
                 anchor: offset(hit.block, 1).ok_or("Kitchen table is outside the world")?,
@@ -8645,6 +8696,7 @@ impl Survival {
             self.stone_age_progress
                 .first_kitchen_table
                 .get_or_insert(kitchen.anchor);
+            self.record_chef_connection(world, kitchen.anchor);
             return Ok(parts[0]);
         }
         if held.item == Item::WoodenWaterwheel {
@@ -10658,17 +10710,6 @@ impl Survival {
                             .get_or_insert(at);
                     }
                 }
-                CraftingStation::WoodenPress(at, _) => {
-                    work.tick_with_food(&mut self.inventory.food);
-                    if work
-                        .output
-                        .is_some_and(|stack| stack.item == Item::CompressedBiscuit)
-                    {
-                        self.stone_age_progress
-                            .first_biscuit_press
-                            .get_or_insert(at);
-                    }
-                }
                 _ => work.tick_with_food(&mut self.inventory.food),
             }
             if work.station().has_crafting_grid() {
@@ -11186,6 +11227,9 @@ pub(crate) fn has_adjacent_crop_water(world: &World<DenseSection>, soil: BlockPo
 }
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
+    if let Some((fixture, _)) = crate::kitchen::Fixture::decode(state) {
+        return Ok(vec![Stack::new(fixture.item(), 1)]);
+    }
     if let Some(item) = match state {
         crate::content::PAVING_BRICKS => Some(Item::PavingBrick),
         state if crate::content::irrigation_brick_facing(state).is_some() => {
@@ -11377,6 +11421,8 @@ pub(crate) fn meal_container(item: Item, stone_age: bool) -> Option<Item> {
         Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup => Some(Item::Cup),
         Item::FruitPlate | Item::HomestyleMeal => Some(Item::Bowl),
         Item::Porridge
+        | Item::MeatSoup
+        | Item::FishSoup
         | Item::RicePorridge
         | Item::SoyPorridge
         | Item::FishStew
@@ -13706,7 +13752,7 @@ mod tests {
                 &mut world,
                 (&mut changed, &mut Vec::new()),
             ),
-            (Outcome::SurvivalMessage("Porridge"), None)
+            (Outcome::SurvivalMessage("Wheat porridge"), None)
         );
         assert_eq!(survival.inventory.count(Item::WaterCup), 0);
         assert_eq!(survival.inventory.count(Item::Porridge), 1);

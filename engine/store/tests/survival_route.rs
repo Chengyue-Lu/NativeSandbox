@@ -4850,7 +4850,7 @@ fn stone_age_cutting_board_reopens_loaded_and_yields_a_served_fish_stew_once() {
             .is_none()
     );
     load(&mut game, Item::Bowl, "Meal served");
-    assert_eq!(count(&game, Item::FishStew), 1);
+    assert_eq!(count(&game, Item::FishSoup), 1);
     assert_eq!(count(&game, Item::Cup), 1);
     assert_eq!(
         game.survival()
@@ -4860,8 +4860,8 @@ fn stone_age_cutting_board_reopens_loaded_and_yields_a_served_fish_stew_once() {
             .first_hot_meal,
         Some(fire)
     );
-    let meal = slot(&game, Item::FishStew);
-    action(&mut game, SurvivalAction::Eat(meal), "Fish stew eaten");
+    let meal = slot(&game, Item::FishSoup);
+    action(&mut game, SurvivalAction::Eat(meal), "喝了鱼汤");
     assert_eq!(count(&game, Item::Bowl), 1);
     load(&mut game, Item::Bowl, "The pot has no ready meal");
     store.save(&game).unwrap();
@@ -5109,11 +5109,11 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
     use_item(&mut game, Item::Soybean, "Ingredient added to pot");
     wait(&mut game, 36);
     use_item(&mut game, Item::Bowl, "Meal served");
-    assert_eq!(count(&game, Item::SoyPorridge), 1);
-    let meal = slot(&game, Item::SoyPorridge);
+    assert_eq!(count(&game, Item::Porridge), 1);
+    let meal = slot(&game, Item::Porridge);
     assert_eq!(
         act(&mut game, SurvivalAction::Eat(meal)),
-        [Outcome::SurvivalMessage("Soy porridge eaten")]
+        [Outcome::SurvivalMessage("吃了加豆麦粥")]
     );
     assert_eq!(count(&game, Item::Bowl), 1);
 
@@ -5127,9 +5127,9 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
     use_item(&mut game, Item::Beef, "Ingredient added to pot");
     wait(&mut game, 36);
     use_item(&mut game, Item::Bowl, "Meal served");
-    let beef_soup = slot(&game, Item::BeefSoup);
+    let beef_soup = slot(&game, Item::MeatSoup);
     act(&mut game, SurvivalAction::Eat(beef_soup));
-    assert_eq!(count(&game, Item::BeefSoup), 0);
+    assert_eq!(count(&game, Item::MeatSoup), 0);
     assert_eq!(count(&game, Item::Bowl), 1);
 
     move_view(
@@ -9772,7 +9772,7 @@ fn meal_box_opens_in_hand_limits_four_portions_and_keeps_freshness_through_a_sav
     for (item, count) in [
         (Item::Lumber, 3),
         (Item::GrassCord, 1),
-        (Item::HomestyleMeal, 6),
+        (Item::MeatSoup, 6),
         (Item::Beef, 1),
     ] {
         assert_eq!(
@@ -9833,7 +9833,7 @@ fn meal_box_opens_in_hand_limits_four_portions_and_keeps_freshness_through_a_sav
     };
     let id = open(&mut game, hand);
     let station = CraftingStation::MealBox(id);
-    let rations = slot(&game, Item::HomestyleMeal);
+    let rations = slot(&game, Item::MeatSoup);
     let raw = slot(&game, Item::Beef);
     let reading = |game: &Game, stack| game.survival().unwrap().food_freshness(stack).unwrap();
     let bag_stack =
@@ -9851,7 +9851,7 @@ fn meal_box_opens_in_hand_limits_four_portions_and_keeps_freshness_through_a_sav
         click(station, SlotAction::Quick(InventorySlot::Bag(rations))),
         "",
     );
-    assert_eq!(count(&game, Item::HomestyleMeal), 2);
+    assert_eq!(count(&game, Item::MeatSoup), 2);
     assert_eq!(stock(&game).unwrap().count, CAPACITY);
     assert_eq!(reading(&game, stock(&game).unwrap()), before);
     assert!(
@@ -9898,7 +9898,7 @@ fn meal_box_opens_in_hand_limits_four_portions_and_keeps_freshness_through_a_sav
     assert_eq!(portion.count, CAPACITY / 2);
     assert_eq!(reading(&game, portion), same);
     action(&mut game, SurvivalAction::CloseInventory, "");
-    assert_eq!(count(&game, Item::HomestyleMeal), 4);
+    assert_eq!(count(&game, Item::MeatSoup), 4);
     assert_eq!(stock(&game).unwrap().count, 2);
 }
 
@@ -10228,7 +10228,7 @@ fn t1_kitchen_keeps_two_parts_drawer_and_reserved_meals_through_save() {
         (Item::Carrot, 2),
         (Item::RoastedEgg, 1),
         (Item::Bowl, 2),
-        (Item::SoyPorridge, 1),
+        (Item::Porridge, 1),
     ] {
         assert_eq!(
             game.step(
@@ -10384,110 +10384,27 @@ fn t1_kitchen_keeps_two_parts_drawer_and_reserved_meals_through_save() {
     action(&mut game, SurvivalAction::CloseChest(drawer), "");
     assert_eq!(game.world().block(drawer), Some(drawer_state(false)));
 
-    let meals = entries
+    let recipe = entries
         .iter()
-        .filter(|entry| entry.gets(Item::HomestyleMeal))
-        .collect::<Vec<_>>();
-    assert_eq!(meals.len(), 2);
-    for (index, recipe) in meals.into_iter().enumerate() {
-        assert_eq!(recipe.transfer_for(CraftingStation::Player), None);
-        assert_eq!(recipe.transfer_for(table_station), None);
-        aim_top(&mut game);
-        apply(
-            &mut game,
-            kitchen,
-            SlotAction::FillRecipe(recipe.transfer_for(kitchen).unwrap()),
-            "",
-        );
-        apply(
-            &mut game,
-            kitchen,
-            SlotAction::Quick(InventorySlot::Result),
-            "Workbench order started",
-        );
-        advance(&mut game, 20);
-        store.save(&game).unwrap();
-        game = store.load().unwrap().unwrap();
-        assert_eq!(count(&game, Item::HomestyleMeal), index as u16);
-        advance(&mut game, 45);
-        aim_top(&mut game);
-        apply(
-            &mut game,
-            kitchen,
-            SlotAction::Quick(InventorySlot::Result),
-            "Workbench output taken",
-        );
-    }
-    let progress = game.survival().unwrap().stone_age_progress().unwrap();
-    assert_eq!(progress.first_kitchen_table, Some(anchor));
-    assert_eq!(progress.first_homestyle_meal, Some(anchor));
-    assert_eq!(progress.first_powered_product, None);
-    store.save(&game).unwrap();
-    let mut game = store.load().unwrap().unwrap();
-    let meals = game
-        .survival()
-        .unwrap()
-        .inventory()
-        .slots()
-        .iter()
-        .flatten()
-        .filter(|stack| stack.item == Item::HomestyleMeal)
-        .collect::<Vec<_>>();
-    assert_eq!(meals.len(), 2, "different nutrition must not merge");
-    let mut contents = meals
-        .iter()
-        .map(|stack| {
-            stack
-                .details()
-                .find_map(|detail| match detail {
-                    engine_core::content::ItemDetail::Food {
-                        recovery,
-                        nutrients,
-                    } => {
-                        assert_eq!(recovery, [10, 10, 2]);
-                        Some(nutrients)
-                    }
-                    _ => None,
-                })
-                .unwrap()
-        })
-        .collect::<Vec<_>>();
-    let first = contents[0];
-    contents.sort();
-    assert_eq!(
-        contents,
-        [[5, 3, 9, 4], [6, 4, 8, 6]],
-        "potato and carrot with egg or soy porridge"
-    );
-    let mut expected = game.survival().unwrap().nutrition();
-    for (reserve, gain) in expected.iter_mut().zip(first) {
-        *reserve = (*reserve + gain).min(20);
-    }
-    let meal = slot(&game, Item::HomestyleMeal);
-    action(&mut game, SurvivalAction::Eat(meal), "Homestyle meal eaten");
-    assert_eq!(game.survival().unwrap().nutrition(), expected);
-    assert_eq!(count(&game, Item::Bowl), 2);
-
-    for item in [Item::Strawberry, Item::Carrot] {
-        game.step(
+        .find(|entry| entry.gets(Item::WheatDough))
+        .unwrap();
+    assert_eq!(recipe.transfer_for(CraftingStation::Player), None);
+    assert_eq!(recipe.transfer_for(table_station), None);
+    for item in [Item::FineFlour, Item::WaterCup] {
+        let outcome = game.step(
             Motion::default(),
             &[Action::Control(ControlAction::GiveDirectItem {
                 item,
                 count: 1,
             })],
         );
+        assert_eq!(outcome.outcomes, [Outcome::Control(Ok(item.label()))]);
     }
-    let plate = entries
-        .iter()
-        .find(|rule| rule.gets(Item::FruitPlate))
-        .unwrap();
-    assert!(plate.transfer_for(table_station).is_none());
-    assert!(plate.transfer_for(CraftingStation::Player).is_none());
     aim_top(&mut game);
     apply(
         &mut game,
         kitchen,
-        SlotAction::FillRecipe(plate.transfer_for(kitchen).unwrap()),
+        SlotAction::FillRecipe(recipe.transfer_for(kitchen).unwrap()),
         "",
     );
     apply(
@@ -10496,7 +10413,11 @@ fn t1_kitchen_keeps_two_parts_drawer_and_reserved_meals_through_save() {
         SlotAction::Quick(InventorySlot::Result),
         "Workbench order started",
     );
-    advance(&mut game, 40);
+    advance(&mut game, 20);
+    store.save(&game).unwrap();
+    game = store.load().unwrap().unwrap();
+    assert_eq!(count(&game, Item::WheatDough), 0);
+    advance(&mut game, 85);
     aim_top(&mut game);
     apply(
         &mut game,
@@ -10504,15 +10425,10 @@ fn t1_kitchen_keeps_two_parts_drawer_and_reserved_meals_through_save() {
         SlotAction::Quick(InventorySlot::Result),
         "Workbench output taken",
     );
-    assert_eq!(count(&game, Item::FruitPlate), 1);
-    assert_eq!(count(&game, Item::Bowl), 1);
-    let plate_slot = slot(&game, Item::FruitPlate);
-    action(
-        &mut game,
-        SurvivalAction::Eat(plate_slot),
-        "Fruit and vegetable plate eaten",
-    );
-    assert_eq!(count(&game, Item::Bowl), 2);
+    assert_eq!(count(&game, Item::WheatDough), 1);
+    let progress = game.survival().unwrap().stone_age_progress().unwrap();
+    assert_eq!(progress.first_kitchen_table, Some(anchor));
+    assert_eq!(progress.first_powered_product, None);
 
     aim_top(&mut game);
     action(

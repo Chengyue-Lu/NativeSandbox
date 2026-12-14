@@ -42,6 +42,9 @@ pub(crate) fn limit(item: Item) -> Option<u64> {
         | Item::Fish
         | Item::FishMeat => 2,
         Item::HomestyleMeal
+        | Item::RoastedMeat
+        | Item::MeatSoup
+        | Item::FishSoup
         | Item::Porridge
         | Item::RicePorridge
         | Item::SoyPorridge
@@ -83,7 +86,8 @@ pub(crate) fn limit(item: Item) -> Option<u64> {
         | Item::Cucumber
         | Item::Onion => 4,
         Item::SugaredStrawberries | Item::SaltedPork | Item::PickledCabbage => 6,
-        Item::GrainPotatoFlour
+        Item::DriedFruit
+        | Item::GrainPotatoFlour
         | Item::CookedBeanFlour
         | Item::VegetableMushroomFlour
         | Item::DriedVegetableMushrooms

@@ -142,6 +142,15 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::HomestyleMeal, "homestyle_meal", [147, 122, 63]),
     (Item::DriedVegetables, "dried_vegetables", [142, 113, 45]),
     (Item::Porridge, "sandbox_porridge", [210, 170, 98]),
+    (Item::RoastedMeat, "cooked_beef", [124, 69, 50]),
+    (Item::MeatSoup, "sandbox_meat_soup", [158, 107, 72]),
+    (Item::FishSoup, "sandbox_fish_soup", [158, 132, 91]),
+    (Item::DriedFruit, "sandbox_dried_fruit", [189, 112, 43]),
+    (
+        Item::MixedBeanPrep,
+        "sandbox_mixed_bean_prep",
+        [113, 139, 61],
+    ),
     (Item::RicePorridge, "rice_porridge", [228, 205, 158]),
     (Item::EmergencyRation, "cookie", [200, 142, 73]),
     (Item::Igniter, "flint_and_steel", [130, 135, 143]),
@@ -773,6 +782,7 @@ fn missing_inventory_visuals(pixels: &[u8], large_icons: &LargeIcons) -> Vec<&'s
     Item::ALL
         .iter()
         .copied()
+        .filter(|item| !item.is_retired())
         .filter_map(|item| {
             let stack = Stack::new(item, 1);
             let available = if let Some(layer) = inventory_sprite(stack) {
@@ -1392,7 +1402,7 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                             || inside(4, 10, 11, 13)
                             || inside(11, 14, 5, 10) && !inside(11, 13, 6, 9)
                     }
-                    Item::Porridge | Item::RicePorridge | Item::SoyPorridge | Item::FishStew => {
+                    Item::Porridge | Item::MeatSoup | Item::FishSoup => {
                         inside(2, 14, 6, 9) || inside(3, 13, 9, 11) || inside(5, 11, 11, 13)
                     }
                     Item::Bucket | Item::WaterBucket | Item::LavaBucket => {

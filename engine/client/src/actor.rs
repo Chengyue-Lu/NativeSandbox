@@ -1798,7 +1798,9 @@ mod tests {
         item_faces(&mut empty, Mat4::IDENTITY, held(Item::Bowl), 0.2);
         assert!(empty.len() > 6);
         assert!(empty.iter().all(|face| face.tile == materials::BOWL_WOOD));
-        for meal in engine_core::pot_meal_items() {
+        for meal in engine_core::pot_meal_items()
+            .filter(|item| !matches!(item, Item::FineSalt | Item::ConcentratedFruitPaste))
+        {
             let mut filled = Vec::new();
             item_faces(&mut filled, Mat4::IDENTITY, held(meal), 0.2);
             assert_eq!(filled.len(), empty.len() + 1);

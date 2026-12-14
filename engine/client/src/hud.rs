@@ -230,6 +230,14 @@ fn item_tooltip(
     if contribution.points() > 0.0 {
         facts.push(format!("负重  {} 点", contribution.points()));
     }
+    if let Some(sources) = stack.food_sources() {
+        let ingredients = sources
+            .into_iter()
+            .flatten()
+            .map(|item| crate::catalog_data::chinese_name(item).unwrap_or_else(|| item.label()))
+            .collect::<Vec<_>>();
+        facts.push(format!("用料  {}", ingredients.join("、")));
+    }
     for detail in stack.details() {
         match detail {
             ItemDetail::UseHint(text) => facts.push(text.into()),

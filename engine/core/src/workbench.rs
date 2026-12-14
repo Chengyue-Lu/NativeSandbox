@@ -454,7 +454,7 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::OutputBin | Item::StrawBed | Item::StoneMortar => 120,
         Item::FarmTable => 120, // Duration of an order saved before retirement.
         Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox | Item::AdvancedWorkbench => 80,
-        Item::Seeds | Item::SeedBag | Item::FruitPlate => 40,
+        Item::Seeds | Item::SeedBag => 40,
         Item::CottonBackpack => 120,
         Item::Cup | Item::Bowl => 80,
         Item::WetAdobe | Item::WetBrick | Item::BrickMud => 80,
@@ -464,8 +464,6 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         | Item::GrainPotatoFlour
         | Item::CookedBeanFlour
         | Item::VegetableMushroomFlour => 120,
-        Item::RationDough => 200,
-        Item::CompressedBiscuit => 1200,
         Item::SoySlurry | Item::PotatoSlurry => WET_MILL_TICKS,
         Item::KitchenTable | Item::WheatDough | Item::StrawberryPastryDough => 100,
         Item::WorkshopShelter => 120,
@@ -729,14 +727,9 @@ impl BenchWork {
                 } else if matches!(
                     self.result.item,
                     Item::StrawberryPastryDough
-                        | Item::FruitPlate
                         | Item::GrainPotatoDough
                         | Item::VegetableMushroomMix
-                        | Item::RationDough
-                        | Item::BeanFlatbreadDough
-                        | Item::VegetableCrispDough
                         | Item::JamBread
-                        | Item::JamFreshCheese
                         | Item::RawPorkChop
                         | Item::ChickenPieces
                 ) {
@@ -1430,25 +1423,15 @@ const COTTONSEED_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
     access: BenchAccess::Grid,
 };
 
-const RATION_PRESS_RECIPE: ShapelessRecipe = ShapelessRecipe {
-    ingredients: &[
-        Ingredient::One(Item::BakedRation),
-        Ingredient::One(Item::CottonCloth),
-    ],
-    output: Stack::new(Item::CompressedBiscuit, 1),
-    access: BenchAccess::Grid,
-};
-
 fn press_recipes(filtered: bool) -> &'static [&'static ShapelessRecipe] {
     if filtered {
         &[
             &CANE_PRESS_RECIPE,
             &PEANUT_PRESS_RECIPE,
             &COTTONSEED_PRESS_RECIPE,
-            &RATION_PRESS_RECIPE,
         ]
     } else {
-        &[&CANE_PRESS_RECIPE, &RATION_PRESS_RECIPE]
+        &[&CANE_PRESS_RECIPE]
     }
 }
 
@@ -1495,6 +1478,132 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
     use Ingredient::One;
     use Item::*;
     &[
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::Counted(Lumber, 4),
+                Ingredient::Counted(GrassCord, 2),
+            ],
+            output: Stack::new(KitchenCounter, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::Counted(Lumber, 5),
+                One(GrassCord),
+                Ingredient::Counted(Stick, 2),
+            ],
+            output: Stack::new(KitchenCounterDrawer, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::Counted(Lumber, 6),
+                Ingredient::Counted(Stick, 2),
+            ],
+            output: Stack::new(KitchenCabinet, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[Ingredient::Counted(FiredBrick, 4), One(CeramicPot)],
+            output: Stack::new(KitchenStewStove, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[Ingredient::Counted(FiredBrick, 3), One(RefractoryBrick)],
+            output: Stack::new(KitchenGrillStove, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::Counted(FiredBrick, 4),
+                Ingredient::Counted(RefractoryBrick, 2),
+                One(FiredAdobe),
+            ],
+            output: Stack::new(KitchenOven, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[Ingredient::Counted(Lumber, 2), One(StoneKnife)],
+            output: Stack::new(KitchenPrepBoard, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[One(StrippedLog), One(Stick)],
+            output: Stack::new(KitchenMixingBowl, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[Ingredient::Counted(Lumber, 2), One(Stick)],
+            output: Stack::new(KitchenRollingBoard, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::Counted(Lumber, 2),
+                Ingredient::Counted(Stick, 4),
+                One(GrassCord),
+            ],
+            output: Stack::new(KitchenSteamer, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::Counted(Lumber, 2),
+                Ingredient::Counted(Stick, 2),
+            ],
+            output: Stack::new(KitchenSpiceRack, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[Ingredient::Counted(Lumber, 4), One(GrassCord)],
+            output: Stack::new(KitchenDishRack, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[Ingredient::Counted(Lumber, 2), One(GrassCord)],
+            output: Stack::new(KitchenToolRack, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[One(KitchenDishRack), One(KitchenToolRack)],
+            output: Stack::new(KitchenCombinedRack, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[One(CeramicJar), Ingredient::Counted(Lumber, 2)],
+            output: Stack::new(KitchenFermenter, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::Counted(Lumber, 8),
+                Ingredient::Counted(GrassCord, 2),
+                One(WoodSlab),
+            ],
+            output: Stack::new(KitchenBrewery, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::Counted(Lumber, 3),
+                Ingredient::Counted(Stick, 4),
+            ],
+            output: Stack::new(KitchenAgingRack, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[Ingredient::Counted(Lumber, 3), One(FilterCloth)],
+            output: Stack::new(KitchenTofuPress, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::Counted(Lumber, 4),
+                Ingredient::Counted(Stick, 4),
+            ],
+            output: Stack::new(KitchenDiningTable, 1),
+            access: BenchAccess::Advanced,
+        },
         ShapelessRecipe {
             ingredients: &[One(Pork), One(StoneKnife)],
             output: Stack::new(RawPorkChop, 1),
@@ -1835,30 +1944,10 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
 };
 
 const COOKING_OIL: Ingredient = Ingredient::Any(&[Item::PeanutOil, Item::RenderedAnimalOil]);
-const STAPLES: Ingredient = Ingredient::Any(&[Item::BakedPotato, Item::Flatbread]);
-const GARDEN: Ingredient = Ingredient::Any(&[
-    Item::Carrot,
-    Item::Cabbage,
-    Item::Cucumber,
-    Item::Tomato,
-    Item::Apple,
-]);
-const COOKED_PROTEIN: Ingredient = Ingredient::Any(&[
-    Item::RoastedEgg,
-    Item::RoastedMutton,
-    Item::CookedBeef,
-    Item::CookedPork,
-    Item::CookedChicken,
-    Item::RoastedFishFillet,
-]);
 const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
     ShapelessRecipe {
-        ingredients: &[
-            Ingredient::One(Item::Bowl),
-            Ingredient::Any(&[Item::Strawberry, Item::Apple, Item::Watermelon]),
-            Ingredient::Any(&[Item::Carrot, Item::Cucumber, Item::Tomato, Item::Cabbage]),
-        ],
-        output: Stack::new(Item::FruitPlate, 1),
+        ingredients: &[Ingredient::One(Item::Soybean), Ingredient::One(Item::Bean)],
+        output: Stack::new(Item::MixedBeanPrep, 1),
         access: BenchAccess::Grid,
     },
     ShapelessRecipe {
@@ -1877,19 +1966,9 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
         access: BenchAccess::Grid,
     },
     ShapelessRecipe {
-        ingredients: &[Ingredient::One(Item::Bowl), STAPLES, GARDEN, COOKED_PROTEIN],
-        output: Stack::new(Item::HomestyleMeal, 1),
-        access: BenchAccess::Grid,
-    },
-    ShapelessRecipe {
-        ingredients: &[Ingredient::One(Item::SoyPorridge), STAPLES, GARDEN],
-        output: Stack::new(Item::HomestyleMeal, 1),
-        access: BenchAccess::Grid,
-    },
-    ShapelessRecipe {
         ingredients: &[
             Ingredient::One(Item::FineFlour),
-            Ingredient::One(Item::RicePorridge),
+            Ingredient::One(Item::CookedRice),
             Ingredient::One(Item::BakedPotato),
         ],
         output: Stack::new(Item::GrainPotatoDough, 1),
@@ -1909,67 +1988,10 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
     },
     ShapelessRecipe {
         ingredients: &[
-            Ingredient::One(Item::GrainPotatoFlour),
-            Ingredient::One(Item::CookedBeanFlour),
-            Ingredient::One(Item::VegetableMushroomFlour),
-            Ingredient::One(Item::ConcentratedFruitPaste),
-            Ingredient::One(Item::PeanutOil),
-            Ingredient::One(Item::BoiledWaterCup),
-        ],
-        output: Stack::new(Item::RationDough, 1),
-        access: BenchAccess::Grid,
-    },
-    ShapelessRecipe {
-        ingredients: &[
-            Ingredient::One(Item::GrainPotatoFlour),
-            Ingredient::One(Item::BoiledWaterCup),
-            Ingredient::One(Item::Bowl),
-        ],
-        output: Stack::new(Item::GrainPotatoMash, 1),
-        access: BenchAccess::Grid,
-    },
-    ShapelessRecipe {
-        ingredients: &[
-            Ingredient::One(Item::CookedBeanFlour),
-            Ingredient::One(Item::RawSugar),
-            Ingredient::One(Item::BoiledWaterCup),
-            Ingredient::One(Item::Bowl),
-        ],
-        output: Stack::new(Item::SweetBeanMash, 1),
-        access: BenchAccess::Grid,
-    },
-    ShapelessRecipe {
-        ingredients: &[
-            Ingredient::One(Item::WheatDough),
-            Ingredient::One(Item::CookedBeanFlour),
-            Ingredient::One(Item::PeanutOil),
-        ],
-        output: Stack::new(Item::BeanFlatbreadDough, 1),
-        access: BenchAccess::Grid,
-    },
-    ShapelessRecipe {
-        ingredients: &[
-            Ingredient::One(Item::WheatDough),
-            Ingredient::One(Item::VegetableMushroomFlour),
-            Ingredient::One(Item::PeanutOil),
-        ],
-        output: Stack::new(Item::VegetableCrispDough, 1),
-        access: BenchAccess::Grid,
-    },
-    ShapelessRecipe {
-        ingredients: &[
             Ingredient::One(Item::Bread),
             Ingredient::One(Item::ConcentratedFruitPaste),
         ],
         output: Stack::new(Item::JamBread, 1),
-        access: BenchAccess::Grid,
-    },
-    ShapelessRecipe {
-        ingredients: &[
-            Ingredient::One(Item::FreshCheese),
-            Ingredient::One(Item::ConcentratedFruitPaste),
-        ],
-        output: Stack::new(Item::JamFreshCheese, 1),
         access: BenchAccess::Grid,
     },
 ];
@@ -2404,12 +2426,6 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 "压棉籽油",
                 "先安装滤布，再把同品系的棉籽叠在一格，空杯放另一格。给陶油灯添油时收回空杯。",
             ),
-            (
-                &RATION_PRESS_RECIPE,
-                Item::WoodenPress,
-                "压制封包压缩饼干",
-                "把烘好的待压饼坯与棉布分别放进两格，压实封包。已装滤布可以留在木榨。",
-            ),
         ] {
             let mut cells = [None; 9];
             for (cell, ingredient) in cells.iter_mut().zip(rule.ingredients) {
@@ -2552,19 +2568,13 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 cells[i / 2 * 3 + i % 2] = Some(ingredient);
             }
             let title = match rule.output.item {
-                Item::FruitPlate => "拌果蔬拼盘",
                 Item::WheatDough => "揉小麦面团",
                 Item::StrawberryPastryDough => "做草莓点心坯",
                 Item::GrainPotatoDough => "调谷薯薄饼坯",
                 Item::VegetableMushroomMix => "切配蔬菌拼料",
-                Item::RationDough => "调口粮饼坯",
-                Item::GrainPotatoMash => "冲谷薯糊",
-                Item::SweetBeanMash => "冲甜豆糊",
-                Item::BeanFlatbreadDough => "调豆香饼坯",
-                Item::VegetableCrispDough => "调蔬香薄脆坯",
                 Item::JamBread => "给面包抹果膏",
-                Item::JamFreshCheese => "果膏拌鲜奶酪",
-                _ => "做家常饭",
+                Item::MixedBeanPrep => "配双豆烘料",
+                _ => rule.output.item.label(),
             };
             let mut entry = guide::grid_entry(
                 title,
@@ -2578,19 +2588,13 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             );
             entry.method = guide::Method::Processing;
             entry.note = match rule.output.item {
-                Item::FruitPlate => "吃完返还碗。",
                 Item::WheatDough => "空杯留在原格。小麦面团可放进砖烤炉烘烤。",
                 Item::StrawberryPastryDough => "空杯留在原格。草莓点心坯可放进砖烤炉烘烤。",
-                Item::GrainPotatoDough => "米粥碗留在原格，薄饼坯送砖炉。",
+                Item::GrainPotatoDough => "白饭碗留在原格，薄饼坯送砖炉。",
                 Item::VegetableMushroomMix => "六种蔬菌一次切配，拼料可烘干。",
-                Item::RationDough => "油杯和水杯留在各自原格，饼坯送砖炉慢烘。",
-                Item::GrainPotatoMash => "空杯留在原格，吃完返还木碗。",
-                Item::SweetBeanMash => "空杯留在原格，吃完返还木碗。",
-                Item::BeanFlatbreadDough => "空杯留在原格，饼坯送砖炉烘烤。",
-                Item::VegetableCrispDough => "空杯留在原格，饼坯送砖炉烘烤。",
                 Item::JamBread => "",
-                Item::JamFreshCheese => "",
-                _ => "豆麦粥可以连碗入菜。四项营养分别由各份食材相加。吃完返还碗。",
+                Item::MixedBeanPrep => "大豆和菜豆拌匀，直接送进砖炉烘烤。",
+                _ => "",
             };
             if recipe_byproduct(rule.output) != Some(Item::Cup) {
                 for container in [Item::Cup, Item::Bowl] {
@@ -3793,10 +3797,7 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
 fn returned_container(output: Item, input: Item) -> Option<Item> {
     use Item::*;
     match (output, input) {
-        (GrainPotatoDough, RicePorridge) => Some(Bowl),
-        (RationDough, PeanutOil | BoiledWaterCup)
-        | (BeanFlatbreadDough | VegetableCrispDough, PeanutOil)
-        | (GrainPotatoMash | SweetBeanMash, BoiledWaterCup) => Some(Cup),
+        (GrainPotatoDough, CookedRice) => Some(Bowl),
         (StrawberryPastryDough, oil) if COOKING_OIL.matches(oil) => Some(Cup),
         (dish, water)
             if recipe_byproduct(Stack::new(dish, 1)) == Some(Cup)
@@ -3965,21 +3966,19 @@ mod tests {
     }
 
     #[test]
-    fn kitchen_side_dish_changes_one_portion_even_with_multiple_inputs() {
+    fn kitchen_blends_two_different_beans_before_baking() {
         let mut craft = CraftingInventory::default();
         craft.begin_stone_age();
         let kitchen = CraftingStation::Kitchen(BlockPosition([1, 1, 1]));
-        craft.grid[0] = Some(Stack::new(Item::BakedPotato, 2));
-        craft.grid[1] = Some(Stack::new(Item::SoyPorridge, 2));
-        craft.grid[3] = Some(Stack::new(Item::Carrot, 2));
-        let carrot = craft.result(kitchen).unwrap();
-        assert_eq!(carrot.meal().unwrap().nutrients, [6, 4, 8, 6]);
-        craft.grid[3] = Some(Stack::new(Item::Tomato, 2));
-        let tomato = craft.result(kitchen).unwrap();
-        assert_eq!(tomato.meal().unwrap().nutrients, [6, 4, 7, 5]);
-        assert!(!tomato.can_merge(carrot));
-        craft.grid.swap(0, 1);
-        assert_eq!(craft.result(kitchen), Some(tomato));
+        craft.grid[0] = Some(Stack::new(Item::Soybean, 2));
+        craft.grid[1] = Some(Stack::new(Item::Bean, 2));
+        assert_eq!(
+            craft.result(kitchen),
+            Some(Stack::new(Item::MixedBeanPrep, 1))
+        );
+        assert_eq!(craft.result(CraftingStation::Player), None);
+        craft.grid[1] = Some(Stack::new(Item::Soybean, 2));
+        assert_eq!(craft.result(kitchen), None);
     }
 
     #[test]

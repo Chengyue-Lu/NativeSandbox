@@ -376,7 +376,10 @@ pub const CORNER_SHELTER_POST: BlockState = BUTCHER_RACK_LAST + 1;
 pub const CORNER_SHELTER_ROOF: BlockState = CORNER_SHELTER_POST + 8;
 pub const CORNER_SHELTER_LAST: BlockState = CORNER_SHELTER_ROOF + 15;
 pub const SALTY_SAND: BlockState = CORNER_SHELTER_LAST + 1;
-const _: () = assert!(LAST_BLOCK == SALTY_SAND);
+pub const CHEF_FIXTURE_FIRST: BlockState = SALTY_SAND + 1;
+const _: () = assert!(
+    LAST_BLOCK == CHEF_FIXTURE_FIRST + crate::kitchen::Fixture::ALL.len() as BlockState * 4 - 1
+);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -1276,6 +1279,82 @@ const NAMES: &[&str] = &[
     "sandbox:shelter_corner_roof_14",
     "sandbox:shelter_corner_roof_15",
     "sandbox:salty_sand",
+    "sandbox:kitchen_counter",
+    "sandbox:kitchen_counter_east",
+    "sandbox:kitchen_counter_south",
+    "sandbox:kitchen_counter_west",
+    "sandbox:kitchen_counter_drawer",
+    "sandbox:kitchen_counter_drawer_east",
+    "sandbox:kitchen_counter_drawer_south",
+    "sandbox:kitchen_counter_drawer_west",
+    "sandbox:kitchen_cabinet",
+    "sandbox:kitchen_cabinet_east",
+    "sandbox:kitchen_cabinet_south",
+    "sandbox:kitchen_cabinet_west",
+    "sandbox:kitchen_stew_stove",
+    "sandbox:kitchen_stew_stove_east",
+    "sandbox:kitchen_stew_stove_south",
+    "sandbox:kitchen_stew_stove_west",
+    "sandbox:kitchen_grill_stove",
+    "sandbox:kitchen_grill_stove_east",
+    "sandbox:kitchen_grill_stove_south",
+    "sandbox:kitchen_grill_stove_west",
+    "sandbox:kitchen_oven",
+    "sandbox:kitchen_oven_east",
+    "sandbox:kitchen_oven_south",
+    "sandbox:kitchen_oven_west",
+    "sandbox:kitchen_prep_board",
+    "sandbox:kitchen_prep_board_east",
+    "sandbox:kitchen_prep_board_south",
+    "sandbox:kitchen_prep_board_west",
+    "sandbox:kitchen_mixing_bowl",
+    "sandbox:kitchen_mixing_bowl_east",
+    "sandbox:kitchen_mixing_bowl_south",
+    "sandbox:kitchen_mixing_bowl_west",
+    "sandbox:kitchen_rolling_board",
+    "sandbox:kitchen_rolling_board_east",
+    "sandbox:kitchen_rolling_board_south",
+    "sandbox:kitchen_rolling_board_west",
+    "sandbox:kitchen_steamer",
+    "sandbox:kitchen_steamer_east",
+    "sandbox:kitchen_steamer_south",
+    "sandbox:kitchen_steamer_west",
+    "sandbox:kitchen_spice_rack",
+    "sandbox:kitchen_spice_rack_east",
+    "sandbox:kitchen_spice_rack_south",
+    "sandbox:kitchen_spice_rack_west",
+    "sandbox:kitchen_dish_rack",
+    "sandbox:kitchen_dish_rack_east",
+    "sandbox:kitchen_dish_rack_south",
+    "sandbox:kitchen_dish_rack_west",
+    "sandbox:kitchen_tool_rack",
+    "sandbox:kitchen_tool_rack_east",
+    "sandbox:kitchen_tool_rack_south",
+    "sandbox:kitchen_tool_rack_west",
+    "sandbox:kitchen_combined_rack",
+    "sandbox:kitchen_combined_rack_east",
+    "sandbox:kitchen_combined_rack_south",
+    "sandbox:kitchen_combined_rack_west",
+    "sandbox:kitchen_fermenter",
+    "sandbox:kitchen_fermenter_east",
+    "sandbox:kitchen_fermenter_south",
+    "sandbox:kitchen_fermenter_west",
+    "sandbox:kitchen_brewery",
+    "sandbox:kitchen_brewery_east",
+    "sandbox:kitchen_brewery_south",
+    "sandbox:kitchen_brewery_west",
+    "sandbox:kitchen_aging_rack",
+    "sandbox:kitchen_aging_rack_east",
+    "sandbox:kitchen_aging_rack_south",
+    "sandbox:kitchen_aging_rack_west",
+    "sandbox:kitchen_tofu_press",
+    "sandbox:kitchen_tofu_press_east",
+    "sandbox:kitchen_tofu_press_south",
+    "sandbox:kitchen_tofu_press_west",
+    "sandbox:kitchen_dining_table",
+    "sandbox:kitchen_dining_table_east",
+    "sandbox:kitchen_dining_table_south",
+    "sandbox:kitchen_dining_table_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1379,6 +1458,7 @@ pub fn is_solid(state: BlockState) -> bool {
         && (!is_campfire(state) || is_stone_stove(state))
         && state != CERAMIC_JAR
         && !is_cutting_board(state)
+        && !crate::kitchen::Fixture::decode(state).is_some_and(|(kind, _)| kind.requires_top())
         && carcass_item(state).is_none()
         && !is_butcher_rack(state)
         && livestock_fixture(state).is_none()
@@ -1513,6 +1593,9 @@ pub const fn straw_bed(state: BlockState) -> Option<(u32, bool)> {
 }
 
 pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f32; 3]; 2] {
+    if let Some((fixture, _)) = crate::kitchen::Fixture::decode(state) {
+        return [[0.0; 3], [1.0, fixture.height(), 1.0]];
+    }
     if let Some(stage) = crop_stage {
         if matches!(
             state,
@@ -2151,11 +2234,70 @@ items! {
     ChickenPieces => ("sandbox:chicken_pieces", Material),
     RoastedPorkChop => ("sandbox:roasted_pork_chop", Food),
     RoastedChickenPieces => ("sandbox:roasted_chicken_pieces", Food),
+    RoastedMeat => ("sandbox:roasted_meat", Food),
+    MeatSoup => ("sandbox:meat_soup", Food),
+    FishSoup => ("sandbox:fish_soup", Food),
+    DriedFruit => ("sandbox:dried_fruit", Food),
+    MixedBeanPrep => ("sandbox:mixed_bean_prep", Material),
+    KitchenCounter => ("sandbox:kitchen_counter", Workstation),
+    KitchenCounterDrawer => ("sandbox:kitchen_counter_drawer", Workstation),
+    KitchenCabinet => ("sandbox:kitchen_cabinet", Workstation),
+    KitchenStewStove => ("sandbox:kitchen_stew_stove", Workstation),
+    KitchenGrillStove => ("sandbox:kitchen_grill_stove", Workstation),
+    KitchenOven => ("sandbox:kitchen_oven", Workstation),
+    KitchenPrepBoard => ("sandbox:kitchen_prep_board", Workstation),
+    KitchenMixingBowl => ("sandbox:kitchen_mixing_bowl", Workstation),
+    KitchenRollingBoard => ("sandbox:kitchen_rolling_board", Workstation),
+    KitchenSteamer => ("sandbox:kitchen_steamer", Workstation),
+    KitchenSpiceRack => ("sandbox:kitchen_spice_rack", Workstation),
+    KitchenDishRack => ("sandbox:kitchen_dish_rack", Workstation),
+    KitchenToolRack => ("sandbox:kitchen_tool_rack", Workstation),
+    KitchenCombinedRack => ("sandbox:kitchen_combined_rack", Workstation),
+    KitchenFermenter => ("sandbox:kitchen_fermenter", Workstation),
+    KitchenBrewery => ("sandbox:kitchen_brewery", Workstation),
+    KitchenAgingRack => ("sandbox:kitchen_aging_rack", Workstation),
+    KitchenTofuPress => ("sandbox:kitchen_tofu_press", Workstation),
+    KitchenDiningTable => ("sandbox:kitchen_dining_table", Workstation),
 }
 
 impl Item {
     pub const fn is_retired(self) -> bool {
-        matches!(self, Self::FarmTable | Self::StoneMortar | Self::Shears)
+        matches!(
+            self,
+            Self::FarmTable
+                | Self::StoneMortar
+                | Self::Shears
+                | Self::RicePorridge
+                | Self::SoyPorridge
+                | Self::BoiledMixedBeans
+                | Self::HomestyleMeal
+                | Self::FruitPlate
+                | Self::GrainPotatoMash
+                | Self::SweetBeanMash
+                | Self::VegetableMushroomSoup
+                | Self::BeanFlatbread
+                | Self::VegetableCrisp
+                | Self::JamFreshCheese
+                | Self::BeanFlatbreadDough
+                | Self::VegetableCrispDough
+                | Self::RationDough
+                | Self::BakedRation
+                | Self::RoastedMutton
+                | Self::RoastedBoneInMutton
+                | Self::CookedBeef
+                | Self::RoastedBeefSteak
+                | Self::CookedPork
+                | Self::CookedChicken
+                | Self::RoastedPorkChop
+                | Self::RoastedChickenPieces
+                | Self::RoastedFishFillet
+                | Self::BeefSoup
+                | Self::MuttonSoup
+                | Self::PorkSoup
+                | Self::ChickenSoup
+                | Self::FishStew
+                | Self::FishVegetableSoup
+        )
     }
 
     pub(crate) fn is_mining_tool(self) -> bool {
@@ -2170,15 +2312,7 @@ impl Item {
         )
     }
     pub fn is_sipped_from_bowl(self) -> bool {
-        matches!(
-            self,
-            Self::Porridge
-                | Self::SoyPorridge
-                | Self::RicePorridge
-                | Self::FishStew
-                | Self::VegetableMushroomSoup
-                | Self::FishVegetableSoup
-        )
+        matches!(self, Self::Porridge | Self::MeatSoup | Self::FishSoup)
     }
 
     pub fn is_food(self) -> bool {
@@ -2226,7 +2360,31 @@ impl Item {
             Self::Actuator => "Actuator",
             Self::Cup => "Cup",
             Self::WaterCup => "Cup of raw water",
-            Self::Porridge => "Porridge",
+            Self::Porridge => "Wheat porridge",
+            Self::RoastedMeat => "Roasted meat",
+            Self::MeatSoup => "Meat soup",
+            Self::FishSoup => "Fish soup",
+            Self::DriedFruit => "Dried fruit",
+            Self::MixedBeanPrep => "Mixed beans for baking",
+            Self::KitchenCounter => "Kitchen counter",
+            Self::KitchenCounterDrawer => "Kitchen counter with drawer",
+            Self::KitchenCabinet => "Kitchen cabinet",
+            Self::KitchenStewStove => "Stewing stove",
+            Self::KitchenGrillStove => "Kitchen grill",
+            Self::KitchenOven => "Kitchen oven",
+            Self::KitchenPrepBoard => "Kitchen preparation board",
+            Self::KitchenMixingBowl => "Mixing bowl",
+            Self::KitchenRollingBoard => "Rolling board",
+            Self::KitchenSteamer => "Steamer basket",
+            Self::KitchenSpiceRack => "Spice rack",
+            Self::KitchenDishRack => "Dish rack",
+            Self::KitchenToolRack => "Utensil rack",
+            Self::KitchenCombinedRack => "Kitchen shelving unit",
+            Self::KitchenFermenter => "Fermentation crock",
+            Self::KitchenBrewery => "Brewing vat",
+            Self::KitchenAgingRack => "Aging rack",
+            Self::KitchenTofuPress => "Tofu press",
+            Self::KitchenDiningTable => "Dining table",
             Self::Hopper => "Hopper",
             Self::LavaBucket => "Lava bucket",
             Self::Cobblestone => "Cobblestone",
@@ -2569,7 +2727,10 @@ impl Item {
         }
     }
 
-    pub fn block(self) -> Option<BlockState> {
+    pub const fn block(self) -> Option<BlockState> {
+        if let Some(state) = crate::kitchen::Fixture::item_state(self) {
+            return Some(state);
+        }
         match self {
             Self::Stone => Some(STONE),
             Self::Dirt => Some(DIRT),
@@ -3180,6 +3341,8 @@ pub struct ItemAttributes {
     food_batch: Option<crate::food_freshness::BatchSlice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     meal_nutrients: Option<[u8; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    food_sources: Option<[Option<Item>; 2]>,
     #[serde(default, skip_serializing_if = "is_zero")]
     lamp_oil: u16,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -3386,6 +3549,7 @@ impl Stack {
                 mold: None,
                 food_batch: None,
                 meal_nutrients: None,
+                food_sources: None,
                 lamp_oil: 0,
                 mother_liquid: 0,
             },
@@ -3408,8 +3572,21 @@ impl Stack {
         self
     }
 
+    pub fn food_sources(self) -> Option<[Option<Item>; 2]> {
+        self.attributes.food_sources
+    }
+
+    pub(crate) fn with_food_sources(mut self, mut sources: [Option<Item>; 2]) -> Self {
+        if sources.iter().any(Option::is_some) && crate::nutrition::records_sources(self.item) {
+            sources.sort_unstable_by_key(|&source| source.map(Item::id));
+            self.attributes.food_sources = Some(sources);
+        }
+        self
+    }
+
     pub(crate) fn meal(self) -> Option<crate::nutrition::Meal> {
-        let mut serving = crate::nutrition::profile(self.consumed_item())?;
+        let mut serving =
+            crate::nutrition::prepared_profile(self.consumed_item(), self.food_sources())?;
         if let Some(nutrients) = self.attributes.meal_nutrients {
             serving.nutrients = nutrients;
         }
@@ -3587,6 +3764,7 @@ impl Stack {
 
     pub fn can_merge(self, other: Self) -> bool {
         self.item == other.item
+            && self.attributes.food_sources == other.attributes.food_sources
             && self.attributes.meal_nutrients == other.attributes.meal_nutrients
             && self.attributes.damage == other.attributes.damage
             && self.wood_species() == other.wood_species()
@@ -3630,6 +3808,11 @@ impl Stack {
                     && self.mother_liquid()
                         <= crate::farmstead::mixing::VAT_CAPACITY
                             * crate::farmstead::mixing::LIQUID_UNIT)
+            && self.attributes.food_sources.is_none_or(|sources| {
+                crate::nutrition::records_sources(self.item)
+                    && sources[0].map(Item::id) <= sources[1].map(Item::id)
+                    && sources[1].is_some()
+            })
             && self.attributes.meal_nutrients.is_none_or(|values| {
                 self.item == Item::HomestyleMeal && values.into_iter().all(|n| n <= 20)
             })
@@ -4126,7 +4309,7 @@ static RECIPES: [Recipe; 19] = [
             Stack::new(Item::Wheat, 1),
             Stack::new(Item::WaterCup, 1),
         ],
-        result: Stack::new(Item::SoyPorridge, 1),
+        result: Stack::new(Item::Porridge, 1),
         remainders: &[Stack::new(Item::Cup, 1)],
     },
     Recipe {
@@ -4135,7 +4318,7 @@ static RECIPES: [Recipe; 19] = [
             Stack::new(Item::Cabbage, 1),
             Stack::new(Item::WaterCup, 1),
         ],
-        result: Stack::new(Item::FishStew, 1),
+        result: Stack::new(Item::FishSoup, 1),
         remainders: &[Stack::new(Item::Cup, 1)],
     },
     Recipe {
@@ -4145,7 +4328,7 @@ static RECIPES: [Recipe; 19] = [
     },
     Recipe {
         ingredients: &[Stack::new(Item::Rice, 1), Stack::new(Item::WaterCup, 1)],
-        result: Stack::new(Item::RicePorridge, 1),
+        result: Stack::new(Item::CookedRice, 1),
         remainders: &[Stack::new(Item::Cup, 1)],
     },
 ];

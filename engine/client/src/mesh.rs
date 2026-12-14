@@ -116,6 +116,7 @@ impl Voxel for Cell {
                     || content::straw_bed(state).is_some()
                     || content::is_campfire(state)
                     || engine_core::kitchen::is_kitchen(state)
+                    || engine_core::kitchen::Fixture::decode(state).is_some()
                     || charcoal_geometry_present(state)
                     || state == content::CERAMIC_JAR
                     || crop_stage_for_block(state).is_some() =>
@@ -1907,6 +1908,7 @@ fn add_special_geometry(
                         || content::straw_bed(block).is_some()
                         || content::is_campfire(block)
                         || engine_core::kitchen::is_kitchen(block)
+                        || engine_core::kitchen::Fixture::decode(block).is_some()
                         || content::kiln_core(block).is_some()
                         || content::brick_charcoal_pit(block).is_some()
                         || content::large_kiln_core(block).is_some()
@@ -2355,6 +2357,29 @@ fn add_special_geometry(
                                     },
                                 });
                             }
+                        }
+                        block if engine_core::kitchen::Fixture::decode(block).is_some() => {
+                            let (kind, facing) =
+                                engine_core::kitchen::Fixture::decode(block).unwrap();
+                            let canonical = kind.state(engine_core::HorizontalFacing::North);
+                            let layer = crate::materials::face_layer(canonical, 0);
+                            let model = bound_model_or_box(
+                                canonical,
+                                layer,
+                                [0.0; 3],
+                                [1.0, kind.height(), 1.0],
+                            );
+                            vertices.extend(model.into_iter().map(|mut vertex| {
+                                let [x, y, z] = vertex.position;
+                                let [x, y, z] = match facing {
+                                    engine_core::HorizontalFacing::North => [x, y, z],
+                                    engine_core::HorizontalFacing::East => [1.0 - z, y, x],
+                                    engine_core::HorizontalFacing::South => [1.0 - x, y, 1.0 - z],
+                                    engine_core::HorizontalFacing::West => [z, y, 1.0 - x],
+                                };
+                                vertex.position = [base[0] + x, base[1] + y, base[2] + z];
+                                vertex
+                            }));
                         }
                         block if content::is_clay_blank(block) || block == content::CERAMIC_JAR => {
                             clay_blank(vertices, base, block)
@@ -6000,17 +6025,17 @@ mod tests {
     #[test]
     fn camp_pot_draws_clear_water_and_ready_meals_even_after_consuming_water() {
         let water = surface_layer(FluidKind::Water.source(), [0, 1, 0], false);
-        let stew = crate::materials::meal_surface_layer(content::Item::FishStew).unwrap();
+        let stew = crate::materials::meal_surface_layer(content::Item::FishSoup).unwrap();
         for (state, meal, expected) in [
             (content::CAMPFIRE_POT_ONE, None, Some(water)),
             (
                 content::CAMPFIRE_POT_ONE_LIT,
-                Some(content::Item::FishStew),
+                Some(content::Item::FishSoup),
                 Some(stew),
             ),
             (
                 content::CAMPFIRE_POT,
-                Some(content::Item::FishStew),
+                Some(content::Item::FishSoup),
                 Some(stew),
             ),
             (content::CAMPFIRE_POT, None, None),

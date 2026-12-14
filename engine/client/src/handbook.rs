@@ -1131,7 +1131,7 @@ fn item_links(task: Task) -> &'static [Item] {
         Meal => &[
             Item::CookingRack,
             Item::CeramicPot,
-            Item::RoastedFishFillet,
+            Item::RoastedFish,
             Item::Porridge,
             Item::FishStew,
         ],
@@ -1190,7 +1190,7 @@ fn item_links(task: Task) -> &'static [Item] {
             Item::Wheat,
             Item::Porridge,
             Item::RicePorridge,
-            Item::SoyPorridge,
+            Item::Porridge,
             Item::FishStew,
         ],
         Charcoal => &[Item::Log, Item::DryGrass, Item::FireDrill, Item::Charcoal],
@@ -1491,11 +1491,11 @@ fn intro(
             ),
             (
                 "食物怎么搭配",
-                "主食搭配豆麦粥或花生，补蛋白质、脂肪和微量元素，果蔬补维生素。鱼、肉、蛋奶也能补蛋白质。家常饭补 10 饱食、10 饱和，四项营养随食材变化。",
+                "主食搭配加豆麦粥或花生，补蛋白质、脂肪和微量元素，果蔬补维生素。鱼、肉、蛋奶也能补蛋白质。加豆麦粥和多种食材组成的料理会按用料提供营养。",
             ),
             (
                 "偏食",
-                "面包、麦饼和纯麦粥算同类。连续吃同类，从第四份起饱和度补充减半，饱食和四项营养照常。换类或吃跨类配餐就能解除。喝水不计餐次，家常饭可连续吃。",
+                "面包、麦饼和纯麦粥算同类。连续吃同类，从第四份起饱和度补充减半，饱食和四项营养照常。换类或吃跨类配餐就能解除。喝水不计餐次，",
             ),
             ("", ""),
         ],

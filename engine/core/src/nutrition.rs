@@ -201,6 +201,55 @@ const fn meal(
     }
 }
 
+pub(crate) const fn records_sources(item: Item) -> bool {
+    matches!(
+        item,
+        Item::Porridge
+            | Item::RoastedMeat
+            | Item::RoastedFish
+            | Item::MeatSoup
+            | Item::FishSoup
+            | Item::DriedFruit
+    )
+}
+
+pub(crate) fn prepared_profile(item: Item, sources: Option<[Option<Item>; 2]>) -> Option<Meal> {
+    let mut base = profile(item)?;
+    let Some(sources) = sources else {
+        return Some(base);
+    };
+    let has = |ingredient| sources.contains(&Some(ingredient));
+    match item {
+        Item::Porridge if has(Item::Soybean) || has(Item::SoySlurry) || has(Item::Bean) => {
+            let nutrients = if has(Item::Bean) {
+                [5, 1, 2, 4]
+            } else {
+                [5, 4, 1, 4]
+            };
+            base = meal(FoodGroup::Mixed, 6, 7, nutrients, 3, "吃了加豆麦粥");
+        }
+        Item::RoastedFish if has(Item::Fish) => {
+            base.food *= 2;
+            base.saturation *= 2;
+            base.nutrients = base.nutrients.map(|n| n * 2);
+            base.water *= 2;
+        }
+        Item::RoastedMeat | Item::MeatSoup => {
+            if let Some(raw) = sources.into_iter().flatten().find_map(profile) {
+                base.nutrients = raw.nutrients;
+                base.nutrients[0] = (base.nutrients[0] + 1).min(20);
+            }
+        }
+        Item::FishSoup if has(Item::Cabbage) || has(Item::DriedVegetableMushrooms) => {
+            base.group = FoodGroup::Mixed;
+            base.nutrients[2] = 4;
+        }
+        Item::DriedFruit if has(Item::Strawberry) => base.nutrients[2] = 5,
+        _ => {}
+    }
+    Some(base)
+}
+
 pub(crate) fn profile(item: Item) -> Option<Meal> {
     use FoodGroup::*;
     Some(match item {
@@ -237,7 +286,11 @@ pub(crate) fn profile(item: Item) -> Option<Meal> {
         Item::WaterCup => meal(Water, 0, 0, [0; 4], 8, "Water drunk"),
         Item::BoiledWaterCup => meal(Water, 0, 0, [0; 4], 8, "Boiled water drunk"),
         Item::BakedPotato => meal(Staples, 4, 4, [1, 0, 2, 1], 1, "Baked potato eaten"),
-        Item::RoastedFish => meal(Animal, 4, 5, [6, 2, 0, 3], 1, "Roasted fish eaten"),
+        Item::RoastedFish => meal(Animal, 2, 3, [3, 1, 0, 2], 1, "吃了烤鱼"),
+        Item::RoastedMeat => meal(Animal, 5, 6, [6, 3, 0, 3], 0, "吃了烤肉"),
+        Item::MeatSoup => meal(Animal, 6, 6, [6, 3, 0, 3], 5, "喝了肉汤"),
+        Item::FishSoup => meal(Animal, 6, 7, [6, 2, 0, 4], 4, "喝了鱼汤"),
+        Item::DriedFruit => meal(Produce, 3, 3, [0, 0, 4, 2], 0, "吃了果干"),
         Item::RoastedFishFillet => meal(Animal, 3, 4, [4, 1, 0, 2], 1, "Roasted fish fillet eaten"),
         Item::RoastedEgg => meal(Animal, 4, 5, [4, 3, 2, 2], 0, "Roasted egg eaten"),
         Item::RoastedMutton | Item::RoastedBoneInMutton => {
