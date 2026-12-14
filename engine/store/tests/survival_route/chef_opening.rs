@@ -158,10 +158,19 @@ fn collect(game: &mut Game, at: BlockPosition, item: impl Fn(content::Stack) -> 
 }
 
 fn craft(game: &mut Game, station: CraftingStation, item: Item) {
+    craft_matching(game, station, item, |_| true);
+}
+
+fn craft_matching(
+    game: &mut Game,
+    station: CraftingStation,
+    item: Item,
+    matches: impl Fn(&guide::Entry) -> bool,
+) {
     let previous = count(game, item);
     let rule = guide::entries(true, None)
         .into_iter()
-        .find(|entry| entry.gets(item) && entry.transfer_for(station).is_some())
+        .find(|entry| entry.gets(item) && entry.transfer_for(station).is_some() && matches(entry))
         .unwrap_or_else(|| panic!("missing {item:?} recipe at {station:?}"));
     let command = |action| SurvivalAction::Inventory { station, action };
     let fill = command(SlotAction::FillRecipe(rule.transfer_for(station).unwrap()));

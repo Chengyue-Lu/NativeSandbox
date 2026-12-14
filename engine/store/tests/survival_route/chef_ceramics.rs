@@ -287,6 +287,21 @@ fn charcoal(
 }
 
 fn load_charcoal_pit(game: &mut Game, pit: BlockPosition, timber: &[(BlockPosition, BlockState)]) {
+    load_charcoal_pit_with(game, pit, timber, |game| {
+        let player = game.survival().unwrap();
+        if player.hydration() <= 10 || player.food() <= 10.0 {
+            let food = slot(game, Item::CompressedBiscuit);
+            action(game, SurvivalAction::Eat(food), "Compressed biscuit eaten");
+        }
+    });
+}
+
+fn load_charcoal_pit_with(
+    game: &mut Game,
+    pit: BlockPosition,
+    timber: &[(BlockPosition, BlockState)],
+    mut provision: impl FnMut(&mut Game),
+) {
     let below = pit.checked_offset([0, -1, 0]).unwrap();
     let previous = count(game, Item::Charcoal);
 
@@ -349,12 +364,20 @@ fn load_charcoal_pit(game: &mut Game, pit: BlockPosition, timber: &[(BlockPositi
         assert!(aim(game, pit, false));
         use_item(game, item, message);
     }
-    wait_for(game, "cooled charcoal", 130, |game| {
+    let cooled = |game: &Game| {
         game.survival()
             .unwrap()
             .charcoal_pit(pit, game.world())
             .is_some_and(|view| view.status == "Cool - right-click to remove the cover")
-    });
+    };
+    for _ in 0..130 {
+        if cooled(game) {
+            break;
+        }
+        provision(game);
+        advance(game, 100);
+    }
+    assert!(cooled(game), "charcoal pit did not cool");
     assert!(aim(game, pit, false));
     let empty = empty_hand(game);
     action(game, SurvivalAction::Load(empty), "Cover soil reclaimed");

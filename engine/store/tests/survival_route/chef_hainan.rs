@@ -18,6 +18,9 @@ use engine_core::{
 };
 use engine_store::WorldStore;
 
+#[path = "chef_sushi.rs"]
+mod sushi;
+
 fn vegetable_habitats(game: &Game, land: BlockPosition) -> Vec<(BlockPosition, BlockState)> {
     let mut samples = Vec::new();
     for at in [
@@ -774,7 +777,7 @@ fn plate_hainan(
     chef::operation(game, *table, Cook::Collect, "");
 }
 
-fn reach_hainan() -> Game {
+fn reach_hainan() -> NaturalKitchen {
     let mut world = reach_connected_kitchen();
     store_spares(&mut world);
     let (planted, river) = seasonings_and_rice(&mut world.game, world.basic);
@@ -802,10 +805,11 @@ fn reach_hainan() -> Game {
         "hainan plated naturally at tick {} with record {record:?}",
         game.tick()
     );
-    game
+    world.game = game;
+    world
 }
 
 #[test]
 fn natural_hainan_plates_from_its_own_world_and_kitchen() {
-    preserve_evidence(&reach_hainan(), "CHEF_HAINAN_WORLD");
+    preserve_evidence(&reach_hainan().game, "CHEF_HAINAN_WORLD");
 }
