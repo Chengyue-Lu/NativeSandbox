@@ -4380,6 +4380,10 @@ impl Survival {
         &self.chef.progress
     }
 
+    pub fn kitchen_surface_items(&self) -> impl Iterator<Item = (BlockPosition, Item)> + '_ {
+        self.chef.surface_items()
+    }
+
     pub fn chef_room(&self, at: BlockPosition) -> Option<&crate::kitchen::Room> {
         self.chef.room(at)
     }
@@ -8210,6 +8214,7 @@ impl Survival {
                     return Err("背包没有空位");
                 }
                 self.chef.take_display(at);
+                changed.insert(at.split().0);
                 return Ok("已从餐桌取回料理");
             }
             let dish = self
@@ -8223,6 +8228,7 @@ impl Survival {
             Stack::take_from(self.held_mut(slot), 1);
             self.chef.set_display(at, displayed);
             self.chef.progress.record_display();
+            changed.insert(at.split().0);
             return Ok("料理已摆上餐桌");
         }
         if crate::kitchen::Fixture::at(world, hit.block) == Some(crate::kitchen::Fixture::Grill) {
@@ -13041,9 +13047,12 @@ mod tests {
         let mut survival = Survival::new(1122);
         survival.food = FoodPoints::whole(8);
         survival.nutrition.tick(WORLD_DAY_TICKS, 1);
-        survival.inventory.deposit(Stack::new(Item::SoyPorridge, 1));
+        survival.inventory.deposit(
+            Stack::new(Item::Porridge, 1)
+                .with_food_sources([Some(Item::Wheat), Some(Item::Soybean)]),
+        );
         let previous = survival.nutrition();
-        assert_eq!(survival.eat(HeldSlot::Bag(0), 0), Ok("Soy porridge eaten"));
+        assert_eq!(survival.eat(HeldSlot::Bag(0), 0), Ok("吃了加豆麦粥"));
         assert!(survival.food() > 8.0);
         assert!(
             survival
@@ -13117,12 +13126,15 @@ mod tests {
         assert_eq!(player.movement_scales(), [1.0, 1.0]);
         assert!(player.malnourished());
 
-        player.inventory.deposit(Stack::new(Item::SoyPorridge, 1));
+        player.inventory.deposit(
+            Stack::new(Item::Porridge, 1)
+                .with_food_sources([Some(Item::Wheat), Some(Item::Soybean)]),
+        );
         let bowl_slot = player
             .inventory
             .slots()
             .iter()
-            .position(|stack| stack.is_some_and(|stack| stack.item == Item::SoyPorridge))
+            .position(|stack| stack.is_some_and(|stack| stack.item == Item::Porridge))
             .unwrap();
         player.eat(HeldSlot::Bag(bowl_slot), 2).unwrap();
         assert!(!player.malnourished());

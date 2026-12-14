@@ -1911,7 +1911,29 @@ mod tests {
                 .iter()
                 .any(|phase| matches!(phase, Phase::Hold { .. }))
         };
-        assert_eq!(rules.iter().filter(|rule| holds(rule)).count(), 4);
+        let outputs: Vec<_> = rules
+            .iter()
+            .filter(|rule| holds(rule))
+            .map(|rule| {
+                rule.parts
+                    .iter()
+                    .find(|part| part.role == Role::Product)
+                    .unwrap()
+                    .items[0]
+            })
+            .collect();
+        assert_eq!(
+            outputs,
+            [
+                Item::CeramicJar,
+                Item::CeramicPot,
+                Item::DinnerPlate,
+                Item::BakingTray,
+                Item::Ramekin,
+                Item::FiredBrick,
+                Item::RefractoryBrick,
+            ]
+        );
         for rule in rules.iter().filter(|rule| holds(rule)) {
             let fuel = rule
                 .parts

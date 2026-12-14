@@ -1902,12 +1902,16 @@ impl App {
                     && self.pause_menu.is_none()
                     && !self.rest_menu
                     && self.inventory.is_none()
+                    && self.chef.is_none()
+                    && self.chef_prep.is_none()
                     && self.perspective != Perspective::Front
             }),
             mining
                 .filter(|_| {
                     !clean_view
                         && self.inventory.is_none()
+                        && self.chef.is_none()
+                        && self.chef_prep.is_none()
                         && self.perspective != Perspective::Front
                 })
                 .and_then(|work| work.stage().map(|stage| (work.target.0, stage))),
@@ -1922,6 +1926,8 @@ impl App {
                 && self.pause_menu.is_none()
                 && !self.rest_menu
                 && self.inventory.is_none()
+                && self.chef.is_none()
+                && self.chef_prep.is_none()
                 && self.perspective != Perspective::Front,
             self.profile.as_ref().and_then(|profile| {
                 self.profile_window

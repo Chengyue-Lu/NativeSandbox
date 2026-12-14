@@ -172,6 +172,7 @@ struct Job {
     cooking_pots: BTreeMap<BlockPosition, engine_core::CampPotDisplay>,
     formed_parts: BTreeMap<[u32; 3], engine_core::FormedPart>,
     drying_contents: BTreeMap<BlockPosition, content::Item>,
+    kitchen_surface_items: BTreeMap<BlockPosition, content::Item>,
     trough_contents: BTreeMap<BlockPosition, TroughContents>,
     mounted_items: Arc<MountedItemMeshes>,
 }
@@ -1141,6 +1142,11 @@ impl MeshWorker {
                 drying_contents: survival
                     .into_iter()
                     .flat_map(Survival::drying_contents)
+                    .filter(|(position, _)| position.split().0 == section)
+                    .collect(),
+                kitchen_surface_items: survival
+                    .into_iter()
+                    .flat_map(Survival::kitchen_surface_items)
                     .filter(|(position, _)| position.split().0 == section)
                     .collect(),
                 trough_contents: survival
@@ -2363,12 +2369,22 @@ fn add_special_geometry(
                                 engine_core::kitchen::Fixture::decode(block).unwrap();
                             let canonical = kind.state(engine_core::HorizontalFacing::North);
                             let layer = crate::materials::face_layer(canonical, 0);
-                            let model = bound_model_or_box(
+                            let mut model = bound_model_or_box(
                                 canonical,
                                 layer,
                                 [0.0; 3],
                                 [1.0, kind.height(), 1.0],
                             );
+                            if let Some(&item) = job.kitchen_surface_items.get(&position) {
+                                let floor = mesh_bounds(&model)[1][1];
+                                model.extend(job.mounted_items.get(item).iter().map(|vertex| {
+                                    let [x, y, z] = vertex.position;
+                                    Vertex {
+                                        position: [x + 0.075, y - 1.5 / 16.0 + floor, z],
+                                        ..*vertex
+                                    }
+                                }));
+                            }
                             vertices.extend(model.into_iter().map(|mut vertex| {
                                 let [x, y, z] = vertex.position;
                                 let [x, y, z] = match facing {
@@ -5300,6 +5316,15 @@ impl MountedItemMeshes {
             .into_iter()
             .chain(engine_core::grill_display_items())
             .chain(engine_core::preservation::display_items())
+            .chain([
+                content::Item::KitchenFryingPan,
+                content::Item::KitchenSkewers,
+            ])
+            .chain(
+                engine_core::kitchen::Recipe::ALL
+                    .into_iter()
+                    .map(|recipe| recipe.definition().product),
+            )
         {
             if models.iter().any(|(entry, _)| *entry == item) {
                 continue;
@@ -6566,6 +6591,7 @@ mod tests {
                 cooking_pots: BTreeMap::new(),
                 formed_parts: BTreeMap::new(),
                 drying_contents: BTreeMap::new(),
+                kitchen_surface_items: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
                 section,
@@ -6608,6 +6634,7 @@ mod tests {
             cooking_pots: BTreeMap::new(),
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
+            kitchen_surface_items: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -6665,6 +6692,7 @@ mod tests {
             cooking_pots: BTreeMap::new(),
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
+            kitchen_surface_items: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -6710,6 +6738,7 @@ mod tests {
             cooking_pots: BTreeMap::new(),
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
+            kitchen_surface_items: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -6755,6 +6784,7 @@ mod tests {
             cooking_pots: BTreeMap::new(),
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
+            kitchen_surface_items: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -6793,6 +6823,7 @@ mod tests {
                 cooking_pots: BTreeMap::new(),
                 formed_parts: BTreeMap::new(),
                 drying_contents: BTreeMap::new(),
+                kitchen_surface_items: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
                 section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -6852,6 +6883,7 @@ mod tests {
             cooking_pots: BTreeMap::new(),
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
+            kitchen_surface_items: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section: SectionPosition::new([0, 0, 0]).unwrap(),
@@ -6943,6 +6975,7 @@ mod tests {
                 cooking_pots: BTreeMap::new(),
                 formed_parts: BTreeMap::new(),
                 drying_contents: BTreeMap::new(),
+                kitchen_surface_items: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
                 section,
@@ -7012,6 +7045,7 @@ mod tests {
             cooking_pots: BTreeMap::new(),
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
+            kitchen_surface_items: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section,
@@ -7089,6 +7123,7 @@ mod tests {
             cooking_pots: BTreeMap::new(),
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
+            kitchen_surface_items: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section,
@@ -7138,6 +7173,7 @@ mod tests {
             cooking_pots: BTreeMap::new(),
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
+            kitchen_surface_items: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
             section,
@@ -7197,6 +7233,7 @@ mod tests {
                 cooking_pots: BTreeMap::new(),
                 formed_parts: BTreeMap::new(),
                 drying_contents: BTreeMap::new(),
+                kitchen_surface_items: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
                 section: right,

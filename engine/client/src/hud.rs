@@ -6481,7 +6481,7 @@ fn food_tooltip_previews_the_actual_next_serving_without_eating_it() {
     }
     let mixed = item_tooltip(
         player,
-        Stack::new(Item::HomestyleMeal, 1),
+        Stack::new(Item::GrainBeanBowl, 1),
         true,
         CraftingStation::Player,
         InventorySlot::Bag(0),
@@ -6489,7 +6489,7 @@ fn food_tooltip_previews_the_actual_next_serving_without_eating_it() {
     assert!(
         mixed
             .iter()
-            .any(|line| line.text == "饱食度 +10   饱和度 +10")
+            .any(|line| line.text == "饱食度 +8   饱和度 +8")
     );
     assert!(mixed.iter().any(|line| line.text.contains("解除偏食")));
     assert!(
