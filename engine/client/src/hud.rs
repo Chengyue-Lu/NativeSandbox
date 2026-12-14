@@ -442,6 +442,9 @@ fn heat_label(celsius: f32) -> &'static str {
 }
 
 pub(crate) fn probe_item(state: BlockState) -> Option<Item> {
+    if let Some((fixture, _)) = engine_core::kitchen::Fixture::decode(state) {
+        return Some(fixture.item());
+    }
     if engine_core::large_kiln::bellows_facing(state).is_some() {
         return Some(Item::WoodenBellows);
     }
