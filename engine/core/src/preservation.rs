@@ -6,6 +6,127 @@ use crate::{
 };
 
 const WORK_PER_NORMAL_SECOND: u16 = 4;
+const PICKLE_TICKS: u64 = 60 * 20;
+
+const PICKLING: [(Item, Item, Item); 3] = [
+    (Item::Pork, Item::FineSalt, Item::SaltedPork),
+    (Item::Cabbage, Item::FineSalt, Item::PickledCabbage),
+    (Item::Strawberry, Item::RawSugar, Item::SugaredStrawberries),
+];
+
+pub(crate) fn jar_accepts(item: Item) -> bool {
+    matches!(
+        item,
+        Item::Seeds
+            | Item::Wheat
+            | Item::Rice
+            | Item::Soybean
+            | Item::Bean
+            | Item::Peanut
+            | Item::CoarseFlour
+            | Item::FineSalt
+            | Item::RawSugar
+            | Item::RottenFood
+    ) || crate::food_freshness::limit(item).is_some()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub(crate) struct PickleBatch {
+    output: Item,
+    ready_at: u64,
+}
+
+impl PickleBatch {
+    pub(crate) fn progress(self, now: u64) -> f32 {
+        1.0 - self.ready_at.saturating_sub(now).min(PICKLE_TICKS) as f32 / PICKLE_TICKS as f32
+    }
+}
+
+pub(crate) fn tick_pickle(
+    bin: &mut crate::OutputBin,
+    book: &mut crate::food_freshness::FoodBook,
+    storage: crate::food_freshness::Storage,
+    now: u64,
+) {
+    if let Some(batch) = bin.pickle {
+        if now >= batch.ready_at
+            && book.deposit_whole(bin.slots_mut(), Stack::new(batch.output, 1), storage)
+        {
+            bin.pickle = None;
+        }
+        return;
+    }
+    for (raw, seasoning, output) in PICKLING {
+        let slots = bin.slots_mut();
+        let input = slots
+            .iter()
+            .position(|entry| entry.is_some_and(|s| s.item == raw && book.fresh_enough(s)));
+        let spice = slots
+            .iter()
+            .position(|entry| entry.is_some_and(|s| s.item == seasoning));
+        if let Some((input, spice)) = input.zip(spice) {
+            Stack::take_from(&mut slots[input], 1);
+            Stack::take_from(&mut slots[spice], 1);
+            bin.pickle = Some(PickleBatch {
+                output,
+                ready_at: now.saturating_add(PICKLE_TICKS),
+            });
+            return;
+        }
+    }
+}
+
+pub(crate) fn pickling_guide(entries: &mut Vec<crate::guide::Entry>) {
+    use crate::guide::{Entry, Method, Part, Role};
+    let mut storing = Entry::from_rule(
+        Method::Processing,
+        "陶罐储粮",
+        "preservation.rs",
+        vec![
+            Part::one(Role::Station, Item::CeramicJar, 1),
+            Part::options(
+                Role::Input,
+                &[
+                    Item::Wheat,
+                    Item::Rice,
+                    Item::Soybean,
+                    Item::Bean,
+                    Item::Peanut,
+                ],
+                0,
+            ),
+        ],
+    );
+    storing.note =
+        "放好后右键打开九格陶罐，放入粮食、食材或腌料。陶罐内变质速度减半，挖取后保留内容物。";
+    entries.push(storing);
+
+    let mut rotting = Entry::from_rule(
+        Method::Processing,
+        "食物腐烂",
+        "food_freshness.rs",
+        vec![Part::one(Role::Product, Item::RottenFood, 1)],
+    );
+    rotting.note = "食物过了可食期会变质，随后按到期份数变成腐烂物，可投入堆肥箱。";
+    entries.push(rotting);
+
+    for (raw, seasoning, output) in PICKLING {
+        let mut entry = Entry::from_rule(
+            Method::Processing,
+            "陶罐腌藏",
+            "preservation.rs",
+            vec![
+                Part::one(Role::Station, Item::CeramicJar, 1),
+                Part::one(Role::Input, raw, 1),
+                Part::one(Role::Input, seasoning, 1),
+                Part::one(Role::Product, output, 1),
+            ],
+        );
+        entry.note = "把食材和腌料放进陶罐的九格，有效配方会自动计时，搬起陶罐仍继续。";
+        entry.ticks = Some(PICKLE_TICKS as u16);
+        entries.push(entry);
+    }
+}
 
 #[derive(Clone, Copy)]
 struct DryingRule {

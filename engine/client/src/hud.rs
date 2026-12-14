@@ -959,6 +959,7 @@ impl PackLayout {
                 let column = match station {
                     CraftingStation::MealBox(_) => 4,
                     CraftingStation::GrainSack(_) => i + 3,
+                    CraftingStation::CeramicJar(_) => i % 3 + 3,
                     _ => i % 9,
                 };
                 (left + column * pitch, Self::STORAGE_TOP + i / 9 * pitch)
@@ -2182,6 +2183,19 @@ fn world_status_band([width, height]: [f32; 2], scale: f32) -> [f32; 4] {
     let top = vitals_anchor(height, inventory_gui_scale([width, height]))
         - (AUX_METER_TOP + STATUS_ICON_SIZE + 5.0) * scale;
     [8.0, top, (width - 16.0).max(0.0), STATUS_ICON_SIZE * scale]
+}
+
+pub(crate) fn backpack_status_at(
+    size: (u32, u32),
+    game: &Game,
+    point: PhysicalPosition<f64>,
+) -> Option<StatusKind> {
+    let size = [size.0 as f32, size.1 as f32];
+    let statuses: Vec<_> = game.survival()?.active_statuses(game.tick()).collect();
+    let band = pack_status_band(size)?;
+    status_slots(band, inventory_gui_scale(size), statuses.len())
+        .zip(statuses)
+        .find_map(|(rect, status)| inside(rect, point).then_some(status.kind))
 }
 
 fn pack_status_band(size: [f32; 2]) -> Option<[f32; 4]> {
@@ -4316,6 +4330,7 @@ impl Canvas {
         if box_inventory {
             let title = match station {
                 CraftingStation::WoodenBox(_) => "木盒",
+                CraftingStation::CeramicJar(_) => "陶罐",
                 CraftingStation::GrainCabinet(_) => "储粮柜",
                 CraftingStation::LargeGrainJar(_) => "带盖大陶罐",
                 CraftingStation::WoodenCart(_) => "木车货箱",
@@ -4331,6 +4346,21 @@ impl Canvas {
                 _ => "Chest",
             };
             self.text(grid_x, y + 12.0 * s, title, [0.10, 0.10, 0.09, 1.0]);
+            if let CraftingStation::CeramicJar(at) = station
+                && let Some(progress) = player.jar_progress(at, game.tick())
+            {
+                let label = if progress >= 1.0 {
+                    "腌制完成".to_owned()
+                } else {
+                    format!("腌制中 {:.0}%", 100.0 * progress)
+                };
+                self.text(
+                    grid_x + 90.0 * s,
+                    y + 12.0 * s,
+                    &label,
+                    [0.30, 0.19, 0.11, 1.0],
+                );
+            }
             if matches!(station, CraftingStation::WoodenCart(_)) {
                 let rect = layout.cart_load_rect();
                 let focused = cursor.is_some_and(|point| inside(rect, point));

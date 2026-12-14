@@ -32,25 +32,29 @@ pub(crate) enum Chapter {
     Crops,
     Farming,
     Artisan,
+    Kitchen,
 }
 
 impl Chapter {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Start,
         Self::StoneAge,
         Self::Crops,
         Self::Farming,
         Self::Artisan,
+        Self::Kitchen,
     ];
 
-    fn visible(progress: &StoneAgeProgress) -> &'static [Self] {
-        if progress.farming_complete() {
-            &Self::ALL
-        } else if progress.complete() {
-            &Self::ALL[..4]
-        } else {
-            &Self::ALL[..3]
-        }
+    fn visible(progress: &StoneAgeProgress) -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|chapter| match chapter {
+                Self::Farming => progress.complete(),
+                Self::Artisan => progress.farming_complete(),
+                Self::Kitchen => progress.first_kitchen_table.is_some(),
+                _ => true,
+            })
+            .collect()
     }
 
     fn label(self) -> &'static str {
@@ -60,6 +64,7 @@ impl Chapter {
             Self::Crops => "农业",
             Self::Farming => "T1 农耕",
             Self::Artisan => "T2 匠作",
+            Self::Kitchen => "厨房",
         }
     }
 }
@@ -245,6 +250,7 @@ pub(crate) struct View {
     selected: Task,
     detail_item: Option<usize>,
     pub intro_selected: IntroTopic,
+    pub show_status_guide: bool,
     pub detail: bool,
     pub chapter: Chapter,
     pub farming: farming::View,
@@ -267,6 +273,7 @@ impl Default for View {
             selected: Tool.into(),
             detail_item: None,
             intro_selected: IntroTopic::Basics,
+            show_status_guide: false,
             detail: false,
             chapter: Chapter::default(),
             farming: farming::View::default(),
@@ -480,7 +487,7 @@ impl View {
             return;
         }
         if self.chapter == Chapter::Start {
-            let topics = IntroTopic::ALL;
+            let topics = intro_topics(self.show_status_guide);
             let index = topics
                 .iter()
                 .position(|topic| *topic == self.intro_selected)
@@ -631,6 +638,7 @@ pub(crate) enum Click {
     LocateField,
     Task(Task),
     Read(IntroTopic),
+    ToggleStatusGuide,
     ConfirmRead(IntroTopic),
     Favorite,
     Pass(Task),
@@ -681,7 +689,7 @@ impl Layout {
     fn intro_row(&self, index: usize) -> Rect {
         let [x, y, _, h] = self.board;
         let s = self.scale;
-        let pitch = (30.0 * s).min((h - 26.0 * s) / IntroTopic::ALL.len() as f32);
+        let pitch = (30.0 * s).min((h - 26.0 * s) / (IntroTopic::ALL.len() + 1) as f32);
         [
             x + 12.0 * s,
             y + 13.0 * s + index as f32 * pitch,
@@ -694,6 +702,12 @@ impl Layout {
         let [x, y, w, h] = self.board;
         let s = self.scale;
         [x + 174.0 * s, y + 13.0 * s, w - 186.0 * s, h - 26.0 * s]
+    }
+
+    fn intro_route(&self) -> Rect {
+        let [x, y, _, h] = self.intro_detail();
+        let s = self.scale;
+        [x + 15.0 * s, y + h - 40.0 * s, 106.0 * s, 27.0 * s]
     }
 
     fn intro_confirm(&self) -> Rect {
@@ -942,11 +956,18 @@ pub(crate) fn click_at(
         if !progress.intro_read(view.intro_selected) && inside(layout.intro_confirm(), cursor) {
             return Click::ConfirmRead(view.intro_selected);
         }
-        return IntroTopic::ALL
-            .into_iter()
+        if inside(layout.intro_row(2), cursor) {
+            return Click::ToggleStatusGuide;
+        }
+        if view.intro_selected == IntroTopic::Basics && inside(layout.intro_route(), cursor) {
+            return Click::Chapter(StoneAge);
+        }
+        return intro_topics(view.show_status_guide)
+            .iter()
+            .copied()
             .enumerate()
             .find_map(|(index, topic)| {
-                inside(layout.intro_row(index), cursor).then_some(Click::Read(topic))
+                inside(layout.intro_row(intro_index(index)), cursor).then_some(Click::Read(topic))
             })
             .unwrap_or(Click::None);
     }
@@ -971,7 +992,7 @@ pub(crate) fn click_at(
         )
         .map_or(Click::None, Click::Crops);
     }
-    if view.chapter == Chapter::Artisan {
+    if matches!(view.chapter, Chapter::Artisan | Chapter::Kitchen) {
         return Click::None;
     }
     if inside(layout.filter(), cursor) {
@@ -1155,7 +1176,7 @@ fn item_links(task: Task) -> &'static [Item] {
             Item::CeramicJar,
             Item::CeramicPot,
         ],
-        JarWater => &[Item::CeramicJar, Item::Cup, Item::BoiledWaterCup],
+        JarWater => &[Item::CeramicJar, Item::Wheat, Item::FineSalt],
         PotBoil => &[
             Item::CeramicPot,
             Item::CookingRack,
@@ -1329,9 +1350,39 @@ fn intro_status(topic: IntroTopic) -> Option<StatusKind> {
     })
 }
 
+fn intro_index(index: usize) -> usize {
+    if index >= 2 { index + 1 } else { index }
+}
+
+fn intro_topics(show_status: bool) -> &'static [IntroTopic] {
+    const TOPICS: [IntroTopic; 14] = [
+        IntroTopic::Basics,
+        IntroTopic::Vitals,
+        IntroTopic::Wet,
+        IntroTopic::Chilled,
+        IntroTopic::Warm,
+        IntroTopic::ColdIllness,
+        IntroTopic::Tired,
+        IntroTopic::Exhausted,
+        IntroTopic::WellRested,
+        IntroTopic::WaterborneIllness,
+        IntroTopic::Thirsty,
+        IntroTopic::Dehydrated,
+        IntroTopic::Saturated,
+        IntroTopic::Malnourished,
+    ];
+    if show_status { &TOPICS } else { &TOPICS[..2] }
+}
+
+pub(crate) fn status_topic(kind: StatusKind) -> Option<IntroTopic> {
+    IntroTopic::ALL
+        .into_iter()
+        .find(|&topic| intro_status(topic) == Some(kind))
+}
+
 fn intro_title(topic: IntroTopic) -> &'static str {
     match topic {
-        IntroTopic::Basics => "落地须知",
+        IntroTopic::Basics => "世界与生存",
         IntroTopic::Vitals => "生存指标",
         topic => status_info::info(intro_status(topic).unwrap()).name,
     }
@@ -1339,7 +1390,6 @@ fn intro_title(topic: IntroTopic) -> &'static str {
 
 fn intro(
     canvas: &mut Canvas,
-    game: &Game,
     layout: &Layout,
     view: &View,
     progress: &StoneAgeProgress,
@@ -1348,8 +1398,19 @@ fn intro(
 ) {
     use crate::bindings::Control;
     let s = layout.scale;
-    for (index, topic) in IntroTopic::ALL.into_iter().enumerate() {
-        let area @ [x, y, w, h] = layout.intro_row(index);
+    let toggle = layout.intro_row(2);
+    button(
+        canvas,
+        toggle,
+        if view.show_status_guide {
+            "状态说明 ▾"
+        } else {
+            "状态说明 ▸"
+        },
+        cursor.is_some_and(|point| inside(toggle, point)),
+    );
+    for (index, &topic) in intro_topics(view.show_status_guide).iter().enumerate() {
+        let area @ [x, y, w, h] = layout.intro_row(intro_index(index));
         let selected = view.intro_selected == topic;
         let hover = cursor.is_some_and(|pos| inside(area, pos));
         canvas.soft_rect(
@@ -1380,7 +1441,6 @@ fn intro(
     }
 
     let topic = view.intro_selected;
-    let reserves;
     let panel @ [x, y, w, _] = layout.intro_detail();
     canvas.guide_panel(panel, theme::PANEL, 0.05);
     let left = x + 15.0 * s;
@@ -1400,11 +1460,11 @@ fn intro(
         controls.caption(Control::Inventory),
         controls.caption(Control::Map)
     );
-    let blocks: [(&str, &str); 4] = match topic {
+    let blocks: [(&str, &str); 5] = match topic {
         IntroTopic::Basics => [
             (
-                "开局",
-                "进「T0 石器时代」查看路线。首次驯养、首窑定型和首件陶器三项齐备后，任务书自动开放 T1。",
+                "世界怎么运行",
+                "常速下一个游戏日约二十分钟，春夏秋冬各八个游戏日。睡眠会推进世界时间，包括农事、工位和食物变质。按 Tab 查看日期、天气与体感。",
             ),
             (
                 "健康度与营养",
@@ -1412,44 +1472,40 @@ fn intro(
             ),
             (
                 "食物变质",
-                "按 Shift 悬停查看一堆食物的最高变质度。合堆会保留各批鲜度，拆分或取用时先取变质最严重的。温度、湿度和存放方式会改变变质速度。",
+                "按 Shift 悬停查看一堆食物的最高变质度。合堆会保留各批鲜度，拆分或取用时先取变质最严重的。食物到期后不能吃，随后会变成可堆肥的腐烂物。陶罐和餐盒可延长保质期。",
+            ),
+            (
+                "开局",
+                "先准备熟水与热食。进石器路线后，首次驯养、首窑定型和首件陶器三项齐备会开放农耕。",
             ),
             ("操作与任务格", &information),
         ],
-        IntroTopic::Vitals => {
-            let player = game.survival().expect("stone age handbook");
-            let amounts @ [protein, fat, vitamins, trace] = player.nutrition();
-            let lowest = if amounts == [protein; 4] {
-                "四项持平".to_owned()
-            } else {
-                format!("最低项为{}", status_info::lowest_nutrients(amounts))
-            };
-            reserves = format!(
-                "蛋白质 {protein}  脂肪 {fat}  维生素 {vitamins}  微量元素 {trace}。{lowest}。健康度 {:.1}。每清醒 6 个游戏小时，各项降 1 点。健康度不超过 6 时采掘耗时增加 15%，自然回血减半。",
-                player.condition()
-            );
-            [
-                (
-                    "生命、食物和水",
-                    "左下红条是生命，右下橙条是饱食度，橙条内的浅色层是饱和度，消耗时先扣饱和度。右上蓝条是水分。把生水煮开再喝。",
-                ),
-                ("当前营养", &reserves),
-                (
-                    "食物怎么搭配",
-                    "主食搭配豆麦粥或花生，补蛋白质、脂肪和微量元素，果蔬补维生素。鱼、肉、蛋奶也能补蛋白质。家常饭补 10 饱食、10 饱和，四项营养随食材变化。",
-                ),
-                (
-                    "偏食",
-                    "面包、麦饼和纯麦粥算同类。连续吃同类，从第四份起饱和度补充减半，饱食和四项营养照常。换类或吃跨类配餐就能解除。喝水不计餐次，家常饭可连续吃。",
-                ),
-            ]
-        }
+        IntroTopic::Vitals => [
+            (
+                "生命、食物和水",
+                "左下红条是生命，右下橙条是饱食度，橙条内的浅色层是饱和度，消耗时先扣饱和度。右上蓝条是水分。把生水煮开再喝。",
+            ),
+            (
+                "营养的消耗",
+                "每清醒 6 个游戏小时，各项营养降 1 点。健康度不超过 6 时，采掘耗时增加 15%，自然回血减半。",
+            ),
+            (
+                "食物怎么搭配",
+                "主食搭配豆麦粥或花生，补蛋白质、脂肪和微量元素，果蔬补维生素。鱼、肉、蛋奶也能补蛋白质。家常饭补 10 饱食、10 饱和，四项营养随食材变化。",
+            ),
+            (
+                "偏食",
+                "面包、麦饼和纯麦粥算同类。连续吃同类，从第四份起饱和度补充减半，饱食和四项营养照常。换类或吃跨类配餐就能解除。喝水不计餐次，家常饭可连续吃。",
+            ),
+            ("", ""),
+        ],
         _ => {
             let info = status_info::info(intro_status(topic).unwrap());
             [
                 ("触发", info.trigger),
                 ("影响", info.effect),
                 ("处理", info.remedy),
+                ("", ""),
                 ("", ""),
             ]
         }
@@ -1462,6 +1518,15 @@ fn intro(
         }
     }
 
+    if topic == IntroTopic::Basics {
+        let route = layout.intro_route();
+        button(
+            canvas,
+            route,
+            "进入石器路线",
+            cursor.is_some_and(|point| inside(route, point)),
+        );
+    }
     let confirm = layout.intro_confirm();
     if progress.intro_read(topic) {
         canvas.text(
@@ -1652,6 +1717,8 @@ pub(crate) fn screen(
             engine_core::FarmingTask::GRADUATION.len(),
             engine_core::FarmingTask::GRADUATION.len(),
         )
+    } else if view.chapter == Chapter::Kitchen {
+        ("厨房", 0, 0)
     } else {
         let done = FieldAchievement::ALL
             .iter()
@@ -1659,21 +1726,23 @@ pub(crate) fn screen(
             .count();
         ("农业成就", done, FieldAchievement::ALL.len())
     };
-    canvas.text(
-        104.0 * s,
-        22.0 * s,
-        &format!("{label} {done} / {total}"),
-        MUTED,
-    );
-    let bar = 110.0 * s;
-    canvas.rect(104.0 * s, 37.0 * s, bar, 2.0 * s, theme::LINE);
-    canvas.rect(
-        104.0 * s,
-        37.0 * s,
-        bar * done as f32 / total as f32,
-        2.0 * s,
-        theme::COMPLETE,
-    );
+    if total != 0 {
+        canvas.text(
+            104.0 * s,
+            22.0 * s,
+            &format!("{label} {done} / {total}"),
+            MUTED,
+        );
+        let bar = 110.0 * s;
+        canvas.rect(104.0 * s, 37.0 * s, bar, 2.0 * s, theme::LINE);
+        canvas.rect(
+            104.0 * s,
+            37.0 * s,
+            bar * done as f32 / total as f32,
+            2.0 * s,
+            theme::COMPLETE,
+        );
+    }
     close_button(&mut canvas, layout.close());
     canvas.guide_panel(layout.sidebar, theme::PANEL, 0.10);
     for (i, &ch) in Chapter::visible(progress).iter().enumerate() {
@@ -1724,7 +1793,9 @@ pub(crate) fn screen(
         button(&mut canvas, layout.fit(), "全图", false);
     }
     let help = match view.chapter {
-        Chapter::Start | Chapter::Artisan | Crops => "[ ] 章节   Esc 返回".into(),
+        Chapter::Start | Chapter::Artisan | Chapter::Kitchen | Crops => {
+            "[ ] 章节   Esc 返回".into()
+        }
         Chapter::Farming if view.farming.modal_open() => "Esc 返回".into(),
         Chapter::Farming => {
             let action = if farming_field(game, progress).is_some() {
@@ -1739,7 +1810,7 @@ pub(crate) fn screen(
     };
     canvas.text(20.0 * s, layout.height - 24.0 * s, &help, MUTED);
     if view.chapter == Chapter::Start {
-        intro(&mut canvas, game, &layout, view, progress, cursor, controls);
+        intro(&mut canvas, &layout, view, progress, cursor, controls);
     } else if view.chapter == Crops {
         crop_guide::draw(
             &mut canvas,
@@ -1759,6 +1830,15 @@ pub(crate) fn screen(
             lookup,
             controls,
             farming_field(game, progress).is_some(),
+        );
+    } else if view.chapter == Chapter::Kitchen {
+        let [x, y, _, _] = layout.board;
+        canvas.text(x + 20.0 * s, y + 26.0 * s, "最佳厨师", ACTIVE);
+        canvas.text(
+            x + 20.0 * s,
+            y + 53.0 * s,
+            "厨房食谱研究开放后，记录尝过的研究菜品。",
+            TEXT,
         );
     } else if view.chapter == Chapter::Artisan {
         let [bx, by, bw, _] = layout.board;
@@ -1944,11 +2024,12 @@ mod tests {
         let progress = StoneAgeProgress::default();
         let book = View {
             intro_selected: IntroTopic::Wet,
+            show_status_guide: true,
             ..View::default()
         };
         assert_eq!(book.chapter, Chapter::Start);
-        for (index, topic) in IntroTopic::ALL.into_iter().enumerate() {
-            let [x, y] = center(layout.intro_row(index));
+        for (index, topic) in intro_topics(true).iter().copied().enumerate() {
+            let [x, y] = center(layout.intro_row(intro_index(index)));
             let cursor = PhysicalPosition::new(f64::from(x), f64::from(y));
             assert_eq!(click_at(size, cursor, &book, &progress), Click::Read(topic));
         }

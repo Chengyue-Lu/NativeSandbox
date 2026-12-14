@@ -17,7 +17,7 @@ const SLICE_BITS: u32 = 7;
 const SLICE_MASK: u64 = (1 << SLICE_BITS) - 1;
 const BATCHES_PER_PAGE: u64 = 128;
 
-fn limit(item: Item) -> Option<u64> {
+pub(crate) fn limit(item: Item) -> Option<u64> {
     let days = match item {
         Item::MilkCup
         | Item::FreshCheese
@@ -37,6 +37,8 @@ fn limit(item: Item) -> Option<u64> {
         | Item::BoneInMutton
         | Item::Pork
         | Item::RawChicken
+        | Item::RawPorkChop
+        | Item::ChickenPieces
         | Item::Fish
         | Item::FishMeat => 2,
         Item::HomestyleMeal
@@ -49,6 +51,13 @@ fn limit(item: Item) -> Option<u64> {
         | Item::SweetBeanMash
         | Item::VegetableMushroomSoup
         | Item::FishVegetableSoup
+        | Item::BeefSoup
+        | Item::MuttonSoup
+        | Item::PorkSoup
+        | Item::ChickenSoup
+        | Item::CookedRice
+        | Item::RoastedPorkChop
+        | Item::RoastedChickenPieces
         | Item::BoiledMixedBeans
         | Item::CookedBeef
         | Item::CookedPork
@@ -73,7 +82,7 @@ fn limit(item: Item) -> Option<u64> {
         | Item::Tomato
         | Item::Cucumber
         | Item::Onion => 4,
-        Item::SugaredStrawberries => 6,
+        Item::SugaredStrawberries | Item::SaltedPork | Item::PickledCabbage => 6,
         Item::GrainPotatoFlour
         | Item::CookedBeanFlour
         | Item::VegetableMushroomFlour
@@ -93,7 +102,6 @@ fn limit(item: Item) -> Option<u64> {
 pub enum Stage {
     Fresh,
     Usable,
-    NearSpoiling,
     Spoiled,
 }
 
@@ -102,8 +110,7 @@ impl Stage {
         match self {
             Self::Fresh => "新鲜",
             Self::Usable => "尚可",
-            Self::NearSpoiling => "将坏",
-            Self::Spoiled => "腐败",
+            Self::Spoiled => "已变质",
         }
     }
 }
@@ -119,8 +126,7 @@ impl Reading {
         let spoilage = (age.min(limit) * 100 / limit) as u8;
         let stage = match spoilage {
             0..=34 => Stage::Fresh,
-            35..=79 => Stage::Usable,
-            80..=99 => Stage::NearSpoiling,
+            35..=99 => Stage::Usable,
             _ => Stage::Spoiled,
         };
         Self { stage, spoilage }
@@ -133,6 +139,8 @@ pub(crate) enum Storage {
     #[default]
     Carried,
     Packed,
+    Preserved,
+    Jar(BlockPosition),
     Air(BlockPosition),
     Sealed(BlockPosition),
     Cellar(BlockPosition),
@@ -146,13 +154,15 @@ fn rate(temperature: i16, humidity: AirHumidity, storage: Storage) -> u64 {
         _ => 140,
     };
     let humidity_factor = match (storage, humidity) {
-        (Storage::Sealed(_) | Storage::Packed, _) | (_, AirHumidity::Normal) => 100,
+        (Storage::Sealed(_) | Storage::Packed | Storage::Jar(_) | Storage::Preserved, _)
+        | (_, AirHumidity::Normal) => 100,
         (_, AirHumidity::Dry) => 85,
         (_, AirHumidity::Damp) => 120,
     };
     let storage_factor = match storage {
         Storage::Carried | Storage::Air(_) => 100,
         Storage::Sealed(_) | Storage::Packed => 75,
+        Storage::Jar(_) | Storage::Preserved => 50,
         Storage::Cellar(_) => 20,
     };
     temperature_factor * humidity_factor * storage_factor / 10_000
@@ -212,8 +222,19 @@ pub(crate) struct FoodBook {
     packed_time: u64,
     #[serde(default)]
     packed_rate: u64,
+    #[serde(default)]
+    preserved_time: u64,
+    #[serde(default)]
+    preserved_rate: u64,
     seed: u64,
     pages: BTreeMap<u64, Arc<Vec<Batch>>>,
+}
+
+pub(crate) fn rot_slots(food: &FoodBook, slots: &mut [Option<Stack>]) -> Vec<Stack> {
+    slots
+        .iter_mut()
+        .flat_map(|slot| food.rot_slot(slot).into_iter().flatten())
+        .collect()
 }
 
 impl FoodBook {
@@ -331,16 +352,22 @@ impl FoodBook {
             tick.saturating_sub(self.tick)
                 .saturating_mul(self.packed_rate.max(1)),
         );
+        self.preserved_time = self.preserved_time.saturating_add(
+            tick.saturating_sub(self.tick)
+                .saturating_mul(self.preserved_rate.max(1)),
+        );
         self.tick = tick;
         self.seed = seed;
         self.carried_rate = rate(temperature, humidity, Storage::Carried);
         self.packed_rate = rate(temperature, humidity, Storage::Packed);
+        self.preserved_rate = rate(temperature, humidity, Storage::Preserved);
     }
 
     fn time(&self, storage: Storage) -> u64 {
         match storage {
             Storage::Carried => self.carried_time,
             Storage::Packed => self.packed_time,
+            Storage::Preserved => self.preserved_time,
             _ => self.tick,
         }
     }
@@ -348,8 +375,10 @@ impl FoodBook {
     fn elapsed(&self, storage: Storage, since: u64, max: u64) -> u64 {
         let until = self.time(storage);
         let at = match storage {
-            Storage::Carried | Storage::Packed => return until.saturating_sub(since).min(max),
-            Storage::Air(at) | Storage::Sealed(at) | Storage::Cellar(at) => at,
+            Storage::Carried | Storage::Packed | Storage::Preserved => {
+                return until.saturating_sub(since).min(max);
+            }
+            Storage::Air(at) | Storage::Sealed(at) | Storage::Cellar(at) | Storage::Jar(at) => at,
         };
         let mut time = since;
         let mut age = 0;
@@ -401,7 +430,8 @@ impl FoodBook {
         let mut offset = slice.offset();
         let mut left = count;
         let limit = limit(stack.item).expect("perishable item in the food ledger");
-        let elapsed = self.elapsed(batch.storage, batch.since, limit);
+        let end = limit + limit / 4;
+        let elapsed = self.elapsed(batch.storage, batch.since, end);
         for lot in &batch.lots {
             let lot_available = lot.count.saturating_sub(offset);
             offset = offset.saturating_sub(lot.count);
@@ -410,7 +440,7 @@ impl FoodBook {
             }
             let moved = left.min(lot_available);
             ages.push(Lot {
-                age: (lot.age + elapsed).min(limit),
+                age: (lot.age + elapsed).min(end),
                 count: moved,
             });
             left -= moved;
@@ -523,6 +553,45 @@ impl FoodBook {
         Some(Reading::new(age, limit))
     }
 
+    pub(crate) fn rotten_count(&self, stack: Stack) -> u16 {
+        let Some((limit, slice)) = limit(stack.item).zip(stack.food_batch()) else {
+            return 0;
+        };
+        let Some(batch) = self.batch(slice) else {
+            return 0;
+        };
+        let end = limit + limit / 4;
+        let elapsed = self.elapsed(batch.storage, batch.since, end);
+        let mut skip = slice.offset();
+        let mut count = 0;
+        for lot in &batch.lots {
+            if lot.age + elapsed < end {
+                break;
+            }
+            count += lot.count.saturating_sub(skip).min(stack.count - count);
+            skip = skip.saturating_sub(lot.count);
+            if count == stack.count {
+                break;
+            }
+        }
+        count
+    }
+
+    pub(crate) fn rot_slot(&self, slot: &mut Option<Stack>) -> [Option<Stack>; 2] {
+        let Some(stack) = *slot else {
+            return [None; 2];
+        };
+        let rotten = self.rotten_count(stack);
+        if rotten == 0 {
+            return [None; 2];
+        }
+        Stack::take_from(slot, rotten);
+        [
+            Some(Stack::new(Item::RottenFood, rotten)),
+            crate::survival::meal_container(stack.item, true).map(|item| Stack::new(item, rotten)),
+        ]
+    }
+
     pub(crate) fn valid(&self, stack: Stack) -> bool {
         stack.food_batch().is_none_or(|slice| {
             self.batch(slice).is_some_and(|batch| {
@@ -616,6 +685,39 @@ mod tests {
         assert_eq!(inventory.food.reading(merged), Some(reading));
         assert!(cellar[0].is_none());
         assert!(inventory.food.valid(merged));
+    }
+
+    #[test]
+    fn expiration_converts_only_the_most_spoiled_batch_and_returns_its_bowls() {
+        let mut inventory = Inventory::default();
+        inventory.food.enable(1122);
+        inventory
+            .food
+            .update_clock(1122, 0, 20, AirHumidity::Normal);
+        assert_eq!(inventory.deposit(Stack::new(Item::SoyPorridge, 2)), 0);
+        let edible = 3 * WORLD_DAY_TICKS;
+        inventory
+            .food
+            .update_clock(1122, edible - 20, 20, AirHumidity::Normal);
+        assert!(inventory.food.fresh_enough(inventory.held(0).unwrap()));
+        inventory
+            .food
+            .update_clock(1122, edible, 20, AirHumidity::Normal);
+        assert!(!inventory.food.fresh_enough(inventory.held(0).unwrap()));
+        assert_eq!(inventory.food.rotten_count(inventory.held(0).unwrap()), 0);
+        assert_eq!(inventory.deposit(Stack::new(Item::SoyPorridge, 1)), 0);
+        inventory
+            .food
+            .update_clock(1122, edible + edible / 4, 20, AirHumidity::Normal);
+        let (slots, food) = inventory.parts_for_actions();
+        assert_eq!(
+            rot_slots(food, slots),
+            [Stack::new(Item::RottenFood, 2), Stack::new(Item::Bowl, 2)]
+        );
+        let serving = slots[0].unwrap();
+        assert_eq!(serving.count, 1);
+        assert!(food.fresh_enough(serving));
+        assert!(rot_slots(food, slots).is_empty());
     }
 
     #[test]

@@ -68,11 +68,7 @@ fn perform(game: &mut Game, action: SurvivalAction, expected: Option<SoundCue>) 
 
 #[test]
 fn a_held_vessel_draws_one_serving_only_on_success() {
-    for (item, capacity) in [
-        (Item::CeramicJar, 2),
-        (Item::Waterskin, 4),
-        (Item::DurableWaterskin, 8),
-    ] {
+    for (item, capacity) in [(Item::Waterskin, 4), (Item::DurableWaterskin, 8)] {
         let mut game = bank();
         let vessel = give(&mut game, item, 1);
         perform(&mut game, SurvivalAction::Eat(vessel), None);

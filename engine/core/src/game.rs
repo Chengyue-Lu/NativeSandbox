@@ -360,6 +360,7 @@ const MEADOW_CABBAGE_GENERATOR_VERSION: u8 = 14;
 const STONE_AGE_GENERATOR_VERSION: u8 = 15;
 const FARMSTEAD_GENERATOR_VERSION: u8 = 16;
 const FORESTRY_GENERATOR_VERSION: u8 = 17;
+const SALT_DEPOSITS_GENERATOR_VERSION: u8 = 18;
 
 impl StreamState {
     fn geology_profile(&self) -> Option<geology::Profile> {
@@ -380,6 +381,7 @@ impl StreamState {
             STONE_AGE_GENERATOR_VERSION => Some(geology::Profile::RiverNetwork),
             FARMSTEAD_GENERATOR_VERSION => Some(geology::Profile::Farmstead),
             FORESTRY_GENERATOR_VERSION => Some(geology::Profile::Forestry),
+            SALT_DEPOSITS_GENERATOR_VERSION => Some(geology::Profile::SaltDeposits),
             _ => None,
         }
     }
@@ -715,10 +717,10 @@ impl Game {
     }
 
     pub fn stone_age_world(seed: u64) -> Self {
-        let profile = geology::Profile::Forestry;
+        let profile = geology::Profile::SaltDeposits;
         let mut game = Self::new_streaming_world(
             seed,
-            FORESTRY_GENERATOR_VERSION,
+            SALT_DEPOSITS_GENERATOR_VERSION,
             profile.bounds(),
             geology::stone_age_spawn(seed, profile),
         );
@@ -758,7 +760,10 @@ impl Game {
         world.track_edits();
         let mut survival = if matches!(
             generator_version,
-            STONE_AGE_GENERATOR_VERSION | FARMSTEAD_GENERATOR_VERSION | FORESTRY_GENERATOR_VERSION
+            STONE_AGE_GENERATOR_VERSION
+                | FARMSTEAD_GENERATOR_VERSION
+                | FORESTRY_GENERATOR_VERSION
+                | SALT_DEPOSITS_GENERATOR_VERSION
         ) {
             Survival::new(seed)
         } else {
@@ -1652,6 +1657,7 @@ impl Game {
                 STONE_AGE_GENERATOR_VERSION,
                 FARMSTEAD_GENERATOR_VERSION,
                 FORESTRY_GENERATOR_VERSION,
+                SALT_DEPOSITS_GENERATOR_VERSION,
             ]
             .contains(&state.generator_version)
             {
@@ -1801,7 +1807,7 @@ impl Game {
             mode.configure_research(
                 stream
                     .as_ref()
-                    .is_some_and(|stream| stream.generator_version == FORESTRY_GENERATOR_VERSION),
+                    .is_some_and(|stream| stream.generator_version >= FORESTRY_GENERATOR_VERSION),
             );
             if !mode.valid_research(&world, tick) {
                 return Err("invalid agricultural research state");
@@ -1991,7 +1997,7 @@ mod tests {
     #[test]
     fn streaming_restore_rejects_unknown_generator_versions() {
         let mut snapshot = Game::streaming_world(1122).snapshot();
-        snapshot.stream.as_mut().unwrap().generator_version = FORESTRY_GENERATOR_VERSION + 1;
+        snapshot.stream.as_mut().unwrap().generator_version = SALT_DEPOSITS_GENERATOR_VERSION + 1;
         assert!(matches!(
             Game::restore(snapshot),
             Err("unsupported streaming generator version")
@@ -2144,9 +2150,9 @@ mod tests {
 }
 
 #[cfg(test)]
-fn generator_fingerprints() -> [u64; FORESTRY_GENERATOR_VERSION as usize] {
-    let mut output = [0; FORESTRY_GENERATOR_VERSION as usize];
-    for version in 1..=FORESTRY_GENERATOR_VERSION {
+fn generator_fingerprints() -> [u64; SALT_DEPOSITS_GENERATOR_VERSION as usize] {
+    let mut output = [0; SALT_DEPOSITS_GENERATOR_VERSION as usize];
+    for version in 1..=SALT_DEPOSITS_GENERATOR_VERSION {
         let mut stream = StreamState {
             generator_version: version,
             bounds: terrain::stream_bounds(),
@@ -2235,6 +2241,7 @@ fn shared_column_generation_preserves_all_saved_generator_versions() {
             0x3c0f_5d07_5a75_e058,
             0x2237_546c_9a0b_4447,
             0x2779_52e2_6e9d_8bc8,
+            0x264c_a388_fc93_6684,
         ]
     );
 }

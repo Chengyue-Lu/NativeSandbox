@@ -74,7 +74,6 @@ struct HeldItem {
     item: Item,
     block: Option<BlockState>,
     sprite: Option<u32>,
-    jar_filled: bool,
 }
 
 impl HeldItem {
@@ -87,7 +86,6 @@ impl HeldItem {
             } else {
                 materials::stack_sprite(stack)
             },
-            jar_filled: stack.item == Item::CeramicJar && !stack.water_portions().is_empty(),
         }
     }
 }
@@ -131,10 +129,7 @@ impl Grip {
                 && old.item.category() == engine_core::content::ItemCategory::Drink)
                 || (new.item == Item::Bowl && old.item.is_sipped_from_bowl())
         }) && self.gesture(now).drink > 0.0;
-        let jar_changed = self.item.zip(item).is_some_and(|(old, new)| {
-            old.item == Item::CeramicJar && new.item == old.item && old.jar_filled != new.jar_filled
-        });
-        if snap || emptied || jar_changed {
+        if snap || emptied {
             self.item = item;
             self.change = None;
         } else if self.item != item {
@@ -1691,25 +1686,6 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
             [1.0; 3],
             |layer| layer,
         );
-        // Leave a one-pixel rim around the neck of the shared fired-jar model.
-        let half = 1.5 / 8.0;
-        let tile = if held.jar_filled {
-            materials::surface_layer(engine_core::content::SPRING, [0, 1, 0], true)
-        } else {
-            SOLID
-        };
-        faces.push(Face {
-            points: [[-half, half], [half, half], [-half, -half], [half, -half]]
-                .map(|[x, z]| joint.transform_point3(Vec3::new(x, 1.002, z) * size)),
-            normal: joint.transform_vector3(Vec3::Y).normalize(),
-            tint: if held.jar_filled {
-                [1.0; 3]
-            } else {
-                [0.038, 0.018, 0.009]
-            },
-            uv: UV,
-            tile,
-        });
         return;
     }
     if let Some(model) = dropped_block_model(held.item) {

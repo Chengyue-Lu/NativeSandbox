@@ -17,6 +17,14 @@ pub(crate) struct Screening {
 
 const LEATHER_SCREENING: &[Screening] = &[
     Screening {
+        inputs: &[Item::SaltySand],
+        ticks: 30,
+        common: Stack::new(Item::CoarseSalt, 1),
+        bonus: None,
+        label: "筛含盐沙",
+        note: "用装网的手筛从含盐沙中筛出粗盐。",
+    },
+    Screening {
         inputs: &[Item::ChaffedWheat],
         ticks: 30,
         common: CLEAN_WHEAT,

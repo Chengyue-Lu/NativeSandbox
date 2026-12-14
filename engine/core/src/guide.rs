@@ -474,6 +474,7 @@ pub fn entries_for_profile(
     crate::survival::guide_entries(stone_age, &mut entries);
     if stone_age {
         crate::camp::guide_entries(&mut entries);
+        crate::preservation::pickling_guide(&mut entries);
         crate::ceramics::guide_entries(&mut entries);
         crate::kiln::guide_entries(&mut entries);
         crate::large_kiln::guide_entries(&mut entries);
@@ -822,7 +823,9 @@ mod tests {
         assert!(!returned(rule("Boil one cup"), Item::Cup, 1));
         assert!(returned(rule("Boil a pot of water"), Item::Cup, 4));
         assert!(returned(rule("Bake flatbread"), Item::Cup, 1));
-        assert!(returned(rule("Store water in a jar"), Item::Cup, 1));
+        assert!(rules.iter().any(|entry| entry.uses(Item::CeramicJar)
+            && entry.uses(Item::FineSalt)
+            && entry.gets(Item::SaltedPork)));
         assert!(rules.iter().any(|entry| entry.method == Method::Eating
             && entry.uses(Item::FruitPlate)
             && returned(entry, Item::Bowl, 1)));

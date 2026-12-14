@@ -55,6 +55,12 @@ const DIRECT_DISHES: &[(Item, Item, u16)] = &[
     (Item::RawBeefSteak, Item::RoastedBeefSteak, ROAST_SECONDS),
     (Item::Pork, Item::CookedPork, ROAST_SECONDS),
     (Item::RawChicken, Item::CookedChicken, ROAST_SECONDS),
+    (Item::RawPorkChop, Item::RoastedPorkChop, ROAST_SECONDS),
+    (
+        Item::ChickenPieces,
+        Item::RoastedChickenPieces,
+        ROAST_SECONDS,
+    ),
     (Item::CoarseFlour, Item::Flatbread, ROAST_SECONDS),
 ];
 
@@ -68,6 +74,11 @@ const POT_DISHES: &[([Option<Item>; 2], Item)] = &[
     ([Some(Item::Wheat), Some(Item::Soybean)], Item::SoyPorridge),
     ([Some(Item::Wheat), None], Item::Porridge),
     ([Some(Item::Rice), None], Item::RicePorridge),
+    ([Some(Item::Beef), None], Item::BeefSoup),
+    ([Some(Item::Mutton), None], Item::MuttonSoup),
+    ([Some(Item::Pork), None], Item::PorkSoup),
+    ([Some(Item::RawChicken), None], Item::ChickenSoup),
+    ([Some(Item::CoarseSalt), None], Item::FineSalt),
     ([Some(Item::FishMeat), Some(Item::Cabbage)], Item::FishStew),
     (
         [Some(Item::SoySlurry), Some(Item::Wheat)],
@@ -101,6 +112,7 @@ const POT_DISHES: &[([Option<Item>; 2], Item)] = &[
 fn dish_seconds(item: Item) -> u16 {
     match item {
         Item::BoiledMixedBeans => 35,
+        Item::FineSalt => 30,
         Item::ConcentratedFruitPaste => 60,
         _ => POT_MEAL_SECONDS,
     }
@@ -111,7 +123,10 @@ fn dish_needs_water(item: Item) -> bool {
 }
 
 fn dish_taken_by_hand(item: Item) -> bool {
-    matches!(item, Item::BoiledMixedBeans | Item::ConcentratedFruitPaste)
+    matches!(
+        item,
+        Item::BoiledMixedBeans | Item::ConcentratedFruitPaste | Item::FineSalt
+    )
 }
 
 pub fn pot_meal_items() -> impl Iterator<Item = Item> {
@@ -121,6 +136,7 @@ pub fn pot_meal_items() -> impl Iterator<Item = Item> {
         .filter_map(|(index, &(_, item))| {
             (!POT_DISHES[..index].iter().any(|&(_, other)| item == other)).then_some(item)
         })
+        .chain([Item::CookedRice])
 }
 
 pub fn pot_surface_items() -> impl Iterator<Item = Item> {
@@ -226,12 +242,6 @@ impl WaterPortions {
     pub fn stack(self) -> Option<Stack> {
         (!self.is_empty()).then(|| Stack::new(self.cup(), u16::from(self.amount)))
     }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct PlacedJar {
-    pub position: BlockPosition,
-    pub water: WaterPortions,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -344,6 +354,11 @@ impl Pot {
             return Some((Some(Item::RenderedAnimalOil), FAT_RENDER_SECONDS));
         }
         if let Some(meal) = Self::cooked_meal(self.ingredients) {
+            let meal = if meal == Item::RicePorridge && self.water.boiled {
+                Item::CookedRice
+            } else {
+                meal
+            };
             return (!dish_needs_water(meal) || !self.water.is_empty())
                 .then_some((Some(meal), dish_seconds(meal)));
         }
@@ -796,6 +811,58 @@ impl Campfire {
         self.food_stacks().all(|stack| book.valid(stack))
     }
 
+    pub(crate) fn remove_rotten_food(
+        &mut self,
+        food: &crate::food_freshness::FoodBook,
+    ) -> Vec<Stack> {
+        let mut returned = Vec::new();
+        let mut rotten = 0;
+        if self
+            .direct
+            .is_some_and(|cook| food.rotten_count(cook.stack()) != 0)
+        {
+            self.direct = None;
+            rotten += 1;
+        }
+        if let Some(pot) = &mut self.pot {
+            for index in (0..2).rev() {
+                if pot
+                    .ingredient_stack(index)
+                    .is_some_and(|stack| food.rotten_count(stack) != 0)
+                {
+                    pot.remove_ingredient(index);
+                    rotten += 1;
+                }
+            }
+            if pot.serving.is_some_and(|item| {
+                food.rotten_count(with_batch(Stack::new(item, 1), pot.meal_batch)) != 0
+            }) {
+                pot.serving = None;
+                pot.meal_batch = None;
+                rotten += 1;
+            }
+            if let Some(dairy) = pot.dairy
+                && dairy.inputs().any(|stack| food.rotten_count(stack) != 0)
+            {
+                pot.dairy = None;
+                for stack in dairy.inputs() {
+                    if food.rotten_count(stack) != 0 {
+                        rotten += 1;
+                    } else if stack.item == Item::Apple {
+                        returned.push(stack);
+                    }
+                }
+                if dairy.filter_present() {
+                    returned.push(Stack::new(Item::FilterCloth, 1));
+                }
+            }
+        }
+        if rotten != 0 {
+            returned.push(Stack::new(Item::RottenFood, rotten));
+        }
+        returned
+    }
+
     pub(crate) fn tick_with_food(
         &mut self,
         raining: bool,
@@ -1163,7 +1230,7 @@ impl Campfire {
                 Replace(Stack::new(pot.take_water()?, 1)),
                 "Cup filled from pot",
             )),
-            Item::CeramicJar | Item::Waterskin | Item::DurableWaterskin => {
+            Item::Waterskin | Item::DurableWaterskin => {
                 let mut water = stack.water_portions();
                 let cup = pot.take_water()?;
                 water.fill(
@@ -1171,12 +1238,10 @@ impl Campfire {
                     stack.item.water_capacity().expect("water vessel"),
                     false,
                 )?;
-                let label = if stack.item.is_waterskin() {
-                    "Waterskin filled from pot"
-                } else {
-                    "Clay jar filled from pot"
-                };
-                Ok((Replace(stack.with_water(water)), label))
+                Ok((
+                    Replace(stack.with_water(water)),
+                    "Waterskin filled from pot",
+                ))
             }
             Item::WoodenBucket if pot.serving.is_none() && !pot.cane_juice && !pot.animal_fat => {
                 let stock = stack.bucket_water();
@@ -1575,7 +1640,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     );
     boil.ticks = Some(POT_BOIL_SECONDS * 20);
     boil.camp_stations = &[CampStation::Pot];
-    boil.note = "往陶锅加生水，两份起煮，满锅四份。烧熟后可用空杯、陶罐或水袋盛取。";
+    boil.note = "往陶锅加生水，两份起煮，满锅四份。烧熟后可用空杯或水袋盛取。";
     entries.push(boil);
     let mut meal = Entry::from_rule(
         Processing,
@@ -1632,7 +1697,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::one(Returned, Item::Cup, 1),
         ],
     );
-    stove_boil.note = "在点燃的石灶上装陶锅。逐杯加水，也能用木提桶加入能装下的水量。烧熟后用空杯、陶罐或水袋逐份取用。";
+    stove_boil.note = "在点燃的石灶上装陶锅。逐杯加水，也能用木提桶加入能装下的水量。烧熟后用空杯或水袋逐份取用。";
     stove_boil
         .variants
         .extend((1..=STOVE_POT_CAPACITY).map(|count| Variant {
@@ -1687,21 +1752,37 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             parts.push(Part::one(Returned, Item::Cup, 1));
         }
         parts.push(Part::one(Product, output, 1));
-        let title = if output == Item::BoiledMixedBeans {
-            "煮熟杂豆"
-        } else {
-            "熬浓果膏"
+        let (title, note) = match output {
+            Item::FineSalt => ("煮收精盐", "粗盐与一杯水一起入锅，煮收后用空手取盐。"),
+            Item::BoiledMixedBeans => ("煮熟杂豆", "加一杯水与两种豆，煮熟后空手取出沥干的杂豆。"),
+            _ => (
+                "熬浓果膏",
+                "糖渍草莓和西瓜一起入锅，用果汁收浓，做好后空手取出。",
+            ),
         };
         let mut process = Entry::from_rule(Processing, title, SOURCE, parts);
         process.camp_stations = &[CampStation::Pot];
         process.ticks = Some(dish_seconds(output) * 20);
-        process.note = if dish_needs_water(output) {
-            "加一杯水与两种豆。煮熟后空手取出沥干的杂豆。"
-        } else {
-            "糖渍草莓和西瓜一起入锅，使用果汁收浓。做好后空手取出。"
-        };
+        process.note = note;
         entries.push(process);
     }
+    let mut rice = Entry::from_rule(
+        Processing,
+        "煮白饭",
+        SOURCE,
+        vec![
+            Part::one(Station, Item::CeramicPot, 1),
+            Part::one(Input, Item::Rice, 1),
+            Part::one(Input, Item::BoiledWaterCup, 1),
+            Part::one(Tool, Item::Bowl, 1),
+            Part::one(Returned, Item::Cup, 1),
+            Part::one(Product, Item::CookedRice, 1),
+        ],
+    );
+    rice.camp_stations = &[CampStation::Pot];
+    rice.ticks = Some(dish_seconds(Item::CookedRice) * 20);
+    rice.note = "稻米和熟水一起下锅，煮好用碗盛取。稻米用生水可煮粥。";
+    entries.push(rice);
     let mut bag = Entry::from_rule(
         Processing,
         "用水袋装水和饮水",

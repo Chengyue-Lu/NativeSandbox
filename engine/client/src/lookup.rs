@@ -1346,8 +1346,6 @@ fn rule_name(title: &'static str) -> &'static str {
         "Peel a placed log" => "原木去皮",
         "Carve a workbench" => "雕制工作台",
         "Cut on the board" => "分切食材",
-        "Store water in a jar" => "用陶罐装水",
-        "Draw water from a jar" => "从陶罐取水",
         "Consume and keep the container" => "吃喝后收回容器",
         "Smelt iron" => "熔炼铁矿石",
         _ => title,

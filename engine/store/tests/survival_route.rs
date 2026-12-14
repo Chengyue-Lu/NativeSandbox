@@ -2917,6 +2917,7 @@ fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
         (Item::Sand, 1),
         (Item::CoarseDirt, 1),
         (Item::Clay, 1),
+        (Item::SaltySand, 1),
     ] {
         game.step(
             Motion::default(),
@@ -3006,7 +3007,7 @@ fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
     look(&mut game, sieve, 1.72);
-    for input in [Item::Sand, Item::CoarseDirt, Item::Clay] {
+    for input in [Item::Sand, Item::CoarseDirt, Item::Clay, Item::SaltySand] {
         let input_slot = slot(&game, input);
         let held = Motion {
             held_slot: Some(input_slot),
@@ -3041,6 +3042,16 @@ fn stone_age_sieve_crafts_installs_resumes_and_uses_gravel_only_when_done() {
             .drops()
             .iter()
             .any(|drop| drop.stack.item == Item::SievedClay)
+    );
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .filter(|drop| drop.stack.item == Item::CoarseSalt)
+            .map(|drop| drop.stack.count)
+            .sum::<u16>(),
+        1
     );
     assert!(
         game.survival()
@@ -4902,16 +4913,20 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
         (Item::Stick, 3),
         (Item::Log, 1),
         (Item::Pebble, 1),
-        (Item::WaterCup, 8),
+        (Item::WaterCup, 10),
         (Item::Waterskin, 1),
         (Item::Bark, 3),
         (Item::FireDrill, 1),
         (Item::CookingRack, 1),
         (Item::CeramicPot, 1),
         (Item::CeramicJar, 1),
-        (Item::Wheat, 1),
+        (Item::Wheat, 2),
         (Item::Soybean, 1),
         (Item::Bowl, 1),
+        (Item::CoarseSalt, 1),
+        (Item::Pork, 1),
+        (Item::Beef, 1),
+        (Item::StonePick, 1),
     ] {
         let step = game.step(
             Motion::default(),
@@ -4938,7 +4953,7 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
     );
     use_item(&mut game, Item::WaterCup, "先在火堆上装烤架");
     assert_eq!(count(&game, Item::Pebble), 1);
-    assert_eq!(count(&game, Item::WaterCup), 8);
+    assert_eq!(count(&game, Item::WaterCup), 10);
     use_item(&mut game, Item::CookingRack, "蹲下右键装烤架");
     assert_eq!(count(&game, Item::CookingRack), 1);
     mount_cooking_rack(&mut game);
@@ -5085,8 +5100,8 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
     );
     assert!(water(&game).is_empty());
     assert_eq!(game.survival().unwrap().hydration(), hydration);
-    use_item(&mut game, Item::CeramicJar, "Clay jar filled from pot");
-    use_item(&mut game, Item::CeramicJar, "Clay jar filled from pot");
+    use_item(&mut game, Item::Waterskin, "Waterskin filled from pot");
+    use_item(&mut game, Item::Waterskin, "Waterskin filled from pot");
     assert!(camp(&game).contents[2].is_none());
 
     use_item(&mut game, Item::WaterCup, "Water poured into pot");
@@ -5102,6 +5117,21 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
     );
     assert_eq!(count(&game, Item::Bowl), 1);
 
+    use_item(&mut game, Item::WaterCup, "Water poured into pot");
+    use_item(&mut game, Item::CoarseSalt, "Ingredient added to pot");
+    wait(&mut game, 31);
+    act(&mut game, SurvivalAction::Load(BAG_SIZE - 1));
+    assert_eq!(count(&game, Item::FineSalt), 1);
+
+    use_item(&mut game, Item::WaterCup, "Water poured into pot");
+    use_item(&mut game, Item::Beef, "Ingredient added to pot");
+    wait(&mut game, 36);
+    use_item(&mut game, Item::Bowl, "Meal served");
+    let beef_soup = slot(&game, Item::BeefSoup);
+    act(&mut game, SurvivalAction::Eat(beef_soup));
+    assert_eq!(count(&game, Item::BeefSoup), 0);
+    assert_eq!(count(&game, Item::Bowl), 1);
+
     move_view(
         &mut game,
         engine_core::Player {
@@ -5113,67 +5143,64 @@ fn stone_age_camp_boils_water_after_reopening_and_serves_food_into_a_bowl() {
     let jar = slot(&game, Item::CeramicJar);
     act(&mut game, SurvivalAction::Place(jar));
     assert_eq!(game.world().block(position), Some(CERAMIC_JAR));
+    aim_at(&mut game, position.0);
     assert_eq!(
-        game.survival()
-            .unwrap()
-            .jar_water(position)
-            .unwrap()
-            .label(),
-        "boiled water 2/2"
+        act(&mut game, SurvivalAction::OpenChest(position)),
+        [Outcome::ChestOpened(position)]
     );
-    store.save(&game).unwrap();
-    let mut game = store.load().unwrap().unwrap();
-    use_item(&mut game, Item::Cup, "Cup filled from jar");
-    assert_eq!(count(&game, Item::BoiledWaterCup), 2);
-    assert_eq!(
-        game.survival()
-            .unwrap()
-            .jar_water(position)
-            .unwrap()
-            .label(),
-        "boiled water 1/2"
-    );
-    assert_eq!(
-        act(&mut game, SurvivalAction::Load(BAG_SIZE - 1)),
-        [Outcome::SurvivalMessage("Clay jar taken")]
-    );
-    assert_eq!(game.world().block(position), Some(AIR));
-    assert_eq!(
-        game.survival().unwrap().inventory().slots()[slot(&game, Item::CeramicJar)]
-            .unwrap()
-            .water_portions()
-            .label(),
-        "boiled water 1/2"
-    );
-    let cup = slot(&game, Item::Cup);
-    for action in [
-        SlotAction::Click(InventorySlot::Bag(cup), false),
-        SlotAction::Click(InventorySlot::Offhand, true),
-        SlotAction::Click(InventorySlot::Bag(cup), false),
-    ] {
-        act(
+    let station = CraftingStation::CeramicJar(position);
+    for item in [Item::Wheat, Item::Pork, Item::FineSalt] {
+        let input = slot(&game, item);
+        action(
             &mut game,
             SurvivalAction::Inventory {
-                station: CraftingStation::Player,
-                action,
+                station,
+                action: SlotAction::Quick(InventorySlot::Bag(input)),
             },
+            "",
         );
     }
-    let jar = slot(&game, Item::CeramicJar);
-    assert_eq!(
-        act(&mut game, SurvivalAction::UseCarriedJar(jar)),
-        [Outcome::SurvivalMessage("Cup filled from jar")]
-    );
-    assert_eq!(
-        game.survival().unwrap().crafting().offhand().unwrap().item,
-        Item::BoiledWaterCup
-    );
+    fn sees(game: &Game) -> &engine_core::Survival {
+        game.survival().unwrap()
+    }
     assert!(
-        game.survival().unwrap().inventory().slots()[jar]
+        sees(&game)
+            .stone_age_progress()
             .unwrap()
-            .water_portions()
-            .is_empty()
+            .achieved(engine_core::StoneAgeTask::JarWater)
     );
+    wait(&mut game, 15);
+    assert!(sees(&game).jar_progress(position, game.tick()).is_some());
+    gather(
+        &mut game,
+        position.0,
+        CERAMIC_JAR,
+        Item::CeramicJar,
+        Some(Item::StonePick),
+    );
+    let carried = sees(&game).inventory().slots()[slot(&game, Item::CeramicJar)].unwrap();
+    assert_ne!(
+        carried,
+        engine_core::content::Stack::new(Item::CeramicJar, 1)
+    );
+
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    wait(&mut game, 50);
+    let other = BlockPosition([10, 1, 6]);
+    aim_at(&mut game, [10, 0, 6]);
+    let slot = slot(&game, Item::CeramicJar);
+    action(&mut game, SurvivalAction::Place(slot), "Block placed");
+    let bin = sees(&game).output_bin(other).unwrap();
+    assert_eq!(bin.slots().len(), 9);
+    let contents: Vec<_> = bin
+        .slots()
+        .iter()
+        .flatten()
+        .map(|stack| stack.item)
+        .collect();
+    assert_eq!(contents, [Item::Wheat, Item::SaltedPork]);
+    assert!(sees(&game).jar_progress(other, game.tick()).is_none());
 }
 
 #[test]

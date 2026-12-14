@@ -250,6 +250,10 @@ impl Carts {
         self.carts.iter().map(|(&id, cart)| (id, cart))
     }
 
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut WoodenCart> {
+        self.carts.values_mut()
+    }
+
     pub(crate) fn towing(&self) -> Option<u64> {
         self.towing
     }

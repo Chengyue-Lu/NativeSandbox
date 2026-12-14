@@ -13,10 +13,7 @@ use crate::{
     SmelterModule, SmeltingRules, SoundCue, StatusKind, TerrainEdit, TerrainPreview,
     TerrainSurface, WORLD_DAY_TICKS, Weather, WeatherKind, World, WorldSound,
     brickwork::{Dryer, Mold, MoldBatch},
-    camp::{
-        CampCompletion, CampRackDisplay, CampTransfer, CampVapor, Campfire, CampfireView,
-        PlacedJar, WaterPortions,
-    },
+    camp::{CampCompletion, CampRackDisplay, CampTransfer, CampVapor, Campfire, CampfireView},
     ceramics::DryingWare,
     charcoal::{BrickPit, CharcoalPit, CharcoalView, PitTransfer, pit_log},
     content::{
@@ -1053,6 +1050,8 @@ struct PortableStores {
     grain: BTreeMap<NonZeroU64, [Option<Stack>; crate::grain_sack::SLOTS]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     backpacks: BTreeMap<NonZeroU64, [Option<Stack>; 9]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    boxed: BTreeMap<NonZeroU64, OutputBin>,
 }
 
 impl PortableStores {
@@ -1064,6 +1063,7 @@ impl PortableStores {
             && self.meals.is_empty()
             && self.grain.is_empty()
             && self.backpacks.is_empty()
+            && self.boxed.is_empty()
     }
 
     fn slots(&self, id: NonZeroU64) -> &[Option<Stack>; SEED_BAG_SLOTS] {
@@ -1071,7 +1071,15 @@ impl PortableStores {
     }
 
     fn valid(&self, food: &crate::food_freshness::FoodBook) -> bool {
-        self.backpacks.iter().all(|(id, slots)| {
+        self.boxed.iter().all(|(id, bin)| {
+            id.get() <= self.sequence
+                && (bin.is_ceramic_jar() || bin.is_wooden_box())
+                && bin
+                    .slots()
+                    .iter()
+                    .flatten()
+                    .all(|stack| stack.valid() && food.valid(*stack))
+        }) && self.backpacks.iter().all(|(id, slots)| {
             id.get() <= self.sequence
                 && !self.contents.contains_key(id)
                 && !self.meals.contains_key(id)
@@ -1185,8 +1193,6 @@ pub struct Survival {
     brick_dryers: Vec<Dryer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     campfires: Vec<Campfire>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    jars: Vec<PlacedJar>,
     #[serde(default)]
     raw_drinks: u64,
     #[serde(default, skip_serializing_if = "Rest::is_default")]
@@ -1295,7 +1301,6 @@ impl Survival {
             brick_molds: Vec::new(),
             brick_dryers: Vec::new(),
             campfires: Vec::new(),
-            jars: Vec::new(),
             raw_drinks: 0,
             rest: Rest::default(),
             exposure: Exposure::default(),
@@ -2103,17 +2108,43 @@ impl Survival {
         }
     }
 
-    pub fn jar_water(&self, at: BlockPosition) -> Option<WaterPortions> {
-        self.jar_index(at).ok().map(|index| self.jars[index].water)
+    fn pack_boxed(&mut self, mut bin: OutputBin) -> Stack {
+        let mut item = Stack::new(
+            if bin.is_ceramic_jar() {
+                Item::CeramicJar
+            } else {
+                Item::WoodenBox
+            },
+            1,
+        );
+        if bin.slots().iter().any(Option::is_some) || bin.pickle.is_some() {
+            let storage = bin.carried_food();
+            for stack in bin.slots_mut().iter_mut().flatten() {
+                *stack = self.inventory.food.relocate(*stack, storage);
+            }
+            let id = NonZeroU64::new(
+                self.portable_stores
+                    .sequence
+                    .checked_add(1)
+                    .expect("storage sequence"),
+            )
+            .unwrap();
+            self.portable_stores.sequence = id.get();
+            self.portable_stores.boxed.insert(id, bin);
+            item.assign_storage_id(id);
+        }
+        item
+    }
+
+    pub fn jar_progress(&self, at: BlockPosition, tick: u64) -> Option<f32> {
+        self.output_bin(at)?
+            .pickle
+            .map(|batch| batch.progress(tick))
     }
 
     fn campfire_index(&self, at: BlockPosition) -> Result<usize, usize> {
         self.campfires
             .binary_search_by_key(&at, |camp| camp.position)
-    }
-
-    fn jar_index(&self, at: BlockPosition) -> Result<usize, usize> {
-        self.jars.binary_search_by_key(&at, |jar| jar.position)
     }
 
     fn use_campfire(
@@ -2317,109 +2348,38 @@ impl Survival {
         Ok("Campfire fuel collected")
     }
 
-    fn use_jar(
-        &mut self,
-        index: usize,
-        slot: HeldSlot,
-        world: &mut World<DenseSection>,
-        changed: &mut BTreeSet<SectionPosition>,
-    ) -> Result<&'static str, &'static str> {
-        let mut water = self.jars[index].water;
-        let Some(cup) = self.held(slot) else {
-            if self
-                .inventory
-                .deposit(Stack::new(Item::CeramicJar, 1).with_water(water))
-                != 0
-            {
-                return Err("Inventory is full");
-            }
-            let position = self.jars.remove(index).position;
-            self.rules.apply(
-                world,
-                changed,
-                &[BlockEdit {
-                    position,
-                    state: AIR,
-                }],
-            );
-            return Ok("Clay jar taken");
-        };
-        let (replacement, label) = if cup.item.is_waterskin() {
-            let mut bag = cup.water_portions();
-            bag.fill(
-                water.draw()?,
-                cup.item.water_capacity().expect("waterskin"),
-                false,
-            )?;
-            (cup.with_water(bag), "Waterskin filled from jar")
-        } else {
-            let (item, label) = Self::exchange_cup(&mut water, cup.item, Item::CeramicJar)?;
-            (Stack::new(item, 1), label)
-        };
-        self.replace_held(slot, replacement)?;
-        if self.crafting.is_stone_age() && water.amount() < self.jars[index].water.amount() {
-            self.stone_age_progress.record(StoneAgeTask::JarWater);
-        }
-        self.jars[index].water = water;
-        Ok(label)
-    }
-
-    fn exchange_cup(
-        water: &mut WaterPortions,
-        cup: Item,
-        vessel: Item,
-    ) -> Result<(Item, &'static str), &'static str> {
-        let bag = vessel.is_waterskin();
-        match cup {
-            Item::WaterCup | Item::BoiledWaterCup => {
-                water.fill(cup, vessel.water_capacity().expect("water vessel"), false)?;
-                Ok((
-                    Item::Cup,
-                    if bag {
-                        "Water poured into waterskin"
-                    } else {
-                        "Water poured into jar"
-                    },
-                ))
-            }
-            Item::Cup => Ok((
-                water.draw()?,
-                if bag {
-                    "Cup filled from waterskin"
-                } else {
-                    "Cup filled from jar"
-                },
-            )),
-            _ => Err("Use a wooden cup to transfer water"),
-        }
-    }
-
-    fn use_carried_jar(&mut self, index: usize) -> Result<&'static str, &'static str> {
+    fn transfer_waterskin_cup(&mut self, index: usize) -> Result<&'static str, &'static str> {
         let main = HeldSlot::Bag(index);
-        let other = HeldSlot::Offhand;
-        let (jar_slot, cup_slot) = if self
-            .held(main)
-            .is_some_and(|item| item.item.water_capacity().is_some())
-        {
-            (main, other)
-        } else {
-            (other, main)
-        };
-        let jar = self
-            .held(jar_slot)
-            .filter(|stack| stack.item.water_capacity().is_some())
-            .ok_or("Hold a clay jar or waterskin")?;
+        let off = HeldSlot::Offhand;
+        let (vessel_slot, cup_slot) =
+            if self.held(main).is_some_and(|item| item.item.is_waterskin()) {
+                (main, off)
+            } else {
+                (off, main)
+            };
+        let vessel = self
+            .held(vessel_slot)
+            .filter(|stack| stack.item.is_waterskin())
+            .ok_or("Hold a waterskin")?;
         let cup = self
             .held(cup_slot)
             .ok_or("Hold a wooden cup in the other hand")?;
-        let mut water = jar.water_portions();
-        let (replacement, label) = Self::exchange_cup(&mut water, cup.item, jar.item)?;
+        let mut water = vessel.water_portions();
+        let (replacement, message) = match cup.item {
+            Item::WaterCup | Item::BoiledWaterCup => {
+                water.fill(
+                    cup.item,
+                    vessel.item.water_capacity().expect("waterskin capacity"),
+                    false,
+                )?;
+                (Item::Cup, "Water poured into waterskin")
+            }
+            Item::Cup => (water.draw()?, "Cup filled from waterskin"),
+            _ => return Err("Use a wooden cup to transfer water"),
+        };
         self.replace_held(cup_slot, Stack::new(replacement, 1))?;
-        *self.held_mut(jar_slot) = Some(jar.with_water(water));
-        if self.crafting.is_stone_age() && jar.item == Item::CeramicJar && cup.item == Item::Cup {
-            self.stone_age_progress.record(StoneAgeTask::JarWater);
-        }
-        Ok(label)
+        *self.held_mut(vessel_slot) = Some(vessel.with_water(water));
+        Ok(message)
     }
 
     fn tick_campfires(
@@ -3501,7 +3461,7 @@ impl Survival {
             Some(&mut slots),
             CraftingStation::MealBox(id),
             action,
-            FoodStorage::Packed,
+            FoodStorage::Preserved,
         )?;
         if slots[0].is_some() {
             self.portable_stores.meals.insert(id, slots);
@@ -3909,6 +3869,12 @@ impl Survival {
                         .grain
                         .values()
                         .flat_map(|slots| slots.iter().flatten().copied()),
+                )
+                .chain(
+                    self.portable_stores
+                        .boxed
+                        .values()
+                        .flat_map(|bin| bin.slots().iter().flatten().copied()),
                 );
             let container = self
                 .bins
@@ -3966,6 +3932,153 @@ impl Survival {
 
     pub fn food_freshness(&self, stack: Stack) -> Option<crate::food_freshness::Reading> {
         self.inventory.food.reading(stack)
+    }
+
+    fn advance_preservation(
+        &mut self,
+        tick: u64,
+        player: Player,
+        world: &mut World<DenseSection>,
+        changed: &mut BTreeSet<SectionPosition>,
+    ) {
+        use crate::content::deposit_to;
+        let at = BlockPosition(player.feet.map(|axis| axis.floor() as i32));
+        let mut spills = Vec::new();
+        let (bag, food) = self.inventory.parts_for_actions();
+        for stack in crate::food_freshness::rot_slots(food, bag) {
+            let left = deposit_to(bag, stack);
+            if left > 0 {
+                spills.push((at, stack.with_count(left)));
+            }
+        }
+        for stack in self.crafting.rot_food(food) {
+            let left = deposit_to(bag, stack);
+            if left > 0 {
+                spills.push((at, stack.with_count(left)));
+            }
+        }
+        for bin in &mut self.bins {
+            for stack in bin.rot_existing(food) {
+                spills.push((bin.position, stack));
+            }
+            if bin.is_ceramic_jar() {
+                let storage = bin.stored_food();
+                crate::preservation::tick_pickle(bin, food, storage, tick);
+            }
+        }
+        for bin in self.portable_stores.boxed.values_mut() {
+            for stack in bin.rot_existing(food) {
+                spills.push((at, stack));
+            }
+            if bin.is_ceramic_jar() {
+                crate::preservation::tick_pickle(bin, food, FoodStorage::Preserved, tick);
+            }
+        }
+        self.portable_stores.meals.retain(|_, slots| {
+            for stack in crate::food_freshness::rot_slots(food, slots) {
+                let left = deposit_to(bag, stack);
+                if left > 0 {
+                    spills.push((at, stack.with_count(left)));
+                }
+            }
+            slots[0].is_some()
+        });
+        for slots in self.portable_stores.backpacks.values_mut() {
+            for stack in crate::food_freshness::rot_slots(food, slots) {
+                let left = deposit_to(slots, stack);
+                if left > 0 {
+                    spills.push((at, stack.with_count(left)));
+                }
+            }
+        }
+        for cart in self.carts.iter_mut() {
+            let before = cart.load_count();
+            for stack in crate::food_freshness::rot_slots(food, cart.cargo_mut()) {
+                let left = deposit_to(cart.cargo_mut(), stack);
+                if left != 0 {
+                    spills.push((cart.cell(), stack.with_count(left)));
+                }
+            }
+            cart.record_loading(before);
+        }
+        for camp in &mut self.campfires {
+            let returned = camp.remove_rotten_food(food);
+            if !returned.is_empty() {
+                changed.insert(camp.position.split().0);
+                spills.extend(returned.into_iter().map(|stack| (camp.position, stack)));
+            }
+        }
+        let mut exposed_edits = Vec::new();
+        self.exposed_food.retain(|entry| {
+            if food.rotten_count(entry.stack) == 0 {
+                return true;
+            }
+            let at = entry.position;
+            let replacement = match world.block(at) {
+                Some(crate::content::PLACED_MILK_CUP) => crate::content::PLACED_CUP,
+                Some(state) if crate::content::cutting_board_input(state).is_some() => {
+                    crate::content::CUTTING_BOARD
+                }
+                _ => return true,
+            };
+            exposed_edits.push(BlockEdit {
+                position: at,
+                state: replacement,
+            });
+            spills.push((at, Stack::new(Item::RottenFood, 1)));
+            false
+        });
+        if !exposed_edits.is_empty() {
+            self.rules.apply(world, changed, &exposed_edits);
+        }
+        self.drying_batches.retain(|batch| {
+            if food.rotten_count(batch.output()) == 0 {
+                return true;
+            }
+            changed.insert(batch.position.split().0);
+            spills.push((batch.position, Stack::new(Item::RottenFood, 1)));
+            false
+        });
+        for oven in &mut self.ovens {
+            let mut rotten = 0;
+            if oven
+                .raw()
+                .is_some_and(|stack| food.rotten_count(stack) != 0)
+            {
+                oven.remove_raw();
+                rotten += 1;
+            }
+            if oven
+                .takeable()
+                .is_some_and(|stack| food.rotten_count(stack) != 0)
+            {
+                oven.clear_output();
+                rotten += 1;
+            }
+            if rotten != 0 {
+                changed.insert(oven.center.split().0);
+                spills.push((oven.center, Stack::new(Item::RottenFood, rotten)));
+            }
+        }
+        for hopper in &mut self.hoppers {
+            for stack in crate::food_freshness::rot_slots(food, hopper.slots_mut()) {
+                spills.push((hopper.position, stack));
+            }
+        }
+        for drop in &mut self.drops {
+            let Some(stack) = (drop.stack.count > 0).then_some(drop.stack) else {
+                continue;
+            };
+            let mut slot = Some(stack);
+            for result in food.rot_slot(&mut slot).into_iter().flatten() {
+                spills.push((drop.position, result));
+            }
+            drop.stack = slot.unwrap_or_else(|| stack.with_count(0));
+        }
+        self.drops.retain(|drop| drop.stack.count > 0);
+        for (position, stack) in spills {
+            self.spawn_drop(position, stack, 8);
+        }
     }
 
     pub(crate) fn update_food_time(&mut self, tick: u64) {
@@ -4756,7 +4869,12 @@ impl Survival {
     ) -> bool {
         let furnaces: BTreeSet<_> = self.furnaces.iter().map(|f| f.position).collect();
         let crops: BTreeSet<_> = self.crops.iter().map(|c| c.position).collect();
-        let bins: BTreeSet<_> = self.bins.iter().map(|bin| bin.position).collect();
+        let bins: BTreeSet<_> = self
+            .bins
+            .iter()
+            .filter(|bin| !bin.is_ceramic_jar())
+            .map(|bin| bin.position)
+            .collect();
         self.inventory.valid()
             && self.crafting.valid()
             && self.crafting.freshness_valid(&self.inventory.food)
@@ -4842,16 +4960,6 @@ impl Survival {
                 .campfires
                 .windows(2)
                 .all(|pair| pair[0].position < pair[1].position)
-            && self.jars.iter().all(|jar| {
-                jar.water.valid(crate::camp::JAR_WATER_CAPACITY)
-                    && world
-                        .block(jar.position)
-                        .is_none_or(|state| state == crate::content::CERAMIC_JAR)
-            })
-            && self
-                .jars
-                .windows(2)
-                .all(|pair| pair[0].position < pair[1].position)
             && self
                 .kilns
                 .windows(2)
@@ -4911,7 +5019,10 @@ impl Survival {
             && &crops == crop_blocks
             && crops.len() == self.crops.len()
             && &bins == bin_blocks
-            && bins.len() == self.bins.len()
+            && self
+                .bins
+                .windows(2)
+                .all(|pair| pair[0].position < pair[1].position)
             && self.bins.iter().all(|bin| {
                 bin.valid(tick)
                     && bin
@@ -5051,8 +5162,13 @@ impl Survival {
             else {
                 return (Outcome::SurvivalMessage("Chest is outside reach"), None);
             };
-            let Ok(index) = self.bins.binary_search_by_key(&at, |bin| bin.position) else {
-                return (Outcome::SurvivalMessage("Chest is unavailable"), None);
+            let index = match self.bins.binary_search_by_key(&at, |bin| bin.position) {
+                Ok(index) => index,
+                Err(index) if world.block(at) == Some(crate::content::CERAMIC_JAR) => {
+                    self.bins.insert(index, OutputBin::ceramic_jar(at));
+                    index
+                }
+                Err(_) => return (Outcome::SurvivalMessage("Chest is unavailable"), None),
             };
             if self.bins[index].is_kitchen_drawer()
                 && crate::kitchen::Kitchen::station(world, hit)
@@ -5545,11 +5661,12 @@ impl Survival {
                         let storage = if bin.is_cellar_shelf() {
                             cellar_storage(world, at)
                         } else {
-                            FoodStorage::Sealed(at)
+                            bin.stored_food()
                         };
                         let grain_store = bin.is_grain_cabinet() || bin.is_large_grain_jar();
-                        let before = ((grain_store
-                            && self.stone_age_progress.first_grain_storage.is_none())
+                        let before = (bin.is_ceramic_jar()
+                            || (grain_store
+                                && self.stone_age_progress.first_grain_storage.is_none())
                             || (bin.is_large_grain_jar()
                                 && self.stone_age_progress.first_grain_jar_storage.is_none()))
                         .then(|| bin.slots().to_vec());
@@ -5584,12 +5701,18 @@ impl Survival {
                                 if let Some(before) = before
                                     && before.into_iter().zip(bin.slots()).any(|(old, new)| {
                                         new.is_some_and(|item| {
-                                            old.is_none_or(|old| {
-                                                !old.can_merge(item) || item.count > old.count
-                                            })
+                                            (!bin.is_ceramic_jar()
+                                                || crate::grain_sack::accepts(item.item))
+                                                && old.is_none_or(|old| {
+                                                    !old.can_merge(item) || item.count > old.count
+                                                })
                                         })
                                     })
                                 {
+                                    if bin.is_ceramic_jar() {
+                                        self.stone_age_progress.record(StoneAgeTask::JarWater);
+                                        return "";
+                                    }
                                     self.stone_age_progress
                                         .first_grain_storage
                                         .get_or_insert(at);
@@ -5680,7 +5803,7 @@ impl Survival {
                     Ok("已收回木车")
                 }
             }
-            SurvivalAction::UseCarriedJar(slot) => self.use_carried_jar(slot),
+            SurvivalAction::UseCarriedJar(slot) => self.transfer_waterskin_cup(slot),
             SurvivalAction::Craft(_) if self.crafting.is_stone_age() => {
                 Err("Use the inventory grid or a carved workbench")
             }
@@ -6646,9 +6769,6 @@ impl Survival {
             vec![Stack::new(Item::StrawBed, 1)]
         } else if let Some(loot) = camp_loot {
             loot
-        } else if let Ok(index) = self.jar_index(block) {
-            let jar = self.jars.remove(index);
-            vec![Stack::new(Item::CeramicJar, 1).with_water(jar.water)]
         } else if let Some(index) = self
             .drying_ware
             .iter()
@@ -6835,10 +6955,18 @@ impl Survival {
             });
         }
         if let Some(above) = offset(block, 1)
-            && let Ok(index) = self.jar_index(above)
+            && world.block(above) == Some(crate::content::CERAMIC_JAR)
         {
-            let jar = self.jars.remove(index);
-            produce.push(Stack::new(Item::CeramicJar, 1).with_water(jar.water));
+            let item = self
+                .bins
+                .binary_search_by_key(&above, |bin| bin.position)
+                .ok()
+                .map(|index| self.bins.remove(index))
+                .map_or_else(
+                    || Stack::new(Item::CeramicJar, 1),
+                    |bin| self.pack_boxed(bin),
+                );
+            produce.push(item);
             edits.push(BlockEdit {
                 position: above,
                 state: AIR,
@@ -6902,7 +7030,13 @@ impl Survival {
         produce.extend(self.release_bench_work(block));
         if let Some(index) = self.bins.iter().position(|bin| bin.position == block) {
             let bin = self.bins.remove(index);
-            produce.extend(bin.slots().iter().flatten().copied());
+            if bin.is_ceramic_jar() || bin.is_wooden_box() {
+                let item = self.pack_boxed(bin);
+                produce.retain(|stack| stack.item != item.item);
+                produce.push(item);
+            } else {
+                produce.extend(bin.slots().iter().flatten().copied());
+            }
         }
         if let Ok(index) = self
             .hoppers
@@ -7957,9 +8091,6 @@ impl Survival {
             self.charcoal_pits.insert(index, pit);
             Stack::take_from(self.held_mut(slot), 1);
             return Ok("First log added to the charcoal pit");
-        }
-        if let Ok(index) = self.jar_index(hit.block) {
-            return self.use_jar(index, slot, world, changed);
         }
         if let Ok(index) = self.oven_index(hit.block) {
             return self.use_oven(index, slot, hit, world, changed, sounds);
@@ -9077,16 +9208,6 @@ impl Survival {
             let index = self.campfire_index(position).unwrap_err();
             self.campfires.insert(index, camp);
         }
-        if state == crate::content::CERAMIC_JAR {
-            let index = self.jar_index(position).unwrap_err();
-            self.jars.insert(
-                index,
-                PlacedJar {
-                    position,
-                    water: held.water_portions(),
-                },
-            );
-        }
         if self.crafting.is_stone_age() {
             if crate::content::log_item(state).is_some_and(Item::is_raw_log) {
                 self.placed_logs.insert(position);
@@ -9200,13 +9321,15 @@ impl Survival {
             }
             OUTPUT_BIN
             | WOODEN_BOX
+            | crate::content::CERAMIC_JAR
             | crate::content::CELLAR_SHELF..=crate::content::CELLAR_SHELF_WEST
             | crate::content::LARGE_GRAIN_JAR
             | crate::content::GRAIN_CABINET..=crate::content::GRAIN_CABINET_WEST => {
                 let at = self.bins.partition_point(|entry| entry.position < position);
                 let facing = BinFacing::toward_player(player.direction());
-                let bin = match state {
+                let mut bin = match state {
                     WOODEN_BOX => OutputBin::wooden_box(position, facing),
+                    crate::content::CERAMIC_JAR => OutputBin::ceramic_jar(position),
                     state if crate::cellar::is_shelf(state) => {
                         OutputBin::cellar_shelf(position, facing)
                     }
@@ -9219,6 +9342,17 @@ impl Survival {
                     }
                     _ => OutputBin::new(position, facing),
                 };
+                if (bin.is_ceramic_jar() || bin.is_wooden_box())
+                    && let Some(id) = held.storage_id()
+                    && let Some(mut saved) = self.portable_stores.boxed.remove(&id)
+                {
+                    saved.replant(position, facing);
+                    let storage = saved.stored_food();
+                    for stack in saved.slots_mut().iter_mut().flatten() {
+                        *stack = self.inventory.food.relocate(*stack, storage);
+                    }
+                    bin = saved;
+                }
                 self.bins.insert(at, bin);
             }
             HOPPER => {
@@ -10270,6 +10404,9 @@ impl Survival {
                 .set_research_mask(Some(self.farm_research.completed()));
         }
         self.update_food_time(next_tick);
+        if self.crafting.is_stone_age() && next_tick.is_multiple_of(20) {
+            self.advance_preservation(next_tick, player, world, changed);
+        }
         let mut player_contact = [0.0; 2];
         if self.crafting.is_stone_age() {
             for position in self.wildlife.broken_leads(world, player, tick) {
@@ -11162,12 +11299,14 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         DIRT | GRASS => Item::Dirt,
         state if is_farmland(state) => Item::Dirt,
         SAND => Item::Sand,
+        crate::content::SALTY_SAND => Item::SaltySand,
         COAL_ORE => Item::Coal,
         IRON_ORE => Item::IronOre,
         FURNACE => Item::Furnace,
         OUTPUT_BIN => Item::OutputBin,
         state if crate::content::is_butcher_rack(state) => return Ok(Vec::new()),
         WOODEN_BOX => Item::WoodenBox,
+        crate::content::CERAMIC_JAR => Item::CeramicJar,
         state if crate::content::is_grain_cabinet(state) => Item::GrainCabinet,
         state if crate::content::root_water_outlet(state).is_some() => Item::RootWaterOutlet,
         crate::content::DRYING_RACK => Item::DryingRack,
@@ -11233,7 +11372,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     Ok(vec![Stack::new(item, 1)])
 }
 
-fn meal_container(item: Item, stone_age: bool) -> Option<Item> {
+pub(crate) fn meal_container(item: Item, stone_age: bool) -> Option<Item> {
     match item {
         Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup => Some(Item::Cup),
         Item::FruitPlate | Item::HomestyleMeal => Some(Item::Bowl),
@@ -11245,6 +11384,11 @@ fn meal_container(item: Item, stone_age: bool) -> Option<Item> {
         | Item::SweetBeanMash
         | Item::VegetableMushroomSoup
         | Item::FishVegetableSoup
+        | Item::BeefSoup
+        | Item::MuttonSoup
+        | Item::PorkSoup
+        | Item::ChickenSoup
+        | Item::CookedRice
             if stone_age =>
         {
             Some(Item::Bowl)
@@ -11712,29 +11856,19 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         );
     }
     guide(
-        Processing,
-        "Store water in a jar",
+        Storage,
+        "陶罐储粮",
         SURVIVAL,
-        vec![
-            Part::options(Input, crate::camp::WATER_CUPS, 1),
-            Part::one(Station, Item::CeramicJar, 1),
-            Part::one(Returned, Item::Cup, 1),
-        ],
-        "陶罐放在地上或拿在手上都能装水。另一只手空着时，持陶罐对空按住右键饮用。生水和熟水分开装。",
+        vec![Part::one(Station, Item::CeramicJar, 1)],
+        "在实心顶面放下陶罐，右键打开九个格位。罐内食品按一半速度变质。",
     );
-    for &water in crate::camp::WATER_CUPS {
-        guide(
-            Processing,
-            "Draw water from a jar",
-            SURVIVAL,
-            vec![
-                Part::one(Input, Item::Cup, 1),
-                Part::one(Station, Item::CeramicJar, 1),
-                Part::one(Product, water, 1),
-            ],
-            "用空杯取一杯水。生水或熟水由罐内的水决定。",
-        );
-    }
+    guide(
+        Gathering,
+        "采含盐沙",
+        SURVIVAL,
+        vec![Part::one(Product, Item::SaltySand, 1)],
+        "露出水面的天然沙地表层偶尔有几格连在一起的含盐沙。",
+    );
     for (food, container) in catalog_items()
         .filter_map(|(_, item)| item)
         .filter_map(|item| meal_container(item, stone_age).map(|container| (item, container)))
@@ -11867,7 +12001,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wooden_box_can_be_mined_with_an_axe_or_by_hand_and_drops_its_contents() {
+    fn mining_a_wooden_box_keeps_its_contents_in_the_dropped_box() {
         let at = BlockPosition([5, 1, 5]);
         let slot = 1;
         for tool in [Some(Item::StoneAxe), None] {
@@ -11891,13 +12025,11 @@ mod tests {
 
             assert_eq!(world.block(at), Some(AIR));
             assert!(mode.output_bin(at).is_none());
-            assert_eq!(mode.drops.len(), 2);
-            assert!(
-                mode.drops
-                    .iter()
-                    .any(|drop| drop.stack == Stack::new(Item::WoodenBox, 1))
-            );
-            assert!(mode.drops.iter().any(|drop| drop.stack == stored));
+            assert_eq!(mode.drops.len(), 1);
+            let packed = mode.drops[0].stack;
+            assert_eq!(packed.item, Item::WoodenBox);
+            let id = packed.storage_id().unwrap();
+            assert_eq!(mode.portable_stores.boxed[&id].slots()[0], Some(stored));
         }
     }
 

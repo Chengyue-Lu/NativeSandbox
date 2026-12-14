@@ -375,7 +375,8 @@ const BUTCHER_RACK_LAST: BlockState =
 pub const CORNER_SHELTER_POST: BlockState = BUTCHER_RACK_LAST + 1;
 pub const CORNER_SHELTER_ROOF: BlockState = CORNER_SHELTER_POST + 8;
 pub const CORNER_SHELTER_LAST: BlockState = CORNER_SHELTER_ROOF + 15;
-const _: () = assert!(LAST_BLOCK == CORNER_SHELTER_LAST);
+pub const SALTY_SAND: BlockState = CORNER_SHELTER_LAST + 1;
+const _: () = assert!(LAST_BLOCK == SALTY_SAND);
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -1274,6 +1275,7 @@ const NAMES: &[&str] = &[
     "sandbox:shelter_corner_roof_13",
     "sandbox:shelter_corner_roof_14",
     "sandbox:shelter_corner_roof_15",
+    "sandbox:salty_sand",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1568,9 +1570,8 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
             [14.0 / 16.0, 5.0 / 16.0, 11.0 / 16.0],
         ],
         SEA_PICKLE => [[0.19, 0.0, 0.19], [0.81, 0.45, 0.81]],
-        WET_JAR_BLOCK | DRY_JAR_BLOCK | CERAMIC_JAR => {
-            [[0.34375, 0.0, 0.34375], [0.65625, 0.5, 0.65625]]
-        }
+        CERAMIC_JAR => [[0.21875, 0.0, 0.21875], [0.78125, 0.6875, 0.78125]],
+        WET_JAR_BLOCK | DRY_JAR_BLOCK => [[0.34375, 0.0, 0.34375], [0.65625, 0.5, 0.65625]],
         WET_POT_BLOCK | DRY_POT_BLOCK => [[0.1875, 0.0, 0.1875], [0.8125, 0.375, 0.8125]],
         WET_BRICKS | DRY_BRICKS => [[0.1875, 0.0, 0.25], [0.8125, 0.1875, 0.75]],
         CHARCOAL_LOGS | CHARCOAL_LIT => [[0.0; 3], [1.0, 0.25, 1.0]],
@@ -1730,6 +1731,7 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         | FARMLAND
         | FARMLAND_DAMP..=DEGRADED_FARMLAND_MAX
         | SAND
+        | SALTY_SAND
         | COARSE_DIRT
         | PODZOL
         | MUD
@@ -2134,6 +2136,21 @@ items! {
     RootWaterOutlet => ("sandbox:root_water_outlet", Workstation),
     CottonseedOil => ("sandbox:cottonseed_oil", Material),
     RoughMasonry => ("sandbox:rough_masonry", Building),
+    SaltySand => ("sandbox:salty_sand", Building),
+    CoarseSalt => ("sandbox:coarse_salt", Material),
+    FineSalt => ("sandbox:fine_salt", Material),
+    RottenFood => ("sandbox:rotten_food", Material),
+    SaltedPork => ("sandbox:salted_pork", Food),
+    PickledCabbage => ("sandbox:pickled_cabbage", Food),
+    BeefSoup => ("sandbox:beef_soup", Food),
+    MuttonSoup => ("sandbox:mutton_soup", Food),
+    PorkSoup => ("sandbox:pork_soup", Food),
+    ChickenSoup => ("sandbox:chicken_soup", Food),
+    CookedRice => ("sandbox:cooked_rice", Food),
+    RawPorkChop => ("sandbox:raw_pork_chop", Material),
+    ChickenPieces => ("sandbox:chicken_pieces", Material),
+    RoastedPorkChop => ("sandbox:roasted_pork_chop", Food),
+    RoastedChickenPieces => ("sandbox:roasted_chicken_pieces", Food),
 }
 
 impl Item {
@@ -2277,6 +2294,21 @@ impl Item {
             Self::TreeCutting => "Budded tree cutting",
             Self::RootWaterOutlet => "Root watering outlet",
             Self::RoughMasonry => "Rough masonry",
+            Self::SaltySand => "Salt-bearing sand",
+            Self::CoarseSalt => "Coarse salt",
+            Self::FineSalt => "Fine salt",
+            Self::RottenFood => "Rotten food",
+            Self::SaltedPork => "Salted pork",
+            Self::PickledCabbage => "Pickled cabbage",
+            Self::BeefSoup => "Beef soup",
+            Self::MuttonSoup => "Mutton soup",
+            Self::PorkSoup => "Pork soup",
+            Self::ChickenSoup => "Chicken soup",
+            Self::CookedRice => "Cooked rice",
+            Self::RawPorkChop => "Raw pork chop",
+            Self::ChickenPieces => "Raw chicken pieces",
+            Self::RoastedPorkChop => "Roasted pork chop",
+            Self::RoastedChickenPieces => "Roasted chicken pieces",
             Self::Lumber => "Lumber",
             Self::BirchSapling => "Birch sapling",
             Self::Dandelion => "Dandelion",
@@ -2547,6 +2579,7 @@ impl Item {
             Self::Sand => Some(SAND),
             Self::OutputBin => Some(OUTPUT_BIN),
             Self::WoodenBox => Some(WOODEN_BOX),
+            Self::SaltySand => Some(SALTY_SAND),
             Self::SignalSwitch => Some(SIGNAL_SWITCH),
             Self::SignalWire => Some(SIGNAL_WIRE),
             Self::Actuator => Some(ACTUATOR),
@@ -2704,7 +2737,6 @@ impl Item {
 
     pub fn water_capacity(self) -> Option<u8> {
         match self {
-            Self::CeramicJar => Some(crate::camp::JAR_WATER_CAPACITY),
             Self::Waterskin => Some(crate::camp::WATERSKIN_CAPACITY),
             Self::DurableWaterskin => Some(8),
             _ => None,
@@ -3416,7 +3448,12 @@ impl Stack {
     pub(crate) fn assign_storage_id(&mut self, id: NonZeroU64) {
         debug_assert!(matches!(
             self.item,
-            Item::SeedBag | Item::MealBox | Item::GrainSack | Item::CottonBackpack
+            Item::SeedBag
+                | Item::MealBox
+                | Item::GrainSack
+                | Item::CottonBackpack
+                | Item::WoodenBox
+                | Item::CeramicJar
         ));
         self.attributes.seed_bag_id = Some(id);
     }
@@ -3608,7 +3645,12 @@ impl Stack {
             && (self.storage_id().is_none()
                 || matches!(
                     self.item,
-                    Item::SeedBag | Item::MealBox | Item::GrainSack | Item::CottonBackpack
+                    Item::SeedBag
+                        | Item::MealBox
+                        | Item::GrainSack
+                        | Item::CottonBackpack
+                        | Item::WoodenBox
+                        | Item::CeramicJar
                 ))
             && (self.attributes.notebook_id.is_none() || self.item == Item::PaperAndPen)
             && self.count > 0
@@ -3616,7 +3658,15 @@ impl Stack {
             && self
                 .attributes
                 .water
-                .valid(self.item.water_capacity().unwrap_or(0))
+                .valid(
+                    self.item
+                        .water_capacity()
+                        .unwrap_or(if self.item == Item::CeramicJar {
+                            crate::camp::JAR_WATER_CAPACITY
+                        } else {
+                            0
+                        }),
+                )
             && (self.item != Item::BrickMud || self.attributes.brick_kind.is_some())
             && (self.attributes.brick_kind.is_none()
                 || matches!(self.item, Item::DryBrick | Item::BrickMud))
@@ -3861,6 +3911,12 @@ impl Inventory {
             stack,
             crate::food_freshness::Storage::Carried,
         )
+    }
+
+    pub(crate) fn parts_for_actions(
+        &mut self,
+    ) -> (&mut [Option<Stack>], &mut crate::food_freshness::FoodBook) {
+        (&mut self.slots, &mut self.food)
     }
 
     pub(crate) fn bag_and_food(

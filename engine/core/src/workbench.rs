@@ -29,6 +29,7 @@ pub enum CraftingStation {
     WoodenPress(BlockPosition, bool),
     Chest(BlockPosition),
     WoodenBox(BlockPosition),
+    CeramicJar(BlockPosition),
     GrainCabinet(BlockPosition),
     LargeGrainJar(BlockPosition),
     KitchenDrawer(BlockPosition),
@@ -86,6 +87,7 @@ impl CraftingStation {
         match state {
             crate::content::OUTPUT_BIN => Some(Self::Chest(at)),
             crate::content::WOODEN_BOX => Some(Self::WoodenBox(at)),
+            crate::content::CERAMIC_JAR => Some(Self::CeramicJar(at)),
             state if crate::cellar::is_shelf(state) => Some(Self::CellarShelf(at)),
             state if crate::content::is_grain_cabinet(state) => Some(Self::GrainCabinet(at)),
             state if crate::content::is_large_grain_jar(state) => Some(Self::LargeGrainJar(at)),
@@ -98,6 +100,7 @@ impl CraftingStation {
         match self {
             Self::Chest(at)
             | Self::WoodenBox(at)
+            | Self::CeramicJar(at)
             | Self::GrainCabinet(at)
             | Self::LargeGrainJar(at)
             | Self::KitchenDrawer(at)
@@ -108,7 +111,7 @@ impl CraftingStation {
 
     pub fn storage_rows(self) -> usize {
         match self {
-            Self::Chest(_) | Self::LargeGrainJar(_) => 3,
+            Self::Chest(_) | Self::LargeGrainJar(_) | Self::CeramicJar(_) => 3,
             Self::WoodenBox(_)
             | Self::KitchenDrawer(_)
             | Self::MealBox(_)
@@ -139,6 +142,7 @@ impl CraftingStation {
     pub fn storage_slots(self) -> usize {
         match self {
             Self::MealBox(_) => 1,
+            Self::CeramicJar(_) => 9,
             Self::GrainSack(_) => crate::grain_sack::SLOTS,
             _ => self.storage_rows() * 9,
         }
@@ -158,6 +162,8 @@ impl CraftingStation {
     pub(crate) fn accepts_storage(self, item: Item) -> bool {
         match self {
             Self::SeedBag(_) => item == Item::Seeds,
+            Self::WoodenBox(_) => item != Item::WoodenBox,
+            Self::CeramicJar(_) => crate::preservation::jar_accepts(item),
             Self::MealBox(_) => crate::meal_box::accepts(item),
             Self::GrainSack(_) => crate::grain_sack::accepts(item),
             Self::CottonBackpack(_) => item != Item::CottonBackpack,
@@ -186,6 +192,8 @@ impl CraftingStation {
     fn storage_rejection(self) -> &'static str {
         match self {
             Self::SeedBag(_) => "种子袋只能装种子",
+            Self::WoodenBox(_) => "木盒不能存放木盒",
+            Self::CeramicJar(_) => "陶罐可储粮、食材和腌料",
             Self::MealBox(_) => "餐盒只能装已做好的食物",
             Self::GrainSack(_) => "粮袋可装干谷、干豆、干粉和干秆",
             Self::CottonBackpack(_) => "棉布背包不能装入另一个棉布背包",
@@ -234,6 +242,7 @@ impl CraftingStation {
             Self::Table(_) | Self::AdvancedTable(_) | Self::FarmTable(_) | Self::Kitchen(_) => 3,
             Self::Chest(_)
             | Self::WoodenBox(_)
+            | Self::CeramicJar(_)
             | Self::GrainCabinet(_)
             | Self::LargeGrainJar(_)
             | Self::KitchenDrawer(_)
@@ -728,6 +737,8 @@ impl BenchWork {
                         | Item::VegetableCrispDough
                         | Item::JamBread
                         | Item::JamFreshCheese
+                        | Item::RawPorkChop
+                        | Item::ChickenPieces
                 ) {
                     let oldest = self
                         .inputs
@@ -1484,6 +1495,16 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
     use Ingredient::One;
     use Item::*;
     &[
+        ShapelessRecipe {
+            ingredients: &[One(Pork), One(StoneKnife)],
+            output: Stack::new(RawPorkChop, 1),
+            access: BenchAccess::Grid,
+        },
+        ShapelessRecipe {
+            ingredients: &[One(RawChicken), One(StoneKnife)],
+            output: Stack::new(ChickenPieces, 1),
+            access: BenchAccess::Grid,
+        },
         ShapelessRecipe {
             ingredients: &[
                 Ingredient::TreeCutting(WoodSpecies::Oak),
@@ -2733,6 +2754,14 @@ impl CraftingInventory {
             .flatten()
     }
 
+    pub(crate) fn rot_food(&mut self, food: &FoodBook) -> Vec<Stack> {
+        self.grid
+            .iter_mut()
+            .chain([&mut self.cursor, &mut self.offhand])
+            .flat_map(|slot| food.rot_slot(slot).into_iter().flatten())
+            .collect()
+    }
+
     pub(crate) fn food_stacks(&self) -> impl Iterator<Item = Stack> + '_ {
         self.grid
             .iter()
@@ -3752,7 +3781,10 @@ pub(crate) fn keeps_tool(output: Item, tool: Item) -> bool {
                 | (Item::WoodenFlume, Item::StoneChisel | Item::CopperChisel)
                 | (Item::FiberPaper, Item::StoneHammer)
                 | (Item::CottonThread | Item::WoolYarn, Item::HandSpindle)
-                | (Item::DurableWaterskin, Item::StoneKnife)
+                | (
+                    Item::DurableWaterskin | Item::RawPorkChop | Item::ChickenPieces,
+                    Item::StoneKnife
+                )
                 | (Item::FilterCloth, Item::StoneKnife)
                 | (Item::FineFlour, Item::FlourScreen)
         )

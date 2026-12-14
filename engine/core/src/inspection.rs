@@ -903,12 +903,7 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         if state == content::STONE_MORTAR {
             view.text("旧石臼，拆除可取回原料和已磨好的粉");
         }
-        if let Some(water) = mode.jar_water(at) {
-            if water.is_empty() {
-                view.text("Empty jar");
-            }
-            view.items([water.stack()], false);
-        }
+        view.progress(Some("腌制"), mode.jar_progress(at, game.tick()));
         view.progress(Some("Drying"), mode.drying_ware_progress(at));
         if let Some(furnace) = mode.furnace(at) {
             let smelting = mode.smelting_rules();

@@ -46,15 +46,19 @@ pub(crate) enum Profile {
     RiverNetwork,
     Farmstead,
     Forestry,
+    SaltDeposits,
 }
 
 impl Profile {
     fn farmstead_terrain(self) -> bool {
-        matches!(self, Self::Farmstead | Self::Forestry)
+        matches!(self, Self::Farmstead | Self::Forestry | Self::SaltDeposits)
     }
 
     fn has_river_network(self) -> bool {
-        matches!(self, Self::RiverNetwork | Self::Farmstead | Self::Forestry)
+        matches!(
+            self,
+            Self::RiverNetwork | Self::Farmstead | Self::Forestry | Self::SaltDeposits
+        )
     }
 
     fn has_riverbanks(self) -> bool {
@@ -78,6 +82,7 @@ impl Profile {
                 | Self::RiverNetwork
                 | Self::Farmstead
                 | Self::Forestry
+                | Self::SaltDeposits
         )
     }
 
@@ -92,6 +97,7 @@ impl Profile {
                 | Self::RiverNetwork
                 | Self::Farmstead
                 | Self::Forestry
+                | Self::SaltDeposits
         )
     }
 
@@ -107,6 +113,7 @@ impl Profile {
                 | Self::RiverNetwork
                 | Self::Farmstead
                 | Self::Forestry
+                | Self::SaltDeposits
         )
     }
 
@@ -118,7 +125,8 @@ impl Profile {
             | Self::MeadowCabbage
             | Self::RiverNetwork
             | Self::Farmstead
-            | Self::Forestry => (4096, 191),
+            | Self::Forestry
+            | Self::SaltDeposits => (4096, 191),
             _ => (4096, 111),
         };
         WorldBounds::new(
@@ -136,7 +144,8 @@ impl Profile {
             | Self::MeadowCabbage
             | Self::RiverNetwork
             | Self::Farmstead
-            | Self::Forestry => 1..=10,
+            | Self::Forestry
+            | Self::SaltDeposits => 1..=10,
             _ => 1..=5,
         }
     }
@@ -149,7 +158,8 @@ impl Profile {
             | Self::MeadowCabbage
             | Self::RiverNetwork
             | Self::Farmstead
-            | Self::Forestry => 11,
+            | Self::Forestry
+            | Self::SaltDeposits => 11,
             _ => 6,
         }
     }
@@ -799,6 +809,46 @@ pub(crate) fn section(
     ColumnTerrain::new(seed, profile, [x, z]).section(y, sparse)
 }
 
+fn salt_patches(terrain: &ColumnTerrain) -> [bool; (SECTION_EDGE * SECTION_EDGE) as usize] {
+    let [x0, z0] = terrain.origin;
+    let mut cover = [false; (SECTION_EDGE * SECTION_EDGE) as usize];
+    for x in x0 - 3..x0 + SECTION_EDGE + 3 {
+        for z in z0 - 3..z0 + SECTION_EDGE + 3 {
+            let roll = hash(terrain.seed ^ 0x1b9c_7c13, x, z);
+            if !roll.is_multiple_of(100) {
+                continue;
+            }
+            let origin = terrain.sample(x, z);
+            if origin.wet() || origin.block(origin.top) != SAND {
+                continue;
+            }
+            let count = 3 + ((roll >> 12) & 1) as i32;
+            let directions = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+            let start = ((roll >> 8) & 3) as usize;
+            for [dx, dz] in directions.into_iter().cycle().skip(start).take(4) {
+                let cells = (0..count).map(|i| [x + i * dx, z + i * dz]);
+                if !cells.clone().all(|[px, pz]| {
+                    let local = terrain.sample(px, pz);
+                    !local.wet()
+                        && local.block(local.top) == SAND
+                        && local.top.abs_diff(origin.top) <= 1
+                }) {
+                    continue;
+                }
+                for [px, pz] in cells {
+                    if (x0..x0 + SECTION_EDGE).contains(&px)
+                        && (z0..z0 + SECTION_EDGE).contains(&pz)
+                    {
+                        cover[(px - x0 + (pz - z0) * SECTION_EDGE) as usize] = true;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    cover
+}
+
 fn section_from_columns(terrain: &ColumnTerrain, sy: i32, sparse: bool) -> DenseSection {
     let ColumnTerrain {
         seed,
@@ -825,6 +875,11 @@ fn section_from_columns(terrain: &ColumnTerrain, sy: i32, sparse: bool) -> Dense
         .collect();
     let columns = &terrain.columns;
     let width = SECTION_EDGE as usize;
+    let salt = (profile == Profile::SaltDeposits
+        && columns.iter().flatten().any(|column| {
+            !column.wet() && (y0..y1).contains(&column.top) && column.block(column.top) == SAND
+        }))
+    .then(|| salt_patches(terrain));
     let patches = (profile.has_crop_patches()
         && columns
             .iter()
@@ -842,7 +897,12 @@ fn section_from_columns(terrain: &ColumnTerrain, sy: i32, sparse: bool) -> Dense
                 for y in y0..end {
                     let point = BlockPosition([x, y, z]);
                     let rock = rock_at(column, point, &caves);
-                    let state = if rock != AIR
+                    let state = if rock == SAND
+                        && y == column.top
+                        && salt.as_ref().is_some_and(|patch| patch[horizontal])
+                    {
+                        crate::content::SALTY_SAND
+                    } else if rock != AIR
                         && rock != SPRING
                         && rock != FOUNDATION
                         && deposits
@@ -992,7 +1052,7 @@ fn section_from_columns(terrain: &ColumnTerrain, sy: i32, sparse: bool) -> Dense
                     if profile.has_flora() {
                         let root = BlockPosition([x, local.top + 1, z]);
                         let tree = wild_tree(seed, x, z, biome, roll);
-                        let forestry = profile == Profile::Forestry;
+                        let forestry = matches!(profile, Profile::Forestry | Profile::SaltDeposits);
                         let tree = if forestry {
                             tree.canopy_variant(roll >> 8)
                         } else {

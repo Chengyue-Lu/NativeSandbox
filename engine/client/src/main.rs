@@ -3588,6 +3588,12 @@ impl App {
             }
             Click::Task(task) => self.handbook.select(task),
             Click::Read(topic) => self.handbook.intro_selected = topic,
+            Click::ToggleStatusGuide => {
+                self.handbook.show_status_guide = !self.handbook.show_status_guide;
+                if !self.handbook.show_status_guide {
+                    self.handbook.intro_selected = engine_core::IntroTopic::Basics;
+                }
+            }
             Click::ConfirmRead(topic) => self
                 .input
                 .push(Action::Survival(SurvivalAction::ReadIntro(topic))),
@@ -3823,7 +3829,7 @@ impl App {
     }
 
     fn lookup_key(&mut self, key: KeyCode) -> bool {
-        if system_modifier(self.modifiers) || self.station_help {
+        if system_modifier(self.modifiers) || self.station_help || self.handbook.open {
             return false;
         }
         let Some(station) = self.inventory else {
@@ -4188,7 +4194,6 @@ impl App {
                     || engine_core::content::is_charcoal_pit(state)
                     || engine_core::content::is_brick_mold(state)
                     || engine_core::content::brick_dryer_core(state).is_some()
-                    || state == engine_core::content::CERAMIC_JAR
             })
         {
             let hand = if main.is_none() && off.is_some() {
@@ -4291,7 +4296,6 @@ impl App {
             let stack = stack?;
             let item = stack.item;
             ((sneaking && item.placed_cup().is_some())
-                || (block.is_some() && item == Item::CeramicJar)
                 || (!item.is_food() && item.water_capacity().is_none())
                 || self
                     .game
@@ -5144,6 +5148,24 @@ impl ApplicationHandler for App {
                 }
                 let station = self.inventory.unwrap();
                 let right = button == MouseButton::Right;
+                if station == CraftingStation::Player
+                    && !right
+                    && state == ElementState::Released
+                    && let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref())
+                    && let Some(origin) = released_press.map(|press| press.origin)
+                    && let Some(kind) =
+                        hud::backpack_status_at(loaded.renderer.size(), &self.game, cursor)
+                    && hud::backpack_status_at(loaded.renderer.size(), &self.game, origin)
+                        == Some(kind)
+                    && let Some(topic) = hud::handbook::status_topic(kind)
+                {
+                    self.pack_press = None;
+                    self.open_handbook();
+                    self.handbook.chapter = hud::handbook::Chapter::Start;
+                    self.handbook.intro_selected = topic;
+                    self.handbook.show_status_guide = true;
+                    return;
+                }
                 if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref()) {
                     let size = loaded.renderer.size();
                     let overlay = self.inventory_overlay_at(size, station, cursor);
@@ -5507,7 +5529,7 @@ mod tests {
     }
 
     #[test]
-    fn drinking_is_quiet_until_commit_and_jars_still_place_on_a_block() {
+    fn drinking_is_quiet_until_commit_and_jars_remain_placeable() {
         let mut serving = Consuming {
             hand: Hand::Main,
             slot: 0,
@@ -5523,11 +5545,7 @@ mod tests {
         let jar = Some(Item::CeramicJar);
         assert_eq!(
             choose_use(None, false, true, [jar, None]),
-            (Hand::Main, HeldUse::Eat)
-        );
-        assert_eq!(
-            choose_use(None, false, true, [None, jar]),
-            (Hand::Off, HeldUse::Eat)
+            (Hand::Main, HeldUse::Place)
         );
         assert_eq!(
             choose_use(Some(OUTPUT_BIN), true, true, [jar, None]),
@@ -5692,7 +5710,6 @@ fn choose_use(
                 HeldUse::Sow
             }
             (Some(state), Item::Hoe) if engine_core::is_ripe_crop(state) => HeldUse::Interact,
-            (None, Item::CeramicJar) if hungry && !sneak => HeldUse::Eat,
             (_, item) if hungry && (item.is_food() || item.is_waterskin()) => HeldUse::Eat,
             (Some(_), _)
                 if item.block().is_some()

@@ -490,7 +490,6 @@ fn tanning_keeps_both_work_stages_and_the_eight_cup_waterskin_through_reload() {
     let mut game = camp(false);
     let rack = [7, 1, 6];
     let vat = [9, 1, 6];
-    let jar = [11, 1, 6];
     for (item, amount) in [
         (Item::DryingRack, 1),
         (Item::Lumber, 3),
@@ -500,7 +499,6 @@ fn tanning_keeps_both_work_stages_and_the_eight_cup_waterskin_through_reload() {
         (Item::Leather, 1),
         (Item::Stick, 1),
         (Item::StoneKnife, 1),
-        (Item::CeramicJar, 1),
     ] {
         give(&mut game, item, amount);
     }
@@ -512,7 +510,6 @@ fn tanning_keeps_both_work_stages_and_the_eight_cup_waterskin_through_reload() {
     );
     place(&mut game, rack, Item::DryingRack);
     place(&mut game, vat, Item::TanningVat);
-    place(&mut game, jar, Item::CeramicJar);
     use_item(
         &mut game,
         rack,
@@ -562,18 +559,37 @@ fn tanning_keeps_both_work_stages_and_the_eight_cup_waterskin_through_reload() {
     };
     for amount in 1..=8 {
         give(&mut game, Item::BoiledWaterCup, 1);
-        use_item(
+        let cup = slot(&game, Item::BoiledWaterCup);
+        for action in [
+            SlotAction::Click(InventorySlot::Bag(cup), false),
+            SlotAction::Click(InventorySlot::Offhand, false),
+        ] {
+            game.step(
+                Motion::default(),
+                &[Action::Survival(SurvivalAction::Inventory {
+                    station: CraftingStation::Player,
+                    action,
+                })],
+            );
+        }
+        let selected = slot(&game, Item::DurableWaterskin);
+        action(
             &mut game,
-            jar,
-            Some(Item::BoiledWaterCup),
-            "Water poured into jar",
+            SurvivalAction::UseCarriedJar(selected),
+            "Water poured into waterskin",
         );
-        use_item(
-            &mut game,
-            jar,
-            Some(Item::DurableWaterskin),
-            "Waterskin filled from jar",
-        );
+        for action in [
+            SlotAction::Click(InventorySlot::Offhand, false),
+            SlotAction::Click(InventorySlot::Bag(cup), false),
+        ] {
+            game.step(
+                Motion::default(),
+                &[Action::Survival(SurvivalAction::Inventory {
+                    station: CraftingStation::Player,
+                    action,
+                })],
+            );
+        }
         assert_eq!(bag(&game).amount(), amount);
     }
     let selected = slot(&game, Item::DurableWaterskin);

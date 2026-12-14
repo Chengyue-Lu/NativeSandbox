@@ -68,6 +68,10 @@ pub struct OutputBin {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     wooden_box: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ceramic_jar: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pickle: Option<crate::preservation::PickleBatch>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     grain_cabinet: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     kitchen_drawer: bool,
@@ -95,6 +99,8 @@ impl OutputBin {
         Self {
             position,
             wooden_box: false,
+            ceramic_jar: false,
+            pickle: None,
             grain_cabinet: false,
             kitchen_drawer: false,
             cellar_shelf: false,
@@ -112,6 +118,41 @@ impl OutputBin {
             wooden_box: true,
             ..Self::new(position, facing)
         }
+    }
+
+    pub(crate) fn ceramic_jar(position: BlockPosition) -> Self {
+        Self {
+            ceramic_jar: true,
+            ..Self::new(position, BinFacing::North)
+        }
+    }
+
+    pub fn is_ceramic_jar(&self) -> bool {
+        self.ceramic_jar
+    }
+
+    pub(crate) fn stored_food(&self) -> crate::food_freshness::Storage {
+        use crate::food_freshness::Storage;
+        if self.ceramic_jar {
+            Storage::Jar(self.position)
+        } else {
+            Storage::Sealed(self.position)
+        }
+    }
+
+    pub(crate) fn carried_food(&self) -> crate::food_freshness::Storage {
+        use crate::food_freshness::Storage;
+        if self.ceramic_jar {
+            Storage::Preserved
+        } else {
+            Storage::Packed
+        }
+    }
+
+    pub(crate) fn replant(&mut self, position: BlockPosition, facing: BinFacing) {
+        self.position = position;
+        self.facing = facing;
+        self.lid = Lid::default();
     }
 
     pub(crate) fn grain_cabinet(position: BlockPosition, facing: BinFacing) -> Self {
@@ -169,6 +210,8 @@ impl OutputBin {
     pub(crate) fn state(&self) -> crate::BlockState {
         if self.wooden_box {
             crate::content::WOODEN_BOX
+        } else if self.ceramic_jar {
+            crate::content::CERAMIC_JAR
         } else if self.grain_cabinet {
             crate::content::GRAIN_CABINET + self.facing as crate::BlockState
         } else if self.large_grain_jar {
@@ -198,16 +241,32 @@ impl OutputBin {
             .sum()
     }
 
+    pub(crate) fn rot_existing(&mut self, food: &crate::food_freshness::FoodBook) -> Vec<Stack> {
+        let station = self.station();
+        let slots = self.slots_mut();
+        crate::food_freshness::rot_slots(food, slots)
+            .into_iter()
+            .filter_map(|stack| {
+                let remaining = if station.accepts_storage(stack.item) {
+                    crate::content::deposit_to(slots, stack)
+                } else {
+                    stack.count
+                };
+                (remaining > 0).then(|| stack.with_count(remaining))
+            })
+            .collect()
+    }
+
     pub(crate) fn station(&self) -> crate::CraftingStation {
         crate::CraftingStation::storage(self.position, self.state()).expect("storage state")
     }
 
     pub fn slots(&self) -> &[Option<Stack>] {
-        &self.slots[..self.station().storage_rows() * 9]
+        &self.slots[..self.station().storage_slots()]
     }
 
     pub(crate) fn slots_mut(&mut self) -> &mut [Option<Stack>] {
-        let count = self.station().storage_rows() * 9;
+        let count = self.station().storage_slots();
         &mut self.slots[..count]
     }
 
@@ -277,17 +336,18 @@ impl OutputBin {
 
     pub(crate) fn valid(&self, tick: u64) -> bool {
         u8::from(self.wooden_box)
+            + u8::from(self.ceramic_jar)
             + u8::from(self.grain_cabinet)
             + u8::from(self.kitchen_drawer)
             + u8::from(self.cellar_shelf)
             + u8::from(self.large_grain_jar)
             <= 1
             && self.slots[self.slots().len()..].iter().all(Option::is_none)
-            && self
-                .slots()
-                .iter()
-                .flatten()
-                .all(|stack| stack.valid() && self.station().accepts_storage(stack.item))
+            && self.slots().iter().flatten().all(|stack| {
+                stack.valid()
+                    && (self.station().accepts_storage(stack.item)
+                        || self.wooden_box && stack.item == Item::WoodenBox)
+            })
             && self.cooldown <= TRANSFER_COOLDOWN
             && self.lid.from <= LID_TICKS
             && self.lid.since <= tick
@@ -374,6 +434,10 @@ impl Hopper {
 
     pub fn slots(&self) -> &[Option<Stack>; 5] {
         &self.slots
+    }
+
+    pub(crate) fn slots_mut(&mut self) -> &mut [Option<Stack>; 5] {
+        &mut self.slots
     }
 
     pub fn outlet(&self) -> [i32; 3] {

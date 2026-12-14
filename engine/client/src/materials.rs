@@ -800,6 +800,7 @@ pub(crate) fn meal_surface_layer(item: Item) -> Option<u32> {
 pub(crate) fn pot_surface_layer(item: Item) -> Option<u32> {
     meal_surface_layer(item).or_else(|| match item {
         Item::RawSugar => Some(face_layer(SAND, 1)),
+        Item::FineSalt => Some(face_layer(engine_core::content::SALTY_SAND, 1)),
         Item::CaneJuiceCup => Some(face_layer(FluidKind::Water.source(), 1)),
         _ => None,
     })
@@ -1054,6 +1055,7 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             YOUNG_CROP => [155, 176, 67],
             RIPE_CROP => [231, 172, 73],
             SAND => [205, 175, 124],
+            engine_core::content::SALTY_SAND => [216, 202, 168],
             FROSTED_GLASS => [172, 209, 204],
             LAMP => [234, 177, 96],
             OUTPUT_BIN => [163, 114, 43],

@@ -205,6 +205,7 @@ impl Composter {
 }
 
 const COMPOSTABLES: &[Item] = &[
+    Item::RottenFood,
     Item::Manure,
     Item::LongStraw,
     Item::CaneFiber,

@@ -498,6 +498,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                                 | engine_core::content::NATIVE_COPPER_ORE
                                 | engine_core::content::MORTARED_BRICKS
                                 | engine_core::content::ROUGH_MASONRY
+                                | engine_core::content::SALTY_SAND
                         )
                         || crop_stage_for_block(state).is_some()
                         || (engine_core::content::SPRUCE_LOG
