@@ -334,7 +334,8 @@ fn crop_route(crop: CropKind) -> NodeId {
         SugarCane => NodeId::Cane,
         Peanut => NodeId::Oil,
         Rice | Bean | Cabbage | Carrot | Tomato | Cucumber | Onion | WhiteMushroom | Strawberry
-        | Watermelon => NodeId::DailyMeal,
+        | Watermelon | SpringOnion | Ginger | Garlic | Chili | Cumin | SichuanPepper
+        | StarAnise => NodeId::DailyMeal,
     }
 }
 
@@ -599,11 +600,11 @@ mod tests {
     #[test]
     fn approved_radial_grid_is_square_and_both_fit_modes_only_use_revealed_cards() {
         use NodeId::*;
-        assert_eq!(CARDS.len(), 82);
-        assert_eq!(ROUTES.len(), 81);
+        assert_eq!(CARDS.len(), 81);
+        assert_eq!(ROUTES.len(), 80);
         let roots = [Bench, Sickle, DryRack, StoneStove, Compost];
         assert_eq!(reveal(0), flags(&roots));
-        assert_eq!(reveal(u128::MAX).count_ones(), 82);
+        assert_eq!(reveal(u128::MAX).count_ones() as usize, CARDS.len());
         let kiln_and_oven = reveal(flags(&[Bench, BakeOven, Kiln]));
         assert_eq!(
             kiln_and_oven & flags(&[Oven, Pastry, Warm]),

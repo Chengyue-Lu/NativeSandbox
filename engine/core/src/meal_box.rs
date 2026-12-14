@@ -6,7 +6,11 @@ use crate::{
 pub const CAPACITY: u16 = 4;
 
 pub(crate) fn accepts(item: Item) -> bool {
-    crate::camp::is_hot_meal(item)
+    if item.is_retired() {
+        return false;
+    }
+    crate::kitchen::Recipe::for_product(item).is_some()
+        || crate::camp::is_hot_meal(item)
         || matches!(
             item,
             Item::FreshCheese

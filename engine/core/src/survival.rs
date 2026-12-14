@@ -112,6 +112,15 @@ pub enum SurvivalAction {
         action: SlotAction,
     },
     CloseInventory,
+    Chef {
+        at: BlockPosition,
+        action: crate::kitchen::Action,
+    },
+    ChefBookChoice(crate::kitchen::Recipe, u8),
+    ChefPrep {
+        at: BlockPosition,
+        action: crate::kitchen::PrepAction,
+    },
     OpenChest(BlockPosition),
     OpenSeedBag(usize),
     OpenMealBox(usize),
@@ -752,8 +761,6 @@ pub struct StoneAgeProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_chef_connection: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub first_homestyle_meal: Option<BlockPosition>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_dried_food: Option<BlockPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_cellar_shelf: Option<BlockPosition>,
@@ -1159,6 +1166,13 @@ pub struct Survival {
         skip_serializing_if = "PortableStores::unopened"
     )]
     portable_stores: PortableStores,
+    #[serde(default, skip_serializing_if = "crate::kitchen::Service::is_empty")]
+    chef: crate::kitchen::Service,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::kitchen::Preparations::is_empty"
+    )]
+    chef_prep: crate::kitchen::Preparations,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bench_work: Vec<BenchWork>,
     #[serde(skip)]
@@ -1288,6 +1302,8 @@ impl Survival {
             seed_observations: Vec::new(),
             breeding_notes: Vec::new(),
             portable_stores: PortableStores::default(),
+            chef: crate::kitchen::Service::default(),
+            chef_prep: crate::kitchen::Preparations::default(),
             bench_work: Vec::new(),
             handwork: None,
             grass_regrowth: Vec::new(),
@@ -3200,13 +3216,6 @@ impl Survival {
                     if stack.item == Item::CrudeStoneTool {
                         self.stone_age_progress.first_tool.get_or_insert(at);
                     }
-                    if matches!(station, CraftingStation::Kitchen(_))
-                        && stack.item == Item::HomestyleMeal
-                    {
-                        self.stone_age_progress
-                            .first_homestyle_meal
-                            .get_or_insert(at);
-                    }
                 }
                 "Workbench output taken"
             } else {
@@ -3923,7 +3932,9 @@ impl Survival {
             let crafting = self
                 .crafting
                 .food_stacks()
-                .chain(self.bench_work.iter().flat_map(BenchWork::food_stacks));
+                .chain(self.bench_work.iter().flat_map(BenchWork::food_stacks))
+                .chain(self.chef.food_stacks())
+                .chain(self.chef_prep.food_stacks());
             saved
                 .inventory
                 .food
@@ -4341,6 +4352,43 @@ impl Survival {
             .filter(|furnace| !furnace.is_module_owned() && furnace.heat_left > 0)
             .map(|furnace| furnace.position)
     }
+    pub fn chef_connection(
+        &self,
+        world: &World<DenseSection>,
+        at: BlockPosition,
+    ) -> crate::kitchen::Connection {
+        self.chef.connection(world, at)
+    }
+
+    pub fn active_chef_room_for(&self, at: BlockPosition) -> Option<BlockPosition> {
+        self.chef.active_room_for(at)
+    }
+
+    pub fn chef_requested_recipe(&self) -> Option<(crate::kitchen::Recipe, u8)> {
+        self.chef.pending_recipe
+    }
+
+    pub fn chef_displays(&self) -> impl Iterator<Item = (BlockPosition, Stack)> + '_ {
+        self.chef.displays()
+    }
+
+    pub fn chef_preparation(&self, at: BlockPosition) -> Option<crate::kitchen::PrepView> {
+        self.chef_prep.at(at)
+    }
+
+    pub fn chef_progress(&self) -> &crate::kitchen::Progress {
+        &self.chef.progress
+    }
+
+    pub fn chef_room(&self, at: BlockPosition) -> Option<&crate::kitchen::Room> {
+        self.chef.room(at)
+    }
+
+    pub(crate) fn restore_chef(&mut self) {
+        self.chef
+            .interrupt_saved_challenges(&mut self.inventory.food);
+    }
+
     pub fn output_bin(&self, target: BlockPosition) -> Option<&OutputBin> {
         self.bins
             .binary_search_by_key(&target, |bin| bin.position)
@@ -4881,6 +4929,10 @@ impl Survival {
             && self.crafting.valid()
             && self.crafting.freshness_valid(&self.inventory.food)
             && self.portable_stores.valid(&self.inventory.food)
+            && self
+                .chef
+                .food_stacks()
+                .all(|stack| stack.valid() && self.inventory.food.valid(stack))
             && self.movement_fraction < 1000
             && self.carts.valid()
             && self
@@ -5157,6 +5209,91 @@ impl Survival {
             };
             return (outcome, None);
         }
+        if let SurvivalAction::ChefBookChoice(recipe, portions) = action {
+            if !self
+                .crafting
+                .offhand()
+                .is_some_and(|stack| stack.item == Item::KitchenCookbook)
+            {
+                return (Outcome::SurvivalMessage("请把食谱放在副手"), None);
+            }
+            self.chef.pending_recipe = Some((recipe, portions.clamp(1, 16)));
+            return (Outcome::SurvivalMessage("菜谱已送到厨台"), None);
+        }
+        if let SurvivalAction::ChefPrep { at, action } = action {
+            let nearby = player
+                .eye()
+                .into_iter()
+                .zip(at.0)
+                .map(|(eye, cell)| (eye - cell as f32 - 0.5).powi(2))
+                .sum::<f32>()
+                <= 49.0;
+            let site = crate::kitchen::Fixture::at(world, at);
+            let ready_line = self
+                .chef_prep
+                .at(at)
+                .filter(|view| {
+                    view.ready && matches!(action, crate::kitchen::PrepAction::Collect(_))
+                })
+                .map(|view| view.recipe.product());
+            let result = match site.filter(|_| nearby) {
+                Some(site) => self
+                    .chef_prep
+                    .do_action(at, action, site, &mut self.inventory),
+                None => Err("需要靠近相应的备料设备"),
+            };
+            if result.is_ok()
+                && let Some(item) = ready_line
+            {
+                self.chef.progress.record_product_line(item);
+            }
+            return (
+                Outcome::SurvivalMessage(result.unwrap_or_else(|error| error)),
+                None,
+            );
+        }
+        if let SurvivalAction::Chef { at, action } = action {
+            let access = match action {
+                crate::kitchen::Action::Operate { at, .. } => at,
+                _ => at,
+            };
+            let nearby = player
+                .eye()
+                .into_iter()
+                .zip(access.0)
+                .map(|(eye, cell)| (eye - cell as f32 - 0.5).powi(2))
+                .sum::<f32>()
+                <= 64.0;
+            let has_counter = world
+                .block(at)
+                .and_then(|block| crate::kitchen::Kitchen::from_part(at, block))
+                .is_some_and(|kitchen| kitchen.anchor == at && kitchen.intact(world));
+            if !nearby || !has_counter {
+                return (Outcome::SurvivalMessage("需要在可操作的厨台附近"), None);
+            }
+            let mut connection = self.chef.connection(world, at);
+            if matches!(
+                action,
+                crate::kitchen::Action::Begin { .. } | crate::kitchen::Action::BeginBatch { .. }
+            ) {
+                connection
+                    .devices
+                    .retain(|device| !self.chef_prep.busy(device.at));
+            }
+            let message = self
+                .chef
+                .apply(
+                    at,
+                    action,
+                    &connection,
+                    world,
+                    &mut self.inventory,
+                    &mut self.bins,
+                    tick,
+                )
+                .unwrap_or_else(|error| error);
+            return (Outcome::SurvivalMessage(message), None);
+        }
         if let SurvivalAction::OpenChest(at) = action {
             let Some(hit) = aim_player
                 .aim(world, Some(self))
@@ -5180,6 +5317,12 @@ impl Survival {
                     Outcome::SurvivalMessage("Aim at the front of the kitchen drawer"),
                     None,
                 );
+            }
+            if self.bins[index].requires_chef_front()
+                && crate::kitchen::Fixture::decode(self.bins[index].state())
+                    .is_none_or(|(_, facing)| hit.face != facing.front())
+            {
+                return (Outcome::SurvivalMessage("从厨柜或架子的正面打开"), None);
             }
             let outcome = match self.bins[index].set_lid(true, tick, world) {
                 Ok(opened) => {
@@ -6577,6 +6720,7 @@ impl Survival {
                 .edits(true)
                 .ok_or("Kitchen table is outside the world")?;
             let mut drops = vec![Stack::new(Item::KitchenTable, 1)];
+            drops.extend(self.chef.release_room(kitchen.anchor));
             drops.extend(self.bins.remove(bin).slots().iter().flatten().copied());
             if let Some(order) = self
                 .bench_work
@@ -6810,6 +6954,13 @@ impl Survival {
         } else {
             drops_for(state)?
         };
+        produce.extend(self.chef_prep.release(block));
+        produce.extend(self.chef.take_display(block));
+        produce.extend(
+            self.chef
+                .replace_mount(block, None)
+                .map(|mount| Stack::new(mount.item(), 1)),
+        );
         if let Some(stack) = self.take_exposed_food(block)
             && let Some(drop) = produce.iter_mut().find(|drop| drop.item == stack.item)
         {
@@ -6881,6 +7032,7 @@ impl Survival {
                 *drop = stack;
             }
             produce.extend(drops);
+            produce.extend(self.chef_prep.release(above));
             edits.push(BlockEdit {
                 position: above,
                 state: AIR,
@@ -7635,6 +7787,33 @@ impl Survival {
             return Ok("已浇湿耕地");
         }
         let state = world.block(hit.block).ok_or("No target within reach")?;
+        if state == crate::content::YOUNG_BEAN
+            && self.held(slot).is_none()
+            && let Some(index) = self
+                .crops
+                .iter()
+                .position(|crop| crop.position == hit.block)
+        {
+            let produce = Stack::new(Item::TenderBeanPod, 2);
+            let mut inventory = self.inventory.clone();
+            if inventory.deposit(produce) != 0 {
+                return Err("背包需要空位才能摘嫩荚");
+            }
+            self.inventory = inventory;
+            let crop = self.crops[index].clone();
+            self.settle_crop_soil(&crop, world, changed);
+            self.crops[index].regrow(tick);
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: hit.block,
+                    state: CropKind::Bean.cultivated_block(0),
+                }],
+            );
+            return Ok("已摘嫩菜豆荚，这株重新开始长");
+        }
+
         if let Some(lamp) = crate::lamp::LampState::for_block(state) {
             let at = hit.block;
             let stock = self.lamps.get(at).ok_or("陶油灯尚未安装")?;
@@ -8018,6 +8197,66 @@ impl Survival {
         }
         if let Ok(index) = self.dryer_index(hit.block) {
             return self.use_brick_dryer(index, slot, hit, world, changed, sounds);
+        }
+        if crate::kitchen::Fixture::at(world, hit.block)
+            == Some(crate::kitchen::Fixture::DiningTable)
+        {
+            let at = hit.block;
+            if let Some(displayed) = self.chef.display(at) {
+                if self.held(slot).is_some() {
+                    return Err("这个桌位已有一道菜");
+                }
+                if self.inventory.deposit(displayed) != 0 {
+                    return Err("背包没有空位");
+                }
+                self.chef.take_display(at);
+                return Ok("已从餐桌取回料理");
+            }
+            let dish = self
+                .held(slot)
+                .filter(|stack| crate::kitchen::Recipe::for_product(stack.item).is_some())
+                .ok_or("拿着一道厨房成品来摆桌")?;
+            let displayed = self
+                .inventory
+                .food
+                .relocate(dish.single(), FoodStorage::Air(at));
+            Stack::take_from(self.held_mut(slot), 1);
+            self.chef.set_display(at, displayed);
+            self.chef.progress.record_display();
+            return Ok("料理已摆上餐桌");
+        }
+        if crate::kitchen::Fixture::at(world, hit.block) == Some(crate::kitchen::Fixture::Grill) {
+            let selected = self
+                .held(slot)
+                .and_then(|stack| crate::kitchen::GrillMount::from_item(stack.item));
+            if selected.is_some()
+                || (self.held(slot).is_none() && self.chef.mount(hit.block).is_some())
+            {
+                if self.chef.busy(hit.block) || self.chef_prep.busy(hit.block) {
+                    return Err("空闲时才能换煎烤附件");
+                }
+                let old = self.chef.mount(hit.block);
+                if selected == old {
+                    return Err("这个附件已经就位");
+                }
+                let mut inventory = self.inventory.clone();
+                if let Some(old) = old
+                    && inventory.deposit(Stack::new(old.item(), 1)) != 0
+                {
+                    return Err("先留一格收回旧附件");
+                }
+                self.inventory = inventory;
+                if selected.is_some() {
+                    Stack::take_from(self.held_mut(slot), 1);
+                }
+                self.chef.replace_mount(hit.block, selected);
+                changed.insert(hit.block.split().0);
+                return Ok(if selected.is_some() {
+                    "已安装煎烤附件"
+                } else {
+                    "已取下煎烤附件"
+                });
+            }
         }
         if let Some(state @ (crate::content::SIEVE_FRAME | crate::content::SIEVE)) =
             world.block(hit.block)
@@ -8650,6 +8889,11 @@ impl Survival {
                 return Err("这里不能安装厨具");
             }
             self.rules.apply(world, changed, &[edit]);
+            if fixture.has_storage() {
+                let index = self.bins.partition_point(|bin| bin.position < at);
+                self.bins
+                    .insert(index, OutputBin::new_chef_storage(at, fixture, facing));
+            }
             Stack::take_from(self.held_mut(slot), 1);
             self.record_chef_connection(world, at);
             return Ok(edit);
@@ -9687,6 +9931,7 @@ impl Survival {
         if self.crafting.is_stone_age() && serving == Item::WaterCup {
             self.raw_drink(tick);
         }
+        self.chef.progress.record_eaten(held.item);
         Ok(meal.message)
     }
 
@@ -10456,6 +10701,11 @@ impl Survival {
                 .set_research_mask(Some(self.farm_research.completed()));
         }
         self.update_food_time(next_tick);
+        if self.crafting.is_stone_age() {
+            self.chef.tick(world, &mut self.inventory.food, next_tick);
+            self.chef_prep
+                .tick(self.seed, next_tick, world, &mut self.inventory.food);
+        }
         if self.crafting.is_stone_age() && next_tick.is_multiple_of(20) {
             self.advance_preservation(next_tick, player, world, changed);
         }
@@ -11230,6 +11480,14 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     if let Some((fixture, _)) = crate::kitchen::Fixture::decode(state) {
         return Ok(vec![Stack::new(fixture.item(), 1)]);
     }
+    if crate::content::is_chef_ware(state) {
+        let item = Item::ALL
+            .iter()
+            .copied()
+            .find(|item| item.block() == Some(state))
+            .expect("registered ceramic ware");
+        return Ok(vec![Stack::new(item, 1)]);
+    }
     if let Some(item) = match state {
         crate::content::PAVING_BRICKS => Some(Item::PavingBrick),
         state if crate::content::irrigation_brick_facing(state).is_some() => {
@@ -11417,6 +11675,12 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
 }
 
 pub(crate) fn meal_container(item: Item, stone_age: bool) -> Option<Item> {
+    if item.is_retired() {
+        return None;
+    }
+    if let Some(vessel) = crate::kitchen::serving_vessel(item) {
+        return Some(vessel);
+    }
     match item {
         Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup => Some(Item::Cup),
         Item::FruitPlate | Item::HomestyleMeal => Some(Item::Bowl),
@@ -11457,6 +11721,13 @@ pub(crate) fn guide_entries(stone_age: bool, entries: &mut Vec<crate::guide::Ent
         entries.push(result);
     };
     if stone_age {
+        guide(
+            Gathering,
+            "摘嫩菜豆荚",
+            SURVIVAL,
+            vec![Part::one(Product, Item::TenderBeanPod, 2)],
+            "菜豆尚嫩时空手右键摘荚。采完本茬后重新长。留到成熟可采干菜豆。",
+        );
         for (title, item) in [
             ("采集石灰岩", Item::Limestone),
             ("采集自然铜", Item::NativeCopper),

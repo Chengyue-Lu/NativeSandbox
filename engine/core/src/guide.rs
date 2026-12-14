@@ -369,7 +369,9 @@ impl Entry {
                             part.role == Role::Tool && part.items == [Item::FilterCloth]
                         });
                 filter_ready
-                    && grid.edge == station.edge()
+                    && grid.cells.iter().enumerate().all(|(slot, ingredient)| {
+                        ingredient.is_none() || station.has_grid_slot(slot)
+                    })
                     && self
                         .parts
                         .iter()
@@ -827,7 +829,7 @@ mod tests {
             && entry.uses(Item::FineSalt)
             && entry.gets(Item::SaltedPork)));
         assert!(rules.iter().any(|entry| entry.method == Method::Eating
-            && entry.uses(Item::FruitPlate)
+            && entry.uses(Item::GrainBeanBowl)
             && returned(entry, Item::Bowl, 1)));
         assert!(
             rules
@@ -837,7 +839,7 @@ mod tests {
         assert!(
             !rules
                 .iter()
-                .any(|entry| entry.uses(Item::FruitPlate) && entry.gets(Item::Bowl))
+                .any(|entry| entry.uses(Item::GrainBeanBowl) && entry.gets(Item::Bowl))
         );
     }
 
@@ -861,6 +863,7 @@ mod tests {
 
     #[test]
     fn every_diagram_matches_the_live_grid_and_its_alternatives() {
+        let mut mismatches = Vec::new();
         for stone_age in [false, true] {
             for recipe in workbench::guide_entries(stone_age) {
                 let Some(grid) = recipe.grid else { continue };
@@ -968,13 +971,18 @@ mod tests {
                         if matches!(station, CraftingStation::TimberMachine(_)) {
                             assert!(craft.select_timber_order(station, result.items[0]));
                         }
-                        let live = craft
-                            .result(station)
-                            .unwrap_or_else(|| panic!("inert diagram for {:?}", result.items[0]));
-                        assert_eq!((live.item, live.count), (result.items[0], result.count));
+                        let expected = Some((result.items[0], result.count));
+                        let live = craft.result(station).map(|stack| (stack.item, stack.count));
+                        if live != expected {
+                            mismatches.push((station, expected, live));
+                        }
                     }
                 }
             }
         }
+        assert!(
+            mismatches.is_empty(),
+            "inactive or overlapping diagrams: {mismatches:?}"
+        );
     }
 }

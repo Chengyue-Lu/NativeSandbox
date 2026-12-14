@@ -19,7 +19,8 @@ enum Role {
 
 macro_rules! fixtures {
     ($( $kind:ident => $item:ident, $role:ident, $label:literal; )+) => {
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+        #[serde(rename_all = "snake_case")]
         pub enum Fixture { $( $kind, )+ }
 
         impl Fixture {
@@ -104,7 +105,7 @@ impl Fixture {
     pub fn has_storage(self) -> bool {
         matches!(
             self,
-            Self::Drawer | Self::Cabinet | Self::DishRack | Self::CombinedRack
+            Self::Drawer | Self::Cabinet | Self::DishRack | Self::CombinedRack | Self::SpiceRack
         )
     }
 
@@ -135,6 +136,30 @@ pub struct ConnectedDevice {
     pub at: BlockPosition,
     pub fixture: Fixture,
     pub steamer: bool,
+    pub grill: Option<GrillMount>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub enum GrillMount {
+    Pan,
+    Skewers,
+}
+
+impl GrillMount {
+    pub const fn item(self) -> Item {
+        match self {
+            Self::Pan => Item::KitchenFryingPan,
+            Self::Skewers => Item::KitchenSkewers,
+        }
+    }
+
+    pub fn from_item(item: Item) -> Option<Self> {
+        match item {
+            Item::KitchenFryingPan => Some(Self::Pan),
+            Item::KitchenSkewers => Some(Self::Skewers),
+            _ => None,
+        }
+    }
 }
 
 /// Computes ownership from the loaded blocks. Nothing about the aisle is stored
@@ -144,6 +169,7 @@ pub struct Connection {
     pub centers: Vec<BlockPosition>,
     pub devices: Vec<ConnectedDevice>,
     pub racks: Vec<BlockPosition>,
+    pub pantries: Vec<BlockPosition>,
 }
 
 impl Connection {
@@ -177,6 +203,7 @@ impl Connection {
         let mut centers = BTreeSet::new();
         let mut devices = Vec::new();
         let mut racks = BTreeSet::new();
+        let mut pantries = BTreeSet::new();
 
         while let Some(at) = queue.pop_front() {
             if !seen.insert(at) {
@@ -193,6 +220,10 @@ impl Connection {
 
             if let Some(kitchen) = kitchen {
                 centers.insert(kitchen.anchor);
+                pantries.extend(kitchen.drawer());
+            }
+            if fixture.is_some_and(Fixture::has_storage) {
+                pantries.insert(at);
             }
 
             let above = at
@@ -205,6 +236,7 @@ impl Connection {
                         fixture: kind,
                         steamer: kind == Fixture::Stew
                             && above.is_some_and(|(_, k)| k == Fixture::Steamer),
+                        grill: None,
                     });
                 }
                 _ => {
@@ -214,6 +246,7 @@ impl Connection {
                             at,
                             fixture: kind,
                             steamer: false,
+                            grill: None,
                         });
                     }
                 }
@@ -235,6 +268,7 @@ impl Connection {
             centers: centers.into_iter().collect(),
             devices,
             racks: racks.into_iter().collect(),
+            pantries: pantries.into_iter().collect(),
         }
     }
 }

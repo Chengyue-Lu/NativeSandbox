@@ -137,6 +137,16 @@ struct DryingRule {
 
 const DRYING_RULES: &[DryingRule] = &[
     DryingRule {
+        input: Item::Ginger,
+        output: Item::DriedGinger,
+        seconds: 90,
+    },
+    DryingRule {
+        input: Item::Chili,
+        output: Item::DriedChili,
+        seconds: 90,
+    },
+    DryingRule {
         input: Item::Apple,
         output: Item::DriedFruit,
         seconds: 90,

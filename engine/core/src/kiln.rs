@@ -35,6 +35,10 @@ fn fired_output(vessel: Item, refractory: bool) -> Item {
         Item::DryBrick if refractory => Item::RefractoryBrick,
         Item::DryBrick => Item::FiredBrick,
         Item::DryPot => Item::CeramicPot,
+        Item::DryDinnerPlate => Item::DinnerPlate,
+        Item::DryBakingTray => Item::BakingTray,
+        Item::DryRamekin => Item::Ramekin,
+
         Item::DryLargeGrainJar => Item::LargeGrainJar,
         Item::Limestone => Item::Quicklime,
         Item::ChargedCrucible => Item::CopperToolTip,
@@ -579,12 +583,19 @@ impl Kiln {
     }
 
     fn fits_ceramic(&self, item: Item) -> bool {
-        matches!(item, Item::DryJar | Item::DryPot | Item::DryBrick)
-            || (self.is_large()
-                && matches!(
-                    item,
-                    Item::DryLargeGrainJar | Item::Limestone | Item::ChargedCrucible
-                ))
+        matches!(
+            item,
+            Item::DryJar
+                | Item::DryPot
+                | Item::DryBrick
+                | Item::DryDinnerPlate
+                | Item::DryBakingTray
+                | Item::DryRamekin
+        ) || (self.is_large()
+            && matches!(
+                item,
+                Item::DryLargeGrainJar | Item::Limestone | Item::ChargedCrucible
+            ))
     }
 
     pub fn valid(&self) -> bool {
@@ -639,6 +650,9 @@ impl Kiln {
             item if item.is_tinder() => Some(1),
             Item::DryJar
             | Item::DryPot
+            | Item::DryDinnerPlate
+            | Item::DryBakingTray
+            | Item::DryRamekin
             | Item::DryLargeGrainJar
             | Item::DryBrick
             | Item::Limestone
@@ -687,6 +701,9 @@ impl Kiln {
             }
             Item::DryJar
             | Item::DryPot
+            | Item::DryDinnerPlate
+            | Item::DryBakingTray
+            | Item::DryRamekin
             | Item::DryLargeGrainJar
             | Item::Limestone
             | Item::ChargedCrucible => {
@@ -2108,6 +2125,9 @@ fn firing_guide(
     let natural = [
         (Item::DryJar, false),
         (Item::DryPot, false),
+        (Item::DryDinnerPlate, false),
+        (Item::DryBakingTray, false),
+        (Item::DryRamekin, false),
         (Item::DryBrick, false),
         (Item::DryBrick, true),
         (Item::DryLargeGrainJar, false),

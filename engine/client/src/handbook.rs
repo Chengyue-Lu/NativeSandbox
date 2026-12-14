@@ -1837,9 +1837,30 @@ pub(crate) fn screen(
         canvas.text(
             x + 20.0 * s,
             y + 53.0 * s,
-            "厨房食谱研究开放后，记录尝过的研究菜品。",
+            "查看已掌握技法与实际出餐记录。",
             TEXT,
         );
+        if let Some(mode) = game.survival() {
+            let chef = mode.chef_progress();
+            let learned = engine_core::kitchen::Technique::ALL
+                .into_iter()
+                .filter(|&technique| chef.mastered(technique))
+                .count();
+            let served = engine_core::kitchen::Recipe::ALL
+                .iter()
+                .filter(|&&recipe| chef.dish(recipe).cooked != 0)
+                .count();
+            let perfect = engine_core::kitchen::Recipe::ALL
+                .iter()
+                .filter(|&&recipe| chef.dish(recipe).first_perfect)
+                .count();
+            canvas.text(
+                x + 20.0 * s,
+                y + 88.0 * s,
+                &format!("已掌握技法 {learned}/4　已做菜品 {served}　完美挑战 {perfect}"),
+                TEXT,
+            );
+        }
     } else if view.chapter == Chapter::Artisan {
         let [bx, by, bw, _] = layout.board;
         let left = bx + 20.0 * s;

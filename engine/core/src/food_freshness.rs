@@ -41,6 +41,37 @@ pub(crate) fn limit(item: Item) -> Option<u64> {
         | Item::ChickenPieces
         | Item::Fish
         | Item::FishMeat => 2,
+        Item::GrainBeanBowl
+        | Item::MeatWrap
+        | Item::Potstickers
+        | Item::WhiteCutChicken
+        | Item::BeefPotatoStew
+        | Item::FreshFishPorridge
+        | Item::MashedPotatoes
+        | Item::SeasonalFruitPlate
+        | Item::CucumberSalad
+        | Item::BoiledEgg
+        | Item::SteamedEgg
+        | Item::MushroomSoup
+        | Item::HainanChickenRice
+        | Item::SushiPlatter
+        | Item::Burger => 3,
+        Item::ChickenLeg
+        | Item::MincedBeef
+        | Item::MincedPork
+        | Item::PorkRibs
+        | Item::BeefPatty => 2,
+        Item::ChickenStock
+        | Item::BeefStock
+        | Item::PorkStock
+        | Item::MuttonStock
+        | Item::StockJelly => 3,
+        Item::DirectDough
+        | Item::HalfRisenDough
+        | Item::RisenDough
+        | Item::TofuCurds
+        | Item::Tofu => 1,
+        Item::AgedCheese | Item::CenturyEgg | Item::FermentedCabbage | Item::CookedHam => 6,
         Item::HomestyleMeal
         | Item::RoastedMeat
         | Item::MeatSoup
@@ -142,6 +173,7 @@ impl Reading {
 pub(crate) enum Storage {
     #[default]
     Carried,
+    Working,
     Packed,
     Preserved,
     Jar(BlockPosition),
@@ -164,6 +196,7 @@ fn rate(temperature: i16, humidity: AirHumidity, storage: Storage) -> u64 {
         (_, AirHumidity::Damp) => 120,
     };
     let storage_factor = match storage {
+        Storage::Working => 0,
         Storage::Carried | Storage::Air(_) => 100,
         Storage::Sealed(_) | Storage::Packed => 75,
         Storage::Jar(_) | Storage::Preserved => 50,
@@ -379,6 +412,7 @@ impl FoodBook {
     fn elapsed(&self, storage: Storage, since: u64, max: u64) -> u64 {
         let until = self.time(storage);
         let at = match storage {
+            Storage::Working => return 0,
             Storage::Carried | Storage::Packed | Storage::Preserved => {
                 return until.saturating_sub(since).min(max);
             }
@@ -698,7 +732,7 @@ mod tests {
         inventory
             .food
             .update_clock(1122, 0, 20, AirHumidity::Normal);
-        assert_eq!(inventory.deposit(Stack::new(Item::SoyPorridge, 2)), 0);
+        assert_eq!(inventory.deposit(Stack::new(Item::Porridge, 2)), 0);
         let edible = 3 * WORLD_DAY_TICKS;
         inventory
             .food
@@ -709,7 +743,7 @@ mod tests {
             .update_clock(1122, edible, 20, AirHumidity::Normal);
         assert!(!inventory.food.fresh_enough(inventory.held(0).unwrap()));
         assert_eq!(inventory.food.rotten_count(inventory.held(0).unwrap()), 0);
-        assert_eq!(inventory.deposit(Stack::new(Item::SoyPorridge, 1)), 0);
+        assert_eq!(inventory.deposit(Stack::new(Item::Porridge, 1)), 0);
         inventory
             .food
             .update_clock(1122, edible + edible / 4, 20, AirHumidity::Normal);

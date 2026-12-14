@@ -361,6 +361,7 @@ const STONE_AGE_GENERATOR_VERSION: u8 = 15;
 const FARMSTEAD_GENERATOR_VERSION: u8 = 16;
 const FORESTRY_GENERATOR_VERSION: u8 = 17;
 const SALT_DEPOSITS_GENERATOR_VERSION: u8 = 18;
+const KITCHEN_HERBS_GENERATOR_VERSION: u8 = 19;
 
 impl StreamState {
     fn geology_profile(&self) -> Option<geology::Profile> {
@@ -382,6 +383,7 @@ impl StreamState {
             FARMSTEAD_GENERATOR_VERSION => Some(geology::Profile::Farmstead),
             FORESTRY_GENERATOR_VERSION => Some(geology::Profile::Forestry),
             SALT_DEPOSITS_GENERATOR_VERSION => Some(geology::Profile::SaltDeposits),
+            KITCHEN_HERBS_GENERATOR_VERSION => Some(geology::Profile::KitchenHerbs),
             _ => None,
         }
     }
@@ -717,10 +719,10 @@ impl Game {
     }
 
     pub fn stone_age_world(seed: u64) -> Self {
-        let profile = geology::Profile::SaltDeposits;
+        let profile = geology::Profile::KitchenHerbs;
         let mut game = Self::new_streaming_world(
             seed,
-            SALT_DEPOSITS_GENERATOR_VERSION,
+            KITCHEN_HERBS_GENERATOR_VERSION,
             profile.bounds(),
             geology::stone_age_spawn(seed, profile),
         );
@@ -764,6 +766,7 @@ impl Game {
                 | FARMSTEAD_GENERATOR_VERSION
                 | FORESTRY_GENERATOR_VERSION
                 | SALT_DEPOSITS_GENERATOR_VERSION
+                | KITCHEN_HERBS_GENERATOR_VERSION
         ) {
             Survival::new(seed)
         } else {
@@ -1658,6 +1661,7 @@ impl Game {
                 FARMSTEAD_GENERATOR_VERSION,
                 FORESTRY_GENERATOR_VERSION,
                 SALT_DEPOSITS_GENERATOR_VERSION,
+                KITCHEN_HERBS_GENERATOR_VERSION,
             ]
             .contains(&state.generator_version)
             {
@@ -1750,6 +1754,8 @@ impl Game {
                     }
                     state
                         if crate::kitchen::is_drawer(state)
+                            || crate::kitchen::Fixture::decode(state)
+                                .is_some_and(|(kind, _)| kind.has_storage())
                             || crate::cellar::is_shelf(state)
                             || crate::content::is_large_grain_jar(state) =>
                     {
@@ -1814,6 +1820,7 @@ impl Game {
             }
             mode.restore_devices()?;
             mode.restore_food()?;
+            mode.restore_chef();
             mode.restore_farmland(&farmland_blocks)?;
             mode.restore_saplings(&sapling_blocks, tick)?;
             mode.restore_farm_wheels(wheels);
@@ -1997,7 +2004,7 @@ mod tests {
     #[test]
     fn streaming_restore_rejects_unknown_generator_versions() {
         let mut snapshot = Game::streaming_world(1122).snapshot();
-        snapshot.stream.as_mut().unwrap().generator_version = SALT_DEPOSITS_GENERATOR_VERSION + 1;
+        snapshot.stream.as_mut().unwrap().generator_version = KITCHEN_HERBS_GENERATOR_VERSION + 1;
         assert!(matches!(
             Game::restore(snapshot),
             Err("unsupported streaming generator version")

@@ -1,6 +1,23 @@
+mod prep;
+pub(crate) use prep::Preparations;
+pub use prep::{Action as PrepAction, Recipe as PrepRecipe, View as PrepView};
+
+pub(crate) use service::Service;
+mod service;
+pub use service::{
+    Action, Area, DishRecord, Progress, Room, STAGING_SLOTS, seasoning_capacity, serving_vessel,
+    vessel,
+};
+
+mod run;
+pub use run::{Gesture, Mode, Prompt, Quality, RunResult};
+
+mod menu;
+pub use menu::{Beat, Definition, Finish, Lane, Measure, Need, Recipe, Step, Technique, Worksite};
+
 mod structure;
 
-pub use structure::{ConnectedDevice, Connection, Fixture};
+pub use structure::{ConnectedDevice, Connection, Fixture, GrillMount};
 
 use crate::{
     AIR, BlockEdit, BlockPosition, BlockState, CraftingStation, DenseSection, HorizontalFacing,
@@ -190,6 +207,8 @@ pub(crate) fn selection_boxes(state: BlockState) -> impl Iterator<Item = [[f32; 
 
 pub(crate) fn stores(item: Item) -> bool {
     item.is_food()
+        || vessel(item)
+        || seasoning_capacity(item).is_some()
         || crate::CropKind::ALL
             .iter()
             .any(|crop| crop.produce() == item)
@@ -205,8 +224,18 @@ pub(crate) fn stores(item: Item) -> bool {
                 | Item::CeramicJar
                 | Item::Waterskin
                 | Item::WoodenBucket
-                | Item::StoneKnife
-                | Item::CuttingBoard
+                | Item::ChickenLeg
+                | Item::MincedBeef
+                | Item::MincedPork
+                | Item::PorkRibs
+                | Item::BeefPatty
+                | Item::ChickenStock
+                | Item::BeefStock
+                | Item::MuttonStock
+                | Item::PorkStock
+                | Item::DirectDough
+                | Item::HalfRisenDough
+                | Item::RisenDough
         )
 }
 
@@ -239,6 +268,36 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     );
     drawer.note = "在台前右键抽屉正面，打开一排可存食材和器具的格子。";
     entries.push(drawer);
+    prep::guide(entries);
+    for &recipe in Recipe::ALL {
+        let definition = recipe.definition();
+        let mut parts = vec![Part::one(Role::Station, Item::KitchenTable, 1)];
+        for lane in definition.lanes {
+            let item = lane.site.item();
+            if !parts
+                .iter()
+                .any(|part| part.role == Role::Station && part.items == [item])
+            {
+                let count = definition
+                    .lanes
+                    .iter()
+                    .filter(|other| other.site.item() == item)
+                    .count();
+                parts.push(Part::one(Role::Station, item, count as u16));
+            }
+        }
+        if let Some(vessel) = definition.vessel {
+            parts.push(Part::one(Role::Input, vessel, 1));
+        }
+        for need in definition.needs {
+            parts.push(Part::options(Role::Input, need.options, need.count));
+        }
+        parts.push(Part::one(Role::Product, definition.product, 1));
+        let mut entry =
+            Entry::from_rule(Method::Processing, "在厨房出餐", "kitchen/menu.rs", parts);
+        entry.note = "在厨台查看用料与实际接入的厨具。各工位按本菜工序操作。";
+        entries.push(entry);
+    }
 }
 
 #[cfg(test)]

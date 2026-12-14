@@ -75,6 +75,8 @@ pub struct OutputBin {
     grain_cabinet: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     kitchen_drawer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chef_storage: Option<crate::kitchen::Fixture>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     cellar_shelf: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -103,6 +105,7 @@ impl OutputBin {
             pickle: None,
             grain_cabinet: false,
             kitchen_drawer: false,
+            chef_storage: None,
             cellar_shelf: false,
             large_grain_jar: false,
             legacy_ingots: 0,
@@ -160,6 +163,27 @@ impl OutputBin {
             grain_cabinet: true,
             ..Self::new(position, facing)
         }
+    }
+
+    pub(crate) fn new_chef_storage(
+        position: BlockPosition,
+        fixture: crate::kitchen::Fixture,
+        facing: crate::HorizontalFacing,
+    ) -> Self {
+        let facing = [
+            BinFacing::North,
+            BinFacing::East,
+            BinFacing::South,
+            BinFacing::West,
+        ][facing as usize];
+        Self {
+            chef_storage: Some(fixture),
+            ..Self::new(position, facing)
+        }
+    }
+
+    pub(crate) fn requires_chef_front(&self) -> bool {
+        self.chef_storage.is_some()
     }
 
     pub(crate) fn kitchen_drawer(position: BlockPosition, facing: BinFacing) -> Self {
@@ -220,6 +244,8 @@ impl OutputBin {
             } else {
                 crate::content::LARGE_GRAIN_JAR
             }
+        } else if let Some(fixture) = self.chef_storage {
+            fixture.state(crate::HorizontalFacing::ALL[self.facing as usize])
         } else if self.kitchen_drawer {
             crate::kitchen::Part::Drawer {
                 open: self.lid.open,
@@ -316,6 +342,7 @@ impl OutputBin {
             && !self.wooden_box
             && !self.grain_cabinet
             && !self.kitchen_drawer
+            && self.chef_storage.is_none()
             && !self.cellar_shelf
             && let Some(above) = self.position.checked_offset([0, 1, 0])
             && match world.sample(above) {
@@ -339,6 +366,7 @@ impl OutputBin {
             + u8::from(self.ceramic_jar)
             + u8::from(self.grain_cabinet)
             + u8::from(self.kitchen_drawer)
+            + u8::from(self.chef_storage.is_some())
             + u8::from(self.cellar_shelf)
             + u8::from(self.large_grain_jar)
             <= 1

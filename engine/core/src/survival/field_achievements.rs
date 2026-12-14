@@ -71,13 +71,13 @@ impl Survival {
     fn field_storage_counts(&self) -> (u32, u32) {
         let mut grain = 0_u32;
         let mut most_kinds = 0;
-        let produce = CropKind::ALL.map(CropKind::produce);
+        let produce = CropKind::BASE_FIELD_CROPS.map(CropKind::produce);
         for bin in self
             .bins
             .iter()
             .filter(|bin| bin.is_grain_cabinet() || bin.is_large_grain_jar())
         {
-            let mut stock = [0_u16; CropKind::ALL.len()];
+            let mut stock = [0_u16; CropKind::BASE_FIELD_CROPS.len()];
             for &stack in bin.slots().iter().flatten() {
                 if GRAIN.contains(&stack.item) {
                     grain = grain.saturating_add(u32::from(stack.count));
@@ -146,7 +146,7 @@ mod tests {
         let mut second = OutputBin::grain_cabinet(place(5), BinFacing::North);
         let mut jar = OutputBin::large_grain_jar(place(6));
         let mut box_ = OutputBin::wooden_box(place(7), BinFacing::North);
-        let plants = CropKind::ALL.map(|crop| Some(Stack::new(crop.produce(), 16)));
+        let plants = CropKind::BASE_FIELD_CROPS.map(|crop| Some(Stack::new(crop.produce(), 16)));
         cabinet.slots_mut()[..15].copy_from_slice(&plants[..15]);
         second.slots_mut()[0] = plants[15];
         jar.slots_mut()[..14].fill(Some(Stack::new(Item::Rice, 64)));

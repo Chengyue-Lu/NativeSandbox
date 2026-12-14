@@ -18,6 +18,7 @@ use crate::catalog_data;
 use crate::font::{self, Glyph};
 use crate::materials::VitalIcon;
 
+pub(crate) mod chef;
 pub(crate) mod chrome;
 #[path = "handbook.rs"]
 pub(crate) mod handbook;
@@ -4343,6 +4344,7 @@ impl Canvas {
                 CraftingStation::LargeGrainJar(_) => "带盖大陶罐",
                 CraftingStation::WoodenCart(_) => "木车货箱",
                 CraftingStation::KitchenDrawer(_) => "厨台抽屉",
+                CraftingStation::ChefStorage(_, fixture) => fixture.label(),
                 CraftingStation::CellarShelf(_) => "窖架",
                 CraftingStation::SeedBag(_) => "种子袋  仅存种子",
                 CraftingStation::MealBox(_) => "餐盒  最多四份",

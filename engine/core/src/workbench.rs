@@ -33,6 +33,7 @@ pub enum CraftingStation {
     GrainCabinet(BlockPosition),
     LargeGrainJar(BlockPosition),
     KitchenDrawer(BlockPosition),
+    ChefStorage(BlockPosition, crate::kitchen::Fixture),
     CellarShelf(BlockPosition),
     SeedBag(NonZeroU64),
     MealBox(NonZeroU64),
@@ -84,6 +85,11 @@ impl CraftingStation {
     }
 
     pub fn storage(at: BlockPosition, state: BlockState) -> Option<Self> {
+        if let Some((fixture, _)) = crate::kitchen::Fixture::decode(state)
+            && fixture.has_storage()
+        {
+            return Some(Self::ChefStorage(at, fixture));
+        }
         match state {
             crate::content::OUTPUT_BIN => Some(Self::Chest(at)),
             crate::content::WOODEN_BOX => Some(Self::WoodenBox(at)),
@@ -104,6 +110,7 @@ impl CraftingStation {
             | Self::GrainCabinet(at)
             | Self::LargeGrainJar(at)
             | Self::KitchenDrawer(at)
+            | Self::ChefStorage(at, _)
             | Self::CellarShelf(at) => Some(at),
             _ => None,
         }
@@ -117,7 +124,10 @@ impl CraftingStation {
             | Self::MealBox(_)
             | Self::GrainSack(_)
             | Self::CottonBackpack(_) => 1,
-            Self::GrainCabinet(_) | Self::CellarShelf(_) => 2,
+            Self::GrainCabinet(_)
+            | Self::CellarShelf(_)
+            | Self::ChefStorage(_, crate::kitchen::Fixture::Cabinet) => 2,
+            Self::ChefStorage(_, _) => 1,
             Self::WoodenCart(_) => crate::cart::CART_SLOTS / 9,
             Self::SeedBag(_) => SEED_BAG_ROWS,
             _ => 0,
@@ -142,6 +152,11 @@ impl CraftingStation {
     pub fn storage_slots(self) -> usize {
         match self {
             Self::MealBox(_) => 1,
+            Self::ChefStorage(
+                _,
+                crate::kitchen::Fixture::DishRack | crate::kitchen::Fixture::CombinedRack,
+            ) => 5,
+            Self::ChefStorage(_, crate::kitchen::Fixture::SpiceRack) => 8,
             Self::CeramicJar(_) => 9,
             Self::GrainSack(_) => crate::grain_sack::SLOTS,
             _ => self.storage_rows() * 9,
@@ -168,6 +183,14 @@ impl CraftingStation {
             Self::GrainSack(_) => crate::grain_sack::accepts(item),
             Self::CottonBackpack(_) => item != Item::CottonBackpack,
             Self::KitchenDrawer(_) => crate::kitchen::stores(item),
+            Self::ChefStorage(
+                _,
+                crate::kitchen::Fixture::DishRack | crate::kitchen::Fixture::CombinedRack,
+            ) => crate::kitchen::vessel(item),
+            Self::ChefStorage(_, crate::kitchen::Fixture::SpiceRack) => {
+                crate::kitchen::seasoning_capacity(item).is_some()
+            }
+            Self::ChefStorage(_, _) => crate::kitchen::stores(item),
             Self::CellarShelf(_) => crate::cellar::stores(item),
             Self::LargeGrainJar(_) => matches!(
                 item,
@@ -218,9 +241,12 @@ impl CraftingStation {
     }
 
     pub fn has_grid_slot(self, index: usize) -> bool {
+        if matches!(self, Self::WaterMill(_)) {
+            return index < 3;
+        }
         if matches!(
             self,
-            Self::BreedingTable(_) | Self::Loom(_) | Self::WoodenPress(_, _) | Self::WaterMill(_)
+            Self::BreedingTable(_) | Self::Loom(_) | Self::WoodenPress(_, _)
         ) {
             index < 2
         } else {
@@ -234,11 +260,8 @@ impl CraftingStation {
             | Self::TimberMachine(_)
             | Self::WaterThresher(_)
             | Self::SeedWinnower(_) => 1,
-            Self::Player
-            | Self::BreedingTable(_)
-            | Self::Loom(_)
-            | Self::WoodenPress(_, _)
-            | Self::WaterMill(_) => 2,
+            Self::Player | Self::BreedingTable(_) | Self::Loom(_) | Self::WoodenPress(_, _) => 2,
+            Self::WaterMill(_) => 3,
             Self::Table(_) | Self::AdvancedTable(_) | Self::FarmTable(_) | Self::Kitchen(_) => 3,
             Self::Chest(_)
             | Self::WoodenBox(_)
@@ -246,6 +269,7 @@ impl CraftingStation {
             | Self::GrainCabinet(_)
             | Self::LargeGrainJar(_)
             | Self::KitchenDrawer(_)
+            | Self::ChefStorage(_, _)
             | Self::CellarShelf(_)
             | Self::Furnace(_)
             | Self::Kiln(_)
@@ -463,9 +487,11 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         | Item::SeedWinnower
         | Item::GrainPotatoFlour
         | Item::CookedBeanFlour
+        | Item::CurryPowder
         | Item::VegetableMushroomFlour => 120,
         Item::SoySlurry | Item::PotatoSlurry => WET_MILL_TICKS,
         Item::KitchenTable | Item::WheatDough | Item::StrawberryPastryDough => 100,
+        item if crate::kitchen::Fixture::item_state(item).is_some() => 100,
         Item::WorkshopShelter => 120,
         item if item.is_peeled_log() => 40,
         item if WoodSpecies::for_sapling(item).is_some() => 60,
@@ -1452,19 +1478,46 @@ fn press_residue(result: Stack, filtered: bool) -> Option<Stack> {
     (filtered && result == CANE_PRESS_RECIPE.output).then_some(Stack::new(Item::CaneFiber, 1))
 }
 
-const MILLING_RECIPES: &[([Option<Item>; 2], Item)] = &[
-    ([Some(Item::Wheat), None], Item::CoarseFlour),
+const MILLING_RECIPES: &[([Option<Item>; 3], Item, u16)] = &[
+    ([Some(Item::Wheat), None, None], Item::CoarseFlour, 1),
     (
-        [Some(Item::CoarseFlour), Some(Item::FlourScreen)],
+        [Some(Item::CoarseFlour), Some(Item::FlourScreen), None],
         Item::FineFlour,
+        1,
     ),
-    ([Some(Item::Soybean), Some(Item::Bowl)], Item::SoySlurry),
-    ([Some(Item::Potato), Some(Item::Bowl)], Item::PotatoSlurry),
-    ([Some(Item::GrainPotatoCrisp), None], Item::GrainPotatoFlour),
-    ([Some(Item::CrispMixedBeans), None], Item::CookedBeanFlour),
     (
-        [Some(Item::DriedVegetableMushrooms), None],
+        [Some(Item::Soybean), Some(Item::Bowl), None],
+        Item::SoySlurry,
+        1,
+    ),
+    (
+        [Some(Item::Potato), Some(Item::Bowl), None],
+        Item::PotatoSlurry,
+        1,
+    ),
+    (
+        [Some(Item::GrainPotatoCrisp), None, None],
+        Item::GrainPotatoFlour,
+        1,
+    ),
+    (
+        [Some(Item::CrispMixedBeans), None, None],
+        Item::CookedBeanFlour,
+        1,
+    ),
+    (
+        [Some(Item::DriedVegetableMushrooms), None, None],
         Item::VegetableMushroomFlour,
+        1,
+    ),
+    (
+        [
+            Some(Item::Cumin),
+            Some(Item::DriedGinger),
+            Some(Item::Chili),
+        ],
+        Item::CurryPowder,
+        3,
     ),
 ];
 
@@ -1478,6 +1531,21 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
     use Ingredient::One;
     use Item::*;
     &[
+        ShapelessRecipe {
+            ingredients: &[Ingredient::Counted(FiberPaper, 8), One(WritingStylus)],
+            output: Stack::new(KitchenCookbook, 1),
+            access: BenchAccess::Table,
+        },
+        ShapelessRecipe {
+            ingredients: &[One(CeramicPot), One(RefractoryBrick)],
+            output: Stack::new(KitchenFryingPan, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[Ingredient::Counted(Stick, 4), One(RefractoryBrick)],
+            output: Stack::new(KitchenSkewers, 1),
+            access: BenchAccess::Advanced,
+        },
         ShapelessRecipe {
             ingredients: &[
                 Ingredient::Counted(Lumber, 4),
@@ -1493,14 +1561,6 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 Ingredient::Counted(Stick, 2),
             ],
             output: Stack::new(KitchenCounterDrawer, 1),
-            access: BenchAccess::Advanced,
-        },
-        ShapelessRecipe {
-            ingredients: &[
-                Ingredient::Counted(Lumber, 6),
-                Ingredient::Counted(Stick, 2),
-            ],
-            output: Stack::new(KitchenCabinet, 1),
             access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
@@ -1523,18 +1583,17 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
-            ingredients: &[Ingredient::Counted(Lumber, 2), One(StoneKnife)],
+            ingredients: &[
+                Ingredient::Counted(Lumber, 2),
+                One(StoneKnife),
+                One(GrassCord),
+            ],
             output: Stack::new(KitchenPrepBoard, 1),
             access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
             ingredients: &[One(StrippedLog), One(Stick)],
             output: Stack::new(KitchenMixingBowl, 1),
-            access: BenchAccess::Advanced,
-        },
-        ShapelessRecipe {
-            ingredients: &[Ingredient::Counted(Lumber, 2), One(Stick)],
-            output: Stack::new(KitchenRollingBoard, 1),
             access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
@@ -1552,16 +1611,6 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
                 Ingredient::Counted(Stick, 2),
             ],
             output: Stack::new(KitchenSpiceRack, 1),
-            access: BenchAccess::Advanced,
-        },
-        ShapelessRecipe {
-            ingredients: &[Ingredient::Counted(Lumber, 4), One(GrassCord)],
-            output: Stack::new(KitchenDishRack, 1),
-            access: BenchAccess::Advanced,
-        },
-        ShapelessRecipe {
-            ingredients: &[Ingredient::Counted(Lumber, 2), One(GrassCord)],
-            output: Stack::new(KitchenToolRack, 1),
             access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
@@ -1584,24 +1633,8 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
-            ingredients: &[
-                Ingredient::Counted(Lumber, 3),
-                Ingredient::Counted(Stick, 4),
-            ],
-            output: Stack::new(KitchenAgingRack, 1),
-            access: BenchAccess::Advanced,
-        },
-        ShapelessRecipe {
             ingredients: &[Ingredient::Counted(Lumber, 3), One(FilterCloth)],
             output: Stack::new(KitchenTofuPress, 1),
-            access: BenchAccess::Advanced,
-        },
-        ShapelessRecipe {
-            ingredients: &[
-                Ingredient::Counted(Lumber, 4),
-                Ingredient::Counted(Stick, 4),
-            ],
-            output: Stack::new(KitchenDiningTable, 1),
             access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
@@ -1997,6 +2030,36 @@ const KITCHEN_RECIPES: &[ShapelessRecipe] = &[
 ];
 
 const T0_PATTERNS: &[GridRecipe] = &[
+    sample(
+        &[b"p ", b"p|", b" &"],
+        Item::Lumber,
+        Item::KitchenRollingBoard,
+        1,
+    )
+    .advanced(),
+    sample(&[b"p&p", b" | "], Item::Lumber, Item::KitchenToolRack, 1).advanced(),
+    sample(
+        &[b"ppp", b"| |", b"| |"],
+        Item::Lumber,
+        Item::KitchenAgingRack,
+        1,
+    )
+    .advanced(),
+    sample(
+        &[b"ppp", b"p |", b"|||"],
+        Item::Lumber,
+        Item::KitchenDiningTable,
+        1,
+    )
+    .advanced(),
+    sample(&[b"ppp", b" &p"], Item::Lumber, Item::KitchenDishRack, 1).advanced(),
+    sample(
+        &[b"ppp", b"p|p", b"p| "],
+        Item::Lumber,
+        Item::KitchenCabinet,
+        1,
+    )
+    .advanced(),
     sample(
         &[b"p&p", b"p|p", b"p& "],
         Item::Lumber,
@@ -2446,12 +2509,13 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             entry.note = note;
             entries.push(entry);
         }
-        for (input, output) in MILLING_RECIPES {
+        for (input, output, count) in MILLING_RECIPES {
             let mut cells = [None; 9];
             for (cell, ingredient) in cells.iter_mut().zip(input) {
                 *cell = ingredient.map(Ingredient::One);
             }
             let (title, note) = match output {
+                Item::CurryPowder => ("磨咖喱粉", "孜然、干姜和辣椒依次放入三格。"),
                 Item::FineFlour => (
                     "筛粗麦粉",
                     "粗麦粉放左格，磨坊筛框放右格。细麦粉和麦麸一起领出，每批耗一点筛框耐久。",
@@ -2471,8 +2535,11 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             };
             let mut entry = guide::grid_entry(
                 title,
-                Grid { cells, edge: 2 },
-                Stack::new(*output, 1),
+                Grid {
+                    cells,
+                    edge: if input[2].is_some() { 3 } else { 2 },
+                },
+                Stack::new(*output, *count),
                 Some(Item::WaterMill),
                 Some(work_ticks(*output)),
             );
@@ -2857,13 +2924,16 @@ impl CraftingInventory {
             return self.thresh_product().map(|[grain, ..]| grain);
         }
         if matches!(station, CraftingStation::WaterMill(_)) {
-            if !self.stone_age || self.grid[2..].iter().any(Option::is_some) {
+            if !self.stone_age || self.grid[3..].iter().any(Option::is_some) {
                 return None;
             }
-            let input = [self.grid[0], self.grid[1]].map(|slot| slot.map(|stack| stack.item));
-            return MILLING_RECIPES.iter().find_map(|&(pattern, output)| {
-                (input == pattern).then_some(Stack::new(output, 1))
-            });
+            let input =
+                [self.grid[0], self.grid[1], self.grid[2]].map(|slot| slot.map(|stack| stack.item));
+            return MILLING_RECIPES
+                .iter()
+                .find_map(|&(pattern, output, count)| {
+                    (input == pattern).then_some(Stack::new(output, count))
+                });
         }
         if matches!(station, CraftingStation::Kitchen(_)) {
             let occupied = self.grid.iter().enumerate().fold(0, |mask, (index, slot)| {

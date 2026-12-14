@@ -29,11 +29,13 @@ pub(crate) enum Control {
     Uses,
     Climate,
     Perspective,
+    ChefTurn,
+    ChefBrush,
 }
 
 impl Control {
     pub const COUNT: usize = Self::TABLE.len();
-    const TABLE: [(Self, Button, &'static str); 20] = {
+    const TABLE: [(Self, Button, &'static str); 22] = {
         use Button::{Key, Mouse};
         use Control::*;
         use KeyCode::*;
@@ -58,6 +60,8 @@ impl Control {
             (Uses, Key(KeyU), "图鉴用途"),
             (Climate, Key(Tab), "环境与状态"),
             (Perspective, Key(F11), "切换视角"),
+            (ChefTurn, Key(KeyZ), "厨具翻面"),
+            (ChefBrush, Key(KeyX), "料理刷酱"),
         ]
     };
 
@@ -262,10 +266,11 @@ pub(crate) enum Group {
     Movement,
     Items,
     Panels,
+    Kitchen,
 }
 
 impl Group {
-    pub const ALL: [Self; 3] = [Self::Movement, Self::Items, Self::Panels];
+    pub const ALL: [Self; 4] = [Self::Movement, Self::Items, Self::Panels, Self::Kitchen];
 
     pub fn actions(self) -> &'static [Control] {
         use Control::*;
@@ -281,6 +286,7 @@ impl Group {
                 SwapHands,
             ],
             Self::Panels => &[Map, Handbook, Obtain, Uses, Climate, Perspective],
+            Self::Kitchen => &[ChefTurn, ChefBrush],
         }
     }
 
@@ -289,6 +295,7 @@ impl Group {
             Self::Movement => "移动",
             Self::Items => "交互与物品",
             Self::Panels => "界面与视角",
+            Self::Kitchen => "厨房操作",
         }
     }
 }

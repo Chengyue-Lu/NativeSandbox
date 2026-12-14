@@ -377,9 +377,17 @@ pub const CORNER_SHELTER_ROOF: BlockState = CORNER_SHELTER_POST + 8;
 pub const CORNER_SHELTER_LAST: BlockState = CORNER_SHELTER_ROOF + 15;
 pub const SALTY_SAND: BlockState = CORNER_SHELTER_LAST + 1;
 pub const CHEF_FIXTURE_FIRST: BlockState = SALTY_SAND + 1;
-const _: () = assert!(
-    LAST_BLOCK == CHEF_FIXTURE_FIRST + crate::kitchen::Fixture::ALL.len() as BlockState * 4 - 1
-);
+pub(crate) const CHEF_HERB_FIRST: BlockState =
+    CHEF_FIXTURE_FIRST + crate::kitchen::Fixture::ALL.len() as BlockState * 4;
+pub(crate) const CHEF_HERB_LAST: BlockState =
+    CHEF_HERB_FIRST + crate::CropKind::CHEF_HERBS.len() as BlockState * 4 - 1;
+pub const CHEF_WARE_FIRST: BlockState = CHEF_HERB_LAST + 1;
+pub const CHEF_WARE_LAST: BlockState = CHEF_WARE_FIRST + 5;
+const _: () = assert!(LAST_BLOCK == CHEF_WARE_LAST);
+
+pub const fn is_chef_ware(state: BlockState) -> bool {
+    state >= CHEF_WARE_FIRST && state <= CHEF_WARE_LAST
+}
 
 pub const fn wooden_press_filter(state: BlockState) -> Option<bool> {
     match state {
@@ -1355,6 +1363,40 @@ const NAMES: &[&str] = &[
     "sandbox:kitchen_dining_table_east",
     "sandbox:kitchen_dining_table_south",
     "sandbox:kitchen_dining_table_west",
+    "sandbox:wild_spring_onion",
+    "sandbox:spring_onion_crop",
+    "sandbox:spring_onion_young",
+    "sandbox:spring_onion_ripe",
+    "sandbox:wild_ginger",
+    "sandbox:ginger_crop",
+    "sandbox:ginger_young",
+    "sandbox:ginger_ripe",
+    "sandbox:wild_garlic",
+    "sandbox:garlic_crop",
+    "sandbox:garlic_young",
+    "sandbox:garlic_ripe",
+    "sandbox:wild_chili",
+    "sandbox:chili_crop",
+    "sandbox:chili_young",
+    "sandbox:chili_ripe",
+    "sandbox:wild_cumin",
+    "sandbox:cumin_crop",
+    "sandbox:cumin_young",
+    "sandbox:cumin_ripe",
+    "sandbox:wild_sichuan_pepper",
+    "sandbox:sichuan_pepper_crop",
+    "sandbox:sichuan_pepper_young",
+    "sandbox:sichuan_pepper_ripe",
+    "sandbox:wild_star_anise",
+    "sandbox:star_anise_crop",
+    "sandbox:star_anise_young",
+    "sandbox:star_anise_ripe",
+    "sandbox:wet_dinner_plate",
+    "sandbox:dry_dinner_plate",
+    "sandbox:wet_baking_tray",
+    "sandbox:dry_baking_tray",
+    "sandbox:wet_ramekin",
+    "sandbox:dry_ramekin",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1424,6 +1466,7 @@ pub fn is_plant(state: BlockState) -> bool {
             | RIVER_GRASS
             | WILD_WHEAT..=KELP
             | WILD_COTTON..=RIPE_SUGAR_CANE
+            | CHEF_HERB_FIRST..=CHEF_HERB_LAST
     ) || is_flower(state)
         || is_sapling(state)
 }
@@ -1523,7 +1566,7 @@ pub fn is_clay_blank(state: BlockState) -> bool {
             | DRY_GRAIN_JAR
             | WET_BRICKS
             | DRY_BRICKS
-    )
+    ) || is_chef_ware(state)
 }
 
 pub const fn is_charcoal_pit(state: BlockState) -> bool {
@@ -1593,6 +1636,15 @@ pub const fn straw_bed(state: BlockState) -> Option<(u32, bool)> {
 }
 
 pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f32; 3]; 2] {
+    if is_chef_ware(state) {
+        let (edge, height) = if state >= CHEF_WARE_FIRST + 4 {
+            (0.25, 5.0 / 16.0)
+        } else {
+            (0.0625, 3.0 / 16.0)
+        };
+        return [[edge, 0.0, edge], [1.0 - edge, height, 1.0 - edge]];
+    }
+
     if let Some((fixture, _)) = crate::kitchen::Fixture::decode(state) {
         return [[0.0; 3], [1.0, fixture.height(), 1.0]];
     }
@@ -2239,6 +2291,78 @@ items! {
     FishSoup => ("sandbox:fish_soup", Food),
     DriedFruit => ("sandbox:dried_fruit", Food),
     MixedBeanPrep => ("sandbox:mixed_bean_prep", Material),
+    GrainBeanBowl => ("sandbox:grain_bean_bowl", Food),
+    MeatWrap => ("sandbox:meat_wrap", Food),
+    Potstickers => ("sandbox:potstickers", Food),
+    WhiteCutChicken => ("sandbox:white_cut_chicken", Food),
+    BeefPotatoStew => ("sandbox:beef_potato_stew", Food),
+    FreshFishPorridge => ("sandbox:fresh_fish_porridge", Food),
+    MashedPotatoes => ("sandbox:mashed_potatoes", Food),
+    SeasonalFruitPlate => ("sandbox:seasonal_fruit_plate", Food),
+    CucumberSalad => ("sandbox:cucumber_salad", Food),
+    BoiledEgg => ("sandbox:boiled_egg", Food),
+    SteamedEgg => ("sandbox:steamed_egg", Food),
+    MushroomSoup => ("sandbox:mushroom_soup", Food),
+    HainanChickenRice => ("sandbox:hainan_chicken_rice", Food),
+    SushiPlatter => ("sandbox:sushi_platter", Food),
+    Burger => ("sandbox:burger", Food),
+    WetDinnerPlate => ("sandbox:wet_dinner_plate", Material),
+    DryDinnerPlate => ("sandbox:dry_dinner_plate", Material),
+    WetBakingTray => ("sandbox:wet_baking_tray", Material),
+    DryBakingTray => ("sandbox:dry_baking_tray", Material),
+    WetRamekin => ("sandbox:wet_ramekin", Material),
+    DryRamekin => ("sandbox:dry_ramekin", Material),
+    DinnerPlate => ("sandbox:dinner_plate", Container),
+    BakingTray => ("sandbox:baking_tray", Container),
+    Ramekin => ("sandbox:ramekin", Container),
+    KitchenCookbook => ("sandbox:kitchen_cookbook", Tool),
+    KitchenFryingPan => ("sandbox:kitchen_frying_pan", Material),
+    KitchenSkewers => ("sandbox:kitchen_skewers", Material),
+    DirectDough => ("sandbox:direct_dough", Material),
+    HalfRisenDough => ("sandbox:half_risen_dough", Material),
+    RisenDough => ("sandbox:risen_dough", Material),
+    YeastStarter => ("sandbox:yeast_starter", Material),
+    BrewStarter => ("sandbox:brew_starter", Material),
+    RiceWine => ("sandbox:rice_wine", Material),
+    LightRiceVinegar => ("sandbox:light_rice_vinegar", Material),
+    AgedRiceVinegar => ("sandbox:aged_rice_vinegar", Material),
+    SoySauce => ("sandbox:soy_sauce", Material),
+    SoyBeanPaste => ("sandbox:soy_bean_paste", Material),
+    SpringOnion => ("sandbox:spring_onion", Produce),
+    Ginger => ("sandbox:ginger", Produce),
+    Garlic => ("sandbox:garlic", Produce),
+    Chili => ("sandbox:chili", Produce),
+    Cumin => ("sandbox:cumin", Produce),
+    SichuanPepper => ("sandbox:sichuan_pepper", Produce),
+    StarAnise => ("sandbox:star_anise", Produce),
+    DriedGinger => ("sandbox:dried_ginger", Material),
+    DriedChili => ("sandbox:dried_chili", Material),
+    TenderBeanPod => ("sandbox:tender_bean_pod", Produce),
+    ChickenLeg => ("sandbox:chicken_leg", Material),
+    MincedBeef => ("sandbox:minced_beef", Material),
+    MincedPork => ("sandbox:minced_pork", Material),
+    PorkRibs => ("sandbox:pork_ribs", Material),
+    BeefPatty => ("sandbox:beef_patty", Material),
+    ChickenStock => ("sandbox:chicken_stock", Material),
+    BeefStock => ("sandbox:beef_stock", Material),
+    PorkStock => ("sandbox:pork_stock", Material),
+    MuttonStock => ("sandbox:mutton_stock", Material),
+    StockJelly => ("sandbox:stock_jelly", Material),
+    CookedHam => ("sandbox:cooked_ham", Food),
+    AgedCheese => ("sandbox:aged_cheese", Food),
+    Nigari => ("sandbox:nigari", Material),
+    TofuCurds => ("sandbox:tofu_curds", Material),
+    Tofu => ("sandbox:tofu", Food),
+    CenturyEgg => ("sandbox:century_egg", Food),
+    FermentedCabbage => ("sandbox:fermented_cabbage", Food),
+    PotatoStarch => ("sandbox:potato_starch", Material),
+    TomatoSauce => ("sandbox:tomato_sauce", Material),
+    BurgerSauce => ("sandbox:burger_sauce", Material),
+    ScallionOil => ("sandbox:scallion_oil", Material),
+    ChiliOil => ("sandbox:chili_oil", Material),
+    CurryPowder => ("sandbox:curry_powder", Material),
+    BreadCrumbs => ("sandbox:bread_crumbs", Material),
+    HandmadeNoodles => ("sandbox:handmade_noodles", Material),
     KitchenCounter => ("sandbox:kitchen_counter", Workstation),
     KitchenCounterDrawer => ("sandbox:kitchen_counter_drawer", Workstation),
     KitchenCabinet => ("sandbox:kitchen_cabinet", Workstation),
@@ -2312,7 +2436,14 @@ impl Item {
         )
     }
     pub fn is_sipped_from_bowl(self) -> bool {
-        matches!(self, Self::Porridge | Self::MeatSoup | Self::FishSoup)
+        matches!(
+            self,
+            Self::Porridge
+                | Self::MeatSoup
+                | Self::FishSoup
+                | Self::MushroomSoup
+                | Self::FreshFishPorridge
+        )
     }
 
     pub fn is_food(self) -> bool {
@@ -2366,6 +2497,78 @@ impl Item {
             Self::FishSoup => "Fish soup",
             Self::DriedFruit => "Dried fruit",
             Self::MixedBeanPrep => "Mixed beans for baking",
+            Self::GrainBeanBowl => "Grain, bean and vegetable bowl",
+            Self::MeatWrap => "Meat flatbread wrap",
+            Self::Potstickers => "Potstickers",
+            Self::WhiteCutChicken => "White-cut chicken",
+            Self::BeefPotatoStew => "Beef and potato stew",
+            Self::FreshFishPorridge => "Fresh fish porridge",
+            Self::MashedPotatoes => "Mashed potatoes",
+            Self::SeasonalFruitPlate => "Seasonal fruit plate",
+            Self::CucumberSalad => "Cucumber salad",
+            Self::BoiledEgg => "Boiled egg",
+            Self::SteamedEgg => "Steamed egg with scallions",
+            Self::MushroomSoup => "White mushroom soup",
+            Self::HainanChickenRice => "Hainanese chicken rice",
+            Self::SushiPlatter => "Sushi platter",
+            Self::Burger => "Burger",
+            Self::WetDinnerPlate => "Wet dinner plate",
+            Self::DryDinnerPlate => "Dry dinner plate",
+            Self::WetBakingTray => "Wet baking tray",
+            Self::DryBakingTray => "Dry baking tray",
+            Self::WetRamekin => "Wet ramekin",
+            Self::DryRamekin => "Dry ramekin",
+            Self::DinnerPlate => "Dinner plate",
+            Self::BakingTray => "Baking tray",
+            Self::Ramekin => "Ramekin",
+            Self::KitchenCookbook => "Cookbook",
+            Self::KitchenFryingPan => "Kitchen frying pan",
+            Self::KitchenSkewers => "Kitchen skewers",
+            Self::DirectDough => "Direct dough",
+            Self::HalfRisenDough => "Half-risen dough",
+            Self::RisenDough => "Risen dough",
+            Self::YeastStarter => "Yeast starter",
+            Self::BrewStarter => "Rice brewing starter",
+            Self::RiceWine => "Rice cooking wine",
+            Self::LightRiceVinegar => "Light rice vinegar",
+            Self::AgedRiceVinegar => "Aged rice vinegar",
+            Self::SoySauce => "Soy sauce",
+            Self::SoyBeanPaste => "Soybean paste",
+            Self::SpringOnion => "Spring onion",
+            Self::Ginger => "Ginger",
+            Self::Garlic => "Garlic",
+            Self::Chili => "Chili",
+            Self::Cumin => "Cumin",
+            Self::SichuanPepper => "Sichuan pepper",
+            Self::StarAnise => "Star anise",
+            Self::DriedGinger => "Dried ginger",
+            Self::DriedChili => "Dried chili",
+            Self::TenderBeanPod => "Tender bean pod",
+            Self::ChickenLeg => "Chicken leg",
+            Self::MincedBeef => "Minced beef",
+            Self::MincedPork => "Minced pork",
+            Self::PorkRibs => "Pork ribs",
+            Self::BeefPatty => "Beef patty",
+            Self::ChickenStock => "Chicken stock",
+            Self::BeefStock => "Beef stock",
+            Self::PorkStock => "Pork stock",
+            Self::MuttonStock => "Mutton stock",
+            Self::StockJelly => "Stock jelly",
+            Self::CookedHam => "Cooked ham",
+            Self::AgedCheese => "Aged cheese",
+            Self::Nigari => "Nigari",
+            Self::TofuCurds => "Tofu curds",
+            Self::Tofu => "Tofu",
+            Self::CenturyEgg => "Century egg",
+            Self::FermentedCabbage => "Fermented cabbage",
+            Self::PotatoStarch => "Potato starch",
+            Self::TomatoSauce => "Tomato sauce",
+            Self::BurgerSauce => "Burger sauce",
+            Self::ScallionOil => "Scallion oil",
+            Self::ChiliOil => "Chili oil",
+            Self::CurryPowder => "Curry powder",
+            Self::BreadCrumbs => "Bread crumbs",
+            Self::HandmadeNoodles => "Handmade noodles",
             Self::KitchenCounter => "Kitchen counter",
             Self::KitchenCounterDrawer => "Kitchen counter with drawer",
             Self::KitchenCabinet => "Kitchen cabinet",
@@ -2795,6 +2998,12 @@ impl Item {
             Self::WetPot => Some(WET_POT_BLOCK),
             Self::DryJar => Some(DRY_JAR_BLOCK),
             Self::DryPot => Some(DRY_POT_BLOCK),
+            Self::WetDinnerPlate => Some(CHEF_WARE_FIRST + 0),
+            Self::DryDinnerPlate => Some(CHEF_WARE_FIRST + 1),
+            Self::WetBakingTray => Some(CHEF_WARE_FIRST + 2),
+            Self::DryBakingTray => Some(CHEF_WARE_FIRST + 3),
+            Self::WetRamekin => Some(CHEF_WARE_FIRST + 4),
+            Self::DryRamekin => Some(CHEF_WARE_FIRST + 5),
             Self::WetLargeGrainJar => Some(WET_GRAIN_JAR),
             Self::DryLargeGrainJar => Some(DRY_GRAIN_JAR),
             Self::LargeGrainJar => Some(LARGE_GRAIN_JAR),
@@ -2935,6 +3144,9 @@ impl Item {
         match self {
             Self::WetJar => Some(2400),
             Self::WetPot => Some(3600),
+            Self::WetDinnerPlate => Some(1200),
+            Self::WetBakingTray => Some(1800),
+            Self::WetRamekin => Some(1200),
             Self::WetBrick => Some(3600),
             Self::WetLargeGrainJar => Some(4800),
             _ => None,
@@ -3343,6 +3555,14 @@ pub struct ItemAttributes {
     meal_nutrients: Option<[u8; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     food_sources: Option<[Option<Item>; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seasoning_units: Option<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    seasoning_bottle: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kitchen_quality: Option<crate::kitchen::Quality>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plate_layout: Option<[u8; 3]>,
     #[serde(default, skip_serializing_if = "is_zero")]
     lamp_oil: u16,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -3550,6 +3770,10 @@ impl Stack {
                 food_batch: None,
                 meal_nutrients: None,
                 food_sources: None,
+                seasoning_units: None,
+                seasoning_bottle: false,
+                kitchen_quality: None,
+                plate_layout: None,
                 lamp_oil: 0,
                 mother_liquid: 0,
             },
@@ -3567,9 +3791,58 @@ impl Stack {
     }
 
     pub(crate) fn with_meal_nutrients(mut self, nutrients: [u8; 4]) -> Self {
-        debug_assert_eq!(self.item, Item::HomestyleMeal);
+        debug_assert!(self.item.is_food());
         self.attributes.meal_nutrients = Some(nutrients);
         self
+    }
+
+    pub fn plate_layout(self) -> Option<[u8; 3]> {
+        self.attributes.plate_layout
+    }
+
+    pub(crate) fn with_plate_layout(mut self, layout: Option<[u8; 3]>) -> Self {
+        self.attributes.plate_layout = layout;
+        self
+    }
+
+    pub fn kitchen_quality(self) -> Option<crate::kitchen::Quality> {
+        self.attributes.kitchen_quality
+    }
+
+    pub(crate) fn with_kitchen_quality(mut self, quality: crate::kitchen::Quality) -> Self {
+        self.attributes.kitchen_quality = Some(quality);
+        self
+    }
+
+    pub fn seasoning_units(self) -> Option<u8> {
+        crate::kitchen::seasoning_capacity(self.item)
+            .map(|capacity| self.attributes.seasoning_units.unwrap_or(capacity))
+    }
+
+    pub(crate) fn with_seasoning_units(mut self, units: u8) -> Self {
+        self.attributes.seasoning_bottle = self.is_bottled_seasoning();
+        self.attributes.seasoning_units = Some(units);
+        self
+    }
+
+    pub(crate) fn as_loose_seasoning(mut self) -> Self {
+        self.attributes.seasoning_bottle = false;
+        self.attributes.seasoning_units = Some(1);
+        self
+    }
+
+    pub(crate) fn is_bottled_seasoning(self) -> bool {
+        self.attributes.seasoning_bottle
+            || (self.attributes.seasoning_units.is_none()
+                && matches!(
+                    self.item,
+                    Item::PeanutOil
+                        | Item::RenderedAnimalOil
+                        | Item::RiceWine
+                        | Item::LightRiceVinegar
+                        | Item::AgedRiceVinegar
+                        | Item::SoySauce
+                ))
     }
 
     pub fn food_sources(self) -> Option<[Option<Item>; 2]> {
@@ -3765,6 +4038,10 @@ impl Stack {
     pub fn can_merge(self, other: Self) -> bool {
         self.item == other.item
             && self.attributes.food_sources == other.attributes.food_sources
+            && self.attributes.kitchen_quality == other.attributes.kitchen_quality
+            && self.attributes.plate_layout == other.attributes.plate_layout
+            && self.attributes.seasoning_units == other.attributes.seasoning_units
+            && self.attributes.seasoning_bottle == other.attributes.seasoning_bottle
             && self.attributes.meal_nutrients == other.attributes.meal_nutrients
             && self.attributes.damage == other.attributes.damage
             && self.wood_species() == other.wood_species()
@@ -3808,14 +4085,23 @@ impl Stack {
                     && self.mother_liquid()
                         <= crate::farmstead::mixing::VAT_CAPACITY
                             * crate::farmstead::mixing::LIQUID_UNIT)
+            && self.attributes.seasoning_units.is_none_or(|units| {
+                crate::kitchen::seasoning_capacity(self.item)
+                    .is_some_and(|capacity| units > 0 && units <= capacity)
+            })
+            && self
+                .attributes
+                .kitchen_quality
+                .is_none_or(|_| crate::kitchen::Recipe::for_product(self.item).is_some())
             && self.attributes.food_sources.is_none_or(|sources| {
                 crate::nutrition::records_sources(self.item)
                     && sources[0].map(Item::id) <= sources[1].map(Item::id)
                     && sources[1].is_some()
             })
-            && self.attributes.meal_nutrients.is_none_or(|values| {
-                self.item == Item::HomestyleMeal && values.into_iter().all(|n| n <= 20)
-            })
+            && self
+                .attributes
+                .meal_nutrients
+                .is_none_or(|values| self.item.is_food() && values.into_iter().all(|n| n <= 20))
             && self.attributes.seed_line.is_none_or(|line| {
                 line.valid()
                     && ((self.item == Item::Seeds && line.crop.planting_item() == Item::Seeds)

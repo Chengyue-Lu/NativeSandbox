@@ -1,0 +1,584 @@
+use serde::{Deserialize, Serialize};
+
+use super::{Beat, Connection, Definition, Finish, Recipe, Technique, Worksite};
+use crate::BlockPosition;
+
+const PERFECT_MS: u64 = 500;
+const USABLE_MS: u64 = 1000;
+const OVERTIME_MS: u64 = 10_000;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quality {
+    Ordinary,
+    Good,
+    Perfect,
+}
+
+impl Quality {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ordinary => "普通",
+            Self::Good => "优良",
+            Self::Perfect => "完美",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Daily,
+    Trial,
+    Challenge,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Gesture {
+    Key,
+    Stroke { from: [u16; 2], to: [u16; 2] },
+    Press { held_ms: u32 },
+    Drop { point: [u16; 2], zone: u8 },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Accuracy {
+    Out,
+    In,
+    Gold,
+}
+
+impl Gesture {
+    fn accuracy(self, beat: Beat) -> Accuracy {
+        match (beat, self) {
+            (Beat::Cut, Self::Stroke { mut from, mut to }) => {
+                if from[0] > to[0] {
+                    std::mem::swap(&mut from, &mut to);
+                }
+                if from[0] <= 150
+                    && to[0] >= 850
+                    && [from[1], to[1]].into_iter().all(|y| y.abs_diff(500) <= 100)
+                {
+                    Accuracy::Gold
+                } else if from[0] <= 270
+                    && to[0] >= 730
+                    && [from[1], to[1]].into_iter().all(|y| y.abs_diff(500) <= 220)
+                {
+                    Accuracy::In
+                } else {
+                    Accuracy::Out
+                }
+            }
+            (Beat::Press, Self::Press { held_ms }) => match held_ms {
+                1100..=1500 => Accuracy::Gold,
+                820..=1780 => Accuracy::In,
+                _ => Accuracy::Out,
+            },
+            (
+                Beat::Arrange,
+                Self::Drop {
+                    point: [x, y],
+                    zone,
+                },
+            ) if zone < 3 => {
+                let center = [200, 500, 800][usize::from(zone)];
+                let error = x.abs_diff(center).max(y.abs_diff(500));
+                match error {
+                    0..=70 => Accuracy::Gold,
+                    71..=125 => Accuracy::In,
+                    _ => Accuracy::Out,
+                }
+            }
+            (Beat::Cut | Beat::Press | Beat::Arrange, _) => Accuracy::Out,
+            (_, Self::Key) => Accuracy::Gold,
+            _ => Accuracy::Out,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct LaneState {
+    at: BlockPosition,
+    phase: Option<u64>,
+    completed_at: Option<u64>,
+    next: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Prompt {
+    pub beat: Beat,
+    pub due_ms: Option<u64>,
+    pub needs_other_lane: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RunResult {
+    InProgress,
+    Complete(Quality, u32),
+    Failed,
+}
+
+/// Current order state. Only total time and quality leave this structure.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct Run {
+    recipe: Recipe,
+    routine: bool,
+    pub(crate) mode: Mode,
+    started_at: u64,
+    lane: Vec<LaneState>,
+    lost_gold: bool,
+    imperfect_ingredients: bool,
+    fresh_vinegar: bool,
+    zones: u8,
+    #[serde(default)]
+    sushi_layout: [Option<u8>; 3],
+}
+
+impl Run {
+    pub(crate) fn new(
+        recipe: Recipe,
+        routine: bool,
+        mode: Mode,
+        owner: BlockPosition,
+        connection: &Connection,
+        now: u64,
+        imperfect_ingredients: bool,
+        fresh_vinegar: bool,
+    ) -> Result<Self, &'static str> {
+        if connection.owner() != Some(owner) {
+            return Err("这片台面连接了两座厨台");
+        }
+        if routine && mode != Mode::Daily {
+            return Err("现成白切鸡路径供日常制作");
+        }
+        if mode == Mode::Challenge && recipe.definition().perfect_ms.is_none() {
+            return Err("日常菜没有完美挑战");
+        }
+        let definition = if routine {
+            recipe.routine_variant().ok_or("这道菜没有现成菜替代")?
+        } else {
+            recipe.definition()
+        };
+        let mut lanes = Vec::new();
+        for lane in definition.lanes {
+            let at = match lane.site.fixture() {
+                None => owner,
+                Some(fixture) => connection
+                    .devices
+                    .iter()
+                    .find(|device| {
+                        device.fixture == fixture
+                            && (lane.site != Worksite::Steam || device.steamer)
+                            && (lane.site != Worksite::Pan
+                                || device.grill == Some(super::GrillMount::Pan))
+                            && !lanes.iter().any(|state: &LaneState| state.at == device.at)
+                    })
+                    .map(|device| device.at)
+                    .ok_or("需要另一件已接入并配好附件的厨具")?,
+            };
+            lanes.push(LaneState {
+                at,
+                phase: None,
+                completed_at: None,
+                next: 0,
+            });
+        }
+        Ok(Self {
+            recipe,
+            routine,
+            mode,
+            started_at: now,
+            lane: lanes,
+            lost_gold: false,
+            imperfect_ingredients,
+            fresh_vinegar,
+            zones: 0,
+            sushi_layout: [None; 3],
+        })
+    }
+
+    fn definition(&self) -> Definition {
+        if self.routine {
+            self.recipe
+                .routine_variant()
+                .expect("supported routine recipe")
+        } else {
+            self.recipe.definition()
+        }
+    }
+
+    pub(crate) fn has_fixture(
+        &self,
+        world: &crate::World<crate::DenseSection>,
+        index: usize,
+        at: BlockPosition,
+    ) -> bool {
+        let Some((_, position, site)) = self.workstations().find(|&(i, _, _)| i == index) else {
+            return false;
+        };
+        if position != at {
+            return false;
+        }
+        match site.fixture() {
+            Some(kind) => super::Fixture::at(world, at) == Some(kind),
+            None => world.block(at).is_some_and(super::is_kitchen),
+        }
+    }
+
+    pub(crate) fn recipe(&self) -> Recipe {
+        self.recipe
+    }
+
+    pub(crate) fn supports(&self, connection: &Connection) -> bool {
+        let Some(owner) = connection.owner() else {
+            return false;
+        };
+        let definition = self.definition();
+        self.lane
+            .iter()
+            .zip(definition.lanes)
+            .all(|(state, lane)| match lane.site.fixture() {
+                None => state.at == owner,
+                Some(fixture) => connection.devices.iter().any(|device| {
+                    device.at == state.at
+                        && device.fixture == fixture
+                        && (lane.site != Worksite::Steam || device.steamer)
+                        && (lane.site != Worksite::Pan
+                            || device.grill == Some(super::GrillMount::Pan))
+                }),
+            })
+    }
+
+    pub(crate) fn workstations(
+        &self,
+    ) -> impl Iterator<Item = (usize, BlockPosition, Worksite)> + '_ {
+        self.lane
+            .iter()
+            .zip(self.definition().lanes)
+            .enumerate()
+            .map(|(index, (state, lane))| (index, state.at, lane.site))
+    }
+
+    fn done(&self) -> u8 {
+        self.lane
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (index, state)| {
+                mask | if state.completed_at.is_some() {
+                    1 << index
+                } else {
+                    0
+                }
+            })
+    }
+
+    pub(crate) fn prompt(&self, i: usize) -> Option<Prompt> {
+        let definition = self.definition();
+        let lane = definition.lanes.get(i)?;
+        let state = self.lane[i];
+        let step = lane.steps.get(usize::from(state.next))?;
+        Some(Prompt {
+            beat: step.beat,
+            due_ms: step
+                .at_ms
+                .and_then(|at| state.phase.map(|start| start + u64::from(at))),
+            needs_other_lane: self.done() & lane.before != lane.before,
+        })
+    }
+
+    fn limit_passed(&self, now: u64) -> bool {
+        self.mode == Mode::Challenge
+            && self.definition().perfect_ms.is_some_and(|limit| {
+                now.saturating_sub(self.started_at) >= u64::from(limit) + OVERTIME_MS
+            })
+    }
+
+    pub(crate) fn plate_layout(&self) -> Option<[u8; 3]> {
+        let [Some(first), Some(second), Some(third)] = self.sushi_layout else {
+            return None;
+        };
+        Some([first, second, third])
+    }
+
+    pub(crate) fn sauce_halves(&self) -> Option<u8> {
+        if self.recipe != Recipe::Burger {
+            return None;
+        }
+        let grill = &self.lane[1];
+        let steps = self.definition().lanes[1].steps;
+        let applied = steps
+            .iter()
+            .take(usize::from(grill.next))
+            .filter(|step| step.beat == Beat::Brush)
+            .count();
+        Some(2 - applied as u8)
+    }
+
+    pub(crate) fn progressing(&self, now: u64) -> bool {
+        (0..self.lane.len())
+            .filter_map(|lane| self.prompt(lane))
+            .any(|prompt| !prompt.needs_other_lane && prompt.due_ms.is_some_and(|due| now < due))
+    }
+
+    pub(crate) fn expired(&self, now: u64) -> bool {
+        self.limit_passed(now)
+            || (self.mode == Mode::Challenge
+                && (0..self.lane.len())
+                    .filter_map(|lane| self.prompt(lane))
+                    .filter_map(|prompt| prompt.due_ms)
+                    .any(|due| now > due.saturating_add(USABLE_MS)))
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        index: usize,
+        at: BlockPosition,
+        beat: Beat,
+        gesture: Gesture,
+        now: u64,
+    ) -> Result<RunResult, &'static str> {
+        if self.expired(now) {
+            return Ok(RunResult::Failed);
+        }
+        if self.lane.get(index).is_none_or(|state| state.at != at) {
+            return Err("切到正确的厨具窗口");
+        }
+        let prompt = self.prompt(index).ok_or("本工位的步骤已经结束")?;
+        if prompt.needs_other_lane {
+            return Err("先完成相应的备料");
+        }
+        if prompt.beat != beat {
+            return Err("先执行当前步骤");
+        }
+        let definition = self.definition();
+        let when = prompt.due_ms.map_or(Accuracy::Gold, |due| {
+            if self.mode != Mode::Challenge {
+                if now >= due {
+                    Accuracy::Gold
+                } else {
+                    Accuracy::Out
+                }
+            } else {
+                match now.abs_diff(due) {
+                    0..=PERFECT_MS => Accuracy::Gold,
+                    501..=USABLE_MS => Accuracy::In,
+                    _ => Accuracy::Out,
+                }
+            }
+        });
+        let gesture_result = gesture.accuracy(beat);
+        if when == Accuracy::Out || gesture_result == Accuracy::Out {
+            if self.mode == Mode::Challenge {
+                return Ok(RunResult::Failed);
+            }
+            if gesture_result == Accuracy::Out {
+                self.lost_gold = true;
+                return Err("动作未完成，可以重做");
+            }
+            return Err("这一段还在加工");
+        }
+        self.lost_gold |= when != Accuracy::Gold || gesture_result != Accuracy::Gold;
+        if let Gesture::Drop { zone, .. } = gesture {
+            self.zones |= 1 << zone;
+            if self.recipe == Recipe::SushiPlatter
+                && let Some(space) = self.sushi_layout.iter_mut().find(|zone| zone.is_none())
+            {
+                *space = Some(zone);
+            }
+        }
+        let state = &mut self.lane[index];
+        let step = definition.lanes[index].steps[usize::from(state.next)];
+        state.next += 1;
+        if step.new_phase {
+            state.phase = Some(now);
+        }
+        if usize::from(state.next) == definition.lanes[index].steps.len() {
+            state.completed_at = Some(now);
+        }
+        if self.lane.iter().any(|lane| lane.completed_at.is_none()) {
+            return Ok(RunResult::InProgress);
+        }
+        let combined = |a: usize, b: usize| {
+            self.lane[a]
+                .completed_at
+                .unwrap_or(now)
+                .abs_diff(self.lane[b].completed_at.unwrap_or(now))
+        };
+        let recipe_gold = match definition.finish {
+            Finish::Standard => true,
+            Finish::ChickenAndRice => combined(0, 1) <= 6000,
+            Finish::ThreePlateZones => self.fresh_vinegar && self.zones == 0b111,
+            Finish::ToastAndPatty => combined(1, 2) < 2000,
+        };
+        let elapsed = (now - self.started_at).min(u64::from(u32::MAX)) as u32;
+        let quality = if self.mode == Mode::Challenge {
+            if !self.lost_gold
+                && !self.imperfect_ingredients
+                && recipe_gold
+                && definition.perfect_ms.is_some_and(|limit| elapsed <= limit)
+            {
+                Quality::Perfect
+            } else {
+                Quality::Good
+            }
+        } else if self.lost_gold {
+            Quality::Ordinary
+        } else {
+            Quality::Good
+        };
+        Ok(RunResult::Complete(quality, elapsed))
+    }
+}
+
+pub(crate) fn practice_accuracy(technique: Technique, beat: Beat, gesture: Gesture) -> bool {
+    let proper = match technique {
+        Technique::Cutting => beat == Beat::Cut,
+        Technique::Turning => beat == Beat::Turn,
+        Technique::Heat => matches!(
+            beat,
+            Beat::HeatLow | Beat::HeatMedium | Beat::HeatHigh | Beat::Take
+        ),
+        Technique::Assembly => matches!(beat, Beat::Press | Beat::Arrange),
+    };
+    proper && gesture.accuracy(beat) != Accuracy::Out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kitchen::{ConnectedDevice, Fixture};
+
+    const TABLE: BlockPosition = BlockPosition([0, 0, 0]);
+    const PREP: BlockPosition = BlockPosition([1, 1, 0]);
+    const GRILL: BlockPosition = BlockPosition([2, 0, 0]);
+    const OVEN: BlockPosition = BlockPosition([3, 0, 0]);
+
+    fn burger() -> Run {
+        let connection = Connection {
+            centers: vec![TABLE],
+            devices: vec![
+                ConnectedDevice {
+                    at: PREP,
+                    fixture: Fixture::Board,
+                    steamer: false,
+                    grill: None,
+                },
+                ConnectedDevice {
+                    at: GRILL,
+                    fixture: Fixture::Grill,
+                    steamer: false,
+                    grill: Some(super::super::GrillMount::Pan),
+                },
+                ConnectedDevice {
+                    at: OVEN,
+                    fixture: Fixture::Oven,
+                    steamer: false,
+                    grill: None,
+                },
+            ],
+            racks: Vec::new(),
+            pantries: Vec::new(),
+        };
+        Run::new(
+            Recipe::Burger,
+            false,
+            Mode::Challenge,
+            TABLE,
+            &connection,
+            0,
+            false,
+            true,
+        )
+        .unwrap()
+    }
+
+    fn fill_burger(run: &mut Run, toast_taken: u64) {
+        for &(lane, at, beat, now, gesture) in &[
+            (1, GRILL, Beat::HeatHigh, 4000, Gesture::Key),
+            (
+                0,
+                PREP,
+                Beat::Cut,
+                6000,
+                Gesture::Stroke {
+                    from: [10, 500],
+                    to: [980, 500],
+                },
+            ),
+            (
+                0,
+                PREP,
+                Beat::Cut,
+                8000,
+                Gesture::Stroke {
+                    from: [12, 510],
+                    to: [950, 490],
+                },
+            ),
+            (1, GRILL, Beat::Turn, 17_000, Gesture::Key),
+            (2, OVEN, Beat::Bake, toast_taken - 13_000, Gesture::Key),
+            (1, GRILL, Beat::HeatLow, 24_000, Gesture::Key),
+            (1, GRILL, Beat::Brush, 26_000, Gesture::Key),
+            (1, GRILL, Beat::Turn, 28_000, Gesture::Key),
+            (1, GRILL, Beat::Brush, 30_000, Gesture::Key),
+            (2, OVEN, Beat::Take, toast_taken, Gesture::Key),
+            (1, GRILL, Beat::Take, 35_500, Gesture::Key),
+        ] {
+            assert_eq!(
+                run.apply(lane, at, beat, gesture, now),
+                Ok(RunResult::InProgress),
+                "{beat:?}"
+            );
+        }
+        for index in 0..4 {
+            assert_eq!(
+                run.apply(
+                    3,
+                    TABLE,
+                    Beat::Arrange,
+                    Gesture::Drop {
+                        point: [500, 500],
+                        zone: 1
+                    },
+                    36_000 + index * 900
+                ),
+                Ok(RunResult::InProgress)
+            );
+        }
+        assert_eq!(
+            run.apply(
+                3,
+                TABLE,
+                Beat::Press,
+                Gesture::Press { held_ms: 1250 },
+                40_500
+            ),
+            Ok(RunResult::InProgress)
+        );
+    }
+
+    #[test]
+    fn burger_enforces_actual_milliseconds_and_independent_toast_window() {
+        for (serve_at, expected) in [
+            (45_000, RunResult::Complete(Quality::Perfect, 45_000)),
+            (45_001, RunResult::Complete(Quality::Good, 45_001)),
+            (54_999, RunResult::Complete(Quality::Good, 54_999)),
+            (55_000, RunResult::Failed),
+        ] {
+            let mut run = burger();
+            fill_burger(&mut run, 34_000);
+            assert_eq!(
+                run.apply(3, TABLE, Beat::Serve, Gesture::Key, serve_at),
+                Ok(expected)
+            );
+        }
+        for (toast_taken, quality) in [(33_501, Quality::Perfect), (33_500, Quality::Good)] {
+            let mut run = burger();
+            fill_burger(&mut run, toast_taken);
+            assert_eq!(
+                run.apply(3, TABLE, Beat::Serve, Gesture::Key, 44_000),
+                Ok(RunResult::Complete(quality, 44_000))
+            );
+        }
+    }
+}

@@ -468,6 +468,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                     matches!(state, CUTTING_BOARD | PLACED_CUP..=PLACED_MILK_CUP)
                         || T0_MODELED_STATES.contains(&state)
                         || engine_core::kitchen::Fixture::decode(state).is_some()
+                        || engine_core::content::is_chef_ware(state)
                 })
                 .ok_or_else(|| "this checkout has no world_model slot for the ID".to_owned())
                 .and_then(|state| Ok((state, model_bytes(asset_bytes(root, model)?)?)));
@@ -492,6 +493,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                             | PLACED_CUP..=PLACED_MILK_CUP
                     ) || T0_MODELED_STATES.contains(&state)
                         || engine_core::kitchen::Fixture::decode(state).is_some()
+                        || engine_core::content::is_chef_ware(state)
                         || matches!(
                             state,
                             engine_core::content::LIMESTONE

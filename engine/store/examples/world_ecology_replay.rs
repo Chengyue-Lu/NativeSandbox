@@ -483,6 +483,10 @@ fn main_seed_habitat(crop: CropKind) -> SurfaceBiome {
         | CropKind::SugarCane => SurfaceBiome::Riverside,
         CropKind::Potato => SurfaceBiome::ColdForest,
         CropKind::Carrot | CropKind::Cabbage => SurfaceBiome::AlpineMeadow,
+        CropKind::Ginger => SurfaceBiome::Riverside,
+        CropKind::Chili | CropKind::Cumin => SurfaceBiome::Scrub,
+        CropKind::SichuanPepper | CropKind::StarAnise | CropKind::Garlic => SurfaceBiome::Woodland,
+        CropKind::SpringOnion => SurfaceBiome::Meadow,
     }
 }
 

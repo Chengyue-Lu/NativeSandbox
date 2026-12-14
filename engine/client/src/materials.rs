@@ -608,6 +608,9 @@ pub fn status_icon(kind: engine_core::StatusKind) -> Option<u32> {
 }
 
 pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
+    let state = engine_core::kitchen::Fixture::decode(state).map_or(state, |(fixture, _)| {
+        fixture.state(engine_core::HorizontalFacing::North)
+    });
     let state = if engine_core::shelter::is_part(state) {
         if engine_core::shelter::is_post(state) {
             engine_core::content::SHELTER_POST

@@ -74,10 +74,17 @@ pub enum CropKind {
     WhiteMushroom,
     Cotton,
     SugarCane,
+    SpringOnion,
+    Ginger,
+    Garlic,
+    Chili,
+    Cumin,
+    SichuanPepper,
+    StarAnise,
 }
 
 impl CropKind {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 23] = [
         Self::Wheat,
         Self::Potato,
         Self::Soybean,
@@ -94,6 +101,41 @@ impl CropKind {
         Self::WhiteMushroom,
         Self::Cotton,
         Self::SugarCane,
+        Self::SpringOnion,
+        Self::Ginger,
+        Self::Garlic,
+        Self::Chili,
+        Self::Cumin,
+        Self::SichuanPepper,
+        Self::StarAnise,
+    ];
+
+    pub const BASE_FIELD_CROPS: [Self; 16] = [
+        Self::Wheat,
+        Self::Potato,
+        Self::Soybean,
+        Self::Cabbage,
+        Self::Rice,
+        Self::Bean,
+        Self::Carrot,
+        Self::Tomato,
+        Self::Cucumber,
+        Self::Onion,
+        Self::Strawberry,
+        Self::Watermelon,
+        Self::Peanut,
+        Self::WhiteMushroom,
+        Self::Cotton,
+        Self::SugarCane,
+    ];
+    pub const CHEF_HERBS: [Self; 7] = [
+        Self::SpringOnion,
+        Self::Ginger,
+        Self::Garlic,
+        Self::Chili,
+        Self::Cumin,
+        Self::SichuanPepper,
+        Self::StarAnise,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -114,6 +156,13 @@ impl CropKind {
             Self::WhiteMushroom => "White mushroom",
             Self::Cotton => "Cotton",
             Self::SugarCane => "Sugar cane",
+            Self::SpringOnion => "Spring onion",
+            Self::Ginger => "Ginger",
+            Self::Garlic => "Garlic",
+            Self::Chili => "Chili",
+            Self::Cumin => "Cumin",
+            Self::SichuanPepper => "Sichuan pepper",
+            Self::StarAnise => "Star anise",
         }
     }
 
@@ -162,7 +211,14 @@ impl CropKind {
             Self::Wheat | Self::Rice | Self::Carrot | Self::Peanut | Self::WhiteMushroom => [2, 3],
             Self::Potato | Self::Tomato => [3, 5],
             Self::Cabbage | Self::Watermelon => [1, 1],
-            Self::Onion => [1, 2],
+            Self::Onion
+            | Self::SpringOnion
+            | Self::Ginger
+            | Self::Garlic
+            | Self::Cumin
+            | Self::SichuanPepper
+            | Self::StarAnise => [1, 2],
+            Self::Chili => [2, 4],
             Self::Strawberry => [3, 6],
             Self::Bean | Self::Soybean | Self::Cucumber | Self::Cotton | Self::SugarCane => [2, 4],
         }
@@ -194,6 +250,13 @@ impl CropKind {
             Self::WhiteMushroom => Item::WhiteMushroom,
             Self::Cotton => Item::CottonBoll,
             Self::SugarCane => Item::SugarCane,
+            Self::SpringOnion => Item::SpringOnion,
+            Self::Ginger => Item::Ginger,
+            Self::Garlic => Item::Garlic,
+            Self::Chili => Item::Chili,
+            Self::Cumin => Item::Cumin,
+            Self::SichuanPepper => Item::SichuanPepper,
+            Self::StarAnise => Item::StarAnise,
         }
     }
 
@@ -250,6 +313,11 @@ impl CropKind {
                 YOUNG_SUGAR_CANE,
                 RIPE_SUGAR_CANE,
             ],
+            _ => {
+                let start = crate::content::CHEF_HERB_FIRST
+                    + (self as BlockState - Self::SpringOnion as BlockState) * 4;
+                [start, start + 1, start + 2, start + 3]
+            }
         }
     }
 
@@ -433,6 +501,11 @@ fn fertilizer_chance(dose: u16) -> u16 {
 }
 
 pub fn crop_stage_for_block(state: BlockState) -> Option<(CropKind, u8)> {
+    if let Some(index) = state.checked_sub(crate::content::CHEF_HERB_FIRST) {
+        let herb = *CropKind::CHEF_HERBS.get((index / 4) as usize)?;
+        return Some((herb, [7, 0, 4, 7][(index % 4) as usize]));
+    }
+
     let crop = match state {
         WILD_WHEAT | CROP | YOUNG_CROP | RIPE_CROP => CropKind::Wheat,
         WILD_POTATO | POTATO_CROP..=RIPE_POTATO => CropKind::Potato,
@@ -466,6 +539,9 @@ pub fn crop_stage_for_block(state: BlockState) -> Option<(CropKind, u8)> {
 }
 
 pub fn is_wild_crop(state: BlockState) -> bool {
+    if let Some(i) = state.checked_sub(crate::content::CHEF_HERB_FIRST) {
+        return (i / 4) < CropKind::CHEF_HERBS.len() as BlockState && i % 4 == 0;
+    }
     matches!(
         state,
         WILD_WHEAT..=WILD_CABBAGE | WILD_RICE..=WILD_WHITE_MUSHROOM | WILD_COTTON | WILD_SUGAR_CANE
@@ -473,6 +549,9 @@ pub fn is_wild_crop(state: BlockState) -> bool {
 }
 
 pub fn is_ripe_crop(state: BlockState) -> bool {
+    if let Some(i) = state.checked_sub(crate::content::CHEF_HERB_FIRST) {
+        return (i / 4) < CropKind::CHEF_HERBS.len() as BlockState && i % 4 == 3;
+    }
     matches!(
         state,
         RIPE_CROP
@@ -495,6 +574,9 @@ pub fn is_ripe_crop(state: BlockState) -> bool {
 }
 
 pub fn is_cultivated_crop(state: BlockState) -> bool {
+    if let Some(i) = state.checked_sub(crate::content::CHEF_HERB_FIRST) {
+        return (i / 4) < CropKind::CHEF_HERBS.len() as BlockState && i % 4 != 0;
+    }
     matches!(
         state,
         CROP | YOUNG_CROP | RIPE_CROP | POTATO_CROP..=RIPE_CABBAGE | RICE_CROP..=RIPE_WHITE_MUSHROOM

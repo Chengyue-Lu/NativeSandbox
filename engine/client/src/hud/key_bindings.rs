@@ -242,7 +242,7 @@ mod tests {
             rows.iter()
                 .filter(|row| matches!(row, KeyRow::Category(_)))
                 .count(),
-            3
+            crate::bindings::Group::ALL.len()
         );
         assert!(
             rows.into_iter()
@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(hit(size, keys, footer), Some(KeyMenu::RESET));
         assert_eq!(
             hit(size, keys, middle(layout.row(layout.rows - 1))),
-            Some(Control::Perspective as usize)
+            Some(Control::ChefBrush as usize)
         );
         assert!(
             keys.visible(layout.rows)

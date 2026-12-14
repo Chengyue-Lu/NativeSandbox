@@ -47,17 +47,25 @@ pub(crate) enum Profile {
     Farmstead,
     Forestry,
     SaltDeposits,
+    KitchenHerbs,
 }
 
 impl Profile {
     fn farmstead_terrain(self) -> bool {
-        matches!(self, Self::Farmstead | Self::Forestry | Self::SaltDeposits)
+        matches!(
+            self,
+            Self::Farmstead | Self::Forestry | Self::SaltDeposits | Self::KitchenHerbs
+        )
     }
 
     fn has_river_network(self) -> bool {
         matches!(
             self,
-            Self::RiverNetwork | Self::Farmstead | Self::Forestry | Self::SaltDeposits
+            Self::RiverNetwork
+                | Self::Farmstead
+                | Self::Forestry
+                | Self::SaltDeposits
+                | Self::KitchenHerbs
         )
     }
 
@@ -83,6 +91,7 @@ impl Profile {
                 | Self::Farmstead
                 | Self::Forestry
                 | Self::SaltDeposits
+                | Self::KitchenHerbs
         )
     }
 
@@ -98,6 +107,7 @@ impl Profile {
                 | Self::Farmstead
                 | Self::Forestry
                 | Self::SaltDeposits
+                | Self::KitchenHerbs
         )
     }
 
@@ -114,6 +124,7 @@ impl Profile {
                 | Self::Farmstead
                 | Self::Forestry
                 | Self::SaltDeposits
+                | Self::KitchenHerbs
         )
     }
 
@@ -126,7 +137,8 @@ impl Profile {
             | Self::RiverNetwork
             | Self::Farmstead
             | Self::Forestry
-            | Self::SaltDeposits => (4096, 191),
+            | Self::SaltDeposits
+            | Self::KitchenHerbs => (4096, 191),
             _ => (4096, 111),
         };
         WorldBounds::new(
@@ -145,7 +157,8 @@ impl Profile {
             | Self::RiverNetwork
             | Self::Farmstead
             | Self::Forestry
-            | Self::SaltDeposits => 1..=10,
+            | Self::SaltDeposits
+            | Self::KitchenHerbs => 1..=10,
             _ => 1..=5,
         }
     }
@@ -159,7 +172,8 @@ impl Profile {
             | Self::RiverNetwork
             | Self::Farmstead
             | Self::Forestry
-            | Self::SaltDeposits => 11,
+            | Self::SaltDeposits
+            | Self::KitchenHerbs => 11,
             _ => 6,
         }
     }
@@ -875,7 +889,7 @@ fn section_from_columns(terrain: &ColumnTerrain, sy: i32, sparse: bool) -> Dense
         .collect();
     let columns = &terrain.columns;
     let width = SECTION_EDGE as usize;
-    let salt = (profile == Profile::SaltDeposits
+    let salt = (matches!(profile, Profile::SaltDeposits | Profile::KitchenHerbs)
         && columns.iter().flatten().any(|column| {
             !column.wet() && (y0..y1).contains(&column.top) && column.block(column.top) == SAND
         }))
@@ -959,6 +973,15 @@ fn section_from_columns(terrain: &ColumnTerrain, sy: i32, sparse: bool) -> Dense
                     _ if ground == GRASS && roll.is_multiple_of(17) => WILD_GRASS,
                     _ => AIR,
                 }
+            };
+            let plant = if plant == AIR
+                && profile == Profile::KitchenHerbs
+                && !column.wet()
+                && matches!(ground, GRASS | COARSE_DIRT)
+            {
+                kitchen_herb_at(biome.unwrap(), roll >> 27).unwrap_or(AIR)
+            } else {
+                plant
             };
             let depth = RIVER_LEVEL - column.top;
             let aquatic = if profile.has_shaped_riverbeds() {
@@ -1052,7 +1075,10 @@ fn section_from_columns(terrain: &ColumnTerrain, sy: i32, sparse: bool) -> Dense
                     if profile.has_flora() {
                         let root = BlockPosition([x, local.top + 1, z]);
                         let tree = wild_tree(seed, x, z, biome, roll);
-                        let forestry = matches!(profile, Profile::Forestry | Profile::SaltDeposits);
+                        let forestry = matches!(
+                            profile,
+                            Profile::Forestry | Profile::SaltDeposits | Profile::KitchenHerbs
+                        );
                         let tree = if forestry {
                             tree.canopy_variant(roll >> 8)
                         } else {
@@ -1203,6 +1229,25 @@ fn wild_crop_at(seed: u64, x: i32, z: i32, biome: SurfaceBiome, roll: u64) -> Op
     };
     let kind = candidates[((roll >> 16) % candidates.len() as u64) as usize];
     Some(kind.blocks()[0])
+}
+
+fn kitchen_herb_at(biome: SurfaceBiome, roll: u64) -> Option<BlockState> {
+    use crate::CropKind as Herb;
+    let herb = match biome {
+        SurfaceBiome::Meadow | SurfaceBiome::Woodland if roll.is_multiple_of(31) => {
+            Herb::SpringOnion
+        }
+        SurfaceBiome::Meadow | SurfaceBiome::Woodland if roll.is_multiple_of(67) => Herb::Garlic,
+        SurfaceBiome::Riverside if roll.is_multiple_of(43) => Herb::Ginger,
+        SurfaceBiome::Scrub if roll.is_multiple_of(67) => Herb::Chili,
+        SurfaceBiome::Scrub | SurfaceBiome::Meadow if roll.is_multiple_of(113) => Herb::Cumin,
+        SurfaceBiome::Woodland if roll.is_multiple_of(97) => Herb::SichuanPepper,
+        SurfaceBiome::Woodland | SurfaceBiome::Riverside if roll.is_multiple_of(151) => {
+            Herb::StarAnise
+        }
+        _ => return None,
+    };
+    Some(herb.blocks()[0])
 }
 
 fn fiber_crop_at(

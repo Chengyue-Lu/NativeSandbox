@@ -210,6 +210,8 @@ pub(crate) const fn records_sources(item: Item) -> bool {
             | Item::MeatSoup
             | Item::FishSoup
             | Item::DriedFruit
+            | Item::MeatWrap
+            | Item::SeasonalFruitPlate
     )
 }
 
@@ -252,7 +254,31 @@ pub(crate) fn prepared_profile(item: Item, sources: Option<[Option<Item>; 2]>) -
 
 pub(crate) fn profile(item: Item) -> Option<Meal> {
     use FoodGroup::*;
+    if item.is_retired() {
+        return None;
+    }
     Some(match item {
+        Item::BoiledEgg => meal(Animal, 4, 4, [4, 3, 2, 2], 0, "吃了水煮蛋"),
+        Item::SteamedEgg => meal(Animal, 5, 6, [5, 4, 2, 3], 3, "吃了葱花蒸蛋"),
+        Item::MushroomSoup => meal(Produce, 5, 6, [1, 0, 6, 4], 4, "喝了白蘑菇汤"),
+        Item::MashedPotatoes => meal(Staples, 5, 6, [2, 0, 2, 2], 1, "吃了马铃薯泥"),
+        Item::SeasonalFruitPlate | Item::CucumberSalad => {
+            meal(Produce, 5, 5, [1, 0, 7, 3], 3, "吃了果蔬")
+        }
+        Item::GrainBeanBowl | Item::MeatWrap | Item::Potstickers => {
+            meal(Mixed, 8, 8, [5, 3, 5, 4], 1, "吃了厨房料理")
+        }
+        Item::WhiteCutChicken => meal(Animal, 7, 8, [7, 4, 2, 4], 1, "吃了白切鸡"),
+        Item::BeefPotatoStew | Item::FreshFishPorridge => {
+            meal(Mixed, 8, 8, [7, 4, 4, 5], 4, "吃了炖煮料理")
+        }
+        Item::HainanChickenRice | Item::SushiPlatter | Item::Burger => {
+            meal(Mixed, 11, 11, [9, 6, 5, 6], 2, "吃了名菜")
+        }
+        Item::CookedHam | Item::AgedCheese => meal(Animal, 5, 6, [6, 4, 1, 4], 0, "吃了加工食品"),
+        Item::Tofu | Item::CenturyEgg | Item::FermentedCabbage => {
+            meal(Mixed, 4, 4, [4, 2, 3, 3], 1, "吃了备料")
+        }
         Item::Bread => meal(Staples, 5, 6, [0; 4], 0, "Bread eaten"),
         Item::StrawberryPastry => meal(Mixed, 6, 8, [1, 4, 4, 1], 1, "吃下草莓点心"),
         Item::Flatbread => meal(Staples, 4, 5, [0, 0, 0, 1], 0, "Flatbread eaten"),

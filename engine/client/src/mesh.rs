@@ -3196,6 +3196,25 @@ fn drop_instance(drop: &GroundDrop, fraction: f32) -> Option<EntityInstance> {
     }
 }
 
+pub(crate) fn dining_display(
+    at: BlockPosition,
+    dish: content::Stack,
+    point_light: u32,
+) -> Option<EntityInstance> {
+    let tile = crate::materials::stack_sprite(dish)?;
+    let [x, y, z] = at.0.map(|coordinate| coordinate as f32);
+    Some(EntityInstance {
+        center: [x + 0.5, y + 1.08, z + 0.5],
+        extent: [0.46, 0.15, 0.46],
+        layers: [tile; 4],
+        phase: -1.0,
+        sprite: 0,
+        turn: [1.0, 0.0],
+        tilt: [1.0, 0.0],
+        illumination: point_light,
+    })
+}
+
 pub fn entities(
     drops: &[GroundDrop],
     projectiles: &[Projectile],
@@ -3887,6 +3906,29 @@ pub fn wooden_box_model() -> &'static [Vertex] {
 }
 
 fn clay_blank(vertices: &mut Vec<Vertex>, base: [f32; 3], block: BlockState) {
+    if content::is_chef_ware(block) {
+        let layer = crate::materials::face_layer(block, 0);
+        let height = if block >= content::CHEF_WARE_FIRST + 4 {
+            5.0 / 16.0
+        } else {
+            3.0 / 16.0
+        };
+        vertices.extend(
+            bound_model_or_box(
+                block,
+                layer,
+                [1.0 / 8.0, 0.0, 1.0 / 8.0],
+                [7.0 / 8.0, height, 7.0 / 8.0],
+            )
+            .into_iter()
+            .map(|mut vertex| {
+                vertex.position = std::array::from_fn(|i| vertex.position[i] + base[i]);
+                vertex
+            }),
+        );
+        return;
+    }
+
     static JAR: OnceLock<Vec<Vertex>> = OnceLock::new();
     static POT: OnceLock<Vec<Vertex>> = OnceLock::new();
     static FIRED_JAR: OnceLock<Vec<Vertex>> = OnceLock::new();

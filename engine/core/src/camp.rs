@@ -1814,6 +1814,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rice_has_one_result_and_each_wheat_porridge_carries_its_actual_ingredients() {
+        for water in [Item::WaterCup, Item::BoiledWaterCup] {
+            let mut pot = Pot::default();
+            pot.water.fill(water, CAMP_POT_CAPACITY, true).unwrap();
+            pot.add_ingredient(Stack::new(Item::Rice, 1)).unwrap();
+            assert_eq!(
+                pot.recipe(2),
+                Some((Some(Item::CookedRice), POT_MEAL_SECONDS))
+            );
+        }
+        for optional in [None, Some(Item::Soybean), Some(Item::Bean)] {
+            let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+            fire.use_rack(Some(Stack::new(Item::CookingRack, 1)))
+                .unwrap();
+            for item in [
+                Item::Log,
+                Item::Bark,
+                Item::FireDrill,
+                Item::CeramicPot,
+                Item::WaterCup,
+                Item::Wheat,
+            ]
+            .into_iter()
+            .chain(optional)
+            {
+                fire.use_item(Some(Stack::new(item, 1))).unwrap();
+            }
+            for _ in 0..POT_MEAL_SECONDS {
+                fire.tick_second(false);
+            }
+            let (result, _) = fire.use_item(Some(Stack::new(Item::Bowl, 1))).unwrap();
+            let CampTransfer::Replace(meal) = result else {
+                panic!("expected one bowl of porridge")
+            };
+            assert_eq!(meal.item, Item::Porridge);
+            let sources = meal.food_sources().unwrap();
+            assert!(sources.contains(&Some(Item::Wheat)));
+            assert!(sources.contains(&optional));
+        }
+    }
+
+    #[test]
     fn slurry_pours_once_and_needs_a_bowl_to_reverse_the_transfer() {
         for item in [Item::SoySlurry, Item::PotatoSlurry] {
             let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
