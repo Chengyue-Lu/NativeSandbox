@@ -1,7 +1,7 @@
 use super::{Scratch, action, advance, count, slot};
 use engine_core::{
-    AIR, Action, BlockPosition, ControlAction, Game, Motion, Outcome, SECTION_BLOCKS,
-    SurvivalAction,
+    AIR, Action, BlockPosition, ControlAction, CraftingStation, Game, InventorySlot, Motion,
+    Outcome, SECTION_BLOCKS, SlotAction, SurvivalAction,
     content::{DIRT, Item, Stack},
     kitchen::{self, Action as Cook, Area, Beat, Gesture, Mode, Quality, Recipe},
 };
@@ -34,6 +34,7 @@ fn give(game: &mut Game, item: Item, count: u16) {
     assert_eq!(result.outcomes, [Outcome::Control(Ok(item.label()))]);
 }
 
+#[track_caller]
 fn aim_down(game: &mut Game, at: BlockPosition) {
     let [x, y, z] = at.0.map(|v| v as f32);
     let mut snapshot = game.snapshot();
@@ -42,7 +43,9 @@ fn aim_down(game: &mut Game, at: BlockPosition) {
     snapshot.player.pitch = -1.5;
     snapshot.player.horizontal_motion = [0.0; 2];
     snapshot.player.vertical_speed = 0.0;
-    *game = Game::restore(snapshot).unwrap();
+    *game = Game::restore(snapshot).unwrap_or_else(|reason| {
+        panic!("could not aim at {at:?} on tick {}: {reason}", game.tick())
+    });
     assert_eq!(game.aim().unwrap().block, at);
 }
 
@@ -268,19 +271,49 @@ fn train(game: &mut Game, at: BlockPosition, technique: kitchen::Technique) {
 
 fn supply_order(game: &mut Game, at: BlockPosition, recipe: Recipe) {
     let definition = recipe.definition();
-    for ingredient in definition.needs {
-        let item = ingredient.options[0];
+    for (index, ingredient) in definition.needs.iter().enumerate() {
+        let variety = usize::from(recipe == Recipe::SeasonalFruitPlate && index == 1);
+        let item = ingredient.options[variety];
         let area = match ingredient.measure {
             kitchen::Measure::Piece => Area::Staging,
             kitchen::Measure::Seasoning => Area::Seasoning,
         };
         let amount = match ingredient.measure {
             kitchen::Measure::Piece => ingredient.count,
-            kitchen::Measure::Seasoning => ingredient
-                .count
-                .div_ceil(u16::from(kitchen::seasoning_capacity(item).unwrap())),
+            kitchen::Measure::Seasoning => {
+                let already_stocked = game.survival().unwrap().chef_room(at).map_or(0, |room| {
+                    room.slots(area)
+                        .iter()
+                        .flatten()
+                        .filter(|stack| ingredient.options.contains(&stack.item))
+                        .map(|stack| u16::from(stack.seasoning_units().unwrap()) * stack.count)
+                        .sum()
+                });
+                ingredient
+                    .count
+                    .saturating_sub(already_stocked)
+                    .div_ceil(u16::from(kitchen::seasoning_capacity(item).unwrap()))
+            }
         };
-        give(game, item, amount);
+        if amount == 0 {
+            continue;
+        }
+        let produced = matches!(
+            item,
+            Item::ChickenLeg
+                | Item::ChickenStock
+                | Item::CookedRice
+                | Item::BoiledEgg
+                | Item::LightRiceVinegar
+                | Item::BeefPatty
+                | Item::BurgerSauce
+                | Item::Bread
+        );
+        if produced && definition.perfect_ms.is_some() {
+            assert!(count(game, item) >= amount, "missing prepared {item:?}");
+        } else {
+            give(game, item, amount);
+        }
         for _ in 0..amount {
             let bag_slot = slot(game, item);
             operation(game, at, Cook::Put { bag_slot, area }, "");
@@ -321,10 +354,96 @@ fn supply_order(game: &mut Game, at: BlockPosition, recipe: Recipe) {
     }
 }
 
+fn cook_order(
+    game: &mut Game,
+    at: BlockPosition,
+    recipe: Recipe,
+    mode: Mode,
+    start_after: [u64; 4],
+) {
+    let opened_at = game.tick();
+    operation(
+        game,
+        at,
+        Cook::Begin {
+            recipe,
+            mode,
+            use_prepared: false,
+            sub_tick_ms: 0,
+        },
+        "开始料理",
+    );
+    let now = game.survival().unwrap().chef_room(at).unwrap();
+    let lanes: Vec<_> = now.stations().map(|(i, pos, _)| (i, pos)).collect();
+    let mut ordinal = [0u8; 4];
+    for _ in 0..40 {
+        let Some(room) = game.survival().unwrap().chef_room(at) else {
+            panic!("cook room disappeared");
+        };
+        if room.served().is_some() {
+            break;
+        }
+        let (i, pos, prompt, target) = lanes
+            .iter()
+            .filter_map(|&(i, pos)| {
+                let prompt = room.prompt(i)?;
+                if prompt.needs_other_lane {
+                    return None;
+                }
+                let start = start_after[i];
+                let earliest = (opened_at + start).max(game.tick());
+                let when = prompt.due_ms.map_or(earliest, |a| (a / 50).max(earliest));
+                Some((i, pos, prompt, when))
+            })
+            .min_by_key(|(_, _, _, when)| *when)
+            .expect("pending recipe step");
+        let ticks = target.saturating_sub(game.tick());
+        advance(game, ticks as u16);
+        let gesture = match prompt.beat {
+            Beat::Cut => Gesture::Stroke {
+                from: [12, 504],
+                to: [960, 495],
+            },
+            Beat::Press => Gesture::Press { held_ms: 1250 },
+            Beat::Arrange => {
+                let zone = ordinal[i] % 3;
+                ordinal[i] += 1;
+                Gesture::Drop {
+                    point: [[200, 500, 800][usize::from(zone)], 500],
+                    zone,
+                }
+            }
+            _ => Gesture::Key,
+        };
+        let outcomes = game
+            .step(
+                Motion::default(),
+                &[Action::Survival(SurvivalAction::Chef {
+                    at,
+                    action: Cook::Operate {
+                        lane: i,
+                        at: pos,
+                        beat: prompt.beat,
+                        gesture,
+                        sub_tick_ms: 0,
+                    },
+                })],
+            )
+            .outcomes;
+        assert!(
+            matches!(
+                &outcomes[..],
+                [Outcome::SurvivalMessage("完成一步" | "料理出餐")]
+            ),
+            "{recipe:?} {prompt:?} {outcomes:?}"
+        );
+    }
+}
+
 #[test]
 fn three_representative_recipes_use_one_kitchen_and_store_actual_challenge_results() {
     let mut game = camp();
-    let (at, _board) = kitchen(&mut game);
+    let (at, board) = kitchen(&mut game);
     let drawer = kitchen::Kitchen::from_part(at, game.world().block(at).unwrap())
         .unwrap()
         .drawer()
@@ -355,98 +474,19 @@ fn three_representative_recipes_use_one_kitchen_and_store_actual_challenge_resul
     for technique in kitchen::Technique::ALL {
         train(&mut game, at, technique);
     }
+    prepare_representative_inputs(&mut game, at, board, [units[0].0, units[2].0]);
     for recipe in [
         Recipe::HainanChickenRice,
         Recipe::SushiPlatter,
         Recipe::Burger,
     ] {
         supply_order(&mut game, at, recipe);
-        let opened_at = game.tick();
-        operation(
-            &mut game,
-            at,
-            Cook::Begin {
-                recipe,
-                mode: Mode::Challenge,
-                use_prepared: false,
-                sub_tick_ms: 0,
-            },
-            "开始料理",
-        );
-        let now = game.survival().unwrap().chef_room(at).unwrap();
-        let lanes: Vec<_> = now.stations().map(|(i, pos, _)| (i, pos)).collect();
-        let take_sites = |recipe| match recipe {
-            Recipe::HainanChickenRice => vec![(0, 0), (1, 40), (2, 410), (3, 540)],
-            Recipe::SushiPlatter => vec![(0, 0), (1, 20), (2, 80)],
-            _ => vec![(0, 0), (1, 80), (2, 420), (3, 735)],
+        let schedule = match recipe {
+            Recipe::HainanChickenRice => [0, 40, 410, 540],
+            Recipe::SushiPlatter => [0, 20, 80, 0],
+            _ => [0, 80, 420, 735],
         };
-        let mut ordinal = [0u8; 4];
-        for _ in 0..40 {
-            let Some(room) = game.survival().unwrap().chef_room(at) else {
-                panic!("cook room disappeared");
-            };
-            if room.served().is_some() {
-                break;
-            }
-            let (i, pos, prompt, target) = lanes
-                .iter()
-                .filter_map(|&(i, pos)| {
-                    let prompt = room.prompt(i)?;
-                    if prompt.needs_other_lane {
-                        return None;
-                    }
-                    let start = take_sites(recipe)
-                        .into_iter()
-                        .find(|&(lane, _)| lane == i)
-                        .unwrap()
-                        .1;
-                    let earliest = (opened_at + start).max(game.tick());
-                    let when = prompt.due_ms.map_or(earliest, |a| (a / 50).max(earliest));
-                    Some((i, pos, prompt, when))
-                })
-                .min_by_key(|(_, _, _, when)| *when)
-                .expect("pending recipe step");
-            let ticks = target.saturating_sub(game.tick());
-            advance(&mut game, ticks as u16);
-            let gesture = match prompt.beat {
-                Beat::Cut => Gesture::Stroke {
-                    from: [12, 504],
-                    to: [960, 495],
-                },
-                Beat::Press => Gesture::Press { held_ms: 1250 },
-                Beat::Arrange => {
-                    let zone = ordinal[i] % 3;
-                    ordinal[i] += 1;
-                    Gesture::Drop {
-                        point: [[200, 500, 800][usize::from(zone)], 500],
-                        zone,
-                    }
-                }
-                _ => Gesture::Key,
-            };
-            let outcomes = game
-                .step(
-                    Motion::default(),
-                    &[Action::Survival(SurvivalAction::Chef {
-                        at,
-                        action: Cook::Operate {
-                            lane: i,
-                            at: pos,
-                            beat: prompt.beat,
-                            gesture,
-                            sub_tick_ms: 0,
-                        },
-                    })],
-                )
-                .outcomes;
-            assert!(
-                matches!(
-                    &outcomes[..],
-                    [Outcome::SurvivalMessage("完成一步" | "料理出餐")]
-                ),
-                "{recipe:?} {prompt:?} {outcomes:?}"
-            );
-        }
+        cook_order(&mut game, at, recipe, Mode::Challenge, schedule);
         let room = game.survival().unwrap().chef_room(at).unwrap();
         assert_eq!(
             room.served().unwrap().kitchen_quality(),
@@ -463,6 +503,9 @@ fn three_representative_recipes_use_one_kitchen_and_store_actual_challenge_resul
                 .is_some_and(|ms| ms <= recipe.definition().perfect_ms.unwrap())
         );
     }
+    give(&mut game, Item::Beef, 1);
+    make_patty(&mut game, BlockPosition([4, 2, 6]), board);
+    bake_chef_bread(&mut game, at, units[2].0);
     supply_order(&mut game, at, Recipe::Burger);
     operation(
         &mut game,
@@ -504,6 +547,102 @@ fn three_representative_recipes_use_one_kitchen_and_store_actual_challenge_resul
     for item in [Item::HainanChickenRice, Item::SushiPlatter, Item::Burger] {
         assert_eq!(count(&reopened, item), 1);
     }
+}
+
+#[test]
+fn all_daily_recipes_can_be_served_in_one_connected_kitchen() {
+    let mut game = camp();
+    let (table, _) = kitchen(&mut game);
+    let drawer = kitchen::Kitchen::from_part(table, game.world().block(table).unwrap())
+        .unwrap()
+        .drawer()
+        .unwrap();
+    let stove = table.checked_offset([0, 0, -1]).unwrap();
+    let grill = drawer.checked_offset([0, 0, -1]).unwrap();
+    let counter = drawer.checked_offset([0, 0, 1]).unwrap();
+    for (site, item) in [
+        (stove, Item::KitchenStewStove),
+        (grill, Item::KitchenGrillStove),
+        (counter, Item::KitchenCounter),
+        (
+            counter.checked_offset([0, 1, 0]).unwrap(),
+            Item::KitchenRollingBoard,
+        ),
+        (
+            stove.checked_offset([0, 1, 0]).unwrap(),
+            Item::KitchenSteamer,
+        ),
+    ] {
+        place(&mut game, site, item);
+    }
+    give(&mut game, Item::KitchenFryingPan, 1);
+    aim_down(&mut game, grill);
+    let pan = slot(&game, Item::KitchenFryingPan);
+    action(&mut game, SurvivalAction::Load(pan), "已安装煎烤附件");
+    let daily: Vec<_> = Recipe::ALL
+        .iter()
+        .copied()
+        .filter(|recipe| recipe.definition().perfect_ms.is_none())
+        .collect();
+    assert_eq!(daily.len(), 12);
+    for recipe in daily {
+        supply_order(&mut game, table, recipe);
+        cook_order(&mut game, table, recipe, Mode::Daily, [0; 4]);
+        let product = recipe.definition().product;
+        let room = game.survival().unwrap().chef_room(table).unwrap();
+        let serving = room
+            .served()
+            .unwrap_or_else(|| panic!("{recipe:?} was not served"));
+        assert_eq!(serving.item, product);
+        assert_eq!(serving.kitchen_quality(), Some(Quality::Good), "{recipe:?}");
+        operation(&mut game, table, Cook::Collect, "");
+        assert_eq!(count(&game, product), 1);
+        assert_eq!(
+            game.survival().unwrap().chef_progress().dish(recipe).cooked,
+            1
+        );
+    }
+
+    let dinner = BlockPosition([7, 1, 11]);
+    place(&mut game, dinner, Item::KitchenDiningTable);
+    aim_down(&mut game, dinner);
+    let dish = slot(&game, Item::SeasonalFruitPlate);
+    action(&mut game, SurvivalAction::Load(dish), "料理已摆上餐桌");
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    let surfaces: Vec<_> = game.survival().unwrap().kitchen_surface_items().collect();
+    assert!(surfaces.contains(&(grill, Item::KitchenFryingPan)));
+    assert!(surfaces.contains(&(dinner, Item::SeasonalFruitPlate)));
+    if let Some(dir) = std::env::var_os("CHEF_ACCEPTANCE_DIR") {
+        let mut snapshot = game.snapshot();
+        snapshot.player.feet = [7.5, 1.0, 13.15];
+        snapshot.player.yaw = 0.0;
+        snapshot.player.pitch = -0.37;
+        let view = Game::restore(snapshot).unwrap();
+        let path = std::path::PathBuf::from(dir).join("served-kitchen.sqlite3");
+        let mut evidence = WorldStore::open(&path).unwrap();
+        evidence.save(&view).unwrap();
+    }
+    aim_down(&mut game, dinner);
+    let empty = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .rposition(Option::is_none)
+        .unwrap();
+    action(&mut game, SurvivalAction::Load(empty), "已从餐桌取回料理");
+    assert_eq!(count(&game, Item::SeasonalFruitPlate), 1);
+    assert!(
+        !game
+            .survival()
+            .unwrap()
+            .kitchen_surface_items()
+            .any(|(site, _)| site == dinner)
+    );
 }
 
 #[test]
@@ -573,6 +712,19 @@ fn prepare(game: &mut Game, at: BlockPosition, recipe: kitchen::PrepRecipe) {
 
 fn complete_preparation(game: &mut Game, at: BlockPosition) {
     for _ in 0..512 {
+        // A full day of fermenting is long enough to run out of water when
+        // the replay waits in place. Consume real provisions as a player would.
+        let player = game.survival().unwrap();
+        if player.hydration() <= 10 || player.food() <= 10.0 {
+            if count(game, Item::CompressedBiscuit) == 0 {
+                give(game, Item::CompressedBiscuit, 1);
+            }
+            action(
+                game,
+                SurvivalAction::Eat(slot(game, Item::CompressedBiscuit)),
+                "Compressed biscuit eaten",
+            );
+        }
         let view = game.survival().unwrap().chef_preparation(at).unwrap();
         if view.ready {
             action(
@@ -656,4 +808,166 @@ fn kitchen_makes_starter_vinegar_stock_and_burger_sauce_through_real_devices() {
     assert_eq!(count(&game, Item::LightRiceVinegar), 3);
     assert_eq!(count(&game, Item::BurgerSauce), 3);
     assert_eq!(count(&game, Item::ChickenStock), 2);
+}
+
+fn make_patty(game: &mut Game, rolling: BlockPosition, board: BlockPosition) {
+    prepare(game, board, kitchen::PrepRecipe::BeefMince);
+    complete_preparation(game, board);
+    prepare(game, rolling, kitchen::PrepRecipe::BeefPatty);
+    complete_preparation(game, rolling);
+}
+
+fn bake_chef_bread(game: &mut Game, table: BlockPosition, oven: BlockPosition) {
+    give(game, Item::FineFlour, 1);
+    give(game, Item::WaterCup, 1);
+    let station = CraftingStation::Kitchen(table);
+    let recipe = engine_core::guide::entries(true, None)
+        .iter()
+        .filter(|entry| entry.gets(Item::WheatDough))
+        .find_map(|entry| entry.transfer_for(station))
+        .expect("a kitchen recipe for bread dough");
+    aim_down(game, table);
+    for (slot_action, message) in [
+        (SlotAction::FillRecipe(recipe), ""),
+        (
+            SlotAction::Click(InventorySlot::Result, false),
+            "Workbench order started",
+        ),
+    ] {
+        action(
+            game,
+            SurvivalAction::Inventory {
+                station,
+                action: slot_action,
+            },
+            message,
+        );
+    }
+    advance(game, 300);
+    aim_down(game, table);
+    action(
+        game,
+        SurvivalAction::Inventory {
+            station,
+            action: SlotAction::Quick(InventorySlot::Result),
+        },
+        "Workbench output taken",
+    );
+    give(game, Item::Charcoal, 1);
+    prepare(game, oven, kitchen::PrepRecipe::Bread);
+    complete_preparation(game, oven);
+}
+
+fn cook_rice(game: &mut Game, fire: BlockPosition) {
+    use super::{aim_at, mount_cooking_rack};
+    give(game, Item::Stick, 3);
+    aim_down(game, fire.checked_offset([0, -1, 0]).unwrap());
+    action(
+        game,
+        SurvivalAction::Place(slot(game, Item::Stick)),
+        "Block placed",
+    );
+    let loads = [
+        (Item::CookingRack, ""),
+        (Item::Charcoal, "Campfire fuel added"),
+        (Item::Bark, "Campfire tinder added"),
+        (Item::FireDrill, "Campfire lit"),
+        (Item::CeramicPot, "Cooking pot mounted"),
+        (Item::WaterCup, "Water poured into pot"),
+        (Item::Rice, "Ingredient added to pot"),
+    ];
+    for (item, message) in loads {
+        give(game, item, 1);
+        aim_at(game, fire.0);
+        if item == Item::CookingRack {
+            mount_cooking_rack(game);
+        } else {
+            action(game, SurvivalAction::Load(slot(game, item)), message);
+        }
+    }
+    for _ in 0..100 {
+        if game.survival().unwrap().campfire(fire).unwrap().contents[5]
+            .is_some_and(|stack| stack.item == Item::CookedRice)
+        {
+            give(game, Item::Bowl, 1);
+            aim_at(game, fire.0);
+            action(
+                game,
+                SurvivalAction::Load(slot(game, Item::Bowl)),
+                "Meal served",
+            );
+            return;
+        }
+        advance(game, 20);
+    }
+    panic!("campfire did not cook the rice");
+}
+
+fn prepare_representative_inputs(
+    game: &mut Game,
+    table: BlockPosition,
+    board: BlockPosition,
+    [stove, oven]: [BlockPosition; 2],
+) {
+    use kitchen::PrepRecipe as Prep;
+    let fermenter = BlockPosition([4, 1, 4]);
+    let brewery = BlockPosition([5, 1, 4]);
+    let rolling = BlockPosition([4, 2, 6]);
+    let mixer = BlockPosition([5, 2, 6]);
+    for (at, item) in [
+        (fermenter, Item::KitchenFermenter),
+        (brewery, Item::KitchenBrewery),
+        (BlockPosition([4, 1, 6]), Item::KitchenCounter),
+        (BlockPosition([5, 1, 6]), Item::KitchenCounter),
+        (rolling, Item::KitchenRollingBoard),
+        (mixer, Item::KitchenMixingBowl),
+    ] {
+        place(game, at, item);
+    }
+    for (item, count) in [
+        (Item::FineFlour, 1),
+        (Item::BoiledWaterCup, 4),
+        (Item::Rice, 2),
+        (Item::FineSalt, 1),
+        (Item::RawSugar, 1),
+        (Item::Charcoal, 2),
+    ] {
+        give(game, item, count);
+    }
+    prepare(game, fermenter, Prep::FirstStarter);
+    complete_preparation(game, fermenter);
+    cook_rice(game, BlockPosition([13, 1, 4]));
+    for (site, order) in [
+        (fermenter, Prep::BrewStarter),
+        (brewery, Prep::RiceWine),
+        (brewery, Prep::LightVinegar),
+        (stove, Prep::TomatoSauce),
+        (mixer, Prep::BurgerSauce),
+    ] {
+        if order == Prep::TomatoSauce {
+            give(game, Item::Tomato, 2);
+        }
+        prepare(game, site, order);
+        complete_preparation(game, site);
+    }
+    cook_rice(game, BlockPosition([13, 1, 5]));
+    for (item, count) in [
+        (Item::RawChicken, 3),
+        (Item::BoiledWaterCup, 3),
+        (Item::Egg, 1),
+        (Item::Beef, 1),
+    ] {
+        give(game, item, count);
+    }
+    for _ in 0..3 {
+        prepare(game, board, Prep::ChickenLeg);
+        complete_preparation(game, board);
+    }
+    prepare(game, stove, Prep::ChickenStock);
+    complete_preparation(game, stove);
+    supply_order(game, table, Recipe::BoiledEgg);
+    cook_order(game, table, Recipe::BoiledEgg, Mode::Daily, [0; 4]);
+    operation(game, table, Cook::Collect, "");
+    make_patty(game, rolling, board);
+    bake_chef_bread(game, table, oven);
 }
