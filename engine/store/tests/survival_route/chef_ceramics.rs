@@ -12,6 +12,20 @@ use engine_core::{
 };
 use engine_store::WorldStore;
 
+#[path = "chef_hainan.rs"]
+mod hainan;
+
+struct NaturalKitchen {
+    game: Game,
+    basic: BlockPosition,
+    advanced: BlockPosition,
+    table: BlockPosition,
+    stove: BlockPosition,
+    sieve: BlockPosition,
+    kiln: BlockPosition,
+    pit: BlockPosition,
+}
+
 fn get_material(
     game: &mut Game,
     sources: &[(BlockPosition, BlockState)],
@@ -239,10 +253,13 @@ fn nearby_patch(
     panic!("missing natural {width}×{height} ground near {reference:?}");
 }
 
-fn charcoal(game: &mut Game, reference: BlockPosition, timber: &[(BlockPosition, BlockState)]) {
+fn charcoal(
+    game: &mut Game,
+    reference: BlockPosition,
+    timber: &[(BlockPosition, BlockState)],
+) -> BlockPosition {
     let yard = nearby_patch(game, reference, 9, 3, 3);
     let pit = yard.checked_offset([1, -1, 1]).unwrap();
-    let below = pit.checked_offset([0, -1, 0]).unwrap();
     if game
         .world()
         .block(yard.checked_offset([1, 0, 1]).unwrap())
@@ -265,6 +282,13 @@ fn charcoal(game: &mut Game, reference: BlockPosition, timber: &[(BlockPosition,
         "Block mined - move close to pick up",
     );
     collect(game, pit, |stack| stack.item == Item::Dirt);
+    load_charcoal_pit(game, pit, timber);
+    pit
+}
+
+fn load_charcoal_pit(game: &mut Game, pit: BlockPosition, timber: &[(BlockPosition, BlockState)]) {
+    let below = pit.checked_offset([0, -1, 0]).unwrap();
+    let previous = count(game, Item::Charcoal);
 
     let mut stock = game
         .survival()
@@ -332,9 +356,11 @@ fn charcoal(game: &mut Game, reference: BlockPosition, timber: &[(BlockPosition,
             .is_some_and(|view| view.status == "Cool - right-click to remove the cover")
     });
     assert!(aim(game, pit, false));
+    let empty = empty_hand(game);
     action(game, SurvivalAction::Load(empty), "Cover soil reclaimed");
+    let empty = empty_hand(game);
     action(game, SurvivalAction::Load(empty), "Charcoal collected");
-    assert_eq!(count(game, Item::Charcoal), 4);
+    assert_eq!(count(game, Item::Charcoal), previous + 4);
     eprintln!(
         "took four charcoal from the dug pit at {pit:?}, tick {}",
         game.tick()
@@ -431,8 +457,7 @@ fn install_first_kitchen(
     (table, stove)
 }
 
-#[test]
-fn natural_ceramics_builds_the_advanced_workbench_and_connected_kitchen() {
+fn reach_connected_kitchen() -> NaturalKitchen {
     let (mut game, sieve) = reach_leather_sieve();
     let bench = game
         .survival()
@@ -497,7 +522,7 @@ fn natural_ceramics_builds_the_advanced_workbench_and_connected_kitchen() {
     for &at in &bricks {
         place(&mut game, at, Item::WetBrick);
     }
-    charcoal(&mut game, sieve, &land);
+    let pit = charcoal(&mut game, sieve, &land);
     let back = core.checked_offset([0, 0, 1]).unwrap();
     face_kiln(&mut game, core);
     wait_for(&mut game, "dried small-kiln shell and blanks", 60, |g| {
@@ -624,9 +649,23 @@ fn natural_ceramics_builds_the_advanced_workbench_and_connected_kitchen() {
         kitchen::Connection::from_fixture(game.world(), stove).owner(),
         Some(table)
     );
-    preserve_evidence(&game, "CHEF_CONNECTED_WORLD");
     eprintln!(
         "self-built kitchen {table:?} and stew unit {stove:?}, tick {}",
         game.tick()
     );
+    NaturalKitchen {
+        game,
+        basic: bench,
+        advanced: next,
+        table,
+        stove,
+        sieve,
+        kiln: core,
+        pit,
+    }
+}
+
+#[test]
+fn natural_ceramics_builds_the_advanced_workbench_and_connected_kitchen() {
+    preserve_evidence(&reach_connected_kitchen().game, "CHEF_CONNECTED_WORLD");
 }

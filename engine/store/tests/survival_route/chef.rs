@@ -80,7 +80,7 @@ fn kitchen(game: &mut Game) -> (BlockPosition, BlockPosition) {
     (at, board)
 }
 
-fn operation(game: &mut Game, at: BlockPosition, event: Cook, message: &str) {
+pub(super) fn operation(game: &mut Game, at: BlockPosition, event: Cook, message: &str) {
     action(game, SurvivalAction::Chef { at, action: event }, message);
 }
 
@@ -210,7 +210,7 @@ fn a_connected_kitchen_resumes_the_same_meat_wrap_and_records_actual_service() {
     );
 }
 
-fn train(game: &mut Game, at: BlockPosition, technique: kitchen::Technique) {
+pub(super) fn train(game: &mut Game, at: BlockPosition, technique: kitchen::Technique) {
     use kitchen::Technique::*;
     let start = game.tick();
     operation(game, at, Cook::BeginPractice(technique), "已开始独立练习");
@@ -354,7 +354,7 @@ fn supply_order(game: &mut Game, at: BlockPosition, recipe: Recipe) {
     }
 }
 
-fn cook_order(
+pub(super) fn cook_order(
     game: &mut Game,
     at: BlockPosition,
     recipe: Recipe,

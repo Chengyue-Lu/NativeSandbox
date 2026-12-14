@@ -164,10 +164,13 @@ fn craft(game: &mut Game, station: CraftingStation, item: Item) {
         .find(|entry| entry.gets(item) && entry.transfer_for(station).is_some())
         .unwrap_or_else(|| panic!("missing {item:?} recipe at {station:?}"));
     let command = |action| SurvivalAction::Inventory { station, action };
-    action(
-        game,
-        command(SlotAction::FillRecipe(rule.transfer_for(station).unwrap())),
-        "",
+    let fill = command(SlotAction::FillRecipe(rule.transfer_for(station).unwrap()));
+    assert_eq!(
+        game.step(Motion::default(), &[Action::Survival(fill)])
+            .outcomes,
+        [Outcome::SurvivalMessage("")],
+        "fill {item:?} at {station:?}, tick {}",
+        game.tick()
     );
     action(
         game,
@@ -184,10 +187,13 @@ fn craft(game: &mut Game, station: CraftingStation, item: Item) {
     if let Some(at) = station.bench_position() {
         assert!(aim(game, at, false));
     }
-    action(
-        game,
-        command(SlotAction::Quick(InventorySlot::Result)),
-        "Workbench output taken",
+    let result = command(SlotAction::Quick(InventorySlot::Result));
+    assert_eq!(
+        game.step(Motion::default(), &[Action::Survival(result)])
+            .outcomes,
+        [Outcome::SurvivalMessage("Workbench output taken")],
+        "collect {item:?} at {station:?}, tick {}",
+        game.tick()
     );
     action(game, SurvivalAction::CloseInventory, "");
     assert!(count(game, item) > previous, "no {item:?} result");

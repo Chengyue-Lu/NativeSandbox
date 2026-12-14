@@ -187,9 +187,8 @@ fn find_pen(game: &mut Game, close_to: Animal) -> BlockPosition {
     );
 }
 
-fn shepherd(game: &mut Game, cow: u64, corner: BlockPosition) -> BlockPosition {
+fn build_pen(game: &mut Game, corner: BlockPosition) -> BlockPosition {
     let gate = corner.checked_offset([1, 0, 0]).unwrap();
-    let [x, y, z] = gate.0.map(|v| v as f32);
     clear_vegetation(game, gate);
     // Approach the north gate from a solid cell outside it so it faces across Z.
     assert!(look_at(
@@ -215,27 +214,29 @@ fn shepherd(game: &mut Game, cow: u64, corner: BlockPosition) -> BlockPosition {
             }
         }
     }
+    gate
+}
+
+fn tame_in_pen(game: &mut Game, id: u64, gate: BlockPosition, feed: Item) {
+    let [x, y, z] = gate.0.map(|v| v as f32);
     assert!(aim(game, gate, false));
     let hand = empty_hand(game);
     action(game, SurvivalAction::Load(hand), "Fence gate opened");
-    aim_animal(game, cow);
+    aim_animal(game, id);
     let rope = slot(game, Item::GrassCord);
     action(
         game,
-        SurvivalAction::UseAnimal {
-            id: cow,
-            slot: rope,
-        },
+        SurvivalAction::UseAnimal { id, slot: rope },
         "已牵住动物，保持距离并引回圈内",
     );
     let inside = |animal: Animal, tick| {
         let [cx, cy, cz] = animal.pose(tick, 0.0).feet;
         cx >= x - 0.02 && cx < x + 2.0 && (cy - y).abs() < 1.0 && cz >= z + 1.0 && cz < z + 4.0
     };
-    if !inside(animal(game, cow), game.tick()) {
+    if !inside(animal(game, id), game.tick()) {
         game.review_pose([x + 0.5, y, z - 1.45], 0.0, 0.0).unwrap();
         for _ in 0..18 {
-            let feet = animal(game, cow).pose(game.tick(), 0.0).feet;
+            let feet = animal(game, id).pose(game.tick(), 0.0).feet;
             if (feet[0] - x - 0.5).hypot(feet[2] - z + 1.45) < 2.0 {
                 break;
             }
@@ -243,57 +244,52 @@ fn shepherd(game: &mut Game, cow: u64, corner: BlockPosition) -> BlockPosition {
         }
         game.review_pose([x + 0.5, y, z + 3.7], 0.0, 0.0).unwrap();
         for _ in 0..14 {
-            if inside(animal(game, cow), game.tick()) {
+            if inside(animal(game, id), game.tick()) {
                 break;
             }
             advance(game, 20);
         }
     }
     assert!(
-        inside(animal(game, cow), game.tick()),
-        "cow did not pass the gate: {:?}, gate {gate:?}",
-        animal(game, cow).position
+        inside(animal(game, id), game.tick()),
+        "id did not pass the gate: {:?}, gate {gate:?}",
+        animal(game, id).position
     );
     assert!(aim(game, gate, false));
     action(game, SurvivalAction::Load(hand), "Fence gate closed");
-    assert_eq!(animal(game, cow).pen(), Some(gate));
-    aim_animal(game, cow);
+    assert_eq!(animal(game, id).pen(), Some(gate));
+    aim_animal(game, id);
     action(
         game,
-        SurvivalAction::UseAnimal {
-            id: cow,
-            slot: hand,
-        },
+        SurvivalAction::UseAnimal { id, slot: hand },
         "已解开并收回草绳",
     );
-    let bait = slot(game, Item::GrassFiber);
-    action(
-        game,
-        SurvivalAction::UseAnimal {
-            id: cow,
-            slot: bait,
-        },
-        "已驯养",
-    );
-    assert!(animal(game, cow).domesticated);
-    gate
+    let bait = slot(game, feed);
+    action(game, SurvivalAction::UseAnimal { id, slot: bait }, "已驯养");
+    assert!(animal(game, id).domesticated);
 }
 
-fn butcher(game: &mut Game, cow: u64, rack: BlockPosition) {
+fn butcher(game: &mut Game, id: u64, gate: BlockPosition, rack: BlockPosition) {
+    let kind = animal(game, id).kind;
+    let (raw, meat) = match kind {
+        AnimalKind::Cow => (Item::CowCarcass, Item::Beef),
+        AnimalKind::Chicken => (Item::ChickenCarcass, Item::RawChicken),
+        _ => panic!("unexpected test livestock {kind:?}"),
+    };
+    let before = count(game, meat);
     let hook = rack.checked_offset([0, 1, 0]).unwrap();
-    place(game, rack, Item::ButcherRack);
     let knife = slot(game, Item::ButcherKnife);
     let held = Motion {
         held_slot: Some(knife),
         use_held: true,
         ..Motion::default()
     };
-    aim_animal(game, cow);
+    aim_animal(game, id);
     assert_eq!(
         game.step(
             held,
             &[Action::Survival(SurvivalAction::UseAnimal {
-                id: cow,
+                id,
                 slot: knife
             })]
         )
@@ -306,29 +302,22 @@ fn butcher(game: &mut Game, cow: u64, rack: BlockPosition) {
             .unwrap()
             .animals()
             .iter()
-            .any(|a| a.id == cow)
+            .any(|a| a.id == id)
         {
             break;
         }
-        aim_animal(game, cow);
+        aim_animal(game, id);
         game.step(held, &[]);
     }
-    let body = game
-        .survival()
-        .unwrap()
-        .stone_age_progress()
-        .unwrap()
-        .first_pen
-        .expect("tamed cow and its gate");
     let carcass = (-4..=4)
-        .flat_map(|dx| (-4..=4).filter_map(move |dz| body.checked_offset([dx, 0, dz])))
-        .find(|&at| game.world().block(at) == Some(content::COW_CARCASS))
+        .flat_map(|dx| (-4..=4).filter_map(move |dz| gate.checked_offset([dx, 0, dz])))
+        .find(|&at| game.world().block(at).and_then(content::carcass_item) == Some(raw))
         .expect("carcass from the animal raised in the pen");
     assert!(aim(game, carcass, false));
     let empty = empty_hand(game);
     action(game, SurvivalAction::Load(empty), "已抱起胴体");
     assert!(aim(game, hook, false));
-    use_item(game, Item::CowCarcass, "胴体已挂上木架");
+    use_item(game, raw, "胴体已挂上木架");
     assert!(look_at(game, hook, |g| {
         g.player().feet[1] == rack.0[1] as f32 && g.aim().is_some_and(|hit| hit.block == hook)
     }));
@@ -349,10 +338,13 @@ fn butcher(game: &mut Game, cow: u64, rack: BlockPosition) {
         "processing must release the carcass into actual drops"
     );
     collect(game, rack, |stack| {
-        matches!(stack.item, Item::Leather | Item::Beef | Item::RawBeefSteak)
+        stack.item == meat
+            || (kind == AnimalKind::Cow && matches!(stack.item, Item::Leather | Item::RawBeefSteak))
     });
-    assert_eq!(count(game, Item::Leather), 2);
-    assert_eq!(count(game, Item::Beef), 12);
+    assert!(
+        count(game, meat) > before,
+        "collected {meat:?} from {kind:?}"
+    );
 }
 
 fn reach_leather_sieve() -> (Game, BlockPosition) {
@@ -396,13 +388,17 @@ fn reach_leather_sieve() -> (Game, BlockPosition) {
         "pasture {corner:?} near cow {} at {:?}",
         cow.id, cow.position
     );
-    let gate = shepherd(&mut game, cow.id, corner);
+    let gate = build_pen(&mut game, corner);
+    tame_in_pen(&mut game, cow.id, gate, Item::GrassFiber);
     let rack = gate.checked_offset([1, 0, -2]).unwrap();
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
-    butcher(&mut game, cow.id, rack);
+    place(&mut game, rack, Item::ButcherRack);
+    butcher(&mut game, cow.id, gate, rack);
+    assert_eq!(count(&game, Item::Leather), 2);
+    assert_eq!(count(&game, Item::Beef), 12);
 
     for item in [Item::LeatherStrip, Item::LeatherMesh] {
         craft(&mut game, pocket, item);
