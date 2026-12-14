@@ -1,12 +1,12 @@
 use engine_core::{
-    AIR, Action, BlockPosition, BlockState, CraftingStation, CropKind, Game, InventorySlot, Motion,
-    Outcome, SectionPosition, SlotAction, SurvivalAction,
+    AIR, Action, AnimalKind, BlockPosition, BlockState, CraftingStation, CropKind, Game,
+    InventorySlot, Motion, Outcome, SectionPosition, SlotAction, SurvivalAction,
     content::{self, FluidKind, Item, WoodSpecies},
     guide,
 };
 use engine_store::WorldStore;
 
-use super::{Scratch, action, advance, count, slot};
+use super::{Scratch, action, advance, count, mount_cooking_rack, slot};
 
 // Camera positioning only replaces walking between sites. Inventory, terrain and
 // progression are produced by the same actions used in the survival client.
@@ -116,6 +116,10 @@ fn mine(
         ) {
             return at;
         }
+        assert!(
+            game.survival().unwrap().is_alive(),
+            "died while gathering at {at:?}"
+        );
         last_attempt = Some((at, original, outcome.outcomes));
     }
     panic!(
@@ -176,6 +180,7 @@ fn craft(game: &mut Game, station: CraftingStation, item: Item) {
         command(SlotAction::Quick(InventorySlot::Result)),
         "Workbench output taken",
     );
+    action(game, SurvivalAction::CloseInventory, "");
     assert!(count(game, item) > previous, "no {item:?} result");
 }
 
@@ -305,8 +310,136 @@ fn plant(
     above
 }
 
+fn harvest_log(game: &mut Game, natural: &[(BlockPosition, BlockState)]) -> Item {
+    let at = mine(
+        game,
+        natural,
+        |s| content::log_item(s).is_some_and(Item::is_raw_log),
+        Some(Item::CrudeStoneTool),
+    );
+    collect(game, at, |stack| stack.item.is_raw_log());
+    game.survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .flatten()
+        .find(|stack| stack.item.is_raw_log())
+        .expect("harvested raw timber")
+        .item
+}
+
+fn catch_fish(game: &mut Game) {
+    // The route uses the same river as the survival fishing replay.
+    game.review_pose([9.5, 21.0, 20.5], 0.0, 0.0).unwrap();
+    advance(game, 25);
+    let fish = game
+        .survival()
+        .unwrap()
+        .animals()
+        .to_vec()
+        .into_iter()
+        .filter(|animal| animal.kind == AnimalKind::Fish)
+        .find(|animal| {
+            let at = BlockPosition(
+                animal
+                    .center_at(game.tick())
+                    .map(|coordinate| coordinate.floor() as i32),
+            );
+            look_at(game, at, |game| {
+                game.target_animal()
+                    .is_some_and(|target| target.id == animal.id)
+            })
+        })
+        .expect("a naturally spawned fish in reach");
+    let spear = slot(game, Item::StoneFishingSpear);
+    action(
+        game,
+        SurvivalAction::UseAnimal {
+            id: fish.id,
+            slot: spear,
+        },
+        "Fish caught - move close to pick up",
+    );
+    collect(game, fish.position, |stack| stack.item == Item::Fish);
+    assert_eq!(count(game, Item::Fish), 1);
+}
+
+fn roast_catch(
+    game: &mut Game,
+    natural: &[(BlockPosition, BlockState)],
+    bench: BlockPosition,
+) -> BlockPosition {
+    let site = natural
+        .iter()
+        .copied()
+        .find_map(|(at, block)| {
+            let fire = at.checked_offset([0, 1, 0]).unwrap();
+            (matches!(block, content::DIRT | content::GRASS)
+                && at.0[0].abs_diff(bench.0[0]) <= 3
+                && at.0[2].abs_diff(bench.0[2]) <= 3
+                && aim(game, at, true)
+                && game.world().block(at) == Some(block)
+                && game.world().block(fire) == Some(AIR))
+            .then_some(fire)
+        })
+        .expect("an open dry spot for the campfire");
+    let sticks = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(|stack| stack.is_some_and(|stack| stack.item == Item::Stick && stack.count >= 3))
+        .expect("three sticks of one type for the fire");
+    action(game, SurvivalAction::Place(sticks), "Block placed");
+    assert!(aim(game, site, false));
+    mount_cooking_rack(game);
+    let fuel = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(|stack| stack.is_some_and(|stack| stack.item.is_raw_log()))
+        .expect("harvested campfire fuel");
+    action(game, SurvivalAction::Load(fuel), "Campfire fuel added");
+    for (item, message) in [
+        (Item::Bark, "Campfire tinder added"),
+        (Item::FireDrill, "Campfire lit"),
+        (Item::Fish, "Food placed on cooking rack"),
+    ] {
+        assert!(aim(game, site, false));
+        let held = slot(game, item);
+        action(game, SurvivalAction::Load(held), message);
+    }
+    for _ in 0..30 {
+        let campfire = game.survival().unwrap().campfire(site).unwrap();
+        if campfire
+            .contents
+            .iter()
+            .flatten()
+            .any(|stack| stack.item == Item::RoastedFish)
+        {
+            assert!(aim(game, site, false));
+            let empty = game
+                .survival()
+                .unwrap()
+                .inventory()
+                .slots()
+                .iter()
+                .rposition(Option::is_none)
+                .unwrap();
+            action(game, SurvivalAction::Load(empty), "Food or water taken");
+            return site;
+        }
+        advance(game, 20);
+    }
+    panic!("fish did not finish roasting on the self-built cooking rack");
+}
+
 #[test]
-fn natural_opening_reaches_the_first_survival_workbench_and_kitchen_harvest() {
+fn natural_opening_reaches_kitchen_harvest_and_first_roasted_fish() {
     let mut game = Game::stone_age_world(1122);
     let start = BlockPosition(game.player().feet.map(|axis| axis.floor() as i32));
     eprintln!("new natural camp at {start:?}");
@@ -433,6 +566,50 @@ fn natural_opening_reaches_the_first_survival_workbench_and_kitchen_harvest() {
             "missing natural harvest {item:?}"
         );
     }
+    if game.survival().unwrap().health() < 17.0 {
+        let biscuit = slot(&game, Item::CompressedBiscuit);
+        action(
+            &mut game,
+            SurvivalAction::Eat(biscuit),
+            "Compressed biscuit eaten",
+        );
+    }
+    collect_materials(&mut game, &natural, 6, 0, 1);
+    for _ in 0..3 {
+        craft(&mut game, pocket, Item::GrassCord);
+    }
+    while count(&game, Item::Stick) < 12 {
+        if count(&game, Item::Lumber) < 2 {
+            let log = harvest_log(&mut game, &natural);
+            craft(&mut game, pocket, log.peeled_log().unwrap());
+            craft(&mut game, pocket, Item::Lumber);
+        }
+        craft(&mut game, pocket, Item::Stick);
+    }
+    for gear in [Item::StoneFishingSpear, Item::FireDrill, Item::CookingRack] {
+        assert!(aim(&mut game, start, false));
+        craft(&mut game, bench, gear);
+    }
+    harvest_log(&mut game, &natural);
+    catch_fish(&mut game);
+    let fire = roast_catch(&mut game, &natural, start);
+    store.save(&game).unwrap();
+    let game = store.load().unwrap().unwrap();
+    assert_eq!(count(&game, Item::RoastedFish), 1);
+    let serving = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .flatten()
+        .find(|stack| stack.item == Item::RoastedFish)
+        .unwrap();
+    assert!(serving.food_sources().unwrap().contains(&Some(Item::Fish)));
+    let progress = game.survival().unwrap().stone_age_progress().unwrap();
+    assert!(progress.first_fish.is_some());
+    assert_eq!(progress.first_hot_meal, Some(fire));
+
     if let Some(path) = std::env::var_os("CHEF_NATURAL_WORLD") {
         WorldStore::open(std::path::Path::new(&path))
             .unwrap()
@@ -440,7 +617,7 @@ fn natural_opening_reaches_the_first_survival_workbench_and_kitchen_harvest() {
             .unwrap();
     }
     eprintln!(
-        "live workbench {start:?}, wild spring onion {wild:?}, harvests {planted:?}, tick {}",
+        "live workbench {start:?}, wild spring onion {wild:?}, harvests {planted:?}, campfire {fire:?}, tick {}",
         game.tick()
     );
 }
