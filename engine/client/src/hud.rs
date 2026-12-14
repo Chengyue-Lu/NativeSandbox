@@ -3547,6 +3547,8 @@ impl Canvas {
             engine_core::content::LARGE_KILN_CORE
         } else if engine_core::kitchen::is_kitchen(state) {
             engine_core::content::KITCHEN_TABLE
+        } else if let Some((fixture, _)) = engine_core::kitchen::Fixture::decode(state) {
+            fixture.state(engine_core::HorizontalFacing::North)
         } else if engine_core::content::is_brick_mold(state) {
             engine_core::content::BRICK_MOLD
         } else if engine_core::oven::facing(state).is_some() {
