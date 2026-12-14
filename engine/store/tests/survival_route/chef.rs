@@ -441,6 +441,54 @@ pub(super) fn cook_order(
 }
 
 #[test]
+fn a_trial_is_counted_and_unlocks_daily_cooking_without_a_perfect_record() {
+    let mut game = camp();
+    let (table, _) = kitchen(&mut game);
+    let recipe = Recipe::SushiPlatter;
+    for technique in [kitchen::Technique::Cutting, kitchen::Technique::Assembly] {
+        train(&mut game, table, technique);
+    }
+    let restock = |game: &mut Game| {
+        for item in [Item::CookedRice, Item::BoiledEgg, Item::LightRiceVinegar] {
+            if count(game, item) == 0 {
+                give(game, item, 1);
+            }
+        }
+        supply_order(game, table, recipe);
+    };
+    restock(&mut game);
+    operation(
+        &mut game,
+        table,
+        Cook::Begin {
+            recipe,
+            mode: Mode::Daily,
+            use_prepared: false,
+            sub_tick_ms: 0,
+        },
+        "先试制并完成这道菜",
+    );
+    for mode in [Mode::Trial, Mode::Daily] {
+        cook_order(&mut game, table, recipe, mode, [0, 20, 80, 0]);
+        let serving = game
+            .survival()
+            .unwrap()
+            .chef_room(table)
+            .unwrap()
+            .served()
+            .unwrap();
+        assert_eq!(serving.kitchen_quality(), Some(Quality::Good));
+        operation(&mut game, table, Cook::Collect, "");
+        let record = game.survival().unwrap().chef_progress().dish(recipe);
+        assert_eq!(record.cooked, if mode == Mode::Trial { 1 } else { 2 });
+        assert!(!record.first_perfect);
+        if mode == Mode::Trial {
+            restock(&mut game);
+        }
+    }
+}
+
+#[test]
 fn three_representative_recipes_use_one_kitchen_and_store_actual_challenge_results() {
     let mut game = camp();
     let (at, board) = kitchen(&mut game);
