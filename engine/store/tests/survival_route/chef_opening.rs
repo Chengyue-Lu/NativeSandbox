@@ -8,6 +8,9 @@ use engine_store::WorldStore;
 
 use super::{Scratch, action, advance, count, mount_cooking_rack, slot};
 
+#[path = "chef_husbandry.rs"]
+mod husbandry;
+
 // Camera positioning only replaces walking between sites. Inventory, terrain and
 // progression are produced by the same actions used in the survival client.
 fn nearby(game: &Game, center: BlockPosition) -> Vec<(BlockPosition, BlockState)> {
@@ -172,6 +175,12 @@ fn craft(game: &mut Game, station: CraftingStation, item: Item) {
         "Workbench order started",
     );
     advance(game, rule.ticks.unwrap_or(500) + 20);
+    assert!(
+        game.survival().unwrap().is_alive(),
+        "died while crafting {item:?} at {:?}, tick {}",
+        game.player().feet,
+        game.tick()
+    );
     if let Some(at) = station.bench_position() {
         assert!(aim(game, at, false));
     }
@@ -438,8 +447,7 @@ fn roast_catch(
     panic!("fish did not finish roasting on the self-built cooking rack");
 }
 
-#[test]
-fn natural_opening_reaches_kitchen_harvest_and_first_roasted_fish() {
+fn open_naturally() -> Game {
     let mut game = Game::stone_age_world(1122);
     let start = BlockPosition(game.player().feet.map(|axis| axis.floor() as i32));
     eprintln!("new natural camp at {start:?}");
@@ -610,14 +618,23 @@ fn natural_opening_reaches_kitchen_harvest_and_first_roasted_fish() {
     assert!(progress.first_fish.is_some());
     assert_eq!(progress.first_hot_meal, Some(fire));
 
-    if let Some(path) = std::env::var_os("CHEF_NATURAL_WORLD") {
-        WorldStore::open(std::path::Path::new(&path))
-            .unwrap()
-            .save(&game)
-            .unwrap();
-    }
     eprintln!(
         "live workbench {start:?}, wild spring onion {wild:?}, harvests {planted:?}, campfire {fire:?}, tick {}",
         game.tick()
     );
+    game
+}
+
+fn preserve_evidence(game: &Game, variable: &str) {
+    if let Some(path) = std::env::var_os(variable) {
+        WorldStore::open(std::path::Path::new(&path))
+            .unwrap()
+            .save(game)
+            .unwrap();
+    }
+}
+
+#[test]
+fn natural_opening_reaches_kitchen_harvest_and_first_roasted_fish() {
+    preserve_evidence(&open_naturally(), "CHEF_NATURAL_WORLD");
 }

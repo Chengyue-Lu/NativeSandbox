@@ -1464,13 +1464,12 @@ fn press_recipes(filtered: bool) -> &'static [&'static ShapelessRecipe] {
 fn units_per_input(output: Item, input: Item) -> u16 {
     press_recipes(true)
         .iter()
-        .find(|recipe| recipe.output.item == output)
-        .and_then(|recipe| {
-            recipe
-                .ingredients
-                .iter()
-                .find(|ingredient| ingredient.matches(input))
-        })
+        .copied()
+        .chain(T0_SHAPELESS)
+        .chain(KITCHEN_RECIPES)
+        .filter(|recipe| recipe.output.item == output)
+        .flat_map(|recipe| recipe.ingredients)
+        .find(|ingredient| ingredient.matches(input))
         .map_or(1, |ingredient| ingredient.count())
 }
 
@@ -3994,6 +3993,44 @@ mod tests {
         assert!(!station.has_grid_slot(3));
         craft.grid[3] = Some(Stack::seeds(first, 1));
         assert!(craft.result(station).is_none());
+    }
+
+    #[test]
+    fn counted_grid_recipes_consume_the_full_amount_shown_in_the_guide() {
+        let station = CraftingStation::AdvancedTable(BlockPosition([0, 1, 0]));
+        let entries = guide_entries(true);
+        for recipe in T0_SHAPELESS.iter().filter(|recipe| {
+            recipe
+                .ingredients
+                .iter()
+                .any(|ingredient| ingredient.count() > 1)
+        }) {
+            let item = recipe.output.item;
+            let entry = entries
+                .iter()
+                .find(|entry| entry.gets(item) && entry.transfer_for(station).is_some())
+                .unwrap();
+            let grid = entry.grid.unwrap();
+            let mut book = CraftingInventory::default();
+            book.begin_stone_age();
+            book.grid = grid.cells.map(|cell| cell.map(Ingredient::sample));
+            assert_eq!(book.result(station), Some(recipe.output), "{item:?}");
+            assert_eq!(book.bench_preview(station).unwrap().0, 1, "{item:?}");
+
+            let mut order = BenchWork::submit_at(station, &mut book, true).unwrap();
+            for _ in 0..order.duration() {
+                order.tick();
+            }
+            assert_eq!(order.output, Some(recipe.output), "{item:?}");
+            for (index, cell) in grid.cells.into_iter().enumerate() {
+                if cell.is_some_and(|ingredient| ingredient.count() > 1) {
+                    assert!(
+                        order.grid()[index].is_none(),
+                        "{item:?} left a counted ingredient"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
