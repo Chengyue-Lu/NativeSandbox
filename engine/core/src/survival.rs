@@ -10284,6 +10284,10 @@ impl Survival {
         self.drops.last_mut().expect("drop was just inserted")
     }
 
+    pub(crate) fn reset_review_fall(&mut self) {
+        self.vitals.stop_fall();
+    }
+
     pub(crate) fn after_motion(
         &mut self,
         before_y: f32,

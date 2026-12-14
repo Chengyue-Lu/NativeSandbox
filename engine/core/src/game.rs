@@ -982,11 +982,10 @@ impl Game {
             .stream
             .as_mut()
             .ok_or("Review camera needs a streamed world")?;
-        let seed = self
+        let survival = self
             .survival
-            .as_ref()
-            .ok_or("Review camera needs a survival world")?
-            .seed();
+            .as_mut()
+            .ok_or("Review camera needs a survival world")?;
         let player = Player {
             feet,
             yaw,
@@ -1004,10 +1003,17 @@ impl Game {
         {
             return Err("Review camera is outside the world");
         }
-        stream.load_sections(&mut self.world, seed, stream_center(player), 1, usize::MAX);
+        stream.load_sections(
+            &mut self.world,
+            survival.seed(),
+            stream_center(player),
+            1,
+            usize::MAX,
+        );
         if player.collides(&self.world) {
             return Err("Review camera is inside terrain");
         }
+        survival.reset_review_fall();
         self.player = player;
         Ok(())
     }
@@ -1999,6 +2005,24 @@ mod tests {
             restored.world().section(page).unwrap().states(),
             expected.states()
         );
+    }
+
+    #[test]
+    fn review_pose_cancels_fall_from_the_previous_camera_position() {
+        let mut game = Game::stone_age_world(1122);
+        let ground = game.player().feet;
+        let mut airborne = ground;
+        airborne[1] += 14.0;
+        game.review_pose(airborne, 0.0, 0.0).unwrap();
+        for _ in 0..5 {
+            game.step(Motion::default(), &[]);
+        }
+        assert!(game.player().feet[1] < airborne[1]);
+
+        let health = game.survival().unwrap().health();
+        game.review_pose(ground, 0.0, 0.0).unwrap();
+        game.step(Motion::default(), &[]);
+        assert_eq!(game.survival().unwrap().health(), health);
     }
 
     #[test]
