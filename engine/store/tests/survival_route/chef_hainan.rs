@@ -1,7 +1,8 @@
 use super::super::super::super::{Scratch, action, advance, chef, count, slot};
 use super::super::super::{collect_materials, collect_seed, hand_water, plant, seed_slot};
 use super::super::{
-    animal, build_pen, butcher, empty_hand, find_pen, make_wood_stock, tame_in_pen, use_item,
+    animal, build_pen, butcher, empty_hand, find_pen, make_wood_stock, raw_log, tame_in_pen,
+    use_item,
 };
 use super::{
     NaturalKitchen, aim, collect, collect_nearby_drop, craft, face_kiln, get_material, ignite_kiln,
@@ -253,11 +254,21 @@ fn wait_at(
     description: &str,
     ready: impl Fn(&Game) -> bool,
 ) {
-    for _ in 0..250 {
+    wait_until(game, description, 250, ready, |g| keep_alive(g, river));
+}
+
+fn wait_until(
+    game: &mut Game,
+    description: &str,
+    steps: u32,
+    ready: impl Fn(&Game) -> bool,
+    mut provision: impl FnMut(&mut Game),
+) {
+    for _ in 0..steps {
         if ready(game) {
             return;
         }
-        keep_alive(game, river);
+        provision(game);
         advance(game, 100);
     }
     assert!(
@@ -456,7 +467,7 @@ fn make_second_stove(
     board
 }
 
-fn collect_chicken(game: &mut Game, basic: BlockPosition, birds: &[u64]) {
+fn collect_chicken(game: &mut Game, basic: BlockPosition, birds: &[u64]) -> BlockPosition {
     let land = nearby(game, basic);
     collect_materials(game, &land, 6, 1, 3);
     while count(game, Item::GrassCord) < 3 {
@@ -491,6 +502,7 @@ fn collect_chicken(game: &mut Game, basic: BlockPosition, birds: &[u64]) {
         "raised and prepared two natural chickens in {gate:?}, tick {}",
         game.tick()
     );
+    gate
 }
 
 fn harvest_produce(
@@ -559,63 +571,6 @@ fn prepare_cups(game: &mut Game, basic: BlockPosition) {
         assert!(aim(game, basic, false));
         craft(game, CraftingStation::Table(basic), Item::Cup);
     }
-}
-
-fn raw_log(game: &mut Game, land: &[(BlockPosition, BlockState)]) -> Item {
-    let held_log = |game: &Game| {
-        game.survival()
-            .unwrap()
-            .inventory()
-            .slots()
-            .iter()
-            .flatten()
-            .find(|s| s.item.is_raw_log())
-            .map(|s| s.item)
-    };
-    if let Some(log) = held_log(game) {
-        return log;
-    }
-    for _ in 0..3 {
-        let tree = mine(
-            game,
-            land,
-            |s| content::log_item(s).is_some_and(Item::is_raw_log),
-            Some(Item::StoneAxe),
-        );
-        collect(game, tree, |item| item.item.is_raw_log());
-        if let Some(log) = held_log(game) {
-            return log;
-        }
-        let next = game
-            .survival()
-            .unwrap()
-            .drops()
-            .iter()
-            .filter(|drop| drop.stack.item.is_raw_log())
-            .min_by_key(|drop| {
-                (0..3)
-                    .map(|i| drop.position.0[i].abs_diff(tree.0[i]))
-                    .sum::<u32>()
-            })
-            .map(|drop| (drop.position, drop.stack.item));
-        if let Some((at, log)) = next {
-            collect_nearby_drop(game, at, log, 0);
-            if let Some(log) = held_log(game) {
-                return log;
-            }
-        }
-    }
-    panic!(
-        "natural wood drops were not picked up, {} occupied slots at tick {}",
-        game.survival()
-            .unwrap()
-            .inventory()
-            .slots()
-            .iter()
-            .flatten()
-            .count(),
-        game.tick()
-    )
 }
 
 fn heat_camp_pot(
@@ -777,7 +732,7 @@ fn plate_hainan(
     chef::operation(game, *table, Cook::Collect, "");
 }
 
-fn reach_hainan() -> NaturalKitchen {
+fn reach_hainan() -> (NaturalKitchen, BlockPosition) {
     let mut world = reach_connected_kitchen();
     store_spares(&mut world);
     let (planted, river) = seasonings_and_rice(&mut world.game, world.basic);
@@ -787,7 +742,7 @@ fn reach_hainan() -> NaturalKitchen {
     harvest_produce(&mut world.game, planted, &river);
     prepare_salt_and_water(&mut world, &river);
     reserve_serving_materials(&mut world);
-    collect_chicken(&mut world.game, world.basic, &birds);
+    let gate = collect_chicken(&mut world.game, world.basic, &birds);
     plate_hainan(&mut world, board, &river);
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
@@ -806,10 +761,10 @@ fn reach_hainan() -> NaturalKitchen {
         game.tick()
     );
     world.game = game;
-    world
+    (world, gate)
 }
 
 #[test]
 fn natural_hainan_plates_from_its_own_world_and_kitchen() {
-    preserve_evidence(&reach_hainan().game, "CHEF_HAINAN_WORLD");
+    preserve_evidence(&reach_hainan().0.game, "CHEF_HAINAN_WORLD");
 }

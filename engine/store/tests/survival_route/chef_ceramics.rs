@@ -54,7 +54,7 @@ fn get_material(
     );
 }
 
-fn collect_nearby_drop(game: &mut Game, at: BlockPosition, item: Item, previous: u16) {
+pub(super) fn collect_nearby_drop(game: &mut Game, at: BlockPosition, item: Item, previous: u16) {
     // The loose clay can settle against a riverbed step. Approach from its clear side.
     for _ in 0..3 {
         let drop = game

@@ -76,6 +76,63 @@ fn place(game: &mut Game, at: BlockPosition, item: Item) {
     }
 }
 
+fn raw_log(game: &mut Game, land: &[(BlockPosition, BlockState)]) -> Item {
+    let held_log = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .inventory()
+            .slots()
+            .iter()
+            .flatten()
+            .find(|s| s.item.is_raw_log())
+            .map(|s| s.item)
+    };
+    if let Some(log) = held_log(game) {
+        return log;
+    }
+    for _ in 0..3 {
+        let tree = mine(
+            game,
+            land,
+            |s| content::log_item(s).is_some_and(Item::is_raw_log),
+            Some(Item::StoneAxe),
+        );
+        collect(game, tree, |item| item.item.is_raw_log());
+        if let Some(log) = held_log(game) {
+            return log;
+        }
+        let next = game
+            .survival()
+            .unwrap()
+            .drops()
+            .iter()
+            .filter(|drop| drop.stack.item.is_raw_log())
+            .min_by_key(|drop| {
+                (0..3)
+                    .map(|i| drop.position.0[i].abs_diff(tree.0[i]))
+                    .sum::<u32>()
+            })
+            .map(|drop| (drop.position, drop.stack.item));
+        if let Some((at, log)) = next {
+            ceramics::collect_nearby_drop(game, at, log, 0);
+            if let Some(log) = held_log(game) {
+                return log;
+            }
+        }
+    }
+    panic!(
+        "natural wood drops were not picked up, {} occupied slots at tick {}",
+        game.survival()
+            .unwrap()
+            .inventory()
+            .slots()
+            .iter()
+            .flatten()
+            .count(),
+        game.tick()
+    )
+}
+
 fn make_wood_stock(
     game: &mut Game,
     natural: &[(BlockPosition, BlockState)],
@@ -85,33 +142,7 @@ fn make_wood_stock(
     let pocket = CraftingStation::Player;
     while count(game, Item::Lumber) < lumber || count(game, Item::Stick) < sticks {
         if count(game, Item::Stick) >= sticks || count(game, Item::Lumber) == 0 {
-            if !game
-                .survival()
-                .unwrap()
-                .inventory()
-                .slots()
-                .iter()
-                .flatten()
-                .any(|stack| stack.item.is_raw_log())
-            {
-                let at = mine(
-                    game,
-                    natural,
-                    |s| content::log_item(s).is_some_and(Item::is_raw_log),
-                    Some(Item::StoneAxe),
-                );
-                collect(game, at, |stack| stack.item.is_raw_log());
-            }
-            let log = game
-                .survival()
-                .unwrap()
-                .inventory()
-                .slots()
-                .iter()
-                .flatten()
-                .find(|stack| stack.item.is_raw_log())
-                .expect("harvested trunk")
-                .item;
+            let log = raw_log(game, natural);
             craft(game, pocket, log.peeled_log().unwrap());
             craft(game, pocket, Item::Lumber);
         } else {

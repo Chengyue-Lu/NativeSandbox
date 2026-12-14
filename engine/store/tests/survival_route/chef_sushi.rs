@@ -812,9 +812,12 @@ fn brew_vinegar(
     );
 }
 
+#[path = "chef_sushi_serving.rs"]
+mod serving;
+
 #[test]
-fn natural_sushi_route_prepares_fine_flour_and_brews_rice_vinegar() {
-    let mut world = reach_hainan();
+fn natural_sushi_route_prepares_fine_flour_and_serves_sushi() {
+    let (mut world, gate) = reach_hainan();
     let river = nearby(&world.game, BlockPosition([12, 21, 18]));
     let pantry = store_finished_hainan_goods(&mut world);
     let desk = prepare_research_and_cookbook(&mut world, &river);
@@ -827,4 +830,18 @@ fn natural_sushi_route_prepares_fine_flour_and_brews_rice_vinegar() {
     let reopened = store.load().unwrap().unwrap();
     assert_eq!(count(&reopened, Item::LightRiceVinegar), 4);
     super::preserve_evidence(&reopened, "CHEF_SUSHI_VINEGAR_WORLD");
+    world.game = reopened;
+    serving::complete_sushi(&mut world, gate, &river);
+    store.save(&world.game).unwrap();
+    let reopened = store.load().unwrap().unwrap();
+    assert_eq!(count(&reopened, Item::SushiPlatter), 1);
+    assert!(
+        reopened
+            .survival()
+            .unwrap()
+            .chef_progress()
+            .dish(kitchen::Recipe::SushiPlatter)
+            .first_perfect
+    );
+    super::preserve_evidence(&reopened, "CHEF_SUSHI_WORLD");
 }

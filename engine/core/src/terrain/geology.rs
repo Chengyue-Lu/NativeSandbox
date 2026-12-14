@@ -1245,6 +1245,10 @@ fn kitchen_herb_at(biome: SurfaceBiome, roll: u64) -> Option<BlockState> {
         SurfaceBiome::Woodland | SurfaceBiome::Riverside if roll.is_multiple_of(151) => {
             Herb::StarAnise
         }
+        // Open meadows provide a source when shaped riverbanks have no dry crop patches.
+        SurfaceBiome::Meadow | SurfaceBiome::Riverside if roll.is_multiple_of(127) => {
+            Herb::Cucumber
+        }
         _ => return None,
     };
     Some(herb.blocks()[0])
