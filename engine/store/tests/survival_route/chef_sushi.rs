@@ -292,7 +292,7 @@ fn power_the_flour_mill(
     world: &mut NaturalKitchen,
     desk: BlockPosition,
     river: &[(BlockPosition, BlockState)],
-) -> BlockPosition {
+) -> (BlockPosition, BlockPosition) {
     let NaturalKitchen {
         game,
         basic,
@@ -460,7 +460,7 @@ fn power_the_flour_mill(
         "natural study and wheel {wheel:?} powered the sieve-milled fine flour at {mill:?}, tick {}",
         game.tick()
     );
-    mill
+    (mill, wheat_ground)
 }
 
 fn start_preparation(game: &mut Game, at: BlockPosition, recipe: PrepRecipe) {
@@ -815,13 +815,12 @@ fn brew_vinegar(
 #[path = "chef_sushi_serving.rs"]
 mod serving;
 
-#[test]
-fn natural_sushi_route_prepares_fine_flour_and_serves_sushi() {
+fn reach_sushi() -> (NaturalKitchen, BlockPosition, BlockPosition) {
     let (mut world, gate) = reach_hainan();
     let river = nearby(&world.game, BlockPosition([12, 21, 18]));
     let pantry = store_finished_hainan_goods(&mut world);
     let desk = prepare_research_and_cookbook(&mut world, &river);
-    power_the_flour_mill(&mut world, desk, &river);
+    let (mill, wheat_ground) = power_the_flour_mill(&mut world, desk, &river);
     super::preserve_evidence(&world.game, "CHEF_SUSHI_MILL_WORLD");
     brew_vinegar(&mut world, pantry, &river);
     let file = crate::Scratch::new();
@@ -843,5 +842,35 @@ fn natural_sushi_route_prepares_fine_flour_and_serves_sushi() {
             .dish(kitchen::Recipe::SushiPlatter)
             .first_perfect
     );
-    super::preserve_evidence(&reopened, "CHEF_SUSHI_WORLD");
+    world.game = reopened;
+    (world, mill, wheat_ground)
+}
+
+#[test]
+fn natural_sushi_route_prepares_fine_flour_and_serves_sushi() {
+    let (world, _, _) = reach_sushi();
+    super::preserve_evidence(&world.game, "CHEF_SUSHI_WORLD");
+}
+
+#[test]
+fn natural_burger_prepares_bread_and_beef_in_its_own_kitchen() {
+    let (mut world, mill, wheat_ground) = reach_sushi();
+    let river = nearby(&world.game, BlockPosition([12, 21, 18]));
+    serving::burger::complete_burger(&mut world, mill, wheat_ground, &river);
+    let file = crate::Scratch::new();
+    let mut store = engine_store::WorldStore::open(&file.0).unwrap();
+    store.save(&world.game).unwrap();
+    let game = store.load().unwrap().unwrap();
+    assert_eq!(count(&game, Item::Burger), 1);
+    let book = game.survival().unwrap().chef_progress();
+    for dish in [
+        kitchen::Recipe::HainanChickenRice,
+        kitchen::Recipe::SushiPlatter,
+        kitchen::Recipe::Burger,
+    ] {
+        let record = book.dish(dish);
+        assert_eq!(record.cooked, 1, "{dish:?}");
+        assert!(record.first_perfect, "{dish:?}");
+    }
+    super::preserve_evidence(&game, "CHEF_BURGER_WORLD");
 }

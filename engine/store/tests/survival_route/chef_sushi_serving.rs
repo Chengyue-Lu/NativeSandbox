@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "chef_burger.rs"]
+pub(super) mod burger;
+
 fn wait_for_sushi(
     game: &mut Game,
     river: &[(BlockPosition, BlockState)],

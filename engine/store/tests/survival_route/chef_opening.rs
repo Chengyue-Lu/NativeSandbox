@@ -121,7 +121,11 @@ fn mine(
         }
         assert!(
             game.survival().unwrap().is_alive(),
-            "died while gathering at {at:?}"
+            "died while gathering at {at:?}, tick {}, damage {:?}, feet {:?}, outcomes {:?}",
+            game.tick(),
+            outcome.damage,
+            game.player().feet,
+            outcome.outcomes,
         );
         last_attempt = Some((at, original, outcome.outcomes));
     }
@@ -172,6 +176,22 @@ fn craft_matching(
         .into_iter()
         .find(|entry| entry.gets(item) && entry.transfer_for(station).is_some() && matches(entry))
         .unwrap_or_else(|| panic!("missing {item:?} recipe at {station:?}"));
+    let aim_for_result = |game: &mut Game| {
+        let Some(at) = station.bench_position() else {
+            return true;
+        };
+        if matches!(station, CraftingStation::Kitchen(_)) {
+            return look_at(game, at, |g| {
+                g.aim()
+                    .and_then(|hit| engine_core::kitchen::Kitchen::station(g.world(), hit))
+                    == Some(station)
+            });
+        }
+        aim(game, at, false)
+    };
+    if matches!(station, CraftingStation::Kitchen(_)) {
+        assert!(aim_for_result(game));
+    }
     let command = |action| SurvivalAction::Inventory { station, action };
     let fill = command(SlotAction::FillRecipe(rule.transfer_for(station).unwrap()));
     assert_eq!(
@@ -193,9 +213,7 @@ fn craft_matching(
         game.player().feet,
         game.tick()
     );
-    if let Some(at) = station.bench_position() {
-        assert!(aim(game, at, false));
-    }
+    assert!(aim_for_result(game));
     let result = command(SlotAction::Quick(InventorySlot::Result));
     assert_eq!(
         game.step(Motion::default(), &[Action::Survival(result)])

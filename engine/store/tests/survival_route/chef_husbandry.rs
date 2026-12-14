@@ -265,10 +265,20 @@ fn tame_in_pen(game: &mut Game, id: u64, gate: BlockPosition, feed: Item) {
         cx >= x - 0.02 && cx < x + 2.0 && (cy - y).abs() < 1.0 && cz >= z + 1.0 && cz < z + 4.0
     };
     if !inside(animal(game, id), game.tick()) {
-        game.review_pose([x + 0.5, y, z - 1.45], 0.0, 0.0).unwrap();
+        let outside = [
+            [0.5, -1.45],
+            [0.5, -0.7],
+            [0.5, -2.5],
+            [-0.35, -1.45],
+            [1.35, -1.45],
+        ]
+        .into_iter()
+        .map(|[dx, dz]| [x + dx, y, z + dz])
+        .find(|&feet| game.review_pose(feet, 0.0, 0.0).is_ok())
+        .expect("an accessible approach outside the gate");
         for _ in 0..18 {
             let feet = animal(game, id).pose(game.tick(), 0.0).feet;
-            if (feet[0] - x - 0.5).hypot(feet[2] - z + 1.45) < 2.0 {
+            if (feet[0] - outside[0]).hypot(feet[2] - outside[2]) < 2.0 {
                 break;
             }
             advance(game, 20);

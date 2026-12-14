@@ -305,26 +305,8 @@ fn load_charcoal_pit_with(
     let below = pit.checked_offset([0, -1, 0]).unwrap();
     let previous = count(game, Item::Charcoal);
 
-    let mut stock = game
-        .survival()
-        .unwrap()
-        .inventory()
-        .slots()
-        .iter()
-        .flatten()
-        .filter(|stack| stack.item.is_raw_log())
-        .map(|stack| stack.count)
-        .sum::<u16>();
-    while stock < 4 {
-        let tree = mine(
-            game,
-            timber,
-            |s| content::log_item(s).is_some_and(Item::is_raw_log),
-            Some(Item::StoneAxe),
-        );
-        collect(game, tree, |stack| stack.item.is_raw_log());
-        let next = game
-            .survival()
+    let raw_logs = |game: &Game| {
+        game.survival()
             .unwrap()
             .inventory()
             .slots()
@@ -332,10 +314,44 @@ fn load_charcoal_pit_with(
             .flatten()
             .filter(|stack| stack.item.is_raw_log())
             .map(|stack| stack.count)
-            .sum();
-        assert!(next > stock);
-        stock = next;
+            .sum::<u16>()
+    };
+    let mut stock = raw_logs(game);
+    for _ in 0..8 {
+        if stock >= 4 {
+            break;
+        }
+        let tree = mine(
+            game,
+            timber,
+            |s| content::log_item(s).is_some_and(Item::is_raw_log),
+            Some(Item::StoneAxe),
+        );
+        collect(game, tree, |stack| stack.item.is_raw_log());
+        if raw_logs(game) == stock {
+            let drop = game
+                .survival()
+                .unwrap()
+                .drops()
+                .iter()
+                .filter(|drop| drop.stack.item.is_raw_log())
+                .min_by_key(|drop| {
+                    drop.position
+                        .0
+                        .into_iter()
+                        .zip(tree.0)
+                        .map(|(p, q)| p.abs_diff(q))
+                        .sum::<u32>()
+                })
+                .copied();
+            if let Some(drop) = drop {
+                let previous = count(game, drop.stack.item);
+                collect_nearby_drop(game, drop.position, drop.stack.item, previous);
+            }
+        }
+        stock = raw_logs(game);
     }
+    assert!(stock >= 4, "could not gather four logs for {pit:?}");
     for index in 0..4 {
         assert!(aim(game, if index == 0 { below } else { pit }, index == 0));
         let selected = game
