@@ -1113,11 +1113,11 @@ impl Service {
         self.displays.push((at, stack));
     }
 
-    pub(crate) fn surface_items(&self) -> impl Iterator<Item = (BlockPosition, Item)> + '_ {
+    pub(crate) fn surfaces(&self) -> impl Iterator<Item = (BlockPosition, Stack)> + '_ {
         self.mounts
             .iter()
-            .map(|&(at, mount)| (at, mount.item()))
-            .chain(self.displays.iter().map(|&(at, stack)| (at, stack.item)))
+            .map(|&(at, mount)| (at, Stack::new(mount.item(), 1)))
+            .chain(self.displays())
     }
 
     pub(crate) fn mount(&self, at: BlockPosition) -> Option<super::GrillMount> {

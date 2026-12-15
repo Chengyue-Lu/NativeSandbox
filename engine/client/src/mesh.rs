@@ -172,7 +172,7 @@ struct Job {
     cooking_pots: BTreeMap<BlockPosition, engine_core::CampPotDisplay>,
     formed_parts: BTreeMap<[u32; 3], engine_core::FormedPart>,
     drying_contents: BTreeMap<BlockPosition, content::Item>,
-    kitchen_surface_items: BTreeMap<BlockPosition, content::Item>,
+    kitchen_surface_items: BTreeMap<BlockPosition, content::Stack>,
     trough_contents: BTreeMap<BlockPosition, TroughContents>,
     mounted_items: Arc<MountedItemMeshes>,
 }
@@ -1146,7 +1146,7 @@ impl MeshWorker {
                     .collect(),
                 kitchen_surface_items: survival
                     .into_iter()
-                    .flat_map(Survival::kitchen_surface_items)
+                    .flat_map(|mode| mode.kitchen_surfaces())
                     .filter(|(position, _)| position.split().0 == section)
                     .collect(),
                 trough_contents: survival
@@ -2375,15 +2375,19 @@ fn add_special_geometry(
                                 [0.0; 3],
                                 [1.0, kind.height(), 1.0],
                             );
-                            if let Some(&item) = job.kitchen_surface_items.get(&position) {
-                                let floor = mesh_bounds(&model)[1][1];
-                                model.extend(job.mounted_items.get(item).iter().map(|vertex| {
-                                    let [x, y, z] = vertex.position;
-                                    Vertex {
-                                        position: [x + 0.075, y - 1.5 / 16.0 + floor, z],
-                                        ..*vertex
-                                    }
-                                }));
+                            if let Some(&stack) = job.kitchen_surface_items.get(&position) {
+                                let top = mesh_bounds(&model)[1][1];
+                                if !kitchen_surface::append(&mut model, stack, layer, top) {
+                                    model.extend(job.mounted_items.get(stack.item).iter().map(
+                                        |vertex| {
+                                            let [x, y, z] = vertex.position;
+                                            Vertex {
+                                                position: [x + 0.075, y - 1.5 / 16.0 + top, z],
+                                                ..*vertex
+                                            }
+                                        },
+                                    ));
+                                }
                             }
                             vertices.extend(model.into_iter().map(|mut vertex| {
                                 let [x, y, z] = vertex.position;
@@ -3212,11 +3216,18 @@ fn drop_instance(drop: &GroundDrop, fraction: f32) -> Option<EntityInstance> {
     }
 }
 
+#[path = "kitchen_surface.rs"]
+mod kitchen_surface;
+
 pub(crate) fn dining_display(
     at: BlockPosition,
     dish: content::Stack,
     point_light: u32,
 ) -> Option<EntityInstance> {
+    // The chunk already holds a real serving. Legacy sprite fallback is exclusive.
+    if kitchen_surface::has_model(dish.item) {
+        return None;
+    }
     let tile = crate::materials::stack_sprite(dish)?;
     let [x, y, z] = at.0.map(|coordinate| coordinate as f32);
     Some(EntityInstance {

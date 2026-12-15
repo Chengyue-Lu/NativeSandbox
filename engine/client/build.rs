@@ -248,6 +248,7 @@ struct Binding {
     icon: Option<Asset>,
     seed_icon: Option<Asset>,
     meal_surface: Option<Asset>,
+    kitchen_model: Option<Asset>,
     world_model: Option<Asset>,
     world_texture: Option<Asset>,
     world_end_texture: Option<Asset>,
@@ -398,6 +399,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
         .collect();
     let mut icons = Vec::new();
     let mut seed_icons = Vec::new();
+    let mut kitchen_models = Vec::new();
     let mut meal_surfaces = Vec::new();
     let mut models = Vec::new();
     let mut textures = Vec::new();
@@ -429,6 +431,23 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                     Ok((item, bytes))
                 });
             record(id, "icon", checked, &mut icons, &mut valid, &mut errors);
+        }
+        if let Some(model) = &binding.kitchen_model {
+            let checked = item
+                .filter(|&item| {
+                    matches!(item, Item::KitchenSkewers | Item::KitchenFryingPan)
+                        || engine_core::kitchen::Recipe::for_product(item).is_some()
+                })
+                .ok_or_else(|| "expected a dish or grill attachment".to_owned())
+                .and_then(|item| Ok((item, model_bytes(asset_bytes(root, model)?)?)));
+            record(
+                id,
+                "kitchen_model",
+                checked,
+                &mut kitchen_models,
+                &mut valid,
+                &mut errors,
+            );
         }
         if let Some(icon) = &binding.seed_icon {
             let checked = item
@@ -664,6 +683,17 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
     }
 
     let mut table = String::new();
+    table.push_str("pub(crate) const KITCHEN_MODELS: &[(Item, &[u8])] = &[\n");
+    for (i, (item, bytes)) in kitchen_models.into_iter().enumerate() {
+        let file = format!("kitchen-model-{i}.json");
+        fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
+        writeln!(
+            &mut table,
+            "    (Item::{item:?}, include_bytes!({file:?})),"
+        )
+        .unwrap();
+    }
+    table.push_str("];\n");
     for (constant, size) in [("ICONS", 1024), ("LARGE_ICONS", 4096)] {
         writeln!(
             &mut table,

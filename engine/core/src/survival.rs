@@ -4381,7 +4381,11 @@ impl Survival {
     }
 
     pub fn kitchen_surface_items(&self) -> impl Iterator<Item = (BlockPosition, Item)> + '_ {
-        self.chef.surface_items()
+        self.kitchen_surfaces().map(|(at, stack)| (at, stack.item))
+    }
+
+    pub fn kitchen_surfaces(&self) -> impl Iterator<Item = (BlockPosition, Stack)> + '_ {
+        self.chef.surfaces()
     }
 
     pub fn chef_staging_slots(

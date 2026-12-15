@@ -1425,6 +1425,30 @@ fn three_representative_recipes_use_one_kitchen_and_store_actual_challenge_resul
                 .is_some_and(|ms| ms <= recipe.definition().perfect_ms.unwrap())
         );
     }
+    if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
+        // Photograph the actual three servings without removing the originals
+        // from the subsequent challenge-interruption regression.
+        let mut scene = Game::restore(game.snapshot()).unwrap();
+        for (x, item) in [
+            (6, Item::HainanChickenRice),
+            (7, Item::SushiPlatter),
+            (8, Item::Burger),
+        ] {
+            let table = BlockPosition([x, 1, 11]);
+            place(&mut scene, table, Item::KitchenDiningTable);
+            aim_down(&mut scene, table);
+            let held = slot(&scene, item);
+            action(&mut scene, SurvivalAction::Load(held), "料理已摆上餐桌");
+        }
+        assert_eq!(scene.survival().unwrap().chef_displays().count(), 3);
+        scene.review_pose([7.5, 2.3, 14.1], 0.0, -0.55).unwrap();
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        WorldStore::open(&dir.join("served-table.sqlite3"))
+            .unwrap()
+            .save(&scene)
+            .unwrap();
+    }
     give(&mut game, Item::Beef, 1);
     make_patty(&mut game, BlockPosition([4, 2, 6]), board);
     bake_chef_bread(&mut game, at, units[2].0);
