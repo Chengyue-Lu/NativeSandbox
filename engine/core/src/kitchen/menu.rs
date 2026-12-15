@@ -151,6 +151,24 @@ pub struct Step {
     pub(crate) loads: &'static [Need],
 }
 
+impl Lane {
+    /// First ingredient at a free worksite. Independent lanes can start in any order.
+    pub fn accepts_first(&self) -> bool {
+        self.before == 0 && self.steps.first().is_some_and(|s| s.before == 0)
+    }
+    pub fn first_inputs(&self, definition: Definition) -> &'static [Item] {
+        let first = &self.steps[0];
+        if let Some(cut) = first.cut {
+            return cut.accepts;
+        }
+        first
+            .loads
+            .first()
+            .or_else(|| definition.needs.first())
+            .map_or(&[], |n| n.options)
+    }
+}
+
 const fn act(beat: Beat) -> Step {
     Step {
         beat,

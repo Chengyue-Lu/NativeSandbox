@@ -5313,6 +5313,7 @@ impl Survival {
             if matches!(
                 action,
                 crate::kitchen::Action::Begin { .. }
+                    | crate::kitchen::Action::PlaceIngredient { .. }
                     | crate::kitchen::Action::BeginBatch { .. }
                     | crate::kitchen::Action::ResumeBatch
                     | crate::kitchen::Action::Collect

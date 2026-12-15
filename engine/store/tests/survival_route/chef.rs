@@ -1030,7 +1030,7 @@ fn replication_requires_personal_perfect_and_keeps_its_clock_and_queue_across_re
     give(&mut game, Item::SushiPlatter, 1);
     supply_sushi(&mut game);
     operation(&mut game, table, begin(2), "自动制作需要本人该菜的完美成绩");
-    cook_order(&mut game, table, recipe, Mode::Trial, [0, 20, 80, 0]);
+    cook_order(&mut game, table, recipe, Mode::Daily, [0, 20, 80, 0]);
     operation(&mut game, table, Cook::Collect, "");
     operation(&mut game, table, begin(2), "自动制作需要本人该菜的完美成绩");
     supply_sushi(&mut game);
@@ -1168,7 +1168,7 @@ fn practice_counts_whole_manual_gold_groups_independently_of_learning() {
 }
 
 #[test]
-fn the_single_stove_chicken_rice_can_be_trialled_with_heat_qualification() {
+fn the_single_stove_chicken_rice_can_be_cooked_on_first_use_with_heat_qualification() {
     let mut game = camp();
     let (table, _) = kitchen(&mut game);
     let stove = table.checked_offset([0, 0, 1]).unwrap();
@@ -1201,18 +1201,17 @@ fn the_single_stove_chicken_rice_can_be_trialled_with_heat_qualification() {
     operation(
         &mut game,
         table,
-        begin(Mode::Trial),
+        begin(Mode::Daily),
         "请先完成菜谱所需技法练习",
     );
     train(&mut game, table, kitchen::Technique::Heat);
-    operation(&mut game, table, begin(Mode::Daily), "先试制并完成这道菜");
     operation(
         &mut game,
         table,
         begin(Mode::Challenge),
         "完美挑战需要双灶现做",
     );
-    operation(&mut game, table, begin(Mode::Trial), "开始料理");
+    operation(&mut game, table, begin(Mode::Daily), "开始料理");
     if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
         let output = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&output).unwrap();
@@ -1315,7 +1314,7 @@ fn the_single_stove_chicken_rice_can_be_trialled_with_heat_qualification() {
 }
 
 #[test]
-fn a_trial_is_counted_and_unlocks_daily_cooking_without_a_perfect_record() {
+fn first_service_and_subsequent_dishes_use_the_same_regular_workflow() {
     let mut game = camp();
     let (table, _) = kitchen(&mut game);
     let recipe = Recipe::SushiPlatter;
@@ -1331,18 +1330,8 @@ fn a_trial_is_counted_and_unlocks_daily_cooking_without_a_perfect_record() {
         supply_order(game, table, recipe);
     };
     restock(&mut game);
-    operation(
-        &mut game,
-        table,
-        Cook::Begin {
-            recipe,
-            mode: Mode::Daily,
-            use_prepared: false,
-            sub_tick_ms: 0,
-        },
-        "先试制并完成这道菜",
-    );
-    for mode in [Mode::Trial, Mode::Daily] {
+    for serving_no in 1..=2 {
+        let mode = Mode::Daily;
         cook_order(&mut game, table, recipe, mode, [0, 20, 80, 0]);
         let serving = game
             .survival()
@@ -1354,9 +1343,9 @@ fn a_trial_is_counted_and_unlocks_daily_cooking_without_a_perfect_record() {
         assert_eq!(serving.kitchen_quality(), Some(Quality::Good));
         operation(&mut game, table, Cook::Collect, "");
         let record = game.survival().unwrap().chef_progress().dish(recipe);
-        assert_eq!(record.cooked, if mode == Mode::Trial { 1 } else { 2 });
+        assert_eq!(record.cooked, serving_no);
         assert!(!record.first_perfect);
-        if mode == Mode::Trial {
+        if serving_no == 1 {
             restock(&mut game);
         }
     }
@@ -1441,7 +1430,12 @@ fn three_representative_recipes_use_one_kitchen_and_store_actual_challenge_resul
             action(&mut scene, SurvivalAction::Load(held), "料理已摆上餐桌");
         }
         assert_eq!(scene.survival().unwrap().chef_displays().count(), 3);
-        scene.review_pose([7.5, 2.3, 14.1], 0.0, -0.55).unwrap();
+        let mut camera = scene.snapshot();
+        camera.player.feet = [7.5, 2.3, 14.1];
+        camera.player.yaw = 0.0;
+        camera.player.pitch = -0.55;
+        camera.player.vertical_speed = 0.0;
+        let scene = Game::restore(camera).unwrap();
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
         WorldStore::open(&dir.join("served-table.sqlite3"))
@@ -1936,5 +1930,38 @@ fn ordinary_food_never_unlocks_whole_dish_automation() {
             sub_tick_ms: 0,
         },
         "自动制作需要本人该菜的完美成绩",
+    );
+}
+
+#[test]
+fn first_ingredient_starts_the_matching_worksite_but_staging_alone_does_not() {
+    let mut game = camp();
+    let (at, board) = kitchen(&mut game);
+    let recipe = Recipe::MeatWrap;
+    supply_order(&mut game, at, recipe);
+    let put = |station| Cook::PlaceIngredient {
+        recipe,
+        use_prepared: false,
+        portions: 1,
+        station,
+    };
+    let contents = |g: &Game| g.survival().unwrap().chef_staging_slots(g.world(), at);
+    let before = contents(&game);
+    operation(&mut game, at, put(at), "先到食谱标出的起始工位放料");
+    assert_eq!(before, contents(&game));
+    if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
+        let output = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&output).unwrap();
+        WorldStore::open(&output.join("ready-to-cook.sqlite3"))
+            .unwrap()
+            .save(&game)
+            .unwrap();
+    }
+    operation(&mut game, at, put(board), "食材已放入工位");
+    let room = game.survival().unwrap().chef_room(at).unwrap();
+    assert_eq!(room.active_mode(), Some(Mode::Daily));
+    assert_eq!(
+        room.board(board).unwrap().piece.unwrap().item,
+        Item::RoastedMeat
     );
 }

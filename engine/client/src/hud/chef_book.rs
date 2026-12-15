@@ -179,7 +179,7 @@ pub(super) fn draw_recipe_leaf(
     if busy || served {
         panel.portions = 1;
     }
-    l.panel(c, l.rect(38., 83., 218., 463.), PAPER);
+    super::case::banner(l, c);
     icon(c, l.rect(52., 94., 23., 23.), Item::KitchenCookbook);
     caption(c, l.rect(81., 93., 155., 25.), "食谱", WARM, 1.24, false);
     for y in [124., 176., 376., 502.] {

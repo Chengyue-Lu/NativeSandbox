@@ -1635,6 +1635,8 @@ impl App {
                 self.video.controls,
                 &self.chef_filter,
                 self.chef_search,
+                self.cursor,
+                self.modifiers.shift_key(),
                 (!notice.is_empty()).then_some(notice),
             ));
         }
@@ -5358,7 +5360,7 @@ impl ApplicationHandler for App {
                     return;
                 };
                 let panel = self.chef_prep.unwrap();
-                match panel.click(loaded.renderer.size(), cursor) {
+                match panel.click(loaded.renderer.size(), cursor, &self.game) {
                     Some(PrepClick::Close) => {
                         self.chef_prep = None;
                         self.set_capture(true);

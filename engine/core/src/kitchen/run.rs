@@ -29,7 +29,6 @@ impl Quality {
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Daily,
-    Trial,
     Challenge,
     Replica,
 }

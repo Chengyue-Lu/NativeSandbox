@@ -84,6 +84,12 @@ pub enum Action {
         use_prepared: bool,
         portions: u8,
     },
+    PlaceIngredient {
+        recipe: Recipe,
+        use_prepared: bool,
+        portions: u8,
+        station: BlockPosition,
+    },
     Begin {
         recipe: Recipe,
         mode: Mode,
@@ -792,6 +798,7 @@ impl Room {
             batch.recipe,
             batch.mode,
             batch.use_prepared,
+            None,
             connection,
             progress,
             food,
@@ -829,6 +836,7 @@ impl Room {
         recipe: Recipe,
         mode: Mode,
         use_prepared: bool,
+        first_station: Option<BlockPosition>,
         connection: &Connection,
         progress: &Progress,
         food: &mut FoodBook,
@@ -864,13 +872,6 @@ impl Room {
         } else {
             None
         };
-        if recipe.definition().perfect_ms.is_some()
-            && mode == Mode::Daily
-            && progress.dish(recipe).cooked == 0
-        {
-            return Err("先试制并完成这道菜");
-        }
-
         let mut stock = self.stock.clone();
         let selected_bins: Vec<_> = staging
             .into_iter()
@@ -1029,17 +1030,9 @@ impl Room {
                     .ok_or("每座热工位需要一份原木或木炭")?;
             }
         }
-        self.stock = stock;
-        for (index, value) in selected_bins.into_iter().zip(storage) {
-            bins[index] = value;
-        }
+        // Resolve an ingredient click against the same order model used by subsequent moves.
         let working = mode == Mode::Challenge;
-        if working {
-            for stack in &mut tray {
-                *stack = food.relocate(*stack, Storage::Working);
-            }
-        }
-        self.active = Some(Order {
+        let mut order = Order {
             run,
             tray,
             returns,
@@ -1049,7 +1042,41 @@ impl Room {
             board: None,
             cut_pieces: Vec::new(),
             heat: Vec::new(),
-        });
+        };
+        if let Some(station) = first_station {
+            let (lane, _, site) = order
+                .run
+                .workstations()
+                .find(|&(i, at, _)| at == station && definition.lanes[i].accepts_first())
+                .ok_or("先到食谱标出的起始工位放料")?;
+            if site == Worksite::Board {
+                let (tray_slot, _) = order.next_cut(lane).ok_or("切配板缺少本步食材")?;
+                order.board = Some(CutCell {
+                    lane,
+                    tray_slot,
+                    style: None,
+                    ready: false,
+                });
+            } else if !definition.lanes[lane].steps[0].loads.is_empty() {
+                let (step, pieces) = order.loadable_pieces(lane).ok_or("缺少起锅食材")?;
+                order.heat.push(HeatAssignment {
+                    lane,
+                    step,
+                    pieces,
+                    started: false,
+                });
+            }
+        }
+        self.stock = stock;
+        for (index, value) in selected_bins.into_iter().zip(storage) {
+            bins[index] = value;
+        }
+        if working {
+            for stack in &mut order.tray {
+                *stack = food.relocate(*stack, Storage::Working);
+            }
+        }
+        self.active = Some(order);
         self.lesson = None;
         Ok(())
     }
@@ -1396,6 +1423,39 @@ impl Service {
                     inv, bins, staging, recipe, definition, portions,
                 ));
             }
+            Action::PlaceIngredient {
+                recipe,
+                use_prepared,
+                portions,
+                station,
+            } => {
+                if !(1..=16).contains(&portions) {
+                    return Err("每批可安排一至十六份");
+                }
+                if room.lesson.is_some() || room.queue.is_some() {
+                    return Err("请先完成当前操作");
+                }
+                room.begin(
+                    recipe,
+                    Mode::Daily,
+                    use_prepared,
+                    Some(station),
+                    connection,
+                    &progress,
+                    &mut inv.food,
+                    now,
+                    bins,
+                    staging,
+                    spice,
+                )?;
+                room.queue = (portions > 1).then_some(Queue {
+                    recipe,
+                    mode: Mode::Daily,
+                    use_prepared,
+                    remaining: portions - 1,
+                });
+                return Ok("食材已放入工位");
+            }
             Action::Begin {
                 recipe,
                 mode,
@@ -1406,6 +1466,7 @@ impl Service {
                     recipe,
                     mode,
                     use_prepared,
+                    None,
                     connection,
                     &progress,
                     &mut inv.food,
@@ -1428,12 +1489,13 @@ impl Service {
                     return Err("每批可安排一至十六份");
                 }
                 if !matches!(mode, Mode::Daily | Mode::Replica) {
-                    return Err("试制与挑战只做一份");
+                    return Err("完美挑战只做一份");
                 }
                 room.begin(
                     recipe,
                     mode,
                     use_prepared,
+                    None,
                     connection,
                     &progress,
                     &mut inv.food,
@@ -1759,7 +1821,7 @@ mod personal_times {
     fn faster_good_run_never_sets_the_automatic_clock() {
         let mut p = Progress::default();
         let recipe = Recipe::Burger;
-        p.record_served(recipe, Mode::Trial, Quality::Good, 1);
+        p.record_served(recipe, Mode::Daily, Quality::Good, 1);
         p.record_served(recipe, Mode::Challenge, Quality::Good, 40_000);
         assert_eq!(p.automation_ms(recipe), None);
         p.record_served(recipe, Mode::Challenge, Quality::Perfect, 48_000);

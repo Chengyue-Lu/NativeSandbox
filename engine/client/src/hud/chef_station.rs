@@ -1,11 +1,11 @@
 //! Shared status and action widgets for the work area of a kitchen device.
-use super::book::{caption, icon, site_name};
+use super::book::caption;
 use super::*;
-use kitchen::{Definition, Room, Worksite};
+use kitchen::{Definition, Room};
 
 const GOLD: [f32; 4] = [0.89, 0.56, 0.14, 1.];
 const BLUE: [f32; 4] = [0.16, 0.40, 0.60, 1.];
-const WARN: [f32; 4] = [0.31, 0.085, 0.026, 1.];
+
 const HELP: [f32; 4] = [0.071, 0.107, 0.118, 1.];
 
 fn line(l: &Layout, c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
@@ -20,118 +20,6 @@ fn center(c: &mut Canvas, [x, y, w, h]: Rect, label: &str, color: [f32; 4]) {
         &s,
         color,
     )
-}
-
-pub(super) fn idle(
-    l: &Layout,
-    c: &mut Canvas,
-    game: &Game,
-    panel: Panel,
-    recipe: Recipe,
-    def: Definition,
-    selected: Item,
-) {
-    let player = game.survival();
-    let view = player.map(|s| s.chef_connection(game.world(), panel.anchor));
-    let progress = player.map(|s| s.chef_progress());
-    let mut missing = Vec::new();
-    let mut used = Vec::new();
-    for lane in def.lanes {
-        let Some(kind) = lane.site.fixture() else {
-            continue;
-        };
-        let device = view.as_ref().and_then(|v| {
-            v.devices.iter().find(|q| {
-                q.fixture == kind
-                    && !used.contains(&q.at)
-                    && (lane.site != Worksite::Steam || q.steamer)
-                    && (lane.site != Worksite::Pan || q.grill == Some(kitchen::GrillMount::Pan))
-            })
-        });
-        if let Some(device) = device {
-            used.push(device.at)
-        } else {
-            missing.push(site_name(lane.site))
-        }
-    }
-    let sites = def
-        .lanes
-        .iter()
-        .filter(|lane| lane.site.item() == selected)
-        .collect::<Vec<_>>();
-    let ready = missing.is_empty();
-    let status = if ready {
-        "设备齐备".to_owned()
-    } else {
-        format!("缺少 {}", missing.join("、"))
-    };
-    caption(
-        c,
-        l.rect(392., 153., 240., 20.),
-        &status,
-        if ready { SELECTED } else { WARN },
-        1.,
-        true,
-    );
-    line(l, c, 311., 181., 321., 1., SLOT_DARK);
-    icon(c, l.rect(323., 198., 51., 51.), selected);
-    let title = sites.first().map_or("本菜无需此工位", |lane| lane.title);
-    caption(c, l.rect(388., 196., 240., 26.), title, INK, 1.18, false);
-    let secondary = if let Some(next) = sites.get(1) {
-        next.title
-    } else if let Some(v) = def.vessel {
-        name(v)
-    } else if panel.prepared {
-        "沿用原盘"
-    } else {
-        "直接取用"
-    };
-    let subtitle = if sites.len() > 1 {
-        format!("另一步　{secondary}")
-    } else {
-        format!("出餐　{secondary}")
-    };
-    caption(c, l.rect(388., 228., 240., 20.), &subtitle, HELP, 1., false);
-    line(l, c, 311., 262., 321., 1., SLOT_DARK);
-    let needs = def
-        .techniques
-        .iter()
-        .filter(|&&t| !progress.is_some_and(|p| p.mastered(t)))
-        .map(|t| t.label())
-        .collect::<Vec<_>>();
-    let info = if !needs.is_empty() {
-        format!("待练习　{}", needs.join("、"))
-    } else if def.perfect_ms.is_none() {
-        "日常料理".to_owned()
-    } else if panel.prepared {
-        "现成菜做法".to_owned()
-    } else {
-        "现做名菜".to_owned()
-    };
-    caption(
-        c,
-        l.rect(314., 273., 312., 22.),
-        &info,
-        if needs.is_empty() { HELP } else { WARN },
-        1.,
-        false,
-    );
-    let servings = panel.portions;
-    let text = if !panel.prepared
-        && let Some((ms, best)) =
-            progress.and_then(|p| Some((p.automation_ms(recipe)?, p.dish(recipe).best_perfect_ms?)))
-    {
-        format!(
-            "完美纪录 {:.2} 秒   /   代工 {} 秒一份",
-            best as f64 / 1000.,
-            ms / 1000
-        )
-    } else if def.perfect_ms.is_some() && progress.is_some_and(|p| p.dish(recipe).cooked == 0) {
-        "首次制作　试制".to_owned()
-    } else {
-        format!("本次用量　{servings} 份")
-    };
-    caption(c, l.rect(314., 302., 314., 22.), &text, INK, 1., false);
 }
 
 pub(super) fn key_area(l: &Layout) -> Rect {
@@ -219,6 +107,7 @@ pub(super) fn action(
     press: Option<(Instant, PhysicalPosition<f64>)>,
     tick: u64,
     length: Option<u32>,
+    key_rect: Option<Rect>,
 ) {
     let key = match prompt.beat {
         Beat::Turn => Some(Control::ChefTurn),
@@ -230,7 +119,12 @@ pub(super) fn action(
         |k| format!("{}   {}", controls.caption(k), prompt.beat.label()),
     );
     if prompt.needs_other_lane {
-        center(c, l.rect(311., 250., 320., 35.), "等待其他工位完成", HELP);
+        center(
+            c,
+            key_rect.unwrap_or_else(|| l.rect(311., 250., 320., 35.)),
+            "等待其他工位",
+            HELP,
+        );
         return;
     }
     let [x, y, w, h] = l.gesture();
@@ -253,34 +147,8 @@ pub(super) fn action(
             );
         }
         Beat::Arrange => {
-            center(c, l.rect(311., 226., 320., 19.), "选择摆放位置", INK);
-            for (i, pos) in [0.2, 0.5, 0.8].into_iter().enumerate() {
-                let center_x = x + pos * w;
-                l.bevel(
-                    c,
-                    [
-                        center_x - 29. * l.s,
-                        y + h * 0.5 - 24. * l.s,
-                        58. * l.s,
-                        48. * l.s,
-                    ],
-                    SLOT_FILL,
-                    true,
-                );
-                c.rect(
-                    center_x - 5. * l.s,
-                    y + h * 0.5 - 5. * l.s,
-                    10. * l.s,
-                    10. * l.s,
-                    GOLD,
-                );
-                center(
-                    c,
-                    l.rect(321. + pos * 306. - 32., 301., 64., 17.),
-                    ["左", "中", "右"][i],
-                    HELP,
-                );
-            }
+            case::platter(l, c);
+            center(c, l.rect(311., 319., 320., 20.), "选择摆放位置", HELP);
         }
         Beat::Cut => {
             center(c, l.rect(311., 231., 320., 20.), "沿刀路划切", INK);
@@ -298,7 +166,7 @@ pub(super) fn action(
         }
         _ => {
             let ready = prompt.due_ms.is_none_or(|due| due <= tick * 50);
-            l.button(c, key_area(l), &label, ready);
+            l.button(c, key_rect.unwrap_or_else(|| key_area(l)), &label, ready);
         }
     }
     clock(l, c, prompt, tick * 50, length);
