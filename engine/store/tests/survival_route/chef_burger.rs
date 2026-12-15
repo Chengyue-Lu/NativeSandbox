@@ -260,12 +260,6 @@ fn install_burger_kitchen(world: &mut NaturalKitchen) -> BurgerKitchen {
         ..
     } = world;
     let land = nearby(game, *basic);
-    let shell = BlockPosition([kiln.0[0] + 1, kiln.0[1] + 1, kiln.0[2]]);
-    let at = mine(game, &[(shell, content::FIRED_ADOBE)], |_| true, None);
-    collect(game, at, |stack| stack.item == Item::FiredAdobe);
-    assert_eq!(count(game, Item::FiredAdobe), 1);
-    place(game, shell, Item::FiredBrick);
-
     // Put leftover building supplies in the camp's real boxes. Several new
     // appliances must fit in the bag before we extend the counter.
     let origin = *advanced;
@@ -298,6 +292,22 @@ fn install_burger_kitchen(world: &mut NaturalKitchen) -> BurgerKitchen {
             .expect("camp storage for construction supplies");
         store_items(game, chest, &[item]);
     }
+    // Make room before mining the old kiln lining too. Seasonal byproducts
+    // can fill the last slot before we collect the adobe.
+    assert!(
+        game.survival()
+            .unwrap()
+            .inventory()
+            .slots()
+            .iter()
+            .any(Option::is_none)
+    );
+    let shell = BlockPosition([kiln.0[0] + 1, kiln.0[1] + 1, kiln.0[2]]);
+    let at = mine(game, &[(shell, content::FIRED_ADOBE)], |_| true, None);
+    collect(game, at, |stack| stack.item == Item::FiredAdobe);
+    assert_eq!(count(game, Item::FiredAdobe), 1);
+    place(game, shell, Item::FiredBrick);
+
     make_wood_stock(game, &land, 10, 6);
     let meadow = nearby(game, BlockPosition([56, 45, 104]));
     collect_materials(game, &meadow, 10, 0, 0);
@@ -501,6 +511,17 @@ fn fresh_beef(
         .expect("one of the remaining cows from the opening herd")
         .id;
     tame_in_pen(game, cow, gate, Item::GrassFiber);
+    // Let the herd settle after the gate closes. The longer kitchen
+    // schedule can otherwise leave the animal mid-crossing against the fence.
+    assert!(aim(game, gate, false));
+    advance(game, 80);
+    assert!(
+        game.survival()
+            .unwrap()
+            .animals()
+            .iter()
+            .any(|a| a.id == cow && a.pen() == Some(gate) && a.domesticated)
+    );
     crate::chef_opening::husbandry::butcher(game, cow, gate, rack);
     assert!(count(game, Item::Beef) > 0);
     assert!(aim(game, *advanced, false));
