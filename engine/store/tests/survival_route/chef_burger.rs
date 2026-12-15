@@ -182,12 +182,16 @@ fn make_refractory_batch(world: &mut NaturalKitchen, river: &[(BlockPosition, Bl
     assert!(aim(game, *basic, false));
     craft(game, basic_station, Item::StoneChisel);
     let tools_box = recover(game, *advanced, Item::StonePick, None);
-    recover(game, *advanced, Item::StoneHammer, None);
+    // Keep an inventory slot for the mined stone. Return the pick before taking
+    // the hammer so we can collect the clay and sift it without dropping tools.
     gather_stone(game, &raw_material, 1);
+    store_items(game, tools_box, &[Item::StonePick]);
     assert!(aim(game, *basic, false));
     craft(game, basic_station, Item::BrickMold);
+    store_items(game, tools_box, &[Item::StoneChisel]);
     get_material(game, river, |s| s == content::CLAY, Item::Clay, 2);
     screen(game, *sieve, Item::Clay, Item::SievedClay, 2);
+    recover(game, *advanced, Item::StoneHammer, None);
     let advanced_station = CraftingStation::AdvancedTable(*advanced);
     assert!(aim(game, *advanced, false));
     craft(game, advanced_station, Item::CrushedCeramic);
@@ -231,16 +235,7 @@ fn make_refractory_batch(world: &mut NaturalKitchen, river: &[(BlockPosition, Bl
             .mold_batch(mold)
             .is_some_and(|batch| batch.dry())
     });
-    store_items(
-        game,
-        tools_box,
-        &[
-            Item::StonePick,
-            Item::StoneHammer,
-            Item::StoneChisel,
-            Item::Sand,
-        ],
-    );
+    store_items(game, tools_box, &[Item::StoneHammer, Item::Sand]);
     assert!(aim(game, mold, false));
     let hand = empty_hand(game);
     action(game, SurvivalAction::Load(hand), "已脱模，空模留在原位");
@@ -271,6 +266,38 @@ fn install_burger_kitchen(world: &mut NaturalKitchen) -> BurgerKitchen {
     assert_eq!(count(game, Item::FiredAdobe), 1);
     place(game, shell, Item::FiredBrick);
 
+    // Put leftover building supplies in the camp's real boxes. Several new
+    // appliances must fit in the bag before we extend the counter.
+    let origin = *advanced;
+    for item in [
+        Item::SievedClay,
+        Item::SievedSand,
+        Item::Clay,
+        Item::Sand,
+        Item::Dirt,
+        Item::Stone,
+        Item::Pebble,
+        Item::T0Leaf,
+        Item::TreeCutting,
+        Item::LongStraw,
+        Item::Bark,
+        Item::Rice,
+    ] {
+        if count(game, item) == 0 {
+            continue;
+        }
+        let chest = (-12..=12)
+            .flat_map(|dx| (-12..=12).filter_map(move |dz| origin.checked_offset([dx, 0, dz])))
+            .filter(|&at| game.world().block(at) == Some(content::WOODEN_BOX))
+            .max_by_key(|&at| {
+                game.survival()
+                    .unwrap()
+                    .output_bin(at)
+                    .map_or(0, |bin| bin.slots().iter().filter(|s| s.is_none()).count())
+            })
+            .expect("camp storage for construction supplies");
+        store_items(game, chest, &[item]);
+    }
     make_wood_stock(game, &land, 10, 6);
     let meadow = nearby(game, BlockPosition([56, 45, 104]));
     collect_materials(game, &meadow, 10, 0, 0);
@@ -528,6 +555,11 @@ fn burger_sauce(
     }
     super::super::super::raw_log(game, &land);
     super::super::super::prepare_at(game, *stove, PrepRecipe::TomatoSauce, river);
+    // The sushi used only one portion of the vinegar. Its remaining portions
+    // are now in the physical rack, not in the player's inventory.
+    if count(game, Item::LightRiceVinegar) == 0 {
+        chef::take_spice(game, world.table, Item::LightRiceVinegar);
+    }
     super::super::super::prepare_at(game, fixtures.bowl, PrepRecipe::BurgerSauce, river);
     assert_eq!(count(game, Item::BurgerSauce), 3);
 }

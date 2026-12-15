@@ -85,6 +85,25 @@ pub(super) fn operation(game: &mut Game, at: BlockPosition, event: Cook, message
 }
 
 pub(super) fn fill_spice_rack(game: &mut Game, at: BlockPosition, item: Item) {
+    transfer_spice(game, at, InventorySlot::Bag(slot(game, item)));
+}
+
+pub(super) fn take_spice(game: &mut Game, at: BlockPosition, item: Item) {
+    let rack = game
+        .survival()
+        .unwrap()
+        .chef_spice_rack(game.world(), at)
+        .unwrap();
+    let index = rack
+        .slots()
+        .iter()
+        .position(|cell| cell.is_some_and(|stack| stack.item == item))
+        .expect("remaining batch in the spice rack");
+    transfer_spice(game, at, InventorySlot::Container(index));
+    assert!(count(game, item) > 0);
+}
+
+fn transfer_spice(game: &mut Game, at: BlockPosition, source: InventorySlot) {
     let rack = game
         .survival()
         .unwrap()
@@ -103,7 +122,6 @@ pub(super) fn fill_spice_rack(game: &mut Game, at: BlockPosition, item: Item) {
     snapshot.player.vertical_speed = 0.0;
     snapshot.player.horizontal_motion = [0.0; 2];
     *game = Game::restore(snapshot).unwrap();
-    let bag_slot = slot(game, item);
     assert_eq!(
         game.step(
             Motion::default(),
@@ -116,7 +134,7 @@ pub(super) fn fill_spice_rack(game: &mut Game, at: BlockPosition, item: Item) {
         game,
         SurvivalAction::Inventory {
             station: CraftingStation::ChefStorage(rack, kitchen::Fixture::SpiceRack),
-            action: SlotAction::Quick(InventorySlot::Bag(bag_slot)),
+            action: SlotAction::Quick(source),
         },
         "",
     );
