@@ -7,8 +7,8 @@ use crate::{
 };
 
 use super::{
-    Beat, Connection, Gesture, Measure, Mode, Prompt, Quality, Recipe, RunResult, Technique,
-    Worksite, run,
+    Beat, Connection, CutStyle, Gesture, Measure, Mode, Prompt, Quality, Recipe, RunResult,
+    Technique, Worksite, run,
 };
 
 const VESSEL_SLOTS: usize = 5;
@@ -57,6 +57,19 @@ pub enum Action {
     Take {
         area: Area,
         slot: usize,
+    },
+    LoadCut {
+        at: BlockPosition,
+        lane: usize,
+    },
+    SelectCut {
+        at: BlockPosition,
+        lane: usize,
+        style: CutStyle,
+    },
+    TakeCut {
+        at: BlockPosition,
+        lane: usize,
     },
     ChooseSeasoning {
         rack: BlockPosition,
@@ -389,6 +402,25 @@ struct SpiceChoice {
     item: Item,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct CutCell {
+    lane: usize,
+    tray_slot: usize,
+    style: Option<CutStyle>,
+    ready: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BoardView {
+    pub lane: usize,
+    pub piece: Option<Stack>,
+    pub available: Option<Stack>,
+    pub expected: Option<CutStyle>,
+    pub style: Option<CutStyle>,
+    pub ready: bool,
+    pub blocked: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Order {
     run: run::Run,
@@ -398,6 +430,41 @@ struct Order {
     vessel: Option<Item>,
     #[serde(default)]
     working: bool,
+    #[serde(default)]
+    board: Option<CutCell>,
+    #[serde(default)]
+    cut_pieces: Vec<usize>,
+}
+
+impl Order {
+    fn next_cut(&self, lane: usize) -> Option<(usize, CutStyle)> {
+        let spec = self.run.cut(lane)?;
+        self.tray.iter().enumerate().find_map(|(slot, stack)| {
+            (spec.accepts.contains(&stack.item) && !self.cut_pieces.contains(&slot))
+                .then(|| (slot, spec.style(stack.item)))
+        })
+    }
+
+    fn board_view(&self, at: BlockPosition) -> Option<BoardView> {
+        let (lane, _, _) = self
+            .run
+            .workstations()
+            .find(|&(_, position, site)| position == at && site == Worksite::Board)?;
+        let piece = self.board.filter(|cell| cell.lane == lane);
+        let next = self.next_cut(lane);
+        Some(BoardView {
+            lane,
+            piece: piece.and_then(|cell| self.tray.get(cell.tray_slot).copied()),
+            available: next.and_then(|(slot, _)| self.tray.get(slot).copied()),
+            expected: next.map(|(_, style)| style),
+            style: piece.and_then(|cell| cell.style),
+            ready: piece.is_some_and(|cell| cell.ready),
+            blocked: self
+                .run
+                .prompt(lane)
+                .is_some_and(|prompt| prompt.needs_other_lane),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -508,6 +575,10 @@ impl Room {
 
     pub fn recipe(&self) -> Option<Recipe> {
         self.active.as_ref().map(|order| order.run.recipe())
+    }
+
+    pub fn board(&self, at: BlockPosition) -> Option<BoardView> {
+        self.active.as_ref()?.board_view(at)
     }
 
     pub fn lane_progress(&self, lane: usize) -> Option<(u8, u8)> {
@@ -843,6 +914,8 @@ impl Room {
             ingredients,
             vessel: definition.vessel,
             working,
+            board: None,
+            cut_pieces: Vec::new(),
         });
         self.lesson = None;
         Ok(())
@@ -1067,6 +1140,60 @@ impl Service {
                     return Err("背包已满");
                 }
             }
+            Action::LoadCut { at, lane }
+            | Action::SelectCut { at, lane, .. }
+            | Action::TakeCut { at, lane } => {
+                let order = room.active.as_mut().ok_or("先开工再向切配板放料")?;
+                if !order.run.has_fixture(world, lane, at) || order.board_view(at).is_none() {
+                    return Err("需要连通的切配板");
+                }
+                return match action {
+                    Action::LoadCut { .. } => {
+                        if order.board.is_some() {
+                            return Err("切配板一次放一组，请先收起当前食材");
+                        }
+                        if order
+                            .run
+                            .prompt(lane)
+                            .is_some_and(|prompt| prompt.needs_other_lane)
+                        {
+                            return Err("先完成这组切配的前序工序");
+                        }
+                        let (tray_slot, _) = order.next_cut(lane).ok_or("本步骤没有待切食材")?;
+                        order.board = Some(CutCell {
+                            lane,
+                            tray_slot,
+                            style: None,
+                            ready: false,
+                        });
+                        Ok("食材已放到切配板")
+                    }
+                    Action::SelectCut { style, .. } => {
+                        let cell = order
+                            .board
+                            .as_mut()
+                            .filter(|cell| cell.lane == lane && !cell.ready)
+                            .ok_or("先在切配板放入食材")?;
+                        cell.style = Some(style);
+                        Ok(style.label())
+                    }
+                    Action::TakeCut { .. } => {
+                        let cell = order
+                            .board
+                            .take_if(|cell| cell.lane == lane)
+                            .ok_or("切配板没有可取的食材")?;
+                        if cell.ready {
+                            order.cut_pieces.push(cell.tray_slot);
+                        }
+                        Ok(if cell.ready {
+                            "已收起切配件"
+                        } else {
+                            "食材已收回本单"
+                        })
+                    }
+                    _ => unreachable!(),
+                };
+            }
             Action::ChooseSeasoning { rack, slot } => {
                 if room.active.is_some() || spice != Some(rack) {
                     return Err("请在开工前选择已接入调味架里的调料");
@@ -1195,6 +1322,16 @@ impl Service {
                 {
                     return Err("这批料理的待加工食材已经变质，可结束本单");
                 }
+                if beat == Beat::Cut {
+                    let cell = order
+                        .board
+                        .filter(|cell| cell.lane == lane && !cell.ready)
+                        .ok_or("先在切配板放入食材")?;
+                    let style = order.next_cut(lane).map(|(_, style)| style);
+                    if style.is_none() || cell.style != style {
+                        return Err("请选择本步需要的切法");
+                    }
+                }
                 let result = order.run.apply(
                     lane,
                     at,
@@ -1203,7 +1340,12 @@ impl Service {
                     now + u64::from(sub_tick_ms.min(49)),
                 )?;
                 match result {
-                    RunResult::InProgress => return Ok("完成一步"),
+                    RunResult::InProgress => {
+                        if beat == Beat::Cut {
+                            order.board.as_mut().expect("checked cut cell").ready = true;
+                        }
+                        return Ok("完成一步");
+                    }
                     RunResult::Failed => {
                         room.close();
                         room.return_to_stock(&mut inv.food);

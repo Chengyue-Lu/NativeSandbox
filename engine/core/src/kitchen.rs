@@ -5,15 +5,17 @@ pub use prep::{Action as PrepAction, Recipe as PrepRecipe, View as PrepView};
 pub(crate) use service::Service;
 mod service;
 pub use service::{
-    Action, Area, CookbookRequest, DishRecord, Progress, Room, seasoning_capacity, serving_vessel,
-    vessel,
+    Action, Area, BoardView, CookbookRequest, DishRecord, Progress, Room, seasoning_capacity,
+    serving_vessel, vessel,
 };
 
 mod run;
 pub use run::{Gesture, Mode, Prompt, Quality, RunResult};
 
 mod menu;
-pub use menu::{Beat, Definition, Finish, Lane, Measure, Need, Recipe, Step, Technique, Worksite};
+pub use menu::{
+    Beat, CutStyle, Definition, Finish, Lane, Measure, Need, Recipe, Step, Technique, Worksite,
+};
 
 mod structure;
 

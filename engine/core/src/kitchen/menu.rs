@@ -105,11 +105,49 @@ impl Beat {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CutStyle {
+    Slice,
+    Shred,
+    Dice,
+}
+
+impl CutStyle {
+    pub const ALL: [Self; 3] = [Self::Slice, Self::Shred, Self::Dice];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Slice => "切片",
+            Self::Shred => "切丝",
+            Self::Dice => "切丁",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CutSpec {
+    pub(crate) accepts: &'static [Item],
+    style: CutStyle,
+}
+
+impl CutSpec {
+    pub(crate) fn style(self, item: Item) -> CutStyle {
+        if item == Item::WhiteCutChicken {
+            CutStyle::Shred
+        } else {
+            self.style
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Step {
     pub beat: Beat,
     pub at_ms: Option<u32>,
     pub new_phase: bool,
+    pub(crate) cut: Option<CutSpec>,
+    pub(crate) before: u8,
 }
 
 const fn act(beat: Beat) -> Step {
@@ -117,6 +155,8 @@ const fn act(beat: Beat) -> Step {
         beat,
         at_ms: None,
         new_phase: false,
+        cut: None,
+        before: 0,
     }
 }
 
@@ -125,6 +165,8 @@ const fn timed(beat: Beat, at_ms: u32) -> Step {
         beat,
         at_ms: Some(at_ms),
         new_phase: false,
+        cut: None,
+        before: 0,
     }
 }
 
@@ -133,7 +175,20 @@ const fn heat(beat: Beat, at_ms: Option<u32>) -> Step {
         beat,
         at_ms,
         new_phase: true,
+        cut: None,
+        before: 0,
     }
+}
+
+const fn cut(accepts: &'static [Item], style: CutStyle) -> Step {
+    Step {
+        cut: Some(CutSpec { accepts, style }),
+        ..act(Beat::Cut)
+    }
+}
+
+const fn after(step: Step, before: u8) -> Step {
+    Step { before, ..step }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -223,7 +278,6 @@ pub struct Definition {
     pub finish: Finish,
 }
 
-const CUT: Lane = lane(Worksite::Board, &[act(Beat::Cut)], 0);
 const SALT: &[Item] = &[Item::FineSalt];
 const OIL: &[Item] = &[Item::PeanutOil, Item::RenderedAnimalOil];
 const VEGETABLE: &[Item] = &[Item::Cabbage, Item::Cucumber];
@@ -288,6 +342,7 @@ impl Recipe {
 
     pub const fn definition(self) -> Definition {
         use Beat::*;
+        use CutStyle::{Dice, Shred, Slice};
         use Item::*;
         use Worksite::{Board, Oven, Pan, Rolling, Stew, Table};
 
@@ -305,7 +360,7 @@ impl Recipe {
                         ],
                         Some(Bowl),
                         lanes![
-                            CUT,
+                            lane(Board, steps![cut(&[Carrot, Cabbage], Shred)], 0),
                             lane(
                                 Stew,
                                 steps![
@@ -331,7 +386,14 @@ impl Recipe {
                         ],
                         None,
                         lanes![
-                            CUT,
+                            lane(
+                                Board,
+                                steps![
+                                    cut(&[RoastedMeat, WhiteCutChicken], Slice),
+                                    cut(VEGETABLE, Slice)
+                                ],
+                                0
+                            ),
                             lane(Table, steps![act(Arrange), act(Press), act(Serve)], 1)
                         ],
                     )
@@ -353,7 +415,7 @@ impl Recipe {
                         ],
                         Some(DinnerPlate),
                         lanes![
-                            CUT,
+                            lane(Board, steps![cut(&[Pork], Dice), cut(&[Cabbage], Dice)], 0),
                             lane(Rolling, steps![act(Press), act(Arrange)], 1),
                             lane(
                                 Pan,
@@ -386,7 +448,7 @@ impl Recipe {
                         Some(DinnerPlate),
                         lanes![
                             lane(Stew, steps![heat(HeatLow, None), timed(Take, 22_000)], 0),
-                            lane(Board, steps![act(Cut)], 1),
+                            lane(Board, steps![cut(&[ChickenLeg], Slice)], 1),
                             lane(Table, steps![act(Mix), act(Serve)], 3),
                         ],
                     )
@@ -407,15 +469,15 @@ impl Recipe {
                         ],
                         Some(Bowl),
                         lanes![
-                            CUT,
+                            lane(Board, steps![cut(&[Potato], Dice)], 0),
                             lane(
                                 Stew,
                                 steps![
                                     heat(HeatLow, None),
-                                    timed(Add, 16_000),
+                                    after(timed(Add, 16_000), 1),
                                     timed(Serve, 28_000),
                                 ],
-                                1,
+                                0,
                             ),
                         ],
                     )
@@ -436,16 +498,20 @@ impl Recipe {
                         ],
                         Some(Bowl),
                         lanes![
-                            CUT,
+                            lane(
+                                Board,
+                                steps![cut(&[FishMeat], Slice), cut(&[Ginger], Shred)],
+                                0
+                            ),
                             lane(
                                 Stew,
                                 steps![
                                     heat(HeatLow, None),
-                                    heat(HeatHigh, Some(18_000)),
+                                    after(heat(HeatHigh, Some(18_000)), 1),
                                     timed(Add, 3_000),
                                     timed(Serve, 7_000),
                                 ],
-                                1,
+                                0,
                             ),
                         ],
                     )
@@ -474,7 +540,7 @@ impl Recipe {
                         needs![need(FRUIT, 1), need(FRUIT, 1)],
                         Some(DinnerPlate),
                         lanes![
-                            CUT,
+                            lane(Board, steps![cut(FRUIT, Slice)], 0),
                             lane(Table, steps![act(Arrange), act(Arrange), act(Serve)], 1),
                         ],
                     )
@@ -492,7 +558,10 @@ impl Recipe {
                             spice(&[LightRiceVinegar], 1, true),
                         ],
                         Some(DinnerPlate),
-                        lanes![CUT, lane(Table, steps![act(Mix), act(Serve)], 1)],
+                        lanes![
+                            lane(Board, steps![cut(&[Cucumber], Slice)], 0),
+                            lane(Table, steps![act(Mix), act(Serve)], 1)
+                        ],
                     )
                 }
             }
@@ -582,7 +651,7 @@ impl Recipe {
                                 0,
                             ),
                             lane(Stew, steps![heat(HeatMedium, None), timed(Take, 23_000)], 0),
-                            lane(Board, steps![act(Cut)], 1),
+                            lane(Board, steps![cut(&[ChickenLeg], Slice)], 1),
                             lane(Table, steps![act(Arrange), act(Serve)], 7),
                         ],
                         finish: Finish::ChickenAndRice,
@@ -607,7 +676,15 @@ impl Recipe {
                         perfect_ms: Some(46_000),
                         lanes: lanes![
                             lane(Table, steps![act(Mix)], 0),
-                            lane(Board, steps![act(Cut), act(Cut), act(Cut)], 1),
+                            lane(
+                                Board,
+                                steps![
+                                    cut(&[RoastedFish], Slice),
+                                    cut(&[BoiledEgg], Slice),
+                                    cut(&[Cucumber], Shred)
+                                ],
+                                1
+                            ),
                             lane(
                                 Table,
                                 steps![
@@ -640,7 +717,11 @@ impl Recipe {
                         techniques: &[Technique::Assembly, Technique::Turning],
                         perfect_ms: Some(55_000),
                         lanes: lanes![
-                            lane(Board, steps![act(Cut), act(Cut)], 0),
+                            lane(
+                                Board,
+                                steps![cut(&[Cabbage], Shred), cut(&[Bread], Slice)],
+                                0
+                            ),
                             lane(
                                 Pan,
                                 steps![

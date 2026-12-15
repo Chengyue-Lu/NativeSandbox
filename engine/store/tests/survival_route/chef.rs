@@ -249,6 +249,34 @@ fn spice_selection_uses_the_physical_slot_and_does_not_spend_until_start() {
     assert_eq!(amount(&game, Item::LightRiceVinegar), 8);
 }
 
+fn prepare_cut(game: &mut Game, table: BlockPosition, board: BlockPosition, lane: usize) {
+    let style = game
+        .survival()
+        .unwrap()
+        .chef_room(table)
+        .unwrap()
+        .board(board)
+        .unwrap()
+        .expected
+        .unwrap();
+    operation(
+        game,
+        table,
+        Cook::LoadCut { at: board, lane },
+        "食材已放到切配板",
+    );
+    operation(
+        game,
+        table,
+        Cook::SelectCut {
+            at: board,
+            lane,
+            style,
+        },
+        style.label(),
+    );
+}
+
 #[test]
 fn a_connected_kitchen_resumes_the_same_meat_wrap_and_records_actual_service() {
     let mut game = camp();
@@ -273,6 +301,15 @@ fn a_connected_kitchen_resumes_the_same_meat_wrap_and_records_actual_service() {
         },
         "开始料理",
     );
+    if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
+        let output = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&output).unwrap();
+        WorldStore::open(&output.join("two-cuts.sqlite3"))
+            .unwrap()
+            .save(&game)
+            .unwrap();
+    }
+    prepare_cut(&mut game, at, board, 0);
     operation(
         &mut game,
         at,
@@ -301,6 +338,55 @@ fn a_connected_kitchen_resumes_the_same_meat_wrap_and_records_actual_service() {
     let mut store = WorldStore::open(&file.0).unwrap();
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
+    let ready = game
+        .survival()
+        .unwrap()
+        .chef_room(at)
+        .unwrap()
+        .board(board)
+        .unwrap();
+    assert!(ready.ready);
+    assert_eq!(ready.piece.unwrap().item, Item::RoastedMeat);
+    operation(
+        &mut game,
+        at,
+        Cook::TakeCut { at: board, lane: 0 },
+        "已收起切配件",
+    );
+    prepare_cut(&mut game, at, board, 0);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .chef_room(at)
+            .unwrap()
+            .board(board)
+            .unwrap()
+            .piece
+            .unwrap()
+            .item,
+        Item::Cabbage
+    );
+    operation(
+        &mut game,
+        at,
+        Cook::Operate {
+            lane: 0,
+            at: board,
+            beat: Beat::Cut,
+            gesture: Gesture::Stroke {
+                from: [25, 500],
+                to: [970, 500],
+            },
+            sub_tick_ms: 0,
+        },
+        "完成一步",
+    );
+    operation(
+        &mut game,
+        at,
+        Cook::TakeCut { at: board, lane: 0 },
+        "已收起切配件",
+    );
     assert_eq!(
         game.survival()
             .unwrap()
@@ -579,6 +665,9 @@ pub(super) fn cook_order(
             .expect("pending recipe step");
         let ticks = target.saturating_sub(game.tick());
         advance(game, ticks as u16);
+        if prompt.beat == Beat::Cut {
+            prepare_cut(game, at, pos, i);
+        }
         let gesture = match prompt.beat {
             Beat::Cut => Gesture::Stroke {
                 from: [12, 504],
@@ -617,6 +706,17 @@ pub(super) fn cook_order(
             ),
             "{recipe:?} {prompt:?} {outcomes:?}"
         );
+        if prompt.beat == Beat::Cut
+            && game
+                .survival()
+                .unwrap()
+                .chef_room(at)
+                .unwrap()
+                .board(pos)
+                .is_some_and(|view| view.ready)
+        {
+            operation(game, at, Cook::TakeCut { at: pos, lane: i }, "已收起切配件");
+        }
     }
 }
 

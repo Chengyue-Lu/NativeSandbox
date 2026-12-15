@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{Beat, Connection, Definition, Finish, Recipe, Technique, Worksite};
+use super::{Beat, Connection, Definition, Finish, Recipe, Technique, Worksite, menu::CutSpec};
 use crate::BlockPosition;
 
 const PERFECT_MS: u64 = 500;
@@ -320,6 +320,15 @@ impl Run {
         Some((self.lane.get(i)?.next, total))
     }
 
+    pub(crate) fn cut(&self, index: usize) -> Option<CutSpec> {
+        self.definition()
+            .lanes
+            .get(index)?
+            .steps
+            .get(usize::from(self.lane.get(index)?.next))?
+            .cut
+    }
+
     pub(crate) fn prompt(&self, i: usize) -> Option<Prompt> {
         if self.replication.is_some() {
             return None;
@@ -328,12 +337,13 @@ impl Run {
         let lane = definition.lanes.get(i)?;
         let state = self.lane[i];
         let step = lane.steps.get(usize::from(state.next))?;
+        let before = lane.before | step.before;
         Some(Prompt {
             beat: step.beat,
             due_ms: step
                 .at_ms
                 .and_then(|at| state.phase.map(|start| start + u64::from(at))),
-            needs_other_lane: self.done() & lane.before != lane.before,
+            needs_other_lane: self.done() & before != before,
         })
     }
 

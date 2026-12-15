@@ -3,7 +3,7 @@ use std::time::Instant;
 use engine_core::{
     BlockPosition, Game,
     content::{BAG_SIZE, Item, Stack},
-    kitchen::{self, Action, Area, Beat, Gesture, Mode, Recipe, Technique},
+    kitchen::{self, Action, Area, Beat, BoardView, CutStyle, Gesture, Mode, Recipe, Technique},
 };
 use winit::dpi::PhysicalPosition;
 
@@ -650,6 +650,8 @@ pub(crate) fn draw(
             &format!("独立练习　{}", technique.label()),
         );
         draw_action(&l, &mut canvas, prompt, game.tick(), controls);
+    } else if let Some(board) = room.and_then(|room| room.board(selected.0)) {
+        draw_cut_board(&l, &mut canvas, board, controls, game.tick());
     } else if let Some((_, _, prompt)) = current(panel, game) {
         draw_action(&l, &mut canvas, prompt, game.tick(), controls);
         if let Some(halves) = room.and_then(kitchen::Room::sauce_halves) {
@@ -1018,6 +1020,80 @@ fn draw_book(l: &Layout, canvas: &mut Canvas, panel: Panel, filter: &str, search
     l.button(canvas, l.rect(733.0, 549.0, 129.0, 29.0), "送到厨台", true);
 }
 
+fn cut_slot(l: &Layout) -> Rect {
+    l.rect(313.0, 181.0, 42.0, 39.0)
+}
+
+fn cut_style_button(l: &Layout, index: usize) -> Rect {
+    l.rect(365.0 + index as f32 * 62.0, 182.0, 57.0, 21.0)
+}
+
+fn draw_cut_board(
+    l: &Layout,
+    canvas: &mut Canvas,
+    board: BoardView,
+    controls: Bindings,
+    tick: u64,
+) {
+    let slot = cut_slot(l);
+    l.stack(canvas, slot, board.piece, board.ready);
+    if let Some(piece) = board.piece {
+        if board.ready {
+            l.list(
+                canvas,
+                366.0,
+                183.0,
+                &format!(
+                    "{}　已{}",
+                    name(piece.item),
+                    board.style.expect("finished cut").label()
+                ),
+            );
+            l.list(canvas, 366.0, 205.0, "点击食材格收起");
+            return;
+        }
+        for (index, style) in CutStyle::ALL.into_iter().enumerate() {
+            l.button(
+                canvas,
+                cut_style_button(l, index),
+                style.label(),
+                board.style == Some(style),
+            );
+        }
+        let hint = match board.expected {
+            Some(style) => format!("{}　需要{}", name(piece.item), style.label()),
+            None => name(piece.item).to_owned(),
+        };
+        l.list(canvas, 366.0, 208.0, &hint);
+        if board.style == board.expected && board.style.is_some() {
+            draw_action(
+                l,
+                canvas,
+                kitchen::Prompt {
+                    beat: Beat::Cut,
+                    due_ms: None,
+                    needs_other_lane: false,
+                },
+                tick,
+                controls,
+            );
+        }
+    } else if let Some(available) = board.available {
+        if board.blocked {
+            l.list(canvas, 366.0, 190.0, "等待上一步完成");
+        } else {
+            l.button(
+                canvas,
+                l.rect(366.0, 181.0, 248.0, 28.0),
+                &format!("放入{}", name(available.item)),
+                false,
+            );
+        }
+    } else {
+        l.list(canvas, 366.0, 190.0, "本单切配已完成");
+    }
+}
+
 fn draw_action(
     layout: &Layout,
     canvas: &mut Canvas,
@@ -1313,8 +1389,31 @@ pub(crate) fn click(
     if challenge && panel.planning_challenge {
         return None;
     }
+    let at = panel.part.unwrap_or(panel.anchor);
+    if let Some(board) = room.and_then(|room| room.board(at)) {
+        let lane = board.lane;
+        if board.piece.is_some() && hit(cut_slot(&l)) {
+            return Some(Click::Action(Action::TakeCut { at, lane }));
+        }
+        if board.piece.is_none() {
+            return (!board.blocked
+                && board.available.is_some()
+                && (hit(cut_slot(&l)) || hit(l.rect(366.0, 181.0, 248.0, 28.0))))
+            .then_some(Click::Action(Action::LoadCut { at, lane }));
+        }
+        if board.ready {
+            return None;
+        }
+        for (index, style) in CutStyle::ALL.into_iter().enumerate() {
+            if hit(cut_style_button(&l, index)) {
+                return Some(Click::Action(Action::SelectCut { at, lane, style }));
+            }
+        }
+        if board.style.is_none() || board.style != board.expected {
+            return None;
+        }
+    }
     let action = l.gesture();
-
     let (when, start) = panel.press?;
     if !inside(action, start) || !inside(action, point) {
         return None;
