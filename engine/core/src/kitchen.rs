@@ -5,8 +5,7 @@ pub use prep::{Action as PrepAction, Recipe as PrepRecipe, View as PrepView};
 pub(crate) use service::Service;
 mod service;
 pub use service::{
-    Action, Area, DishRecord, Progress, Room, STAGING_SLOTS, seasoning_capacity, serving_vessel,
-    vessel,
+    Action, Area, DishRecord, Progress, Room, seasoning_capacity, serving_vessel, vessel,
 };
 
 mod run;
@@ -207,8 +206,22 @@ pub(crate) fn selection_boxes(state: BlockState) -> impl Iterator<Item = [[f32; 
 
 pub(crate) fn stores(item: Item) -> bool {
     item.is_food()
+        || item.is_raw_log()
+        || item == Item::Charcoal
         || vessel(item)
         || seasoning_capacity(item).is_some()
+        || Recipe::ALL.iter().any(|&recipe| {
+            [Some(recipe.definition()), recipe.routine_variant()]
+                .into_iter()
+                .flatten()
+                .any(|definition| {
+                    definition
+                        .needs
+                        .iter()
+                        .any(|need| need.options.contains(&item))
+                })
+        })
+        || prep::uses_stock(item)
         || crate::CropKind::ALL
             .iter()
             .any(|crop| crop.produce() == item)
@@ -266,7 +279,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             ),
         ],
     );
-    drawer.note = "在台前右键抽屉正面，打开一排可存食材和器具的格子。";
+    drawer.note = "从正面打开十格抽屉，接通一个厨柜后可再用二十格。厨台和抽屉共用实体库存。";
     entries.push(drawer);
     prep::guide(entries);
     for &recipe in Recipe::ALL {

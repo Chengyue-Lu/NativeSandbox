@@ -441,6 +441,241 @@ pub(super) fn cook_order(
 }
 
 #[test]
+fn staging_one_click_transfers_only_missing_food_and_can_be_retried() {
+    let mut game = camp();
+    let (table, _) = kitchen(&mut game);
+    let prepare = Cook::StageMissing {
+        recipe: Recipe::MeatWrap,
+        use_prepared: false,
+        portions: 2,
+    };
+    for (item, quantity) in [
+        (Item::Flatbread, 3),
+        (Item::RoastedMeat, 3),
+        (Item::Cabbage, 1),
+        (Item::Bowl, 1),
+        (Item::Charcoal, 1),
+    ] {
+        give(&mut game, item, quantity);
+    }
+    let bag_slot = slot(&game, Item::Flatbread);
+    operation(
+        &mut game,
+        table,
+        Cook::Put {
+            bag_slot,
+            area: Area::Staging,
+        },
+        "",
+    );
+    operation(&mut game, table, prepare, "已转移可用食材，暂存还未备齐");
+    assert_eq!(count(&game, Item::Flatbread), 1);
+    assert_eq!(count(&game, Item::RoastedMeat), 1);
+    assert_eq!(count(&game, Item::Cabbage), 0);
+    assert_eq!(count(&game, Item::Bowl), 1);
+    assert_eq!(count(&game, Item::Charcoal), 1);
+    operation(&mut game, table, prepare, "材料不足或暂存已满");
+    give(&mut game, Item::Cucumber, 2);
+    operation(&mut game, table, prepare, "已补齐所选份数的食材");
+    operation(&mut game, table, prepare, "暂存里的食材已经备齐");
+    let slots = game
+        .survival()
+        .unwrap()
+        .chef_staging_slots(game.world(), table);
+    let staged = |item| {
+        slots
+            .iter()
+            .flatten()
+            .filter(|stack| stack.item == item)
+            .map(|stack| stack.count)
+            .sum::<u16>()
+    };
+    assert_eq!(staged(Item::Flatbread), 2);
+    assert_eq!(staged(Item::RoastedMeat), 2);
+    assert_eq!(staged(Item::Cabbage), 1);
+    assert_eq!(staged(Item::Cucumber), 1);
+    assert_eq!(count(&game, Item::Cucumber), 1);
+
+    for ingredient in [
+        Item::Potato,
+        Item::Carrot,
+        Item::Apple,
+        Item::Tomato,
+        Item::Egg,
+        Item::ChickenLeg,
+    ] {
+        give(&mut game, ingredient, 1);
+        let bag_slot = slot(&game, ingredient);
+        operation(
+            &mut game,
+            table,
+            Cook::Put {
+                bag_slot,
+                area: Area::Staging,
+            },
+            "",
+        );
+    }
+    give(&mut game, Item::BakedPotato, 1);
+    assert!(
+        game.survival()
+            .unwrap()
+            .chef_staging_slots(game.world(), table)
+            .iter()
+            .all(Option::is_some)
+    );
+    operation(
+        &mut game,
+        table,
+        Cook::StageMissing {
+            recipe: Recipe::MashedPotatoes,
+            use_prepared: false,
+            portions: 1,
+        },
+        "材料不足或暂存已满",
+    );
+    assert_eq!(count(&game, Item::BakedPotato), 1);
+}
+
+#[test]
+fn staging_uses_the_physically_connected_drawer_and_only_one_cabinet() {
+    let mut game = camp();
+    let (table, _) = kitchen(&mut game);
+    let drawer = kitchen::Kitchen::from_part(table, game.world().block(table).unwrap())
+        .unwrap()
+        .drawer()
+        .unwrap();
+    let read = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .chef_staging_slots(game.world(), table)
+    };
+    assert_eq!(read(&game).len(), 10);
+    give(&mut game, Item::Carrot, 1);
+    let bag_slot = slot(&game, Item::Carrot);
+    operation(
+        &mut game,
+        table,
+        Cook::Put {
+            bag_slot,
+            area: Area::Staging,
+        },
+        "",
+    );
+    let carrot = |game: &Game| game.survival().unwrap().output_bin(drawer).unwrap().slots()[0];
+    assert_eq!(read(&game)[0], carrot(&game));
+    assert_eq!(carrot(&game).unwrap().item, Item::Carrot);
+
+    let bridge = table.checked_offset([0, 0, -1]).unwrap();
+    let far = table.checked_offset([0, 0, -2]).unwrap();
+    let left = far.checked_offset([-1, 0, 0]).unwrap();
+    place(&mut game, bridge, Item::KitchenCounter);
+    place(&mut game, far, Item::KitchenCabinet);
+    assert_eq!(read(&game).len(), 30);
+    place(&mut game, left, Item::KitchenCabinet);
+    assert_eq!(read(&game).len(), 30);
+
+    let cabinet = kitchen::Connection::from_fixture(game.world(), table)
+        .staging_positions(game.world())[1]
+        .unwrap();
+    let (_, facing) = kitchen::Fixture::decode(game.world().block(cabinet).unwrap()).unwrap();
+    let [x, y, z] = cabinet.0.map(|coordinate| coordinate as f32 + 0.5);
+    let [dx, _, dz] = facing.front().map(|axis| axis as f32);
+    let mut snapshot = game.snapshot();
+    let distance = 1.15;
+    snapshot.player.feet = [x + dx * distance, y - 0.5, z + dz * distance];
+    snapshot.player.yaw = (-dx).atan2(dz);
+    snapshot.player.pitch = (y - snapshot.player.eye()[1]).atan2(distance);
+    snapshot.player.vertical_speed = 0.0;
+    snapshot.player.horizontal_motion = [0.0; 2];
+    game = Game::restore(snapshot).unwrap();
+    give(&mut game, Item::Tomato, 1);
+    assert_eq!(game.aim().unwrap().block, cabinet);
+    assert_eq!(
+        game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::OpenChest(cabinet))]
+        )
+        .outcomes,
+        [Outcome::ChestOpened(cabinet)]
+    );
+    let tomato = slot(&game, Item::Tomato);
+    action(
+        &mut game,
+        SurvivalAction::Inventory {
+            station: CraftingStation::ChefStorage(cabinet, kitchen::Fixture::Cabinet),
+            action: SlotAction::Quick(InventorySlot::Bag(tomato)),
+        },
+        "",
+    );
+    action(&mut game, SurvivalAction::CloseChest(cabinet), "");
+    assert_eq!(read(&game)[10].unwrap().item, Item::Tomato);
+    assert_eq!(count(&game, Item::Tomato), 0);
+
+    aim_down(&mut game, bridge);
+    let empty = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(Option::is_none)
+        .unwrap();
+    action(
+        &mut game,
+        SurvivalAction::Mine(empty),
+        "Block mined - move close to pick up",
+    );
+    assert_eq!(read(&game).len(), 10);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .output_bin(cabinet)
+            .unwrap()
+            .slots()[0]
+            .unwrap()
+            .item,
+        Item::Tomato
+    );
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(read(&game).len(), 10);
+    place(&mut game, bridge, Item::KitchenCounter);
+    assert_eq!(read(&game)[10].unwrap().item, Item::Tomato);
+    aim_down(&mut game, table);
+    operation(
+        &mut game,
+        table,
+        Cook::Take {
+            area: Area::Staging,
+            slot: 10,
+        },
+        "",
+    );
+    assert!(read(&game)[10].is_none());
+    assert!(
+        game.survival()
+            .unwrap()
+            .output_bin(cabinet)
+            .unwrap()
+            .slots()[0]
+            .is_none()
+    );
+    assert_eq!(count(&game, Item::Tomato), 1);
+    if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
+        let output = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&output).unwrap();
+        WorldStore::open(&output.join("staging-cabinet.sqlite3"))
+            .unwrap()
+            .save(&game)
+            .unwrap();
+    }
+}
+
+#[test]
 fn replication_requires_service_and_keeps_its_clock_and_queue_across_reopen() {
     let mut game = camp();
     let (table, board) = kitchen(&mut game);

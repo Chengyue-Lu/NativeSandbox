@@ -504,6 +504,16 @@ impl Preparations {
     }
 }
 
+pub(crate) fn uses_stock(item: Item) -> bool {
+    DEFINITIONS.iter().any(|rule| {
+        rule.inputs
+            .iter()
+            .chain(rule.outputs)
+            .any(|ingredient| ingredient.item == item)
+            || rule.retained.contains(&item)
+    })
+}
+
 pub(crate) fn guide(entries: &mut Vec<Entry>) {
     for rule in DEFINITIONS {
         let mut parts = vec![Part::one(Role::Station, rule.site.item(), 1)];

@@ -4384,6 +4384,20 @@ impl Survival {
         self.chef.surface_items()
     }
 
+    pub fn chef_staging_slots(
+        &self,
+        world: &World<DenseSection>,
+        anchor: BlockPosition,
+    ) -> Vec<Option<Stack>> {
+        crate::kitchen::Connection::scan(world, anchor)
+            .staging_positions(world)
+            .into_iter()
+            .flatten()
+            .filter_map(|at| self.output_bin(at))
+            .flat_map(|bin| bin.slots().iter().copied())
+            .collect()
+    }
+
     pub fn chef_room(&self, at: BlockPosition) -> Option<&crate::kitchen::Room> {
         self.chef.room(at)
     }
@@ -10715,7 +10729,8 @@ impl Survival {
         }
         self.update_food_time(next_tick);
         if self.crafting.is_stone_age() {
-            self.chef.tick(world, &mut self.inventory.food, next_tick);
+            self.chef
+                .tick(world, &mut self.inventory.food, &mut self.bins, next_tick);
             self.chef_prep
                 .tick(self.seed, next_tick, world, &mut self.inventory.food);
         }

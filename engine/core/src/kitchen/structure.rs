@@ -193,6 +193,23 @@ impl Connection {
         }
     }
 
+    /// The anchor drawer and the first connected cabinet provide the shared staging slots.
+    pub fn staging_positions(&self, world: &World<DenseSection>) -> [Option<BlockPosition>; 2] {
+        let Some(owner) = self.owner() else {
+            return [None, None];
+        };
+        let drawer = world
+            .block(owner)
+            .and_then(|state| Kitchen::from_part(owner, state))
+            .and_then(Kitchen::drawer);
+        let cabinet = self
+            .pantries
+            .iter()
+            .copied()
+            .find(|&at| Fixture::at(world, at) == Some(Fixture::Cabinet));
+        [drawer, cabinet]
+    }
+
     pub fn conflicted(&self) -> bool {
         self.centers.len() > 1
     }

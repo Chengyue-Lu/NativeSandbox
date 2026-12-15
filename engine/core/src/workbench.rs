@@ -119,14 +119,13 @@ impl CraftingStation {
     pub fn storage_rows(self) -> usize {
         match self {
             Self::Chest(_) | Self::LargeGrainJar(_) | Self::CeramicJar(_) => 3,
+            Self::KitchenDrawer(_) | Self::ChefStorage(_, crate::kitchen::Fixture::SpiceRack) => 2,
+            Self::ChefStorage(_, crate::kitchen::Fixture::Cabinet) => 4,
             Self::WoodenBox(_)
-            | Self::KitchenDrawer(_)
             | Self::MealBox(_)
             | Self::GrainSack(_)
             | Self::CottonBackpack(_) => 1,
-            Self::GrainCabinet(_)
-            | Self::CellarShelf(_)
-            | Self::ChefStorage(_, crate::kitchen::Fixture::Cabinet) => 2,
+            Self::GrainCabinet(_) | Self::CellarShelf(_) => 2,
             Self::ChefStorage(_, _) => 1,
             Self::WoodenCart(_) => crate::cart::CART_SLOTS / 9,
             Self::SeedBag(_) => SEED_BAG_ROWS,
@@ -149,6 +148,14 @@ impl CraftingStation {
         }
     }
 
+    pub fn storage_columns(self) -> usize {
+        match self {
+            Self::KitchenDrawer(_) | Self::ChefStorage(_, _) => 5,
+            Self::CeramicJar(_) => 3,
+            _ => 9,
+        }
+    }
+
     pub fn storage_slots(self) -> usize {
         match self {
             Self::MealBox(_) => 1,
@@ -156,10 +163,9 @@ impl CraftingStation {
                 _,
                 crate::kitchen::Fixture::DishRack | crate::kitchen::Fixture::CombinedRack,
             ) => 5,
-            Self::ChefStorage(_, crate::kitchen::Fixture::SpiceRack) => 8,
             Self::CeramicJar(_) => 9,
             Self::GrainSack(_) => crate::grain_sack::SLOTS,
-            _ => self.storage_rows() * 9,
+            _ => self.storage_rows() * self.storage_columns(),
         }
     }
 

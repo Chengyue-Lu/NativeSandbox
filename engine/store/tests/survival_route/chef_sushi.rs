@@ -581,11 +581,12 @@ fn take_preparation(
 
 fn natural_rice_stock(world: &mut NaturalKitchen, river: &[(BlockPosition, BlockState)]) {
     let NaturalKitchen { game, table, .. } = world;
-    let rice_slot = game.survival().unwrap().chef_room(*table).and_then(|room| {
-        room.slots(Area::Staging)
-            .iter()
-            .position(|stack| stack.is_some_and(|s| s.item == Item::Rice))
-    });
+    let rice_slot = game
+        .survival()
+        .unwrap()
+        .chef_staging_slots(game.world(), *table)
+        .iter()
+        .position(|stack| stack.is_some_and(|s| s.item == Item::Rice));
     if let Some(rice_slot) = rice_slot {
         assert!(aim(game, *table, false));
         chef::operation(

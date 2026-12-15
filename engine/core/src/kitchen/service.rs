@@ -11,7 +11,6 @@ use super::{
     Worksite, run,
 };
 
-pub const STAGING_SLOTS: usize = 18;
 const SEASONING_SLOTS: usize = 8;
 const VESSEL_SLOTS: usize = 5;
 
@@ -55,6 +54,11 @@ pub enum Action {
     Take {
         area: Area,
         slot: usize,
+    },
+    StageMissing {
+        recipe: Recipe,
+        use_prepared: bool,
+        portions: u8,
     },
     Begin {
         recipe: Recipe,
@@ -189,15 +193,113 @@ impl Progress {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 struct Stock {
-    staging: [Option<Stack>; STAGING_SLOTS],
     seasonings: [Option<Stack>; SEASONING_SLOTS],
     vessels: [Option<Stack>; VESSEL_SLOTS],
+}
+
+fn deposit_staged(
+    bins: &mut [crate::OutputBin],
+    staging: [Option<BlockPosition>; 2],
+    food: &mut FoodBook,
+    stack: Stack,
+) -> bool {
+    staging.into_iter().flatten().any(|at| {
+        let Ok(index) = bins.binary_search_by_key(&at, |bin| bin.position) else {
+            return false;
+        };
+        let bin = &mut bins[index];
+        let storage = bin.stored_food();
+        bin.station().accepts_storage(stack.item)
+            && food.deposit_whole(bin.slots_mut(), stack, storage)
+    })
+}
+
+fn stage_missing(
+    inv: &mut Inventory,
+    bins: &mut [crate::OutputBin],
+    staging: [Option<BlockPosition>; 2],
+    recipe: Recipe,
+    definition: super::Definition,
+    portions: u8,
+) -> &'static str {
+    let mut available: Vec<_> = staging
+        .into_iter()
+        .flatten()
+        .filter_map(|at| bins.binary_search_by_key(&at, |bin| bin.position).ok())
+        .flat_map(|index| bins[index].slots().iter().copied())
+        .collect();
+    let mut missing = false;
+    let mut moved = false;
+    for _ in 0..portions {
+        let mut first_fruit = None;
+        for need in definition
+            .needs
+            .iter()
+            .filter(|need| need.measure == Measure::Piece)
+        {
+            for _ in 0..need.count {
+                let accepts = |stack: Stack| {
+                    need.options.contains(&stack.item) && first_fruit != Some(stack.item)
+                };
+                if let Some(cell) = available.iter_mut().find(|slot| {
+                    slot.is_some_and(|stack| accepts(stack) && inv.food.fresh_enough(stack))
+                }) {
+                    let item = cell.expect("matching staged stack").item;
+                    if recipe == Recipe::SeasonalFruitPlate {
+                        first_fruit = Some(item);
+                    }
+                    Stack::take_from(cell, 1);
+                    continue;
+                }
+                let selected = inv.slots().iter().enumerate().find_map(|(slot, stack)| {
+                    stack
+                        .filter(|&stack| accepts(stack) && inv.food.fresh_enough(stack))
+                        .map(|stack| (slot, stack.single()))
+                });
+                if let Some((slot, stack)) = selected
+                    && deposit_staged(bins, staging, &mut inv.food, stack)
+                {
+                    Stack::take_from(inv.slot_mut(slot).expect("valid bag slot"), 1);
+                    if recipe == Recipe::SeasonalFruitPlate {
+                        first_fruit = Some(stack.item);
+                    }
+                    moved = true;
+                } else {
+                    missing |= !need.optional;
+                }
+            }
+        }
+    }
+    match (moved, missing) {
+        (true, false) => "已补齐所选份数的食材",
+        (true, true) => "已转移可用食材，暂存还未备齐",
+        (false, true) => "材料不足或暂存已满",
+        (false, false) => "暂存里的食材已经备齐",
+    }
+}
+
+fn staged_cell(
+    bins: &mut [crate::OutputBin],
+    staging: [Option<BlockPosition>; 2],
+    mut slot: usize,
+) -> Option<&mut Option<Stack>> {
+    let mut target = None;
+    for at in staging.into_iter().flatten() {
+        let index = bins.binary_search_by_key(&at, |bin| bin.position).ok()?;
+        let size = bins[index].slots().len();
+        if slot < size {
+            target = Some(index);
+            break;
+        }
+        slot -= size;
+    }
+    target.and_then(|index| bins[index].slots_mut().get_mut(slot))
 }
 
 impl Stock {
     fn area(&self, kind: Area) -> &[Option<Stack>] {
         match kind {
-            Area::Staging => &self.staging,
+            Area::Staging => &[],
             Area::Seasoning => &self.seasonings,
             Area::Vessels => &self.vessels,
         }
@@ -205,7 +307,7 @@ impl Stock {
 
     fn area_mut(&mut self, kind: Area) -> &mut [Option<Stack>] {
         match kind {
-            Area::Staging => &mut self.staging,
+            Area::Staging => &mut [],
             Area::Seasoning => &mut self.seasonings,
             Area::Vessels => &mut self.vessels,
         }
@@ -453,6 +555,7 @@ impl Room {
         food: &mut FoodBook,
         now: u64,
         bins: &mut [crate::OutputBin],
+        staging: [Option<BlockPosition>; 2],
     ) -> Result<(), &'static str> {
         let batch = self.queue.ok_or("没有等待的下一份")?;
         self.begin(
@@ -464,6 +567,7 @@ impl Room {
             food,
             now,
             bins,
+            staging,
         )?;
         self.queue = (batch.remaining > 1).then_some(Queue {
             remaining: batch.remaining - 1,
@@ -477,6 +581,18 @@ impl Room {
             .retain(|&stack| !self.stock.return_stack(self.anchor, food, stack));
     }
 
+    fn return_to_kitchen(
+        &mut self,
+        food: &mut FoodBook,
+        bins: &mut [crate::OutputBin],
+        staging: [Option<BlockPosition>; 2],
+    ) {
+        self.returns.retain(|&stack| {
+            !self.stock.return_stack(self.anchor, food, stack)
+                && !deposit_staged(bins, staging, food, stack)
+        });
+    }
+
     fn begin(
         &mut self,
         recipe: Recipe,
@@ -487,6 +603,7 @@ impl Room {
         food: &mut FoodBook,
         now: u64,
         bins: &mut [crate::OutputBin],
+        staging: [Option<BlockPosition>; 2],
     ) -> Result<(), &'static str> {
         if self.active.is_some() || self.served.is_some() {
             return Err("先完成或领取当前的一单");
@@ -514,14 +631,11 @@ impl Room {
         }
 
         let mut stock = self.stock.clone();
-        let selected_bins: Vec<usize> = bins
-            .iter()
-            .enumerate()
-            .filter_map(|(index, bin)| {
-                (connection.pantries.contains(&bin.position)
-                    || connection.racks.contains(&bin.position))
-                .then_some(index)
-            })
+        let selected_bins: Vec<_> = staging
+            .into_iter()
+            .flatten()
+            .chain(connection.racks.iter().copied())
+            .filter_map(|at| bins.binary_search_by_key(&at, |bin| bin.position).ok())
             .collect();
         let mut storage: Vec<_> = selected_bins
             .iter()
@@ -642,7 +756,7 @@ impl Room {
                 Worksite::Stew | Worksite::Steam | Worksite::Pan | Worksite::Oven
             ) {
                 stock
-                    .pull(Area::Staging, |fuel| {
+                    .pull_with_storage(Area::Staging, &mut storage, |fuel| {
                         fuel.item == Item::Charcoal || fuel.item.is_raw_log()
                     })
                     .ok_or("每座热工位需要一份原木或木炭")?;
@@ -699,9 +813,8 @@ impl Service {
         let mut room = self.rooms.remove(index);
         room.close();
         room.stock
-            .staging
+            .seasonings
             .into_iter()
-            .chain(room.stock.seasonings)
             .chain(room.stock.vessels)
             .chain([room.served])
             .flatten()
@@ -827,6 +940,7 @@ impl Service {
     ) -> Result<&'static str, &'static str> {
         let now = tick.saturating_mul(50);
         let progress = self.progress.clone();
+        let staging = connection.staging_positions(world);
         let room = self.ensure_room(at);
         match action {
             Action::Put { bag_slot, area } => {
@@ -836,22 +950,53 @@ impl Service {
                 {
                     return Err("这件物品不适用该栏");
                 }
-                if !inv
-                    .food
-                    .deposit_whole(room.stock.area_mut(area), one, Storage::Sealed(at))
-                {
+                let stored = if area == Area::Staging {
+                    if !super::stores(one.item) {
+                        return Err("厨台暂存可放食材和器具");
+                    }
+                    deposit_staged(bins, staging, &mut inv.food, one)
+                } else {
+                    inv.food
+                        .deposit_whole(room.stock.area_mut(area), one, Storage::Sealed(at))
+                };
+                if !stored {
                     return Err("这个栏位已经放满");
                 }
                 Stack::take_from(inv.slot_mut(bag_slot).expect("valid bag slot"), 1);
             }
             Action::Take { area, slot } => {
-                let cell = room.stock.area_mut(area).get_mut(slot).ok_or("无此栏位")?;
+                let cell = if area == Area::Staging {
+                    staged_cell(bins, staging, slot)
+                } else {
+                    room.stock.area_mut(area).get_mut(slot)
+                }
+                .ok_or("无此栏位")?;
                 let current = (*cell).ok_or("这里没有可以取出的物品")?;
                 let left = inv.deposit(current);
                 Stack::take_from(cell, current.count - left);
                 if left == current.count {
                     return Err("背包已满");
                 }
+            }
+            Action::StageMissing {
+                recipe,
+                use_prepared,
+                portions,
+            } => {
+                if !(1..=16).contains(&portions) {
+                    return Err("每批可安排一至十六份");
+                }
+                if connection.owner() != Some(at) {
+                    return Err("请在已接通的厨台备料");
+                }
+                let definition = if use_prepared {
+                    recipe.routine_variant().ok_or("这道菜没有现成菜替代")?
+                } else {
+                    recipe.definition()
+                };
+                return Ok(stage_missing(
+                    inv, bins, staging, recipe, definition, portions,
+                ));
             }
             Action::Begin {
                 recipe,
@@ -868,6 +1013,7 @@ impl Service {
                     &mut inv.food,
                     now + u64::from(sub_tick_ms.min(49)),
                     bins,
+                    staging,
                 )?;
                 room.queue = None;
                 return Ok("开始料理");
@@ -894,6 +1040,7 @@ impl Service {
                     &mut inv.food,
                     now + u64::from(sub_tick_ms.min(49)),
                     bins,
+                    staging,
                 )?;
                 room.queue = (portions > 1).then_some(Queue {
                     recipe,
@@ -959,7 +1106,7 @@ impl Service {
                 if room.queue.is_some() {
                     return Ok(
                         if room
-                            .resume_batch(connection, &progress, &mut inv.food, now, bins)
+                            .resume_batch(connection, &progress, &mut inv.food, now, bins, staging)
                             .is_ok()
                         {
                             "已取一份，继续下一份"
@@ -970,7 +1117,7 @@ impl Service {
                 }
             }
             Action::ResumeBatch => {
-                room.resume_batch(connection, &progress, &mut inv.food, now, bins)?;
+                room.resume_batch(connection, &progress, &mut inv.food, now, bins, staging)?;
                 return Ok("开始下一份");
             }
             Action::Cancel => {
@@ -1048,11 +1195,17 @@ impl Service {
                 }
             }
         }
-        room.return_to_stock(&mut inv.food);
+        room.return_to_kitchen(&mut inv.food, bins, staging);
         Ok("")
     }
 
-    pub(crate) fn tick(&mut self, world: &World<DenseSection>, food: &mut FoodBook, tick: u64) {
+    pub(crate) fn tick(
+        &mut self,
+        world: &World<DenseSection>,
+        food: &mut FoodBook,
+        bins: &mut [crate::OutputBin],
+        tick: u64,
+    ) {
         let now = tick.saturating_mul(50);
         let mounts = &self.mounts;
         for room in &mut self.rooms {
@@ -1102,7 +1255,7 @@ impl Service {
                 }
             }
             if tick.is_multiple_of(20) {
-                for area in [Area::Staging, Area::Seasoning, Area::Vessels] {
+                for area in [Area::Seasoning, Area::Vessels] {
                     room.returns.extend(crate::food_freshness::rot_slots(
                         food,
                         room.stock.area_mut(area),
@@ -1110,7 +1263,10 @@ impl Service {
                 }
                 room.returns
                     .extend(food.rot_slot(&mut room.served).into_iter().flatten());
-                room.return_to_stock(food);
+                if !room.returns.is_empty() {
+                    let staging = Connection::scan(world, room.anchor).staging_positions(world);
+                    room.return_to_kitchen(food, bins, staging);
+                }
             }
         }
     }
@@ -1132,7 +1288,7 @@ impl Service {
         self.displays()
             .map(|(_, stack)| stack)
             .chain(self.rooms.iter().flat_map(|room| {
-                [Area::Staging, Area::Seasoning, Area::Vessels]
+                [Area::Seasoning, Area::Vessels]
                     .into_iter()
                     .flat_map(|area| room.slots(area).iter().flatten().copied())
                     .chain(room.returns.iter().copied())

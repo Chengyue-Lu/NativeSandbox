@@ -90,10 +90,10 @@ impl Layout {
         self.rect(18.0, 66.0 + row as f32 * 32.0, 184.0, 28.0)
     }
 
-    fn tile(&self, left: f32, top: f32, cell: usize) -> Rect {
+    fn tile(&self, left: f32, top: f32, cell: usize, columns: usize) -> Rect {
         self.rect(
-            left + (cell % 9) as f32 * 27.0,
-            top + (cell / 9) as f32 * 27.0,
+            left + (cell % columns) as f32 * 27.0,
+            top + (cell / columns) as f32 * 27.0,
             24.0,
             24.0,
         )
@@ -170,11 +170,24 @@ fn show_mode(mode: Mode, recipe: Recipe, game: &Game, use_prepared: bool) -> boo
     }
 }
 
-const AREAS: [(Area, &str, usize); 3] = [
-    (Area::Staging, "暂存", 18),
-    (Area::Seasoning, "调味", 8),
-    (Area::Vessels, "餐具", 5),
-];
+fn stock_areas(staging: usize) -> [(Area, &'static str, usize, f32); 3] {
+    [
+        (Area::Seasoning, "调味", 8, 42.0),
+        (Area::Staging, "暂存", staging, 133.0),
+        (
+            Area::Vessels,
+            "餐具",
+            5,
+            173.0 + staging.div_ceil(5) as f32 * 27.0,
+        ),
+    ]
+}
+
+fn staging_slots(game: &Game, anchor: BlockPosition) -> Vec<Option<engine_core::content::Stack>> {
+    game.survival().map_or_else(Vec::new, |player| {
+        player.chef_staging_slots(game.world(), anchor)
+    })
+}
 
 fn current(panel: Panel, game: &Game) -> Option<(usize, BlockPosition, kitchen::Prompt)> {
     let room = game.survival()?.chef_room(panel.anchor)?;
@@ -345,6 +358,12 @@ pub(crate) fn draw(
         );
         return canvas.vertices;
     }
+    layout.button(
+        &mut canvas,
+        layout.rect(490.0, 298.0, 128.0, 25.0),
+        "一键转移食材",
+        false,
+    );
     if recipe == Recipe::HainanChickenRice {
         layout.button(
             &mut canvas,
@@ -484,53 +503,39 @@ pub(crate) fn draw(
         }
     }
     let draw_items =
-        |canvas: &mut Canvas, left, top, slots: &[Option<engine_core::content::Stack>]| {
+        |canvas: &mut Canvas, left, top, slots: &[Option<engine_core::content::Stack>], columns| {
             for (i, stack) in slots.iter().enumerate() {
-                let rect = layout.tile(left, top, i);
+                let rect = layout.tile(left, top, i, columns);
                 canvas.soft_rect(rect, 1.0 * layout.s, theme::SURFACE);
                 if let Some(item) = stack {
                     canvas.stack(rect, *item);
                 }
             }
         };
-    let empty = [None; 18];
-    let mut reserved = [None; 18];
-    let running = room.is_some_and(|room| room.recipe().is_some());
-    if let Some(room) = room {
-        for (slot, stack) in reserved.iter_mut().zip(room.reserved_items()) {
-            *slot = Some(stack);
-        }
-    }
-    for (i, (area, label, count)) in AREAS.into_iter().enumerate() {
-        let label = if running && area == Area::Staging {
-            "本单用料"
-        } else {
-            label
-        };
-        let y = 42.0 + 95.0 * i as f32;
+    let staging = staging_slots(game, panel.anchor);
+    let areas = stock_areas(staging.len());
+    let empty = [None; 8];
+    for (area, label, count, y) in areas {
         layout.button(
             &mut canvas,
             layout.rect(760.0, y, 65.0, 22.0),
             label,
             panel.area == area,
         );
-        draw_items(
-            &mut canvas,
-            760.0,
-            y + 25.0,
-            if running && area == Area::Staging {
-                &reserved[..count]
-            } else {
-                room.map_or(&empty[..count], |room| room.slots(area))
-            },
-        );
+        let slots = if area == Area::Staging {
+            &staging
+        } else {
+            room.map_or(&empty[..count], |room| room.slots(area))
+        };
+        draw_items(&mut canvas, 760.0, y + 25.0, slots, 5);
     }
-    layout.list(&mut canvas, 760.0, 342.0, "背包　点击放入所选栏");
+    let bag_top = areas[2].3 + 75.0;
+    layout.list(&mut canvas, 760.0, bag_top - 25.0, "背包　点击放入所选栏");
     if let Some(player) = game.survival() {
-        draw_items(&mut canvas, 760.0, 369.0, player.inventory().slots());
+        draw_items(&mut canvas, 760.0, bag_top, player.inventory().slots(), 9);
     }
     if let Some(notice) = notice {
-        layout.list(&mut canvas, 760.0, 519.0, notice);
+        layout.list(&mut canvas, 760.0, bag_top + 115.0, notice);
     }
     canvas.vertices
 }
@@ -650,26 +655,32 @@ pub(crate) fn click(
     if panel.book {
         return inside(l.rect(220.0, 533.0, 119.0, 26.0), point).then_some(Click::Send);
     }
+    if inside(l.rect(490.0, 298.0, 128.0, 25.0), point) {
+        return Some(Click::Action(Action::StageMissing {
+            recipe: panel.recipe,
+            use_prepared: panel.prepared,
+            portions: panel.portions,
+        }));
+    }
     if panel.recipe == Recipe::HainanChickenRice && inside(l.rect(220.0, 324.0, 114.0, 23.0), point)
     {
         return Some(Click::Prepared);
     }
-    for (i, (area, _, count)) in AREAS.into_iter().enumerate() {
-        let y = 42.0 + 95.0 * i as f32;
+    let staging = staging_slots(game, panel.anchor);
+    let areas = stock_areas(staging.len());
+    for (area, _, count, y) in areas {
         if inside(l.rect(760.0, y, 65.0, 22.0), point) {
             return Some(Click::Area(area));
         }
         for slot in 0..count {
-            if inside(l.tile(760.0, y + 25.0, slot), point) {
-                if area == Area::Staging && room.is_some_and(|room| room.recipe().is_some()) {
-                    return None;
-                }
+            if inside(l.tile(760.0, y + 25.0, slot, 5), point) {
                 return Some(Click::Action(Action::Take { area, slot }));
             }
         }
     }
+    let bag_top = areas[2].3 + 75.0;
     for bag_slot in 0..BAG_SIZE {
-        if inside(l.tile(760.0, 369.0, bag_slot), point) {
+        if inside(l.tile(760.0, bag_top, bag_slot, 9), point) {
             return Some(Click::Action(Action::Put {
                 bag_slot,
                 area: panel.area,

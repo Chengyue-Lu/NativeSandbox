@@ -968,13 +968,16 @@ impl PackLayout {
             InventorySlot::Bag(i) => (left + (i - 9) % 9 * pitch, bag_top + (i - 9) / 9 * pitch),
             InventorySlot::Container(i) if machine => (42 + i * 73, 53),
             InventorySlot::Container(i) if storage => {
+                let columns = station.storage_columns();
                 let column = match station {
                     CraftingStation::MealBox(_) => 4,
                     CraftingStation::GrainSack(_) => i + 3,
-                    CraftingStation::CeramicJar(_) => i % 3 + 3,
-                    _ => i % 9,
+                    _ => i % columns + (9 - columns) / 2,
                 };
-                (left + column * pitch, Self::STORAGE_TOP + i / 9 * pitch)
+                (
+                    left + column * pitch,
+                    Self::STORAGE_TOP + i / columns * pitch,
+                )
             }
             InventorySlot::Grid(_) | InventorySlot::Result => {
                 let (grid_left, grid_top, result_left, result_y) = match station {
