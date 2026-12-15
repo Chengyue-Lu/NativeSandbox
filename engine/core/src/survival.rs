@@ -5375,7 +5375,8 @@ impl Survival {
         }
         if let SurvivalAction::Chef { at, action } = action {
             let access = match action {
-                crate::kitchen::Action::FreeCut { at, .. }
+                crate::kitchen::Action::Board { at, .. }
+                | crate::kitchen::Action::Work { at, .. }
                 | crate::kitchen::Action::Operate { at, .. }
                 | crate::kitchen::Action::LoadHeat { at, .. }
                 | crate::kitchen::Action::LoadCut { at, .. }
@@ -5408,11 +5409,10 @@ impl Survival {
             let mut connection = self.chef.connection(world, at);
             if matches!(
                 action,
-                crate::kitchen::Action::FreeCut { .. }
+                crate::kitchen::Action::Board { .. }
+                    | crate::kitchen::Action::Work { .. }
                     | crate::kitchen::Action::Begin { .. }
-                    | crate::kitchen::Action::PlaceIngredient { .. }
                     | crate::kitchen::Action::BeginBatch { .. }
-                    | crate::kitchen::Action::ResumePreparation { .. }
                     | crate::kitchen::Action::ResumeBatch
                     | crate::kitchen::Action::Collect
             ) {
@@ -6507,9 +6507,9 @@ impl Survival {
         if [Some(block), block.checked_offset([0, 1, 0])]
             .into_iter()
             .flatten()
-            .any(|at| self.chef.is_cutting_at(at))
+            .any(|at| self.chef.daily_busy(at))
         {
-            return Err("请先收起板上的食材");
+            return Err("请先完成并取走工位上的食材");
         }
         let tool = self.inventory.held(slot);
         let held = tool.map(|stack| stack.item);
@@ -6898,10 +6898,7 @@ impl Survival {
                 .bins
                 .binary_search_by_key(&drawer, |bin| bin.position)
                 .map_err(|_| "Kitchen drawer is unavailable")?;
-            if self
-                .chef
-                .room(kitchen.anchor)
-                .is_some_and(|r| r.free_board().is_some())
+            if self.chef.room(kitchen.anchor).is_some_and(|r| r.in_use())
                 || !self.bins[bin].preparations.is_empty()
                 || self.bins.iter().any(|b| {
                     b.preparations

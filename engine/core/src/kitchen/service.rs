@@ -15,9 +15,10 @@ mod board;
 mod intake;
 mod parts;
 use super::PreparationState;
-use intake::Phase;
+mod work;
 pub(crate) use parts::Preparation;
 pub use parts::PreparationView;
+pub use work::{StationJob, WorkAction};
 const VESSEL_SLOTS: usize = 5;
 
 pub fn seasoning_capacity(item: Item) -> Option<u8> {
@@ -52,10 +53,20 @@ pub enum Area {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoardSource {
+    Drawer(usize),
+    Chicken,
+    Ginger,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
-    FreeCut {
+    Work {
         at: BlockPosition,
-        slot: usize,
+        action: WorkAction,
+    },
+    Board {
+        at: BlockPosition,
+        source: BoardSource,
     },
     Pin(Option<CookbookRequest>),
     Mark {
@@ -111,12 +122,6 @@ pub enum Action {
         use_prepared: bool,
         portions: u8,
     },
-    PlaceIngredient {
-        recipe: Recipe,
-        use_prepared: bool,
-        portions: u8,
-        station: BlockPosition,
-    },
     Begin {
         recipe: Recipe,
         mode: Mode,
@@ -138,9 +143,8 @@ pub enum Action {
         sub_tick_ms: u8,
     },
     Collect,
-    ResumePreparation {
+    ClearPreparation {
         slot: usize,
-        discard: bool,
     },
     ResumeBatch,
     Cancel,
@@ -312,6 +316,7 @@ fn stage_missing(
     staging: [Option<BlockPosition>; 2],
     recipe: Recipe,
     definition: super::Definition,
+    use_prepared: bool,
     portions: u8,
 ) -> &'static str {
     let mut available: Vec<_> = staging
@@ -320,14 +325,23 @@ fn stage_missing(
         .filter_map(|at| bins.binary_search_by_key(&at, |bin| bin.position).ok())
         .flat_map(|index| bins[index].slots().iter().copied())
         .collect();
-    let mut cuts: Vec<_> = staging
+    use super::{Output, Process};
+    let end = Process::ALL.iter().find(|&&p| {
+        p.rule().result == Output::Dish(recipe)
+            && (recipe != Recipe::HainanChickenRice || use_prepared == (p == Process::PreparedRice))
+    });
+    let mut ready: Vec<_> = staging
         .into_iter()
         .flatten()
         .filter_map(|at| bins.iter().find(|b| b.position == at))
         .flat_map(|b| b.preparations.iter())
-        .filter(|p| p.view(owner, 0).local)
-        .filter_map(Preparation::reuse_cut)
-        .filter(|(s, _)| inv.food.fresh_enough(*s))
+        .filter(|p| {
+            let view = p.view(owner, 0);
+            view.local
+                && p.contents().iter().all(|&s| inv.food.fresh_enough(s))
+                && end.is_some_and(|p| p.rule().uses_part(view.state, view.item))
+        })
+        .flat_map(|p| p.contents().iter().copied())
         .collect();
     let mut missing = false;
     let mut moved = false;
@@ -342,18 +356,8 @@ fn stage_missing(
                 let accepts = |stack: Stack| {
                     need.options.contains(&stack.item) && first_fruit != Some(stack.item)
                 };
-                if let Some(i) = cuts.iter().position(|&(s, style)| {
-                    accepts(s)
-                        && definition
-                            .lanes
-                            .iter()
-                            .flat_map(|l| l.steps)
-                            .filter_map(|step| step.cut)
-                            .any(|spec| {
-                                spec.accepts.contains(&s.item) && spec.style(s.item) == style
-                            })
-                }) {
-                    let (part, _) = cuts.remove(i);
+                if let Some(i) = ready.iter().position(|&s| accepts(s)) {
+                    let part = ready.remove(i);
                     if recipe == Recipe::SeasonalFruitPlate {
                         first_fruit = Some(part.item);
                     }
@@ -537,10 +541,6 @@ pub struct HeatView {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Order {
-    finished_cuts: Vec<(usize, CutStyle)>,
-    protected: Vec<bool>,
-    paid: Vec<Phase>,
-    source: Vec<Option<Phase>>,
     run: run::Run,
     tray: Vec<Stack>,
     returns: Vec<Stack>,
@@ -715,8 +715,10 @@ struct Queue {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Room {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    free: Option<board::BoardJob>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    boards: Vec<board::BoardJob>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    jobs: Vec<StationJob>,
     pub(crate) anchor: BlockPosition,
     stock: Stock,
     #[serde(default)]
@@ -730,6 +732,43 @@ pub struct Room {
     lesson: Option<Lesson>,
 }
 
+fn meal_stack(
+    recipe: Recipe,
+    tray: &[Stack],
+    ingredients: [u8; 4],
+    quality: Quality,
+    layout: Option<[u8; 3]>,
+) -> Stack {
+    let item = recipe.definition().product;
+    let recipe_nutrients = item.nutrients().unwrap_or_default();
+    let nutrients =
+        std::array::from_fn(|dimension| recipe_nutrients[dimension].max(ingredients[dimension]));
+    let source = |stack: Stack| {
+        stack
+            .food_sources()
+            .and_then(|parts| parts.into_iter().flatten().next())
+            .unwrap_or(stack.item)
+    };
+    let sources = match recipe {
+        Recipe::MeatWrap => [
+            tray.iter()
+                .copied()
+                .find(|stack| matches!(stack.item, Item::RoastedMeat | Item::WhiteCutChicken))
+                .map(source),
+            None,
+        ],
+        Recipe::SeasonalFruitPlate => [
+            tray.first().map(|&stack| source(stack)),
+            tray.get(1).map(|&stack| source(stack)),
+        ],
+        _ => [None; 2],
+    };
+    Stack::new(item, 1)
+        .with_meal_nutrients(nutrients)
+        .with_food_sources(sources)
+        .with_kitchen_quality(quality)
+        .with_plate_layout(layout)
+}
 impl Room {
     pub fn reserved_items(&self) -> impl Iterator<Item = Stack> + '_ {
         self.active
@@ -793,7 +832,7 @@ impl Room {
     }
 
     pub fn board(&self, at: BlockPosition) -> Option<BoardView> {
-        if let Some(job) = self.free.filter(|v| v.at == at) {
+        if let Some(job) = self.boards.iter().find(|v| v.at == at) {
             return Some(job.view());
         }
         self.active.as_ref()?.board_view(at)
@@ -834,38 +873,13 @@ impl Room {
     fn finish(&mut self, food: &mut FoodBook, quality: Quality) -> (Recipe, Mode) {
         let mut order = self.active.take().expect("finishing active order");
         let recipe = order.run.recipe();
-        let item = recipe.definition().product;
-        let recipe_nutrients = item.nutrients().unwrap_or_default();
-        let nutrients = std::array::from_fn(|dimension| {
-            recipe_nutrients[dimension].max(order.ingredients[dimension])
-        });
-        let source = |stack: Stack| {
-            stack
-                .food_sources()
-                .and_then(|parts| parts.into_iter().flatten().next())
-                .unwrap_or(stack.item)
-        };
-        let sources = match recipe {
-            Recipe::MeatWrap => [
-                order
-                    .tray
-                    .iter()
-                    .copied()
-                    .find(|stack| matches!(stack.item, Item::RoastedMeat | Item::WhiteCutChicken))
-                    .map(source),
-                None,
-            ],
-            Recipe::SeasonalFruitPlate => [
-                order.tray.first().map(|&stack| source(stack)),
-                order.tray.get(1).map(|&stack| source(stack)),
-            ],
-            _ => [None; 2],
-        };
-        let meal = Stack::new(item, 1)
-            .with_meal_nutrients(nutrients)
-            .with_food_sources(sources)
-            .with_kitchen_quality(quality)
-            .with_plate_layout(order.run.plate_layout());
+        let meal = meal_stack(
+            recipe,
+            &order.tray,
+            order.ingredients,
+            quality,
+            order.run.plate_layout(),
+        );
         self.served = Some(food.relocate(meal, Storage::Air(self.anchor)));
         self.returns.append(&mut order.returns);
         self.return_to_stock(food);
@@ -887,7 +901,6 @@ impl Room {
             batch.recipe,
             batch.mode,
             batch.use_prepared,
-            None,
             connection,
             progress,
             food,
@@ -925,7 +938,6 @@ impl Room {
         recipe: Recipe,
         mode: Mode,
         use_prepared: bool,
-        first_station: Option<BlockPosition>,
         connection: &Connection,
         progress: &Progress,
         food: &mut FoodBook,
@@ -934,7 +946,11 @@ impl Room {
         staging: [Option<BlockPosition>; 2],
         spice: Option<BlockPosition>,
     ) -> Result<(), &'static str> {
-        if self.free.is_some() || self.active.is_some() || self.served.is_some() {
+        if mode == Mode::Daily {
+            return Err("日常制作请直接操作厨具");
+        }
+        if self.in_use() || self.active.is_some() || self.served.is_some() || self.lesson.is_some()
+        {
             return Err("先完成或领取当前的一单");
         }
         let definition = if use_prepared {
@@ -974,60 +990,27 @@ impl Room {
         )?;
         let working = mode == Mode::Challenge;
         let mut order = Order {
-            finished_cuts: vec![],
-            protected: vec![],
             run,
             tray: vec![],
             returns: vec![],
             ingredients: [0; 4],
             vessel: None,
-            paid: vec![],
-            source: vec![],
             working,
             board: None,
             cut_pieces: Vec::new(),
             heat: Vec::new(),
         };
-        if let Some(station) = first_station {
-            let (lane, _, site) = order
-                .run
-                .workstations()
-                .find(|&(i, at, _)| at == station && definition.lanes[i].accepts_first())
-                .ok_or("先到食谱标出的起始工位放料")?;
-            if order.use_local_output(lane, self.anchor, bins, staging, food, now) {
-                self.active = Some(order);
-                self.lesson = None;
-                return Ok(());
-            }
-            order.supply(
-                Some(Phase(lane, 0)),
-                false,
-                &mut self.stock,
-                &self.spice_choices,
+        order.reserve(
+            &mut self.stock,
+            &self.spice_choices,
+            food,
+            &mut intake::Pantry {
                 connection,
-                food,
                 bins,
                 staging,
                 spice,
-            )?;
-            if site == Worksite::Board {
-                order.set_board(lane, progress.fluent(Technique::Cutting), now)?;
-            } else if !definition.lanes[lane].steps[0].loads.is_empty() {
-                order.load_heat(lane)?;
-            }
-        } else if mode != Mode::Daily {
-            order.supply(
-                None,
-                false,
-                &mut self.stock,
-                &self.spice_choices,
-                connection,
-                food,
-                bins,
-                staging,
-                spice,
-            )?;
-        }
+            },
+        )?;
         if working {
             for stack in &mut order.tray {
                 *stack = food.relocate(*stack, Storage::Working);
@@ -1126,13 +1109,13 @@ impl Service {
         old
     }
 
-    pub(crate) fn is_cutting_at(&self, at: BlockPosition) -> bool {
-        self.rooms.iter().any(|room| room.free_board() == Some(at))
+    pub(crate) fn daily_busy(&self, at: BlockPosition) -> bool {
+        self.rooms
+            .iter()
+            .any(|room| room.is_cutting(at) || room.job(at).is_some())
     }
     pub(crate) fn busy(&self, at: BlockPosition) -> bool {
-        self.rooms.iter().any(|room| {
-            room.free_board() == Some(at) || room.stations().any(|(_, position, _)| position == at)
-        })
+        self.rooms.iter().any(|room| room.occupied(at))
     }
 
     pub(crate) fn connection(&self, world: &World<DenseSection>, at: BlockPosition) -> Connection {
@@ -1147,9 +1130,12 @@ impl Service {
         self.rooms
             .iter()
             .find(|room| {
-                room.active_mode()
-                    .is_some_and(|mode| mode != Mode::Challenge)
-                    && room.stations().any(|(_, position, _)| position == at)
+                room.job(at).is_some()
+                    || room.is_cutting(at)
+                    || room
+                        .active_mode()
+                        .is_some_and(|mode| mode != Mode::Challenge)
+                        && room.stations().any(|(_, position, _)| position == at)
             })
             .map(|room| room.anchor)
     }
@@ -1169,7 +1155,8 @@ impl Service {
                 self.rooms.insert(
                     i,
                     Room {
-                        free: None,
+                        boards: vec![],
+                        jobs: vec![],
                         anchor: at,
                         stock: Stock::default(),
                         spice_choices: Vec::new(),
@@ -1241,15 +1228,31 @@ impl Service {
         let progress = self.progress.clone();
         let staging = connection.staging_positions(world);
         let spice = connection.spice_position(world);
-        let room = self.ensure_room(at);
-        if room.free.is_some()
-            && matches!(
+        self.ensure_room(at);
+        let index = self.rooms.binary_search_by_key(&at, |r| r.anchor).unwrap();
+        if let Action::Work { at: site, action } = action {
+            if self
+                .rooms
+                .iter()
+                .any(|r| r.anchor != at && r.occupied(site))
+            {
+                return Err("工位已有其他厨房的加工");
+            }
+            return self.rooms[index].work(
+                site,
                 action,
-                Action::TakeCut { .. }
-                    | Action::StartCut { .. }
-                    | Action::SelectCut { .. }
-                    | Action::Operate { .. }
-            )
+                &mut intake::Pantry {
+                    connection,
+                    bins,
+                    staging,
+                    spice,
+                },
+                inv,
+                &mut self.progress,
+            );
+        }
+        let room = &mut self.rooms[index];
+        if matches!(action,Action::TakeCut{at,..}|Action::StartCut{at,..}|Action::SelectCut{at,..}|Action::Operate{at,..} if room.is_cutting(at))
         {
             return room.board_input(
                 action,
@@ -1261,8 +1264,19 @@ impl Service {
             );
         }
         match action {
-            Action::FreeCut { at, slot } => {
-                return room.load_board(at, slot, connection, &inv.food, bins, staging);
+            Action::Work { .. } => unreachable!(),
+            Action::Board { at, source } => {
+                return room.load_board(
+                    at,
+                    source,
+                    &mut intake::Pantry {
+                        connection,
+                        bins,
+                        staging,
+                        spice,
+                    },
+                    &mut inv.food,
+                );
             }
             Action::Pin(_) | Action::Mark { .. } | Action::EraseMarks { .. } => unreachable!(),
             Action::Put { bag_slot, area } | Action::QuickPut { bag_slot, area } => {
@@ -1347,17 +1361,6 @@ impl Service {
                 }) {
                     return Err("请先收起切配板上的食材");
                 }
-                order.supply(
-                    Some(order.current(lane)?),
-                    false,
-                    &mut room.stock,
-                    &room.spice_choices,
-                    connection,
-                    &inv.food,
-                    bins,
-                    staging,
-                    spice,
-                )?;
                 order.load_heat(lane)?;
                 return Ok("已放入本工序用料");
             }
@@ -1384,25 +1387,11 @@ impl Service {
                         if order.run.cut(lane).is_none() {
                             return Err("本步骤没有待切食材");
                         }
-                        order.supply(
-                            Some(order.current(lane)?),
-                            false,
-                            &mut room.stock,
-                            &room.spice_choices,
-                            connection,
-                            &inv.food,
-                            bins,
-                            staging,
-                            spice,
-                        )?;
-                        order.set_board(lane, progress.fluent(Technique::Cutting), now)?;
+                        order.set_board(lane)?;
                         Ok("食材已放到切配板")
                     }
                     Action::StartCut { assisted, .. } => {
-                        if assisted
-                            && (order.run.mode != Mode::Daily
-                                || !progress.fluent(Technique::Cutting))
-                        {
+                        if assisted {
                             return Err("需要手动完成切配");
                         }
                         let expected = order.next_cut(lane).ok_or("没有待切食材")?.1;
@@ -1454,7 +1443,7 @@ impl Service {
                 };
             }
             Action::ChooseSeasoning { rack, slot } => {
-                if room.active_mode().is_some_and(|m| m != Mode::Daily) || spice != Some(rack) {
+                if room.active.is_some() || spice != Some(rack) {
                     return Err("请在日常调味前选择已接入调味架里的调料");
                 }
                 let bin = bins
@@ -1498,41 +1487,15 @@ impl Service {
                     recipe.definition()
                 };
                 return Ok(stage_missing(
-                    at, inv, bins, staging, recipe, definition, portions,
-                ));
-            }
-            Action::PlaceIngredient {
-                recipe,
-                use_prepared,
-                portions,
-                station,
-            } => {
-                if !(1..=16).contains(&portions) {
-                    return Err("每批可安排一至十六份");
-                }
-                if room.lesson.is_some() || room.queue.is_some() {
-                    return Err("请先完成当前操作");
-                }
-                room.begin(
-                    recipe,
-                    Mode::Daily,
-                    use_prepared,
-                    Some(station),
-                    connection,
-                    &progress,
-                    &mut inv.food,
-                    now,
+                    at,
+                    inv,
                     bins,
                     staging,
-                    spice,
-                )?;
-                room.queue = (portions > 1).then_some(Queue {
                     recipe,
-                    mode: Mode::Daily,
+                    definition,
                     use_prepared,
-                    remaining: portions - 1,
-                });
-                return Ok("食材已放入工位");
+                    portions,
+                ));
             }
             Action::Begin {
                 recipe,
@@ -1544,7 +1507,6 @@ impl Service {
                     recipe,
                     mode,
                     use_prepared,
-                    None,
                     connection,
                     &progress,
                     &mut inv.food,
@@ -1566,14 +1528,13 @@ impl Service {
                 if !(1..=16).contains(&portions) {
                     return Err("每批可安排一至十六份");
                 }
-                if !matches!(mode, Mode::Daily | Mode::Replica) {
+                if mode != Mode::Replica {
                     return Err("完美挑战只做一份");
                 }
                 room.begin(
                     recipe,
                     mode,
                     use_prepared,
-                    None,
                     connection,
                     &progress,
                     &mut inv.food,
@@ -1661,8 +1622,6 @@ impl Service {
                 {
                     return Err("请先收起切配板上的食材");
                 }
-                let before = order.run.clone();
-                let phase = order.current(lane)?;
                 let result = order.run.apply(
                     lane,
                     at,
@@ -1670,22 +1629,6 @@ impl Service {
                     gesture,
                     now + u64::from(sub_tick_ms.min(49)),
                 )?;
-                if result != RunResult::Failed
-                    && let Err(reason) = order.supply(
-                        Some(phase),
-                        true,
-                        &mut room.stock,
-                        &room.spice_choices,
-                        connection,
-                        &inv.food,
-                        bins,
-                        staging,
-                        spice,
-                    )
-                {
-                    order.run = before;
-                    return Err(reason);
-                }
                 if result != RunResult::Failed
                     && let Some(index) = loading
                 {
@@ -1746,22 +1689,16 @@ impl Service {
                 )?;
                 return Ok("开始下一份");
             }
-            Action::ResumePreparation { slot, discard } => {
-                return room.reopen(
-                    discard,
-                    bins,
-                    staging,
-                    slot,
-                    connection,
-                    &mut inv.food,
-                    &progress,
-                    now,
-                );
+            Action::ClearPreparation { slot } => {
+                if room.active.is_some() {
+                    return Err("先结束挑战或代工");
+                }
+                let part = parts::discard(at, bins, staging, slot)?;
+                room.returns.extend(part.utensils());
+                room.return_to_kitchen(&mut inv.food, bins, staging);
+                return Ok("已清理这份半成品");
             }
             Action::Cancel => {
-                if room.active_mode() == Some(Mode::Daily) {
-                    return room.store_work(bins, staging, &mut inv.food, now);
-                }
                 if room.queue.is_some_and(|batch| batch.mode == Mode::Replica) {
                     room.queue = None;
                     return Ok("已停止安排下一份");
@@ -1781,7 +1718,7 @@ impl Service {
                     Technique::Heat => Some(F::Stew),
                     Technique::Assembly => None,
                 };
-                if connection.owner() != Some(at) || room.active.is_some() || room.free.is_some() {
+                if connection.owner() != Some(at) || room.active.is_some() || room.in_use() {
                     return Err("请在空闲且接通的厨房练习");
                 }
                 if equipment.is_some_and(|kind| {
@@ -1873,9 +1810,8 @@ impl Service {
         let now = tick.saturating_mul(50);
         let mounts = &self.mounts;
         for room in &mut self.rooms {
-            if room.tick_board(now, food, world) {
-                self.progress.record_perfect_group(Technique::Cutting);
-            }
+            room.tick_boards(now, food, world, &mut self.progress);
+            room.advance_jobs(world, food, tick, mounts);
             if room.cut_lesson().is_some_and(|r| r.missed(now)) {
                 room.lesson = None;
             }
@@ -1925,7 +1861,7 @@ impl Service {
                             .apply(cell.lane, at.unwrap(), Beat::Cut, Gesture::Key, now)
                     {
                         let board = order.board.as_mut().unwrap();
-                        order.finished_cuts.push((board.tray_slot, rhythm.style));
+
                         board.ready = true;
                         board.rhythm = None;
                         if rhythm.gold() {
@@ -1937,9 +1873,6 @@ impl Service {
             if let Some(order) = &mut room.active
                 && order.run.mode != Mode::Challenge
             {
-                if order.run.mode == Mode::Daily {
-                    order.update_freshness(room.anchor, food, now);
-                }
                 let working = connected && order.tray.iter().all(|&s| food.fresh_enough(s));
                 if order.run.mode == Mode::Replica && order.working != working {
                     for item in &mut order.tray {
@@ -1997,7 +1930,8 @@ impl Service {
                     .iter()
                     .flatten()
                     .copied()
-                    .chain(room.free.map(|v| v.input))
+                    .chain(room.boards.iter().flat_map(|j| j.inputs.iter().copied()))
+                    .chain(room.jobs.iter().flat_map(StationJob::contents))
                     .chain(room.returns.iter().copied())
                     .chain(room.served)
                     .chain(

@@ -1,141 +1,54 @@
-//! A meal declares its bill of materials once. This maps each ingredient to
-//! its first physical use. Transfers between devices reuse that same portion.
+//! One transaction over the real connected containers per physical transfer.
+//! Failed ingredients, insufficient seasoning, tools and fuel never partially commit.
 use super::*;
-use crate::kitchen::{Definition, Need};
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub(super) struct Phase(pub usize, pub u8);
-
-impl Recipe {
-    // In recipe.needs order. Pairs are (lane, step), both zero based.
-    fn first_use(self, prepared: bool) -> &'static [(usize, u8)] {
-        use Recipe::*;
-        match self {
-            GrainBeanBowl => &[(1, 1), (1, 0), (0, 0), (1, 0), (1, 1)],
-            MeatWrap => &[(1, 0), (0, 0), (0, 1)],
-            Potstickers => &[(1, 0), (0, 0), (0, 1), (2, 1), (2, 0), (1, 1), (1, 1)],
-            WhiteCutChicken => &[(0, 0), (0, 0), (2, 0), (2, 0), (2, 0), (2, 0), (2, 0)],
-            BeefPotatoStew => &[(1, 0), (0, 0), (1, 0), (1, 0), (1, 1), (1, 0)],
-            FreshFishPorridge => &[(1, 0), (1, 0), (0, 0), (0, 1), (1, 2), (1, 3)],
-            MashedPotatoes => &[(0, 0)],
-            SeasonalFruitPlate => &[(0, 0), (1, 1)],
-            CucumberSalad => &[(0, 0), (1, 0), (1, 0), (1, 0)],
-            BoiledEgg => &[(0, 0), (0, 0)],
-            SteamedEgg => &[(0, 0), (0, 0), (0, 0), (1, 1)],
-            MushroomSoup => &[(0, 0), (0, 0), (0, 0), (0, 1)],
-            HainanChickenRice if prepared => &[(1, 0), (0, 0), (0, 0)],
-            HainanChickenRice => &[(0, 0), (1, 0), (0, 0), (1, 0), (3, 0), (3, 0), (3, 0)],
-            SushiPlatter => &[(0, 0), (1, 0), (1, 1), (1, 2), (0, 0), (0, 0), (0, 0)],
-            Burger => &[(1, 0), (0, 0), (0, 1), (1, 3)],
-        }
-    }
-
-    fn due(self, definition: Definition, prepared: bool, phase: Option<Phase>) -> Vec<Need> {
-        let Some(Phase(lane, step)) = phase else {
-            return definition.needs.to_vec();
-        };
-        let plan = self.first_use(prepared);
-        definition
-            .needs
-            .iter()
-            .copied()
-            .enumerate()
-            .filter_map(|(i, mut need)| {
-                if self == Recipe::SteamedEgg && i == 1 {
-                    // One cup in the egg mixture and a separate cup for steam.
-                    need.count = 1;
-                    return (step == 0 && lane <= 1).then_some(need);
-                }
-                (plan[i] == (lane, step)).then_some(need)
-            })
-            .collect()
-    }
+use crate::kitchen::{Input, Measure};
+pub(super) struct Draw {
+    pub items: Vec<Stack>,
+    pub parts: Vec<PreparationState>,
+    pub returns: Vec<Stack>,
+    pub vessel: Option<Item>,
+    pub nutrients: [u8; 4],
+    pub imperfect: bool,
+    pub fresh_vinegar: bool,
 }
-
-fn hot(site: Worksite) -> bool {
-    matches!(
-        site,
-        Worksite::Stew | Worksite::Steam | Worksite::Pan | Worksite::Oven
-    )
+pub(super) struct Pantry<'a> {
+    pub connection: &'a Connection,
+    pub bins: &'a mut [crate::OutputBin],
+    pub staging: [Option<BlockPosition>; 2],
+    pub spice: Option<BlockPosition>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn every_menu_input_has_one_source_and_a_reachable_first_use() {
-        for &r in Recipe::ALL {
-            for (prepared, d) in [(false, Some(r.definition())), (true, r.routine_variant())] {
-                let Some(d) = d else { continue };
-                assert_eq!(r.first_use(prepared).len(), d.needs.len(), "{r:?}");
-                let mut bill = Vec::new();
-                for (lane, def) in d.lanes.iter().enumerate() {
-                    for step in 0..def.steps.len() {
-                        bill.extend(r.due(d, prepared, Some(Phase(lane, step as u8))));
-                    }
-                }
-                for need in d.needs {
-                    let count = |list: &[Need]| {
-                        list.iter()
-                            .filter(|n| {
-                                n.options == need.options
-                                    && n.measure == need.measure
-                                    && n.optional == need.optional
-                            })
-                            .map(|n| n.count)
-                            .sum::<u16>()
-                    };
-                    assert_eq!(count(&bill), count(d.needs), "{r:?} {:?}", need.options);
-                }
-            }
-        }
-    }
+#[derive(Default)]
+pub(super) struct Transfer {
+    pub fuel: usize,
+    pub reserve: Option<Item>,
+    pub distinct_fruit: bool,
+    pub first_fruit: Option<Item>,
+    pub reuse_plate: bool,
+    /// Only explicit challenge/replication orders use the full ingredient list.
+    pub full_order: bool,
 }
-
-// All deductions for a single action are made on scratch copies of just the
-// connected bins. A late missing item, fuel or vessel leaves the real bins intact.
-impl Order {
-    pub(super) fn supply(
+impl Pantry<'_> {
+    pub(super) fn draw(
         &mut self,
-        phase: Option<Phase>,
-        operating: bool,
+        owner: BlockPosition,
         counter: &mut Stock,
         choices: &[SpiceChoice],
-        connection: &Connection,
         food: &FoodBook,
-        bins: &mut [crate::OutputBin],
-        staging: [Option<BlockPosition>; 2],
-        spice: Option<BlockPosition>,
-    ) -> Result<(), &'static str> {
-        let daily = self.run.mode == Mode::Daily;
-        if daily != phase.is_some() {
-            return Ok(());
-        }
-        let definition = self.run.definition();
-        let recipe = self.run.recipe();
-        let use_prepared = self.run.uses_prepared();
-        let already = phase.is_some_and(|p| self.paid.contains(&p));
-        let due = if already {
-            Vec::new()
-        } else {
-            recipe.due(definition, use_prepared, phase)
-        };
-        let vessel = definition.vessel.filter(|_| {
-            phase.is_none_or(|Phase(i, k)| {
-                let step = &definition.lanes[i].steps[k as usize];
-                if recipe == Recipe::SteamedEgg {
-                    i == 0 && k == 0
-                } else {
-                    step.beat == Beat::Serve
-                }
-            }) && self.vessel.is_none()
-        });
-        let fuel = phase.map_or_else(
-            || definition.lanes.iter().filter(|q| hot(q.site)).count(),
-            |Phase(i, k)| usize::from(operating && k == 0 && hot(definition.lanes[i].site)),
-        );
-        if due.is_empty() && vessel.is_none() && fuel == 0 {
-            return Ok(());
-        }
+        due: &[Input],
+        transfer: Transfer,
+    ) -> Result<Draw, &'static str> {
+        let Transfer {
+            fuel,
+            reserve,
+            distinct_fruit,
+            first_fruit: other_fruit,
+            reuse_plate,
+            full_order,
+        } = transfer;
+        let connection = self.connection;
+        let bins = &mut *self.bins;
+        let staging = self.staging;
+        let spice = self.spice;
         let mut stock = counter.clone();
         let selected_bins: Vec<_> = staging
             .into_iter()
@@ -151,37 +64,41 @@ impl Order {
             spice.and_then(|rack| storage.iter().position(|bin| bin.position == rack));
         let mut tray = Vec::new();
         let mut returns = Vec::new();
-        let mut ingredients = self.ingredients;
+        let mut ingredients = [0u8; 4];
         let mut imperfect = false;
         let mut fresh_vinegar = false;
-        let distinct_fruit = recipe == Recipe::SeasonalFruitPlate;
-        let mut first_fruit = self.tray.first().map(|s| s.item);
-        let mut reused = None;
-        for need in &due {
-            if let Some(Phase(lane, _)) = phase
-                && let Some(spec) = self.run.cut(lane)
-                && let Some(owner) = connection.owner()
-                && let Some(part) = storage.iter_mut().find_map(|bin| {
-                    if !staging.contains(&Some(bin.position)) {
-                        return None;
-                    }
-                    let index = bin
-                        .preparations
-                        .iter()
-                        .position(|p| p.matches(owner, spec, food))?;
-                    Some(bin.preparations.remove(index))
-                })
-            {
-                let (stack, style) = part.reuse_cut().unwrap();
-                if let Some(profile) = stack.meal() {
-                    for (n, v) in ingredients.iter_mut().zip(profile.nutrients) {
-                        *n = n.saturating_add(v).min(20);
+        let mut first_fruit = other_fruit;
+        let mut vessel = reserve;
+        let mut parts = Vec::new();
+        for &input in due {
+            let Input::Stock(need) = input else {
+                let part = storage
+                    .iter_mut()
+                    .find_map(|bin| {
+                        if !staging.contains(&Some(bin.position)) {
+                            return None;
+                        }
+                        let slot = bin
+                            .preparations
+                            .iter()
+                            .position(|p| p.accepted_by(owner, input, food))?;
+                        Some(bin.preparations.remove(slot))
+                    })
+                    .ok_or("缺少可用的半成品")?;
+                if let Some(tool) = part.vessel {
+                    if vessel.replace(tool).is_some() {
+                        return Err("已有一件盛器");
                     }
                 }
-                reused = Some((self.tray.len() + tray.len(), style));
-                tray.push(stack);
+                parts.push(part.state);
+                for stack in part.inputs {
+                    if distinct_fruit {
+                        first_fruit = Some(stack.item);
+                    }
+                    tray.push(stack);
+                }
                 continue;
-            }
+            };
             match need.measure {
                 Measure::Piece => {
                     for _ in 0..need.count {
@@ -207,7 +124,9 @@ impl Order {
                         imperfect |= food
                             .reading(stack)
                             .is_some_and(|reading| reading.stage != Stage::Fresh);
-                        if !(use_prepared && stack.item == Item::WhiteCutChicken) {
+                        if reuse_plate && stack.item == Item::WhiteCutChicken {
+                            vessel = Some(Item::DinnerPlate);
+                        } else {
                             returns.extend(
                                 crate::survival::meal_container(stack.item, true)
                                     .map(|item| Stack::new(item, 1)),
@@ -217,6 +136,14 @@ impl Order {
                     }
                 }
                 Measure::Seasoning => {
+                    if need.optional
+                        && !full_order
+                        && !choices
+                            .iter()
+                            .any(|c| Some(c.rack) == spice && need.options.contains(&c.item))
+                    {
+                        continue;
+                    }
                     let Some(rack) = spice_index.map(|index| &mut storage[index]) else {
                         if need.optional {
                             imperfect = true;
@@ -295,7 +222,7 @@ impl Order {
                 }
             }
         }
-        if let Some(item) = vessel {
+        if let Some(item) = reserve {
             stock
                 .pull_with_storage(Area::Vessels, &mut storage, |stack| stack.item == item)
                 .ok_or("餐具栏缺少本单需要的盛器")?;
@@ -312,44 +239,72 @@ impl Order {
         for (i, new) in selected_bins.into_iter().zip(storage) {
             bins[i] = new;
         }
-        if let Some(p) = phase
-            && !already
-        {
-            self.paid.push(p);
-        }
-        self.run.observe_food(imperfect, fresh_vinegar);
-        self.ingredients = ingredients;
-        self.vessel = self.vessel.or(vessel);
-        self.returns.append(&mut returns);
-        self.source.extend(std::iter::repeat_n(phase, tray.len()));
-        self.tray.append(&mut tray);
-        self.finished_cuts.extend(reused);
+
+        Ok(Draw {
+            items: tray,
+            parts,
+            returns,
+            vessel,
+            nutrients: ingredients,
+            imperfect,
+            fresh_vinegar,
+        })
+    }
+}
+impl Order {
+    pub(super) fn reserve(
+        &mut self,
+        counter: &mut Stock,
+        choices: &[SpiceChoice],
+        food: &FoodBook,
+        pantry: &mut Pantry<'_>,
+    ) -> Result<(), &'static str> {
+        let def = self.run.definition();
+        let due = def
+            .needs
+            .iter()
+            .copied()
+            .map(Input::Stock)
+            .collect::<Vec<_>>();
+        let fuel = def
+            .lanes
+            .iter()
+            .filter(|l| {
+                matches!(
+                    l.site,
+                    Worksite::Stew | Worksite::Steam | Worksite::Pan | Worksite::Oven
+                )
+            })
+            .count();
+        let debit = pantry.draw(
+            pantry.connection.owner().ok_or("厨台未接通")?,
+            counter,
+            choices,
+            food,
+            &due,
+            Transfer {
+                fuel,
+                reserve: def.vessel,
+                distinct_fruit: self.run.recipe() == Recipe::SeasonalFruitPlate,
+                full_order: true,
+                ..Default::default()
+            },
+        )?;
+        self.run.observe_food(debit.imperfect, debit.fresh_vinegar);
+        self.tray = debit.items;
+        self.ingredients = debit.nutrients;
+        self.vessel = debit.vessel;
+        self.returns = debit.returns;
         Ok(())
     }
-
-    pub(super) fn current(&self, lane: usize) -> Result<Phase, &'static str> {
-        let (step, _) = self.run.step(lane).ok_or("工序已结束")?;
-        Ok(Phase(lane, step))
-    }
-
-    pub(super) fn set_board(
-        &mut self,
-        lane: usize,
-        fluent: bool,
-        now: u64,
-    ) -> Result<(), &'static str> {
-        let (tray_slot, style) = self.next_cut(lane).ok_or("切配板缺少本步食材")?;
-        let prepared = self.finished_cuts.contains(&(tray_slot, style));
-        if prepared {
-            let (_, at, _) = self.run.workstations().find(|v| v.0 == lane).unwrap();
-            self.run.apply(lane, at, Beat::Cut, Gesture::Key, now)?;
-        }
+    pub(super) fn set_board(&mut self, lane: usize) -> Result<(), &'static str> {
+        let (tray_slot, _) = self.next_cut(lane).ok_or("切配板缺少本步食材")?;
         self.board = Some(CutCell {
             lane,
             tray_slot,
-            style: ((prepared || fluent) && self.run.mode == Mode::Daily).then_some(style),
+            style: None,
             rhythm: None,
-            ready: prepared,
+            ready: false,
         });
         Ok(())
     }

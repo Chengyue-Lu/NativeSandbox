@@ -59,6 +59,9 @@ struct Segment {
 fn segments(definition: Definition) -> Vec<Segment> {
     let mut values = Vec::new();
     for (lane_no, lane) in definition.lanes.iter().copied().enumerate() {
+        if lane.steps.is_empty() {
+            continue;
+        }
         let cuts = lane
             .steps
             .iter()

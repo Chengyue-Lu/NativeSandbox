@@ -8,8 +8,8 @@ pub use service::PreparationView;
 pub(crate) use service::{Preparation, Service};
 mod service;
 pub use service::{
-    Action, Area, BoardView, CookbookRequest, DishRecord, HeatView, Progress, Room,
-    seasoning_capacity, serving_vessel, vessel,
+    Action, Area, BoardSource, BoardView, CookbookRequest, DishRecord, HeatView, Progress, Room,
+    StationJob, WorkAction, seasoning_capacity, serving_vessel, vessel,
 };
 
 mod rhythm;
@@ -17,6 +17,8 @@ pub use rhythm::CutRhythm;
 mod run;
 pub use run::{Gesture, Mode, Prompt, Quality, RunResult};
 
+mod process;
+pub use process::{ActionStep, Input, Output, Process, ProcessRule};
 mod menu;
 pub use menu::{
     Beat, CutStyle, Definition, Finish, Lane, Measure, Need, Recipe, Step, Technique, Worksite,
@@ -299,24 +301,30 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 .iter()
                 .any(|part| part.role == Role::Station && part.items == [item])
             {
-                let count = definition
-                    .lanes
-                    .iter()
-                    .filter(|other| other.site.item() == item)
-                    .count();
-                parts.push(Part::one(Role::Station, item, count as u16));
+                parts.push(Part::one(Role::Station, item, 1));
             }
         }
         if let Some(vessel) = definition.vessel {
             parts.push(Part::one(Role::Input, vessel, 1));
         }
         for need in definition.needs {
-            parts.push(Part::options(Role::Input, need.options, need.count));
+            let mut input = Part::options(Role::Input, need.options, need.count);
+            if need.optional {
+                input.count = 0;
+                input.quantity = crate::guide::Quantity::Range {
+                    maximum: need.count,
+                };
+            }
+            parts.push(input);
         }
         parts.push(Part::one(Role::Product, definition.product, 1));
         let mut entry =
             Entry::from_rule(Method::Processing, "在厨房出餐", "kitchen/menu.rs", parts);
-        entry.note = "在厨台查看用料与实际接入的厨具。各工位按本菜工序操作。";
+        entry.note = if recipe == Recipe::HainanChickenRice {
+            "浸鸡和焖饭可共用一座灶。完美挑战需两座灶。"
+        } else {
+            "在工位按食材加工。可选调料从调味架点选。"
+        };
         entries.push(entry);
     }
 }

@@ -1,0 +1,440 @@
+//! One process per physical device. No dish schedule, global timer or notebook
+//! is saved here. Finished preparations and unclaimed meals still occupy a device.
+use super::*;
+use crate::kitchen::{ActionStep, Fixture, GrillMount, Output, Process};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkAction {
+    Load(Process),
+    Continue(Process),
+    Perform(Beat, Gesture),
+    Collect,
+    Discard,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+pub struct StationJob {
+    at: BlockPosition,
+    process: Process,
+    next: u8,
+    remaining_ticks: u32,
+    heat_left: u32,
+    setting: Option<Beat>,
+    items: Vec<Stack>,
+    part_states: Vec<PreparationState>,
+    vessel: Option<Item>,
+    serving: Option<Stack>,
+    positions: [Option<u8>; 3],
+    mistake: bool,
+    protected: bool,
+    paused: bool,
+}
+
+impl StationJob {
+    pub fn at(&self) -> BlockPosition {
+        self.at
+    }
+    pub fn process(&self) -> Process {
+        self.process
+    }
+    pub fn current(&self) -> Option<&'static ActionStep> {
+        self.process.rule().steps.get(self.next as usize)
+    }
+    pub fn remaining_ms(&self) -> u32 {
+        self.remaining_ticks
+            .max(if self.current().is_some_and(|s| s.beat == Beat::Take) {
+                self.heat_left
+            } else {
+                0
+            })
+            * 50
+    }
+    pub fn heat_left_ms(&self) -> u32 {
+        self.heat_left * 50
+    }
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+    pub fn items(&self) -> &[Stack] {
+        &self.items
+    }
+    pub fn part_states(&self) -> &[PreparationState] {
+        &self.part_states
+    }
+    pub fn serving(&self) -> Option<Stack> {
+        self.serving
+    }
+    pub fn index(&self) -> usize {
+        self.next as usize
+    }
+    /// Keeping the cooked base in its actual vessel does not relight the stove.
+    pub fn continuations(&self) -> impl Iterator<Item = Process> + '_ {
+        let current = self.process.rule();
+        Process::ALL.iter().copied().filter(move |p| {
+            let next=p.rule();
+            self.ready() && current.hot() && current.site==next.site &&
+            matches!(next.load,[crate::kitchen::Input::Ready(state)] if current.result==Output::Intermediate(*state))
+        })
+    }
+    pub fn ready(&self) -> bool {
+        self.current().is_none()
+    }
+    pub fn heat(&self) -> Option<Beat> {
+        self.setting
+    }
+    pub fn prompt(&self, tick: u64) -> Option<Prompt> {
+        let step = self.current()?;
+        Some(Prompt {
+            beat: step.beat,
+            due_ms: (step.wait_ms > 0 || self.remaining_ms() > 0)
+                .then(|| tick * 50 + u64::from(self.remaining_ms())),
+            needs_other_lane: false,
+        })
+    }
+    pub(super) fn contents(&self) -> impl Iterator<Item = Stack> + '_ {
+        self.items.iter().copied().chain(self.serving)
+    }
+    fn relocate(&mut self, food: &mut FoodBook, working: bool) {
+        if working != self.protected {
+            let location = if working {
+                Storage::Working
+            } else {
+                Storage::Air(self.at)
+            };
+            for s in &mut self.items {
+                *s = food.relocate(*s, location);
+            }
+            self.protected = working;
+        }
+    }
+    pub(super) fn tick(&mut self, food: &mut FoodBook, available: bool) {
+        self.paused = !available;
+        if self.remaining_ticks > 0 && available {
+            self.remaining_ticks -= 1;
+        }
+        if self.heat_left > 0 && available {
+            self.heat_left -= 1;
+        }
+        self.relocate(
+            food,
+            (self.remaining_ticks > 0 || self.heat_left > 0) && available,
+        );
+    }
+    fn add(&mut self, debit: intake::Draw, food: &mut FoodBook) {
+        self.items.extend(
+            debit
+                .items
+                .into_iter()
+                .map(|s| food.relocate(s, Storage::Air(self.at))),
+        );
+        self.part_states.extend(debit.parts);
+        self.vessel = self.vessel.or(debit.vessel);
+    }
+    fn emit(&mut self, recipe: Recipe, food: &mut FoodBook) -> Quality {
+        let quality = if self.mistake {
+            Quality::Ordinary
+        } else {
+            Quality::Good
+        };
+        let mut nutrients = [0_u8; 4];
+        for stack in &self.items {
+            if let Some(profile) = stack.meal() {
+                for (n, v) in nutrients.iter_mut().zip(profile.nutrients) {
+                    *n = n.saturating_add(v).min(20);
+                }
+            }
+        }
+        let [a, b, c] = self.positions;
+        let layout = match (a, b, c) {
+            (Some(x), Some(y), Some(z)) => Some([x, y, z]),
+            _ => None,
+        };
+        let meal = meal_stack(recipe, &self.items, nutrients, quality, layout);
+        self.serving = Some(food.relocate(meal, Storage::Air(self.at)));
+        self.items.clear();
+        self.part_states.clear();
+        self.vessel = None;
+        quality
+    }
+}
+
+pub(super) fn can_use(
+    connection: &Connection,
+    owner: BlockPosition,
+    at: BlockPosition,
+    site: Worksite,
+) -> bool {
+    if connection.owner() != Some(owner) {
+        return false;
+    }
+    let Some(f) = site.fixture() else {
+        return at == owner;
+    };
+    connection.devices.iter().any(|dev| {
+        dev.at == at
+            && dev.fixture == f
+            && (site != Worksite::Steam || dev.steamer)
+            && (site != Worksite::Pan || dev.grill == Some(GrillMount::Pan))
+    })
+}
+
+impl Room {
+    pub fn job(&self, at: BlockPosition) -> Option<&StationJob> {
+        self.jobs.iter().find(|j| j.at == at)
+    }
+    pub fn occupied(&self, at: BlockPosition) -> bool {
+        self.job(at).is_some()
+            || self.is_cutting(at)
+            || self.stations().any(|(_, site, _)| site == at)
+    }
+    pub fn in_use(&self) -> bool {
+        !self.jobs.is_empty() || !self.boards.is_empty()
+    }
+    pub(super) fn work(
+        &mut self,
+        at: BlockPosition,
+        action: WorkAction,
+        pantry: &mut intake::Pantry<'_>,
+        inv: &mut Inventory,
+        progress: &mut Progress,
+    ) -> Result<&'static str, &'static str> {
+        if self.active.is_some() || self.lesson.is_some() || self.queue.is_some() {
+            return Err("请先结束挑战、代工或练习");
+        }
+        let owner = self.anchor;
+        let idx = self.jobs.iter().position(|job| job.at == at);
+        if let WorkAction::Load(process) = action {
+            if self.occupied(at) {
+                return Err("这件厨具正在使用");
+            }
+            let rule = process.rule();
+            if !can_use(pantry.connection, owner, at, rule.site) {
+                return Err("当前工位或附件不匹配");
+            }
+            if let Output::Dish(recipe) = rule.result
+                && recipe
+                    .definition()
+                    .techniques
+                    .iter()
+                    .any(|&t| !progress.mastered(t))
+            {
+                return Err("请先完成菜谱所需技法练习");
+            }
+            let vessel = (process == Process::BeatEgg).then_some(Item::Bowl);
+            let mut debit = pantry.draw(
+                owner,
+                &mut self.stock,
+                &self.spice_choices,
+                &inv.food,
+                rule.load,
+                intake::Transfer {
+                    reserve: vessel,
+                    reuse_plate: process == Process::PreparedRice,
+                    ..Default::default()
+                },
+            )?;
+            let mut job = StationJob {
+                at,
+                process,
+                next: 0,
+                remaining_ticks: 0,
+                heat_left: 0,
+                setting: None,
+                items: Vec::new(),
+                part_states: Vec::new(),
+                vessel: None,
+                serving: None,
+                positions: [None; 3],
+                mistake: false,
+                protected: false,
+                paused: false,
+            };
+            self.returns.append(&mut debit.returns);
+            job.add(debit, &mut inv.food);
+            self.jobs.push(job);
+            self.return_to_kitchen(&mut inv.food, pantry.bins, pantry.staging);
+            return Ok("食材已放入工位");
+        }
+        let index = idx.ok_or("当前工位没有正在加工的食材")?;
+        let job = &mut self.jobs[index];
+        let rule = job.process.rule();
+        if !can_use(pantry.connection, owner, at, rule.site) {
+            return Err("请接回原工位和附件");
+        }
+        match action {
+            WorkAction::Load(_) => unreachable!(),
+            WorkAction::Continue(process) => {
+                if !job.continuations().any(|candidate| candidate == process) {
+                    return Err("当前锅里的食材不能接续这道工序");
+                }
+                if job.items.iter().any(|&s| !inv.food.fresh_enough(s)) {
+                    return Err("食材已变质，请清理当前工位");
+                }
+                let next = process.rule();
+                if let Output::Dish(recipe) = next.result
+                    && recipe
+                        .definition()
+                        .techniques
+                        .iter()
+                        .any(|&t| !progress.mastered(t))
+                {
+                    return Err("请先完成菜谱所需技法练习");
+                }
+                let Output::Intermediate(state) = rule.result else {
+                    unreachable!()
+                };
+                job.part_states.clear();
+                job.part_states.push(state);
+                job.process = process;
+                job.next = 0;
+                job.remaining_ticks = 0;
+                job.heat_left = 0;
+                Ok("沿用原锅食材")
+            }
+            WorkAction::Collect => {
+                if !job.ready() {
+                    return Err("当前工序还没完成");
+                }
+                let message = if let Some(serving) = job.serving {
+                    if inv.deposit(serving) != 0 {
+                        return Err("背包已满");
+                    }
+                    "已取出料理"
+                } else {
+                    let Output::Intermediate(state) = rule.result else {
+                        return Err("没有待领取的成品");
+                    };
+                    if job.items.iter().any(|&v| !inv.food.fresh_enough(v)) {
+                        return Err("这份备料已变质，请清理");
+                    }
+                    let mut part = Preparation {
+                        owner,
+                        state,
+                        inputs: job.items.clone(),
+                        vessel: job.vessel,
+                    };
+                    parts::put(&mut part, pantry.bins, pantry.staging, &mut inv.food)?;
+                    "备料已留在本厨房"
+                };
+                self.jobs.remove(index);
+                Ok(message)
+            }
+            WorkAction::Discard => {
+                if job.serving.is_some() {
+                    return Err("请直接领取成品");
+                }
+                let job = self.jobs.remove(index);
+                self.returns.extend(job.vessel.map(|v| Stack::new(v, 1)));
+                self.return_to_kitchen(&mut inv.food, pantry.bins, pantry.staging);
+                Ok("已清理当前工位")
+            }
+            WorkAction::Perform(beat, gesture) => {
+                let spec = job.current().ok_or("本批已经完成")?;
+                let level = |b| matches!(b, Beat::HeatLow | Beat::HeatMedium | Beat::HeatHigh);
+                if spec.beat != beat {
+                    return Err("先执行当前工序");
+                }
+                if job.remaining_ms() != 0 {
+                    return Err("这一段还在加工");
+                }
+                if job.items.iter().any(|&v| !inv.food.fresh_enough(v)) {
+                    return Err("食材已变质，请清理当前工位");
+                }
+                // In everyday cooking pressure is a fixed action and plate zones
+                // carry a position, not a hidden precision grade.
+                let accuracy = match (beat, gesture) {
+                    (Beat::Press, Gesture::Key | Gesture::Press { .. }) => run::Accuracy::Gold,
+                    (Beat::Arrange, Gesture::Drop { zone: 0..=2, .. }) => run::Accuracy::Gold,
+                    _ => gesture.accuracy(beat),
+                };
+                if accuracy == run::Accuracy::Out {
+                    job.mistake = true;
+                    return Err("动作未完成，可以重做");
+                }
+                let fuel = usize::from(rule.hot() && job.next == 0 && job.setting.is_none());
+                let vessel = match rule.result {
+                    Output::Dish(recipe) if beat == Beat::Serve && job.vessel.is_none() => {
+                        recipe.definition().vessel
+                    }
+                    _ => None,
+                };
+                if !spec.inputs.is_empty() || fuel != 0 || vessel.is_some() {
+                    let mut debit = pantry.draw(
+                        owner,
+                        &mut self.stock,
+                        &self.spice_choices,
+                        &inv.food,
+                        spec.inputs,
+                        intake::Transfer {
+                            fuel,
+                            reserve: vessel,
+                            distinct_fruit: job.process == Process::Fruit,
+                            first_fruit: job.items.first().map(|s| s.item),
+                            ..Default::default()
+                        },
+                    )?;
+                    self.returns.append(&mut debit.returns);
+                    job.add(debit, &mut inv.food);
+                }
+                job.mistake |= accuracy == run::Accuracy::In;
+                if job.process == Process::Sushi
+                    && let Gesture::Drop { zone, .. } = gesture
+                    && let Some(cell) = job.positions.iter_mut().find(|v| v.is_none())
+                {
+                    *cell = Some(zone);
+                }
+                if level(beat) || matches!(beat, Beat::Steam | Beat::Bake) {
+                    job.setting = Some(beat);
+                }
+                if job.next == 0 {
+                    job.heat_left = job.process.total_heat_ms().div_ceil(50);
+                }
+                job.next += 1;
+                job.remaining_ticks = job.current().map_or(0, |s| s.wait_ms.div_ceil(50));
+                job.relocate(&mut inv.food, job.remaining_ticks != 0 || job.heat_left > 0);
+                let mut response = "完成一步";
+                if job.ready() {
+                    if let Output::Dish(recipe) = rule.result {
+                        let quality = job.emit(recipe, &mut inv.food);
+                        progress.record_served(recipe, Mode::Daily, quality, 0);
+                        response = "料理出餐";
+                    } else {
+                        response = "备料完成";
+                    }
+                }
+                self.return_to_kitchen(&mut inv.food, pantry.bins, pantry.staging);
+                Ok(response)
+            }
+        }
+    }
+    pub(super) fn advance_jobs(
+        &mut self,
+        world: &World<DenseSection>,
+        food: &mut FoodBook,
+        tick: u64,
+        mounts: &[(BlockPosition, GrillMount)],
+    ) {
+        for job in &mut self.jobs {
+            let site = job.process.rule().site;
+            let present = match site.fixture() {
+                None => world.block(job.at).is_some_and(super::super::is_kitchen),
+                Some(kind) => {
+                    Fixture::at(world, job.at) == Some(kind)
+                        && (site != Worksite::Steam
+                            || job
+                                .at
+                                .checked_offset([0, 1, 0])
+                                .is_some_and(|p| Fixture::at(world, p) == Some(Fixture::Steamer)))
+                        && (site != Worksite::Pan || mounts.contains(&(job.at, GrillMount::Pan)))
+                }
+            };
+            job.tick(food, present);
+            if tick.is_multiple_of(20) && job.serving.is_some() {
+                self.returns
+                    .extend(food.rot_slot(&mut job.serving).into_iter().flatten());
+            }
+        }
+        self.jobs
+            .retain(|job| !job.items.is_empty() || job.serving.is_some());
+    }
+}

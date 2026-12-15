@@ -511,10 +511,32 @@ fn fresh_beef(
         .expect("one of the remaining cows from the opening herd")
         .id;
     tame_in_pen(game, cow, gate, Item::GrassFiber);
-    // Let the herd settle after the gate closes. The longer kitchen
-    // schedule can otherwise leave the animal mid-crossing against the fence.
-    assert!(aim(game, gate, false));
-    advance(game, 80);
+    // Use the animal's visible position, not just pen ownership. A crossing
+    // or a nudge can leave the body behind the fence for several seconds.
+    let [x, y, z] = gate.0.map(|v| v as f32);
+    let outside = [-1.45, -0.7, -2.5].into_iter().any(|dz| {
+        game.review_pose([x + 0.5, y, z + dz], std::f32::consts::PI, 0.0)
+            .is_ok()
+    });
+    assert!(outside);
+    for _ in 0..60 {
+        advance(game, 10);
+        let animal = game
+            .survival()
+            .unwrap()
+            .animals()
+            .iter()
+            .find(|a| a.id == cow)
+            .unwrap();
+        let center = animal.center_at(game.tick());
+        let [cx, _, cz] = center;
+        if (x + 0.1..x + 1.9).contains(&cx)
+            && (z + 1.1..z + 3.9).contains(&cz)
+            && animal.center_at(game.tick() + 1) == center
+        {
+            break;
+        }
+    }
     assert!(
         game.survival()
             .unwrap()

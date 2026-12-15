@@ -161,16 +161,28 @@ fn animal(game: &Game, id: u64) -> Animal {
         .expect("the same living animal")
 }
 
-fn aim_animal(game: &mut Game, id: u64) {
+fn visible_animal(game: &mut Game, id: u64) -> bool {
     let target = animal(game, id);
     let center = target.center_at(game.tick());
     let at = BlockPosition(center.map(|v| v.floor() as i32));
+    let selected = |state: &Game| state.target_animal().is_some_and(|a| a.id == id);
+    let [x, y, z] = center;
+    if target.domesticated
+        && target.kind == AnimalKind::Cow
+        && game.review_pose([x, y + 1.45, z + 0.1], 0., -1.535).is_ok()
+        && selected(game)
+    {
+        return true;
+    }
+    look_at(game, at, selected)
+}
+#[track_caller]
+fn aim_animal(game: &mut Game, id: u64) {
     assert!(
-        look_at(game, at, |state| state
-            .target_animal()
-            .is_some_and(|a| a.id == id)),
-        "could not reach {:?} {id} at {center:?}",
-        target.kind
+        visible_animal(game, id),
+        "could not reach {:?} at tick {}",
+        animal(game, id),
+        game.tick()
     );
 }
 
@@ -253,6 +265,15 @@ fn tame_in_pen(game: &mut Game, id: u64, gate: BlockPosition, feed: Item) {
     assert!(aim(game, gate, false));
     let hand = empty_hand(game);
     action(game, SurvivalAction::Load(hand), "Fence gate opened");
+    // A wild animal can be hidden by the neighbouring fence. Recheck
+    // visibility from the approach to the gate before using the rope.
+    for _ in 0..60 {
+        if visible_animal(game, id) {
+            break;
+        }
+        assert!(aim(game, gate, false));
+        advance(game, 10);
+    }
     aim_animal(game, id);
     let rope = slot(game, Item::GrassCord);
     action(

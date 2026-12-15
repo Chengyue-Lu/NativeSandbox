@@ -41,6 +41,7 @@ pub(crate) struct Panel {
     pub book: bool,
     pub book_return: Option<(Recipe, bool, u8)>,
     pub ingredient_scroll: usize,
+    pub discard_job: Option<BlockPosition>,
     pub discard_part: Option<kitchen::PreparationView>,
     pub practice_menu: bool,
     pub spice_for_recipe: bool,
@@ -96,6 +97,7 @@ impl Panel {
             book: false,
             book_return: None,
             ingredient_scroll: 0,
+            discard_job: None,
             discard_part: None,
             practice_menu: false,
             spice_for_recipe: false,
@@ -119,6 +121,7 @@ pub(crate) enum Click {
     WorkPage(usize),
     Device(PrepPanel),
     ConfirmDiscard(kitchen::PreparationView),
+    ConfirmJob(BlockPosition),
     SpiceFilter,
     Area(Area),
     Prepared,
@@ -284,7 +287,6 @@ impl Layout {
 }
 
 const PAPER: [f32; 4] = [0.755, 0.680, 0.518, 1.0];
-const WORKTOP: [f32; 4] = [0.493, 0.547, 0.574, 1.0];
 const BUTTON: [f32; 4] = [0.565, 0.62, 0.65, 1.0];
 const INK: [f32; 4] = [0.020, 0.031, 0.039, 1.0];
 const OUTLINE: [f32; 4] = [0.19, 0.24, 0.26, 1.0];
@@ -421,15 +423,6 @@ fn draw_spices(
                 rect[1] + 20.0 * l.s,
                 &caption,
                 if selected { WHITE } else { INK },
-            );
-        }
-        if !filtered && definition.is_some_and(|d| !spice_applies(d, stack)) {
-            canvas.rect(
-                rect[0],
-                rect[1],
-                rect[2],
-                rect[3],
-                [WORKTOP[0], WORKTOP[1], WORKTOP[2], 0.48],
             );
         }
     }
@@ -621,9 +614,8 @@ pub(crate) fn draw(
             false,
         );
     }
-    let busy = room.is_some_and(|r| {
-        r.free_board().is_some() || active || r.waiting_servings() > 0 || r.lesson().is_some()
-    });
+    let busy = room
+        .is_some_and(|r| r.in_use() || active || r.waiting_servings() > 0 || r.lesson().is_some());
     if !busy {
         l.button(
             &mut canvas,
@@ -670,6 +662,18 @@ pub(crate) fn draw(
             title.to_owned()
         };
         let [x, y, w, _] = rect;
+        if let Some(r) = room
+            && (r.job(position).is_some() || r.is_cutting(position))
+        {
+            let ready = r.job(position).is_some_and(|j| j.ready())
+                || r.board(position).is_some_and(|b| b.ready);
+            let tint = if ready {
+                [0.32, 0.78, 0.35, 1.]
+            } else {
+                [0.96, 0.56, 0.12, 1.]
+            };
+            canvas.rect(x + w - 10. * l.s, y + 34. * l.s, 6. * l.s, 6. * l.s, tint);
+        }
         let color = if position == selected.0 { WHITE } else { INK };
         let label = canvas.fit_catalog_text(&label, w - 4.0 * l.s);
         canvas.text(
@@ -913,8 +917,15 @@ pub(crate) fn draw(
                 false,
             );
         }
-    } else if room.and_then(kitchen::Room::free_board).is_some() {
-        case::handoff(&l, &mut canvas, kitchen::Worksite::Board, "切配板上有食材");
+    } else if let Some(job) = room.and_then(|r| r.job(selected.0)) {
+        local::station(
+            &l,
+            &mut canvas,
+            job,
+            controls,
+            game.tick(),
+            panel.discard_job == Some(selected.0),
+        );
     } else if active {
         let next = room.and_then(|r| {
             r.stations()
@@ -983,7 +994,7 @@ pub(crate) fn draw(
                 false,
             );
         }
-        if busy && room.free_board().is_none() {
+        if busy && !room.in_use() {
             l.button(
                 &mut canvas,
                 l.rect(697.0, 30.0, 89.0, 24.0),
@@ -1256,12 +1267,15 @@ pub(crate) fn keyboard(panel: Panel, game: &Game, beat: Beat) -> Option<Action> 
             sub_tick_ms: 0,
         });
     }
-    if beat == Beat::Cut
-        && let Some(at) = game.survival()?.chef_room(panel.anchor)?.free_board()
-    {
-        if panel.part != Some(at) {
-            return None;
-        }
+    let at = panel.part.unwrap_or(panel.anchor);
+    let room = game.survival()?.chef_room(panel.anchor)?;
+    if let Some(job) = room.job(at) {
+        return (job.current()?.beat == beat).then_some(Action::Work {
+            at,
+            action: kitchen::WorkAction::Perform(beat, Gesture::Key),
+        });
+    }
+    if beat == Beat::Cut && room.is_cutting(at) {
         game.survival()?
             .chef_room(panel.anchor)?
             .board(at)?
@@ -1374,10 +1388,7 @@ pub(crate) fn click(
         .and_then(|player| player.chef_room(panel.anchor));
     let challenge = room.and_then(kitchen::Room::active_mode) == Some(Mode::Challenge);
     let busy = room.is_some_and(|r| {
-        r.free_board().is_some()
-            || r.recipe().is_some()
-            || r.waiting_servings() > 0
-            || r.lesson().is_some()
+        r.in_use() || r.recipe().is_some() || r.waiting_servings() > 0 || r.lesson().is_some()
     });
     if (!busy || challenge) && hit(l.rect(792.0, 30.0, 48.0, 24.0)) {
         return Some(if challenge || panel.planning_challenge {
@@ -1408,7 +1419,7 @@ pub(crate) fn click(
     let sites = kitchen_sites(panel, game);
     let start = visible_start(panel, &sites);
     if !active
-        && !busy
+        && !room.is_some_and(|r| r.occupied(panel.part.unwrap_or(panel.anchor)))
         && !panel.planning_challenge
         && !panel.practice_menu
         && room.is_none_or(|r| {
@@ -1454,8 +1465,9 @@ pub(crate) fn click(
             });
         if !active || room.and_then(kitchen::Room::active_mode) == Some(Mode::Daily) {
             for (slot, &stack) in rack.slots().iter().enumerate() {
-                if stack.is_some_and(|stack| definition.is_none_or(|d| spice_applies(d, stack)))
-                    && hit(spice_tile(&l, slot))
+                if stack.is_some_and(|stack| {
+                    !panel.spice_for_recipe || definition.is_none_or(|d| spice_applies(d, stack))
+                }) && hit(spice_tile(&l, slot))
                 {
                     return Some(Click::Action(Action::ChooseSeasoning {
                         rack: rack.position,
@@ -1483,10 +1495,7 @@ pub(crate) fn click(
                     if quick && panel.discard_part != Some(part) {
                         return Some(Click::ConfirmDiscard(part));
                     }
-                    return Some(Click::Action(Action::ResumePreparation {
-                        slot,
-                        discard: quick,
-                    }));
+                    return quick.then_some(Click::Action(Action::ClearPreparation { slot }));
                 }
                 return Some(Click::Action(Action::Take { area, slot }));
             }
@@ -1586,11 +1595,61 @@ pub(crate) fn click(
         return None;
     }
     let at = panel.part.unwrap_or(panel.anchor);
-    if let Some(board) = room.and_then(kitchen::Room::free_board)
-        && board != at
-        && hit(case::input(&l))
-    {
-        return Some(Click::Site(board));
+    if let Some(job) = room.and_then(|r| r.job(at)) {
+        use kitchen::WorkAction;
+        let act = |action| Some(Click::Action(Action::Work { at, action }));
+        if job.serving().is_none() && hit(local::remove(&l)) {
+            if panel.discard_job == Some(at) {
+                return act(WorkAction::Discard);
+            }
+            return Some(Click::ConfirmJob(at));
+        }
+        if job.ready() {
+            for (i, next) in job.continuations().enumerate() {
+                if hit(local::continuing(&l, i)) {
+                    return act(WorkAction::Continue(next));
+                }
+            }
+            if hit(local::outlet(&l))
+                || job.serving().is_some() && hit(l.rect(426., 210., 92., 90.))
+            {
+                return act(WorkAction::Collect);
+            }
+            return None;
+        }
+        let beat = job.current()?.beat;
+        if beat == Beat::Arrange {
+            let [x, y, w, h] = l.gesture();
+            if !hit(l.gesture()) {
+                return None;
+            }
+            let offset = (point.x as f32 - x) / w;
+            let zone = if offset < 0.35 {
+                0
+            } else if offset < 0.65 {
+                1
+            } else {
+                2
+            };
+            return act(WorkAction::Perform(
+                beat,
+                Gesture::Drop {
+                    zone,
+                    point: [
+                        (offset * 1000.) as u16,
+                        ((point.y as f32 - y) / h * 1000.) as u16,
+                    ],
+                },
+            ));
+        }
+        if hit(if job.process().rule().hot() {
+            heat_button(&l)
+        } else {
+            station::key_area(&l)
+        }) {
+            return act(WorkAction::Perform(beat, Gesture::Key));
+        }
+        return None;
     }
     if active
         && current(panel, game).is_none()

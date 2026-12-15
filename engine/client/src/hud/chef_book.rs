@@ -131,15 +131,6 @@ pub(super) fn site_name(site: Worksite) -> &'static str {
 
 fn lane_label(def: Definition, i: usize) -> String {
     let site = def.lanes[i].site;
-    if site == Worksite::Stew && def.lanes.iter().filter(|lane| lane.site == site).count() > 1 {
-        let first = def.lanes[..i].iter().all(|lane| lane.site != site);
-        return if first {
-            "炖煮灶甲"
-        } else {
-            "炖煮灶乙"
-        }
-        .into();
-    }
     site_name(site).into()
 }
 
@@ -442,12 +433,15 @@ pub(super) fn draw_book(
         let x = 433. + (i % 3) as f32 * 146.;
         let y = 409. + (i / 3) as f32 * 29.;
         icon(c, l.rect(x, y, 25., 25.), lane.site.item());
-        let qty = def.lanes.iter().filter(|v| v.site == lane.site).count();
-        let mut title = site_name(lane.site).to_owned();
-        if qty > 1 && lane.site.fixture().is_some() {
-            title.push_str(&format!(" ×{qty}"));
-        }
-        caption(c, l.rect(x + 29., y, 116., 25.), &title, INK, 1., false);
+        let title = site_name(lane.site);
+        let title = if lane.site == Worksite::Stew
+            && def.lanes.iter().filter(|v| v.site == lane.site).count() > 1
+        {
+            "炖煮灶 · 挑战×2"
+        } else {
+            title
+        };
+        caption(c, l.rect(x + 29., y, 116., 25.), title, INK, 1., false);
     }
     let i = seen.len();
     let (x, y) = (433. + (i % 3) as f32 * 146., 409. + (i / 3) as f32 * 29.);
@@ -520,8 +514,8 @@ mod tests {
             }
         }
         let d = Recipe::HainanChickenRice.definition();
-        assert_eq!(lane_label(d, 0), "炖煮灶甲");
-        assert_eq!(lane_label(d, 1), "炖煮灶乙");
+        assert_eq!(lane_label(d, 0), "炖煮灶");
+        assert_eq!(lane_label(d, 1), "炖煮灶");
         assert_eq!(
             lane_label(Recipe::HainanChickenRice.routine_variant().unwrap(), 0),
             "炖煮灶"

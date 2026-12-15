@@ -4315,22 +4315,19 @@ impl App {
             } else {
                 at
             };
-            let owner = engine_core::kitchen::Connection::from_fixture(self.game.world(), at)
-                .owner()
-                .or_else(|| {
-                    self.game
-                        .survival()
-                        .and_then(|mode| mode.active_chef_room_for(address))
-                });
-            if let Some(owner) = owner
-                && self
-                    .game
+            let connection = engine_core::kitchen::Connection::from_fixture(self.game.world(), at);
+            let owner = connection.owner().or_else(|| {
+                self.game
                     .survival()
-                    .and_then(|mode| mode.chef_room(owner))
-                    .is_some_and(|room| {
-                        room.free_board() == Some(address)
-                            || room.stations().any(|(_, part, _)| part == address)
-                    })
+                    .and_then(|p| p.active_chef_room_for(address))
+            });
+            if let Some(owner) = owner
+                && (connection.devices.iter().any(|device| device.at == address)
+                    || self
+                        .game
+                        .survival()
+                        .and_then(|p| p.chef_room(owner))
+                        .is_some_and(|room| room.occupied(address)))
             {
                 self.open_chef(owner, Some(address));
             } else if engine_core::kitchen::PrepRecipe::for_station(fixture)
@@ -5414,7 +5411,9 @@ impl ApplicationHandler for App {
                 self.chef_search = false;
                 panel.press = None;
                 panel.discard_part = None;
+                panel.discard_job = None;
                 match action {
+                    Some(Click::ConfirmJob(at)) => panel.discard_job = Some(at),
                     Some(Click::ConfirmDiscard(part)) => panel.discard_part = Some(part),
                     Some(Click::Recipe(recipe)) => {
                         panel.recipe = recipe;

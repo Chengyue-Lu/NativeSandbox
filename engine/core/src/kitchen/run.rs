@@ -42,14 +42,14 @@ pub enum Gesture {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Accuracy {
+pub(super) enum Accuracy {
     Out,
     In,
     Gold,
 }
 
 impl Gesture {
-    fn accuracy(self, beat: Beat) -> Accuracy {
+    pub(super) fn accuracy(self, beat: Beat) -> Accuracy {
         match (beat, self) {
             (Beat::Cut, Self::Key) => Accuracy::Gold,
             (Beat::Press, Self::Press { held_ms }) => match held_ms {
@@ -304,25 +304,6 @@ impl Run {
         progress.remaining_ms == 0
     }
 
-    /// Advance the receiving process up to the point its actual input supplies.
-    /// Never used for challenge timing, mastery or automatic production.
-    pub(crate) fn accept_output(&mut self, lane: usize, through: usize, covered: u8, now: u64) {
-        debug_assert_eq!(self.mode, Mode::Daily);
-        let def = self.definition();
-        for (i, s) in self.lane.iter_mut().enumerate() {
-            if covered & (1 << i) == 0 {
-                continue;
-            }
-            let steps = def.lanes[i].steps;
-            let done = if i == lane { through + 1 } else { steps.len() };
-            s.next = done as u8;
-            if done == steps.len() {
-                s.completed_at = Some(now);
-            } else if let Some(wait) = steps[done].at_ms {
-                s.phase = Some(now.saturating_sub(u64::from(wait)));
-            }
-        }
-    }
     pub(crate) fn challenge_elapsed_ms(&self, now: u64) -> Option<u64> {
         (self.mode == Mode::Challenge).then(|| now.saturating_sub(self.started_at))
     }
@@ -390,7 +371,7 @@ impl Run {
         let lane = definition.lanes.get(i)?;
         let state = &self.lane[i];
         let step = lane.steps.get(usize::from(state.next))?;
-        let before = lane.before | step.before;
+        let before = lane.before;
         Some(Prompt {
             beat: step.beat,
             due_ms: step

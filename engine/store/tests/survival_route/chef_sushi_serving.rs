@@ -200,8 +200,8 @@ fn cook_egg_from_the_pen(
             "",
         );
     }
-    chef::cook_order(game, *table, Recipe::BoiledEgg, Mode::Daily, [0; 4]);
-    chef::operation(game, *table, Cook::Collect, "");
+    let outlet = chef::workstations::daily(game, *table, Recipe::BoiledEgg);
+    chef::workstations::collect(game, *table, outlet);
     assert_eq!(count(game, Item::BoiledEgg), 1);
 }
 

@@ -198,11 +198,6 @@ pub(super) fn input(l: &Layout) -> Rect {
     l.rect(442., 211., 58., 58.)
 }
 
-pub(super) fn primary<'a>(d: &'a Definition, site: Item) -> Option<&'a kitchen::Lane> {
-    d.lanes
-        .iter()
-        .find(|q| q.site.item() == site && q.accepts_first())
-}
 fn big_icon(c: &mut Canvas, r: Rect, item: Item) {
     let saved = c.scale;
     c.scale = (r[2].min(r[3]) / 32.).max(c.scale);
@@ -681,8 +676,6 @@ pub(super) fn part(
             "请接回原厨房"
         } else if discard {
             "再次 Shift 点击清理"
-        } else if part.state.receivers().len() == 1 {
-            "点击接续，Shift 点击清理"
         } else {
             "工位取用，Shift 点击清理"
         };
@@ -701,4 +694,19 @@ pub(super) fn part(
             false,
         );
     }
+}
+
+pub(super) fn ingredients(l: &Layout, c: &mut Canvas, items: &[Stack]) {
+    let n = items.len().min(8);
+    for (i, v) in items.iter().take(8).enumerate() {
+        let x = 472. - (n as f32 * 29.) / 2. + i as f32 * 29.;
+        icon(c, l.rect(x, 211., 26., 26.), v.item)
+    }
+}
+pub(super) fn portion(l: &Layout, c: &mut Canvas, items: &[Stack], title: &str) {
+    let mut s = Surface(l, c);
+    s.plank(327., 198., 290., 78.);
+    s.plate(353., 202., 237., 67.);
+    ingredients(l, c, items);
+    center_text(l, c, 284., title, INK, 1.23);
 }

@@ -2,23 +2,37 @@
 //! selection nor the rest of the equipment that might eventually use them.
 use super::*;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
 pub(super) struct BoardJob {
     pub at: BlockPosition,
-    pub input: Stack,
+    pub inputs: Vec<Stack>,
+    source: Option<PreparationState>,
     style: Option<CutStyle>,
     rhythm: Option<CutRhythm>,
     ready: bool,
 }
 
 impl BoardJob {
-    pub(super) fn view(self) -> BoardView {
+    fn required(&self) -> Option<CutStyle> {
+        match (self.source, self.inputs[0].item) {
+            (Some(PreparationState::PoachedChicken), _) => Some(CutStyle::Slice),
+            (_, Item::Ginger) => Some(CutStyle::Shred),
+            _ => None,
+        }
+    }
+    fn move_food(&mut self, food: &mut FoodBook, storage: Storage) {
+        for stack in &mut self.inputs {
+            *stack = food.relocate(*stack, storage);
+        }
+    }
+
+    pub(super) fn view(&self) -> BoardView {
         BoardView {
             lane: 0,
             needed: None,
-            piece: Some(self.input),
+            piece: Some(self.inputs[0]),
             available: None,
-            expected: self.style,
+            expected: self.required().or(self.style),
             style: self.style,
             rhythm: self.rhythm,
             ready: self.ready,
@@ -27,47 +41,72 @@ impl BoardJob {
     }
 }
 impl Room {
-    pub fn free_board(&self) -> Option<BlockPosition> {
-        self.free.as_ref().map(|v| v.at)
+    pub fn is_cutting(&self, at: BlockPosition) -> bool {
+        self.boards.iter().any(|v| v.at == at)
     }
     pub(super) fn load_board(
         &mut self,
         at: BlockPosition,
-        slot: usize,
-        connection: &Connection,
-        food: &FoodBook,
-        bins: &mut [crate::OutputBin],
-        staging: [Option<BlockPosition>; 2],
+        source: BoardSource,
+        pantry: &mut intake::Pantry<'_>,
+        food: &mut FoodBook,
     ) -> Result<&'static str, &'static str> {
         if self.active.is_some()
-            || self.free.is_some()
-            || self.served.is_some()
+            || self.occupied(at)
             || self.lesson.is_some()
             || self.queue.is_some()
         {
             return Err("请先收好手头的食材");
         }
-        if connection.owner() != Some(self.anchor)
-            || !connection
-                .devices
-                .iter()
-                .any(|d| d.at == at && d.fixture == super::super::Fixture::Board)
-        {
+        if !work::can_use(pantry.connection, self.anchor, at, Worksite::Board) {
             return Err("需要连通的切配板");
         }
-        let cell = staged_cell(bins, staging, slot).ok_or("请选暂存里的食材")?;
-        let input = cell
-            .filter(|v| super::super::can_cut_raw(v.item) && food.fresh_enough(*v))
-            .ok_or("请选择能直接切配的新鲜食材")?
-            .single();
-        Stack::take_from(cell, 1);
-        self.free = Some(BoardJob {
+        let (inputs, source) = match source {
+            BoardSource::Drawer(slot) => {
+                let cell =
+                    staged_cell(pantry.bins, pantry.staging, slot).ok_or("请选暂存里的食材")?;
+                let input = cell
+                    .filter(|v| super::super::can_cut_raw(v.item) && food.fresh_enough(*v))
+                    .ok_or("请选择能直接切配的新鲜食材")?
+                    .single();
+                Stack::take_from(cell, 1);
+                (vec![input], None)
+            }
+            BoardSource::Chicken | BoardSource::Ginger => {
+                use crate::kitchen::Input;
+                let need = if source == BoardSource::Ginger {
+                    Input::Stock(crate::kitchen::Need {
+                        options: &[Item::Ginger],
+                        count: 1,
+                        optional: false,
+                        measure: Measure::Seasoning,
+                    })
+                } else {
+                    Input::Ready(PreparationState::PoachedChicken)
+                };
+                let debit = pantry.draw(
+                    self.anchor,
+                    &mut self.stock,
+                    &self.spice_choices,
+                    food,
+                    &[need],
+                    Default::default(),
+                )?;
+                self.returns.extend(debit.returns);
+                (debit.items, debit.parts.first().copied())
+            }
+        };
+        let mut board = BoardJob {
             at,
-            input,
+            inputs,
+            source,
             style: None,
             rhythm: None,
             ready: false,
-        });
+        };
+        board.style = board.required();
+        board.move_food(food, Storage::Air(at));
+        self.boards.push(board);
         Ok("食材已放到切配板")
     }
     pub(super) fn board_input(
@@ -79,11 +118,26 @@ impl Room {
         bins: &mut [crate::OutputBin],
         staging: [Option<BlockPosition>; 2],
     ) -> Result<&'static str, &'static str> {
-        let job = self.free.as_mut().ok_or("板上没有食材")?;
+        let addr = match action {
+            Action::SelectCut { at, .. }
+            | Action::StartCut { at, .. }
+            | Action::TakeCut { at, .. }
+            | Action::Operate { at, .. } => at,
+            _ => return Err("当前不是切配操作"),
+        };
+        let index = self
+            .boards
+            .iter()
+            .position(|v| v.at == addr)
+            .ok_or("板上没有食材")?;
+        let job = &mut self.boards[index];
         match action {
             Action::SelectCut { at, style, .. }
                 if job.at == at && job.rhythm.is_none() && !job.ready =>
             {
+                if job.required().is_some_and(|s| s != style) {
+                    return Err("这份食材需要另一种刀法");
+                }
                 job.style = Some(style);
                 Ok(style.label())
             }
@@ -94,10 +148,10 @@ impl Room {
                     return Err("需要手动完成切配");
                 }
                 let style = job.style.ok_or("请选择刀法")?;
-                if !food.fresh_enough(job.input) {
+                if job.inputs.iter().any(|&s| !food.fresh_enough(s)) {
                     return Err("食材已变质，请清理");
                 }
-                job.input = food.relocate(job.input, Storage::Working);
+                job.move_food(food, Storage::Working);
                 job.rhythm = Some(CutRhythm::new(style, now, assisted));
                 Ok("切配开始")
             }
@@ -117,59 +171,68 @@ impl Room {
                     return Ok("落刀");
                 }
                 job.rhythm = None;
-                job.input = food.relocate(job.input, Storage::Air(job.at));
+                job.move_food(food, Storage::Air(job.at));
                 Ok("错过节拍，可重新开始")
             }
             Action::TakeCut { at, .. } if job.at == at && job.rhythm.is_none() => {
-                if !food.fresh_enough(job.input) {
-                    self.returns.extend(
-                        crate::survival::meal_container(job.input.item, true)
-                            .map(|item| Stack::new(item, 1)),
-                    );
-                    self.free = None;
-                    return Ok("已清理变质备料");
-                }
-                if !job.ready {
-                    if !deposit_staged(bins, staging, food, job.input) {
+                let spoiled = job.inputs.iter().any(|&v| !food.fresh_enough(v));
+                if !spoiled && !job.ready && job.source.is_none() {
+                    if !deposit_staged(bins, staging, food, job.inputs[0]) {
                         return Err("暂存已满");
                     }
-                    self.free = None;
+                    self.boards.remove(index);
                     return Ok("食材已放回暂存");
                 }
-                let bin = staging
-                    .into_iter()
-                    .flatten()
-                    .find_map(|at| {
-                        bins.iter()
-                            .position(|b| b.position == at && b.slots().iter().any(Option::is_none))
-                    })
-                    .ok_or("需要一格暂存半成品")?;
-                let stack = food.relocate(job.input, bins[bin].stored_food());
-                bins[bin].store_preparation(Preparation::cut(
-                    self.anchor,
-                    stack,
-                    job.style.unwrap(),
-                ));
-                self.returns.extend(
-                    crate::survival::meal_container(job.input.item, true)
-                        .map(|item| Stack::new(item, 1)),
-                );
-                self.free = None;
+                if !spoiled {
+                    let state = match job.source {
+                        Some(PreparationState::PoachedChicken) if job.ready => {
+                            PreparationState::ChickenPieces
+                        }
+                        Some(source) => source,
+                        None => PreparationState::Cut(job.style.unwrap()),
+                    };
+                    let mut part = Preparation {
+                        owner: self.anchor,
+                        state,
+                        inputs: job.inputs.clone(),
+                        vessel: None,
+                    };
+                    parts::put(&mut part, bins, staging, food)?;
+                }
+                if job.source.is_none() {
+                    self.returns.extend(
+                        crate::survival::meal_container(job.inputs[0].item, true)
+                            .map(|item| Stack::new(item, 1)),
+                    );
+                }
+                self.boards.remove(index);
                 self.return_to_kitchen(food, bins, staging);
-                Ok("切配件已收好")
+                Ok(if spoiled {
+                    "已清理变质备料"
+                } else {
+                    "切配件已收好"
+                })
             }
             _ => Err("切配板正在使用"),
         }
     }
-    pub(super) fn tick_board(
+    pub(super) fn tick_boards(
         &mut self,
         now: u64,
         food: &mut FoodBook,
         world: &World<DenseSection>,
-    ) -> bool {
-        let Some(job) = &mut self.free else {
-            return false;
-        };
+        progress: &mut Progress,
+    ) {
+        for board in &mut self.boards {
+            if board.tick(now, food, world) {
+                progress.record_perfect_group(Technique::Cutting);
+            }
+        }
+    }
+}
+impl BoardJob {
+    fn tick(&mut self, now: u64, food: &mut FoodBook, world: &World<DenseSection>) -> bool {
+        let job = self;
         let Some(clock) = job.rhythm else {
             return false;
         };
@@ -179,7 +242,7 @@ impl Room {
             return false;
         }
         job.rhythm = None;
-        job.input = food.relocate(job.input, Storage::Air(job.at));
+        job.move_food(food, Storage::Air(job.at));
         job.ready = !miss && clock.next_ms().is_none();
         job.ready && clock.gold()
     }
