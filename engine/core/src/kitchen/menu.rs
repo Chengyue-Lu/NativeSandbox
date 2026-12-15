@@ -201,14 +201,17 @@ const fn after(step: Step, before: u8) -> Step {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Lane {
+    /// Player-facing operation shared by the cookbook, checklist and schedule.
+    pub title: &'static str,
     pub site: Worksite,
     pub steps: &'static [Step],
     /// Bit mask of lanes that must be complete before this lane accepts work.
     pub before: u8,
 }
 
-const fn lane(site: Worksite, steps: &'static [Step], before: u8) -> Lane {
+const fn lane(title: &'static str, site: Worksite, steps: &'static [Step], before: u8) -> Lane {
     Lane {
+        title,
         site,
         steps,
         before,
@@ -368,8 +371,9 @@ impl Recipe {
                         ],
                         Some(Bowl),
                         lanes![
-                            lane(Board, steps![cut(&[Carrot, Cabbage], Shred)], 0),
+                            lane("蔬菜切丝", Board, steps![cut(&[Carrot, Cabbage], Shred)], 0),
                             lane(
+                                "煮熟菜豆，加饭复热",
                                 Stew,
                                 steps![
                                     load(
@@ -405,6 +409,7 @@ impl Recipe {
                         None,
                         lanes![
                             lane(
+                                "分切熟肉和蔬菜",
                                 Board,
                                 steps![
                                     cut(&[RoastedMeat, WhiteCutChicken], Slice),
@@ -412,7 +417,12 @@ impl Recipe {
                                 ],
                                 0
                             ),
-                            lane(Table, steps![act(Arrange), act(Press), act(Serve)], 1)
+                            lane(
+                                "铺料卷饼",
+                                Table,
+                                steps![act(Arrange), act(Press), act(Serve)],
+                                1
+                            )
                         ],
                     )
                 }
@@ -433,9 +443,20 @@ impl Recipe {
                         ],
                         Some(DinnerPlate),
                         lanes![
-                            lane(Board, steps![cut(&[Pork], Dice), cut(&[Cabbage], Dice)], 0),
-                            lane(Rolling, steps![act(Press), act(Arrange)], 1),
                             lane(
+                                "肉菜切馅",
+                                Board,
+                                steps![cut(&[Pork], Dice), cut(&[Cabbage], Dice)],
+                                0
+                            ),
+                            lane(
+                                "擀皮、包馅、压边",
+                                Rolling,
+                                steps![act(Press), act(Arrange)],
+                                1
+                            ),
+                            lane(
+                                "煎底、加水盖焖、收干",
                                 Pan,
                                 steps![
                                     load(
@@ -477,6 +498,7 @@ impl Recipe {
                         Some(DinnerPlate),
                         lanes![
                             lane(
+                                "小火浸鸡",
                                 Stew,
                                 steps![
                                     load(
@@ -487,8 +509,8 @@ impl Recipe {
                                 ],
                                 0
                             ),
-                            lane(Board, steps![cut(&[ChickenLeg], Slice)], 1),
-                            lane(Table, steps![act(Mix), act(Serve)], 3),
+                            lane("熟鸡切件", Board, steps![cut(&[ChickenLeg], Slice)], 1),
+                            lane("调蘸汁，装盘", Table, steps![act(Mix), act(Serve)], 3),
                         ],
                     )
                 }
@@ -508,8 +530,9 @@ impl Recipe {
                         ],
                         Some(Bowl),
                         lanes![
-                            lane(Board, steps![cut(&[Potato], Dice)], 0),
+                            lane("土豆切块", Board, steps![cut(&[Potato], Dice)], 0),
                             lane(
+                                "小火炖肉，加入土豆",
                                 Stew,
                                 steps![
                                     load(
@@ -545,11 +568,13 @@ impl Recipe {
                         Some(Bowl),
                         lanes![
                             lane(
+                                "切鱼片和姜丝",
                                 Board,
                                 steps![cut(&[FishMeat], Slice), cut(&[Ginger], Shred)],
                                 0
                             ),
                             lane(
+                                "熬粥，转大火下鱼片",
                                 Stew,
                                 steps![
                                     load(
@@ -577,6 +602,7 @@ impl Recipe {
                         needs![need(&[BakedPotato], 1)],
                         Some(Bowl),
                         lanes![lane(
+                            "捣成薯泥，盛碗",
                             Table,
                             steps![heat(Press, None), timed(Serve, 3_000)],
                             0
@@ -592,8 +618,13 @@ impl Recipe {
                         needs![need(FRUIT, 1), need(FRUIT, 1)],
                         Some(DinnerPlate),
                         lanes![
-                            lane(Board, steps![cut(FRUIT, Slice)], 0),
-                            lane(Table, steps![act(Arrange), act(Arrange), act(Serve)], 1),
+                            lane("分切果料", Board, steps![cut(FRUIT, Slice)], 0),
+                            lane(
+                                "两种水果分区摆盘",
+                                Table,
+                                steps![act(Arrange), act(Arrange), act(Serve)],
+                                1
+                            ),
                         ],
                     )
                 }
@@ -611,8 +642,8 @@ impl Recipe {
                         ],
                         Some(DinnerPlate),
                         lanes![
-                            lane(Board, steps![cut(&[Cucumber], Slice)], 0),
-                            lane(Table, steps![act(Mix), act(Serve)], 1)
+                            lane("黄瓜切片", Board, steps![cut(&[Cucumber], Slice)], 0),
+                            lane("调味拌匀", Table, steps![act(Mix), act(Serve)], 1)
                         ],
                     )
                 }
@@ -625,6 +656,7 @@ impl Recipe {
                         needs![need(&[Egg], 1), need(&[BoiledWaterCup], 1)],
                         None,
                         lanes![lane(
+                            "水沸入蛋，煮熟取出",
                             Stew,
                             steps![
                                 load(
@@ -651,8 +683,9 @@ impl Recipe {
                         ],
                         Some(Bowl),
                         lanes![
-                            lane(Table, steps![act(Mix)], 0),
+                            lane("加水调匀蛋液", Table, steps![act(Mix)], 0),
                             lane(
+                                "上汽蒸熟，撒葱",
                                 Worksite::Steam,
                                 steps![
                                     load(
@@ -680,6 +713,7 @@ impl Recipe {
                         ],
                         Some(Bowl),
                         lanes![lane(
+                            "煮熟菇菜，调味盛碗",
                             Stew,
                             steps![
                                 load(
@@ -716,6 +750,7 @@ impl Recipe {
                         perfect_ms: Some(52_000),
                         lanes: lanes![
                             lane(
+                                "浸鸡，转小火",
                                 Stew,
                                 steps![
                                     load(
@@ -728,6 +763,7 @@ impl Recipe {
                                 0,
                             ),
                             lane(
+                                "另锅用鸡汤焖饭",
                                 Stew,
                                 steps![
                                     load(
@@ -738,8 +774,8 @@ impl Recipe {
                                 ],
                                 0
                             ),
-                            lane(Board, steps![cut(&[ChickenLeg], Slice)], 1),
-                            lane(Table, steps![act(Arrange), act(Serve)], 7),
+                            lane("熟鸡切件", Board, steps![cut(&[ChickenLeg], Slice)], 1),
+                            lane("鸡肉与米饭合盘", Table, steps![act(Arrange), act(Serve)], 7),
                         ],
                         finish: Finish::ChickenAndRice,
                     }
@@ -762,8 +798,9 @@ impl Recipe {
                         techniques: &[Technique::Cutting, Technique::Assembly],
                         perfect_ms: Some(46_000),
                         lanes: lanes![
-                            lane(Table, steps![act(Mix)], 0),
+                            lane("拌寿司醋饭", Table, steps![act(Mix)], 0),
                             lane(
+                                "分切鱼、蛋和黄瓜",
                                 Board,
                                 steps![
                                     cut(&[RoastedFish], Slice),
@@ -773,6 +810,7 @@ impl Recipe {
                                 1
                             ),
                             lane(
+                                "握制三对，分区摆盘",
                                 Table,
                                 steps![
                                     act(Press),
@@ -805,11 +843,13 @@ impl Recipe {
                         perfect_ms: Some(55_000),
                         lanes: lanes![
                             lane(
+                                "切菜、横切面包",
                                 Board,
                                 steps![cut(&[Cabbage], Shred), cut(&[Bread], Slice)],
                                 0
                             ),
                             lane(
+                                "煎肉饼，翻面刷酱",
                                 Pan,
                                 steps![
                                     load(heat(HeatHigh, None), needs![need(&[BeefPatty], 1)]),
@@ -823,6 +863,7 @@ impl Recipe {
                                 0,
                             ),
                             lane(
+                                "复烤两片面包",
                                 Oven,
                                 steps![
                                     load(heat(Bake, None), needs![need(&[Bread], 1)]),
@@ -831,6 +872,7 @@ impl Recipe {
                                 1
                             ),
                             lane(
+                                "叠放、压制、装盘",
                                 Table,
                                 steps![
                                     act(Arrange),
@@ -863,6 +905,7 @@ impl Recipe {
                     None,
                     lanes![
                         lane(
+                            "鸡汤焖饭",
                             Worksite::Stew,
                             steps![
                                 load(
@@ -874,6 +917,7 @@ impl Recipe {
                             0,
                         ),
                         lane(
+                            "白切鸡与米饭合盘",
                             Worksite::Table,
                             steps![act(Beat::Arrange), act(Beat::Serve)],
                             1

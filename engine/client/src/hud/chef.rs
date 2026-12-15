@@ -12,8 +12,11 @@ use winit::dpi::PhysicalPosition;
 use super::{Canvas, HudVertex, inside};
 use crate::bindings::{Bindings, Control};
 
+#[path = "chef_book.rs"]
+mod book;
 #[path = "chef_timeline.rs"]
 mod timeline;
+use book::{draw_book, draw_recipe_leaf};
 
 type Rect = [f32; 4];
 
@@ -224,7 +227,7 @@ impl Layout {
             true,
         );
         if let Some(stack) = stack {
-            canvas.stack(rect, stack);
+            canvas.stack_with_size(rect, stack, super::ItemIconSize::GuiSlot, None);
         }
     }
 
@@ -234,18 +237,18 @@ impl Layout {
     }
 }
 
-const PAPER: [f32; 4] = [0.88, 0.84, 0.72, 0.99];
-const WORKTOP: [f32; 4] = [0.69, 0.73, 0.75, 0.99];
-const INNER: [f32; 4] = [0.80, 0.83, 0.84, 1.0];
-const BUTTON: [f32; 4] = [0.73, 0.78, 0.80, 1.0];
-const INK: [f32; 4] = [0.035, 0.047, 0.055, 1.0];
+const PAPER: [f32; 4] = [0.755, 0.680, 0.518, 1.0];
+const WORKTOP: [f32; 4] = [0.493, 0.547, 0.574, 1.0];
+const INNER: [f32; 4] = [0.635, 0.685, 0.711, 1.0];
+const BUTTON: [f32; 4] = [0.565, 0.62, 0.65, 1.0];
+const INK: [f32; 4] = [0.020, 0.031, 0.039, 1.0];
 const OUTLINE: [f32; 4] = [0.19, 0.24, 0.26, 1.0];
-const SELECTED: [f32; 4] = [0.13, 0.26, 0.21, 1.0];
+const SELECTED: [f32; 4] = [0.085, 0.194, 0.151, 1.0];
 const WHITE: [f32; 4] = [0.97, 0.98, 0.94, 1.0];
-const SLOT_FILL: [f32; 4] = [0.55, 0.59, 0.61, 1.0];
+const SLOT_FILL: [f32; 4] = [0.383, 0.423, 0.445, 1.0];
 const SLOT_SELECTED: [f32; 4] = [0.53, 0.62, 0.57, 1.0];
-const SLOT_DARK: [f32; 4] = [0.36, 0.42, 0.44, 1.0];
-const SLOT_LIGHT: [f32; 4] = [0.86, 0.89, 0.89, 1.0];
+const SLOT_DARK: [f32; 4] = [0.19, 0.23, 0.24, 1.0];
+const SLOT_LIGHT: [f32; 4] = [0.78, 0.82, 0.84, 1.0];
 const TAB_COUNT: usize = 9;
 const RECIPES_PER_PAGE: usize = 13;
 
@@ -467,9 +470,9 @@ pub(crate) fn scroll(
         );
     } else if inside(
         if panel.book {
-            l.rect(431.0, 154.0, 428.0, 209.0)
+            l.rect(425.0, 149.0, 450.0, 218.0)
         } else {
-            l.rect(54.0, 184.0, 186.0, 185.0)
+            l.rect(49.0, 173.0, 194.0, 201.0)
         },
         point,
     ) {
@@ -526,7 +529,7 @@ pub(crate) fn draw(
         vertices: Vec::new(),
     };
     if panel.book {
-        draw_book(&l, &mut canvas, panel, filter, search_active);
+        draw_book(&l, &mut canvas, panel, filter, search_active, game);
         return canvas.vertices;
     }
 
@@ -604,7 +607,7 @@ pub(crate) fn draw(
                 .count();
             format!(
                 "{title}{}",
-                ["甲", "乙", "丙", "丁", "戊"]
+                ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"]
                     .get(index)
                     .copied()
                     .unwrap_or("＋")
@@ -621,14 +624,16 @@ pub(crate) fn draw(
             &label,
             color,
         );
-        canvas.stack(
+        canvas.stack_with_size(
             [
-                x + (w - 20.0 * l.s) / 2.0,
-                y + 22.0 * l.s,
-                20.0 * l.s,
-                20.0 * l.s,
+                x + (w - 29.0 * l.s) / 2.0,
+                y + 17.0 * l.s,
+                29.0 * l.s,
+                29.0 * l.s,
             ],
             Stack::new(item, 1),
+            super::ItemIconSize::GuiSlot,
+            None,
         );
     }
     if start > 0 {
@@ -852,196 +857,6 @@ fn definition_of(recipe: Recipe, prepared: bool) -> kitchen::Definition {
     } else {
         recipe.definition()
     }
-}
-
-fn draw_recipe_leaf(
-    l: &Layout,
-    canvas: &mut Canvas,
-    panel: Panel,
-    definition: kitchen::Definition,
-    room: Option<&kitchen::Room>,
-) {
-    l.panel(canvas, l.rect(38.0, 83.0, 218.0, 463.0), PAPER);
-    l.list(canvas, 54.0, 102.0, "食谱");
-    canvas.stack(
-        l.rect(55.0, 132.0, 34.0, 32.0),
-        Stack::new(definition.product, 1),
-    );
-    l.list(canvas, 98.0, 134.0, name(definition.product));
-    l.list(canvas, 98.0, 155.0, &format!("{} 份", panel.portions));
-    l.list(canvas, 53.0, 183.0, "所需材料");
-    let start = panel
-        .ingredient_scroll
-        .min(definition.needs.len().saturating_sub(INGREDIENT_WINDOW));
-    for (i, need) in definition
-        .needs
-        .iter()
-        .skip(start)
-        .take(INGREDIENT_WINDOW)
-        .enumerate()
-    {
-        let y = 207.0 + i as f32 * 21.0;
-        canvas.stack(l.rect(54.0, y, 18.0, 18.0), Stack::new(need.options[0], 1));
-        let unit = if need.measure == kitchen::Measure::Seasoning {
-            "小份"
-        } else {
-            ""
-        };
-        let quantity = need.count * u16::from(panel.portions);
-        let alternative = if need.options.len() > 1 {
-            "等"
-        } else if need.optional {
-            "（可省）"
-        } else {
-            ""
-        };
-        l.list(
-            canvas,
-            78.0,
-            y + 3.0,
-            &format!("{}{alternative}", name(need.options[0])),
-        );
-        l.list(canvas, 198.0, y + 3.0, &format!("×{quantity}{unit}"));
-    }
-    let completed = room.map_or(0, |room| {
-        (0..definition.lanes.len())
-            .filter(|&i| {
-                room.lane_progress(i)
-                    .is_some_and(|(step, total)| step == total)
-            })
-            .count()
-    });
-    l.list(canvas, 53.0, 381.0, "本单工序");
-    l.list(
-        canvas,
-        170.0,
-        381.0,
-        &format!("完成 {completed}/{}", definition.lanes.len()),
-    );
-    for (i, lane) in definition.lanes.iter().take(5).enumerate() {
-        let y = 403.0 + i as f32 * 20.0;
-        let progress = room.and_then(|room| room.lane_progress(i));
-        let [x, top, w, h] = l.rect(54.0, y, 10.0, 10.0);
-        canvas.rect(
-            x,
-            top,
-            w,
-            h,
-            if progress.is_some_and(|(next, total)| next == total) {
-                SELECTED
-            } else if progress.is_some_and(|(next, _)| next != 0) {
-                [0.67, 0.49, 0.21, 1.0]
-            } else {
-                SLOT_LIGHT
-            },
-        );
-        l.list(
-            canvas,
-            73.0,
-            y - 1.0,
-            &format!(
-                "{}　{}",
-                name(lane.site.item()),
-                lane.steps.first().map_or("", |step| step.beat.label())
-            ),
-        );
-    }
-    l.button(canvas, l.rect(52.0, 512.0, 85.0, 23.0), "查看食谱", false);
-    if room.is_none_or(|room| room.recipe().is_none()) {
-        l.button(canvas, l.rect(151.0, 512.0, 88.0, 23.0), "一键转移", true);
-    }
-}
-
-fn draw_book(l: &Layout, canvas: &mut Canvas, panel: Panel, filter: &str, search_active: bool) {
-    l.panel(canvas, l.rect(149.0, 43.0, 739.0, 557.0), PAPER);
-    l.list(canvas, 170.0, 62.0, "食谱");
-    l.button(canvas, l.rect(847.0, 55.0, 26.0, 24.0), "×", false);
-    let page = book_start(panel, filter);
-    for (i, recipe) in matching(filter)
-        .skip(page * RECIPES_PER_PAGE)
-        .take(RECIPES_PER_PAGE)
-        .enumerate()
-    {
-        l.button(
-            canvas,
-            l.recipe(i),
-            name(recipe.definition().product),
-            recipe == panel.recipe,
-        );
-    }
-    l.button(
-        canvas,
-        l.rect(171.0, 519.0, 221.0, 26.0),
-        if filter.is_empty() {
-            "搜索菜名、材料或厨具"
-        } else {
-            filter
-        },
-        search_active,
-    );
-    l.button(canvas, l.rect(171.0, 552.0, 34.0, 24.0), "‹", false);
-    l.button(canvas, l.rect(359.0, 552.0, 34.0, 24.0), "›", false);
-    l.list(canvas, 264.0, 558.0, &format!("{}", page + 1));
-    let definition = definition_of(panel.recipe, panel.prepared);
-    canvas.stack(
-        l.rect(432.0, 104.0, 39.0, 38.0),
-        Stack::new(definition.product, 1),
-    );
-    l.list(canvas, 485.0, 110.0, name(definition.product));
-    let start = panel
-        .ingredient_scroll
-        .min(definition.needs.len().saturating_sub(INGREDIENT_WINDOW));
-    for (i, need) in definition
-        .needs
-        .iter()
-        .skip(start)
-        .take(INGREDIENT_WINDOW)
-        .enumerate()
-    {
-        let y = 159.0 + i as f32 * 24.0;
-        canvas.stack(l.rect(433.0, y, 18.0, 18.0), Stack::new(need.options[0], 1));
-        let names = need
-            .options
-            .iter()
-            .map(|&item| name(item))
-            .collect::<Vec<_>>()
-            .join("／");
-        let unit = if need.measure == kitchen::Measure::Seasoning {
-            "小份"
-        } else {
-            "份"
-        };
-        l.list(
-            canvas,
-            459.0,
-            y + 3.0,
-            &format!(
-                "{names}  ×{} {unit}{}",
-                need.count * u16::from(panel.portions),
-                if need.optional { "（可省）" } else { "" }
-            ),
-        );
-    }
-    for (i, lane) in definition.lanes.iter().take(5).enumerate() {
-        l.list(
-            canvas,
-            433.0,
-            373.0 + i as f32 * 23.0,
-            name(lane.site.item()),
-        );
-    }
-    if panel.recipe == Recipe::HainanChickenRice {
-        l.button(
-            canvas,
-            l.rect(434.0, 512.0, 110.0, 25.0),
-            "用白切鸡",
-            panel.prepared,
-        );
-    }
-    l.button(canvas, l.rect(616.0, 512.0, 25.0, 25.0), "−", false);
-    l.list(canvas, 652.0, 519.0, &format!("{} 份", panel.portions));
-    l.button(canvas, l.rect(699.0, 512.0, 25.0, 25.0), "+", false);
-    l.button(canvas, l.rect(733.0, 549.0, 129.0, 29.0), "送到厨台", true);
 }
 
 fn cut_slot(l: &Layout) -> Rect {
