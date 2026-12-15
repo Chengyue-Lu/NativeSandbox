@@ -56,7 +56,7 @@ fixtures! {
     Bowl => KitchenMixingBowl, Worktop, "和面盆";
     Rolling => KitchenRollingBoard, Worktop, "揉面板";
     Steamer => KitchenSteamer, SteamBasket, "蒸屉";
-    SpiceRack => KitchenSpiceRack, Rack, "调味架";
+    SpiceRack => KitchenSpiceRack, Rack, "调料架";
     DishRack => KitchenDishRack, Rack, "餐具架";
     ToolRack => KitchenToolRack, Rack, "厨具挂架";
     CombinedRack => KitchenCombinedRack, Rack, "厨房置物架";

@@ -143,6 +143,9 @@ impl CutSpec {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Step {
+    // Explicit material edges only. Scheduling dependencies need not consume anything.
+    pub(crate) joins: u8,
+    pub output: Option<PreparationState>,
     pub beat: Beat,
     pub at_ms: Option<u32>,
     pub new_phase: bool,
@@ -159,7 +162,8 @@ impl Lane {
     pub fn accepts_preparation(&self, part: super::PreparationView) -> bool {
         part.local
             && self.steps.first().and_then(|s| s.cut).is_some_and(|c| {
-                c.accepts.contains(&part.item) && part.style == Some(c.style(part.item))
+                c.accepts.contains(&part.item)
+                    && part.state == PreparationState::Cut(c.style(part.item))
             })
     }
     pub fn first_inputs(&self, definition: Definition) -> &'static [Item] {
@@ -175,6 +179,66 @@ impl Lane {
     }
 }
 
+/// Food states, never recipe or work-order IDs. New producers and consumers
+/// share the same token, independent of how the player got it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreparationState {
+    Cut(CutStyle),
+    Sheet,
+    PoachedChicken,
+    ChickenPieces,
+    StockRice,
+    PotatoMash,
+    BeatenEgg,
+    VinegarRice,
+    SearedPatty,
+    ToastedBread,
+    SeasonedCucumber,
+    Dumplings,
+    RolledWrap,
+    DippingSauce,
+    PlatedFruit,
+    PressedBurger,
+    AssembledChickenRice,
+}
+impl PreparationState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cut(c) => c.label(),
+            Self::Sheet => "面皮",
+            Self::PoachedChicken => "浸熟鸡腿",
+            Self::ChickenPieces => "熟鸡件",
+            Self::StockRice => "鸡汤饭",
+            Self::PotatoMash => "薯泥",
+            Self::BeatenEgg => "蛋液",
+            Self::VinegarRice => "醋饭",
+            Self::SearedPatty => "煎肉饼",
+            Self::ToastedBread => "烤面包片",
+            Self::SeasonedCucumber => "拌好的黄瓜",
+            Self::Dumplings => "包好的锅贴",
+            Self::RolledWrap => "卷好的麦饼",
+            Self::DippingSauce => "蘸汁",
+            Self::PlatedFruit => "摆好的水果",
+            Self::PressedBurger => "压好的汉堡",
+            Self::AssembledChickenRice => "合盘鸡饭",
+        }
+    }
+}
+const fn yields(step: Step, state: PreparationState) -> Step {
+    Step {
+        output: Some(state),
+        ..step
+    }
+}
+const fn combines(step: Step, state: PreparationState, joins: u8) -> Step {
+    Step {
+        output: Some(state),
+        joins,
+        ..step
+    }
+}
+
 const fn act(beat: Beat) -> Step {
     Step {
         beat,
@@ -183,6 +247,8 @@ const fn act(beat: Beat) -> Step {
         cut: None,
         before: 0,
         loads: &[],
+        output: None,
+        joins: 0,
     }
 }
 
@@ -194,6 +260,8 @@ const fn timed(beat: Beat, at_ms: u32) -> Step {
         cut: None,
         before: 0,
         loads: &[],
+        output: None,
+        joins: 0,
     }
 }
 
@@ -205,6 +273,8 @@ const fn heat(beat: Beat, at_ms: Option<u32>) -> Step {
         cut: None,
         before: 0,
         loads: &[],
+        output: None,
+        joins: 0,
     }
 }
 
@@ -414,7 +484,11 @@ impl Recipe {
                             lane(
                                 "铺料卷饼",
                                 Table,
-                                steps![act(Arrange), act(Press), act(Serve)],
+                                steps![
+                                    act(Arrange),
+                                    combines(act(Press), PreparationState::RolledWrap, 1),
+                                    act(Serve)
+                                ],
                                 1
                             )
                         ],
@@ -446,8 +520,14 @@ impl Recipe {
                             lane(
                                 "擀皮、包馅、压边",
                                 Rolling,
-                                steps![act(Press), act(Arrange)],
-                                1
+                                steps![
+                                    yields(act(Press), PreparationState::Sheet),
+                                    after(
+                                        combines(act(Arrange), PreparationState::Dumplings, 1),
+                                        1
+                                    )
+                                ],
+                                0
                             ),
                             lane(
                                 "煎底、加水盖焖、收干",
@@ -499,12 +579,29 @@ impl Recipe {
                                         heat(HeatLow, None),
                                         needs![need(&[ChickenLeg], 1), need(&[BoiledWaterCup], 3)]
                                     ),
-                                    timed(Take, 22_000)
+                                    yields(timed(Take, 22_000), PreparationState::PoachedChicken)
                                 ],
                                 0
                             ),
-                            lane("熟鸡切件", Board, steps![cut(&[ChickenLeg], Slice)], 1),
-                            lane("调蘸汁，装盘", Table, steps![act(Mix), act(Serve)], 3),
+                            lane(
+                                "熟鸡切件",
+                                Board,
+                                steps![combines(
+                                    cut(&[ChickenLeg], Slice),
+                                    PreparationState::ChickenPieces,
+                                    1
+                                )],
+                                1
+                            ),
+                            lane(
+                                "调蘸汁，装盘",
+                                Table,
+                                steps![
+                                    yields(act(Mix), PreparationState::DippingSauce),
+                                    act(Serve)
+                                ],
+                                3
+                            ),
                         ],
                     )
                 }
@@ -598,7 +695,10 @@ impl Recipe {
                         lanes![lane(
                             "捣成薯泥，盛碗",
                             Table,
-                            steps![heat(Press, None), timed(Serve, 3_000)],
+                            steps![
+                                yields(heat(Press, None), PreparationState::PotatoMash),
+                                timed(Serve, 3_000)
+                            ],
                             0
                         )],
                     )
@@ -616,7 +716,11 @@ impl Recipe {
                             lane(
                                 "两种水果分区摆盘",
                                 Table,
-                                steps![act(Arrange), act(Arrange), act(Serve)],
+                                steps![
+                                    act(Arrange),
+                                    combines(act(Arrange), PreparationState::PlatedFruit, 1),
+                                    act(Serve)
+                                ],
                                 1
                             ),
                         ],
@@ -637,7 +741,15 @@ impl Recipe {
                         Some(DinnerPlate),
                         lanes![
                             lane("黄瓜切片", Board, steps![cut(&[Cucumber], Slice)], 0),
-                            lane("调味拌匀", Table, steps![act(Mix), act(Serve)], 1)
+                            lane(
+                                "调味拌匀",
+                                Table,
+                                steps![
+                                    combines(act(Mix), PreparationState::SeasonedCucumber, 1),
+                                    act(Serve)
+                                ],
+                                1
+                            )
                         ],
                     )
                 }
@@ -677,7 +789,12 @@ impl Recipe {
                         ],
                         Some(Bowl),
                         lanes![
-                            lane("加水调匀蛋液", Table, steps![act(Mix)], 0),
+                            lane(
+                                "加水调匀蛋液",
+                                Table,
+                                steps![yields(act(Mix), PreparationState::BeatenEgg)],
+                                0
+                            ),
                             lane(
                                 "上汽蒸熟，撒葱",
                                 Worksite::Steam,
@@ -752,7 +869,7 @@ impl Recipe {
                                         needs![need(&[ChickenLeg], 1), need(&[BoiledWaterCup], 2)]
                                     ),
                                     heat(HeatLow, Some(10_000)),
-                                    timed(Take, 10_000),
+                                    yields(timed(Take, 10_000), PreparationState::PoachedChicken),
                                 ],
                                 0,
                             ),
@@ -764,12 +881,33 @@ impl Recipe {
                                         heat(HeatMedium, None),
                                         needs![need(&[Rice], 1), need(&[ChickenStock], 2)]
                                     ),
-                                    timed(Take, 23_000)
+                                    yields(timed(Take, 23_000), PreparationState::StockRice)
                                 ],
                                 0
                             ),
-                            lane("熟鸡切件", Board, steps![cut(&[ChickenLeg], Slice)], 1),
-                            lane("鸡肉与米饭合盘", Table, steps![act(Arrange), act(Serve)], 7),
+                            lane(
+                                "熟鸡切件",
+                                Board,
+                                steps![combines(
+                                    cut(&[ChickenLeg], Slice),
+                                    PreparationState::ChickenPieces,
+                                    1
+                                )],
+                                1
+                            ),
+                            lane(
+                                "鸡肉与米饭合盘",
+                                Table,
+                                steps![
+                                    combines(
+                                        act(Arrange),
+                                        PreparationState::AssembledChickenRice,
+                                        7
+                                    ),
+                                    act(Serve)
+                                ],
+                                7
+                            ),
                         ],
                         finish: Finish::ChickenAndRice,
                     }
@@ -792,7 +930,12 @@ impl Recipe {
                         techniques: &[Technique::Cutting, Technique::Assembly],
                         perfect_ms: Some(46_000),
                         lanes: lanes![
-                            lane("拌寿司醋饭", Table, steps![act(Mix)], 0),
+                            lane(
+                                "拌寿司醋饭",
+                                Table,
+                                steps![yields(act(Mix), PreparationState::VinegarRice)],
+                                0
+                            ),
                             lane(
                                 "分切鱼、蛋和黄瓜",
                                 Board,
@@ -852,7 +995,7 @@ impl Recipe {
                                     timed(Brush, 2_000),
                                     timed(Turn, 4_000),
                                     timed(Brush, 6_000),
-                                    timed(Take, 11_500),
+                                    yields(timed(Take, 11_500), PreparationState::SearedPatty),
                                 ],
                                 0,
                             ),
@@ -861,7 +1004,7 @@ impl Recipe {
                                 Oven,
                                 steps![
                                     load(heat(Bake, None), needs![need(&[Bread], 1)]),
-                                    timed(Take, 13_000)
+                                    yields(timed(Take, 13_000), PreparationState::ToastedBread)
                                 ],
                                 1
                             ),
@@ -873,7 +1016,7 @@ impl Recipe {
                                     act(Arrange),
                                     act(Arrange),
                                     act(Arrange),
-                                    act(Press),
+                                    combines(act(Press), PreparationState::PressedBurger, 7),
                                     act(Serve),
                                 ],
                                 7,
@@ -906,7 +1049,7 @@ impl Recipe {
                                     heat(Beat::HeatMedium, None),
                                     needs![need(&[Item::Rice], 1), need(&[Item::ChickenStock], 2)]
                                 ),
-                                timed(Beat::Take, 23_000)
+                                yields(timed(Beat::Take, 23_000), PreparationState::StockRice)
                             ],
                             0,
                         ),
@@ -940,4 +1083,26 @@ const fn daily(
         perfect_ms: None,
         finish: Finish::Standard,
     }
+}
+
+/// Raw stage only. Poached legs and measured spices come from their own operations.
+pub fn can_cut_raw(item: Item) -> bool {
+    matches!(
+        item,
+        Item::Apple
+            | Item::Strawberry
+            | Item::Watermelon
+            | Item::Pork
+            | Item::Beef
+            | Item::Potato
+            | Item::Carrot
+            | Item::Cabbage
+            | Item::Cucumber
+            | Item::Bread
+            | Item::FishMeat
+            | Item::RoastedMeat
+            | Item::WhiteCutChicken
+            | Item::BoiledEgg
+            | Item::RoastedFish
+    )
 }

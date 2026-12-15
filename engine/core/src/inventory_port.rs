@@ -185,6 +185,16 @@ impl OutputBin {
         }
     }
 
+    /// A storage UI does not imply a chest mesh. Other fixtures have
+    /// their own world geometry (including their own facing and openings).
+    pub fn uses_chest_model(&self) -> bool {
+        self.is_wooden_box() || self.is_ceramic_jar() || self.state() == crate::content::OUTPUT_BIN
+    }
+
+    pub fn spice_shelves(&self) -> Option<[Option<crate::content::Item>; 10]> {
+        (self.chef_storage == Some(crate::kitchen::Fixture::SpiceRack))
+            .then(|| std::array::from_fn(|i| self.slots[i].map(|s| s.item)))
+    }
     pub(crate) fn requires_chef_front(&self) -> bool {
         self.chef_storage.is_some()
     }
@@ -842,5 +852,24 @@ mod tests {
         );
         assert_eq!(furnaces[0].input_count(), 2);
         assert!(hoppers[0].slots().iter().all(Option::is_none));
+    }
+}
+
+#[cfg(test)]
+mod kitchen_models {
+    use super::*;
+    #[test]
+    fn kitchen_bins_never_overlay_their_mesh_with_a_chest() {
+        let at = BlockPosition([1, 1, 1]);
+        assert!(OutputBin::new(at, BinFacing::North).uses_chest_model());
+        assert!(OutputBin::wooden_box(at, BinFacing::North).uses_chest_model());
+        for &fixture in crate::kitchen::Fixture::ALL {
+            if fixture.has_storage() {
+                for facing in crate::HorizontalFacing::ALL {
+                    let storage = OutputBin::new_chef_storage(at, fixture, facing);
+                    assert!(!storage.uses_chest_model());
+                }
+            }
+        }
     }
 }

@@ -3420,6 +3420,7 @@ impl App {
             .survival()
             .and_then(|player| player.chef_requested_recipe())
         {
+            panel.pinned = true;
             panel.recipe = request.recipe;
             panel.portions = request.portions;
             panel.prepared = request.use_prepared;
@@ -4326,7 +4327,10 @@ impl App {
                     .game
                     .survival()
                     .and_then(|mode| mode.chef_room(owner))
-                    .is_some_and(|room| room.stations().any(|(_, part, _)| part == address))
+                    .is_some_and(|room| {
+                        room.free_board() == Some(address)
+                            || room.stations().any(|(_, part, _)| part == address)
+                    })
             {
                 self.open_chef(owner, Some(address));
             } else if engine_core::kitchen::PrepRecipe::for_station(fixture)
@@ -5418,7 +5422,20 @@ impl ApplicationHandler for App {
                         panel.ingredient_scroll = 0;
                         panel.reset_timeline();
                     }
+                    Some(Click::WorkPage(p)) => panel.page = p,
+                    Some(Click::Device(prep)) => {
+                        self.chef = None;
+                        self.chef_prep = Some(prep);
+                    }
+                    Some(Click::Unpin) => {
+                        panel.pinned = false;
+                        panel.ingredient_scroll = 0;
+                        panel.reset_timeline();
+                        let at = panel.anchor;
+                        self.send_chef_action(at, engine_core::kitchen::Action::Pin(None));
+                    }
                     Some(Click::Site(at)) => {
+                        panel.page = 0;
                         panel.part = Some(at);
                         panel.practice_menu = false;
                         panel.planning_challenge = false;
@@ -5456,7 +5473,14 @@ impl ApplicationHandler for App {
                         panel.book_return = None;
                         panel.practice_menu = false;
                         panel.planning_challenge = false;
-                        panel.part = None;
+                        panel.pinned = true;
+                        let at = panel.anchor;
+                        let note = engine_core::kitchen::CookbookRequest {
+                            recipe: panel.recipe,
+                            portions: panel.portions,
+                            use_prepared: panel.prepared,
+                        };
+                        self.send_chef_action(at, engine_core::kitchen::Action::Pin(Some(note)));
                     }
                     Some(Click::Send) => {
                         let request = engine_core::kitchen::CookbookRequest {

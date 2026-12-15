@@ -1,7 +1,9 @@
 mod prep;
 pub(crate) use prep::Preparations;
+pub use prep::RollingView;
 pub use prep::{Action as PrepAction, Recipe as PrepRecipe, View as PrepView};
 
+pub use menu::{PreparationState, can_cut_raw};
 pub use service::PreparationView;
 pub(crate) use service::{Preparation, Service};
 mod service;

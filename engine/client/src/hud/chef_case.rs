@@ -209,155 +209,12 @@ fn big_icon(c: &mut Canvas, r: Rect, item: Item) {
     icon(c, r, item);
     c.scale = saved;
 }
-pub(super) fn idle(
-    l: &Layout,
-    c: &mut Canvas,
-    game: &Game,
-    panel: Panel,
-    recipe: Recipe,
-    def: Definition,
-    selected: Item,
-    staging: &[Option<Stack>],
-) {
-    let player = game.survival();
-    let view = player.map(|p| p.chef_connection(game.world(), panel.anchor));
-    let progress = player.map(|p| p.chef_progress());
-    let attached = |work: Worksite| match work.fixture() {
-        None => true,
-        Some(kind) => view.as_ref().is_some_and(|v| {
-            let used = def.lanes.iter().filter(|k| k.site == work).count();
-            v.devices
-                .iter()
-                .filter(|device| {
-                    device.fixture == kind
-                        && (work != Worksite::Steam || device.steamer)
-                        && (work != Worksite::Pan || device.grill == Some(kitchen::GrillMount::Pan))
-                })
-                .count()
-                >= used
-        }),
-    };
-    let missing = def.lanes.iter().find(|lane| !attached(lane.site));
-    let badge = missing.map_or_else(
-        || "设备齐备".to_owned(),
-        |q| format!("缺少 {}", site_name(q.site)),
-    );
-    caption(
-        c,
-        l.rect(399., 157., 232., 23.),
-        &badge,
-        if missing.is_some() { GOLD } else { FOAM },
-        1.,
-        true,
-    );
-    let first = primary(&def, selected);
-    // The ingredient is a physical slot target, not a generic start control.
-    let target = first.or_else(|| def.lanes.iter().find(|a| a.accepts_first()));
+pub(super) fn idle_bench(l: &Layout, c: &mut Canvas, item: Item) {
     let mut s = Surface(l, c);
-    s.block(315., 194., 314., 90., DEEP);
-    s.block(317., 196., 310., 86., JADE);
     s.plank(326., 204., 292., 70.);
-    s.handle(330., 198.);
-    s.handle(586., 198.);
-    let Some(lane) = target else { return };
-    let choices = lane.first_inputs(def);
-    let reserved = player.and_then(|p| {
-        p.chef_preparations(game.world(), panel.anchor)
-            .into_iter()
-            .find(|&part| lane.accepts_preparation(part))
-    });
-    let cached = reserved.map(|p| Stack::new(p.item, 1));
-    let stock = cached.as_ref().or_else(|| {
-        staging
-            .iter()
-            .flatten()
-            .find(|item| choices.contains(&item.item))
-    });
-    if first.is_some() {
-        let r = input(l);
-        l.bevel(
-            c,
-            r,
-            if stock.is_some() {
-                [0.81, 0.676, 0.42, 1.]
-            } else {
-                [0.206, 0.105, 0.053, 1.]
-            },
-            true,
-        );
-        if let Some(&item) = stock.map(|v| &v.item).or_else(|| choices.first()) {
-            big_icon(c, l.rect(449., 218., 44., 44.), item);
-        }
-        if l.over(r) {
-            c.slot_hover_front(r);
-        }
-        fill_mark(l, c, 483., 250., stock.is_some());
-    } else {
-        // The workstation token goes to its tab. Ingredients are touched there.
-        let count = def.needs.len().min(3);
-        let x = 417. - 17. * count as f32;
-        s.block(x - 3., 220., 34. * count as f32 + 6., 40., DARK);
-        for (i, need) in def.needs.iter().take(count).enumerate() {
-            let left = x + 34. * i as f32;
-            s.block(left, 223., 32., 34., PAPER);
-            icon(s.1, l.rect(left, 223., 32., 32.), need.options[0]);
-        }
-        s.block(481., 237., 25., 5., DARK);
-        for i in 0..4 {
-            let delta = i as f32 * 3.;
-            s.block(499. + delta, 229. + delta, 4., 21. - delta * 2., DARK);
-        }
-        s.block(521., 208., 62., 63., DARK);
-        s.block(524., 211., 56., 57., CORK);
-        big_icon(s.1, l.rect(525., 212., 54., 54.), lane.site.item());
-        if l.over(l.rect(521., 208., 62., 63.)) {
-            c.slot_hover_front(l.rect(521., 208., 62., 63.));
-        }
-    }
-    let headline = if first.is_some() {
-        lane.title.to_owned()
-    } else {
-        format!("{}　{}", site_name(lane.site), lane.title)
-    };
-    center_text(l, c, 290., &headline, INK, 1.17);
-    let skill = def
-        .techniques
-        .iter()
-        .find(|&&s| !progress.is_some_and(|p| p.mastered(s)));
-    let hint = if let Some(skill) = skill {
-        format!("待练习　{}", skill.label())
-    } else if first.is_none() {
-        if attached(lane.site) {
-            String::new()
-        } else {
-            format!("待接入　{}", site_name(lane.site))
-        }
-    } else if let Some(part) = reserved {
-        format!(
-            "可用已备{} · {}",
-            name(part.item),
-            part.style.unwrap().label()
-        )
-    } else if let Some(stack) = stock {
-        format!("点选{}放入工位", name(stack.item))
-    } else {
-        "从暂存栏备齐食材".to_string()
-    };
-    center_text(
-        l,
-        c,
-        315.,
-        &hint,
-        if skill.is_some() { DARK } else { DEEP },
-        1.,
-    );
-    if let Some(p) = progress
-        && !panel.prepared
-        && let Some(ms) = p.automation_ms(recipe)
-    {
-        let label = format!("每份 {} 秒", ms / 1000);
-        caption(c, l.rect(314., 351., 135., 21.), &label, DEEP, 1., false);
-    }
+    big_icon(c, l.rect(439., 207., 64., 64.), item);
+    center_text(l, c, 290., "可用工位", INK, 1.07);
+    center_text(l, c, 316., "放入食材，或切换上方厨具", DEEP, 1.);
 }
 fn fill_mark(l: &Layout, c: &mut Canvas, x: f32, y: f32, ok: bool) {
     let mut s = Surface(l, c);
@@ -646,7 +503,7 @@ pub(super) fn empty_rack(l: &Layout, c: &mut Canvas) {
     caption(
         c,
         l.rect(736., 191., 123., 28.),
-        "未接调料台",
+        "未接调料架",
         CREAM,
         1.,
         false,
@@ -799,11 +656,12 @@ pub(super) fn part(
     l.bevel(c, r, if discard { DARK } else { JADE }, true);
     let [x, y, w, h] = r;
     icon(c, [x + 2. * l.s, y, w * 0.77, h * 0.78], part.item);
-    let tag = match part.style {
-        Some(CutStyle::Slice) => "片",
-        Some(CutStyle::Shred) => "丝",
-        Some(CutStyle::Dice) => "丁",
-        None => "备",
+    let tag = match part.state {
+        kitchen::PreparationState::Cut(CutStyle::Slice) => "片",
+        kitchen::PreparationState::Cut(CutStyle::Shred) => "丝",
+        kitchen::PreparationState::Cut(CutStyle::Dice) => "丁",
+        kitchen::PreparationState::Sheet => "皮",
+        _ => "备",
     };
     caption(
         c,
@@ -814,19 +672,19 @@ pub(super) fn part(
         true,
     );
     if l.over(r) || discard {
-        let heading = if let Some(style) = part.style {
-            format!("{} · {}", name(part.item), style.label())
+        let heading = if let kitchen::PreparationState::Cut(c) = part.state {
+            format!("{} · {}", name(part.item), c.label())
         } else {
-            format!("{} · 备料", name(part.recipe.unwrap().definition().product))
+            part.state.label().into()
         };
         let hint = if !part.local {
             "请接回原厨房"
         } else if discard {
             "再次 Shift 点击清理"
-        } else if part.recipe.is_some() {
+        } else if part.state.receivers().len() == 1 {
             "点击接续，Shift 点击清理"
         } else {
-            "按切法取用，Shift 点击清理"
+            "工位取用，Shift 点击清理"
         };
         let mut s = Surface(l, c);
         s.block(297., 615., 575., 25., EDGE);

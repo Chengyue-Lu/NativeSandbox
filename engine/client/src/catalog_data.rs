@@ -552,7 +552,7 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::KitchenMixingBowl, "和面盆", "厨房"),
             (Item::KitchenRollingBoard, "揉面板", "厨房"),
             (Item::KitchenSteamer, "蒸屉", "厨房"),
-            (Item::KitchenSpiceRack, "调味架", "厨房"),
+            (Item::KitchenSpiceRack, "调料架", "厨房"),
             (Item::KitchenDishRack, "餐具架", "厨房"),
             (Item::KitchenToolRack, "厨具挂架", "厨房"),
             (Item::KitchenCombinedRack, "厨房置物架", "厨房"),

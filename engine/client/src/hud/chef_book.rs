@@ -1,7 +1,7 @@
 //! The portable cookbook and the live recipe slip read the same recipe lanes.
 use super::*;
 use crate::hud::ItemIconSize;
-use kitchen::{Definition, Measure, Need, Room, Worksite};
+use kitchen::{Definition, Measure, Need, Worksite};
 
 const RULE: [f32; 4] = [0.447, 0.373, 0.247, 1.0];
 const GREEN: [f32; 4] = [0.047, 0.136, 0.088, 1.0];
@@ -164,21 +164,24 @@ fn check(c: &mut Canvas, l: &Layout, x: f32, y: f32, done: bool, started: bool) 
     }
 }
 
+pub(super) fn note_row(l: &Layout, definition: Definition, i: usize, book: bool) -> Rect {
+    if book {
+        let dy = (190. / definition.lanes.len().max(1) as f32).min(44.);
+        l.rect(697., 170. + i as f32 * dy, 166., dy)
+    } else {
+        let dy = (101. / definition.lanes.len().max(1) as f32).min(23.);
+        l.rect(52., 399. + i as f32 * dy, 188., dy)
+    }
+}
+
 pub(super) fn draw_recipe_leaf(
     l: &Layout,
     c: &mut Canvas,
-    mut panel: Panel,
-    def: Definition,
-    room: Option<&Room>,
+    panel: Panel,
+    progress: &kitchen::Progress,
+    busy: bool,
 ) {
-    let busy = room.is_some_and(|r| r.recipe().is_some());
-    let served = room
-        .and_then(Room::served)
-        .is_some_and(|stack| stack.item == def.product);
-    let auto = room.and_then(Room::replication).is_some();
-    if busy || served {
-        panel.portions = 1;
-    }
+    let def = definition_of(panel.recipe, panel.prepared);
     super::case::banner(l, c);
     icon(c, l.rect(52., 94., 23., 23.), Item::KitchenCookbook);
     caption(c, l.rect(81., 93., 155., 25.), "食谱", WARM, 1.24, false);
@@ -195,63 +198,42 @@ pub(super) fn draw_recipe_leaf(
         1.19,
         false,
     );
-    let count = if busy {
-        "当前 1 份".to_owned()
-    } else {
-        format!("{} 份", panel.portions)
-    };
+    let count = format!("{} 份", panel.portions);
+    l.button(c, l.rect(194., 95., 47., 21.), "收起", false);
     caption(c, l.rect(98., 152., 140., 17.), &count, GREEN, 1., false);
     caption(c, l.rect(53., 178., 184., 18.), "所需材料", WARM, 1., false);
     ingredients(l, c, panel, def, false);
 
-    let progress = |i| room.and_then(|r| r.lane_progress(i));
-    let completed = |i| served || progress(i).is_some_and(|(k, total)| k == total);
     let total = def.lanes.len();
-    let finished = (0..total).filter(|&i| completed(i)).count();
-    caption(c, l.rect(53., 379., 89., 19.), "本单工序", WARM, 1., false);
-    let status = if auto {
-        "代工中".to_string()
-    } else {
-        format!("完成 {finished}/{total}")
-    };
-    caption(c, l.rect(142., 379., 98., 19.), &status, GREEN, 1., true);
-    let dy = (101. / total.max(1) as f32).min(23.);
+    let done = |i| progress.marked(panel.recipe, panel.prepared, i);
+    let n = (0..total).filter(|&i| done(i)).count();
+    caption(
+        c,
+        l.rect(53., 379., 121., 19.),
+        &format!("我的记录  {n}/{total}"),
+        WARM,
+        1.,
+        false,
+    );
+    if n > 0 {
+        l.button(c, l.rect(193., 378., 47., 19.), "清空", false);
+    }
     for (i, lane) in def.lanes.iter().enumerate() {
-        let (k, n) = progress(i).unwrap_or_default();
-        let board = lane.site == Worksite::Board;
-        let active = progress(i).is_some()
-            && room
-                .and_then(|r| r.prompt(i))
-                .is_some_and(|p| !p.needs_other_lane);
-        let done = completed(i);
-        let y = 399. + dy * i as f32;
-        check(
-            c,
-            l,
-            53.,
-            y + (dy - 12.) * 0.5,
-            done,
-            !auto && (active || k > 0),
-        );
-        let partial = board && !done && k > 0 && n > 1;
+        let r = note_row(l, def, i, false);
+        if l.over(r) {
+            fill(c, r, HIGHLIGHT);
+        }
+        let top = (r[1] - l.y) / l.s;
+        let dy = r[3] / l.s;
+        check(c, l, 53., top + (dy - 12.) / 2., done(i), false);
         caption(
             c,
-            l.rect(72., y, if partial { 135. } else { 168. }, dy),
+            l.rect(72., top, 168., dy),
             lane.title,
-            if done { GREEN } else { INK },
+            if done(i) { GREEN } else { INK },
             1.,
             false,
         );
-        if partial {
-            caption(
-                c,
-                l.rect(207., y, 33., dy),
-                &format!("{k}/{n}"),
-                WARM,
-                1.,
-                true,
-            );
-        }
     }
     l.button(c, l.rect(52., 512., 85., 23.), "查看食谱", false);
     if !busy {
@@ -411,7 +393,7 @@ pub(super) fn draw_book(
     caption(
         c,
         l.rect(700., 138., 163., 27.),
-        "制作工序",
+        "工序记录",
         WARM,
         1.15,
         false,
@@ -419,9 +401,15 @@ pub(super) fn draw_book(
     let dy = (190. / def.lanes.len().max(1) as f32).min(44.);
     for (i, lane) in def.lanes.iter().enumerate() {
         let y = 170. + i as f32 * dy;
+        let r = note_row(l, def, i, true);
+        let checked = stats.is_some_and(|s| s.marked(panel.recipe, panel.prepared, i));
+        if l.over(r) {
+            fill(c, r, HIGHLIGHT);
+        }
+        check(c, l, 700., y + 2., checked, false);
         caption(
             c,
-            l.rect(700., y, 163., 17.),
+            l.rect(718., y, 144., 17.),
             &lane_label(def, i),
             GREEN,
             0.94,

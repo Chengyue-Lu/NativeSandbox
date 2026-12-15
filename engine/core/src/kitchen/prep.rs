@@ -8,9 +8,14 @@ use crate::{
 };
 
 use super::Fixture;
+mod rolling;
+pub use rolling::RollingView;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
+    Roll { all: bool },
+    StoreSheets,
+    CutNoodles,
     Start(Recipe),
     Collect(usize),
     Continue,
@@ -368,11 +373,13 @@ pub struct View {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Preparations {
     batches: Vec<Batch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rollers: Vec<rolling::Rolling>,
 }
 
 impl Preparations {
     pub(crate) fn is_empty(&self) -> bool {
-        self.batches.is_empty()
+        self.batches.is_empty() && self.rollers.is_empty()
     }
 
     pub(crate) fn at(&self, at: BlockPosition) -> Option<View> {
@@ -389,10 +396,11 @@ impl Preparations {
     }
 
     pub(crate) fn busy(&self, at: BlockPosition) -> bool {
-        self.at(at).is_some()
+        self.at(at).is_some() || self.rollers.iter().any(|r| r.at == at && r.busy())
     }
 
     pub(crate) fn release(&mut self, at: BlockPosition) -> Vec<Stack> {
+        self.rollers.retain(|r| r.at != at);
         let Ok(index) = self.batches.binary_search_by_key(&at, |batch| batch.at) else {
             return Vec::new();
         };
@@ -424,6 +432,9 @@ impl Preparations {
     ) -> Result<&'static str, &'static str> {
         let index = self.batches.binary_search_by_key(&at, |batch| batch.at);
         if let Action::Start(recipe) = action {
+            if self.rollers.iter().any(|r| r.at == at && r.busy()) {
+                return Err("请先擀完当前一批");
+            }
             if recipe.definition().site != site {
                 return Err("这个工序需要相应厨具");
             }
@@ -437,7 +448,9 @@ impl Preparations {
             Action::Collect(count) => batch.reclaim(inventory, count)?,
             Action::Continue => batch.continue_vinegar(inventory)?,
             Action::Cancel => batch.cancel(inventory)?,
-            Action::Start(_) => unreachable!(),
+            Action::Roll { .. } | Action::CutNoodles | Action::StoreSheets | Action::Start(_) => {
+                unreachable!()
+            }
         };
         if batch.done() && batch.outputs.is_empty() && batch.returns.is_empty() {
             self.batches.remove(i);
@@ -452,6 +465,10 @@ impl Preparations {
         world: &World<DenseSection>,
         food: &mut FoodBook,
     ) {
+        for roll in &mut self.rollers {
+            roll.tick(world, food, tick);
+        }
+        self.rollers.retain(|r| r.contents().next().is_some());
         for batch in &mut self.batches {
             if batch.done() {
                 if tick.is_multiple_of(20) {
@@ -493,14 +510,17 @@ impl Preparations {
     }
 
     pub(crate) fn food_stacks(&self) -> impl Iterator<Item = Stack> + '_ {
-        self.batches.iter().flat_map(|batch| {
-            batch
-                .inputs
-                .iter()
-                .chain(&batch.outputs)
-                .chain(&batch.returns)
-                .copied()
-        })
+        self.batches
+            .iter()
+            .flat_map(|batch| {
+                batch
+                    .inputs
+                    .iter()
+                    .chain(&batch.outputs)
+                    .chain(&batch.returns)
+                    .copied()
+            })
+            .chain(self.rollers.iter().flat_map(|r| r.contents()))
     }
 }
 

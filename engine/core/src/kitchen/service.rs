@@ -11,8 +11,10 @@ use super::{
     RunResult, Technique, Worksite, run,
 };
 
+mod board;
 mod intake;
 mod parts;
+use super::PreparationState;
 use intake::Phase;
 pub(crate) use parts::Preparation;
 pub use parts::PreparationView;
@@ -51,6 +53,20 @@ pub enum Area {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
+    FreeCut {
+        at: BlockPosition,
+        slot: usize,
+    },
+    Pin(Option<CookbookRequest>),
+    Mark {
+        recipe: Recipe,
+        prepared: bool,
+        row: usize,
+    },
+    EraseMarks {
+        recipe: Recipe,
+        prepared: bool,
+    },
     Put {
         bag_slot: usize,
         area: Area,
@@ -157,6 +173,8 @@ pub struct DishRecord {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Progress {
     records: Vec<(Recipe, DishRecord)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<(Recipe, bool, usize)>,
     techniques: u8,
     #[serde(default)]
     proficiency: [u8; 4],
@@ -169,6 +187,9 @@ pub struct Progress {
 impl Progress {
     pub const PROFICIENCY_TARGET: u8 = 3;
 
+    pub fn marked(&self, recipe: Recipe, prepared: bool, row: usize) -> bool {
+        self.notes.contains(&(recipe, prepared, row))
+    }
     pub fn proficiency(&self, technique: Technique) -> u8 {
         self.proficiency[technique as usize].min(Self::PROFICIENCY_TARGET)
     }
@@ -694,6 +715,8 @@ struct Queue {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Room {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    free: Option<board::BoardJob>,
     pub(crate) anchor: BlockPosition,
     stock: Stock,
     #[serde(default)]
@@ -770,6 +793,9 @@ impl Room {
     }
 
     pub fn board(&self, at: BlockPosition) -> Option<BoardView> {
+        if let Some(job) = self.free.filter(|v| v.at == at) {
+            return Some(job.view());
+        }
         self.active.as_ref()?.board_view(at)
     }
 
@@ -908,7 +934,7 @@ impl Room {
         staging: [Option<BlockPosition>; 2],
         spice: Option<BlockPosition>,
     ) -> Result<(), &'static str> {
-        if self.active.is_some() || self.served.is_some() {
+        if self.free.is_some() || self.active.is_some() || self.served.is_some() {
             return Err("先完成或领取当前的一单");
         }
         let definition = if use_prepared {
@@ -968,6 +994,11 @@ impl Room {
                 .workstations()
                 .find(|&(i, at, _)| at == station && definition.lanes[i].accepts_first())
                 .ok_or("先到食谱标出的起始工位放料")?;
+            if order.use_local_output(lane, self.anchor, bins, staging, food, now) {
+                self.active = Some(order);
+                self.lesson = None;
+                return Ok(());
+            }
             order.supply(
                 Some(Phase(lane, 0)),
                 false,
@@ -1095,10 +1126,13 @@ impl Service {
         old
     }
 
+    pub(crate) fn is_cutting_at(&self, at: BlockPosition) -> bool {
+        self.rooms.iter().any(|room| room.free_board() == Some(at))
+    }
     pub(crate) fn busy(&self, at: BlockPosition) -> bool {
-        self.rooms
-            .iter()
-            .any(|room| room.stations().any(|(_, position, _)| position == at))
+        self.rooms.iter().any(|room| {
+            room.free_board() == Some(at) || room.stations().any(|(_, position, _)| position == at)
+        })
     }
 
     pub(crate) fn connection(&self, world: &World<DenseSection>, at: BlockPosition) -> Connection {
@@ -1135,6 +1169,7 @@ impl Service {
                 self.rooms.insert(
                     i,
                     Room {
+                        free: None,
                         anchor: at,
                         stock: Stock::default(),
                         spice_choices: Vec::new(),
@@ -1161,12 +1196,75 @@ impl Service {
         bins: &mut [crate::OutputBin],
         tick: u64,
     ) -> Result<&'static str, &'static str> {
+        // Personal notes must never create, reserve, advance or cancel a room.
+        match action {
+            Action::Mark {
+                recipe,
+                prepared,
+                row,
+            } => {
+                let def = if prepared {
+                    recipe.routine_variant().ok_or("没有这种做法")?
+                } else {
+                    recipe.definition()
+                };
+                if row >= def.lanes.len() {
+                    return Err("没有这条记录");
+                }
+                let key = (recipe, prepared, row);
+                if let Some(i) = self.progress.notes.iter().position(|v| *v == key) {
+                    self.progress.notes.remove(i);
+                } else {
+                    self.progress.notes.push(key);
+                }
+                return Ok("");
+            }
+            Action::EraseMarks { recipe, prepared } => {
+                self.progress
+                    .notes
+                    .retain(|&(r, p, _)| r != recipe || p != prepared);
+                return Ok("");
+            }
+            Action::Pin(mut note) => {
+                if let Some(request) = note.as_mut() {
+                    if request.use_prepared && request.recipe.routine_variant().is_none() {
+                        return Err("没有这种做法");
+                    }
+                    request.portions = request.portions.clamp(1, 16);
+                }
+                self.pending_recipe = note;
+                return Ok("");
+            }
+            _ => {}
+        }
         let now = tick.saturating_mul(50);
         let progress = self.progress.clone();
         let staging = connection.staging_positions(world);
         let spice = connection.spice_position(world);
         let room = self.ensure_room(at);
+        if room.free.is_some()
+            && matches!(
+                action,
+                Action::TakeCut { .. }
+                    | Action::StartCut { .. }
+                    | Action::SelectCut { .. }
+                    | Action::Operate { .. }
+            )
+        {
+            return room.board_input(
+                action,
+                now,
+                progress.fluent(Technique::Cutting),
+                &mut inv.food,
+                bins,
+                staging,
+            );
+        }
         match action {
+            Action::FreeCut { at, slot } => {
+                return room.load_board(at, slot, connection, &inv.food, bins, staging);
+            }
+            Action::Pin(_) | Action::Mark { .. } | Action::EraseMarks { .. } => unreachable!(),
             Action::Put { bag_slot, area } | Action::QuickPut { bag_slot, area } => {
                 let mut stack = inv.held(bag_slot).ok_or("选一个有物品的背包格")?;
                 if matches!(action, Action::Put { .. }) {
@@ -1649,11 +1747,20 @@ impl Service {
                 return Ok("开始下一份");
             }
             Action::ResumePreparation { slot, discard } => {
-                return room.reopen(discard, bins, staging, slot, connection, &mut inv.food);
+                return room.reopen(
+                    discard,
+                    bins,
+                    staging,
+                    slot,
+                    connection,
+                    &mut inv.food,
+                    &progress,
+                    now,
+                );
             }
             Action::Cancel => {
                 if room.active_mode() == Some(Mode::Daily) {
-                    return room.store_work(bins, staging, &mut inv.food);
+                    return room.store_work(bins, staging, &mut inv.food, now);
                 }
                 if room.queue.is_some_and(|batch| batch.mode == Mode::Replica) {
                     room.queue = None;
@@ -1674,7 +1781,7 @@ impl Service {
                     Technique::Heat => Some(F::Stew),
                     Technique::Assembly => None,
                 };
-                if connection.owner() != Some(at) || room.active.is_some() {
+                if connection.owner() != Some(at) || room.active.is_some() || room.free.is_some() {
                     return Err("请在空闲且接通的厨房练习");
                 }
                 if equipment.is_some_and(|kind| {
@@ -1766,6 +1873,9 @@ impl Service {
         let now = tick.saturating_mul(50);
         let mounts = &self.mounts;
         for room in &mut self.rooms {
+            if room.tick_board(now, food, world) {
+                self.progress.record_perfect_group(Technique::Cutting);
+            }
             if room.cut_lesson().is_some_and(|r| r.missed(now)) {
                 room.lesson = None;
             }
@@ -1887,6 +1997,7 @@ impl Service {
                     .iter()
                     .flatten()
                     .copied()
+                    .chain(room.free.map(|v| v.input))
                     .chain(room.returns.iter().copied())
                     .chain(room.served)
                     .chain(

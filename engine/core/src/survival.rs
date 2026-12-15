@@ -3977,8 +3977,12 @@ impl Survival {
             }
         }
         for bin in &mut self.bins {
+            let old = bin.spice_shelves();
             for stack in bin.rot_existing(food) {
                 spills.push((bin.position, stack));
+            }
+            if old != bin.spice_shelves() {
+                changed.insert(bin.position.split().0);
             }
             if bin.is_ceramic_jar() {
                 let storage = bin.stored_food();
@@ -4378,6 +4382,9 @@ impl Survival {
         self.chef.displays()
     }
 
+    pub fn rolling_board(&self, at: BlockPosition) -> Option<crate::kitchen::RollingView> {
+        self.chef_prep.rolling_view(at)
+    }
     pub fn chef_preparation(&self, at: BlockPosition) -> Option<crate::kitchen::PrepView> {
         self.chef_prep.at(at)
     }
@@ -5315,7 +5322,42 @@ impl Survival {
                     view.ready && matches!(action, crate::kitchen::PrepAction::Collect(_))
                 })
                 .map(|view| view.recipe.product());
+            use crate::kitchen::{Fixture, PrepAction};
             let result = match site.filter(|_| nearby) {
+                Some(_) if self.chef.busy(at) => Err("这件厨具正在使用"),
+                Some(Fixture::Rolling)
+                    if matches!(
+                        action,
+                        PrepAction::Roll { .. } | PrepAction::StoreSheets | PrepAction::CutNoodles
+                    ) =>
+                {
+                    match action {
+                        PrepAction::Roll { all } => {
+                            self.chef_prep.roll(at, all, &mut self.inventory)
+                        }
+                        PrepAction::StoreSheets => self.chef_prep.store_sheets(
+                            at,
+                            world,
+                            &mut self.bins,
+                            &mut self.inventory.food,
+                        ),
+                        PrepAction::CutNoodles => self.chef_prep.cut_noodles(
+                            at,
+                            world,
+                            &mut self.bins,
+                            &mut self.inventory,
+                        ),
+                        _ => unreachable!(),
+                    }
+                }
+                Some(_)
+                    if matches!(
+                        action,
+                        PrepAction::Roll { .. } | PrepAction::StoreSheets | PrepAction::CutNoodles
+                    ) =>
+                {
+                    Err("需要揉面板")
+                }
                 Some(site) => self
                     .chef_prep
                     .do_action(at, action, site, &mut self.inventory),
@@ -5333,7 +5375,8 @@ impl Survival {
         }
         if let SurvivalAction::Chef { at, action } = action {
             let access = match action {
-                crate::kitchen::Action::Operate { at, .. }
+                crate::kitchen::Action::FreeCut { at, .. }
+                | crate::kitchen::Action::Operate { at, .. }
                 | crate::kitchen::Action::LoadHeat { at, .. }
                 | crate::kitchen::Action::LoadCut { at, .. }
                 | crate::kitchen::Action::StartCut { at, .. }
@@ -5352,13 +5395,21 @@ impl Survival {
                 .block(at)
                 .and_then(|block| crate::kitchen::Kitchen::from_part(at, block))
                 .is_some_and(|kitchen| kitchen.anchor == at && kitchen.intact(world));
-            if !nearby || !has_counter {
+            let writing = matches!(
+                action,
+                crate::kitchen::Action::Mark { .. } | crate::kitchen::Action::EraseMarks { .. }
+            ) && self
+                .crafting
+                .offhand()
+                .is_some_and(|v| v.item == Item::KitchenCookbook);
+            if !writing && (!nearby || !has_counter) {
                 return (Outcome::SurvivalMessage("需要在可操作的厨台附近"), None);
             }
             let mut connection = self.chef.connection(world, at);
             if matches!(
                 action,
-                crate::kitchen::Action::Begin { .. }
+                crate::kitchen::Action::FreeCut { .. }
+                    | crate::kitchen::Action::Begin { .. }
                     | crate::kitchen::Action::PlaceIngredient { .. }
                     | crate::kitchen::Action::BeginBatch { .. }
                     | crate::kitchen::Action::ResumePreparation { .. }
@@ -5369,6 +5420,11 @@ impl Survival {
                     .devices
                     .retain(|device| !self.chef_prep.busy(device.at));
             }
+            let spices = connection.spice_position(world).and_then(|pos| {
+                self.output_bin(pos)
+                    .and_then(|b| b.spice_shelves())
+                    .map(|state| (pos, state))
+            });
             let message = self
                 .chef
                 .apply(
@@ -5381,6 +5437,11 @@ impl Survival {
                     tick,
                 )
                 .unwrap_or_else(|error| error);
+            if let Some((pos, old)) = spices
+                && self.output_bin(pos).and_then(|b| b.spice_shelves()) != Some(old)
+            {
+                changed.insert(pos.split().0);
+            }
             return (Outcome::SurvivalMessage(message), None);
         }
         if let SurvivalAction::OpenChest(at) = action {
@@ -5427,10 +5488,12 @@ impl Survival {
                                 }],
                             );
                         }
-                        sounds.push(WorldSound {
-                            position: at,
-                            cue: SoundCue::Chest { open: true },
-                        });
+                        if !self.bins[index].requires_chef_front() {
+                            sounds.push(WorldSound {
+                                position: at,
+                                cue: SoundCue::Chest { open: true },
+                            });
+                        }
                     }
                     if self.bins[index].is_cellar_shelf()
                         && self.crafting.is_stone_age()
@@ -5897,6 +5960,7 @@ impl Survival {
                         } else {
                             bin.stored_food()
                         };
+                        let old_spices = bin.spice_shelves();
                         let grain_store = bin.is_grain_cabinet() || bin.is_large_grain_jar();
                         let before = (bin.is_ceramic_jar()
                             || (grain_store
@@ -5914,6 +5978,9 @@ impl Survival {
                                 storage,
                             )
                             .map(|()| {
+                                if bin.spice_shelves() != old_spices {
+                                    changed.insert(at.split().0);
+                                }
                                 if bin.is_cellar_shelf()
                                     && bin
                                         .slots()
@@ -6011,10 +6078,12 @@ impl Survival {
                             }],
                         );
                     }
-                    sounds.push(WorldSound {
-                        position: at,
-                        cue: SoundCue::Chest { open: false },
-                    });
+                    if !self.bins[index].requires_chef_front() {
+                        sounds.push(WorldSound {
+                            position: at,
+                            cue: SoundCue::Chest { open: false },
+                        });
+                    }
                 }
                 let at = BlockPosition(player.feet.map(|value| value.floor() as i32));
                 for stack in self.crafting.take_inputs() {
@@ -6424,6 +6493,24 @@ impl Survival {
         {
             return Err("请先用完或清理厨房半成品");
         }
+        if [Some(block), block.checked_offset([0, 1, 0])]
+            .into_iter()
+            .flatten()
+            .any(|at| {
+                self.chef_prep
+                    .rolling_view(at)
+                    .is_some_and(|v| v.sheets > 0 || v.waiting > 0)
+            })
+        {
+            return Err("请先处理板上的面皮");
+        }
+        if [Some(block), block.checked_offset([0, 1, 0])]
+            .into_iter()
+            .flatten()
+            .any(|at| self.chef.is_cutting_at(at))
+        {
+            return Err("请先收起板上的食材");
+        }
         let tool = self.inventory.held(slot);
         let held = tool.map(|stack| stack.item);
         if self.crafting.is_stone_age()
@@ -6811,7 +6898,11 @@ impl Survival {
                 .bins
                 .binary_search_by_key(&drawer, |bin| bin.position)
                 .map_err(|_| "Kitchen drawer is unavailable")?;
-            if !self.bins[bin].preparations.is_empty()
+            if self
+                .chef
+                .room(kitchen.anchor)
+                .is_some_and(|r| r.free_board().is_some())
+                || !self.bins[bin].preparations.is_empty()
                 || self.bins.iter().any(|b| {
                     b.preparations
                         .iter()

@@ -141,3 +141,61 @@ mod tests {
         assert!(super::super::mesh_bounds(&c)[1][1] > super::super::mesh_bounds(&a)[1][1]);
     }
 }
+
+/// The empty wooden frame comes from the studio. Jars are snapped to its
+/// two front ledges in local -Z coordinates and rotated with the frame.
+pub(super) fn append_spices(out: &mut Vec<Vertex>, layer: u32, slots: &[Option<Item>; 10]) {
+    use Item::*;
+    for (slot, &kind) in slots.iter().enumerate() {
+        let Some(item) = kind else { continue };
+        let x = 12.78 - 2.39 * (slot % 5) as f32;
+        let y = if slot < 5 { 11. } else { 6. };
+        let color = match item {
+            SpringOnion | SichuanPepper | ScallionOil => [5., 12.],
+            Chili | DriedChili | TomatoSauce | ChiliOil => [1., 12.],
+            SoySauce | AgedRiceVinegar | SoyBeanPaste | StarAnise => [9., 13.],
+            FineSalt | Garlic | LightRiceVinegar | RiceWine => [11., 8.],
+            _ => [14., 12.],
+        };
+        let mut piece = |half: f32, bottom: f32, top: f32, pixel: [f32; 2]| {
+            let [u, v] = pixel;
+            super::cuboid_with_uv(
+                out,
+                [(x - half) / 16., (y + bottom) / 16., (2.4 - half) / 16.],
+                [(x + half) / 16., (y + top) / 16., (2.4 + half) / 16.],
+                |_| true,
+                |_| layer,
+                |_, _, _| [(u + 0.5) / 16., (v + 0.5) / 16.],
+            );
+        };
+        piece(1.15, 0., 1.65, color);
+        piece(0.78, 1.65, 2.08, [9., 9.]);
+        piece(0.96, 2.08, 2.62, [3., 4.]);
+        piece(1.17, 0.57, 1.01, [8., 8.]);
+    }
+}
+#[cfg(test)]
+mod spice_tests {
+    use super::*;
+    #[test]
+    fn occupied_shelves_follow_actual_slot_order() {
+        let mut model = vec![];
+        let mut slots = [None; 10];
+        append_spices(&mut model, 5, &slots);
+        assert!(model.is_empty());
+        slots[0] = Some(Item::Ginger);
+        append_spices(&mut model, 5, &slots);
+        let n = model.len();
+        assert!(n > 0);
+        assert!(model.iter().all(|v| v.position[0] > 0.70
+            && v.position[1] >= 11. / 16.
+            && v.position[1] < 14. / 16.));
+        slots[9] = slots[0].take();
+        model.clear();
+        append_spices(&mut model, 5, &slots);
+        assert_eq!(n, model.len());
+        assert!(model.iter().all(|v| v.position[0] < 0.30
+            && v.position[1] >= 6. / 16.
+            && v.position[1] < 10. / 16.));
+    }
+}
