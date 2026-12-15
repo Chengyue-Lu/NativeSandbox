@@ -200,6 +200,10 @@ impl Run {
         })
     }
 
+    pub(crate) fn observe_food(&mut self, imperfect: bool, fresh_vinegar: bool) {
+        self.imperfect_ingredients |= imperfect;
+        self.fresh_vinegar |= fresh_vinegar;
+    }
     pub(crate) fn mark_mistake(&mut self) {
         self.lost_gold = true;
     }
@@ -304,6 +308,12 @@ impl Run {
         (self.mode == Mode::Challenge).then(|| now.saturating_sub(self.started_at))
     }
 
+    pub(crate) fn mark_cut_start(&mut self, index: usize, now: u64) {
+        if self.mode == Mode::Challenge {
+            let lane = &mut self.lane[index];
+            lane.phase_starts.push((lane.next, now));
+        }
+    }
     pub(crate) fn challenge_phase_start(&self, lane: usize, step: usize) -> Option<u64> {
         let (_, start) = self
             .lane
@@ -399,12 +409,6 @@ impl Run {
         Some(2 - applied as u8)
     }
 
-    pub(crate) fn progressing(&self, now: u64) -> bool {
-        (0..self.lane.len())
-            .filter_map(|lane| self.prompt(lane))
-            .any(|prompt| !prompt.needs_other_lane && prompt.due_ms.is_some_and(|due| now < due))
-    }
-
     pub(crate) fn expired(&self, now: u64) -> bool {
         self.limit_passed(now)
             || (self.mode == Mode::Challenge
@@ -476,7 +480,10 @@ impl Run {
         }
         let state = &mut self.lane[index];
         let step = definition.lanes[index].steps[usize::from(state.next)];
-        if self.mode == Mode::Challenge && (step.new_phase || state.next == 0) {
+        if self.mode == Mode::Challenge
+            && step.beat != Beat::Cut
+            && (step.new_phase || state.next == 0)
+        {
             state.phase_starts.push((state.next, now));
         }
         state.next += 1;

@@ -169,7 +169,7 @@ fn install_spice_rack(game: &mut Game, at: BlockPosition) {
 }
 
 #[test]
-fn spice_selection_uses_the_physical_slot_and_does_not_spend_until_start() {
+fn chosen_vinegar_spends_one_measure_only_at_dipping_sauce_after_poaching_and_cutting() {
     let mut game = camp();
     let (table, _) = kitchen(&mut game);
     place(
@@ -223,7 +223,7 @@ fn spice_selection_uses_the_physical_slot_and_does_not_spend_until_start() {
         rack,
         slot: aged_slot,
     };
-    operation(&mut game, table, choose, "已选用调料，开工时投入");
+    operation(&mut game, table, choose, "已选用调料，随对应工序投入");
     operation(&mut game, table, choose, "已取消选用调料");
     assert_eq!(amount(&game, Item::AgedRiceVinegar), 8);
     assert_eq!(amount(&game, Item::LightRiceVinegar), 8);
@@ -236,7 +236,7 @@ fn spice_selection_uses_the_physical_slot_and_does_not_spend_until_start() {
             .save(&game)
             .unwrap();
     }
-    operation(&mut game, table, choose, "已选用调料，开工时投入");
+    operation(&mut game, table, choose, "已选用调料，随对应工序投入");
     operation(
         &mut game,
         table,
@@ -248,17 +248,52 @@ fn spice_selection_uses_the_physical_slot_and_does_not_spend_until_start() {
         },
         "开始料理",
     );
+    let stove = table.checked_offset([0, 0, 1]).unwrap();
+    let board = game
+        .survival()
+        .unwrap()
+        .chef_room(table)
+        .unwrap()
+        .stations()
+        .find(|v| v.0 == 1)
+        .unwrap()
+        .1;
+    let check = |g: &Game| {
+        assert_eq!(amount(g, Item::LightRiceVinegar), 8);
+        assert_eq!(amount(g, Item::AgedRiceVinegar), 8);
+    };
+    check(&game);
+    operation(
+        &mut game,
+        table,
+        Cook::LoadHeat { at: stove, lane: 0 },
+        "已放入本工序用料",
+    );
+    let act = |lane, at, beat| Cook::Operate {
+        lane,
+        at,
+        beat,
+        gesture: Gesture::Key,
+        sub_tick_ms: 0,
+    };
+    operation(&mut game, table, act(0, stove, Beat::HeatLow), "完成一步");
+    advance(&mut game, 442);
+    operation(&mut game, table, act(0, stove, Beat::Take), "完成一步");
+    prepare_cut(&mut game, table, board, 1);
+    strike_cut(&mut game, table, board, 1);
+    operation(
+        &mut game,
+        table,
+        Cook::TakeCut { at: board, lane: 1 },
+        "已收起切配件",
+    );
+    check(&game);
+    operation(&mut game, table, act(2, table, Beat::Mix), "完成一步");
     let selected = game.survival().unwrap().output_bin(rack).unwrap().slots()[aged_slot].unwrap();
     assert_eq!(selected.item, Item::AgedRiceVinegar);
     assert_eq!(selected.seasoning_units(), Some(7));
     assert_eq!(amount(&game, Item::LightRiceVinegar), 8);
-    operation(
-        &mut game,
-        table,
-        choose,
-        "请在开工前选择已接入调味架里的调料",
-    );
-
+    operation(&mut game, table, act(2, table, Beat::Serve), "料理出餐");
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
     store.save(&game).unwrap();
@@ -1281,11 +1316,7 @@ fn the_single_stove_chicken_rice_can_be_cooked_on_first_use_with_heat_qualificat
         .unwrap();
     assert!(before.waiting_for_load);
     assert_eq!(
-        before
-            .available
-            .iter()
-            .map(|slot| slot.item)
-            .collect::<Vec<_>>(),
+        before.required,
         [Item::Rice, Item::ChickenStock, Item::ChickenStock]
     );
     operation(
@@ -1302,7 +1333,11 @@ fn the_single_stove_chicken_rice_can_be_cooked_on_first_use_with_heat_qualificat
         .heat(stove)
         .unwrap();
     assert!(!loaded.waiting_for_load);
-    assert_eq!(loaded.active, before.available);
+    assert!(before.available.is_empty());
+    assert_eq!(
+        loaded.active.iter().map(|s| s.item).collect::<Vec<_>>(),
+        before.required
+    );
     for (index, at, beat, gesture, wait, message) in [
         (0, stove, Beat::HeatMedium, Gesture::Key, 0, "完成一步"),
         (0, stove, Beat::Take, Gesture::Key, 460, "完成一步"),
@@ -1997,5 +2032,313 @@ fn first_ingredient_starts_the_matching_worksite_but_staging_alone_does_not() {
     assert_eq!(
         room.board(board).unwrap().piece.unwrap().item,
         Item::RoastedMeat
+    );
+}
+
+fn put_pantry(game: &mut Game, table: BlockPosition, item: Item) {
+    give(game, item, 1);
+    let bag_slot = slot(game, item);
+    operation(
+        game,
+        table,
+        Cook::Put {
+            bag_slot,
+            area: Area::Staging,
+        },
+        "",
+    );
+}
+fn drawer_count(game: &Game, table: BlockPosition, item: Item) -> u16 {
+    game.survival()
+        .unwrap()
+        .chef_staging_slots(game.world(), table)
+        .iter()
+        .flatten()
+        .filter(|s| s.item == item)
+        .map(|s| s.count)
+        .sum()
+}
+fn kitchen_start(recipe: Recipe, station: BlockPosition) -> Cook {
+    Cook::PlaceIngredient {
+        recipe,
+        station,
+        use_prepared: false,
+        portions: 1,
+    }
+}
+fn cut_button(game: &mut Game, table: BlockPosition, board: BlockPosition, assisted: bool) {
+    operation(
+        game,
+        table,
+        Cook::SelectCut {
+            at: board,
+            lane: 0,
+            style: kitchen::CutStyle::Slice,
+        },
+        "切片",
+    );
+    operation(
+        game,
+        table,
+        Cook::StartCut {
+            at: board,
+            lane: 0,
+            assisted,
+        },
+        "切配开始",
+    );
+}
+
+#[test]
+fn real_cut_and_lesson_share_credit_while_reused_slices_and_assistance_grant_none() {
+    let mut g = camp();
+    let (table, board) = kitchen(&mut g);
+    let progress = |g: &Game| {
+        g.survival()
+            .unwrap()
+            .chef_progress()
+            .proficiency(kitchen::Technique::Cutting)
+    };
+    put_pantry(&mut g, table, Item::Cucumber);
+    operation(
+        &mut g,
+        table,
+        kitchen_start(Recipe::CucumberSalad, board),
+        "食材已放入工位",
+    );
+    operation(
+        &mut g,
+        table,
+        Cook::StartCut {
+            at: board,
+            lane: 0,
+            assisted: true,
+        },
+        "需要手动完成切配",
+    );
+    cut_button(&mut g, table, board, false);
+    advance(&mut g, 52);
+    assert_eq!(progress(&g), 0);
+    assert!(
+        g.survival()
+            .unwrap()
+            .chef_room(table)
+            .unwrap()
+            .board(board)
+            .unwrap()
+            .rhythm
+            .is_none()
+    );
+    cut_button(&mut g, table, board, false);
+    strike_cut(&mut g, table, board, 0);
+    assert_eq!(progress(&g), 1);
+    assert!(
+        !g.survival()
+            .unwrap()
+            .chef_progress()
+            .mastered(kitchen::Technique::Cutting)
+    );
+    operation(&mut g, table, Cook::Cancel, "备料已留在本厨房");
+    let part = g.survival().unwrap().chef_preparations(g.world(), table)[0];
+    assert_eq!(
+        (part.item, part.style),
+        (Item::Cucumber, Some(kitchen::CutStyle::Slice))
+    );
+    assert_eq!(drawer_count(&g, table, Item::Cucumber), 0);
+    operation(
+        &mut g,
+        table,
+        Cook::Take {
+            area: Area::Staging,
+            slot: part.slot,
+        },
+        "无此栏位",
+    );
+    assert_eq!(count(&g, Item::Cucumber), 0);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&g).unwrap();
+    let mut g = store.load().unwrap().unwrap();
+    assert_eq!(
+        g.survival().unwrap().chef_preparations(g.world(), table)[0],
+        part
+    );
+    train(&mut g, table, kitchen::Technique::Cutting);
+    assert_eq!(progress(&g), 2);
+    put_pantry(&mut g, table, Item::Flatbread);
+    put_pantry(&mut g, table, Item::RoastedMeat);
+    operation(
+        &mut g,
+        table,
+        kitchen_start(Recipe::MeatWrap, board),
+        "食材已放入工位",
+    );
+    assert_eq!(drawer_count(&g, table, Item::Flatbread), 1);
+    assert_eq!(drawer_count(&g, table, Item::RoastedMeat), 0);
+    cut_button(&mut g, table, board, false);
+    strike_cut(&mut g, table, board, 0);
+    assert_eq!(progress(&g), 3);
+    operation(
+        &mut g,
+        table,
+        Cook::TakeCut { at: board, lane: 0 },
+        "已收起切配件",
+    );
+    operation(
+        &mut g,
+        table,
+        Cook::LoadCut { at: board, lane: 0 },
+        "食材已放到切配板",
+    );
+    let view = g
+        .survival()
+        .unwrap()
+        .chef_room(table)
+        .unwrap()
+        .board(board)
+        .unwrap();
+    assert!(view.ready && view.piece.unwrap().item == Item::Cucumber);
+    assert!(
+        g.survival()
+            .unwrap()
+            .chef_preparations(g.world(), table)
+            .is_empty()
+    );
+    assert_eq!(drawer_count(&g, table, Item::Flatbread), 1);
+    operation(
+        &mut g,
+        table,
+        Cook::TakeCut { at: board, lane: 0 },
+        "已收起切配件",
+    );
+    for (beat, gesture) in [
+        (
+            Beat::Arrange,
+            Gesture::Drop {
+                point: [500, 500],
+                zone: 1,
+            },
+        ),
+        (Beat::Press, Gesture::Press { held_ms: 1250 }),
+        (Beat::Serve, Gesture::Key),
+    ] {
+        operation(
+            &mut g,
+            table,
+            Cook::Operate {
+                lane: 1,
+                at: table,
+                beat,
+                gesture,
+                sub_tick_ms: 0,
+            },
+            if beat == Beat::Serve {
+                "料理出餐"
+            } else {
+                "完成一步"
+            },
+        );
+        assert_eq!(drawer_count(&g, table, Item::Flatbread), 0);
+    }
+    operation(&mut g, table, Cook::Collect, "");
+    assert_eq!(count(&g, Item::MeatWrap), 1);
+    put_pantry(&mut g, table, Item::Cucumber);
+    operation(
+        &mut g,
+        table,
+        kitchen_start(Recipe::CucumberSalad, board),
+        "食材已放入工位",
+    );
+    operation(
+        &mut g,
+        table,
+        Cook::StartCut {
+            at: board,
+            lane: 0,
+            assisted: true,
+        },
+        "切配开始",
+    );
+    advance(&mut g, 120);
+    let board_view = |g: &Game| {
+        g.survival()
+            .unwrap()
+            .chef_room(table)
+            .unwrap()
+            .board(board)
+            .unwrap()
+    };
+    assert!(!board_view(&g).ready);
+    store.save(&g).unwrap();
+    let mut g = store.load().unwrap().unwrap();
+    advance(&mut g, 11);
+    assert!(board_view(&g).ready);
+    assert_eq!(progress(&g), 3);
+}
+
+#[test]
+fn a_waiting_mixture_can_resume_and_late_vessels_do_not_restart_its_clock() {
+    let mut g = camp();
+    let (at, _) = kitchen(&mut g);
+    put_pantry(&mut g, at, Item::BakedPotato);
+    operation(
+        &mut g,
+        at,
+        kitchen_start(Recipe::MashedPotatoes, at),
+        "食材已放入工位",
+    );
+    let act = |beat, gesture| Cook::Operate {
+        at,
+        lane: 0,
+        beat,
+        gesture,
+        sub_tick_ms: 0,
+    };
+    operation(
+        &mut g,
+        at,
+        act(Beat::Press, Gesture::Press { held_ms: 1250 }),
+        "完成一步",
+    );
+    advance(&mut g, 65);
+    let serve = act(Beat::Serve, Gesture::Key);
+    operation(&mut g, at, serve, "餐具栏缺少本单需要的盛器");
+    operation(&mut g, at, Cook::Cancel, "备料已留在本厨房");
+    let part = g.survival().unwrap().chef_preparations(g.world(), at)[0];
+    assert_eq!(part.recipe, Some(Recipe::MashedPotatoes));
+    assert_eq!(drawer_count(&g, at, Item::BakedPotato), 0);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&g).unwrap();
+    let mut g = store.load().unwrap().unwrap();
+    operation(
+        &mut g,
+        at,
+        Cook::ResumePreparation {
+            slot: part.slot,
+            discard: false,
+        },
+        "已接续这份备料",
+    );
+    give(&mut g, Item::Bowl, 1);
+    let bag_slot = slot(&g, Item::Bowl);
+    operation(
+        &mut g,
+        at,
+        Cook::Put {
+            bag_slot,
+            area: Area::Vessels,
+        },
+        "",
+    );
+    operation(&mut g, at, serve, "料理出餐");
+    operation(&mut g, at, Cook::Collect, "");
+    assert_eq!(count(&g, Item::MashedPotatoes), 1);
+    assert_eq!(count(&g, Item::Bowl), 0);
+    assert!(
+        g.survival()
+            .unwrap()
+            .chef_preparations(g.world(), at)
+            .is_empty()
     );
 }

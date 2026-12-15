@@ -261,10 +261,18 @@ pub(super) fn idle(
     s.handle(586., 198.);
     let Some(lane) = target else { return };
     let choices = lane.first_inputs(def);
-    let stock = staging
-        .iter()
-        .flatten()
-        .find(|item| choices.contains(&item.item));
+    let reserved = player.and_then(|p| {
+        p.chef_preparations(game.world(), panel.anchor)
+            .into_iter()
+            .find(|&part| lane.accepts_preparation(part))
+    });
+    let cached = reserved.map(|p| Stack::new(p.item, 1));
+    let stock = cached.as_ref().or_else(|| {
+        staging
+            .iter()
+            .flatten()
+            .find(|item| choices.contains(&item.item))
+    });
     if first.is_some() {
         let r = input(l);
         l.bevel(
@@ -324,6 +332,12 @@ pub(super) fn idle(
         } else {
             format!("待接入　{}", site_name(lane.site))
         }
+    } else if let Some(part) = reserved {
+        format!(
+            "可用已备{} · {}",
+            name(part.item),
+            part.style.unwrap().label()
+        )
     } else if let Some(stack) = stock {
         format!("点选{}放入工位", name(stack.item))
     } else {
@@ -400,6 +414,7 @@ pub(super) fn practice_board(l: &Layout, c: &mut Canvas, style: CutStyle) {
         l,
         c,
         BoardView {
+            needed: None,
             lane: 0,
             piece: Some(Stack::new(Item::Carrot, 1)),
             available: None,
@@ -771,5 +786,61 @@ pub(super) fn served(l: &Layout, c: &mut Canvas, item: Item) {
     let r = l.rect(426., 210., 92., 90.);
     if l.over(r) {
         c.slot_hover_front(r);
+    }
+}
+
+pub(super) fn part(
+    l: &Layout,
+    c: &mut Canvas,
+    r: Rect,
+    part: kitchen::PreparationView,
+    discard: bool,
+) {
+    l.bevel(c, r, if discard { DARK } else { JADE }, true);
+    let [x, y, w, h] = r;
+    icon(c, [x + 2. * l.s, y, w * 0.77, h * 0.78], part.item);
+    let tag = match part.style {
+        Some(CutStyle::Slice) => "片",
+        Some(CutStyle::Shred) => "丝",
+        Some(CutStyle::Dice) => "丁",
+        None => "备",
+    };
+    caption(
+        c,
+        [x, y + h - 15. * l.s, w - 2. * l.s, 14. * l.s],
+        tag,
+        GOLD,
+        0.92,
+        true,
+    );
+    if l.over(r) || discard {
+        let heading = if let Some(style) = part.style {
+            format!("{} · {}", name(part.item), style.label())
+        } else {
+            format!("{} · 备料", name(part.recipe.unwrap().definition().product))
+        };
+        let hint = if !part.local {
+            "请接回原厨房"
+        } else if discard {
+            "再次 Shift 点击清理"
+        } else if part.recipe.is_some() {
+            "点击接续，Shift 点击清理"
+        } else {
+            "按切法取用，Shift 点击清理"
+        };
+        let mut s = Surface(l, c);
+        s.block(297., 615., 575., 25., EDGE);
+        s.block(300., 618., 569., 19., DEEP);
+        caption(
+            c,
+            l.rect(309., 617., 554., 21.),
+            &format!(
+                "{heading}   鲜度 {}%    {hint}",
+                100u8.saturating_sub(part.spoilage)
+            ),
+            CREAM,
+            1.,
+            false,
+        );
     }
 }

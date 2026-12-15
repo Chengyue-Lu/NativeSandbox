@@ -36,6 +36,7 @@ pub(crate) struct Panel {
     pub book: bool,
     pub book_return: Option<(Recipe, bool, u8)>,
     pub ingredient_scroll: usize,
+    pub discard_part: Option<kitchen::PreparationView>,
     pub practice_menu: bool,
     pub spice_for_recipe: bool,
     pub recipe_page: usize,
@@ -88,6 +89,7 @@ impl Panel {
             book: false,
             book_return: None,
             ingredient_scroll: 0,
+            discard_part: None,
             practice_menu: false,
             spice_for_recipe: false,
             recipe_page: 0,
@@ -106,6 +108,7 @@ pub(crate) enum Click {
     RecipePage(usize),
     OpenBook,
     PracticeMenu,
+    ConfirmDiscard(kitchen::PreparationView),
     SpiceFilter,
     Area(Area),
     Prepared,
@@ -961,7 +964,7 @@ pub(crate) fn draw(
                 } else if room.replication().is_some() {
                     "停止代工"
                 } else {
-                    "撤下食材"
+                    "收好备料"
                 },
                 false,
             );
@@ -1013,6 +1016,12 @@ pub(crate) fn draw(
         }
     }
 
+    if let Some(p) = player {
+        for part in p.chef_preparations(game.world(), panel.anchor) {
+            let r = stock_tile(&l, Area::Staging, 262., part.slot);
+            case::part(&l, &mut canvas, r, part, panel.discard_part == Some(part));
+        }
+    }
     if let (Some(player), Some(point)) = (player, cursor) {
         if let Some(rack) = player.chef_spice_rack(game.world(), panel.anchor) {
             for (i, slot) in rack.slots().iter().enumerate() {
@@ -1123,16 +1132,14 @@ fn draw_cut_board(l: &Layout, c: &mut Canvas, board: BoardView, fluent: bool) {
                 );
             }
         }
-    } else if let Some(available) = board.available {
+    } else if let Some(available) = board.available.map(|s| s.item).or(board.needed) {
+        if board.available.is_none() {
+            book::icon(c, cut_slot(l), available);
+        }
         if board.blocked {
             l.list(c, 506., 232., "等待上一步完成");
         } else {
-            l.button(
-                c,
-                load_cut(l),
-                &format!("放入{}", name(available.item)),
-                true,
-            );
+            l.button(c, load_cut(l), &format!("放入{}", name(available)), true);
         }
     } else {
         l.list(c, 506., 232., "切配已完成");
@@ -1161,8 +1168,17 @@ fn draw_heat_station(
     book::caption(c, l.rect(514., 157., 116., 23.), setting, WHITE, 1., true);
     case::hearth(l, c, lane.site, heat, tick);
     if heat.waiting_for_load {
-        case::tray(l, c, &heat.available);
-        if heat.blocked || heat.available.is_empty() {
+        if heat.available.is_empty() {
+            let preview: Vec<_> = heat
+                .required
+                .iter()
+                .map(|&item| Stack::new(item, 1))
+                .collect();
+            case::tray(l, c, &preview);
+        } else {
+            case::tray(l, c, &heat.available);
+        }
+        if heat.blocked || heat.required.is_empty() {
             l.list(
                 c,
                 512.,
@@ -1356,7 +1372,7 @@ pub(crate) fn click(
             return Some(Click::SpiceFilter);
         }
         let definition = definition_of(panel.recipe, panel.prepared);
-        if !active {
+        if !active || room.and_then(kitchen::Room::active_mode) == Some(Mode::Daily) {
             for (slot, &stack) in rack.slots().iter().enumerate() {
                 if stack.is_some_and(|stack| spice_applies(definition, stack))
                     && hit(spice_tile(&l, slot))
@@ -1377,6 +1393,21 @@ pub(crate) fn click(
         }
         for slot in 0..count {
             if hit(stock_tile(&l, area, y, slot)) {
+                if area == Area::Staging
+                    && let Some(part) = game
+                        .survival()?
+                        .chef_preparations(game.world(), panel.anchor)
+                        .into_iter()
+                        .find(|p| p.slot == slot)
+                {
+                    if quick && panel.discard_part != Some(part) {
+                        return Some(Click::ConfirmDiscard(part));
+                    }
+                    return Some(Click::Action(Action::ResumePreparation {
+                        slot,
+                        discard: quick,
+                    }));
+                }
                 return Some(Click::Action(Action::Take { area, slot }));
             }
         }
@@ -1516,7 +1547,7 @@ pub(crate) fn click(
         }
         if board.piece.is_none() {
             return (!board.blocked
-                && board.available.is_some()
+                && (board.available.is_some() || board.needed.is_some())
                 && (hit(cut_slot(&l)) || hit(load_cut(&l))))
             .then_some(Click::Action(Action::LoadCut { at, lane }));
         }
@@ -1543,7 +1574,7 @@ pub(crate) fn click(
     if let Some(heat) = room.and_then(|room| room.heat(at))
         && heat.waiting_for_load
     {
-        return (!heat.blocked && !heat.available.is_empty() && hit(heat_button(&l))).then_some(
+        return (!heat.blocked && !heat.required.is_empty() && hit(heat_button(&l))).then_some(
             Click::Action(Action::LoadHeat {
                 at,
                 lane: heat.lane,

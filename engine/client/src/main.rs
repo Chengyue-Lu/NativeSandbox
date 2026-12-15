@@ -4992,7 +4992,7 @@ impl ApplicationHandler for App {
                             self.close_chef();
                         } else {
                             let beat = match control {
-                                Some(Control::ChefCut)=>Some(engine_core::kitchen::Beat::Cut),
+                                Some(Control::ChefCut) => Some(engine_core::kitchen::Beat::Cut),
                                 Some(Control::ChefTurn) => Some(engine_core::kitchen::Beat::Turn),
                                 Some(Control::ChefBrush) => Some(engine_core::kitchen::Beat::Brush),
                                 _ => None,
@@ -5409,7 +5409,9 @@ impl ApplicationHandler for App {
                 );
                 self.chef_search = false;
                 panel.press = None;
+                panel.discard_part = None;
                 match action {
+                    Some(Click::ConfirmDiscard(part)) => panel.discard_part = Some(part),
                     Some(Click::Recipe(recipe)) => {
                         panel.recipe = recipe;
                         panel.prepared = false;

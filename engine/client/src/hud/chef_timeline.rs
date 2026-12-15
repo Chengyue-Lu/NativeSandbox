@@ -235,6 +235,15 @@ impl Timeline {
                     canvas.rect(px, py, ww, hh, OUTLINE);
                 }
             }
+            if segment.lane.site == engine_core::kitchen::Worksite::Board {
+                for i in 1..segment.lane.steps.len() {
+                    let point = position(
+                        starts + i as u32 * engine_core::kitchen::CutStyle::DURATION_MS as u32,
+                    );
+                    let [px, py, w, h] = l.rect(point, y + 4., 1.5, 20.);
+                    canvas.rect(px, py, w, h, [0.96, 0.73, 0.34, 1.]);
+                }
+            }
             if segment.end_ms == 0 && elapsed.is_none() {
                 l.button(canvas, l.rect(610.0, y + 5.0, 15.0, 17.0), "+", false);
                 l.button(canvas, l.rect(626.0, y + 5.0, 15.0, 17.0), "−", false);
@@ -253,15 +262,20 @@ impl Timeline {
             let now = tick.saturating_mul(50);
             if let Some((site, beat, left)) = room
                 .stations()
-                .filter_map(|(lane, _, site)| {
+                .filter_map(|(lane, at, site)| {
                     let prompt = room.prompt(lane)?;
-                    let due = prompt.due_ms?;
+                    let due = if prompt.beat == Beat::Cut {
+                        room.board(at)?.rhythm?.next_ms()?
+                    } else {
+                        prompt.due_ms?
+                    };
                     let left = due.saturating_sub(now);
                     (!prompt.needs_other_lane && left <= 8_000).then_some((site, prompt.beat, left))
                 })
                 .min_by_key(|&(_, _, left)| left)
             {
                 let key = match beat {
+                    Beat::Cut => bindings.caption(Control::ChefCut),
                     Beat::Turn => bindings.caption(Control::ChefTurn),
                     Beat::Brush => bindings.caption(Control::ChefBrush),
                     _ => "鼠标".into(),

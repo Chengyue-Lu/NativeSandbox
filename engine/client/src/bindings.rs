@@ -308,6 +308,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn chef_cut_binding_round_trips_and_goes_back_to_c() {
+        let mut keys = Bindings::default();
+        assert_eq!(keys.caption(Control::ChefCut), "C");
+        keys.bind(Control::ChefCut, Button::Key(KeyCode::KeyJ))
+            .unwrap();
+        let mut keys = Bindings::from(BTreeMap::from(keys));
+        assert_eq!(
+            keys.control(Button::Key(KeyCode::KeyJ)),
+            Some(Control::ChefCut)
+        );
+        keys.bind(Control::ChefCut, Button::Key(KeyCode::KeyC))
+            .unwrap();
+        assert_eq!(keys.caption(Control::ChefCut), "C");
+    }
+    #[test]
     fn rebinds_physical_controls_and_keeps_fixed_keys_out_of_the_assignment() {
         use Button::{Key, Mouse};
         use KeyCode::*;

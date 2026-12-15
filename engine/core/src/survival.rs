@@ -3890,7 +3890,13 @@ impl Survival {
             let container = self
                 .bins
                 .iter()
-                .flat_map(|bin| bin.slots().iter().flatten().copied())
+                .flat_map(|bin| {
+                    bin.slots().iter().flatten().copied().chain(
+                        bin.preparations
+                            .iter()
+                            .flat_map(|p| p.contents().iter().copied()),
+                    )
+                })
                 .chain(
                     self.carts
                         .iter()
@@ -4398,8 +4404,42 @@ impl Survival {
             .into_iter()
             .flatten()
             .filter_map(|at| self.output_bin(at))
-            .flat_map(|bin| bin.slots().iter().copied())
+            .flat_map(|bin| {
+                bin.slots()
+                    .iter()
+                    .copied()
+                    .chain(std::iter::repeat_n(None, bin.preparations.len()))
+            })
             .collect()
+    }
+    pub fn chef_preparations(
+        &self,
+        world: &World<DenseSection>,
+        anchor: BlockPosition,
+    ) -> Vec<crate::kitchen::PreparationView> {
+        let mut parts = Vec::new();
+        let mut offset = 0;
+        for at in crate::kitchen::Connection::scan(world, anchor)
+            .staging_positions(world)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(bin) = self.output_bin(at) {
+                offset += bin.slots().len();
+                for part in &bin.preparations {
+                    let mut view = part.view(anchor, offset);
+                    view.spoilage = part
+                        .contents()
+                        .iter()
+                        .filter_map(|s| self.food_freshness(*s).map(|r| r.spoilage))
+                        .max()
+                        .unwrap_or(0);
+                    parts.push(view);
+                    offset += 1;
+                }
+            }
+        }
+        parts
     }
 
     pub fn chef_spice_rack(
@@ -5110,6 +5150,11 @@ impl Survival {
             && self.bins.iter().all(|bin| {
                 bin.valid(tick)
                     && bin
+                        .preparations
+                        .iter()
+                        .flat_map(|p| p.contents())
+                        .all(|&s| self.inventory.food.valid(s))
+                    && bin
                         .slots()
                         .iter()
                         .flatten()
@@ -5316,6 +5361,7 @@ impl Survival {
                 crate::kitchen::Action::Begin { .. }
                     | crate::kitchen::Action::PlaceIngredient { .. }
                     | crate::kitchen::Action::BeginBatch { .. }
+                    | crate::kitchen::Action::ResumePreparation { .. }
                     | crate::kitchen::Action::ResumeBatch
                     | crate::kitchen::Action::Collect
             ) {
@@ -6372,6 +6418,12 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
     ) -> Result<&'static str, &'static str> {
         let state = world.block(block).ok_or("No target within reach")?;
+        if self
+            .output_bin(block)
+            .is_some_and(|b| !b.preparations.is_empty())
+        {
+            return Err("请先用完或清理厨房半成品");
+        }
         let tool = self.inventory.held(slot);
         let held = tool.map(|stack| stack.item);
         if self.crafting.is_stone_age()
@@ -6759,6 +6811,15 @@ impl Survival {
                 .bins
                 .binary_search_by_key(&drawer, |bin| bin.position)
                 .map_err(|_| "Kitchen drawer is unavailable")?;
+            if !self.bins[bin].preparations.is_empty()
+                || self.bins.iter().any(|b| {
+                    b.preparations
+                        .iter()
+                        .any(|p| p.view(kitchen.anchor, 0).local)
+                })
+            {
+                return Err("请先用完或清理厨房半成品");
+            }
             let edits = kitchen
                 .edits(true)
                 .ok_or("Kitchen table is outside the world")?;
@@ -7234,6 +7295,7 @@ impl Survival {
                 produce.retain(|stack| stack.item != item.item);
                 produce.push(item);
             } else {
+                produce.extend(bin.preparations.iter().flat_map(|p| p.utensils()));
                 produce.extend(bin.slots().iter().flatten().copied());
             }
         }

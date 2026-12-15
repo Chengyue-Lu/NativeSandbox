@@ -262,13 +262,26 @@ mod tests {
         let footer = middle(layout.footer()[0].2);
         assert_eq!(hit(size, keys, footer), Some(KeyMenu::RESET));
 
-        wheel(
-            size,
-            &mut keys,
-            &mut selected,
-            middle(layout.list()),
-            MouseScrollDelta::LineDelta(0.0, -5.0),
-        );
+        let mut reached = [false; Control::COUNT];
+        for _ in 0..KeyMenu::ROWS {
+            for (row, entry) in keys.visible(layout.rows).enumerate() {
+                if let Some(index) = entry.index() {
+                    assert_eq!(hit(size, keys, middle(layout.row(row))), Some(index));
+                    reached[index] = true;
+                }
+            }
+            if keys.first(layout.rows) == KeyMenu::ROWS - layout.rows {
+                break;
+            }
+            wheel(
+                size,
+                &mut keys,
+                &mut selected,
+                middle(layout.list()),
+                MouseScrollDelta::LineDelta(0.0, -1.0),
+            );
+        }
+        assert!(reached.into_iter().all(|hit| hit));
         assert_eq!(keys.first(layout.rows), KeyMenu::ROWS - layout.rows);
         assert_eq!(hit(size, keys, footer), Some(KeyMenu::RESET));
         assert_eq!(

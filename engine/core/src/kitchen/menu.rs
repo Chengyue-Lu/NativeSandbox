@@ -156,6 +156,12 @@ impl Lane {
     pub fn accepts_first(&self) -> bool {
         self.before == 0 && self.steps.first().is_some_and(|s| s.before == 0)
     }
+    pub fn accepts_preparation(&self, part: super::PreparationView) -> bool {
+        part.local
+            && self.steps.first().and_then(|s| s.cut).is_some_and(|c| {
+                c.accepts.contains(&part.item) && part.style == Some(c.style(part.item))
+            })
+    }
     pub fn first_inputs(&self, definition: Definition) -> &'static [Item] {
         let first = &self.steps[0];
         if let Some(cut) = first.cut {

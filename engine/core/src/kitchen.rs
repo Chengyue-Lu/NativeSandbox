@@ -2,7 +2,8 @@ mod prep;
 pub(crate) use prep::Preparations;
 pub use prep::{Action as PrepAction, Recipe as PrepRecipe, View as PrepView};
 
-pub(crate) use service::Service;
+pub use service::PreparationView;
+pub(crate) use service::{Preparation, Service};
 mod service;
 pub use service::{
     Action, Area, BoardView, CookbookRequest, DishRecord, HeatView, Progress, Room,
