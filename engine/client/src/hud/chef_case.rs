@@ -153,10 +153,71 @@ pub(super) fn casework(l: &Layout, c: &mut Canvas, has_cabinet: bool, notice: Op
     }
 }
 
-pub(super) fn input_shelf(l: &Layout, c: &mut Canvas) {
+pub(super) fn challenge_shelf(l: &Layout, c: &mut Canvas, start: f32, width: f32) {
     let mut s = Surface(l, c);
-    s.frame([284., 375., 375., 47.], JADE, false);
-    s.block(297., 381., 348., 35., DEEP);
+    s.frame([start - 14., 375., width + 28., 47.], JADE, false);
+    s.block(start - 3., 381., width + 6., 35., DEEP);
+}
+pub(super) fn surface(l: &Layout, c: &mut Canvas, site: Option<kitchen::Fixture>, tick: u64) {
+    use kitchen::Fixture::*;
+    match site {
+        Some(Board) => board(
+            l,
+            c,
+            BoardView {
+                needed: None,
+                lane: 0,
+                piece: None,
+                available: None,
+                style: None,
+                expected: None,
+                ready: false,
+                blocked: false,
+                rhythm: None,
+            },
+        ),
+        Some(Stew | Grill | Oven) => {
+            let target = if site == Some(Grill) {
+                Worksite::Pan
+            } else if site == Some(Oven) {
+                Worksite::Oven
+            } else {
+                Worksite::Stew
+            };
+            hearth(
+                l,
+                c,
+                target,
+                &HeatView {
+                    lane: 0,
+                    active: vec![],
+                    available: vec![],
+                    required: vec![],
+                    waiting_for_load: false,
+                    blocked: false,
+                    heat: None,
+                },
+                tick,
+            );
+        }
+        _ => {
+            let mut s = Surface(l, c);
+            s.plank(308., 193., 170., 137.);
+            if site == Some(Rolling) {
+                s.block(323., 204., 140., 8., DARK);
+                s.block(338., 199., 110., 18., EDGE);
+                s.block(340., 201., 106., 14., BEAD);
+                s.block(340., 202., 106., 3., BRASS);
+            } else {
+                s.block(317., 200., 152., 121., DARK);
+                s.block(320., 203., 146., 115., JADE);
+                s.block(322., 205., 142., 3., FOAM);
+                if site == Some(Bowl) {
+                    s.plate(324., 222., 138., 71.);
+                }
+            }
+        }
+    }
 }
 pub(super) fn header(l: &Layout, c: &mut Canvas, def: Definition, count: u8, mode: Option<Mode>) {
     icon(c, l.rect(310., 23., 34., 34.), def.product);
@@ -208,13 +269,6 @@ fn big_icon(c: &mut Canvas, r: Rect, item: Item) {
     c.scale = (r[2].min(r[3]) / 32.).max(c.scale);
     icon(c, r, item);
     c.scale = saved;
-}
-pub(super) fn idle_bench(l: &Layout, c: &mut Canvas, item: Item) {
-    let mut s = Surface(l, c);
-    s.plank(326., 204., 292., 70.);
-    big_icon(c, l.rect(439., 207., 64., 64.), item);
-    center_text(l, c, 290., "可用工位", INK, 1.07);
-    center_text(l, c, 316., "放入食材，或切换上方厨具", DEEP, 1.);
 }
 fn fill_mark(l: &Layout, c: &mut Canvas, x: f32, y: f32, ok: bool) {
     let mut s = Surface(l, c);
@@ -456,7 +510,14 @@ pub(super) fn hearth(l: &Layout, c: &mut Canvas, site: Worksite, heat: &HeatView
             }
         }
     }
-    let items = &heat.active;
+    let mut items: Vec<(Item, u16)> = Vec::new();
+    for stack in &heat.active {
+        if let Some(entry) = items.iter_mut().find(|(item, _)| *item == stack.item) {
+            entry.1 += stack.count;
+        } else {
+            items.push((stack.item, stack.count));
+        }
+    }
     if items.is_empty() {
         return;
     }
@@ -481,7 +542,18 @@ pub(super) fn hearth(l: &Layout, c: &mut Canvas, site: Worksite, heat: &HeatView
         let x = first + (i % cols) as f32 * (w + 2.);
         let y = top + (i / cols) as f32 * (w + 1.);
         s.block(x, y, w, w, if lit { CORK } else { SLOT_FILL });
-        icon(s.1, l.rect(x + 1., y + 1., w - 2., w - 2.), v.item);
+        icon(s.1, l.rect(x + 1., y + 1., w - 2., w - 2.), v.0);
+        if v.1 > 1 {
+            s.block(x + w - 12., y + w - 12., 12., 12., DEEP);
+            caption(
+                s.1,
+                l.rect(x + w - 12., y + w - 12., 10., 12.),
+                &v.1.to_string(),
+                WHITE,
+                0.90,
+                true,
+            );
+        }
     }
 }
 pub(super) fn tray(l: &Layout, c: &mut Canvas, items: &[Stack]) {

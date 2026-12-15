@@ -30,7 +30,13 @@ pub(super) fn choices(
         } else if fixture == Fixture::Rolling {
             "擀皮、切面与揉制".to_string()
         } else {
-            format!("使用{}", fixture.label())
+            match fixture {
+                Fixture::Board => "分切与备料".into(),
+                Fixture::Stew => "熬汤与备料".into(),
+                Fixture::Grill => "煎烤备料".into(),
+                Fixture::Oven => "烘焙".into(),
+                _ => format!("使用{}", fixture.label()),
+            }
         };
         rows.push((
             title,
@@ -40,6 +46,7 @@ pub(super) fn choices(
                 fixture,
                 owner: Some(panel.anchor),
                 selected: 0,
+                press: None,
             }),
         ));
     }
@@ -90,6 +97,11 @@ pub(super) fn choices(
                     .iter()
                     .any(|p| p.local && p.spoilage < 100 && p.state == state)
             });
+            // A cup of water alone fits many recipes. Once an egg has
+            // been placed, a chicken or a soup is no longer a possible load.
+            if !matches_portions(&slots, &portions) {
+                continue;
+            }
             let visible = portions.iter().find_map(|&input| match input {
                 Input::Stock(n) if n.measure == kitchen::Measure::Piece => staging
                     .iter()
@@ -152,7 +164,7 @@ pub(super) fn choices(
         .take(PER_PAGE)
         .enumerate()
         .map(|(i, (title, item, click))| Choice {
-            r: l.rect(316., 192. + i as f32 * 37., 312., 34.),
+            r: l.rect(502., 192. + i as f32 * 38., 136., 34.),
             click,
             title,
             item: Some(item),
@@ -160,7 +172,7 @@ pub(super) fn choices(
         .collect();
     if page > 0 {
         visible.push(Choice {
-            r: l.rect(315., 350., 58., 23.),
+            r: l.rect(493., 343., 58., 23.),
             click: Click::WorkPage(page - 1),
             title: "上一页".into(),
             item: None,
@@ -168,7 +180,7 @@ pub(super) fn choices(
     }
     if page < last {
         visible.push(Choice {
-            r: l.rect(378., 350., 58., 23.),
+            r: l.rect(556., 343., 58., 23.),
             click: Click::WorkPage(page + 1),
             title: "下一页".into(),
             item: None,
@@ -185,9 +197,25 @@ pub(super) fn draw(
     at: BlockPosition,
     site: Item,
 ) {
+    case::surface(l, c, Fixture::at(game.world(), at), game.tick());
     let rows = choices(l, game, panel, at, site);
     if rows.is_empty() {
-        case::idle_bench(l, c, site);
+        caption(
+            c,
+            l.rect(495., 229., 145., 23.),
+            "选择食材",
+            INK,
+            1.1,
+            false,
+        );
+        caption(
+            c,
+            l.rect(495., 256., 145., 25.),
+            "放入左侧格子",
+            INK,
+            0.98,
+            false,
+        );
         return;
     }
     for row in rows {
@@ -196,14 +224,37 @@ pub(super) fn draw(
             let active = l.over(row.r);
             l.bevel(c, row.r, if active { SELECTED } else { PAPER }, false);
             icon(c, [x + 4. * l.s, y + 2. * l.s, 30. * l.s, 30. * l.s], item);
+            let (title, missing) = row
+                .title
+                .split_once(" · ")
+                .map_or((row.title.as_str(), None), |(a, b)| (a, Some(b)));
             caption(
                 c,
-                [x + 41. * l.s, y, w - 46. * l.s, h],
-                &row.title,
+                [
+                    x + 36. * l.s,
+                    y,
+                    w - 39. * l.s,
+                    if missing.is_some() { h * 0.52 } else { h },
+                ],
+                title,
                 if active { WHITE } else { INK },
-                1.06,
+                0.98,
                 false,
             );
+            if let Some(m) = missing {
+                caption(
+                    c,
+                    [x + 36. * l.s, y + h * 0.5, w - 39. * l.s, h * 0.47],
+                    m,
+                    if active {
+                        WHITE
+                    } else {
+                        [0.41, 0.16, 0.06, 1.]
+                    },
+                    0.87,
+                    false,
+                );
+            }
         } else {
             l.button(c, row.r, &row.title, false);
         }
@@ -211,6 +262,16 @@ pub(super) fn draw(
 }
 pub(super) fn hit(rows: Vec<Choice>, hit: impl Fn(Rect) -> bool) -> Option<Click> {
     rows.into_iter().find(|row| hit(row.r)).map(|row| row.click)
+}
+
+fn matches_portions(slots: &[kitchen::SlotView], inputs: &[Input]) -> bool {
+    slots.iter().all(|slot|{
+        let item=slot.stack.item;
+        if let Some(p)=slot.portion{return inputs.iter().any(|v|v.accepts(p.state,p.item));}
+        if item.is_raw_log()||item==Item::Charcoal||kitchen::vessel(item){return true;}
+        let amount=slots.iter().filter(|v|v.portion.is_none()&&v.stack.item==item).count();
+        inputs.iter().any(|v|matches!(v,Input::Stock(need) if need.measure==kitchen::Measure::Piece&&need.options.contains(&item)&&amount<=usize::from(need.count)))
+    })
 }
 
 fn ingredient(input: Input) -> String {
@@ -346,8 +407,6 @@ pub(super) fn station(
             tick * 50,
             Some(step.wait_ms.max(job.process().total_heat_ms())),
         );
-    } else if job.heat().is_none() && r.hot() {
-        l.list(c, 314., 317., "放入原木或木炭 ×1 后点火");
     }
     let hint = if !step.inputs.is_empty() {
         step.inputs
@@ -369,11 +428,39 @@ pub(super) fn station(
     } else {
         String::new()
     };
-    caption(c, l.rect(314., 350., 239., 22.), &hint, INK, 1., false);
+    let inset = if !step.inputs.is_empty() || p.beat == Beat::Serve {
+        118.
+    } else {
+        0.
+    };
+    caption(
+        c,
+        l.rect(314. + inset, 350., 239. - inset, 22.),
+        &hint,
+        INK,
+        0.94,
+        false,
+    );
     l.button(
         c,
         remove(l),
         if confirm { "确认清理" } else { "清理" },
         false,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shared_water_does_not_suggest_poaching_chicken_after_loading_an_egg() {
+        let slots = [Item::BoiledWaterCup, Item::Egg].map(|item| kitchen::SlotView {
+            stack: Stack::new(item, 1),
+            portion: None,
+        });
+        assert!(matches_portions(&slots, Process::BoilEgg.rule().load));
+        assert!(!matches_portions(&slots, Process::Poach.rule().load));
+        assert!(!matches_portions(&slots, Process::Beans.rule().load));
+        assert!(matches_portions(&slots[..1], Process::Poach.rule().load));
+    }
 }

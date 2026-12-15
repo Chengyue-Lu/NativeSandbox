@@ -4385,6 +4385,9 @@ impl Survival {
     pub fn rolling_board(&self, at: BlockPosition) -> Option<crate::kitchen::RollingView> {
         self.chef_prep.rolling_view(at)
     }
+    pub fn chef_challenge_inputs(&self, at: BlockPosition) -> Vec<crate::kitchen::SlotView> {
+        self.chef_prep.challenge.view(at, &self.inventory.food)
+    }
     pub fn chef_inputs(&self, at: BlockPosition) -> Vec<crate::kitchen::SlotView> {
         self.chef_prep.inputs.view(at, &self.inventory.food)
     }
@@ -5438,7 +5441,19 @@ impl Survival {
                     world,
                     &mut self.inventory,
                     &mut self.bins,
-                    &mut self.chef_prep.inputs,
+                    if matches!(
+                        action,
+                        crate::kitchen::Action::Pack { .. }
+                            | crate::kitchen::Action::Unpack { .. }
+                            | crate::kitchen::Action::Begin {
+                                mode: crate::kitchen::Mode::Challenge,
+                                ..
+                            }
+                    ) {
+                        &mut self.chef_prep.challenge
+                    } else {
+                        &mut self.chef_prep.inputs
+                    },
                     tick,
                 )
                 .unwrap_or_else(|error| error);
@@ -6903,7 +6918,8 @@ impl Survival {
                 .bins
                 .binary_search_by_key(&drawer, |bin| bin.position)
                 .map_err(|_| "Kitchen drawer is unavailable")?;
-            if self.chef_prep.inputs.has_owner(kitchen.anchor)
+            if self.chef_prep.challenge.has_owner(kitchen.anchor)
+                || self.chef_prep.inputs.has_owner(kitchen.anchor)
                 || self.chef.room(kitchen.anchor).is_some_and(|r| r.in_use())
                 || !self.bins[bin].preparations.is_empty()
                 || self.bins.iter().any(|b| {

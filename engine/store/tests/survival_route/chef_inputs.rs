@@ -43,6 +43,7 @@ pub(crate) fn start_prep(g: &mut Game, at: BlockPosition, r: kitchen::PrepRecipe
     for (item, n) in r.ingredients().chain(r.tools().iter().map(|&v| (v, 1))) {
         for _ in 0..n {
             actions.push(prep(Prep::Put {
+                recipe: r,
                 bag_slot: pick(&mut bag, |i| i == item),
                 all: false,
             }));
@@ -50,6 +51,7 @@ pub(crate) fn start_prep(g: &mut Game, at: BlockPosition, r: kitchen::PrepRecipe
     }
     if r.needs_fire() {
         actions.push(prep(Prep::Put {
+            recipe: r,
             bag_slot: pick(&mut bag, burns),
             all: false,
         }));
@@ -63,7 +65,11 @@ pub(super) fn set_dough(g: &mut Game, at: BlockPosition, all: bool) {
         g,
         SurvivalAction::ChefPrep {
             at,
-            action: Prep::Put { bag_slot, all },
+            action: Prep::Put {
+                recipe: kitchen::PrepRecipe::HandmadeNoodles,
+                bag_slot,
+                all,
+            },
         },
         "已放入工位",
     );
@@ -235,6 +241,18 @@ pub(super) fn challenge_load(g: &Game, t: BlockPosition, r: Recipe) -> Vec<Survi
         })
         .count();
     placements(g, t, t, &needs, fuel, def.vessel, true)
+        .into_iter()
+        .map(|cmd| match cmd {
+            SurvivalAction::Chef {
+                at,
+                action: Cook::Place { source, .. },
+            } => SurvivalAction::Chef {
+                at,
+                action: Cook::Pack { recipe: r, source },
+            },
+            _ => cmd,
+        })
+        .collect()
 }
 pub(super) fn begin(g: &mut Game, t: BlockPosition, r: Recipe, mode: Mode) {
     let mut actions = if mode == Mode::Challenge {
@@ -275,7 +293,12 @@ fn reject_extra_missing_and_wrong_vinegar_before_clock_and_keep_all_inputs() {
         sub_tick_ms: 0,
     };
     operation(&mut g, table, start, "请放齐一份挑战所需食材");
-    assert!(g.survival().unwrap().chef_inputs(table).is_empty());
+    assert!(
+        g.survival()
+            .unwrap()
+            .chef_challenge_inputs(table)
+            .is_empty()
+    );
     let clicks = challenge_load(&g, table, r);
     let change = |g: &mut Game, item: Item, msg: &str| {
         let rack = g
@@ -314,7 +337,7 @@ fn reject_extra_missing_and_wrong_vinegar_before_clock_and_keep_all_inputs() {
         };
         action(&mut g, click, msg);
     }
-    assert_eq!(g.survival().unwrap().chef_inputs(table).len(), 5);
+    assert_eq!(g.survival().unwrap().chef_challenge_inputs(table).len(), 5);
     let untouched = |g: &Game| {
         let player = g.survival().unwrap();
         assert_eq!(player.chef_room(table).unwrap().active_mode(), None);
@@ -352,12 +375,19 @@ fn reject_extra_missing_and_wrong_vinegar_before_clock_and_keep_all_inputs() {
     operation(
         &mut g,
         table,
-        Cook::Place {
-            at: table,
+        Cook::Pack {
+            recipe: r,
             source: Source::Bag(bag_slot),
         },
-        "已放入工位",
+        "当前工序不收这件材料或份数已够",
     );
+    untouched(&g);
+    assert_eq!(count(&g, Item::Cucumber), 1);
+    assert_eq!(g.survival().unwrap().chef_challenge_inputs(table).len(), 5);
+    assert!(g.survival().unwrap().chef_inputs(table).is_empty());
+    give(&mut g, Item::Ginger, 1);
+    fill_spice_rack(&mut g, table, Item::Ginger);
+    change(&mut g, Item::Ginger, "已选用调料，随对应工序投入");
     operation(
         &mut g,
         table,
@@ -365,13 +395,7 @@ fn reject_extra_missing_and_wrong_vinegar_before_clock_and_keep_all_inputs() {
         "挑战只收一份，请取回多余用料或取消多选的调料",
     );
     untouched(&g);
-    assert_eq!(g.survival().unwrap().chef_inputs(table).len(), 6);
-    operation(
-        &mut g,
-        table,
-        Cook::Lift { at: table, slot: 5 },
-        "已取回材料",
-    );
+    change(&mut g, Item::Ginger, "已取消选用调料");
     put_pantry(&mut g, table, Item::Egg);
     operation(
         &mut g,
@@ -396,7 +420,12 @@ fn reject_extra_missing_and_wrong_vinegar_before_clock_and_keep_all_inputs() {
     db.save(&g).unwrap();
     let mut g = db.load().unwrap().unwrap();
     operation(&mut g, table, start, "开始料理");
-    assert!(g.survival().unwrap().chef_inputs(table).is_empty());
+    assert!(
+        g.survival()
+            .unwrap()
+            .chef_challenge_inputs(table)
+            .is_empty()
+    );
     assert_eq!(drawer_count(&g, table, Item::Egg), 1);
     assert_eq!(
         g.survival()
@@ -477,4 +506,117 @@ fn a_drawer_a_bag_and_another_stove_never_supply_a_daily_job() {
     operation(&mut g, t, Cook::Lift { at: b, slot: 0 }, "已取回材料");
     assert_eq!(count(&g, Item::Egg), 1);
     assert!(g.survival().unwrap().chef_inputs(b).is_empty());
+}
+
+#[test]
+fn cutting_board_has_one_shared_position_and_failed_transfers_change_nothing() {
+    let mut g = camp();
+    let (t, board) = kitchen(&mut g);
+    put_pantry(&mut g, t, Item::Cucumber);
+    put_pantry(&mut g, t, Item::Beef);
+    let beef = Cook::Place {
+        at: board,
+        source: Source::Drawer(1),
+    };
+    let cucumber = Cook::Board {
+        at: board,
+        source: kitchen::BoardSource::Drawer(0),
+    };
+    operation(&mut g, t, cucumber, "食材已放到切配板");
+    operation(&mut g, t, beef, "切配板一次只能放一份");
+    assert_eq!(drawer_count(&g, t, Item::Beef), 1);
+    assert!(g.survival().unwrap().chef_inputs(board).is_empty());
+    operation(
+        &mut g,
+        t,
+        Cook::TakeCut { at: board, lane: 0 },
+        "食材已放回暂存",
+    );
+    operation(&mut g, t, beef, "已放入工位");
+    operation(&mut g, t, cucumber, "请先收好手头的食材");
+    assert_eq!(drawer_count(&g, t, Item::Cucumber), 1);
+    assert_eq!(g.survival().unwrap().chef_inputs(board).len(), 1);
+    operation(&mut g, t, Cook::Lift { at: board, slot: 0 }, "已取回材料");
+    assert_eq!(count(&g, Item::Beef), 1);
+}
+
+#[test]
+fn oven_pan_and_pot_only_take_matching_inputs_from_the_same_drawer() {
+    let mut game = camp();
+    let (at, _) = kitchen(&mut game);
+    let drawer = kitchen::Kitchen::from_part(at, game.world().block(at).unwrap())
+        .unwrap()
+        .drawer()
+        .unwrap();
+    let oven = drawer.checked_offset([0, 0, 1]).unwrap();
+    let grill = drawer.checked_offset([0, 0, -1]).unwrap();
+    let stove = at.checked_offset([0, 0, 1]).unwrap();
+    for (p, item) in [
+        (stove, Item::KitchenStewStove),
+        (oven, Item::KitchenOven),
+        (grill, Item::KitchenGrillStove),
+    ] {
+        place(&mut game, p, item);
+    }
+    give(&mut game, Item::KitchenFryingPan, 1);
+    aim_down(&mut game, grill);
+    let pan = slot(&game, Item::KitchenFryingPan);
+    action(&mut game, SurvivalAction::Load(pan), "已安装煎烤附件");
+    for item in [
+        Item::WheatDough,
+        Item::BeefPatty,
+        Item::Egg,
+        Item::BoiledWaterCup,
+        Item::Charcoal,
+        Item::Charcoal,
+        Item::Charcoal,
+    ] {
+        put_pantry(&mut game, at, item);
+    }
+    if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
+        let p = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&p).unwrap();
+        WorldStore::open(&p.join("hot-stations.sqlite3"))
+            .unwrap()
+            .save(&game)
+            .unwrap();
+    }
+    let send = |at, slot| Cook::Place {
+        at,
+        source: Source::Drawer(slot),
+    };
+    operation(
+        &mut game,
+        at,
+        send(oven, 1),
+        "当前工序不收这件材料或份数已够",
+    );
+    assert_eq!(drawer_count(&game, at, Item::BeefPatty), 1);
+    operation(&mut game, at, send(grill, 1), "已放入工位");
+    operation(&mut game, at, send(oven, 0), "已放入工位");
+    operation(&mut game, at, send(oven, 4), "已放入工位");
+    operation(
+        &mut game,
+        at,
+        send(oven, 4),
+        "当前工序不收这件材料或份数已够",
+    );
+    assert_eq!(drawer_count(&game, at, Item::Charcoal), 2);
+    action(
+        &mut game,
+        SurvivalAction::ChefPrep {
+            at: oven,
+            action: Prep::Start(kitchen::PrepRecipe::Bread),
+        },
+        "备料已开始",
+    );
+    assert!(game.survival().unwrap().chef_inputs(oven).is_empty());
+    assert_eq!(
+        game.survival().unwrap().chef_inputs(grill)[0].stack.item,
+        Item::BeefPatty
+    );
+    let out = run_task(&mut game, at, P::BoilEgg);
+    assert_eq!(out, stove);
+    assert_eq!(drawer_count(&game, at, Item::Charcoal), 1);
+    assert!(game.survival().unwrap().chef_preparation(oven).is_some());
 }

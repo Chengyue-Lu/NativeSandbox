@@ -1,3 +1,5 @@
+mod ports;
+pub use ports::{Inlet, Port, PortKind};
 mod prep;
 pub(crate) use prep::Preparations;
 pub use prep::RollingView;
@@ -8,9 +10,8 @@ pub use service::PreparationView;
 pub(crate) use service::{Preparation, Service};
 mod service;
 pub use service::{
-    Action, Area, BoardSource, BoardView, CookbookRequest, DishRecord, HeatView, INPUT_SLOTS,
-    Progress, Room, SlotView, Source, StationJob, WorkAction, seasoning_capacity, serving_vessel,
-    vessel,
+    Action, Area, BoardSource, BoardView, CookbookRequest, DishRecord, HeatView, Progress, Room,
+    SlotView, Source, StationJob, WorkAction, seasoning_capacity, serving_vessel, vessel,
 };
 
 mod rhythm;

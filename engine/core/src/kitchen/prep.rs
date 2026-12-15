@@ -13,9 +13,15 @@ pub use rolling::RollingView;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
-    Put { bag_slot: usize, all: bool },
+    Put {
+        recipe: Recipe,
+        bag_slot: usize,
+        all: bool,
+    },
     Take(usize),
-    Roll { all: bool },
+    Roll {
+        all: bool,
+    },
     StoreSheets,
     CutNoodles,
     Start(Recipe),
@@ -128,6 +134,9 @@ impl Recipe {
             .map(|recipe| recipe.recipe)
     }
 
+    pub fn fixture(self) -> Fixture {
+        self.definition().site
+    }
     pub fn product(self) -> Item {
         self.definition().outputs[0].item
     }
@@ -370,6 +379,8 @@ pub struct View {
 pub(crate) struct Preparations {
     #[serde(default, skip_serializing_if = "tray::Inputs::is_empty")]
     pub(crate) inputs: tray::Inputs,
+    #[serde(default, skip_serializing_if = "tray::Inputs::is_empty")]
+    pub(crate) challenge: tray::Inputs,
     batches: Vec<Batch>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rollers: Vec<rolling::Rolling>,
@@ -377,7 +388,10 @@ pub(crate) struct Preparations {
 
 impl Preparations {
     pub(crate) fn is_empty(&self) -> bool {
-        self.inputs.is_empty() && self.batches.is_empty() && self.rollers.is_empty()
+        self.inputs.is_empty()
+            && self.challenge.is_empty()
+            && self.batches.is_empty()
+            && self.rollers.is_empty()
     }
 
     pub(crate) fn at(&self, at: BlockPosition) -> Option<View> {
@@ -430,8 +444,15 @@ impl Preparations {
     ) -> Result<&'static str, &'static str> {
         let index = self.batches.binary_search_by_key(&at, |batch| batch.at);
         match action {
-            Action::Put { bag_slot, all } => {
-                if Recipe::for_station(site).next().is_none() {
+            Action::Put {
+                recipe,
+                bag_slot,
+                all,
+            } => {
+                if self.busy(at) {
+                    return Err("请先完成并取走本批");
+                }
+                if recipe.fixture() != site {
                     return Err("这里没有备料工位");
                 }
                 if !inventory.held(bag_slot).is_some_and(|s| {
@@ -439,7 +460,13 @@ impl Preparations {
                 }) {
                     return Err("请放入材料、工具或燃料");
                 }
-                return self.inputs.place_bag(at, bag_slot, inventory, all);
+                return self.inputs.place_bag(
+                    at,
+                    bag_slot,
+                    inventory,
+                    all,
+                    super::Inlet::Prep(recipe),
+                );
             }
             Action::Take(slot) => return self.inputs.take_raw(at, slot, inventory),
             _ => {}
@@ -541,6 +568,7 @@ impl Preparations {
             })
             .chain(self.rollers.iter().flat_map(|r| r.contents()))
             .chain(self.inputs.food_stacks())
+            .chain(self.challenge.food_stacks())
     }
 }
 
@@ -595,7 +623,15 @@ mod tests {
         let mut trays = tray::Inputs::default();
         let rack = BlockPosition([1, 1, 1]);
         assert!(Batch::new(rack, Recipe::Aging, &mut inventory, &mut trays).is_err());
-        trays.place_bag(rack, 0, &mut inventory, false).unwrap();
+        trays
+            .place_bag(
+                rack,
+                0,
+                &mut inventory,
+                false,
+                super::super::Inlet::Prep(Recipe::Aging),
+            )
+            .unwrap();
         let mut batch = Batch::new(rack, Recipe::Aging, &mut inventory, &mut trays).unwrap();
         inventory
             .food
@@ -624,7 +660,13 @@ mod tests {
         let brewery = BlockPosition([2, 1, 1]);
         for slot in 0..3 {
             trays
-                .place_bag(brewery, slot, &mut inventory, true)
+                .place_bag(
+                    brewery,
+                    slot,
+                    &mut inventory,
+                    true,
+                    super::super::Inlet::Prep(Recipe::LightVinegar),
+                )
                 .unwrap();
         }
         let mut vinegar = Batch::new(

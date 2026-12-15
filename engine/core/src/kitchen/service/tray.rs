@@ -2,7 +2,7 @@
 //! bag or store. Ordinary processes never consult the stock of another site.
 use super::*;
 
-pub const INPUT_SLOTS: usize = 9;
+use crate::kitchen::{Inlet, ports::Key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -27,6 +27,20 @@ pub struct SlotView {
     pub portion: Option<PreparationView>,
 }
 
+fn key(item: &Ingredient) -> Key {
+    match item {
+        Ingredient::Raw(s) => Key::raw(s.item),
+        Ingredient::Part(p) => Key {
+            item: p.inputs[0].item,
+            state: Some(p.state),
+        },
+    }
+}
+fn accepts(form: Inlet<'_>, row: &[Ingredient], extra: Key) -> bool {
+    let mut keys: Vec<_> = row.iter().map(key).collect();
+    keys.push(extra);
+    form.allows(&keys)
+}
 impl Inputs {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -97,21 +111,20 @@ impl Inputs {
         bag: usize,
         inv: &mut Inventory,
         whole: bool,
+        form: Inlet<'_>,
     ) -> Result<&'static str, &'static str> {
         let stack = inv.held(bag).ok_or("请选背包中的材料")?;
         let mut row = self.at(at).to_vec();
-        if row.len() >= INPUT_SLOTS {
-            return Err("工位投料格已满");
-        }
         if !super::super::stores(stack.item) {
             return Err("这件物品不能放上工位");
         }
-        let n = if whole {
-            usize::from(stack.count).min(INPUT_SLOTS - row.len())
-        } else {
-            1
-        };
-        for _ in 0..n {
+        for n in 0..if whole { stack.count } else { 1 } {
+            if !accepts(form, &row, Key::raw(stack.item)) {
+                if n > 0 {
+                    break;
+                }
+                return Err("当前工序不收这件材料或份数已够");
+            }
             let raw = take_one(inv.slot_mut(bag).ok_or("没有这个背包格")?)?;
             row.push(Ingredient::Raw(inv.food.relocate(raw, Storage::Air(at))));
         }
@@ -137,21 +150,31 @@ impl Inputs {
     }
     pub(super) fn transfer(
         &mut self,
-        room: &mut Room,
+        owner: BlockPosition,
+        stock: &mut Stock,
         at: BlockPosition,
         source: Source,
+        form: Inlet<'_>,
         inv: &mut Inventory,
         bins: &mut [crate::OutputBin],
         staging: [Option<BlockPosition>; 2],
     ) -> Result<&'static str, &'static str> {
         let mut row = self.at(at).to_vec();
-        if row.len() >= INPUT_SLOTS {
-            return Err("工位投料格已满");
-        }
         let next = match source {
-            Source::Bag(i) => return self.place_bag(at, i, inv, false),
+            Source::Bag(i) => return self.place_bag(at, i, inv, false, form),
             Source::Portion(i) => {
-                let mut p = parts::discard(room.anchor, bins, staging, i)?;
+                let part = parts::get(owner, bins, staging, i).ok_or("请选择本厨房的半成品")?;
+                if !accepts(
+                    form,
+                    &row,
+                    Key {
+                        item: part.inputs[0].item,
+                        state: Some(part.state),
+                    },
+                ) {
+                    return Err("当前工序不收这份半成品");
+                }
+                let mut p = parts::discard(owner, bins, staging, i)?;
                 for stack in &mut p.inputs {
                     *stack = inv.food.relocate(*stack, Storage::Air(at));
                 }
@@ -160,10 +183,13 @@ impl Inputs {
             Source::Drawer(_) | Source::Vessels(_) => {
                 let cell = match source {
                     Source::Drawer(i) => staged_cell(bins, staging, i),
-                    Source::Vessels(i) => room.stock.vessels.get_mut(i),
+                    Source::Vessels(i) => stock.vessels.get_mut(i),
                     _ => unreachable!(),
                 }
                 .ok_or("请选有效的材料格")?;
+                if !accepts(form, &row, Key::raw(cell.ok_or("请选有物品的格子")?.item)) {
+                    return Err("当前工序不收这件材料或份数已够");
+                }
                 Ingredient::Raw(inv.food.relocate(take_one(cell)?, Storage::Air(at)))
             }
         };

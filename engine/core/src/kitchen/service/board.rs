@@ -53,6 +53,7 @@ impl Room {
     ) -> Result<&'static str, &'static str> {
         if self.active.is_some()
             || self.occupied(at)
+            || !trays.at(at).is_empty()
             || self.lesson.is_some()
             || self.queue.is_some()
         {
@@ -82,18 +83,8 @@ impl Room {
                 (vec![item], None)
             }
             BoardSource::Chicken(slot) => {
-                let valid = pantry
-                    .staging
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|at| pantry.bins.iter().find(|b| b.position == at))
-                    .scan(0, |offset, b| {
-                        let begin = *offset + b.slots().len();
-                        *offset = begin + b.preparations.len();
-                        Some((begin, b))
-                    })
-                    .find_map(|(start, b)| b.preparations.get(slot.checked_sub(start)?))
-                    .is_some_and(|p| {
+                let valid =
+                    parts::get(self.anchor, pantry.bins, pantry.staging, slot).is_some_and(|p| {
                         p.accepted_by(
                             self.anchor,
                             crate::kitchen::Input::Ready(PreparationState::PoachedChicken),

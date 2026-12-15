@@ -1,0 +1,416 @@
+//! One set of hit boxes for real inputs and their contents. Kitchen storage
+//! remains separate. The board's existing inset is the only board slot.
+use super::book::caption;
+use super::*;
+use kitchen::{Fixture, Inlet, Port, PortKind as Kind, SlotView, Source};
+type Hover = Option<(Stack, super::super::InventorySlot)>;
+
+pub(super) struct Cell {
+    pub rect: Rect,
+    pub port: Port,
+    pub caption: Option<Rect>,
+    pub text: String,
+}
+
+fn cell(r: Rect, p: Port) -> Cell {
+    Cell {
+        rect: r,
+        port: p,
+        caption: None,
+        text: String::new(),
+    }
+}
+fn labelled(l: &Layout, p: Port, x: f32, y: f32, w: f32, text: String) -> Cell {
+    Cell {
+        rect: l.rect(x, y, w, w),
+        caption: Some(l.rect(x - 7., y + w, w + 14., 16.)),
+        port: p,
+        text,
+    }
+}
+
+pub(super) fn group<'a>(game: &'a Game, panel: Panel) -> Option<(Inlet<'a>, Vec<SlotView>)> {
+    let player = game.survival()?;
+    let room = player.chef_room(panel.anchor);
+    if panel.practice_menu
+        || room.is_some_and(|r| {
+            r.lesson().is_some()
+                || r.active_mode().is_some()
+                || r.served().is_some()
+                || r.waiting_servings() > 0
+        })
+    {
+        return None;
+    }
+    if panel.planning_challenge {
+        return Some((
+            Inlet::Challenge(panel.recipe),
+            player.chef_challenge_inputs(panel.anchor),
+        ));
+    }
+    let at = panel.part.unwrap_or(panel.anchor);
+    if room.is_some_and(|r| r.is_cutting(at)) {
+        return None;
+    }
+    let site = Fixture::at(game.world(), at);
+    let current = room.and_then(|r| r.job(at));
+    let form = current.map_or(Inlet::Idle(site), Inlet::Running);
+    Some((form, player.chef_inputs(at)))
+}
+
+fn position(l: &Layout, form: Inlet<'_>, slots: &[SlotView]) -> Vec<Cell> {
+    let ports = form.ports(slots);
+    let n = ports.len();
+    match form {
+        Inlet::Challenge(_) => ports
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                cell(
+                    l.rect(472. - n as f32 * 21. + i as f32 * 42., 382., 39., 33.),
+                    p,
+                )
+            })
+            .collect(),
+        Inlet::Running(_) => {
+            let mut col = 0;
+            ports
+                .into_iter()
+                .map(|p| {
+                    if p.kind == Kind::Fuel {
+                        return cell(l.rect(391., 267., 30., 30.), p);
+                    }
+                    let x = 311. + col as f32 * 37.;
+                    col += 1;
+                    cell(l.rect(x, 338., 34., 34.), p)
+                })
+                .collect()
+        }
+        Inlet::Idle(Some(Fixture::Board)) => ports
+            .into_iter()
+            .take(1)
+            .map(|p| cell(cut_slot(l), p))
+            .collect(),
+        Inlet::Idle(Some(Fixture::Stew | Fixture::Oven | Fixture::Grill)) => {
+            let main = ports
+                .iter()
+                .filter(|p| !matches!(p.kind, Kind::Fuel | Kind::Vessel | Kind::Tool))
+                .count();
+            let mut col = 0;
+            ports
+                .into_iter()
+                .map(|p| match p.kind {
+                    Kind::Fuel => cell(l.rect(391., 267., 30., 30.), p),
+                    Kind::Tool | Kind::Vessel => {
+                        let tag = p.kind.label().to_string();
+                        let x = if p.kind == Kind::Tool { 405. } else { 315. };
+                        Cell {
+                            rect: l.rect(x, 321., 36., 36.),
+                            caption: Some(l.rect(x + 37., 322., 43., 33.)),
+                            port: p,
+                            text: tag,
+                        }
+                    }
+                    _ => {
+                        let x = 407. - main as f32 * 19. + col as f32 * 38.;
+                        col += 1;
+                        let y = if matches!(form, Inlet::Idle(Some(Fixture::Grill))) {
+                            209.
+                        } else {
+                            215.
+                        };
+                        cell(l.rect(x, y, 35., 35.), p)
+                    }
+                })
+                .collect()
+        }
+        Inlet::Idle(_) => {
+            let count = ports.iter().filter(|p| p.kind != Kind::Vessel).count();
+            let mut i = 0;
+            ports
+                .into_iter()
+                .map(|p| {
+                    if p.kind == Kind::Vessel {
+                        return Cell {
+                            rect: l.rect(311., 338., 34., 34.),
+                            caption: Some(l.rect(347., 338., 58., 32.)),
+                            port: p,
+                            text: "盛器".into(),
+                        };
+                    }
+                    let tag = p.label().to_owned();
+                    let (x, y, w) = if count > 3 {
+                        (
+                            342. + (i % 2) as f32 * 63.,
+                            210. + (i / 2) as f32 * 54.,
+                            36.,
+                        )
+                    } else {
+                        (394. - count as f32 * 25. + i as f32 * 50., 241., 41.)
+                    };
+                    i += 1;
+                    labelled(l, p, x, y, w, tag)
+                })
+                .collect()
+        }
+        Inlet::Prep(_) => unreachable!(),
+    }
+}
+pub(super) fn prep_cells(l: &Layout, panel: PrepPanel, slots: &[SlotView]) -> Vec<Cell> {
+    let recipes = panel.recipes();
+    let Some(&recipe) = recipes.get(panel.selected) else {
+        return vec![];
+    };
+    let left = 235. + 126. * recipes.len().div_ceil(12) as f32;
+    let columns = if left > 400. { 2 } else { 3 };
+    let dx = (815. - left) / columns as f32;
+    let ports = Inlet::Prep(recipe).ports(slots);
+    ports
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let x = left + (i % columns) as f32 * dx;
+            let y = 184. + (i / columns) as f32 * 69.;
+            let title = if p.kind == Kind::Fuel {
+                "燃料".into()
+            } else if let Some(item) = p.hint {
+                let n = recipe
+                    .ingredients()
+                    .find(|v| v.0 == item)
+                    .map_or(1, |v| v.1);
+                format!("{} ×{}", name(item), n)
+            } else if p.kind == Kind::Dough {
+                "面皮".into()
+            } else {
+                p.kind.label().to_owned()
+            };
+            Cell {
+                rect: l.rect(x, y, 43., 43.),
+                caption: Some(l.rect(x + 45., y, dx - 47., 43.)),
+                text: title,
+                port: p,
+            }
+        })
+        .collect()
+}
+fn draw_cells(l: &Layout, c: &mut Canvas, slots: &[SlotView], cells: &[Cell], hovered: &mut Hover) {
+    for v in cells {
+        let r = v.rect;
+        let shown = v.port.source.and_then(|i| slots.get(i));
+        if let Some(part) = shown.and_then(|v| v.portion) {
+            case::part(l, c, r, part, false, true);
+        } else {
+            l.stack(c, r, shown.map(|v| v.stack), true);
+            if shown.is_none() {
+                let ghost = match v.port.kind {
+                    Kind::Fuel => Some(Item::Charcoal),
+                    Kind::Tool => Some(Item::FilterCloth),
+                    Kind::Vessel => v.port.hint.or(Some(Item::DinnerPlate)),
+                    Kind::Liquid => v.port.hint.or(Some(Item::BoiledWaterCup)),
+                    _ => v.port.hint,
+                };
+                if let Some(item) = ghost {
+                    let [x, y, w, h] = r;
+                    book::icon(
+                        c,
+                        [x + 3. * l.s, y + 3. * l.s, w - 6. * l.s, h - 6. * l.s],
+                        item,
+                    );
+                    c.rect(
+                        x + 2. * l.s,
+                        y + 2. * l.s,
+                        w - 4. * l.s,
+                        h - 4. * l.s,
+                        [SLOT_SELECTED[0], SLOT_SELECTED[1], SLOT_SELECTED[2], 0.68],
+                    );
+                }
+            }
+            if let Some(s) = shown
+                && l.over(r)
+            {
+                *hovered = Some((
+                    s.stack,
+                    super::super::InventorySlot::Container(v.port.source.unwrap()),
+                ));
+            }
+        }
+        if v.port.count > 1
+            || (v.port.exact_quantity()
+                && v.port.hint.is_some()
+                && v.port.limit > 1
+                && v.port.limit < 10)
+        {
+            let [x, y, w, h] = r;
+            let n = if v.port.limit < 10 && v.port.exact_quantity() {
+                format!("{}/{}", v.port.count, v.port.limit)
+            } else {
+                v.port.count.to_string()
+            };
+            let width = c.text_width(&n) + 4. * l.s;
+            c.rect(
+                x + w - width,
+                y + h - 13. * l.s,
+                width,
+                13. * l.s,
+                [0.05, 0.09, 0.07, 0.91],
+            );
+            c.text(x + w - width + 2. * l.s, y + h - 12. * l.s, &n, WHITE);
+        }
+        if let Some(label) = v.caption {
+            let wood = label[1] >= r[1] + r[3] - 0.5;
+            if wood {
+                let mut centered = label;
+                let old = c.scale;
+                c.scale *= 0.91;
+                let w = c.text_width(&v.text);
+                c.scale = old;
+                centered[0] += (label[2] - w).max(0.) * 0.5;
+                centered[2] = centered[2].max(w + 2.);
+                caption(c, centered, &v.text, WHITE, 0.91, false);
+            } else {
+                caption(c, label, &v.text, INK, 0.96, false);
+            }
+        }
+    }
+}
+pub(super) fn draw_prep(
+    l: &Layout,
+    c: &mut Canvas,
+    panel: PrepPanel,
+    slots: &[SlotView],
+    hovered: &mut Hover,
+) {
+    let cells = prep_cells(l, panel, slots);
+    draw_cells(l, c, slots, &cells, hovered);
+}
+pub(super) fn draw(l: &Layout, c: &mut Canvas, game: &Game, panel: Panel, hovered: &mut Hover) {
+    let Some((form, slots)) = group(game, panel) else {
+        return;
+    };
+    let cells = position(l, form, &slots);
+    if matches!(form, Inlet::Challenge(_)) && !cells.is_empty() {
+        let w = cells.len() as f32 * 42. - 3.;
+        case::challenge_shelf(l, c, 472. - cells.len() as f32 * 21., w);
+    }
+    draw_cells(l, c, &slots, &cells, hovered);
+}
+fn source_at(
+    l: &Layout,
+    point: PhysicalPosition<f64>,
+    game: &Game,
+    panel: Panel,
+) -> Option<(Source, SlotView)> {
+    let player = game.survival()?;
+    let raw = |stack| SlotView {
+        stack,
+        portion: None,
+    };
+    for (i, slot) in player.inventory().slots().iter().enumerate() {
+        if inside(l.bag(i), point) {
+            return Some((Source::Bag(i), raw((*slot)?)));
+        }
+    }
+    let store = staging_slots(game, panel.anchor);
+    for (area, _, count, y) in stock_areas(store.len()) {
+        for i in 0..count {
+            if !inside(stock_tile(l, area, y, i), point) {
+                continue;
+            }
+            if area == Area::Vessels {
+                return Some((
+                    Source::Vessels(i),
+                    raw(player.chef_room(panel.anchor)?.slots(area)[i]?),
+                ));
+            }
+            if let Some(s) = store[i] {
+                return Some((Source::Drawer(i), raw(s)));
+            }
+            let p = player
+                .chef_preparations(game.world(), panel.anchor)
+                .into_iter()
+                .find(|p| p.slot == i)?;
+            return Some((
+                Source::Portion(i),
+                SlotView {
+                    stack: Stack::new(p.item, 1),
+                    portion: Some(p),
+                },
+            ));
+        }
+    }
+    None
+}
+
+pub(super) fn feed(panel: Panel, at: BlockPosition, source: Source) -> Action {
+    if panel.planning_challenge {
+        Action::Pack {
+            recipe: panel.recipe,
+            source,
+        }
+    } else {
+        Action::Place { at, source }
+    }
+}
+pub(super) fn interact(
+    l: &Layout,
+    game: &Game,
+    panel: Panel,
+    point: PhysicalPosition<f64>,
+) -> Option<Click> {
+    let (form, slots) = group(game, panel)?;
+    let at = panel.part.unwrap_or(panel.anchor);
+    let cells = position(l, form, &slots);
+    let cell = cells.iter().find(|v| inside(v.rect, point))?;
+    if let Some((_, start)) = panel.press
+        && !inside(cell.rect, start)
+    {
+        let (source, v) = source_at(l, start, game, panel)?;
+        if matches!(form, Inlet::Idle(Some(Fixture::Board))) {
+            let direct = match source {
+                Source::Drawer(i) if kitchen::can_cut_raw(v.stack.item) => {
+                    Some(kitchen::BoardSource::Drawer(i))
+                }
+                Source::Bag(i) if kitchen::can_cut_raw(v.stack.item) => {
+                    Some(kitchen::BoardSource::Bag(i))
+                }
+                Source::Portion(i)
+                    if v.portion?.state == kitchen::PreparationState::PoachedChicken =>
+                {
+                    Some(kitchen::BoardSource::Chicken(i))
+                }
+                _ => None,
+            };
+            if let Some(source) = direct {
+                return Some(Click::Action(Action::Board { at, source }));
+            }
+        }
+        return form
+            .accepts(&slots, &cell.port, &v)
+            .then_some(Click::Action(feed(panel, at, source)));
+    }
+    let slot = cell.port.source?;
+    Some(Click::Action(if panel.planning_challenge {
+        Action::Unpack { slot }
+    } else {
+        Action::Lift { at, slot }
+    }))
+}
+
+pub(super) fn drag(l: &Layout, c: &mut Canvas, panel: Panel, game: &Game) {
+    if let Some((_, start)) = panel.press
+        && let Some(pointer) = l.cursor
+        && (pointer.x - start.x).hypot(pointer.y - start.y) > 4.
+        && let Some((_, s)) = source_at(l, start, game, panel)
+    {
+        book::icon(
+            c,
+            [
+                pointer.x as f32 - 14. * l.s,
+                pointer.y as f32 - 15. * l.s,
+                30. * l.s,
+                30. * l.s,
+            ],
+            s.stack.item,
+        );
+    }
+}

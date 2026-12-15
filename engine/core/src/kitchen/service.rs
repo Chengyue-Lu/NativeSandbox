@@ -14,7 +14,7 @@ use super::{
 mod board;
 mod intake;
 pub(crate) mod tray;
-pub use tray::{INPUT_SLOTS, SlotView, Source};
+pub use tray::{SlotView, Source};
 mod parts;
 use super::PreparationState;
 mod work;
@@ -63,6 +63,13 @@ pub enum BoardSource {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
+    Pack {
+        recipe: Recipe,
+        source: Source,
+    },
+    Unpack {
+        slot: usize,
+    },
     Place {
         at: BlockPosition,
         source: Source,
@@ -1269,6 +1276,8 @@ impl Service {
                     | Action::QuickPut { .. }
                     | Action::Take { .. }
                     | Action::StageMissing { .. }
+                    | Action::Pack { .. }
+                    | Action::Unpack { .. }
                     | Action::Place { .. }
                     | Action::Lift { .. }
                     | Action::ChooseSeasoning { .. }
@@ -1322,6 +1331,23 @@ impl Service {
         }
         match action {
             Action::Work { .. } => unreachable!(),
+            Action::Pack { recipe, source } => {
+                if room.active.is_some() || room.lesson.is_some() || connection.owner() != Some(at)
+                {
+                    return Err("请先结束当前操作");
+                }
+                return trays.transfer(
+                    at,
+                    &mut room.stock,
+                    at,
+                    source,
+                    super::Inlet::Challenge(recipe),
+                    inv,
+                    bins,
+                    staging,
+                );
+            }
+            Action::Unpack { slot } => return trays.lift(at, at, slot, inv, bins, staging),
             Action::Place { at: site, .. } | Action::Lift { at: site, .. } => {
                 if room.active.is_some() || room.lesson.is_some() {
                     return Err("请先结束当前操作");
@@ -1333,7 +1359,20 @@ impl Service {
                 }
                 return match action {
                     Action::Place { source, .. } => {
-                        trays.transfer(room, site, source, inv, bins, staging)
+                        if room.is_cutting(site) {
+                            return Err("切配板一次只能放一份");
+                        }
+                        let fixture = connection
+                            .devices
+                            .iter()
+                            .find(|d| d.at == site)
+                            .map(|d| d.fixture);
+                        let form = room
+                            .jobs
+                            .iter()
+                            .find(|j| j.at() == site)
+                            .map_or(super::Inlet::Idle(fixture), super::Inlet::Running);
+                        trays.transfer(at, &mut room.stock, site, source, form, inv, bins, staging)
                     }
                     Action::Lift { slot, .. } => trays.lift(at, site, slot, inv, bins, staging),
                     _ => unreachable!(),

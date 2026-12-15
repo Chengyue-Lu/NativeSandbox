@@ -99,6 +99,25 @@ pub(super) fn put(
     });
     Ok(())
 }
+pub(super) fn get(
+    owner: BlockPosition,
+    bins: &[OutputBin],
+    staging: [Option<BlockPosition>; 2],
+    mut slot: usize,
+) -> Option<&Preparation> {
+    for pos in staging.into_iter().flatten() {
+        let bin = bins.iter().find(|b| b.position == pos)?;
+        let size = bin.slots().len() + bin.preparations.len();
+        if slot < size {
+            return bin
+                .preparations
+                .get(slot.checked_sub(bin.slots().len())?)
+                .filter(|p| p.owner == owner);
+        }
+        slot -= size;
+    }
+    None
+}
 pub(super) fn discard(
     owner: BlockPosition,
     bins: &mut [OutputBin],

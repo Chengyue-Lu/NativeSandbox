@@ -420,7 +420,15 @@ mod tests {
         );
         let owner = BlockPosition([0, 1, 0]);
         let mut slots = tray::Inputs::default();
-        slots.place_bag(owner, 0, &mut inv, false).unwrap();
+        slots
+            .place_bag(
+                owner,
+                0,
+                &mut inv,
+                false,
+                crate::kitchen::Inlet::Prep(crate::kitchen::PrepRecipe::BeefMince),
+            )
+            .unwrap();
         let mut stock = Stock::default();
         let connection = Connection {
             centers: vec![owner],

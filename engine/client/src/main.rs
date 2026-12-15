@@ -4361,6 +4361,7 @@ impl App {
                     owner,
                     fixture,
                     selected: 0,
+                    press: None,
                 });
                 self.set_capture(false);
             } else if let Some(owner) = owner {
@@ -5377,13 +5378,15 @@ impl ApplicationHandler for App {
                 ..
             } if self.chef_prep.is_some() => {
                 use hud::chef::PrepClick;
-                if state != ElementState::Released {
+                if state == ElementState::Pressed {
+                    self.chef_prep.as_mut().unwrap().press = self.cursor;
                     return;
                 }
                 let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref()) else {
                     return;
                 };
                 let panel = self.chef_prep.unwrap();
+                self.chef_prep.as_mut().unwrap().press = None;
                 match panel.click(
                     loaded.renderer.size(),
                     cursor,
@@ -5402,6 +5405,14 @@ impl ApplicationHandler for App {
                     }
                     Some(PrepClick::Pick(index)) => {
                         self.chef_prep.as_mut().unwrap().selected = index
+                    }
+                    Some(PrepClick::ReturnPart(slot)) => {
+                        if let Some(owner) = panel.owner {
+                            self.send_chef_action(
+                                owner,
+                                engine_core::kitchen::Action::Lift { at: panel.at, slot },
+                            );
+                        }
                     }
                     Some(PrepClick::Run(action)) => {
                         self.input.push(Action::Survival(SurvivalAction::ChefPrep {
