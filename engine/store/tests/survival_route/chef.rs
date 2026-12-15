@@ -84,6 +84,171 @@ pub(super) fn operation(game: &mut Game, at: BlockPosition, event: Cook, message
     action(game, SurvivalAction::Chef { at, action: event }, message);
 }
 
+pub(super) fn fill_spice_rack(game: &mut Game, at: BlockPosition, item: Item) {
+    let rack = game
+        .survival()
+        .unwrap()
+        .chef_spice_rack(game.world(), at)
+        .unwrap()
+        .position;
+    let (_, facing) = kitchen::Fixture::decode(game.world().block(rack).unwrap()).unwrap();
+    let [x, y, z] = rack.0.map(|coordinate| coordinate as f32 + 0.5);
+    let [dx, _, dz] = facing.front().map(|axis| axis as f32);
+    let mut snapshot = game.snapshot();
+    let previous = snapshot.player.clone();
+    let distance = 1.15;
+    snapshot.player.feet = [x + dx * distance, y - 0.5, z + dz * distance];
+    snapshot.player.yaw = (-dx).atan2(dz);
+    snapshot.player.pitch = (y - snapshot.player.eye()[1]).atan2(distance);
+    snapshot.player.vertical_speed = 0.0;
+    snapshot.player.horizontal_motion = [0.0; 2];
+    *game = Game::restore(snapshot).unwrap();
+    let bag_slot = slot(game, item);
+    assert_eq!(
+        game.step(
+            Motion::default(),
+            &[Action::Survival(SurvivalAction::OpenChest(rack))]
+        )
+        .outcomes,
+        [Outcome::ChestOpened(rack)]
+    );
+    action(
+        game,
+        SurvivalAction::Inventory {
+            station: CraftingStation::ChefStorage(rack, kitchen::Fixture::SpiceRack),
+            action: SlotAction::Quick(InventorySlot::Bag(bag_slot)),
+        },
+        "",
+    );
+    action(game, SurvivalAction::CloseChest(rack), "");
+    let mut snapshot = game.snapshot();
+    snapshot.player = previous;
+    *game = Game::restore(snapshot).unwrap();
+}
+
+fn install_spice_rack(game: &mut Game, at: BlockPosition) {
+    let connection = kitchen::Connection::scan(game.world(), at);
+    if connection.spice_position(game.world()).is_some() {
+        return;
+    }
+    let rack = connection
+        .pantries
+        .iter()
+        .copied()
+        .chain(std::iter::once(at))
+        .flat_map(|origin| {
+            [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+                .into_iter()
+                .filter_map(move |d| origin.checked_offset(d))
+        })
+        .find(|&at| game.world().block(at) == Some(AIR))
+        .expect("reachable open slot beside kitchen");
+    place(game, rack, Item::KitchenSpiceRack);
+    assert_eq!(
+        kitchen::Connection::scan(game.world(), at).spice_position(game.world()),
+        Some(rack)
+    );
+}
+
+#[test]
+fn spice_selection_uses_the_physical_slot_and_does_not_spend_until_start() {
+    let mut game = camp();
+    let (table, _) = kitchen(&mut game);
+    place(
+        &mut game,
+        table.checked_offset([0, 0, 1]).unwrap(),
+        Item::KitchenStewStove,
+    );
+    let recipe = Recipe::WhiteCutChicken;
+    supply_order(&mut game, table, recipe);
+    give(&mut game, Item::AgedRiceVinegar, 1);
+    let bag_slot = slot(&game, Item::AgedRiceVinegar);
+    operation(
+        &mut game,
+        table,
+        Cook::Put {
+            bag_slot,
+            area: Area::Seasoning,
+        },
+        "请从调味架正面补货",
+    );
+    fill_spice_rack(&mut game, table, Item::AgedRiceVinegar);
+
+    let rack = game
+        .survival()
+        .unwrap()
+        .chef_spice_rack(game.world(), table)
+        .unwrap()
+        .position;
+    let amount = |game: &Game, target| {
+        game.survival()
+            .unwrap()
+            .output_bin(rack)
+            .unwrap()
+            .slots()
+            .iter()
+            .flatten()
+            .filter(|stack| stack.item == target)
+            .map(|stack| u16::from(stack.seasoning_units().unwrap()) * stack.count)
+            .sum::<u16>()
+    };
+    let aged_slot = game
+        .survival()
+        .unwrap()
+        .output_bin(rack)
+        .unwrap()
+        .slots()
+        .iter()
+        .position(|stack| stack.is_some_and(|stack| stack.item == Item::AgedRiceVinegar))
+        .unwrap();
+    let choose = Cook::ChooseSeasoning {
+        rack,
+        slot: aged_slot,
+    };
+    operation(&mut game, table, choose, "已选用调料，开工时投入");
+    operation(&mut game, table, choose, "已取消选用调料");
+    assert_eq!(amount(&game, Item::AgedRiceVinegar), 8);
+    assert_eq!(amount(&game, Item::LightRiceVinegar), 8);
+
+    if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
+        let output = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&output).unwrap();
+        WorldStore::open(&output.join("spice-rack.sqlite3"))
+            .unwrap()
+            .save(&game)
+            .unwrap();
+    }
+    operation(&mut game, table, choose, "已选用调料，开工时投入");
+    operation(
+        &mut game,
+        table,
+        Cook::Begin {
+            recipe,
+            mode: Mode::Daily,
+            use_prepared: false,
+            sub_tick_ms: 0,
+        },
+        "开始料理",
+    );
+    let selected = game.survival().unwrap().output_bin(rack).unwrap().slots()[aged_slot].unwrap();
+    assert_eq!(selected.item, Item::AgedRiceVinegar);
+    assert_eq!(selected.seasoning_units(), Some(7));
+    assert_eq!(amount(&game, Item::LightRiceVinegar), 8);
+    operation(
+        &mut game,
+        table,
+        choose,
+        "请在开工前选择已接入调味架里的调料",
+    );
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let game = store.load().unwrap().unwrap();
+    assert_eq!(amount(&game, Item::AgedRiceVinegar), 7);
+    assert_eq!(amount(&game, Item::LightRiceVinegar), 8);
+}
+
 #[test]
 fn a_connected_kitchen_resumes_the_same_meat_wrap_and_records_actual_service() {
     let mut game = camp();
@@ -271,6 +436,13 @@ pub(super) fn train(game: &mut Game, at: BlockPosition, technique: kitchen::Tech
 
 fn supply_order(game: &mut Game, at: BlockPosition, recipe: Recipe) {
     let definition = recipe.definition();
+    if definition
+        .needs
+        .iter()
+        .any(|need| need.measure == kitchen::Measure::Seasoning)
+    {
+        install_spice_rack(game, at);
+    }
     for (index, ingredient) in definition.needs.iter().enumerate() {
         let variety = usize::from(recipe == Recipe::SeasonalFruitPlate && index == 1);
         let item = ingredient.options[variety];
@@ -281,14 +453,18 @@ fn supply_order(game: &mut Game, at: BlockPosition, recipe: Recipe) {
         let amount = match ingredient.measure {
             kitchen::Measure::Piece => ingredient.count,
             kitchen::Measure::Seasoning => {
-                let already_stocked = game.survival().unwrap().chef_room(at).map_or(0, |room| {
-                    room.slots(area)
-                        .iter()
-                        .flatten()
-                        .filter(|stack| ingredient.options.contains(&stack.item))
-                        .map(|stack| u16::from(stack.seasoning_units().unwrap()) * stack.count)
-                        .sum()
-                });
+                let already_stocked = game
+                    .survival()
+                    .unwrap()
+                    .chef_spice_rack(game.world(), at)
+                    .map_or(0, |rack| {
+                        rack.slots()
+                            .iter()
+                            .flatten()
+                            .filter(|stack| ingredient.options.contains(&stack.item))
+                            .map(|stack| u16::from(stack.seasoning_units().unwrap()) * stack.count)
+                            .sum()
+                    });
                 ingredient
                     .count
                     .saturating_sub(already_stocked)
@@ -313,6 +489,10 @@ fn supply_order(game: &mut Game, at: BlockPosition, recipe: Recipe) {
             assert!(count(game, item) >= amount, "missing prepared {item:?}");
         } else {
             give(game, item, amount);
+        }
+        if area == Area::Seasoning {
+            fill_spice_rack(game, at, item);
+            continue;
         }
         for _ in 0..amount {
             let bag_slot = slot(game, item);

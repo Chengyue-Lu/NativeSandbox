@@ -652,9 +652,9 @@ fn reserve_serving_materials(world: &mut NaturalKitchen) {
     assert!(aim(game, *table, false));
     for (item, area) in [
         (Item::Rice, Area::Staging),
-        (Item::Ginger, Area::Seasoning),
-        (Item::SpringOnion, Area::Seasoning),
-        (Item::FineSalt, Area::Seasoning),
+        (Item::Ginger, Area::Staging),
+        (Item::SpringOnion, Area::Staging),
+        (Item::FineSalt, Area::Staging),
         (Item::DinnerPlate, Area::Vessels),
     ] {
         assert!(count(game, item) > 0);
@@ -662,6 +662,71 @@ fn reserve_serving_materials(world: &mut NaturalKitchen) {
             let bag_slot = slot(game, item);
             chef::operation(game, *table, Cook::Put { bag_slot, area }, "");
         }
+    }
+}
+
+fn provide_seasonings(world: &mut NaturalKitchen) {
+    let NaturalKitchen {
+        game,
+        basic,
+        advanced,
+        table,
+        ..
+    } = world;
+    let land = nearby(game, *basic);
+    make_wood_stock(game, &land, 2, 2);
+    assert!(aim(game, *advanced, false));
+    craft(
+        game,
+        CraftingStation::AdvancedTable(*advanced),
+        Item::KitchenSpiceRack,
+    );
+    let connection = kitchen::Connection::scan(game.world(), *table);
+    let rack = connection
+        .pantries
+        .iter()
+        .copied()
+        .chain(std::iter::once(*table))
+        .flat_map(|origin| {
+            [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+                .into_iter()
+                .filter_map(move |d| origin.checked_offset(d))
+        })
+        .find(|&at| {
+            game.world()
+                .block(at)
+                .is_some_and(|state| state == AIR || content::is_plant(state))
+                && at
+                    .checked_offset([0, -1, 0])
+                    .and_then(|floor| game.world().block(floor))
+                    .is_some_and(content::is_solid)
+        })
+        .expect("flat surface beside actual kitchen");
+    super::clear_vegetation(game, rack);
+    place(game, rack, Item::KitchenSpiceRack);
+    assert_eq!(
+        kitchen::Connection::scan(game.world(), *table).spice_position(game.world()),
+        Some(rack)
+    );
+    for item in [Item::Ginger, Item::SpringOnion, Item::FineSalt] {
+        assert!(aim(game, *table, false));
+        let slot = game
+            .survival()
+            .unwrap()
+            .chef_staging_slots(game.world(), *table)
+            .iter()
+            .position(|stack| stack.is_some_and(|stack| stack.item == item))
+            .unwrap();
+        chef::operation(
+            game,
+            *table,
+            Cook::Take {
+                area: Area::Staging,
+                slot,
+            },
+            "",
+        );
+        chef::fill_spice_rack(game, *table, item);
     }
 }
 
@@ -743,6 +808,7 @@ fn reach_hainan() -> (NaturalKitchen, BlockPosition) {
     prepare_salt_and_water(&mut world, &river);
     reserve_serving_materials(&mut world);
     let gate = collect_chicken(&mut world.game, world.basic, &birds);
+    provide_seasonings(&mut world);
     plate_hainan(&mut world, board, &river);
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();

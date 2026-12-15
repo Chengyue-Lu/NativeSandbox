@@ -28,6 +28,7 @@ pub(crate) struct Panel {
     pub book_return: Option<(Recipe, bool, u8)>,
     pub ingredient_scroll: usize,
     pub practice_menu: bool,
+    pub spice_for_recipe: bool,
     pub recipe_page: usize,
     pub tab_scroll: Option<usize>,
     pub area: Area,
@@ -79,6 +80,7 @@ impl Panel {
             book_return: None,
             ingredient_scroll: 0,
             practice_menu: false,
+            spice_for_recipe: false,
             recipe_page: 0,
             tab_scroll: None,
             area: Area::Staging,
@@ -95,6 +97,7 @@ pub(crate) enum Click {
     RecipePage(usize),
     OpenBook,
     PracticeMenu,
+    SpiceFilter,
     Area(Area),
     Prepared,
     Bench,
@@ -296,12 +299,82 @@ fn show_mode(mode: Mode, recipe: Recipe, game: &Game, use_prepared: bool) -> boo
     }
 }
 
-fn stock_areas(staging: usize) -> [(Area, &'static str, usize, f32); 3] {
+fn stock_areas(staging: usize) -> [(Area, &'static str, usize, f32); 2] {
     [
-        (Area::Seasoning, "调味", 8, 151.0),
         (Area::Staging, "厨台抽屉", staging, 249.0),
         (Area::Vessels, "餐具", 5, 538.0),
     ]
+}
+
+fn spice_tile(l: &Layout, slot: usize) -> Rect {
+    l.tile(681.0, 174.0, slot, 5)
+}
+
+fn spice_filter(l: &Layout) -> Rect {
+    l.rect(820.0, 149.0, 49.0, 21.0)
+}
+
+fn spice_applies(definition: kitchen::Definition, stack: Stack) -> bool {
+    definition.needs.iter().any(|need| {
+        need.measure == kitchen::Measure::Seasoning && need.options.contains(&stack.item)
+    })
+}
+
+fn draw_spices(
+    l: &Layout,
+    canvas: &mut Canvas,
+    rack: Option<&engine_core::OutputBin>,
+    room: Option<&kitchen::Room>,
+    definition: kitchen::Definition,
+    filtered: bool,
+) {
+    l.list(canvas, 681.0, 151.0, "调味");
+    let Some(rack) = rack else {
+        l.list(canvas, 681.0, 177.0, "未接调味架");
+        return;
+    };
+    l.button(
+        canvas,
+        spice_filter(l),
+        if filtered { "本菜" } else { "全部" },
+        filtered,
+    );
+    for (slot, entry) in rack.slots().iter().copied().enumerate() {
+        let rect = spice_tile(l, slot);
+        let Some(stack) = entry.filter(|&stack| !filtered || spice_applies(definition, stack))
+        else {
+            l.bevel(canvas, rect, SLOT_FILL, false);
+            continue;
+        };
+        let selected =
+            room.is_some_and(|room| room.chose_seasoning(rack.position, slot, stack.item));
+        l.button(canvas, rect, "", selected);
+        let icon = l.rect(
+            684.0 + (slot % 5) as f32 * 38.0,
+            175.0 + (slot / 5) as f32 * 35.0,
+            23.0,
+            24.0,
+        );
+        canvas.stack(icon, Stack::new(stack.item, 1));
+        if let Some(units) = stack.seasoning_units() {
+            let caption = (u16::from(units) * stack.count).to_string();
+            canvas.text(
+                rect[0] + rect[2] - canvas.text_width(&caption) - 2.0 * l.s,
+                rect[1] + 20.0 * l.s,
+                &caption,
+                if selected { WHITE } else { INK },
+            );
+        }
+        if !filtered && !spice_applies(definition, stack) {
+            canvas.rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                [WORKTOP[0], WORKTOP[1], WORKTOP[2], 0.48],
+            );
+        }
+    }
 }
 
 fn stock_tile(layout: &Layout, area: Area, y: f32, slot: usize) -> Rect {
@@ -712,7 +785,15 @@ pub(crate) fn draw(
             l.stack(&mut canvas, l.bag(i), stack, false);
         }
     }
-    let empty = [None; 8];
+    draw_spices(
+        &l,
+        &mut canvas,
+        player.and_then(|player| player.chef_spice_rack(game.world(), panel.anchor)),
+        room,
+        definition,
+        panel.spice_for_recipe,
+    );
+    let empty = [None; 5];
     for (area, label, count, y) in stock_areas(staging.len()) {
         l.button(
             &mut canvas,
@@ -1111,6 +1192,28 @@ pub(crate) fn click(
     for (i, &(at, _, _)) in sites.iter().skip(start).take(TAB_COUNT).enumerate() {
         if hit(l.tab(i)) {
             return Some(Click::Site(at));
+        }
+    }
+
+    if let Some(rack) = game
+        .survival()
+        .and_then(|player| player.chef_spice_rack(game.world(), panel.anchor))
+    {
+        if hit(spice_filter(&l)) {
+            return Some(Click::SpiceFilter);
+        }
+        let definition = definition_of(panel.recipe, panel.prepared);
+        if !active {
+            for (slot, &stack) in rack.slots().iter().enumerate() {
+                if stack.is_some_and(|stack| spice_applies(definition, stack))
+                    && hit(spice_tile(&l, slot))
+                {
+                    return Some(Click::Action(Action::ChooseSeasoning {
+                        rack: rack.position,
+                        slot,
+                    }));
+                }
+            }
         }
     }
 

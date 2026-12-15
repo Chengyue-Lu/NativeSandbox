@@ -5429,6 +5429,7 @@ impl ApplicationHandler for App {
                         panel.planning_challenge = false;
                     }
                     Some(Click::Area(area)) => panel.area = area,
+                    Some(Click::SpiceFilter) => panel.spice_for_recipe = !panel.spice_for_recipe,
                     Some(Click::Search) => self.chef_search = true,
                     Some(Click::Portions(delta)) => {
                         panel.portions = panel.portions.saturating_add_signed(delta).clamp(1, 16);

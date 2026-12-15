@@ -210,6 +210,14 @@ impl Connection {
         [drawer, cabinet]
     }
 
+    pub fn spice_position(&self, world: &World<DenseSection>) -> Option<BlockPosition> {
+        self.owner()?;
+        self.racks
+            .iter()
+            .copied()
+            .find(|&at| Fixture::at(world, at) == Some(Fixture::SpiceRack))
+    }
+
     pub fn conflicted(&self) -> bool {
         self.centers.len() > 1
     }

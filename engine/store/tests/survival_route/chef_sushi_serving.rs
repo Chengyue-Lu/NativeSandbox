@@ -378,6 +378,10 @@ pub(super) fn complete_sushi(
         (Item::FineSalt, Area::Seasoning),
         (Item::DinnerPlate, Area::Vessels),
     ] {
+        if area == Area::Seasoning {
+            chef::fill_spice_rack(game, *table, item);
+            continue;
+        }
         let bag_slot = slot(game, item);
         chef::operation(game, *table, Cook::Put { bag_slot, area }, "");
     }

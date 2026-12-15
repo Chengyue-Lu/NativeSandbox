@@ -489,9 +489,16 @@ fn provision_while_brewing(
     produce: &[(BlockPosition, BlockState)],
 ) {
     let player = game.survival().unwrap();
-    if player.food() > 10.0
-        || player.hydration() <= 9
-        || [
+    let food_needed = if player.health() < 12.0 { 19.0 } else { 10.0 };
+    if player.hydration() <= 9 {
+        keep_alive(game, river);
+        return;
+    }
+    if player.food() > food_needed {
+        return;
+    }
+    if player.food() <= 10.0
+        && [
             Item::CompressedBiscuit,
             Item::RoastedFish,
             Item::RoastedMeat,
@@ -503,6 +510,10 @@ fn provision_while_brewing(
         keep_alive(game, river);
         return;
     }
+    forage_provisions(game, produce);
+}
+
+fn forage_provisions(game: &mut Game, produce: &[(BlockPosition, BlockState)]) {
     let pose = game.player();
     let crops = [
         CropKind::Potato,
@@ -727,6 +738,7 @@ fn brew_vinegar(
             Item::StoneHammer,
             Item::RottenFood,
             Item::TreeCutting,
+            Item::Seeds,
         ],
     );
     get_material(game, river, |s| s == content::CLAY, Item::Clay, 1);

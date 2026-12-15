@@ -4398,6 +4398,14 @@ impl Survival {
             .collect()
     }
 
+    pub fn chef_spice_rack(
+        &self,
+        world: &World<DenseSection>,
+        anchor: BlockPosition,
+    ) -> Option<&OutputBin> {
+        self.output_bin(crate::kitchen::Connection::scan(world, anchor).spice_position(world)?)
+    }
+
     pub fn chef_room(&self, at: BlockPosition) -> Option<&crate::kitchen::Room> {
         self.chef.room(at)
     }
