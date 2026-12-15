@@ -128,6 +128,9 @@ pub struct DishRecord {
     pub eaten: u32,
     pub first_perfect: bool,
     pub best_ms: Option<u32>,
+    /// Fastest *perfect* result. A quicker silver run must not unlock or speed up production.
+    #[serde(default)]
+    pub best_perfect_ms: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -163,6 +166,15 @@ impl Progress {
             .iter()
             .find_map(|&(kind, state)| (recipe == kind).then_some(state))
             .unwrap_or_default()
+    }
+
+    /// Only personal perfect results from the full route qualify. One order
+    /// fixes its duration at dispatch. The next order reads the current record.
+    pub fn automation_ms(&self, recipe: Recipe) -> Option<u64> {
+        const TIME_PERCENT: u64 = 125;
+        recipe.definition().perfect_ms?;
+        let personal = self.dish(recipe).best_perfect_ms.filter(|&ms| ms != 0)?;
+        Some((u64::from(personal) * TIME_PERCENT).div_ceil(100_000) * 1_000)
     }
 
     pub fn made_product_line(&self, item: Item) -> bool {
@@ -208,8 +220,15 @@ impl Progress {
     fn record_served(&mut self, recipe: Recipe, mode: Mode, quality: Quality, time_ms: u32) {
         self.update(recipe, |entry| {
             entry.cooked = entry.cooked.saturating_add(1);
-            entry.first_perfect |= quality == Quality::Perfect;
             if mode == Mode::Challenge {
+                if quality == Quality::Perfect && time_ms != 0 {
+                    entry.first_perfect = true;
+                    entry.best_perfect_ms = Some(
+                        entry
+                            .best_perfect_ms
+                            .map_or(time_ms, |old| old.min(time_ms)),
+                    );
+                }
                 entry.best_ms = Some(entry.best_ms.map_or(time_ms, |prior| prior.min(time_ms)));
             }
         });
@@ -833,9 +852,18 @@ impl Room {
         {
             return Err("请先完成菜谱所需技法练习");
         }
-        if mode == Mode::Replica && progress.dish(recipe).cooked == 0 {
-            return Err("先亲自做成一份再复刻");
-        }
+        let duration = if mode == Mode::Replica {
+            if use_prepared {
+                return Err("自动制作需按现做食谱备料");
+            }
+            Some(
+                progress
+                    .automation_ms(recipe)
+                    .ok_or("自动制作需要本人该菜的完美成绩")?,
+            )
+        } else {
+            None
+        };
         if recipe.definition().perfect_ms.is_some()
             && mode == Mode::Daily
             && progress.dish(recipe).cooked == 0
@@ -987,6 +1015,7 @@ impl Room {
             now,
             imperfect,
             fresh_vinegar,
+            duration,
         )?;
         for lane in definition.lanes {
             if matches!(
@@ -1720,5 +1749,29 @@ impl Service {
                             .flat_map(|order| order.tray.iter().copied()),
                     )
             }))
+    }
+}
+
+#[cfg(test)]
+mod personal_times {
+    use super::*;
+    #[test]
+    fn faster_good_run_never_sets_the_automatic_clock() {
+        let mut p = Progress::default();
+        let recipe = Recipe::Burger;
+        p.record_served(recipe, Mode::Trial, Quality::Good, 1);
+        p.record_served(recipe, Mode::Challenge, Quality::Good, 40_000);
+        assert_eq!(p.automation_ms(recipe), None);
+        p.record_served(recipe, Mode::Challenge, Quality::Perfect, 48_000);
+        p.record_served(recipe, Mode::Challenge, Quality::Good, 39_000);
+        assert_eq!(p.dish(recipe).best_ms, Some(39_000));
+        assert_eq!(p.automation_ms(recipe), Some(60_000));
+        p.record_served(recipe, Mode::Challenge, Quality::Perfect, 44_001);
+        assert_eq!(p.automation_ms(recipe), Some(56_000));
+        p.record_served(recipe, Mode::Challenge, Quality::Perfect, 44_000);
+        p.record_served(recipe, Mode::Replica, Quality::Good, 0);
+        assert_eq!(p.automation_ms(recipe), Some(55_000));
+        assert_eq!(p.automation_ms(Recipe::SushiPlatter), None);
+        assert_eq!(Progress::default().automation_ms(recipe), None);
     }
 }

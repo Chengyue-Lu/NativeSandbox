@@ -286,7 +286,7 @@ fn label_mode(mode: Mode) -> &'static str {
         Mode::Daily => "日常制作",
         Mode::Trial => "试制",
         Mode::Challenge => "完美挑战",
-        Mode::Replica => "复刻",
+        Mode::Replica => "自动制作",
     }
 }
 
@@ -297,10 +297,12 @@ fn show_mode(mode: Mode, recipe: Recipe, game: &Game, use_prepared: bool) -> boo
         Mode::Daily => true,
         Mode::Trial => recipe.definition().perfect_ms.is_some(),
         Mode::Challenge => !use_prepared && recipe.definition().perfect_ms.is_some(),
-        Mode::Replica => game.survival().is_some_and(|player| {
-            player.chef_progress().dish(recipe).cooked > 0
-                && recipe.replication_ms(use_prepared).is_some()
-        }),
+        Mode::Replica => {
+            !use_prepared
+                && game
+                    .survival()
+                    .is_some_and(|player| player.chef_progress().automation_ms(recipe).is_some())
+        }
     }
 }
 
@@ -698,7 +700,7 @@ pub(crate) fn draw(
             219.0,
             &format!(
                 "{}　剩余 {:.1} 秒",
-                if working { "复刻中" } else { "复刻暂停" },
+                if working { "代工中" } else { "代工暂停" },
                 remaining as f64 / 1000.0
             ),
         );
@@ -740,12 +742,15 @@ pub(crate) fn draw(
             );
         }
         if show_mode(Mode::Replica, recipe, game, prepared) {
-            let per_serving = recipe.replication_ms(prepared).unwrap_or_default() / 1000;
+            let per_serving = player
+                .and_then(|p| p.chef_progress().automation_ms(recipe))
+                .unwrap_or_default()
+                / 1000;
             l.list(
                 &mut canvas,
                 311.0,
                 322.0,
-                &format!("复刻每份 {per_serving} 秒"),
+                &format!("代工每份 {per_serving} 秒"),
             );
         }
     }

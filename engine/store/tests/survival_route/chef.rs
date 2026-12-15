@@ -998,10 +998,18 @@ fn staging_uses_the_physically_connected_drawer_and_only_one_cabinet() {
 }
 
 #[test]
-fn replication_requires_service_and_keeps_its_clock_and_queue_across_reopen() {
+fn replication_requires_personal_perfect_and_keeps_its_clock_and_queue_across_reopen() {
     let mut game = camp();
     let (table, board) = kitchen(&mut game);
-    let recipe = Recipe::MeatWrap;
+    let recipe = Recipe::SushiPlatter;
+    let supply_sushi = |game: &mut Game| {
+        give(game, Item::CookedRice, 1);
+        give(game, Item::BoiledEgg, 1);
+        give(game, Item::LightRiceVinegar, 1);
+        supply_order(game, table, recipe);
+    };
+    train(&mut game, table, kitchen::Technique::Cutting);
+    train(&mut game, table, kitchen::Technique::Assembly);
     let begin = |portions| Cook::BeginBatch {
         recipe,
         mode: Mode::Replica,
@@ -1019,17 +1027,23 @@ fn replication_requires_service_and_keeps_its_clock_and_queue_across_reopen() {
     let credit = |game: &Game| game.survival().unwrap().chef_progress().dish(recipe);
     let serving = |game: &Game| game.survival().unwrap().chef_room(table).unwrap().served();
 
-    give(&mut game, Item::MeatWrap, 1);
-    supply_order(&mut game, table, recipe);
-    operation(&mut game, table, begin(2), "先亲自做成一份再复刻");
-    cook_order(&mut game, table, recipe, Mode::Daily, [0; 4]);
+    give(&mut game, Item::SushiPlatter, 1);
+    supply_sushi(&mut game);
+    operation(&mut game, table, begin(2), "自动制作需要本人该菜的完美成绩");
+    cook_order(&mut game, table, recipe, Mode::Trial, [0, 20, 80, 0]);
     operation(&mut game, table, Cook::Collect, "");
-    assert_eq!(credit(&game).cooked, 1);
+    operation(&mut game, table, begin(2), "自动制作需要本人该菜的完美成绩");
+    supply_sushi(&mut game);
+    cook_order(&mut game, table, recipe, Mode::Challenge, [0, 20, 80, 0]);
+    operation(&mut game, table, Cook::Collect, "");
+    assert_eq!(credit(&game).cooked, 2);
 
-    supply_order(&mut game, table, recipe);
+    supply_sushi(&mut game);
     operation(&mut game, table, begin(2), "开始料理");
     let (start, _) = remaining(&game).unwrap();
-    assert!((21_950..=22_000).contains(&start));
+    let perfect = credit(&game).best_perfect_ms.unwrap();
+    let standard = (u64::from(perfect) * 125).div_ceil(100_000) * 1_000;
+    assert!((standard - 50..=standard).contains(&start));
     advance(&mut game, 80);
     let (progressed, working) = remaining(&game).unwrap();
     assert_eq!(start - progressed, 4_000);
@@ -1069,9 +1083,9 @@ fn replication_requires_service_and_keeps_its_clock_and_queue_across_reopen() {
         serving(&game).unwrap().kitchen_quality(),
         Some(Quality::Good)
     );
-    assert_eq!(credit(&game).cooked, 2);
+    assert_eq!(credit(&game).cooked, 3);
     advance(&mut game, 500);
-    assert_eq!(credit(&game).cooked, 2);
+    assert_eq!(credit(&game).cooked, 3);
 
     aim_down(&mut game, table);
     operation(
@@ -1086,16 +1100,16 @@ fn replication_requires_service_and_keeps_its_clock_and_queue_across_reopen() {
         Cook::ResumeBatch,
         "暂存栏缺少需要的可用食材",
     );
-    supply_order(&mut game, table, recipe);
+    supply_sushi(&mut game);
     operation(&mut game, table, Cook::ResumeBatch, "开始下一份");
-    advance(&mut game, 440);
+    advance(&mut game, standard.div_ceil(50) as u16);
     assert_eq!(
         serving(&game).unwrap().kitchen_quality(),
         Some(Quality::Good)
     );
-    assert_eq!(credit(&game).cooked, 3);
-    assert!(!credit(&game).first_perfect);
-    assert!(credit(&game).best_ms.is_none());
+    assert_eq!(credit(&game).cooked, 4);
+    assert!(credit(&game).first_perfect);
+    assert_eq!(credit(&game).best_perfect_ms, Some(perfect));
 }
 
 #[test]
@@ -1878,4 +1892,25 @@ fn prepare_representative_inputs(
     operation(game, table, Cook::Collect, "");
     make_patty(game, rolling, board);
     bake_chef_bread(game, table, oven);
+}
+
+#[test]
+fn ordinary_food_never_unlocks_whole_dish_automation() {
+    let mut game = camp();
+    let (at, _) = kitchen(&mut game);
+    let recipe = Recipe::MeatWrap;
+    supply_order(&mut game, at, recipe);
+    cook_order(&mut game, at, recipe, Mode::Daily, [0; 4]);
+    operation(&mut game, at, Cook::Collect, "");
+    operation(
+        &mut game,
+        at,
+        Cook::Begin {
+            recipe,
+            mode: Mode::Replica,
+            use_prepared: false,
+            sub_tick_ms: 0,
+        },
+        "自动制作需要本人该菜的完美成绩",
+    );
 }

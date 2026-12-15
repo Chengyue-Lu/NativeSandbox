@@ -155,6 +155,7 @@ impl Run {
         now: u64,
         imperfect_ingredients: bool,
         fresh_vinegar: bool,
+        automatic_ms: Option<u64>,
     ) -> Result<Self, &'static str> {
         if connection.owner() != Some(owner) {
             return Err("这片台面连接了两座厨台");
@@ -208,7 +209,7 @@ impl Run {
             replication: if mode == Mode::Replica {
                 Some(Replication {
                     last_ms: now,
-                    remaining_ms: recipe.replication_ms(routine).ok_or("没有这套复刻工时")?,
+                    remaining_ms: automatic_ms.ok_or("缺少本人的完美成绩")?,
                 })
             } else {
                 None
@@ -437,7 +438,7 @@ impl Run {
         now: u64,
     ) -> Result<RunResult, &'static str> {
         if self.replication.is_some() {
-            return Err("复刻按标准工时自动推进");
+            return Err("代工中，无需手动操作");
         }
         if self.expired(now) {
             return Ok(RunResult::Failed);
@@ -602,6 +603,7 @@ mod tests {
             0,
             false,
             true,
+            None,
         )
         .unwrap()
     }

@@ -314,36 +314,6 @@ impl Recipe {
         Self::Burger,
     ];
 
-    /// Standard single-serving replication time, in milliseconds, from the chapter timing table.
-    pub const fn replication_ms(self, use_prepared: bool) -> Option<u64> {
-        if use_prepared {
-            return match self {
-                Self::HainanChickenRice => Some(27_000),
-                _ => None,
-            };
-        }
-        Some(
-            1_000
-                * match self {
-                    Self::GrainBeanBowl => 28,
-                    Self::MeatWrap => 22,
-                    Self::Potstickers => 47,
-                    Self::WhiteCutChicken => 40,
-                    Self::BeefPotatoStew => 30,
-                    Self::FreshFishPorridge => 28,
-                    Self::MashedPotatoes => 5,
-                    Self::SeasonalFruitPlate => 15,
-                    Self::CucumberSalad => 13,
-                    Self::BoiledEgg => 12,
-                    Self::SteamedEgg => 20,
-                    Self::MushroomSoup => 17,
-                    Self::HainanChickenRice => 42,
-                    Self::SushiPlatter => 41,
-                    Self::Burger => 48,
-                },
-        )
-    }
-
     pub fn for_product(product: Item) -> Option<Self> {
         Self::ALL
             .iter()
