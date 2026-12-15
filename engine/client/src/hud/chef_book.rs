@@ -12,7 +12,14 @@ const HIGHLIGHT: [f32; 4] = [0.989, 0.954, 0.827, 1.0];
 fn fill(c: &mut Canvas, [x, y, w, h]: Rect, color: [f32; 4]) {
     c.rect(x, y, w, h, color);
 }
-fn caption(c: &mut Canvas, r: Rect, value: &str, ink: [f32; 4], weight: f32, right: bool) {
+pub(super) fn caption(
+    c: &mut Canvas,
+    r: Rect,
+    value: &str,
+    ink: [f32; 4],
+    weight: f32,
+    right: bool,
+) {
     let normal = c.scale;
     c.scale *= weight;
     let fitted = c.fit_catalog_text(value, r[2]);
@@ -29,7 +36,7 @@ fn caption(c: &mut Canvas, r: Rect, value: &str, ink: [f32; 4], weight: f32, rig
     );
     c.scale = normal;
 }
-fn icon(c: &mut Canvas, r: Rect, item: Item) {
+pub(super) fn icon(c: &mut Canvas, r: Rect, item: Item) {
     c.stack_with_size(r, Stack::new(item, 1), ItemIconSize::GuiSlot, None);
 }
 fn unit(need: &Need) -> &'static str {
@@ -110,7 +117,7 @@ fn ingredients(l: &Layout, c: &mut Canvas, panel: Panel, def: Definition, book: 
     }
 }
 
-fn site_name(site: Worksite) -> &'static str {
+pub(super) fn site_name(site: Worksite) -> &'static str {
     match site {
         Worksite::Board => "切配板",
         Worksite::Table => "厨台",

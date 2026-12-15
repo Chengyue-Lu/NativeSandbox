@@ -14,6 +14,8 @@ use crate::bindings::{Bindings, Control};
 
 #[path = "chef_book.rs"]
 mod book;
+#[path = "chef_station.rs"]
+mod station;
 #[path = "chef_timeline.rs"]
 mod timeline;
 use book::{draw_book, draw_recipe_leaf};
@@ -660,31 +662,84 @@ pub(crate) fn draw(
             186.0,
             &format!("独立练习　{}", technique.label()),
         );
-        draw_action(&l, &mut canvas, prompt, game.tick(), controls);
-    } else if let Some(board) = room.and_then(|room| room.board(selected.0)) {
+        station::action(
+            &l,
+            &mut canvas,
+            prompt,
+            controls,
+            panel.press,
+            game.tick(),
+            None,
+        );
+    } else if let Some(board) = room
+        .filter(|room| room.replication().is_none())
+        .and_then(|room| room.board(selected.0))
+    {
         draw_cut_board(&l, &mut canvas, board, controls, game.tick());
     } else if let Some(heat) = room
         .filter(|room| room.replication().is_none())
         .and_then(|room| room.heat(selected.0))
     {
-        draw_heat_station(
+        let prompt = room.and_then(|r| r.prompt(heat.lane));
+        draw_heat_station(&l, &mut canvas, &heat, prompt);
+        if !heat.waiting_for_load
+            && let (Some(r), Some(prompt)) = (room, prompt)
+        {
+            let length = r
+                .lane_progress(heat.lane)
+                .and_then(|(n, _)| definition.lanes[heat.lane].steps.get(n as usize)?.at_ms);
+            station::action(
+                &l,
+                &mut canvas,
+                prompt,
+                controls,
+                panel.press,
+                game.tick(),
+                length,
+            );
+            station::upcoming(
+                &l,
+                &mut canvas,
+                r,
+                definition,
+                heat.lane,
+                game.tick() * 50,
+                controls,
+            );
+            if let Some(halves) = r.sauce_halves()
+                && definition.lanes[heat.lane]
+                    .steps
+                    .iter()
+                    .any(|v| v.beat == Beat::Brush)
+            {
+                l.list(
+                    &mut canvas,
+                    313.,
+                    230.,
+                    &format!("酱料  {:.1} 份", halves as f32 / 2.),
+                );
+            }
+        }
+    } else if let Some((lane, _, prompt)) = current(panel, game) {
+        let status = room.and_then(|r| r.lane_progress(lane)).unwrap_or_default();
+        l.list(
+            &mut canvas,
+            313.,
+            190.,
+            &format!(
+                "{}    {}/{}",
+                definition.lanes[lane].title, status.0, status.1
+            ),
+        );
+        station::action(
             &l,
             &mut canvas,
-            &heat,
-            room.and_then(|room| room.prompt(heat.lane)),
-            game.tick(),
+            prompt,
             controls,
+            panel.press,
+            game.tick(),
+            None,
         );
-        if let Some(halves) = room.and_then(kitchen::Room::sauce_halves) {
-            l.list(
-                &mut canvas,
-                311.0,
-                369.0,
-                &format!("刷酱余量 {:.1} 份", halves as f32 / 2.0),
-            );
-        }
-    } else if let Some((_, _, prompt)) = current(panel, game) {
-        draw_action(&l, &mut canvas, prompt, game.tick(), controls);
         if let Some(halves) = room.and_then(kitchen::Room::sauce_halves) {
             l.list(
                 &mut canvas,
@@ -720,39 +775,19 @@ pub(crate) fn draw(
         }
     } else if active {
         l.list(&mut canvas, 311.0, 208.0, "当前工位等待交接或已经完成");
-    } else {
-        for (i, lane) in definition
-            .lanes
-            .iter()
-            .filter(|lane| lane.site.item() == selected.1)
-            .take(3)
-            .enumerate()
-        {
-            let beats = lane
-                .steps
-                .iter()
-                .take(4)
-                .map(|step| step.beat.label())
-                .collect::<Vec<_>>();
-            l.list(
-                &mut canvas,
-                311.0,
-                199.0 + i as f32 * 30.0,
-                &beats.join("　→　"),
-            );
-        }
-        if show_mode(Mode::Replica, recipe, game, prepared) {
-            let per_serving = player
-                .and_then(|p| p.chef_progress().automation_ms(recipe))
-                .unwrap_or_default()
-                / 1000;
-            l.list(
-                &mut canvas,
-                311.0,
-                322.0,
-                &format!("代工每份 {per_serving} 秒"),
-            );
-        }
+    } else if room.is_none_or(|r| r.served().is_none()) {
+        station::idle(&l, &mut canvas, game, panel, recipe, definition, selected.1);
+    } else if let Some(food) = room.and_then(kitchen::Room::served) {
+        book::icon(&mut canvas, l.rect(441., 205., 64., 64.), food.item);
+        let caption = name(food.item);
+        book::caption(
+            &mut canvas,
+            l.rect(316., 279., 290., 28.),
+            &format!("出餐    {caption}"),
+            INK,
+            1.27,
+            false,
+        );
     }
 
     if !active
@@ -784,8 +819,9 @@ pub(crate) fn draw(
                 Some(result),
                 true,
             );
-            let quality = result
-                .kitchen_quality()
+            let quality = Recipe::for_product(result.item)
+                .filter(|r| r.definition().perfect_ms.is_some())
+                .and_then(|_| result.kitchen_quality())
                 .map_or("", |quality| quality.label());
             l.button(
                 &mut canvas,
@@ -910,7 +946,7 @@ fn draw_cut_board(
         };
         l.list(canvas, 366.0, 208.0, &hint);
         if board.style == board.expected && board.style.is_some() {
-            draw_action(
+            station::action(
                 l,
                 canvas,
                 kitchen::Prompt {
@@ -918,8 +954,10 @@ fn draw_cut_board(
                     due_ms: None,
                     needs_other_lane: false,
                 },
-                tick,
                 controls,
+                None,
+                tick,
+                None,
             );
         }
     } else if let Some(available) = board.available {
@@ -947,8 +985,6 @@ fn draw_heat_station(
     canvas: &mut Canvas,
     heat: &HeatView,
     prompt: Option<kitchen::Prompt>,
-    tick: u64,
-    controls: Bindings,
 ) {
     let setting = match heat.heat {
         Some(Beat::HeatLow) => "小火",
@@ -977,72 +1013,12 @@ fn draw_heat_station(
         } else {
             l.button(canvas, heat_button(l), "放入本工序用料", true);
         }
-    } else if let Some(prompt) = prompt {
+    } else if prompt.is_some() {
         for (i, stack) in heat.active.iter().copied().take(8).enumerate() {
             l.stack(canvas, l.tile(313.0, 181.0, i, 8), Some(stack), false);
         }
-        draw_action(l, canvas, prompt, tick, controls);
     } else {
         l.list(canvas, 314.0, 192.0, "本单热加工已完成");
-    }
-}
-
-fn draw_action(
-    layout: &Layout,
-    canvas: &mut Canvas,
-    prompt: kitchen::Prompt,
-    tick: u64,
-    controls: Bindings,
-) {
-    let key = match prompt.beat {
-        Beat::Turn => Some(Control::ChefTurn),
-        Beat::Brush => Some(Control::ChefBrush),
-        _ => None,
-    };
-    let hint = key.map_or_else(
-        || prompt.beat.label().to_string(),
-        |key| format!("{}  {}", controls.caption(key), prompt.beat.label()),
-    );
-    let action = layout.gesture();
-    layout.button(canvas, action, &hint, !prompt.needs_other_lane);
-    let [x, y, w, h] = action;
-    match prompt.beat {
-        Beat::Cut => canvas.rect(
-            x + 0.12 * w,
-            y + 0.5 * h,
-            0.76 * w,
-            layout.s * 2.0,
-            SELECTED,
-        ),
-        Beat::Arrange => {
-            for zone in [0.2, 0.5, 0.8] {
-                canvas.soft_rect(
-                    [x + (zone - 0.06) * w, y + 0.40 * h, 0.12 * w, 0.26 * h],
-                    layout.s * 3.0,
-                    SLOT_SELECTED,
-                );
-            }
-        }
-        _ => {}
-    }
-    if let Some(due) = prompt.due_ms {
-        let now = tick.saturating_mul(50);
-        let until = due.saturating_sub(now);
-        layout.list(
-            canvas,
-            311.0,
-            330.0,
-            &format!("剩余 {:.1} 秒", until as f32 / 1000.0),
-        );
-        let [x, y, w, h] = layout.rect(432.0, 333.0, 191.0, 4.0);
-        canvas.rect(x, y, w, h, SLOT_DARK);
-        canvas.rect(
-            x,
-            y,
-            w * (1.0 - (until as f32 / 8_000.0).min(1.0)),
-            h,
-            SELECTED,
-        );
     }
 }
 
@@ -1282,6 +1258,9 @@ pub(crate) fn click(
     if challenge && panel.planning_challenge {
         return None;
     }
+    if room.and_then(kitchen::Room::replication).is_some() {
+        return None;
+    }
     let at = panel.part.unwrap_or(panel.anchor);
     if let Some(board) = room.and_then(|room| room.board(at)) {
         let lane = board.lane;
@@ -1316,7 +1295,14 @@ pub(crate) fn click(
             }),
         );
     }
-    let action = l.gesture();
+    let beat = room
+        .and_then(kitchen::Room::lesson)
+        .map(|(_, p)| p.beat)
+        .or_else(|| current(panel, game).map(|(_, _, p)| p.beat))?;
+    let action = match beat {
+        Beat::Cut | Beat::Press | Beat::Arrange => l.gesture(),
+        _ => station::key_area(&l),
+    };
 
     let (when, start) = panel.press?;
     if !inside(action, start) || !inside(action, point) {

@@ -197,23 +197,30 @@ impl Timeline {
                     SLOT_DARK
                 },
             );
-            let start = segment.lane.steps[segment.start].beat.label();
-            let end = segment.lane.steps[segment.end].beat.label();
-            l.list(
+            let label = if segment.start == 0 {
+                segment.lane.title
+            } else {
+                segment.lane.steps[segment.start].beat.label()
+            };
+            super::book::caption(
                 canvas,
-                309.0,
-                y,
-                &format!("{}　{start}", segment.lane_no + 1),
+                l.rect(309., y, 112., 15.),
+                label,
+                super::INK,
+                0.94,
+                false,
             );
-            l.list(
+            super::book::caption(
                 canvas,
-                309.0,
-                y + 13.0,
-                if segment.end_ms != 0 {
-                    end
-                } else {
-                    super::name(segment.lane.site.item())
-                },
+                l.rect(309., y + 15., 112., 14.),
+                &format!(
+                    "{:.1} – {:.1} 秒",
+                    starts as f32 / 1000.,
+                    (starts + length) as f32 / 1000.
+                ),
+                super::INK,
+                0.87,
+                false,
             );
             for step in segment.lane.steps[segment.start..=segment.end]
                 .iter()
