@@ -31,11 +31,12 @@ pub(crate) enum Control {
     Perspective,
     ChefTurn,
     ChefBrush,
+    ChefCut,
 }
 
 impl Control {
     pub const COUNT: usize = Self::TABLE.len();
-    const TABLE: [(Self, Button, &'static str); 22] = {
+    const TABLE: [(Self, Button, &'static str); 23] = {
         use Button::{Key, Mouse};
         use Control::*;
         use KeyCode::*;
@@ -62,6 +63,7 @@ impl Control {
             (Perspective, Key(F11), "切换视角"),
             (ChefTurn, Key(KeyZ), "厨具翻面"),
             (ChefBrush, Key(KeyX), "料理刷酱"),
+            (ChefCut, Key(KeyC), "切配落刀"),
         ]
     };
 
@@ -113,6 +115,7 @@ impl Button {
         match self {
             Self::Mouse(_) => control.is_world_button(),
             Self::Key(KeyCode::ShiftLeft | KeyCode::ControlLeft) => control.is_movement(),
+            Self::Key(KeyCode::KeyC) => control == Control::ChefCut,
             Self::Key(KeyCode::KeyB) => control == Control::Backpack,
             Self::Key(KeyCode::Delete) => control == Control::DiscardWater,
             Self::Key(key) => {
@@ -286,7 +289,7 @@ impl Group {
                 SwapHands,
             ],
             Self::Panels => &[Map, Handbook, Obtain, Uses, Climate, Perspective],
-            Self::Kitchen => &[ChefTurn, ChefBrush],
+            Self::Kitchen => &[ChefTurn, ChefBrush, ChefCut],
         }
     }
 

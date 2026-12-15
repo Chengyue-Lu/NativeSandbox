@@ -268,6 +268,12 @@ fn spice_selection_uses_the_physical_slot_and_does_not_spend_until_start() {
 }
 
 fn prepare_cut(game: &mut Game, table: BlockPosition, board: BlockPosition, lane: usize) {
+    operation(
+        game,
+        table,
+        Cook::LoadCut { at: board, lane },
+        "食材已放到切配板",
+    );
     let style = game
         .survival()
         .unwrap()
@@ -280,12 +286,6 @@ fn prepare_cut(game: &mut Game, table: BlockPosition, board: BlockPosition, lane
     operation(
         game,
         table,
-        Cook::LoadCut { at: board, lane },
-        "食材已放到切配板",
-    );
-    operation(
-        game,
-        table,
         Cook::SelectCut {
             at: board,
             lane,
@@ -293,6 +293,50 @@ fn prepare_cut(game: &mut Game, table: BlockPosition, board: BlockPosition, lane
         },
         style.label(),
     );
+    operation(
+        game,
+        table,
+        Cook::StartCut {
+            at: board,
+            lane,
+            assisted: false,
+        },
+        "切配开始",
+    );
+}
+fn strike_cut(game: &mut Game, at: BlockPosition, board: BlockPosition, lane: usize) {
+    loop {
+        let view = game
+            .survival()
+            .unwrap()
+            .chef_room(at)
+            .unwrap()
+            .board(board)
+            .unwrap();
+        if view.ready {
+            break;
+        }
+        let rhythm = view.rhythm.unwrap();
+        let time = rhythm.next_ms().unwrap_or(rhythm.finish_ms());
+        let wait = (time / 50).saturating_sub(game.tick());
+        advance(game, wait as u16);
+        if rhythm.next_ms().is_some() {
+            operation(
+                game,
+                at,
+                Cook::Operate {
+                    lane,
+                    at: board,
+                    beat: Beat::Cut,
+                    gesture: Gesture::Key,
+                    sub_tick_ms: 0,
+                },
+                "落刀",
+            );
+        } else {
+            advance(game, 1);
+        }
+    }
 }
 
 #[test]
@@ -328,21 +372,7 @@ fn a_connected_kitchen_resumes_the_same_meat_wrap_and_records_actual_service() {
             .unwrap();
     }
     prepare_cut(&mut game, at, board, 0);
-    operation(
-        &mut game,
-        at,
-        Cook::Operate {
-            lane: 0,
-            at: board,
-            beat: Beat::Cut,
-            gesture: Gesture::Stroke {
-                from: [30, 510],
-                to: [960, 500],
-            },
-            sub_tick_ms: 0,
-        },
-        "完成一步",
-    );
+    strike_cut(&mut game, at, board, 0);
     assert_eq!(
         game.survival()
             .unwrap()
@@ -384,21 +414,7 @@ fn a_connected_kitchen_resumes_the_same_meat_wrap_and_records_actual_service() {
             .item,
         Item::Cabbage
     );
-    operation(
-        &mut game,
-        at,
-        Cook::Operate {
-            lane: 0,
-            at: board,
-            beat: Beat::Cut,
-            gesture: Gesture::Stroke {
-                from: [25, 500],
-                to: [970, 500],
-            },
-            sub_tick_ms: 0,
-        },
-        "完成一步",
-    );
+    strike_cut(&mut game, at, board, 0);
     operation(
         &mut game,
         at,
@@ -484,17 +500,9 @@ pub(super) fn train(game: &mut Game, at: BlockPosition, technique: kitchen::Tech
     let start = game.tick();
     operation(game, at, Cook::BeginPractice(technique), "已开始独立练习");
     let actions: Vec<(u64, Beat, Gesture)> = match technique {
-        Cutting => (0..4)
-            .map(|i| {
-                (
-                    18 + i * 30,
-                    Beat::Cut,
-                    Gesture::Stroke {
-                        from: [10, 500],
-                        to: [980, 500],
-                    },
-                )
-            })
+        Cutting => [26, 50, 86, 110]
+            .into_iter()
+            .map(|i| (i, Beat::Cut, Gesture::Key))
             .collect(),
         Assembly => vec![
             (
@@ -669,7 +677,7 @@ pub(super) fn cook_order(
     let now = game.survival().unwrap().chef_room(at).unwrap();
     let lanes: Vec<_> = now.stations().map(|(i, pos, _)| (i, pos)).collect();
     let mut ordinal = [0u8; 4];
-    for _ in 0..40 {
+    for _ in 0..80 {
         let Some(room) = game.survival().unwrap().chef_room(at) else {
             panic!("cook room disappeared");
         };
@@ -685,7 +693,12 @@ pub(super) fn cook_order(
                 }
                 let start = start_after[i];
                 let earliest = (opened_at + start).max(game.tick());
-                let when = prompt.due_ms.map_or(earliest, |a| (a / 50).max(earliest));
+                let due = room
+                    .board(pos)
+                    .and_then(|v| v.rhythm)
+                    .map(|clock| clock.next_ms().unwrap_or(clock.finish_ms()))
+                    .or(prompt.due_ms);
+                let when = due.map_or(earliest, |a| (a / 50).max(earliest));
                 Some((i, pos, prompt, when))
             })
             .min_by_key(|(_, _, _, when)| *when)
@@ -693,7 +706,45 @@ pub(super) fn cook_order(
         let ticks = target.saturating_sub(game.tick());
         advance(game, ticks as u16);
         if prompt.beat == Beat::Cut {
-            prepare_cut(game, at, pos, i);
+            let v = game
+                .survival()
+                .unwrap()
+                .chef_room(at)
+                .unwrap()
+                .board(pos)
+                .unwrap();
+            if let Some(clock) = v.rhythm {
+                if clock.next_ms().is_some() {
+                    operation(
+                        game,
+                        at,
+                        Cook::Operate {
+                            lane: i,
+                            at: pos,
+                            beat: Beat::Cut,
+                            gesture: Gesture::Key,
+                            sub_tick_ms: 0,
+                        },
+                        "落刀",
+                    );
+                } else {
+                    advance(game, 1);
+                }
+            } else if !v.ready {
+                prepare_cut(game, at, pos, i);
+            }
+            if game
+                .survival()
+                .unwrap()
+                .chef_room(at)
+                .unwrap()
+                .board(pos)
+                .unwrap()
+                .ready
+            {
+                operation(game, at, Cook::TakeCut { at: pos, lane: i }, "已收起切配件");
+            }
+            continue;
         }
         if game
             .survival()
@@ -711,10 +762,7 @@ pub(super) fn cook_order(
             );
         }
         let gesture = match prompt.beat {
-            Beat::Cut => Gesture::Stroke {
-                from: [12, 504],
-                to: [960, 495],
-            },
+            Beat::Cut => Gesture::Key,
             Beat::Press => Gesture::Press { held_ms: 1250 },
             Beat::Arrange => {
                 let zone = ordinal[i] % 3;
@@ -748,17 +796,6 @@ pub(super) fn cook_order(
             ),
             "{recipe:?} {prompt:?} {outcomes:?}"
         );
-        if prompt.beat == Beat::Cut
-            && game
-                .survival()
-                .unwrap()
-                .chef_room(at)
-                .unwrap()
-                .board(pos)
-                .is_some_and(|view| view.ready)
-        {
-            operation(game, at, Cook::TakeCut { at: pos, lane: i }, "已收起切配件");
-        }
     }
 }
 
@@ -1132,7 +1169,7 @@ fn practice_counts_whole_manual_gold_groups_independently_of_learning() {
         Cook::BeginPractice(Cutting),
         "已开始独立练习",
     );
-    for (index, time) in [18_u64, 48, 90, 108].into_iter().enumerate() {
+    for (index, time) in [26_u64, 50, 98, 110].into_iter().enumerate() {
         let ticks = (start + time).saturating_sub(game.tick());
         advance(&mut game, ticks as u16);
         operation(
@@ -1140,10 +1177,7 @@ fn practice_counts_whole_manual_gold_groups_independently_of_learning() {
             table,
             Cook::Practice {
                 beat: Beat::Cut,
-                gesture: Gesture::Stroke {
-                    from: [10, 500],
-                    to: [980, 500],
-                },
+                gesture: Gesture::Key,
                 sub_tick_ms: 0,
             },
             if index == 3 {

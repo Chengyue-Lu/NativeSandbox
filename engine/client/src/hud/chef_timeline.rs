@@ -71,12 +71,16 @@ fn segments(definition: Definition) -> Vec<Segment> {
             if values.len() == CAPACITY {
                 return values;
             }
+            let count = lane.steps[start..=end]
+                .iter()
+                .filter(|step| step.beat == Beat::Cut)
+                .count();
             let end_ms = lane.steps[start..=end]
                 .iter()
                 .skip(1)
                 .filter_map(|step| step.at_ms)
                 .max()
-                .unwrap_or(0);
+                .unwrap_or(count as u32 * engine_core::kitchen::CutStyle::DURATION_MS as u32);
             values.push(Segment {
                 id: values.len() as u8,
                 lane,
@@ -346,6 +350,7 @@ mod tests {
         let rows = segments(dish);
         assert_eq!(rows.len(), 5);
         assert_eq!(rows.iter().filter(|row| row.lane_no == 1).count(), 2);
+        assert_eq!(rows[0].end_ms, 13000);
         assert_eq!(rows[1].end_ms, 20_000);
         assert_eq!(rows[2].end_ms, 11_500);
         let mut plan = Timeline::default();

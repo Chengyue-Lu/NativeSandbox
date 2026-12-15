@@ -188,8 +188,14 @@ impl Layout {
         self.rect(449.0 + index as f32 * 98.0, 349.0, 90.0, 26.0)
     }
 
-    fn cut_line(&self) -> Rect {
-        self.rect(321., 331., 306., 44.)
+    fn cut_hit(&self) -> Rect {
+        self.rect(513., 265., 115., 30.)
+    }
+    fn cut_start(&self, alternate: bool) -> Rect {
+        self.rect(if alternate { 479. } else { 319. }, 337., 150., 30.)
+    }
+    fn cut_drill(&self, i: usize) -> Rect {
+        self.rect(365. + i as f32 * 84., 195., 81., 34.)
     }
     fn gesture(&self) -> Rect {
         self.rect(321.0, 228.0, 306.0, 92.0)
@@ -684,6 +690,19 @@ pub(crate) fn draw(
             .filter(|_| challenge)
             .map(|room| (room, game.tick(), controls));
         panel.timeline.draw(&l, &mut canvas, definition, running);
+    } else if let Some(clock) = room.and_then(kitchen::Room::cut_lesson) {
+        case::practice_board(&l, &mut canvas, clock.style);
+        case::cutting_line(
+            &l,
+            &mut canvas,
+            clock,
+            game.tick() * 50,
+            controls,
+            player
+                .unwrap()
+                .chef_progress()
+                .proficiency(Technique::Cutting),
+        );
     } else if let Some((technique, prompt)) = room.and_then(kitchen::Room::lesson) {
         l.list(
             &mut canvas,
@@ -705,7 +724,33 @@ pub(crate) fn draw(
         .filter(|room| room.replication().is_none())
         .and_then(|room| room.board(selected.0))
     {
-        draw_cut_board(&l, &mut canvas, board);
+        let progress = player.unwrap().chef_progress();
+        if let Some(clock) = board.rhythm {
+            case::board(&l, &mut canvas, board);
+            case::cutting_line(
+                &l,
+                &mut canvas,
+                clock,
+                game.tick() * 50,
+                controls,
+                progress.proficiency(Technique::Cutting),
+            );
+        } else {
+            draw_cut_board(
+                &l,
+                &mut canvas,
+                board,
+                !challenge && progress.fluent(Technique::Cutting),
+            );
+            book::caption(
+                &mut canvas,
+                l.rect(486., 157., 149., 23.),
+                &format!("切配  {}/3", progress.proficiency(Technique::Cutting)),
+                WHITE,
+                1.,
+                true,
+            );
+        }
     } else if let Some(heat) = room
         .filter(|room| room.replication().is_none())
         .and_then(|room| room.heat(selected.0))
@@ -798,6 +843,29 @@ pub(crate) fn draw(
     } else if panel.practice_menu && !active {
         case::lessons(&l, &mut canvas);
         for (i, technique) in Technique::ALL.into_iter().enumerate() {
+            if technique == Technique::Cutting {
+                for (j, style) in CutStyle::ALL.into_iter().enumerate() {
+                    l.button(&mut canvas, l.cut_drill(j), style.label(), false);
+                }
+                let progress = player.unwrap().chef_progress();
+                book::caption(
+                    &mut canvas,
+                    l.rect(450., 157., 182., 23.),
+                    &format!(
+                        "切配  {}  {}/3",
+                        if progress.mastered(technique) {
+                            "已学会"
+                        } else {
+                            "未学习"
+                        },
+                        progress.proficiency(technique)
+                    ),
+                    WHITE,
+                    1.,
+                    true,
+                );
+                continue;
+            }
             let progress = player.map_or(0, |player| player.chef_progress().proficiency(technique));
             l.button(
                 &mut canvas,
@@ -987,7 +1055,7 @@ fn cut_style_button(l: &Layout, index: usize) -> Rect {
 fn load_cut(l: &Layout) -> Rect {
     l.rect(505., 230., 132., 32.)
 }
-fn draw_cut_board(l: &Layout, c: &mut Canvas, board: BoardView) {
+fn draw_cut_board(l: &Layout, c: &mut Canvas, board: BoardView, fluent: bool) {
     case::board(l, c, board);
     if let Some(piece) = board.piece {
         if board.ready {
@@ -1017,11 +1085,7 @@ fn draw_cut_board(l: &Layout, c: &mut Canvas, board: BoardView) {
         }
         let matched = board.style == board.expected && board.style.is_some();
         if let Some(style) = board.expected {
-            let hint = if matched {
-                "从左向右划切"
-            } else {
-                "选择刀法"
-            };
+            let hint = if matched { "6.5 秒" } else { "选择刀法" };
             book::caption(
                 c,
                 l.rect(319., 307., 307., 22.),
@@ -1032,7 +1096,32 @@ fn draw_cut_board(l: &Layout, c: &mut Canvas, board: BoardView) {
             );
         }
         if matched {
-            case::cutting_line(l, c);
+            l.button(
+                c,
+                l.cut_start(false),
+                if fluent {
+                    "熟练切配"
+                } else {
+                    "开始切配"
+                },
+                true,
+            );
+            if fluent {
+                l.button(c, l.cut_start(true), "手动跟拍", false);
+            } else if let Some(style) = board.expected {
+                book::caption(
+                    c,
+                    l.rect(484., 337., 145., 30.),
+                    match style {
+                        CutStyle::Slice => "慢拍  ·  三刀",
+                        CutStyle::Shred => "快拍  ·  四刀",
+                        CutStyle::Dice => "双拍  ·  两组",
+                    },
+                    INK,
+                    1.,
+                    false,
+                );
+            }
         }
     } else if let Some(available) = board.available {
         if board.blocked {
@@ -1118,6 +1207,17 @@ pub(crate) fn keyboard(panel: Panel, game: &Game, beat: Beat) -> Option<Action> 
         });
     }
     let (lane, at, prompt) = current(panel, game)?;
+    if beat == Beat::Cut
+        && game
+            .survival()?
+            .chef_room(panel.anchor)?
+            .board(at)?
+            .rhythm?
+            .next_ms()
+            .is_none()
+    {
+        return None;
+    }
     (prompt.beat == beat).then_some(Action::Operate {
         lane,
         at,
@@ -1319,8 +1419,13 @@ pub(crate) fn click(
 
     if !busy {
         if panel.practice_menu {
+            for (j, style) in CutStyle::ALL.into_iter().enumerate() {
+                if hit(l.cut_drill(j)) {
+                    return Some(Click::Action(Action::PracticeCut(style)));
+                }
+            }
             for (i, technique) in Technique::ALL.into_iter().enumerate() {
-                if hit(l.rect(365.0, 195.0 + i as f32 * 45.0, 250.0, 34.0)) {
+                if i != 0 && hit(l.rect(365.0, 195.0 + i as f32 * 45.0, 250.0, 34.0)) {
                     return Some(Click::Action(Action::BeginPractice(technique)));
                 }
             }
@@ -1382,8 +1487,30 @@ pub(crate) fn click(
     {
         return Some(Click::Site(next));
     }
-    if let Some(board) = room.and_then(|room| room.board(at)) {
+    if room.and_then(kitchen::Room::cut_lesson).is_some() {
+        return hit(l.cut_hit()).then(|| {
+            Click::Action(Action::Practice {
+                beat: Beat::Cut,
+                gesture: Gesture::Key,
+                sub_tick_ms: 0,
+            })
+        });
+    }
+    if room.and_then(kitchen::Room::lesson).is_none()
+        && let Some(board) = room.and_then(|room| room.board(at))
+    {
         let lane = board.lane;
+        if let Some(clock) = board.rhythm {
+            return (clock.next_ms().is_some() && hit(l.cut_hit())).then_some(Click::Action(
+                Action::Operate {
+                    at,
+                    lane,
+                    beat: Beat::Cut,
+                    gesture: Gesture::Key,
+                    sub_tick_ms: 0,
+                },
+            ));
+        }
         if board.piece.is_some() && hit(cut_slot(&l)) {
             return Some(Click::Action(Action::TakeCut { at, lane }));
         }
@@ -1404,6 +1531,14 @@ pub(crate) fn click(
         if board.style.is_none() || board.style != board.expected {
             return None;
         }
+        let fluent = !challenge && game.survival()?.chef_progress().fluent(Technique::Cutting);
+        return (hit(l.cut_start(false)) || fluent && hit(l.cut_start(true))).then_some(
+            Click::Action(Action::StartCut {
+                at,
+                lane,
+                assisted: fluent && hit(l.cut_start(false)),
+            }),
+        );
     }
     if let Some(heat) = room.and_then(|room| room.heat(at))
         && heat.waiting_for_load
@@ -1420,10 +1555,8 @@ pub(crate) fn click(
         .map(|(_, p)| p.beat)
         .or_else(|| current(panel, game).map(|(_, _, p)| p.beat))?;
     let action = match beat {
-        Beat::Cut if room.is_some_and(|r| r.lesson().is_none() && r.board(at).is_some()) => {
-            l.cut_line()
-        }
-        Beat::Cut | Beat::Press | Beat::Arrange => l.gesture(),
+        Beat::Cut => return None,
+        Beat::Press | Beat::Arrange => l.gesture(),
         _ if room.is_some_and(|r| r.lesson().is_none() && r.heat(at).is_some()) => heat_button(&l),
         _ => station::key_area(&l),
     };
@@ -1440,10 +1573,6 @@ pub(crate) fn click(
         ]
     };
     let invoke = |beat| match beat {
-        Beat::Cut => Gesture::Stroke {
-            from: coords(start),
-            to: coords(point),
-        },
         Beat::Press => Gesture::Press {
             held_ms: (now - when).as_millis().min(u128::from(u32::MAX)) as u32,
         },

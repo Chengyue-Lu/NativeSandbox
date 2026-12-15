@@ -4992,6 +4992,7 @@ impl ApplicationHandler for App {
                             self.close_chef();
                         } else {
                             let beat = match control {
+                                Some(Control::ChefCut)=>Some(engine_core::kitchen::Beat::Cut),
                                 Some(Control::ChefTurn) => Some(engine_core::kitchen::Beat::Turn),
                                 Some(Control::ChefBrush) => Some(engine_core::kitchen::Beat::Brush),
                                 _ => None,

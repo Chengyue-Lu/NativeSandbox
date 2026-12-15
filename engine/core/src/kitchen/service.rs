@@ -7,8 +7,8 @@ use crate::{
 };
 
 use super::{
-    Beat, Connection, CutStyle, Gesture, Measure, Mode, Prompt, Quality, Recipe, RunResult,
-    Technique, Worksite, run,
+    Beat, Connection, CutRhythm, CutStyle, Gesture, Measure, Mode, Prompt, Quality, Recipe,
+    RunResult, Technique, Worksite, run,
 };
 
 const VESSEL_SLOTS: usize = 5;
@@ -66,6 +66,12 @@ pub enum Action {
         at: BlockPosition,
         lane: usize,
     },
+    StartCut {
+        at: BlockPosition,
+        lane: usize,
+        assisted: bool,
+    },
+    PracticeCut(CutStyle),
     SelectCut {
         at: BlockPosition,
         lane: usize,
@@ -436,6 +442,7 @@ struct CutCell {
     lane: usize,
     tray_slot: usize,
     style: Option<CutStyle>,
+    rhythm: Option<CutRhythm>,
     ready: bool,
 }
 
@@ -446,6 +453,7 @@ pub struct BoardView {
     pub available: Option<Stack>,
     pub expected: Option<CutStyle>,
     pub style: Option<CutStyle>,
+    pub rhythm: Option<CutRhythm>,
     pub ready: bool,
     pub blocked: bool,
 }
@@ -578,6 +586,7 @@ impl Order {
             available: next.and_then(|(slot, _)| self.tray.get(slot).copied()),
             expected: next.map(|(_, style)| style),
             style: piece.and_then(|cell| cell.style),
+            rhythm: piece.and_then(|cell| cell.rhythm),
             ready: piece.is_some_and(|cell| cell.ready),
             blocked: self
                 .run
@@ -589,6 +598,7 @@ impl Order {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Lesson {
+    cut: Option<CutRhythm>,
     technique: Technique,
     started_at: u64,
     next: u8,
@@ -605,7 +615,7 @@ impl Lesson {
             Technique::Assembly => &[Beat::Arrange, Beat::Press],
         };
         let due_ms = match self.technique {
-            Technique::Cutting => Some(self.started_at + 900 + u64::from(self.next) * 1500),
+            Technique::Cutting => self.cut?.next_ms(),
             Technique::Turning => Some(self.started_at + 4000 + u64::from(self.next) * 1500),
             Technique::Heat if self.next != 0 => {
                 Some(self.started_at + u64::from(self.next) * 2000)
@@ -717,6 +727,9 @@ impl Room {
         self.active.as_ref()?.run.prompt(index)
     }
 
+    pub fn cut_lesson(&self) -> Option<CutRhythm> {
+        self.lesson?.cut
+    }
     pub fn lesson(&self) -> Option<(Technique, Prompt)> {
         let lesson = self.lesson?;
         Some((lesson.technique, lesson.prompt()?))
@@ -1055,6 +1068,7 @@ impl Room {
                     lane,
                     tray_slot,
                     style: None,
+                    rhythm: None,
                     ready: false,
                 });
             } else if !definition.lanes[lane].steps[0].loads.is_empty() {
@@ -1321,7 +1335,8 @@ impl Service {
                 });
                 return Ok("已放入本工序用料");
             }
-            Action::LoadCut { at, lane }
+            Action::StartCut { at, lane, .. }
+            | Action::LoadCut { at, lane }
             | Action::SelectCut { at, lane, .. }
             | Action::TakeCut { at, lane } => {
                 let order = room.active.as_mut().ok_or("先开工再向切配板放料")?;
@@ -1345,9 +1360,29 @@ impl Service {
                             lane,
                             tray_slot,
                             style: None,
+                            rhythm: None,
                             ready: false,
                         });
                         Ok("食材已放到切配板")
+                    }
+                    Action::StartCut { assisted, .. } => {
+                        if assisted
+                            && (order.run.mode != Mode::Daily
+                                || !progress.fluent(Technique::Cutting))
+                        {
+                            return Err("需要手动完成切配");
+                        }
+                        let expected = order.next_cut(lane).ok_or("没有待切食材")?.1;
+                        let cell = order
+                            .board
+                            .as_mut()
+                            .filter(|v| !v.ready && v.lane == lane && v.rhythm.is_none())
+                            .ok_or("切配板没有空闲食材")?;
+                        if cell.style != Some(expected) {
+                            return Err("请选择本步需要的切法");
+                        }
+                        cell.rhythm = Some(CutRhythm::new(expected, now, assisted));
+                        Ok("切配开始")
                     }
                     Action::SelectCut { style, .. } => {
                         let cell = order
@@ -1355,10 +1390,16 @@ impl Service {
                             .as_mut()
                             .filter(|cell| cell.lane == lane && !cell.ready)
                             .ok_or("先在切配板放入食材")?;
+                        if cell.rhythm.is_some() {
+                            return Err("切配中");
+                        }
                         cell.style = Some(style);
                         Ok(style.label())
                     }
                     Action::TakeCut { .. } => {
+                        if order.board.is_some_and(|b| b.rhythm.is_some()) {
+                            return Err("切配中");
+                        }
                         let cell = order
                             .board
                             .take_if(|cell| cell.lane == lane)
@@ -1539,14 +1580,27 @@ impl Service {
                     return Err("这批料理的待加工食材已经变质，可结束本单");
                 }
                 if beat == Beat::Cut {
-                    let cell = order
-                        .board
-                        .filter(|cell| cell.lane == lane && !cell.ready)
-                        .ok_or("先在切配板放入食材")?;
-                    let style = order.next_cut(lane).map(|(_, style)| style);
-                    if style.is_none() || cell.style != style {
-                        return Err("请选择本步需要的切法");
+                    if !order.run.has_fixture(world, lane, at) || gesture != Gesture::Key {
+                        return Err("请在切配板落刀");
                     }
+                    let rhythm = order
+                        .board
+                        .as_mut()
+                        .filter(|b| b.lane == lane)
+                        .and_then(|b| b.rhythm.as_mut())
+                        .filter(|r| r.next_ms().is_some())
+                        .ok_or("请先开始手动切配")?;
+                    if rhythm.strike(now + u64::from(sub_tick_ms.min(49))) {
+                        return Ok("落刀");
+                    }
+                    if order.run.mode == Mode::Challenge {
+                        room.close();
+                        room.return_to_stock(&mut inv.food);
+                        return Ok("挑战失败，已收回餐具");
+                    }
+                    order.board.as_mut().unwrap().rhythm = None;
+                    order.run.mark_mistake();
+                    return Ok("错过节拍，可重新开始");
                 }
                 let loading = order
                     .run
@@ -1576,9 +1630,6 @@ impl Service {
                 }
                 match result {
                     RunResult::InProgress => {
-                        if beat == Beat::Cut {
-                            order.board.as_mut().expect("checked cut cell").ready = true;
-                        }
                         return Ok("完成一步");
                     }
                     RunResult::Failed => {
@@ -1639,7 +1690,12 @@ impl Service {
                 }
                 room.close();
             }
-            Action::BeginPractice(technique) => {
+            Action::BeginPractice(_) | Action::PracticeCut(_) => {
+                let (technique, style) = match action {
+                    Action::BeginPractice(t) => (t, CutStyle::Dice),
+                    Action::PracticeCut(style) => (Technique::Cutting, style),
+                    _ => unreachable!(),
+                };
                 use super::Fixture as F;
                 let equipment = match technique {
                     Technique::Cutting => Some(F::Board),
@@ -1659,6 +1715,8 @@ impl Service {
                     return Err("先接通可练习这一技法的器具");
                 }
                 room.lesson = Some(Lesson {
+                    cut: (technique == Technique::Cutting)
+                        .then(|| CutRhythm::new(style, now, false)),
                     technique,
                     started_at: now,
                     next: 0,
@@ -1677,6 +1735,22 @@ impl Service {
                 let now = now + u64::from(sub_tick_ms.min(49));
                 if prompt.beat != beat {
                     return Err("按练习提示操作");
+                }
+                if let Some(clock) = &mut lesson.cut {
+                    if gesture != Gesture::Key || !clock.strike(now) {
+                        room.lesson = None;
+                        return Ok("练习结束，可再练一次");
+                    }
+                    if clock.next_ms().is_none() {
+                        let gold = clock.gold();
+                        room.lesson = None;
+                        self.progress.techniques |= 1 << Technique::Cutting as u8;
+                        if gold {
+                            self.progress.record_perfect_group(Technique::Cutting);
+                        }
+                        return Ok("已掌握这项技法");
+                    }
+                    return Ok("");
                 }
                 let timing_error = prompt.due_ms.map_or(0, |due| now.abs_diff(due));
                 let (hit, gold) =
@@ -1721,6 +1795,9 @@ impl Service {
         let now = tick.saturating_mul(50);
         let mounts = &self.mounts;
         for room in &mut self.rooms {
+            if room.cut_lesson().is_some_and(|r| r.missed(now)) {
+                room.lesson = None;
+            }
             let connected = room.active.as_ref().is_some_and(|order| {
                 matches!(order.run.mode, Mode::Challenge | Mode::Replica)
                     && order.run.supports(&{
@@ -1738,6 +1815,42 @@ impl Service {
                 && (order.run.expired(now) || !connected)
             {
                 room.close();
+            }
+            if let Some(order) = &mut room.active
+                && let Some(cell) = order.board
+                && let Some(rhythm) = cell.rhythm
+            {
+                let at = order
+                    .run
+                    .workstations()
+                    .find(|(id, _, _)| *id == cell.lane)
+                    .map(|v| v.1);
+                if rhythm.missed(now)
+                    || at.is_none_or(|p| !order.run.has_fixture(world, cell.lane, p))
+                {
+                    if order.run.mode == Mode::Challenge {
+                        room.close();
+                    } else {
+                        order.run.mark_mistake();
+                        order.board.as_mut().unwrap().rhythm = None;
+                    }
+                } else if rhythm.next_ms().is_none() && now >= rhythm.finish_ms() {
+                    if !rhythm.assisted && !rhythm.gold() {
+                        order.run.mark_mistake();
+                    }
+                    if let Ok(RunResult::InProgress) =
+                        order
+                            .run
+                            .apply(cell.lane, at.unwrap(), Beat::Cut, Gesture::Key, now)
+                    {
+                        let board = order.board.as_mut().unwrap();
+                        board.ready = true;
+                        board.rhythm = None;
+                        if rhythm.gold() {
+                            self.progress.record_perfect_group(Technique::Cutting);
+                        }
+                    }
+                }
             }
             if let Some(order) = &mut room.active
                 && order.run.mode != Mode::Challenge

@@ -36,7 +36,7 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Gesture {
     Key,
-    Stroke { from: [u16; 2], to: [u16; 2] },
+
     Press { held_ms: u32 },
     Drop { point: [u16; 2], zone: u8 },
 }
@@ -51,24 +51,7 @@ enum Accuracy {
 impl Gesture {
     fn accuracy(self, beat: Beat) -> Accuracy {
         match (beat, self) {
-            (Beat::Cut, Self::Stroke { mut from, mut to }) => {
-                if from[0] > to[0] {
-                    std::mem::swap(&mut from, &mut to);
-                }
-                if from[0] <= 150
-                    && to[0] >= 850
-                    && [from[1], to[1]].into_iter().all(|y| y.abs_diff(500) <= 100)
-                {
-                    Accuracy::Gold
-                } else if from[0] <= 270
-                    && to[0] >= 730
-                    && [from[1], to[1]].into_iter().all(|y| y.abs_diff(500) <= 220)
-                {
-                    Accuracy::In
-                } else {
-                    Accuracy::Out
-                }
-            }
+            (Beat::Cut, Self::Key) => Accuracy::Gold,
             (Beat::Press, Self::Press { held_ms }) => match held_ms {
                 1100..=1500 => Accuracy::Gold,
                 820..=1780 => Accuracy::In,
@@ -217,7 +200,10 @@ impl Run {
         })
     }
 
-    fn definition(&self) -> Definition {
+    pub(crate) fn mark_mistake(&mut self) {
+        self.lost_gold = true;
+    }
+    pub(crate) fn definition(&self) -> Definition {
         if self.routine {
             self.recipe
                 .routine_variant()
@@ -610,26 +596,8 @@ mod tests {
     fn fill_burger(run: &mut Run, toast_taken: u64) {
         for &(lane, at, beat, now, gesture) in &[
             (1, GRILL, Beat::HeatHigh, 4000, Gesture::Key),
-            (
-                0,
-                PREP,
-                Beat::Cut,
-                6000,
-                Gesture::Stroke {
-                    from: [10, 500],
-                    to: [980, 500],
-                },
-            ),
-            (
-                0,
-                PREP,
-                Beat::Cut,
-                8000,
-                Gesture::Stroke {
-                    from: [12, 510],
-                    to: [950, 490],
-                },
-            ),
+            (0, PREP, Beat::Cut, 6000, Gesture::Key),
+            (0, PREP, Beat::Cut, 8000, Gesture::Key),
             (1, GRILL, Beat::Turn, 17_000, Gesture::Key),
             (2, OVEN, Beat::Bake, toast_taken - 13_000, Gesture::Key),
             (1, GRILL, Beat::HeatLow, 24_000, Gesture::Key),

@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(hit(size, keys, footer), Some(KeyMenu::RESET));
         assert_eq!(
             hit(size, keys, middle(layout.row(layout.rows - 1))),
-            Some(Control::ChefBrush as usize)
+            Some(Control::ChefCut as usize)
         );
         assert!(
             keys.visible(layout.rows)

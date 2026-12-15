@@ -87,7 +87,7 @@ pub enum Beat {
 impl Beat {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Cut => "沿引导线切配",
+            Self::Cut => "按节拍落刀",
             Self::Mix => "混合",
             Self::HeatLow => "调小火",
             Self::HeatMedium => "调中火",

@@ -150,20 +150,7 @@ pub(super) fn action(
             case::platter(l, c);
             center(c, l.rect(311., 319., 320., 20.), "选择摆放位置", HELP);
         }
-        Beat::Cut => {
-            center(c, l.rect(311., 231., 320., 20.), "沿刀路划切", INK);
-            let cy = y + h * 0.5;
-            c.rect(x, cy - 1.5 * l.s, w, 3. * l.s, SLOT_DARK);
-            for fraction in [0.075, 0.925] {
-                c.rect(
-                    x + (fraction - 0.075) * w,
-                    cy - 9. * l.s,
-                    w * 0.15,
-                    18. * l.s,
-                    SELECTED,
-                );
-            }
-        }
+        Beat::Cut => return,
         _ => {
             let ready = prompt.due_ms.is_none_or(|due| due <= tick * 50);
             l.button(c, key_rect.unwrap_or_else(|| key_area(l)), &label, ready);

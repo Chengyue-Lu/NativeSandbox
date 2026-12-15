@@ -395,20 +395,116 @@ pub(super) fn board(l: &Layout, c: &mut Canvas, view: BoardView) {
         }
     }
 }
-pub(super) fn cutting_line(l: &Layout, c: &mut Canvas) {
+pub(super) fn practice_board(l: &Layout, c: &mut Canvas, style: CutStyle) {
+    board(
+        l,
+        c,
+        BoardView {
+            lane: 0,
+            piece: Some(Stack::new(Item::Carrot, 1)),
+            available: None,
+            style: Some(style),
+            expected: Some(style),
+            ready: false,
+            blocked: false,
+            rhythm: None,
+        },
+    );
+}
+pub(super) fn cutting_line(
+    l: &Layout,
+    c: &mut Canvas,
+    r: kitchen::CutRhythm,
+    now: u64,
+    controls: Bindings,
+    progress: u8,
+) {
+    let total = CutStyle::DURATION_MS as f32;
+    let elapsed = now.saturating_sub(r.start_ms) as f32;
+    let beats = r.style.beats();
+    let x = |time: f32| 321. + time.min(total) * 304. / total;
     let mut s = Surface(l, c);
-    s.block(318., 342., 311., 22., DEEP);
-    s.block(321., 345., 305., 16., JADE);
-    for x in [321., 581.] {
-        s.block(x, 345., 45., 16., BRASS);
+    s.block(317., 325., 312., 39., DEEP);
+    s.block(321., 329., 304., 31., JADE);
+    for (i, ms) in beats.iter().enumerate() {
+        let left = if i == 0 {
+            0.
+        } else {
+            (ms + beats[i - 1]) as f32 * 0.5
+        };
+        let right = beats.get(i + 1).map_or(total, |n| (ms + n) as f32 * 0.5);
+        let t = *ms as f32;
+        let a = x(left.max(t - 1000.));
+        let b = x(right.min(t + 1000.));
+        s.block(a, 331., b - a - 1., 27., [0.105, 0.297, 0.444, 1.]);
+        let done = i < r.hits as usize;
+        let color = if done && r.gold_mask & (1 << i) == 0 {
+            SLOT_LIGHT
+        } else {
+            BRASS
+        };
+        s.block(x(t - 500.), 334., x(t + 500.) - x(t - 500.), 21., color);
+        s.block(x(t) - 1., 331., 2., 27., DARK);
+        if done {
+            for (j, h) in [0., 2., 4., 2., 0., -2., -4.].into_iter().enumerate() {
+                s.block(x(t) - 7. + j as f32 * 2., 342. + h, 3., 4., DEEP);
+            }
+        }
     }
-    for i in 0..8 {
-        let x = 378. + i as f32 * 25.;
-        s.block(x, 352., 6., 2., FOAM);
+    s.block(x(elapsed) - 3., 322., 6., 46., EDGE);
+    s.block(x(elapsed) - 1., 322., 2., 46., WHITE);
+    s.block(x(elapsed) - 5., 319., 10., 5., WHITE);
+    let label = if r.assisted {
+        "熟练切配".to_string()
+    } else {
+        format!("{} ／ {} 拍", r.hits, beats.len())
+    };
+    caption(
+        c,
+        l.rect(515., 195., 116., 28.),
+        r.style.label(),
+        INK,
+        1.27,
+        false,
+    );
+    caption(c, l.rect(515., 224., 116., 23.), &label, DEEP, 1., false);
+    caption(
+        c,
+        l.rect(480., 157., 151., 23.),
+        &format!("切配  {progress}/3"),
+        CREAM,
+        1.,
+        true,
+    );
+    if r.next_ms().is_some() {
+        l.button(
+            c,
+            l.cut_hit(),
+            &format!("落刀  {}", controls.caption(Control::ChefCut)),
+            true,
+        );
+    } else {
+        caption(
+            c,
+            l.cut_hit(),
+            &format!("剩余 {:.1} 秒", (total - elapsed).max(0.) / 1000.),
+            INK,
+            1.,
+            false,
+        );
     }
-    s.block(337., 350., 6., 6., CREAM);
-    s.block(600., 349., 3., 8., DARK);
-    s.block(603., 351., 3., 4., DARK);
+    center_text(
+        l,
+        c,
+        304.,
+        if r.assisted {
+            "熟练切配中"
+        } else {
+            "蓝色命中    金色完美"
+        },
+        DEEP,
+        0.92,
+    );
 }
 fn flame(s: &mut Surface, x: f32, y: f32, h: f32) {
     let fire = [0.85, 0.118, 0.022, 1.];

@@ -9,6 +9,8 @@ pub use service::{
     seasoning_capacity, serving_vessel, vessel,
 };
 
+mod rhythm;
+pub use rhythm::CutRhythm;
 mod run;
 pub use run::{Gesture, Mode, Prompt, Quality, RunResult};
 
